@@ -266,6 +266,11 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "is_false")] pub linear_blend: bool,
     /// v10: see RenderQuality. Absent (legacy) in every project saved before v10, so those render byte-identically.
     #[serde(default, skip_serializing_if = "RenderQuality::is_legacy")] pub render_quality: RenderQuality,
+    /// Automatic motion blur (shutter angle, degrees) for every layer that moves (x, y, scale, rotation or a motion path), in
+    /// "current" projects: what a camera would record, so animated titles, shapes, zooms and pans read as motion, not as a
+    /// sequence of sharp stills. A clip's own set_motion_blur wins; shutter_angle 0 there turns it off for that clip.
+    /// new_project and a fresh engine set 180 (the film standard); absent (0) in older files, which render exactly as before.
+    #[serde(default, skip_serializing_if = "is_zero_f64")] pub auto_motion_blur: f64,
     /// V8.8.0: explicit x264 encoder preset for the legacy H.264 export (legacy_encoder_command). Absent
     /// (None) keeps ffmpeg's own default ("medium"), so every existing project and golden stays byte-
     /// identical -- this only changes final encoder settings, never a rendered pixel, so it does not
@@ -368,11 +373,19 @@ impl Project {
     /// Linear-light blending (and the lanczos fit and dither that go with it): on with the linear_blend option or in v10.
     pub fn linear(&self) -> bool { self.linear_blend || self.render_quality == RenderQuality::Current }
     pub fn v10(&self) -> bool { self.render_quality == RenderQuality::Current }
+    /// The shutter angle a clip renders with: its own when set (> 0), none when turned off for it (< 0), else the
+    /// project's automatic one in a "current" project.
+    pub fn shutter_for(&self, c: &Clip) -> f64 { if c.motion_blur > 0.0 { c.motion_blur } else if c.motion_blur < 0.0 || !self.v10() { 0.0 } else { self.auto_motion_blur.clamp(0.0, 720.0) } }
+    /// The x264 preset an export uses: the project's own, else "slow" in a "current" project (smaller files at higher
+    /// SSIM than ffmpeg's "medium", measured in v8.8.0), else none (ffmpeg's default, as before).
+    pub fn effective_x264_preset(&self) -> Option<String> { self.x264_preset.clone().or_else(|| self.v10().then(|| "slow".to_string())) }
+    /// The settings a fresh project gets (new_project, a new engine session): current render quality and film motion blur.
+    pub fn fresh() -> Self { let mut p = Project::default(); p.render_quality = RenderQuality::Current; p.auto_motion_blur = 180.0; p }
 }
 
 impl Default for Project {
     fn default() -> Self {
-        Project { track_mix: Default::default(), links: vec![], proxies: Default::default(), grade_scopes: Default::default(), lights: BTreeMap::new(), materials: BTreeMap::new(), editorial: Default::default(), ocio_view_delivery: None, occluders: BTreeMap::new(), color_pipeline: Default::default(), linear_blend: false, render_quality: RenderQuality::Legacy, x264_preset: None, color_tag_sanity: false, frame_blend_conform: false, adaptive_denoise: false, hdr_tonemap: false, camera: BTreeMap::new(), comp3d: None, hooks: BTreeMap::new(), expr_scripts: vec![], name: "untitled".into(), width: 1280, height: 720, fps: 30.0, assets: BTreeMap::new(), bins: vec![], subclips: BTreeMap::new(), tracks: vec![], next_id: 1, markers: vec![], deps: None, templates: vec![], base_dir: None, master_speech_level: 0.0, master_speech_level_scope_end: 0.0 }
+        Project { track_mix: Default::default(), links: vec![], proxies: Default::default(), grade_scopes: Default::default(), lights: BTreeMap::new(), materials: BTreeMap::new(), editorial: Default::default(), ocio_view_delivery: None, occluders: BTreeMap::new(), color_pipeline: Default::default(), linear_blend: false, render_quality: RenderQuality::Legacy, auto_motion_blur: 0.0, x264_preset: None, color_tag_sanity: false, frame_blend_conform: false, adaptive_denoise: false, hdr_tonemap: false, camera: BTreeMap::new(), comp3d: None, hooks: BTreeMap::new(), expr_scripts: vec![], name: "untitled".into(), width: 1280, height: 720, fps: 30.0, assets: BTreeMap::new(), bins: vec![], subclips: BTreeMap::new(), tracks: vec![], next_id: 1, markers: vec![], deps: None, templates: vec![], base_dir: None, master_speech_level: 0.0, master_speech_level_scope_end: 0.0 }
     }
 }
 

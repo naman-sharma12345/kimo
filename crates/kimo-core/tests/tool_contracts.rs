@@ -940,3 +940,52 @@ fn zero_crossings_hz(pcm: &[f32]) -> f64 { let l: Vec<f32> = pcm.chunks_exact(2)
     let kinds_enum = registry_ref().iter().find(|c| c.name == "add_audio_effect").unwrap().schema["properties"]["kind"]["enum"].clone();
     for k in ["parametric_eq", "mastering", "compressor_dsp", "eq", "dehum"] { assert!(kinds_enum.as_array().unwrap().iter().any(|x| x == k), "{k} in the schema"); }
 }
+
+#[test] fn move_clip_onto_another_track() {
+    let (mut s, _t1, t2, c) = one_clip(); s.push(("add_effect", json!({"clip_id": c, "kind": "blur", "params": {"radius": 4}})));
+    row(&s, "move_clip", json!({"clip_id": c, "start": 0.4, "track_id": t2}), |r, b, a| {
+        assert_eq!(r["track_id"], json!(t2));
+        assert!(a["tracks"][0]["clips"].as_array().unwrap().is_empty(), "leaves its old track");
+        let moved = &a["tracks"][1]["clips"][0]; assert_eq!(moved["id"], json!(c)); assert_eq!(moved["start"], 0.4);
+        assert_eq!(without(moved, &["start"]), without(&clip(b, &c), &["start"]), "only start (and track) change");
+    });
+}
+
+#[test] fn move_clip_to_its_own_track_is_a_plain_move() {
+    let (s, t1, _t2, c) = one_clip();
+    row(&s, "move_clip", json!({"clip_id": c, "start": 2.5, "track_id": t1}), |_r, _b, a| { assert_eq!(a["tracks"][0]["clips"][0]["start"], 2.5); });
+}
+
+#[test] fn move_clip_refuses_bad_starts_and_locked_or_missing_tracks() {
+    let (s, _t1, t2, c) = one_clip();
+    row_err(&s, "move_clip", json!({"clip_id": c, "start": -1.0}), Some("start"));
+    row_err(&s, "move_clip", json!({"clip_id": c, "start": 1.0, "track_id": "nope"}), Some("nope"));
+    let mut l = s.clone(); l.push(("set_track", json!({"track_id": t2, "locked": true})));
+    row_err(&l, "move_clip", json!({"clip_id": c, "start": 1.0, "track_id": t2}), Some("locked"));
+}
+
+/// Fresh projects (new_project, a new engine session) blur every moving layer like a 180-degree film shutter; legacy
+/// projects do not; set_motion_blur shutter_angle 0 turns it off for one clip and it stays off.
+#[test] fn fresh_projects_blur_moving_layers_and_one_clip_can_opt_out() {
+    fn edge_px(ss: &Session) -> usize { let f = render::render_frame(&ss.project, 0.25, &render::Cache::new()).unwrap(); f.d.chunks(4).filter(|p| p[0] > 0.04 && p[0] < 0.96).count() }
+    fn moving(fresh: bool) -> (Session, String) {
+        let mut ss = Session::new(); if fresh { ss.project = kimo_core::model::Project::fresh(); }
+        call(&mut ss, "project_set", json!({"width": 320, "height": 180, "fps": 25}));
+        let t = call(&mut ss, "add_track", json!({}))["track_id"].as_str().unwrap().to_string();
+        let c = call(&mut ss, "add_shape", json!({"track_id": t, "shape": "rect", "width": 40, "height": 40, "fill": [1, 1, 1, 1], "start": 0.0, "duration": 1.0}))["clip_id"].as_str().unwrap().to_string();
+        call(&mut ss, "set_keyframe", json!({"clip_id": c, "property": "x", "time": 0.0, "value": -150}));
+        call(&mut ss, "set_keyframe", json!({"clip_id": c, "property": "x", "time": 0.5, "value": 150}));
+        (ss, c)
+    }
+    let (legacy, _) = moving(false); let (mut ss, c) = moving(true);
+    assert_eq!(ss.project.auto_motion_blur, 180.0);
+    let (sharp, blurred) = (edge_px(&legacy), edge_px(&ss));
+    assert!(blurred > sharp * 3 && blurred > 300, "a 600 px/s layer smears about 12 px each side at 180 degrees: {blurred} soft pixels vs {sharp} without blur");
+    call(&mut ss, "set_motion_blur", json!({"clip_id": c, "shutter_angle": 0}));
+    assert_eq!(ss.project.tracks[0].clips[0].motion_blur, -1.0, "off is stored so it does not fall back to the automatic shutter");
+    assert!(edge_px(&ss) * 3 < blurred, "opted-out clip renders sharp");
+    // project_set turns it off project-wide, and rejects nonsense
+    call(&mut ss, "set_motion_blur", json!({"clip_id": c, "shutter_angle": 90})); assert_eq!(ss.project.tracks[0].clips[0].motion_blur, 90.0);
+    assert!(dispatch(&mut ss, "project_set", &json!({"auto_motion_blur": -5})).is_err());
+    call(&mut ss, "project_set", json!({"auto_motion_blur": 0})); assert_eq!(ss.project.auto_motion_blur, 0.0);
+}

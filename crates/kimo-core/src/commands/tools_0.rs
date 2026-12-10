@@ -45,6 +45,7 @@ pub(super) fn tools(eff_kinds: &[&str]) -> Vec<Command> {
             ("linear_blend", json!({"type":"boolean"})),
             ("render_quality", json!({"type":"string","enum":["legacy","current"],"description":"current (new projects): linear-light blending, Gaussian blurs, bicubic scaling, transition motion blur, clean wipe edges. legacy: exactly how projects saved before 26.11 render."})),
             ("x264_preset", json!({"type":"string"})),
+            ("auto_motion_blur", n("shutter angle in degrees for every moving layer in a current project: 180 = film (new projects), 0 = off, up to 720")),
             ("color_tag_sanity", json!({"type":"boolean"})),
             ("frame_blend_conform", json!({"type":"boolean"})),
             ("adaptive_denoise", json!({"type":"boolean"})),
@@ -58,11 +59,12 @@ pub(super) fn tools(eff_kinds: &[&str]) -> Vec<Command> {
             if let Some(v) = a.get("linear_blend").and_then(|v| v.as_bool()) { p.linear_blend = v; }
             if let Some(v) = a.get("render_quality").and_then(|v| v.as_str()) { p.render_quality = crate::model::RenderQuality::parse(v).ok_or_else(|| format!("render_quality must be legacy or current, got '{v}'"))?; }
             if let Some(v) = a.get("x264_preset") { match v { Value::Null => p.x264_preset = None, Value::String(s) => { const OK: [&str; 9] = ["ultrafast","superfast","veryfast","faster","fast","medium","slow","slower","veryslow"]; if !OK.contains(&s.as_str()) { return Err(format!("x264_preset must be one of {OK:?}, got '{s}'")); } p.x264_preset = Some(s.clone()); }, _ => return Err("x264_preset must be a string or null".into()) } }
+            if let Some(v) = a.get("auto_motion_blur") { let x = v.as_f64().filter(|x| x.is_finite() && (0.0..=720.0).contains(x)).ok_or_else(|| format!("auto_motion_blur must be a shutter angle 0..720 degrees, got {v}"))?; p.auto_motion_blur = x; }
             if let Some(v) = a.get("color_tag_sanity").and_then(|v| v.as_bool()) { p.color_tag_sanity = v; }
             if let Some(v) = a.get("frame_blend_conform").and_then(|v| v.as_bool()) { p.frame_blend_conform = v; }
             if let Some(v) = a.get("adaptive_denoise").and_then(|v| v.as_bool()) { p.adaptive_denoise = v; }
             if let Some(v) = a.get("hdr_tonemap").and_then(|v| v.as_bool()) { p.hdr_tonemap = v; }
-            Ok(json!({"width":p.width,"height":p.height,"fps":p.fps,"linear_blend":p.linear_blend,"render_quality":p.render_quality.name(),"x264_preset":p.x264_preset,"color_tag_sanity":p.color_tag_sanity,"frame_blend_conform":p.frame_blend_conform,"adaptive_denoise":p.adaptive_denoise,"hdr_tonemap":p.hdr_tonemap})) } },
+            Ok(json!({"width":p.width,"height":p.height,"fps":p.fps,"linear_blend":p.linear_blend,"render_quality":p.render_quality.name(),"auto_motion_blur":p.auto_motion_blur,"x264_preset":p.x264_preset,"color_tag_sanity":p.color_tag_sanity,"frame_blend_conform":p.frame_blend_conform,"adaptive_denoise":p.adaptive_denoise,"hdr_tonemap":p.hdr_tonemap})) } },
     Command { name: "import_media", description: "Import a video file as an asset (probes size/duration). Returns asset id.", mutates: true,
         schema: obj(vec![("path", s("absolute path to media file"))], &["path"]),
         run: |ss, a| { let path = str_arg(a, "path")?; let (w, h, d, fps) = render::probe(path)?; render::check_importable(path)?;
@@ -79,7 +81,7 @@ pub(super) fn tools(eff_kinds: &[&str]) -> Vec<Command> {
         schema: obj(vec![("width", n("frame width in pixels (default 1920)")), ("height", n("frame height in pixels (default 1080)")), ("fps", n("frames per second (default 30)")),
             ("render_quality", json!({"type":"string","enum":["current","legacy"],"description":"current (default) or legacy (the look before 26.11)"}))], &[]),
         run: |ss, a| {
-            ss.project = Project::default(); ss.project.render_quality = crate::model::RenderQuality::Current;
+            ss.project = Project::fresh();
             ss.cache = render::Cache::new(); ss.created_with = None;
             let mut set = serde_json::Map::new(); for k in ["width", "height", "fps", "render_quality"] { if let Some(v) = a.get(k) { set.insert(k.into(), v.clone()); } }
             if !set.is_empty() { crate::commands::dispatch_nested(ss, "project_set", &Value::Object(set))?; }

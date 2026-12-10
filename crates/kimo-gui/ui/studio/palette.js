@@ -26,6 +26,10 @@ function commands() {
     ['Play or pause', 'film', 'Space', inStudio(togglePlay)],
     ['Go to start', 'stepb', 'Home', inStudio(() => seekTo(0))],
     ['Go to end', 'stepf', 'End', inStudio(() => seekTo(P.dur))],
+    ['Go to the previous cut', 'stepb', '↑', inStudio(() => jumpEdit(-1))],
+    ['Go to the next cut', 'stepf', '↓', inStudio(() => jumpEdit(1))],
+    ['Nudge the selected clip one frame left', 'stepb', 'Alt+←', inStudio(() => nudgeSel(-1))],
+    ['Nudge the selected clip one frame right', 'stepf', 'Alt+→', inStudio(() => nudgeSel(1))],
     ['Fit the timeline to the edit', 'expand', '\\', inStudio(() => $('#tl-fit').click())],
     ['Show or hide safe areas', 'safe', "'", inStudio(() => toggleGuide('safe'))],
     ['Show or hide the thirds grid', 'grid', 'G', inStudio(() => toggleGuide('grid'))],
@@ -102,8 +106,8 @@ $('#cmdk-open').onclick = () => openPalette();
 // KEYBOARD SHORTCUTS SHEET
 const KEYS = [
   ['Anywhere', [['Ctrl K', 'Search actions or ask your agent'], ['Ctrl 1–4', 'Home, Studio, Activity, Connections'], ['Ctrl S', 'Save'], ['Ctrl Shift S', 'Save as'], ['Ctrl O', 'Open a project'], ['Ctrl I', 'Import media'], ['Ctrl E', 'Export'], ['Ctrl Z', 'Undo'], ['Ctrl Shift Z', 'Redo'], ['?', 'This sheet']]],
-  ['Playback', [['Space', 'Play or pause'], ['L', 'Play'], ['K', 'Pause'], ['J', 'Back one second'], ['← →', 'One frame'], ['Shift ← →', 'One second'], ['Home End', 'Start, end']]],
-  ['Editing', [['S', 'Split at playhead'], ['Del', 'Delete clip'], ['Shift Del', 'Ripple delete'], ['Ctrl D', 'Duplicate'], ['T', 'Add text'], ['M', 'Add marker'], ['Esc', 'Deselect']]],
+  ['Playback', [['Space', 'Play or pause'], ['L', 'Play (again: faster)'], ['K', 'Pause'], ['J', 'Play backwards'], ['K+J K+L', 'One frame back, forward'], ['← →', 'One frame'], ['Shift ← →', 'One second'], ['↑ ↓', 'Previous, next cut'], ['Home End', 'Start, end'], ['I O', 'Loop in, out'], ['Ctrl L', 'Loop on or off'], ['Ctrl Shift X', 'Clear the loop']]],
+  ['Editing', [['S', 'Split at playhead'], ['Del', 'Delete clip'], ['Shift Del', 'Ripple delete'], ['Ctrl D', 'Duplicate'], ['Alt ← →', 'Nudge clip one frame'], ['Alt Shift ← →', 'Nudge ten frames'], ['T', 'Add text'], ['M', 'Add marker'], ['Esc', 'Deselect'], ['Drag', 'Move, also onto another track']]],
   ['View', [['+ −', 'Zoom the timeline'], ['\\', 'Fit the edit'], ["'", 'Safe areas'], ['G', 'Thirds grid'], ['F', 'Full-screen viewer'], ['/', 'Talk to the agent']]],
 ];
 function showKeys() {

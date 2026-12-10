@@ -48,9 +48,16 @@ pub(super) fn tools(eff_kinds: &[&str]) -> Vec<Command> {
     Command { name: "set_corner_pin", description: "Perspective corner pin: pixel offsets of the 4 corners [[dx,dy] x4: top-left, top-right, bottom-right, bottom-left] from their normal positions. Pass null/empty to clear.", mutates: true,
         schema: obj(vec![("clip_id", s("clip")), ("corners", json!({"type":"array","items":{"type":"array","items":{"type":"number"}}}))], &["clip_id"]),
         run: |ss, a| { let cs = a.get("corners").and_then(|v| v.as_array()); let c = clip(&mut ss.project, a)?; match cs { Some(v) if v.len() == 4 => { let mut o = [[0.0; 2]; 4]; for (i, p) in v.iter().enumerate() { let p = p.as_array().ok_or("corner must be [dx,dy]")?; o[i] = [p.get(0).and_then(|x| x.as_f64()).unwrap_or(0.0), p.get(1).and_then(|x| x.as_f64()).unwrap_or(0.0)]; } c.corners = Some(o); } _ => c.corners = None } Ok(json!({"ok":true})) } },
-    Command { name: "move_clip", description: "Move a clip to a new timeline start time.", mutates: true,
-        schema: obj(vec![("clip_id", s("clip")), ("start", n("seconds"))], &["clip_id","start"]),
-        run: |ss, a| { let st = num_arg(a, "start")?; clip(&mut ss.project, a)?.start = st; Ok(json!({"ok":true})) } },
+    Command { name: "move_clip", description: "Move a clip to a new timeline start time, optionally onto another track (track_id). A clip that changes track keeps everything (effects, keyframes, masks, grade) except its transition_in, which belonged to its old neighbour.", mutates: true,
+        schema: obj(vec![("clip_id", s("clip")), ("start", n("seconds, >= 0")), ("track_id", s("optional destination track; default the clip's own track"))], &["clip_id","start"]),
+        run: |ss, a| { let st = num_arg(a, "start")?; if !st.is_finite() || !(0.0..=1.0e6).contains(&st) { return Err("start must be a finite time from 0 to 1e6 seconds".into()); }
+            let id = str_arg(a, "clip_id")?.to_string();
+            if let Some(t) = a.get("track_id").and_then(|v| v.as_str()) {
+                let dst = ss.project.tracks.iter().position(|x| x.id == t).ok_or_else(|| format!("no track '{t}'"))?;
+                let (ti, ci) = ss.project.tracks.iter().enumerate().find_map(|(ti, tr)| tr.clips.iter().position(|c| c.id == id).map(|ci| (ti, ci))).ok_or_else(|| format!("no clip '{id}'"))?;
+                if ti != dst { let mut c = ss.project.tracks[ti].clips.remove(ci); { let m = std::sync::Arc::make_mut(&mut c); m.start = st; m.transition_in = None; } ss.project.tracks[dst].clips.push(c); return Ok(json!({"ok":true,"track_id":t})); }
+            }
+            clip(&mut ss.project, a)?.start = st; Ok(json!({"ok":true})) } },
     Command { name: "trim_clip", description: "Set a clip's source in-point and/or duration.", mutates: true,
         schema: obj(vec![("clip_id", s("clip")), ("in_point", n("seconds")), ("duration", n("seconds"))], &["clip_id"]),
         run: |ss, a| { let ip = if a.get("in_point").map_or(false, |v| !v.is_null()) { Some(num_arg(a, "in_point")?) } else { None }; let du = if a.get("duration").map_or(false, |v| !v.is_null()) { Some(num_arg(a, "duration")?) } else { None }; if let Some(v) = ip { if !v.is_finite() || v < 0.0 { return Err("in_point must be a finite time >= 0".into()); } } if let Some(v) = du { if !v.is_finite() || v <= 0.0 || v > 1.0e6 { return Err("duration must be > 0 and at most 1e6 seconds".into()); } } let c = clip(&mut ss.project, a)?; if let Some(v) = ip { c.in_point = v; } if let Some(v) = du { c.duration = v; } Ok(json!({"in_point":c.in_point,"duration":c.duration})) } },

@@ -57,12 +57,11 @@ function placePlayhead() {
 }
 tlScroll.addEventListener('scroll', () => { $('#tl-heads').scrollTop = tlScroll.scrollTop; });
 function setZoom(z, anchorT) {
+  // keep the anchor (the playhead, or the time under the mouse) at the same place on screen
   const old = T.z; T.z = clamp(z, 6, 600); $('#tl-zoom').value = T.z;
-  const at = anchorT ?? V.t, sx = t2x(at) * (old ? 1 : 1);
-  const px = at * old - tlScroll.scrollLeft;
+  const at = anchorT ?? V.t, px = at * old - tlScroll.scrollLeft;
   renderTimeline();
   tlScroll.scrollLeft = at * T.z - px;
-  void sx;
 }
 $('#tl-zoom').oninput = e => setZoom(+e.target.value);
 $('#tl-zin').onclick = () => setZoom(T.z * 1.4); $('#tl-zout').onclick = () => setZoom(T.z / 1.4);
@@ -72,7 +71,7 @@ tlScroll.addEventListener('wheel', e => {
 }, { passive: false });
 // seek by ruler / empty lane
 function seekTo(t, render = true) {
-  V.t = clamp(t, 0, Math.max(P.dur || 0, V.dur || 0, 0)); $('#vw-scrub').value = V.t; vTime(); placePlayhead();
+  V.t = clamp(qf(t), 0, Math.max(P.dur || 0, V.dur || 0, 0)); $('#vw-scrub').value = V.t; vTime(); placePlayhead();
   if (render) { if (inDraft(V.t)) $('#vw-scrub').oninput(); else viewerSeek(); }
 }
 let seekTimer = 0;
@@ -142,47 +141,60 @@ $('#tl-tracks').addEventListener('pointerdown', e => {
   const pts = snapPoints(c.id);
   const isMedia = clipKind(c) === 'media';
   const srcDur = isMedia ? (P.proj.assets?.[assetOf(c)]?.duration ?? Infinity) : Infinity;
-  let moved = false, ns = start0, ne = end0;
+  let moved = false, ns = start0, ne = end0, dst = c._track;
+  const y0 = e.clientY, lane0 = el.parentElement.getBoundingClientRect().top;
   el.setPointerCapture(e.pointerId);
+  // the lane under the pointer while moving: a clip can be dragged onto another (unlocked) track
+  const laneAt = y => { for (const ln of $$('#tl-tracks .track')) { const r = ln.getBoundingClientRect(); if (y >= r.top && y < r.bottom) return ln; } return null; };
   const mv = ev => {
     const dt = (ev.clientX - x0) / T.z;
-    if (!moved && Math.abs(ev.clientX - x0) < 3) return;
+    if (!moved && Math.abs(ev.clientX - x0) < 3 && Math.abs(ev.clientY - y0) < 6) return;
     moved = true; el.classList.add('drag');
     if (mode === 'move') {
+      const ln = laneAt(ev.clientY), tr = ln && P.tracks.find(t => t.id === ln.dataset.track);
+      if (tr && !tr.locked) dst = tr.id;
+      const dl = $(`#tl-tracks .track[data-track="${CSS.escape(dst)}"]`);
+      $$('#tl-tracks .track.drop').forEach(x => x !== dl && x.classList.remove('drop'));
+      if (dst !== c._track) dl?.classList.add('drop');
+      el.style.transform = dl ? `translateY(${dl.getBoundingClientRect().top - lane0}px)` : '';
       let s = Math.max(0, start0 + dt);
       const a = snap(s, pts), b = snap(s + (end0 - start0), pts);
       if (a.hit != null && (b.hit == null || Math.abs(a.t - s) <= Math.abs(b.t - (s + end0 - start0)))) { s = a.t; showSnap(a.hit); }
       else if (b.hit != null) { s = b.t - (end0 - start0); showSnap(b.hit); } else showSnap(null);
-      ns = Math.max(0, s); ne = ns + (end0 - start0);
+      ns = qf(s); ne = ns + (end0 - start0);
     } else if (mode === 'r') {
       let en = Math.max(start0 + 1 / P.fps, end0 + dt);
       if (isMedia) en = Math.min(en, start0 + (srcDur - in0) / speed);
-      const a = snap(en, pts); en = a.t; showSnap(a.hit);
+      const a = snap(en, pts); en = a.hit != null ? a.t : qf(en); showSnap(a.hit);
+      if (isMedia) en = Math.min(en, start0 + (srcDur - in0) / speed); // never past the end of the source
       ns = start0; ne = Math.max(start0 + 1 / P.fps, en);
     } else {
       let st = Math.min(end0 - 1 / P.fps, start0 + dt);
       st = Math.max(st, isMedia ? start0 - in0 / speed : 0, 0);
-      const a = snap(st, pts); st = a.t; showSnap(a.hit);
-      ns = Math.min(st, end0 - 1 / P.fps); ne = end0;
+      const a = snap(st, pts); st = a.hit != null ? a.t : qf(st); showSnap(a.hit);
+      if (isMedia) st = Math.max(st, start0 - in0 / speed); // never before the start of the source
+      ns = Math.max(0, Math.min(st, end0 - 1 / P.fps)); ne = end0;
     }
     el.style.left = t2x(ns) + 'px'; el.style.width = Math.max(4, t2x(ne - ns)) + 'px';
     $('#tl-tc').textContent = mode === 'move' ? tcf(ns) : `${tcf(ns)} → ${tcf(ne)}`;
   };
   const up = async () => {
-    el.removeEventListener('pointermove', mv); el.removeEventListener('pointerup', up); el.classList.remove('drag'); showSnap(null);
+    el.removeEventListener('pointermove', mv); el.removeEventListener('pointerup', up); el.removeEventListener('pointercancel', up);
+    el.classList.remove('drag'); el.style.transform = ''; showSnap(null); $$('#tl-tracks .track.drop').forEach(x => x.classList.remove('drop'));
     if (!moved) return;
-    ns = r3(ns); ne = r3(ne);
-    if (mode === 'move' && Math.abs(ns - start0) > 1e-4) await call('timeline', 'move_clip', { clip_id: c.id, start: ns });
-    else if (mode === 'r') await call('timeline', 'trim_clip', { clip_id: c.id, duration: r3((ne - ns) * speed) });
+    ns = r6(ns); ne = r6(ne);
+    if (mode === 'move' && dst !== c._track) await call('timeline', 'move_clip', { clip_id: c.id, start: ns, track_id: dst });
+    else if (mode === 'move' && Math.abs(ns - start0) > 1e-4) await call('timeline', 'move_clip', { clip_id: c.id, start: ns });
+    else if (mode === 'r' && Math.abs(ne - end0) > 1e-4) await call('timeline', 'trim_clip', { clip_id: c.id, duration: r6((ne - ns) * speed) });
     else if (mode === 'l' && Math.abs(ns - start0) > 1e-4) {
       const d = ns - start0;
-      const args = { clip_id: c.id, duration: r3((ne - ns) * speed) };
-      if (isMedia) args.in_point = r3(Math.max(0, in0 + d * speed));
+      const args = { clip_id: c.id, duration: r6((ne - ns) * speed) };
+      if (isMedia) args.in_point = r6(Math.max(0, in0 + d * speed));
       if (await call('timeline', 'trim_clip', args) != null) await call('timeline', 'move_clip', { clip_id: c.id, start: ns });
     }
     loadProject();
   };
-  el.addEventListener('pointermove', mv); el.addEventListener('pointerup', up);
+  el.addEventListener('pointermove', mv); el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
 });
 $('#tl-tracks').addEventListener('dblclick', e => { const el = e.target.closest('.clip'); if (el) { const c = P.clips.get(el.dataset.clip); if (c) seekTo(c.start + 0.001); } });
 $('#tl-tracks').addEventListener('contextmenu', e => {
@@ -246,7 +258,7 @@ async function splitSel() {
   let c = S.sel && P.clips.get(S.sel);
   if (!c || !(c.start < V.t && clipEnd(c) > V.t)) c = clipAtPlayhead();
   if (!c || !(c.start < V.t - 1e-4 && clipEnd(c) > V.t + 1e-4)) return toast('Put the playhead over a clip to split it.');
-  await call('timeline', 'split_clip', { clip_id: c.id, at: r3(V.t) });
+  await call('timeline', 'split_clip', { clip_id: c.id, at: r6(V.t) });
 }
 async function delSel(ripple) {
   const c = S.sel && P.clips.get(S.sel); if (!c) return toast('Select a clip first.');
@@ -255,12 +267,12 @@ async function delSel(ripple) {
 }
 async function dupSel() {
   const c = S.sel && P.clips.get(S.sel); if (!c) return toast('Select a clip first.');
-  const r = await call('timeline', 'duplicate_clip', { clip_id: c.id, start: r3(clipEnd(c)) });
+  const r = await call('timeline', 'duplicate_clip', { clip_id: c.id, start: r6(clipEnd(c)) });
   if (r?.clip_id) S.sel = r.clip_id;
 }
 async function addText() {
   const top = displayTracks()[0];
-  const at = r3(V.t);
+  const at = r6(V.t);
   const free = top && !top.locked && !(top.clips || []).some(c => c.start < at + 3 && clipEnd(c) > at);
   let tid = free ? top.id : (await call('timeline', 'add_track', {}))?.track_id;
   if (!tid) return;
@@ -269,5 +281,31 @@ async function addText() {
 }
 $('#ed-split').onclick = splitSel; $('#ed-delete').onclick = () => delSel(false); $('#ed-dup').onclick = dupSel;
 $('#ed-text').onclick = addText; $('#ed-track').onclick = () => call('timeline', 'add_track', {});
-$('#ed-marker').onclick = () => call('timeline', 'add_marker', { time: r3(V.t), name: `Marker ${P.markers.length + 1}` });
+$('#ed-marker').onclick = () => call('timeline', 'add_marker', { time: r6(V.t), name: `Marker ${P.markers.length + 1}` });
 $('#ed-undo').onclick = () => call('project', 'undo', {}); $('#ed-redo').onclick = () => call('project', 'redo', {});
+
+// edit points: Up / Down jump the playhead to the previous / next cut on any track (and the start and end of the edit)
+function editPoints() {
+  const s = new Set([0, qf(P.dur || 0)]);
+  P.clips.forEach(c => { s.add(qf(c.start)); s.add(qf(clipEnd(c))); });
+  P.markers.forEach(m => s.add(qf(m.time)));
+  return [...s].sort((a, b) => a - b);
+}
+function jumpEdit(dir) {
+  const pts = editPoints(), eps = 0.5 / (P.fps || 30);
+  const t = dir > 0 ? pts.find(p => p > V.t + eps) : pts.findLast(p => p < V.t - eps);
+  if (t != null) { seekTo(t); revealPlayhead(); }
+}
+// keep the playhead on screen after a keyboard jump
+function revealPlayhead() {
+  const x = t2x(V.t), l = tlScroll.scrollLeft, w = tlScroll.clientWidth;
+  if (x < l + 20 || x > l + w - 20) tlScroll.scrollLeft = Math.max(0, x - w / 3);
+}
+// Alt + Left / Right nudges the selected clip by one frame (Shift: ten frames)
+async function nudgeSel(frames) {
+  const c = S.sel && P.clips.get(S.sel); if (!c) return toast('Select a clip first.');
+  if (P.tracks.find(t => t.id === c._track)?.locked) return toast('That track is locked.');
+  const ns = qf(c.start + frames / (P.fps || 30));
+  if (Math.abs(ns - c.start) < 1e-6) return;
+  await call('timeline', 'move_clip', { clip_id: c.id, start: ns });
+}
