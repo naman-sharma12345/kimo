@@ -59,10 +59,10 @@ fn export_captions_as(ss: &mut Session, a: &Value) -> Result<Value, String> {
 }
 
 pub fn commands() -> Vec<Command> { vec![
-    Command { name: "import_captions", description: "Import a caption file as caption text clips on a track: SubRip .srt, WebVTT .vtt, Scenarist .scc (CEA-608 pop-on, roll-up and paint-on), MacCaption .mcc (CEA-608/708), EBU .stl, TTML/IMSC1 .ttml, .dfxp and ASS/SSA. Format detected from the content and extension. Style args as import_srt.", mutates: true,
+    Command { name: "import_captions", description: "Import a caption file as text clips on a track. Supports SubRip .srt, WebVTT .vtt, Scenarist .scc (CEA-608 pop-on, roll-up and paint-on), MacCaption .mcc (CEA-608/708), EBU .stl, TTML/IMSC1 .ttml, .dfxp and ASS/SSA. Format detected from the content and extension. Style args as import_srt.", mutates: true,
         schema: obj(vec![("path", s("caption file")), ("format", json!({"type":"string","enum":["srt","vtt","scc","mcc","stl","ttml","dfxp","ass"]})), ("track_id", s("track for the captions (default: a new Captions track)")), ("size", n("text size px")), ("color", json!({"description":"text colour"})), ("font", s("font")), ("stroke_width", n("outline px")), ("y", n("vertical position"))], &["path"]),
         run: import_captions },
-    Command { name: "export_captions_as", description: "Write a caption track (the text clips of track_id, a caption group, or the only text track) as SubRip, WebVTT, Scenarist SCC (CEA-608, drop-frame timecode), MacCaption MCC (608/708), EBU STL, TTML/IMSC1, DFXP or ASS. Format from the extension unless given.", mutates: false,
+    Command { name: "export_captions_as", description: "Write a caption track (the text clips of track_id, a caption group, or the only text track) to a file. Supports SubRip, WebVTT, Scenarist SCC (CEA-608, drop-frame timecode), MacCaption MCC (608/708), EBU STL, TTML/IMSC1, DFXP or ASS. Format from the extension unless given.", mutates: false,
         schema: obj(vec![("path", s("output file")), ("format", json!({"type":"string","enum":["srt","vtt","scc","mcc","stl","ttml","dfxp","ass"]})), ("track_id", s("caption track")), ("caption_id", s("caption group")), ("drop_frame", json!({"type":"boolean","description":"SCC/MCC timecode (default: drop-frame)"})), ("overwrite", json!({"type":"boolean"}))], &["path"]),
         run: export_captions_as },
 ] }

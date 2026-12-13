@@ -73,6 +73,9 @@ const tcf = (s, fps = P.fps || 30) => { const f = Math.round(Math.max(0, s || 0)
 const clock = t => new Date(t).toLocaleTimeString([], { hour12: false });
 const base = p => String(p || '').split(/[\\/]/).pop();
 const r3 = v => Math.round(v * 1000) / 1000;
+const r6 = v => Math.round(v * 1e6) / 1e6; // times sent to the engine: enough digits that 29.97 / 23.976 frame boundaries survive
+// a time on the project's frame grid: the playhead, cuts and trims always land on a whole frame
+const qf = t => { const f = P.fps || 30; return r6(Math.round(Math.max(0, t) * f) / f); };
 const AUDIO_EXT = /\.(mp3|wav|aac|m4a|flac|ogg|opus|aiff?)$/i, IMAGE_EXT = /\.(png|jpe?g|webp|gif|bmp|tiff?|exr|svg)$/i;
 function confirmBox(title, body, yes = 'OK', no = 'Cancel') {
   return new Promise(res => {

@@ -1,4 +1,6 @@
 //! Premiere-style editing tools: ripple/roll/slip/slide, markers, track control, range ops.
+mod slices;
+pub(crate) use slices::cut;
 use crate::commands::Command;
 use crate::model::*;
 use serde_json::{json, Value};
@@ -56,54 +58,30 @@ fn shift_after(tr: &mut Track, t: f64, d: f64, skip: &str) { for c in tr.clips.i
 pub(crate) fn do_insert_gap(ss: &mut crate::commands::Session, track_id: &str, at: f64, duration: f64) -> Result<(), String> {
     if !at.is_finite() || at < 0.0 { return Err("at must be a finite time >= 0".into()); }
     if !duration.is_finite() || duration <= 0.0 || duration > 1.0e6 { return Err("duration must be > 0 and at most 1000000 seconds".into()); }
-    let nid = ss.project.gen_id("clip");
     let ti = ss.project.tracks.iter().position(|t| t.id == track_id).ok_or("no such track")?;
-    unlocked(&ss.project, ti)?;
-    let tr = &mut ss.project.tracks[ti];
-    if let Some(ci) = tr.clips.iter().position(|c| c.start < at - EPS && c.start + c.duration > at + EPS) {
-        let original = tr.clips[ci].id.clone();
-        let r = cut(tr.cm(ci), at, nid.clone());
-        tr.clips.push(std::sync::Arc::new(r));
-        ss.project.grade_scopes.copy_binding(&original, &nid);
-    }
+    unlocked(&ss.project,ti)?;
+    slices::razor(&mut ss.project,&[ti],at);
+    let tr=&mut ss.project.tracks[ti];
     shift_after(tr, at, duration, "");
     Ok(())
 }
 /// Shared core of `lift_range`, reused directly by `add_clip`'s mode:"overwrite" (same reasoning as `do_insert_gap`).
 pub(crate) fn do_lift_range(ss: &mut crate::commands::Session, track_id: &str, start: f64, end: f64, extract: bool) -> Result<(), String> {
     if end <= start { return Err("end must be > start".into()); }
-    let ids = [ss.project.gen_id("clip"), ss.project.gen_id("clip")];
-    let ti = ss.project.tracks.iter().position(|t| t.id == track_id).ok_or("no such track")?;
-    unlocked(&ss.project, ti)?;
-    let tr = &mut ss.project.tracks[ti];
-    let mut out: Vec<std::sync::Arc<Clip>> = vec![];
-    let mut k = 0;
-    for mut c in tr.clips.drain(..) {
-        let ce = c.start + c.duration;
-        if ce <= start + EPS || c.start >= end - EPS { out.push(c); continue; }
-        if c.start < start - EPS && ce > end + EPS {
-            let mut r = cut(std::sync::Arc::make_mut(&mut c), end, ids[k].clone()); k += 1;
-            std::sync::Arc::make_mut(&mut c).duration = start - c.start; r.transition_in = None;
-            out.push(c); out.push(std::sync::Arc::new(r));
-        } else if c.start < start - EPS {
-            std::sync::Arc::make_mut(&mut c).duration = start - c.start; out.push(c);
-        } else if ce > end + EPS {
-            let r = cut(std::sync::Arc::make_mut(&mut c), end, ids[k].clone()); k += 1; out.push(std::sync::Arc::new(r));
-        }
-    }
-    tr.clips = out;
-    if extract { for c in tr.clips.iter_mut() { if c.start >= end - EPS { std::sync::Arc::make_mut(c).start -= end - start; } } }
+    let ti=ss.project.tracks.iter().position(|tr|tr.id==track_id).ok_or("no such track")?;
+    unlocked(&ss.project,ti)?;
+    slices::lift(&mut ss.project,&[ti],start,end,extract);
     Ok(())
 }
 fn new_marker_id(p: &mut Project) -> String { p.gen_id("marker") }
 
-/// Split `c` at timeline time `at`; returns right half.
-fn cut(c: &mut Clip, at: f64, id: String) -> Clip {
-    let mut r = c.clone(); r.id = id; r.start = at; r.duration = c.start + c.duration - at; r.in_point = c.in_point + c.source_time(at - c.start); r.transition_in = None; r.audio.lead = 0.0; if let Some(m) = r.time_remap.as_mut() { m.offset += at - c.start; r.in_point = c.in_point; } crate::keyframe::shift_clip_clock(&mut r, at - c.start);
-    c.duration = at - c.start; c.audio.tail = 0.0; r
-}
-
 pub fn commands() -> Vec<Command> { vec![
+    Command { name: "extract_frames", description: "Ripple-remove one or more half-open frame ranges on synchronized tracks. Overlaps merge in original timeline coordinates. One undo.", mutates:true,
+        schema: obj(vec![
+            ("ranges", json!({"type":"array","minItems":1,"maxItems":4096,"items":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":0}},"description":"[first frame, end exclusive] pairs at project fps"})),
+            ("track_ids", json!({"type":"array","items":{"type":"string"},"description":"Defaults to all unlocked tracks"})),
+            ("move_markers", json!({"type":"boolean","description":"Ripple markers too. Defaults to true when all tracks are selected."}))], &["ranges"]),
+        run:slices::extract_frames },
     Command { name: "ripple_delete", description: "Delete a clip and close the gap: later clips on the same track shift left (Premiere ripple delete).", mutates: true,
         schema: obj(vec![("clip_id", s("clip"))], &["clip_id"]),
         run: |ss, a| { let id = sa(a, "clip_id")?; let (ti, ci) = loc(&ss.project, id)?; unlocked(&ss.project, ti)?;
@@ -113,14 +91,14 @@ pub fn commands() -> Vec<Command> { vec![
         run: |ss, a| { let id = sa(a, "clip_id")?; let fps = ss.project.fps; let d = delta_arg(a, "delta", fps)?; let (ti, ci) = loc(&ss.project, id)?; unlocked(&ss.project, ti)?;
             let c = ss.project.tracks[ti].cm(ci); let old_end = c.start + c.duration;
             if c.duration + d < 0.04 { return Err("clip would be shorter than 1 frame".into()); }
-            match sa(a, "edge")? { "tail" => { c.duration += d; } "head" => { c.in_point = (c.in_point - d * c.speed).max(0.0); c.duration += d; } o => return Err(format!("bad edge {o}")) }
+            match sa(a, "edge")? { "tail" => { c.duration += d; } "head" => { slices::head(c,-d); c.duration += d; } o => return Err(format!("bad edge {o}")) }
             shift_after(&mut ss.project.tracks[ti], old_end, d, id); Ok(json!({"duration": ss.project.tracks[ti].clips[ci].duration})) } },
     Command { name: "roll_edit", description: "Rolling edit: move the cut between two adjacent clips by `delta` seconds; total length is unchanged.", mutates: true,
         schema: obj(vec![("left_clip_id", s("clip before the cut")), ("right_clip_id", s("clip after the cut")), ("delta", delta_schema("seconds, + moves cut later"))], &["left_clip_id","right_clip_id","delta"]),
         run: |ss, a| { let fps = ss.project.fps; let d = delta_arg(a, "delta", fps)?; let (t1, i1) = loc(&ss.project, sa(a, "left_clip_id")?)?; let (t2, i2) = loc(&ss.project, sa(a, "right_clip_id")?)?; if t1 != t2 { return Err("clips must be on the same track".into()); } unlocked(&ss.project, t1)?;
             let tr = &mut ss.project.tracks[t1]; if (tr.clips[i1].start + tr.clips[i1].duration - tr.clips[i2].start).abs() > 0.02 { return Err("clips are not adjacent".into()); }
             if tr.clips[i1].duration + d < 0.04 || tr.clips[i2].duration - d < 0.04 { return Err("roll too large".into()); }
-            tr.cm(i1).duration += d; let r = tr.cm(i2); r.start += d; r.duration -= d; r.in_point = (r.in_point + d * r.speed).max(0.0); crate::keyframe::shift_clip_clock(r, d); Ok(json!({"ok":true})) } },
+            tr.cm(i1).duration += d; let r = tr.cm(i2); r.start += d; r.duration -= d; slices::head(r,d); Ok(json!({"ok":true})) } },
     Command { name: "slip_clip", description: "Slip: shift which part of the source shows inside the clip (in-point += delta) without moving or resizing it.", mutates: true,
         schema: obj(vec![("clip_id", s("clip")), ("delta", delta_schema("source seconds"))], &["clip_id","delta"]),
         run: |ss, a| { let fps = ss.project.fps; let d = delta_arg(a, "delta", fps)?; let (ti, ci) = loc(&ss.project, sa(a, "clip_id")?)?; unlocked(&ss.project, ti)?; let c = ss.project.tracks[ti].cm(ci); c.in_point = (c.in_point + d).max(0.0); Ok(json!({"in_point":c.in_point})) } },
@@ -154,7 +132,7 @@ pub fn commands() -> Vec<Command> { vec![
             let tr = &mut ss.project.tracks[ti]; let (st, en) = (tr.clips[ci].start, tr.clips[ci].start + tr.clips[ci].duration);
             let prev = tr.clips.iter().position(|c| (c.start + c.duration - st).abs() < 0.02 && c.id != tr.clips[ci].id); let next = tr.clips.iter().position(|c| (c.start - en).abs() < 0.02 && c.id != tr.clips[ci].id);
             if let Some(p) = prev { if tr.clips[p].duration + d < 0.04 { return Err("previous clip too short".into()); } tr.cm(p).duration += d; }
-            if let Some(x) = next { if tr.clips[x].duration - d < 0.04 { return Err("next clip too short".into()); } let r = tr.cm(x); r.start += d; r.duration -= d; r.in_point = (r.in_point + d * r.speed).max(0.0); crate::keyframe::shift_clip_clock(r, d); }
+            if let Some(x) = next { if tr.clips[x].duration - d < 0.04 { return Err("next clip too short".into()); } let r = tr.cm(x); r.start += d; r.duration -= d; slices::head(r,d); }
             tr.cm(ci).start += d; Ok(json!({"ok":true})) } },
     Command { name: "insert_gap", description: "Insert empty time on a track at `at`: clips starting at/after it shift later by `duration` (a clip spanning `at` is split).", mutates: true,
         schema: obj(vec![("track_id", s("track")), ("at", n("seconds")), ("duration", n("seconds"))], &["track_id","at","duration"]),
@@ -213,9 +191,8 @@ pub fn commands() -> Vec<Command> { vec![
         run: |ss, a| { let tid = sa(a, "track_id")?; let l = ss.project.tracks.len(); ss.project.tracks.retain(|t| t.id != tid); if l == ss.project.tracks.len() { Err("no such track".into()) } else { Ok(json!({"ok":true})) } } },
     Command { name: "split_all_at", description: "Razor: split every unlocked clip crossing `at` on all tracks (Premiere 'razor all').", mutates: true,
         schema: obj(vec![("at", n("seconds"))], &["at"]),
-        run: |ss, a| { let at = na(a, "at")?; let mut cnt = 0; let mut tracks = std::mem::take(&mut ss.project.tracks);
-            for tr in tracks.iter_mut() { if tr.locked { continue; } if let Some(ci) = tr.clips.iter().position(|c| c.start < at - EPS && c.start + c.duration > at + EPS) { let id = ss.project.gen_id("clip"); let original=tr.clips[ci].id.clone();let r = cut(tr.cm(ci), at, id.clone()); tr.clips.push(std::sync::Arc::new(r)); ss.project.grade_scopes.copy_binding(&original,&id);cnt += 1; } }
-            ss.project.tracks = tracks; Ok(json!({"split": cnt})) } },
+        run: |ss, a| { let at = na(a, "at")?; let tracks: Vec<_> = (0..ss.project.tracks.len()).filter(|&i|!ss.project.tracks[i].locked).collect();
+            let cnt = slices::razor(&mut ss.project,&tracks,at); Ok(json!({"split": cnt})) } },
     Command { name: "remove_silence_cuts", description: "Given [start,end] ranges (e.g. from silence detection), ripple-extract them from a track.", mutates: true,
         schema: obj(vec![("track_id", s("track")), ("ranges", json!({"type":"array","items":{"type":"array","items":{"type":"number"}}}))], &["track_id","ranges"]),
         run: |ss, a| { let tid = sa(a, "track_id")?.to_string(); let mut r: Vec<(f64, f64)> = a.get("ranges").and_then(|v| v.as_array()).ok_or("ranges")?.iter().filter_map(|p| { let p = p.as_array()?; Some((p.get(0)?.as_f64()?, p.get(1)?.as_f64()?)) }).collect();

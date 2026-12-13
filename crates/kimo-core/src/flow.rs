@@ -157,6 +157,21 @@ pub fn mix_linear(a: &[f32], b: &[f32], w: f64, srgb: bool, o: &mut [f32]) {
 pub fn flow_interpolate(a: &Frame, b: &Frame, w: f32, srgb: bool, quality: usize) -> Frame {
     let v10 = crate::quality::v10(); let (fu, fv, fw, fh) = flow(a, b, quality); let (gu, gv, _, _) = flow(b, a, quality); let (wd, h) = (a.w, a.h); let (sx, sy) = (fw as f32 / wd as f32, fh as f32 / h as f32); let mut o = Frame::new(wd, h);
     let samp = |d: &[f32], px: f32, py: f32, out: &mut [f32]| { let (px, py) = (px.clamp(0.0, wd as f32 - 1.0), py.clamp(0.0, h as f32 - 1.0)); let (x0, y0) = (px as usize, py as usize); let (x1, y1) = ((x0 + 1).min(wd - 1), (y0 + 1).min(h - 1)); let (ax, ay) = (px - x0 as f32, py - y0 as f32);
+        if v10 {
+            // Interpolate associated light. Colour hidden behind a zero-alpha
+            // texel must never contaminate edges on a retimed overlay.
+            let weights = [(x0,y0,(1.-ax)*(1.-ay)),(x1,y0,ax*(1.-ay)),(x0,y1,(1.-ax)*ay),(x1,y1,ax*ay)];
+            for (x,y,k) in weights {
+                let i = (y*wd+x)*4;
+                let a = d[i+3]*k;
+                for j in 0..3 { out[j] += crate::render::composite::decode(d[i+j], srgb)*a; }
+                out[3] += a;
+            }
+            if out[3] > 0. {
+                for j in 0..3 { out[j] = crate::render::composite::encode(out[j]/out[3], srgb); }
+            }
+            return;
+        }
         for j in 0..4 { let (p, q, r, s) = (d[(y0 * wd + x0) * 4 + j], d[(y0 * wd + x1) * 4 + j], d[(y1 * wd + x0) * 4 + j], d[(y1 * wd + x1) * 4 + j]); out[j] = p + (q - p) * ax + (r - p) * ay + (p - q - r + s) * ax * ay; } };
     let (ad, bd) = (&a.d[..], &b.d[..]); crate::par::rows_mut(&mut o.d, wd * 4, |y, orow| { for x in 0..wd { let (fx, fy) = (((x as f32 + 0.5) * sx - 0.5).max(0.0), ((y as f32 + 0.5) * sy - 0.5).max(0.0));
         let (f1, f2) = (bil(&fu, fw, fh, fx, fy) / sx, bil(&fv, fw, fh, fx, fy) / sy); let (g1, g2) = (bil(&gu, fw, fh, fx, fy) / sx, bil(&gv, fw, fh, fx, fy) / sy);
@@ -165,8 +180,16 @@ pub fn flow_interpolate(a: &Frame, b: &Frame, w: f32, srgb: bool, quality: usize
             // forward-backward consistency at this pixel: the backward flow where the forward flow lands should bring it back
             let (hx, hy) = (bil(&fu, fw, fh, fx, fy), bil(&fv, fw, fh, fx, fy)); let (bx, by) = (bil(&gu, fw, fh, fx + hx, fy + hy), bil(&gv, fw, fh, fx + hx, fy + hy));
             let e = ((hx + bx) / sx).hypot((hy + by) / sy); let conf = (-(e * e) / 2.0).exp();
-            if conf < 0.999 { let (mut wa, mut wb) = ([0f32; 4], [0f32; 4]); mix_linear(&pa, &pb, w as f64, srgb, &mut wa); let xi = (y * wd + x) * 4; mix_linear(&ad[xi..xi + 4], &bd[xi..xi + 4], w as f64, srgb, &mut wb);
-                for j in 0..4 { orow[x * 4 + j] = wa[j] * conf + wb[j] * (1.0 - conf); } continue; }
+            let xi = (y * wd + x) * 4;
+            crate::render::composite::mix(&mut pb, &pa, w, srgb);
+            if conf < 0.999 {
+                let mut fallback = [0.;4];
+                fallback.copy_from_slice(&bd[xi..xi+4]);
+                crate::render::composite::mix(&mut fallback, &ad[xi..xi+4], w, srgb);
+                crate::render::composite::mix(&mut pb, &fallback, conf, srgb);
+            }
+            orow[x*4..x*4+4].copy_from_slice(&pb);
+            continue;
         }
         mix_linear(&pa, &pb, w as f64, srgb, &mut orow[x * 4..x * 4 + 4]); } });
     o

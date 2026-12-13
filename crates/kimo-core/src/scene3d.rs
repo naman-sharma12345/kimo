@@ -19,13 +19,27 @@ pub struct Obj {
     /// kind "mesh": raw triangles in object space, 9 numbers each (three xyz corners, counter-clockwise seen from the
     /// side the face looks to). Normals are per face (flat shading), so extruded text keeps crisp edges.
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub tris: Vec<[f64; 9]>,
+    /// Shadow catcher (studio look): the surface itself is invisible and only the shadows that fall on it are drawn, as
+    /// see-through black, so 3D objects cast shadows onto the footage or background underneath the layer.
+    #[serde(default, skip_serializing_if = "is_false")] pub catcher: bool,
 }
+fn is_false(b: &bool) -> bool { !*b } fn is_zero(v: &f64) -> bool { *v == 0.0 } fn is_empty(s: &String) -> bool { s.is_empty() }
 fn dlk() -> String { "directional".into() } fn dli() -> f64 { 1.0 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Light { #[serde(default = "dlk")] pub kind: String, #[serde(default = "d3")] pub dir: [f64; 3], #[serde(default = "d3")] pub pos: [f64; 3], #[serde(default = "d1")] pub color: [f64; 3], #[serde(default = "dli")] pub intensity: f64 }
 fn dam() -> [f64; 3] { [0.08, 0.09, 0.11] }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Scene3D { #[serde(default)] pub objects: Vec<Obj>, #[serde(default)] pub lights: Vec<Light>, #[serde(default = "dam")] pub ambient: [f64; 3], #[serde(default)] pub dof: f64, #[serde(default)] pub focus: f64, #[serde(default)] pub ssaa: u32, #[serde(default)] pub shadows: bool, #[serde(default)] pub ao: f64, #[serde(default)] pub env: f64, #[serde(default)] pub shutter_deg: f64, #[serde(default)] pub blur_samples: u32 }
+pub struct Scene3D { #[serde(default)] pub objects: Vec<Obj>, #[serde(default)] pub lights: Vec<Light>, #[serde(default = "dam")] pub ambient: [f64; 3], #[serde(default)] pub dof: f64, #[serde(default)] pub focus: f64, #[serde(default)] pub ssaa: u32, #[serde(default)] pub shadows: bool, #[serde(default)] pub ao: f64, #[serde(default)] pub env: f64, #[serde(default)] pub shutter_deg: f64, #[serde(default)] pub blur_samples: u32,
+    /// "" (basic, the look before studio; what saved projects keep) or "studio": linear-light physically based shading (GGX), a
+    /// soft studio environment for reflections and fill, filmic tone mapping, near-plane clipping and soft shadows. add_scene3d
+    /// picks "studio" for new scenes.
+    #[serde(default, skip_serializing_if = "is_empty")] pub look: String,
+    /// studio look: "neutral" (default; keeps brand colours true), "aces" (filmic, more contrast) or "none".
+    #[serde(default, skip_serializing_if = "is_empty")] pub tonemap: String,
+    /// studio look: exposure in stops (+1 = twice as bright), default 0.
+    #[serde(default, skip_serializing_if = "is_zero")] pub exposure: f64,
+    /// studio look: width of a shadow's soft edge in scene pixels (default 0 = 2% of the size of the objects casting shadows).
+    #[serde(default, skip_serializing_if = "is_zero")] pub shadow_soft: f64 }
 
 type V3 = [f64; 3];
 struct Tri { p: [V3; 3], n: [V3; 3] }
@@ -101,6 +115,210 @@ impl Shadow {
 fn env_col(r: V3, lights: &[(V3, V3, f64, bool)]) -> V3 { let up = (-r[1]).clamp(-1.0, 1.0) * 0.5 + 0.5; let mut c = [0.02 + 0.10 * up, 0.03 + 0.14 * up, 0.05 + 0.2 * up];
     for (lp, lc, li, point) in lights { if *point { continue; } let d = dotv(r, *lp).max(0.0).powi(24) * li * 2.5; for k in 0..3 { c[k] += lc[k] * d; } } c }
 
+/// Check and normalise an add_scene3d `config` before it is parsed, so a mistake names its field instead of surfacing
+/// as a bare serde message ("invalid type: sequence, expected f64"). Also: hex colours ("#ff5c28") and a single number
+/// for size/scale are accepted, common three.js names (roughness, metalness, position, rotation, type) are mapped, and a
+/// new scene gets the studio look with its defaults (environment light, soft shadows, light AO, a key light when no
+/// `lights` are given). Unknown keys are dropped with a warning. Returns (config, warnings).
+pub fn prepare_config(cfg: serde_json::Value) -> Result<(serde_json::Value, Vec<String>), String> {
+    use serde_json::{json, Map, Value};
+    let mut warn: Vec<String> = vec![];
+    let mut top = match cfg { Value::Object(m) => m, Value::Null => Map::new(), o => return Err(format!("config must be an object, got {o}")) };
+    const TOP: &[(&str, &str)] = &[("objects", "list"), ("lights", "list"), ("ambient", "rgb"), ("dof", "num"), ("focus", "num"), ("ssaa", "num"), ("shadows", "bool"), ("ao", "num"), ("env", "num"),
+        ("shutter_deg", "num"), ("blur_samples", "num"), ("look", "str"), ("tonemap", "str"), ("exposure", "num"), ("shadow_soft", "num")];
+    const OBJ: &[(&str, &str)] = &[("kind", "str"), ("size", "vec3"), ("round", "num"), ("pos", "vec3"), ("rot", "vec3"), ("scale", "vec3"), ("parent", "num"), ("keys", "list"), ("color", "rgb"),
+        ("rough", "num"), ("metal", "num"), ("emissive", "rgb"), ("opacity", "num"), ("flat", "bool"), ("tris", "list"), ("catcher", "bool")];
+    const LIGHT: &[(&str, &str)] = &[("kind", "str"), ("dir", "vec3"), ("pos", "vec3"), ("color", "rgb"), ("intensity", "num")];
+    const KEY: &[(&str, &str)] = &[("t", "num"), ("pos", "vec3"), ("rot", "vec3"), ("scale", "vec3")];
+    const ALIAS: &[(&str, &str)] = &[("roughness", "rough"), ("metalness", "metal"), ("metallic", "metal"), ("position", "pos"), ("rotation", "rot"), ("type", "kind"), ("colour", "color"),
+        ("direction", "dir"), ("emission", "emissive"), ("time", "t"), ("keyframes", "keys"), ("tone_mapping", "tonemap"), ("supersample", "ssaa")];
+    fn check(m: &mut Map<String, Value>, spec: &[(&str, &str)], at: &str, warn: &mut Vec<String>) -> Result<(), String> {
+        for (from, to) in ALIAS { if !m.contains_key(*to) && spec.iter().any(|(k, _)| k == to) { if let Some(v) = m.remove(*from) { warn.push(format!("{at}{from}: read as `{to}`")); m.insert(to.to_string(), v); } } }
+        let names: Vec<&str> = spec.iter().map(|(k, _)| *k).collect();
+        for k in m.keys().cloned().collect::<Vec<_>>() { if !names.contains(&k.as_str()) { m.remove(&k); warn.push(format!("{at}{k}: not a field here, ignored (fields: {})", names.join(", "))); } }
+        for (k, ty) in spec { let Some(v) = m.get_mut(*k) else { continue }; let path = format!("{at}{k}");
+            let num3 = |v: &Value| v.as_array().map_or(false, |a| a.len() == 3 && a.iter().all(|x| x.is_number()));
+            match *ty {
+                "num" => if !v.is_number() { return Err(format!("{path} must be a number, got {v}")); },
+                "bool" => if !v.is_boolean() { return Err(format!("{path} must be true or false, got {v}")); },
+                "str" => if !v.is_string() { return Err(format!("{path} must be a string, got {v}")); },
+                "list" => if !v.is_array() { return Err(format!("{path} must be a list, got {v}")); },
+                "vec3" => { if let Some(x) = v.as_f64() { *v = json!([x, x, x]); } else if !num3(&*v) { return Err(format!("{path} must be [x, y, z] in pixels (or one number for all three), got {v}")); } }
+                _ /* rgb */ => { let fixed: Option<Value> = if let Some(s) = v.as_str() { match crate::commands::hex_rgba(s) { Some(c) => Some(json!([c[0], c[1], c[2]])), None => return Err(format!("{path}: '{s}' is not a colour; use \"#rrggbb\" or [r, g, b] from 0 to 1")) } }
+                    else if let Some(a) = v.as_array().filter(|a| a.len() == 4 && a.iter().all(|x| x.is_number())) { Some(json!([a[0].clone(), a[1].clone(), a[2].clone()])) }
+                    else if !num3(&*v) { return Err(format!("{path} must be \"#rrggbb\" or [r, g, b] from 0 to 1, got {v}")); } else { None };
+                    if let Some(nv) = fixed { *v = nv; } }
+            } }
+        Ok(())
+    }
+    check(&mut top, TOP, "", &mut warn)?;
+    if let Some(Value::Array(objs)) = top.get_mut("objects") { for (i, o) in objs.iter_mut().enumerate() { let at = format!("objects[{i}].");
+        let Value::Object(m) = o else { return Err(format!("objects[{i}] must be an object")) }; check(m, OBJ, &at, &mut warn)?;
+        if let Some(k) = m.get("kind").and_then(|v| v.as_str()) { const KINDS: &[&str] = &["box", "rbox", "cylinder", "capsule", "sphere", "plane", "null", "mesh"]; if !KINDS.contains(&k) { return Err(format!("{at}kind '{k}' is not one of {}", KINDS.join(", "))); } }
+        if let Some(Value::Array(ks)) = m.get_mut("keys") { for (j, k) in ks.iter_mut().enumerate() { let Value::Object(km) = k else { return Err(format!("{at}keys[{j}] must be an object")) }; check(km, KEY, &format!("{at}keys[{j}]."), &mut warn)?; if !km.contains_key("t") { return Err(format!("{at}keys[{j}] needs t (seconds from the clip's start)")); } } } } }
+    if let Some(Value::Array(ls)) = top.get_mut("lights") { for (i, l) in ls.iter_mut().enumerate() { let at = format!("lights[{i}].");
+        let Value::Object(m) = l else { return Err(format!("lights[{i}] must be an object")) }; check(m, LIGHT, &at, &mut warn)?;
+        if let Some(k) = m.get("kind").and_then(|v| v.as_str()) { if k != "directional" && k != "point" { return Err(format!("{at}kind '{k}' must be directional or point")); } } } }
+    if let Some(t) = top.get("tonemap").and_then(|v| v.as_str()) { if !["neutral", "aces", "none"].contains(&t) { return Err(format!("tonemap '{t}' must be neutral, aces or none")); } }
+    match top.get("look").and_then(|v| v.as_str()) { None => { top.insert("look".into(), json!("studio")); } Some("studio") | Some("basic") | Some("") => {} Some(o) => return Err(format!("look '{o}' must be studio or basic")) }
+    if top.get("look").and_then(|v| v.as_str()) == Some("studio") {
+        for (k, v) in [("env", json!(1.0)), ("shadows", json!(true)), ("ao", json!(0.4)), ("ambient", json!([0.0, 0.0, 0.0])), ("tonemap", json!("neutral"))] { top.entry(k).or_insert(v); }
+        top.entry("lights").or_insert(json!([{"kind": "directional", "dir": [0.45, 0.8, 0.55], "color": [1.0, 0.97, 0.92], "intensity": 1.6}]));
+    }
+    Ok((Value::Object(top), warn))
+}
+
+/// Problems a person would see at once but an agent cannot: every object drawn too small to see or outside the frame at
+/// the clip's first frame (usually three.js-style sizes like 1.5 in a scene whose units are pixels).
+pub fn framing_warnings(sc: &Scene3D, cam: &Camera, w: usize, h: usize) -> Vec<String> {
+    let cv = CamView::new(w, h, cam); let (mut any, mut seen, mut tiny) = (false, false, true);
+    for (i, o) in sc.objects.iter().enumerate() { if o.kind == "null" || o.catcher { continue; } any = true; let (_, wp, ws) = world(&sc.objects, i, 0.0, 0);
+        let ext = o.size.iter().zip(ws.iter()).map(|(s, k)| (s * k).abs()).fold(0.0, f64::max) * if o.kind == "sphere" { 2.0 } else { 1.0 };
+        let Some((x, y, z)) = cv.project(wp) else { continue }; let r = 0.5 * ext * cv.focal() / z; if r >= 2.0 { tiny = false; }
+        if r >= 2.0 && x + r > 0.0 && x - r < w as f64 && y + r > 0.0 && y - r < h as f64 { seen = true; } }
+    if !any || seen { return vec![]; }
+    if tiny { vec![format!("nothing is visible: every object draws smaller than 2 px. Scene units are pixels at depth 0 (a {w}x{h} frame spans {w} units across), so a size of 1 is one pixel; try sizes of 100-600.")] }
+    else { vec!["nothing is visible at the clip's first frame: every object is outside the frame. Positions are pixels from the frame centre (+x right, +y down, +z away from the camera).".into()] }
+}
+
+/// Nearest view depth a triangle may reach. `CamView::project` refuses points nearer than 1.
+const NEAR: f64 = 2.0;
+/// Clip world-space triangles to the camera's near plane, so a floor or wall that reaches behind the camera is cut at the
+/// plane instead of vanishing whole (a triangle with any corner behind the camera used to be dropped, which is why a big
+/// ground plane disappeared). Triangles fully in front come back unchanged and in order.
+fn clip_near(tris: Vec<Tri>, cv: &CamView) -> Vec<Tri> {
+    let mut out = Vec::with_capacity(tris.len());
+    for t in tris {
+        let z = [cv.view_z(t.p[0]), cv.view_z(t.p[1]), cv.view_z(t.p[2])]; let inside = z.iter().filter(|&&v| v >= NEAR).count();
+        if inside == 3 { out.push(t); continue; } if inside == 0 { continue; }
+        // Sutherland-Hodgman against the one plane: keep the corners in front, add the points where edges cross it
+        let mut poly: Vec<(V3, V3)> = Vec::with_capacity(4);
+        for i in 0..3 { let j = (i + 1) % 3; let (ai, bi) = (z[i] >= NEAR, z[j] >= NEAR); if ai { poly.push((t.p[i], t.n[i])); }
+            if ai != bi { let u = (NEAR - z[i]) / (z[j] - z[i]); let l = |a: V3, b: V3| [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u]; poly.push((l(t.p[i], t.p[j]), norm(l(t.n[i], t.n[j])))); } }
+        for k in 1..poly.len().saturating_sub(1) { out.push(Tri { p: [poly[0].0, poly[k].0, poly[k + 1].0], n: [poly[0].1, poly[k].1, poly[k + 1].1] }); }
+    }
+    out
+}
+
+impl Shadow {
+    /// Soft shadow lookup (studio look): normal offset and slope-scaled bias sized to the map's texels, so curved, finely
+    /// tessellated surfaces do not shadow themselves in a triangle pattern (acne), and a 16-tap Poisson filter for a soft
+    /// penumbra `soft_px` scene pixels wide (0 = 2% of the shadow casters' size). 1 = lit, 0 = in shadow.
+    fn lit_soft(&self, p: V3, n: V3, ndl: f64, soft_px: f64) -> f64 {
+        let texel = (1.0 / self.su.max(1e-9)).max(1.0 / self.sv.max(1e-9)); let span = texel * (self.n as f64 - 1.0);
+        let soft = ((if soft_px > 0.0 { soft_px } else { 0.02 * span }) / texel).clamp(0.5, 24.0); let q = [p[0] + n[0] * texel * 1.5, p[1] + n[1] * texel * 1.5, p[2] + n[2] * texel * 1.5];
+        let tan = ((1.0 - ndl * ndl).max(0.0).sqrt() / ndl.max(1e-3)).min(8.0); let bias = texel * (1.0 + 1.5 * tan);
+        let (fx, fy) = ((dotv(q, self.u) - self.u0) * self.su, (dotv(q, self.v) - self.v0) * self.sv); let z = dotv(q, self.l); let mut s = 0.0;
+        for i in 0..16 { let a = i as f64 * 2.399963; let r = ((i as f64 + 0.5) / 16.0).sqrt() * soft; let (x, y) = ((fx + a.cos() * r).floor() as i64, (fy + a.sin() * r).floor() as i64);
+            if x < 0 || y < 0 || x >= self.n as i64 || y >= self.n as i64 { s += 1.0; continue; } let m = self.d[y as usize * self.n + x as usize] as f64; if z >= m - bias { s += 1.0; } }
+        s / 16.0
+    }
+}
+
+fn s2l(c: f64) -> f64 { let c = c.max(0.0); if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) } }
+fn l2s(c: f32) -> f32 { let c = c.max(0.0); if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 } }
+fn lin3(c: V3) -> V3 { [s2l(c[0]), s2l(c[1]), s2l(c[2])] }
+/// The shoulder of Khronos PBR Neutral tone mapping: colours below 0.76 pass through untouched (a brand orange stays that
+/// orange) and only highlights roll off, desaturating towards white like a real sensor. Its toe, which takes ~0.04 off every
+/// colour to cancel a dielectric's specular, is left out: it darkened deep brand colours by a visible step.
+fn neutral(c: V3) -> V3 {
+    let (start, desat) = (0.8 - 0.04, 0.15);
+    let mut c = c.map(|v| v.max(0.0)); let peak = c[0].max(c[1]).max(c[2]); if peak < start { return c.map(|v| v.max(0.0)); }
+    let d = 1.0 - start; let np = 1.0 - d * d / (peak + d - start); for v in c.iter_mut() { *v *= np / peak; } let g = 1.0 - 1.0 / (desat * (peak - np) + 1.0);
+    c.map(|v| (v * (1.0 - g) + np * g).clamp(0.0, 1.0))
+}
+fn tonemap(mode: &str, c: V3) -> V3 {
+    match mode { "none" => c.map(|v| v.clamp(0.0, 1.0)),
+        "aces" => c.map(|x| { let x = x.max(0.0); ((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)).clamp(0.0, 1.0) }), // Narkowicz ACES fit
+        _ => neutral(c) }
+}
+/// The studio environment (linear radiance by world direction; +y is down, the camera looks along +z): a soft grey room
+/// that is lighter above and dark below, with four soft boxes -- a big key up-left in front, a strip on the right, a top
+/// panel and a rim behind the subject. (direction to the box, angular radius in radians, radiance)
+const BOXES: [([f64; 3], f64, [f64; 3]); 4] = [
+    ([-0.5547, -0.6556, -0.5121], 0.30, [4.0, 3.9, 3.7]), ([0.9877, -0.1482, 0.0494], 0.16, [3.0, 3.0, 3.1]),
+    ([0.0, -0.9889, 0.1483], 0.42, [2.2, 2.2, 2.3]), ([-0.3089, -0.3089, 0.8994], 0.22, [2.5, 2.6, 2.8])];
+fn grad(d: V3) -> V3 {
+    let (top, hor, low) = ([0.20, 0.21, 0.23], [0.11, 0.11, 0.12], [0.035, 0.033, 0.032]); let u = -d[1];
+    let (a, b, k) = if u >= 0.0 { (hor, top, sm(u)) } else { (hor, low, sm(-u * 3.0)) }; [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k]
+}
+/// Radiance seen in direction `r` off a surface of roughness `rough`: each soft box widens with roughness while its peak
+/// falls, so the light it reflects stays the same (a mirror shows a crisp box, a satin finish a broad glow).
+fn env_spec(r: V3, rough: f64) -> V3 {
+    let mut c = grad(r);
+    for (d, rad, l) in BOXES.iter() { let ang = dotv(r, *d).clamp(-1.0, 1.0).acos(); let w = (rad * rad + rough * rough).sqrt(); if ang > w * 1.2 { continue; }
+        let k = (rad / w).powi(2) * (1.0 - sm((ang - w * 0.8) / (w * 0.35))); for j in 0..3 { c[j] += l[j] * k; } }
+    c
+}
+/// Light a matte surface facing `n` receives from the environment, already divided by pi (outgoing = albedo * this).
+fn env_irr(n: V3) -> V3 {
+    let g = grad(n); let mut c = [0.5 * g[0] + 0.055, 0.5 * g[1] + 0.057, 0.5 * g[2] + 0.06];
+    for (d, rad, l) in BOXES.iter() { let k = dotv(n, *d).max(0.0) * rad * rad; for j in 0..3 { c[j] += l[j] * k; } }
+    c
+}
+/// Karis' analytic fit of the split-sum environment BRDF: (scale on F0, bias).
+fn env_brdf(rough: f64, nv: f64) -> (f64, f64) {
+    let r = [rough * -1.0 + 1.0, rough * -0.0275 + 0.0425, rough * -0.572 + 1.04, rough * 0.022 - 0.04];
+    let a004 = (r[0] * r[0]).min((-9.28 * nv).exp2()) * r[0] + r[1]; (a004 * -1.04 + r[2], a004 * 1.04 + r[3])
+}
+
+/// The studio look: everything lit in linear light with a GGX microfacet BRDF (the model of three.js's
+/// MeshStandardMaterial), image-based light from the studio environment for reflections and fill, soft slope-biased
+/// shadows, shadow catchers, near-plane clipping and tone mapping before the supersamples are averaged (so a hot
+/// highlight on an edge does not alias), written out as display sRGB like every other layer.
+fn render_studio(sc: &Scene3D, f: &mut Frame, t: f64, cam: &Camera) {
+    use std::f64::consts::PI;
+    let (w, h) = (f.w, f.h); let ss = if sc.ssaa == 0 { 2 } else { sc.ssaa.min(4) as usize }; let (sw, sh) = (w * ss, h * ss);
+    let cv = CamView::new_ss(sw, sh, cam, ss); let eye = cv.eye(); let fl = cv.focal() / ss as f64;
+    let mut zb = vec![f32::INFINITY; sw * sh]; let mut cb = vec![0f32; sw * sh * 4];
+    struct Draw { tris: Vec<Tri>, all: Vec<Tri>, oi: usize, zc: f64 }
+    let mut draws: Vec<Draw> = vec![];
+    for (i, o) in sc.objects.iter().enumerate() { if o.kind == "null" { continue; } let (rm, wp, ws) = world(&sc.objects, i, t, 0);
+        let tr = |p: V3| { let q = [p[0] * ws[0], p[1] * ws[1], p[2] * ws[2]]; let r = mv(rm, q); [r[0] + wp[0], r[1] + wp[1], r[2] + wp[2]] };
+        let tn = |n: V3| norm(mv(rm, [n[0] / ws[0].abs().max(1e-6), n[1] / ws[1].abs().max(1e-6), n[2] / ws[2].abs().max(1e-6)]));
+        let all: Vec<Tri> = mesh(o).iter().map(|q| Tri { p: [tr(q.p[0]), tr(q.p[1]), tr(q.p[2])], n: [tn(q.n[0]), tn(q.n[1]), tn(q.n[2])] }).collect();
+        let tris = clip_near(all.iter().map(|q| Tri { p: q.p, n: q.n }).collect(), &cv); draws.push(Draw { tris, all, oi: i, zc: wp[2] - eye[2] }); }
+    let solid = |o: &Obj| o.opacity >= 0.999 && !o.catcher;
+    // solid first (any order works with the z-buffer), then see-through ones and catchers back to front
+    draws.sort_by(|a, b| { let (ao, bo) = (solid(&sc.objects[a.oi]), solid(&sc.objects[b.oi])); bo.cmp(&ao).then(b.zc.partial_cmp(&a.zc).unwrap_or(std::cmp::Ordering::Equal)) });
+    let lights: Vec<(V3, V3, f64, bool)> = sc.lights.iter().map(|l| (if l.kind == "point" { l.pos } else { norm([-l.dir[0], -l.dir[1], -l.dir[2]]) }, lin3(l.color), l.intensity, l.kind == "point")).collect();
+    // shadow casters: solid objects, not ground planes (a huge floor would spread the shadow map's texels thin), whole (not near-clipped)
+    let casters: Vec<&Tri> = draws.iter().filter(|d| { let o = &sc.objects[d.oi]; solid(o) && o.kind != "plane" }).flat_map(|d| d.all.iter()).collect();
+    let shadows: Vec<Option<Shadow>> = lights.iter().map(|l| if sc.shadows && !l.3 && !casters.is_empty() { Some(Shadow::build(l.0, &casters)) } else { None }).collect();
+    let soft = sc.shadow_soft.max(0.0); let env = sc.env.max(0.0); let amb = lin3(sc.ambient); let expo = 2f64.powf(sc.exposure.clamp(-8.0, 8.0)); let tm = sc.tonemap.as_str();
+    for d in &draws { let o = &sc.objects[d.oi]; let opaque = solid(o); let alb = lin3(o.color); let emi = lin3(o.emissive); let rough = o.rough.clamp(0.045, 1.0); let a2 = (rough * rough).powi(2); let metal = o.metal.clamp(0.0, 1.0);
+        let f0 = [0, 1, 2].map(|c| 0.04 * (1.0 - metal) + alb[c] * metal); let dif = [0, 1, 2].map(|c| alb[c] * (1.0 - metal));
+        for tri in &d.tris { let mut sp = [(0.0, 0.0, 0.0); 3]; let mut ok = true; for k in 0..3 { match cv.project(tri.p[k]) { Some(q) => sp[k] = q, None => ok = false } } if !ok { continue; }
+            let area = (sp[1].0 - sp[0].0) * (sp[2].1 - sp[0].1) - (sp[2].0 - sp[0].0) * (sp[1].1 - sp[0].1); if area.abs() < 1e-9 { continue; }
+            if sp[0].0.max(sp[1].0).max(sp[2].0) < 0.0 || sp[0].1.max(sp[1].1).max(sp[2].1) < 0.0 { continue; }
+            let (x0, x1) = (sp[0].0.min(sp[1].0).min(sp[2].0).floor().max(0.0) as usize, (sp[0].0.max(sp[1].0).max(sp[2].0).ceil().min(sw as f64 - 1.0)).max(0.0) as usize); let (y0, y1) = (sp[0].1.min(sp[1].1).min(sp[2].1).floor().max(0.0) as usize, (sp[0].1.max(sp[1].1).max(sp[2].1).ceil().min(sh as f64 - 1.0)).max(0.0) as usize);
+            let iz = [1.0 / sp[0].2, 1.0 / sp[1].2, 1.0 / sp[2].2];
+            for y in y0..=y1 { for x in x0..=x1 { let (px, py) = (x as f64 + 0.5, y as f64 + 0.5);
+                let w0 = ((sp[1].0 - px) * (sp[2].1 - py) - (sp[2].0 - px) * (sp[1].1 - py)) / area; let w1 = ((sp[2].0 - px) * (sp[0].1 - py) - (sp[0].0 - px) * (sp[2].1 - py)) / area; let w2 = 1.0 - w0 - w1;
+                if w0 < -1e-9 || w1 < -1e-9 || w2 < -1e-9 { continue; } let z = 1.0 / (w0 * iz[0] + w1 * iz[1] + w2 * iz[2]); let o_ = y * sw + x; if (z as f32) >= zb[o_] { continue; }
+                let (b0, b1, b2) = (w0 * iz[0] * z, w1 * iz[1] * z, w2 * iz[2] * z); let pw = [0, 1, 2].map(|a| b0 * tri.p[0][a] + b1 * tri.p[1][a] + b2 * tri.p[2][a]); let mut n = norm([0, 1, 2].map(|a| b0 * tri.n[0][a] + b1 * tri.n[1][a] + b2 * tri.n[2][a]));
+                if o.flat { n = norm(cross(sub(tri.p[1], tri.p[0]), sub(tri.p[2], tri.p[0]))); }
+                let vdir = norm(sub(eye, pw)); if dotv(n, vdir) < 0.0 { n = [-n[0], -n[1], -n[2]]; } let nv = dotv(n, vdir).max(1e-4); let i4 = o_ * 4;
+                if o.catcher { // only the shadow, as see-through black, weighted by how much of the light each shadowed light carries
+                    let (mut occ, mut tot) = (0.0, 0.0);
+                    for (li_i, (lp, lc, li, point)) in lights.iter().enumerate() { if *point { continue; } let wgt = li * (lc[0] + lc[1] + lc[2]) / 3.0; tot += wgt;
+                        if let Some(sm_) = &shadows[li_i] { let ndl = dotv(n, *lp); occ += wgt * if ndl <= 0.0 { 1.0 } else { 1.0 - sm_.lit_soft(pw, n, ndl, soft) }; } }
+                    let a = if tot > 0.0 { (occ / tot * o.opacity.clamp(0.0, 1.0) * 0.8) as f32 } else { 0.0 }; let ia = 1.0 - a; for c in 0..3 { cb[i4 + c] *= ia; } cb[i4 + 3] = cb[i4 + 3] * ia + a; continue; }
+                let mut col = [amb[0] * alb[0], amb[1] * alb[1], amb[2] * alb[2]];
+                for (li_i, (lp, lc, li, point)) in lights.iter().enumerate() { let (l, att) = if *point { let dv = sub(*lp, pw); let d2 = dotv(dv, dv).max(1.0); (norm(dv), 1.0e5 / d2) } else { (*lp, 1.0) }; let ndl = dotv(n, l); if ndl <= 0.0 { continue; }
+                    let hv = norm([l[0] + vdir[0], l[1] + vdir[1], l[2] + vdir[2]]); let ndh = dotv(n, hv).max(0.0); let vdh = dotv(vdir, hv).max(0.0); let fr = (1.0 - vdh).powi(5);
+                    let dd = ndh * ndh * (a2 - 1.0) + 1.0; let dist = a2 / (PI * dd * dd); let vis = 0.5 / (ndl * (nv * nv * (1.0 - a2) + a2).sqrt() + nv * (ndl * ndl * (1.0 - a2) + a2).sqrt()).max(1e-6);
+                    let shv = match &shadows[li_i] { Some(sm_) => sm_.lit_soft(pw, n, ndl, soft), None => 1.0 }; let e = li * att * shv * ndl;
+                    // intensity 1 lights a white matte face at full strength (as in the basic look), so the specular lobe carries the pi
+                    for c in 0..3 { let fc = f0[c] + (1.0 - f0[c]) * fr; col[c] += lc[c] * e * (dif[c] * (1.0 - fc) + PI * dist * vis * fc); } }
+                if env > 0.0 { let r = [2.0 * nv * n[0] - vdir[0], 2.0 * nv * n[1] - vdir[1], 2.0 * nv * n[2] - vdir[2]]; let (ea, eb) = env_brdf(rough, nv); let spc = env_spec(r, rough); let irr = env_irr(n);
+                    for c in 0..3 { let fs = f0[c] * ea + eb; col[c] += env * (spc[c] * fs + irr[c] * dif[c] * (1.0 - fs)); } }
+                for c in 0..3 { col[c] = (col[c] + emi[c]) * expo; } let col = tonemap(tm, col);
+                let a = if opaque { 1.0 } else { (o.opacity + (1.0 - o.opacity) * (1.0 - nv).powi(5)).clamp(0.0, 1.0) as f32 };
+                if opaque { zb[o_] = z as f32; for c in 0..3 { cb[i4 + c] = col[c] as f32; } cb[i4 + 3] = 1.0; } else { let ia = 1.0 - a; for c in 0..3 { cb[i4 + c] = cb[i4 + c] * ia + col[c] as f32 * a; } cb[i4 + 3] = cb[i4 + 3] * ia + a; } } } } }
+    post(sc, f, &cb, &zb, ss, &cv, fl, true);
+}
+
 /// Motion blur for a 3D scene: renders `blur_samples` (0 = 8) instants spread over a shutter of `shutter_deg`/360 of a frame centred on `t` and averages the
 /// premultiplied results. Object animation and camera moves (via `cam_at`, which gets the offset in seconds) both blur, because each sample re-poses the whole scene.
 /// shutter_deg = 0 renders once, identical to `render`.
@@ -114,9 +332,9 @@ pub fn render_blur(sc: &Scene3D, f: &mut Frame, t: f64, fps: f64, cam_at: &dyn F
 }
 
 pub fn render(sc: &Scene3D, f: &mut Frame, t: f64, cam: &Camera) {
+    if sc.look == "studio" { return render_studio(sc, f, t, cam); }
     let (w, h) = (f.w, f.h); let ss = if sc.ssaa == 0 { 2 } else { sc.ssaa.min(4) as usize }; let (sw, sh) = (w * ss, h * ss); let cv = if crate::quality::v10() { CamView::new_ss(sw, sh, cam, ss) } else { CamView::new(sw, sh, cam) }; /* legacy projects keep their half-size look */ let eye = cv.eye(); let fl = cv.focal() / ss as f64;
     let mut zb = vec![f32::INFINITY; sw * sh]; let mut cb = vec![0f32; sw * sh * 4]; // premultiplied color + coverage
-    let mut zout = vec![0f32; w * h];
     // gather draw list: opaque first, then transparent back-to-front by object center depth
     struct Draw { tris: Vec<Tri>, oi: usize, zc: f64 }
     let mut draws: Vec<Draw> = vec![];
@@ -124,6 +342,7 @@ pub fn render(sc: &Scene3D, f: &mut Frame, t: f64, cam: &Camera) {
         let tr = |p: V3| { let q = [p[0] * ws[0], p[1] * ws[1], p[2] * ws[2]]; let r = mv(rm, q); [r[0] + wp[0], r[1] + wp[1], r[2] + wp[2]] };
         let tn = |n: V3| norm(mv(rm, [n[0] / ws[0].abs().max(1e-6), n[1] / ws[1].abs().max(1e-6), n[2] / ws[2].abs().max(1e-6)]));
         let wt: Vec<Tri> = tris.iter().map(|q| Tri { p: [tr(q.p[0]), tr(q.p[1]), tr(q.p[2])], n: [tn(q.n[0]), tn(q.n[1]), tn(q.n[2])] }).collect();
+        let wt = if crate::quality::v10() { clip_near(wt, &cv) } else { wt }; /* legacy projects keep dropping triangles that cross the near plane */
         draws.push(Draw { tris: wt, oi: i, zc: wp[2] - eye[2] }); }
     draws.sort_by(|a, b| { let (ao, bo) = (sc.objects[a.oi].opacity >= 0.999, sc.objects[b.oi].opacity >= 0.999); bo.cmp(&ao).then(b.zc.partial_cmp(&a.zc).unwrap_or(std::cmp::Ordering::Equal)).then(std::cmp::Ordering::Equal) });
     // opaque (true) first: cmp(bo,ao) puts opaque first; within group farther first (fine for z-buffer)
@@ -150,6 +369,13 @@ pub fn render(sc: &Scene3D, f: &mut Frame, t: f64, cam: &Camera) {
                 let rim = (1.0 - nv).powi(5) * (1.0 - rough) * 0.5; for c in 0..3 { col[c] += o.emissive[c] + rim * 0.5; }
                 let a = if opaque { 1.0 } else { (o.opacity + (1.0 - o.opacity) * rim * 2.0).clamp(0.0, 1.0) };
                 let i4 = o_ * 4; if opaque { zb[o_] = z as f32; for c in 0..3 { cb[i4 + c] = col[c] as f32; } cb[i4 + 3] = 1.0; } else { let ia = 1.0 - a as f32; for c in 0..3 { cb[i4 + c] = cb[i4 + c] * ia + col[c] as f32 * a as f32; } cb[i4 + 3] = cb[i4 + 3] * ia + a as f32; } } } } }
+    post(sc, f, &cb, &zb, ss, &cv, fl, false);
+}
+
+/// Shared tail of both looks: downsample the supersampled buffers, screen-space AO, depth of field, then un-premultiply into
+/// `f`. `encode` (studio look) turns the linear-light result into display sRGB; basic writes its values as they are.
+fn post(sc: &Scene3D, f: &mut Frame, cb: &[f32], zb: &[f32], ss: usize, cv: &CamView, fl: f64, encode: bool) {
+    let (w, h) = (f.w, f.h); let sw = w * ss; let mut zout = vec![0f32; w * h];
     // downsample + depth
     let ssn = (ss * ss) as f32; let mut tmp = vec![0f32; w * h * 4];
     for y in 0..h { for x in 0..w { let mut acc = [0f32; 4]; let mut zs = 0.0f32; let mut zn = 0f32; for sy in 0..ss { for sx in 0..ss { let o = ((y * ss + sy) * sw + x * ss + sx) * 4; for c in 0..4 { acc[c] += cb[o + c]; } let z = zb[(y * ss + sy) * sw + x * ss + sx]; if z.is_finite() { zs += z; zn += 1.0; } } }
@@ -163,5 +389,5 @@ pub fn render(sc: &Scene3D, f: &mut Frame, t: f64, cam: &Camera) {
         for y in 0..h { for x in 0..w { let z = zout[y * w + x] as f64; let zz = if z > 1e8 { focus * 4.0 } else { z }; let coc = (sc.dof * (zz - focus).abs() / zz * fl * 0.04 * (h as f64 / 720.0)).min(40.0) as f32; if coc < 0.6 { continue; }
             let mut acc = [0f32; 4]; for (tx, ty) in &taps { let (sx, sy) = (((x as f32 + tx * coc).round() as i32).clamp(0, w as i32 - 1) as usize, ((y as f32 + ty * coc).round() as i32).clamp(0, h as i32 - 1) as usize); let o = (sy * w + sx) * 4; for c in 0..4 { acc[c] += src[o + c]; } }
             let o = (y * w + x) * 4; for c in 0..4 { tmp[o + c] = acc[c] / 24.0; } } } }
-    for i in 0..w * h { let a = tmp[i * 4 + 3]; let o = i * 4; if a > 1e-4 { for c in 0..3 { f.d[o + c] = (tmp[o + c] / a).min(4.0); } f.d[o + 3] = a.min(1.0); } }
+    for i in 0..w * h { let a = tmp[i * 4 + 3]; let o = i * 4; if a > 1e-4 { for c in 0..3 { let v = tmp[o + c] / a; f.d[o + c] = if encode { l2s(v) } else { v.min(4.0) }; } f.d[o + 3] = a.min(1.0); } }
 }

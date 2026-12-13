@@ -3,6 +3,12 @@
 use crate::masks::{PathKey, PathPt};
 use crate::model::*;
 use crate::render::Cache;
+mod surface;
+mod solve;
+mod detail;
+pub use solve::{solve_frames, Options, Sample, Solution};
+pub(crate) use solve::{command, review};
+pub use detail::refine_boundary;
 
 pub struct RotoStats { pub frames: usize, pub segments: usize, pub mean_snap_px: f64 }
 

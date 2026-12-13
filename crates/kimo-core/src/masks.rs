@@ -29,6 +29,8 @@ pub struct MaskLayer {
     #[serde(default)] pub points: Vec<PathPt>,
     #[serde(default = "d_true")] pub closed: bool,
     #[serde(default)] pub path_keys: Vec<PathKey>,
+    /// Provenance for automatically solved keys. Drawing over one promotes it to a manual anchor.
+    #[serde(default, skip_serializing_if="Vec::is_empty")] pub solve: Vec<crate::roto::Sample>,
     #[serde(default)] pub fg: Vec<[f64; 2]>,
     #[serde(default)] pub bg: Vec<[f64; 2]>,
     #[serde(default)] pub strings: BTreeMap<String, String>,
@@ -63,7 +65,7 @@ pub fn defaults(kind: &str) -> Vec<(&'static str, f64)> {
 }
 
 /// Optional numeric params a kind accepts beyond `defaults` (never written by `new_layer`): (kind, key, lo, hi).
-pub const EXTRA: &[(&str, &str, f64, f64)] = &[("hsl", "hue_soft", 0.0, 180.0), ("hsl", "sat_soft", 0.0, 1.0), ("hsl", "lum_soft", 0.0, 1.0)];
+pub const EXTRA: &[(&str, &str, f64, f64)] = &[("path","edge_detail",0.,64.),("path","detail_strength",0.,1.),("hsl", "hue_soft", 0.0, 180.0), ("hsl", "sat_soft", 0.0, 1.0), ("hsl", "lum_soft", 0.0, 1.0)];
 /// Validate a value for an EXTRA key: wrong kind or out-of-range/nonfinite is refused. Keys not in EXTRA pass through unchanged.
 pub fn check_extra(kind: &str, key: &str, v: f64) -> Result<(), String> {
     if !EXTRA.iter().any(|e| e.1 == key) { return Ok(()); }
@@ -75,7 +77,7 @@ pub fn new_layer(id: String, kind: &str) -> MaskLayer {
     let mut props = BTreeMap::new();
     for (k, v) in defaults(kind) { props.insert(k.to_string(), Prop::new(v)); }
     for (k, v) in [("feather", 0.0), ("expand", 0.0), ("opacity", 1.0)] { props.insert(k.to_string(), Prop::new(v)); }
-    MaskLayer { id, name: String::new(), kind: kind.to_string(), mode: "add".into(), invert: false, enabled: true, props, points: vec![], closed: true, path_keys: vec![], fg: vec![], bg: vec![], strings: BTreeMap::new() }
+    MaskLayer { id, name: String::new(), kind: kind.to_string(), mode: "add".into(), invert: false, enabled: true, props, points: vec![], closed: true, path_keys: vec![], solve:vec![], fg: vec![], bg: vec![], strings: BTreeMap::new() }
 }
 
 /// Regular polygon (sides>=3) or star (inner>0: inner radius ratio) as path points, normalized canvas coords. aspect = w/h of the canvas.
@@ -93,7 +95,7 @@ fn sstep(a: f32, b: f32, x: f32) -> f32 { if b <= a { return if x >= a { 1.0 } e
 pub fn path_at(l: &MaskLayer, t: f64) -> Vec<PathPt> {
     let ks = &l.path_keys; if ks.is_empty() { return l.points.clone(); }
     if t <= ks[0].t { return ks[0].points.clone(); } if t >= ks[ks.len() - 1].t { return ks[ks.len() - 1].points.clone(); }
-    let i = ks.iter().position(|k| k.t > t).unwrap_or(ks.len() - 1) - 1; let (a, b) = (&ks[i], &ks[i + 1]);
+    let i = ks.partition_point(|k| k.t <= t).saturating_sub(1).min(ks.len()-2); let (a, b) = (&ks[i], &ks[i + 1]);
     if a.hold || a.points.len() != b.points.len() { return a.points.clone(); }
     let mode = l.strings.get("interp").map(|s| s.as_str()).unwrap_or("spline"); let u = (t - a.t) / (b.t - a.t).max(1e-9);
     let comp = |p: &PathPt| [p.x, p.y, p.ix, p.iy, p.ox, p.oy, p.f, p.fi, p.fo];
@@ -422,6 +424,8 @@ pub fn layer_coverage(l: &MaskLayer, f: &Frame, t: f64, ctx: &Ctx) -> Vec<f32> {
         for k in 0..n { let r = raw(l, f, t + open + (k as f64 + 0.5) / n as f64 * s_len, ctx); if box_c { for i in 0..w * h { acc[i] += r[i] as f64; } } else { let wk = wts[k].1; for i in 0..w * h { acc[i] += wk * r[i] as f64; } }
             match &first { None => first = Some(r), Some(f0) => { if all_same && f0[..] != r[..] { all_same = false; } } } }
         let f0 = first.unwrap_or_else(|| raw(l, f, t, ctx)); if all_same { f0 } else if box_c { acc.iter().map(|v| (v / n as f64) as f32).collect() } else { acc.iter().map(|v| *v as f32).collect() } } };
+    let detail=g(l,"edge_detail",0.,t).round() as usize;
+    if detail>0 {crate::roto::refine_boundary(&mut c,f,detail,g(l,"detail_strength",1.,t));}
     let rf = g(l, "refine", 0.0, t) * s; if rf > 0.0 { guided(&mut c, f, rf.round() as usize, g(l, "refine_eps", 1e-3, t).max(1e-6)); }
     let ex = g(l, "expand", 0.0, t) * s; if ex != 0.0 { if leg { morph_legacy(&mut c, w, h, ex.round() as i32); } else { morph(&mut c, w, h, ex); } }
     let fe = g(l, "feather", 0.0, t) * s; if fe > 0.0 && !(l.kind == "path" && l.points.iter().chain(l.path_keys.iter().flat_map(|k| k.points.iter())).any(|p| p.f > 0.0) && !leg) { blur_cov(&mut c, w, h, fe / 2.0); }

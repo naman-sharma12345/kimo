@@ -54,7 +54,7 @@ const ASSETS = empty ? {} : {
 };
 const clip = (id, start, duration, source, more = {}) => ({ id, start, duration, speed: 1, in_point: 0, source, effects: [], ...more });
 const project = {
-  fps: 30, width: 1920, height: 1080, assets: ASSETS,
+  fps: 30, width: 1920, height: 1080, render_quality: 'current', auto_motion_blur: 180, assets: ASSETS,
   markers: empty ? [] : [{ time: 6.2, name: 'Hook ends' }, { time: 15.4, name: 'Logo' }],
   tracks: empty ? [{ id: 'A1', name: 'Music', clips: [] }, { id: 'V1', name: 'Video 1', clips: [] }] : [
     { id: 'A1', name: 'Music', clips: [clip('a1_c1', 0, 18.5, { type: 'audio', asset_id: 'a5' }, { volume: .7 })] },
@@ -163,10 +163,10 @@ function apply(action, a) {
   switch (action) {
     case 'add_clip': { const tr = project.tracks.find(x => x.id === a.track_id) || project.tracks.at(-2); tr.clips.push(clip('c' + (++callN), a.start, a.duration, { type: a.source_type || 'media', asset_id: a.asset_id })); break; }
     case 'add_text': { const tr = project.tracks.find(x => x.id === a.track_id) || project.tracks[0]; tr.clips.push(clip('c' + (++callN), a.start, a.duration, { type: 'text', text: a.text, size: a.size, color: [1, 1, 1, 1] })); break; }
-    case 'move_clip': if (c) c.start = a.start; break;
+    case 'move_clip': if (c) { c.start = a.start; const dt = a.track_id && project.tracks.find(x => x.id === a.track_id); if (dt && dt !== t) { t.clips = t.clips.filter(x => x !== c); delete c.transition_in; dt.clips.push(c); } } break;
     case 'trim_clip': if (c) { if (a.duration != null) c.duration = a.duration; if (a.in_point != null) c.in_point = a.in_point; } break;
     case 'set_speed': if (c) c.speed = a.speed; break;
-    case 'split_clip': if (c && a.at > c.start && a.at < c.start + c.duration) { const d = a.at - c.start; t.clips.push({ ...structuredClone(c), id: c.id + 'b', start: a.at, duration: c.duration - d, in_point: (c.in_point || 0) + d }); c.duration = d; } break;
+    case 'split_clip': if (c && a.at > c.start && a.at < c.start + c.duration) { const d = a.at - c.start; t.clips.push({ ...structuredClone(c), id: c.id + 'b' + (++callN), start: a.at, duration: c.duration - d, in_point: (c.in_point || 0) + d }); c.duration = d; } break;
     case 'duplicate_clip': if (c) t.clips.push({ ...structuredClone(c), id: c.id + 'd' + (++callN), start: a.start }); break;
     case 'delete_clip': case 'ripple_delete': if (c) t.clips = t.clips.filter(x => x !== c); break;
     case 'add_track': project.tracks.unshift({ id: 'V' + (++callN), name: 'Track ' + (project.tracks.length + 1), clips: [] }); break;

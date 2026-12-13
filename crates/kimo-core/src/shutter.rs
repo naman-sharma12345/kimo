@@ -52,3 +52,13 @@ pub fn layer_shutter(c: &crate::model::Clip, fps: f64, lt: f64) -> Option<LayerS
     let curve = curve_from_props(c.props.get("mb_curve").map(|p| p.base), c.props.get("mb_curve_pts"));
     Some(LayerShutter { open, len, samples, curve })
 }
+
+/// Furthest covered corner from the transform pivot. A small off-centre
+/// graphic can sweep a large arc even though its own diagonal is tiny.
+pub(crate) fn pivot_radius(bounds: Option<(usize, usize, usize, usize)>, w: usize, h: usize) -> f64 {
+    let (cx, cy) = (w as f64 / 2., h as f64 / 2.);
+    let Some((x0, y0, x1, y1)) = bounds else { return cx.hypot(cy) };
+    let rx = (cx - x0 as f64).max(x1 as f64 + 1. - cx);
+    let ry = (cy - y0 as f64).max(y1 as f64 + 1. - cy);
+    rx.hypot(ry)
+}

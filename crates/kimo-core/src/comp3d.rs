@@ -117,7 +117,7 @@ impl Layer {
     pub(crate) fn new(p: &Project, img: Frame, src: Frame, pj: Projector, op: f32, blend: &str, mask: Option<&dyn Fn(usize, usize) -> f32>, casts: bool, accepts: bool) -> Layer {
         let keep = casts && p.comp3d.as_ref().map_or(false, |c| c.shadows.enabled); let (w, h) = (img.w, img.h);
         let mask = mask.map(|m| { let mut v = vec![1f32; w * h]; for y in 0..h { for x in 0..w { if img.d[(y * w + x) * 4 + 3] > 0.0 { v[y * w + x] = m(x, y); } } } v });
-        let mode = match blend { "add" => 1, "multiply" => 2, "screen" => 3, "overlay" => 4, _ => 0 };
+        let mode = if p.v10() { crate::render::composite::mode_id(blend) as u8 } else { match blend { "add" => 1, "multiply" => 2, "screen" => 3, "overlay" => 4, _ => 0 } };
         Layer { img, src: if keep { Some(src) } else { None }, pj, op, mode, mask, casts, accepts }
     }
 }
@@ -226,6 +226,8 @@ fn defocus(l: &mut Layer, d: &Dof) {
 
 fn composite(out: &mut Frame, ls: &[Layer]) {
     let (w, h) = (out.w, out.h);
+    let current = crate::quality::v10();
+    let encoded = crate::quality::encoded();
     let depth: Vec<Vec<f64>> = ls.iter().map(|l| { let mut z = vec![f64::INFINITY; w * h];
         for y in 0..h { for x in 0..w { let i = y * w + x; if l.img.d[i * 4 + 3] > 0.0 { if let Some(d) = l.pj.depth_at(x as f64 + 0.5, y as f64 + 0.5) { z[i] = d; } } } } z }).collect();
     crate::par::rows_mut(&mut out.d, w * 4, |y, row| { let mut fr: Vec<(f64, usize, f32)> = Vec::with_capacity(ls.len());
@@ -236,7 +238,11 @@ fn composite(out: &mut Frame, ls: &[Layer]) {
             fr.sort_by(|p, q| q.0.partial_cmp(&p.0).unwrap_or(std::cmp::Ordering::Equal));
             let o = x * 4;
             for &(_, k, a) in fr.iter() { let s = &ls[k].img.d[i * 4..i * 4 + 4]; let m = ls[k].mode;
-                // render.rs blend_region, per pixel
+                if current {
+                    crate::render::composite::over(&mut row[o..o+4], s, a, m as usize, encoded);
+                    continue;
+                }
+                // Legacy blend_region, per pixel
                 for j in 0..3 { let (b, sv) = (row[o + j], s[j]); let r = match m { 1 => b + sv, 2 => b * sv, 3 => 1.0 - (1.0 - b) * (1.0 - sv), 4 => if b < 0.5 { 2.0 * b * sv } else { 1.0 - 2.0 * (1.0 - b) * (1.0 - sv) }, _ => sv }; row[o + j] = b * (1.0 - a) + r * a; }
                 row[o + 3] = row[o + 3] + a * (1.0 - row[o + 3]); } } });
 }

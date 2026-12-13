@@ -638,6 +638,7 @@ and carry no reason. Details: `crates/kimo-mcp/src/preview.rs` ("Headless skips"
 | 🎞️ [Director quickstart](docs/DIRECTOR_QUICKSTART.md) | An agent cutting phone footage into a 9:16 short, call by call |
 | ✂️ [Transcript editing](docs/TRANSCRIPT_EDITING.md) | Edit video by editing words |
 | 🪶 [Preview proxies](docs/PROXY_WORKFLOW.md) | Lighter editing media, original-quality exports |
+| [Compositing and motion](docs/RENDER_FIDELITY.md) | JavaScript animation example, VFX graphs, shutter sampling and 16-bit alpha export |
 | 🔄 [Updates and crash reports](docs/UPDATES_AND_CRASH_REPORTS.md) | Signed in-app updates, opt-in crash reports, crash recovery with Undo |
 | 🧪 [Testing](docs/TESTING.md) | The test suites and what CI runs |
 | 🏷️ [Feature tiers](FEATURES.md) | What's solid, beta and not built |

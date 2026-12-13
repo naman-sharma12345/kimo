@@ -130,7 +130,7 @@ fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
 }
 
 pub fn commands() -> Vec<Command> {
-    vec![Command { name: "add_text3d", description: "Extruded 3D text: real geometry with depth, PBR material (color, rough, metal, optional side_color for the walls) and lights, seen through the project camera. Each letter is its own object, so per_char animates them in 3D (flip, rise, spin, drop; staggered); pos/rot/keys move the whole word (Scene3D keys {t, pos, rot, scale}).", mutates: true,
+    vec![Command { name: "add_text3d", description: "Extrude text into a 3D mesh. Set depth, PBR material (color, rough, metal, optional side_color for the walls) and lights, seen through the project camera. Each letter is its own object, so per_char animates them in 3D (flip, rise, spin, drop; staggered); pos/rot/keys move the whole word (Scene3D keys {t, pos, rot, scale}).", mutates: true,
         schema: obj(vec![("text", s("the text")), ("track_id", s("track (default: a new one)")), ("start", n("seconds")), ("duration", n("seconds, default 4")), ("font", s("default Inter")), ("weight", n("variable-font weight, default 800")),
             ("size", n("type size px (default 16% of the short side)")), ("depth", n("extrusion depth px (default 22% of size)")), ("color", json!({"type":"array","items":{"type":"number"}})), ("side_color", json!({"type":"array","items":{"type":"number"},"description":"walls in another colour"})),
             ("rough", n("0..1, default 0.35")), ("metal", n("0..1, default 0")), ("per_char", json!({"type":"string","enum":["none","flip","rise","spin","drop"]})), ("stagger", n("seconds between letters, default 0.05")), ("anim_duration", n("seconds per letter, default 0.7")),

@@ -96,7 +96,7 @@ pub fn commands() -> Vec<Command> {
     vec![
         Command { name: "set_key_velocity", description: "Graph-editor control of one key: speed (units/s) and influence (%) of its incoming and outgoing handles, like After Effects' Keyframe Velocity. speed 0 + influence 33.3 = easy ease; higher influence = a longer, softer ease; a non-zero speed carries momentum through the key.", mutates: true,
             schema: obj(sv, &["clip_id","property","time"]), run: set_key_velocity },
-        Command { name: "copy_ease", description: "Copy one property's keyframe easing (preset ease, bezier, handle speed and influence) onto other properties key by key, rescaled to each target's own timing and values, so x, y, scale and opacity move with the same feel.", mutates: true,
+        Command { name: "copy_ease", description: "Copy one property's keyframe easing (preset ease, bezier, handle speed and influence) onto other properties key by key. Easing is rescaled to each target's own timing and values, so x, y, scale and opacity move with the same feel.", mutates: true,
             schema: obj(ce, &["clip_id","property","to"]), run: copy_ease },
         Command { name: "key_graph", description: "Read a keyframed property's value graph and speed graph (sampled) and each key's ease, bezier and handle speed/influence. Read-only.", mutates: false,
             schema: obj(kg, &["clip_id","property"]), run: key_graph },

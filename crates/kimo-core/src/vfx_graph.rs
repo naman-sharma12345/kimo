@@ -1,26 +1,19 @@
-//! KIMO 8.5: the VFX graph engine. `vfx_graph` is one effect kind whose `strings["graph"]` holds a small JSON node
-//! DAG; interpreting it produces the frame this effect contributes, blended into the clip by the normal `mix` param
-//! exactly like droste_zoom/portal_mirror/melt_drip already do. The `effect` node type is the main reuse lever: it
-//! dispatches straight into `crate::effects::apply`, so the entire existing effect catalog (twirl, bulge, kaleidoscope,
-//! turbulent_displace, droste_zoom, portal_mirror, melt_drip, bloom, glow, halation, chromatic_aberration, hsl,
-//! color_wheels, grade, displace, convolution, pixel_expr, coherent_noise, field_operator, posterize, grain, wave,
-//! ripple, zoom_blur, light_rays, edge_glow, ...) is already a graph node, no reimplementation. Genuinely new code
-//! here is bounded to: the graph plumbing itself (parse/validate/interpret, strict errors), three generators that
-//! make a buffer from nothing (solid/gradient/shape, since every existing effect transforms a buffer rather than
-//! creates one), and composite (blend modes, mask_apply) to combine named buffers -- nothing here duplicates an
-//! existing effect's pixel math.
-//!
-//! `mask_clip`: the one node that reads another clip's render at the SAME instant (the externally driven aux clip,
-//! wired through `layerfx::source_key`/`driven`/`apply` exactly like `subject_clone` already does -- see
-//! layerfx.rs). Confirmed by reading every render_clip_alone call site in render.rs: there is no time-OFFSET fetch
-//! anywhere in the engine today, so this and every other "read another clip" hook (including this one) only ever
-//! sees that clip at the current frame's own time. The graph's "time" input is therefore `t` itself (and whatever a
-//! wired Prop's own `expr` ops -- sin/wiggle/noise -- do with it), not true frame-offset sampling; vfx_graph_describe
-//! states this plainly rather than pretending otherwise.
+//! A VFX graph processes straight float RGBA in project working space.
+//! External inputs are fixed at the frame time. An optional output exposure
+//! integrates animation inside the graph over a user-defined shutter.
+use crate::render::composite;
 use crate::effects::{Frame, Params};
 use crate::keyframe::Prop;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
+mod program;
+mod studio;
+mod spatial;
+mod bloom;
+mod inputs;
+mod finishing;
+pub(crate) use inputs::{bind, apply_timeline};
+pub(crate) use program::{transition, validate_transition};
 
 pub const SOURCE_FRAME: &str = "__frame__";
 pub const MASK_CLIP: &str = "__mask_clip__";
@@ -40,12 +33,23 @@ pub struct Graph {
 
 /// name, one-line purpose, required inputs (for vfx_graph_describe and validation)
 pub const NODE_CATALOG: &[(&str, &str, &[&str])] = &[
+    ("input", "A live timeline picture. Bind this node's id to a clip id in clip_inputs. Transparent outside its span. Reuse the same node on many branches.", &[]),
+    ("qualifier", "Make a soft hue, saturation and luminance matte. hue (degrees), width (half-angle), feather, sat_min/max, luma_min/max, sat_soft, luma_soft, invert, grow (signed pixels), blur (sigma). Output mask, cutout or preview.", &["source"]),
+    ("grade", "Linear exposure (stops), gain, offset, contrast about pivot, saturation, hue rotation and lift/gamma/gain RGB wheels. Optional mask input, mix 0..1. Extended values retained.", &["source"]),
+    ("mix", "Cross-dissolve straight pictures in alpha-weighted linear light. progress 0..1 (default graph time), optional map input for a traveling reveal. channel luma/alpha/red/green/blue, softness 0..1, invert 0/1.", &["a", "b"]),
+    ("field", "Animated seamless-in-time fractal noise. kind clouds/ridges/vector/curl, seed, scale in cycles per short side, octaves 1..8, roughness, phase in turns (default time), x/y offsets in cells, warp, contrast.", &[]),
+    ("displace", "Distort source through a map. kind vector (RG), height (surface gradients) or uv (absolute RG). x/y pixel amplitudes, dispersion, mix, edge transparent/clamp/repeat/mirror.", &["source","map"]),
+    ("affine", "Animated signed scale_x/scale_y, skew_x and rotation (degrees), normalized pivot_x/pivot_y, pixel x/y and edge transparent/clamp/repeat/mirror. Optional SVG path offsets in pixels with progress 0..1 by length, step_progress, wrap, auto_orient and normal_offset.", &["source"]),
+    ("repeater", "Instance a layer with animated count 1..256, offset, delay in graph time per copy, step_x/step_y pixels, step_rotation degrees, step_scale ratio, opacity, decay, mode. Supports all affine controls. Delay samples placement and opacity, not the source.", &["source"]),
+    ("bloom", "Linear multiscale highlight diffusion. threshold, knee, intensity, scatter, levels 1..10, tint RGB, output composite/glow. Preserves HDR and generates coverage outside the silhouette.", &["source"]),
     ("effect", "Wraps any existing Kimo effect kind by name: params.effect_kind plus that effect's own params/strings. The whole catalog is available this way (twirl, bulge, kaleidoscope, turbulent_displace, droste_zoom, portal_mirror, melt_drip, bloom, glow, halation, chromatic_aberration, hsl, color_wheels, grade, displace, convolution, pixel_expr, coherent_noise, field_operator, posterize, grain, wave, ripple, zoom_blur, light_rays, edge_glow, saber, light_sweep, tilt_shift, channel_blur, ...). Use list_effects/effect_describe for the full list and each one's own params.", &["source"]),
     ("solid", "Flat colour generator (no input). params.color [r,g,b,a] 0..1, each entry a number or a keyframe Prop.", &[]),
-    ("gradient", "Linear gradient generator (no input). params.angle_deg, params.stops [[pos 0..1,[r,g,b]], ...] (2..6 stops, each value number or Prop).", &[]),
+    ("gradient", "Linear, radial or conic (params.kind). Keyframable cx, cy, angle_deg, radius, stops [[pos,[r,g,b,a]], ...] (2..64, optional alpha). space: native, linear or oklab (sRGB projects).", &[]),
+    ("transform", "Scale, rotate and translate a graph branch about frame centre. Keyframable scale (positive), rotation (degrees), x and y (pixels).", &["source"]),
+    ("exposure", "Output only. Integrate animated graph nodes over duration seconds, samples 2..64, phase in shutter lengths (-0.5 centred), curve box, triangle or gaussian. External frames stay fixed.", &["source"]),
     ("shape", "Soft circle/rect generator (no input): RGB=params.color, alpha=coverage. params.shape 'circle'|'rect', cx, cy, radius (circle, 0..1 of short side) or w/h (rect, 0..1), feather (0..1), color [r,g,b].", &[]),
-    ("blend", "Composites two node outputs. inputs a, b. params.mode 'normal'|'add'|'screen'|'multiply'|'overlay'|'difference', params.opacity 0..1.", &["a", "b"]),
-    ("mask_apply", "Multiplies source's alpha by mask's luma (falls back to mask's own alpha if its RGB is flat zero). inputs source, mask. params.invert 0/1.", &["source", "mask"]),
+    ("blend", "Source b over backdrop a, opacity 0..1. Current quality supports all timeline blend modes, space native or linear (default linear).", &["a", "b"]),
+    ("mask_apply", "Multiply source alpha by mask. channel: auto, alpha, luma, red, green or blue. Keyframable invert 0/1.", &["source", "mask"]),
     ("mask_clip", "The externally driven mask/depth clip set via strings.mask_clip_id on the owning add_vfx_graph call, rendered at the SAME instant as this frame (no time-offset -- see the module note). No inputs; read-only source.", &[]),
     ("particles", "A deterministic seeded particle system (Kimo's existing crate::particles emitter -- point/line/circle/rect/ring shapes, or 'layer' spawning from an optional 'mask' input's alpha, edge-only with emit_edge): gravity/wind/drag/turbulence/attractor/vortex forces, soft/hard/streak/ring/star/spark/mote/puff/card sprites, additive blend, life-curve size/colour/alpha. params.preset names a built-in look (fire, sparks, snow, rain, smoke, confetti, fireflies, bokeh, magic_dust, explosion, bubbles, foam, card_dance) to start from; any other param overrides that preset's field. Optional input: mask (another node's alpha, used when params.shape is 'layer').", &[]),
 ];
@@ -60,9 +64,11 @@ pub fn parse_graph(v: &Value) -> Result<Graph, String> {
     let mut seen = HashSet::new();
     for (i, nv) in nodes_v.iter().enumerate() {
         let id = nv.get("id").and_then(|x| x.as_str()).ok_or_else(|| format!("nodes[{i}]: needs a string 'id'"))?.to_string();
+        if id.is_empty() || id == SOURCE_FRAME || id == MASK_CLIP { return Err(format!("empty or reserved node id '{id}'")); }
         if !seen.insert(id.clone()) { return Err(format!("duplicate node id '{id}'")); }
         let kind = nv.get("type").and_then(|x| x.as_str()).ok_or_else(|| format!("node '{id}': needs a string 'type'"))?.to_string();
         let mut inputs = BTreeMap::new();
+        if nv.get("inputs").is_some_and(|v| !v.is_object()) { return Err(format!("node '{id}': inputs must be an object")); }
         if let Some(obj) = nv.get("inputs").and_then(|x| x.as_object()) {
             for (k, val) in obj {
                 let s = val.as_str().ok_or_else(|| format!("node '{id}': inputs.{k} must be a node id string"))?;
@@ -81,8 +87,22 @@ pub fn validate(g: &Graph) -> Result<Vec<String>, String> {
     let by_id: HashMap<&str, &GNode> = g.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
     let all_kinds: Vec<&str> = NODE_CATALOG.iter().map(|(k, _, _)| *k).collect();
     for n in &g.nodes {
+        studio::validate(n).and_then(|_|finishing::validate(n)).map_err(|e| format!("node '{}': {e}", n.id))?;
+        if n.kind == "input" && !n.inputs.is_empty() { return Err(format!("node '{}': input cannot have dependencies", n.id)); }
         if !known_kind(&n.kind) {
             return Err(format!("node '{}': unknown type '{}', one of [{}]", n.id, n.kind, all_kinds.join(", ")));
+        }
+        if n.kind == "exposure" {
+            if n.id != g.output { return Err(format!("node '{}': exposure must be the output", n.id)); }
+            exposure(&n.params, 0.)?;
+        }
+        if n.kind == "blend" {
+            let mode = str_param(&n.params, "mode", "normal");
+            if !crate::render::BLEND_MODES.contains(&mode) { return Err(format!("node '{}': unknown blend mode '{mode}'", n.id)); }
+            if !matches!(str_param(&n.params, "space", "linear"), "linear" | "native") { return Err(format!("node '{}': invalid blend space", n.id)); }
+        }
+        if n.kind == "mask_apply" && !matches!(str_param(&n.params, "channel", "auto"), "auto" | "alpha" | "luma" | "red" | "green" | "blue") {
+            return Err(format!("node '{}': invalid mask channel", n.id));
         }
         if n.kind == "effect" && n.params.get("effect_kind").and_then(|x| x.as_str()).is_none() {
             return Err(format!("node '{}' (type effect): needs params.effect_kind (the existing effect name to wrap)", n.id));
@@ -182,6 +202,14 @@ pub(crate) fn luma(c: &[f32]) -> f32 { 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * 
 fn clone_frame(f: &Frame) -> Frame { Frame { w: f.w, h: f.h, d: f.d.clone() } }
 fn blend_frame(mix: f64, orig: &Frame, out: &mut Frame) {
     let k = mix.clamp(0.0, 1.0) as f32;
+    if crate::quality::v10() {
+        if k == 1. { return; }
+        let encoded = crate::quality::encoded();
+        for (d, s) in out.d.chunks_exact_mut(4).zip(orig.d.chunks_exact(4)) {
+            composite::mix(d, s, k, encoded);
+        }
+        return;
+    }
     if k >= 0.999 { return; }
     for i in 0..orig.d.len() { out.d[i] = orig.d[i] + (out.d[i] - orig.d[i]) * k; }
 }
@@ -197,47 +225,17 @@ fn gen_solid(w: usize, h: usize, params: &Value, t: f64) -> Result<Frame, String
     for i in 0..w * h { f.d[i * 4] = c[0]; f.d[i * 4 + 1] = c[1]; f.d[i * 4 + 2] = c[2]; f.d[i * 4 + 3] = alpha; }
     Ok(f)
 }
-fn gen_gradient(w: usize, h: usize, params: &Value, t: f64) -> Result<Frame, String> {
-    let angle = num(params, "angle_deg", 0.0, t)?.to_radians() as f32;
-    let stops_v = params.get("stops").and_then(|v| v.as_array()).cloned().unwrap_or_else(|| vec![serde_json::json!([0.0, [0.0, 0.0, 0.0]]), serde_json::json!([1.0, [1.0, 1.0, 1.0]])]);
-    if stops_v.len() < 2 { return Err("gradient needs params.stops with at least 2 entries".into()); }
-    if stops_v.len() > 6 { return Err("gradient takes at most 6 stops".into()); }
-    let mut stops: Vec<(f32, [f32; 3])> = Vec::with_capacity(stops_v.len());
-    for s in &stops_v {
-        let arr = s.as_array().ok_or("each gradient stop must be [pos, [r,g,b]]")?;
-        let pos = arr.get(0).and_then(|v| v.as_f64()).ok_or("gradient stop needs a numeric position")? as f32;
-        let col = arr.get(1).and_then(|v| v.as_array()).ok_or("gradient stop needs a [r,g,b] colour")?;
-        let mut rgb = [0f32; 3];
-        for (i, slot) in rgb.iter_mut().enumerate() { *slot = col.get(i).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32; }
-        stops.push((pos, rgb));
-    }
-    stops.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
-    let (ux, uy) = (angle.cos(), angle.sin());
-    let (wf, hf) = (w as f32, h as f32);
-    let mut f = Frame::new(w, h);
-    for y in 0..h { for x in 0..w {
-        let u = ((x as f32 / wf.max(1.0) - 0.5) * ux + (y as f32 / hf.max(1.0) - 0.5) * uy) + 0.5;
-        let u = u.clamp(0.0, 1.0);
-        let mut col = stops[0].1;
-        for w2 in stops.windows(2) {
-            if u >= w2[0].0 && u <= w2[1].0 {
-                let span = (w2[1].0 - w2[0].0).max(1e-6);
-                let k = ((u - w2[0].0) / span).clamp(0.0, 1.0);
-                for j in 0..3 { col[j] = w2[0].1[j] + (w2[1].1[j] - w2[0].1[j]) * k; }
-            }
-        }
-        if u <= stops[0].0 { col = stops[0].1; }
-        if u >= stops[stops.len() - 1].0 { col = stops[stops.len() - 1].1; }
-        let i = (y * w + x) * 4;
-        f.d[i] = col[0]; f.d[i + 1] = col[1]; f.d[i + 2] = col[2]; f.d[i + 3] = 1.0;
-    } }
-    Ok(f)
-}
+mod gradient;
+use gradient::gen_gradient;
+
 fn gen_shape(w: usize, h: usize, params: &Value, t: f64) -> Result<Frame, String> {
     let shape = str_param(params, "shape", "circle").to_string();
     let (cx, cy) = (num(params, "cx", 0.5, t)? as f32 * w as f32, num(params, "cy", 0.5, t)? as f32 * h as f32);
     let md = w.min(h) as f32;
-    let feather = (num(params, "feather", 0.05, t)? as f32 * md).max(0.01);
+    let current = crate::quality::v10();
+    let feather = (num(params, "feather", 0.05, t)? as f32 * md).max(if current { 0.5 } else { 0.01 });
+    let offset = if current { 0.5 } else { 0. };
+    let (cx, cy) = (cx - offset, cy - offset);
     let col = arr3(params, "color", [1.0, 1.0, 1.0], t)?;
     let mut f = Frame::new(w, h);
     match shape.as_str() {
@@ -270,6 +268,17 @@ fn blend(a: &Frame, b: &Frame, params: &Value, t: f64) -> Result<Frame, String> 
     if a.w != b.w || a.h != b.h { return Err(format!("blend: size mismatch {}x{} vs {}x{}", a.w, a.h, b.w, b.h)); }
     let mode = str_param(params, "mode", "normal").to_string();
     let opacity = num(params, "opacity", 1.0, t)?.clamp(0.0, 1.0) as f32;
+    if crate::quality::v10() {
+        let encoded = crate::quality::encoded() && str_param(params, "space", "linear") == "linear";
+        let m = composite::mode_id(&mode);
+        let mut out = clone_frame(a);
+        for (d, s) in out.d.chunks_exact_mut(4).zip(b.d.chunks_exact(4)) {
+            for j in 0..3 { d[j] *= d[3]; }
+            composite::over(d, s, s[3] * opacity, m, encoded);
+        }
+        crate::render::unpremultiply(&mut out);
+        return Ok(out);
+    }
     let f = |x: f32, y: f32| -> f32 { match mode.as_str() {
         "add" => (x + y).min(1.0),
         "screen" => 1.0 - (1.0 - x) * (1.0 - y),
@@ -289,13 +298,21 @@ fn blend(a: &Frame, b: &Frame, params: &Value, t: f64) -> Result<Frame, String> 
     }
     Ok(out)
 }
-fn mask_apply(source: &Frame, mask: &Frame, params: &Value, _t: f64) -> Result<Frame, String> {
+fn mask_apply(source: &Frame, mask: &Frame, params: &Value, t: f64) -> Result<Frame, String> {
     if source.w != mask.w || source.h != mask.h { return Err(format!("mask_apply: size mismatch {}x{} vs {}x{}", source.w, source.h, mask.w, mask.h)); }
-    let invert = params.get("invert").and_then(|v| v.as_f64()).unwrap_or(0.0) > 0.5;
+    let invert = num(params, "invert", 0., t)? > 0.5;
+    let channel = str_param(params, "channel", "auto");
+    let current = crate::quality::v10();
+    let alpha_only = channel == "auto" && current
+        && mask.d.chunks_exact(4).all(|p| p[3] == 0. || p[..3] == [0.; 3]);
     let mut out = clone_frame(source);
     for i in 0..source.w * source.h {
         let m3 = [mask.d[i * 4], mask.d[i * 4 + 1], mask.d[i * 4 + 2]];
-        let m = if m3.iter().all(|v| *v == 0.0) { mask.d[i * 4 + 3] } else { luma(&m3) * mask.d[i * 4 + 3] };
+        let m = mask.d[i * 4 + 3] * match channel {
+            "alpha" => 1., "red" => m3[0], "green" => m3[1], "blue" => m3[2],
+            "auto" if alpha_only || (!current && m3 == [0.; 3]) => 1.,
+            _ => luma(&m3),
+        };
         let m = if invert { 1.0 - m } else { m };
         out.d[i * 4 + 3] *= m.clamp(0.0, 1.0);
     }
@@ -341,24 +358,97 @@ fn effect_args(params_obj: &Value) -> Result<(Params, BTreeMap<String, String>),
     Ok((props, strings))
 }
 
-/// Interpret an already-validated graph in the given topological order.
+fn exposure(params: &Value, t: f64) -> Result<Vec<(f64, f64)>, String> {
+    let samples = num(params, "samples", 8., t)?;
+    let duration = num(params, "duration", 1. / 60., t)?;
+    let phase = num(params, "phase", -0.5, t)?;
+    if !(2.0..=64.).contains(&samples) || samples.fract() != 0. {
+        return Err("exposure samples must be an integer 2..64".into());
+    }
+    if !duration.is_finite() || duration < 0. || !(duration * phase).is_finite() {
+        return Err("exposure needs a finite nonnegative duration and finite phase".into());
+    }
+    let curve = crate::shutter::parse_curve(str_param(params, "curve", "box"), params.get("curve_points"))?;
+    Ok(crate::shutter::weighted_midpoints(duration * phase, duration, samples as usize, &curve))
+}
+
+/// Compile the live subgraph and count edges, including repeated uses of
+/// the same buffer by one node. Dead branches never allocate frame storage.
 pub fn interpret(g: &Graph, order: &[String], source: &Frame, mask_clip: Option<&Frame>, t: f64, seed: u64) -> Result<Frame, String> {
-    let by_id: HashMap<&str, &GNode> = g.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
-    let mut bufs: HashMap<String, Frame> = HashMap::new();
-    for id in order {
-        let n = *by_id.get(id.as_str()).ok_or_else(|| format!("internal: node '{id}' missing"))?;
-        let get_input = |bufs: &HashMap<String, Frame>, key: &str| -> Result<Frame, String> {
-            let target = n.inputs.get(key).ok_or_else(|| format!("node '{}': missing input '{}'", n.id, key))?;
-            if target == SOURCE_FRAME { Ok(clone_frame(source)) }
-            else if target == MASK_CLIP {
-                mask_clip.map(clone_frame).ok_or_else(|| format!("node '{}': input '{}' is \"{}\" but no strings.mask_clip_id is set on this add_vfx_graph call", n.id, key, MASK_CLIP))
-            } else {
-                bufs.get(target).map(clone_frame).ok_or_else(|| format!("node '{}': input '{}' -> '{}' not computed yet", n.id, key, target))
+    program::Program::compile(g, order)?.render(source, mask_clip, t, seed, program::Clock::Local)
+}
+
+fn render_plan(g: &program::Program, source: &Frame, mask_clip: Option<&Frame>, time: f64, seed: u64, clock: program::Clock<'_>) -> Result<Frame, String> {
+
+    let t = clock.at(time)?;
+    if mask_clip.is_some_and(|m| (m.w, m.h) != (source.w,source.h)) { return Err("mask clip size mismatch".into()); }
+    let external = match &clock { program::Clock::Bound(_, frames) => Some(*frames), _ => None };
+    let evaluate = |time| evaluate(&g.plan, g.uses.iter().map(|(k,v)| (k.as_str(), *v)).collect(), &g.output, source, mask_clip, external, time, seed);
+    let Some(last) = g.plan.last().filter(|n| n.kind == "exposure") else { return evaluate(t); };
+    let samples = exposure(&last.params, t)?;
+    let encoded = crate::quality::encoded();
+    let mut acc = Frame::new(source.w, source.h);
+    for (dt, weight) in samples {
+        if weight == 0. { continue; }
+        // The shutter remains in seconds even for a duration-independent cut.
+        let frame = evaluate(clock.at(time + dt)?)?;
+        for (dst, p) in acc.d.chunks_exact_mut(4).zip(frame.d.chunks_exact(4)) {
+            let a = weight as f32 * p[3];
+            for j in 0..3 { dst[j] += composite::decode(p[j], encoded) * a; }
+            dst[3] += a;
+        }
+        crate::effects::recycle(frame.d);
+    }
+    for p in acc.d.chunks_exact_mut(4) {
+        if p[3] > 0. { for j in 0..3 { p[j] = composite::encode(p[j]/p[3], encoded); } p[3] = p[3].min(1.); }
+    }
+    Ok(acc)
+}
+
+fn evaluate<'a>(plan: &'a [GNode], mut uses: HashMap<&'a str, usize>, output: &str,
+    source: &Frame, mask_clip: Option<&Frame>, external: Option<&inputs::Pictures>, t: f64, seed: u64) -> Result<Frame, String> {
+    let mut bufs: HashMap<&str, Frame> = HashMap::new();
+    for n in plan {
+        crate::guard::check();
+        if n.kind == "input" {
+            let src = external.and_then(|m|m.get(&n.id)).ok_or_else(||format!("unbound graph input '{}'", n.id))?;
+            if n.id == output { return Ok(clone_frame(src)); }
+            continue;
+        }
+        let target = |key: &str| n.inputs.get(key).map(String::as_str)
+            .ok_or_else(|| format!("node '{}': missing input '{key}'", n.id));
+        let get_input = |key: &str| -> Result<&Frame, String> {
+            let id = target(key)?;
+            match id {
+                SOURCE_FRAME => Ok(source),
+                MASK_CLIP => mask_clip.ok_or_else(|| format!("node '{}': no mask_clip_id set", n.id)),
+                _ => bufs.get(id).or_else(|| external?.get(id).map(|v|v.as_ref())).ok_or_else(|| format!("node '{}': input '{id}' not computed", n.id)),
             }
         };
         let out = match n.kind.as_str() {
-            "effect" => {
-                let mut fr = get_input(&bufs, "source")?;
+            "qualifier" => finishing::qualify(get_input("source")?, &n.params, t)?,
+            "grade" => finishing::grade(get_input("source")?, n.inputs.contains_key("mask").then(|| get_input("mask")).transpose()?, &n.params,t)?,
+            "mix" => studio::mix(get_input("a")?, get_input("b")?, n.inputs.contains_key("map").then(|| get_input("map")).transpose()?, &n.params, t)?,
+            "field" => studio::field(source.w, source.h, &n.params, t)?,
+            "displace" => spatial::displace(get_input("source")?, get_input("map")?, &n.params, t)?,
+            "affine" | "repeater" => spatial::instances(get_input("source")?, n, t)?,
+            "bloom" => bloom::apply(get_input("source")?, &n.params, t)?,
+            "transform" => {
+                let scale = num(&n.params, "scale", 1., t)?;
+                let rotation = num(&n.params, "rotation", 0., t)?;
+                let x = num(&n.params, "x", 0., t)?;
+                let y = num(&n.params, "y", 0., t)?;
+                if scale <= 0. || ![scale, rotation, x, y].iter().all(|v| v.is_finite()) {
+                    return Err(format!("node '{}': transform needs finite values and positive scale", n.id));
+                }
+                crate::render::transform(get_input("source")?, scale, rotation, x, y)
+            }
+            "effect" | "exposure" => {
+                let dep = target("source")?;
+                let mut fr = if uses.get(dep) == Some(&1) && bufs.contains_key(dep) {
+                    bufs.remove(dep).unwrap()
+                } else { clone_frame(get_input("source")?) };
+                if n.kind == "exposure" { return Ok(fr); }
                 let kind = n.params.get("effect_kind").and_then(|x| x.as_str()).unwrap_or("");
                 let (props, strings) = effect_args(&n.params)?;
                 crate::effects::apply(kind, &props, &strings, &mut fr, t, seed).map_err(|e| format!("node '{}' (effect {kind}): {e}", n.id))?;
@@ -367,8 +457,8 @@ pub fn interpret(g: &Graph, order: &[String], source: &Frame, mask_clip: Option<
             "solid" => gen_solid(source.w, source.h, &n.params, t)?,
             "gradient" => gen_gradient(source.w, source.h, &n.params, t)?,
             "shape" => gen_shape(source.w, source.h, &n.params, t)?,
-            "blend" => { let a = get_input(&bufs, "a")?; let b = get_input(&bufs, "b")?; blend(&a, &b, &n.params, t)? }
-            "mask_apply" => { let s = get_input(&bufs, "source")?; let m = get_input(&bufs, "mask")?; mask_apply(&s, &m, &n.params, t)? }
+            "blend" => { let a = get_input("a")?; let b = get_input("b")?; blend(a, b, &n.params, t)? }
+            "mask_apply" => { let s = get_input("source")?; let m = get_input("mask")?; mask_apply(s, m, &n.params, t)? }
             "mask_clip" => mask_clip.map(clone_frame).ok_or_else(|| format!("node '{}' (mask_clip): no strings.mask_clip_id set on this add_vfx_graph call", n.id))?,
             "particles" => {
                 let emitter = particles_emitter(&n.params, t).map_err(|e| format!("node '{}': {e}", n.id))?;
@@ -376,7 +466,7 @@ pub fn interpret(g: &Graph, order: &[String], source: &Frame, mask_clip: Option<
                 let fps = num(&n.params, "fps", 25.0, t)?.max(1.0);
                 let use_mask = n.inputs.contains_key("mask") && emitter.shape == "layer";
                 if use_mask {
-                    let mask_frame = get_input(&bufs, "mask")?;
+                    let mask_frame = get_input("mask")?;
                     let alpha: Vec<f32> = (0..mask_frame.w * mask_frame.h).map(|i| mask_frame.d[i * 4 + 3]).collect();
                     crate::particles::set_emit_mask(Some((mask_frame.w, mask_frame.h, std::sync::Arc::new(alpha))), emitter.emit_edge);
                 }
@@ -386,17 +476,21 @@ pub fn interpret(g: &Graph, order: &[String], source: &Frame, mask_clip: Option<
             }
             other => return Err(format!("node '{}': unknown type '{}'", n.id, other)),
         };
-        bufs.insert(n.id.clone(), out);
+        for dep in n.inputs.values() {
+            let remaining = uses.get_mut(dep.as_str()).unwrap();
+            *remaining -= 1;
+            if *remaining == 0 {
+                if let Some(frame) = bufs.remove(dep.as_str()) { crate::effects::recycle(frame.d); }
+            }
+        }
+        bufs.insert(n.id.as_str(), out);
     }
-    bufs.remove(&g.output).ok_or_else(|| format!("output node '{}' did not run", g.output))
+    bufs.remove(output).ok_or_else(|| format!("output node '{output}' did not run"))
 }
 
 /// Parse + validate + interpret, in one call (the normal, non-driven entry point).
 pub fn run_graph(graph_json: &str, source: &Frame, mask_clip: Option<&Frame>, t: f64, seed: u64) -> Result<Frame, String> {
-    let v: Value = serde_json::from_str(graph_json).map_err(|e| format!("graph is not valid JSON: {e}"))?;
-    let g = parse_graph(&v)?;
-    let order = validate(&g)?;
-    interpret(&g, &order, source, mask_clip, t, seed)
+    program::cached(graph_json, false)?.render(source, mask_clip, t, seed, program::Clock::Local)
 }
 
 /// The `vfx_graph` effect kind's normal (non-driven, no mask_clip) entry point -- called from effects::apply.
@@ -404,23 +498,31 @@ pub fn apply_effect(params: &Params, strings: &BTreeMap<String, String>, f: &mut
     let graph_json = strings.get("graph").ok_or("vfx_graph: strings.graph (the node graph JSON) is required")?;
     let mix = params.get("mix").map(|p| p.at(t)).unwrap_or(1.0);
     if mix <= 0.0 { return Ok(()); }
-    let orig = clone_frame(f);
-    let mut out = run_graph(graph_json, &orig, None, t, seed)?;
-    blend_frame(mix, &orig, &mut out);
+    let mut out = program::cached(graph_json, false)?.render(f, None, t, seed, program::Clock::Effect(params))?;
+    blend_frame(mix, f, &mut out);
     f.d = out.d;
     Ok(())
 }
 
-/// The `vfx_graph` effect kind's driven entry point (strings.mask_clip_id set) -- called from layerfx::apply.
-pub fn apply_driven(e: &crate::model::Effect, f: &mut Frame, mask_src: &Frame, t: f64, seed: u64) {
-    let Some(graph_json) = e.strings.get("graph") else { return };
+/// The render pipeline provides an associated clip. Graph nodes consume straight RGBA.
+pub(crate) fn try_apply_driven(e: &crate::model::Effect, f: &mut Frame, mask_src: &Frame, t: f64, seed: u64) -> Result<(),String> {
+    let graph_json = e.strings.get("graph").ok_or("vfx_graph needs strings.graph")?;
     let mix = e.params.get("mix").map(|p| p.at(t)).unwrap_or(1.0);
-    if mix <= 0.0 { return; }
-    let orig = clone_frame(f);
-    match run_graph(graph_json, &orig, Some(mask_src), t, seed) {
-        Ok(mut out) => { blend_frame(mix, &orig, &mut out); f.d = out.d; }
-        Err(_) => { /* leave the frame untouched; add_vfx_graph's own validation (done at add time) is where this is surfaced */ }
-    }
+    if mix <= 0.0 { return Ok(()); }
+    let mut straight;
+    let mask = if crate::quality::v10() {
+        straight = clone_frame(mask_src);
+        crate::render::unpremultiply(&mut straight);
+        &straight
+    } else { mask_src };
+    let mut out = program::cached(graph_json, false)?.render(f, Some(mask), t, seed, program::Clock::Effect(&e.params))?;
+    blend_frame(mix, f, &mut out);
+    f.d = out.d;
+    Ok(())
+}
+
+pub fn apply_driven(e: &crate::model::Effect, f: &mut Frame, mask_src: &Frame, t: f64, seed: u64) {
+    let _ = try_apply_driven(e, f, mask_src, t, seed);
 }
 
 /// Compact node catalog text for vfx_graph_describe (kept out of director_profile's own tool-description budget --
@@ -432,6 +534,7 @@ pub fn describe_catalog() -> String {
     }
     s.push_str("\nEvery numeric node param accepts a literal number OR a full keyframe Prop object ({\"base\":n,\"keys\":[{\"t\":s,\"v\":n,\"ease\":\"...\"}],\"expr\":[...]})\n");
     s.push_str("-- the same keyframe system every other Kimo effect param uses, including its expr ops (sin/wiggle/noise_impulse/spring/...) for non-keyframe-driven motion.\n");
-    s.push_str("Time: only the current instant t (plus whatever a Prop's own expr ops compute from it) is available. There is no time-OFFSET clip read anywhere in the engine (confirmed in render.rs): a node cannot sample another frame of the SAME clip at a different time, only another clip's render at the SAME instant (mask_clip). Audio level is not currently exposed as a node param input.\n");
+    s.push_str("Clip effects use local seconds. For add_transition kind vfx_graph, use __from__ and __to__ with eased graph time 0..1. Exposure duration stays in seconds. External frames stay fixed. Blend modes: ");
+    s.push_str(&crate::render::BLEND_MODES.join(", "));
     s
 }

@@ -129,6 +129,10 @@ pub struct TimeRemap { pub curve: Prop, #[serde(default)] pub offset: f64, #[ser
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Audio {
+    #[serde(default, skip_serializing_if = "String::is_empty")] pub fade_curve: String,
+    /// Portion of a fade already played before this slice, or remaining after it.
+    #[serde(default, skip_serializing_if = "is_zero_f64")] pub fade_in_offset: f64,
+    #[serde(default, skip_serializing_if = "is_zero_f64")] pub fade_out_offset: f64,
     /// Split edit: seconds the audio starts BEFORE the video (J cut; negative = after, the incoming side of an L cut).
     #[serde(default, skip_serializing_if = "is_zero_f64")] pub lead: f64,
     /// Split edit: seconds the audio runs on AFTER the video ends (L cut; negative = ends before, the outgoing side of a J cut).
@@ -188,7 +192,7 @@ impl RenderQuality {
     pub fn name(&self) -> &'static str { match self { RenderQuality::Legacy => "legacy", RenderQuality::Current => "current" } }
     pub fn parse(s: &str) -> Option<Self> { match s { "legacy" => Some(RenderQuality::Legacy), "current" | "v10" => Some(RenderQuality::Current), _ => None } }
 }
-impl Default for Audio { fn default() -> Self { Audio { lead: 0.0, tail: 0.0, effects: vec![], pan: Prop::new(0.0), duck_gain: Prop::new(1.0), mute: false, volume: Prop::new(1.0), fade_in: 0.0, fade_out: 0.0, pitch: 0.0, highpass: 0.0, lowpass: 0.0, denoise: 0.0, compress: false, echo: 0.0, reverse: false, speech_level: 0.0, compress_amount: 1.0 } } }
+impl Default for Audio { fn default() -> Self { Audio { fade_curve: String::new(), fade_in_offset: 0., fade_out_offset: 0., lead: 0.0, tail: 0.0, effects: vec![], pan: Prop::new(0.0), duck_gain: Prop::new(1.0), mute: false, volume: Prop::new(1.0), fade_in: 0.0, fade_out: 0.0, pitch: 0.0, highpass: 0.0, lowpass: 0.0, denoise: 0.0, compress: false, echo: 0.0, reverse: false, speech_level: 0.0, compress_amount: 1.0 } } }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Transition { pub kind: String, pub duration: f64,
@@ -199,6 +203,9 @@ pub struct Transition { pub kind: String, pub duration: f64,
 /// Settings of the push and gradient_wipe transitions (add_push_wipe, pushwipe.rs).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct TransitionSpec { #[serde(default, skip_serializing_if = "String::is_empty")] pub direction: String, #[serde(default, skip_serializing_if = "String::is_empty")] pub gradient: String,
+    /// Graph JSON for a programmable A/B transition. Time is eased progress.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub graph: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub graph_offset: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub luma_clip: Option<String>, #[serde(default = "d_center")] pub center: [f64; 2], #[serde(default)] pub invert: bool }
 fn d_center() -> [f64; 2] { [0.5, 0.5] }
 fn d_ease() -> String { "in_out".into() } fn d_soft() -> f64 { 0.08 } fn d_one() -> f64 { 1.0 } fn d_count() -> f64 { 10.0 }
@@ -266,6 +273,11 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "is_false")] pub linear_blend: bool,
     /// v10: see RenderQuality. Absent (legacy) in every project saved before v10, so those render byte-identically.
     #[serde(default, skip_serializing_if = "RenderQuality::is_legacy")] pub render_quality: RenderQuality,
+    /// Automatic motion blur (shutter angle, degrees) for every layer that moves (x, y, scale, rotation or a motion path), in
+    /// "current" projects: what a camera would record, so animated titles, shapes, zooms and pans read as motion, not as a
+    /// sequence of sharp stills. A clip's own set_motion_blur wins; shutter_angle 0 there turns it off for that clip.
+    /// new_project and a fresh engine set 180 (the film standard); absent (0) in older files, which render exactly as before.
+    #[serde(default, skip_serializing_if = "is_zero_f64")] pub auto_motion_blur: f64,
     /// V8.8.0: explicit x264 encoder preset for the legacy H.264 export (legacy_encoder_command). Absent
     /// (None) keeps ffmpeg's own default ("medium"), so every existing project and golden stays byte-
     /// identical -- this only changes final encoder settings, never a rendered pixel, so it does not
@@ -368,11 +380,19 @@ impl Project {
     /// Linear-light blending (and the lanczos fit and dither that go with it): on with the linear_blend option or in v10.
     pub fn linear(&self) -> bool { self.linear_blend || self.render_quality == RenderQuality::Current }
     pub fn v10(&self) -> bool { self.render_quality == RenderQuality::Current }
+    /// The shutter angle a clip renders with: its own when set (> 0), none when turned off for it (< 0), else the
+    /// project's automatic one in a "current" project.
+    pub fn shutter_for(&self, c: &Clip) -> f64 { if c.motion_blur > 0.0 { c.motion_blur } else if c.motion_blur < 0.0 || !self.v10() { 0.0 } else { self.auto_motion_blur.clamp(0.0, 720.0) } }
+    /// The x264 preset an export uses: the project's own, else "slow" in a "current" project (smaller files at higher
+    /// SSIM than ffmpeg's "medium", measured in v8.8.0), else none (ffmpeg's default, as before).
+    pub fn effective_x264_preset(&self) -> Option<String> { self.x264_preset.clone().or_else(|| self.v10().then(|| "slow".to_string())) }
+    /// The settings a fresh project gets (new_project, a new engine session): current render quality and film motion blur.
+    pub fn fresh() -> Self { let mut p = Project::default(); p.render_quality = RenderQuality::Current; p.auto_motion_blur = 180.0; p }
 }
 
 impl Default for Project {
     fn default() -> Self {
-        Project { track_mix: Default::default(), links: vec![], proxies: Default::default(), grade_scopes: Default::default(), lights: BTreeMap::new(), materials: BTreeMap::new(), editorial: Default::default(), ocio_view_delivery: None, occluders: BTreeMap::new(), color_pipeline: Default::default(), linear_blend: false, render_quality: RenderQuality::Legacy, x264_preset: None, color_tag_sanity: false, frame_blend_conform: false, adaptive_denoise: false, hdr_tonemap: false, camera: BTreeMap::new(), comp3d: None, hooks: BTreeMap::new(), expr_scripts: vec![], name: "untitled".into(), width: 1280, height: 720, fps: 30.0, assets: BTreeMap::new(), bins: vec![], subclips: BTreeMap::new(), tracks: vec![], next_id: 1, markers: vec![], deps: None, templates: vec![], base_dir: None, master_speech_level: 0.0, master_speech_level_scope_end: 0.0 }
+        Project { track_mix: Default::default(), links: vec![], proxies: Default::default(), grade_scopes: Default::default(), lights: BTreeMap::new(), materials: BTreeMap::new(), editorial: Default::default(), ocio_view_delivery: None, occluders: BTreeMap::new(), color_pipeline: Default::default(), linear_blend: false, render_quality: RenderQuality::Legacy, auto_motion_blur: 0.0, x264_preset: None, color_tag_sanity: false, frame_blend_conform: false, adaptive_denoise: false, hdr_tonemap: false, camera: BTreeMap::new(), comp3d: None, hooks: BTreeMap::new(), expr_scripts: vec![], name: "untitled".into(), width: 1280, height: 720, fps: 30.0, assets: BTreeMap::new(), bins: vec![], subclips: BTreeMap::new(), tracks: vec![], next_id: 1, markers: vec![], deps: None, templates: vec![], base_dir: None, master_speech_level: 0.0, master_speech_level_scope_end: 0.0 }
     }
 }
 
@@ -453,6 +473,11 @@ pub fn clip_refs(c: &Clip) -> Vec<(String, String)> {
         if let Some(t) = &m.matte { v.push(("mask.matte.source".to_string(), t.source.clone())); }
         for l in &m.layers { if let Some(r) = l.strings.get("ref_clip") { v.push((format!("mask.layers.{}.ref_clip", l.id), r.clone())); } }
     }
+    for e in c.effects.iter().filter(|e|e.kind=="vfx_graph") {
+        for (key,id) in &e.strings {
+            if key.starts_with("input:") && !id.is_empty() {v.push((format!("effects.{}.strings.{key}",e.id),id.clone()));}
+        }
+    }
     for e in &c.effects { if let Some(k) = crate::layerfx::source_key(&e.kind) { if let Some(r) = e.strings.get(k) { v.push((format!("effects.{}.strings.{k}", e.id), r.clone())); } } } // displacement_map / set_matte driving clip
     if let Some(l) = c.transition_in.as_ref().and_then(|t| t.spec.as_ref()).and_then(|s| s.luma_clip.as_ref()) { v.push(("transition_in.spec.luma_clip".to_string(), l.clone())); } // add_push_wipe's luma clip
     match &c.source {
@@ -470,7 +495,7 @@ pub fn clip_refs(c: &Clip) -> Vec<(String, String)> {
 fn unknown_string_refs(c: &Clip, ids: &std::collections::HashSet<&str>, max_id: u64) -> Vec<(String, String)> {
     let looks = |s: &str| { let d: String = s.chars().rev().take_while(|x| x.is_ascii_digit()).collect(); s.starts_with("clip") && !d.is_empty() && d.parse::<u64>().map(|n| n < max_id).unwrap_or(false) && !ids.contains(s) };
     let mut v = vec![];
-    for e in &c.effects { for (k, val) in &e.strings { if crate::layerfx::source_key(&e.kind) != Some(k.as_str()) && looks(val) { v.push((format!("unknown:effects.{}.strings.{k}", e.id), val.clone())); } } }
+    for e in &c.effects { for (k, val) in &e.strings { if crate::layerfx::source_key(&e.kind) != Some(k.as_str()) && !(e.kind=="vfx_graph" && k.starts_with("input:")) && looks(val) { v.push((format!("unknown:effects.{}.strings.{k}", e.id), val.clone())); } } }
     if let Some(m) = &c.mask { for l in &m.layers { for (k, val) in &l.strings { if k != "ref_clip" && looks(val) { v.push((format!("unknown:mask.layers.{}.strings.{k}", l.id), val.clone())); } } } }
     v
 }
@@ -483,7 +508,7 @@ fn clear_in_tracks(tracks: &mut Vec<Track>, ids: &[String], out: &mut Vec<Cleare
         for (field, rid) in hits {
             if field == "mask.matte.source" { if let Some(m) = c.mask.as_mut() { m.matte = None; } }
             else if field == "source.plane.occlusion_target" { if let Source::ShardBurst(e) = &mut c.source { if let Some(p) = e.plane.as_mut() { p.occlusion_target = None; } } }
-            else if let Some((eid, key)) = field.strip_prefix("effects.").and_then(|x| x.split_once(".strings.")) { for e in c.effects.iter_mut().filter(|e| e.id == eid) { e.strings.remove(key); } } // the effect then does nothing
+            else if let Some((eid, key)) = field.strip_prefix("effects.").and_then(|x| x.split_once(".strings.")) { for e in c.effects.iter_mut().filter(|e| e.id == eid) { if e.kind=="vfx_graph" && key.starts_with("input:") { e.strings.insert(key.into(),String::new()); } else { e.strings.remove(key); } } } // deleted input nodes sample transparent black
             else if field == "transition_in.spec.luma_clip" { if let Some(s) = c.transition_in.as_mut().and_then(|t| t.spec.as_mut()) { s.luma_clip = None; } } // the wipe falls back to its gradient
             else if field == "source.emit_clip" { if let Source::Emitter(e) = &mut c.source { e.emit_clip.clear(); } }
             else if field == "source.sprite.clip_id" { if let Source::Particles3D(e) = &mut c.source { e.sprite.clip_id.clear(); } }

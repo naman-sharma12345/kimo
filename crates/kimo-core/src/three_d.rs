@@ -111,4 +111,6 @@ impl CamView {
     /// plain `new`, a 2x-supersampled scene came out at half size).
     pub fn new_ss(w: usize, h: usize, cam: &Camera, ss: usize) -> CamView { let mut v = CamView::new(w, h, cam); v.c[2] = cam.pos[2] - v.f / ss.max(1) as f64; v }
     pub fn eye(&self) -> [f64; 3] { self.c }
+    /// View depth of a world point (px along the view axis; `project` refuses points nearer than 1).
+    pub fn view_z(&self, p: [f64; 3]) -> f64 { app(&self.rct, [p[0] - self.c[0], p[1] - self.c[1], p[2] - self.c[2]])[2] }
 }

@@ -1,0 +1,75 @@
+# Compositing and motion in Kimo
+
+For programmable cuts between live clips, procedural fields, refraction, SVG path animation, repeaters, bloom and independent graph timing, see [Graph editing and motion](GRAPH_EDITING.md).
+
+## Try it from JavaScript
+
+Build the CLI from the repository root. The example requires Node.js and FFmpeg on PATH and uses no npm packages.
+
+```sh
+cargo build --profile gate -p kimo-cli --locked
+node examples/iris.mjs target/iris
+```
+
+The example writes an editable project, the graph JSON and a three-second MP4 to a new directory. Set `KIMO_BIN` to use an existing CLI build. Change the stop colors, orbit speed or shutter duration in [iris.mjs](../examples/iris.mjs) and pass a new directory to compare versions.
+
+## Project settings
+
+The CLI and MCP start fresh projects with current quality. Loading a project preserves its settings. A project without a quality field uses legacy rendering. In Rust, construct a new composition with `Project::fresh()`. For an existing project use `project_set` with the following arguments.
+
+```json
+{"render_quality":"current","auto_motion_blur":180}
+```
+
+A 180-degree shutter covers half a frame. Use `set_motion_blur` with `shutter_angle: 0` to disable it for a single clip. For fast rotation or large travel, `samples: 0` on an explicit shutter selects adaptive sampling up to 256 samples. The automatic project shutter uses a cheaper fixed sample count. Motion paths participate in both.
+
+Hold interpolation switches to the incoming value exactly at the next key. This timing correction applies to both quality modes. Tracks are searched by time, so keep keys in ascending order when constructing raw properties in Rust or JSON.
+
+Current quality changes these parts of the render.
+
+- The 2D compositor, depth-sorted layers and graph blends share source-over coverage. A half-opaque source over a half-opaque backdrop has 75% coverage. A blend function affects only the overlap.
+- Footage and transitions mix in linear light. The timeline keeps its display-space opacity convention for ordinary text, solid, gradient and shape layers. Managed frames already contain linear working color. They skip sRGB conversion during compositing.
+- Shrinking a layer integrates texel area, weighted by alpha and light. This covers all contributing texels at large reductions. The box is exact for axis-aligned reductions. Rotated reductions approximate the footprint with a source-axis box. Magnification uses cubic reconstruction outside shutter sampling.
+- The canvas stores premultiplied RGBA. Effects, graph buffers and output files use straight RGBA. Nested compositions convert at the boundary. Rust callers of `render_frame_opts(..., true)` receive a premultiplied canvas.
+- Retimed frame mixes and optical flow weight colors by coverage, including the fallback where forward and backward flow disagree.
+
+## VFX graph
+
+Use `vfx_graph_describe` for the catalog. Pass the graph object to `add_vfx_graph` for a windowed effect. For a constant mix from the first frame, pass `fade: 0` as in the example. This also supports hard cuts within a time window.
+
+```json
+{
+  "nodes": [
+    {"id":"paint","type":"gradient","params":{
+      "kind":"radial","space":"linear","radius":0.3,
+      "stops":[[0,[1,0.75,0.3,1]],[1,[1,0.15,0,0]]]
+    }},
+    {"id":"move","type":"transform","inputs":{"source":"paint"},"params":{
+      "x":{"base":0,"keys":[{"t":0,"v":-200},{"t":1,"v":200}]}
+    }},
+    {"id":"picture","type":"blend","inputs":{"a":"__frame__","b":"move"},"params":{"mode":"screen"}},
+    {"id":"out","type":"exposure","inputs":{"source":"picture"},"params":{"duration":0.02,"samples":8,"curve":"triangle"}}
+  ],
+  "output":"out"
+}
+```
+
+- **Gradient** accepts 2–64 RGB or RGBA stops. Positions and individual channels accept numbers or keyframed properties. Choose linear, radial or conic geometry. Radius is a fraction of the shorter side. Conic angle starts at the positive x-axis and increases clockwise. Interpolation spaces are native, linear and Oklab. Oklab is available for unmanaged sRGB projects.
+- **Transform** uses pixel offsets x and y, positive scale and clockwise rotation in degrees around the frame center. A branch may feed several consumers. The interpreter releases its frame after the last use and skips disconnected nodes.
+- **Blend** puts b over a. In current projects the default space is linear. Choose native to blend in stored values. **Mask apply** accepts alpha, luma, red, green, blue or auto. Explicit luma treats opaque black as zero. Auto treats a wholly black mask as an alpha matte.
+- **Exposure** must be the output. Duration is in seconds, independent of project FPS. For shutter angle A at rate F, use A / (360 × F). Phase is the opening offset in multiples of the duration and defaults to −0.5. The graph evaluates 2–64 subframes with box, triangle, gaussian or custom shutter weights. Source footage and external mask clips stay at the requested frame. Use timeline retiming for interpolation between decoded frames. Cost grows with the sample count.
+- **Preview** takes clip-local seconds. It renders an isolated clip with the candidate graph at full strength, in place of its first existing graph. It omits the committed mix ramp and other timeline layers.
+
+## Delivery
+
+`export_alpha` writes straight alpha without audio. For 16-bit PNG sequences use an output pattern such as `frames/shot_%05d.png` and format `png16`. Create the directory first. The existing `png` option writes 8-bit RGBA. ProRes 4444 receives 16-bit RGBA from Kimo before FFmpeg converts to 10-bit YUVA. A managed project must target sRGB output (gamut 0, transfer 1) for alpha delivery.
+
+## Verification
+
+```sh
+cargo test --profile gate --locked -p kimo-core --test engine_fidelity --test quality_v10 --test golden_frames
+```
+
+The fidelity tests use known values for coverage, hidden color, 16:1 reduction and shutter integration. They also decode actual PNG16 and ProRes output with FFmpeg. Reference frames are checked separately for compatibility.
+
+For a simple delivery check, blend 50% blue over 50% red with the graph's normal mode, export a transparent PNG16 frame and sample the result. The current renderer gives straight sRGB values near `[0.6125, 0, 0.8360, 0.75]`. Blue contributes two thirds of the visible light. Legacy gives `[0.5, 0, 0.5, 1]`, which loses the transparency entirely.

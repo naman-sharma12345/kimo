@@ -8,6 +8,13 @@ use crate::model::*;
 use crate::vfx_graph;
 
 fn ramp_prop(start: f64, end: f64, peak: f64, fade: f64) -> Prop {
+    if fade == 0. {
+        let mut mix = Prop::new(0.);
+        if start > 0. { mix.set_key(0., 0., Ease::Hold); }
+        mix.set_key(start, peak, Ease::Hold);
+        mix.set_key(end, 0., Ease::Hold);
+        return mix;
+    }
     let fade = fade.max(0.001).min(((end - start) / 2.0).max(0.001));
     let mut pr = Prop::new(0.0);
     pr.keys.push(Key { t: start, v: 0.0, ease: Ease::InOut, bez: None, out: None, inn: None });
@@ -21,20 +28,24 @@ fn num(a: &Value, k: &str, d: f64, lo: f64, hi: f64) -> Result<f64, String> {
         Some(v) => { let x = v.as_f64().filter(|x| x.is_finite()).ok_or_else(|| format!("{k} must be a number ({lo}..{hi})"))?; if !(lo..=hi).contains(&x) { Err(format!("{k} must be between {lo} and {hi}, got {x}")) } else { Ok(x) } } }
 }
 
-/// Clone the project down to one clip and render it at `t` -- the same restriction analysis::render applies for
-/// source "clip:<id>", kept local so vfx_preview gets the Frame directly (RGBA f32) instead of analysis::render's
-/// lossy Image round-trip (it drops alpha and downcasts to f64 for histogram work it doesn't need here).
-fn render_clip_at(ss: &mut Session, clip_id: &str, t: f64) -> Result<Frame, String> {
-    let mut p = ss.project.clone();
-    let c = p.find_clip(clip_id).ok_or("no such clip")?.clone();
-    if t < c.start || t >= c.start + c.duration { return Err(format!("time {t} is outside clip {clip_id}'s own span [{}, {})", c.start, c.start + c.duration)); }
-    p.tracks.retain(|tr| tr.clips.iter().any(|x| x.id == clip_id));
-    for tr in &mut p.tracks { tr.clips.retain(|x| x.id == clip_id); }
-    let cache = &mut ss.cache;
-    crate::render::prepare_at(&p, cache, Some(t))?;
-    let mut f = crate::render::render_frame(&p, t, cache)?;
-    crate::color::pipeline::output(&p, &mut f)?;
+/// Render through the same transforms, working space, mask time and seed as a committed graph.
+fn render_clip_at(ss: &Session, clip: &Clip, t: f64) -> Result<Frame, String> {
+    let p = &ss.project;
+    let mut f = crate::render::render_clip_alone_as(p, clip, t, &ss.cache)
+        .ok_or_else(|| format!("vfx_preview could not render clip '{}' at {t}", clip.id))?;
+    crate::render::unpremultiply(&mut f);
+    crate::color::pipeline::output(p, &mut f)?;
     Ok(f)
+}
+
+fn check_mask(p: &Project, cid: &str, g: &vfx_graph::Graph, mask: Option<&str>) -> Result<(),String> {
+    if let Some(id) = mask {
+        if id == cid { return Err("a graph cannot use its own clip as mask_clip_id".into()); }
+        if p.find_clip(id).is_none() { return Err(format!("mask_clip_id '{id}' is not a clip")); }
+    } else if g.nodes.iter().any(|n| n.kind == "mask_clip" || n.inputs.values().any(|id| id == vfx_graph::MASK_CLIP)) {
+        return Err("this graph needs a mask_clip_id".into());
+    }
+    Ok(())
 }
 
 fn mean_luma(f: &Frame) -> f64 { let n = f.w * f.h; if n == 0 { return 0.0; } (0..n).map(|i| vfx_graph::luma(&f.d[i * 4..i * 4 + 3]) as f64).sum::<f64>() / n as f64 }
@@ -56,15 +67,37 @@ fn diff_from_source(a: &Frame, b: &Frame) -> f64 {
     (0..n).map(|i| (vfx_graph::luma(&a.d[i * 4..i * 4 + 3]) - vfx_graph::luma(&b.d[i * 4..i * 4 + 3])).abs() as f64).sum::<f64>() / n as f64
 }
 
+fn graph_clock_schema() -> Value {
+    json!({"description":"Optional graph time in seconds. A number freezes animation. A Prop maps clip-local time to graph time independently of footage and mix. Keys must increase.", "oneOf":[{"type":"number"},{"type":"object"}]})
+}
+
+fn inputs_schema() -> Value {
+    json!({"type":"object","additionalProperties":{"type":"string"},"description":"Map each input node id to a timeline clip id. Sources are sampled at timeline time."})
+}
+
+fn graph_clock(a: &Value, params: &mut crate::effects::Params) -> Result<(), String> {
+    if let Some(v) = a.get("graph_time") {
+        let prop = vfx_graph::value_to_prop(v)?;
+        if prop.keys.windows(2).any(|w| w[0].t >= w[1].t) {
+            return Err("graph_time keys must be in strictly increasing order".into());
+        }
+        params.insert("graph_time".into(), prop);
+    }
+    Ok(())
+}
+
 pub fn commands() -> Vec<Command> { vec![
     Command { name: "add_vfx_graph", description: "KIMO 8.5 VFX graph: apply a node-graph effect (see vfx_graph_describe) to a clip, ramped in/out over a time window.", mutates: true,
         schema: obj(vec![
             ("clip_id", s("clip to apply it to")),
             ("graph", json!({"type":"object","description":"the node graph: {\"nodes\":[{\"id\":..,\"type\":..,\"inputs\":{..},\"params\":{..}}],\"output\":\"<node id>\"} -- see vfx_graph_describe for node types"})),
             ("mix", n("0..1, overall strength at full ramp, default 1.0")),
+            ("clip_inputs", inputs_schema()),
+            ("hide_inputs", json!({"type":"boolean","description":"Hide bound pictures from the main composite. Audio remains independent. Default false."})),
+            ("graph_time", graph_clock_schema()),
             ("start_time", n("clip-local seconds the effect ramps in from, default 0")),
             ("end_time", n("clip-local seconds the effect ramps out by, default the clip's own duration")),
-            ("fade", n("override: seconds the mix ramp takes in/out, default 15% of (end_time - start_time), minimum 0.05s. A caller whose graph pulses on its own internal period (e.g. a punch-and-recover glitch) can cap this below the generic default so a short clip's fade doesn't still be ramping through the FIRST pulse, muting it")),
+            ("fade", n("Seconds to fade the graph in and out. Default 15% of the window with a 0.05 s minimum. Use 0 for hard cuts or a seamless loop.")),
             ("mask_clip_id", s("optional: another clip (e.g. a track_matte output) rendered at the SAME instant and exposed to the graph as the \"__mask_clip__\" input -- see vfx_graph_describe's time note")),
             ("effect_id", s("the effect_id returned by an earlier add_vfx_graph call, to update that same graph instead of adding a new one")),
             ("remove", json!({"type":"boolean","description":"true removes the clip's vfx_graph (or the one named by effect_id)"}))], &["clip_id"]),
@@ -81,19 +114,22 @@ pub fn commands() -> Vec<Command> { vec![
             let graph_v = a.get("graph").cloned().ok_or("add_vfx_graph needs 'graph' (the node graph object)")?;
             let g = vfx_graph::parse_graph(&graph_v).map_err(|e| format!("add_vfx_graph: {e}"))?;
             vfx_graph::validate(&g).map_err(|e| format!("add_vfx_graph: {e}"))?;
+            check_mask(&ss.project, &cid, &g, a.get("mask_clip_id").and_then(Value::as_str))?;
             let mix = num(a, "mix", 1.0, 0.0, 1.0)?;
             let start = num(a, "start_time", 0.0, 0.0, dur)?;
             let end = num(a, "end_time", dur, start, dur)?;
             let default_fade = ((end - start) * 0.15).max(0.05);
-            let fade = match a.get("fade").and_then(|v| v.as_f64()) { Some(f) if f.is_finite() && f > 0.0 => f, _ => default_fade };
+            if end <= start { return Err("add_vfx_graph requires end_time greater than start_time".into()); }
+            let fade = num(a, "fade", default_fade, 0., f64::MAX)?;
             let mut params: std::collections::BTreeMap<String, Prop> = std::collections::BTreeMap::new();
             params.insert("mix".into(), ramp_prop(start, end, mix, fade));
+            graph_clock(a, &mut params)?;
             let mut strings: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
             strings.insert("graph".into(), graph_v.to_string());
             if let Some(mid) = a.get("mask_clip_id").and_then(|v| v.as_str()) {
-                if ss.project.find_clip(mid).is_none() { return Err(format!("add_vfx_graph: mask_clip_id '{mid}' is not a clip")); }
                 strings.insert("mask_clip_id".into(), mid.to_string());
             }
+            vfx_graph::bind(&ss.project, &cid, &g, a, &mut strings)?;
             let eid = match &eid_in {
                 Some(id) => { if ss.project.find_clip(&cid).unwrap().effects.iter().any(|e| &e.id == id && e.kind == "vfx_graph") { id.clone() } else { return Err(format!("add_vfx_graph: no existing vfx_graph effect_id '{id}' on clip {cid}")); } }
                 None => ss.project.find_clip(&cid).unwrap().effects.iter().find(|e| e.kind == "vfx_graph").map(|e| e.id.clone()).unwrap_or_else(|| ss.project.gen_id("fx")),
@@ -109,6 +145,8 @@ pub fn commands() -> Vec<Command> { vec![
     Command { name: "vfx_preview", description: "KIMO 8.5 VFX graph: render 1-6 frames of a graph to PNG without committing it, with cheap metrics, so a model can tweak before a full render.", mutates: false,
         schema: obj(vec![
             ("clip_id", s("clip to preview the graph against")),
+            ("clip_inputs", inputs_schema()),
+            ("graph_time", graph_clock_schema()),
             ("graph", json!({"type":"object","description":"the node graph, same shape as add_vfx_graph's"})),
             ("times", json!({"type":"array","items":{"type":"number"},"minItems":1,"maxItems":6,"description":"1-6 clip-local seconds to render"})),
             ("mask_clip_id", s("optional: another clip rendered at the same instant, exposed as \"__mask_clip__\"")),
@@ -123,12 +161,25 @@ pub fn commands() -> Vec<Command> { vec![
             if times.is_empty() || times.len() > 6 { return Err("vfx_preview: 'times' must have 1-6 entries".into()); }
             let out_dir = match a.get("out_dir") { None | Some(Value::Null) => ss.project.base_dir.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| ".".to_string()), Some(Value::String(s)) if !s.is_empty() => s.clone(), _ => return Err("out_dir must be a non-empty string".into()) };
             std::fs::create_dir_all(&out_dir).map_err(|e| format!("cannot create out_dir {out_dir:?}: {e}"))?;
-            let mask_id = a.get("mask_clip_id").and_then(|v| v.as_str()).map(|s| s.to_string());
+            let mask_id = a.get("mask_clip_id").and_then(Value::as_str);
+            check_mask(&ss.project, &cid, &g, mask_id)?;
+            let mut clip = ss.project.find_clip(&cid).ok_or("no such clip")?.clone();
+            let pos = clip.effects.iter().position(|e| e.kind == "vfx_graph").unwrap_or(clip.effects.len());
+            if pos < clip.effects.len() { clip.effects.remove(pos); }
+            let mut preview = clip.clone();
+            let mut strings = std::collections::BTreeMap::from([("graph".into(), graph_v.to_string())]);
+            if let Some(id) = mask_id { strings.insert("mask_clip_id".into(), id.into()); }
+            vfx_graph::bind(&ss.project, &cid, &g, a, &mut strings)?;
+            let mut params = Default::default();
+            graph_clock(a, &mut params)?;
+            preview.effects.insert(pos, Effect { id: "preview".into(), kind: "vfx_graph".into(), params, strings });
             let mut frames = Vec::new();
             for (i, &t) in times.iter().enumerate() {
-                let src = render_clip_at(ss, &cid, t)?;
-                let mask = match &mask_id { Some(id) => Some(render_clip_at(ss, id, t)?), None => None };
-                let out = vfx_graph::interpret(&g, &vfx_graph::validate(&g).unwrap(), &src, mask.as_ref(), t, 1).map_err(|e| format!("vfx_preview at t={t}: {e}"))?;
+                if !(0.0..clip.duration).contains(&t) { return Err(format!("time {t} outside clip-local span")); }
+                let global = clip.start + t;
+                crate::render::prepare_at(&ss.project, &mut ss.cache, Some(global))?;
+                let src = render_clip_at(ss, &clip, global)?;
+                let out = render_clip_at(ss, &preview, global)?;
                 let path = format!("{}/vfx_preview_{i:02}_t{t:.3}s.png", out_dir.trim_end_matches('/'));
                 crate::render::write_image(&out, &path).map_err(|e| format!("vfx_preview: PNG write failed: {e}"))?;
                 frames.push(json!({

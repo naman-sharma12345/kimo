@@ -177,13 +177,13 @@ fn export_ale(ss: &mut Session, a: &Value) -> Result<Value, String> {
 }
 
 pub fn commands() -> Vec<Command> { vec![
-    Command { name: "export_timeline", description: "Export the edit for another editor: Final Cut Pro 7 XML (format fcp7; what Premiere Pro imports), FCPXML 1.9-1.11 (Final Cut Pro, DaVinci Resolve) or OpenTimelineIO. Media clips with their in points, speed and reverse, linked sound, volume, crossfades and dips, markers. Titles, shapes and kimo effects have no equivalent and are listed in notes. Format from the extension (.xml, .fcpxml, .otio) unless given. For CMX 3600 EDL use export_edl.", mutates: false,
+    Command { name: "export_timeline", description: "Export the edit for another editor. Choose Final Cut Pro 7 XML (format fcp7 for Premiere Pro), FCPXML 1.9-1.11 (Final Cut Pro, DaVinci Resolve) or OpenTimelineIO. Media clips with their in points, speed and reverse, linked sound, volume, crossfades and dips, markers. Titles, shapes and kimo effects have no equivalent and are listed in notes. Format from the extension (.xml, .fcpxml, .otio) unless given. For CMX 3600 EDL use export_edl.", mutates: false,
         schema: obj(vec![("path", s("file to write")), ("format", json!({"type":"string","enum":["fcp7","fcpxml","otio"]})), ("overwrite", json!({"type":"boolean"})), ("relative_paths", json!({"type":"boolean","description":"write media paths relative to the file where the format allows"}))], &["path"]),
         run: export_timeline },
     Command { name: "import_timeline", description: "Import an edit from another editor: Premiere Pro / Final Cut Pro 7 XML, FCPXML (Final Cut Pro, DaVinci Resolve) or OpenTimelineIO. Each video track becomes a kimo track of media clips (in points, speed, reverse), sound that is not linked to a picture goes on audio tracks, dissolves and dips become transitions, markers are added. Media is imported from the paths in the document (relative to it); offline media, nested sequences, generators and effects are listed in notes.", mutates: true,
         schema: obj(vec![("path", s(".xml, .fcpxml or .otio file")), ("format", json!({"type":"string","enum":["fcp7","fcpxml","otio"],"description":"default: detected"})), ("sequence", s("sequence name when the document has several (default: the first)")), ("start", n("timeline seconds to place it at, default 0"))], &["path"]),
         run: import_timeline },
-    Command { name: "export_ale", description: "Write an Avid Log Exchange (.ale) of the timeline's media clips: name, source start/end timecode (drop-frame at 29.97/59.94), tracks, source file and record start, for logging and Media Composer batch import.", mutates: false,
+    Command { name: "export_ale", description: "Write an Avid Log Exchange (.ale) of the timeline's media clips. Includes name, source start/end timecode (drop-frame at 29.97/59.94), tracks, source file and record start, for logging and Media Composer batch import.", mutates: false,
         schema: obj(vec![("path", s(".ale file")), ("overwrite", json!({"type":"boolean"}))], &["path"]),
         run: export_ale },
 ] }

@@ -62,7 +62,22 @@ pub(super) fn tools(eff_kinds: &[&str]) -> Vec<Command> {
         run: |ss, a| { let mid = str_arg(a, "mask_id")?.to_string(); let t = num_arg(a, "time")?; let pts = parse_pts(a.get("points").ok_or("missing points")?)?; let hold = a.get("hold").and_then(|v| v.as_bool()).unwrap_or(false);
             let st = mask_stack(&mut ss.project, a)?; let l = st.layers.iter_mut().find(|l| l.id == mid).ok_or("no such mask")?; if l.kind != "path" { return Err("not a path mask".into()); }
             if let Some(k0) = l.path_keys.first() { if k0.points.len() != pts.len() { return Err(format!("point count {} != existing keys {}", pts.len(), k0.points.len())); } }
+            l.solve.retain(|s| (s.t-t).abs()>1e-9);
             l.path_keys.retain(|k| (k.t - t).abs() > 1e-9); l.path_keys.push(crate::masks::PathKey { t, points: pts, hold }); l.path_keys.sort_by(|x, y| x.t.partial_cmp(&y.t).unwrap()); Ok(json!({"keys": l.path_keys.len()})) } },
+    Command { name:"roto_solve", description:"Track a closed path from one or many authored keys. Reference patch matching, robust surface motion, local deformation, occlusion recovery and confidence review. Re-solve after corrections without overwriting authored keys.", mutates:true,
+        schema:obj(vec![
+            ("clip_id",s("media clip")),("mask_id",s("closed path mask")),
+            ("start",n("clip-local seconds, inclusive, default 0")),("end",n("clip-local seconds, inclusive, default last frame")),
+            ("reference",n("when no keys exist in the range, use the outline here as the first anchor. Default start")),
+            ("motion",json!({"type":"string","enum":["translation","similarity","affine","perspective"],"description":"surface motion, default similarity"})),
+            ("features",n("target patch count 8..512, default 80")),
+            ("search",n("recovery search budget in pixels 5..256, default 40")),
+            ("flex",n("deformation strength 0..1, default 0.65. Use zero for planar surfaces")),
+            ("detail",n("optional edge color refinement radius at render size 0..64 px, zero disables")),
+            ("clear",json!({"type":"boolean","description":"remove only automatically solved keys in range, without decoding"}))],&["clip_id","mask_id"]),run:crate::roto::command },
+    Command { name:"roto_review", description:"Show uncertain spans, suggested correction times and optional per-frame diagnostics from the last roto solve. No decoding.",mutates:false,
+        schema:obj(vec![("clip_id",s("clip")),("mask_id",s("path mask")),("threshold",n("confidence floor 0..1, default 0.45")),
+            ("details",json!({"type":"boolean","description":"include each solved time, confidence, inliers, fit error and recovery flags"}))],&["clip_id","mask_id"]),run:crate::roto::review },
     Command { name: "roto_propagate", description: "Rotoscope assist: fills in a path mask between your keyframes. You set path keys (set_mask_path_key) on a media clip's path mask at key moments; this tool tracks every outline point frame by frame with dense optical flow forward from each key and backward from the next, blends the two by distance, then snaps the outline to the strongest image edge within snap px along its normal. Writes a path key on every frame between keys (your keys are untouched). Use for neutral or dark occluders that the adaptive occluder cannot cut. Memory is windowed per segment (<=300 frames).", mutates: true,
         schema: obj(vec![("clip_id", s("media clip that carries the path mask")), ("mask_id", s("path mask layer id with >=2 path keys of equal point count")), ("snap", n("edge snap radius in px at project size, default 6, 0 = off")), ("quality", n("flow pyramid levels 2..6, default 4")), ("trust", n("how far the forward and backward flow chains may disagree (fraction of object size) before the result falls back toward plain key interpolation, default 0.12"))], &["clip_id","mask_id"]),
         run: |ss, a| { let mid = str_arg(a, "mask_id")?.to_string(); let cid = str_arg(a, "clip_id")?.to_string();
@@ -79,6 +94,7 @@ pub(super) fn tools(eff_kinds: &[&str]) -> Vec<Command> {
             let (keys, mut rep) = crate::mask_track::track_mask(&ss.project, &cid, &layer, t0, t1, model, &o)?;
             let (lo, hi) = (keys.iter().map(|k| k.t).fold(f64::MAX, f64::min) - 1e-9, keys.iter().map(|k| k.t).fold(f64::MIN, f64::max) + 1e-9);
             let st = mask_stack(&mut ss.project, a)?; let l = st.layers.iter_mut().find(|l| l.id == mid).ok_or("no such mask")?;
+            l.solve.retain(|s| s.t < lo || s.t > hi);
             l.path_keys.retain(|k| k.t < lo || k.t > hi); l.path_keys.extend(keys); l.path_keys.sort_by(|x, y| x.t.partial_cmp(&y.t).unwrap());
             rep["mask_id"] = json!(mid); rep["keys"] = json!(l.path_keys.len()); Ok(rep) } },
     Command { name: "set_track_matte", description: "Matte a clip by any clip: alpha|alpha_inverted|luma|luma_inverted. Luma in linear light (luma_space display = AE look). hide_source false shows it.", mutates: true,

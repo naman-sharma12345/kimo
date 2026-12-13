@@ -3,7 +3,7 @@
 use crate::effects::Frame;
 use crate::model::Transition;
 
-pub const KINDS: &[&str] = &["crossfade", "dissolve", "wipe", "wipe_left", "wipe_right", "wipe_up", "wipe_down", "diagonal", "blinds", "checker", "iris", "clock", "split_h", "split_v", "noise_dissolve", "block_dissolve", "card_wipe", "slide_left", "slide_right", "slide_up", "slide_down", "zoom", "zoom_blur", "spin", "flash", "dip_black", "dip_white", "dip_color", "light_leak", "film_burn", "glitch", "whip_left", "whip_right", "shatter", "shatter_cells", "ripple_dissolve", "barn_doors", "page_peel", "cube_spin", "flip_over"];
+pub const KINDS: &[&str] = &["crossfade", "dissolve", "wipe", "wipe_left", "wipe_right", "wipe_up", "wipe_down", "diagonal", "blinds", "checker", "iris", "clock", "split_h", "split_v", "noise_dissolve", "block_dissolve", "card_wipe", "slide_left", "slide_right", "slide_up", "slide_down", "zoom", "zoom_blur", "spin", "flash", "dip_black", "dip_white", "dip_color", "light_leak", "film_burn", "glitch", "whip_left", "whip_right", "shatter", "shatter_cells", "ripple_dissolve", "barn_doors", "page_peel", "cube_spin", "flip_over", "vfx_graph"];
 pub const EASES: &[&str] = &["linear", "in", "out", "in_out", "in_cubic", "out_cubic", "in_out_cubic", "in_out_expo", "out_back", "out_bounce", "out_quart", "out_expo", "in_expo", "in_out_quint", "in_back", "in_out_back", "in_elastic", "out_elastic", "in_out_elastic", "in_bounce", "in_out_bounce"];
 
 pub fn ease(name: &str, t: f64) -> f64 {
@@ -68,6 +68,8 @@ pub fn plan(tr: &Transition, lt: f64, w: usize, h: usize) -> Plan {
         Box::new(move |x, y| { let pr = (x as f32 + off - wf / 2.0) * c + (y as f32 + off - hf / 2.0) * s; sstep((edge - pr) / sw) }) };
     match tr.kind.as_str() {
         "crossfade" | "dissolve" => p.op = k,
+        // Both canvases are composed at full strength before the graph runs.
+        "vfx_graph" => {}
         "morph_cut" => p.morph = Some(k),
         "push" => crate::pushwipe::push_plan(&mut p, tr, k, w, h),
         "gradient_wipe" => crate::pushwipe::gradient_plan(&mut p, tr, k, w, h),

@@ -45,6 +45,7 @@ pub(super) fn tools(eff_kinds: &[&str]) -> Vec<Command> {
             ("linear_blend", json!({"type":"boolean"})),
             ("render_quality", json!({"type":"string","enum":["legacy","current"],"description":"current (new projects): linear-light blending, Gaussian blurs, bicubic scaling, transition motion blur, clean wipe edges. legacy: exactly how projects saved before 26.11 render."})),
             ("x264_preset", json!({"type":"string"})),
+            ("auto_motion_blur", n("shutter angle in degrees for every moving layer in a current project: 180 = film (new projects), 0 = off, up to 720")),
             ("color_tag_sanity", json!({"type":"boolean"})),
             ("frame_blend_conform", json!({"type":"boolean"})),
             ("adaptive_denoise", json!({"type":"boolean"})),
@@ -58,11 +59,12 @@ pub(super) fn tools(eff_kinds: &[&str]) -> Vec<Command> {
             if let Some(v) = a.get("linear_blend").and_then(|v| v.as_bool()) { p.linear_blend = v; }
             if let Some(v) = a.get("render_quality").and_then(|v| v.as_str()) { p.render_quality = crate::model::RenderQuality::parse(v).ok_or_else(|| format!("render_quality must be legacy or current, got '{v}'"))?; }
             if let Some(v) = a.get("x264_preset") { match v { Value::Null => p.x264_preset = None, Value::String(s) => { const OK: [&str; 9] = ["ultrafast","superfast","veryfast","faster","fast","medium","slow","slower","veryslow"]; if !OK.contains(&s.as_str()) { return Err(format!("x264_preset must be one of {OK:?}, got '{s}'")); } p.x264_preset = Some(s.clone()); }, _ => return Err("x264_preset must be a string or null".into()) } }
+            if let Some(v) = a.get("auto_motion_blur") { let x = v.as_f64().filter(|x| x.is_finite() && (0.0..=720.0).contains(x)).ok_or_else(|| format!("auto_motion_blur must be a shutter angle 0..720 degrees, got {v}"))?; p.auto_motion_blur = x; }
             if let Some(v) = a.get("color_tag_sanity").and_then(|v| v.as_bool()) { p.color_tag_sanity = v; }
             if let Some(v) = a.get("frame_blend_conform").and_then(|v| v.as_bool()) { p.frame_blend_conform = v; }
             if let Some(v) = a.get("adaptive_denoise").and_then(|v| v.as_bool()) { p.adaptive_denoise = v; }
             if let Some(v) = a.get("hdr_tonemap").and_then(|v| v.as_bool()) { p.hdr_tonemap = v; }
-            Ok(json!({"width":p.width,"height":p.height,"fps":p.fps,"linear_blend":p.linear_blend,"render_quality":p.render_quality.name(),"x264_preset":p.x264_preset,"color_tag_sanity":p.color_tag_sanity,"frame_blend_conform":p.frame_blend_conform,"adaptive_denoise":p.adaptive_denoise,"hdr_tonemap":p.hdr_tonemap})) } },
+            Ok(json!({"width":p.width,"height":p.height,"fps":p.fps,"linear_blend":p.linear_blend,"render_quality":p.render_quality.name(),"auto_motion_blur":p.auto_motion_blur,"x264_preset":p.x264_preset,"color_tag_sanity":p.color_tag_sanity,"frame_blend_conform":p.frame_blend_conform,"adaptive_denoise":p.adaptive_denoise,"hdr_tonemap":p.hdr_tonemap})) } },
     Command { name: "import_media", description: "Import a video file as an asset (probes size/duration). Returns asset id.", mutates: true,
         schema: obj(vec![("path", s("absolute path to media file"))], &["path"]),
         run: |ss, a| { let path = str_arg(a, "path")?; let (w, h, d, fps) = render::probe(path)?; render::check_importable(path)?;
@@ -79,7 +81,7 @@ pub(super) fn tools(eff_kinds: &[&str]) -> Vec<Command> {
         schema: obj(vec![("width", n("frame width in pixels (default 1920)")), ("height", n("frame height in pixels (default 1080)")), ("fps", n("frames per second (default 30)")),
             ("render_quality", json!({"type":"string","enum":["current","legacy"],"description":"current (default) or legacy (the look before 26.11)"}))], &[]),
         run: |ss, a| {
-            ss.project = Project::default(); ss.project.render_quality = crate::model::RenderQuality::Current;
+            ss.project = Project::fresh();
             ss.cache = render::Cache::new(); ss.created_with = None;
             let mut set = serde_json::Map::new(); for k in ["width", "height", "fps", "render_quality"] { if let Some(v) = a.get(k) { set.insert(k.into(), v.clone()); } }
             if !set.is_empty() { crate::commands::dispatch_nested(ss, "project_set", &Value::Object(set))?; }
@@ -118,7 +120,7 @@ pub(super) fn tools(eff_kinds: &[&str]) -> Vec<Command> {
             let mut c = c; { let an = a.get("anchor").and_then(|v| v.as_str()).unwrap_or("center"); if an != "center" { if let Source::Text { text, font, size, letter_spacing, align, .. } = &c.source { let cw = ss.project.width as f64; let bw = crate::text::measure(text, font, *size, *letter_spacing, 0.0, align, cw)?.0; let dx = if an == "left" { bw / 2.0 } else if an == "right" { -bw / 2.0 } else { return Err("anchor must be center, left or right".into()) }; if let Some(p) = c.props.get_mut("x") { p.base = dx + opt_num(a, "x", 0.0); } } } else if let Some(p) = c.props.get_mut("x") { p.base = opt_num(a, "x", 0.0); } }
             { let al = color_alpha(a, "color"); if al < 1.0 { if let Some(p) = c.props.get_mut("opacity") { p.base *= al; } } }
             ss.project.tracks.iter_mut().find(|t| t.id == tid).ok_or("no such track")?.clips.push(std::sync::Arc::new(c)); Ok(json!({"clip_id":id})) } },
-    Command { name: "set_text", description: "Edit a text clip's content and core style: text, font, size, colour, outline (stroke_width 0 removes it), letter spacing, drop-shadow offset and alignment. Only the fields you pass change.", mutates: true,
+    Command { name: "set_text", description: "Edit a text clip. Set its text, font, size, colour, outline (stroke_width 0 removes it), letter spacing, drop-shadow offset and alignment. Only the fields you pass change.", mutates: true,
         schema: obj(vec![("clip_id", s("text clip")), ("text", s("new text")), ("font", s("font family name or .ttf path")), ("size", n("pixels")), ("color", col_schema("", false)),
             ("stroke_width", n("outline width in pixels; 0 removes the outline")), ("stroke_color", col_schema("outline colour", false)),
             ("letter_spacing", n("extra space between letters, in pixels")), ("shadow", n("drop-shadow offset in pixels; 0 = none (a soft shadow's blur is set_text_style shadow_blur)")),
@@ -153,8 +155,11 @@ pub(super) fn tools(eff_kinds: &[&str]) -> Vec<Command> {
         schema: obj(vec![("clip_id", s("clip"))], &["clip_id"]),
         run: |ss, a| { clip(&mut ss.project, a)?.mask = None; Ok(json!({"ok":true})) } },
     Command { name: "set_audio", description: "Audio settings for a media clip: mute, volume, fades, pitch, filters, denoise, compression, speech leveling, echo and reverse. Audio settings for a media clip: mute, volume (base), fade_in/fade_out seconds, pitch (semitones), highpass/lowpass Hz, denoise (dB, 0=off), compress, speech_level (gentle automatic speech leveling, 0=off), echo (seconds delay), reverse. Volume is keyframable via set_audio_volume_key.", mutates: true,
-        schema: obj(vec![("clip_id", s("clip")), ("mute", json!({"type":"boolean"})), ("volume", n("0..4")), ("fade_in", n("s")), ("fade_out", n("s")), ("pitch", n("semitones")), ("highpass", n("Hz")), ("lowpass", n("Hz")), ("denoise", n("dB")), ("compress", json!({"type":"boolean"})), ("compress_amount", n("0..1, scales compress ratio, default 1.0 (old fixed 3:1), 0=off")), ("speech_level", n("gentle speech leveling (speechnorm factor): 0=off, ~1.5-2=gentle, up to 4=stronger, narrows loudness WITHIN this clip over time")), ("echo", n("s")), ("reverse", json!({"type":"boolean"}))], &["clip_id"]),
+        schema: obj(vec![("clip_id", s("clip")), ("mute", json!({"type":"boolean"})), ("volume", n("0..4")), ("fade_in", n("s")), ("fade_out", n("s")), ("fade_curve", json!({"type":"string","enum":["linear","equal_power","smooth"],"description":"Sample-level gain for both fades. Use equal_power on both sides of an audio overlap."})), ("pitch", n("semitones")), ("highpass", n("Hz")), ("lowpass", n("Hz")), ("denoise", n("dB")), ("compress", json!({"type":"boolean"})), ("compress_amount", n("0..1, scales compress ratio, default 1.0 (old fixed 3:1), 0=off")), ("speech_level", n("gentle speech leveling (speechnorm factor): 0=off, ~1.5-2=gentle, up to 4=stronger, narrows loudness WITHIN this clip over time")), ("echo", n("s")), ("reverse", json!({"type":"boolean"}))], &["clip_id"]),
         run: |ss, a| { let c = clip(&mut ss.project, a)?; let au = &mut c.audio;
+            if let Some(v) = a.get("fade_curve") { au.fade_curve = match v.as_str() { Some("linear") => String::new(), Some(k @ ("equal_power" | "smooth")) => k.into(), _ => return Err("fade_curve must be linear, equal_power or smooth".into()) }; }
+            if a.get("fade_in").is_some_and(Value::is_number) { au.fade_in_offset = 0.; }
+            if a.get("fade_out").is_some_and(Value::is_number) { au.fade_out_offset = 0.; }
             if let Some(v) = a.get("mute").and_then(|v| v.as_bool()) { au.mute = v; } if let Some(v) = a.get("volume").and_then(|v| v.as_f64()) { au.volume.base = v; }
             for (k, r) in [("fade_in", &mut au.fade_in), ("fade_out", &mut au.fade_out), ("pitch", &mut au.pitch), ("highpass", &mut au.highpass), ("lowpass", &mut au.lowpass), ("denoise", &mut au.denoise), ("echo", &mut au.echo), ("speech_level", &mut au.speech_level), ("compress_amount", &mut au.compress_amount)] { if let Some(v) = a.get(k).and_then(|v| v.as_f64()) { *r = v; } }
             if let Some(v) = a.get("compress").and_then(|v| v.as_bool()) { au.compress = v; } if let Some(v) = a.get("reverse").and_then(|v| v.as_bool()) { au.reverse = v; }

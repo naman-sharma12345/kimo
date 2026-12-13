@@ -44,7 +44,7 @@ fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
 }
 
 pub fn commands() -> Vec<Command> { vec![
-    Command { name: "export_markers", description: "Export the timeline's markers: csv (review notes: name, colour, in/out/duration as timecode and seconds), youtube_chapters (\"0:00 Intro\" lines for a video description; adds a 0:00 chapter if needed and warns when YouTube would reject the list) or json. Returns the text, or writes it to path.", mutates: false,
+    Command { name: "export_markers", description: "Export timeline markers for review or publishing. Choose csv (review notes: name, colour, in/out/duration as timecode and seconds), youtube_chapters (\"0:00 Intro\" lines for a video description; adds a 0:00 chapter if needed and warns when YouTube would reject the list) or json. Returns the text, or writes it to path.", mutates: false,
         schema: obj(vec![("format", json!({"type":"string","enum":["csv","youtube_chapters","json"],"description":"default csv"})), ("path", s("write to this file instead of returning the text")), ("overwrite", json!({"type":"boolean"})), ("name_prefix", s("only markers whose name starts with this (e.g. \"Scene\")"))], &[]),
         run },
 ] }

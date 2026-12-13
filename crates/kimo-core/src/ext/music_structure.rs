@@ -120,7 +120,7 @@ fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
 }
 
 pub fn commands() -> Vec<Command> {
-    vec![Command { name: "music_structure", description: "Bar grid of a music track: tempo, beats, downbeats (the 1 of each bar), bars with their energy, sections (intro, verse, build, drop, break, outro) and drops. Use it to cut on downbeats and land changes on section starts and drops. Times are seconds in the source file.", mutates: false,
+    vec![Command { name: "music_structure", description: "Map a music track to a bar grid. Returns tempo, beats, downbeats (the 1 of each bar), bars with their energy, sections (intro, verse, build, drop, break, outro) and drops. Use it to cut on downbeats and land changes on section starts and drops. Times are seconds in the source file.", mutates: false,
         schema: obj(vec![("asset_id", s("music asset (or path)")), ("path", s("audio/video file, instead of asset_id")), ("start", n("seconds into the file to start, default 0")), ("duration", n("seconds to analyse, default 600")), ("beats_per_bar", n("default 4"))], &[]),
         run }]
 }

@@ -346,7 +346,7 @@ fn peek_open(s: &std::net::TcpStream) -> bool {
 /// took about 2.5 s and a spectator that had just opened missed the events sent meanwhile.
 fn first_greeting(ports: impl Iterator<Item = u16>) -> Option<std::net::TcpStream> {
     std::thread::scope(|sc| {
-        let probes: Vec<_> = ports.map(|p| sc.spawn(move || greeted(p))).collect();
+        let probes: Vec<_> = ports.map(|p| kimo_core::guard::scope_spawn(sc, move || greeted(p))).collect();
         probes.into_iter().filter_map(|h| h.join().ok().flatten()).next()
     })
 }

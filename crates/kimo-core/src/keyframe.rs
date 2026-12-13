@@ -154,17 +154,18 @@ impl Prop {
         let k = &self.keys;
         if t <= k[0].t { return k[0].v; }
         if t >= k[k.len() - 1].t { return k[k.len() - 1].v; }
-        for w in k.windows(2) {
-            if t >= w[0].t && t <= w[1].t {
-                if w[0].ease == Ease::Hold { return w[0].v; }
-                let u = (t - w[0].t) / (w[1].t - w[0].t).max(1e-9);
-                if w[0].out.is_some() || w[1].inn.is_some() { return handle_segment(&w[0], &w[1], u); }
-                if let Some(b) = w[0].bez { let y = bezier_ease(b, u); return w[0].v + (w[1].v - w[0].v) * y; }
-                let u = w[0].ease.apply(u);
-                return w[0].v + (w[1].v - w[0].v) * u;
-            }
-        }
-        self.base
+        // Keys are ordered by time. An exact hit belongs to that key, even
+        // when the segment before it is a hold. Long baked tracks (tracking,
+        // audio envelopes) only need a logarithmic search for each sample.
+        let i = k.partition_point(|key| key.t < t);
+        if i == 0 || i == k.len() { return self.base; }
+        let (a, b) = (&k[i - 1], &k[i]);
+        if t == b.t { return b.v; }
+        if a.ease == Ease::Hold { return a.v; }
+        let u = (t - a.t) / (b.t - a.t).max(1e-9);
+        if a.out.is_some() || b.inn.is_some() { return handle_segment(a, b, u); }
+        let u = if let Some(bez) = a.bez { bezier_ease(bez, u) } else { a.ease.apply(u) };
+        a.v + (b.v - a.v) * u
     }
     pub fn set_key(&mut self, t: f64, v: f64, ease: Ease) {
         self.keys.retain(|k| (k.t - t).abs() > 1e-6);
@@ -221,8 +222,21 @@ pub fn shift_clip_clock(c: &mut crate::model::Clip, d: f64) {
     }
     let Ok(mut v) = serde_json::to_value(&*c) else { return };
     if let Some(o) = v.as_object_mut() { for (k, x) in o.iter_mut() { match k.as_str() {
-        "source" | "time_remap" | "id" => {}
+        "source" | "time_remap" | "id" | "transition_in" => {}
         "props" => { if let Some(po) = x.as_object_mut() { for (pk, pv) in po.iter_mut() { if !crate::reframe::source_keyed(pk) { walk(pv, d); } } } }
         _ => walk(x, d) } } }
-    if let Ok(n) = serde_json::from_value(v) { *c = n; }
+    if let Ok(n) = serde_json::from_value(v) {
+        *c = n;
+        if let Some(mask) = &mut c.mask {
+            for l in &mut mask.layers { for sample in &mut l.solve { sample.t -= d; } }
+        }
+        // Graph JSON includes generators with implicit time and nested
+        // animations. Shift their common clock once. Explicit graph_time
+        // curves have already moved with the other effect properties.
+        for e in &mut c.effects {
+            if e.kind == "vfx_graph" && !e.params.contains_key("graph_time") {
+                e.params.entry("graph_offset".into()).or_insert_with(|| Prop::new(0.)).base += d;
+            }
+        }
+    }
 }

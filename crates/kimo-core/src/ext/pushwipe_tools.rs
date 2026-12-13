@@ -52,7 +52,7 @@ pub fn commands() -> Vec<Command> { vec![
             let luma = match a.get("luma_clip_id") { None => None, Some(v) => { let id = v.as_str().ok_or("luma_clip_id must be a clip id")?.to_string();
                 if id == cid { return Err("luma_clip_id must be another clip, not the incoming clip itself".into()); }
                 if ss.project.find_clip(&id).is_none() { return Err(format!("no such clip {id} (luma_clip_id)")); } Some(id) } };
-            let spec = TransitionSpec { direction, gradient, luma_clip: luma.clone(), center, invert };
+            let spec = TransitionSpec { direction, gradient, luma_clip: luma.clone(), center, invert, graph: None, graph_offset: None };
             let tr = Transition { kind: kind.clone(), duration: d, ease: ease.clone(), softness, angle, color: [0.0; 3], intensity: 1.0, count: 10.0, seed: 0, spec: Some(spec) };
             ss.project.find_clip_mut(&cid).unwrap().transition_in = Some(tr);
             let cc = ss.project.find_clip(&cid).unwrap(); let hs = crate::pushwipe::handle_secs(&ss.project, cc);

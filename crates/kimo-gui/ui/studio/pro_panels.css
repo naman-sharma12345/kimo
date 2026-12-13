@@ -1,9 +1,15 @@
 /* the pro panels (studio/pro_panels.js): Effects, Graph, Mixer, Colour, Keys */
 .side-tabs.many{overflow-x:auto;scrollbar-width:none;gap:0}
 .side-tabs.many::-webkit-scrollbar{display:none}
-.side-tabs.many button{flex:1 0 auto;padding:0 8px;font-size:12px}
+/* eight tabs: the open tab shows its label, the others are icons (with a tooltip), so none is ever scrolled out of sight.
+   A wide side panel (container query) shows every label. */
+.ed-side{container-type:inline-size;container-name:side}
+.side-tabs.many button{flex:1 1 0;min-width:30px;padding:0 6px;font-size:12px}
+.side-tabs.many button.on{flex:0 0 auto}
 .side-tabs.many button .tl{white-space:nowrap}
-@media (max-width:1500px){.side-tabs.many button[data-pane=fx] .tl,.side-tabs.many button[data-pane=graph] .tl,.side-tabs.many button[data-pane=mix] .tl,.side-tabs.many button[data-pane=color] .tl,.side-tabs.many button[data-pane=keys] .tl{display:none}}
+.side-tabs.many button:not(.on) .tl{display:none}
+.side-tabs.many button.on::after{left:6px;right:6px}
+@container side (min-width:640px){.side-tabs.many button:not(.on) .tl{display:inline}.side-tabs.many button{flex:1 0 auto}}
 .pro-pane{overflow:auto}
 .pro-body{padding:10px 12px 18px;display:flex;flex-direction:column;gap:10px;font-size:12.5px}
 .fx-add{display:flex;gap:6px}
@@ -44,3 +50,6 @@
 .keys-tbl .kr.changed span{color:var(--agent)}
 .keys-tbl .kk{border:0;background:none;cursor:pointer;color:var(--ink)}
 .keys-tbl kbd{display:inline-block;min-width:22px;padding:2px 6px;border:1px solid var(--line2);border-radius:5px;font:11.5px var(--f-mono);text-align:center}
+
+/* units after inspector field names */
+.ifield .unit{font-style:normal;color:var(--ink3);font-size:.9em;margin-left:2px}

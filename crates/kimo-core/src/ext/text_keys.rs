@@ -53,10 +53,10 @@ fn set_font_axes(ss: &mut Session, a: &Value) -> Result<Value, String> {
 
 pub fn commands() -> Vec<Command> {
     vec![
-        Command { name: "set_text_keyframes", description: "Source-text keyframes: the text of ONE text clip changes at set times (clip-local seconds), for lists, scoreboards, lyrics, step counters or rows of data (read a CSV yourself and pass its rows). Before the first key the clip shows its own text. replace (default true) clears earlier keys.", mutates: true,
+        Command { name: "set_text_keyframes", description: "Change a clip's text at specified times in clip-local seconds. Use for lists, scoreboards, lyrics, step counters or rows of data (read a CSV yourself and pass its rows). Before the first key the clip shows its own text. replace (default true) clears earlier keys.", mutates: true,
             schema: obj(vec![("clip_id", s("text clip")), ("keys", json!({"type":"array","items":{"type":"object","properties":{"time":{"type":"number"},"text":{"type":"string"}},"required":["time","text"]}})), ("replace", json!({"type":"boolean"}))], &["clip_id","keys"]),
             run: set_text_keyframes },
-        Command { name: "set_font_axes", description: "Variable-font axes beyond weight on a text clip, fixed or keyframed: wdth (width), slnt (slant), opsz (optical size), ital, or a font's custom 4-letter axis. tabular:true gives every digit the same width so counters and timers do not jiggle.", mutates: true,
+        Command { name: "set_font_axes", description: "Set or keyframe variable-font axes. Supports wdth (width), slnt (slant), opsz (optical size), ital, or a font's custom 4-letter axis. tabular:true gives every digit the same width so counters and timers do not jiggle.", mutates: true,
             schema: obj(vec![("clip_id", s("text clip")), ("axes", json!({"type":"object","description":"{\"wdth\": 75} or {\"wdth\": [{\"time\":0,\"value\":75},{\"time\":1,\"value\":125}]}; null removes an axis"})), ("tabular", json!({"type":"boolean","description":"tabular (fixed-width) figures"}))], &["clip_id"]),
             run: set_font_axes },
     ]

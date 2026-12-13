@@ -201,8 +201,7 @@ fn mix_window_memo(p: &Project, t0: f64, t1: f64, memo: &mut BTreeMap<String, Ar
         for i in (0..s.len()).step_by(2) {
             let lt = lt0 + (i / 2) as f64 / sr; let kt = if ko == 0.0 { lt } else { lt - ko };
             let mut g = (crate::keyframe::clamp_prop("volume", c.audio.volume.at(kt)) * c.audio.duck_gain.at(kt)) as f32;
-            if c.audio.fade_in > 0.0 && lt < c.audio.fade_in { g *= (lt / c.audio.fade_in) as f32; }
-            let rem = c.duration - lt; if c.audio.fade_out > 0.0 && rem < c.audio.fade_out { g *= (rem / c.audio.fade_out).max(0.0) as f32; }
+            g *= c.audio.fade_gain(lt, c.duration);
             let pv = crate::keyframe::clamp_prop("pan", c.audio.pan.at(kt));
             if off + i + 1 < out.len() { out[off + i] += s[i] * g * (1.0 - pv.max(0.0)) as f32; out[off + i + 1] += s[i + 1] * g * (1.0 + pv.min(0.0)) as f32; }
         }

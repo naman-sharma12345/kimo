@@ -13,7 +13,8 @@ fn track(s: &mut Session) -> String {
     c(s, "add_track", json!({}))["track_id"].as_str().unwrap().into()
 }
 fn fixture(name: &str, src: &str) -> String {
-    let p = format!("/tmp/kimo-panfix-{}-{name}.wav", std::process::id());
+    let p = std::env::temp_dir().join(format!("kimo-panfix-{}-{name}.wav", std::process::id()))
+        .to_string_lossy().into_owned();
     assert!(std::process::Command::new("ffmpeg")
         .args(["-v", "error", "-y", "-f", "lavfi", "-i", src, "-ac", "2", &p])
         .status()

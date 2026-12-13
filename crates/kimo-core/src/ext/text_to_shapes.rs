@@ -56,7 +56,7 @@ fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
 }
 
 pub fn commands() -> Vec<Command> {
-    vec![Command { name: "text_to_shapes", description: "Turn a text clip into vector path shapes, one per letter (or one for the whole text), exactly where the text renders, keeping its colour, outline, transform and keyframes. Each letter can then be animated on its own and every shape modifier works on it (trim paths, offset, repeater, round corners). draw_on: seconds to trace each letter's outline before it fills (a handwriting / stroke reveal), letters staggered by `stagger`. The text clip is replaced unless keep_text.", mutates: true,
+    vec![Command { name: "text_to_shapes", description: "Turn a text clip into vector path shapes, one per letter (or one for the whole text). Preserves position, colour, outline, transform and keyframes. Each letter can then be animated on its own and every shape modifier works on it (trim paths, offset, repeater, round corners). draw_on: seconds to trace each letter's outline before it fills (a handwriting / stroke reveal), letters staggered by `stagger`. The text clip is replaced unless keep_text.", mutates: true,
         schema: obj(vec![("clip_id", s("text clip")), ("per", json!({"type":"string","enum":["glyph","whole"],"description":"one shape per letter (default) or one for the whole text"})),
             ("draw_on", n("seconds to trace each letter's outline, then fill it (0 = no draw-on, default)")), ("stagger", n("seconds between letters starting their draw-on (default 35% of draw_on, max 0.12)")),
             ("keep_text", json!({"type":"boolean","description":"keep the original text clip (default false: it is replaced by the shapes)"}))], &["clip_id"]),

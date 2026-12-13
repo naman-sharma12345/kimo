@@ -1,0 +1,8 @@
+[alias]
+# Development only. Keep the normal feature set and reuse target/debug.
+kcheck = ["check", "--locked", "-p", "kimo-core", "--lib"]
+# Require a test target. Omit debug symbols for this crate only, keeping
+# incremental builds, debug assertions and overflow checks for development.
+ktest = ["test", "--locked", "-p", "kimo-core", "--config", "profile.test.package.kimo-core.debug=0", "--test"]
+# Selected optimized checks for pixel comparisons or expensive renders.
+kproof = ["test", "--locked", "-p", "kimo-core", "--profile", "gate", "--test"]

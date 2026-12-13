@@ -67,7 +67,7 @@ fn export_format(ss: &mut Session, a: &Value) -> Result<Value, String> {
 }
 
 pub fn commands() -> Vec<Command> { vec![
-    Command { name: "export_format", description: "Export in a delivery or mastering format: ProRes Proxy/LT/422/HQ/4444/4444 XQ (alpha), DNxHR LB/SQ/HQ/HQX/444, MXF OP1a (DNxHR + 24-bit PCM), WebM VP9 with alpha or Opus, HEVC 10-bit, NVIDIA NVENC H.264/HEVC, EXR/DPX/TGA/16-bit PNG sequences (path with %05d). Optional start/end range.", mutates: false,
+    Command { name: "export_format", description: "Export a delivery copy or master. Formats include ProRes Proxy/LT/422/HQ/4444/4444 XQ (alpha), DNxHR LB/SQ/HQ/HQX/444, MXF OP1a (DNxHR + 24-bit PCM), WebM VP9 with alpha or Opus, HEVC 10-bit, NVIDIA NVENC H.264/HEVC, EXR/DPX/TGA/16-bit PNG sequences (path with %05d). Optional start/end range.", mutates: false,
         schema: obj(vec![("path", s("output path (a %05d pattern for sequences)")), ("format", json!({"type":"string","enum":FORMATS.iter().map(|f| f.0).collect::<Vec<_>>()})), ("start", n("s")), ("end", n("s")), ("overwrite", json!({"type":"boolean"}))], &["path","format"]),
         run: export_format },
 ] }

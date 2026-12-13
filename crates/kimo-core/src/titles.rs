@@ -61,6 +61,10 @@ const DOT_TEXT_GAP_RATIO: f64 = 0.9;
 pub(crate) fn dot_room(dot_w: f64, k: f64) -> f64 { 2.0 * ((1.0 + DOT_TEXT_GAP_RATIO) * dot_w - 14.0 * k) }
 
 fn an(unit: &str, shape: &str, sm: f64) -> TextAnimator { TextAnimator { id: String::new(), unit: unit.into(), shape: shape.into(), start: Prop::new(0.0), end: Prop::new(1.0), offset: Prop::new(0.0), smoothness: Prop::new(sm), x: Prop::new(0.0), y: Prop::new(0.0), scale: Prop::new(1.0), rotation: Prop::new(0.0), opacity: Prop::new(1.0), tracking: Prop::new(0.0), blur: Prop::new(0.0), random: false, seed: 0, fill: None, fill_amount: None, ease: None, wiggly: None, more: None } }
+/// Sweep a unit animator so the first of `n` units starts leaving the selection at `t0` and the last has fully left it at
+/// `t1`, at an even pace (unit i sits at (i + 0.5) / n and is released while the offset runs from its position to position
+/// + smoothness). Unlike `sweep`, no time is spent moving the window across empty space before the first unit.
+fn sweep_units(a: &mut TextAnimator, t0: f64, t1: f64, n: usize, sm: f64) { let n = n.max(1) as f64; a.offset.set_key(t0, 0.5 / n, Ease::Linear); a.offset.set_key(t1.max(t0 + 0.05), 1.0 - 0.5 / n + sm, Ease::Linear); }
 fn sweep(a: &mut TextAnimator, t0: f64, t1: f64, sm: f64, e: Ease) { let hi = 1.0 + 2.0 * sm.max(0.05); a.offset.set_key(t0, 0.0, e); a.offset.set_key(t1, hi, e); }
 fn num(a: &Value, k: &str, d: f64) -> f64 { a.get(k).and_then(|v| v.as_f64()).unwrap_or(d) }
 fn rgb(a: &Value, k: &str, d: [f64; 3]) -> [f64; 3] { a.get(k).and_then(|v| v.as_array()).filter(|v| v.len() >= 3).map(|v| [v[0].as_f64().unwrap_or(0.0), v[1].as_f64().unwrap_or(0.0), v[2].as_f64().unwrap_or(0.0)]).unwrap_or(d) }
@@ -119,9 +123,17 @@ pub fn add_title(ss: &mut Session, a: &Value) -> Result<Value, String> {
         "kinetic" => {
             let mut c = clip(ss, txt(&text, font_o.unwrap_or("BebasNeue"), 300.0 * k, color, 0.0, "center"), start, dur);
             let mut fx = TextFx { uppercase: true, line_spacing: 0.95, ..Default::default() };
-            let mut p = an("word", "square", 0.0); p.id = "an1".into(); p.scale.base = 0.0; p.opacity.base = 0.0; p.y.base = 40.0 * k; p.rotation.base = -6.0; sweep(&mut p, 0.1, intro(0.1, 0.1 + 0.45 * (text.split_whitespace().count() as f64)), 0.2, Ease::InOut); p.smoothness.base = 0.2;
+            let nw = text.split_whitespace().count().max(1); let land = intro(0.1, 0.1 + 0.45 * nw as f64);
+            // evenly paced from the first frame: the first word starts popping at 0.1 s (the old eased full-range sweep left the screen empty for ~0.8 s)
+            let mut p = an("word", "square", 0.0); p.id = "an1".into(); p.scale.base = 0.0; p.opacity.base = 0.0; p.y.base = 40.0 * k; p.rotation.base = -6.0; sweep_units(&mut p, 0.1, land, nw, 0.2); p.smoothness.base = 0.2;
             let mut hl = an("word", "square", 0.0); hl.id = "an2".into(); hl.start.base = 0.0; hl.end.base = 0.2; // accent word highlight is handled by color override below
             fx.animators = vec![p]; fx.glow = 0.0; c.text_fx = Some(fx); let o = c.props.get_mut("opacity").unwrap(); o.base = 1.0; o.set_key(dur - 0.3f64.min(dur * 0.25), 1.0, Ease::In); o.set_key(dur, 0.0, Ease::In); let sc = c.props.get_mut("scale").unwrap(); sc.base = 1.0; sc.set_key(0.0, 0.94, Ease::Out); sc.set_key(dur, 1.04, Ease::Out); clips.push(c);
+            // the subtitle used to be dropped silently; it now settles in under the words once they have landed
+            if !sub.is_empty() { let mut s = clip(ss, txt(&sub, font_o.unwrap_or("Inter"), 38.0 * k, accent, 0.0, "center"), start, dur); let mut fx = TextFx { weight: 600.0, uppercase: true, ..Default::default() };
+                let mut t = an("char", "square", 0.0); t.id = "an1".into(); t.tracking.base = 8.0 * k; fx.animators = vec![t]; s.text_fx = Some(fx);
+                let (a, b) = ((land - 0.1).max(0.0).min(dur * 0.6), (land + 0.3).min(dur * 0.7)); let yb = 190.0 * k * (text.matches('\n').count() as f64 + 1.0);
+                { let y = s.props.get_mut("y").unwrap(); y.base = yb; y.set_key(a, yb + 24.0 * k, Ease::OutQuart); y.set_key(b, yb, Ease::OutQuart); }
+                let o = s.props.get_mut("opacity").unwrap(); o.base = 0.0; o.set_key(a, 0.0, Ease::Out); o.set_key(b, 1.0, Ease::Out); o.set_key((dur - 0.3f64.min(dur * 0.25)).max(b + 0.01), 1.0, Ease::In); o.set_key(dur, 0.0, Ease::In); clips.push(s); }
         }
         "elegant" => {
             let mut c = clip(ss, txt(&text, font_o.unwrap_or("PlayfairDisplay-Italic"), 104.0 * k, color, 0.0, "center"), start, dur);

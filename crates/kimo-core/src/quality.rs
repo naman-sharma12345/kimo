@@ -10,17 +10,31 @@
 //! edges, per-frame dither, and sizes given for 1080p that scale with the frame (`px`).
 use std::cell::Cell;
 
-thread_local! { static CTX: Cell<(bool, f32)> = const { Cell::new((false, 1.0)) }; }
+// thread-local-ok: render_frame_opts scopes the quality and working space, including nested precomps.
+thread_local! { static CTX: Cell<(bool, f32, bool, usize)> = const { Cell::new((false, 1.0, false, 0)) }; }
 
 /// Restores the previous context when dropped.
-pub struct Scope((bool, f32));
+pub struct Scope((bool, f32, bool, usize));
 impl Drop for Scope { fn drop(&mut self) { CTX.with(|c| c.set(self.0)); } }
 
 /// Render with v10 quality (or not) at this frame height until the returned scope is dropped.
 pub fn enter(v10: bool, height: usize) -> Scope {
+    enter_frame(v10, height, false, 0)
+}
+
+/// Scene-linear working buffers must never go through a second sRGB conversion.
+pub(crate) fn encoded() -> bool { CTX.with(|c| c.get().0 && !c.get().2) }
+
+pub(crate) fn enter_frame(v10: bool, height: usize, managed: bool, gamut: usize) -> Scope {
     let prev = CTX.with(|c| c.get());
-    CTX.with(|c| c.set((v10, if height > 0 { height as f32 / 1080.0 } else { 1.0 })));
+    CTX.with(|c| c.set((v10, if height > 0 { height as f32 / 1080.0 } else { 1.0 }, managed, gamut)));
     Scope(prev)
+}
+
+/// Capture before dispatching a graph operation to worker threads.
+pub(crate) fn working_space() -> (bool, [f32;3]) {
+    let (_,_,managed,gamut)=CTX.with(|c|c.get());
+    (!managed,crate::color::managed::luma_weights(if managed {gamut} else {0}).map(|v|v as f32))
 }
 
 /// True while rendering a v10 project.
@@ -28,7 +42,7 @@ pub fn v10() -> bool { CTX.with(|c| c.get().0) }
 
 /// A size given for a 1080p frame, scaled to this frame in v10 (unchanged in legacy), so a look is the same
 /// at 720p and at 4K.
-pub fn px(v: f32) -> f32 { let (on, s) = CTX.with(|c| c.get()); if on { v * s } else { v } }
+pub fn px(v: f32) -> f32 { let (on, s, _, _) = CTX.with(|c| c.get()); if on { v * s } else { v } }
 
 /// Separable Gaussian blur of one plane (mask coverage), edges clamped, exact for fractional sigma.
 pub fn gauss_plane(c: &mut [f32], w: usize, h: usize, sigma: f32) {

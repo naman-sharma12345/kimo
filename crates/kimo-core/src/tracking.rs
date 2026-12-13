@@ -23,7 +23,11 @@ fn match_block(prev: &[f32], cur: &[f32], w: usize, h: usize, cx: f32, cy: f32, 
 
 fn clip_gray(p: &Project, cache: &mut Cache, c: &Clip, i: usize) -> Result<Vec<f32>, String> {
     let t = c.start + i as f64 / p.fps + 1e-4; crate::render::prepare_range(p, cache, t, t)?;
-    let fr = cache.frames_of(&c.id).ok_or_else(|| if matches!(c.source, Source::Media { .. }) { format!("clip {} has no decoded frame at {t:.4} s (frame {i} of a {:.4} s clip from {:.4} s); is it hidden, or past its end?", c.id, c.duration, c.start) } else { format!("clip {} is not a media clip", c.id) })?; let gi = if c.retimed() { c.source_index(i as f64 / p.fps, p.fps) } else { i }; let b = fr.get(gi).ok_or("no frame")?; Ok(gray(b, p.width as usize, p.height as usize))
+    let fr = cache.frames_of(&c.id).ok_or_else(|| if matches!(c.source, Source::Media { .. }) { format!("clip {} has no decoded frame at {t:.4} s (frame {i} of a {:.4} s clip from {:.4} s); is it hidden, or past its end?", c.id, c.duration, c.start) } else { format!("clip {} is not a media clip", c.id) })?;
+    let lt=c.display_time(i as f64 / p.fps);
+    let gi=crate::render::media_index(c,lt,p.fps);
+    let b = fr.get(gi).ok_or_else(||format!("no decoded source frame {gi} for tracking frame {i}"))?;
+    Ok(gray(b, p.width as usize, p.height as usize))
 }
 pub fn clip_gray_pub(p: &Project, cache: &mut Cache, c: &Clip, i: usize) -> Result<Vec<f32>, String> { clip_gray(p, cache, c, i) }
 /// Frames of a clip that tracking reads: frame i is sampled at clip time i/fps + 1e-4 (`clip_gray`), so it exists while that

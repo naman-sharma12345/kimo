@@ -223,7 +223,7 @@ pub fn plan(p: &crate::model::Project) -> Result<Plan, String> {
     }
     audio.sort_by(|a, b| a.seg.is_none().cmp(&b.seg.is_none()).then(a.start.total_cmp(&b.start)));
     let audio_copy = mode == Mode::Copy && audio_copy_ok(&pics.iter().map(|(_, path, _, dur, _, full, ..)| (&probes[path], *dur, *full)).collect::<Vec<_>>(), &audio, fps);
-    Ok(Plan { mode, video, audio, duration: end, fps, preset: p.x264_preset.clone(), why_not_copy: copy.err(), audio_copy })
+    Ok(Plan { mode, video, audio, duration: end, fps, preset: p.effective_x264_preset(), why_not_copy: copy.err(), audio_copy })
 }
 
 /// The concat demuxer list for stream_copy with several clips. `duration` pins each file's length to its clip, so

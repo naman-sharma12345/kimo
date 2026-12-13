@@ -83,7 +83,7 @@ fn main() {
     // a fresh session is a new project: current render quality (KIMO_RENDER_QUALITY=legacy keeps the look from before 26.11). Opening a
     // saved project replaces this with whatever the file says (absent = legacy, so old projects look as they did).
     let mut fresh = Session::new();
-    if std::env::var("KIMO_RENDER_QUALITY").ok().as_deref() != Some("legacy") { fresh.project.render_quality = kimo_core::model::RenderQuality::Current; }
+    if std::env::var("KIMO_RENDER_QUALITY").ok().as_deref() != Some("legacy") { fresh.project = kimo_core::model::Project::fresh(); } // current quality and film motion blur
     let ss = Arc::new(Mutex::new(fresh));
     let mut enabled: std::collections::HashSet<String> = std::collections::HashSet::new();
     let stdin = std::io::stdin();

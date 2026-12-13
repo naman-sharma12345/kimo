@@ -27,7 +27,10 @@ impl Place { pub fn identity(&self) -> bool { (self.scale - 1.0).abs() < 1e-9 &&
 /// lens_blur carries one only when add_lens_blur was given a depth map (depth_clip); without it the lens blur is an ordinary effect.
 pub fn source_key(kind: &str) -> Option<&'static str> { match kind { "displacement_map" => Some("map_clip"), "set_matte" => Some("matte_clip"), "lens_blur" | "depth_parallax" => Some("depth_clip"), "channel_combiner" | "set_channels" | "match_grain" => Some("ref_clip"), "subject_clone" => Some("mask_clip"), "vfx_graph" => Some("mask_clip_id"), _ => None } }
 /// True when the effect is driven by another clip right now (its source key is set).
-pub fn driven(e: &Effect) -> bool { source_key(&e.kind).is_some_and(|k| e.strings.contains_key(k)) }
+pub fn driven(e: &Effect) -> bool { source_key(&e.kind).is_some_and(|k| e.strings.contains_key(k)) || named_inputs(e).next().is_some() }
+pub fn named_inputs(e:&Effect) -> impl Iterator<Item=&str> {
+    e.strings.iter().filter(move |(key,_)|e.kind=="vfx_graph" && key.starts_with("input:")).map(|(_,v)|v.as_str())
+}
 
 /// A channel of a premultiplied pixel, 0..1, read as if composited over a flat `bg` grey (0.5 = no displacement, 0 = no matte).
 pub fn channel(px: &[f32], ch: &str, bg: f32) -> f32 {

@@ -121,7 +121,7 @@ pub fn commands() -> Vec<Command> { vec![
     Command { name: "export_aaf", description: "Export the edit as AAF (Edit Protocol: Avid Media Composer, Pro Tools, Premiere, Resolve) or OMF 2.0 (sound only, for audio post). Media clips with in points, linked sound, clip gain, dissolves and markers; media referenced by path. Format from the extension (.aaf/.omf) unless given.", mutates: false,
         schema: obj(vec![("path", s(".aaf or .omf file")), ("format", json!({"type":"string","enum":["aaf","omf"]})), ("overwrite", json!({"type":"boolean"}))], &["path"]),
         run: export_aaf },
-    Command { name: "import_aaf", description: "Import an AAF or OMF document's first composition onto new kimo tracks: picture clips (with their linked sound), unlinked sound on audio tracks with clip gain, dissolves, markers. Media found by path (or next to the document); embedded media, nested sequences and effects are listed in notes.", mutates: true,
+    Command { name: "import_aaf", description: "Import an AAF or OMF document's first composition onto new kimo tracks. Imports picture clips (with their linked sound), unlinked sound on audio tracks with clip gain, dissolves, markers. Media found by path (or next to the document); embedded media, nested sequences and effects are listed in notes.", mutates: true,
         schema: obj(vec![("path", s(".aaf or .omf file")), ("start", n("timeline seconds to place it at, default 0"))], &["path"]),
         run: import_aaf },
 ] }

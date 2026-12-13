@@ -14,6 +14,10 @@ const PANES = [['fx', 'wand', 'Effects'], ['graph', 'graph', 'Graph'], ['mix', '
 (function addTabs() {
   const tabs = $('.side-tabs'), side = $('#side');
   tabs.classList.add('many');
+  // eight tabs do not fit with every label: the built-in tabs' labels go in a .tl span, which the narrow layout hides on all but the open tab
+  for (const b of tabs.querySelectorAll('button')) for (const n of [...b.childNodes]) if (n.nodeType === 3 && n.textContent.trim()) {
+    const s = document.createElement('span'); s.className = 'tl'; s.textContent = n.textContent.trim(); n.replaceWith(s); if (!b.title) b.title = s.textContent;
+  }
   for (const [id, icon, label] of PANES) {
     const b = document.createElement('button'); b.setAttribute('role', 'tab'); b.dataset.pane = id; b.setAttribute('aria-selected', 'false'); b.title = label;
     b.innerHTML = `${ICON(icon)}<span class="tl">${label}</span>`; b.onclick = () => { sidePane(id); renderPro(id); }; tabs.appendChild(b);
@@ -72,7 +76,15 @@ async function renderFx() {
             <input type="number" step="any" value="${fmt(cur)}" data-p="${esc(p.name)}">
             <button class="ib sm key${keyed ? ' on' : ''}" data-key="${esc(p.name)}" title="${keyed ? keyed + ' keyframes; add one at the playhead' : 'Keyframe at the playhead'}">◆</button>
             ${keyed > 1 ? `<button class="ib sm" data-graph="${esc(p.name)}" title="Open in the graph editor">${ICON('graph')}</button>` : ''}</div>`; }).join('') : '<div class="note muted">No numeric parameters.</div>'}</details>`; }).join('')}`;
-  const add = async () => { const k = $('#fx-q').value.trim(); if (!k) return; if (!byKind.has(k)) return toast(`No effect called "${k}"`, 'bad'); await call('effects', 'add_effect', { clip_id: c.id, kind: k }); loadSoon(); };
+  // the typed name may be loose ("Gaussian Blur", "film grain"): exact kind first, then the kind with spaces as underscores, then the one kind that contains it
+  const resolve = q => { const k = q.toLowerCase().replace(/[\s-]+/g, '_'); if (byKind.has(q)) return q; if (byKind.has(k)) return k;
+    for (const test of [e => e.kind.startsWith(k), e => e.kind.includes(k)]) { const h = cat.filter(test); if (h.length === 1) return h[0].kind; }
+    // last: the longest kind named inside the words typed ("gaussian blur" -> blur, "soft film grain" -> film_grain if it exists)
+    return cat.filter(e => `_${k}_`.includes(`_${e.kind}_`)).sort((a, b) => b.kind.length - a.kind.length)[0]?.kind || null; };
+  const add = async () => { const q = $('#fx-q').value.trim(); if (!q) return; const k = resolve(q);
+    if (!k) { const near = cat.filter(e => e.kind.includes(q.toLowerCase().replace(/[\s-]+/g, '_').slice(0, 4))).slice(0, 4).map(e => e.kind);
+      return toast(`No single effect matches "${q}"${near.length ? `. Try ${near.join(', ')}` : ''}`, 'bad'); }
+    await call('effects', 'add_effect', { clip_id: c.id, kind: k }); loadSoon(); };
   $('#fx-addb').onclick = add; $('#fx-q').onkeydown = e => { if (e.key === 'Enter') add(); };
   body.querySelectorAll('[data-rm]').forEach(b => b.onclick = async ev => { ev.preventDefault(); await call('effects', 'remove_effect', { clip_id: c.id, effect_id: b.dataset.rm }); loadSoon(); });
   body.querySelectorAll('.fx-card').forEach(card => {
@@ -110,7 +122,7 @@ async function renderGraph() {
       <div class="seg"><button data-mode="value" class="${G.mode === 'value' ? 'on' : ''}">Value</button><button data-mode="speed" class="${G.mode === 'speed' ? 'on' : ''}">Speed</button></div></div>
     <canvas id="gr-c" width="600" height="440"></canvas>
     <div class="gr-keys" id="gr-keys"></div>
-    <div class="note muted gr-help">Drag a key to move it in time and value · double-click to add a key · select a key and press Delete to remove it · the ◆ buttons in Effects add keys at the playhead.</div>`;
+    <div class="note muted gr-help">Drag a key to move it in time and value (Shift: value only, Ctrl: time only) · double-click to add a key · select a key and press Delete to remove it · the ◆ buttons in Effects add keys at the playhead.</div>`;
   $('#gr-prop').onchange = e => { const [ef, pr] = e.target.value.split('|'); G.prop = pr; G.effect = ef || null; G.sel = -1; renderGraph(); };
   body.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => { G.mode = b.dataset.mode; drawGraph(); body.querySelectorAll('[data-mode]').forEach(x => x.classList.toggle('on', x === b)); });
   const args = { clip_id: c.id, property: G.prop, samples: 120 }; if (G.effect) args.effect_id = G.effect;
@@ -148,11 +160,18 @@ async function keyOp(tool, extra) {
 function wireGraph() {
   const cv = $('#gr-c'); if (!cv) return; const G = PRO.graph; let drag = null;
   const at = e => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) * cv.width / r.width, (e.clientY - r.top) * cv.height / r.height]; };
-  cv.onmousedown = e => { const s = graphScale(); if (!s || G.mode !== 'value') return; const [x, y] = at(e);
-    const i = G.data.keys.findIndex(k => Math.hypot(s.X(k.t) - x, s.Y(k.value) - y) < 16); G.sel = i; drawGraph(); if (i >= 0) drag = { i, t: G.data.keys[i].t, s }; };
-  cv.onmousemove = e => { if (!drag) return; drag.moved = true; const [x, y] = at(e); const k = G.data.keys[drag.i]; k.t = Math.max(0, drag.s.T(x)); k.value = drag.s.V(y); drawGraph(); };
-  cv.onmouseup = () => { if (!drag) return; const k = G.data.keys[drag.i], from = drag.t, moved = drag.moved; drag = null; if (!moved) return; keyOp('move_key', { time: from, new_time: Math.max(0, k.t), new_value: k.value }); };
-  cv.ondblclick = e => { const s = graphScale(); if (!s) return; const [x, y] = at(e); keyOp('set_keyframe', { time: Math.max(0, s.T(x)), value: s.V(y) }); };
+  // pointer capture: a drag that ends outside the canvas still drops the key (it used to stay stuck to the mouse)
+  // key times land on whole frames; Shift while dragging changes only the value, Ctrl only the time
+  const frameT = t => { const f = V.fps || P.fps || 30; return Math.max(0, Math.round(t * f) / f); };
+  cv.onpointerdown = e => { if (e.button !== 0) return; const s = graphScale(); if (!s || G.mode !== 'value') return; const [x, y] = at(e);
+    const i = G.data.keys.findIndex(k => Math.hypot(s.X(k.t) - x, s.Y(k.value) - y) < 16); G.sel = i; drawGraph(); cv.focus();
+    if (i >= 0) { drag = { i, t: G.data.keys[i].t, v: G.data.keys[i].value, s }; cv.setPointerCapture(e.pointerId); } };
+  cv.onpointermove = e => { if (!drag) return; drag.moved = true; const [x, y] = at(e); const k = G.data.keys[drag.i];
+    k.t = e.shiftKey ? drag.t : frameT(drag.s.T(x)); k.value = e.ctrlKey || e.metaKey ? drag.v : drag.s.V(y); drawGraph(); };
+  cv.onpointerup = cv.onpointercancel = () => { if (!drag) return; const k = G.data.keys[drag.i], from = drag.t, moved = drag.moved; drag = null; if (!moved) return; keyOp('move_key', { time: from, new_time: Math.max(0, k.t), new_value: k.value }); };
+  cv.ondblclick = e => { const s = graphScale(); if (!s) return; const [x, y] = at(e);
+    if (G.data?.keys?.some(k => Math.hypot(s.X(k.t) - x, s.Y(k.value) - y) < 16)) return; // a double-click on a key selects it, it does not add one on top
+    keyOp('set_keyframe', { time: frameT(s.T(x)), value: s.V(y) }); };
   cv.tabIndex = 0; cv.onkeydown = e => { const k = G.data?.keys?.[G.sel]; if (k && (e.key === 'Delete' || e.key === 'Backspace')) { e.preventDefault(); e.stopPropagation(); keyOp('remove_key', { time: k.t }); } };
 }
 
@@ -163,8 +182,9 @@ const TARGETS = [['youtube', 'YouTube −14'], ['spotify', 'Spotify −14'], ['a
 function renderMix() {
   const body = $('#mix-body'), tm = P.proj?.track_mix || {};
   if (document.activeElement && body.contains(document.activeElement) && document.activeElement.type === 'range') return;
-  const strips = P.tracks.map((t, i) => { const m = tm[t.id] || {}; const g = m.gain_db ?? 0, pan = m.pan ?? 0; const fx = m.effects || [];
-    return `<div class="strip" data-t="${esc(t.id)}"><div class="st-h"><b>${esc(t.name || 'Track ' + (i + 1))}</b><span class="note muted">${(t.clips || []).length} clips</span>
+  // strips in the timeline's order (top track first), named the way the timeline names them
+  const strips = displayTracks().map((t, i) => { const m = tm[t.id] || {}; const g = m.gain_db ?? 0, pan = m.pan ?? 0; const fx = m.effects || [];
+    return `<div class="strip" data-t="${esc(t.id)}"><div class="st-h"><b>${esc(t.name || 'Track ' + (P.tracks.length - i))}</b><span class="note muted">${(t.clips || []).length} clips</span>
         <button class="ib sm tog${t.muted ? ' on' : ''}" data-tog="muted" title="Mute">M</button><button class="ib sm tog${t.solo ? ' on' : ''}" data-tog="solo" title="Solo">S</button></div>
       <label class="st-r"><span>Gain</span><input type="range" min="-60" max="12" step="0.5" value="${g}" data-k="gain_db"><output>${g > 0 ? '+' : ''}${fmt(g, 1)} dB</output></label>
       <label class="st-r"><span>Pan</span><input type="range" min="-1" max="1" step="0.05" value="${pan}" data-k="pan"><output>${pan === 0 ? 'C' : (pan < 0 ? 'L' : 'R') + Math.round(Math.abs(pan) * 100)}</output></label>
@@ -175,7 +195,8 @@ function renderMix() {
   $('#mx-meas').onclick = async () => { $('#mx-loud').innerHTML = '<span class="note muted">Measuring…</span>'; PRO.loud = await read('audio', 'loudness_report', { target: PRO.target }); $('#mx-loud').innerHTML = PRO.loud ? loudHtml(PRO.loud) : '<span class="note muted">No audio to measure.</span>'; };
   body.querySelectorAll('.strip').forEach(st => { const tid = st.dataset.t;
     st.querySelectorAll('input[data-k]').forEach(r => { r.oninput = () => { const v = +r.value; r.nextElementSibling.textContent = r.dataset.k === 'gain_db' ? `${v > 0 ? '+' : ''}${fmt(v, 1)} dB` : (v === 0 ? 'C' : (v < 0 ? 'L' : 'R') + Math.round(Math.abs(v) * 100)); };
-      r.onchange = async () => { await call('audio', 'set_track_mix', { track_id: tid, [r.dataset.k]: +r.value }); loadSoon(200); }; });
+      r.onchange = async () => { await call('audio', 'set_track_mix', { track_id: tid, [r.dataset.k]: +r.value }); loadSoon(200); };
+      r.ondblclick = () => { if (+r.value === 0) return; r.value = 0; r.oninput(); r.onchange(); }; r.title = 'Double-click to reset'; });
     st.querySelectorAll('[data-tog]').forEach(b => b.onclick = async () => { const t = P.tracks.find(x => x.id === tid); await call('timeline', 'set_track', { track_id: tid, [b.dataset.tog]: !t?.[b.dataset.tog] }); loadSoon(); });
     st.querySelector('[data-addfx]').onchange = async e => { if (!e.target.value) return; await call('audio', 'set_track_mix', { track_id: tid, add_effect: { kind: e.target.value, params: {} } }); loadSoon(); };
     const cl = st.querySelector('[data-clearfx]'); if (cl) cl.onclick = async () => { await call('audio', 'set_track_mix', { track_id: tid, clear_effects: true }); loadSoon(); };
@@ -201,6 +222,7 @@ function renderColor() {
       return `<label class="ifield" title="${esc(tip)}"><span>${l}</span><span class="pair"><input type="range" min="${lo}" max="${hi}" step="${(hi - lo) / 200}" value="${v}" data-k="${k}" data-d="${d}"><output>${fmt(v, 2)}</output></span></label>`; }).join('')}</div>
     <div class="note muted">Edits the clip's <b>primaries</b> effect (lift/gamma/gain, contrast with pivot, saturation, white balance). Scopes are in the viewer's scope dock.</div>`;
   body.querySelectorAll('input[data-k]').forEach(r => { r.oninput = () => { r.nextElementSibling.textContent = fmt(+r.value, 2); };
+    r.ondblclick = () => { const d = +r.dataset.d; if (Math.abs(+r.value - d) < 1e-9) return; r.value = d; r.oninput(); r.onchange(); }; // back to neutral
     r.onchange = async () => { const cur = (selClip()?.effects || []).find(e => e.kind === 'primaries');
       if (cur) await call('effects', 'set_effect_param', { clip_id: c.id, effect_id: cur.id, param: r.dataset.k, value: +r.value });
       else await call('effects', 'add_effect', { clip_id: c.id, kind: 'primaries', params: { [r.dataset.k]: +r.value } });

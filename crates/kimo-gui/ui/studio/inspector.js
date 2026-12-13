@@ -17,11 +17,13 @@ function renderInspector() {
     const n = P.clips.size;
     body.innerHTML = `<div class="isec"><div class="h">Canvas</div>
       <label class="ifield"><span>Format</span><select id="pj-preset"><option value="">${P.w}×${P.h}</option><option value="1920x1080">Landscape 1920×1080</option><option value="1080x1920">Vertical 1080×1920</option><option value="1080x1080">Square 1080×1080</option><option value="3840x2160">4K 3840×2160</option><option value="1280x720">720p 1280×720</option></select></label>
-      <label class="ifield"><span>Frame rate</span><select id="pj-fps">${[23.976, 24, 25, 29.97, 30, 50, 60].map(f => `<option${Math.abs(f - P.fps) < 0.01 ? ' selected' : ''}>${f}</option>`).join('')}</select></label></div>
+      <label class="ifield"><span>Frame rate</span><select id="pj-fps">${[23.976, 24, 25, 29.97, 30, 50, 60].map(f => `<option${Math.abs(f - P.fps) < 0.01 ? ' selected' : ''}>${f}</option>`).join('')}</select></label>
+      <label class="ifield" title="Blur every moving layer the way a camera would: titles, shapes, zooms and pans read as motion instead of a run of sharp stills. A clip's own setting wins."><span>Motion blur</span><select id="pj-mb">${[[0, 'Off'], [90, 'Light (90°)'], [180, 'Film (180°)'], [270, 'Heavy (270°)']].map(([v, l]) => `<option value="${v}"${(P.proj?.auto_motion_blur || 0) === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label></div>
       <div class="isec"><div class="h">This edit</div><div class="kv"><span>Length</span><b>${tc(P.dur)}</b><span>Clips</span><b>${n}</b><span>Tracks</span><b>${P.tracks.length}</b><span>Media</span><b>${P.assets.length}</b><span>Markers</span><b>${P.markers.length}</b></div></div>
       <div class="insp-empty">Select a clip on the timeline to edit its timing, look, text, audio and effects.</div>`;
     $('#pj-preset').onchange = e => { const [w, h] = e.target.value.split('x').map(Number); if (w) call('project', 'project_set', { width: w, height: h }); };
     $('#pj-fps').onchange = e => call('project', 'project_set', { fps: +e.target.value });
+    $('#pj-mb').onchange = e => call('project', 'project_set', { auto_motion_blur: +e.target.value });
     enhanceInspector(body);
     return;
   }
@@ -35,20 +37,20 @@ function renderInspector() {
       <label class="ifield"><span>Size</span><input type="number" data-f="size" min="4" step="1" value="${num(s.size, 0)}"></label>
       <label class="ifield"><span>Colour</span><input type="color" data-f="color" value="${color}"></label></div>` : ''}
     <div class="isec"><div class="h">Timing</div>
-      <label class="ifield"><span>Start</span><input type="number" data-f="start" step="0.01" min="0" value="${num(c.start)}"></label>
-      <label class="ifield"><span>Duration</span><input type="number" data-f="duration" step="0.01" min="0.04" value="${num(c.duration)}"></label>
-      ${media ? `<label class="ifield"><span>In point</span><input type="number" data-f="in_point" step="0.01" min="0" value="${num(c.in_point || 0)}"></label>` : ''}
-      <label class="ifield"><span>Speed</span><input type="number" data-f="speed" step="0.05" min="0.1" max="100" value="${num(c.speed || 1)}"></label></div>
+      <label class="ifield"><span>Start <i class="unit">s</i></span><input type="number" data-f="start" step="0.01" min="0" value="${num(c.start)}"></label>
+      <label class="ifield"><span>Duration <i class="unit">s</i></span><input type="number" data-f="duration" step="0.01" min="0.04" value="${num(c.duration)}"></label>
+      ${media ? `<label class="ifield"><span>In point <i class="unit">s</i></span><input type="number" data-f="in_point" step="0.01" min="0" value="${num(c.in_point || 0)}"></label>` : ''}
+      <label class="ifield"><span>Speed <i class="unit">×</i></span><input type="number" data-f="speed" step="0.05" min="0.1" max="100" value="${num(c.speed || 1)}"></label></div>
     <div class="isec"><div class="h">Look</div>
       <label class="ifield"><span>Opacity</span><span class="pair"><input type="range" data-f="opacity" min="0" max="1" step="0.01" value="${prop(c, 'opacity', 1)}"><output>${Math.round(prop(c, 'opacity', 1) * 100)}%</output></span></label>
       <label class="ifield"><span>Scale</span><span class="pair"><input type="range" data-f="scale" min="0.1" max="4" step="0.01" value="${prop(c, 'scale', 1)}"><output>${Math.round(prop(c, 'scale', 1) * 100)}%</output></span></label>
-      <label class="ifield"><span>Position X</span><input type="number" data-f="x" step="1" value="${num(prop(c, 'x', 0), 1)}"></label>
-      <label class="ifield"><span>Position Y</span><input type="number" data-f="y" step="1" value="${num(prop(c, 'y', 0), 1)}"></label>
-      <label class="ifield"><span>Rotation</span><input type="number" data-f="rotation" step="1" value="${num(prop(c, 'rotation', 0), 1)}"></label></div>
+      <label class="ifield"><span>Position X <i class="unit">px</i></span><input type="number" data-f="x" step="1" value="${num(prop(c, 'x', 0), 1)}"></label>
+      <label class="ifield"><span>Position Y <i class="unit">px</i></span><input type="number" data-f="y" step="1" value="${num(prop(c, 'y', 0), 1)}"></label>
+      <label class="ifield"><span>Rotation <i class="unit">°</i></span><input type="number" data-f="rotation" step="1" value="${num(prop(c, 'rotation', 0), 1)}"></label></div>
     ${media ? `<div class="isec"><div class="h">Audio</div>
       <label class="ifield"><span>Volume</span><span class="pair"><input type="range" data-f="volume" min="0" max="2" step="0.01" value="${c.audio?.volume?.base ?? 1}"><output>${Math.round((c.audio?.volume?.base ?? 1) * 100)}%</output></span></label>
-      <label class="ifield"><span>Fade in</span><input type="number" data-f="fade_in" step="0.1" min="0" value="${num(c.audio?.fade_in || 0, 2)}"></label>
-      <label class="ifield"><span>Fade out</span><input type="number" data-f="fade_out" step="0.1" min="0" value="${num(c.audio?.fade_out || 0, 2)}"></label>
+      <label class="ifield"><span>Fade in <i class="unit">s</i></span><input type="number" data-f="fade_in" step="0.1" min="0" value="${num(c.audio?.fade_in || 0, 2)}"></label>
+      <label class="ifield"><span>Fade out <i class="unit">s</i></span><input type="number" data-f="fade_out" step="0.1" min="0" value="${num(c.audio?.fade_out || 0, 2)}"></label>
       <label class="ifield"><span>Mute</span><span><input type="checkbox" data-f="mute"${c.audio?.mute ? ' checked' : ''}></span></label></div>` : ''}
     <div class="isec"><div class="h">Effects</div>
       <div class="ichips">${fxs.map(f => `<span class="ichip">${esc(f.kind || f.type || 'effect')}<button data-rmfx="${esc(f.id)}" title="Remove">${ICON('x')}</button></span>`).join('') || '<span class="note muted">None</span>'}</div>
@@ -81,6 +83,8 @@ function renderInspector() {
       const out = inp.parentElement.querySelector('output');
       inp.oninput = () => { if (out) out.textContent = Math.round(inp.value * 100) + '%'; };
       inp.onchange = () => set(f, +inp.value);
+      inp.ondblclick = () => { if (+inp.value === 1) return; inp.value = 1; inp.oninput(); inp.onchange(); }; // opacity, scale and volume all reset to 100%
+      inp.title = 'Double-click to reset to 100%';
       return;
     }
     if (f === 'color') { inp.onchange = () => set(f, inp.value); return; }

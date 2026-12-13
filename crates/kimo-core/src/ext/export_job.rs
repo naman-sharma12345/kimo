@@ -240,7 +240,7 @@ fn hybrid_worker(j: Arc<Job>, p: crate::model::Project, m: super::export_hybrid:
             #[cfg(windows)]
             { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000); }
             let mut child = c.spawn().map_err(|e| format!("cannot start ffmpeg: {e}"))?;
-            let err_h = { let e = child.stderr.take(); std::thread::spawn(move || { let mut s = String::new(); if let Some(mut e) = e { use std::io::Read; let _ = e.read_to_string(&mut s); } s }) };
+            let err_h = { let e = child.stderr.take(); crate::guard::spawn_with_token(move || { let mut s = String::new(); if let Some(mut e) = e { use std::io::Read; let _ = e.read_to_string(&mut s); } s }) };
             let st = loop {
                 if j.cancel.load(std::sync::atomic::Ordering::Relaxed) { let _ = child.kill(); let _ = child.wait(); return Err("cancelled".into()); }
                 match child.try_wait() { Ok(Some(st)) => break st, Ok(None) => std::thread::sleep(std::time::Duration::from_millis(100)), Err(e) => return Err(e.to_string()) }
@@ -270,7 +270,7 @@ fn run(j: Arc<Job>, p: crate::model::Project, dir: std::path::PathBuf, out: Stri
         let hruns = match &pmap { Ok(pm) => super::export_hybrid::runs(pm, &todo), Err(_) => vec![] };
         let clean_set: std::collections::BTreeSet<u64> = hruns.iter().flat_map(|r| r.first..=r.last).collect();
         let (htx, hrx) = std::sync::mpsc::channel::<(u64, Result<(), String>)>();
-        let hworker = match (&pmap, hruns.is_empty()) { (Ok(pm), false) => { let (j3, p3, m3, d3) = (j.clone(), p.clone(), pm.clone(), dir.clone()); Some(std::thread::spawn(move || hybrid_worker(j3, p3, m3, hruns, d3, cf, crf, htx))) } _ => { drop(htx); None } };
+        let hworker = match (&pmap, hruns.is_empty()) { (Ok(pm), false) => { let (j3, p3, m3, d3) = (j.clone(), p.clone(), pm.clone(), dir.clone()); Some(crate::guard::spawn_with_token(move || hybrid_worker(j3, p3, m3, hruns, d3, cf, crf, htx))) } _ => { drop(htx); None } };
         let mut hgot: BTreeMap<u64, Result<(), String>> = BTreeMap::new(); let mut by_ffmpeg: Vec<u64> = vec![];
         for (c, why) in chunks.iter().zip(plan.iter()) {
             let idx = c["index"].as_u64().unwrap_or(0); let range = [c["range"][0].as_u64().unwrap_or(0), c["range"][1].as_u64().unwrap_or(0)]; let file = dir.join(chunk_name(idx));
@@ -376,7 +376,7 @@ fn run_fast(j: Arc<Job>, pl: super::export_fast::Plan, fps: f64, out: String, cr
         #[cfg(windows)]
         { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000); }
         let mut child = c.spawn().map_err(|e| format!("cannot start ffmpeg: {e}"))?;
-        let err_h = { let e = child.stderr.take(); std::thread::spawn(move || { let mut s = String::new(); if let Some(mut e) = e { use std::io::Read; let _ = e.read_to_string(&mut s); } s }) };
+        let err_h = { let e = child.stderr.take(); crate::guard::spawn_with_token(move || { let mut s = String::new(); if let Some(mut e) = e { use std::io::Read; let _ = e.read_to_string(&mut s); } s }) };
         if let Some(o) = child.stdout.take() {
             for line in std::io::BufReader::new(o).lines().map_while(Result::ok) {
                 if j.cancel.load(std::sync::atomic::Ordering::Relaxed) { let _ = child.kill(); let _ = child.wait(); let _ = std::fs::remove_file(&part); return Err("cancelled".into()); }

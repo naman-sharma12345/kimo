@@ -114,7 +114,10 @@ fn call(ss: &Arc<Mutex<Session>>, tool: &str, args: Value, project: Option<&str>
 }
 
 fn run(p: Parsed, o: &Opts) -> Result<(i32, Value), Fail> {
-    let ss = Arc::new(Mutex::new(Session::new()));
+    // a project the CLI creates gets the same settings as one made in the app or by an agent: current render quality and
+    // film motion blur (KIMO_RENDER_QUALITY=legacy keeps the look from before 26.11). A --project file replaces this with its own.
+    let mut fresh = Session::new(); if std::env::var("KIMO_RENDER_QUALITY").ok().as_deref() != Some("legacy") { fresh.project = kimo_core::model::Project::fresh(); }
+    let ss = Arc::new(Mutex::new(fresh));
     let cmd = p.pos.first().map(|s| s.as_str()).ok_or_else(|| usage_err("missing command"))?;
     let project = p.val("--project");
     let save_after = !p.has("--no-save");

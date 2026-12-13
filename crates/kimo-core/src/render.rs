@@ -326,6 +326,8 @@ pub(crate) fn hidden_ids(p: &Project) -> std::collections::HashSet<&str> {
         .chain(p.tracks.iter().flat_map(|tr| tr.clips.iter()).flat_map(|c| c.effects.iter()).filter(|e| e.kind == "keyer").filter_map(|e| e.strings.get("ref_clip").map(|s| s.as_str())))
         // a displacement map's / set matte's driving clip, unless it was asked to show (layerfx.rs)
         .chain(p.tracks.iter().flat_map(|tr| tr.clips.iter()).flat_map(|c| c.effects.iter()).filter(|e| crate::layerfx::KINDS.contains(&e.kind.as_str()) && e.strings.get("hide").map_or(true, |h| h == "1")).filter_map(|e| crate::layerfx::source_key(&e.kind).and_then(|k| e.strings.get(k)).map(|s| s.as_str())))
+        .chain(p.tracks.iter().flat_map(|tr|tr.clips.iter()).flat_map(|c|c.effects.iter())
+            .filter(|e|e.strings.get("hide_inputs").is_some_and(|s|s=="1")).flat_map(crate::layerfx::named_inputs))
         // a gradient wipe's luma clip drives the reveal only (pushwipe.rs)
         .chain(p.tracks.iter().flat_map(|tr| tr.clips.iter()).filter_map(|c| c.transition_in.as_ref().and_then(|t| t.spec.as_ref()).and_then(|s| s.luma_clip.as_deref()))).collect()
 }
@@ -514,7 +516,7 @@ fn decode(p: &Project, c: &Clip, path: &str, a: usize, n: usize, seek_base: Opti
     Ok(Frames { still:is_img,working_linear:native_fit,quantized:Default::default(),linear_buf, buf, fs, first: a })
 }
 
-fn media_index(c:&Clip,lt:f64,fps:f64)->usize{if let Some((a,_,_))=c.remap_pos(lt.max(0.),fps){return a}if c.speed_curve.is_some(){return c.source_index(lt,fps)}(lt.max(0.)*fps+1e-6).floor() as usize}
+pub(crate) fn media_index(c:&Clip,lt:f64,fps:f64)->usize{if let Some((a,_,_))=c.remap_pos(lt.max(0.),fps){return a}if c.speed_curve.is_some(){return c.source_index(lt,fps)}(lt.max(0.)*fps+1e-6).floor() as usize}
 fn media_total(c:&Clip,fps:f64)->usize{let span=if c.time_remap.is_some(){c.remap_span(0.,c.duration).1+1./fps}else if c.speed_curve.is_some(){c.source_time(c.duration)}else{c.duration};((span*fps).ceil() as usize).max(1)}
 fn decode_cache_limit()->usize{(crate::guard::limits().mem_bytes/3).min(256*1024*1024).max(1024*1024)}
 
@@ -728,7 +730,7 @@ fn source_frame_h(p: &Project, c: &Clip, lt_in: f64, cache: &Cache) -> (Frame, O
                 let al = if a1 == a2 { a1 } else { a1*(1.0-k)+a2*k };
                 for j in 0..3 { f.d[i+j] = if al > 0.0 { ((c1[j]*a1*(1.0-k)+c2[j]*a2*k)/al) as f32 } else { (c1[j]*(1.0-k)+c2[j]*k) as f32 }; } f.d[i+3]=(al*fa) as f32; } } },
         Source::Adjustment => {}
-        Source::Precomp { tracks } => { let mut sub = Project { track_mix: Default::default(), links: vec![], proxies: p.proxies.clone(), grade_scopes: p.grade_scopes.subset(tracks), lights: p.lights.clone(), materials: p.materials.clone(), editorial: p.editorial.clone(), ocio_view_delivery: None, occluders: p.occluders.clone(), color_pipeline: p.color_pipeline.clone(), linear_blend: p.linear_blend, render_quality: p.render_quality, x264_preset: p.x264_preset.clone(), color_tag_sanity: p.color_tag_sanity, frame_blend_conform: p.frame_blend_conform, adaptive_denoise: p.adaptive_denoise, hdr_tonemap: p.hdr_tonemap, hooks: Default::default(), expr_scripts: Default::default(), tracks: tracks.clone(), assets: p.assets.clone(), bins: p.bins.clone(), subclips: p.subclips.clone(), camera: p.camera.clone(), comp3d: p.comp3d.clone(), markers: vec![], name: String::new(), width: p.width, height: p.height, fps: p.fps, next_id: 0, deps: None, templates: vec![], base_dir: p.base_dir.clone(), master_speech_level: 0.0, master_speech_level_scope_end: 0.0 }; sub.name = c.id.clone(); match render_frame_opts(&sub, lt, cache, true) {Ok(fr)=>f=fr,Err(_)=>f.d.fill(f32::NAN)} }
+        Source::Precomp { tracks } => { let mut sub = Project { track_mix: Default::default(), links: vec![], proxies: p.proxies.clone(), grade_scopes: p.grade_scopes.subset(tracks), lights: p.lights.clone(), materials: p.materials.clone(), editorial: p.editorial.clone(), ocio_view_delivery: None, occluders: p.occluders.clone(), color_pipeline: p.color_pipeline.clone(), linear_blend: p.linear_blend, render_quality: p.render_quality, auto_motion_blur: p.auto_motion_blur, x264_preset: p.x264_preset.clone(), color_tag_sanity: p.color_tag_sanity, frame_blend_conform: p.frame_blend_conform, adaptive_denoise: p.adaptive_denoise, hdr_tonemap: p.hdr_tonemap, hooks: Default::default(), expr_scripts: Default::default(), tracks: tracks.clone(), assets: p.assets.clone(), bins: p.bins.clone(), subclips: p.subclips.clone(), camera: p.camera.clone(), comp3d: p.comp3d.clone(), markers: vec![], name: String::new(), width: p.width, height: p.height, fps: p.fps, next_id: 0, deps: None, templates: vec![], base_dir: p.base_dir.clone(), master_speech_level: 0.0, master_speech_level_scope_end: 0.0 }; sub.name = c.id.clone(); match render_frame_opts(&sub, lt, cache, true) {Ok(mut fr)=>{ if p.v10() { unpremultiply(&mut fr); } f=fr },Err(_)=>f.d.fill(f32::NAN)} }
         Source::Shape { shape, width, height, fill, stroke_width, stroke_color, sides, corner_radius } => {
             let (cx, cy) = (w as f64 / 2.0, h as f64 / 2.0); let (hw, hh) = (width / 2.0, height / 2.0);
             // signed distance (negative inside), then shape modifiers (offset/repeater/merge) from shapemods.rs
@@ -802,21 +804,25 @@ fn source_frame_h(p: &Project, c: &Clip, lt_in: f64, cache: &Cache) -> (Frame, O
             let tween = match (&c.time_remap, c.remap_pos(lt, p.fps)) { (Some(r), Some((_, nb, wb))) => Some((nb, wb, r.blend)), _ => c.ramp_pos(lt, p.fps).map(|(_, nb, wb)| (nb, wb, c.speed_blend)) };
             if let Some((nb, wb, blend)) = tween { if wb > 0.0 && blend != crate::model::FrameBlend::Off && fr.len() > 0 && nb < fr.first + fr.len() { let mut g2 = Frame::new(w, h);
                 if let Some(b)=fr.get_float(nb){g2.d.copy_from_slice(b)}else if let Some(b)=fr.get(nb){for (i,v) in b.iter().enumerate(){g2.d[i]=*v as f32/255.;}}
-                if p.color_pipeline.enabled && !source_linear {let a=crate::color::pipeline::input(p,c,&mut f);let b=crate::color::pipeline::input(p,c,&mut g2);source_linear=true;if a.is_err()||b.is_err(){f.d.fill(f32::NAN);}}
+                if p.color_pipeline.enabled && !fr.working_linear {let a=if source_linear { Ok(()) } else { crate::color::pipeline::input(p,c,&mut f) };let b=crate::color::pipeline::input(p,c,&mut g2);source_linear=true;if a.is_err()||b.is_err(){f.d.fill(f32::NAN);}}
                 let srgb = !p.color_pipeline.enabled && !source_linear;
-                if blend == crate::model::FrameBlend::OpticalFlow { f = crate::flow::flow_interpolate(&f, &g2, wb as f32, srgb, 3); } else { let a = f.d.clone(); crate::flow::mix_linear(&a, &g2.d, wb, srgb, &mut f.d); } } }
+                if blend == crate::model::FrameBlend::OpticalFlow { f = crate::flow::flow_interpolate(&f, &g2, wb as f32, srgb, 3); }
+                else if p.v10() {
+                    for (a,b) in f.d.chunks_exact(4).zip(g2.d.chunks_exact_mut(4)) { composite::mix(b,a,wb as f32,srgb); }
+                    f = g2;
+                } else { let a = f.d.clone(); crate::flow::mix_linear(&a, &g2.d, wb, srgb, &mut f.d); } } }
             let fb = prop(c, "flow_blur", lt) as f32;
             if fb > 0.0 && c.props.get("flow_mode").map(|v|v.base.round()==1.).unwrap_or(false) {
                 let load=|i:usize|->Option<Frame>{if !fr.covers(i,i){return None}let mut g=Frame::new(w,h);if let Some(b)=fr.get_float(i){g.d.copy_from_slice(b)}else if let Some(nb)=fr.get(i){for (k,v) in nb.iter().enumerate(){g.d[k]=*v as f32/255.;}}else{return None}Some(g)};
                 let (mut pv,mut nx)=(if idx>0{load(idx-1)}else{None},load(idx+1));
-                if p.color_pipeline.enabled && !source_linear {let mut bad=crate::color::pipeline::input(p,c,&mut f).is_err();for g in [&mut pv,&mut nx].into_iter().flatten(){bad|=crate::color::pipeline::input(p,c,g).is_err();}source_linear=true;if bad{f.d.fill(f32::NAN);}}
+                if p.color_pipeline.enabled && !fr.working_linear {let mut bad=!source_linear && crate::color::pipeline::input(p,c,&mut f).is_err();for g in [&mut pv,&mut nx].into_iter().flatten(){bad|=crate::color::pipeline::input(p,c,g).is_err();}source_linear=true;if bad{f.d.fill(f32::NAN);}}
                 let q = (prop(c, "flow_quality", lt) as usize).clamp(3,6); let amt=fb.clamp(0.,2.); let ph=c.props.get("flow_phase").map(|v|(v.at(lt)/360.) as f32).unwrap_or(-amt/2.);
                 let cv=crate::shutter::curve_from_props(c.props.get("flow_curve").map(|v|v.base),c.props.get("flow_curve_pts"));
                 let src = Frame { w, h, d: f.d.clone() }; f = crate::flow::vector_blur(pv.as_ref(), &src, nx.as_ref(), amt, ph, q, &cv); }
             else if fb > 0.0 { let nxt=if fr.len()>0 {Some(idx+1)}else{None};
                 if let Some(next_idx) = nxt { let mut g2 = Frame::new(w, h);
                     if let Some(b)=fr.get_float(next_idx){g2.d.copy_from_slice(b)}else if let Some(nb)=fr.get(next_idx){for (i,v) in nb.iter().enumerate(){g2.d[i]=*v as f32/255.;}}
-                    if p.color_pipeline.enabled && !source_linear {let a=crate::color::pipeline::input(p,c,&mut f);let b=crate::color::pipeline::input(p,c,&mut g2);source_linear=true;if a.is_err()||b.is_err(){f.d.fill(f32::NAN);}}
+                    if p.color_pipeline.enabled && !fr.working_linear {let a=if source_linear { Ok(()) } else { crate::color::pipeline::input(p,c,&mut f) };let b=crate::color::pipeline::input(p,c,&mut g2);source_linear=true;if a.is_err()||b.is_err(){f.d.fill(f32::NAN);}}
                     let q = (prop(c, "flow_quality", lt) as usize).clamp(3,6);
                     let src = Frame { w, h, d: f.d.clone() }; f = crate::flow::flow_blur(&src, &g2, fb.clamp(0.,2.), q); } }
         },
@@ -879,7 +885,7 @@ pub fn set_shape_hint(on: bool) { SHAPE_HINT.store(on, std::sync::atomic::Orderi
 fn alpha_bbox_in(src: &Frame, r: (usize, usize, usize, usize)) -> Option<(usize, usize, usize, usize)> { let w = src.w; let (rx0, ry0, rx1, ry1) = (r.0.min(src.w), r.1.min(src.h), r.2.min(src.w), r.3.min(src.h)); let (mut x0, mut y0, mut x1, mut y1) = (w, src.h, 0usize, 0usize); let mut any = false;
     for y in ry0..ry1 { let row = &src.d[y * w * 4..(y + 1) * w * 4]; let mut first = None; let mut last = 0; for x in rx0..rx1 { if row[x * 4 + 3] > 0.0 { if first.is_none() { first = Some(x); } last = x; } } if let Some(f0) = first { any = true; x0 = x0.min(f0); x1 = x1.max(last); y0 = y0.min(y); y1 = y1.max(y); } }
     if any { Some((x0, y0, x1, y1)) } else { None } }
-fn alpha_bbox(src: &Frame) -> Option<(usize, usize, usize, usize)> { let (w, h) = (src.w, src.h); let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0usize, 0usize); let mut any = false;
+pub(crate) fn alpha_bbox(src: &Frame) -> Option<(usize, usize, usize, usize)> { let (w, h) = (src.w, src.h); let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0usize, 0usize); let mut any = false;
     for y in 0..h { let row = &src.d[y * w * 4..(y + 1) * w * 4]; let mut first = None; let mut last = 0; for x in 0..w { if row[x * 4 + 3] > 0.0 { if first.is_none() { first = Some(x); } last = x; } } if let Some(f0) = first { any = true; x0 = x0.min(f0); x1 = x1.max(last); y0 = y0.min(y); y1 = y1.max(y); } }
     if any { Some((x0, y0, x1, y1)) } else { None } }
 /// Scale (about the centre), rotate and move a layer the way the compositor does (bicubic magnification in v10).
@@ -887,12 +893,12 @@ pub fn transform(src: &Frame, scale: f64, rot_deg: f64, dx: f64, dy: f64) -> Fra
 thread_local! { static BACKDROP: std::cell::RefCell<Option<std::rc::Rc<Frame>>> = Default::default(); }
 /// Composite of all layers below the clip currently being rendered. Only set while an effect that declares `needs_backdrop` runs; None otherwise.
 pub fn backdrop() -> Option<std::rc::Rc<Frame>> { BACKDROP.with(|b| b.borrow().clone()) }
-thread_local! { static POOL: std::cell::RefCell<Vec<(Vec<f32>, (usize, usize, usize, usize))>> = Default::default(); }
+// thread-local-ok: Reusable transform scratch only. Each checkout clears its dirty rectangle and checks the row stride.
+thread_local! { static POOL: std::cell::RefCell<Vec<(Vec<f32>, usize, (usize, usize, usize, usize))>> = Default::default(); }
 /// Reusable layer buffers: a returned buffer is zero except inside its dirty rect, which is cleared on reuse (avoids a fresh 14 MB page-faulted allocation per layer).
-fn pool_take(w: usize, h: usize) -> Frame { let n = w * h * 4; let hit = POOL.with(|p| { let mut p = p.borrow_mut(); p.iter().position(|(v, _)| v.len() == n).map(|i| p.swap_remove(i)) });
-    match hit { Some((mut v, (x0, y0, x1, y1))) => { for y in y0..=y1.min(h - 1) { v[(y * w + x0) * 4..(y * w + x1.min(w - 1) + 1) * 4].fill(0.0); } Frame { w, h, d: v } }, None => Frame::new(w, h) } }
-fn pool_give(f: Frame, rect: (usize, usize, usize, usize)) { POOL.with(|p| { let mut p = p.borrow_mut(); if p.len() < 3 { p.push((f.d, rect)); } }); }
-thread_local! { static FAST_NS: std::cell::Cell<bool> = Default::default(); }
+fn pool_take(w: usize, h: usize) -> Frame { let n = w * h * 4; let hit = POOL.with(|p| { let mut p = p.borrow_mut(); p.iter().position(|(v, stride, _)| *stride == w && v.len() == n).map(|i| p.swap_remove(i)) });
+    match hit { Some((mut v, _, (x0, y0, x1, y1))) => { for y in y0..=y1.min(h - 1) { v[(y * w + x0) * 4..(y * w + x1.min(w - 1) + 1) * 4].fill(0.0); } Frame { w, h, d: v } }, None => Frame::new(w, h) } }
+fn pool_give(f: Frame, rect: (usize, usize, usize, usize)) { POOL.with(|p| { let mut p = p.borrow_mut(); if p.len() < 3 { p.push((f.d, f.w, rect)); } }); }
 thread_local! { static LAST_RECT: std::cell::Cell<Option<(usize, usize, usize, usize)>> = Default::default(); }
 /// v10 transition motion blur: when the clip's transition moves it (slide, zoom, spin, barn doors...), the transition's
 /// (dscale, drot, ddx, ddy) at sample times across a 180-degree shutter, relative to this frame's own plan. None when the
@@ -903,7 +909,7 @@ fn transition_shutter(c: &Clip, lt: f64, fps: f64, w: usize, h: usize, bb: Optio
     let at = |t: f64| { let pl = crate::transitions::plan(tr, t.clamp(0.0, tr.duration), w, h); (pl.scale, pl.rot, pl.dx, pl.dy) };
     let p0 = at(lt); let sh = 0.5 / fps.max(1.0);
     let (a, b) = (at(lt - sh * 0.5), at(lt + sh * 0.5));
-    let hd = match bb { Some((x0, y0, x1, y1)) => 0.5 * ((x1 - x0 + 1) as f64).hypot((y1 - y0 + 1) as f64), None => 0.5 * (w as f64).hypot(h as f64) };
+    let hd = crate::shutter::pivot_radius(bb, w, h);
     let travel = (b.2 - a.2).hypot(b.3 - a.3) + (b.0 - a.0).abs() * hd + (b.1 - a.1).to_radians().abs() * hd;
     if travel < 1.0 { return None; }
     let n = ((travel / 1.5).ceil() as usize).clamp(3, 48);
@@ -911,12 +917,13 @@ fn transition_shutter(c: &Clip, lt: f64, fps: f64, w: usize, h: usize, bb: Optio
 }
 /// Average of the layer drawn at each transition sample, premultiplied and in linear light (a streak, not stacked copies).
 fn transition_blur(f: &Frame, bb: Option<(usize, usize, usize, usize)>, samples: &[(f64, f64, f64, f64)], base: (f64, f64, f64, f64)) -> Frame {
+    let encoded = crate::quality::encoded();
     let (w, h) = (f.w, f.h); let mut acc = Frame::new(w, h); let n = samples.len().max(1) as f32;
     for &(ds, dr, ddx, ddy) in samples {
         let tf = transform_bb(f, bb, base.0 * ds, base.1 + dr, base.2 + ddx, base.3 + ddy);
-        for (o, q) in acc.d.chunks_exact_mut(4).zip(tf.d.chunks_exact(4)) { let a = q[3]; if a <= 0.0 { continue; } for j in 0..3 { o[j] += srgb_to_linear(q[j]) * a; } o[3] += a; }
+        for (o, q) in acc.d.chunks_exact_mut(4).zip(tf.d.chunks_exact(4)) { let a = q[3]; if a <= 0.0 { continue; } for j in 0..3 { o[j] += composite::decode(q[j], encoded) * a; } o[3] += a; }
     }
-    for o in acc.d.chunks_exact_mut(4) { let a = o[3]; if a > 1e-6 { for j in 0..3 { o[j] = linear_to_srgb(o[j] / a); } o[3] = a / n; } }
+    for o in acc.d.chunks_exact_mut(4) { let a = o[3]; if a > 1e-6 { for j in 0..3 { o[j] = composite::encode(o[j] / a, encoded); } o[3] = a / n; } }
     acc
 }
 
@@ -924,15 +931,28 @@ fn transition_blur(f: &Frame, bb: Option<(usize, usize, usize, usize)>, samples:
 #[inline] fn catmull_rom(t: f32) -> [f32; 4] { let (t2, t3) = (t * t, t * t * t); [(-t3 + 2.0 * t2 - t) * 0.5, (3.0 * t3 - 5.0 * t2 + 2.0) * 0.5, (-3.0 * t3 + 4.0 * t2 + t) * 0.5, (t3 - t2) * 0.5] }
 
 fn transform_bb(src: &Frame, bb: Option<(usize, usize, usize, usize)>, scale: f64, rot_deg: f64, dx: f64, dy: f64) -> Frame {
-    if (scale - 1.0).abs() < 1e-9 && rot_deg == 0.0 && dx == 0.0 && dy == 0.0 { return Frame { w: src.w, h: src.h, d: src.d.clone() }; }
+    transform_sample(src, bb, scale, rot_deg, dx, dy, false)
+}
+
+fn transform_sample(src: &Frame, bb: Option<(usize, usize, usize, usize)>, scale: f64, rot_deg: f64, dx: f64, dy: f64, fast: bool) -> Frame {
+    if (scale - 1.0).abs() < 1e-9 && rot_deg == 0.0 && dx == 0.0 && dy == 0.0 {
+        // The identity pose can be a real shutter sample.
+        // An identity clone may have hidden RGB outside the alpha bounds.
+        LAST_RECT.with(|l| l.set(bb.map(|_| (0, 0, src.w - 1, src.h - 1))));
+        return Frame { w: src.w, h: src.h, d: src.d.clone() };
+    }
     LAST_RECT.with(|l| l.set(None)); let tp0 = std::time::Instant::now(); let (w, h) = (src.w, src.h); let mut o = pool_take(w, h); prof("tb_alloc", tp0);
-    let (cx, cy) = (w as f64/2.0, h as f64/2.0); let r = rot_deg.to_radians(); let (s, co) = (r.sin(), r.cos());
+    // Here integer coordinates denote texel centres, unlike edge-based layer coordinates.
+    let offset = if crate::quality::v10() { 0.5 } else { 0.0 };
+    let (cx, cy) = (w as f64/2.0 - offset, h as f64/2.0 - offset); let r = rot_deg.to_radians(); let (s, co) = (r.sin(), r.cos());
     let inv = 1.0 / scale.max(1e-6);
     let pure_shift = (scale - 1.0).abs() < 1e-9 && rot_deg == 0.0 && dx.fract() == 0.0 && dy.fract() == 0.0;
-    let v10 = crate::quality::v10(); let fast = FAST_NS.with(|l| l.get());
-    // v10: enlarging (or rotating at ~1x) samples a 4x4 Catmull-Rom footprint once per pixel; shrinking supersamples up to 8x8 (no 4x4 cap)
-    let cubic = v10 && !pure_shift && !fast && scale > 0.95;
-    let ns = if pure_shift || fast || cubic { 1 } else if v10 { ((inv.ceil() as usize).max(2)).min(8) } else { ((inv.ceil() as usize).max(2)).min(4) }; let nsf = ns as f64; let wgt = 1.0 / (ns * ns) as f32;
+    let v10 = crate::quality::v10();
+    let area = v10 && !pure_shift && (scale < 1.0 || fast);
+    let encoded = crate::quality::encoded();
+    let cubic = v10 && !pure_shift && !area;
+    let ns = if pure_shift || fast || cubic || area { 1 } else { ((inv.ceil() as usize).max(2)).min(4) };
+    let nsf = ns as f64; let wgt = 1.0 / (ns * ns) as f32;
     // only visit output pixels that can receive content: forward-map the source's opaque bounding box
     let (bx0, by0, bx1, by1) = match bb { Some(b) => b, None => return o };
     let (mut ox0, mut oy0, mut ox1, mut oy1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
@@ -946,30 +966,37 @@ fn transform_bb(src: &Frame, bb: Option<(usize, usize, usize, usize)>, scale: f6
     let xt: Vec<f64> = if axis_aligned { (0..w * ns).map(|k| { let (x, sx_) = (k / ns, k % ns); let px = x as f64 + (sx_ as f64 + 0.5) / nsf - 0.5 - cx - dx; (px * co + 0.0 * s) * inv + cx }).collect() } else { vec![] };
     let yt: Vec<f64> = if axis_aligned { (0..h * ns).map(|k| { let (y, sy_) = (k / ns, k % ns); let py = y as f64 + (sy_ as f64 + 0.5) / nsf - 0.5 - cy - dy; (-0.0 * s + py * co) * inv + cy }).collect() } else { vec![] };
     let yy_row = |y: usize, _r0: usize| y;
-    let (sd, ow) = (&src.d, w); let tpl = std::time::Instant::now();
+    let tpl = std::time::Instant::now();
     crate::par::rows_mut(&mut o.d[ry0 * w * 4..(ry1 + 1) * w * 4], w * 4, |yy, orow| { let y = ry0 + yy; for x in rx0..=rx1 {
         let mut acc = [0f32; 4];
+        let mut edge = 1.0;
         for sy_ in 0..ns { for sx_ in 0..ns {
             let (sx, sy) = if axis_aligned { (xt[x * ns + sx_], yt[yy_row(y, ry0) * ns + sy_]) } else {
             let px = x as f64 + (sx_ as f64 + 0.5) / nsf - 0.5 - cx - dx; let py = y as f64 + (sy_ as f64 + 0.5) / nsf - 0.5 - cy - dy;
             ((px*co + py*s)*inv + cx, (-px*s + py*co)*inv + cy) };
-            if sx < -0.5 || sy < -0.5 || sx > w as f64 - 0.5 || sy > h as f64 - 0.5 { continue; }
+            if area {
+                orow[x*4..x*4+4].copy_from_slice(&resample::area(src, sx, sy, inv.max(1.0), encoded));
+                continue;
+            }
             if cubic {
+                edge = resample::edge_alpha(sx, w, scale) * resample::edge_alpha(sy, h, scale);
+                if edge <= 0.0 { continue; }
                 let (fx0, fy0) = (sx.floor(), sy.floor()); let (wx, wy) = (catmull_rom((sx - fx0) as f32), catmull_rom((sy - fy0) as f32));
                 for (j, wyj) in wy.iter().enumerate() { let yy = (fy0 as isize + j as isize - 1).clamp(0, h as isize - 1) as usize;
                     for (i, wxi) in wx.iter().enumerate() { let xx = (fx0 as isize + i as isize - 1).clamp(0, w as isize - 1) as usize;
                         let q = (yy*w+xx)*4; let a = src.d[q+3]; let ka = wxi * wyj * a; acc[0] += src.d[q]*ka; acc[1] += src.d[q+1]*ka; acc[2] += src.d[q+2]*ka; acc[3] += wxi * wyj * a; } }
                 continue;
             }
+            if sx < -0.5 || sy < -0.5 || sx > w as f64 - 0.5 || sy > h as f64 - 0.5 { continue; }
             let (sx, sy) = (sx.clamp(0.0, (w-1) as f64), sy.clamp(0.0, (h-1) as f64));
             let (x0, y0) = (sx.floor() as usize, sy.floor() as usize); let (x1, y1) = ((x0+1).min(w-1), (y0+1).min(h-1));
             let (fx, fy) = ((sx - x0 as f64) as f32, (sy - y0 as f64) as f32);
             let wts = [(x0, y0, (1.0-fx)*(1.0-fy)), (x1, y0, fx*(1.0-fy)), (x0, y1, (1.0-fx)*fy), (x1, y1, fx*fy)];
             for (qx, qy, k) in wts { let i = (qy*w+qx)*4; let a = src.d[i+3]; let ka = k * a; acc[0] += src.d[i]*ka; acc[1] += src.d[i+1]*ka; acc[2] += src.d[i+2]*ka; acc[3] += ka; }
         }}
-        let a = acc[3]; let oi = x*4; if a > 1e-6 { orow[oi] = acc[0]/a; orow[oi+1] = acc[1]/a; orow[oi+2] = acc[2]/a; orow[oi+3] = a * wgt; if cubic { orow[oi+3] = orow[oi+3].min(1.0); for k in 0..3 { orow[oi+k] = orow[oi+k].max(0.0); } } }
+        let a = acc[3]; let oi = x*4; if a > 1e-6 { orow[oi] = acc[0]/a; orow[oi+1] = acc[1]/a; orow[oi+2] = acc[2]/a; orow[oi+3] = a * wgt; if cubic { orow[oi+3] = orow[oi+3].min(1.0) * edge; if encoded { for k in 0..3 { orow[oi+k] = orow[oi+k].max(0.0); } } } }
     } });
-    prof("tb_loop", tpl); let _ = ow; o
+    prof("tb_loop", tpl); o
 }
 
 /// Stabilize, Synthesize Edges (stabilize.rs Framing::SynthesizeEdges, AE "Stabilize, Synthesize Edges"). Pixels of the transformed
@@ -984,7 +1011,8 @@ fn synth_edges(p: &Project, c: &Clip, f: &mut Frame, lt: f64, a_t: (f64, f64, f6
     const OPAQUE: f32 = 1.0 - 1e-6;
     let n = prop(c, "stab_fill", lt).min(30.0) as i64; if n < 1 { return; }
     let open = |g: &Frame| g.d.chunks_exact(4).any(|px| px[3] < OPAQUE); if !open(&*f) { return; }
-    let (cx, cy) = (f.w as f64 / 2.0, f.h as f64 / 2.0);
+    let offset = if p.v10() { 0.5 } else { 0.0 };
+    let (cx, cy) = (f.w as f64 / 2.0 - offset, f.h as f64 / 2.0 - offset);
     // similarity p -> [a -b; b a] p + (tx, ty) as [a, b, tx, ty], from transform_bb's (scale, rotation deg, x, y) about the centre
     let sim = |s: f64, r: f64, x: f64, y: f64| -> [f64; 4] { let (a, b) = (s * r.to_radians().cos(), s * r.to_radians().sin()); [a, b, cx + x - (a * cx - b * cy), cy + y - (b * cx + a * cy)] };
     let mul = |m: [f64; 4], q: [f64; 4]| -> [f64; 4] { [m[0] * q[0] - m[1] * q[1], m[1] * q[0] + m[0] * q[1], m[0] * q[2] - m[1] * q[3] + m[2], m[1] * q[2] + m[0] * q[3] + m[3]] };
@@ -1011,6 +1039,9 @@ fn synth_edges(p: &Project, c: &Clip, f: &mut Frame, lt: f64, a_t: (f64, f64, f6
 /// follow W3C Compositing and Blending Level 1: B(cb, cs) on unpremultiplied colour clamped to 0..1, cs' = (1 - ab) cs + ab B,
 /// then source-over with the layer's alpha (the canvas holds premultiplied colour, sources are straight).
 pub const BLEND_MODES: &[&str] = &["normal", "add", "multiply", "screen", "overlay", "darken", "lighten", "difference", "exclusion", "soft_light", "hard_light", "color_dodge", "color_burn", "linear_burn", "linear_dodge", "vivid_light", "linear_light", "pin_light", "hue", "saturation", "color", "luminosity"];
+
+pub(crate) mod composite;
+pub(crate) mod resample;
 
 /// V8.7.0: sRGB EOTF/OETF via a small interpolated LUT -- no powf() in the per-pixel hot path. 1024 entries
 /// linearly interpolated is well under 1/4096 of an 8-bit step of error, far smaller than anything visible.
@@ -1081,6 +1112,10 @@ fn opaque_bounds(src: &Frame, w: usize, ry0: usize, ry1: usize, rx0: usize, rx1:
 }
 
 fn blend_region_opt(dst: &mut Frame, src: &Frame, opacity: f32, mode: &str, mask: Option<&dyn Fn(usize, usize) -> f32>, region: Option<(usize, usize, usize, usize)>, linear: bool) {
+    if crate::quality::v10() {
+        composite::region(dst, src, opacity, mode, mask, region, linear && crate::quality::encoded());
+        return;
+    }
     if !linear { blend_region(dst, src, opacity, mode, mask, region); return; }
     let w = dst.w;
     let (ry0, ry1, rx0, rx1) = match region { Some((a, b, c, d)) => (b.min(dst.h), (d + 1).min(dst.h), a.min(w), (c + 1).min(w)), None => (0, dst.h, 0, w) };
@@ -1224,7 +1259,7 @@ pub fn render_frame_opts(p_in: &Project, t: f64, cache: &Cache, transparent: boo
     let tsetup = std::time::Instant::now();
     let resolved_owner; let p: &Project = if p_in.links.is_empty() && p_in.expr_scripts.is_empty() { p_in } else { resolved_owner = crate::ext::expr_interp_v7::resolve_live(p_in); resolved_owner.as_ref() };
     if !t.is_finite(){return Err("render time must be finite".into())}
-    let _quality = crate::quality::enter(p.v10(), p.height as usize);
+    let _quality = crate::quality::enter_frame(p.v10(), p.height as usize, p.color_pipeline.enabled,p.color_pipeline.working_gamut);
     let _memo = MemoScope::enter();
     p.color_pipeline.validate()?;p.grade_scopes.validate(p)?;
     for c in flat_clips(&p.tracks,0.) {if let Some(g)=&c.grade_graph{g.validate_project(p)?;}for e in c.effects {if let Some(w)=e.strings.get("bound_linear_gamut"){let g=w.parse::<usize>().map_err(|_|"bad bound linear gamut")?;if !p.color_pipeline.enabled||g!=p.color_pipeline.working_gamut||e.params.get("gamut").map(|v|(v.base,v.keys.is_empty(),v.expr.is_empty()))!=Some((g as f64,true,true)){return Err("managed linear effect no longer matches working gamut; re-add it".into())}}if let Some(white)=e.strings.get("wrapper_reference_white"){if white.parse::<f64>().ok()!=Some(p.color_pipeline.reference_white){return Err("effect wrapper reference white changed; reconfigure wrapper".into())}}if let Some(w)=e.strings.get("wrapper_working_gamut"){if !p.color_pipeline.enabled||w.parse::<usize>().ok()!=Some(p.color_pipeline.working_gamut){return Err("effect encoding wrapper no longer matches project working gamut; reconfigure or clear it".into())}}}}
@@ -1242,7 +1277,14 @@ pub fn render_frame_opts(p_in: &Project, t: f64, cache: &Cache, transparent: boo
         if t < c.start - 1e-9 || t >= c.start + c.duration - 1e-9 || (hidden.contains(c.id.as_str()) && MATTE_DEPTH.with(|d| d.get()) == 0) || tr.id == ALONE_SRC_TRACK { continue; }
         crate::guard::check();
         let first = !drew_any; drew_any = true;
-        if first && !transparent { let lt = (t - c.start).max(0.0); if let Some(b) = base_bytes(p_in, p, c, lt, cache) {
+        // Capture the actual underlay once, outside the echo loop. Each side
+        // includes its own grading, motion, blend modes, mattes and coverage.
+        let ab = if let Some(tr) = c.transition_in.as_ref().filter(|tr|
+            tr.kind == "vfx_graph" && t - c.start + tr.spec.as_ref().and_then(|s| s.graph_offset).unwrap_or(0.) < tr.duration) {
+            crate::comp3d::flush(&mut out, &mut g3, p, t);
+            Some((tr, Frame { w, h, d: out.d.clone() }))
+        } else { None };
+        if first && !transparent && ab.is_none() { let lt = (t - c.start).max(0.0); if let Some(b) = base_bytes(p_in, p, c, lt, cache) {
             let tq = std::time::Instant::now(); base_layer(&mut out, b, crate::keyframe::clamp_prop("opacity", xprop(p, c, "opacity", lt)) as f32, wants_linear_blend(&c.source, p.linear(), false)); prof("base_layer", tq); continue; } }
         let lt0 = if c.posterize_fps > 0.0 { (((t - c.start) * c.posterize_fps + 1e-6).floor() / c.posterize_fps).max(0.0) } else { (t - c.start).max(0.0) };
         let (ne, esp) = match &c.echo { Some(e) if !matches!(c.source, Source::Adjustment) => (e.count.min(64) as usize, e.spacing), _ => (0, 0.0) };
@@ -1251,10 +1293,18 @@ pub fn render_frame_opts(p_in: &Project, t: f64, cache: &Cache, transparent: boo
         let lt = lt0 - ek as f64 * esp; if lt < 0.0 || lt >= c.duration { continue; }
         if let Source::Adjustment = c.source {
             crate::comp3d::flush(&mut out, &mut g3, p, t); let tpa = std::time::Instant::now(); let mut adj = Frame { w, h, d: out.d.clone() };
+            if transparent && p.v10() { unpremultiply(&mut adj); }
             let fl = resolve_flares(p, &c.effects, t, lt, cache)?;
-            for e in fl.as_deref().unwrap_or(&c.effects) { let tq = std::time::Instant::now(); effects::apply(&e.kind, &e.params, &e.strings, &mut adj, lt, seed)?; if std::env::var("KIMO_PROF").is_ok() { eprintln!("ADJ {} {:.3}", e.kind, tq.elapsed().as_secs_f64()); } }
+            for e in fl.as_deref().unwrap_or(&c.effects) { let tq = std::time::Instant::now(); if e.kind=="vfx_graph" && crate::layerfx::driven(e) {
+                crate::vfx_graph::apply_timeline(e,&mut adj,lt,seed,|id|render_clip_alone(p,id,t,cache))?;
+            } else {effects::apply(&e.kind, &e.params, &e.strings, &mut adj, lt, seed)?;} if std::env::var("KIMO_PROF").is_ok() { eprintln!("ADJ {} {:.3}", e.kind, tq.elapsed().as_secs_f64()); } }
             if let Some(g)=&c.grade_graph{g.apply(&mut adj,lt,seed,p.fps)?;}
             p.grade_scopes.apply_clip(p,&c.id,&mut adj,lt,seed)?;
+            if transparent && p.v10() {
+                for (d,s) in adj.d.chunks_exact_mut(4).zip(out.d.chunks_exact(4)) {
+                    for j in 0..3 { d[j] *= s[3]; }
+                }
+            }
             prof("adjust", tpa);
             let op = crate::keyframe::clamp_prop("opacity", xprop(p, c, "opacity", lt)) as f32; let mk: Option<Frame> = c.mask.as_ref().map(|m| { let mut mf = Frame::new(w, h); for i in 0..w*h { mf.d[i*4] = out.d[i*4]; mf.d[i*4+1] = out.d[i*4+1]; mf.d[i*4+2] = out.d[i*4+2]; mf.d[i*4+3] = 1.0; } apply_mask(&mut mf, m, lt); { let refs = |id: &str| render_clip_alone(p, id, t, cache); let ctx = crate::masks::Ctx { refs: &refs, fps: p.fps }; crate::masks::apply_stack(&mut mf, &m.layers, lt, &ctx); } mf });
             for i in 0..w*h { let k = op * mk.as_ref().map(|m| m.d[i*4+3]).unwrap_or(1.0); for j in 0..3 { out.d[i*4+j] = out.d[i*4+j] * (1.0 - k) + adj.d[i*4+j] * k; } }
@@ -1281,8 +1331,10 @@ pub fn render_frame_opts(p_in: &Project, t: f64, cache: &Cache, transparent: boo
             let mut pl = crate::transitions::plan(tr_in, lt, w, h); op *= pl.op; dx += pl.dx; dy += pl.dy; sc *= pl.scale; rot_extra += pl.rot;
             if let Some(m) = crate::pushwipe::luma_mask(p, tr_in, lt, t, w, cache) { pl.mask = Some(m); } // gradient_wipe driven by a clip's luma
             if let Some(u) = pl.under.as_ref() { crate::comp3d::flush(&mut out, &mut g3, p, t); let prev = crate::pushwipe::outgoing(p, c, t, cache); u(&mut out, prev.as_ref()); if !transparent { for i in 0..w * h { out.d[i*4+3] = 1.0; } } } // push / gradient_wipe: the outgoing picture
-            if let Some((col, a)) = pl.dip { crate::comp3d::flush(&mut out, &mut g3, p, t); let lin = p.v10();
-                for i in 0..w * h { for j in 0..3 { out.d[i*4+j] = if lin { linear_to_srgb(srgb_to_linear(out.d[i*4+j]) * (1.0 - a) + srgb_to_linear(col[j]) * a) } else { out.d[i*4+j] * (1.0 - a) + col[j] * a }; } out.d[i*4+3] = out.d[i*4+3] + a * (1.0 - out.d[i*4+3]); } }
+            if let Some((col, a)) = pl.dip { crate::comp3d::flush(&mut out, &mut g3, p, t); let lin = crate::quality::encoded();
+                if p.v10() {
+                    for dst in out.d.chunks_exact_mut(4) { composite::over(dst, &col, a, 0, lin); }
+                } else { for i in 0..w * h { for j in 0..3 { out.d[i*4+j] = if lin { linear_to_srgb(srgb_to_linear(out.d[i*4+j]) * (1.0 - a) + srgb_to_linear(col[j]) * a) } else { out.d[i*4+j] * (1.0 - a) + col[j] * a }; } out.d[i*4+3] = out.d[i*4+3] + a * (1.0 - out.d[i*4+3]); } } }
             mask = None; tplan = Some(pl);
         }}
         let mut f = f; if let Some(pl) = tplan.as_mut() { mask = pl.mask.take(); if let Some(po) = &pl.post { po(&mut f); } }
@@ -1304,25 +1356,35 @@ pub fn render_frame_opts(p_in: &Project, t: f64, cache: &Cache, transparent: boo
         }
         crate::comp3d::flush(&mut out, &mut g3, p, t);
         // opt-in exact shutter (set_motion_blur samples / shutter_phase / shutter_curve); None keeps the legacy centred fixed-count sampler unchanged
+        // the shutter this layer renders with: its own set_motion_blur, else the project's automatic one (current projects)
+        let mbs = p.shutter_for(c);
         let ls = crate::shutter::layer_shutter(c, p.fps, lt); let lsw = ls.as_ref().map(|s| [lt + s.open, lt + s.open + s.len * 0.5, lt + s.open + s.len]);
-        let moving = if let Some(ws) = lsw { ek == 0 && ws.iter().any(|&t2| ["x", "y", "scale", "rotation"].iter().any(|k| (xprop(p, c, k, t2) - xprop(p, c, k, lt)).abs() > 1e-9) || { let (a, b, r) = mp_at(t2); (a - mp0x).abs() > 1e-9 || (b - mp0y).abs() > 1e-9 || (r - mp0a).abs() > 1e-9 }) } else { c.motion_blur > 0.0 && ek == 0 && { let sh0 = c.motion_blur / 360.0 / p.fps; ["x", "y", "scale", "rotation"].iter().any(|k| (xprop(p, c, k, lt - sh0 * 0.5) - xprop(p, c, k, lt)).abs() > 1e-9 || (xprop(p, c, k, lt + sh0 * 0.5) - xprop(p, c, k, lt)).abs() > 1e-9) } };
+        let motion_window = lsw.or_else(|| {
+            if !p.v10() || mbs <= 0.0 { return None; }
+            let half = mbs / 720.0 / p.fps;
+            Some([lt - half, lt, lt + half])
+        });
+        let moving = if let Some(ws) = motion_window { ek == 0 && ws.iter().any(|&t2| ["x", "y", "scale", "rotation"].iter().any(|k| (xprop(p, c, k, t2) - xprop(p, c, k, lt)).abs() > 1e-9) || { let (a, b, r) = mp_at(t2); (a - mp0x).abs() > 1e-9 || (b - mp0y).abs() > 1e-9 || (r - mp0a).abs() > 1e-9 }) } else { mbs > 0.0 && ek == 0 && { let sh0 = mbs / 360.0 / p.fps; ["x", "y", "scale", "rotation"].iter().any(|k| (xprop(p, c, k, lt - sh0 * 0.5) - xprop(p, c, k, lt)).abs() > 1e-9 || (xprop(p, c, k, lt + sh0 * 0.5) - xprop(p, c, k, lt)).abs() > 1e-9) } };
         let mut from_tb = false; let tp=std::time::Instant::now(); let hint_ok = SHAPE_HINT.load(std::sync::atomic::Ordering::Relaxed) && src_hint.is_some() && c.effects.is_empty() && c.mask.is_none() && tplan.is_none() && !p.color_pipeline.enabled && !c.props.keys().any(|k| k.starts_with("pin_") || k.starts_with("mesh_")); let still_layer = !moving && (sc - 1.0).abs() < 1e-9 && xprop(p, c, "rotation", lt) + rot_extra == 0.0 && dx == 0.0 && dy == 0.0; // drawn where it is: no bounding box needed
-        let bbf = if still_layer { None } else if hint_ok { alpha_bbox_in(&f, src_hint.unwrap()) } else { alpha_bbox(&f) }; prof("bbox", tp); let tp=std::time::Instant::now(); let mb_lin = p.v10(); let f = if moving { let lts: Vec<f64> = match (&ls, lsw) { (Some(s), Some(ws)) => { let n = if s.samples > 0 { s.samples.clamp(2, 256) } else {
+        let bbf = if still_layer { None } else if hint_ok { alpha_bbox_in(&f, src_hint.unwrap()) } else { alpha_bbox(&f) }; prof("bbox", tp); let tp=std::time::Instant::now(); let mb_lin = crate::quality::encoded(); let f = if moving { let lts: Vec<f64> = match (&ls, lsw) { (Some(s), Some(ws)) => { let n = if s.samples > 0 { s.samples.clamp(2, 256) } else {
                 // travel (px) of the fastest point per half-shutter: x/y + motion path, scale and rotation swing the bbox half-diagonal; x2 like the mask auto
-                let hd = match bbf { Some((x0, y0, x1, y1)) => 0.5 * ((x1 - x0 + 1) as f64).hypot((y1 - y0 + 1) as f64), None => 0.5 * (w as f64).hypot(h as f64) };
+                let hd = crate::shutter::pivot_radius(bbf, w, h);
                 let st = |t2: f64| { let m = mp_at(t2); (xprop(p, c, "x", t2) + m.0, xprop(p, c, "y", t2) + m.1, xprop(p, c, "scale", t2), (xprop(p, c, "rotation", t2) + m.2).to_radians()) };
-                let s3 = ws.map(st); let seg = |a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)| (b.0 - a.0).hypot(b.1 - a.1) + (b.2 - a.2).abs() * hd + (b.3 - a.3).abs() * hd;
+                let s3 = ws.map(st); let seg = |a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)| (b.0 - a.0).hypot(b.1 - a.1) + (b.2 - a.2).abs() * hd + (b.3 - a.3).abs() * hd * a.2.abs().max(b.2.abs());
                 crate::shutter::auto_samples(2.0 * seg(s3[0], s3[1]).max(seg(s3[1], s3[2]))) };
                 crate::shutter::midpoints(s.open, s.len, n).into_iter().map(|o| lt + o).collect() }
-            _ => { let n = ((c.motion_blur / 22.5).ceil() as usize).clamp(4, 16); let sh = c.motion_blur / 360.0 / p.fps; (0..n).map(|k| { let o = (k as f64 + 0.5) / n as f64 - 0.5; lt + o * sh }).collect() } }; let n = lts.len();
+            _ => { let n = ((mbs / 22.5).ceil() as usize).clamp(4, 16); let sh = mbs / 360.0 / p.fps; (0..n).map(|k| { let o = (k as f64 + 0.5) / n as f64 - 0.5; lt + o * sh }).collect() } }; let n = lts.len();
             // shutter_curve weights (exact sampler, non-box only): rgb = sum(w*rgb*a)/sum(w*a), alpha = sum(w*a); box (None) keeps the plain sums and alpha / n
             let cw: Option<Vec<f32>> = ls.as_ref().filter(|s| s.curve != crate::shutter::Curve::Box).map(|s| crate::shutter::weighted_midpoints(s.open, s.len, n, &s.curve).into_iter().map(|x| x.1 as f32).collect());
-            let mut acc = Frame::new(w, h); let mut wsum = vec![0f32; w * h]; let mut u: Option<(usize, usize, usize, usize)> = None;
+            let mut acc = Frame::new(w, h); let mut u: Option<(usize, usize, usize, usize)> = None;
             for (ki, &lt2) in lts.iter().enumerate() { let cwk = cw.as_ref().map(|v| v[ki]); let (mut dx2, mut dy2) = (xprop(p, c, "x", lt2), xprop(p, c, "y", lt2)); dx2 += dx - xprop(p, c, "x", lt) - mp0x; dy2 += dy - xprop(p, c, "y", lt) - mp0y; let (mp2x, mp2y, mp2a) = mp_at(lt2); dx2 += mp2x; dy2 += mp2y;
-                let mut sc2 = xprop(p, c, "scale", lt2); if sc != xprop(p, c, "scale", lt) { sc2 *= sc / xprop(p, c, "scale", lt).max(1e-9); } LAST_RECT.with(|l| l.set(None)); FAST_NS.with(|l| l.set(true)); let tf = transform_bb(&f, bbf, sc2, xprop(p, c, "rotation", lt2) + rot_extra - mp0a + mp2a, dx2, dy2); FAST_NS.with(|l| l.set(false));
+                let mut sc2 = xprop(p, c, "scale", lt2); if sc != xprop(p, c, "scale", lt) { sc2 *= sc / xprop(p, c, "scale", lt).max(1e-9); } let tf = transform_sample(&f, bbf, sc2, xprop(p, c, "rotation", lt2) + rot_extra - mp0a + mp2a, dx2, dy2, true);
                 if let Some((rx0, ry0, rx1, ry1)) = LAST_RECT.with(|l| l.get()) { u = Some(match u { Some((a, b, c2, d)) => (a.min(rx0), b.min(ry0), c2.max(rx1), d.max(ry1)), None => (rx0, ry0, rx1, ry1) });
-                for y in ry0..=ry1 { for x in rx0..=rx1 { let i = y * w + x; let a = tf.d[i * 4 + 3]; if a > 0.0 { let lv = |v: f32| if mb_lin { srgb_to_linear(v) } else { v }; if let Some(wk) = cwk { let wa = wk * a; for j in 0..3 { acc.d[i * 4 + j] += lv(tf.d[i * 4 + j]) * wa; } acc.d[i * 4 + 3] += wa; wsum[i] += wa; } else { for j in 0..3 { acc.d[i * 4 + j] += lv(tf.d[i * 4 + j]) * a; } acc.d[i * 4 + 3] += a; wsum[i] += a; } } } } } }
-            if let Some((rx0, ry0, rx1, ry1)) = u { for y in ry0..=ry1 { for x in rx0..=rx1 { let i = y * w + x; if wsum[i] > 0.0 { for j in 0..3 { acc.d[i * 4 + j] /= wsum[i]; if mb_lin { acc.d[i * 4 + j] = linear_to_srgb(acc.d[i * 4 + j]); } } } if cw.is_none() { acc.d[i * 4 + 3] /= n as f32; } } } } acc }
+                for y in ry0..=ry1 { for x in rx0..=rx1 { let i = y * w + x; let a = tf.d[i * 4 + 3]; if a > 0.0 { let lv = |v: f32| composite::decode(v, mb_lin); if let Some(wk) = cwk { let wa = wk * a; for j in 0..3 { acc.d[i * 4 + j] += lv(tf.d[i * 4 + j]) * wa; } acc.d[i * 4 + 3] += wa; } else { for j in 0..3 { acc.d[i * 4 + j] += lv(tf.d[i * 4 + j]) * a; } acc.d[i * 4 + 3] += a; } } } }
+                pool_give(tf, (rx0, ry0, rx1, ry1));
+                }
+            }
+            if let Some((rx0, ry0, rx1, ry1)) = u { for y in ry0..=ry1 { for x in rx0..=rx1 { let i = y * w + x; let weight = acc.d[i * 4 + 3]; if weight > 0.0 { for j in 0..3 { acc.d[i * 4 + j] /= weight; if mb_lin { acc.d[i * 4 + j] = composite::encode(acc.d[i * 4 + j], true); } } } if cw.is_none() { acc.d[i * 4 + 3] /= n as f32; } else { acc.d[i * 4 + 3] = weight.min(1.0); } } } } acc }
             else if (sc - 1.0).abs() < 1e-9 && xprop(p, c, "rotation", lt) + rot_extra == 0.0 && dx == 0.0 && dy == 0.0 { f }
             else if let Some(samples) = (p.v10() && tplan.is_some()).then(|| transition_shutter(c, lt, p.fps, w, h, bbf)).flatten() {
                 // drawn at each sample of the transition's motion and averaged (premultiplied, in linear light); the union of the samples can
@@ -1336,31 +1398,42 @@ pub fn render_frame_opts(p_in: &Project, t: f64, cache: &Cache, transparent: boo
         // transform_bb's rect, so the blend scans the whole frame and the buffer is not handed back to the pool
         let mut f = f; if !moving && matches!(c.source, Source::Media { .. }) && prop(c, "stab_fill", lt) >= 1.0 && ["stab_ss", "stab_sr", "stab_sx", "stab_sy"].iter().all(|k| c.props.contains_key(*k)) {
             synth_edges(p, c, &mut f, lt, (sc, xprop(p, c, "rotation", lt) + rot_extra, dx, dy), cache); from_tb = false; }
+        let transform_rect = if from_tb { LAST_RECT.with(|l| l.get()) } else { None };
         let mut f = f; if let Some(mt) = c.mask.as_ref().and_then(|m| m.matte.as_ref()) { if let Some(src) = render_clip_alone(p, &mt.source, t, cache) { let cov = crate::masks::matte_coverage(mt, &src, &p.color_pipeline); for i in 0..w * h { f.d[i * 4 + 3] *= cov[i]; } } }
         // frosted_glass runs here, after the layer transform, so it frosts what is really under the pane
         if c.effects.iter().any(|e| crate::effects2::is_post(&e.kind)) { BACKDROP.with(|b| *b.borrow_mut() = Some(std::rc::Rc::new(Frame { w, h, d: out.d.clone() }))); crate::frosted::set_post(true);
             let r: Result<(), String> = (|| { for e in c.effects.iter().filter(|e| crate::effects2::is_post(&e.kind)) { effects::apply(&e.kind, &e.params, &e.strings, &mut f, lt, seed)?; } Ok(()) })();
             crate::frosted::set_post(false); BACKDROP.with(|b| *b.borrow_mut() = None); r?; }
         // morph_cut: dense optical flow from the outgoing clip's last frame into this frame (both directions, linear-light mix)
-        let mut f = f; if let Some(k) = tplan.as_ref().and_then(|pl| pl.morph) { if let Some(a) = crate::transitions::morph_prev(p, c) { if let Some(af) = render_clip_alone(p, &a.id, a.start + a.duration - 0.5 / p.fps, cache) { f = crate::flow::flow_interpolate(&af, &f, k, !p.color_pipeline.enabled, 2); from_tb = false; } } }
+        let mut f = f; if let Some(k) = tplan.as_ref().and_then(|pl| pl.morph) { if let Some(a) = crate::transitions::morph_prev(p, c) { if let Some(mut af) = render_clip_alone(p, &a.id, a.start + a.duration - 0.5 / p.fps, cache) { if p.v10() { unpremultiply(&mut af); } f = crate::flow::flow_interpolate(&af, &f, k, !p.color_pipeline.enabled, 2); from_tb = false; } } }
         if let Some(cf) = tplan.as_ref().and_then(|pl| pl.compose.as_ref()) { out = cf(&out, &f); continue; }
         if let Source::ShardBurst(sb) = &c.source { if let Some(d) = crate::shards::take_disp() { crate::shards::refract_canvas(&mut out, &d, &f, sb.refract_dispersion.clamp(0.0, 1.0)); } }
         if let Some(acc) = eacc.as_mut() { let wgt = op / (ne + 1) as f32; for i in 0..w * h { let a = f.d[i * 4 + 3] * wgt; if a > 0.0 { for j in 0..3 { acc.d[i * 4 + j] += f.d[i * 4 + j] * a; } acc.d[i * 4 + 3] += a; } } continue; }
-        let tp=std::time::Instant::now(); let rect = if from_tb { LAST_RECT.with(|l| l.get()) } else { None }; blend_region_opt(&mut out, &f, op, c_blend, mask.as_deref(), rect, wants_linear_blend(&c.source, p.linear(), tplan.is_some())); prof("blend", tp);
+        let tp=std::time::Instant::now(); let rect = if from_tb { transform_rect } else { None }; blend_region_opt(&mut out, &f, op, c_blend, mask.as_deref(), rect, wants_linear_blend(&c.source, p.linear(), tplan.is_some())); prof("blend", tp);
         if let Some(r) = rect { pool_give(f, r); } else { crate::effects::recycle(f.d); }
         if let Some(pl) = &tplan { if let Some(ov) = &pl.overlay { ov(&mut out); } }
         }
         if let Some(mut acc) = eacc { crate::comp3d::flush(&mut out, &mut g3, p, t); for i in 0..w * h { let a = acc.d[i * 4 + 3]; if a > 1e-6 { for j in 0..3 { acc.d[i * 4 + j] /= a; } } } blend_opt(&mut out, &acc, 1.0, &c.blend, None, wants_linear_blend(&c.source, p.linear(), false)); }
+        if let Some((tr, before)) = ab {
+            crate::comp3d::flush(&mut out, &mut g3, p, t);
+            out = crate::vfx_graph::transition(tr, before, out, (t - c.start).max(0.), seed, transparent)
+                .map_err(|e| format!("transition on '{}': {e}", c.id))?;
+        }
     }}
     crate::comp3d::flush(&mut out, &mut g3, p, t);
     prof_dump();
+    let straight_grade = transparent && p.v10() && !p.grade_scopes.timeline.is_empty();
+    if straight_grade { unpremultiply(&mut out); }
     p.grade_scopes.apply_list(p,&p.grade_scopes.timeline,&mut out,t,seed)?;
+    if straight_grade {
+        for px in out.d.chunks_exact_mut(4) { for j in 0..3 { px[j] *= px[3]; } }
+    }
     if out.d.iter().any(|v|!v.is_finite()){return Err("render produced nonfinite pixels or invalid input color settings".into())}
     Ok(out)
 }
 
 /// The compositor keeps premultiplied color on a transparent canvas (rgb = sum of src*a over below); alpha deliveries need straight alpha.
-pub(crate) fn unpremultiply(f: &mut Frame) { for px in f.d.chunks_exact_mut(4) { let a = px[3]; if a > 0.0 && a < 1.0 { for j in 0..3 { px[j] = (px[j] / a).min(1.0); } } } }
+pub(crate) fn unpremultiply(f: &mut Frame) { for px in f.d.chunks_exact_mut(4) { let a = px[3]; if a > 0.0 && a < 1.0 { for j in 0..3 { px[j] /= a; } } } }
 /// One export-equivalent RGBA8 frame (opaque canvas): render_frame_opts, the colour pipeline output stage, then to_rgba8, exactly the steps of the export loop.
 pub fn export_frame_rgba8(p: &Project, t: f64, cache: &Cache) -> Result<Vec<u8>, String> { render_frame_opts(p, t, cache, false).and_then(|mut f| { crate::color::pipeline::output(p, &mut f)?; Ok(to_rgba8(&f)) }) }
 pub fn to_rgba8(f: &Frame) -> Vec<u8> { f.d.iter().map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8).collect() }
@@ -1430,7 +1503,7 @@ pub(crate) fn legacy_encoder_command_opts(p:&Project,path:&str,crf:u32,low_memor
     let mut cmd=Command::new("ffmpeg");cmd.args(["-v","error","-y","-f","rawvideo","-pix_fmt","rgba","-s",&format!("{}x{}",p.width,p.height),"-r",&p.fps.to_string(),"-i","-"]);
     if nvenc{
         // x264 preset names do not exist on nvenc; the documented ones map to the closest p-rate.
-        let pnum=match p.x264_preset.as_deref(){Some("ultrafast")=>1,Some("superfast")|Some("veryfast")=>2,Some("faster")|Some("fast")=>3,Some("slow")=>5,Some("slower")|Some("veryslow")=>6,_=>4};
+        let preset=p.effective_x264_preset();let pnum=match preset.as_deref(){Some("ultrafast")=>1,Some("superfast")|Some("veryfast")=>2,Some("faster")|Some("fast")=>3,Some("slow")=>5,Some("slower")|Some("veryslow")=>6,_=>4};
         cmd.args(["-c:v","h264_nvenc","-preset",&format!("p{pnum}"),"-tune","hq","-rc","vbr","-cq",&crf.to_string(),"-b:v","0"]);
     }else{
         cmd.args(["-c:v","libx264"]);
@@ -1438,33 +1511,44 @@ pub(crate) fn legacy_encoder_command_opts(p:&Project,path:&str,crf:u32,low_memor
         // smaller AND higher-SSIM than ffmpeg's own unset default ("medium"); see CHANGELOG.md v8.8.0 for the
         // numbers. None (every project before this version, and any caller that never sets it) adds no
         // `-preset` flag at all, so ffmpeg picks its own default and the argv is byte-identical to before.
-        if let Some(preset)=&p.x264_preset{cmd.args(["-preset",preset]);}
+        // "current" projects default to "slow" (Project::effective_x264_preset); legacy ones keep ffmpeg's default
+        if let Some(preset)=p.effective_x264_preset(){cmd.args(["-preset",&preset]);}
     }
     // The frame tags are set in the filter chain too: FFmpeg 7+ can otherwise carry the input's unspecified colour metadata
     // past the encoder options, and the file plays with a guessed matrix and range.
     let tag_vf=format!("scale=out_color_matrix=bt709:out_range=tv,setparams=range=limited:color_primaries=bt709:color_trc={transfer}:colorspace=bt709");
     cmd.args(["-vf",&tag_vf,"-pix_fmt","yuv420p","-color_range","tv","-color_primaries","bt709","-color_trc",transfer,"-colorspace","bt709"]);
     if !nvenc{cmd.arg("-crf").arg(crf.to_string());}
-    if low_memory&&!nvenc{cmd.args(["-x264-params","rc-lookahead=10:ref=2:bframes=2:sync-lookahead=0"]);}
+    // current projects: aq-mode=3 (variance AQ biased to dark scenes) spends bits where 8-bit H.264 bands first: night skies,
+    // vignettes, shadows and soft gradients. +faststart puts the index first so a shared file plays before it has fully downloaded.
+    let mut x264p:Vec<&str>=vec![];if p.v10()&&!nvenc{x264p.push("aq-mode=3");}if low_memory&&!nvenc{x264p.push("rc-lookahead=10:ref=2:bframes=2:sync-lookahead=0");}
+    if !x264p.is_empty(){cmd.args(["-x264-params",&x264p.join(":")]);}
+    if p.v10()&&[".mp4",".mov",".m4v"].iter().any(|e|path.to_ascii_lowercase().ends_with(e)){cmd.args(["-movflags","+faststart"]);}
     cmd.arg(path);Ok(cmd)
 }
 
 
-/// Export with alpha: `format` is "prores4444" (.mov), "webm" (VP9 + alpha) or "png" (RGBA PNG sequence; `path` must contain %05d or %d).
-/// Frames render with a transparent canvas (straight alpha). Audio is not muxed. Requires the managed color pipeline to be off.
+/// Straight-alpha delivery. ProRes 4444 and PNG16 receive 16-bit RGBA
+/// straight from the float renderer. Managed output must target sRGB.
 pub fn export_alpha(p: &Project, path: &str, format: &str, t_in: f64, t_out: f64) -> Result<f64, String> {
     if !t_in.is_finite() || !t_out.is_finite() || t_in < 0.0 || t_out <= t_in { return Err("range must satisfy 0 <= start < end".into()); }
-    if p.color_pipeline.enabled { return Err("alpha export does not support the managed color pipeline yet; disable it (display-sRGB project) or export RGB".into()); }
+    let pipeline = &p.color_pipeline;
+    pipeline.validate()?;
+    if pipeline.enabled && (pipeline.output_gamut != 0 || pipeline.output_transfer != 1) {
+        return Err("managed alpha export requires sRGB output (gamut 0, transfer 1)".into());
+    }
+    let high = matches!(format, "png16" | "prores4444");
+    let input = if high { "rgba64le" } else { "rgba" };
     let t_out = t_out.min(p.duration()); if t_in >= t_out { return Err("range starts after the end of the timeline".into()); }
     let f0 = (t_in * p.fps).round() as usize; let f1 = ((t_out * p.fps).round() as usize).max(f0 + 1); let n = f1 - f0;
-    let mut cmd = Command::new("ffmpeg"); cmd.args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{}x{}", p.width, p.height), "-r", &p.fps.to_string(), "-i", "-"]);
+    let mut cmd = Command::new("ffmpeg"); cmd.args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", input, "-s", &format!("{}x{}", p.width, p.height), "-r", &p.fps.to_string(), "-i", "-"]);
     match format {
         "prores4444" => { if !path.ends_with(".mov") { return Err("prores4444 path must end in .mov".into()); } cmd.args(["-vf", "scale=in_range=pc:out_color_matrix=bt709:out_range=tv,format=yuva444p10le", "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", "-alpha_bits", "16", "-vendor", "apl0", "-color_range", "tv", "-color_primaries", "bt709", "-color_trc", "iec61966-2-1", "-colorspace", "bt709", "-bsf:v", "prores_metadata=color_primaries=bt709:color_trc=13:colorspace=bt709", "-movflags", "+write_colr", path]); }
         "webm" => { if !path.ends_with(".webm") { return Err("webm path must end in .webm".into()); } cmd.args(["-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p", "-auto-alt-ref", "0", "-crf", "18", "-b:v", "0", path]); }
-        "png" => { if !path.contains('%') { return Err("png path must be a pattern such as /dir/frame_%05d.png".into()); } cmd.args(["-c:v", "png", "-pix_fmt", "rgba", path]); }
-        _ => return Err("format must be prores4444, webm or png".into()),
+        "png" | "png16" => { if !path.contains('%') { return Err("png path must be a pattern such as /dir/frame_%05d.png".into()); } cmd.args(["-c:v", "png", "-pix_fmt", if high { "rgba64be" } else { "rgba" }, path]); }
+        _ => return Err("format must be prores4444, webm, png or png16".into()),
     }
-    let frame_bytes = (p.width as usize).checked_mul(p.height as usize).and_then(|v| v.checked_mul(4)).ok_or("frame overflow")?;
+    let frame_bytes = (p.width as usize).checked_mul(p.height as usize).and_then(|v| v.checked_mul(if high { 8 } else { 4 })).ok_or("frame overflow")?;
     let mut encoder = crate::color::process::EncodeStream::new(&mut cmd, frame_bytes, crate::color::process::encode_deadline(n))?;
     let mut cache = Cache::new_export(); let nt = crate::guard::export_threads_n(p.width, p.height, std::thread::available_parallelism().map(|x| x.get()).unwrap_or(2).max(1), frame_buffers(p)); let mut i = 0;
     while i < n {
@@ -1472,7 +1556,11 @@ pub fn export_alpha(p: &Project, path: &str, format: &str, t_in: f64, t_out: f64
         loop { let last = (f0 + end - 1) as f64 / p.fps; match prepare_export_range(p, &mut cache, (f0 + i) as f64 / p.fps, last) { Ok(()) => break, Err(e) if end - i > 1 && (e.contains("cache budget") || e.contains("memory cap") || e.contains("bounded cache")) => { end = i + (end - i).div_ceil(2); cache = Cache::new_export(); }, Err(e) => return Err(e) } }
         let next = std::sync::atomic::AtomicUsize::new(i); let slots: Vec<std::sync::Mutex<Option<Result<Vec<u8>, String>>>> = (i..end).map(|_| std::sync::Mutex::new(None)).collect();
         std::thread::scope(|sc| { for _ in 0..nt.min(end - i) { let (cache, next, slots) = (&cache, &next, &slots); crate::guard::scope_spawn(sc, move || loop { let k = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst); if k >= end { break; }
-            let res = render_frame_opts(p, (f0 + k) as f64 / p.fps, cache, true).map(|mut f| { unpremultiply(&mut f); to_rgba8(&f) }); *slots[k - i].lock().unwrap() = Some(res); }); } });
+            let res = render_frame_opts(p, (f0 + k) as f64 / p.fps, cache, true).and_then(|mut f| {
+                unpremultiply(&mut f);
+                crate::color::pipeline::output(p, &mut f)?;
+                if high { crate::color::pipeline::rgba16(&f) } else { Ok(to_rgba8(&f)) }
+            }); *slots[k - i].lock().unwrap() = Some(res); }); } });
         for m in slots { encoder.write(m.into_inner().unwrap().unwrap()?)?; }
         i = end;
     }
@@ -1510,7 +1598,7 @@ pub fn frame_buffers(p: &Project) -> usize {
     let mut rich = false;
     for t in &p.tracks { for c in &t.clips {
         match &c.source { Source::Solid { .. } | Source::Gradient { .. } | Source::Shape { .. } => {}, Source::Adjustment | Source::ShardBurst(_) => rich = true, _ => return SAFE }
-        if c.motion_blur != 0.0 || c.corners.is_some() || c.grade_graph.is_some() || c.echo.is_some() || c.motion_path.is_some() || c.transition_in.is_some() || c.text_fx.is_some() || c.time_remap.is_some() { return SAFE; }
+        if c.motion_blur != 0.0 || (p.shutter_for(c) > 0.0 && ["x", "y", "scale", "rotation"].iter().any(|k| c.props.get(*k).is_some_and(|pr| !pr.keys.is_empty() || !pr.expr.is_empty()))) || c.corners.is_some() || c.grade_graph.is_some() || c.echo.is_some() || c.motion_path.is_some() || c.transition_in.is_some() || c.text_fx.is_some() || c.time_remap.is_some() { return SAFE; }
         if c.props.keys().any(|k| ["rot_x", "rot_y", "pos_z", "flow_blur"].contains(&k.as_str())) { return SAFE; }
         if c.mask.is_some() { rich = true; }
         for e in &c.effects { if !["glow", "blur", "bloom", "exposure"].contains(&e.kind.as_str()) { return SAFE; } rich = true; }
@@ -1745,9 +1833,24 @@ pub fn render_clip_alone_as(p: &Project, c: &Clip, t: f64, cache: &Cache) -> Opt
     // picture of a push, a matte source); each is read at t held to its own span, as a gradient wipe's luma clip is, so a map laid
     // over the outgoing shot stays on it while a push carries the shot on past its out point
     let mut srcs: Vec<std::sync::Arc<Clip>> = vec![];
-    for e in c.effects.iter() { let Some(k) = crate::layerfx::source_key(&e.kind) else { continue };
-        if let Some(m) = e.strings.get(k).and_then(|id| p.find_clip(id)).filter(|m| m.id != c.id && !srcs.iter().any(|s| s.id == m.id)) { let mut m = m.clone(); m.start += t - crate::pushwipe::luma_time(p, &m, t); srcs.push(std::sync::Arc::new(m)); } }
-    let sub = Project { track_mix: Default::default(), links: vec![], proxies: p.proxies.clone(), grade_scopes: p.grade_scopes.subset(&[crate::model::Track{id:"matte".into(),clips:vec![std::sync::Arc::new(c.clone())],locked:false,muted:false,solo:false,name:String::new()}]), lights: p.lights.clone(), materials: p.materials.clone(), editorial: p.editorial.clone(), ocio_view_delivery: None, occluders: p.occluders.clone(), color_pipeline: p.color_pipeline.clone(), linear_blend: p.linear_blend, render_quality: p.render_quality, x264_preset: p.x264_preset.clone(), color_tag_sanity: p.color_tag_sanity, frame_blend_conform: p.frame_blend_conform, adaptive_denoise: p.adaptive_denoise, hdr_tonemap: p.hdr_tonemap, hooks: Default::default(), expr_scripts: Default::default(), tracks: std::iter::once(crate::model::Track { id: "matte".into(), clips: vec![std::sync::Arc::new(c)], locked: false, muted: false, solo: false, name: String::new() }).chain((!srcs.is_empty()).then(|| crate::model::Track { id: ALONE_SRC_TRACK.into(), clips: srcs, locked: false, muted: false, solo: false, name: String::new() })).collect(), assets: p.assets.clone(), bins: p.bins.clone(), subclips: p.subclips.clone(), camera: p.camera.clone(), comp3d: p.comp3d.clone(), markers: vec![], name: String::new(), width: p.width, height: p.height, fps: p.fps, next_id: 0, deps: None, templates: vec![], base_dir: p.base_dir.clone(), master_speech_level: 0.0, master_speech_level_scope_end: 0.0 };
+    let mut seen = std::collections::HashSet::from([c.id.clone()]);
+    let mut pending = vec![&c];
+    while let Some(layer) = pending.pop() {
+        for e in &layer.effects {
+            let hold = crate::layerfx::source_key(&e.kind).and_then(|key|e.strings.get(key));
+            for id in crate::layerfx::named_inputs(e).chain(hold.map(String::as_str)) {
+                if id.is_empty() || !seen.insert(id.to_owned()) { continue; }
+                let Some(original)=p.find_clip(id) else { continue; };
+                pending.push(original);
+                let mut m=original.clone();
+                if hold.is_some_and(|key|key==id) { m.start += t - crate::pushwipe::luma_time(p,&m,t); }
+                srcs.push(std::sync::Arc::new(m));
+            }
+        }
+    }
+    let mut graded=srcs.clone();
+    graded.push(std::sync::Arc::new(c.clone()));
+    let sub = Project { track_mix: Default::default(), links: vec![], proxies: p.proxies.clone(), grade_scopes: p.grade_scopes.subset(&[crate::model::Track{id:"matte".into(),clips:graded,locked:false,muted:false,solo:false,name:String::new()}]), lights: p.lights.clone(), materials: p.materials.clone(), editorial: p.editorial.clone(), ocio_view_delivery: None, occluders: p.occluders.clone(), color_pipeline: p.color_pipeline.clone(), linear_blend: p.linear_blend, render_quality: p.render_quality, auto_motion_blur: p.auto_motion_blur, x264_preset: p.x264_preset.clone(), color_tag_sanity: p.color_tag_sanity, frame_blend_conform: p.frame_blend_conform, adaptive_denoise: p.adaptive_denoise, hdr_tonemap: p.hdr_tonemap, hooks: Default::default(), expr_scripts: Default::default(), tracks: std::iter::once(crate::model::Track { id: "matte".into(), clips: vec![std::sync::Arc::new(c)], locked: false, muted: false, solo: false, name: String::new() }).chain((!srcs.is_empty()).then(|| crate::model::Track { id: ALONE_SRC_TRACK.into(), clips: srcs, locked: false, muted: false, solo: false, name: String::new() })).collect(), assets: p.assets.clone(), bins: p.bins.clone(), subclips: p.subclips.clone(), camera: p.camera.clone(), comp3d: p.comp3d.clone(), markers: vec![], name: String::new(), width: p.width, height: p.height, fps: p.fps, next_id: 0, deps: None, templates: vec![], base_dir: p.base_dir.clone(), master_speech_level: 0.0, master_speech_level_scope_end: 0.0 };
     MATTE_DEPTH.with(|d| d.set(d.get() + 1)); let r = render_frame_opts(&sub, t, cache, true).ok(); MATTE_DEPTH.with(|d| d.set(d.get() - 1)); r
 }
 
@@ -1804,6 +1907,14 @@ fn apply_effects_masked(p: &Project, c: &Clip, f: &mut Frame, lt: f64, seed: u64
             if keyer_aux_fx(e) { if e.strings.contains_key("ocio_domain") || e.strings.contains_key("wrapper_working_gamut") { return Err("keyer: a clean plate or garbage/core matte cannot be combined with a colour-domain wrapper (ocio_domain / wrapper_working_gamut)".into()); }
                 // the keyer's per-pixel inputs go straight to keying::apply_keyer (effects::apply carries params and strings only)
                 let aux = keyer_aux(p, c, e, &before, lt, t, cache, &ctx)?; crate::keying::apply_keyer(&e.params, f, lt, &aux.view())?; }
+            else if crate::layerfx::named_inputs(e).next().is_some() {
+                crate::vfx_graph::apply_timeline(e,f,lt,seed,refs)?;
+            }
+            else if e.kind == "vfx_graph" && crate::layerfx::driven(e) {
+                let id = e.strings.get("mask_clip_id").ok_or("missing graph mask_clip_id")?;
+                let src = render_clip_alone(p, id, t, cache).ok_or_else(|| format!("cannot render graph mask clip '{id}'"))?;
+                crate::vfx_graph::try_apply_driven(e, f, &src, lt, seed)?;
+            }
             else if e.kind == "set_channels" { // may run with no ref_clip at all (pure this/on/off sources): layerfx::set_channels tolerates an empty reference frame
                 let src = e.strings.get("ref_clip").and_then(|id| render_clip_alone(p, id, t, cache)).unwrap_or_else(|| Frame::new(0, 0));
                 crate::layerfx::apply(e, f, &src, lt, None, seed);
@@ -1812,7 +1923,10 @@ fn apply_effects_masked(p: &Project, c: &Clip, f: &mut Frame, lt: f64, seed: u64
             else { apply_effects_local(std::slice::from_ref(e), f, lt, seed)?; }
             if let Some(l) = e.strings.get("mask_layer").and_then(|mid| c.mask.as_ref().and_then(|m| m.layers.iter().find(|l| &l.id == mid))) {
                 let cov = crate::masks::layer_coverage(l, &before, lt, &ctx);
-                for k in 0..f.w * f.h { let a = cov[k]; if a < 1.0 { for j in 0..4 { f.d[k * 4 + j] = before.d[k * 4 + j] * (1.0 - a) + f.d[k * 4 + j] * a; } } }
+                for k in 0..f.w * f.h { let a = cov[k]; if a < 1.0 {
+                    if p.v10() { composite::mix(&mut f.d[k*4..k*4+4], &before.d[k*4..k*4+4], a, !p.color_pipeline.enabled); }
+                    else { for j in 0..4 { f.d[k * 4 + j] = before.d[k * 4 + j] * (1.0 - a) + f.d[k * 4 + j] * a; } }
+                } }
             }
             i += 1;
         } else { let j = (i..c.effects.len()).find(|&j| special(&c.effects[j])).unwrap_or(c.effects.len()); apply_effects_local(&c.effects[i..j], f, lt, seed)?; i = j; }
@@ -1981,6 +2095,11 @@ pub(crate) fn encoder_state() -> std::sync::MutexGuard<'static, ()> {
     ENCODER_STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 #[cfg(test)]mod legacy_encoder_tests{use super::*;
+#[test]fn current_projects_encode_slow_with_dark_aq_and_faststart(){let _g=encoder_state();let mut p=Project::fresh();p.width=320;p.height=180;p.fps=25.;let a:Vec<String>=legacy_encoder_command(&p,"proof.mp4",18).unwrap().get_args().map(|v|v.to_string_lossy().into_owned()).collect();
+ if a.iter().any(|x|x=="h264_nvenc"){return}
+ assert!(a.windows(2).any(|w|w==["-preset","slow"]),"{a:?}");assert!(a.windows(2).any(|w|w==["-x264-params","aq-mode=3"]),"{a:?}");assert!(a.windows(2).any(|w|w==["-movflags","+faststart"]),"{a:?}");assert_eq!(a.last().unwrap(),"proof.mp4");
+ let b:Vec<String>=legacy_encoder_command_opts(&p,"proof.mkv",18,true).unwrap().get_args().map(|v|v.to_string_lossy().into_owned()).collect();assert!(b.windows(2).any(|w|w==["-x264-params","aq-mode=3:rc-lookahead=10:ref=2:bframes=2:sync-lookahead=0"]),"one merged -x264-params: {b:?}");assert!(!b.iter().any(|x|x=="-movflags"),"faststart only for mp4/mov: {b:?}");
+ p.x264_preset=Some("veryfast".into());let c:Vec<String>=legacy_encoder_command(&p,"proof.mp4",18).unwrap().get_args().map(|v|v.to_string_lossy().into_owned()).collect();assert!(c.windows(2).any(|w|w==["-preset","veryfast"]),"an explicit preset wins: {c:?}");}
 #[test]fn ordinary_video_argv_declares_matching_conversion_and_tags(){let _g=encoder_state();for(w,h)in[(320,180),(1280,720)]{let mut p=Project::default();p.width=w;p.height=h;p.fps=25.;let cmd=legacy_encoder_command(&p,"proof.mp4",23).unwrap();let logged:Vec<_>=cmd.get_args().map(|v|v.to_string_lossy().to_string()).collect();assert_eq!(logged,vec!["-v","error","-y","-f","rawvideo","-pix_fmt","rgba","-s",&format!("{w}x{h}"),"-r","25","-i","-","-c:v","libx264","-vf","scale=out_color_matrix=bt709:out_range=tv,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709","-pix_fmt","yuv420p","-color_range","tv","-color_primaries","bt709","-color_trc","bt709","-colorspace","bt709","-crf","23","proof.mp4"]);}}
 #[test]fn x264_preset_appears_in_argv_when_set(){let _g=encoder_state();let mut p=Project::default();p.width=320;p.height=180;p.fps=25.;p.x264_preset=Some("slow".into());let cmd=legacy_encoder_command(&p,"proof.mp4",23).unwrap();let args:Vec<_>=cmd.get_args().map(|v|v.to_string_lossy().to_string()).collect();assert!(args.windows(2).any(|w|w==["-preset","slow"]),"expected -preset slow: {args:?}");}
 #[test]fn x264_preset_none_is_byte_identical_to_before(){let _g=encoder_state();let mut p=Project::default();p.width=320;p.height=180;p.fps=25.;let cmd=legacy_encoder_command(&p,"proof.mp4",23).unwrap();let args:Vec<_>=cmd.get_args().map(|v|v.to_string_lossy().to_string()).collect();assert!(!args.iter().any(|a|a=="-preset"));assert_eq!(args,vec!["-v","error","-y","-f","rawvideo","-pix_fmt","rgba","-s","320x180","-r","25","-i","-","-c:v","libx264","-vf","scale=out_color_matrix=bt709:out_range=tv,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709","-pix_fmt","yuv420p","-color_range","tv","-color_primaries","bt709","-color_trc","bt709","-colorspace","bt709","-crf","23","proof.mp4"]);}

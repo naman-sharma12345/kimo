@@ -7,6 +7,7 @@ use std::cell::RefCell;
 struct State { on: bool, interval: f64, keep: usize, dir: Option<std::path::PathBuf>, last: Option<std::time::Instant>, written: u64 }
 // per thread: one engine session per thread (the MCP server, the app's engine thread); parallel sessions never write
 // each other's autosaves
+// thread-local-ok: Autosave state belongs to the engine session thread and is never read by render workers.
 thread_local! { static STATE: RefCell<State> = const { RefCell::new(State { on: false, interval: 1.0, keep: 20, dir: None, last: None, written: 0 }) }; }
 
 fn default_dir() -> std::path::PathBuf {
@@ -55,7 +56,7 @@ fn recover_autosave(ss: &mut Session, a: &Value) -> Result<Value, String> {
 }
 
 pub fn commands() -> Vec<Command> { vec![
-    Command { name: "set_autosave", description: "Turn auto-save (crash recovery) on or off: after each edit the project is written to a rolling set of files, at most every interval_s seconds (default 1), keeping the newest `keep` (default 20) in `dir` (default the user's local app data kimo/autosave). Also on with KIMO_AUTOSAVE=1.", mutates: false,
+    Command { name: "set_autosave", description: "Turn auto-save for crash recovery on or off. After each edit the project is written to a rolling set of files, at most every interval_s seconds (default 1), keeping the newest `keep` (default 20) in `dir` (default the user's local app data kimo/autosave). Also on with KIMO_AUTOSAVE=1.", mutates: false,
         schema: obj(vec![("enabled", json!({"type":"boolean"})), ("interval_s", n("seconds between saves, default 1")), ("keep", n("files kept, default 20")), ("dir", s("folder"))], &[]),
         run: set_autosave },
     Command { name: "list_autosaves", description: "List auto-saved projects, newest first, with their age.", mutates: false, schema: obj(vec![], &[]), run: list_autosaves },

@@ -1,3 +1,32 @@
+# Local iteration
+
+Work in coherent batches. Pick one command from the repository root for
+the feedback you need. Running all three after every edit wastes time.
+
+| Goal | Command |
+| --- | --- |
+| Check the core library without linking executables | `cargo kcheck` |
+| Check one behavior in a development build | `cargo ktest engine_fidelity shutter_does_not_lose_its_identity_sample` |
+| Exercise one integration suite | `cargo ktest engine_fidelity` |
+| Verify optimized output at a milestone | `cargo kproof engine_fidelity --test golden_frames` |
+
+`ktest` and `kproof` require the test file name without `.rs`. A second
+argument filters test names. Check that the runner reports at least one
+test. Group related suites in one invocation with additional `--test NAME`
+arguments. For a library unit test, use
+`cargo test --locked -p kimo-core --lib NAME`.
+
+`ktest` uses the development test profile with debug symbols disabled for
+kimo-core only. Assertions, overflow checks and the default features stay
+enabled. Its first run can still be expensive. Reuse the same profile and
+feature set while iterating. If you already need a test, skip the separate
+check. Save optimized renders, CLI/MCP rebuilds and cross-feature validation
+for a complete change. Avoid concurrent Cargo builds sharing a target
+directory because they queue on its lock.
+
+The shortcuts are defined in [Cargo config](../.cargo/config.toml).
+They leave release settings and the standard gates unchanged.
+
 # Standard gate
 
 `tests/gate_fast.sh` (every push) and `tests/gate_full.sh` (phase boundaries) wrap

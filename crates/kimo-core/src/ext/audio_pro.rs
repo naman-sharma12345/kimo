@@ -98,10 +98,10 @@ fn export_audio_as(ss: &mut Session, a: &Value) -> Result<Value, String> {
 }
 
 pub fn commands() -> Vec<Command> { vec![
-    Command { name: "loudness_report", description: "Measure the mix to ITU-R BS.1770-4 / EBU R128 (integrated, loudness range, max momentary and short-term, true peak) against a delivery target (youtube, spotify, apple_music, podcast, tiktok, broadcast_ebu, broadcast_atsc, netflix, or target_lufs) and list what is off.", mutates: false,
+    Command { name: "loudness_report", description: "Check mix loudness against a delivery target. Compare ITU-R BS.1770-4 / EBU R128 measurements (integrated, range, max momentary and short-term, true peak) with the target (youtube, spotify, apple_music, podcast, tiktok, broadcast_ebu, broadcast_atsc, netflix, or target_lufs) and list what is off.", mutates: false,
         schema: obj(vec![("target", json!({"type":"string","enum":TARGETS.iter().map(|t| t.0).collect::<Vec<_>>()})), ("target_lufs", n("custom integrated target")), ("start", n("s")), ("end", n("s"))], &[]),
         run: loudness_report },
-    Command { name: "remix_music", description: "Retime a music clip to an exact duration by cutting it at musically similar beat boundaries and crossfading (Premiere's Remix): writes <name>_remix_<secs>s.wav next to the music and puts it on the clip. segments/variations 0..100 trade fewer, longer pieces against more, shorter ones.", mutates: true,
+    Command { name: "remix_music", description: "Retime a music clip to an exact duration by cutting it at musically similar beat boundaries and crossfading. Writes <name>_remix_<secs>s.wav next to the music and puts it on the clip. segments/variations 0..100 trade fewer, longer pieces against more, shorter ones.", mutates: true,
         schema: obj(vec![("clip_id", s("music clip")), ("duration", n("target seconds")), ("segments", n("0..100, default 50")), ("variations", n("0..100, default 50"))], &["clip_id","duration"]),
         run: remix_music },
     Command { name: "set_track_mix", description: "A track's mixer strip: gain_db (-96..24), pan (-1 left .. 1 right) and insert effects (add_effect {kind, params} with any FilmCraft DSP kind from add_audio_effect: parametric_eq, compressor_dsp, mastering, ...), applied to the sum of the track's clips before the master. clear_effects removes them.", mutates: true,

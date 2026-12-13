@@ -80,6 +80,7 @@ pub fn catalog(existing: &BTreeSet<String>) -> Vec<Entry> { table(existing).0.cl
 /// What the renderer is drawing while a clip's effects run: lets bridged effects read other clips and this clip at other times.
 #[derive(Clone, Copy)]
 struct HostCtx { p: *const crate::model::Project, c: *const crate::model::Clip, t: f64, cache: *const crate::render::Cache, thread: std::thread::ThreadId }
+// thread-local-ok: HostGuard restores the previous render context when a nested effect finishes or unwinds.
 thread_local! { static HOST: std::cell::Cell<Option<HostCtx>> = const { std::cell::Cell::new(None) }; }
 /// Restores the previous host context when dropped.
 pub struct HostGuard(Option<HostCtx>);

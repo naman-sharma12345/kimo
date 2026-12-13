@@ -244,10 +244,13 @@ addEventListener('keydown', e => {
   else if (k === 'Delete' || k === 'Backspace') delSel(e.shiftKey);
   else if (k === 't' || k === 'T') addText();
   else if (k === 'm' || k === 'M') $('#ed-marker').click();
-  else if (k === 'ArrowLeft') { e.preventDefault(); if (e.shiftKey) seekTo(V.t - 1); else stepFrame(-1); }
-  else if (k === 'ArrowRight') { e.preventDefault(); if (e.shiftKey) seekTo(V.t + 1); else stepFrame(1); }
-  else if (k === 'Home') seekTo(0);
-  else if (k === 'End') seekTo(P.dur);
+  else if ((k === 'ArrowLeft' || k === 'ArrowRight') && e.altKey) { e.preventDefault(); nudgeSel((k === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 10 : 1)); }
+  else if (k === 'ArrowLeft') { e.preventDefault(); if (e.shiftKey) seekTo(V.t - 1); else stepFrame(-1); revealPlayhead(); }
+  else if (k === 'ArrowRight') { e.preventDefault(); if (e.shiftKey) seekTo(V.t + 1); else stepFrame(1); revealPlayhead(); }
+  else if (k === 'ArrowUp') { e.preventDefault(); jumpEdit(-1); }
+  else if (k === 'ArrowDown') { e.preventDefault(); jumpEdit(1); }
+  else if (k === 'Home') { seekTo(0); revealPlayhead(); }
+  else if (k === 'End') { seekTo(P.dur); revealPlayhead(); }
   else if (k === '+' || k === '=') setZoom(T.z * 1.4);
   else if (k === '-' || k === '_') setZoom(T.z / 1.4);
   else if (k === 'f' || k === 'F') fullView();
@@ -257,5 +260,6 @@ addEventListener('keydown', e => {
 });
 
 let kHeld = false;
-addEventListener('keyup', e => { if (e.key === 'k' || e.key === 'K') kHeld = false; });
+// K may be rebound in the Keys pane: whichever key now does Pause releases it
+addEventListener('keyup', e => { const k = e.key.length === 1 ? e.key.toLowerCase() : e.key; if (k === 'k' || k === (typeof keymap === 'function' && keymap().k)) kHeld = false; });
 addEventListener('blur', () => { kHeld = false; });

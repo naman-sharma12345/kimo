@@ -52,7 +52,7 @@ fn timecode(ss: &mut Session, a: &Value) -> Result<Value, String> {
 }
 
 pub fn commands() -> Vec<Command> { vec![
-    Command { name: "insert_edit", description: "Three-point insert: put asset_id's source range (source_in plus source_out or duration) on track_id at `at`, pushing later material along (sync: track, or all = every unlocked track and the markers, like sync locks). A clip spanning `at` is split.", mutates: true,
+    Command { name: "insert_edit", description: "Insert a source range from asset_id (source_in plus source_out or duration) on track_id at `at`. Pushes later material along (sync: track, or all = every unlocked track and the markers, like sync locks). A clip spanning `at` is split.", mutates: true,
         schema: obj(vec![("asset_id", s("source media")), ("source_in", n("source in point s, default 0")), ("source_out", n("source out point s")), ("duration", n("or the length s")), ("track_id", s("target track")), ("at", n("timeline s")), ("sync", json!({"type":"string","enum":["track","all"]}))], &["asset_id","track_id","at"]),
         run: insert_edit },
     Command { name: "overwrite_edit", description: "Three-point overwrite: put asset_id's source range on track_id at `at`, replacing whatever is there (it is lifted, nothing moves).", mutates: true,
