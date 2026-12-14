@@ -11,7 +11,7 @@ Bring Claude Code, Codex or Antigravity on the plan you already pay for, and wat
 
 <br>
 
-<a href="https://github.com/naman-sharma12345/kimo/releases/latest"><img alt="Download kimo" src="https://img.shields.io/badge/Download-kimo%209-FF5C28?style=for-the-badge&labelColor=0E0E12"></a>
+<a href="https://github.com/naman-sharma12345/kimo/releases/latest"><img alt="Download kimo Desktop" src="https://img.shields.io/badge/Download-kimo%20Desktop-FF5C28?style=for-the-badge&labelColor=0E0E12"></a>
 <a href="https://getkimo.tech"><img alt="getkimo.tech" src="https://img.shields.io/badge/getkimo.tech-F4F0E8?style=for-the-badge&labelColor=0E0E12"></a>
 <a href="#-connect-your-ai"><img alt="MCP tools" src="https://img.shields.io/badge/MCP-550%2B%20tools-F4F0E8?style=for-the-badge&labelColor=0E0E12"></a>
 
@@ -120,7 +120,7 @@ Full list in [CHANGELOG.md](CHANGELOG.md). Details: [updates and crash reports](
 
 ## ✦ Get kimo
 
-**1. Download kimo 9** from the [latest release](https://github.com/naman-sharma12345/kimo/releases/latest) or [getkimo.tech](https://getkimo.tech):
+**Download kimo Desktop** from the [latest release](https://github.com/naman-sharma12345/kimo/releases/latest). Under **Assets**, pick the desktop file for your system:
 
 | System | File |
 |---|---|
@@ -129,7 +129,9 @@ Full list in [CHANGELOG.md](CHANGELOG.md). Details: [updates and crash reports](
 
 One app: a video editor with the kimo engine inside. Media bin, viewer, timeline, inspector and export, plus an **Agent** tab and a **Live** view.
 
-**2. Pick your agent, on the plan you already have.** No API key needed: kimo runs the official CLI you are signed in to.
+For a first export, create a project, import a video into **Media**, drag the clip onto the timeline, then choose **Export**. You can edit and export without connecting an agent.
+
+**Optional: Connect an agent on the plan you already have.** No API key needed: kimo runs the official CLI you are signed in to.
 
 | Agent | Plan | Install once |
 |---|---|---|
@@ -139,7 +141,7 @@ One app: a video editor with the kimo engine inside. Media bin, viewer, timeline
 
 The **Connections** tab finds them, shows whether each is signed in, and opens the CLI's own sign-in in a terminal when it is not. kimo never sees your password or tokens. An API key (OpenAI, Anthropic, Gemini, OpenRouter, Groq or any OpenAI-compatible server) still works for people without a plan.
 
-**3. Ask for an edit** in the Agent tab, or in the bar under the viewer:
+**Ask your connected agent for an edit** in the Agent tab, or in the bar under the viewer:
 
 > *"Cut out the silences, add a title and captions, and export a 9:16 short."*
 
