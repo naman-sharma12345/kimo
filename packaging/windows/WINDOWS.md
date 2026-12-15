@@ -1,8 +1,16 @@
-# kimo on Windows
+# Standalone kimo engine on Windows
 
-kimo is an MCP stdio server, with no graphical editor. The installer installs
-for the current user (no administrator access needed). The portable ZIP has
-the same files and can be extracted anywhere. Keep `bin` and `fonts` together.
+If you want the timeline editor, download **`kimo-setup-windows-x64.exe`**
+from the [latest release](https://github.com/naman-sharma12345/kimo/releases/latest).
+The desktop app includes the engine; use **Connections** to connect an agent.
+You do not need the standalone engine installer as well.
+
+Use this guide if you want just the MCP server for an external client.
+Choose the versioned Windows engine installer
+(`kimo-<version>-windows-x86_64-setup.exe`) or its portable ZIP from the same
+release. The installer installs for the current user without administrator
+access. If you use the ZIP, extract the whole folder and keep `bin` and
+`fonts` together.
 
 Install FFmpeg separately, as with the Linux package:
 
@@ -29,6 +37,7 @@ relative to the executable, so the client can start it from any directory.
 Optional transcription needs `whisper` on PATH. Native OCIO is not bundled.
 
 The installer is unsigned. Verify its SHA-256 against the checksum downloaded
-from the same GitHub release. Windows may show a SmartScreen warning.
+from the matching `.sha256` file on the same GitHub release. Windows may show
+a SmartScreen warning.
 
 To uninstall, use Windows Settings > Apps > Installed apps > kimo.
