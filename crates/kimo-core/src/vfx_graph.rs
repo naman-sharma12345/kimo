@@ -327,7 +327,7 @@ fn mask_apply(source: &Frame, mask: &Frame, params: &Value, t: f64) -> Result<Fr
 // ---------- particles node: reuses crate::particles' existing deterministic emitter wholesale ----------
 fn particles_emitter(params_obj: &Value, t: f64) -> Result<crate::particles::Emitter, String> {
     let mut base = match params_obj.get("preset").and_then(|v| v.as_str()) {
-        Some(name) => crate::particles::preset(name).map_err(|e| format!("particles: {e}"))?,
+        Some(name) => (if crate::quality::v10() { crate::particles::preset(name) } else { crate::particles::legacy_preset(name) }).map_err(|e| format!("particles: {e}"))?,
         None => Value::Object(Default::default()),
     };
     if let (Some(obj), Some(m)) = (params_obj.as_object(), base.as_object_mut()) {

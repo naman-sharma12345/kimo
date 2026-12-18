@@ -86,6 +86,7 @@ pub mod noise_est;
 pub mod edit;
 pub mod effects2;
 pub mod vfx_graph;
+pub mod editor_effects;
 pub mod vfx_look_library;
 pub mod color;
 pub mod keying;

@@ -187,10 +187,11 @@ pub fn commands() -> Vec<Command> { vec![
             let replaced = if let Some(e) = c.effects.iter_mut().find(|e| e.id == eid) { e.params = params; e.strings = Default::default(); true } else { c.effects.push(Effect { id: eid.clone(), kind: "melt_drip".into(), params, strings: Default::default() }); false };
             Ok(json!({"effect_id": eid, "updated": replaced, "intensity": intensity, "window": [start, end], "amount_px": amount})) } },
 
-    Command { name: "apply_vfx_preset", description: "One-call surreal look: dreamy, glitch, vertigo (dolly-zoom) or echo (ghost trail), built from existing effects. dreamy is soft glow + halation + a touch of chromatic fringe + vignette; glitch is datamosh pixel-sort + digital tear blocks + chromatic split + VHS noise; vertigo is a Hitchcock dolly-zoom (needs depth_clip_id); echo is ghost-trail frame blending. intensity (0..1) scales every sub-effect together so a small model doesn't have to tune each one by hand.", mutates: true,
+    Command { name: "apply_vfx_preset", description: "Apply an editable clip effect. Editor presets append a separate graph. Use controls to set position, scale or key color. Animation runs once and holds unless an end_time is given.", mutates: true,
         schema: obj(vec![("clip_id", s("clip to apply the preset to")),
-            ("preset", json!({"type":"string","enum":preset_names(),"description":"dreamy | glitch | vertigo | echo (V8.4, hand-tuned multi-effect) | ember_drift | chrome_bloom | glitch_surge | dream_haze | frost_veil | magic_sparkle | vhs_decay | aurora_wash | solar_flare (V8.5, vfx_graph look library -- see crate::vfx_look_library::describe for what each one is)"})),
-            ("intensity", n("0..1, how strong the whole look reads, default 0.4 (subtle)")),
+            ("preset", json!({"type":"string","enum":preset_names(),"description":"Choose an editor effect, an atmospheric look or dreamy, glitch, echo or vertigo."})),
+            ("controls", json!({"type":"object","description":"Editor presets only. Normalized coordinates. snap_zoom takes x,y,zoom. detail_loupe also takes radius,to_x,to_y. privacy_mosaic takes x,y,to_x,to_y,width,height,block (1080p px). selective_color takes hue,width in degrees. product_glint takes angle in degrees. ink_reveal takes seed."})),
+            ("intensity", n("0..1. Editor presets default to 1. Other looks default to 0.4.")),
             ("start_time", n("clip-local seconds the look starts (echo applies for the clip's whole visible range; vertigo ramps across this window), default 0")),
             ("end_time", n("clip-local seconds the look ends (except echo), default the clip's own duration")),
             ("depth_clip_id", s("required for preset=vertigo: the depth map clip (see add_vertigo_zoom)"))], &["clip_id", "preset"]),
@@ -200,6 +201,15 @@ pub fn commands() -> Vec<Command> { vec![
             if ss.project.find_clip(&cid).is_none() { return Err(format!("no such clip {cid}")); }
             let preset = a.get("preset").and_then(|v| v.as_str()).ok_or("apply_vfx_preset needs preset")?.to_string();
             if !preset_names().contains(&preset.as_str()) { return Err(format!("preset must be one of {}, got {preset}", preset_names().join(", "))); }
+            if crate::editor_effects::NAMES.contains(&preset.as_str()) {
+                let duration = ss.project.find_clip(&cid).unwrap().duration;
+                let args = crate::editor_effects::build(a, duration, ss.project.height)?;
+                let result = super::vfx_graph_tools::attach(ss, &args, true)?;
+                return Ok(json!({"clip_id":cid, "preset":preset, "effect_id":result["effect_id"],
+                    "intensity":a.get("intensity").and_then(Value::as_f64).unwrap_or(1.),
+                    "sub_effects":["vfx_graph"]}));
+            }
+            if a.get("controls").is_some() { return Err("controls require an editor preset".into()); }
             let intensity = num(&a, "intensity", 0.4, 0.0, 1.0)?;
             let mut applied = vec![];
             match preset.as_str() {
@@ -258,9 +268,9 @@ pub fn commands() -> Vec<Command> { vec![
 ] }
 
 
-const PRESET_ARGS: [&str; 6] = ["clip_id", "preset", "intensity", "start_time", "end_time", "depth_clip_id"];
+const PRESET_ARGS: [&str; 7] = ["controls", "clip_id", "preset", "intensity", "start_time", "end_time", "depth_clip_id"];
 // V8.4's 4 hand-tuned multi-effect presets, plus V8.5's 9 vfx_graph look-library presets (crate::vfx_look_library).
 const PRESETS_V84: [&str; 4] = ["dreamy", "glitch", "vertigo", "echo"];
-fn preset_names() -> Vec<&'static str> { PRESETS_V84.iter().copied().chain(crate::vfx_look_library::NAMES.iter().copied()).collect() }
+fn preset_names() -> Vec<&'static str> { PRESETS_V84.iter().copied().chain(crate::vfx_look_library::NAMES.iter().copied()).chain(crate::editor_effects::NAMES).collect() }
 
 

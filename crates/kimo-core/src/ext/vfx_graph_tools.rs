@@ -101,44 +101,7 @@ pub fn commands() -> Vec<Command> { vec![
             ("mask_clip_id", s("optional: another clip (e.g. a track_matte output) rendered at the SAME instant and exposed to the graph as the \"__mask_clip__\" input -- see vfx_graph_describe's time note")),
             ("effect_id", s("the effect_id returned by an earlier add_vfx_graph call, to update that same graph instead of adding a new one")),
             ("remove", json!({"type":"boolean","description":"true removes the clip's vfx_graph (or the one named by effect_id)"}))], &["clip_id"]),
-        run: |ss, a| {
-            let cid = str_arg(a, "clip_id")?.to_string();
-            let dur = ss.project.find_clip(&cid).ok_or_else(|| format!("no such clip {cid}"))?.duration;
-            let eid_in = a.get("effect_id").and_then(|v| v.as_str()).map(|s| s.to_string());
-            if a.get("remove").and_then(|v| v.as_bool()).unwrap_or(false) {
-                let c = ss.project.find_clip_mut(&cid).ok_or_else(|| format!("no such clip {cid}"))?;
-                let n0 = c.effects.len();
-                match &eid_in { Some(id) => c.effects.retain(|e| !(e.kind == "vfx_graph" && &e.id == id)), None => c.effects.retain(|e| e.kind != "vfx_graph") }
-                return Ok(json!({"removed": n0 - c.effects.len()}));
-            }
-            let graph_v = a.get("graph").cloned().ok_or("add_vfx_graph needs 'graph' (the node graph object)")?;
-            let g = vfx_graph::parse_graph(&graph_v).map_err(|e| format!("add_vfx_graph: {e}"))?;
-            vfx_graph::validate(&g).map_err(|e| format!("add_vfx_graph: {e}"))?;
-            check_mask(&ss.project, &cid, &g, a.get("mask_clip_id").and_then(Value::as_str))?;
-            let mix = num(a, "mix", 1.0, 0.0, 1.0)?;
-            let start = num(a, "start_time", 0.0, 0.0, dur)?;
-            let end = num(a, "end_time", dur, start, dur)?;
-            let default_fade = ((end - start) * 0.15).max(0.05);
-            if end <= start { return Err("add_vfx_graph requires end_time greater than start_time".into()); }
-            let fade = num(a, "fade", default_fade, 0., f64::MAX)?;
-            let mut params: std::collections::BTreeMap<String, Prop> = std::collections::BTreeMap::new();
-            params.insert("mix".into(), ramp_prop(start, end, mix, fade));
-            graph_clock(a, &mut params)?;
-            let mut strings: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
-            strings.insert("graph".into(), graph_v.to_string());
-            if let Some(mid) = a.get("mask_clip_id").and_then(|v| v.as_str()) {
-                strings.insert("mask_clip_id".into(), mid.to_string());
-            }
-            vfx_graph::bind(&ss.project, &cid, &g, a, &mut strings)?;
-            let eid = match &eid_in {
-                Some(id) => { if ss.project.find_clip(&cid).unwrap().effects.iter().any(|e| &e.id == id && e.kind == "vfx_graph") { id.clone() } else { return Err(format!("add_vfx_graph: no existing vfx_graph effect_id '{id}' on clip {cid}")); } }
-                None => ss.project.find_clip(&cid).unwrap().effects.iter().find(|e| e.kind == "vfx_graph").map(|e| e.id.clone()).unwrap_or_else(|| ss.project.gen_id("fx")),
-            };
-            let c = ss.project.find_clip_mut(&cid).unwrap();
-            let replaced = if let Some(e) = c.effects.iter_mut().find(|e| e.id == eid) { e.params = params; e.strings = strings; true }
-                else { c.effects.push(Effect { id: eid.clone(), kind: "vfx_graph".into(), params, strings }); false };
-            Ok(json!({"effect_id": eid, "updated": replaced, "nodes": g.nodes.len(), "mix": mix}))
-        } },
+        run: |ss, a| attach(ss, a, false) },
     Command { name: "vfx_graph_describe", description: "KIMO 8.5 VFX graph: the compact node catalog (types, inputs, params) a small model needs to build a vfx_graph.", mutates: false,
         schema: obj(vec![], &[]),
         run: |_, _| Ok(json!({"catalog": vfx_graph::describe_catalog()})) },
@@ -191,3 +154,45 @@ pub fn commands() -> Vec<Command> { vec![
             Ok(json!({"frames": frames}))
         } },
 ] }
+
+// Presets append to a stack. The public add_vfx_graph tool keeps its
+// established replace-first behaviour when no effect_id is supplied.
+pub(super) fn attach(ss: &mut Session, a: &Value, append: bool) -> Result<Value, String> {
+    let cid = str_arg(a, "clip_id")?.to_string();
+    let dur = ss.project.find_clip(&cid).ok_or_else(|| format!("no such clip {cid}"))?.duration;
+    let eid_in = a.get("effect_id").and_then(|v| v.as_str()).map(|s| s.to_string());
+    if a.get("remove").and_then(|v| v.as_bool()).unwrap_or(false) {
+        let c = ss.project.find_clip_mut(&cid).ok_or_else(|| format!("no such clip {cid}"))?;
+        let n0 = c.effects.len();
+        match &eid_in { Some(id) => c.effects.retain(|e| !(e.kind == "vfx_graph" && &e.id == id)), None => c.effects.retain(|e| e.kind != "vfx_graph") }
+        return Ok(json!({"removed": n0 - c.effects.len()}));
+    }
+    let graph_v = a.get("graph").cloned().ok_or("add_vfx_graph needs 'graph' (the node graph object)")?;
+    let g = vfx_graph::parse_graph(&graph_v).map_err(|e| format!("add_vfx_graph: {e}"))?;
+    vfx_graph::validate(&g).map_err(|e| format!("add_vfx_graph: {e}"))?;
+    check_mask(&ss.project, &cid, &g, a.get("mask_clip_id").and_then(Value::as_str))?;
+    let mix = num(a, "mix", 1.0, 0.0, 1.0)?;
+    let start = num(a, "start_time", 0.0, 0.0, dur)?;
+    let end = num(a, "end_time", dur, start, dur)?;
+    let default_fade = ((end - start) * 0.15).max(0.05);
+    if end <= start { return Err("add_vfx_graph requires end_time greater than start_time".into()); }
+    let fade = num(a, "fade", default_fade, 0., f64::MAX)?;
+    let mut params: std::collections::BTreeMap<String, Prop> = std::collections::BTreeMap::new();
+    params.insert("mix".into(), ramp_prop(start, end, mix, fade));
+    graph_clock(a, &mut params)?;
+    let mut strings: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    strings.insert("graph".into(), graph_v.to_string());
+    if let Some(mid) = a.get("mask_clip_id").and_then(|v| v.as_str()) {
+        strings.insert("mask_clip_id".into(), mid.to_string());
+    }
+    vfx_graph::bind(&ss.project, &cid, &g, a, &mut strings)?;
+    let eid = match &eid_in {
+        Some(id) => { if ss.project.find_clip(&cid).unwrap().effects.iter().any(|e| &e.id == id && e.kind == "vfx_graph") { id.clone() } else { return Err(format!("add_vfx_graph: no existing vfx_graph effect_id '{id}' on clip {cid}")); } }
+        None if append => ss.project.gen_id("fx"),
+        None => ss.project.find_clip(&cid).unwrap().effects.iter().find(|e| e.kind == "vfx_graph").map(|e| e.id.clone()).unwrap_or_else(|| ss.project.gen_id("fx")),
+    };
+    let c = ss.project.find_clip_mut(&cid).unwrap();
+    let replaced = if let Some(e) = c.effects.iter_mut().find(|e| e.id == eid) { e.params = params; e.strings = strings; true }
+        else { c.effects.push(Effect { id: eid.clone(), kind: "vfx_graph".into(), params, strings }); false };
+    Ok(json!({"effect_id": eid, "updated": replaced, "nodes": g.nodes.len(), "mix": mix}))
+}

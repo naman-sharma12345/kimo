@@ -212,6 +212,26 @@ fn load_tex(p: &Project, id: &str, tt: f64, cache: &crate::render::Cache) -> Opt
     if add { for j in 0..4 { buf[i + j] += s[j] as f32; } } else { let k = 1.0 - s[3] as f32; for j in 0..4 { buf[i + j] = s[j] as f32 + buf[i + j] * k; } }
 }
 fn draw_disc(buf: &mut [f32], w: usize, h: usize, cx: f64, cy: f64, r: f64, hard: f64, col: [f64; 3], op: f64, add: bool) {
+    // Integrate tiny sprites over the pixel footprint. Point sampling a
+    // sub-pixel radius makes distant particles blink as the camera moves.
+    if crate::quality::v10() && r < 3.0 {
+        let radius = r.clamp(0.5, 3.0);
+        let extent = radius + 0.5;
+        for y in (cy-extent) as usize..((cy+extent).ceil() as usize).min(h) {
+            for x in (cx-extent) as usize..((cx+extent).ceil() as usize).min(w) {
+                let mut sum = 0.0;
+                for dy in [0.125,0.375,0.625,0.875] {
+                    for dx in [0.125,0.375,0.625,0.875] {
+                        let d = (x as f64 + dx - cx).hypot(y as f64 + dy - cy) / radius;
+                        if d < 1.0 { sum += kernel(d,hard); }
+                    }
+                }
+                let k = sum * op / 16.0;
+                if k>0.0 { put(buf,(y*w+x)*4,[col[0]*k,col[1]*k,col[2]*k,k],add); }
+            }
+        }
+        return;
+    }
     let r = r.clamp(0.5, 4096.0); if cx + r < 0.0 || cy + r < 0.0 || cx - r > w as f64 || cy - r > h as f64 { return; }
     let (x0, x1) = ((cx - r).floor().max(0.0) as usize, ((cx + r).ceil().max(0.0) as usize).min(w)); let (y0, y1) = ((cy - r).floor().max(0.0) as usize, ((cy + r).ceil().max(0.0) as usize).min(h));
     for y in y0..y1 { for x in x0..x1 { let d = (x as f64 + 0.5 - cx).hypot(y as f64 + 0.5 - cy) / r; if d >= 1.0 { continue; } let k = kernel(d, hard) * op; if k <= 0.0 { continue; }

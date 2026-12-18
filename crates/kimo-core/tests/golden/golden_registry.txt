@@ -20,7 +20,7 @@ add_detection_box e740cc0690940b44
 add_displacement_map be79622940cf29ef
 add_droste_zoom 6613207b378704f2
 add_effect 56b85693ee009a59
-add_emitter 163900fc22436efa
+add_emitter e83d9d11950d01a0
 add_glitch_confetti ea3c9845ccf22d20
 add_glow_text 11957bdb81e0bc57
 add_hud_frame 3dbd990dc13820bb
@@ -74,7 +74,7 @@ apply_camera_solve 01dc5fd029068bb6
 apply_motion_preset 7cfb92221fb1f5d8
 apply_responsive_time cf77602d5eaadee4
 apply_review_fixes d9f13340b644fab9
-apply_vfx_preset b2def7796d43f59b
+apply_vfx_preset d710ba04806b42c4
 audio_effect_describe 07a0a16b3052585b
 audio_filter_response 4cae8e36278fcc87
 audio_probe 15e29ff927c2d40a

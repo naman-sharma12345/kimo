@@ -19,7 +19,7 @@ pub fn ease(name: &str, t: f64) -> f64 {
 }
 fn sstep(x: f32) -> f32 { let t = x.clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) }
 pub(crate) fn hash(x: i32, y: i32, s: u32) -> f32 { let mut h = (x as u32).wrapping_mul(374761393) ^ (y as u32).wrapping_mul(668265263) ^ s.wrapping_mul(2246822519); h = (h ^ (h >> 13)).wrapping_mul(1274126177); ((h ^ (h >> 16)) & 0xffffff) as f32 / 16777215.0 }
-fn vnoise(x: f32, y: f32, s: u32) -> f32 { let (xi, yi) = (x.floor(), y.floor()); let (fx, fy) = (sstep(x - xi), sstep(y - yi)); let (xi, yi) = (xi as i32, yi as i32);
+pub(crate) fn vnoise(x: f32, y: f32, s: u32) -> f32 { let (xi, yi) = (x.floor(), y.floor()); let (fx, fy) = (sstep(x - xi), sstep(y - yi)); let (xi, yi) = (xi as i32, yi as i32);
     let a = hash(xi, yi, s) * (1.0 - fx) + hash(xi + 1, yi, s) * fx; let b = hash(xi, yi + 1, s) * (1.0 - fx) + hash(xi + 1, yi + 1, s) * fx; a * (1.0 - fy) + b * fy }
 
 

@@ -1,8 +1,9 @@
 //! Current-quality timeline transitions. Masks run in the layer compositor.
 //! Camera and surface transitions sample two associated, full-size canvases.
-use super::{hash, sstep, vnoise, voro, Frame, Plan, Transition};
+use super::{hash, sstep, vnoise, Frame, Plan, Transition};
 use crate::{par::rows_mut, render::composite};
 use std::f32::consts::{PI, TAU};
+mod breakage;
 type Pixel = [f32; 4];
 
 pub(super) fn build(p: &mut Plan, tr: &Transition, travel: f32, w: f32, h: f32) {
@@ -154,10 +155,10 @@ pub(super) fn build(p: &mut Plan, tr: &Transition, travel: f32, w: f32, h: f32) 
         "card_wipe" => pair(p, k, move |a, b| cards(a, b, k, n.min(32.), soft)),
         "barn_doors" => pair(p, k, move |a, b| doors(a, b, k, strength)),
         "ripple_dissolve" => pair(p, k, move |a, b| water(a, b, k, strength, n, soft)),
-        "shatter_cells" => pair(p, k, move |a, b| cells(a, b, k, n, seed, strength)),
-        "shatter" => pair(p, k, move |a, b| {
-            crate::glass::compose(a, b, k, seed, n / 9., strength)
-        }),
+        "shatter_cells" | "shatter" => {
+            let glass = kind == "shatter";
+            pair(p, k, move |a,b| breakage::compose(a,b,k,n,seed,strength,glass))
+        }
         "cube_spin" | "flip_over" => {
             let cube = kind == "cube_spin";
             pair(p, k, move |a, b| turn(a, b, k, angle, cube));
@@ -528,29 +529,6 @@ fn water(a: &Frame, b: &Frame, k: f32, it: f32, n: f32, soft: f32) -> Frame {
             ),
             1. + 0.14 * wave,
         )
-    })
-}
-
-fn cells(a: &Frame, b: &Frame, k: f32, n: f32, seed: u32, it: f32) -> Frame {
-    let (w, h) = (a.w as f32, a.h as f32);
-    let pitch = (w / n).max(3.);
-    let (ox, oy) = (
-        w * (0.3 + 0.4 * hash(5, 6, seed)),
-        h * (0.3 + 0.4 * hash(7, 8, seed)),
-    );
-    draw(a, |x, y| {
-        let (q, d1, d2, cx, cy) = voro(x, y, pitch, seed);
-        let delay = 0.08 + 0.55 * ((cx - ox).hypot(cy - oy) / w.hypot(h)).min(1.) + 0.14 * q;
-        let local = (k - delay) / 0.22;
-        let lift = sstep(local);
-        let crack = sstep((local + 0.36) / 0.34) * (1. - lift) * it;
-        let z = 1. - 0.33 * lift;
-        let mut tile = sample(a, cx + (x - cx) * z, cy + (y - cy) * z);
-        let edge = bell((d2 - d1) / (pitch * 0.034).max(1.));
-        for j in 0..3 {
-            tile[j] += tile[3] * crack * (0.46 * edge + 0.10 * q);
-        }
-        mix(tile, sample(b, x, y), lift)
     })
 }
 

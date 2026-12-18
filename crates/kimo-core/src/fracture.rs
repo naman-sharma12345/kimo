@@ -49,7 +49,7 @@ fn seg_cov(f: &mut [f32], g: &mut [f32], w: usize, h: usize, a: V, b: V, wd: f32
 
 
 /// Voronoi cells of `sites` clipped to `bb`; each cell edge carries the neighbour that made it (usize::MAX = frame bound).
-fn voronoi(sites: &[V], bb: (f32, f32, f32, f32)) -> Vec<Vec<(V, usize)>> {
+pub(crate) fn voronoi(sites: &[V], bb: (f32, f32, f32, f32)) -> Vec<Vec<(V, usize)>> {
     // Uniform-grid neighbour search (near-linear). The cell of a site does not depend on clip order, and the early exit is the same
     // distance bound as the brute-force version, so the result matches it up to floating-point ties.
     let n = sites.len(); let mut out = Vec::with_capacity(n);
@@ -93,7 +93,8 @@ pub fn apply(pr: &Params, f: &mut Frame, t: f64, seed: u64) -> Result<(), String
     let grav = g("gravity", 2.5) * hh; let push = g("push", 0.35) * hh; let tumble = g("tumble", 6.0); let cam = g("toward_camera", 0.1) * hh;
     let fade_start = g("fade_start", 0.4); let clear_time = g("clear_time", 0.6).max(fade_start + 0.01);
     let refr = g("refraction", 7.0); let disp = g("dispersion", 0.35).clamp(0.0, 1.5); let cw = g("crack_width", 1.1).clamp(0.3, 8.0); let glint = g("glint", 0.7).clamp(0.0, 3.0); let bevel = g("bevel", 3.0).clamp(0.0, 20.0);
-    let rz = g("realism", 0.0).clamp(0.0, 1.0); let core = g("core_damp", 0.0).clamp(0.0, 1.0); let core_r = (g("core_radius", 0.16).clamp(0.02, 0.6) * hh).max(1.0); let real = rz > 0.0;
+    let current = crate::quality::v10();
+    let rz = g("realism", if current { 0.68 } else { 0.0 }).clamp(0.0, 1.0); let core = g("core_damp", if current { 0.52 } else { 0.0 }).clamp(0.0, 1.0); let core_r = (g("core_radius", 0.16).clamp(0.02, 0.6) * hh).max(1.0); let real = rz > 0.0;
     let slg = g("scene_lights", 0.0) > 0.5; let sgain = g("light_gain", 1.0).clamp(0.0, 16.0); let slights: Vec<crate::lighting::LightDef> = if slg { match crate::lighting::scene() { Some(sc) if !sc.lights.is_empty() => sc.lights.iter().map(|(_, l)| l.clone()).collect(), _ => return Err("fracture_glass scene_lights needs at least one enabled project light (set_light)".into()) } } else { vec![] };
     let etint = [g("edge_r", 0.62), g("edge_g", 0.68), g("edge_b", 0.66)]; let trans = g("transmission", 0.0).clamp(0.0, 1.0); let hole_fill = g("hole_fill", 0.0).clamp(0.0, 1.0) as f32; let bd = if trans > 0.0 || real || hole_fill > 0.0 { crate::render::backdrop().filter(|b| b.w == w && b.h == h) } else { None }; let vnoise = g("vel_noise", 0.6).clamp(0.0, 1.5); let rjit = g("release_jitter", 0.08).max(0.0); let rface = g("face_refraction", 10.0).clamp(0.0, 60.0); let face_op = g("face_opacity", 0.85).clamp(0.05, 1.0); let fres = g("fresnel", 0.6).clamp(0.0, 2.0); let sheen = g("sheen", 0.5).clamp(0.0, 2.0); let crack_clear = g("crack_clear", 0.0); let thick = g("thickness", 5.0).clamp(0.0, 40.0); let hole_dim = g("hole_dim", 0.2).clamp(0.0, 1.0);
     // hole_fill: what shows where glass has left: hole_source 0 = a defocused, dimmed copy of the intact pane (depth behind the glass); 1 = the layers below (the canvas below counts as black where nothing covers it, so use it only over footage)
@@ -148,6 +149,12 @@ pub fn apply(pr: &Params, f: &mut Frame, t: f64, seed: u64) -> Result<(), String
     for s in &segs { let rel = |c: usize| released(&cells[c]); if rel(s.cells[0]) && rel(s.cells[1]) { continue; }
         let amt = ((front - s.d0) / (s.d1 - s.d0).max(1.0)).clamp(0.0, 1.0); if amt <= 0.0 { continue; } let b = (s.a.0 + (s.b.0 - s.a.0) * amt, s.a.1 + (s.b.1 - s.a.1) * amt);
         let dm = 0.5 * (s.d0 + s.d1); let center = 0.3 + 0.7 * ss(0.0, 0.3 * hh, dm); let gl_on = if s.g > 0.55 { (s.g - 0.55) / 0.45 } else { 0.0 };
+        // A short reflection runs along the newly separated bevel. Settled
+        // cracks retain a fainter highlight, even if release is disabled.
+        let center = if current {
+            let sweep = (front - dm) / (0.14 * hh).max(1.0);
+            center * (0.76 + 2.6 * (-sweep*sweep).exp())
+        } else { center };
         seg_cov(&mut cov, &mut gl, w, h, s.a, b, cw * s.w, glint * (0.15 + 0.85 * gl_on) * center); }
     for i in 0..n { let o = i * 4; if f.d[o + 3] <= 0.0 { continue; } let keep = (1.0 - holem[i]) * if crack_clear > 0.0 { 1.0 - ss(crack_clear * 0.7, crack_clear, tau) } else { 1.0 }; let c = cov[i] * keep; let gg = gl[i] * keep;
         if c > 0.0 || gg > 0.0 { for j in 0..3 { f.d[o + j] = f.d[o + j] * (1.0 - 0.5 * c) + (gg * 0.5 + c * 0.1) * (0.6 + 0.4 * f.d[o + j].min(1.0)); } } }
