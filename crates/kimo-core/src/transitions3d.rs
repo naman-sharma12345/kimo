@@ -8,13 +8,13 @@ use crate::effects::Frame;
 /// One flat face: centre (x, z), unit tangent along its width, unit normal toward the camera side, half extents, picture.
 struct Face<'a> { c: [f32; 3], t: [f32; 3], n: [f32; 3], hw: f32, hh: f32, img: &'a Frame, mirror: bool, shade: f32 }
 
-fn sample(f: &Frame, x: f32, y: f32) -> [f32; 3] {
-    let (w, h) = (f.w, f.h); if w == 0 || h == 0 { return [0.0; 3]; }
+fn sample(f: &Frame, x: f32, y: f32, associated: bool) -> [f32; 4] {
+    let (w, h) = (f.w, f.h); if w == 0 || h == 0 { return [0.0; 4]; }
     let (x, y) = ((x - 0.5).clamp(0.0, (w - 1) as f32), (y - 0.5).clamp(0.0, (h - 1) as f32));
     let (x0, y0) = (x as usize, y as usize); let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1)); let (fx, fy) = (x - x0 as f32, y - y0 as f32);
-    let mut o = [0f32; 3];
+    let mut o = [0f32; 4];
     for (qx, qy, k) in [(x0, y0, (1.0 - fx) * (1.0 - fy)), (x1, y0, fx * (1.0 - fy)), (x0, y1, (1.0 - fx) * fy), (x1, y1, fx * fy)] {
-        let i = (qy * w + qx) * 4; let a = f.d[i + 3].clamp(0.0, 1.0); for j in 0..3 { o[j] += f.d[i + j] * a * k; } }
+        let i = (qy * w + qx) * 4; let a = f.d[i + 3].clamp(0.0, 1.0); for j in 0..3 { o[j] += f.d[i + j] * (if associated { 1.0 } else { a }) * k; } o[3]+=a*k; }
     o
 }
 
@@ -23,15 +23,16 @@ fn sample(f: &Frame, x: f32, y: f32) -> [f32; 3] {
 fn cast(w: usize, h: usize, dist: f32, faces: &[Face], vertical: bool) -> Frame {
     let mut out = Frame::new(w, h);
     let (cw, ch) = if vertical { (h as f32, w as f32) } else { (w as f32, h as f32) };
+    let associated = crate::quality::v10();
     let ss = 2usize; // 2x2 samples per pixel: clean silhouette edges
     for py in 0..h { for px in 0..w {
-        let mut acc = [0f32; 3];
+        let mut acc = [0f32; 4];
         for sy in 0..ss { for sx in 0..ss {
             let (fx, fy) = (px as f32 + (sx as f32 + 0.5) / ss as f32, py as f32 + (sy as f32 + 0.5) / ss as f32);
             let (a, b) = if vertical { (fy - cw / 2.0, fx - ch / 2.0) } else { (fx - cw / 2.0, fy - ch / 2.0) };
             // ray from (0, 0, -dist) through (a, b, 0)
             let d = [a, b, dist];
-            let mut best: Option<(f32, [f32; 3])> = None;
+            let mut best: Option<(f32, [f32; 4])> = None;
             for f in faces {
                 let dn = d[0] * f.n[0] + d[1] * f.n[1] + d[2] * f.n[2]; if dn.abs() < 1e-6 { continue; }
                 let num = f.c[0] * f.n[0] + f.c[1] * f.n[1] + (f.c[2] + dist) * f.n[2]; let s = num / dn; if s <= 0.0 { continue; }
@@ -43,11 +44,11 @@ fn cast(w: usize, h: usize, dist: f32, faces: &[Face], vertical: bool) -> Frame 
                 let u = if f.mirror { -u } else { u };
                 let (ix, iy) = (u + f.hw, v + f.hh);
                 let (tx, ty) = if vertical { (iy * f.img.w as f32 / (2.0 * f.hh), ix * f.img.h as f32 / (2.0 * f.hw)) } else { (ix * f.img.w as f32 / (2.0 * f.hw), iy * f.img.h as f32 / (2.0 * f.hh)) };
-                let c = sample(f.img, tx, ty); best = Some((s, [c[0] * f.shade, c[1] * f.shade, c[2] * f.shade]));
+                let c = sample(f.img, tx, ty, associated); best = Some((s, [c[0] * f.shade, c[1] * f.shade, c[2] * f.shade, c[3]]));
             }
-            if let Some((_, c)) = best { for j in 0..3 { acc[j] += c[j]; } }
+            if let Some((_, c)) = best { for j in 0..4 { acc[j] += c[j]; } }
         } }
-        let o = (py * w + px) * 4; let n = (ss * ss) as f32; for j in 0..3 { out.d[o + j] = acc[j] / n; } out.d[o + 3] = 1.0;
+        let o = (py * w + px) * 4; let n = (ss * ss) as f32; for j in 0..3 { out.d[o + j] = acc[j] / n; } out.d[o + 3] = if associated { acc[3] / n } else { 1.0 };
     } }
     out
 }

@@ -11,7 +11,10 @@ fn c(s: &mut Session, n: &str, a: Value) -> Value { dispatch(s, n, &a).unwrap_or
 fn id(v: &Value, k: &str) -> String { v[k].as_str().unwrap().to_string() }
 fn png(name: &str, f: impl Fn(usize, usize) -> [u8; 4]) -> String {
     use std::io::Write;
-    let path = std::env::temp_dir().join(format!("kimo-svfx-{}-{name}.png", std::process::id()));
+    // Concurrent tests must not overwrite a sibling's picture during ffprobe.
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!("kimo-svfx-{}-{seq}-{name}.png", std::process::id()));
     let mut ch = std::process::Command::new("ffmpeg").args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{W}x{H}"), "-i", "-", "-frames:v", "1", path.to_str().unwrap()]).stdin(std::process::Stdio::piped()).spawn().expect("ffmpeg");
     { let mut si = ch.stdin.take().unwrap(); let mut o = Vec::with_capacity(W * H * 4); for y in 0..H { for x in 0..W { o.extend_from_slice(&f(x, y)); } } si.write_all(&o).unwrap(); }
     assert!(ch.wait().unwrap().success()); path.to_str().unwrap().to_string()

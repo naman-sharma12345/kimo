@@ -74,7 +74,7 @@ apply_camera_solve 01dc5fd029068bb6
 apply_motion_preset 7cfb92221fb1f5d8
 apply_responsive_time cf77602d5eaadee4
 apply_review_fixes d9f13340b644fab9
-apply_vfx_preset 576c5938799116e6
+apply_vfx_preset b2def7796d43f59b
 audio_effect_describe 07a0a16b3052585b
 audio_filter_response 4cae8e36278fcc87
 audio_probe 15e29ff927c2d40a
@@ -467,7 +467,7 @@ set_color_curve 4c318bb9c8c28dff
 set_color_pipeline 24df4408488e6b0b
 set_color_wheels 087b7d365215bbc0
 set_corner_pin 07dc397461d52ca0
-set_echo c3655eedbd0435d0
+set_echo 819a1a60ee6ac146
 set_effect_encoding a1a83363698fc747
 set_effect_mask 500c58e69ce9bb0c
 set_effect_param d0f88adb011e356c

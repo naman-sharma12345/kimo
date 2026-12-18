@@ -1279,8 +1279,12 @@ pub fn render_frame_opts(p_in: &Project, t: f64, cache: &Cache, transparent: boo
         let first = !drew_any; drew_any = true;
         // Capture the actual underlay once, outside the echo loop. Each side
         // includes its own grading, motion, blend modes, mattes and coverage.
+        // Current two-picture transitions receive the finished canvases, including
+        // opacity, blend, 3D placement and echoes, once per output frame.
+        let pair = c.transition_in.as_ref().filter(|tr| p.v10() && t - c.start < tr.duration)
+            .and_then(|tr| crate::transitions::plan(tr, t - c.start, w, h).compose);
         let ab = if let Some(tr) = c.transition_in.as_ref().filter(|tr|
-            tr.kind == "vfx_graph" && t - c.start + tr.spec.as_ref().and_then(|s| s.graph_offset).unwrap_or(0.) < tr.duration) {
+            pair.is_some() || (tr.kind == "vfx_graph" && t - c.start + tr.spec.as_ref().and_then(|s| s.graph_offset).unwrap_or(0.) < tr.duration)) {
             crate::comp3d::flush(&mut out, &mut g3, p, t);
             Some((tr, Frame { w, h, d: out.d.clone() }))
         } else { None };
@@ -1288,7 +1292,11 @@ pub fn render_frame_opts(p_in: &Project, t: f64, cache: &Cache, transparent: boo
             let tq = std::time::Instant::now(); base_layer(&mut out, b, crate::keyframe::clamp_prop("opacity", xprop(p, c, "opacity", lt)) as f32, wants_linear_blend(&c.source, p.linear(), false)); prof("base_layer", tq); continue; } }
         let lt0 = if c.posterize_fps > 0.0 { (((t - c.start) * c.posterize_fps + 1e-6).floor() / c.posterize_fps).max(0.0) } else { (t - c.start).max(0.0) };
         let (ne, esp) = match &c.echo { Some(e) if !matches!(c.source, Source::Adjustment) => (e.count.min(64) as usize, e.spacing), _ => (0, 0.0) };
-        let avg = ne > 0 && matches!(c.echo.as_ref().map(|e| e.mode.as_str()), Some("average")); let mut eacc: Option<Frame> = if avg { Some(Frame::new(w, h)) } else { None };
+        let trail = c.echo.as_ref().filter(|e| e.mode == "trail");
+        let total = trail.map_or((ne + 1) as f32, |e| (0..=ne)
+            .filter(|&i| (0.0..c.duration).contains(&(lt0 - i as f64 * esp)))
+            .map(|i| e.decay.clamp(0., 1.).powi(i as i32) as f32).sum::<f32>().max(1.));
+        let avg = ne > 0 && (trail.is_some() || matches!(c.echo.as_ref().map(|e| e.mode.as_str()), Some("average"))); let mut eacc: Option<Frame> = if avg { Some(Frame::new(w, h)) } else { None };
         for ek in (0..=ne).rev() {
         let lt = lt0 - ek as f64 * esp; if lt < 0.0 || lt >= c.duration { continue; }
         if let Source::Adjustment = c.source {
@@ -1327,7 +1335,7 @@ pub fn render_frame_opts(p_in: &Project, t: f64, cache: &Cache, transparent: boo
         let (mut sc, mut rot_extra) = (xprop(p, c, "scale", lt), 0.0);
         let mp_at = |l2: f64| -> (f64, f64, f64) { match &c.motion_path { Some(mp) => { let (x, y, a) = crate::motion::sample(mp, prop(c, "path", l2), w, h); (x, y, if mp.auto_orient { a + mp.orient_offset } else { 0.0 }) } None => (0.0, 0.0, 0.0) } };
         let (mp0x, mp0y, mp0a) = mp_at(lt); dx += mp0x; dy += mp0y; rot_extra += mp0a; let mut tplan: Option<crate::transitions::Plan> = None;
-        if let Some(tr_in) = &c.transition_in { if lt < tr_in.duration {
+        if let Some(tr_in) = &c.transition_in { if pair.is_none() && lt < tr_in.duration {
             let mut pl = crate::transitions::plan(tr_in, lt, w, h); op *= pl.op; dx += pl.dx; dy += pl.dy; sc *= pl.scale; rot_extra += pl.rot;
             if let Some(m) = crate::pushwipe::luma_mask(p, tr_in, lt, t, w, cache) { pl.mask = Some(m); } // gradient_wipe driven by a clip's luma
             if let Some(u) = pl.under.as_ref() { crate::comp3d::flush(&mut out, &mut g3, p, t); let prev = crate::pushwipe::outgoing(p, c, t, cache); u(&mut out, prev.as_ref()); if !transparent { for i in 0..w * h { out.d[i*4+3] = 1.0; } } } // push / gradient_wipe: the outgoing picture
@@ -1408,7 +1416,7 @@ pub fn render_frame_opts(p_in: &Project, t: f64, cache: &Cache, transparent: boo
         let mut f = f; if let Some(k) = tplan.as_ref().and_then(|pl| pl.morph) { if let Some(a) = crate::transitions::morph_prev(p, c) { if let Some(mut af) = render_clip_alone(p, &a.id, a.start + a.duration - 0.5 / p.fps, cache) { if p.v10() { unpremultiply(&mut af); } f = crate::flow::flow_interpolate(&af, &f, k, !p.color_pipeline.enabled, 2); from_tb = false; } } }
         if let Some(cf) = tplan.as_ref().and_then(|pl| pl.compose.as_ref()) { out = cf(&out, &f); continue; }
         if let Source::ShardBurst(sb) = &c.source { if let Some(d) = crate::shards::take_disp() { crate::shards::refract_canvas(&mut out, &d, &f, sb.refract_dispersion.clamp(0.0, 1.0)); } }
-        if let Some(acc) = eacc.as_mut() { let wgt = op / (ne + 1) as f32; for i in 0..w * h { let a = f.d[i * 4 + 3] * wgt; if a > 0.0 { for j in 0..3 { acc.d[i * 4 + j] += f.d[i * 4 + j] * a; } acc.d[i * 4 + 3] += a; } } continue; }
+        if let Some(acc) = eacc.as_mut() { let wgt = op / total; for i in 0..w * h { let a = f.d[i * 4 + 3] * wgt; if a > 0.0 { for j in 0..3 { acc.d[i * 4 + j] += f.d[i * 4 + j] * a; } acc.d[i * 4 + 3] += a; } } continue; }
         let tp=std::time::Instant::now(); let rect = if from_tb { transform_rect } else { None }; blend_region_opt(&mut out, &f, op, c_blend, mask.as_deref(), rect, wants_linear_blend(&c.source, p.linear(), tplan.is_some())); prof("blend", tp);
         if let Some(r) = rect { pool_give(f, r); } else { crate::effects::recycle(f.d); }
         if let Some(pl) = &tplan { if let Some(ov) = &pl.overlay { ov(&mut out); } }
@@ -1416,8 +1424,12 @@ pub fn render_frame_opts(p_in: &Project, t: f64, cache: &Cache, transparent: boo
         if let Some(mut acc) = eacc { crate::comp3d::flush(&mut out, &mut g3, p, t); for i in 0..w * h { let a = acc.d[i * 4 + 3]; if a > 1e-6 { for j in 0..3 { acc.d[i * 4 + j] /= a; } } } blend_opt(&mut out, &acc, 1.0, &c.blend, None, wants_linear_blend(&c.source, p.linear(), false)); }
         if let Some((tr, before)) = ab {
             crate::comp3d::flush(&mut out, &mut g3, p, t);
-            out = crate::vfx_graph::transition(tr, before, out, (t - c.start).max(0.), seed, transparent)
-                .map_err(|e| format!("transition on '{}': {e}", c.id))?;
+            out = if let Some(compose) = pair {
+                compose(&before, &out)
+            } else {
+                crate::vfx_graph::transition(tr, before, out, (t - c.start).max(0.), seed, transparent)
+                    .map_err(|e| format!("transition on '{}': {e}", c.id))?
+            };
         }
     }}
     crate::comp3d::flush(&mut out, &mut g3, p, t);

@@ -12,6 +12,7 @@ mod spatial;
 mod bloom;
 mod inputs;
 mod finishing;
+mod atmosphere;
 pub(crate) use inputs::{bind, apply_timeline};
 pub(crate) use program::{transition, validate_transition};
 
@@ -33,6 +34,7 @@ pub struct Graph {
 
 /// name, one-line purpose, required inputs (for vfx_graph_describe and validation)
 pub const NODE_CATALOG: &[(&str, &str, &[&str])] = &[
+    ("atmosphere", "Moving light and depth layers on source. kind embers/snow/sparkle/aurora/sun/haze/chrome/tape, amount 0..1, speed in time multiples, seed. Preserves source coverage.", &["source"]),
     ("input", "A live timeline picture. Bind this node's id to a clip id in clip_inputs. Transparent outside its span. Reuse the same node on many branches.", &[]),
     ("qualifier", "Make a soft hue, saturation and luminance matte. hue (degrees), width (half-angle), feather, sat_min/max, luma_min/max, sat_soft, luma_soft, invert, grow (signed pixels), blur (sigma). Output mask, cutout or preview.", &["source"]),
     ("grade", "Linear exposure (stops), gain, offset, contrast about pivot, saturation, hue rotation and lift/gamma/gain RGB wheels. Optional mask input, mix 0..1. Extended values retained.", &["source"]),
@@ -88,6 +90,9 @@ pub fn validate(g: &Graph) -> Result<Vec<String>, String> {
     let all_kinds: Vec<&str> = NODE_CATALOG.iter().map(|(k, _, _)| *k).collect();
     for n in &g.nodes {
         studio::validate(n).and_then(|_|finishing::validate(n)).map_err(|e| format!("node '{}': {e}", n.id))?;
+        if n.kind == "atmosphere" {
+            atmosphere::Settings::read(&n.params, 0.).map_err(|e| format!("node '{}': {e}", n.id))?;
+        }
         if n.kind == "input" && !n.inputs.is_empty() { return Err(format!("node '{}': input cannot have dependencies", n.id)); }
         if !known_kind(&n.kind) {
             return Err(format!("node '{}': unknown type '{}', one of [{}]", n.id, n.kind, all_kinds.join(", ")));
@@ -426,6 +431,7 @@ fn evaluate<'a>(plan: &'a [GNode], mut uses: HashMap<&'a str, usize>, output: &s
             }
         };
         let out = match n.kind.as_str() {
+            "atmosphere" => atmosphere::Settings::read(&n.params,t)?.apply(get_input("source")?,t),
             "qualifier" => finishing::qualify(get_input("source")?, &n.params, t)?,
             "grade" => finishing::grade(get_input("source")?, n.inputs.contains_key("mask").then(|| get_input("mask")).transpose()?, &n.params,t)?,
             "mix" => studio::mix(get_input("a")?, get_input("b")?, n.inputs.contains_key("map").then(|| get_input("map")).transpose()?, &n.params, t)?,

@@ -118,8 +118,10 @@ pub fn commands() -> Vec<Command> { vec![
             // dolly target scaled by intensity, 0..0.72 (stays inside depth_parallax's -0.9..0.9 clamp); sign by direction
             let target = intensity * 0.72 * if dir == "in" { 1.0 } else { -1.0 };
             let mut dolly = Prop::new(0.0);
-            dolly.keys.push(Key { t: start, v: 0.0, ease: Ease::InOut, bez: None, out: None, inn: None });
-            dolly.keys.push(Key { t: end, v: target, ease: Ease::InOut, bez: None, out: None, inn: None });
+            // Smooth acceleration into the move with a long deceleration near focus.
+            dolly.set_key(start, 0., Ease::InOut);
+            dolly.keys[0].bez = Some([0.36, 0., 0.41, 1.]);
+            dolly.set_key(end, target, Ease::InOut);
             let mut params: std::collections::BTreeMap<String, Prop> = [("pan_x", 0.0), ("pan_y", 0.0), ("zoom", 1.0), ("focal_depth", focal)].iter().map(|(k, v)| (k.to_string(), Prop::new(*v))).collect();
             params.insert("dolly".into(), dolly);
             let strings: std::collections::BTreeMap<String, String> = [("depth_clip".to_string(), m.clone()), ("depth_channel".to_string(), "luma".to_string())].into_iter().collect();
@@ -189,8 +191,8 @@ pub fn commands() -> Vec<Command> { vec![
         schema: obj(vec![("clip_id", s("clip to apply the preset to")),
             ("preset", json!({"type":"string","enum":preset_names(),"description":"dreamy | glitch | vertigo | echo (V8.4, hand-tuned multi-effect) | ember_drift | chrome_bloom | glitch_surge | dream_haze | frost_veil | magic_sparkle | vhs_decay | aurora_wash | solar_flare (V8.5, vfx_graph look library -- see crate::vfx_look_library::describe for what each one is)"})),
             ("intensity", n("0..1, how strong the whole look reads, default 0.4 (subtle)")),
-            ("start_time", n("clip-local seconds the look starts (dreamy/glitch/echo apply for the clip's whole visible range regardless; vertigo ramps across this window), default 0")),
-            ("end_time", n("clip-local seconds the look ends (vertigo only), default the clip's own duration")),
+            ("start_time", n("clip-local seconds the look starts (echo applies for the clip's whole visible range; vertigo ramps across this window), default 0")),
+            ("end_time", n("clip-local seconds the look ends (except echo), default the clip's own duration")),
             ("depth_clip_id", s("required for preset=vertigo: the depth map clip (see add_vertigo_zoom)"))], &["clip_id", "preset"]),
         run: |ss, a| {
             for k in a.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()).unwrap_or_default() { if !PRESET_ARGS.contains(&k.as_str()) { return Err(format!("apply_vfx_preset: unknown argument '{k}' (valid: {})", PRESET_ARGS.join(", "))); } }
@@ -201,33 +203,33 @@ pub fn commands() -> Vec<Command> { vec![
             let intensity = num(&a, "intensity", 0.4, 0.0, 1.0)?;
             let mut applied = vec![];
             match preset.as_str() {
-                "dreamy" => {
-                    crate::commands::dispatch(ss, "add_effect", &json!({"clip_id": cid, "kind": "glow", "params": {"amount": 0.15 + 0.35 * intensity, "radius": 14.0, "threshold": 0.62}}))?; applied.push("glow");
-                    crate::commands::dispatch(ss, "add_effect", &json!({"clip_id": cid, "kind": "halation", "params": {"threshold": 0.75, "radius": 20.0, "amount": 0.5 * intensity}}))?; applied.push("halation");
-                    crate::commands::dispatch(ss, "add_effect", &json!({"clip_id": cid, "kind": "chromatic_aberration", "params": {"amount": 1.0 + 2.0 * intensity}}))?; applied.push("chromatic_aberration");
-                    crate::commands::dispatch(ss, "add_effect", &json!({"clip_id": cid, "kind": "vignette", "params": {"amount": 0.15 + 0.3 * intensity}}))?; applied.push("vignette"); }
-                "glitch" => {
-                    crate::commands::dispatch(ss, "add_effect", &json!({"clip_id": cid, "kind": "pixel_sort", "params": {"threshold": 0.55 - 0.3 * intensity, "max_run": 150.0 + 300.0 * intensity}}))?; applied.push("pixel_sort");
-                    crate::commands::dispatch(ss, "add_effect", &json!({"clip_id": cid, "kind": "glitch_blocks", "params": {"amount": 10.0 + 40.0 * intensity, "slices": 10.0, "rate": 10.0}}))?; applied.push("glitch_blocks");
-                    crate::commands::dispatch(ss, "add_effect", &json!({"clip_id": cid, "kind": "chromatic_aberration", "params": {"amount": 2.0 + 6.0 * intensity}}))?; applied.push("chromatic_aberration");
-                    crate::commands::dispatch(ss, "add_effect", &json!({"clip_id": cid, "kind": "vhs", "params": {"wobble": 1.0 + 4.0 * intensity, "bleed": 2.0 + 6.0 * intensity, "noise": 0.08 + 0.2 * intensity, "bands": 1.0}}))?; applied.push("vhs"); }
                 "vertigo" => {
                     let m = a.get("depth_clip_id").and_then(|v| v.as_str()).ok_or("preset=vertigo needs depth_clip_id (the depth map clip)")?.to_string();
                     let dur = ss.project.find_clip(&cid).unwrap().duration;
                     let start = num(&a, "start_time", 0.0, 0.0, dur)?; let end = num(&a, "end_time", dur, start, dur)?;
                     crate::commands::dispatch(ss, "add_vertigo_zoom", &json!({"clip_id": cid, "depth_clip_id": m, "intensity": intensity, "start_time": start, "end_time": end}))?; applied.push("vertigo_zoom (depth_parallax)"); }
                 "echo" => {
-                    let count = (3.0 + intensity * 7.0).round(); let spacing = 0.02 + intensity * 0.03; let decay = 0.55 + intensity * 0.3;
-                    crate::commands::dispatch(ss, "set_echo", &json!({"clip_id": cid, "count": count, "spacing": spacing, "decay": decay, "mode": "composite"}))?; applied.push("set_echo"); }
+                    // Space trails in whole project frames. Normalized weights keep
+                    // full-frame footage visible behind the leading exposure.
+                    let count = if intensity == 0. { 0. } else { (2. + intensity * 6.).round() };
+                    let spacing = (ss.project.fps * 0.045).round().max(1.) / ss.project.fps.max(1.);
+                    let decay = 0.78 * intensity.sqrt();
+                    crate::commands::dispatch(ss, "set_echo", &json!({"clip_id": cid, "count": count, "spacing": spacing, "decay": decay, "mode": "trail"}))?; applied.push("set_echo"); }
                 look => {
                     // V8.5 look library: one vfx_graph per look (see vfx_look_library.rs), full-strength mix ramped
                     // in/out over start_time..end_time exactly like add_vfx_graph's own window -- intensity scales
                     // each node's own params (grade amounts, particle rates, ...) rather than the top-level mix, so
                     // the look's internal balance (e.g. a bloom relative to a grade) doesn't shift as intensity moves.
-                    let graph = crate::vfx_look_library::graph_for(look, intensity).map_err(|e| format!("apply_vfx_preset: {e}"))?;
+                    let graph = crate::vfx_look_library::preset_graph(look, intensity).map_err(|e| format!("apply_vfx_preset: {e}"))?;
                     let dur = ss.project.find_clip(&cid).unwrap().duration;
                     let start = num(&a, "start_time", 0.0, 0.0, dur)?; let end = num(&a, "end_time", dur, start, dur)?;
                     let mut vfx_args = json!({"clip_id": cid, "graph": graph, "mix": 1.0, "start_time": start, "end_time": end});
+                    if start > 0. && end > start {
+                        vfx_args["graph_time"] = json!({"base":0., "keys":[
+                            {"t":start,"v":0.,"ease":"linear"},
+                            {"t":end,"v":end-start,"ease":"linear"}
+                        ]});
+                    }
                     // 8.5.4: a look that pulses on its own internal period (glitch_surge's punch-and-recover) needs
                     // its outer mix fade-in capped by that period -- the generic 15%-of-window default can outlast
                     // the pulse's own attack+hold on a short clip, so mix is still ramping up (muting the effect)
@@ -246,7 +248,11 @@ pub fn commands() -> Vec<Command> { vec![
                         vfx_args["fade"] = json!(default_fade.max(floor));
                     }
                     crate::commands::dispatch(ss, "add_vfx_graph", &vfx_args)?;
-                    applied.push("vfx_graph"); }
+                    match look {
+                        "dreamy" => applied.extend(["glow","halation","chromatic_aberration","vignette"]),
+                        "glitch" => applied.extend(["pixel_sort","glitch_blocks","chromatic_aberration","vhs"]),
+                        _ => applied.push("vfx_graph"),
+                    } }
             }
             Ok(json!({"clip_id": cid, "preset": preset, "intensity": intensity, "sub_effects": applied})) } },
 ] }
