@@ -1,0 +1,1683 @@
+{
+  "kimo": {
+    "created_with": {
+      "commit": "71df48109ed5-dirty",
+      "version": "26.12.1"
+    },
+    "last_saved_with": {
+      "commit": "71df48109ed5-dirty",
+      "version": "26.12.1"
+    },
+    "schema_version": 2
+  },
+  "grade_scopes": {
+    "graphs": {},
+    "clip_bindings": {},
+    "groups": [],
+    "timeline": []
+  },
+  "editorial": {
+    "captions": {},
+    "multicams": {}
+  },
+  "lights": {},
+  "materials": {},
+  "occluders": {},
+  "ocio_view_delivery": null,
+  "color_pipeline": {
+    "linear_resample": false,
+    "mastering": null,
+    "enabled": false,
+    "working_gamut": 3,
+    "input_gamut": 0,
+    "input_transfer": 1,
+    "output_gamut": 0,
+    "output_transfer": 1,
+    "reference_white": 100.0,
+    "tone_map": false,
+    "gamut_compress": false
+  },
+  "render_quality": "current",
+  "auto_motion_blur": 180.0,
+  "camera": {},
+  "name": "Ten Effects",
+  "width": 512,
+  "height": 288,
+  "fps": 24.0,
+  "assets": {
+    "asset1": {
+      "id": "asset1",
+      "path": "Shots/Ridge.mp4",
+      "width": 512,
+      "height": 288,
+      "duration": 2.0,
+      "fps": 24.0
+    },
+    "asset2": {
+      "id": "asset2",
+      "path": "Shots/Studio.mp4",
+      "width": 512,
+      "height": 288,
+      "duration": 2.0,
+      "fps": 24.0
+    },
+    "asset3": {
+      "id": "asset3",
+      "path": "Shots/Traffic.mp4",
+      "width": 512,
+      "height": 288,
+      "duration": 2.0,
+      "fps": 24.0
+    },
+    "asset4": {
+      "id": "asset4",
+      "path": "Shots/Amber.mp4",
+      "width": 512,
+      "height": 288,
+      "duration": 2.0,
+      "fps": 24.0
+    },
+    "asset5": {
+      "id": "asset5",
+      "path": "Shots/Trail.mp4",
+      "width": 512,
+      "height": 288,
+      "duration": 2.0,
+      "fps": 24.0
+    }
+  },
+  "tracks": [
+    {
+      "id": "track6",
+      "clips": [
+        {
+          "id": "clip9",
+          "source": {
+            "type": "media",
+            "asset": "asset5"
+          },
+          "start": 0.0,
+          "duration": 2.0,
+          "in_point": 0.0,
+          "speed": 1.0,
+          "speed_curve": null,
+          "props": {
+            "opacity": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "reveal": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "rotation": {
+              "base": 0.0,
+              "keys": [],
+              "expr": []
+            },
+            "scale": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "x": {
+              "base": 0.0,
+              "keys": [],
+              "expr": []
+            },
+            "y": {
+              "base": 0.0,
+              "keys": [],
+              "expr": []
+            }
+          },
+          "effects": [
+            {
+              "id": "fx10",
+              "kind": "vfx_graph",
+              "params": {
+                "graph_time": {
+                  "base": 0.0,
+                  "keys": [
+                    {
+                      "t": 0.28,
+                      "v": 0.0,
+                      "ease": "linear",
+                      "bez": null
+                    },
+                    {
+                      "t": 0.9,
+                      "v": 1.0,
+                      "ease": "linear",
+                      "bez": null
+                    }
+                  ],
+                  "expr": []
+                },
+                "mix": {
+                  "base": 0.0,
+                  "keys": [
+                    {
+                      "t": 0.0,
+                      "v": 0.0,
+                      "ease": "hold",
+                      "bez": null
+                    },
+                    {
+                      "t": 0.28,
+                      "v": 1.0,
+                      "ease": "hold",
+                      "bez": null
+                    },
+                    {
+                      "t": 2.0,
+                      "v": 0.0,
+                      "ease": "hold",
+                      "bez": null
+                    }
+                  ],
+                  "expr": []
+                }
+              },
+              "strings": {
+                "graph": "{\"nodes\":[{\"id\":\"punch\",\"inputs\":{\"source\":\"__frame__\"},\"params\":{\"edge\":\"mirror\",\"pivot_x\":0.495,\"pivot_y\":0.49,\"scale_x\":{\"base\":1.0,\"keys\":[{\"ease\":\"in_cubic\",\"t\":0.0,\"v\":1.0},{\"ease\":\"out_cubic\",\"t\":0.21,\"v\":1.1872},{\"ease\":\"in_out\",\"t\":0.53,\"v\":1.8307},{\"ease\":\"out\",\"t\":0.8,\"v\":1.77064},{\"ease\":\"linear\",\"t\":1.0,\"v\":1.78}]},\"scale_y\":{\"base\":1.0,\"keys\":[{\"ease\":\"in_cubic\",\"t\":0.0,\"v\":1.0},{\"ease\":\"out_cubic\",\"t\":0.21,\"v\":1.1872},{\"ease\":\"in_out\",\"t\":0.53,\"v\":1.8307},{\"ease\":\"out\",\"t\":0.8,\"v\":1.77064},{\"ease\":\"linear\",\"t\":1.0,\"v\":1.78}]}},\"type\":\"affine\"},{\"id\":\"shutter\",\"inputs\":{\"source\":\"punch\"},\"params\":{\"curve\":\"triangle\",\"duration\":0.023,\"samples\":5},\"type\":\"exposure\"}],\"output\":\"shutter\"}"
+              }
+            }
+          ],
+          "grade_graph": null,
+          "blend": "normal",
+          "mask": null,
+          "time_mode": {
+            "mode": "normal"
+          },
+          "corners": null,
+          "audio": {
+            "effects": [],
+            "pan": 0.0,
+            "duck_gain": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "mute": false,
+            "volume": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "fade_in": 0.0,
+            "fade_out": 0.0,
+            "pitch": 0.0,
+            "highpass": 0.0,
+            "lowpass": 0.0,
+            "denoise": 0.0,
+            "compress": false,
+            "echo": 0.0,
+            "reverse": false
+          },
+          "motion_blur": 0.0,
+          "echo": null,
+          "motion_path": null,
+          "posterize_fps": 0.0,
+          "text_fx": null,
+          "transition_in": null,
+          "name": "Snap Zoom"
+        },
+        {
+          "id": "clip12",
+          "source": {
+            "type": "media",
+            "asset": "asset3"
+          },
+          "start": 2.0,
+          "duration": 2.0,
+          "in_point": 0.0,
+          "speed": 1.0,
+          "speed_curve": null,
+          "props": {
+            "opacity": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "reveal": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "rotation": {
+              "base": 0.0,
+              "keys": [],
+              "expr": []
+            },
+            "scale": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "x": {
+              "base": 0.0,
+              "keys": [],
+              "expr": []
+            },
+            "y": {
+              "base": 0.0,
+              "keys": [],
+              "expr": []
+            }
+          },
+          "effects": [
+            {
+              "id": "fx13",
+              "kind": "vfx_graph",
+              "params": {
+                "graph_time": {
+                  "base": 0.0,
+                  "keys": [
+                    {
+                      "t": 0.28,
+                      "v": 0.0,
+                      "ease": "linear",
+                      "bez": null
+                    },
+                    {
+                      "t": 1.22,
+                      "v": 1.0,
+                      "ease": "linear",
+                      "bez": null
+                    }
+                  ],
+                  "expr": []
+                },
+                "mix": {
+                  "base": 0.0,
+                  "keys": [
+                    {
+                      "t": 0.0,
+                      "v": 0.0,
+                      "ease": "hold",
+                      "bez": null
+                    },
+                    {
+                      "t": 0.28,
+                      "v": 1.0,
+                      "ease": "hold",
+                      "bez": null
+                    },
+                    {
+                      "t": 1.22,
+                      "v": 0.0,
+                      "ease": "hold",
+                      "bez": null
+                    }
+                  ],
+                  "expr": []
+                }
+              },
+              "strings": {
+                "graph": "{\"nodes\":[{\"id\":\"recoil\",\"inputs\":{\"source\":\"__frame__\"},\"params\":{\"edge\":\"mirror\",\"rotation\":{\"base\":0.0,\"keys\":[{\"ease\":\"out_cubic\",\"t\":0.0,\"v\":0.0},{\"ease\":\"out_cubic\",\"t\":0.09,\"v\":-2.25},{\"ease\":\"in_out\",\"t\":0.23,\"v\":1.16},{\"ease\":\"in_out\",\"t\":0.39,\"v\":-0.55},{\"ease\":\"in_out\",\"t\":0.59,\"v\":0.28},{\"ease\":\"in_out\",\"t\":0.79,\"v\":-0.06},{\"ease\":\"in_out\",\"t\":1.0,\"v\":0.0}]},\"scale_x\":{\"base\":1.0,\"keys\":[{\"ease\":\"out_cubic\",\"t\":0.0,\"v\":1.0},{\"ease\":\"out_cubic\",\"t\":0.09,\"v\":1.158},{\"ease\":\"in_out\",\"t\":0.23,\"v\":1.077},{\"ease\":\"in_out\",\"t\":0.39,\"v\":1.092},{\"ease\":\"in_out\",\"t\":0.59,\"v\":1.032},{\"ease\":\"in_out\",\"t\":0.79,\"v\":1.013},{\"ease\":\"in_out\",\"t\":1.0,\"v\":1.0}]},\"scale_y\":{\"base\":1.0,\"keys\":[{\"ease\":\"out_cubic\",\"t\":0.0,\"v\":1.0},{\"ease\":\"out_cubic\",\"t\":0.09,\"v\":1.158},{\"ease\":\"in_out\",\"t\":0.23,\"v\":1.077},{\"ease\":\"in_out\",\"t\":0.39,\"v\":1.092},{\"ease\":\"in_out\",\"t\":0.59,\"v\":1.032},{\"ease\":\"in_out\",\"t\":0.79,\"v\":1.013},{\"ease\":\"in_out\",\"t\":1.0,\"v\":1.0}]},\"x\":{\"base\":0.0,\"keys\":[{\"ease\":\"out_cubic\",\"t\":0.0,\"v\":0.0},{\"ease\":\"out_cubic\",\"t\":0.09,\"v\":-9.333333333333334},{\"ease\":\"in_out\",\"t\":0.23,\"v\":5.6},{\"ease\":\"in_out\",\"t\":0.39,\"v\":-4.0},{\"ease\":\"in_out\",\"t\":0.59,\"v\":1.8666666666666667},{\"ease\":\"in_out\",\"t\":0.79,\"v\":-0.5333333333333333},{\"ease\":\"in_out\",\"t\":1.0,\"v\":0.0}]},\"y\":{\"base\":0.0,\"keys\":[{\"ease\":\"out_cubic\",\"t\":0.0,\"v\":0.0},{\"ease\":\"out_cubic\",\"t\":0.09,\"v\":4.533333333333333},{\"ease\":\"in_out\",\"t\":0.23,\"v\":-3.466666666666667},{\"ease\":\"in_out\",\"t\":0.39,\"v\":1.0666666666666669},{\"ease\":\"in_out\",\"t\":0.59,\"v\":-0.5333333333333333},{\"ease\":\"in_out\",\"t\":0.79,\"v\":0.26666666666666666},{\"ease\":\"in_out\",\"t\":1.0,\"v\":0.0}]}},\"type\":\"affine\"},{\"id\":\"shutter\",\"inputs\":{\"source\":\"recoil\"},\"params\":{\"curve\":\"gaussian\",\"duration\":0.016,\"samples\":5},\"type\":\"exposure\"}],\"output\":\"shutter\"}"
+              }
+            }
+          ],
+          "grade_graph": null,
+          "blend": "normal",
+          "mask": null,
+          "time_mode": {
+            "mode": "normal"
+          },
+          "corners": null,
+          "audio": {
+            "effects": [],
+            "pan": 0.0,
+            "duck_gain": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "mute": false,
+            "volume": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "fade_in": 0.0,
+            "fade_out": 0.0,
+            "pitch": 0.0,
+            "highpass": 0.0,
+            "lowpass": 0.0,
+            "denoise": 0.0,
+            "compress": false,
+            "echo": 0.0,
+            "reverse": false
+          },
+          "motion_blur": 0.0,
+          "echo": null,
+          "motion_path": null,
+          "posterize_fps": 0.0,
+          "text_fx": null,
+          "transition_in": null,
+          "name": "Impact Hit"
+        },
+        {
+          "id": "clip15",
+          "source": {
+            "type": "media",
+            "asset": "asset2"
+          },
+          "start": 4.0,
+          "duration": 2.0,
+          "in_point": 0.0,
+          "speed": 1.0,
+          "speed_curve": null,
+          "props": {
+            "opacity": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "reveal": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "rotation": {
+              "base": 0.0,
+              "keys": [],
+              "expr": []
+            },
+            "scale": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "x": {
+              "base": 0.0,
+              "keys": [],
+              "expr": []
+            },
+            "y": {
+              "base": 0.0,
+              "keys": [],
+              "expr": []
+            }
+          },
+          "effects": [
+            {
+              "id": "fx16",
+              "kind": "vfx_graph",
+              "params": {
+                "graph_time": {
+                  "base": 0.0,
+                  "keys": [
+                    {
+                      "t": 0.0,
+                      "v": 0.0,
+                      "ease": "linear",
+                      "bez": null
+                    },
+                    {
+                      "t": 1.45,
+                      "v": 1.0,
+                      "ease": "linear",
+                      "bez": null
+                    }
+                  ],
+                  "expr": []
+                },
+                "mix": {
+                  "base": 0.0,
+                  "keys": [
+                    {
+                      "t": 0.0,
+                      "v": 1.0,
+                      "ease": "hold",
+                      "bez": null
+                    },
+                    {
+                      "t": 1.45,
+                      "v": 0.0,
+                      "ease": "hold",
+                      "bez": null
+                    }
+                  ],
+                  "expr": []
+                }
+              },
+              "strings": {
+                "graph": "{\"nodes\":[{\"id\":\"breathing\",\"inputs\":{\"source\":\"__frame__\"},\"params\":{\"edge\":\"mirror\",\"scale_x\":{\"base\":1.058,\"keys\":[{\"ease\":\"in_out\",\"t\":0.0,\"v\":1.058},{\"ease\":\"out\",\"t\":0.71,\"v\":1.0},{\"ease\":\"in_out\",\"t\":0.81,\"v\":1.004},{\"ease\":\"linear\",\"t\":1.0,\"v\":1.0}]},\"scale_y\":{\"base\":1.058,\"keys\":[{\"ease\":\"in_out\",\"t\":0.0,\"v\":1.058},{\"ease\":\"out\",\"t\":0.71,\"v\":1.0},{\"ease\":\"in_out\",\"t\":0.81,\"v\":1.004},{\"ease\":\"linear\",\"t\":1.0,\"v\":1.0}]}},\"type\":\"affine\"},{\"id\":\"highlight_spread\",\"inputs\":{\"source\":\"breathing\"},\"params\":{\"intensity\":{\"base\":1.25,\"keys\":[{\"ease\":\"linear\",\"t\":0.0,\"v\":1.25},{\"ease\":\"in_out\",\"t\":0.12,\"v\":1.25},{\"ease\":\"in_out\",\"t\":0.7,\"v\":0.0},{\"ease\":\"in_out\",\"t\":0.81,\"v\":0.10625},{\"ease\":\"linear\",\"t\":1.0,\"v\":0.0}]},\"knee\":0.18,\"levels\":5,\"scatter\":0.78,\"threshold\":0.32},\"type\":\"bloom\"},{\"id\":\"focus\",\"inputs\":{\"source\":\"highlight_spread\"},\"params\":{\"effect_kind\":\"blur\",\"radius\":{\"base\":43.0,\"keys\":[{\"ease\":\"linear\",\"t\":0.0,\"v\":43.0},{\"ease\":\"in_out\",\"t\":0.12,\"v\":43.0},{\"ease\":\"in_out\",\"t\":0.7,\"v\":0.0},{\"ease\":\"in_out\",\"t\":0.81,\"v\":3.655},{\"ease\":\"linear\",\"t\":1.0,\"v\":0.0}]}},\"type\":\"effect\"}],\"output\":\"focus\"}"
+              }
+            }
+          ],
+          "grade_graph": null,
+          "blend": "normal",
+          "mask": null,
+          "time_mode": {
+            "mode": "normal"
+          },
+          "corners": null,
+          "audio": {
+            "effects": [],
+            "pan": 0.0,
+            "duck_gain": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "mute": false,
+            "volume": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "fade_in": 0.0,
+            "fade_out": 0.0,
+            "pitch": 0.0,
+            "highpass": 0.0,
+            "lowpass": 0.0,
+            "denoise": 0.0,
+            "compress": false,
+            "echo": 0.0,
+            "reverse": false
+          },
+          "motion_blur": 0.0,
+          "echo": null,
+          "motion_path": null,
+          "posterize_fps": 0.0,
+          "text_fx": null,
+          "transition_in": null,
+          "name": "Focus Pull"
+        },
+        {
+          "id": "clip18",
+          "source": {
+            "type": "media",
+            "asset": "asset1"
+          },
+          "start": 6.0,
+          "duration": 2.0,
+          "in_point": 0.0,
+          "speed": 1.0,
+          "speed_curve": null,
+          "props": {
+            "opacity": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "reveal": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "rotation": {
+              "base": 0.0,
+              "keys": [],
+              "expr": []
+            },
+            "scale": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "x": {
+              "base": 0.0,
+              "keys": [],
+              "expr": []
+            },
+            "y": {
+              "base": 0.0,
+              "keys": [],
+              "expr": []
+            }
+          },
+          "effects": [
+            {
+              "id": "fx19",
+              "kind": "vfx_graph",
+              "params": {
+                "graph_time": {
+                  "base": 0.0,
+                  "keys": [
+                    {
+                      "t": 0.28,
+                      "v": 0.0,
+                      "ease": "linear",
+                      "bez": null
+                    },
+                    {
+                      "t": 2.0,
+                      "v": 1.0,
+                      "ease": "linear",
+                      "bez": null
+                    }
+                  ],
+                  "expr": []
+                },
+                "mix": {
+                  "base": 0.0,
+                  "keys": [
+                    {
+                      "t": 0.0,
+                      "v": 0.0,
+                      "ease": "hold",
+                      "bez": null
+                    },
+                    {
+                      "t": 0.28,
+                      "v": 1.0,
+                      "ease": "hold",
+                      "bez": null
+                    },
+                    {
+                      "t": 2.0,
+                      "v": 0.0,
+                      "ease": "hold",
+                      "bez": null
+                    }
+                  ],
+                  "expr": []
+                }
+              },
+              "strings": {
+                "graph": "{\"nodes\":[{\"id\":\"dim\",\"inputs\":{\"source\":\"__frame__\"},\"params\":{\"exposure\":-0.92,\"mix\":{\"base\":0.0,\"keys\":[{\"ease\":\"out_cubic\",\"t\":0.0,\"v\":0.0},{\"ease\":\"in_out\",\"t\":0.19,\"v\":0.988},{\"ease\":\"linear\",\"t\":0.32,\"v\":0.95}]},\"saturation\":0.66},\"type\":\"grade\"},{\"id\":\"detail\",\"inputs\":{\"source\":\"__frame__\"},\"params\":{\"edge\":\"mirror\",\"pivot_x\":{\"base\":0.5,\"keys\":[{\"ease\":\"in_out\",\"t\":0.0,\"v\":0.5},{\"ease\":\"linear\",\"t\":1.0,\"v\":0.5}]},\"pivot_y\":{\"base\":0.68,\"keys\":[{\"ease\":\"in_out\",\"t\":0.0,\"v\":0.68},{\"ease\":\"linear\",\"t\":1.0,\"v\":0.68}]},\"scale_x\":2.4,\"scale_y\":2.4},\"type\":\"affine\"},{\"id\":\"border\",\"inputs\":{},\"params\":{\"color\":[1.0,1.0,1.0],\"cx\":{\"base\":0.5,\"keys\":[{\"ease\":\"in_out\",\"t\":0.0,\"v\":0.5},{\"ease\":\"linear\",\"t\":1.0,\"v\":0.5}]},\"cy\":{\"base\":0.68,\"keys\":[{\"ease\":\"in_out\",\"t\":0.0,\"v\":0.68},{\"ease\":\"linear\",\"t\":1.0,\"v\":0.68}]},\"feather\":0.002,\"radius\":{\"base\":0.0,\"keys\":[{\"ease\":\"out_cubic\",\"t\":0.0,\"v\":0.0},{\"ease\":\"in_out\",\"t\":0.19,\"v\":0.25584},{\"ease\":\"linear\",\"t\":0.32,\"v\":0.246}]},\"shape\":\"circle\"},\"type\":\"shape\"},{\"id\":\"inside\",\"inputs\":{},\"params\":{\"color\":[1.0,1.0,1.0],\"cx\":{\"base\":0.5,\"keys\":[{\"ease\":\"in_out\",\"t\":0.0,\"v\":0.5},{\"ease\":\"linear\",\"t\":1.0,\"v\":0.5}]},\"cy\":{\"base\":0.68,\"keys\":[{\"ease\":\"in_out\",\"t\":0.0,\"v\":0.68},{\"ease\":\"linear\",\"t\":1.0,\"v\":0.68}]},\"feather\":0.002,\"radius\":{\"base\":0.0,\"keys\":[{\"ease\":\"out_cubic\",\"t\":0.0,\"v\":0.0},{\"ease\":\"in_out\",\"t\":0.19,\"v\":0.2496},{\"ease\":\"linear\",\"t\":0.32,\"v\":0.24}]},\"shape\":\"circle\"},\"type\":\"shape\"},{\"id\":\"glass\",\"inputs\":{\"mask\":\"inside\",\"source\":\"detail\"},\"params\":{\"channel\":\"alpha\"},\"type\":\"mask_apply\"},{\"id\":\"rim\",\"inputs\":{\"a\":\"dim\",\"b\":\"border\"},\"params\":{\"mode\":\"normal\",\"opacity\":{\"base\":0.0,\"keys\":[{\"ease\":\"out_cubic\",\"t\":0.0,\"v\":0.0},{\"ease\":\"in_out\",\"t\":0.19,\"v\":0.9152},{\"ease\":\"linear\",\"t\":0.32,\"v\":0.88}]}},\"type\":\"blend\"},{\"id\":\"result\",\"inputs\":{\"a\":\"rim\",\"b\":\"glass\"},\"params\":{\"mode\":\"normal\",\"opacity\":{\"base\":0.0,\"keys\":[{\"ease\":\"out_cubic\",\"t\":0.0,\"v\":0.0},{\"ease\":\"in_out\",\"t\":0.19,\"v\":1.04},{\"ease\":\"linear\",\"t\":0.32,\"v\":1.0}]}},\"type\":\"blend\"}],\"output\":\"result\"}"
+              }
+            }
+          ],
+          "grade_graph": null,
+          "blend": "normal",
+          "mask": null,
+          "time_mode": {
+            "mode": "normal"
+          },
+          "corners": null,
+          "audio": {
+            "effects": [],
+            "pan": 0.0,
+            "duck_gain": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "mute": false,
+            "volume": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "fade_in": 0.0,
+            "fade_out": 0.0,
+            "pitch": 0.0,
+            "highpass": 0.0,
+            "lowpass": 0.0,
+            "denoise": 0.0,
+            "compress": false,
+            "echo": 0.0,
+            "reverse": false
+          },
+          "motion_blur": 0.0,
+          "echo": null,
+          "motion_path": null,
+          "posterize_fps": 0.0,
+          "text_fx": null,
+          "transition_in": null,
+          "name": "Detail Loupe"
+        },
+        {
+          "id": "clip21",
+          "source": {
+            "type": "media",
+            "asset": "asset2"
+          },
+          "start": 8.0,
+          "duration": 2.0,
+          "in_point": 0.0,
+          "speed": 1.0,
+          "speed_curve": null,
+          "props": {
+            "opacity": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "reveal": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "rotation": {
+              "base": 0.0,
+              "keys": [],
+              "expr": []
+            },
+            "scale": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "x": {
+              "base": 0.0,
+              "keys": [],
+              "expr": []
+            },
+            "y": {
+              "base": 0.0,
+              "keys": [],
+              "expr": []
+            }
+          },
+          "effects": [
+            {
+              "id": "fx22",
+              "kind": "vfx_graph",
+              "params": {
+                "graph_time": {
+                  "base": 0.0,
+                  "keys": [
+                    {
+                      "t": 0.0,
+                      "v": 0.0,
+                      "ease": "linear",
+                      "bez": null
+                    },
+                    {
+                      "t": 2.0,
+                      "v": 1.0,
+                      "ease": "linear",
+                      "bez": null
+                    }
+                  ],
+                  "expr": []
+                },
+                "mix": {
+                  "base": 0.0,
+                  "keys": [
+                    {
+                      "t": 0.0,
+                      "v": 1.0,
+                      "ease": "hold",
+                      "bez": null
+                    },
+                    {
+                      "t": 2.0,
+                      "v": 0.0,
+                      "ease": "hold",
+                      "bez": null
+                    }
+                  ],
+                  "expr": []
+                }
+              },
+              "strings": {
+                "graph": "{\"nodes\":[{\"id\":\"region\",\"inputs\":{},\"params\":{\"cx\":{\"base\":0.524,\"keys\":[{\"ease\":\"in_out\",\"t\":0.0,\"v\":0.524},{\"ease\":\"linear\",\"t\":1.0,\"v\":0.524}]},\"cy\":{\"base\":0.412,\"keys\":[{\"ease\":\"in_out\",\"t\":0.0,\"v\":0.412},{\"ease\":\"linear\",\"t\":1.0,\"v\":0.412}]},\"feather\":0.006,\"h\":0.646,\"shape\":\"rect\",\"w\":0.254},\"type\":\"shape\"},{\"id\":\"prefilter\",\"inputs\":{\"source\":\"__frame__\"},\"params\":{\"effect_kind\":\"blur\",\"radius\":18.0},\"type\":\"effect\"},{\"id\":\"blocks\",\"inputs\":{\"source\":\"prefilter\"},\"params\":{\"effect_kind\":\"pixelate\",\"size\":15.0},\"type\":\"effect\"},{\"id\":\"patch\",\"inputs\":{\"mask\":\"region\",\"source\":\"blocks\"},\"params\":{\"channel\":\"alpha\"},\"type\":\"mask_apply\"},{\"id\":\"result\",\"inputs\":{\"a\":\"__frame__\",\"b\":\"patch\"},\"params\":{\"mode\":\"normal\",\"opacity\":1.0},\"type\":\"blend\"}],\"output\":\"result\"}"
+              }
+            }
+          ],
+          "grade_graph": null,
+          "blend": "normal",
+          "mask": null,
+          "time_mode": {
+            "mode": "normal"
+          },
+          "corners": null,
+          "audio": {
+            "effects": [],
+            "pan": 0.0,
+            "duck_gain": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "mute": false,
+            "volume": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "fade_in": 0.0,
+            "fade_out": 0.0,
+            "pitch": 0.0,
+            "highpass": 0.0,
+            "lowpass": 0.0,
+            "denoise": 0.0,
+            "compress": false,
+            "echo": 0.0,
+            "reverse": false
+          },
+          "motion_blur": 0.0,
+          "echo": null,
+          "motion_path": null,
+          "posterize_fps": 0.0,
+          "text_fx": null,
+          "transition_in": null,
+          "name": "Privacy Mosaic"
+        },
+        {
+          "id": "clip24",
+          "source": {
+            "type": "media",
+            "asset": "asset3"
+          },
+          "start": 10.0,
+          "duration": 2.0,
+          "in_point": 0.0,
+          "speed": 1.0,
+          "speed_curve": null,
+          "props": {
+            "opacity": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "reveal": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "rotation": {
+              "base": 0.0,
+              "keys": [],
+              "expr": []
+            },
+            "scale": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "x": {
+              "base": 0.0,
+              "keys": [],
+              "expr": []
+            },
+            "y": {
+              "base": 0.0,
+              "keys": [],
+              "expr": []
+            }
+          },
+          "effects": [
+            {
+              "id": "fx25",
+              "kind": "vfx_graph",
+              "params": {
+                "graph_time": {
+                  "base": 0.0,
+                  "keys": [
+                    {
+                      "t": 0.45,
+                      "v": 0.0,
+                      "ease": "linear",
+                      "bez": null
+                    },
+                    {
+                      "t": 2.0,
+                      "v": 1.0,
+                      "ease": "linear",
+                      "bez": null
+                    }
+                  ],
+                  "expr": []
+                },
+                "mix": {
+                  "base": 0.0,
+                  "keys": [
+                    {
+                      "t": 0.45,
+                      "v": 0.0,
+                      "ease": "in_out",
+                      "bez": null
+                    },
+                    {
+                      "t": 0.72,
+                      "v": 1.0,
+                      "ease": "linear",
+                      "bez": null
+                    },
+                    {
+                      "t": 1.73,
+                      "v": 1.0,
+                      "ease": "in_out",
+                      "bez": null
+                    },
+                    {
+                      "t": 2.0,
+                      "v": 0.0,
+                      "ease": "linear",
+                      "bez": null
+                    }
+                  ],
+                  "expr": []
+                }
+              },
+              "strings": {
+                "graph": "{\"nodes\":[{\"id\":\"key\",\"inputs\":{\"source\":\"__frame__\"},\"params\":{\"blur\":0.6666666666666666,\"feather\":14.0,\"hue\":1.0,\"sat_min\":0.14,\"sat_soft\":0.1,\"width\":24.0},\"type\":\"qualifier\"},{\"id\":\"silver\",\"inputs\":{\"source\":\"__frame__\"},\"params\":{\"contrast\":1.06,\"exposure\":-0.24,\"lift\":[0.011,0.012,0.016],\"saturation\":0.0},\"type\":\"grade\"},{\"id\":\"accent\",\"inputs\":{\"source\":\"__frame__\"},\"params\":{\"exposure\":0.08,\"saturation\":1.16},\"type\":\"grade\"},{\"id\":\"isolate\",\"inputs\":{\"a\":\"silver\",\"b\":\"accent\",\"map\":\"key\"},\"params\":{\"channel\":\"red\",\"invert\":1.0,\"progress\":0.5,\"softness\":1.0},\"type\":\"mix\"}],\"output\":\"isolate\"}"
+              }
+            }
+          ],
+          "grade_graph": null,
+          "blend": "normal",
+          "mask": null,
+          "time_mode": {
+            "mode": "normal"
+          },
+          "corners": null,
+          "audio": {
+            "effects": [],
+            "pan": 0.0,
+            "duck_gain": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "mute": false,
+            "volume": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "fade_in": 0.0,
+            "fade_out": 0.0,
+            "pitch": 0.0,
+            "highpass": 0.0,
+            "lowpass": 0.0,
+            "denoise": 0.0,
+            "compress": false,
+            "echo": 0.0,
+            "reverse": false
+          },
+          "motion_blur": 0.0,
+          "echo": null,
+          "motion_path": null,
+          "posterize_fps": 0.0,
+          "text_fx": null,
+          "transition_in": null,
+          "name": "Selective Color"
+        },
+        {
+          "id": "clip27",
+          "source": {
+            "type": "media",
+            "asset": "asset5"
+          },
+          "start": 12.0,
+          "duration": 2.0,
+          "in_point": 0.0,
+          "speed": 1.0,
+          "speed_curve": null,
+          "props": {
+            "opacity": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "reveal": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "rotation": {
+              "base": 0.0,
+              "keys": [],
+              "expr": []
+            },
+            "scale": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "x": {
+              "base": 0.0,
+              "keys": [],
+              "expr": []
+            },
+            "y": {
+              "base": 0.0,
+              "keys": [],
+              "expr": []
+            }
+          },
+          "effects": [
+            {
+              "id": "fx28",
+              "kind": "vfx_graph",
+              "params": {
+                "graph_time": {
+                  "base": 0.0,
+                  "keys": [
+                    {
+                      "t": 0.45,
+                      "v": 0.0,
+                      "ease": "linear",
+                      "bez": null
+                    },
+                    {
+                      "t": 2.0,
+                      "v": 1.55,
+                      "ease": "linear",
+                      "bez": null
+                    }
+                  ],
+                  "expr": []
+                },
+                "mix": {
+                  "base": 0.0,
+                  "keys": [
+                    {
+                      "t": 0.45,
+                      "v": 0.0,
+                      "ease": "in_out",
+                      "bez": null
+                    },
+                    {
+                      "t": 0.72,
+                      "v": 1.0,
+                      "ease": "linear",
+                      "bez": null
+                    },
+                    {
+                      "t": 1.73,
+                      "v": 1.0,
+                      "ease": "in_out",
+                      "bez": null
+                    },
+                    {
+                      "t": 2.0,
+                      "v": 0.0,
+                      "ease": "linear",
+                      "bez": null
+                    }
+                  ],
+                  "expr": []
+                }
+              },
+              "strings": {
+                "graph": "{\"nodes\":[{\"id\":\"negative\",\"inputs\":{\"source\":\"__frame__\"},\"params\":{\"contrast\":1.08,\"exposure\":-0.29,\"gain_rgb\":[1.04,0.985,0.89],\"gamma\":[1.06,1.025,0.985],\"lift\":[0.012,0.017,0.023],\"pivot\":0.105,\"saturation\":0.86},\"type\":\"grade\"},{\"id\":\"halation\",\"inputs\":{\"source\":\"negative\"},\"params\":{\"amount\":0.31,\"b\":0.07,\"effect_kind\":\"halation\",\"g\":0.24,\"r\":1.0,\"radius\":4.8,\"threshold\":0.7},\"type\":\"effect\"},{\"id\":\"diffusion\",\"inputs\":{\"source\":\"halation\"},\"params\":{\"intensity\":0.13,\"knee\":0.2,\"scatter\":0.77,\"threshold\":0.42,\"tint\":[1.0,0.91,0.74]},\"type\":\"bloom\"},{\"id\":\"stock\",\"inputs\":{\"source\":\"diffusion\"},\"params\":{\"amount\":0.034,\"effect_kind\":\"grain\"},\"type\":\"effect\"}],\"output\":\"stock\"}"
+              }
+            }
+          ],
+          "grade_graph": null,
+          "blend": "normal",
+          "mask": null,
+          "time_mode": {
+            "mode": "normal"
+          },
+          "corners": null,
+          "audio": {
+            "effects": [],
+            "pan": 0.0,
+            "duck_gain": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "mute": false,
+            "volume": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "fade_in": 0.0,
+            "fade_out": 0.0,
+            "pitch": 0.0,
+            "highpass": 0.0,
+            "lowpass": 0.0,
+            "denoise": 0.0,
+            "compress": false,
+            "echo": 0.0,
+            "reverse": false
+          },
+          "motion_blur": 0.0,
+          "echo": null,
+          "motion_path": null,
+          "posterize_fps": 0.0,
+          "text_fx": null,
+          "transition_in": null,
+          "name": "Film Print"
+        },
+        {
+          "id": "clip30",
+          "source": {
+            "type": "media",
+            "asset": "asset4"
+          },
+          "start": 14.0,
+          "duration": 2.0,
+          "in_point": 0.0,
+          "speed": 1.0,
+          "speed_curve": null,
+          "props": {
+            "opacity": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "reveal": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "rotation": {
+              "base": 0.0,
+              "keys": [],
+              "expr": []
+            },
+            "scale": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "x": {
+              "base": 0.0,
+              "keys": [],
+              "expr": []
+            },
+            "y": {
+              "base": 0.0,
+              "keys": [],
+              "expr": []
+            }
+          },
+          "effects": [
+            {
+              "id": "fx31",
+              "kind": "vfx_graph",
+              "params": {
+                "graph_time": {
+                  "base": 0.0,
+                  "keys": [
+                    {
+                      "t": 0.28,
+                      "v": 0.0,
+                      "ease": "linear",
+                      "bez": null
+                    },
+                    {
+                      "t": 1.63,
+                      "v": 1.0,
+                      "ease": "linear",
+                      "bez": null
+                    }
+                  ],
+                  "expr": []
+                },
+                "mix": {
+                  "base": 0.0,
+                  "keys": [
+                    {
+                      "t": 0.0,
+                      "v": 0.0,
+                      "ease": "hold",
+                      "bez": null
+                    },
+                    {
+                      "t": 0.28,
+                      "v": 1.0,
+                      "ease": "hold",
+                      "bez": null
+                    },
+                    {
+                      "t": 2.0,
+                      "v": 0.0,
+                      "ease": "hold",
+                      "bez": null
+                    }
+                  ],
+                  "expr": []
+                }
+              },
+              "strings": {
+                "graph": "{\"nodes\":[{\"id\":\"reflection_mask\",\"inputs\":{\"source\":\"__frame__\"},\"params\":{\"blur\":0.8,\"luma_min\":0.14,\"luma_soft\":0.12},\"type\":\"qualifier\"},{\"id\":\"softbox\",\"inputs\":{\"source\":\"__frame__\"},\"params\":{\"angle\":21.0,\"color_b\":0.74,\"color_g\":0.92,\"color_r\":1.0,\"edge_intensity\":0.45,\"effect_kind\":\"light_sweep\",\"intensity\":0.38,\"position\":{\"base\":0.0,\"keys\":[{\"ease\":\"in_out\",\"t\":0.0,\"v\":0.0},{\"ease\":\"linear\",\"t\":1.0,\"v\":1.0}]},\"width\":0.23},\"type\":\"effect\"},{\"id\":\"catchlight\",\"inputs\":{\"source\":\"softbox\"},\"params\":{\"angle\":21.0,\"color_b\":0.74,\"color_g\":0.92,\"color_r\":1.0,\"edge_intensity\":0.45,\"effect_kind\":\"light_sweep\",\"intensity\":0.48,\"position\":{\"base\":0.0,\"keys\":[{\"ease\":\"in_out\",\"t\":0.0,\"v\":0.0},{\"ease\":\"linear\",\"t\":1.0,\"v\":1.0}]},\"width\":0.046},\"type\":\"effect\"},{\"id\":\"reflection\",\"inputs\":{\"a\":\"__frame__\",\"b\":\"catchlight\",\"map\":\"reflection_mask\"},\"params\":{\"channel\":\"red\",\"invert\":1.0,\"progress\":0.5,\"softness\":1.0},\"type\":\"mix\"},{\"id\":\"scatter\",\"inputs\":{\"source\":\"reflection\"},\"params\":{\"intensity\":{\"base\":0.0,\"keys\":[{\"ease\":\"in_out\",\"t\":0.0,\"v\":0.0},{\"ease\":\"in_out\",\"t\":0.52,\"v\":0.46},{\"ease\":\"linear\",\"t\":1.0,\"v\":0.0}]},\"scatter\":0.82,\"threshold\":0.69},\"type\":\"bloom\"}],\"output\":\"scatter\"}"
+              }
+            }
+          ],
+          "grade_graph": null,
+          "blend": "normal",
+          "mask": null,
+          "time_mode": {
+            "mode": "normal"
+          },
+          "corners": null,
+          "audio": {
+            "effects": [],
+            "pan": 0.0,
+            "duck_gain": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "mute": false,
+            "volume": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "fade_in": 0.0,
+            "fade_out": 0.0,
+            "pitch": 0.0,
+            "highpass": 0.0,
+            "lowpass": 0.0,
+            "denoise": 0.0,
+            "compress": false,
+            "echo": 0.0,
+            "reverse": false
+          },
+          "motion_blur": 0.0,
+          "echo": null,
+          "motion_path": null,
+          "posterize_fps": 0.0,
+          "text_fx": null,
+          "transition_in": null,
+          "name": "Product Glint"
+        },
+        {
+          "id": "clip33",
+          "source": {
+            "type": "media",
+            "asset": "asset2"
+          },
+          "start": 16.0,
+          "duration": 2.0,
+          "in_point": 0.0,
+          "speed": 1.0,
+          "speed_curve": null,
+          "props": {
+            "opacity": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "reveal": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "rotation": {
+              "base": 0.0,
+              "keys": [],
+              "expr": []
+            },
+            "scale": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "x": {
+              "base": 0.0,
+              "keys": [],
+              "expr": []
+            },
+            "y": {
+              "base": 0.0,
+              "keys": [],
+              "expr": []
+            }
+          },
+          "effects": [],
+          "grade_graph": null,
+          "blend": "normal",
+          "mask": null,
+          "time_mode": {
+            "mode": "normal"
+          },
+          "corners": null,
+          "audio": {
+            "effects": [],
+            "pan": 0.0,
+            "duck_gain": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "mute": false,
+            "volume": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "fade_in": 0.0,
+            "fade_out": 0.0,
+            "pitch": 0.0,
+            "highpass": 0.0,
+            "lowpass": 0.0,
+            "denoise": 0.0,
+            "compress": false,
+            "echo": 0.0,
+            "reverse": false
+          },
+          "motion_blur": 0.0,
+          "echo": null,
+          "motion_path": null,
+          "posterize_fps": 0.0,
+          "text_fx": null,
+          "transition_in": null
+        },
+        {
+          "id": "clip37",
+          "source": {
+            "type": "media",
+            "asset": "asset3"
+          },
+          "start": 18.0,
+          "duration": 2.0,
+          "in_point": 0.0,
+          "speed": 1.0,
+          "speed_curve": null,
+          "props": {
+            "opacity": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "reveal": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "rotation": {
+              "base": 0.0,
+              "keys": [],
+              "expr": []
+            },
+            "scale": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "x": {
+              "base": 0.0,
+              "keys": [],
+              "expr": []
+            },
+            "y": {
+              "base": 0.0,
+              "keys": [],
+              "expr": []
+            }
+          },
+          "effects": [],
+          "grade_graph": null,
+          "blend": "normal",
+          "mask": null,
+          "time_mode": {
+            "mode": "normal"
+          },
+          "corners": null,
+          "audio": {
+            "effects": [],
+            "pan": 0.0,
+            "duck_gain": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "mute": false,
+            "volume": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "fade_in": 0.0,
+            "fade_out": 0.0,
+            "pitch": 0.0,
+            "highpass": 0.0,
+            "lowpass": 0.0,
+            "denoise": 0.0,
+            "compress": false,
+            "echo": 0.0,
+            "reverse": false
+          },
+          "motion_blur": 0.0,
+          "echo": null,
+          "motion_path": null,
+          "posterize_fps": 0.0,
+          "text_fx": null,
+          "transition_in": null
+        }
+      ],
+      "locked": false,
+      "muted": false,
+      "solo": false,
+      "name": ""
+    },
+    {
+      "id": "track7",
+      "clips": [
+        {
+          "id": "clip34",
+          "source": {
+            "type": "media",
+            "asset": "asset3"
+          },
+          "start": 16.0,
+          "duration": 2.0,
+          "in_point": 0.0,
+          "speed": 1.0,
+          "speed_curve": null,
+          "props": {
+            "opacity": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "reveal": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "rotation": {
+              "base": 0.0,
+              "keys": [],
+              "expr": []
+            },
+            "scale": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "x": {
+              "base": 0.0,
+              "keys": [],
+              "expr": []
+            },
+            "y": {
+              "base": 0.0,
+              "keys": [],
+              "expr": []
+            }
+          },
+          "effects": [
+            {
+              "id": "fx35",
+              "kind": "vfx_graph",
+              "params": {
+                "graph_time": {
+                  "base": 0.0,
+                  "keys": [
+                    {
+                      "t": 0.0,
+                      "v": 0.0,
+                      "ease": "linear",
+                      "bez": null
+                    },
+                    {
+                      "t": 1.7,
+                      "v": 1.0,
+                      "ease": "linear",
+                      "bez": null
+                    }
+                  ],
+                  "expr": []
+                },
+                "mix": {
+                  "base": 0.0,
+                  "keys": [
+                    {
+                      "t": 0.0,
+                      "v": 1.0,
+                      "ease": "hold",
+                      "bez": null
+                    },
+                    {
+                      "t": 1.7,
+                      "v": 0.0,
+                      "ease": "hold",
+                      "bez": null
+                    }
+                  ],
+                  "expr": []
+                }
+              },
+              "strings": {
+                "graph": "{\"nodes\":[{\"id\":\"clear\",\"inputs\":{},\"params\":{\"color\":[0.0,0.0,0.0,0.0]},\"type\":\"solid\"},{\"id\":\"matte\",\"inputs\":{\"source\":\"__frame__\"},\"params\":{\"effect_kind\":\"blur\",\"radius\":9.0},\"type\":\"effect\"},{\"id\":\"lights_first\",\"inputs\":{\"a\":\"clear\",\"b\":\"__frame__\",\"map\":\"matte\"},\"params\":{\"invert\":1.0,\"progress\":{\"base\":0.0,\"keys\":[{\"ease\":\"in_out\",\"t\":0.0,\"v\":0.0},{\"ease\":\"linear\",\"t\":1.0,\"v\":1.0}]},\"softness\":0.18},\"type\":\"mix\"},{\"id\":\"bloom\",\"inputs\":{\"source\":\"lights_first\"},\"params\":{\"intensity\":{\"base\":0.0,\"keys\":[{\"ease\":\"out\",\"t\":0.0,\"v\":0.0},{\"ease\":\"in_out\",\"t\":0.36,\"v\":1.32},{\"ease\":\"linear\",\"t\":1.0,\"v\":0.0}]},\"levels\":6,\"scatter\":0.82,\"threshold\":0.33},\"type\":\"bloom\"}],\"output\":\"bloom\"}"
+              }
+            }
+          ],
+          "grade_graph": null,
+          "blend": "normal",
+          "mask": null,
+          "time_mode": {
+            "mode": "normal"
+          },
+          "corners": null,
+          "audio": {
+            "effects": [],
+            "pan": 0.0,
+            "duck_gain": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "mute": false,
+            "volume": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "fade_in": 0.0,
+            "fade_out": 0.0,
+            "pitch": 0.0,
+            "highpass": 0.0,
+            "lowpass": 0.0,
+            "denoise": 0.0,
+            "compress": false,
+            "echo": 0.0,
+            "reverse": false
+          },
+          "motion_blur": 0.0,
+          "echo": null,
+          "motion_path": null,
+          "posterize_fps": 0.0,
+          "text_fx": null,
+          "transition_in": null,
+          "name": "Luma Reveal"
+        },
+        {
+          "id": "clip38",
+          "source": {
+            "type": "media",
+            "asset": "asset1"
+          },
+          "start": 18.0,
+          "duration": 2.0,
+          "in_point": 0.0,
+          "speed": 1.0,
+          "speed_curve": null,
+          "props": {
+            "opacity": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "reveal": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "rotation": {
+              "base": 0.0,
+              "keys": [],
+              "expr": []
+            },
+            "scale": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "x": {
+              "base": 0.0,
+              "keys": [],
+              "expr": []
+            },
+            "y": {
+              "base": 0.0,
+              "keys": [],
+              "expr": []
+            }
+          },
+          "effects": [
+            {
+              "id": "fx39",
+              "kind": "vfx_graph",
+              "params": {
+                "graph_time": {
+                  "base": 0.0,
+                  "keys": [
+                    {
+                      "t": 0.0,
+                      "v": 0.0,
+                      "ease": "linear",
+                      "bez": null
+                    },
+                    {
+                      "t": 1.7,
+                      "v": 1.0,
+                      "ease": "linear",
+                      "bez": null
+                    }
+                  ],
+                  "expr": []
+                },
+                "mix": {
+                  "base": 0.0,
+                  "keys": [
+                    {
+                      "t": 0.0,
+                      "v": 1.0,
+                      "ease": "hold",
+                      "bez": null
+                    },
+                    {
+                      "t": 1.7,
+                      "v": 0.0,
+                      "ease": "hold",
+                      "bez": null
+                    }
+                  ],
+                  "expr": []
+                }
+              },
+              "strings": {
+                "graph": "{\"nodes\":[{\"id\":\"direction\",\"inputs\":{},\"params\":{\"angle_deg\":-18.0},\"type\":\"gradient\"},{\"id\":\"fibres\",\"inputs\":{},\"params\":{\"contrast\":1.6,\"kind\":\"clouds\",\"octaves\":5,\"phase\":0.1,\"roughness\":0.68,\"scale\":3.5,\"seed\":33.0,\"warp\":0.19},\"type\":\"field\"},{\"id\":\"paper\",\"inputs\":{\"a\":\"direction\",\"b\":\"fibres\"},\"params\":{\"progress\":0.34},\"type\":\"mix\"},{\"id\":\"clear\",\"inputs\":{},\"params\":{\"color\":[0.0,0.0,0.0,0.0]},\"type\":\"solid\"},{\"id\":\"underprint\",\"inputs\":{\"source\":\"__frame__\"},\"params\":{\"gain\":0.3,\"lift\":[0.66,0.54,0.39],\"saturation\":0.0},\"type\":\"grade\"},{\"id\":\"edge\",\"inputs\":{\"a\":\"clear\",\"b\":\"underprint\",\"map\":\"paper\"},\"params\":{\"progress\":{\"base\":0.0,\"keys\":[{\"ease\":\"linear\",\"t\":0.0,\"v\":0.0},{\"ease\":\"linear\",\"t\":0.5,\"v\":0.521},{\"ease\":\"linear\",\"t\":1.0,\"v\":1.0}]},\"softness\":0.022},\"type\":\"mix\"},{\"id\":\"ink\",\"inputs\":{\"a\":\"edge\",\"b\":\"__frame__\",\"map\":\"paper\"},\"params\":{\"progress\":{\"base\":0.0,\"keys\":[{\"ease\":\"linear\",\"t\":0.0,\"v\":0.0},{\"ease\":\"linear\",\"t\":0.5,\"v\":0.5},{\"ease\":\"linear\",\"t\":1.0,\"v\":1.0}]},\"softness\":0.012},\"type\":\"mix\"}],\"output\":\"ink\"}"
+              }
+            }
+          ],
+          "grade_graph": null,
+          "blend": "normal",
+          "mask": null,
+          "time_mode": {
+            "mode": "normal"
+          },
+          "corners": null,
+          "audio": {
+            "effects": [],
+            "pan": 0.0,
+            "duck_gain": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "mute": false,
+            "volume": {
+              "base": 1.0,
+              "keys": [],
+              "expr": []
+            },
+            "fade_in": 0.0,
+            "fade_out": 0.0,
+            "pitch": 0.0,
+            "highpass": 0.0,
+            "lowpass": 0.0,
+            "denoise": 0.0,
+            "compress": false,
+            "echo": 0.0,
+            "reverse": false
+          },
+          "motion_blur": 0.0,
+          "echo": null,
+          "motion_path": null,
+          "posterize_fps": 0.0,
+          "text_fx": null,
+          "transition_in": null,
+          "name": "Ink Reveal"
+        }
+      ],
+      "locked": false,
+      "muted": false,
+      "solo": false,
+      "name": ""
+    }
+  ],
+  "markers": [
+    {
+      "id": "marker8",
+      "time": 0.0,
+      "duration": 0.0,
+      "name": "Snap Zoom",
+      "color": "blue"
+    },
+    {
+      "id": "marker11",
+      "time": 2.0,
+      "duration": 0.0,
+      "name": "Impact Hit",
+      "color": "blue"
+    },
+    {
+      "id": "marker14",
+      "time": 4.0,
+      "duration": 0.0,
+      "name": "Focus Pull",
+      "color": "blue"
+    },
+    {
+      "id": "marker17",
+      "time": 6.0,
+      "duration": 0.0,
+      "name": "Detail Loupe",
+      "color": "blue"
+    },
+    {
+      "id": "marker20",
+      "time": 8.0,
+      "duration": 0.0,
+      "name": "Privacy Mosaic",
+      "color": "blue"
+    },
+    {
+      "id": "marker23",
+      "time": 10.0,
+      "duration": 0.0,
+      "name": "Selective Color",
+      "color": "blue"
+    },
+    {
+      "id": "marker26",
+      "time": 12.0,
+      "duration": 0.0,
+      "name": "Film Print",
+      "color": "blue"
+    },
+    {
+      "id": "marker29",
+      "time": 14.0,
+      "duration": 0.0,
+      "name": "Product Glint",
+      "color": "blue"
+    },
+    {
+      "id": "marker32",
+      "time": 16.0,
+      "duration": 0.0,
+      "name": "Luma Reveal",
+      "color": "blue"
+    },
+    {
+      "id": "marker36",
+      "time": 18.0,
+      "duration": 0.0,
+      "name": "Ink Reveal",
+      "color": "blue"
+    }
+  ]
+}
