@@ -29,7 +29,22 @@ path (also `KIMO_FONTS=<dir>`, `./fonts`, `~/kimo/fonts`, `/usr/share/fonts`).
 
 - Nothing to link: the default build has no OCIO, no C/C++ runtime deps. `kimo-mcp` speaks MCP over stdio.
 - **`ffmpeg` and `ffprobe` on PATH** (required at runtime): all media decode/encode, audio, mattes, export
-  shell out to them. They are NOT bundled. Install with e.g. `apt install ffmpeg`.
+  shell out to them. The engine archive does not bundle them. Use a build that supports
+  `-fps_mode` and includes the `libx264` encoder for H.264 export. For a quick check, run
+  these from the same environment that will launch Kimo:
+
+  ```sh
+  ffprobe -version
+  ffmpeg -hide_banner -loglevel error -f lavfi -i 'color=s=32x32:r=24' \
+    -frames:v 1 -fps_mode passthrough -c:v libx264 -f null -
+  ```
+
+  The second command writes no file and exits successfully without output when the test passes.
+  On Ubuntu 22.04, the stock `apt install ffmpeg` gives FFmpeg 4.4, which lacks `-fps_mode`:
+  import can succeed even though preview and MP4 export fail. Install a newer
+  [FFmpeg build](https://ffmpeg.org/download.html) with matching `ffprobe`, put both ahead of
+  the old binaries on the `PATH` used to launch Kimo, rerun the check and restart Kimo.
+  The Ubuntu 22.04 build baseline for the Kimo binary is separate from this runtime check.
 - Optional: `whisper` on PATH, only for the transcription command.
 - Fonts: bundled OFL Google Fonts (downloaded at release time from github.com/google/fonts). If a font is
   missing, Kimo falls back to Montserrat, then `/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf`.

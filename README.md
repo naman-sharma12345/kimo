@@ -151,6 +151,8 @@ Every step streams into the chat, every change lands on the timeline as it happe
 
 kimo needs FFmpeg; it uses the copy already on your computer, or offers to download it on first start.
 
+**Linux first export:** Ubuntu 22.04’s stock FFmpeg 4.4 can import a clip but fail preview and export with `Unrecognized option 'fps_mode'`. If you use system FFmpeg, [check the FFmpeg tools before editing](docs/RELEASE_BINARIES.md#what-a-fresh-box-needs).
+
 <details>
 <summary><b>📦 Release files and checksums</b></summary>
 
