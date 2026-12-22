@@ -113,6 +113,25 @@ fn apply_fix(ss: &mut Session, f: &Value) { let fx = &f["fix"]; call(ss, fx["too
     assert_eq!(r["whisper"]["binary"]["present"], true, "{r}"); assert_eq!(r["whisper"]["model"]["present"], true, "{r}");
     assert!(r["whisper"]["model"]["path"].as_str().unwrap().ends_with("ggml-small-q5_1.bin"), "{r}"); assert_eq!(r["whisper"]["ready"], true);
     assert!(r["fonts"]["presets"].as_array().unwrap().iter().all(|x| x["found"] == true), "{r}"); assert_eq!(r["fonts"]["ready"], true);
-    assert_eq!(r["ok"], true, "{r}"); assert!(r["fixes"].as_array().unwrap().is_empty(), "{r}");
+    // Some distributions ship an FFmpeg with libx264 but without -fps_mode (used by media decoding).
+    let passthrough = std::process::Command::new("ffmpeg").args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=s=32x32:r=24", "-frames:v", "1", "-fps_mode", "passthrough", "-f", "null", "-"])
+        .status().unwrap().success();
+    assert_eq!(r["ffmpeg"]["fps_mode_passthrough"], passthrough, "{r}");
+    assert_eq!(r["ok"], passthrough, "{r}");
+    assert_eq!(r["fixes"].as_array().unwrap().is_empty(), passthrough, "{r}");
+
+    // Simulate FFmpeg 4.4: version and encoder probes work, but decoding with -fps_mode fails.
+    let legacy = d.join("legacy");
+    std::fs::create_dir_all(&legacy).unwrap();
+    let script = legacy.join("ffmpeg");
+    std::fs::write(&script, "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = -fps_mode ]; then echo 'Unrecognized option fps_mode' >&2; exit 1; fi\ndone\nexec /usr/bin/ffmpeg \"$@\"\n").unwrap();
+    { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap(); }
+    std::env::set_var("PATH", format!("{}:/usr/bin:/bin", legacy.display()));
+    let r = call(&mut ss, "check_environment", json!({}));
+    assert_eq!(r["ffmpeg"]["libx264"], true, "{r}");
+    assert_eq!(r["ffmpeg"]["ffprobe"], true, "{r}");
+    assert_eq!(r["ffmpeg"]["fps_mode_passthrough"], false, "{r}");
+    assert_eq!(r["ok"], false, "{r}");
+    assert!(r["fixes"].as_array().unwrap().iter().any(|x| x.as_str().unwrap_or("").contains("-fps_mode")), "{r}");
     for k in ["KIMO_FONTS", "KIMO_MODELS"] { std::env::remove_var(k); } if let Some(p) = old_path { std::env::set_var("PATH", p); }
 }

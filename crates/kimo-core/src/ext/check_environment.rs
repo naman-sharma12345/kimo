@@ -12,6 +12,7 @@ const FIX_WHISPER: &str = "bash tools/whisper/fetch.sh   # in the kimo repo: bui
 const FIX_WHISPER_WIN: &str = r"Windows: download whisper-bin-x64.zip from https://github.com/ggml-org/whisper.cpp/releases and put whisper-cli.exe (with its DLLs) in %USERPROFILE%\.cache\kimo_models\bin, and ggml-small-q5_1.bin from https://huggingface.co/ggerganov/whisper.cpp in %USERPROFILE%\.cache\kimo_models; or set KIMO_WHISPER_BIN and KIMO_WHISPER_MODEL. The kimo app picks both up by itself.";
 const FIX_FONTS: &str = "bash fonts/fetch.sh && export KIMO_FONTS=\"$PWD/fonts\"   # in the kimo repo; put KIMO_FONTS in the MCP server's env too";
 const FIX_FFMPEG: &str = "sudo apt-get install -y ffmpeg   # macOS: brew install ffmpeg (needs an ffmpeg built with libx264)";
+const FIX_FFMPEG_PASSTHROUGH: &str = "Install a newer FFmpeg build with -fps_mode support (FFmpeg 7.1 was tested), with libx264 and ffprobe on PATH. Ubuntu 22.04 stock FFmpeg 4.4 is too old; see docs/RELEASE_BINARIES.md for the first-export check.";
 const FIX_FALLBACK: &str = "sudo apt-get install -y fonts-dejavu-core   # the fallback font kimo draws with when a font is missing";
 
 fn models_dir() -> PathBuf { std::env::var_os("KIMO_MODELS").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).unwrap_or_default()).join(".cache").join("kimo_models")) }
@@ -31,7 +32,11 @@ fn ffmpeg() -> Value {
     let info = crate::buildinfo::info(); let f = info["backends"]["ffmpeg"].clone(); let avail = f["available"] == true;
     let x264 = avail && capture(std::process::Command::new("ffmpeg").args(["-hide_banner", "-encoders"]).stdin(std::process::Stdio::null()), 1 << 20, std::time::Duration::from_secs(10))
         .map(|o| String::from_utf8_lossy(&o).contains("libx264")).unwrap_or(false);
-    json!({"available": avail, "version": f["version"].as_str().unwrap_or(""), "libx264": x264, "ffprobe": info["backends"]["ffprobe"]["available"] == true})
+    // The pipe decoder uses -fps_mode passthrough. Probe the actual option, not the version string:
+    // FFmpeg 4.4 can report libx264 but reject that flag during preview/export. The null muxer writes no file.
+    let passthrough = avail && capture(std::process::Command::new("ffmpeg").args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=s=32x32:r=24", "-frames:v", "1", "-fps_mode", "passthrough", "-f", "null", "-"])
+        .stdin(std::process::Stdio::null()), 1024, std::time::Duration::from_secs(10)).is_ok();
+    json!({"available": avail, "version": f["version"].as_str().unwrap_or(""), "libx264": x264, "ffprobe": info["backends"]["ffprobe"]["available"] == true, "fps_mode_passthrough": passthrough})
 }
 fn fonts() -> Value {
     let presets: Vec<Value> = PRESET_FONTS.iter().map(|f| { let (file, sub) = crate::text::resolve_font_info(f); if sub { json!({"font": f, "found": false, "would_draw_with": file}) } else { json!({"font": f, "found": true, "path": file}) } }).collect();
@@ -45,6 +50,7 @@ fn check(_ss: &mut Session, _a: &Value) -> Result<Value, String> {
     let (w, f, ff) = (whisper(), fonts(), ffmpeg());
     let mut fixes: Vec<&str> = vec![];
     if ff["available"] != true || ff["libx264"] != true || ff["ffprobe"] != true { fixes.push(FIX_FFMPEG); }
+    if ff["available"] == true && ff["fps_mode_passthrough"] != true { fixes.push(FIX_FFMPEG_PASSTHROUGH); }
     if w["ready"] != true { fixes.push(if cfg!(windows) { FIX_WHISPER_WIN } else { FIX_WHISPER }); }
     if f["ready"] != true { fixes.push(FIX_FONTS); }
     if f["fallback"]["present"] != true && f["ready"] != true { fixes.push(FIX_FALLBACK); }
