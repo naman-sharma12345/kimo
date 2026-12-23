@@ -95,6 +95,7 @@ pub struct RenderCtx { pub work_linear: bool }
 pub fn render(e: &ShardBurst, f: &mut Frame, t: f64, cam: &Camera, fps: f64, total: f64) { render_ctx(&RenderCtx::default(), e, f, t, cam, fps, total) }
 
 pub fn render_ctx(ctx: &RenderCtx, e: &ShardBurst, f: &mut Frame, t: f64, cam: &Camera, fps: f64, total: f64) {
+    let current = crate::quality::v10();
     let (w, hh) = (f.w, f.h); let cv = CamView::new(w, hh, cam); let fl = cv.focal(); let k = w.min(hh) as f64 / 720.0;
     let nsub = if e.shutter_deg <= 0.0 { 1usize } else if e.blur_samples > 0 { (e.blur_samples as usize).clamp(1, 64) } else if e.plane.as_ref().map(|p| p.texture.is_some()).unwrap_or(false) { 8usize } else { 4usize }; let shutter = (e.shutter_deg.clamp(0.0, 720.0) / 360.0) / fps.max(1.0); let mut accc = vec![0f32; w * hh * 3]; let mut acca = vec![0f32; w * hh]; let rf = e.refract > 0.0 && e.material.transmissive(); let mut dacc = vec![0f32; if rf { w * hh * 2 } else { 0 }]; let mut dsum = vec![0f32; if rf { w * hh * 2 } else { 0 }];
     let lg = { let l = e.light; let m = (l[0] * l[0] + l[1] * l[1] + l[2] * l[2]).sqrt().max(1e-9); [l[0] / m, l[1] / m, l[2] / m] };
@@ -147,7 +148,7 @@ pub fn render_ctx(ctx: &RenderCtx, e: &ShardBurst, f: &mut Frame, t: f64, cam: &
             let refl = [lg[0] - 2.0 * ndl * nrm[0], lg[1] - 2.0 * ndl * nrm[1], lg[2] - 2.0 * ndl * nrm[2]]; let spec = refl[2].max(0.0).powi(18) + 0.35 * (-refl[2]).max(0.0).powi(18);
             // Legacy shadows the focal length with flatness (`fl`), producing NaN at flatness=0.
             // Preserve its output for old projects; opt-in materials use the true focal depth.
-            let focal_depth = if e.material == Material::Legacy { fl } else { cv.focal() };
+            let focal_depth = if !current && e.material == Material::Legacy { fl } else { cv.focal() };
             let dim = 1.0 / (1.0 + coc * 0.12) * (-e.falloff * ((zv - focal_depth).max(0.0) / focal_depth)).exp(); let fres = 0.04 + 0.96 * (1.0 - nrm[2].abs()).powi(5); let al = life_fade * born * dim;
             { let (fp, bp) = (shard[0].0, shard[1].0); for v in 0..nv { let w2 = (v + 1) % nv; let (ex, ey) = (loc[w2].0 - loc[v].0, loc[w2].1 - loc[v].1); let l = (ex * ex + ey * ey).sqrt().max(1e-9); let nl = [ey / l, -ex / l, 0.0];
                 let nw = [rm[0][0] * nl[0] + rm[0][1] * nl[1], rm[1][0] * nl[0] + rm[1][1] * nl[1], rm[2][0] * nl[0] + rm[2][1] * nl[1]]; let nd = nw[0] * lg[0] + nw[1] * lg[1] + nw[2] * lg[2]; let rf = [lg[0] - 2.0 * nd * nw[0], lg[1] - 2.0 * nd * nw[1], lg[2] - 2.0 * nd * nw[2]];
@@ -169,7 +170,14 @@ pub fn render_ctx(ctx: &RenderCtx, e: &ShardBurst, f: &mut Frame, t: f64, cam: &
             // orientation sign for signed distance
             let mut area = 0.0; for v in 0..pr.n { let (a, b) = (pr.pts[v], pr.pts[(v + 1) % pr.n]); area += a.0 * b.1 - b.0 * a.1; } let sg = if area >= 0.0 { 1.0 } else { -1.0 }; if area.abs() < 0.5 { continue; }
             let (cxm, cym) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5); let gl = e.glass.clamp(0.0, 1.0); let sw = ((pr.blur * 0.9 + 0.7).max(0.7)) * (1.0 + 1.4 * gl); let size_px = (x1 - x0).max(y1 - y0).max(1.0);
-            for y in ya..=yb { for x in xa..=xb { let (px, py) = (x as f64 + 0.5, y as f64 + 0.5); let d; let mut dmin = f64::MAX; let mut ins = false; for v in 0..pr.n { let (a, b) = (pr.pts[v], pr.pts[(v + 1) % pr.n]); let (ex, ey) = (b.0 - a.0, b.1 - a.1); let l2 = (ex * ex + ey * ey).max(1e-9); let tt = (((px - a.0) * ex + (py - a.1) * ey) / l2).clamp(0.0, 1.0); let dd = ((px - a.0 - tt * ex).hypot(py - a.1 - tt * ey)); if dd < dmin { dmin = dd; } if (a.1 > py) != (b.1 > py) && px < (b.0 - a.0) * (py - a.1) / (b.1 - a.1) + a.0 { ins = !ins; } } let _ = sg; d = if ins { dmin } else { -dmin };
+            for y in ya..=yb { for x in xa..=xb { let (px, py) = (x as f64 + 0.5, y as f64 + 0.5); let d; let mut bevel_light = 0.0; let mut dmin = f64::MAX; let mut ins = false; for v in 0..pr.n { let (a, b) = (pr.pts[v], pr.pts[(v + 1) % pr.n]); let (ex, ey) = (b.0 - a.0, b.1 - a.1); let l2 = (ex * ex + ey * ey).max(1e-9); let tt = (((px - a.0) * ex + (py - a.1) * ey) / l2).clamp(0.0, 1.0); let dd = ((px - a.0 - tt * ex).hypot(py - a.1 - tt * ey)); if dd < dmin {
+                    dmin = dd;
+                    if current {
+                        // Bright and dark bevels follow the closest polygon edge.
+                        let facing = ((ey * lg[0] - ex * lg[1]) / l2.sqrt()).abs();
+                        bevel_light = facing.powi(4);
+                    }
+                } if (a.1 > py) != (b.1 > py) && px < (b.0 - a.0) * (py - a.1) / (b.1 - a.1) + a.0 { ins = !ins; } } let _ = sg; d = if ins { dmin } else { -dmin };
                 let cov = sstep((d + pr.flat * 0.75 + sw) / (2.0 * sw)) * occ.as_ref().map(|m| 1.0 - m[y * w + x] as f64).unwrap_or(1.0); if cov <= 0.002 { continue; }
                 let inner = d.max(0.0); let rimw = (1.1 * k + pr.blur * 0.5) * (1.0 + 1.8 * gl); let rim = (-inner / rimw).exp(); let (rr, rg, rb) = if e.dispersion > 0.0 { let o = (e.dispersion.min(3.0) * 0.4 * (1.0 + pr.blur * 0.04)).min(1.6 * k); ((-(inner + o).max(0.0) / rimw).exp(), rim, (-(inner - o).max(0.0) / rimw).exp()) } else { (rim, rim, rim) };
                 let grad = 0.55 + 0.45 * (((px - cxm) / size_px + (py - cym) / size_px) * 0.9 + 0.5 + pr.u * 0.3).clamp(0.0, 1.0);
@@ -182,6 +190,25 @@ pub fn render_ctx(ctx: &RenderCtx, e: &ShardBurst, f: &mut Frame, t: f64, cam: &
                 let rw = |c: f64, t: f64| c * (1.0 - 0.6 * gl) + c * t * 0.6 * gl; let glint = gl * pr.spec * pr.spec * 1.2 * rim + gl * envl * 0.55; let cr = ((base[0] * (0.35 + 0.45 * grad) + sp) * (1.0 - rim) + rw(rr, base[0]) + glint) * br; let cg = ((base[1] * (0.35 + 0.45 * grad) + sp) * (1.0 - rim) + rw(rg, base[1]) + glint) * br; let cb = ((base[2] * (0.35 + 0.45 * grad) + sp) * (1.0 - rim) + rw(rb, base[2]) + glint) * br;
                 let a = (a + gl * envl * 0.3 * cov * pr.alpha).min(0.95);
                 let (rgb, a) = shard_look::shade(e.material, [cr,cg,cb], a, base, br, pr.n3, lg, pr.spec, rim, pr.u, cov*pr.alpha);
+                let (rgb,a) = if current && e.plane.is_none() {
+                    let bevel = (-inner/(0.48 + k*0.8 + pr.blur*0.35)).exp();
+                    let grazing = (1.0-pr.nz.clamp(0.0,1.0)).powi(3);
+                    let facet = (pr.n3[1]*0.65 + pr.n3[0]*0.35 + (grad-0.7)*0.7).abs();
+                    let strip = (-((facet-0.42)/0.065).powi(2)).exp();
+                    let (fill, sheen, opacity) = match e.material {
+                        Material::Glass | Material::Legacy => (
+                            0.58+0.29*grad+0.35*grazing, 0.68*strip+0.5*grazing, 0.59+0.4*strip+0.38*grazing),
+                        Material::Metal => (0.8+0.22*grad, 0.65*strip, 1.0),
+                        Material::Concrete => (0.88+0.14*grad, 0.0, 1.0),
+                    };
+                    let rim = bevel*(0.07+1.15*bevel_light);
+                    let spec = if e.material == Material::Concrete { rim*0.18 } else { sheen+rim };
+                    let color = std::array::from_fn(|j| rgb[j]*fill + br*base[j]*spec);
+                    let opacity = if e.material.transmissive() {
+                        (a*opacity + (rim*0.48+sheen*0.26)*cov*pr.alpha).clamp(0.0,0.99)
+                    } else { a };
+                    (color,opacity)
+                } else { (rgb,a) };
                 let (cr,cg,cb) = (rgb[0],rgb[1],rgb[2]);
                 let (cr, cg, cb, a) = match (&pr.tex, &tex) { (Some(m), Some(t)) => { let (u, v) = (m[0] * px + m[1] * py + m[2], m[3] * px + m[4] * py + m[5]); let s = t.sample(u, v); let mo = e.plane.as_ref().map(|p| p.opaque).unwrap_or(1.0).clamp(0.0, 1.0);
                         let sh = (0.62 + 0.38 * grad) * if pr.face == 1 { 0.7 } else { 1.0 }; let sh = sh * (1.0 - pr.flat) + pr.flat; let hl = (sp * 0.35 + rim * 0.22) * (1.0 - pr.flat); let br = br * (1.0 - pr.flat) + pr.flat;

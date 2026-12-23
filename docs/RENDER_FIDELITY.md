@@ -33,6 +33,16 @@ Current quality changes these parts of the render.
 - The canvas stores premultiplied RGBA. Effects, graph buffers and output files use straight RGBA. Nested compositions convert at the boundary. Rust callers of `render_frame_opts(..., true)` receive a premultiplied canvas.
 - Retimed frame mixes and optical flow weight colors by coverage, including the fallback where forward and backward flow disagree.
 
+## Timeline transitions and preset motion
+
+With current quality, `whip_left`, `whip_right`, `spin`, `zoom` and `zoom_blur` move both pictures through the cut. Try 0.35 seconds for a whip and 0.6 seconds for a spin. Use `intensity` to reduce travel and blur together. The camera sees the whole composite beneath the cut. Place graphics that should stay still on a track above it.
+
+For a slower reveal, try `page_peel` or `card_wipe` over 0.75 seconds. Set `angle` to change the peel direction and `count` to change the number of cards. A fixed `seed` repeats the same fracture pattern, burn origin or glitch handoff. Legacy projects keep the earlier transition renderer.
+
+`apply_vfx_preset` saves an editable graph for the atmospheric, tape, dream and glitch looks. Its clock starts at the requested clip-local `start_time`. Saved graphs keep their original nodes. To use a new look on an existing shot, remove the old effect and apply the preset again. For direct control, connect a graph node of type `atmosphere` to a `source` input. Set `kind` to `embers`, `snow`, `sparkle`, `aurora`, `sun`, `chrome`, `haze` or `tape`. Animate `amount` from 0 to 1. Use `graph_time` for speed ramps or a freeze.
+
+The `vertigo` preset uses a depth clip to hold a focal plane during a dolly. The `echo` preset uses the whole clip and sets `set_echo` to `trail` mode. This mode normalizes the available exposures by their decay weights so the first frames stay bright and opaque footage shows the trail.
+
 ## VFX graph
 
 Use `vfx_graph_describe` for the catalog. Pass the graph object to `add_vfx_graph` for a windowed effect. For a constant mix from the first frame, pass `fade: 0` as in the example. This also supports hard cuts within a time window.

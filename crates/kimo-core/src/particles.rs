@@ -1,5 +1,6 @@
 //! Deterministic particle emitter: closed-form birth schedule + per-particle integration (forces, turbulence, attractor, floor bounce),
 //! life curves (size, color, alpha), trails, sprite shapes. Stateless per frame, so scrubbing and parallel render are exact.
+pub(crate) mod optics;
 use crate::effects::Frame;
 use serde::{Deserialize, Serialize};
 
@@ -10,6 +11,8 @@ pub struct Emitter {
     #[serde(default = "d_shape")] pub shape: String,            // point | line | circle | rect | ring
     #[serde(default = "d_half")] pub x: f64, #[serde(default = "d_half")] pub y: f64,          // emitter center, normalized 0..1
     #[serde(default)] pub width: f64, #[serde(default)] pub height: f64,                       // emitter size, normalized to frame
+    /// Limit births to the first N seconds. Absent for continuous effects.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub emit_duration: Option<f64>,
     #[serde(default = "d_rate")] pub rate: f64, #[serde(default = "d_life")] pub life: f64, #[serde(default)] pub life_var: f64,
     #[serde(default = "d_speed")] pub speed: f64, #[serde(default)] pub speed_var: f64,        // px/s
     #[serde(default = "d_up")] pub angle: f64, #[serde(default = "d_spread")] pub spread: f64,  // degrees, 270 = up (screen coords)
@@ -104,7 +107,9 @@ pub fn render_fps(e: &Emitter, f: &mut Frame, t: f64, fps: f64) {
 }
 fn accumulate(e: &Emitter, fw: usize, fh: usize, t: f64) -> Vec<f32> {
     let (w, hh) = (fw as f64, fh as f64); let sc = hh / 1080.0; let rate = e.rate.max(0.01); let lmax = e.life + e.life_var.abs();
-    let i_hi = (t * rate).floor() as i64; let i_lo = ((t - lmax) * rate).floor() as i64 + 1; let i_lo = if e.prewarm { i_lo } else { i_lo.max(0) };
+    let current = crate::quality::v10();
+    let i_hi = (t * rate).floor() as i64;
+    let i_hi = e.emit_duration.map_or(i_hi, |end| i_hi.min((end.max(0.0)*rate).ceil() as i64 - 1)); let i_lo = ((t - lmax) * rate).floor() as i64 + 1; let i_lo = if e.prewarm && e.emit_duration.is_none() { i_lo } else { i_lo.max(0) };
     let mut buf = vec![0f32; fw * fh * 4]; // premultiplied accumulation
     for i in i_lo..=i_hi {
         let birth = i as f64 / rate; let life = (e.life + (h(e.seed, i, 9) - 0.5) * 2.0 * e.life_var).max(0.05); let age = t - birth; if age < 0.0 || age > life { continue; }
@@ -115,11 +120,23 @@ fn accumulate(e: &Emitter, fw: usize, fh: usize, t: f64) -> Vec<f32> {
             "circle" => { let a = rx * std::f64::consts::TAU; let r = ry.sqrt(); (cx + a.cos() * r * ew * 0.5, cy + a.sin() * r * ew * 0.5) }
             "ring" => { let a = rx * std::f64::consts::TAU; (cx + a.cos() * ew * 0.5, cy + a.sin() * ew * 0.5) }
             "layer" => EMIT_BINS.with(|bb| { let bb = bb.borrow(); let bin = (birth / EMIT_BIN).floor() as i64; let sel = if e.emit_follow { bb.get(&bin).cloned() } else { None }; match sel { Some(v) => { if v.is_empty() { (cx, cy) } else { let q = v[((rx * v.len() as f64) as usize + (ry * 977.0) as usize * 31) % v.len()]; (q.0 as f64, q.1 as f64) } } None => EMIT_PTS.with(|pp| { let pp = pp.borrow(); if pp.is_empty() { (cx, cy) } else { let q = pp[((rx * pp.len() as f64) as usize + (ry * 977.0) as usize * 31) % pp.len()]; (q.0 as f64, q.1 as f64) } }) } }), _ => (cx, cy) };
+        // Launch spray from a travelling surface. Each droplet retains the
+        // height of its birth point through the subsequent ballistic arc.
+        if current && e.sprite == "foam" && e.shape == "line" {
+            let phase = px / hh.max(1.0) * 12.0 - birth * 3.1;
+            py += hh * (0.019 * phase.sin() + 0.007 * (phase*2.7 + birth*1.8).sin());
+        }
         let ang = (e.angle + (ra - 0.5) * 2.0 * e.spread).to_radians(); let spd = (e.speed + (rs - 0.5) * 2.0 * e.speed_var) * sc;
         let (mut vx, mut vy) = (ang.cos() * spd, ang.sin() * spd); if e.shape == "ring" && e.spread >= 179.0 { let d = (px - cx).atan2(py - cy); let _ = d; let a = (py - cy).atan2(px - cx); vx = a.cos() * spd; vy = a.sin() * spd; }
         // integrate
         let steps = ((age * 60.0).ceil() as usize).clamp(1, 400); let dt = age / steps as f64; let mut hist: Vec<(f64, f64)> = Vec::new(); let every = (steps / (e.trail as usize + 1).max(1)).max(1);
-        for s in 0..steps { let tt = birth + s as f64 * dt;
+        // Integrate complete fixed steps plus the remaining fraction. Sampling
+        // a later frame must not change the trajectory leading up to it.
+        let step = if current && age <= 400.0/60.0 { 1.0/60.0 } else { dt };
+        let tail_steps = e.trail.min(12) as usize * 2;
+        for s in 0..steps { let tt = birth + s as f64 * step;
+            if current && steps-s <= tail_steps { hist.push((px,py)); }
+            let dt = if current && s+1 == steps { (age - s as f64 * step).max(0.0) } else { step };
             let mut ax = e.wind * sc; let mut ay = e.gravity * sc;
             if e.turbulence != 0.0 { let k = 6.0 / (e.turb_scale.max(0.05) * w.max(hh)); ax += e.turbulence * sc * ((py * k * 0.9 + tt * 1.3 + rx * 6.0).sin() + 0.5 * (py * k * 2.1 - tt * 0.7).cos()); ay += e.turbulence * sc * ((px * k * 1.1 - tt * 1.1 + ry * 6.0).cos() + 0.5 * (px * k * 1.9 + tt * 0.9).sin()); }
             if e.attractor != 0.0 { let (dx, dy) = (e.attractor_x * w - px, e.attractor_y * hh - py); let d = (dx * dx + dy * dy).sqrt().max(20.0 * sc); ax += dx / d * e.attractor * sc; ay += dy / d * e.attractor * sc; }
@@ -127,14 +144,19 @@ fn accumulate(e: &Emitter, fw: usize, fh: usize, t: f64) -> Vec<f32> {
             let dr = (-e.drag * dt).exp(); vx = (vx + ax * dt) * dr; vy = (vy + ay * dt) * dr; px += vx * dt; py += vy * dt;
             if e.floor && py > hh { py = hh; vy = -vy.abs() * e.bounce; vx *= 0.85; }
             for (ci, c) in e.colliders.iter().enumerate() { let hh_ = if c.kind == "layer" { layer_hit(ci, c.follow, tt, c.threshold, px, py, (vx, vy)) } else { hit(c, px, py, w, hh) }; if let Some(((nx, ny), pen)) = hh_ { px += nx * pen; py += ny * pen; let vn = vx * nx + vy * ny; if vn < 0.0 { let (tx, ty) = (vx - vn * nx, vy - vn * ny); let k = 1.0 - e.friction.clamp(0.0, 1.0); vx = tx * k - vn * nx * e.bounce; vy = ty * k - vn * ny * e.bounce; } } }
-            if e.trail > 0 && s % every == 0 { hist.push((px, py)); } }
+            if !current && e.trail > 0 && s % every == 0 { hist.push((px, py)); } }
         let u = age / life; let size = lerp(e.size0, e.size1, u) * sc * (1.0 + (h(e.seed, i, 5) - 0.5) * 2.0 * e.size_var); let mut alpha = lerp(e.alpha0, e.alpha1, u).clamp(0.0, 1.5); if e.fade_in > 0.0 { let t = (u / e.fade_in).clamp(0.0, 1.0); alpha *= t * t * (3.0 - 2.0 * t); }
         let col = [lerp(e.color0[0], e.color1[0], u), lerp(e.color0[1], e.color1[1], u), lerp(e.color0[2], e.color1[2], u)];
+        if current {
+            optics::draw(&mut buf, fw, fh, e, i, age, u, (px,py), (vx,vy), size, alpha, col, &hist);
+            continue;
+        }
         let mut pts: Vec<(f64, f64, f64)> = hist.iter().rev().enumerate().map(|(k, p)| (p.0, p.1, alpha * (1.0 - (k as f64 + 1.0) / (hist.len() as f64 + 1.0)) * 0.6)).collect(); pts.insert(0, (px, py, alpha));
         // card_phase: pure function of (t, particle index) -- same flip state no matter how many sub-steps were taken, so scrubbing stays exact.
         let card_phase = ((t * 4.5 + h(e.seed, i, 17) * std::f64::consts::TAU).cos()) as f32;
         for (k, (x, y, a)) in pts.iter().enumerate() { let s_ = size * (1.0 - 0.5 * k as f64 / pts.len() as f64).max(0.2); stamp(&mut buf, fw, fh, *x, *y, s_.max(0.4), *a as f32, col, &e.sprite, vx, vy, card_phase); }
     }
+    if current { optics::develop(e, &mut buf, fw, fh, t); }
     buf
 }
 fn composite(e: &Emitter, f: &mut Frame, buf: &[f32]) {
@@ -165,7 +187,7 @@ fn stamp(buf: &mut [f32], w: usize, hgt: usize, x: f64, y: f64, r: f64, a: f32, 
         let kk = (k * a).min(1.0); if kk <= 0.0 { continue; } let o = (yy * w + xx) * 4; buf[o] += c[0] as f32 * kk; buf[o + 1] += c[1] as f32 * kk; buf[o + 2] += c[2] as f32 * kk; buf[o + 3] += kk; } }
 }
 
-pub fn preset(name: &str) -> Result<serde_json::Value, String> {
+pub(crate) fn legacy_preset(name: &str) -> Result<serde_json::Value, String> {
     use serde_json::json;
     Ok(match name {
         "fire" => json!({"shape":"line","x":0.5,"y":0.95,"width":0.25,"height":0.0,"rate":220,"life":1.4,"life_var":0.5,"speed":260,"speed_var":120,"angle":270,"spread":14,"gravity":-120,"turbulence":520,"turb_scale":0.25,"drag":0.6,"size0":38,"size1":6,"size_var":0.5,"color0":[1.0,0.72,0.25],"color1":[0.9,0.1,0.0],"alpha0":0.7,"alpha1":0.0,"sprite":"soft","additive":true,"prewarm":true,"seed":3}),
@@ -189,4 +211,29 @@ pub fn preset(name: &str) -> Result<serde_json::Value, String> {
         "card_dance" => json!({"shape":"rect","x":0.5,"y":-0.05,"width":1.05,"height":0.0,"rate":14,"life":5.0,"life_var":1.5,"speed":40,"speed_var":25,"angle":90,"spread":20,"gravity":95,"wind":12,"drag":0.5,"turbulence":45,"turb_scale":0.3,"size0":46,"size1":46,"size_var":0.35,"color0":[0.95,0.25,0.35],"color1":[0.25,0.55,0.95],"alpha0":1.0,"alpha1":1.0,"sprite":"card","prewarm":true,"seed":53}),
         o => return Err(format!("unknown preset {o}; presets: dust fire sparks snow rain smoke confetti fireflies bokeh magic_dust explosion bubbles foam card_dance")),
     })
+}
+
+/// Presets are resolved to ordinary editable fields before a clip is saved.
+pub fn preset(name: &str) -> Result<serde_json::Value, String> {
+    use serde_json::json;
+    let mut cfg = legacy_preset(name)?;
+    let changes = match name {
+        "sparks" => json!({"sprite":"spark","rate":240,"speed":880,"size0":5,"size_var":0.5,"trail":3}),
+        "explosion" => json!({"sprite":"blast","emit_duration":0.13,"rate":3200,"speed":1130,"speed_var":940,"drag":2.0,"alpha0":0.85,"trail":3}),
+        "fire" => json!({"sprite":"flame","speed":315,"turbulence":270,"size0":56,"size1":5,"alpha0":0.25,"fade_in":0.045}),
+        "smoke" => json!({"speed":105,"turbulence":85,"alpha0":0.14,"size1":240}),
+        "snow" => json!({"sprite":"flake","speed":116,"size_var":0.78,"wind":6,"turbulence":23,"rate":74}),
+        "rain" => json!({"size0":2.3,"size1":2.3,"size_var":0.58,"alpha0":0.78,"alpha1":0.58,"rate":640}),
+        "bokeh" => json!({"sprite":"bokeh","alpha0":0.47,"fade_in":0.4,"size_var":0.8}),
+        "fireflies" => json!({"sprite":"firefly","fade_in":0.14,"size0":11,"rate":14}),
+        "magic_dust" => json!({"rate":165,"speed":290,"size0":12,"size_var":0.64,"turbulence":260}),
+        "confetti" => json!({"sprite":"paper","rate":230,"drag":0.95,"speed":1520,"spread":53,"size0":13,"size1":12,"gravity":920}),
+        "card_dance" => json!({"turbulence":75,"spread":48,"gravity":145}),
+        "foam" => json!({"sprite":"foam","rate":970,"speed":116,"speed_var":94,"angle":270,"spread":74,"gravity":460,"size0":11,"alpha0":0.86}),
+        "bubbles" => json!({"sprite":"bubble","alpha0":0.76,"speed":145,"gravity":-85,"size1":27,"size_var":0.7}),
+        "dust" => json!({"size_var":0.86,"rate":18,"alpha0":0.36,"alpha1":0.0}),
+        _ => return Ok(cfg),
+    };
+    cfg.as_object_mut().unwrap().extend(changes.as_object().unwrap().clone());
+    Ok(cfg)
 }
