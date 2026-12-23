@@ -58,3 +58,34 @@ fn presets_append_and_preserve_existing_graphs() {
     assert!(dispatch(&mut s, "apply_vfx_preset", &bad).is_err());
     assert_eq!(s.project.find_clip(&id).unwrap().effects.len(), ids.len());
 }
+
+#[test]
+fn checked_in_gallery_graphs_render() {
+    // The gallery is a separately saved project, so testing the preset
+    // builder alone does not catch unsupported names in its embedded graphs.
+    let gallery: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../examples/editor_effects/Ten Effects.kimo"
+    ))
+    .unwrap();
+    let _q = quality::enter(true, 54);
+    let mut image = Frame::new(96, 54);
+    for (i, p) in image.d.chunks_exact_mut(4).enumerate() {
+        p.copy_from_slice(&[(i % 96) as f32 / 96., (i / 96) as f32 / 54., 0.1, 1.]);
+    }
+    let mut checked = 0;
+    for track in gallery["tracks"].as_array().unwrap() {
+        for clip in track["clips"].as_array().unwrap() {
+            for effect in clip["effects"].as_array().unwrap() {
+                if effect["kind"] != "vfx_graph" {
+                    continue;
+                }
+                let graph = effect["strings"]["graph"].as_str().unwrap();
+                let frame = vfx_graph::run_graph(graph, &image, None, 0.36, 1)
+                    .unwrap_or_else(|e| panic!("gallery clip {}: {e}", clip["name"]));
+                assert!(frame.d.iter().all(|v| v.is_finite()));
+                checked += 1;
+            }
+        }
+    }
+    assert_eq!(checked, editor_effects::NAMES.len());
+}
