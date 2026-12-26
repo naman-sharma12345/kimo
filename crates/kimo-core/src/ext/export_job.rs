@@ -148,7 +148,27 @@ fn quarantine(dir: &std::path::Path, old: &Option<Value>) -> Vec<Value> {
 }
 
 
-fn ffprobe(args: &[&str], p: &std::path::Path) -> Result<(String, String), String> { let o = std::process::Command::new("ffprobe").args(["-v", "error"]).args(args).arg(p).output().map_err(|e| format!("ffprobe: {e}"))?; Ok((String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).trim().to_string())) }
+/// A probe is evidence only when the process completed successfully and did not
+/// report errors. ffprobe can print partial stdout before discovering an error.
+fn ffprobe(args: &[&str], p: &std::path::Path) -> Result<(String, String), String> {
+    let o = std::process::Command::new("ffprobe").args(["-v", "error"]).args(args)
+        .arg(p).output().map_err(|e| format!("ffprobe: {e}"))?;
+    let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+    if !o.status.success() || !err.is_empty() {
+        return Err(format!("ffprobe {}: {}: {}", p.display(), o.status, err.lines().next().unwrap_or("no diagnostic")));
+    }
+    Ok((String::from_utf8_lossy(&o.stdout).into_owned(), err))
+}
+
+/// Concat scripts resolve relative media paths *against the script*, not the
+/// project or process directory. Put local absolute paths in private scripts.
+fn list_path(path: &str) -> Result<String, String> {
+    let p = std::path::absolute(path).map_err(|e| format!("resolve concat input {path}: {e}"))?;
+    let absolute = p.to_str().ok_or("concat input is not UTF-8")?;
+    if absolute.contains(['\r', '\n']) { return Err("concat input contains a line break".into()); }
+    Ok(absolute.to_owned())
+}
+
 /// Parse the first row of `ffprobe -show_entries frame=key_frame,pict_type -of csv=p=0` by column: (key_frame, pict_type), in the order requested.
 /// ffprobe 5.x appends one empty trailing field for the frame's (empty) side-data section, so `1,I,` and `1,I` are the two documented forms;
 /// that single empty trailing field is the only extra accepted. Anything else (a missing column, a non-empty or second extra field, a key_frame that is
@@ -179,34 +199,96 @@ pub fn verify_output(path: &std::path::Path, frames_total: u64, fps: f64, audio_
 /// video is either copied untouched from sources kimo already read or freshly encoded by x264, a full decode is a second
 /// export's worth of work (16 s of an otherwise 0.3 s join) for no extra assurance. Timestamps and durations are still checked.
 pub fn verify_output_opts(path: &std::path::Path, frames_total: u64, fps: f64, audio_secs: Option<f64>, decode: bool) -> Value {
-    let mut problems: Vec<String> = vec![]; let one = 1.0 / fps;
-    let (cnt, err) = if decode { ffprobe(&["-count_frames", "-select_streams", "v:0", "-show_entries", "stream=nb_read_frames,duration", "-of", "csv=p=0"], path) } else { ffprobe(&["-count_packets", "-select_streams", "v:0", "-show_entries", "stream=nb_read_packets,duration", "-of", "csv=p=0"], path) }.unwrap_or_default();
-    let mut it = cnt.trim().split(','); let vdur: f64 = it.next().and_then(|x| x.parse().ok()).unwrap_or(-1.0); let decoded: u64 = it.next().and_then(|x| x.parse().ok()).unwrap_or(0);
-    if !err.is_empty() { problems.push(format!("decode errors: {}", err.lines().next().unwrap_or(""))); }
-    if decoded != frames_total { problems.push(format!("decoded {decoded} frames, expected {frames_total}")); }
-    let want = frames_total as f64 / fps; if (vdur - want).abs() > one + 1e-9 { problems.push(format!("video duration {vdur:.4}s, expected {want:.4}s within one frame ({one:.4}s)")); }
-    let (pk, _) = ffprobe(&["-select_streams", "v:0", "-show_entries", "packet=pts_time,dts_time", "-of", "csv=p=0"], path).unwrap_or_default();
-    let (mut dts, mut pts): (Vec<f64>, Vec<f64>) = (vec![], vec![]); for l in pk.lines() { let mut c = l.split(','); if let (Some(a), Some(b)) = (c.next().and_then(|x| x.parse::<f64>().ok()), c.next().and_then(|x| x.parse::<f64>().ok())) { pts.push(a); dts.push(b); } }
-    let mono = dts.windows(2).all(|w| w[1] > w[0]); pts.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)); let pmono = pts.windows(2).all(|w| w[1] > w[0]);
-    if !mono || !pmono { problems.push("timestamps are not strictly monotonic".into()); }
-    let mut adur = Value::Null;
-    if let Some(a) = audio_secs { let (o, _) = ffprobe(&["-select_streams", "a:0", "-show_entries", "stream=duration", "-of", "csv=p=0"], path).unwrap_or_default();
-        match o.trim().parse::<f64>() { Ok(d) => { adur = json!(d); let tol = 1024.0 / crate::audio::SR as f64; if (d - a).abs() > tol { problems.push(format!("audio duration {d:.4}s, expected {a:.4}s within one AAC frame ({tol:.4}s)")); } } Err(_) => problems.push("expected an audio stream and found none".into()) } }
-    json!({"verified": problems.is_empty(), "decoded_frames": decoded, "frames_total": frames_total, "video_duration": vdur, "audio_duration": adur, "pts_monotonic": mono && pmono, "problems": problems})
+    let mut problems: Vec<String> = vec![];
+    let count_key = if decode { "nb_read_frames" } else { "nb_read_packets" };
+    let fields = format!("stream=duration,{count_key}");
+    let probe = ffprobe(&[if decode { "-count_frames" } else { "-count_packets" }, "-select_streams", "v:0",
+        "-show_entries", &fields, "-of", "json"], path);
+    let info = match probe.and_then(|(s,_)| serde_json::from_str::<Value>(&s).map_err(|e| e.to_string())) {
+        Ok(info) => info, Err(e) => { problems.push(format!("video probe: {e}")); Value::Null }
+    };
+    let stream = &info["streams"][0];
+    let vdur = stream["duration"].as_str().and_then(|s| s.parse::<f64>().ok())
+        .filter(|d| d.is_finite() && *d >= 0.0);
+    let decoded = stream[count_key].as_str().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    if frames_total == 0 || decoded != frames_total { problems.push(format!("decoded {decoded} frames, expected {frames_total}")); }
+    let want = frames_total as f64 / fps;
+    match vdur {
+        Some(d) if fps.is_finite() && fps > 0.0 => {
+            let one = 1.0 / fps;
+            if (d - want).abs() > one + 1e-9 { problems.push(format!("video duration {d:.4}s, expected {want:.4}s within one frame ({one:.4}s)")); }
+        }
+        _ => problems.push("missing/invalid video duration or frame rate".into()),
+    }
+    // PTS may reorder in decode order (B frames). In presentation order they
+    // must be distinct; DTS must increase in packet order. Compare integer
+    // stream ticks, not rounded decimal seconds. An empty/partial probe is not proof.
+    let stamps = ffprobe(&["-select_streams","v:0","-show_entries","packet=pts,dts","-of","csv=p=0"], path)
+        .and_then(|(rows,_)| check_packet_times(&rows, frames_total));
+    let mono = stamps.is_ok();
+    if let Err(e) = stamps { problems.push(format!("timestamps: {e}")); }
+    let mut adur = None;
+    if let Some(a) = audio_secs {
+        let o = ffprobe(&["-select_streams","a:0","-show_entries","stream=duration","-of","csv=p=0"], path);
+        match o {
+            Ok((o,_)) => match o.trim().parse::<f64>().ok().filter(|d| d.is_finite() && *d >= 0.0) {
+                Some(d) => {
+                    adur = Some(d); let tol = 1024.0 / crate::audio::SR as f64;
+                    if !a.is_finite() || (d - a).abs() > tol { problems.push(format!("audio duration {d:.4}s, expected {a:.4}s within one AAC frame ({tol:.4}s)")); }
+                }
+                None => problems.push("expected an audio stream and found none with a valid duration".into()),
+            },
+            Err(e) => problems.push(format!("audio probe: {e}")),
+        }
+    }
+    json!({"verified": problems.is_empty(), "decoded_frames": decoded, "counted_by": if decode { "decoded_frames" } else { "video_packets" },
+        "frames_total": frames_total, "video_duration": vdur, "audio_duration": adur, "pts_monotonic": mono, "problems": problems})
 }
+
+fn check_packet_times(rows: &str, expected: u64) -> Result<(), String> {
+    let mut pts = std::collections::HashSet::new();
+    let mut previous_dts = None;
+    for row in rows.lines().filter(|l| !l.trim().is_empty()) {
+        let mut c = row.split(',');
+        let mut tick = || c.next().and_then(|x| x.parse::<i64>().ok()).ok_or("missing or invalid packet timestamp");
+        let (p, d) = (tick()?, tick()?);
+        if previous_dts.is_some_and(|last| d <= last) || !pts.insert(p) {
+            return Err("timestamps are not strictly monotonic".into());
+        }
+        previous_dts = Some(d);
+    }
+    if expected == 0 || pts.len() as u64 != expected {
+        return Err(format!("got timestamps for {} packets, expected {expected}", pts.len()));
+    }
+    Ok(())
+}
+
 /// RV-20 join: contract check, then concat demuxer -c copy (audio rendered ONCE and muxed in the same ffmpeg step) into `<out>.joining.tmp`, fsync,
 /// verify, atomic rename. A failure leaves nothing at `out` (an earlier good output is not touched) and removes the temp file.
 pub fn join_verified(p: &crate::model::Project, parts: &[String], out: &str) -> Result<Value, String> {
+    let result = crate::render::staged_output::publish_completed(out, |draft| join_verified_at(p, parts, draft))?;
+    sync_dir(std::path::Path::new(out).parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new(".")));
+    Ok(result)
+}
+fn join_verified_at(p: &crate::model::Project, parts: &[String], out: &str) -> Result<Value, String> {
     if parts.is_empty() { return Err("parts must list at least one picture-only export".into()); }
     chunk_contract(parts)?;
     let fps = if p.fps > 0.0 { p.fps } else { 30.0 }; let mut frames = 0u64; for f in parts { frames += ffprobe(&["-count_packets", "-select_streams", "v:0", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0"], std::path::Path::new(f))?.0.trim().parse::<u64>().map_err(|_| format!("cannot count frames of {f}"))?; }
     let outp = std::path::Path::new(out); let tmp = std::path::PathBuf::from(format!("{out}.joining.tmp")); let wav = std::path::PathBuf::from(format!("{out}.joining.wav")); let list = std::path::PathBuf::from(format!("{out}.joining.txt"));
     let cleanup = |tmp: &std::path::Path| { let _ = std::fs::remove_file(tmp); let _ = std::fs::remove_file(&wav); let _ = std::fs::remove_file(&list); };
     cleanup(&tmp);
-    let sr = crate::audio::SR as f64; let (s1, secs) = (((frames as f64 / fps) * sr) as usize * 2, frames as f64 / fps);
-    crate::guard::reserve(s1 * 4); let full = crate::audio::mix_checked(p).map_err(|e|e.to_string())?; let mut pcm = full[..s1.min(full.len())].to_vec(); pcm.resize(s1, 0.0); let audible = pcm.iter().any(|v| v.abs() > 1e-6);
-    std::fs::write(&list, parts.iter().map(|f| format!("file '{}'\n", f.replace('\'', "'\\''"))).collect::<String>()).map_err(|e| e.to_string())?;
-    if audible { crate::audio::write_wav(wav.to_str().ok_or("invalid path")?, &pcm)?; }
+    let secs = frames as f64 / fps;
+    let n = usize::try_from(frames).map_err(|_| "joined frame count overflows")?;
+    let span = crate::render::sample_clock::frame_span(0, n, fps);
+    let pcm = crate::audio::mix_for_mux(p, span)?;
+    let audible = pcm.is_some();
+    let mut script = String::new();
+    for f in parts {
+        let absolute = list_path(f)?;
+        script.push_str(&format!("file '{}'\n", absolute.replace('\'', "'\\''")));
+    }
+    std::fs::write(&list, script).map_err(|e| e.to_string())?;
+    if let Some(pcm) = pcm { crate::audio::write_wav(wav.to_str().ok_or("invalid path")?, &pcm)?; }
     let fmt = match outp.extension().and_then(|e| e.to_str()).unwrap_or("mp4") { "mov" => "mov", "mkv" => "matroska", _ => "mp4" };
     let mut cmd = std::process::Command::new("ffmpeg"); cmd.args(["-v", "error", "-y", "-f", "concat", "-safe", "0", "-i"]).arg(&list); if audible { cmd.arg("-i").arg(&wav).args(["-map", "0:v:0", "-map", "1:a:0", "-c:a", "aac", "-b:a", "192k"]); } else { cmd.arg("-an"); }
     cmd.args(["-c:v", "copy", "-f", fmt]).arg(&tmp);
@@ -226,7 +308,7 @@ pub fn classify(e: &str) -> String {
     if l.contains("ffmpeg") || l.contains("encoder") || l.contains("libx264") || l.contains("conversion failed") || l.contains("broken pipe") || l.contains("encode") { return format!("encoder_failed: {}", tail(e)); }
     e.to_string()
 }
-fn tail(e: &str) -> String { let t: Vec<&str> = e.lines().rev().take(6).collect(); let mut v: Vec<&str> = t; v.reverse(); let j = v.join(" | "); if j.len() > 600 { j[j.len() - 600..].to_string() } else { j } }
+fn tail(e: &str) -> String { let t: Vec<&str> = e.lines().rev().take(6).collect(); let mut v: Vec<&str> = t; v.reverse(); let j = v.join(" | "); if j.len() > 600 { { let mut i = j.len() - 600; while !j.is_char_boundary(i) { i += 1; } j[i..].to_string() } } else { j } }
 
 /// Hybrid export worker (export_hybrid): encodes each run of clean chunks with one ffmpeg, in order, and reports every
 /// chunk of the run as made (its `chunk_N.partial.mp4` exists) or failed. Runs beside the renderer, which takes the dirty chunks.
@@ -362,15 +444,22 @@ fn preflight(ss: &Session, dir: &std::path::Path, render_check: bool) -> Result<
 
 /// The one-ffmpeg export (export_fast): the video copied (stream_copy) or decoded, joined and encoded in one pass
 /// (direct_encode), the audio mixed; progress from `-progress pipe:1`.
-fn run_fast(j: Arc<Job>, pl: super::export_fast::Plan, fps: f64, out: String, crf: u32, lock: LockGuard) {
+fn run_fast(j: Arc<Job>, mut pl: super::export_fast::Plan, fps: f64, out: String, crf: u32, lock: LockGuard) {
     use std::io::BufRead;
     let total = (pl.duration * fps).ceil() as u64;
     set(&j, |s| { s.state = "running"; s.frames_total = total; s.chunks_total = 1; s.to_render = 1; s.stage = match pl.mode { super::export_fast::Mode::Copy => "copying the video stream and mixing the audio (no re-render needed)", super::export_fast::Mode::Encode => "joining and encoding the clips with ffmpeg in one pass (cut-only edit)" }.into(); });
     let t0 = std::time::Instant::now();
-    let part = format!("{out}.partial.mp4");
-    let list = format!("{out}.concat.txt");
-    let res = (|| -> Result<Value, String> {
-        std::fs::write(&list, super::export_fast::concat_list(&pl)).map_err(|e| format!("cannot write the clip list {list}: {e}"))?;
+    // The fast path uses exactly the same publication boundary as the renderer:
+    // scratch lives beside the destination in its own directory and the old
+    // master is never unlinked. Guard cancellation may unwind during publication.
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+      crate::render::staged_output::publish_completed(&out, |draft| {
+        let part = format!("{draft}.partial.mp4");
+        let list = format!("{draft}.concat.txt");
+        if pl.mode == super::export_fast::Mode::Copy && pl.video.len() > 1 {
+            for seg in &mut pl.video { seg.path = list_path(&seg.path)?; }
+            std::fs::write(&list, super::export_fast::concat_list(&pl)).map_err(|e| format!("cannot write the clip list: {e}"))?;
+        }
         let mut c = std::process::Command::new("ffmpeg");
         c.args(super::export_fast::argv(&pl, &part, &list, crf)).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
         #[cfg(windows)]
@@ -390,14 +479,22 @@ fn run_fast(j: Arc<Job>, pl: super::export_fast::Plan, fps: f64, out: String, cr
         let err = err_h.join().unwrap_or_default();
         if !st.success() { let _ = std::fs::remove_file(&part); return Err(format!("ffmpeg {} failed: {}", super::export_fast::mode_name(&pl), err.lines().rev().take(3).collect::<Vec<_>>().join(" | "))); }
         sync_file(std::path::Path::new(&part))?;
-        let _ = std::fs::remove_file(&out);
-        std::fs::rename(&part, &out).map_err(|e| format!("cannot move the export into place: {e}"))?;
-        // copied audio is the sources' own (its length is theirs, not the timeline's to the sample), so only mixed audio is held to the timeline
-        let total = pl.video.iter().map(|s| s.frames).sum::<u64>().max(1);
-        let verify = verify_output_opts(std::path::Path::new(&out), total, fps, if pl.audio.is_empty() || pl.audio_copy { None } else { Some(pl.duration) }, false);
-        Ok(json!({"path": out, "duration": pl.duration, "fast_path": super::export_fast::summary(&pl), "verify": verify, "seconds": t0.elapsed().as_secs_f64()}))
-    })();
-    let _ = std::fs::remove_file(&list);
+        // A successful encoder exit is necessary but not sufficient: verify the
+        // private candidate, not the old master or an already published output.
+        set(&j, |s| s.stage = "verifying the encoded file".into());
+        let total = pl.video.iter().map(|s| s.frames).sum::<u64>();
+        let verify = verify_output_opts(std::path::Path::new(&part), total, fps, if pl.audio.is_empty() || pl.audio_copy { None } else { Some(pl.duration) }, false);
+        if verify["verified"] != true { return Err(format!("export_unverified: candidate discarded: {}", verify["problems"])); }
+        // Copied sound can have its own duration but must still be present.
+        if pl.audio_copy {
+            let (codec, _) = ffprobe(&["-select_streams","a:0","-show_entries","stream=codec_name","-of","csv=p=0"], std::path::Path::new(&part))?;
+            if codec.trim().is_empty() { return Err("export_unverified: copied audio stream missing".into()); }
+        }
+        std::fs::rename(&part, draft).map_err(|e| format!("cannot stage verified export: {e}"))?;
+        Ok(json!({"path": out, "duration": pl.duration, "fast_path": super::export_fast::summary(&pl), "verified": true, "verify": verify, "seconds": t0.elapsed().as_secs_f64()}))
+      })
+    })).unwrap_or_else(|_| Err("export job interrupted".into()));
+    if res.is_ok() { sync_dir(std::path::Path::new(&out).parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."))); }
     let cancelled = j.cancel.load(std::sync::atomic::Ordering::Relaxed);
     drop(lock);
     set(&j, |s| { s.current_range = None; s.stage = "finished".into(); match res {
@@ -461,6 +558,20 @@ pub fn commands() -> Vec<Command> { vec![
 #[cfg(test)]
 mod first_frame_row_tests {
     use super::parse_first_frame;
+    #[test]
+    fn packet_validation_checks_every_row_and_allows_b_frame_reordering() {
+        use super::check_packet_times;
+        assert!(check_packet_times("0,-2\n2,-1\n1,0\n", 3).is_ok());
+        for bad in ["", "0,0\n", "0,0\nN/A,1\n", "0,0\n1,0\n", "0,0\n0,1\n"] {
+            assert!(check_packet_times(bad, 2).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn encoder_error_tail_keeps_utf8() {
+        let e = format!("ffmpeg: {}Z", "界".repeat(220));
+        assert!(super::classify(&e).ends_with('Z'));
+    }
     #[test]
     fn both_documented_ffprobe_forms_parse_to_the_same_columns() {
         assert_eq!(parse_first_frame("1,I").unwrap(), (true, "I".to_string()));

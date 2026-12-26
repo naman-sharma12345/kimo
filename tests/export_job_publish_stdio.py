@@ -1,0 +1,108 @@
+"""Regression: a fast background export must not replace a master until its media verifies.
+
+Uses the production MCP stdio entry point with real FFmpeg, then injects a
+failing ffprobe only for packet timestamps. POSIX fault shim; no downloads.
+Run: KIMO_BIN=target/debug/kimo-mcp python3 tests/export_job_publish_stdio.py
+"""
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "examples"))
+from mcp_client import Kimo
+
+def main():
+    if os.name != "posix":
+        raise SystemExit("POSIX ffprobe shim required")
+    exe = pathlib.Path(os.environ.get("KIMO_BIN", ROOT / "target/release/kimo-mcp")).resolve()
+    ff, fp = shutil.which("ffmpeg"), shutil.which("ffprobe")
+    if not ff or not fp:
+        raise SystemExit("install ffmpeg and ffprobe first")
+    cwd = os.getcwd()
+    try:
+        with tempfile.TemporaryDirectory(prefix="kimo-job-publish-") as td:
+            os.chdir(td)
+            try:
+                exercise(exe, ff, fp)
+            finally:
+                os.chdir(cwd)
+    finally:
+        os.chdir(cwd)
+
+def exercise(exe, ff, fp):
+    src = pathlib.Path("media with spaces/clip's source.mp4")
+    src.parent.mkdir()
+    subprocess.run([ff, "-v", "error", "-f", "lavfi", "-i", "color=red:s=160x90:r=25:d=1",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", str(src)], check=True)
+    output = pathlib.Path("renders/master.mp4")
+    output.parent.mkdir()
+    earlier = b"previous master"
+    output.write_bytes(earlier)
+    # Scratch for one job must never truncate unrelated neighboring files.
+    sentinels = [pathlib.Path(str(output) + suffix) for suffix in (".partial.mp4", ".concat.txt")]
+    for sibling in sentinels:
+        sibling.write_bytes(b"keep me")
+
+    shims = pathlib.Path("shim").resolve()
+    shims.mkdir()
+    shim = shims / "ffprobe"
+    shim.write_text("""#!/bin/sh
+for arg do
+  case "$arg" in packet=pts*)
+    case "$(cat "$KIMO_TEST_FAULT")" in
+      empty) exit 0 ;;
+      partial) printf '0,0\\n'; exit 0 ;;
+      badexit) "$KIMO_TEST_FFPROBE" "$@"; exit 1 ;;
+    esac
+  esac
+done
+exec "$KIMO_TEST_FFPROBE" "$@"
+""")
+    shim.chmod(0o755)
+    fault = pathlib.Path("fault").resolve()
+    fault.write_text("ok")
+    env = {"PATH": f"{shims}{os.pathsep}{os.environ['PATH']}",
+           "KIMO_TEST_FFPROBE": fp, "KIMO_TEST_FAULT": str(fault)}
+    from unittest.mock import patch
+    with patch.dict(os.environ, env), Kimo(str(exe), timeout=90) as k:
+        k.call("new_project", width=160, height=90, fps=25)
+        track = k.call("add_track")["track_id"]
+        asset = k.call("import_media", path=str(src))["asset_id"]
+        for t in (0, 1):
+            k.call("add_clip", track_id=track, source_type="media", asset_id=asset, start=t, duration=1)
+
+        def run(dst, want):
+            r = k.call("export_job_start", path=str(dst), wait=True)
+            assert r["path_used"]["mode"] == "stream_copy", r
+            s = r["status"]
+            assert s["state"] == want, s
+            assert k.call("job_status", job_id=r["job_id"])["state"] == want
+            return s
+
+        for mode in ("empty", "partial", "badexit"):
+            fault.write_text(mode)
+            s = run(output, "failed")
+            assert "export_unverified" in s["error"] and s["result"] is None, s
+            assert output.read_bytes() == earlier
+        fresh = output.with_name("new master.mp4")
+        run(fresh, "failed")
+        assert not fresh.exists()
+        fault.write_text("ok")
+        s = run(output, "done")
+        v = s["result"]["verify"]
+        assert s["result"]["verified"] and v["verified"] and v["counted_by"] == "video_packets", s
+        assert v["decoded_frames"] == 50 and v["pts_monotonic"], s
+        # Independent *decode*, not the production fast path's packet count.
+        dec = subprocess.check_output([fp, "-v", "error", "-count_frames", "-select_streams", "v:0",
+                                       "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", str(output)])
+        assert dec.strip() == b"50", dec
+        assert all(f.read_bytes() == b"keep me" for f in sentinels)
+        assert not list(output.parent.glob(".kimo-render-*"))
+    print("PASS: 4 failed verifications left destinations intact; verified 50-frame join replaced master; siblings untouched.")
+
+if __name__ == "__main__":
+    main()

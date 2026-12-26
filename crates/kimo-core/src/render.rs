@@ -1687,7 +1687,7 @@ pub fn join_export(p: &Project, parts: &[String], path: &str, start: f64) -> Res
     staged_output::publish_completed(path, |dst| join_export_at(p, parts, dst, start))
 }
 pub(crate) mod staged_output;
-mod sample_clock;
+pub(crate) mod sample_clock;
 fn join_export_at(p: &Project, parts: &[String], path: &str, start: f64) -> Result<f64, String> {
     if parts.is_empty() { return Err("parts must list at least one picture-only export".into()); }
     if !start.is_finite() || start < 0.0 { return Err("start must be >= 0".into()); }

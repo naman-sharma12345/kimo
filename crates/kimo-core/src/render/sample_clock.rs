@@ -19,7 +19,7 @@ fn at_frame(frame: usize, fps: f64) -> usize {
     integral_within_roundoff(samples).unwrap_or(samples) as usize
 }
 
-pub(super) fn frame_span(first: usize, end: usize, fps: f64) -> Range<usize> {
+pub(crate) fn frame_span(first: usize, end: usize, fps: f64) -> Range<usize> {
     at_frame(first, fps)..at_frame(end, fps)
 }
 
