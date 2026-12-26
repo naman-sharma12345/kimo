@@ -372,6 +372,10 @@ struct Planned {
     edit_map: Vec<Value>,
 }
 fn plan(p: &Project) -> Result<Planned, String> {
+    // Read-only tools normally skip project admission. A direct library
+    // caller can supply stale linked metadata, so prove the authoritative
+    // integer A/V geometry before projecting sound clips onto the AAF lattice.
+    crate::av_link::validate(p)?;
     if p.surround_mix.is_some() || p.master_speech_level != 0. {
         return Err("sound-post AAF is not a finished bus mix; remove active surround/master processing first".into());
     }
@@ -723,6 +727,9 @@ pub(super) fn export(ss: &Session, path: &str, overwrite: bool) -> Result<Value,
     install(dest, &bytes, overwrite)?;
     let mut messages = vec![];
     notes(&report, &mut messages);
+    if !ss.project.editorial.av_links.is_empty() {
+        messages.push("Persistent A/V links were validated; the AAF snapshots their current projected sound sample coordinates, not their unrounded link ticks or picture-link identity.".into());
+    }
     messages.push("Source locators refer to original WAV data; BWF time-reference tags are not converted to source timecode. Audio edit positions were verified exactly; the AAF picture-rate timecode slot length can round a terminal subframe sample.".into());
     Ok(
         json!({"path":path,"format":"aaf","audio_post":true,"bytes":bytes.len(),"picture_tracks":0,
@@ -730,7 +737,7 @@ pub(super) fn export(ss: &Session, path: &str, overwrite: bool) -> Result<Value,
         "record_rate":CLOCK,"sound_out_exclusive_sample":units(q.max_end,CLOCK,"sound end")?,
         "sequence_out_exclusive_sample":units(q.sequence_end,CLOCK,"sequence end")?,
         "edit_map":q.edit_map,"max_gain_quantization_error":q.gain_error,
-        "source_ranges_verified":true,"notes":messages,
+        "source_ranges_verified":true,"linked_av_groups_validated":ss.project.editorial.av_links.len(),"notes":messages,
         "contract":"linked PCM WAV, exact sound edit units, source clocks, gain; not embedded media, processed/mastered mix or picture exchange"}),
     )
 }

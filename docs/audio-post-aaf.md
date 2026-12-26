@@ -24,6 +24,8 @@ explicit; failed imports are atomic.
 - Kimo reads and verifies the generated AAF before publishing it: source
   locators/PCM descriptors, integer clip and filler positions, gain points,
   labels and tracks. A detailed edit map reports exclusive sample endpoints.
+  Persistent A/V groups are validated before export; AAF carries their current
+  projected sound samples, not the unrounded link ticks or picture-link identity.
 
 ## Boundaries
 

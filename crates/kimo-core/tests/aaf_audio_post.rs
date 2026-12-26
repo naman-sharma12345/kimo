@@ -325,3 +325,140 @@ fn strict_audio_post_refuses_rounding_and_unsupported_processing_before_overwrit
     assert!(err.contains("fades"), "{err}");
     assert_eq!(std::fs::read(&target).unwrap(), b"keep existing file");
 }
+
+#[test]
+fn ntsc_linked_trim_handoff_uses_authoritative_projected_samples() {
+    let f = Fixture::new();
+    let video = f.path("NTSC muted picture.mkv");
+    let wav = f.path("dual-system 48k.wav");
+    let r = Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-nostdin",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=blue:s=32x18:r=30000/1001:d=3",
+            "-an",
+            "-c:v",
+            "ffv1",
+            "-threads",
+            "1",
+        ])
+        .arg(&video)
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    let mut pcm = vec![0f32; 48000 * 6];
+    for n in [8100usize, 35641] {
+        pcm[n * 2] = 0.125;
+        pcm[n * 2 + 1] = -0.0625;
+    }
+    audio::write_wav(wav.to_str().unwrap(), &pcm).unwrap();
+    let mut s = Session::new();
+    let fps = 30000. / 1001.;
+    call(
+        &mut s,
+        "project_set",
+        json!({"fps":fps,"width":64,"height":48}),
+    );
+    let pic_track = call(&mut s, "add_track", json!({"name":"Picture"}))["track_id"].clone();
+    let sound_track = call(&mut s, "add_track", json!({"name":"Boom"}))["track_id"].clone();
+    let pic = call(&mut s, "import_media", json!({"path":video}))["asset_id"].clone();
+    let c = call(
+        &mut s,
+        "add_clip",
+        json!({"track_id":pic_track,"source_type":"media","asset_id":pic,
+        "start":10./fps,"duration":30./fps,"in_point":4./fps}),
+    )["clip_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    call(&mut s, "set_audio", json!({"clip_id":c,"mute":true}));
+    let snd = clip(&mut s, &wav, &sound_track, 16000, 48048, 1200);
+    let group = call(
+        &mut s,
+        "link_av_clips",
+        json!({"picture_clip_id":c,"audio_clip_ids":[snd]}),
+    )["group_id"]
+        .clone();
+    // 5 successive 1601.6-sample frame moves must add 8008, not 5*1602.
+    for _ in 0..5 {
+        call(
+            &mut s,
+            "edit_linked_av",
+            json!({"group_id":group,"kind":"move","delta_frames":1}),
+        );
+    }
+    call(
+        &mut s,
+        "edit_linked_av",
+        json!({"group_id":group,"kind":"trim_head","delta_frames":1}),
+    );
+    let info = call(&mut s, "inspect_av_links", json!({"group_id":group}));
+    let sm = &info["groups"][0]["members"][1];
+    assert_eq!(sm["start_sample"], 25610);
+    assert_eq!(sm["end_sample"], 72056);
+    assert_eq!(sm["source_in_sample"], 2802);
+    // Export is a read-only sound snapshot, not a destructive unlink.
+    let before = serde_json::to_vec(&s.project).unwrap();
+    let path = f.path("linked conform.aaf");
+    let r = call(&mut s, "export_aaf", json!({"path":path,"audio_post":true}));
+    assert_eq!(r["linked_av_groups_validated"], 1);
+    assert_eq!(r["clips"], 1);
+    let e = &r["edit_map"][0];
+    assert_eq!(e["record_start_sample"], sm["start_sample"]);
+    assert_eq!(e["record_out_exclusive_sample"], sm["end_sample"]);
+    assert_eq!(e["source_in_sample"], sm["source_in_sample"]);
+    assert_eq!(r["sequence_out_exclusive_sample"], 72072);
+    assert_eq!(before, serde_json::to_vec(&s.project).unwrap());
+    let source = audio::mix_strict(&s.project).unwrap();
+    assert_eq!(
+        audio::mix(&s.project),
+        source,
+        "linked playback and strict mix use the same source clock"
+    );
+    let mut restored = Session::new();
+    let i = call(
+        &mut restored,
+        "import_aaf",
+        json!({"path":path,"audio_post":true}),
+    );
+    assert_eq!(i["trailing_silence_samples"], 16);
+    assert_eq!(i["edit_map"][0]["record_start_sample"], 25610);
+    assert_eq!(i["edit_map"][0]["source_in_sample"], 2802);
+    assert_eq!(i["edit_map"][0]["duration_samples"], 72056 - 25610);
+    assert!(
+        restored.project.editorial.av_links.is_empty(),
+        "sound AAF does not reconstruct picture links"
+    );
+    let mut result = audio::mix_strict(&restored.project).unwrap();
+    assert_eq!(
+        audio::mix(&restored.project),
+        result,
+        "native 48k WAV playback remains sample aligned after AAF import"
+    );
+    result.resize(source.len(), 0.);
+    assert_eq!(
+        result, source,
+        "same actual dual-system PCM after AAF sound snapshot, terminal filler silent"
+    );
+    for src in [8100usize, 35641] {
+        let dst = 25610 + src - 2802;
+        assert!((result[dst * 2] - 0.125).abs() < 0.001);
+        assert_eq!(result[(dst - 1) * 2], 0.);
+    }
+    // Direct library callers can bypass dispatch and damage one linked
+    // member. A read-only export must validate before writing or replacing.
+    s.project.find_clip_mut(&snd).unwrap().in_point += t(1);
+    let unchanged = std::fs::read(&path).unwrap();
+    let e = dispatch(
+        &mut s,
+        "export_aaf",
+        &json!({"path":path,"audio_post":true,"overwrite":true}),
+    )
+    .unwrap_err();
+    assert!(e.contains("geometry changed independently"), "{e}");
+    assert_eq!(std::fs::read(&path).unwrap(), unchanged);
+}
