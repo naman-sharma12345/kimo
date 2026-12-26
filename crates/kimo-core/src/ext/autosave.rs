@@ -15,6 +15,7 @@ use std::{
 const MAGIC: &[u8; 8] = b"KIMOJNL1";
 const HEADER: u64 = 80; // magic, payload length, 64 ASCII SHA-256 digits
 const MAX_BYTES: u64 = 256 << 20;
+const DEFAULT_DISK_BYTES: u64 = 512 << 20;
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -37,6 +38,7 @@ pub(crate) struct State {
     interval: f64,
     keep: usize,
     history: usize,
+    disk_limit: u64,
     dir: Option<PathBuf>,
     last: Option<Instant>,
     written: u64,
@@ -57,6 +59,7 @@ impl Default for State {
             interval: 1.,
             keep: 20,
             history: 20,
+            disk_limit: DEFAULT_DISK_BYTES,
             dir: None,
             last: None,
             written: 0,
@@ -90,11 +93,12 @@ fn dir_of(st: &State) -> PathBuf {
 struct Entry {
     path: PathBuf,
     modified: SystemTime,
+    size: u64,
     stream: Option<String>,
     generation: Option<u64>,
     mode: Mode,
 }
-fn entry(path: PathBuf, modified: SystemTime) -> Option<Entry> {
+fn entry(path: PathBuf, modified: SystemTime, size: u64) -> Option<Entry> {
     let mode = match path.extension()?.to_str()? {
         "kimo" => Mode::Snapshot,
         "kimojournal" => Mode::Journal,
@@ -112,6 +116,7 @@ fn entry(path: PathBuf, modified: SystemTime) -> Option<Entry> {
     Some(Entry {
         path,
         modified,
+        size,
         stream,
         generation,
         mode,
@@ -126,7 +131,7 @@ fn list(dir: &Path) -> Vec<Entry> {
                     if !meta.is_file() {
                         return None;
                     }
-                    entry(e.path(), meta.modified().ok()?)
+                    entry(e.path(), meta.modified().ok()?, meta.len())
                 })
                 .collect()
         })
@@ -161,6 +166,7 @@ fn cap(ss: &Session) -> u64 {
 fn schema<'a>(projects: impl Iterator<Item = &'a Project>) -> Result<u32, String> {
     let mut v = crate::buildinfo::BASE_SCHEMA_VERSION;
     for p in projects {
+        crate::guard::check();
         let required = crate::buildinfo::project_schema_version(p);
         crate::buildinfo::validate_project_schema(p, required)?;
         v = v.max(required);
@@ -250,6 +256,7 @@ struct DigestWriter<W> {
 }
 impl<W: Write> Write for DigestWriter<W> {
     fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        crate::guard::check();
         let next = self
             .written
             .checked_add(b.len() as u64)
@@ -309,6 +316,7 @@ fn publish(
         .sync_all()
         .map_err(|e| format!("sync recovery draft: {e}"))?;
     drop(writer);
+    crate::guard::check();
     // Unique destination per session generation; never replace a prior
     // committed file even on platforms whose rename would overwrite it.
     fs::hard_link(&stage.path, path).map_err(|e| format!("publish recovery generation: {e}"))?;
@@ -412,7 +420,7 @@ fn save(ss: &Session, st: &mut State) -> Result<Value, String> {
                     inner: &mut *w,
                     sha: crate::deps::Sha256::new(),
                     written: 0,
-                    cap: cap(ss),
+                    cap: cap(ss).min(st.disk_limit.saturating_sub(HEADER)),
                 };
                 {
                     let mut buffered = BufWriter::with_capacity(65536, &mut writer);
@@ -436,9 +444,17 @@ fn save(ss: &Session, st: &mut State) -> Result<Value, String> {
     st.last_good = Some(dest.clone());
     st.error = None;
     let mut prune_errors = 0;
-    for old in own_entries(&dir, &st.stream).into_iter().skip(st.keep) {
-        if fs::remove_file(old.path).is_err() {
-            prune_errors += 1
+    let mut kept = 0usize;
+    let mut retained = 0u64;
+    for item in own_entries(&dir, &st.stream) {
+        let next = retained.saturating_add(item.size);
+        let over_disk = st.mode == Mode::Journal && next > st.disk_limit;
+        if kept == 0 || (kept < st.keep && !over_disk) {
+            kept += 1;
+            retained = next;
+        } else if fs::remove_file(&item.path).is_err() {
+            prune_errors += 1;
+            retained = next;
         }
     }
     // Retention is after publication; a failure leaves extra generations,
@@ -446,7 +462,7 @@ fn save(ss: &Session, st: &mut State) -> Result<Value, String> {
     Ok(
         json!({"mode":st.mode.name(),"durable":true,"directory_synced":synced,"stream_id":st.stream,
         "path":dest,"generation":generation,"undo_steps":nundo,"redo_steps":nredo,
-        "history_truncated":st.mode==Mode::Journal&&(nundo<ss.undo.len()||nredo<ss.redo.len()),"prune_errors":prune_errors}),
+        "history_truncated":st.mode==Mode::Journal&&(nundo<ss.undo.len()||nredo<ss.redo.len()),"prune_errors":prune_errors,"retained_disk_bytes":retained,"disk_budget_exceeded":st.mode==Mode::Journal&&retained>st.disk_limit}),
     )
 }
 fn failed(st: &mut State, e: String) -> Value {
@@ -480,6 +496,11 @@ pub fn after(ss: &mut Session, tool: &str, result: &mut Value) {
             .iter()
             .any(|c| c.name == tool && c.mutates)
     {
+        return;
+    }
+    // An observation transaction with an expectation is not committed
+    // until the post-call predicate has accepted the edit.
+    if crate::observe::defer_autosave(ss, tool) {
         return;
     }
     let journal = ss.autosave.mode == Mode::Journal;
@@ -526,6 +547,13 @@ fn set_autosave(ss: &mut Session, a: &Value) -> Result<Value, String> {
             .filter(|v| (1..=1000).contains(v))
             .ok_or("keep must be 1..1000")? as usize;
     }
+    if let Some(d) = a.get("disk_limit_mb") {
+        st.disk_limit = d
+            .as_u64()
+            .filter(|v| (1..=65536).contains(v))
+            .ok_or("disk_limit_mb must be 1..65536")?
+            << 20;
+    }
     if let Some(h) = a.get("history_steps") {
         st.history = h
             .as_u64()
@@ -543,7 +571,8 @@ fn set_autosave(ss: &mut Session, a: &Value) -> Result<Value, String> {
         && (!ss.autosave.on
             || ss.autosave.mode != st.mode
             || dir_of(&ss.autosave) != dir_of(&st)
-            || ss.autosave.history != st.history);
+            || ss.autosave.history != st.history
+            || ss.autosave.disk_limit != st.disk_limit);
     // Establish a durable initial generation immediately on journal enable.
     let baseline = if changed {
         match save(ss, &mut st) {
@@ -558,7 +587,7 @@ fn set_autosave(ss: &mut Session, a: &Value) -> Result<Value, String> {
     };
     ss.autosave = st;
     Ok(
-        json!({"enabled":ss.autosave.on,"mode":ss.autosave.mode.name(),"interval_s":ss.autosave.interval,"keep":ss.autosave.keep,"history_steps":ss.autosave.history,
+        json!({"enabled":ss.autosave.on,"mode":ss.autosave.mode.name(),"interval_s":ss.autosave.interval,"keep":ss.autosave.keep,"history_steps":ss.autosave.history,"disk_limit_mb":ss.autosave.disk_limit>>20,
         "dir":dir_of(&ss.autosave),"written":ss.autosave.written,"baseline":baseline,"stream_id":ss.autosave.stream,"last_good":ss.autosave.last_good,"last_error":ss.autosave.error}),
     )
 }
@@ -582,6 +611,7 @@ struct DigestReader<R> {
 }
 impl<R: Read> Read for DigestReader<R> {
     fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+        crate::guard::check();
         let n = self.inner.read(b)?;
         self.sha.update(&b[..n]);
         self.count += n as u64;
@@ -792,7 +822,7 @@ fn recover_autosave(ss: &mut Session, a: &Value) -> Result<Value, String> {
 }
 pub fn commands() -> Vec<Command> {
     vec![
-    Command{name:"set_autosave",description:"Configure periodic snapshots or per-edit durable recovery journaling. Journal mode commits project, bounded undo/redo, checkpoints and original media-base paths with an integrity hash; interval_s applies to snapshots only.",mutates:false,schema:obj(vec![("enabled",json!({"type":"boolean"})),("mode",json!({"type":"string","enum":["snapshot","journal"]})),("interval_s",n("seconds between periodic snapshots")),("keep",n("generations kept per session stream, default 20")),("history_steps",n("undo and redo entries each in journal, default 20")),("dir",s("recovery folder"))],&[]),run:set_autosave},
+    Command{name:"set_autosave",description:"Configure periodic snapshots or per-edit durable recovery journaling. Journal mode commits project, bounded undo/redo, checkpoints and original media-base paths with an integrity hash; interval_s applies to snapshots only.",mutates:false,schema:obj(vec![("enabled",json!({"type":"boolean"})),("mode",json!({"type":"string","enum":["snapshot","journal"]})),("interval_s",n("seconds between periodic snapshots")),("keep",n("generations kept per session stream, default 20")),("history_steps",n("undo and redo entries each in journal, default 20")),("disk_limit_mb",n("retained journal budget per stream; default 512 MiB")),("dir",s("recovery folder"))],&[]),run:set_autosave},
     Command{name:"flush_autosave",description:"Immediately commit a recovery generation and report durable status, including after an earlier storage error.",mutates:false,schema:obj(vec![],&[]),run:flush},
     Command{name:"list_autosaves",description:"List autosave generations and session streams, newest first, with mode, age and last write error.",mutates:false,schema:obj(vec![],&[]),run:list_autosaves},
     Command{name:"recover_autosave",description:"Restore a selected snapshot or verified recovery journal, including its saved undo/redo and checkpoints. Automatic journal fallback stays within the selected session stream; an explicit corrupt file fails.",mutates:true,schema:obj(vec![("path",s("exact autosave file")),("stream_id",s("optional session stream when selecting the newest generation"))],&[]),run:recover_autosave},
