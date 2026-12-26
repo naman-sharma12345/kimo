@@ -15,6 +15,7 @@ use std::{
 };
 
 pub(crate) const KIND: &str = "flat_exr_aux";
+pub(crate) const CRYPTO_EFFECT: &str = "cryptomatte_select";
 const CACHE_CAP: usize = 128 * 1024 * 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -43,28 +44,47 @@ struct Spec {
     aux_sha256: String,
     beauty_gamut: usize,
     beauty_white_bits: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    crypto_layer: Option<String>,
 }
 impl Spec {
     fn check(&self) -> Result<(), String> {
         if self.part_index > 255
-            || self.depth_convention != "camera_axis_positive"
-            || self.depth_units.trim().is_empty()
-            || self.depth_units.len() > 64
+            || (self.crypto_layer.is_none()
+                && (self.depth_convention != "camera_axis_positive"
+                    || self.depth_units.trim().is_empty()
+                    || self.depth_units.len() > 64))
             || self.beauty_gamut > 7
             || !(1. ..=10000.).contains(&f64::from_bits(self.beauty_white_bits))
             || self.normals.is_some() != self.normal_axes.is_some()
         {
             return Err("flat EXR auxiliary binding requires explicit camera_axis_positive depth units, part_index 0..255, and a normal convention iff XYZ are present".into());
         }
-        let mut seen = BTreeSet::new();
-        for ch in [&self.depth, &self.coverage]
-            .into_iter()
-            .chain(self.normals.iter().flatten())
-        {
-            if ch.is_empty() || ch.len() > 255 || !seen.insert(ch.as_str()) {
-                return Err(
-                    "flat EXR auxiliary routes must have distinct nonempty channel names".into(),
-                );
+        if let Some(layer) = &self.crypto_layer {
+            if layer.is_empty()
+                || layer.len() > 200
+                || !layer.bytes().all(|v| v.is_ascii_graphic())
+                || !self.depth.is_empty()
+                || !self.coverage.is_empty()
+                || !self.depth_convention.is_empty()
+                || !self.depth_units.is_empty()
+                || self.normals.is_some()
+                || self.normal_axes.is_some()
+            {
+                return Err("Cryptomatte attachment needs an exact single layer prefix and no depth/normal route".into());
+            }
+        } else {
+            let mut seen = BTreeSet::new();
+            for ch in [&self.depth, &self.coverage]
+                .into_iter()
+                .chain(self.normals.iter().flatten())
+            {
+                if ch.is_empty() || ch.len() > 255 || !seen.insert(ch.as_str()) {
+                    return Err(
+                        "flat EXR auxiliary routes must have distinct nonempty channel names"
+                            .into(),
+                    );
+                }
             }
         }
         for h in [&self.beauty_sha256, &self.aux_sha256] {
@@ -266,6 +286,7 @@ impl Key {
 }
 struct Pair {
     planes: Arc<kimo_ec::AuxChannels>,
+    crypto: Option<crate::color::exr_channels::CryptoLayer>,
 }
 static CACHE: OnceLock<Mutex<Option<(Key, Arc<Pair>)>>> = OnceLock::new();
 static DECODE: Mutex<()> = Mutex::new(());
@@ -326,7 +347,55 @@ fn load_pair(k: Key) -> Result<Arc<Pair>, String> {
         k.spec.beauty_alpha == Alpha::Associated,
         k.spec.beauty_gamut,
         f64::from_bits(k.spec.beauty_white_bits),
+        k.spec.crypto_layer.is_some(),
     )?;
+    if let Some(layer) = &k.spec.crypto_layer {
+        let (crypto, reg) = crate::color::exr_channels::registered_crypto(
+            &k.aux,
+            k.spec.part_index,
+            layer,
+            k.dims,
+            &beauty,
+        )?;
+        if reg != beauty_reg {
+            return Err(
+                "Cryptomatte display windows or camera/world-to-NDC matrices disagree".into(),
+            );
+        }
+        let n = k
+            .dims
+            .0
+            .checked_mul(k.dims.1)
+            .ok_or("Cryptomatte canvas overflow")?;
+        crate::resource_limits::reserve(
+            n.checked_mul(4)
+                .ok_or("Cryptomatte alpha memory overflow")?,
+        )?;
+        let mut a = kimo_ec::AuxChannels::new(
+            k.dims.0 as u32,
+            k.dims.1 as u32,
+            (k.dims.1 as f32 / 1080.) as f64,
+        );
+        a.channels.push((
+            "Coverage".into(),
+            beauty.d.chunks_exact(4).map(|p| p[3]).collect(),
+        ));
+        k.unchanged()?;
+        let bytes = crypto.bytes().saturating_add(n.saturating_mul(4));
+        let pair = Arc::new(Pair {
+            planes: Arc::new(a),
+            crypto: Some(crypto),
+        });
+        if bytes
+            <= CACHE_CAP.min(
+                (crate::resource_limits::current().memory_bytes / 8).min(usize::MAX as u64)
+                    as usize,
+            )
+        {
+            *cache().lock().unwrap_or_else(|e| e.into_inner()) = Some((k, pair.clone()));
+        }
+        return Ok(pair);
+    }
     let names = k
         .spec
         .normals
@@ -424,6 +493,7 @@ fn load_pair(k: Key) -> Result<Arc<Pair>, String> {
     }
     let pair = Arc::new(Pair {
         planes: Arc::new(a),
+        crypto: None,
     });
     if len.saturating_mul(channels * 4)
         <= CACHE_CAP.min(
@@ -465,6 +535,7 @@ pub(crate) fn beauty_frame(
         k.spec.beauty_alpha == Alpha::Associated,
         k.spec.beauty_gamut,
         f64::from_bits(k.spec.beauty_white_bits),
+        k.spec.crypto_layer.is_some(),
     )?;
     k.unchanged()?;
     crate::color::pipeline::input(p, c, &mut f)?;
@@ -497,6 +568,9 @@ pub(crate) fn checkout(
         return Err("external EXR auxiliary pass must be consumed before geometry/temporal or alpha-changing effects".into());
     }
     let (s, aux) = binding(c)?;
+    if s.crypto_layer.is_some() {
+        return Err("Cryptomatte attachment supplies only named object/material selection; use cryptomatte_select".into());
+    }
     match effect{
         "ec.3d.depthmatte"=>{},
         "ec.3d.channelextract" if matches!(params.e("channel"),0|4)=>{},
@@ -521,6 +595,131 @@ pub(crate) fn checkout(
         data: pair.planes.clone(),
         ss: 1,
     }))
+}
+
+// The matte is absolute selected coverage. The Frame carries straight
+// RGB in managed working primaries, so cutout replaces alpha (not multiplies
+// it again); blended object colours cannot be unmixed from a resolved plate.
+fn crypto_selection(
+    params: &Params,
+    strings: &BTreeMap<String, String>,
+) -> Result<(Vec<String>, bool), String> {
+    if !params.is_empty()
+        || strings
+            .keys()
+            .any(|k| !matches!(k.as_str(), "selection" | "mode"))
+    {
+        return Err(
+            "cryptomatte_select accepts only strings.selection JSON name array and strings.mode"
+                .into(),
+        );
+    }
+    let raw = strings
+        .get("selection")
+        .ok_or("Cryptomatte selection requires exact manifest names")?;
+    if raw.len() > 65536 {
+        return Err("Cryptomatte selection exceeds 64KiB".into());
+    }
+    let names: Vec<String> =
+        serde_json::from_str(raw).map_err(|e| format!("Cryptomatte selection: {e}"))?;
+    if names.is_empty()
+        || names.len() > 256
+        || names.iter().any(|n| n.is_empty() || n.len() > 1024)
+        || names.iter().collect::<BTreeSet<_>>().len() != names.len()
+    {
+        return Err("Cryptomatte requires 1..256 unique exact nonempty manifest names".into());
+    }
+    let matte = match strings.get("mode").map(String::as_str).unwrap_or("matte") {
+        "matte" => true,
+        "cutout" => false,
+        _ => return Err("Cryptomatte mode must be matte or cutout".into()),
+    };
+    Ok((names, matte))
+}
+fn crypto_prefix(c: &Clip, index: Option<usize>) -> Result<(), String> {
+    let i = index.ok_or("Cryptomatte requires an actual ordered source effect instance")?;
+    if !bound(c)
+        || i == 0
+        || i >= c.effects.len()
+        || c.effects[1..i].iter().any(|e| {
+            !matches!(
+                e.kind.as_str(),
+                "grade" | "color_wheels" | "hsl" | "color_managed"
+            )
+        })
+    {
+        return Err("Cryptomatte selection requires an attached exact source, before geometry/temporal or alpha-changing effects".into());
+    }
+    Ok(())
+}
+pub(crate) fn validate_crypto_attach(
+    p: &Project,
+    c: &Clip,
+    params: &Params,
+    strings: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    let (names, _) = crypto_selection(params, strings)?;
+    let (s, aux) = binding(c)?;
+    if s.crypto_layer.is_none() {
+        return Err("Cryptomatte selection requires attach_flat_exr_cryptomatte".into());
+    }
+    if c.effects[1..].iter().any(|e| {
+        !matches!(
+            e.kind.as_str(),
+            "grade" | "color_wheels" | "hsl" | "color_managed"
+        )
+    }) {
+        return Err(
+            "Cryptomatte selection must precede geometry/temporal or alpha-changing effects".into(),
+        );
+    }
+    let pair = load_pair(Key::new(p, c, s, aux)?)?;
+    pair.crypto
+        .as_ref()
+        .ok_or("Cryptomatte planes absent")?
+        .selected(&names)?;
+    Ok(())
+}
+pub(crate) fn apply_crypto(
+    p: &Project,
+    c: &Clip,
+    index: Option<usize>,
+    params: &Params,
+    strings: &BTreeMap<String, String>,
+    f: &mut Frame,
+) -> Result<(), String> {
+    crypto_prefix(c, index)?;
+    let (names, matte) = crypto_selection(params, strings)?;
+    let (s, aux) = binding(c)?;
+    if s.crypto_layer.is_none() {
+        return Err("Cryptomatte selection requires attach_flat_exr_cryptomatte".into());
+    }
+    if (f.w, f.h) != (p.width as usize, p.height as usize) {
+        return Err("Cryptomatte requires exact pre-transform source canvas".into());
+    }
+    let pair = load_pair(Key::new(p, c, s, aux)?)?;
+    let crypto = pair.crypto.as_ref().ok_or("Cryptomatte planes absent")?;
+    let selection = crypto.selected(&names)?;
+    alpha_match(
+        f,
+        pair.planes
+            .coverage()
+            .ok_or("Cryptomatte source coverage absent")?,
+    )?;
+    for (i, px) in f.d.chunks_exact_mut(4).enumerate() {
+        if i % 65536 == 0 {
+            crate::guard::check();
+        }
+        let m = crypto.coverage_at(&selection, i).min(px[3]);
+        if matte {
+            px.copy_from_slice(&[m, m, m, 1.]);
+        } else if m == 0. {
+            px.fill(0.);
+        } else {
+            px[3] = m;
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn apply_binding(
@@ -571,6 +770,11 @@ pub(crate) fn validate_project(p: &Project) -> Result<(), String> {
                     }
                 }
             }
+            if c.effects.iter().any(|e| e.kind == CRYPTO_EFFECT) && !bound(c) {
+                return Err(
+                    "Cryptomatte selection needs an explicit registered source attachment".into(),
+                );
+            }
             if bound(c) {
                 let (s, _) = binding(c)?;
                 for (i, e) in c.effects.iter().enumerate().skip(1) {
@@ -584,6 +788,25 @@ pub(crate) fn validate_project(p: &Project) -> Result<(), String> {
                         )
                     }) {
                         return Err("external EXR auxiliary pass must be consumed before geometry/temporal or alpha-changing effects".into());
+                    }
+                    if e.kind == CRYPTO_EFFECT {
+                        if s.crypto_layer.is_none() {
+                            return Err(
+                                "Cryptomatte selection requires attach_flat_exr_cryptomatte".into(),
+                            );
+                        }
+                        crypto_selection(&e.params, &e.strings)?;
+                        if p.links.iter().any(|l| {
+                            l.clip_id == c.id && l.effect_id.as_deref() == Some(e.id.as_str())
+                        }) || p.expr_scripts.iter().any(|l| {
+                            l.clip_id == c.id && l.effect_id.as_deref() == Some(e.id.as_str())
+                        }) {
+                            return Err("Cryptomatte selection is explicit/static and cannot be linked or driven".into());
+                        }
+                        continue;
+                    }
+                    if s.crypto_layer.is_some() {
+                        return Err("Cryptomatte attachment supplies only cryptomatte_select, not other native passes".into());
                     }
                     let supported = match e.kind.as_str() {
                         "depth_matte" => true,
@@ -640,6 +863,45 @@ pub(crate) fn project_has_binding(p: &Project) -> bool {
         || p.hooks.values().flatten().any(|h| declared(&h.args))
 }
 
+pub(crate) fn project_has_crypto(p: &Project) -> bool {
+    fn tracks(t: &[Track]) -> bool {
+        t.iter().flat_map(|t| &t.clips).any(|c| {
+            c.effects.iter().any(|e| {
+                e.kind == CRYPTO_EFFECT
+                    || (e.kind == KIND
+                        && e.strings
+                            .get("profile")
+                            .and_then(|v| serde_json::from_str::<Spec>(v).ok())
+                            .is_some_and(|s| s.crypto_layer.is_some()))
+            }) || matches!(&c.source,Source::Precomp{tracks:n,..} if tracks(n))
+        })
+    }
+    fn declared(v: &Value) -> bool {
+        match v {
+            Value::String(s) => {
+                s == CRYPTO_EFFECT
+                    || s == "attach_flat_exr_cryptomatte"
+                    || serde_json::from_str::<Spec>(s)
+                        .ok()
+                        .is_some_and(|s| s.crypto_layer.is_some())
+            }
+            Value::Array(a) => a.iter().any(declared),
+            Value::Object(m) => m.values().any(declared),
+            _ => false,
+        }
+    }
+    tracks(&p.tracks)
+        || p.editorial.sequences.values().any(|s| tracks(&s.tracks))
+        || p.templates.iter().any(|t| {
+            t.ops.iter().any(declared)
+                || t.params
+                    .iter()
+                    .filter_map(|p| p.default.as_ref())
+                    .any(declared)
+        })
+        || p.hooks.values().flatten().any(|h| declared(&h.args))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
@@ -673,6 +935,7 @@ fn attach(ss: &mut Session, a: &Value) -> Result<Value, String> {
         aux_sha256: hash(&aux, &as_)?,
         beauty_gamut: input_gamut(&ss.project, c)?,
         beauty_white_bits: ss.project.color_pipeline.reference_white.to_bits(),
+        crypto_layer: None,
     };
     s.check()?;
     crate::commands::dispatch_nested(
@@ -681,6 +944,55 @@ fn attach(ss: &mut Session, a: &Value) -> Result<Value, String> {
         &json!({"clip_id":r.clip_id,"kind":KIND,"params":{},"strings":{"aux_path":r.path,"profile":serde_json::to_string(&s).map_err(|e|e.to_string())?}}),
     )
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CryptoRequest {
+    clip_id: String,
+    path: String,
+    part_index: Option<usize>,
+    layer: String,
+    beauty_alpha: Alpha,
+}
+fn attach_crypto(ss: &mut Session, a: &Value) -> Result<Value, String> {
+    let r: CryptoRequest = serde_json::from_value(a.clone())
+        .map_err(|e| format!("attach_flat_exr_cryptomatte: {e}"))?;
+    let c = ss.project.find_clip(&r.clip_id).ok_or("no picture clip")?;
+    let (beauty, bs) = canonical_file(&source_path(&ss.project, c)?)?;
+    let (aux, as_) = canonical_file(Path::new(&ss.project.resolve(&r.path)))?;
+    let s = Spec {
+        part_index: r.part_index.unwrap_or(0),
+        depth: String::new(),
+        coverage: String::new(),
+        normals: None,
+        normal_axes: None,
+        beauty_alpha: r.beauty_alpha,
+        depth_convention: String::new(),
+        depth_units: String::new(),
+        beauty_sha256: hash(&beauty, &bs)?,
+        aux_sha256: hash(&aux, &as_)?,
+        beauty_gamut: input_gamut(&ss.project, c)?,
+        beauty_white_bits: ss.project.color_pipeline.reference_white.to_bits(),
+        crypto_layer: Some(r.layer),
+    };
+    s.check()?;
+    let profile = serde_json::to_string(&s).map_err(|e| e.to_string())?;
+    let pair = load_pair(Key::new(&ss.project, c, s, &r.path)?)?;
+    let names = pair
+        .crypto
+        .as_ref()
+        .ok_or("Cryptomatte planes absent")?
+        .manifest
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut reply = crate::commands::dispatch_nested(
+        ss,
+        "add_effect",
+        &json!({"clip_id":r.clip_id,"kind":KIND,"params":{},"strings":{"aux_path":r.path,"profile":profile}}),
+    )?;
+    reply["manifest_names"] = json!(names);
+    Ok(reply)
+}
 pub fn commands() -> Vec<Command> {
     vec![Command{name:"attach_flat_exr_aux",description:"Register a still EXR picture with explicit flat Z, coverage and optional signed camera-normal channels. Picture must be current managed linear input, exact project display canvas and explicitly declared straight/associated source alpha. Matching full display windows, square pixels and any camera matrices; exact original SHA-256 pair pinned. Camera-axis positive depth in caller's declared units (infinity only for no-hit). Coverage must equal actual picture alpha; optional signed unit normals require declared camera_right_down_away or camera_right_up_toward axes. Bind before other source effects, then actual depth_matte, 3d_channel_extract Z/Coverage/Normals or normal_direction_matte; no ID/deep/flow/temporal or hidden graph support. Crop data windows registered to identical display window. Schema10.",
         schema:obj(vec![("clip_id",s("full-float RGBA EXR clip")),("path",s("raw auxiliary EXR")),("part_index",n("selected part, default0")),
@@ -688,5 +1000,7 @@ pub fn commands() -> Vec<Command> {
             ("normal_channels",json!({"type":"array","items":{"type":"string"},"minItems":3,"maxItems":3})),
             ("normal_axes",json!({"type":"string","enum":["camera_right_down_away","camera_right_up_toward"]})),
             ("beauty_alpha",json!({"type":"string","enum":["straight","associated"]})),("depth_convention",json!({"type":"string","enum":["camera_axis_positive"]})),("depth_units",s("caller-declared scene depth units"))],&["clip_id","path","depth_channel","coverage_channel","beauty_alpha","depth_convention","depth_units"]),
-        mutates:true,run:attach}]
+        mutates:true,run:attach},
+        Command{name:"attach_flat_exr_cryptomatte",description:"Register a still EXR picture with a standard named Cryptomatte layer and inline hash manifest. Full FLOAT lossless rank pairs, embedded MurmurHash3_32/uint32_to_float32 manifest, contiguous 00..07, exact matched display window and camera metadata; no sidecars, missing IDs, hash collisions, lossy compression, deep or animated plates. Beauty must be managed linear RGBA; declared straight/associated, exact SHA-256 pins. Rank coverage must not exceed actual beauty alpha. Returns exact manifest_names. Use cryptomatte_select with strings.selection JSON name array and mode matte (opaque absolute coverage) or cutout (replace alpha; mixed RGB is not unmixed). Attach before all source effects; schema11.",
+        schema:obj(vec![("clip_id",s("full-float RGBA EXR clip")),("path",s("registered raw Cryptomatte EXR, may be same single-part beauty file")),("part_index",n("exact flat part, default0")),("layer",s("exact case-sensitive Cryptomatte layer prefix")),("beauty_alpha",json!({"type":"string","enum":["straight","associated"]}))],&["clip_id","path","layer","beauty_alpha"]),mutates:true,run:attach_crypto}]
 }

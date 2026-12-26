@@ -93,6 +93,7 @@ fn table(existing: &BTreeSet<String>) -> &'static (Vec<Entry>, HashMap<&'static 
 
 /// The `strings` keys bridged effect `kind` reads: its layer inputs (clip ids).
 pub fn string_keys(kind: &str) -> Vec<String> {
+    if kind==crate::ext::flat_exr_aux::CRYPTO_EFFECT {return vec!["selection".into()];}
     let _ = crate::color::catalog3();
     let (_, map)=table(&BTreeSet::new());
     let b=map.get(kind).or_else(|| {
@@ -103,6 +104,7 @@ pub fn string_keys(kind: &str) -> Vec<String> {
 
 /// Whether a timeline effect requests native auxiliary visibility planes.
 pub(crate) fn reads_aux(kind: &str) -> bool {
+    if kind==crate::ext::flat_exr_aux::CRYPTO_EFFECT {return true;}
     let _ = crate::color::catalog3();
     table(&BTreeSet::new()).1.get(kind).is_some_and(|b| kimo_ec::channel3d::reads_aux(b.spec.id))
 }
@@ -349,6 +351,17 @@ fn resolve_bridge<'a>(
     let vendor_param = b.params.iter().any(|(k,_,_)| params.contains_key(k));
     let vendor_port = b.layers.iter().any(|(k,_)| strings.contains_key(k) || params.contains_key(&format!("{k}_stage")));
     (vendor_param || vendor_port).then_some(b)
+}
+
+// Explicit typed external Cryptomatte selection. Source host identity is
+// essential; graph nodes and generic standalone frames may not borrow IDs.
+pub(crate) fn apply_crypto(params:&Params,strings:&std::collections::BTreeMap<String,String>,f:&mut Frame)->Result<(),String>{
+    let ctx=HOST.with(|h|h.get()).filter(|h|h.thread==std::thread::current().id())
+        .ok_or("Cryptomatte selection requires exact timeline host")?;
+    // Same scoped HostGuard lifetime as the vendor host path below.
+    let (p,c)=unsafe{(&*ctx.p,&*ctx.c)};
+    let i=effect_index(c,crate::ext::flat_exr_aux::CRYPTO_EFFECT,params);
+    crate::ext::flat_exr_aux::apply_crypto(p,c,i,params,strings,f)
 }
 
 /// Run `kind` when it is a bridged effect.

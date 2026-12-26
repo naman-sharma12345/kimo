@@ -12,6 +12,9 @@ use std::{
     path::Path,
 };
 
+mod crypto;
+pub(crate) use crypto::{registered_crypto, CryptoLayer};
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
@@ -97,13 +100,14 @@ enum Profile {
     StMap((usize, usize)),
     AuxDepth((usize, usize)),
     AuxNormal((usize, usize)),
-    AuxBeauty((usize, usize)),
+    AuxBeauty((usize, usize), bool),
+    Crypto((usize, usize)),
 }
 impl Profile {
     fn dims(self) -> Option<(usize, usize)> {
         match self {
             Self::Extraction => None,
-            Self::StMap(d) | Self::AuxDepth(d) | Self::AuxNormal(d) | Self::AuxBeauty(d) => Some(d),
+            Self::StMap(d) | Self::AuxDepth(d) | Self::AuxNormal(d) | Self::AuxBeauty(d, _) | Self::Crypto(d) => Some(d),
         }
     }
     fn depth_inf(self, mask: u8, v: f32) -> bool {
@@ -177,13 +181,14 @@ fn load_registered(r: &Request, src: &Path, profile: Profile) -> Result<Loaded, 
     match profile {
         Profile::StMap(_) => validate_st_header(part, &r.channels)?,
         Profile::AuxDepth(_) | Profile::AuxNormal(_) => {
-            validate_aux_header(part, &r.channels, false)?
+            validate_aux_header(part, &r.channels, false, false)?
         }
-        Profile::AuxBeauty(_) => {
+        Profile::Crypto(_) => validate_aux_header(part, &r.channels, false, true)?,
+        Profile::AuxBeauty(_, crypto) => {
             if meta.headers.len() != 1 {
                 return Err("registered beauty must be one flat RGBA EXR part".into());
             }
-            validate_aux_header(part, &r.channels, true)?;
+            validate_aux_header(part, &r.channels, true, crypto)?;
         }
         Profile::Extraction => {}
     }
@@ -523,6 +528,7 @@ fn validate_aux_header(
     h: &exr::meta::header::Header,
     c: &Channels,
     beauty: bool,
+    crypto: bool,
 ) -> Result<(), String> {
     let a = &h.own_attributes;
     let s = &h.shared_attributes;
@@ -547,7 +553,7 @@ fn validate_aux_header(
             .iter()
             .any(|k| key.eq(*k))
     };
-    if s.other.keys().chain(a.other.keys()).any(|k| !known(k)) {
+    if s.other.keys().chain(a.other.keys()).any(|k| !known(k) && !(crypto && self::crypto::known_attribute(k))) {
         return Err("registered external plate has unsupported custom metadata".into());
     }
     if let exr::meta::BlockDescription::Tiles(t) = h.blocks {
@@ -667,6 +673,7 @@ pub(crate) fn registered_beauty(
     associated: bool,
     gamut: usize,
     white: f64,
+    crypto: bool,
 ) -> Result<(crate::effects::Frame, Registration), String> {
     let r = Request {
         source_path: String::new(),
@@ -685,7 +692,7 @@ pub(crate) fn registered_beauty(
             Alpha::Straight
         }),
     };
-    let x = load_registered(&r, src, Profile::AuxBeauty(dims))?;
+    let x = load_registered(&r, src, Profile::AuxBeauty(dims, crypto))?;
     verify_beauty_color(&x.part, gamut, white)?;
     let reg = registration(&x.part);
     // Preserve original precision and alpha exactly; host input pipeline

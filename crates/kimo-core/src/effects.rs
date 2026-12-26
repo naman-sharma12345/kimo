@@ -129,6 +129,7 @@ pub const CATALOG: &[(&str, &str, &[(&str, f64, &str)])] = &[
     ("luma_key", "Key out by brightness (keep=0 removes darks, keep=1 removes brights)", &[("threshold", 0.2, "0..1"), ("softness", 0.1, "0..1"), ("keep_bright", 1.0, "1 keeps brights, 0 keeps darks")]),
     ("ripple", "Concentric water ripple displacement", &[("amplitude", 8.0, "px"), ("wavelength", 60.0, "px"), ("speed", 2.0, "cycles/s"), ("cx", 0.5, "0..1"), ("cy", 0.5, "0..1")]),
     ("flat_exr_aux", "Register a pinned full-float EXR source with explicit flat Z/coverage and optional normals. Binding only; use attach_flat_exr_aux before the consumer effect.", &[]),
+    ("cryptomatte_select", "Absolute named Cryptomatte coverage from an attached registered EXR. strings.selection is a JSON array of exact manifest names; strings.mode matte (opaque absolute coverage) or cutout (replace alpha; mixed RGB not unmixed).", &[]),
     ("st_map", "Registered raw float32 EXR STMap warp; use attach_st_map. strings.aux_path, r/g selector names (default R/G), optional a validity, mode nearest|bilinear. Independent source canvas, linear alpha-associated resampling; no color transfer on map.", &[("part_index",0.,"static EXR part 0..255")]),
     ("lens_distortion", "Barrel/pincushion lens distortion", &[("amount", 0.3, "-1..1 (positive = barrel)")]),
     ("lens_undistort", "Formula: Brown-Conrady (OpenCV) k1,k2 radial, p1,p2 tangential; output pixel samples the source at distort(pixel), bilinear, outside transparent. strings.solve_id: legacy session lens; attach_camera_lens saves explicit calibrated lens", &[("k1",0.,"radial k1"),("k2",0.,"radial k2"),("p1",0.,"tangential p1"),("p2",0.,"tangential p2"),("focal_px",0.,"px; calibration-grid pixels if dimensions supplied; otherwise 0 = latest camera solve"),("cx",0.5,"principal point x, 0..1"),("cy",0.5,"principal point y, 0..1"),("calibration_width",0.,"optional constant calibration grid width; omit both grid dimensions for legacy behavior"),("calibration_height",0.,"optional constant calibration grid height; same aspect required")]),
@@ -145,6 +146,7 @@ pub const CATALOG: &[(&str, &str, &[(&str, f64, &str)])] = &[
 
 pub fn apply(kind: &str, params: &Params, strings: &BTreeMap<String, String>, f: &mut Frame, t: f64, seed: u64) -> Result<(), String> {
     if kind == "flat_exr_aux" { return crate::ext::flat_exr_aux::apply_binding(params,strings); }
+    if kind == "cryptomatte_select" { return crate::ec_bridge::apply_crypto(params,strings,f); }
     if kind == "st_map" { return crate::ext::st_map::apply(params,strings,f); }
     if let Some(r) = crate::effects_ec::apply(kind, params, strings, f, t, seed) { return r; }
     if let Some(r) = crate::ec_bridge::apply(kind, params, strings, f, t, seed) { return r; }

@@ -138,6 +138,7 @@ shutter_deg (motion blur shutter angle, default 0 = off; animated objects/camera
             if let Some(o) = a.get("strings").and_then(|v| v.as_object()) { for (k, v) in o { strings.insert(k.clone(), v.as_str().unwrap_or("").to_string()); } }
             if let Some(o) = a.get("params").and_then(|v| v.as_object()) { for (k, v) in o { params.insert(k.clone(), Prop::new(v.as_f64().ok_or("param must be number")?)); } }
             if kind=="flat_exr_aux" { let cid=str_arg(a,"clip_id")?;let c=ss.project.find_clip(cid).ok_or("no registered picture clip")?;crate::ext::flat_exr_aux::validate_attach(&ss.project,c,&params,&strings)?; }
+            if kind=="cryptomatte_select" {let cid=str_arg(a,"clip_id")?;let c=ss.project.find_clip(cid).ok_or("no registered picture clip")?;crate::ext::flat_exr_aux::validate_crypto_attach(&ss.project,c,&params,&strings)?;}
             if kind=="st_map" { crate::ext::st_map::validate_attach(&ss.project,&params,&strings)?; }
             clip(&mut ss.project, a)?.effects.push(Effect { id: eid.clone(), kind, params, strings }); Ok(json!({"effect_id":eid})) } },
     Command { name: "set_effect_param", description: "Set a base effect parameter value.", mutates: true,
