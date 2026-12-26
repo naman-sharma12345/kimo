@@ -158,7 +158,7 @@ fn node(
     let src = &ids.sources[n.source];
     writeln!(
         out,
-        "def Xform \"n_{id}\" {{\ncustom string kimo:nodeId = \"{id}\""
+        "def Xform \"n_{id}\" {{\ncustom string kimo:nodeId = \"{id}\"\ncustom int kimo:drawOrder = {i}"
     )
     .unwrap();
     xform(
@@ -298,7 +298,8 @@ fn render(a: &Args) -> Result<(String, usize, usize), String> {
     out.push_str("}\ndef Xform \"World\" {\ndef Scope \"Looks\" {\n");
     for (id, m) in ids.materials.iter().zip(&sc.materials) {
         let c = m.albedo;
-        writeln!(out,"def Material \"{id}\" {{\n token outputs:surface.connect = </World/Looks/{id}/Surface.outputs:surface>\n def Shader \"Surface\" {{\n uniform token info:id = \"UsdPreviewSurface\"\n color3f inputs:diffuseColor = ({:e},{:e},{:e})\n float inputs:roughness = {:e}\n float inputs:metallic = {:e}\n token outputs:surface\n }}\n}}",f32_checked(c[0])?,f32_checked(c[1])?,f32_checked(c[2])?,f32_checked(m.roughness)?,f32_checked(m.metallic)?).unwrap();
+        let (side, ao, normal) = (m.double_sided, m.ao_strength, m.normal_scale);
+        writeln!(out,"def Material \"{id}\" {{\n custom bool kimo:doubleSided = {side}\n custom double kimo:aoStrength = {ao:e}\n custom double kimo:normalScale = {normal:e}\n token outputs:surface.connect = </World/Looks/{id}/Surface.outputs:surface>\n def Shader \"Surface\" {{\n uniform token info:id = \"UsdPreviewSurface\"\n color3f inputs:diffuseColor = ({:e},{:e},{:e})\n float inputs:roughness = {:e}\n float inputs:metallic = {:e}\n token outputs:surface\n }}\n}}",f32_checked(c[0])?,f32_checked(c[1])?,f32_checked(c[2])?,f32_checked(m.roughness)?,f32_checked(m.metallic)?).unwrap();
     }
     out.push_str("}\ndef Xform \"Objects\" {\n");
     for (i, p) in links.iter().enumerate() {

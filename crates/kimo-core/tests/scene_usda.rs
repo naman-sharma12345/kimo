@@ -170,3 +170,109 @@ fn respects_session_budget_before_mesh_generation() {
     assert!(run(&mut ss, &a).unwrap_err().contains("budget"));
     assert_eq!(std::fs::read_dir(&d.0).unwrap().count(), 0);
 }
+
+#[test]
+fn optional_sdk_return_path_recovers_editable_meshes_and_real_dcc_edits() {
+    let Some(python) = std::env::var_os("KIMO_OPENUSD_PYTHON") else {
+        return;
+    };
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let script = root.join("../../tools/scene_usd_to_kimo.py");
+    let d = Scratch::new();
+    let src = d.0.join("source.usda");
+    let mut ss = Session::new();
+    let mut a = fixture(&src);
+    // Source draw order != hierarchy traversal order: exact depth ties must
+    // still take Kimo's original draw on return.
+    for k in ["scene", "ids"] {
+        a[k]["nodes"].as_array_mut().unwrap().swap(0, 2);
+    }
+    a["scene"]["materials"][0]["ao_strength"] = json!(0.45);
+    a["scene"]["materials"][0]["normal_scale"] = json!(-0.8);
+    run(&mut ss, &a).unwrap();
+    let import = |s: &Path, f: &str| -> Value {
+        let o = std::process::Command::new(&python)
+            .arg(&script)
+            .arg(s)
+            .args(["--meters-per-scene-unit", "0.025", "--target-path"])
+            .arg(d.0.join(f))
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        serde_json::from_slice(&o.stdout).unwrap()
+    };
+    let restored = import(&src, "restored.usda");
+    assert_eq!(restored["ids"], a["ids"]);
+    for k in ["sources", "nodes", "materials", "lights"] {
+        assert_eq!(
+            restored["scene"][k].as_array().unwrap().len(),
+            a["scene"][k].as_array().unwrap().len()
+        );
+    }
+    for s in restored["scene"]["sources"].as_array().unwrap() {
+        assert_eq!(s["kind"], "stream");
+    }
+    assert_eq!(
+        restored["scene"]["materials"][0]["ao_strength"],
+        a["scene"]["materials"][0]["ao_strength"]
+    );
+    assert_eq!(
+        restored["scene"]["materials"][0]["normal_scale"],
+        a["scene"]["materials"][0]["normal_scale"]
+    );
+    let draw = |v: &Value| {
+        let sc: scene::Scene = serde_json::from_value(v["scene"].clone()).unwrap();
+        let compiled = scene::compile(&sc, &mut scene::Cache::new()).unwrap();
+        scene::render_cpu(&compiled, 320, 134).unwrap()
+    };
+    let original = draw(&a);
+    let round = draw(&restored);
+    assert!(original.covered > 0);
+    assert_eq!(original.covered, round.covered);
+    let max = original
+        .frame
+        .d
+        .iter()
+        .zip(&round.frame.d)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0f32, f32::max);
+    assert!(max < 1e-5, "round-trip CPU frame maximum difference {max}");
+    eprintln!(
+        "USD return: {} covered pixels, max RGBA difference {max}",
+        round.covered
+    );
+    run(&mut ss, &restored).unwrap();
+    let edits = root.join("tests/support/scene_usda_edits.py");
+    assert!(std::process::Command::new(&python)
+        .arg(edits)
+        .arg(&src)
+        .arg(&script)
+        .status()
+        .unwrap()
+        .success());
+    let edited = import(&d.0.join("artist.usda"), "edited-back.usda");
+    assert_eq!(edited["ids"], a["ids"]);
+    assert_eq!(
+        edited["scene"]["sources"][0]["stream"]["vertices"][1]["position"][0],
+        3.0
+    );
+    assert_eq!(edited["scene"]["materials"][0]["roughness"], 0.75);
+    assert_eq!(
+        edited["scene"]["lights"][0]["radiance"],
+        json!([4., 2., 1.])
+    );
+    for (i, n) in a["scene"]["nodes"].as_array().unwrap().iter().enumerate() {
+        let before = n["world"][0][3].as_f64().unwrap();
+        let after = edited["scene"]["nodes"][i]["world"][0][3].as_f64().unwrap();
+        assert!(
+            (after - before - 2.).abs() < 1e-10,
+            "inherited hierarchy edit"
+        );
+    }
+    run(&mut ss, &edited).unwrap();
+    assert_ne!(
+        draw(&edited).frame.d,
+        round.frame.d,
+        "DCC edits must change actual Kimo frame"
+    );
+}
