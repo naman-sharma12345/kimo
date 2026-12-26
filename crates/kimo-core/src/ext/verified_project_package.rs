@@ -566,7 +566,9 @@ fn collect(s: &mut Session, a: &Value) -> Result<Value, String> {
     refuse_existing(&dest)?;
     publish(&stage.path, &dest)?;
     stage.published = true;
-    let parent_synced = sync_dir(parent).is_ok();
+    // Unix supplies an actual directory fsync; on Windows the
+    // MoveFileExW WRITE_THROUGH request is not a parent-directory fsync.
+    let parent_synced = cfg!(unix) && sync_dir(parent).is_ok();
     Ok(
         json!({"directory":dest,"project":dest.join(PROJECT),"manifest":dest.join(MANIFEST),
         "manifest_sha256":m.sha256,"verified_assets":manifest.originals.len(),"distinct_media_files":manifest.blobs.len(),"media_bytes":media_bytes,
@@ -703,7 +705,9 @@ fn verify(directory: &Path, expected: Option<&str>) -> Result<Checked, String> {
     crate::buildinfo::validate_project_schema(&p, manifest.reader_schema)?;
     crate::guard::check_project(&p, crate::guard::limits())?;
     if !p.proxies.entries.is_empty() {
-        return Err("verified original-media package must not retain external proxy records".into());
+        return Err(
+            "verified original-media package must not retain external proxy records".into(),
+        );
     }
     if p.assets.keys().ne(manifest.originals.keys())
         || p.assets.keys().ne(manifest.original_names.keys())
@@ -744,7 +748,9 @@ fn verify(directory: &Path, expected: Option<&str>) -> Result<Checked, String> {
     if required.keys().ne(manifest.blobs.keys())
         || p.deps.as_ref().is_none_or(|d| d.keys().ne(required.keys()))
     {
-        return Err("verified package contains missing or unreferenced blob/dependency rows".into());
+        return Err(
+            "verified package contains missing or unreferenced blob/dependency rows".into(),
+        );
     }
     for (relative, (sha, bytes)) in required {
         crate::guard::check();
