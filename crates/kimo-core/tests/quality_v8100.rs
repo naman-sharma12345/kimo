@@ -57,6 +57,16 @@ fn broll_noisy(name: &str, dur: f64, strength: u32) -> String {
     p.to_string_lossy().into_owned()
 }
 
+// Authored soft vertical edge under the same seeded sensor noise. Most of
+// the picture is still flat, so the adaptive estimator sees genuine noise.
+fn broll_noisy_edge(name: &str, dur: f64) -> String {
+    let p = dir().join(name);
+    if p.exists() { return p.to_string_lossy().into_owned(); }
+    let vf = "geq=lum='72+112*clip((X-317)/6,0,1)':cb=128:cr=128,noise=alls=8:allf=t+u:all_seed=42";
+    ffmpeg(&["-f","lavfi","-i",&format!("color=c=gray:s=640x360:r=30:d={dur}"),"-vf",vf,"-an","-c:v","libx264","-preset","ultrafast","-crf","12","-pix_fmt","yuv420p",p.to_str().unwrap()]);
+    p.to_string_lossy().into_owned()
+}
+
 // Measure the cutaway itself, not the default whip's outgoing picture.
 // The two-input zoom transition intentionally displays A during the first
 // portion of the edit. At start + .1s both ON and OFF show that same A,
@@ -73,18 +83,17 @@ fn render_gray(f: &kimo_core::effects::Frame) -> Vec<f32> {
     f.d.chunks_exact(4).map(|p| 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]).collect()
 }
 
-/// Mean absolute Sobel-ish gradient magnitude over a whole grayscale frame -- a simple, whole-frame
-/// "how much real detail/edge energy is left" proxy, used to check the compensating sharpen keeps edge
-/// sharpness from collapsing under the denoise pass.
-fn mean_gradient_energy(gray: &[f32], w: usize, h: usize) -> f64 {
-    let at = |x: usize, y: usize| gray[y * w + x] as f64;
-    let mut sum = 0.0f64; let mut n = 0u64;
-    for y in 1..h - 1 { for x in 1..w - 1 {
-        let gx = at(x + 1, y) - at(x - 1, y);
-        let gy = at(x, y + 1) - at(x, y - 1);
-        sum += (gx * gx + gy * gy).sqrt(); n += 1;
-    } }
-    sum / n as f64
+/// Mean squared gradient energy of the known edge-spread function. Average
+/// vertically first to attenuate zero-mean sensor noise, then measure the
+/// transition width on the horizontal profile. Whole-frame gradients of a
+/// flat noisy field measure the noise itself, not real image sharpness.
+fn authored_edge_energy(gray: &[f32], w: usize, h: usize) -> f64 {
+    assert_eq!((w,h),(640,360),"fixture's authored edge must be registered");
+    let profile:Vec<f64> = (w/2-12..=w/2+12).map(|x| {
+        (16..h-16).map(|y| gray[y*w+x] as f64).sum::<f64>()/(h-32) as f64
+    }).collect();
+    assert!(profile.last().unwrap()-profile[0]>0.3,"the authored edge must be present");
+    profile.windows(2).map(|p|(p[1]-p[0]).powi(2)).sum::<f64>()/(profile.len()-1) as f64
 }
 
 fn find_clip_effect<'a>(ss: &'a Session, cid: &str, kind: &str) -> Option<&'a kimo_core::model::Effect> {
@@ -248,7 +257,7 @@ fn noisy_clip_rendered_output_has_lower_noise_variance() {
 }
 
 /// quality audit #6's own TDD list, item 5: edge sharpness doesn't drop. The compensating sharpen pass
-/// should keep whole-frame edge/detail energy from collapsing under the denoise pass -- allow some give
+/// should keep the authored edge/detail energy from collapsing under the denoise pass -- allow some give
 /// (denoise's own softening isn't fully, perfectly undone by a cheaper sharpen) but it must not fall off a
 /// cliff, and the denoised+sharpened render should clearly out-sharpen a denoise-only render at the same
 /// amount (proving the sharpen pass is doing real work, not a no-op).
@@ -257,7 +266,7 @@ fn edge_sharpness_does_not_collapse_under_denoise() {
     let dur = 2.0;
     let mut ss = proj();
     let th = sid(&call(&mut ss, "import_media", json!({"path": talk("q8100_edge_th.mp4", &[(0.0, 4.0), (4.5, 8.0)])})), "asset_id");
-    let noisy = sid(&call(&mut ss, "import_media", json!({"path": broll_noisy("q8100_edge_noisy.mp4", dur, 8)})), "asset_id");
+    let noisy = sid(&call(&mut ss, "import_media", json!({"path": broll_noisy_edge("q8100_edge_noisy.mp4", dur)})), "asset_id");
     let r = call(&mut ss, "auto_edit", json!({"talking_head_asset_ids": [th], "broll_asset_ids": [noisy], "captions": false, "grade": false, "broll_color_match": false, "end_screen": false, "motion_blur": false, "push_in": false, "punch_ins": false, "stabilize_handheld": false}));
     assert!(r["ok"] == json!(true), "{r}");
     let clips = r["stages"]["adaptive_denoise"]["clips"].as_array().unwrap();
@@ -271,7 +280,7 @@ fn edge_sharpness_does_not_collapse_under_denoise() {
     let mut cache = Cache::new();
     kimo_core::render::prepare_range(&ss.project, &mut cache, denoise_measurement_time(&clip), denoise_measurement_time(&clip)).unwrap();
     let f_both = render_frame(&ss.project, denoise_measurement_time(&clip), &cache).unwrap();
-    let energy_both = mean_gradient_energy(&render_gray(&f_both), f_both.w, f_both.h);
+    let energy_both = authored_edge_energy(&render_gray(&f_both), f_both.w, f_both.h);
 
     // Remove just the sharpen effect and re-render (denoise only, same amount) to isolate its contribution.
     let sharpen_eid = ss.project.find_clip(&cid).unwrap().effects.iter().find(|e| e.kind == "sharpen").unwrap().id.clone();
@@ -279,12 +288,12 @@ fn edge_sharpness_does_not_collapse_under_denoise() {
     let mut cache2 = Cache::new();
     kimo_core::render::prepare_range(&ss.project, &mut cache2, denoise_measurement_time(&clip), denoise_measurement_time(&clip)).unwrap();
     let f_denoise_only = render_frame(&ss.project, denoise_measurement_time(&clip), &cache2).unwrap();
-    let energy_denoise_only = mean_gradient_energy(&render_gray(&f_denoise_only), f_denoise_only.w, f_denoise_only.h);
+    let energy_denoise_only = authored_edge_energy(&render_gray(&f_denoise_only), f_denoise_only.w, f_denoise_only.h);
 
     // Undenoised baseline (off session) for the floor this is being compared against.
     let mut ss_off = proj();
     let th_off = sid(&call(&mut ss_off, "import_media", json!({"path": talk("q8100_edge_th_off.mp4", &[(0.0, 4.0), (4.5, 8.0)])})), "asset_id");
-    let noisy_off = sid(&call(&mut ss_off, "import_media", json!({"path": broll_noisy("q8100_edge_noisy.mp4", dur, 8)})), "asset_id");
+    let noisy_off = sid(&call(&mut ss_off, "import_media", json!({"path": broll_noisy_edge("q8100_edge_noisy.mp4", dur)})), "asset_id");
     let r_off = call(&mut ss_off, "auto_edit", json!({"talking_head_asset_ids": [th_off], "broll_asset_ids": [noisy_off], "captions": false, "grade": false, "broll_color_match": false, "end_screen": false, "motion_blur": false, "push_in": false, "punch_ins": false, "stabilize_handheld": false, "adaptive_denoise": false}));
     assert!(r_off["ok"] == json!(true));
     let off_cid = ss_off.project.tracks.iter().flat_map(|t| t.clips.iter()).find(|c| matches!(&c.source, Source::Media { asset } if asset == &noisy_off)).map(|c| c.id.clone()).unwrap();
@@ -292,7 +301,7 @@ fn edge_sharpness_does_not_collapse_under_denoise() {
     let mut cache3 = Cache::new();
     kimo_core::render::prepare_range(&ss_off.project, &mut cache3, denoise_measurement_time(&clip_off), denoise_measurement_time(&clip_off)).unwrap();
     let f_off = render_frame(&ss_off.project, denoise_measurement_time(&clip_off), &cache3).unwrap();
-    let energy_off = mean_gradient_energy(&render_gray(&f_off), f_off.w, f_off.h);
+    let energy_off = authored_edge_energy(&render_gray(&f_off), f_off.w, f_off.h);
 
     assert!(energy_both > energy_denoise_only, "the compensating sharpen should measurably raise edge energy back up versus denoise alone: with_sharpen={energy_both} denoise_only={energy_denoise_only}");
     assert!(energy_both > energy_off * 0.75, "edge sharpness should not collapse: denoised+sharpened={energy_both} undenoised baseline={energy_off}");
