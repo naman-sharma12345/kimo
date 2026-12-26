@@ -4,6 +4,7 @@ pub mod obj_export;
 pub mod gltf_export;
 pub mod spatial;
 pub mod shadow_catcher;
+pub mod scene_beauty;
 pub mod flat_sah;
 pub mod sdf_graph;
 pub mod contour_wrapped;
