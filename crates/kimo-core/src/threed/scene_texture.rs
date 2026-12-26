@@ -498,17 +498,60 @@ fn wrapped(i: i64, n: usize, w: Wrap) -> (usize, bool) {
         }
     }
 }
-fn sample_level(level: &Level, slot: &Slot, uv: [f64; 2], normal: bool) -> [f64; 3] {
+/// Box-mean of the alternating direction sign (+ on even unit tiles, - on
+/// odd). A collapsed 1-texel mip retains the tile's average vector; accounting
+/// for the actual projected footprint over multiple reflected copies prevents
+/// a persistent tilt/shimmer instead of the physically symmetric limit.
+fn reflected_box_mean(center: f64, extent: f64) -> f64 {
+    // Bounded absolute antiderivative means residual is <= 1/extent; at huge
+    // or indeterminate footprints it is smaller than stored texture precision.
+    if !extent.is_finite() || extent > 1e12 {
+        return 0.;
+    }
+    // Reduce the center before endpoint arithmetic to retain fractional phase
+    // even on a large authored UV offset.
+    let center = center.rem_euclid(2.);
+    let integral = |x: f64| 1. - (1. - x.rem_euclid(2.)).abs();
+    ((integral(center + extent / 2.) - integral(center - extent / 2.)) / extent).clamp(-1., 1.)
+}
+fn sample_level(
+    level: &Level,
+    slot: &Slot,
+    uv: [f64; 2],
+    normal: bool,
+    extent: [f64; 2],
+) -> [f64; 3] {
+    // Apply only at an axis that has collapsed to one texel and whose projected
+    // box covers at least one texture tile. Width 1 matches ordinary linear
+    // mirrored filtering for a one-texel axis; multiple full periods cancel.
+    // This is the signed axis-aligned footprint approximation, not 2D EWA.
+    let axis_mean = |n, wrap, axis: usize| {
+        if normal
+            && n == 1
+            && matches!(wrap, Wrap::Mirror)
+            && (!extent[axis].is_finite() || extent[axis] >= 1.)
+        {
+            Some(reflected_box_mean(uv[axis], extent[axis]))
+        } else {
+            None
+        }
+    };
+    let mean_x = axis_mean(level.w, slot.wrap_s, 0);
+    let mean_y = axis_mean(level.h, slot.wrap_t, 1);
     let texel = |x, y| {
         let (ix, mx) = wrapped(x, level.w, slot.wrap_s);
         let (iy, my) = wrapped(y, level.h, slot.wrap_t);
         let mut q = level.texels[iy * level.w + ix].map(f64::from);
-        // Mirrored-repeat normal maps reflect the U/V tangent directions
-        // per tap, before any filtering across a reflected tile seam.
-        if normal && mx {
+        // Mirrored-repeat normal maps reflect tangent directions before filtering,
+        // with the signed broad-footprint mean when the mip axis has collapsed.
+        if let Some(mean) = mean_x {
+            q[0] = 0.5 + (q[0] - 0.5) * mean;
+        } else if normal && mx {
             q[0] = 1. - q[0];
         }
-        if normal && my {
+        if let Some(mean) = mean_y {
+            q[1] = 0.5 + (q[1] - 0.5) * mean;
+        } else if normal && my {
             q[1] = 1. - q[1];
         }
         q
@@ -540,6 +583,9 @@ impl Texture {
         let rho = (dx[0] * w)
             .hypot(dx[1] * h)
             .max((dy[0] * w).hypot(dy[1] * h));
+        // Projected subpixel parallelogram's axis-aligned bounding box widths
+        // in transformed texture UV. Used only for collapsed mirror-normal axes.
+        let extent = std::array::from_fn(|j| dx[j].abs() + dy[j].abs());
         let max = (self.levels.len() - 1) as f64;
         // A zero/invalid footprint at numerical silhouette tangency is treated
         // conservatively only when non-finite: highest mip, never a sharp alias.
@@ -554,16 +600,17 @@ impl Texture {
                 slot,
                 uv,
                 normal,
+                extent,
             ));
         }
         let lo = lod.floor() as usize;
         let hi = (lo + 1).min(self.levels.len() - 1);
         let t = lod - lo as f64;
-        let a = sample_level(&self.levels[lo], slot, uv, normal);
+        let a = sample_level(&self.levels[lo], slot, uv, normal, extent);
         if hi == lo || t == 0. {
             return Ok(a);
         }
-        let b = sample_level(&self.levels[hi], slot, uv, normal);
+        let b = sample_level(&self.levels[hi], slot, uv, normal, extent);
         Ok(std::array::from_fn(|j| a[j] * (1. - t) + b[j] * t))
     }
 }
@@ -882,5 +929,92 @@ mod tests {
         a.transform.scale = [1., 2.];
         let set = TextureSet::prepare(&[a], 0).unwrap();
         assert!(set.validate_surface(&s).is_err());
+    }
+    #[test]
+    fn collapsed_mirror_normal_axes_cancel_complete_periods_not_tile_parity() {
+        let a = input(1, 4, [255u8, 255, 255, 255].repeat(4), Domain::Data);
+        let set = TextureSet::prepare(&[a], 0).unwrap();
+        let image = &set.textures[0];
+        for linear in [false, true] {
+            let slot = slot(linear, Wrap::Mirror);
+            for uv in [[0.1, 0.7], [1.5, -2.3], [-0.7, 1.1], [0.99, 0.01]] {
+                // Two full reflected periods in U, one period in V.
+                let q = image
+                    .sample(
+                        &slot,
+                        Footprint {
+                            uv,
+                            dx: [4., 0.],
+                            dy: [0., 2.],
+                        },
+                        true,
+                    )
+                    .unwrap();
+                assert!((q[0] - 0.5).abs() < 1e-12 && (q[1] - 0.5).abs() < 1e-12);
+                assert_eq!(q[2], 1.);
+                // Data/color channels are not direction signs and remain unchanged.
+                assert_eq!(
+                    image
+                        .sample(
+                            &slot,
+                            Footprint {
+                                uv,
+                                dx: [4., 0.],
+                                dy: [0., 2.]
+                            },
+                            false
+                        )
+                        .unwrap(),
+                    [1.; 3]
+                );
+            }
+            // Even when V has not collapsed to one texel, a broad U footprint
+            // cancels the sign on its already-1-texel mip axis.
+            let q = image
+                .sample(
+                    &slot,
+                    Footprint {
+                        uv: [0.37, 0.5],
+                        dx: [2., 0.],
+                        dy: [0., 0.01],
+                    },
+                    true,
+                )
+                .unwrap();
+            assert!((q[0] - 0.5).abs() < 1e-12);
+            // Independent numerical box integral of unit alternating tile signs.
+            for (center, extent) in [(-0.38, 1.25), (0.25, 2.6), (1.17, 3.2), (-3.4, 1.9)] {
+                let count = 65536;
+                let mut sum = 0.;
+                for k in 0..count {
+                    let x = center - extent / 2. + extent * (k as f64 + 0.5) / count as f64;
+                    sum += if (x.floor() as i64).rem_euclid(2) == 0 {
+                        1.
+                    } else {
+                        -1.
+                    };
+                }
+                let expect = 0.5 + 0.5 * sum / count as f64;
+                let q = image
+                    .sample(
+                        &slot,
+                        Footprint {
+                            uv: [center, 0.5],
+                            dx: [extent, 0.],
+                            dy: [0., 0.001],
+                        },
+                        true,
+                    )
+                    .unwrap();
+                assert!(
+                    (q[0] - expect).abs() < 4e-5,
+                    "{} vs {}, center {}, extent {}",
+                    q[0],
+                    expect,
+                    center,
+                    extent
+                );
+            }
+        }
     }
 }
