@@ -2,7 +2,7 @@
 //! bounded subpixel subdivision and analytic pixel-area coverage. Fit data
 //! may be measured/imported, but this node itself does not solve tracking,
 //! reconstruct occluded detail or certify feature identity.
-use super::{Frame, GNode, Value};
+use super::{Frame, GNode, Graph, Value, SOURCE_FRAME};
 use crate::model::{Clip, Effect, Project, Source, TimeMode, Track};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -184,6 +184,19 @@ impl Spec {
         if !t.is_finite() || t < 0. || t >= self.end - eps {
             return Err("projective roto graph clock outside explicit half-open measured span; no extrapolation".into());
         }
+        // A same-source fit measures frames from the host's held, conformed
+        // picture lattice. At a subframe the decoder still displays the
+        // current frame; moving its matte toward a future observation would
+        // break that correspondence. Detached/manual graphs remain freely
+        // interpolable vector animation on their authored graph clock.
+        let t = if let Some(b) = &self.bound_target {
+            (t * b.fps + 1e-6).floor() / b.fps
+        } else {
+            t
+        };
+        if !t.is_finite() || t < 0. || t >= self.end - eps {
+            return Err("projective roto sampled frame clock outside explicit measured span".into());
+        }
         // Explicit hold through the final sampled frame interval. Earlier
         // in-betweens linearly interpolate measured correspondences, not H
         // matrix coefficients or ordinary Bézier handles.
@@ -199,6 +212,23 @@ impl Spec {
         };
         geometry::Map::new(&self.reference_quad, &q, self.width, self.height)
     }
+}
+pub(super) fn has_bound(n: &GNode) -> bool {
+    n.kind == KIND && n.params.get("bound_target").is_some_and(|b| !b.is_null())
+}
+pub(super) fn validate_graph_bindings(g: &Graph) -> Result<(), String> {
+    for n in g.nodes.iter().filter(|n| has_bound(n)) {
+        if n.inputs.get("source").map(String::as_str) != Some(SOURCE_FRAME) {
+            return Err("projective roto fitted source contract requires the direct owning clip source, not another graph branch".into());
+        }
+        // This general graph's exposure integrates animated nodes while
+        // keeping source/input pictures fixed. It is not a complete plate
+        // shutter and must not move a fitted matte over the held picture.
+        if g.nodes.iter().any(|n| n.kind == "exposure") {
+            return Err("projective roto fitted source contract cannot use frozen-input graph exposure".into());
+        }
+    }
+    Ok(())
 }
 pub(super) fn validate(n: &GNode) -> Result<(), String> {
     if n.inputs.len() != 1 || !n.inputs.contains_key("source") {
@@ -338,6 +368,12 @@ fn tracks_have(t: &[Track]) -> bool {
             || matches!(&c.source,Source::Precomp{tracks:n,..} if tracks_have(n))
     })
 }
+fn adjustment_host(c: &Clip) -> Result<(), String> {
+    if matches!(c.source, Source::Adjustment) && graphs(c).next().is_some() {
+        return Err("projective roto cannot use an adjustment layer: precompose the backdrop into a picture layer to preserve matte alpha".into());
+    }
+    Ok(())
+}
 fn managed(p: &Project) -> bool {
     p.v10() && p.color_pipeline.enabled && !p.color_pipeline.is_reference_display_master()
 }
@@ -421,6 +457,21 @@ fn check_bound_target(p: &Project, c: &Clip, e: &Effect, n: &Value) -> Result<()
     {
         return Err(fail());
     }
+    let shift_frames = offset * b.fps;
+    if !shift_frames.is_finite() || (shift_frames - shift_frames.round()).abs() > 1e-6 {
+        return Err("projective roto fitted source-clock drift: head shifts must align to the measured project frame grid".into());
+    }
+    if offset > epsilon {
+        // The legacy constant-speed compressed decoder seeks newly at the
+        // clip's in-point then conforms cadence. A changed head can therefore
+        // choose different source pictures, even with matching fps metadata.
+        // Only the fixed single-frame native pixel source is currently
+        // certifiable without re-decoding the original registered grid.
+        let fixed = p.assets.get(&b.asset_id).is_some_and(|a| a.path.ends_with(".kimopx"));
+        if !fixed {
+            return Err("projective roto fitted source-clock drift: compressed/other media head shift may reset conform phase; re-track or pre-bake to a verified fixed decode grid before splitting or trimming the head".into());
+        }
+    }
     // The binding captures pre-effect source geometry. Upstream spatial
     // effects would invalidate it. Post-effects operate on picture+matte.
     if c.effects
@@ -451,6 +502,7 @@ fn check_bound_target(p: &Project, c: &Clip, e: &Effect, n: &Value) -> Result<()
 }
 fn live_binding(p: &Project, t: &[Track]) -> Result<(), String> {
     for c in t.iter().flat_map(|t| &t.clips) {
+        adjustment_host(c)?;
         // No repeated graph parsing for ordinary graph effects. Only the
         // opt-in fitted source-clock contract needs pre-render verification.
         for e in c.effects.iter().filter(|e| e.kind == "vfx_graph") {
@@ -496,6 +548,7 @@ pub(crate) fn validate_render_project(p: &Project) -> Result<(), String> {
 pub(crate) fn validate_project(p: &Project) -> Result<(), String> {
     fn walk(p: &Project, t: &[Track], historical: bool) -> Result<(), String> {
         for c in t.iter().flat_map(|t| &t.clips) {
+            adjustment_host(c)?;
             for (v, e) in graphs(c) {
                 let Some(e) = e else {
                     return Err("projective roto requires a clip-local graph, not a normalized transition clock".into());

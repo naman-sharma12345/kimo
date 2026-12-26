@@ -129,6 +129,7 @@ fn check_ec_graph_wires(n: &GNode) -> Result<(), String> {
 
 /// Strict validation with small-model-fixable errors. Returns a topological node order on success.
 pub fn validate(g: &Graph) -> Result<Vec<String>, String> {
+    projective_roto::validate_graph_bindings(g)?;
     let by_id: HashMap<&str, &GNode> = g.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
     let all_kinds: Vec<&str> = NODE_CATALOG.iter().map(|(k, _, _)| *k).collect();
     for n in &g.nodes {
@@ -433,7 +434,7 @@ pub fn interpret(g: &Graph, order: &[String], source: &Frame, mask_clip: Option<
 fn render_plan(g: &program::Program, source: &Frame, mask_clip: Option<&Frame>, time: f64, seed: u64, clock: program::Clock<'_>) -> Result<Frame, String> {
 
     let t = clock.at(time)?;
-    if matches!(&clock, program::Clock::Local) && g.plan.iter().any(|n|n.kind=="projective_roto_matte"&&n.params.get("bound_target").is_some_and(|b|!b.is_null())){
+    if matches!(&clock, program::Clock::Local) && g.plan.iter().any(projective_roto::has_bound){
         return Err("projective roto fitted source contract needs its actual clip host, not a standalone graph".into());
     }
     if mask_clip.is_some_and(|m| (m.w, m.h) != (source.w,source.h)) { return Err("mask clip size mismatch".into()); }

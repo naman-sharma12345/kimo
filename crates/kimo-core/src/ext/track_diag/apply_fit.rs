@@ -220,7 +220,7 @@ fn run_mode(ss:&mut Session,a:&Value,matte:bool)->Result<Value,String>{
     if matte{
         report["apply_kind"]=json!("projective_roto_matte");
         report["binding_note"]=json!(if target_id==source_id {
-            "Same-source fit pins registered source clock/asset identity and refuses stale slips/retimes/fit changes. Existing original-media pin can additionally enforce future byte identity."
+            "Same-source fit pins registered source clock/asset identity, holds the measured frame with the decoded plate, and refuses stale slips/retimes/fit changes or compressed-media head shifts that could reset conform phase. Existing original-media pin additionally enforces future byte identity."
         }else{
             "Detached clip-local bake, not a live tracking dependency. Moving/replacing this target does not recompute alignment to the source plate."
         });

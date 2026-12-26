@@ -132,11 +132,13 @@ fn actual_measured_fit_bakes_editable_vector_matte_with_source_clock_protection(
     let before=serde_json::to_vec(&s.project).unwrap();
     assert!(dispatch(&mut s,"trim_clip",&json!({"clip_id":source,"in_point":2./24.})).unwrap_err().contains("source-clock drift"));
     assert_eq!(serde_json::to_vec(&s.project).unwrap(),before);
-    // Real structural split shifts both graph clock and source in-point,
-    // preserving the exact measured correspondence at the same timeline time.
-    call(&mut s,"split_clip",json!({"clip_id":source,"at":1.+3./24.}));
+    // A compressed-media seek from a different in-point can reset conform
+    // phase even when graph time arithmetic agrees. Refuse this edit
+    // atomically until the original decode grid can really be preserved.
+    let err=dispatch(&mut s,"split_clip",&json!({"clip_id":source,"at":1.+3./24.})).unwrap_err();
+    assert!(err.contains("head shift may reset conform phase"),"{err}");
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(),before);
     render::prepare_at(&s.project,&mut s.cache,Some(t)).unwrap();
-    let split=render::render_frame(&s.project,t,&s.cache).unwrap();
-    let max=split.d.iter().zip(&actual.d).map(|(a,b)|(a-b).abs()).fold(0f32,f32::max);
-    assert!(max<2e-6,"split changed fitted matte {max}");
+    let unchanged=render::render_frame(&s.project,t,&s.cache).unwrap();
+    assert_eq!(unchanged.d,actual.d);
 }
