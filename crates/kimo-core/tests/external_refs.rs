@@ -196,6 +196,7 @@ fn unregistered_path_fields_fail() {
 #[test]
 fn open_sites_are_classified() {
     const SITES: &[(&str, usize, &str)] = &[
+        ("ext/verified_project_package.rs", 3, "PROJECT-DERIVED canonical verified original read during streaming copy; bounded caller package manifest/project read; sync of engine-owned staging and parent directories"),
         ("ext/verified_media.rs", 1, "PROJECT-DERIVED prior partial hash comparison uses media_pins::resolved_original native canonical original; full candidate hashes use explicit canonical caller paths and proxy::fingerprint"),
         ("ext/autosave.rs", 2, "engine-owned recovery directory sync and caller-selected or enumerated journal generation read; original media paths are stored as base-directory metadata, never opened at these sites"),
         ("hw.rs", 3, "two fixed synthetic lavfi capability probes and one decode of the temporary fixture its probe just encoded; no project paths"),
