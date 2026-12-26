@@ -21,6 +21,17 @@ impl Drop for File {
     }
 }
 fn fixture() -> File {
+    fixture_with_gap(true)
+}
+fn fixture_with_gap(long_hold: bool) -> File {
+    // The proxy validator intentionally refuses stalls longer than one second.
+    // Keep a shorter VFR gap for that workflow, not for the original tests.
+    let select = if long_hold {
+        "select='not(between(n,36,84))*not(eq(mod(n,11),8))'"
+    } else {
+        "select='not(between(n,36,45))*not(eq(mod(n,11),8))'"
+    };
+
     let file = File(std::env::temp_dir().join(format!(
             "kimo-ec-media-{}-{}.mp4",
             std::process::id(),
@@ -39,7 +50,7 @@ fn fixture() -> File {
             "-i",
             "nullsrc=s=64x48:r=24:d=8,geq=lum='16+mod(N*13,210)':cb=128:cr=128",
             "-vf",
-            "select='not(between(n,36,84))*not(eq(mod(n,11),8))'",
+            select,
             "-fps_mode",
             "vfr",
             "-c:v",
@@ -228,7 +239,7 @@ fn echo_of_native_driven_prefix_reads_the_donor_at_echo_time() {
 
 #[test]
 fn nested_temporal_preview_stays_on_selected_proxy_with_original_offline() {
-    let file = fixture();
+    let file = fixture_with_gap(false);
     let (mut s, c) = scene(&file.0);
     let asset = match &s.project.find_clip(&c).unwrap().source {
         kimo_core::model::Source::Media { asset } => asset.clone(),
