@@ -156,7 +156,7 @@ pub fn commands() -> Vec<Command> {
         ("tile_size",json!({"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1,"maximum":1024}})),
     ], &["source_path","path","opacity_channel","visibility_channel"]);
     vec![
-        Command{name:"annotate_deep_visibility",description:"Add per-original-sample optical visibility weights (with optional deep holdout) for associated radiance/AOV or identity matte contribution; retain every original native channel and sample.",mutates:false,schema:visibility,run:|_,a|deep::annotate_visibility(a)},
+        Command{name:"annotate_deep_visibility",description:"Annotate original deep samples with optical visibility weights and keep native channels and sample identities. Uses optional deep holdout for associated radiance/AOV or identity matte contribution.",mutates:false,schema:visibility,run:|_,a|deep::annotate_visibility(a)},
         Command{name:"remap_deep_density",description:"Scale homogeneous deep optical density and associated radiance while retaining all original sample identities and unedited native AOV bits.",mutates:false,schema:density,run:|_,a|deep::remap_density(a)},
         Command{name:"join_deep_channels",description:"Reassemble native deep AOV channels by explicitly declared unique per-pixel sample keys; preserve exact bits and primary sample order.",mutates:false,schema:join,run:|_,a|deep::join_raw(a)},
         Command{name:"extract_deep_channels",description:"Losslessly select original native UINT/HALF/FLOAT deep channels and registered pixels, preserving per-sample bits, names and order.",mutates:false,schema:obj(raw,&["source_path","path"]),run:|_,a|deep::extract_raw(a)},
