@@ -31,6 +31,12 @@ pub(crate) fn enter_frame(v10: bool, height: usize, managed: bool, gamut: usize)
     Scope(prev)
 }
 
+/// Actual linear working gamut of the rendered frame, or None for a legacy/display buffer.
+pub(crate) fn managed_gamut() -> Option<usize> {
+    let (_, _, managed, gamut) = CTX.with(|c| c.get());
+    managed.then_some(gamut)
+}
+
 /// Capture before dispatching a graph operation to worker threads.
 pub(crate) fn working_space() -> (bool, [f32;3]) {
     let (_,_,managed,gamut)=CTX.with(|c|c.get());

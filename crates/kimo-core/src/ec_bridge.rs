@@ -137,6 +137,16 @@ impl kimo_ec::EffectHost for KHost {
 }
 fn to_img(f: &Frame) -> kimo_ec::Image { kimo_ec::Image { width: f.w as u32, height: f.h as u32, data: f.d.chunks_exact(4).map(|c| { let a = c[3].clamp(0.0, 1.0); [c[0] * a, c[1] * a, c[2] * a, a] }).collect() } }
 
+/// EffectCraft has built-in profile IDs for these standard gamuts. The Kimo camera
+/// capture gamuts (ARRI WG3, Sony SGamut3/Cine) have no corresponding built-in EC profile.
+fn ec_working_space(gamut: usize) -> Option<kimo_ec::color::ColorSpace> {
+    use kimo_ec::color::ColorSpace::*;
+    match gamut {
+        0 => Some(Rec709), 1 => Some(Rec2020), 2 => Some(DisplayP3),
+        3 => Some(AcesCg), 4 => Some(Aces2065), _ => None,
+    }
+}
+
 /// Run `kind` when it is a bridged effect.
 pub fn apply(kind: &str, params: &Params, strings: &std::collections::BTreeMap<String, String>, f: &mut Frame, t: f64, seed: u64) -> Option<Result<(), String>> {
     let _ = crate::color::catalog3(); // builds the table with kimo's own kinds excluded
@@ -163,8 +173,21 @@ pub fn apply(kind: &str, params: &Params, strings: &std::collections::BTreeMap<S
     let host = ctx_now.map(|ctx| { let c = unsafe { &*ctx.c }; let before = effect_index(c, kind, params); KHost { ctx, layers: host_layers.clone(), before, scale: s } });
     let fps = ctx_now.map(|ctx| unsafe { (*ctx.p).fps }).unwrap_or(0.0); let effect_index = host.as_ref().and_then(|h| h.before).unwrap_or(0);
     let prm = kimo_ec::Params { values: vals };
+    // Actual working domain is a render scope, not the source/clip's declared encoding.
+    // Managed projects preserve signed, scene-linear 32-bit float through EC effects. Legacy
+    // projects retain the historical display-style clipping policy.
+    let gamut = crate::quality::managed_gamut();
+    let working_space = gamut.and_then(ec_working_space);
+    if b.spec.id == "ec.utility.colorprofileconverter" {
+        if strings.contains_key("wrapper_working_gamut") || strings.contains_key("ocio_domain") {
+            return Some(Err("Color Profile Converter owns its explicit input/output profiles; no additional color-domain wrapper".into()));
+        }
+        if gamut.is_some() && working_space.is_none() && (prm.e("inputProfile") == 0 || prm.e("outputProfile") == 0) {
+            return Some(Err("Color Profile Converter cannot represent this project camera gamut; use color_managed with explicit gamut/transfer IDs".into()));
+        }
+    }
     let img = to_img(f);
-    let ctx = kimo_ec::EffectCtx { params: &prm, time: t, layer_size: layer, seed: (seed ^ (seed >> 32)) as u32, adjustment: false, env: kimo_ec::EffectEnv { host: host.as_ref().map(|h| h as &dyn kimo_ec::EffectHost), frame_rate: fps, effect_index, comp_time: ctx_now.map_or(t, |c| c.t), ..Default::default() } };
+    let ctx = kimo_ec::EffectCtx { params: &prm, time: t, layer_size: layer, seed: (seed ^ (seed >> 32)) as u32, adjustment: false, env: kimo_ec::EffectEnv { host: host.as_ref().map(|h| h as &dyn kimo_ec::EffectHost), frame_rate: fps, effect_index, comp_time: ctx_now.map_or(t, |c| c.t), working_space, working_linear: gamut.is_some(), float_depth: gamut.is_some(), ..Default::default() } };
     let out = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| kimo_ec::apply(b.spec, &ctx, kimo_ec::Buf { img, offset: [0.0, 0.0], scale: s }))) { Ok(o) => o, Err(_) => return Some(Err(format!("effect {kind} failed on this frame"))) };
     // the effect may have grown its buffer (blur margins, displacement padding): read back the layer's own rectangle
     let (ox, oy) = (out.offset[0].round() as i64, out.offset[1].round() as i64); let k = out.scale / s;
