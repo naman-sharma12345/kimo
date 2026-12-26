@@ -6,6 +6,11 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+#[path = "raw/join.rs"]
+mod join;
+pub fn join_channels(a: &Value) -> Result<Value, String> {
+    join::run(a)
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

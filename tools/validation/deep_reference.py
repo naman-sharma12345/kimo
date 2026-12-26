@@ -1,5 +1,5 @@
 """Generate tiny independent deep-EXR acceptance fixtures using ASWF's Python SDK.
-Pass --verify, --verify-multipart, --verify-tiled, --verify-routed, --verify-stack, --verify-subset, --verify-color or --verify-raw OUTPUT_DIR to decode Kimo output and check numeric results.
+Pass --verify, --verify-multipart, --verify-tiled, --verify-routed, --verify-stack, --verify-subset, --verify-color, --verify-raw or --verify-join OUTPUT_DIR to decode Kimo output and check numeric results.
 Requires OpenEXR>=3.3 and numpy; not required by the engine.
 """
 import argparse
@@ -525,6 +525,104 @@ def verify_raw(source,base):
             check_channels(f.channels(),origin,w,h,names,arrays)
     print('SDK verified exact native UINT/FLOAT/HALF original bits, nonfinite payloads, sample counts/order, pLinear, long names and custom metadata across scanlines/tiles/empty crop')
 
+# Real independent multipart AOVs sharing native sample keys but NOT sample
+# order. Two samples may have identical depths/object ID; UINT sample.ID is
+# necessary to disambiguate their own normal/motion/hash data.
+JOIN_ANCHORS=['sample.ID','Z','ZBack']
+JOIN_PRIMARY=['A','B','G','R','object.ID']
+JOIN_SECOND=['motion.X','normal.X']
+JOIN_THIRD=['utility.hash']
+JOIN_NAMES=JOIN_ANCHORS+JOIN_PRIMARY+JOIN_SECOND+JOIN_THIRD
+def join_arrays():
+    result={n:np.empty((3,5),dtype=object) for n in JOIN_NAMES}
+    for y,row in enumerate(RAW_COUNTS):
+        for x,n in enumerate(row):
+            for name in JOIN_NAMES:
+                if n==0:result[name][y,x]=None;continue
+                if name=='sample.ID':
+                    ar=np.array([0xf1000000+(y*5+x)*16+j for j in range(n)],dtype=np.uint32)
+                elif name=='object.ID':
+                    ar=np.array([0xdeadbeef]*n,dtype=np.uint32)
+                elif name in ('Z','ZBack'):
+                    ar=np.array([4.,4.,2.,8.][:n],dtype=np.float32)
+                elif name=='R':
+                    ar=np.array([2.,-3.,.25,6.][:n],dtype=np.float32)
+                elif name=='G':
+                    ar=np.array([-2.,1.,4.,.5][:n],dtype=np.float16)
+                elif name=='B':
+                    ar=np.array([4.,3.,-2.,.5][:n],dtype=np.float32)
+                elif name=='A':
+                    ar=np.array([.5,1.,0.,.25][:n],dtype=np.float32)
+                elif name=='motion.X':
+                    ar=np.array([0x7fc01234,0x80000000,0x7f800000,0x00000001][:n],dtype=np.uint32).view(np.float32)
+                elif name=='normal.X':
+                    ar=np.array([0x7e11,0x8000,0x3c00,0x0001][:n],dtype=np.uint16).view(np.float16)
+                else:
+                    ar=np.array([0xffffffff,0x01000001,0xdeadbeef,0x8ff10000][:n],dtype=np.uint32)
+                result[name][y,x]=ar
+    return result
+def make_join(base):
+    original=join_arrays()
+    parts=[]
+    for i in range(11):
+        names=JOIN_ANCHORS+(JOIN_PRIMARY if i==0 else JOIN_THIRD if i==2 else JOIN_SECOND)
+        hdr={'type':exr.deepscanline if i in (1,4,6) else exr.deeptile,
+             'compression':[exr.ZIPS_COMPRESSION,exr.RLE_COMPRESSION,exr.NO_COMPRESSION][i%3],
+             'dataWindow':(np.array([-2 if i!=7 else -1,3],np.int32),np.array([2 if i!=7 else 3,5],np.int32)),
+             'displayWindow':(np.array([-4,0],np.int32),np.array([10,8],np.int32)),
+             'worldToCamera':np.eye(4,dtype=np.float32),'worldToNDC':np.eye(4,dtype=np.float32),
+             'timeCode':shot_time(),'colorInteropID':'lin_rec709_scene','chromaticities':CHROMA,
+             'studio.sampleDictionary':'common-v1' if i!=8 else 'different-v2'}
+        if hdr['type']==exr.deeptile:
+            td=exr.TileDescription();td.xSize,td.ySize=3,2;hdr['tiles']=td
+        chans={}
+        for name in names:
+            pixels=np.empty((3,5),dtype=object)
+            for y,row in enumerate(RAW_COUNTS):
+                for x,n in enumerate(row):
+                    old=original[name][y,x]
+                    if n==0:pixels[y,x]=None;continue
+                    perm=np.arange(n) if i==0 else np.roll(np.arange(n),1) if i==2 else np.arange(n)[::-1]
+                    vals=old[perm].copy()
+                    if x==0 and y==0:
+                        if i==3 and name=='sample.ID':vals[1]=vals[0] # duplicate exact tuple for same-depth pair below
+                        if i==3 and name in ('Z','ZBack'):vals[1]=vals[0]
+                        if i==4 and name=='sample.ID':vals[0]^=np.uint32(1<<15)
+                        if i==5 and name=='Z':vals[0]=np.float32(2.5)
+                        if i==6:vals=vals[:-1]
+                    if i==9 and name=='sample.ID':vals=vals.view(np.float32)
+                    pixels[y,x]=vals
+            chans[name]=exr.Channel(name,pixels,1,1,name in ('sample.ID','object.ID','utility.hash') and not (i==10 and name=='sample.ID'))
+        parts.append(exr.Part(hdr,chans,'AOV join part '+str(i)))
+    exr.File(parts).write(str(base/'join_plates.exr'))
+def verify_join(source,base):
+    expected=join_arrays()
+    # Independently demonstrate reversed and cyclic original sample lists
+    # existed in the SDK input, not manufactured as a post-hoc output.
+    with exr.File(str(source),separate_channels=True) as f:
+        np.testing.assert_array_equal(f.parts[0].channels['sample.ID'].pixels[0,0],expected['sample.ID'][0,0])
+        np.testing.assert_array_equal(f.parts[1].channels['sample.ID'].pixels[0,0],expected['sample.ID'][0,0][::-1])
+        np.testing.assert_array_equal(f.parts[2].channels['sample.ID'].pixels[0,0],np.roll(expected['sample.ID'][0,0],1))
+    for name,typ in [('joined',exr.deepscanline),('tiled',exr.deeptile)]:
+        with exr.File(str(base/(name+'.exr')),separate_channels=True) as f:
+            hdr=f.header();assert hdr['type']==typ
+            assert tuple(hdr['dataWindow'][0])==(-2,3) and tuple(hdr['displayWindow'][1])==(10,8)
+            assert hdr['colorInteropID']=='lin_rec709_scene'
+            assert hdr['studio.sampleDictionary']=='common-v1'
+            assert set(f.channels())==set(JOIN_NAMES)
+            for n in JOIN_NAMES:
+                c=f.channels()[n]
+                assert c.pLinear==(n in ('sample.ID','object.ID','utility.hash'))
+                for y,row in enumerate(RAW_COUNTS):
+                    for x,count in enumerate(row):
+                        a=c.pixels[y,x];b=expected[n][y,x]
+                        if count==0:assert a is None
+                        else:
+                            assert a.dtype==b.dtype
+                            word=np.uint16 if b.dtype==np.float16 else np.uint32
+                            np.testing.assert_array_equal(a.view(word),b.view(word))
+    print('SDK proved joined genuine reordered deep AOV plates, primary sample order and native bytes including coincident depths, UINT IDs and NaN payloads')
+
 def verify_routed(base):
     verify(base)
     # Verify inherited standard attributes on the actual deep and flat outputs.
@@ -588,7 +686,7 @@ def verify(base):
 
 if __name__=='__main__':
     p=argparse.ArgumentParser(); g=p.add_mutually_exclusive_group(required=True)
-    g.add_argument('--generate',type=Path);g.add_argument('--verify',type=Path);g.add_argument('--verify-multipart',type=Path);g.add_argument('--verify-tiled',type=Path);g.add_argument('--verify-routed',type=Path);g.add_argument('--verify-stack',type=Path);g.add_argument('--verify-subset',type=Path);g.add_argument('--verify-color',type=Path);g.add_argument('--verify-raw',type=Path);p.add_argument('--raw-source',type=Path)
+    g.add_argument('--generate',type=Path);g.add_argument('--verify',type=Path);g.add_argument('--verify-multipart',type=Path);g.add_argument('--verify-tiled',type=Path);g.add_argument('--verify-routed',type=Path);g.add_argument('--verify-stack',type=Path);g.add_argument('--verify-subset',type=Path);g.add_argument('--verify-color',type=Path);g.add_argument('--verify-raw',type=Path);g.add_argument('--verify-join',type=Path);p.add_argument('--raw-source',type=Path)
     args=p.parse_args()
     if args.generate:
         make_multipart(args.generate/'multipart.exr')
@@ -598,6 +696,7 @@ if __name__=='__main__':
         make_subset(args.generate)
         make_color(args.generate)
         make_raw(args.generate)
+        make_join(args.generate)
         make(args.generate/'beauty.exr',A,exr.NO_COMPRESSION)
         make(args.generate/'matte.exr',B,exr.ZIPS_COMPRESSION)
         exr.File([make_part(B,exr.NO_COMPRESSION,(16384,3))]).write(str(args.generate/'distant.exr'))
@@ -619,4 +718,7 @@ if __name__=='__main__':
     elif args.verify_raw:
         if args.raw_source is None: p.error("--verify-raw requires --raw-source")
         verify_raw(args.raw_source,args.verify_raw)
+    elif args.verify_join:
+        if args.raw_source is None: p.error("--verify-join requires --raw-source")
+        verify_join(args.raw_source,args.verify_join)
     else: verify(args.verify)

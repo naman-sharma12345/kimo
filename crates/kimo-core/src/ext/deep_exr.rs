@@ -79,7 +79,34 @@ pub fn commands() -> Vec<Command> {
     raw.push(("preserve_color_metadata",json!({"type":"boolean","description":"Retain original part-wide color tags; defaults true for all-channel copy, false for channel subset"})));
     raw.push(("metadata_keys",json!({"type":"array","description":"Explicit custom nonstructural header attributes to copy as opaque original bytes; no semantic verification","maxItems":64,"uniqueItems":true,"items":{"type":"string"}})));
     raw.push(("tile_size",json!({"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1,"maximum":1024}})));
+    let join = obj(
+        vec![
+            (
+                "inputs",
+                json!({"type":"array","minItems":2,"maxItems":8,"description":"Registered deep plates; first input determines output sample order","items":{"type":"object","properties":{"source_path":{"type":"string"},"part_index":{"type":"integer","minimum":0}},"required":["source_path"],"additionalProperties":false}}),
+            ),
+            (
+                "anchors",
+                json!({"type":"array","description":"Same named native channels in each input, forming an exact unique sample key per pixel","minItems":1,"maxItems":8,"uniqueItems":true,"items":{"type":"string"}}),
+            ),
+            ("path", s("Destination combined native-channel deep EXR")),
+            (
+                "allow_reorder",
+                json!({"type":"boolean","description":"Explicitly permit unique exact keyed reordering of nonprimary sample lists; default false"}),
+            ),
+            (
+                "metadata_keys",
+                json!({"type":"array","maxItems":64,"uniqueItems":true,"description":"Custom metadata keys that must match byte-for-byte in all inputs","items":{"type":"string"}}),
+            ),
+            (
+                "tile_size",
+                json!({"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1,"maximum":1024}}),
+            ),
+        ],
+        &["inputs", "anchors", "path"],
+    );
     vec![
+        Command{name:"join_deep_channels",description:"Reassemble native deep AOV channels by explicitly declared unique per-pixel sample keys; preserve exact bits and primary sample order.",mutates:false,schema:join,run:|_,a|deep::join_raw(a)},
         Command{name:"extract_deep_channels",description:"Losslessly select original native UINT/HALF/FLOAT deep channels and registered pixels, preserving per-sample bits, names and order.",mutates:false,schema:obj(raw,&["source_path","path"]),run:|_,a|deep::extract_raw(a)},
         Command{name:"convert_deep_color",description:"Convert original associated deep RGB between declared scene-linear gamuts with Bradford adaptation; preserve alpha, sample order and depth.",mutates:false,schema:obj(conversion,&["source_path","path","from_space","to_space"]),run:|_,a|deep::transform::run(a)},
         Command{name:"subset_deep_exr",description:"Crop or pad registered deep pixels and optionally restrict physical depth, preserving original sample order and multiplicity.",mutates:false,schema:obj(subset,&["source_path","path"]),run:|_,a|deep::subset::run(a)},

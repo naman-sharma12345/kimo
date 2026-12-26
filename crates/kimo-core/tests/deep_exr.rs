@@ -1999,3 +1999,216 @@ fn raw_deep_cannot_hide_corrupt_count_tables_but_preserves_nonfinite_payloads() 
     assert!(dispatch(&mut ss, "extract_deep_channels", &q).is_err());
     assert_eq!(fs::read(&dst).unwrap(), b"prior master");
 }
+
+const JOIN_ANCHORS: [&str; 3] = ["sample.ID", "Z", "ZBack"];
+const JOIN_NAMES: [&str; 11] = [
+    "sample.ID",
+    "Z",
+    "ZBack",
+    "A",
+    "B",
+    "G",
+    "R",
+    "object.ID",
+    "motion.X",
+    "normal.X",
+    "utility.hash",
+];
+fn join_bits(name: &str, x: usize, y: usize, j: usize) -> u32 {
+    match name {
+        "sample.ID" => 0xf1000000 + ((y * 5 + x) * 16 + j) as u32,
+        "object.ID" => 0xdeadbeef,
+        "Z" | "ZBack" => [4f32, 4., 2., 8.][j].to_bits(),
+        "R" => [2f32, -3., 0.25, 6.][j].to_bits(),
+        "G" => [0xc000, 0x3c00, 0x4400, 0x3800][j],
+        "B" => [4f32, 3., -2., 0.5][j].to_bits(),
+        "A" => [0.5f32, 1., 0., 0.25][j].to_bits(),
+        "motion.X" => [0x7fc01234, 0x80000000, 0x7f800000, 0x00000001][j],
+        "normal.X" => [0x7e11, 0x8000, 0x3c00, 0x0001][j],
+        "utility.hash" => [0xffffffff, 0x01000001, 0xdeadbeef, 0x8ff10000][j],
+        _ => panic!("unexpected joined channel {name}"),
+    }
+}
+fn assert_joined_native(path: &Path, names: &[&str]) {
+    let (channels, pixels) = native_scan(path, 5, 3);
+    let mut n = names.to_vec();
+    n.sort();
+    assert_eq!(
+        channels.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+        n
+    );
+    for c in &channels {
+        assert_eq!(
+            c.kind,
+            match c.name.as_str() {
+                "sample.ID" | "object.ID" | "utility.hash" => 0,
+                "G" | "normal.X" => 1,
+                _ => 2,
+            }
+        );
+        assert_eq!(
+            c.p_linear,
+            u8::from(matches!(
+                c.name.as_str(),
+                "sample.ID" | "object.ID" | "utility.hash"
+            ))
+        );
+    }
+    for (y, row) in RAW_COUNTS.iter().enumerate() {
+        for (x, count) in row.iter().enumerate() {
+            let want: Vec<Vec<u32>> = (0..*count)
+                .map(|j| {
+                    channels
+                        .iter()
+                        .map(|c| join_bits(&c.name, x, y, j))
+                        .collect()
+                })
+                .collect();
+            assert_eq!(pixels[y * 5 + x], want, "joined bits at {x},{y}");
+        }
+    }
+}
+fn join_part(src: &Path, part: usize) -> Value {
+    json!({"source_path":src,"part_index":part})
+}
+#[test]
+fn deep_channel_join_exactly_reorders_genuine_native_samples_by_unique_keys() {
+    let d = Dir::new();
+    let src = fixture("join_plates.exr");
+    let out = d.path("joined.exr");
+    let tile = d.path("tile.exr");
+    let scan = d.path("scan.exr");
+    let inputs = [join_part(&src, 0), join_part(&src, 1), join_part(&src, 2)];
+    let q = json!({"inputs":inputs,"anchors":JOIN_ANCHORS,"metadata_keys":["studio.sampleDictionary"],"path":out,"allow_reorder":true});
+    let r = call("join_deep_channels", q.clone()).unwrap();
+    assert_eq!(r["input_samples"], 60);
+    assert_eq!(r["output_deep_samples"], 20);
+    assert_eq!(r["reordered_pixels"], 6);
+    assert_eq!(r["reordered_input_pixels"], 12);
+    assert_eq!(r["moved_samples"], 30);
+    assert_eq!(r["native_sample_bits_preserved"], true);
+    assert_eq!(r["optical_values_validated"], false);
+    assert_joined_native(&out, &JOIN_NAMES);
+    let bytes = fs::read(&out).unwrap();
+    let (at, n) = attr(&bytes, "studio.sampleDictionary");
+    assert_eq!(&bytes[at..at + n], b"common-v1");
+    let (at, n) = attr(&bytes, "colorInteropID");
+    assert_eq!(&bytes[at..at + n], b"lin_rec709_scene");
+    let mut q = q;
+    q["path"] = json!(tile);
+    q["tile_size"] = json!([3, 2]);
+    call("join_deep_channels", q).unwrap();
+    call(
+        "extract_deep_channels",
+        json!({"source_path":tile,"path":scan,"metadata_keys":["studio.sampleDictionary"]}),
+    )
+    .unwrap();
+    assert_eq!(fs::read(&scan).unwrap(), bytes);
+    // No reorder permission = never guess the correspondence from counts.
+    let error = call(
+        "join_deep_channels",
+        json!({"inputs":inputs,"anchors":JOIN_ANCHORS,"path":out}),
+    )
+    .unwrap_err();
+    assert!(error.contains("order/key differs"), "{error}");
+    assert_eq!(fs::read(out).unwrap(), bytes);
+}
+#[test]
+fn deep_native_split_rejoin_roundtrip_uses_primary_order_without_reordering() {
+    let d = Dir::new();
+    let src = fixture("join_plates.exr");
+    let a = d.path("beauty.exr");
+    let b = d.path("ids.exr");
+    let out = d.path("joined.exr");
+    let original = d.path("original.exr");
+    call("extract_deep_channels",json!({"source_path":src,"source_part_index":0,"channels":["sample.ID","Z","ZBack","R","G","B","A"],"path":a,"preserve_color_metadata":true,"metadata_keys":["studio.sampleDictionary"],"tile_size":[3,2]})).unwrap();
+    call("extract_deep_channels",json!({"source_path":src,"source_part_index":0,"channels":["sample.ID","Z","ZBack","object.ID"],"path":b,"preserve_color_metadata":true,"metadata_keys":["studio.sampleDictionary"]})).unwrap();
+    let r=call("join_deep_channels",json!({"inputs":[{"source_path":a},{"source_path":b}],"anchors":JOIN_ANCHORS,"metadata_keys":["studio.sampleDictionary"],"path":out})).unwrap();
+    assert_eq!(r["reordered_pixels"], 0);
+    assert_eq!(r["output_deep_samples"], 20);
+    let names = ["sample.ID", "Z", "ZBack", "A", "B", "G", "R", "object.ID"];
+    assert_joined_native(&out, &names);
+    call("extract_deep_channels",json!({"source_path":src,"source_part_index":0,"path":original,"metadata_keys":["studio.sampleDictionary"]})).unwrap();
+    assert_eq!(fs::read(original).unwrap(), fs::read(&out).unwrap());
+    // Same Z/ZBack is not identity: these exact same split passes without
+    // sample.ID retain duplicate depths and are intentionally ambiguous.
+    call(
+        "extract_deep_channels",
+        json!({"source_path":src,"source_part_index":0,"channels":["Z","ZBack","R"],"path":a}),
+    )
+    .unwrap();
+    call("extract_deep_channels",json!({"source_path":src,"source_part_index":0,"channels":["Z","ZBack","object.ID"],"path":b})).unwrap();
+    let before = fs::read(&out).unwrap();
+    let error=call("join_deep_channels",json!({"inputs":[{"source_path":a},{"source_path":b}],"anchors":["Z","ZBack"],"allow_reorder":true,"path":out})).unwrap_err();
+    assert!(error.contains("ambiguous duplicate primary"), "{error}");
+    assert_eq!(fs::read(&out).unwrap(), before);
+}
+#[test]
+fn deep_join_missing_duplicate_wrong_depth_and_native_types_fail_closed() {
+    let d = Dir::new();
+    let src = fixture("join_plates.exr");
+    let dst = d.path("master.exr");
+    fs::write(&dst, b"previous master").unwrap();
+    for (part, want) in [
+        (3, "ambiguous duplicate secondary"),
+        (4, "missing matching deep sample anchor"),
+        (5, "missing matching deep sample anchor"),
+        (6, "pixel sample counts differ"),
+        (7, "registered data/display window or metadata differs"),
+        (8, "requested custom metadata differs"),
+        (9, "anchor native type or pLinear differs"),
+        (10, "anchor native type or pLinear differs"),
+    ] {
+        let e=call("join_deep_channels",json!({"inputs":[join_part(&src,0),join_part(&src,part)],"anchors":JOIN_ANCHORS,"allow_reorder":true,"metadata_keys":["studio.sampleDictionary"],"path":dst})).unwrap_err();
+        assert!(e.contains(want), "part {part}: {e}");
+        assert_eq!(fs::read(&dst).unwrap(), b"previous master");
+    }
+    for (inputs, anchors) in [
+        (vec![join_part(&src, 0)], json!(JOIN_ANCHORS)),
+        (vec![join_part(&src, 0); 9], json!(JOIN_ANCHORS)),
+        (
+            vec![join_part(&src, 0), join_part(&src, 0)],
+            json!(JOIN_ANCHORS),
+        ),
+        (
+            vec![join_part(&src, 0), join_part(&src, 1)],
+            json!(["sample.ID", "sample.ID"]),
+        ),
+        (
+            vec![join_part(&src, 0), join_part(&src, 1)],
+            json!(["missing"]),
+        ),
+        (
+            vec![join_part(&src, 0), join_part(&src, 1)],
+            json!(["sample.ID", "Z"]),
+        ), // duplicated non-anchor ZBack
+    ] {
+        assert!(call(
+            "join_deep_channels",
+            json!({"inputs":inputs,"anchors":anchors,"allow_reorder":true,"path":dst})
+        )
+        .is_err());
+        assert_eq!(fs::read(&dst).unwrap(), b"previous master");
+    }
+    // Each original plate is only 20 samples. The aggregate 40 must still
+    // respect the caller's sample and memory limits.
+    let inputs = [join_part(&src, 0), join_part(&src, 1)];
+    let q = json!({"inputs":inputs,"anchors":JOIN_ANCHORS,"allow_reorder":true,"path":dst});
+    let mut ss = Session::new();
+    ss.resource_limits.max_samples = 20;
+    let error = dispatch(&mut ss, "join_deep_channels", &q).unwrap_err();
+    assert!(error.contains("aggregate"), "{error}");
+    assert_eq!(fs::read(&dst).unwrap(), b"previous master");
+    ss.resource_limits.max_samples = 100;
+    ss.resource_limits.memory_bytes = 16 << 20;
+    let error = dispatch(&mut ss, "join_deep_channels", &q).unwrap_err();
+    assert!(error.contains("memory"), "{error}");
+    assert_eq!(fs::read(&dst).unwrap(), b"previous master");
+    let before = fs::read(&src).unwrap();
+    assert!(call(
+        "join_deep_channels",
+        json!({"inputs":inputs,"anchors":JOIN_ANCHORS,"path":src})
+    )
+    .is_err());
+    assert_eq!(fs::read(src).unwrap(), before);
+}
