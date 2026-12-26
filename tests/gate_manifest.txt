@@ -251,6 +251,8 @@ rust threed_foundation full
 rust tpdf_dither full
 rust transition_raw full
 rust uv_math full
+py alpha_movie_audio_stdio.py fast
+py export_job_publish_stdio.py fast
 py noise_1080p.py full
 py noise_fields_1080p.py full
 

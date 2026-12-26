@@ -1,7 +1,8 @@
 """Regression: a fast background export must not replace a master until its media verifies.
 
 Uses the production MCP stdio entry point with real FFmpeg, then injects a
-failing ffprobe only for packet timestamps. POSIX fault shim; no downloads.
+failing ffprobe only for packet timestamps on POSIX. The publication success
+case runs on all platforms. No downloads.
 Run: KIMO_BIN=target/debug/kimo-mcp python3 tests/export_job_publish_stdio.py
 """
 import os
@@ -16,22 +17,17 @@ sys.path.insert(0, str(ROOT / "examples"))
 from mcp_client import Kimo
 
 def main():
-    if os.name != "posix":
-        raise SystemExit("POSIX ffprobe shim required")
     exe = pathlib.Path(os.environ.get("KIMO_BIN", ROOT / "target/release/kimo-mcp")).resolve()
     ff, fp = shutil.which("ffmpeg"), shutil.which("ffprobe")
     if not ff or not fp:
         raise SystemExit("install ffmpeg and ffprobe first")
     cwd = os.getcwd()
-    try:
-        with tempfile.TemporaryDirectory(prefix="kimo-job-publish-") as td:
-            os.chdir(td)
-            try:
-                exercise(exe, ff, fp)
-            finally:
-                os.chdir(cwd)
-    finally:
-        os.chdir(cwd)
+    with tempfile.TemporaryDirectory(prefix="kimo-job-publish-") as td:
+        os.chdir(td)
+        try:
+            exercise(exe, ff, fp)
+        finally:
+            os.chdir(cwd)
 
 def exercise(exe, ff, fp):
     src = pathlib.Path("media with spaces/clip's source.mp4")
@@ -47,10 +43,12 @@ def exercise(exe, ff, fp):
     for sibling in sentinels:
         sibling.write_bytes(b"keep me")
 
-    shims = pathlib.Path("shim").resolve()
-    shims.mkdir()
-    shim = shims / "ffprobe"
-    shim.write_text("""#!/bin/sh
+    env = {}
+    if os.name == "posix":
+        shims = pathlib.Path("shim").resolve()
+        shims.mkdir()
+        shim = shims / "ffprobe"
+        shim.write_text("""#!/bin/sh
 for arg do
   case "$arg" in packet=pts*)
     case "$(cat "$KIMO_TEST_FAULT")" in
@@ -62,10 +60,10 @@ for arg do
 done
 exec "$KIMO_TEST_FFPROBE" "$@"
 """)
-    shim.chmod(0o755)
-    fault = pathlib.Path("fault").resolve()
-    fault.write_text("ok")
-    env = {"PATH": f"{shims}{os.pathsep}{os.environ['PATH']}",
+        shim.chmod(0o755)
+        fault = pathlib.Path("fault").resolve()
+        fault.write_text("ok")
+        env = {"PATH": f"{shims}{os.pathsep}{os.environ['PATH']}",
            "KIMO_TEST_FFPROBE": fp, "KIMO_TEST_FAULT": str(fault)}
     from unittest.mock import patch
     with patch.dict(os.environ, env), Kimo(str(exe), timeout=90) as k:
@@ -83,15 +81,16 @@ exec "$KIMO_TEST_FFPROBE" "$@"
             assert k.call("job_status", job_id=r["job_id"])["state"] == want
             return s
 
-        for mode in ("empty", "partial", "badexit"):
-            fault.write_text(mode)
-            s = run(output, "failed")
-            assert "export_unverified" in s["error"] and s["result"] is None, s
-            assert output.read_bytes() == earlier
-        fresh = output.with_name("new master.mp4")
-        run(fresh, "failed")
-        assert not fresh.exists()
-        fault.write_text("ok")
+        if os.name == "posix":
+            for mode in ("empty", "partial", "badexit"):
+                fault.write_text(mode)
+                s = run(output, "failed")
+                assert "export_unverified" in s["error"] and s["result"] is None, s
+                assert output.read_bytes() == earlier
+            fresh = output.with_name("new master.mp4")
+            run(fresh, "failed")
+            assert not fresh.exists()
+            fault.write_text("ok")
         s = run(output, "done")
         v = s["result"]["verify"]
         assert s["result"]["verified"] and v["verified"] and v["counted_by"] == "video_packets", s
@@ -102,7 +101,8 @@ exec "$KIMO_TEST_FFPROBE" "$@"
         assert dec.strip() == b"50", dec
         assert all(f.read_bytes() == b"keep me" for f in sentinels)
         assert not list(output.parent.glob(".kimo-render-*"))
-    print("PASS: 4 failed verifications left destinations intact; verified 50-frame join replaced master; siblings untouched.")
+    print("PASS: verified 50-frame join replaced master; siblings untouched. " +
+          ("Four failed verifications left destinations intact." if os.name == "posix" else "POSIX fault injection not run."))
 
 if __name__ == "__main__":
     main()
