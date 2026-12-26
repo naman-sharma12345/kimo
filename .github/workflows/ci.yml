@@ -28,7 +28,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-latest]
+        # Jammy ships FFmpeg 4.4, which predates the required -fps_mode
+        # option. Noble's signed distro package is FFmpeg 6.1+.
+        os: [ubuntu-24.04, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -43,6 +45,10 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: choco install ffmpeg -y --no-progress
+
+      - name: Verify FFmpeg recording and high-bit codec capabilities
+        shell: bash
+        run: python3 tools/ci/check_ffmpeg.py
 
       - name: Rust toolchain
         shell: bash

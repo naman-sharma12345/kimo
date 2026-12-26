@@ -185,7 +185,7 @@ chmod +x kimo-linux-x86_64.AppImage && ./kimo-linux-x86_64.AppImage   # no FUSE?
 
 #### 1. Prerequisites
 
-All platforms: the Rust toolchain from [rustup](https://rustup.rs), `cmake` and a C++ compiler (the engine builds vendored Manifold), and `ffmpeg` + `ffprobe` on `PATH` at runtime.
+All platforms: the Rust toolchain from [rustup](https://rustup.rs), `cmake` and a C++ compiler (the engine builds vendored Manifold), and `ffmpeg` + `ffprobe` on `PATH` at runtime. Use FFmpeg 6.1 or newer for the source-build and CI workflow; FFmpeg 4.4 from Ubuntu 22.04 lacks the required `-fps_mode` option. Ubuntu 24.04 installs a suitable distribution package. Verify the actual H.264, HEVC10 and FFV1 capabilities with `python3 tools/ci/check_ffmpeg.py` before running the engine integration tests.
 
 <table>
 <tr><th>Linux (Debian / Ubuntu)</th><th>Windows</th><th>macOS (from source, untested)</th></tr>

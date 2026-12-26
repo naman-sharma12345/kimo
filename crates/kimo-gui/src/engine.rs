@@ -256,12 +256,30 @@ mod tests {
         assert!(!is_error(&r));
     }
     #[cfg(unix)]
-    fn fake_server() -> PathBuf {
+    struct FakeServer {
+        dir: PathBuf,
+        path: PathBuf,
+    }
+    #[cfg(unix)]
+    impl Drop for FakeServer {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.dir); }
+    }
+    #[cfg(unix)]
+    fn fake_server() -> FakeServer {
+        // Each test owns a different executable. Concurrent truncation or
+        // writing a script another test is spawning causes ETXTBSY on Unix.
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let dir = (0..64).find_map(|_| {
+            let dir = std::env::temp_dir().join(format!("kimo-fake-mcp-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => Some(dir),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => None,
+                Err(e) => panic!("cannot create isolated fake MCP directory: {e}"),
+            }
+        }).expect("cannot allocate isolated fake MCP directory");
+        let server = FakeServer { path: dir.join("fake-mcp.py"), dir };
         // a stand-in MCP server: answers initialize, tools/list, tools/call; ignores notifications
-        let d = std::env::temp_dir().join(format!("kimo-fake-mcp-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
-        let p = d.join("fake-mcp.py");
-        std::fs::write(&p, r#"#!/usr/bin/env python3
+        std::fs::write(&server.path, r#"#!/usr/bin/env python3
 import sys, json
 for line in sys.stdin:
     m = json.loads(line)
@@ -276,13 +294,25 @@ for line in sys.stdin:
     sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":m["id"],"result":r}) + "\n"); sys.stdout.flush()
 "#).unwrap();
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-        p
+        std::fs::set_permissions(&server.path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        server
+    }
+    #[cfg(unix)]
+    #[test]
+    fn fake_server_fixtures_have_unique_paths_and_cleanup() {
+        let a = fake_server();
+        let b = fake_server();
+        let first = a.path.clone();
+        assert_ne!(first, b.path);
+        assert!(first.is_file() && b.path.is_file());
+        drop(a);
+        assert!(!first.exists() && b.path.is_file());
     }
     #[cfg(unix)]
     #[test]
     fn probe_fake_server() {
-        let p = probe(&fake_server(), &[], &[]);
+        let server = fake_server();
+        let p = probe(&server.path, &[], &[]);
         assert!(p.ok, "{:?}", p.error);
         assert_eq!((p.version.as_str(), p.tools, p.actions), ("9.9.9", 2, 4));
     }
@@ -294,7 +324,9 @@ for line in sys.stdin:
     #[cfg(unix)]
     #[test]
     fn supervisor_calls_and_restarts_after_crash() {
-        let s = Supervisor::new(Some(fake_server()), vec![], None);
+        // The fixture outlives every child and is removed after Supervisor drops.
+        let server = fake_server();
+        let s = Supervisor::new(Some(server.path.clone()), vec![], None);
         assert!(matches!(s.start(), Status::Running { tools: 2, .. }));
         let r = s.call("project", &json!({"action":"undo"})).unwrap();
         assert_eq!(result_text(&r), "called project");
