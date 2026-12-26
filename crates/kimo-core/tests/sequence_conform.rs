@@ -128,6 +128,58 @@ fn source(s: &mut Session, d: &Temp, name: &str, start: f64, color: [f64; 3], am
         track: root_track,
     }
 }
+/// Independent fixture oracle: read the actual signed 16-bit RIFF payload
+/// written for each source, not the ideal unquantized authoring float and not
+/// the engine's rendered output. Negative and positive codes truncate
+/// separately, so a ratio obtained from one channel is not a stereo oracle.
+fn fixture_pcm16(path: &std::path::Path) -> Vec<f32> {
+    let raw = fs::read(path).unwrap();
+    assert_eq!(&raw[..4], b"RIFF");
+    assert_eq!(&raw[8..16], b"WAVEfmt ");
+    assert_eq!(u32::from_le_bytes(raw[16..20].try_into().unwrap()), 16);
+    assert_eq!(u16::from_le_bytes(raw[20..22].try_into().unwrap()), 1);
+    assert_eq!(u16::from_le_bytes(raw[22..24].try_into().unwrap()), 2);
+    assert_eq!(u32::from_le_bytes(raw[24..28].try_into().unwrap()), 48000);
+    assert_eq!(u16::from_le_bytes(raw[34..36].try_into().unwrap()), 16);
+    assert_eq!(&raw[36..40], b"data");
+    assert_eq!(
+        u32::from_le_bytes(raw[40..44].try_into().unwrap()) as usize,
+        raw.len() - 44
+    );
+    assert_eq!(raw.len() - 44, 48000 * 4);
+    raw[44..]
+        .chunks_exact(2)
+        .map(|x| i16::from_le_bytes([x[0], x[1]]) as f32 / 32768.)
+        .collect()
+}
+fn exact_conform_pcm(d: &Temp, swapped: bool) -> Vec<f32> {
+    let a = fixture_pcm16(&d.0.join("A.wav"));
+    let b = fixture_pcm16(&d.0.join("B.wav"));
+    let (a, b) = if swapped { (&b, &a) } else { (&a, &b) };
+    // Explicit integer 48 kHz timeline/source windows, independent of Clip
+    // clocks, nested mixer, plan hashes, or pre/post engine output.
+    let mut out = vec![0f32; 2 * 324000];
+    for (input, dst, src, len) in [
+        (a, 0, 0, 48000),
+        (b, 72000, 0, 48000),
+        (a, 144000, 0, 48000),
+        (a, 240000, 24000, 24000),
+        (a, 288000, 12000, 36000),
+    ] {
+        out[2 * dst..2 * (dst + len)].copy_from_slice(&input[2 * src..2 * (src + len)]);
+    }
+    out
+}
+fn assert_exact_pcm(actual: &[f32], expected: &[f32], stage: &str) {
+    assert_eq!(actual.len(), expected.len());
+    for (i, (a, b)) in actual.iter().zip(expected).enumerate() {
+        assert_eq!(
+            a.to_bits(),
+            b.to_bits(),
+            "{stage} PCM sample {i}: expected {b}, actual {a}"
+        );
+    }
+}
 fn pair(a: &str, b: &str) -> Value {
     json!({"old_sequence_id":a,"new_sequence_id":b})
 }
@@ -225,8 +277,7 @@ fn simultaneous_conform_preserves_all_edit_clocks_template_values_and_historical
         [red, blue, red, red, green]
     );
     let before = kimo_core::audio::mix_strict(&s.project).unwrap();
-    assert!((before[2 * 12000] - 0.125).abs() < 1e-3);
-    assert!((before[2 * 84000] - 0.25).abs() < 1e-3);
+    assert_exact_pcm(&before, &exact_conform_pcm(&d, false), "before swap");
 
     // Timeline only never edits a source-to-source child definition.
     let timeline_req = json!({"mappings":[pair(&a.sequence,&b.sequence)],"scope":"timeline"});
@@ -386,17 +437,7 @@ fn simultaneous_conform_preserves_all_edit_clocks_template_values_and_historical
     );
 
     let after = kimo_core::audio::mix_strict(&s.project).unwrap();
-    let ratio = before[2 * 84000] / before[2 * 12000];
-    assert_eq!(before.len(), after.len());
-    for (i, (x, y)) in before.iter().zip(&after).enumerate() {
-        let sample = i / 2;
-        let expected = if (72000..120000).contains(&sample) {
-            x / ratio
-        } else {
-            x * ratio
-        };
-        assert!((expected - y).abs() < 2e-6, "sample {i}: {expected} {y}");
-    }
+    assert_exact_pcm(&after, &exact_conform_pcm(&d, true), "after swap");
     op(&mut s, "undo", json!({}));
     assert_eq!(kimo_core::audio::mix_strict(&s.project).unwrap(), before);
     assert_eq!(
