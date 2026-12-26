@@ -80,6 +80,7 @@ fn rejected_edits_leave_project_ids_and_redo_intact() {
 fn non_atomic_batch_keeps_good_edits_but_not_the_failed_edits_id() {
     let (mut s, _, id, _) = scene();
     let before = s.project.next_id;
+    let project_before = serde_json::to_vec(&s.project).unwrap();
     let old_history = s.undo.len();
     let r = run(
         &mut s,
@@ -98,9 +99,17 @@ fn non_atomic_batch_keeps_good_edits_but_not_the_failed_edits_id() {
     );
     assert_eq!(s.project.markers.len(), 2);
     assert_eq!(s.undo.len(), old_history + 1);
+    let project_after = serde_json::to_vec(&s.project).unwrap();
     run(&mut s, "undo", json!({}));
-    assert_eq!(s.project.next_id, before);
+    // Unlike ordinary failed edits, explicit undo/redo intentionally reseeds
+    // the transient allocator above existing ids, with a floor of 1000
+    // (Project::recompute_next_id). Check restored content independently.
+    assert_eq!(s.project.next_id, s.project.max_id_suffix().max(999) + 1);
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(), project_before);
     assert!(s.project.markers.is_empty());
+    run(&mut s, "redo", json!({}));
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(), project_after);
+    assert_eq!(s.project.next_id, s.project.max_id_suffix().max(999) + 1);
 }
 
 #[test]
