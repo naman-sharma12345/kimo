@@ -1,5 +1,5 @@
 """Generate tiny independent deep-EXR acceptance fixtures using ASWF's Python SDK.
-Pass --verify, --verify-multipart, --verify-tiled, --verify-routed, --verify-stack, --verify-subset or --verify-color OUTPUT_DIR to decode Kimo output and check numeric results.
+Pass --verify, --verify-multipart, --verify-tiled, --verify-routed, --verify-stack, --verify-subset, --verify-color or --verify-raw OUTPUT_DIR to decode Kimo output and check numeric results.
 Requires OpenEXR>=3.3 and numpy; not required by the engine.
 """
 import argparse
@@ -442,6 +442,89 @@ def verify_color(base):
         np.testing.assert_array_equal(a.channels()['A'].pixels,b.channels()['A'].pixels)
     print('SDK decoded all deep RGB/Z/A samples and canonical tags; independent Bradford and published ACES matrix and flat commutation passed')
 
+# Native utility channels are bit patterns, not floating color semantics.
+# Include true high UINT IDs, distinct quiet/signaling NaN payloads, infinities,
+# signed zero, subnormal HALF and intentionally unsorted sample positions.
+RAW_COUNTS=[[3,0,2,1,4],[0,2,0,3,1],[1,0,2,0,1]]
+LONG_CHANNEL="utility.long.name.for.exact.deep.sample.extraction"
+LONG_ATTR="studio.sample.dictionary.long.attribute"
+RAW_BITS={
+    "object.ID":(np.uint32,np.uint32,[0xffffffff,0xdeadbeef,0x01000001,0]),
+    "motion.velocity.X":(np.uint32,np.float32,[0x7fc01234,0x80000000,0x7f800000,0xff800000,0x3f800000]),
+    "normal.Sample.Half":(np.uint16,np.float16,[0x7e11,0x8000,0x7c00,0xfc00,0x3c00,0x0001]),
+    LONG_CHANNEL:(np.uint32,np.float32,[0x7fa12345,0xffc01234,0x00000001,0x80000000,0x40000000]),
+    "P.X":(np.uint32,np.float32,[0x40800000,0x3f800000,0xc0000000]),
+}
+RAW_SELECT=["object.ID","normal.Sample.Half","motion.velocity.X",LONG_CHANNEL]
+def raw_arrays():
+    channels={}
+    for i,(name,(word,dtype,pattern)) in enumerate(RAW_BITS.items()):
+        pixels=np.empty((3,5),dtype=object)
+        for y,row in enumerate(RAW_COUNTS):
+            for x,n in enumerate(row):
+                pixels[y,x]=(np.array([pattern[(y*5+x+j+i)%len(pattern)] for j in range(n)],dtype=word).view(dtype) if n else None)
+        channels[name]=pixels
+    return channels
+def make_raw(base):
+    arrays=raw_arrays()
+    parts=[]
+    for i,(codec,tile) in enumerate([(exr.ZIPS_COMPRESSION,(3,2)),(exr.RLE_COMPRESSION,None),(exr.NO_COMPRESSION,(2,3))]):
+        hdr={'type':exr.deeptile if tile else exr.deepscanline,'compression':codec,
+             'dataWindow':(np.array([-2,3],np.int32),np.array([2,5],np.int32)),
+             'displayWindow':(np.array([-4,0],np.int32),np.array([10,8],np.int32)),
+             'worldToCamera':np.eye(4,dtype=np.float32),
+             'worldToNDC':np.diag([2,2,1,1]).astype(np.float32),
+             'timeCode':shot_time(),'colorInteropID':'data',
+             LONG_ATTR:'native object hash and utility sample dictionary',
+             'studio.sampleScale':2.5}
+        if tile:
+            td=exr.TileDescription();td.xSize,td.ySize=tile;hdr['tiles']=td
+        chans={n:exr.Channel(n,a,1,1,n in ('object.ID',LONG_CHANNEL)) for n,a in arrays.items()}
+        parts.append(exr.Part(hdr,chans,'raw utility '+str(i)))
+    exr.File(parts).write(str(base/'raw_channels.exr'))
+def verify_raw(source,base):
+    arrays=raw_arrays()
+    # Independently verify source files really hold every chosen bit pattern
+    # under each codec and that SDK doesn't canonicalize NaN while loading.
+    def check_channels(chans,origin,w,h,names,expected):
+        assert set(chans)==set(names)
+        for n in names:
+            word,dtype,_=RAW_BITS[n];c=chans[n]
+            assert c.pLinear==(n in ('object.ID',LONG_CHANNEL))
+            for y in range(h):
+                for x in range(w):
+                    sx=origin[0]+x+2;sy=origin[1]+y-3
+                    want=expected[n][sy,sx] if 0<=sx<5 and 0<=sy<3 else None
+                    got=c.pixels[y,x]
+                    if want is None: assert got is None
+                    else:
+                        assert got.dtype==dtype
+                        np.testing.assert_array_equal(got.view(word),want.view(word))
+    with exr.File(str(source),separate_channels=True) as f:
+        for p in f.parts:
+            check_channels(p.channels,(-2,3),5,3,RAW_BITS,arrays)
+    # Full all-channel output (raw data tag retained), selected scanline crop,
+    # real selected tiles with explicitly retained original data tag, empty pad.
+    for name,origin,w,h,names,kind,tag,custom in [
+        ('all',(-2,3),5,3,RAW_BITS,exr.deepscanline,True,True),
+        ('crop',(-3,4),5,3,RAW_SELECT,exr.deepscanline,False,True),
+        ('tiled',(-3,4),5,3,RAW_SELECT,exr.deeptile,True,True),
+        ('empty',(100,100),1,1,['object.ID'],exr.deeptile,False,False),
+    ]:
+        with exr.File(str(base/(name+'.exr')),separate_channels=True) as f:
+            hdr=f.header()
+            assert hdr['type']==kind
+            assert tuple(hdr['dataWindow'][0])==origin
+            assert tuple(hdr['dataWindow'][1])==(origin[0]+w-1,origin[1]+h-1)
+            assert tuple(hdr['displayWindow'][0])==(-4,0)
+            assert tuple(hdr['displayWindow'][1])==(10,8)
+            assert (hdr['timeCode'].hours,hdr['timeCode'].minutes,hdr['timeCode'].seconds,hdr['timeCode'].frame)==(1,2,3,4)
+            assert (hdr.get('colorInteropID')=='data')==tag
+            assert (LONG_ATTR in hdr)==custom
+            if custom: assert hdr[LONG_ATTR]=='native object hash and utility sample dictionary' and hdr['studio.sampleScale']==2.5
+            check_channels(f.channels(),origin,w,h,names,arrays)
+    print('SDK verified exact native UINT/FLOAT/HALF original bits, nonfinite payloads, sample counts/order, pLinear, long names and custom metadata across scanlines/tiles/empty crop')
+
 def verify_routed(base):
     verify(base)
     # Verify inherited standard attributes on the actual deep and flat outputs.
@@ -505,7 +588,7 @@ def verify(base):
 
 if __name__=='__main__':
     p=argparse.ArgumentParser(); g=p.add_mutually_exclusive_group(required=True)
-    g.add_argument('--generate',type=Path);g.add_argument('--verify',type=Path);g.add_argument('--verify-multipart',type=Path);g.add_argument('--verify-tiled',type=Path);g.add_argument('--verify-routed',type=Path);g.add_argument('--verify-stack',type=Path);g.add_argument('--verify-subset',type=Path);g.add_argument('--verify-color',type=Path)
+    g.add_argument('--generate',type=Path);g.add_argument('--verify',type=Path);g.add_argument('--verify-multipart',type=Path);g.add_argument('--verify-tiled',type=Path);g.add_argument('--verify-routed',type=Path);g.add_argument('--verify-stack',type=Path);g.add_argument('--verify-subset',type=Path);g.add_argument('--verify-color',type=Path);g.add_argument('--verify-raw',type=Path);p.add_argument('--raw-source',type=Path)
     args=p.parse_args()
     if args.generate:
         make_multipart(args.generate/'multipart.exr')
@@ -514,6 +597,7 @@ if __name__=='__main__':
         make_stack(args.generate)
         make_subset(args.generate)
         make_color(args.generate)
+        make_raw(args.generate)
         make(args.generate/'beauty.exr',A,exr.NO_COMPRESSION)
         make(args.generate/'matte.exr',B,exr.ZIPS_COMPRESSION)
         exr.File([make_part(B,exr.NO_COMPRESSION,(16384,3))]).write(str(args.generate/'distant.exr'))
@@ -532,4 +616,7 @@ if __name__=='__main__':
     elif args.verify_stack: verify_stack(args.verify_stack)
     elif args.verify_subset: verify_subset(args.verify_subset)
     elif args.verify_color: verify_color(args.verify_color)
+    elif args.verify_raw:
+        if args.raw_source is None: p.error("--verify-raw requires --raw-source")
+        verify_raw(args.raw_source,args.verify_raw)
     else: verify(args.verify)

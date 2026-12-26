@@ -13,6 +13,8 @@ use std::{
 pub(super) type Attrs = BTreeMap<Vec<u8>, (Vec<u8>, Vec<u8>)>;
 const MAGIC: [u8; 4] = [0x76, 0x2f, 0x31, 1];
 const HEADER_MAX: usize = 1 << 20;
+#[path = "io/raw.rs"]
+pub(super) mod raw;
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Layout {
     pub data: [i32; 4],
@@ -131,6 +133,7 @@ pub(super) struct Reader {
     pub part_index: usize,
     pub part_name: Option<String>,
     pub aces_container: Option<bool>,
+    raw_info: Option<(Vec<Channel>, Attrs)>,
     chunks: Vec<Chunk>,
     validated_chunks: usize,
     storage: Storage,
@@ -171,10 +174,12 @@ struct Part {
     stride: usize,
 }
 
+#[derive(Clone)]
 struct Channel {
     name: Vec<u8>,
     kind: i32,
     size: usize,
+    p_linear: u8,
 }
 /// Explicit pass routing: the caller declares that selected RGB is associated
 /// with the selected scalar A. Depth is always the physical base Z/ZBack.
@@ -475,6 +480,7 @@ fn parse_part(attrs: Attrs, max_pixels: u64, multipart: bool, max_name: usize) -
             name: n,
             kind: t,
             size,
+            p_linear: flag[0],
         });
         stride += size;
     }
@@ -623,6 +629,31 @@ impl Reader {
         band_limit: usize,
         byte_limit: usize,
     ) -> Res<Self> {
+        Self::open_impl(
+            path,
+            part,
+            matte,
+            route,
+            max_pixels,
+            sample_limit,
+            row_limit,
+            band_limit,
+            byte_limit,
+            false,
+        )
+    }
+    fn open_impl(
+        path: &Path,
+        part: Option<usize>,
+        matte: bool,
+        route: Option<&Route>,
+        max_pixels: u64,
+        sample_limit: usize,
+        row_limit: usize,
+        band_limit: usize,
+        byte_limit: usize,
+        raw: bool,
+    ) -> Res<Self> {
         if !path.metadata()?.is_file() {
             return err("deep EXR source must be a regular file");
         }
@@ -643,8 +674,13 @@ impl Reader {
         if !p.deep {
             return err("selected EXR part is flat, not deep");
         }
-        let (chans, selected_channels, ignored_channels) = routing(p, route, matte)?;
+        let (chans, selected_channels, ignored_channels) = if raw {
+            (Vec::new(), BTreeMap::new(), 0)
+        } else {
+            routing(p, route, matte)?
+        };
         let lay = layout(p)?;
+        let raw_info = raw.then(|| (p.chans.clone(), p.attrs.clone()));
         // A container flag is an additional source-color assertion, not a
         // promise that our rewritten deep output is an ACES image container.
         let aces_container = if p.attrs.contains_key(b"acesImageContainerFlag".as_slice()) {
@@ -820,6 +856,7 @@ impl Reader {
             part_index,
             part_name: p.name.clone(),
             aces_container,
+            raw_info,
         })
     }
     pub fn input_row(&self, y: i64) -> Option<usize> {
@@ -960,14 +997,15 @@ impl Reader {
             }
         }
     }
-    fn decode_chunk(&mut self, i: usize) -> Res<Vec<Row>> {
+    fn decode_payload(
+        &mut self,
+        i: usize,
+        extra_per_sample: usize,
+    ) -> Res<(Vec<(Vec<usize>, usize)>, Vec<u8>)> {
         let c = self.chunks[i];
         let (cw, ch, nw, nh) = self.storage.shape(self.lay.w, self.lay.h, i);
         crate::resource_limits::reserve(
-            (1 << 20)
-                + nw * nh * 32
-                + c.raw * 3
-                + (c.raw / self.stride) * std::mem::size_of::<Sample>(),
+            (1 << 20) + nw * nh * 32 + c.raw * 3 + (c.raw / self.stride) * extra_per_sample,
         )?;
         self.f.seek(SeekFrom::Start(c.offset))?;
         let count_size = if self.codec == 0 {
@@ -1008,8 +1046,12 @@ impl Reader {
             return err("EXR total sample limit exceeded");
         }
         let raw = unpack(&mut self.f, c.data, c.raw, self.codec)?;
+        Ok((ends, raw))
+    }
+    fn decode_chunk(&mut self, i: usize) -> Res<Vec<Row>> {
+        let (ends, raw) = self.decode_payload(i, std::mem::size_of::<Sample>())?;
         let mut at = 0usize;
-        let mut rows = Vec::with_capacity(ch);
+        let mut rows = Vec::with_capacity(ends.len());
         // Deep tile payload is ordered by real scanline, then by channel,
         // then by pixel/sample within that channel (not channel-major tile).
         for (ends, n) in ends {

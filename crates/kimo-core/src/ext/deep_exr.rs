@@ -72,7 +72,15 @@ pub fn commands() -> Vec<Command> {
     conversion.push(("exposure_stops",json!({"type":"number","minimum":-20,"maximum":20,"description":"Optional scene-linear radiance scaling, default zero stops"})));
     conversion.push(("matrix",json!({"type":"array","description":"Optional creative 3x3 linear RGB matrix in destination primaries, applied after gamut conversion; no offset/curve","minItems":3,"maxItems":3,"items":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":-16,"maximum":16}}})));
     conversion.push(("tile_size",json!({"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1,"maximum":1024}})));
+    let mut raw = one();
+    raw.retain(|(key, _)| *key != "source_channels");
+    raw.push(("channels",json!({"type":"array","description":"Exact case-sensitive source channel names; default all native channels in file order, no renaming or numeric conversion","minItems":1,"maxItems":256,"uniqueItems":true,"items":{"type":"string"}})));
+    raw.push(("data_window",json!({"type":"array","description":"Optional inclusive absolute registered EXR crop/pad [xmin,ymin,xmax,ymax]","minItems":4,"maxItems":4,"items":{"type":"integer","minimum":-2147483648i64,"maximum":2147483647i64}})));
+    raw.push(("preserve_color_metadata",json!({"type":"boolean","description":"Retain original part-wide color tags; defaults true for all-channel copy, false for channel subset"})));
+    raw.push(("metadata_keys",json!({"type":"array","description":"Explicit custom nonstructural header attributes to copy as opaque original bytes; no semantic verification","maxItems":64,"uniqueItems":true,"items":{"type":"string"}})));
+    raw.push(("tile_size",json!({"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1,"maximum":1024}})));
     vec![
+        Command{name:"extract_deep_channels",description:"Losslessly select original native UINT/HALF/FLOAT deep channels and registered pixels, preserving per-sample bits, names and order.",mutates:false,schema:obj(raw,&["source_path","path"]),run:|_,a|deep::extract_raw(a)},
         Command{name:"convert_deep_color",description:"Convert original associated deep RGB between declared scene-linear gamuts with Bradford adaptation; preserve alpha, sample order and depth.",mutates:false,schema:obj(conversion,&["source_path","path","from_space","to_space"]),run:|_,a|deep::transform::run(a)},
         Command{name:"subset_deep_exr",description:"Crop or pad registered deep pixels and optionally restrict physical depth, preserving original sample order and multiplicity.",mutates:false,schema:obj(subset,&["source_path","path"]),run:|_,a|deep::subset::run(a)},
         Command{name:"merge_deep_stack",description:"Merge up to 16 original deep plates in one optical-depth sweep, preserving coincident opaque multiplicity before one tidy EXR write.",mutates:false,schema:stack_merge,run:|_,a|deep::stack::run(true,a)},

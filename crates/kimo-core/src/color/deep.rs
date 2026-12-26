@@ -9,6 +9,9 @@ pub(crate) mod stack;
 pub(crate) mod subset;
 #[path = "deep/transform.rs"]
 pub(crate) mod transform;
+pub(crate) fn extract_raw(a: &serde_json::Value) -> Result<serde_json::Value, String> {
+    io::raw::run(a)
+}
 use serde_json::{json, Value};
 use std::path::Path;
 type Res<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;

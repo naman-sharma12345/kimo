@@ -1680,3 +1680,322 @@ fn independently_color_managed_original_plates_merge_without_flattening() {
         assert!((actual[2][i] - want[i]).abs() < 4e-6);
     }
 }
+
+// Independent native-byte reader of the output NONE scanlines. Does not
+// call Kimo or coerce UINT/HALF/FLOAT to a common floating representation.
+#[derive(Debug, PartialEq, Eq)]
+struct NativeChannel {
+    name: String,
+    kind: u32,
+    p_linear: u8,
+    size: usize,
+}
+fn native_scan(path: &Path, w: usize, h: usize) -> (Vec<NativeChannel>, Vec<Vec<Vec<u32>>>) {
+    let raw = fs::read(path).unwrap();
+    let (at, len) = attr(&raw, "type");
+    assert_eq!(&raw[at..at + len], b"deepscanline");
+    assert_eq!(raw[attr(&raw, "compression").0], 0);
+    let u32at = |i: usize| u32::from_le_bytes(raw[i..i + 4].try_into().unwrap());
+    let u64at = |i: usize| u64::from_le_bytes(raw[i..i + 8].try_into().unwrap()) as usize;
+    let mut channels = Vec::new();
+    let (mut i, len) = attr(&raw, "channels");
+    let end = i + len;
+    while raw[i] != 0 {
+        let n = raw[i..].iter().position(|v| *v == 0).unwrap();
+        let name = std::str::from_utf8(&raw[i..i + n]).unwrap().to_owned();
+        i += n + 1;
+        let kind = u32at(i);
+        let p_linear = raw[i + 4];
+        assert_eq!(u32at(i + 8), 1);
+        assert_eq!(u32at(i + 12), 1);
+        i += 16;
+        channels.push(NativeChannel {
+            name,
+            kind,
+            p_linear,
+            size: if kind == 1 { 2 } else { 4 },
+        });
+    }
+    assert_eq!(i + 1, end);
+    let stride: usize = channels.iter().map(|c| c.size).sum();
+    let table = attr(&raw, "").0;
+    let mut pixels = Vec::new();
+    for y in 0..h {
+        let off = u64at(table + y * 8);
+        assert_eq!(u64at(off + 4), w * 4);
+        let total = u32at(off + 28 + (w - 1) * 4) as usize;
+        assert_eq!(u64at(off + 12), total * stride);
+        assert_eq!(u64at(off + 20), total * stride);
+        let source = off + 28 + w * 4;
+        let mut start = 0;
+        for x in 0..w {
+            let end = u32at(off + 28 + x * 4) as usize;
+            let samples = (start..end)
+                .map(|j| {
+                    let mut base = source;
+                    channels
+                        .iter()
+                        .map(|c| {
+                            let pos = base + j * c.size;
+                            let val = if c.size == 2 {
+                                u16::from_le_bytes(raw[pos..pos + 2].try_into().unwrap()) as u32
+                            } else {
+                                u32at(pos)
+                            };
+                            base += total * c.size;
+                            val
+                        })
+                        .collect()
+                })
+                .collect();
+            pixels.push(samples);
+            start = end;
+        }
+    }
+    (channels, pixels)
+}
+const RAW_LONG: &str = "utility.long.name.for.exact.deep.sample.extraction";
+const RAW_META: &str = "studio.sample.dictionary.long.attribute";
+const RAW_COUNTS: [[usize; 5]; 3] = [[3, 0, 2, 1, 4], [0, 2, 0, 3, 1], [1, 0, 2, 0, 1]];
+fn raw_reference(n: &str, x: usize, y: usize, j: usize) -> u32 {
+    let (i, pattern): (usize, &[u32]) = match n {
+        "object.ID" => (0, &[0xffffffff, 0xdeadbeef, 0x01000001, 0]),
+        "motion.velocity.X" => (
+            1,
+            &[0x7fc01234, 0x80000000, 0x7f800000, 0xff800000, 0x3f800000],
+        ),
+        "normal.Sample.Half" => (2, &[0x7e11, 0x8000, 0x7c00, 0xfc00, 0x3c00, 0x0001]),
+        RAW_LONG => (
+            3,
+            &[0x7fa12345, 0xffc01234, 0x00000001, 0x80000000, 0x40000000],
+        ),
+        "P.X" => (4, &[0x40800000, 0x3f800000, 0xc0000000]),
+        _ => panic!("unexpected channel {n}"),
+    };
+    pattern[(y * 5 + x + j + i) % pattern.len()]
+}
+fn assert_native(path: &Path, origin: [i32; 2], w: usize, h: usize, names: &[&str]) {
+    let (channels, actual) = native_scan(path, w, h);
+    let mut expected_names = names.to_vec();
+    expected_names.sort();
+    assert_eq!(
+        channels.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+        expected_names
+    );
+    for c in &channels {
+        assert_eq!(
+            c.kind,
+            match c.name.as_str() {
+                "object.ID" => 0,
+                "normal.Sample.Half" => 1,
+                _ => 2,
+            }
+        );
+        assert_eq!(
+            c.p_linear,
+            u8::from(c.name == "object.ID" || c.name == RAW_LONG)
+        );
+    }
+    for y in 0..h {
+        for x in 0..w {
+            let sx = origin[0] + x as i32 + 2;
+            let sy = origin[1] + y as i32 - 3;
+            let want: Vec<Vec<u32>> = if (0..5).contains(&sx) && (0..3).contains(&sy) {
+                (0..RAW_COUNTS[sy as usize][sx as usize])
+                    .map(|j| {
+                        channels
+                            .iter()
+                            .map(|c| raw_reference(&c.name, sx as usize, sy as usize, j))
+                            .collect()
+                    })
+                    .collect()
+            } else {
+                vec![]
+            };
+            assert_eq!(actual[y * w + x], want, "raw sample bits at {x},{y}");
+        }
+    }
+}
+#[test]
+fn native_deep_types_bits_and_file_order_are_lossless_under_all_codecs() {
+    let d = Dir::new();
+    let src = fixture("raw_channels.exr");
+    let out = d.path("output.exr");
+    let names = [
+        "P.X",
+        "object.ID",
+        "normal.Sample.Half",
+        "motion.velocity.X",
+        RAW_LONG,
+    ];
+    let mut expected = None;
+    for part in 0..3 {
+        let r=call("extract_deep_channels",json!({"source_path":src,"source_part_index":part,"path":out,"metadata_keys":[RAW_META,"studio.sampleScale"]})).unwrap();
+        assert_eq!(r["source_samples"], 20);
+        assert_eq!(r["output_deep_samples"], 20);
+        assert_eq!(r["source_channel_count"], 5);
+        assert_eq!(r["omitted_channel_count"], 0);
+        assert_eq!(r["optical_values_validated"], false);
+        assert_eq!(r["native_sample_bits_preserved"], true);
+        assert_native(&out, [-2, 3], 5, 3, &names);
+        let bytes = fs::read(&out).unwrap();
+        assert_ne!(
+            u32::from_le_bytes(bytes[4..8].try_into().unwrap()) & 0x400,
+            0
+        );
+        let (at, n) = attr(&bytes, "colorInteropID");
+        assert_eq!(&bytes[at..at + n], b"data");
+        let (at, n) = attr(&bytes, RAW_META);
+        assert_eq!(
+            &bytes[at..at + n],
+            b"native object hash and utility sample dictionary"
+        );
+        let (at, n) = attr(&bytes, "studio.sampleScale");
+        assert_eq!(n, 4);
+        assert_eq!(
+            f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()),
+            2.5
+        );
+        assert_eq!(attr(&bytes, "timeCode").1, 8);
+        assert_eq!(attr(&bytes, "worldToCamera").1, 64);
+        if let Some(want) = &expected {
+            assert_eq!(&bytes, want);
+        } else {
+            expected = Some(bytes);
+        }
+    }
+    // A raw utility-only EXR is intentionally not a valid RGBAZ optical plate.
+    assert!(flat(&out, &d.path("invalid_flat.exr")).is_err());
+}
+#[test]
+fn arbitrary_named_crop_pad_and_tiled_output_retain_native_channel_bytes() {
+    let d = Dir::new();
+    let src = fixture("raw_channels.exr");
+    let crop = d.path("crop.exr");
+    let tile = d.path("tile.exr");
+    let scan = d.path("scan.exr");
+    let names = [
+        RAW_LONG,
+        "object.ID",
+        "normal.Sample.Half",
+        "motion.velocity.X",
+    ];
+    let q = json!({"source_path":src,"source_part_index":0,"channels":names,"data_window":[-3,4,1,6],"metadata_keys":[RAW_META,"studio.sampleScale"],"path":crop});
+    let r = call("extract_deep_channels", q.clone()).unwrap();
+    assert_eq!(r["source_samples"], 20);
+    assert_eq!(r["output_deep_samples"], 8);
+    assert_eq!(r["omitted_channel_count"], 1);
+    assert_eq!(r["preserved_original_color_metadata"], false);
+    assert_eq!(r["data_window"], json!([-3, 4, 1, 6]));
+    assert_eq!(r["display_window"], json!([-4, 0, 10, 8]));
+    assert_native(&crop, [-3, 4], 5, 3, &names);
+    assert!(!header_has(&fs::read(&crop).unwrap(), "colorInteropID"));
+    let mut q = q;
+    q["source_part_index"] = json!(2);
+    q["path"] = json!(tile);
+    q["tile_size"] = json!([3, 2]);
+    q["preserve_color_metadata"] = json!(true);
+    call("extract_deep_channels", q).unwrap();
+    let bytes = fs::read(&tile).unwrap();
+    let (at, n) = attr(&bytes, "type");
+    assert_eq!(&bytes[at..at + n], b"deeptile");
+    assert!(header_has(&bytes, "colorInteropID"));
+    call("extract_deep_channels",json!({"source_path":tile,"path":scan,"preserve_color_metadata":false,"metadata_keys":[RAW_META,"studio.sampleScale"]})).unwrap();
+    assert_eq!(fs::read(&crop).unwrap(), fs::read(&scan).unwrap());
+    // Empty wholly disjoint data window is still a deep native channel file.
+    let r=call("extract_deep_channels",json!({"source_path":src,"source_part_index":1,"channels":["object.ID"],"data_window":[100,100,100,100],"path":scan})).unwrap();
+    assert_eq!(r["source_samples"], 20);
+    assert_eq!(r["output_deep_samples"], 0);
+    assert_native(&scan, [100, 100], 1, 1, &["object.ID"]);
+    // Utility channels inside a 36-channel beauty part are also legal without
+    // selecting any RGB or depth, and native UINT is never converted to FLOAT.
+    let r=call("extract_deep_channels",json!({"source_path":fixture("layered_deep_tiles.exr"),"source_part_index":1,"channels":["object.ID","utility.nan"],"path":scan})).unwrap();
+    assert_eq!(r["source_samples"], 5);
+    assert_eq!(r["output_deep_samples"], 5);
+    let (channels, pixels) = native_scan(&scan, 3, 2);
+    assert_eq!(channels[0].kind, 0);
+    assert_eq!(channels[1].kind, 2);
+    for pixel in pixels {
+        for sample in pixel {
+            assert_eq!(sample[0], 0xffffffff);
+            assert!(f32::from_bits(sample[1]).is_nan());
+        }
+    }
+}
+#[test]
+fn raw_deep_cannot_hide_corrupt_count_tables_but_preserves_nonfinite_payloads() {
+    let d = Dir::new();
+    let bad = d.path("bad.exr");
+    let dst = d.path("master.exr");
+    let src = fixture("raw_channels.exr");
+    fs::write(&dst, b"prior master").unwrap();
+    let original = fs::read(&src).unwrap();
+    for q in [
+        json!({"source_path":src,"path":dst}),
+        json!({"source_path":src,"source_part_index":3,"path":dst}),
+        json!({"source_path":src,"source_part_index":0,"channels":[],"path":dst}),
+        json!({"source_path":src,"source_part_index":0,"channels":["object.ID","object.ID"],"path":dst}),
+        json!({"source_path":src,"source_part_index":0,"channels":["Object.ID"],"path":dst}),
+        json!({"source_path":src,"source_part_index":0,"metadata_keys":["missing"],"path":dst}),
+        json!({"source_path":src,"source_part_index":0,"metadata_keys":["channels"],"path":dst}),
+        json!({"source_path":src,"source_part_index":0,"metadata_keys":["colorInteropID"],"path":dst}),
+        json!({"source_path":src,"source_part_index":0,"metadata_keys":[RAW_META,RAW_META],"path":dst}),
+        json!({"source_path":src,"source_part_index":0,"data_window":[0,0,-1,-1],"path":dst}),
+        json!({"source_path":src,"source_part_index":0,"tile_size":[0,1],"path":dst}),
+    ] {
+        assert!(call("extract_deep_channels", q).is_err());
+        assert_eq!(fs::read(&dst).unwrap(), b"prior master");
+    }
+    assert!(call(
+        "extract_deep_channels",
+        json!({"source_path":src,"source_part_index":0,"path":src})
+    )
+    .is_err());
+    assert_eq!(fs::read(&src).unwrap(), original);
+    // Redirect a selected chunk to an unrelated multipart header. All chunk
+    // locations including unselected siblings are structurally validated.
+    let (counts, t) = multipart_tables(&original);
+    let mut raw = original.clone();
+    let other = raw[t + counts[0] * 8..t + counts[0] * 8 + 8].to_vec();
+    raw[t..t + 8].copy_from_slice(&other);
+    fs::write(&bad, &raw).unwrap();
+    assert!(call(
+        "extract_deep_channels",
+        json!({"source_path":bad,"source_part_index":0,"path":dst})
+    )
+    .is_err());
+    assert_eq!(fs::read(&dst).unwrap(), b"prior master");
+    // A structurally bad cumulative count outside the requested spatial crop
+    // must be detected; the extraction does not defer validation by cropping.
+    let mut bytes = fs::read(fixture("beauty.exr")).unwrap();
+    let table = attr(&bytes, "").0;
+    let off = u64::from_le_bytes(bytes[table..table + 8].try_into().unwrap()) as usize;
+    bytes[off + 28..off + 32].copy_from_slice(&4097u32.to_le_bytes());
+    fs::write(&bad, &bytes).unwrap();
+    assert!(call(
+        "extract_deep_channels",
+        json!({"source_path":bad,"channels":["A"],"data_window":[-2,4,0,4],"path":dst})
+    )
+    .is_err());
+    assert_eq!(fs::read(&dst).unwrap(), b"prior master");
+    // An arbitrary NaN bit pattern in the original A channel is NOT a
+    // structural defect in raw extraction (but is invalid optical opacity).
+    let mut bytes = fs::read(fixture("beauty.exr")).unwrap();
+    bytes[off + 40..off + 44].copy_from_slice(&0x7fc01234u32.to_le_bytes());
+    fs::write(&bad, &bytes).unwrap();
+    let out = d.path("raw.exr");
+    call(
+        "extract_deep_channels",
+        json!({"source_path":bad,"path":out}),
+    )
+    .unwrap();
+    let (c, p) = native_scan(&out, 3, 2);
+    assert_eq!(c[0].name, "A");
+    assert_eq!(p[0][0][0], 0x7fc01234);
+    assert!(flat(&out, &d.path("not_optical.exr")).is_err());
+    let mut ss = Session::new();
+    ss.resource_limits.memory_bytes = 9 << 20;
+    let q = json!({"source_path":src,"source_part_index":0,"path":dst});
+    assert!(dispatch(&mut ss, "extract_deep_channels", &q).is_err());
+    assert_eq!(fs::read(&dst).unwrap(), b"prior master");
+}
