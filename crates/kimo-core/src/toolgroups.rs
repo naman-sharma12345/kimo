@@ -47,6 +47,8 @@ pub fn group_of(n: &str) -> &'static str {
     if n.starts_with("transcript_") { return "text"; }
     // batches 5-12: tools whose names the keyword rules below would misplace or miss
     match n {
+        "extract_exr_channels" => return "color_science",
+        "merge_deep_exr" | "flatten_deep_exr" | "holdout_deep_exr" => return "effects",
         "set_track_mix" | "remix_music" | "loudness_report" | "export_audio_as" | "export_surround_master" | "music_structure" | "separate_stems" | "add_sfx" | "add_sfx_on" => return "audio",
         "copy_ease" | "key_graph" | "set_key_velocity" | "set_motion_rail_3d" | "set_layer_dimension" => return "animate",
         "set_animator_selectors" => return "text",
