@@ -730,6 +730,115 @@
                     "bus"
                   ]
                 }
+              },
+              "spatial": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [],
+                    "properties": {
+                      "mode": {
+                        "type": "string",
+                        "enum": [
+                          "mono_object",
+                          "stereo_objects"
+                        ],
+                        "default": "stereo_objects"
+                      },
+                      "pose": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [],
+                        "properties": {
+                          "azimuth_deg": {
+                            "type": "number",
+                            "minimum": -3600,
+                            "maximum": 3600,
+                            "default": 0,
+                            "description": "Unwrapped horizontal azimuth, positive to screen right."
+                          },
+                          "spread_deg": {
+                            "type": [
+                              "number",
+                              "null"
+                            ],
+                            "minimum": 0,
+                            "maximum": 180,
+                            "description": "Stereo object angular spread; omitted defaults to 60 degrees. Not admitted for mono_object."
+                          },
+                          "lfe": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 1,
+                            "default": 0
+                          }
+                        }
+                      },
+                      "keys": {
+                        "type": "array",
+                        "maxItems": 4096,
+                        "items": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "sample",
+                            "pose"
+                          ],
+                          "properties": {
+                            "sample": {
+                              "oneOf": [
+                                {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 124416000000
+                                },
+                                {
+                                  "type": "string",
+                                  "pattern": "^[0-9]{1,12}$"
+                                }
+                              ],
+                              "description": "absolute 48 kHz programme sample, keys strictly increasing within 30 days; decimal strings support large clocks"
+                            },
+                            "pose": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "required": [],
+                              "properties": {
+                                "azimuth_deg": {
+                                  "type": "number",
+                                  "minimum": -3600,
+                                  "maximum": 3600,
+                                  "default": 0,
+                                  "description": "Unwrapped horizontal azimuth, positive to screen right."
+                                },
+                                "spread_deg": {
+                                  "type": [
+                                    "number",
+                                    "null"
+                                  ],
+                                  "minimum": 0,
+                                  "maximum": 180,
+                                  "description": "Stereo object angular spread; omitted defaults to 60 degrees. Not admitted for mono_object."
+                                },
+                                "lfe": {
+                                  "type": "number",
+                                  "minimum": 0,
+                                  "maximum": 1,
+                                  "default": 0
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Sample-clock horizontal VBAP moving object(s). Only stereo_mix input; exclusive with map and pan. Mono object uses equal arithmetic mono input, stereo objects retain distinct stereo inputs. No vertical/Atmos claim or implicit LFE. Requires a saved surround graph; not supported by legacy one-shot routes."
               }
             }
           }
