@@ -21,6 +21,7 @@ mod native_src;
 mod noise_restore;
 mod stem_import;
 mod stems;
+mod spatial;
 mod waveform_repair;
 const NAMES: [&str; 6] = ["FL", "FR", "FC", "LFE", "SL", "SR"];
 type Matrix = [[f32; 6]; 6];
@@ -283,6 +284,7 @@ fn stereo_track(
     t: &Track,
     bus: &mut bus::Bus,
     m: &Matrix,
+    motion: Option<&crate::audio::surround_graph::SpatialPan>,
     range: &std::ops::Range<u64>,
 ) -> Result<(), String> {
     let Some(example) = t.clips.first() else {
@@ -322,10 +324,19 @@ fn stereo_track(
         {
             return Err("stereo stem sample count mismatch".into());
         }
-        bus.add(0, n, m, 2, |i| {
-            let i = i as usize * 2;
-            Ok([stem[i], stem[i + 1], 0., 0., 0., 0.])
-        })?;
+        if let Some(pan)=motion {
+            let fixed=pan.keys.is_empty().then(||spatial::matrix(pan.mode,pan.pose));
+            bus.add(0,n,&bus::IDENTITY,6,|i|{
+                let matrix=fixed.unwrap_or_else(||spatial::matrix(pan.mode,pan.at(range.start+i)));
+                let j=i as usize*2;
+                spatial::frame(&matrix,stem[j],stem[j+1])
+            })?;
+        } else {
+            bus.add(0, n, m, 2, |i| {
+                let i = i as usize * 2;
+                Ok([stem[i], stem[i + 1], 0., 0., 0., 0.])
+            })?;
+        }
     }
     Ok(())
 }
@@ -423,6 +434,9 @@ fn run_print(ss: &mut Session, a: &Value, stem_package: bool) -> Result<Value, S
             .map_err(|e| format!("invalid surround routes: {e}"))?
     };
     let order = graph.validate(&p.tracks)?;
+    if !authored && graph.uses_spatial() {
+        return Err("moving spatial automation requires a saved surround graph; use set_surround_mix".into());
+    }
     graph.validate_assets(&p.assets)?;
     let request = if stem_package {
         Some(stems::Request::parse(a, &graph, range.start)?)
@@ -542,14 +556,14 @@ fn run_print(ss: &mut Session, a: &Value, stem_package: bool) -> Result<Value, S
                 if *native {
                     native_track(p, t, dest, m, &span, dir, &mut conformed_rates)?;
                 } else {
-                    stereo_track(p, t, dest, m, &span)?;
+                    stereo_track(p, t, dest, m, r.spatial.as_ref(), &span)?;
                 }
             } else {
                 let mut stem = bus::Bus::new(dir, frames)?;
                 if *native {
                     native_track(p, t, &mut stem, m, &span, dir, &mut conformed_rates)?;
                 } else {
-                    stereo_track(p, t, &mut stem, m, &span)?;
+                    stereo_track(p, t, &mut stem, m, r.spatial.as_ref(), &span)?;
                 }
                 stem.process_project(&r.stage, span.start, dir, &keys, Some(p))?;
                 deliver(&stem, &r.bus, &r.sends, &mut buses)?;
@@ -752,7 +766,7 @@ pub fn commands() -> Vec<Command> {
         run:inspect_ir
     },
     Command{
-        name:"set_surround_mix",description:"Atomically author or clear a persisted discrete 5.1 print graph. Typed stereo/native ingress, named submixes, post-fader sends, absolute-sample dB gain keys, per-speaker trims, compensated FIR, linked compressor/sidechain, learned noise-print restoration, pinned IR convolution, explicit waveform repair and multiband linked dynamics inserts, one optional linked limiter. Reject feedback and invalid track/bus references. Omit routes at export_surround_master to print it. Legacy stereo routes are independent.",
+        name:"set_surround_mix",description:"Atomically author or clear a persisted discrete 5.1 print graph. Typed stereo/native ingress, sample-clock horizontal spatial object panning on stereo routes, named submixes, post-fader sends, absolute-sample dB gain keys, per-speaker trims, compensated FIR, linked compressor/sidechain, learned noise-print restoration, pinned IR convolution, explicit waveform repair and multiband linked dynamics inserts, one optional linked limiter. Reject feedback and invalid track/bus references. Omit routes at export_surround_master to print it. Legacy stereo routes are independent.",
         mutates:true,
         schema:obj(vec![("graph",serde_json::from_str(include_str!("graph.schema.json")).expect("built-in surround graph schema"))],&["graph"]),
         run:set_mix

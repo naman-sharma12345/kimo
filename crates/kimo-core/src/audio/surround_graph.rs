@@ -590,6 +590,102 @@ impl Stage {
         Ok(())
     }
 }
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SpatialMode {
+    MonoObject,
+    #[default]
+    StereoObjects,
+}
+/// Unwrapped horizontal azimuth. Positive angles are right of screen;
+/// stereo spread separates the two original stereo input objects.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SpatialPose {
+    pub azimuth_deg: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spread_deg: Option<f64>,
+    pub lfe: f64,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpatialKey {
+    #[serde(
+        deserialize_with = "read_clock_sample",
+        serialize_with = "write_clock_sample"
+    )]
+    pub sample: u64,
+    pub pose: SpatialPose,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SpatialPan {
+    pub mode: SpatialMode,
+    pub pose: SpatialPose,
+    pub keys: Vec<SpatialKey>,
+}
+impl SpatialPan {
+    fn validate_pose(&self, p: &SpatialPose) -> Result<(), String> {
+        if !p.azimuth_deg.is_finite()
+            || !(-3600. ..=3600.).contains(&p.azimuth_deg)
+            || !p.lfe.is_finite()
+            || !(0. ..=1.).contains(&p.lfe)
+            || p.spread_deg
+                .is_some_and(|s| !s.is_finite() || !(0. ..=180.).contains(&s))
+        {
+            return Err("spatial pose requires finite unwrapped azimuth -3600..3600, spread 0..180, LFE 0..1".into());
+        }
+        if self.mode == SpatialMode::MonoObject && p.spread_deg.is_some() {
+            return Err("mono_object has no stereo spread".into());
+        }
+        Ok(())
+    }
+    pub fn validate(&self) -> Result<(), String> {
+        self.validate_pose(&self.pose)?;
+        if self.keys.len() > MAX_KEYS {
+            return Err("too many spatial automation keys".into());
+        }
+        let mut previous = None;
+        for k in &self.keys {
+            self.validate_pose(&k.pose)?;
+            if previous.is_some_and(|s| s >= k.sample) || k.sample > 48000 * 86400 * 30 {
+                return Err(
+                    "spatial keys need strictly increasing absolute 48k samples within 30 days"
+                        .into(),
+                );
+            }
+            previous = Some(k.sample);
+        }
+        Ok(())
+    }
+    /// As with the gain curve, keys hold before the first/after the last,
+    /// and the unwrapped angle interpolates continuously without hidden
+    /// shortest-path branch changes at ±180 degrees.
+    pub fn at(&self, sample: u64) -> SpatialPose {
+        let n = self.keys.partition_point(|k| k.sample <= sample);
+        if n == 0 {
+            return self.keys.first().map_or(self.pose, |k| k.pose);
+        }
+        let a = &self.keys[n - 1];
+        let Some(b) = self.keys.get(n) else {
+            return a.pose;
+        };
+        let t = (sample - a.sample) as f64 / (b.sample - a.sample) as f64;
+        let lerp = |x: f64, y: f64| x + (y - x) * t;
+        SpatialPose {
+            azimuth_deg: lerp(a.pose.azimuth_deg, b.pose.azimuth_deg),
+            spread_deg: if self.mode == SpatialMode::StereoObjects {
+                Some(lerp(
+                    a.pose.spread_deg.unwrap_or(60.),
+                    b.pose.spread_deg.unwrap_or(60.),
+                ))
+            } else {
+                None
+            },
+            lfe: lerp(a.pose.lfe, b.pose.lfe),
+        }
+    }
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Route {
@@ -599,6 +695,8 @@ pub struct Route {
     pub map: Option<Vec<Option<Speaker>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pan: Option<Pan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spatial: Option<SpatialPan>,
     #[serde(default = "master")]
     pub bus: String,
     #[serde(default)]
@@ -656,6 +754,9 @@ impl Graph {
             }
         }
         Ok(())
+    }
+    pub fn uses_spatial(&self) -> bool {
+        self.routes.iter().any(|r| r.spatial.is_some())
     }
     pub fn uses_multiband(&self) -> bool {
         self.master.has_multiband()
@@ -796,6 +897,12 @@ impl Graph {
                 return Err("external compressor key_bus is supported only on a submix or master; route into a named submix first".into());
             }
             outputs(&r.bus, &r.sends)?;
+            if let Some(spatial) = &r.spatial {
+                if r.source != Input::StereoMix || r.map.is_some() || r.pan.is_some() {
+                    return Err("moving spatial panner requires stereo_mix ingress and excludes static map/pan".into());
+                }
+                spatial.validate()?;
+            }
             let n = if r.source == Input::Native5_1 { 6 } else { 2 };
             if let Some(m) = &r.map {
                 if m.len() != n || r.pan.is_some() {
@@ -1022,5 +1129,56 @@ mod multiband_graph_tests {
             c.bands[1].compressor.as_mut().unwrap().detector_speakers = vec![Speaker::FC];
         }
         assert!(other.validate(&tracks).unwrap_err().contains("subset"));
+    }
+}
+
+#[cfg(test)]
+mod spatial_graph_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn absolute_spatial_key_interpolation_roundtrip_unwrapped_angles_and_invalid_sources() {
+        let tracks: Vec<Track> =
+            serde_json::from_value(json!([{"id":"track","clips":[]}])).unwrap();
+        let g: Graph = serde_json::from_value(json!({
+            "routes":[{"track_id":"track","source":"stereo_mix","spatial":{
+                "mode":"stereo_objects","keys":[
+                    {"sample":"172800000","pose":{"azimuth_deg":350,"spread_deg":60}},
+                    {"sample":"172848000","pose":{"azimuth_deg":370,"spread_deg":20,"lfe":1}}
+                ]
+            }}]
+        }))
+        .unwrap();
+        g.validate(&tracks).unwrap();
+        assert!(g.uses_spatial());
+        let p = g.routes[0].spatial.as_ref().unwrap();
+        assert_eq!(p.at(172799999).azimuth_deg, 350.);
+        assert_eq!(p.at(172824000).azimuth_deg, 360.);
+        assert_eq!(p.at(172824000).spread_deg, Some(40.));
+        assert_eq!(p.at(172824000).lfe, 0.5);
+        assert_eq!(p.at(172848001).azimuth_deg, 370.);
+        let v = serde_json::to_value(&g).unwrap();
+        assert_eq!(v["routes"][0]["spatial"]["keys"][0]["sample"], "172800000");
+        let back: Graph = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(serde_json::to_value(back).unwrap(), v);
+        let mut bad = g.clone();
+        bad.routes[0].source = Input::Native5_1;
+        assert!(bad.validate(&tracks).unwrap_err().contains("stereo_mix"));
+        let mut bad = g.clone();
+        bad.routes[0].pan = Some(Pan::default());
+        assert!(bad.validate(&tracks).unwrap_err().contains("excludes"));
+        let mut bad = g.clone();
+        bad.routes[0].spatial.as_mut().unwrap().mode = SpatialMode::MonoObject;
+        assert!(bad
+            .validate(&tracks)
+            .unwrap_err()
+            .contains("no stereo spread"));
+        let mut bad = g;
+        let p = bad.routes[0].spatial.as_mut().unwrap();
+        p.keys[1].sample = p.keys[0].sample;
+        assert!(bad
+            .validate(&tracks)
+            .unwrap_err()
+            .contains("strictly increasing"));
     }
 }
