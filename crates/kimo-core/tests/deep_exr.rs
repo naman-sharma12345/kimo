@@ -2437,3 +2437,173 @@ fn deep_density_selected_nonfinite_wrong_semantics_and_overflow_fail_closed() {
     assert!(dispatch(&mut ss, "remap_deep_density", &base).is_err());
     assert_eq!(fs::read(&dst).unwrap(), b"previous master");
 }
+
+fn visibility_args(src: &Path, dst: &Path) -> Value {
+    json!({"source_path":src,"source_part_index":0,"path":dst,"opacity_channel":"A","visibility_channel":"vis.weight","visible_alpha_channel":"vis.alpha","metadata_keys":["studio.sampleDictionary"]})
+}
+#[test]
+fn original_deep_visibility_native_bits_and_flat_reconstruction() {
+    let d = Dir::new();
+    let src = fixture("density.exr");
+    let original = d.path("original.exr");
+    let output = d.path("visibility.exr");
+    let scan = d.path("scan.exr");
+    let flat = d.path("flat.exr");
+    call("extract_deep_channels",json!({"source_path":src,"source_part_index":0,"path":original,"metadata_keys":["studio.sampleDictionary"]})).unwrap();
+    let before = native_scan(&original, 4, 2);
+    for hold in [false, true] {
+        let mut args = visibility_args(&src, &output);
+        if hold {
+            args["holdout"] = json!({"source_path":src,"part_index":1,"opacity_channel":"A"});
+            args["tile_size"] = json!([3, 1]);
+        }
+        let r = call("annotate_deep_visibility", args).unwrap();
+        assert_eq!(r["output_deep_samples"], 12);
+        assert_eq!(r["holdout_samples"], if hold { 3 } else { 0 });
+        assert_eq!(r["native_original_bits_preserved"], true);
+        assert_eq!(r["data_window"], json!([-2, 3, 1, 4]));
+        assert_eq!(r["display_window"], json!([-4, 0, 1, 5]));
+        assert_eq!(
+            r["stored_zero_weight_samples"].as_u64().unwrap()
+                + r["stored_unit_weight_samples"].as_u64().unwrap()
+                + r["stored_partial_weight_samples"].as_u64().unwrap(),
+            12
+        );
+        call(
+            "extract_deep_channels",
+            json!({"source_path":output,"path":scan,"metadata_keys":["studio.sampleDictionary"]}),
+        )
+        .unwrap();
+        let after = native_scan(&scan, 4, 2);
+        assert_eq!(after.0.len(), before.0.len() + 2);
+        for (i, c) in before.0.iter().enumerate() {
+            let j = after
+                .0
+                .iter()
+                .position(|other| other.name == c.name)
+                .unwrap();
+            assert_eq!(c, &after.0[j]);
+            for (p, q) in before.1.iter().zip(&after.1) {
+                assert_eq!(p.len(), q.len());
+                for (a, b) in p.iter().zip(q) {
+                    assert_eq!(a[i], b[j]);
+                }
+            }
+        }
+        for name in ["vis.alpha", "vis.weight"] {
+            let c = after.0.iter().find(|c| c.name == name).unwrap();
+            assert_eq!(c.kind, 2);
+            assert_eq!(c.p_linear, 1);
+        }
+        let get = |p, j, n| density_value(&after.0, &after.1, p, j, n);
+        // Opaque coincident surfaces keep both identities and share 1/2.
+        assert_eq!(get(4, 0, "vis.weight"), 0.5);
+        assert_eq!(get(4, 1, "vis.weight"), 0.5);
+        assert_eq!(get(4, 2, "vis.weight"), 0.);
+        // Explicit holdout opacity in a co-located homogeneous slab; beauty
+        // alpha=.75, optical depth doubles, visible beauty alpha=.46875.
+        assert_eq!(get(0, 0, "vis.weight"), if hold { 0.625 } else { 1. });
+        assert_eq!(get(0, 0, "vis.alpha"), if hold { 0.46875 } else { 0.75 });
+        assert_eq!(get(2, 0, "vis.weight"), if hold { 0.75 } else { 1. }); // alpha-zero emission
+        assert_eq!(get(2, 0, "vis.alpha"), 0.);
+        // The primary tiny-alpha volume is interrupted by an opaque matte
+        // at 3/4 of its length; use expm1 rather than 1-exp(-tiny tau).
+        assert_eq!(get(5, 0, "vis.weight"), if hold { 0.75 } else { 1. });
+        let mut args = json!({"source_path":src,"source_part_index":0,"source_channels":{"r":"R","g":"G","b":"B","a":"A"},"path":flat});
+        if hold {
+            args["holdout_path"] = json!(src);
+            args["holdout_part_index"] = json!(1);
+            args["holdout_channels"] = json!({"a":"A"});
+        }
+        call(
+            if hold {
+                "holdout_deep_exr"
+            } else {
+                "flatten_deep_exr"
+            },
+            args,
+        )
+        .unwrap();
+        let mut expected = Vec::new();
+        for (p, row) in after.1.iter().enumerate() {
+            let mut v = [0f64; 4];
+            for j in 0..row.len() {
+                let w = f64::from(get(p, j, "vis.weight"));
+                for (sum, ch) in v.iter_mut().take(3).zip(["R", "G", "B"]) {
+                    *sum += w * f64::from(get(p, j, ch));
+                }
+                v[3] += f64::from(get(p, j, "vis.alpha"));
+            }
+            expected.push(v.map(|x| x as f32));
+        }
+        approx(&pixels(&flat), &expected);
+    }
+}
+#[test]
+fn deep_visibility_shifted_matte_and_exact_native_output_is_transactional() {
+    let d = Dir::new();
+    let src = fixture("visibility.exr");
+    let output = d.path("visibility.exr");
+    let mut a = visibility_args(&src, &output);
+    a["holdout"] = json!({"source_path":src,"part_index":1,"opacity_channel":"A"});
+    let r = call("annotate_deep_visibility", a.clone()).unwrap();
+    assert_eq!(r["data_window"], json!([-2, 3, 1, 4]));
+    let samples = native_scan(&output, 4, 2);
+    let get = |p, j, n| density_value(&samples.0, &samples.1, p, j, n);
+    // Independent explicit point/opaque-volume cases in genuinely shifted
+    // matte registration; pixel position indexing is absolute, not relative.
+    assert_eq!(get(1, 0, "vis.weight"), 1. / 3.);
+    assert_eq!(get(1, 1, "vis.weight"), 1. / 3.);
+    assert_eq!(get(1, 2, "vis.weight"), 0.);
+    assert_eq!(get(2, 0, "vis.weight"), 0.25);
+    assert_eq!(get(2, 1, "vis.weight"), 1.);
+    assert_eq!(get(2, 2, "vis.weight"), 0.);
+    assert_eq!(get(7, 0, "vis.weight"), 1.);
+    let good = fs::read(&output).unwrap();
+    for (key, value) in [
+        ("visibility_channel", json!("A")),
+        ("visibility_channel", json!("sample.ID")),
+        ("visibility_channel", json!("vis.alpha")),
+        ("visibility_channel", json!("\u{0000}")),
+        ("opacity_channel", json!("Z")),
+        ("opacity_channel", json!("sample.ID")),
+        ("tile_size", json!([0, 2])),
+        ("metadata_keys", json!(["missing"])),
+        ("path", json!(src)),
+    ] {
+        let mut q = a.clone();
+        q[key] = value;
+        assert!(call("annotate_deep_visibility", q).is_err(), "{key}");
+        assert_eq!(fs::read(&output).unwrap(), good);
+    }
+    let mut q = a.clone();
+    q["holdout"]["opacity_channel"] = json!("missing");
+    assert!(call("annotate_deep_visibility", q).is_err());
+    // Corrupt an opacity sample on a matte-only row OUTSIDE primary data.
+    // All selected matte samples, not merely those contributing visibility,
+    // must pass physical validation before replacing a previous output.
+    let matte = d.path("matte.exr");
+    call(
+        "extract_deep_channels",
+        json!({"source_path":src,"source_part_index":1,"channels":["A","Z","ZBack"],"path":matte}),
+    )
+    .unwrap();
+    let mut bytes = fs::read(&matte).unwrap();
+    let table = attr(&bytes, "").0;
+    let offset = u64::from_le_bytes(bytes[table..table + 8].try_into().unwrap()) as usize;
+    let count_bytes =
+        u64::from_le_bytes(bytes[offset + 4..offset + 12].try_into().unwrap()) as usize;
+    let alpha = offset + 28 + count_bytes;
+    bytes[alpha..alpha + 4].copy_from_slice(&f32::NAN.to_le_bytes());
+    fs::write(&matte, bytes).unwrap();
+    q = a.clone();
+    q["holdout"] = json!({"source_path":matte,"opacity_channel":"A"});
+    let e = call("annotate_deep_visibility", q).unwrap_err();
+    assert!(e.contains("nonfinite"), "{e}");
+    assert_eq!(fs::read(&output).unwrap(), good);
+    let mut ss = Session::new();
+    ss.resource_limits.max_samples = r["source_samples"].as_u64().unwrap();
+    let e = dispatch(&mut ss, "annotate_deep_visibility", &a).unwrap_err();
+    assert!(e.contains("aggregate deep visibility"), "{e}");
+    assert_eq!(fs::read(&output).unwrap(), good);
+}

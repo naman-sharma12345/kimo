@@ -144,7 +144,19 @@ pub fn commands() -> Vec<Command> {
         ],
         &["source_path", "path", "opacity_channel", "density_scale"],
     );
+    let visibility = obj(vec![
+        ("source_path",s("Input deep EXR with explicit opacity and physical base Z/ZBack")),
+        ("source_part_index",json!({"type":"integer","minimum":0})),
+        ("path",s("Destination native deep EXR, distinct from all inputs")),
+        ("opacity_channel",s("Original scalar effective opacity channel shared by associated passes")),
+        ("holdout",json!({"type":"object","description":"Optional registered extinction-only deep plate; nonoverlapping data pixels are transparent","properties":{"source_path":{"type":"string"},"part_index":{"type":"integer","minimum":0},"opacity_channel":{"type":"string"}},"required":["source_path","opacity_channel"],"additionalProperties":false})),
+        ("visibility_channel",s("New FLOAT utility coefficient for original associated radiance; not an opacity replacement")),
+        ("visible_alpha_channel",s("Optional new FLOAT original-sample visible alpha contribution; sum across a pixel, do not composite again")),
+        ("metadata_keys",json!({"type":"array","maxItems":64,"uniqueItems":true,"items":{"type":"string"}})),
+        ("tile_size",json!({"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1,"maximum":1024}})),
+    ], &["source_path","path","opacity_channel","visibility_channel"]);
     vec![
+        Command{name:"annotate_deep_visibility",description:"Add per-original-sample optical visibility weights (with optional deep holdout) for associated radiance/AOV or identity matte contribution; retain every original native channel and sample.",mutates:false,schema:visibility,run:|_,a|deep::annotate_visibility(a)},
         Command{name:"remap_deep_density",description:"Scale homogeneous deep optical density and associated radiance while retaining all original sample identities and unedited native AOV bits.",mutates:false,schema:density,run:|_,a|deep::remap_density(a)},
         Command{name:"join_deep_channels",description:"Reassemble native deep AOV channels by explicitly declared unique per-pixel sample keys; preserve exact bits and primary sample order.",mutates:false,schema:join,run:|_,a|deep::join_raw(a)},
         Command{name:"extract_deep_channels",description:"Losslessly select original native UINT/HALF/FLOAT deep channels and registered pixels, preserving per-sample bits, names and order.",mutates:false,schema:obj(raw,&["source_path","path"]),run:|_,a|deep::extract_raw(a)},

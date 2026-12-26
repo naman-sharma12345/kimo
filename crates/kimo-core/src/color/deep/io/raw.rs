@@ -6,6 +6,11 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+#[path = "raw/visibility.rs"]
+mod visibility;
+pub fn annotate_visibility(a: &Value) -> Result<Value, String> {
+    visibility::run(a)
+}
 #[path = "raw/density.rs"]
 mod density;
 #[path = "raw/join.rs"]

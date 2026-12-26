@@ -57,6 +57,31 @@ impl Medium {
             }
         }
     }
+    // Derivative of a bin's emitted contribution with respect to one
+    // original associated source sample. A concurrent opaque sample shares
+    // the same explicit equal-weight limiting rule as finish().
+    fn visibility(&self, alpha: f64, fraction: f64) -> f64 {
+        if self.opaque > 0 {
+            return if alpha == 1. {
+                1. / self.opaque as f64
+            } else {
+                0.
+            };
+        }
+        let tau = self.tau.get();
+        let blend = if tau == 0. {
+            1.
+        } else {
+            -(-tau).exp_m1() / tau
+        };
+        let sample_tau = -(-alpha).ln_1p();
+        let scale = if alpha == 0. {
+            fraction
+        } else {
+            (sample_tau / alpha) * fraction
+        };
+        blend * scale
+    }
     fn finish(self) -> Bin {
         if self.opaque > 0 {
             return Bin {
@@ -122,6 +147,50 @@ pub(super) fn sweep(
 pub(super) fn sweep_stack(
     inputs: &[(&[Sample], bool)],
     budget: &mut usize,
+    emit: impl FnMut(f32, f32, Bin) -> Res<()>,
+) -> Res<()> {
+    sweep_impl(inputs, budget, None, emit)
+}
+/// Add original associated sample contribution weights using the identical
+/// endpoint ordering and homogeneous-medium limit as the optical compositor.
+/// Only primary source samples receive weights; a secondary matte absorbs.
+/// Output retains original (possibly unsorted) sample order.
+pub(super) fn visibility_weights(
+    primary: &[Sample],
+    holdout: &[Sample],
+    budget: &mut usize,
+    out: &mut Vec<f64>,
+) -> Res<()> {
+    out.clear();
+    if primary.is_empty() {
+        return Ok(());
+    }
+    if primary.len() == 1 && holdout.is_empty() {
+        out.push(1.);
+        return Ok(());
+    }
+    let mut weights = vec![Sum::default(); primary.len()];
+    sweep_impl(
+        &[(primary, false), (holdout, true)],
+        budget,
+        Some(&mut weights),
+        |_, _, _| Ok(()),
+    )?;
+    for w in weights {
+        let v = w.get();
+        // Exact weights are bounded by unity; tolerate floating summation of
+        // many adjacent homogeneous fractions, not invalid model output.
+        if !v.is_finite() || !(-1e-12..=1. + 1e-12).contains(&v) {
+            return err("invalid deep sample visibility contribution");
+        }
+        out.push(v.clamp(0., 1.));
+    }
+    Ok(())
+}
+fn sweep_impl(
+    inputs: &[(&[Sample], bool)],
+    budget: &mut usize,
+    mut weights: Option<&mut [Sum]>,
     mut emit: impl FnMut(f32, f32, Bin) -> Res<()>,
 ) -> Res<()> {
     let count = inputs.iter().try_fold(0usize, |n, (s, _)| {
@@ -171,6 +240,7 @@ pub(super) fn sweep_stack(
     let mut active = BTreeSet::new();
     let mut i = 0;
     let mut groups = 0;
+    let mut trans = 1.;
     while i < ev.len() {
         groups += 1;
         if groups % 32 == 0 {
@@ -179,6 +249,7 @@ pub(super) fn sweep_stack(
         let z = ev[i].0;
         let mut points = Medium::default();
         let mut has_point = false;
+        let first = i;
         while i < ev.len() && ev[i].0 == z {
             match ev[i].1 {
                 0 => {
@@ -197,7 +268,22 @@ pub(super) fn sweep_stack(
         }
         let front = f32::from_bits(z);
         if has_point {
-            emit(front, front, points.finish())?;
+            if let Some(w) = weights.as_deref_mut() {
+                *budget = budget
+                    .checked_sub(i - first)
+                    .ok_or("deep visibility work limit exceeded")?;
+                if trans != 0. {
+                    for &(_, event, (l, j)) in &ev[first..i] {
+                        if l == 0 && event == 1 {
+                            let alpha = f64::from(inputs[0].0[j].rgba[3]);
+                            w[j].add(trans * points.visibility(alpha, 1.));
+                        }
+                    }
+                }
+            }
+            let bin = points.finish();
+            trans *= bin.trans;
+            emit(front, front, bin)?;
         }
         if i == ev.len() || active.is_empty() {
             continue;
@@ -212,7 +298,23 @@ pub(super) fn sweep_stack(
             let (s, m) = src(j);
             segment.add(s, span / (f64::from(s.back) - f64::from(s.z)), m);
         }
-        emit(front, back, segment.finish())?;
+        if let Some(w) = weights.as_deref_mut() {
+            *budget = budget
+                .checked_sub(active.len())
+                .ok_or("deep visibility work limit exceeded")?;
+            if trans != 0. {
+                for &(layer, j) in &active {
+                    if layer == 0 {
+                        let s = &inputs[0].0[j];
+                        let fraction = span / (f64::from(s.back) - f64::from(s.z));
+                        w[j].add(trans * segment.visibility(f64::from(s.rgba[3]), fraction));
+                    }
+                }
+            }
+        }
+        let bin = segment.finish();
+        trans *= bin.trans;
+        emit(front, back, bin)?;
     }
     Ok(())
 }
@@ -222,6 +324,86 @@ mod tests {
     use super::*;
     fn vol(z: f32, back: f32, c: [f32; 4]) -> Sample {
         Sample { z, back, rgba: c }
+    }
+    #[test]
+    fn original_visibility_matches_independent_ray_integrals_and_optical_flatten() {
+        let primary = [
+            vol(1., 4., [-3., 2., 5., 0.875]),
+            vol(0., 3., [4., -6., 1., 0.75]),
+            vol(1.5, 5., [2., 3., -2., 0.]),
+        ];
+        let matte = [vol(2., 4.5, [0., 0., 0., 0.625])];
+        let mut weights = Vec::new();
+        let mut work = 1000;
+        visibility_weights(&primary, &matte, &mut work, &mut weights).unwrap();
+        // Independent midpoint integration in physical depth for each
+        // original source contribution, with exact analytical total optical
+        // depth to each midpoint (no production event sweep or splitter).
+        let count = 131072;
+        let dz = 5. / f64::from(count);
+        let mut oracle = [0.; 3];
+        for k in 0..count {
+            let z = (f64::from(k) + 0.5) * dz;
+            let tau: f64 = primary
+                .iter()
+                .chain(&matte)
+                .map(|s| {
+                    let f = ((z - f64::from(s.z)) / f64::from(s.back - s.z)).clamp(0., 1.);
+                    -(1. - f64::from(s.rgba[3])).ln() * f
+                })
+                .sum();
+            let t = (-tau).exp();
+            for (j, s) in primary.iter().enumerate() {
+                if z >= f64::from(s.z) && z < f64::from(s.back) {
+                    let a = f64::from(s.rgba[3]);
+                    let emission = if a == 0. { 1. } else { -(1. - a).ln() / a };
+                    oracle[j] += t * emission * dz / f64::from(s.back - s.z);
+                }
+            }
+        }
+        for (w, r) in weights.iter().zip(oracle) {
+            assert!((w - r).abs() < 2e-5, "{w} {r}");
+        }
+        let mut flat = Flat::default();
+        sweep(&primary, &matte, true, &mut work, |_, _, bin| {
+            flat.add(&bin);
+            Ok(())
+        })
+        .unwrap();
+        let mut reconstruct = [0.; 4];
+        for (w, s) in weights.iter().zip(&primary) {
+            for (sum, c) in reconstruct.iter_mut().zip(s.rgba) {
+                *sum += w * f64::from(c);
+            }
+        }
+        for (a, b) in flat.finish().unwrap().iter().zip(reconstruct) {
+            assert!((f64::from(*a) - b).abs() < 2e-6);
+        }
+    }
+    #[test]
+    fn original_visibility_coincident_opaque_points_and_volumes() {
+        let p = [
+            vol(5., 5., [1., 0., 0., 0.]),
+            vol(2., 2., [0., 0., 0., 1.]),
+            vol(2., 2., [0., 0., 0., 1.]),
+            vol(1., 1., [0., 0., 0., 0.5]),
+            vol(2., 2., [0., 0., 0., 0.5]),
+        ];
+        let m = [vol(2., 2., [0., 0., 0., 1.])];
+        let mut w = Vec::new();
+        visibility_weights(&p, &m, &mut 100, &mut w).unwrap();
+        assert_eq!(w, vec![0., 1. / 6., 1. / 6., 1., 0.]);
+        let p = [
+            vol(1., 4., [0., 0., 0., 1.]),
+            vol(1., 1., [0., 0., 0., 0.5]),
+            vol(1., 3., [0., 0., 0., 0.75]),
+        ];
+        let m = [vol(1., 2., [0., 0., 0., 1.])];
+        visibility_weights(&p, &m, &mut 100, &mut w).unwrap();
+        assert_eq!(w, vec![0.25, 1., 0.]);
+        assert!(visibility_weights(&p, &m, &mut 0, &mut w).is_err());
+        let too_many = vec![p[0]; PER_PIXEL];
+        assert!(visibility_weights(&too_many, &m, &mut 100, &mut w).is_err());
     }
     #[test]
     fn independently_marched_two_absorbers_with_and_without_holdout() {

@@ -1,5 +1,5 @@
 """Generate tiny independent deep-EXR acceptance fixtures using ASWF's Python SDK.
-Pass --verify, --verify-multipart, --verify-tiled, --verify-routed, --verify-stack, --verify-subset, --verify-color, --verify-raw, --verify-join or --verify-density OUTPUT_DIR to decode Kimo output and check numeric results.
+Pass --verify, --verify-multipart, --verify-tiled, --verify-routed, --verify-stack, --verify-subset, --verify-color, --verify-raw, --verify-join, --verify-density or --verify-visibility OUTPUT_DIR to decode Kimo output and check numeric results.
 Requires OpenEXR>=3.3 and numpy; not required by the engine.
 """
 import argparse
@@ -627,8 +627,8 @@ def verify_join(source,base):
 # Two explicitly associated RGB passes share A; the scalar matte has HALF A.
 DENSITY_PASSES=[{'r':'R','g':'G','b':'B'},{'r':'lighting.R','g':'lighting.G','b':'lighting.B'}]
 DENSITY_META='studio.sampleDictionary'
-def density_arrays(matte=False):
-    grid=SUBSET if not matte else SUBSET_MATTE
+def density_arrays(matte=False,grid=None):
+    if grid is None: grid=SUBSET if not matte else SUBSET_MATTE
     h,w=len(grid),len(grid[0])
     names=['A','Z','ZBack'] if matte else list(NAMES)+['lighting.R','lighting.G','lighting.B']
     arrays={}
@@ -715,6 +715,116 @@ def verify_density(source,base):
                             np.testing.assert_allclose(got,np.array(expected,np.float32),atol=0,rtol=1e-6)
     print('SDK verified both associated RGB passes, exact native depth and ID/AOV bits, volume/point density scope, opaque/tiny/zero emission and pure matte output')
 
+# Deliberately registered offset holdout, not same-index matching. Original
+# samples include unsorted overlapping volumes, tied opaque points/volumes,
+# an alpha-zero emissive interval, signed/HDR radiance and a valid matte-only
+# row outside the primary window. Preserve original native utility bits.
+VIS_GRID=[
+ [[(2,5,-3,2,5,.875),(1,1,2,-1,5,.25),(0,4,4,-6,1,.75),(1.5,5,2,3,-2,0)],
+  [(2,2,3,0,0,1),(2,2,0,6,0,1),(2,2,0,0,8,.5),(4,4,2,3,1,0)],
+  [(1,4,3,-1,1,1),(1,1,2,1,1,.5),(1,3,-3,4,2,.75)],
+  [(2,2,1,-2,3,1e-20),(2,2,-1,4,5,0)]],
+ [[(2,2,5,1,-1,.5)],[],[(1,1,1,2,3,1),(3,3,4,5,6,0)],[(0,2,1,2,3,.875)]]
+]
+VIS_HOLD=[
+ [[(0,0,0,0,0,.5)],[],[],[]],
+ [[],[(1.25,4.5,0,0,0,.625)],[(2,2,0,0,0,1)],[(1,2,0,0,0,1)]],
+ [[],[(1,1,0,0,0,.75)],[],[(3,3,0,0,0,.5)]],
+ [[(1,2,0,0,0,.25)],[],[],[]],
+]
+def make_visibility(base):
+    src=make_part(VIS_GRID,exr.ZIPS_COMPRESSION,origin=(-2,3),part_name='visibility primary')
+    hdr=dict(src.header);hdr['type']=exr.deeptile;td=exr.TileDescription();td.xSize,td.ySize=3,2;hdr['tiles']=td
+    hdr[DENSITY_META]='visibility originals unchanged';hdr['timeCode']=shot_time();hdr['chromaticities']=CHROMA
+    source=exr.Part(hdr,{n:exr.Channel(n,p,1,1,n=='sample.ID') for n,p in density_arrays(False,VIS_GRID).items()},'visibility primary')
+    matte=make_part(VIS_HOLD,exr.RLE_COMPRESSION,origin=(-3,2),names=['A','Z','ZBack'],part_name='shifted extinction')
+    hm=dict(matte.header);hm['timeCode']=shot_time()
+    hold=exr.Part(hm,{n:c.pixels for n,c in matte.channels.items()},'shifted extinction')
+    exr.File([source,hold]).write(str(base/'visibility.exr'))
+
+def reference_visibility(src,hold):
+    """Independent direct integral per original source, not a merged-bin sweep.
+    Integrate each volume's source density against total transmittance from
+    the raw sample list, via 48-point Gauss-Legendre per smooth interval.
+    Handle exact opaque point/start limits separately; no engine functions."""
+    if not src:return np.array([],dtype=np.float64)
+    import math
+    plates=src+hold
+    def tau(a):return -math.log1p(-a)
+    def T(z,include_points=False):
+        total=0.
+        for f,b,a in plates:
+            if b>f:fraction=min(max((z-f)/(b-f),0.),1.)
+            else:fraction=float(f<z or (include_points and f==z))
+            if fraction==0. or a==0.:continue
+            if a==1.:return 0.
+            total+=tau(a)*fraction
+        return math.exp(-total)
+    nodes,weights=np.polynomial.legendre.leggauss(48)
+    want=[]
+    for z,b,a in src:
+        if b<=z:
+            coinc=[aa for f,bb,aa in plates if bb<=f and f==z]
+            opaque=coinc.count(1.)
+            if opaque:w=T(z)/opaque if a==1. else 0.
+            else:
+                total=sum(tau(x) for x in coinc)
+                mix=1. if total==0. else -math.expm1(-total)/total
+                w=T(z)*mix*(1. if a==0. else tau(a)/a)
+        elif a==1.:
+            # Exactly opaque homogeneous interval emits at its front limit;
+            # coincident points precede it and same-start opaque intervals tie.
+            num=sum(aa==1. and f==z and bb>f for f,bb,aa in plates)
+            w=T(z,True)/num
+        else:
+            endpoints=sorted({z,b}|{v for f,bb,_ in plates for v in (f,bb) if z<v<b})
+            integral=0.
+            for f,g in zip(endpoints,endpoints[1:]):
+                mid=(g+f)/2.;half=(g-f)/2.
+                integral+=half*sum(float(w)*T(mid+half*float(n)) for n,w in zip(nodes,weights))
+            w=integral*(1. if a==0. else tau(a)/a)/(b-z)
+        want.append(w)
+    return np.array(want,dtype=np.float64)
+
+def verify_visibility(source,base):
+    with exr.File(str(source),separate_channels=True) as f:
+        source_parts=[{n:c.pixels for n,c in p.channels.items()} for p in f.parts]
+        headers=[p.header for p in f.parts]
+        original=source_parts[0]
+        assert tuple(headers[0]['dataWindow'][0])==(-2,3)
+        assert tuple(headers[1]['dataWindow'][0])==(-3,2)
+        for filename,use_hold,kind in [('self',False,exr.deepscanline),('held',True,exr.deeptile)]:
+            with exr.File(str(base/(filename+'.exr')),separate_channels=True) as out:
+                channels=out.channels();hdr=out.header()
+                assert hdr['type']==kind and tuple(hdr['dataWindow'][0])==(-2,3)
+                assert tuple(hdr['displayWindow'][1])==(1,5)
+                assert hdr[DENSITY_META]=='visibility originals unchanged'
+                assert set(channels)==set(original)|{'vis.weight','vis.alpha'}
+                for name,c in channels.items():
+                    assert c.pLinear==(name in ('sample.ID','vis.weight','vis.alpha'))
+                for y,row in enumerate(VIS_GRID):
+                    for x,pixel in enumerate(row):
+                        for n,p in original.items():
+                            a=p[y,x];b=channels[n].pixels[y,x]
+                            if a is None:assert b is None
+                            else:
+                                assert a.dtype==b.dtype
+                                word=np.uint16 if a.dtype==np.float16 else np.uint32
+                                np.testing.assert_array_equal(a.view(word),b.view(word))
+                        weight=channels['vis.weight'].pixels[y,x];alpha=channels['vis.alpha'].pixels[y,x]
+                        if not pixel:assert weight is None and alpha is None;continue
+                        p=[(float(s[0]),float(s[1]),float(s[-1])) for s in pixel]
+                        hx=x+1;hy=y+1
+                        h=[] if not use_hold or hx>=len(VIS_HOLD[0]) else [(float(s[0]),float(s[1]),float(s[-1])) for s in VIS_HOLD[hy][hx]]
+                        # Match native source f32 alpha exactly, including the
+                        # tiny alpha sample whose decimal spelling is rounded.
+                        p=[(z,b,float(np.float32(a))) for z,b,a in p]
+                        expected=reference_visibility(p,h)
+                        assert weight.dtype==alpha.dtype==np.float32
+                        np.testing.assert_allclose(weight,expected.astype(np.float32),rtol=2e-6,atol=1e-7)
+                        np.testing.assert_allclose(alpha,(expected*np.array([s[2] for s in p])).astype(np.float32),rtol=2e-6,atol=1e-27)
+    print('SDK verified exact original native bits, true registered shifted matte, opaque tie limits, and per-sample optical weights against independent depth quadrature')
+
 def verify_routed(base):
     verify(base)
     # Verify inherited standard attributes on the actual deep and flat outputs.
@@ -778,7 +888,7 @@ def verify(base):
 
 if __name__=='__main__':
     p=argparse.ArgumentParser(); g=p.add_mutually_exclusive_group(required=True)
-    g.add_argument('--generate',type=Path);g.add_argument('--verify',type=Path);g.add_argument('--verify-multipart',type=Path);g.add_argument('--verify-tiled',type=Path);g.add_argument('--verify-routed',type=Path);g.add_argument('--verify-stack',type=Path);g.add_argument('--verify-subset',type=Path);g.add_argument('--verify-color',type=Path);g.add_argument('--verify-raw',type=Path);g.add_argument('--verify-join',type=Path);g.add_argument('--verify-density',type=Path);p.add_argument('--raw-source',type=Path)
+    g.add_argument('--generate',type=Path);g.add_argument('--verify',type=Path);g.add_argument('--verify-multipart',type=Path);g.add_argument('--verify-tiled',type=Path);g.add_argument('--verify-routed',type=Path);g.add_argument('--verify-stack',type=Path);g.add_argument('--verify-subset',type=Path);g.add_argument('--verify-color',type=Path);g.add_argument('--verify-raw',type=Path);g.add_argument('--verify-join',type=Path);g.add_argument('--verify-density',type=Path);g.add_argument('--verify-visibility',type=Path);p.add_argument('--raw-source',type=Path)
     args=p.parse_args()
     if args.generate:
         make_multipart(args.generate/'multipart.exr')
@@ -790,6 +900,7 @@ if __name__=='__main__':
         make_raw(args.generate)
         make_join(args.generate)
         make_density(args.generate)
+        make_visibility(args.generate)
         make(args.generate/'beauty.exr',A,exr.NO_COMPRESSION)
         make(args.generate/'matte.exr',B,exr.ZIPS_COMPRESSION)
         exr.File([make_part(B,exr.NO_COMPRESSION,(16384,3))]).write(str(args.generate/'distant.exr'))
@@ -817,4 +928,7 @@ if __name__=='__main__':
     elif args.verify_density:
         if args.raw_source is None: p.error("--verify-density requires --raw-source")
         verify_density(args.raw_source,args.verify_density)
+    elif args.verify_visibility:
+        if args.raw_source is None: p.error("--verify-visibility requires --raw-source")
+        verify_visibility(args.raw_source,args.verify_visibility)
     else: verify(args.verify)
