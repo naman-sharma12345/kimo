@@ -82,6 +82,7 @@ rust export_presets full
 rust export_variants full
 rust expr_interp_v7 full
 rust exr_channel_extract fast
+rust flat_exr_aux fast
 rust deep_exr fast
 rust fc_audio full
 rust film_burn full
@@ -235,6 +236,7 @@ rust nested_sequence_picture fast
 rust shared_sequences fast
 rust sequence_transfer fast
 rust sequence_input_pins fast
+rust sequence_revisions fast
 rust av_links fast
 rust aaf_audio_post fast
 rust conform_source_media fast

@@ -7,9 +7,9 @@ fn c(ss: &mut Session, n: &str, v: Value) -> Value { dispatch(ss, n, &v).unwrap_
 fn e(ss: &mut Session, n: &str, v: Value) -> String { dispatch(ss, n, &v).unwrap_err() }
 
 fn solid_fixture(name: &str, color: &str, secs: f64) -> String {
-    let p = format!("/tmp/kimo-explaincut-{}-{name}.mp4", std::process::id());
+    let p = std::env::temp_dir().join(format!("kimo-explaincut-{}-{name}.mp4", std::process::id())).to_string_lossy().into_owned();
     assert!(std::process::Command::new("ffmpeg")
-        .args(["-v", "error", "-y", "-f", "lavfi", "-i", &format!("color=c={color}:size=64x48:rate=25:duration={secs}"), "-pix_fmt", "yuv420p", &p])
+        .args(["-v", "error", "-y", "-filter_threads", "1", "-f", "lavfi", "-i", &format!("color=c={color}:size=64x48:rate=25:duration={secs}"), "-c:v", "libx264", "-threads", "1", "-pix_fmt", "yuv420p", &p])
         .status().unwrap().success());
     p
 }

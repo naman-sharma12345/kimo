@@ -148,12 +148,14 @@ pub fn sanitize(v: &Value, l: &Limits, depth: usize) -> Result<(), String> {
 
 /// Project-level limits, checked after a mutating call. Err means the call must be rolled back.
 pub fn check_project(p: &crate::model::Project, l: &Limits) -> Result<(), String> {
+    crate::sequence::revisions::validate(p)?;
     crate::sequence::pins::validate(p)?;
     crate::av_link::validate(p)?;
     if let Some(g)=&p.surround_mix{g.validate(&p.tracks)?;g.validate_assets(&p.assets)?;}
     p.grade_scopes.validate(p)?;
     crate::scene3d::validate_holdout_project(p)?;
     crate::ext::st_map::validate_project(p)?;
+    crate::ext::flat_exr_aux::validate_project(p)?;
     p.validate_analytic_speed_clocks()?;
     crate::color::pipeline::validate_hlg_reference_input_project(p)?;
     crate::ext::camera_tracker::validate_calibrated_lens_project(p)?;

@@ -16,6 +16,7 @@ pub const BASE_SCHEMA_VERSION: u32 = 2;
 
 pub(crate) fn project_schema_version(project: &crate::model::Project) -> u32 {
     if project.surround_mix.as_ref().is_some_and(|g|g.uses_convolution()) { return 11; }
+    if !project.editorial.sequence_versions.is_empty() || crate::ext::flat_exr_aux::project_has_binding(project) { return 10; }
     if !project.editorial.pinned_sequence_inputs.is_empty() || project.surround_mix.as_ref().is_some_and(|g|g.uses_noise_restore()) { return 9; }
     if crate::ext::st_map::project_has_st_map(project) { return 8; }
     if crate::scene3d::physical_shutter::project_has_physical_shutter(project)
@@ -33,12 +34,14 @@ pub(crate) fn project_schema_version(project: &crate::model::Project) -> u32 {
 /// Check an actual saved project or persisted history against its declared
 /// minimum reader schema. Hand-editing away a required header is rejected.
 pub(crate) fn validate_project_schema(project: &crate::model::Project, declared: u32) -> Result<(), String> {
+    crate::sequence::revisions::validate_persisted(project)?;
     crate::sequence::pins::validate(project)?;
     crate::sequence::validate_snapshot(project)?;
     crate::av_link::validate(project)?;
     if let Some(g)=&project.surround_mix{g.validate(&project.tracks)?;g.validate_assets(&project.assets)?;}
     crate::scene3d::validate_holdout_project(project)?;
     crate::ext::st_map::validate_project(project)?;
+    crate::ext::flat_exr_aux::validate_project(project)?;
     project.validate_analytic_speed_clocks()?;
     crate::color::pipeline::validate_hlg_reference_input_project(project)?;
     crate::ext::camera_tracker::validate_calibrated_lens_project(project)?;

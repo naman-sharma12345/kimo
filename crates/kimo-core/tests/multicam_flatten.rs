@@ -12,9 +12,9 @@ fn pj(s: &Session) -> Value { serde_json::to_value(&s.project).unwrap() }
 static N: AtomicU64 = AtomicU64::new(0);
 fn fixture(name: &str) -> String {
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = format!("/tmp/kimo-mcflat-{}-{n}-{name}.wav", std::process::id());
+    let p = std::env::temp_dir().join(format!("kimo-mcflat-{}-{n}-{name}.wav", std::process::id())).to_string_lossy().into_owned();
     assert!(std::process::Command::new("ffmpeg")
-        .args(["-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=3", "-ac", "2", &p])
+        .args(["-v", "error", "-y", "-filter_threads", "1", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=3", "-ac", "2", "-c:a", "pcm_s16le", "-threads", "1", &p])
         .status().unwrap().success());
     p
 }

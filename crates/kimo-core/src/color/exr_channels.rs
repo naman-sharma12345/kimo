@@ -91,12 +91,27 @@ struct Loaded {
     mapped: usize,
     decoded_blocks: usize,
 }
-fn load_registered(
-    r: &Request,
-    src: &Path,
-    st_dims: Option<(usize, usize)>,
-) -> Result<Loaded, String> {
-    let st_map = st_dims.is_some();
+#[derive(Clone, Copy)]
+enum Profile {
+    Extraction,
+    StMap((usize, usize)),
+    AuxDepth((usize, usize)),
+    AuxNormal((usize, usize)),
+    AuxBeauty((usize, usize)),
+}
+impl Profile {
+    fn dims(self) -> Option<(usize, usize)> {
+        match self {
+            Self::Extraction => None,
+            Self::StMap(d) | Self::AuxDepth(d) | Self::AuxNormal(d) | Self::AuxBeauty(d) => Some(d),
+        }
+    }
+    fn depth_inf(self, mask: u8, v: f32) -> bool {
+        matches!(self, Self::AuxDepth(_)) && mask & 8 == 0 && v == f32::INFINITY
+    }
+}
+fn load_registered(r: &Request, src: &Path, profile: Profile) -> Result<Loaded, String> {
+    let registered = profile.dims().is_some();
     // Check before open as well as after: opening a named pipe can block.
     if !std::fs::metadata(&src)
         .map_err(|e| e.to_string())?
@@ -159,15 +174,25 @@ fn load_registered(
         return Err("EXR extraction requires square pixels".into());
     }
     let display = part.shared_attributes.display_window;
-    if st_map {
-        validate_st_header(part, &r.channels)?;
+    match profile {
+        Profile::StMap(_) => validate_st_header(part, &r.channels)?,
+        Profile::AuxDepth(_) | Profile::AuxNormal(_) => {
+            validate_aux_header(part, &r.channels, false)?
+        }
+        Profile::AuxBeauty(_) => {
+            if meta.headers.len() != 1 {
+                return Err("registered beauty must be one flat RGBA EXR part".into());
+            }
+            validate_aux_header(part, &r.channels, true)?;
+        }
+        Profile::Extraction => {}
     }
     let data_window = part.data_window();
     let (w, h) = (display.size.width(), display.size.height());
-    if let Some(expected) = st_dims {
+    if let Some(expected) = profile.dims() {
         if expected != (w, h) {
             return Err(format!(
-                "STMap display window {w}x{h} must match source canvas {}x{}",
+                "registered display window {w}x{h} must match source canvas {}x{}",
                 expected.0, expected.1
             ));
         }
@@ -241,21 +266,24 @@ fn load_registered(
                     continue;
                 }
                 let y = dy + line.location.position.y() as i64;
-                if !st_map && (y < 0 || y >= h as i64) {
+                if !registered && (y < 0 || y >= h as i64) {
                     continue;
                 }
                 let x0 = dx + line.location.position.x() as i64;
                 let mut insert = |i: usize, v: f32| -> exr::error::UnitResult {
                     let x = x0 + i as i64;
-                    if st_map && (!v.is_finite() || (mask & 8 != 0 && !(0. ..=1.).contains(&v))) {
+                    if registered
+                        && ((!v.is_finite() && !profile.depth_inf(mask, v))
+                            || (mask & 8 != 0 && !(0. ..=1.).contains(&v)))
+                    {
                         return Err(invalid(
-                            "STMap has nonfinite coordinates or invalid validity",
+                            "registered EXR has nonfinite channels or invalid validity/alpha",
                         ));
                     }
                     if y < 0 || y >= h as i64 || x < 0 || x >= w as i64 {
                         return Ok(());
                     }
-                    if !v.is_finite() {
+                    if !v.is_finite() && !profile.depth_inf(mask, v) {
                         return Err(invalid("selected EXR channel has a nonfinite sample"));
                     }
                     let p = y as usize * w + x as usize;
@@ -355,7 +383,7 @@ fn load_registered(
             }
         }
     }
-    if mapped == 0 && !st_map {
+    if mapped == 0 && !registered {
         return Err("selected EXR part does not intersect the display window".into());
     }
     let now = file.metadata().map_err(|e| e.to_string())?;
@@ -469,9 +497,252 @@ pub(crate) fn load_st_map(
         domain: Domain::Data,
         alpha_mode: valid.map(|_| Alpha::Straight),
     };
-    let loaded = load_registered(&r, src, Some(expected))?;
+    let loaded = load_registered(&r, src, Profile::StMap(expected))?;
     let display = loaded.part.shared_attributes.display_window;
     Ok((display.size.width(), display.size.height(), loaded.pixels))
+}
+
+/// A registered external plate and auxiliaries use the same explicitly
+/// matched display projection and camera metadata. Color tags on the
+/// auxiliary EXR are never evaluated as color transforms; the channels
+/// are typed by the caller's routes.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Registration {
+    display: IntegerBounds,
+    world_to_camera: Option<exr::meta::attribute::Matrix4x4>,
+    world_to_ndc: Option<exr::meta::attribute::Matrix4x4>,
+}
+fn registration(h: &exr::meta::header::Header) -> Registration {
+    Registration {
+        display: h.shared_attributes.display_window,
+        world_to_camera: h.own_attributes.world_to_camera,
+        world_to_ndc: h.own_attributes.world_to_normalized_device,
+    }
+}
+fn validate_aux_header(
+    h: &exr::meta::header::Header,
+    c: &Channels,
+    beauty: bool,
+) -> Result<(), String> {
+    let a = &h.own_attributes;
+    let s = &h.shared_attributes;
+    if s.pixel_aspect != 1.
+        || a.screen_window_center != Vec2(0., 0.)
+        || a.screen_window_width != 1.
+        || s.time_code.is_some()
+        || a.frames_per_second.is_some()
+        || a.view_name.is_some()
+        || a.multi_view_names.is_some()
+        || a.environment_map.is_some()
+        || a.wrap_mode_name.is_some()
+        || a.original_data_window.is_some()
+    {
+        return Err("registered external plate requires static, square-pixel, centered, single-view display registration".into());
+    }
+    // Only recognized color-tag metadata is allowed: it does not transform
+    // Z, coverage or normal channels. Unknown custom projection/warp fields
+    // must be explicitly normalized upstream.
+    let known = |key: &Text| {
+        ["colorInteropID", "ocioColorSpace", "oiio:ColorSpace"]
+            .iter()
+            .any(|k| key.eq(*k))
+    };
+    if s.other.keys().chain(a.other.keys()).any(|k| !known(k)) {
+        return Err("registered external plate has unsupported custom metadata".into());
+    }
+    if let exr::meta::BlockDescription::Tiles(t) = h.blocks {
+        if t.level_mode != exr::meta::attribute::LevelMode::Singular {
+            return Err("registered plate cannot use mip/rip levels".into());
+        }
+    }
+    if !matches!(
+        h.compression,
+        Compression::Uncompressed
+            | Compression::RLE
+            | Compression::ZIP1
+            | Compression::ZIP16
+            | Compression::PIZ
+    ) {
+        return Err("registered external plate requires lossless EXR compression".into());
+    }
+    if beauty && h.data_window() != s.display_window {
+        return Err("registered beauty must contain the entire display window; normalize cropped beauty to RGBA first".into());
+    }
+    for name in [
+        Some(c.r.as_str()),
+        Some(c.g.as_str()),
+        Some(c.b.as_str()),
+        c.a.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !h
+            .channels
+            .list
+            .iter()
+            .any(|ch| ch.name.eq(name) && ch.sample_type == SampleType::F32)
+        {
+            return Err(format!(
+                "registered plate requires explicitly routed float32 channel '{name}'"
+            ));
+        }
+    }
+    // Matrices are exact registration assertions, not inferred conventions.
+    for matrix in [a.world_to_camera, a.world_to_normalized_device]
+        .into_iter()
+        .flatten()
+    {
+        if matrix.iter().any(|v| !v.is_finite()) {
+            return Err("registered plate camera matrices must be finite".into());
+        }
+    }
+    Ok(())
+}
+
+fn verify_beauty_color(
+    h: &exr::meta::header::Header,
+    gamut: usize,
+    white: f64,
+) -> Result<(), String> {
+    let (p, w) = super::managed::chroma(gamut);
+    let same = |a: Vec2<f32>, b: [f64; 2]| {
+        (f64::from(a.x()) - b[0]).abs() <= 1e-6 && (f64::from(a.y()) - b[1]).abs() <= 1e-6
+    };
+    if let Some(c) = h.shared_attributes.chromaticities {
+        if !same(c.red, p[0]) || !same(c.green, p[1]) || !same(c.blue, p[2]) || !same(c.white, w) {
+            return Err(
+                "beauty EXR chromaticities conflict with declared linear input gamut".into(),
+            );
+        }
+    }
+    let a = &h.own_attributes;
+    if a.white_luminance
+        .is_some_and(|v| !v.is_finite() || v <= 0. || (f64::from(v) - white).abs() > white * 1e-6)
+        || a.adopted_neutral.is_some_and(|v| !same(v, w))
+        || a.rendering_transform_name.is_some()
+        || a.look_modification_transform_name.is_some()
+    {
+        return Err("beauty EXR white/neutral or rendering-transform metadata conflicts with explicit scene-linear input".into());
+    }
+    let ids = [
+        "lin_rec709_scene",
+        "lin_rec2020_scene",
+        "lin_p3d65_scene",
+        "lin_ap1_scene",
+        "lin_ap0_scene",
+    ];
+    let known = |v: &Text| {
+        let id = ids.get(gamut).is_some_and(|id| v.eq(*id));
+        id || match gamut {
+            0 => ["Linear Rec.709 (sRGB)", "Linear Rec.709"]
+                .iter()
+                .any(|s| v.eq(*s)),
+            1 => v.eq("Linear Rec.2020"),
+            2 => v.eq("Linear P3-D65"),
+            3 => v.eq("ACEScg") || v.eq("ACES - ACEScg"),
+            4 => v.eq("ACES2065-1") || v.eq("ACES - ACES2065-1"),
+            _ => false,
+        }
+    };
+    for (k, v) in h.shared_attributes.other.iter().chain(a.other.iter()) {
+        if k.eq("colorInteropID") {
+            if !matches!(v,AttributeValue::Text(t) if ids.get(gamut).is_some_and(|id|t.eq(*id))) {
+                return Err(
+                    "beauty EXR colorInteropID conflicts with declared linear input gamut".into(),
+                );
+            }
+        } else if k.eq("ocioColorSpace") || k.eq("oiio:ColorSpace") {
+            if !matches!(v,AttributeValue::Text(t) if known(t)) {
+                return Err("beauty EXR color-space alias is unrecognized or conflicts with declared linear input gamut".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn registered_beauty(
+    src: &Path,
+    dims: (usize, usize),
+    associated: bool,
+    gamut: usize,
+    white: f64,
+) -> Result<(crate::effects::Frame, Registration), String> {
+    let r = Request {
+        source_path: String::new(),
+        path: String::new(),
+        part_index: 0,
+        channels: Channels {
+            r: "R".into(),
+            g: "G".into(),
+            b: "B".into(),
+            a: Some("A".into()),
+        },
+        domain: Domain::Color,
+        alpha_mode: Some(if associated {
+            Alpha::Associated
+        } else {
+            Alpha::Straight
+        }),
+    };
+    let x = load_registered(&r, src, Profile::AuxBeauty(dims))?;
+    verify_beauty_color(&x.part, gamut, white)?;
+    let reg = registration(&x.part);
+    // Preserve original precision and alpha exactly; host input pipeline
+    // converts this straight source to working primaries only afterwards.
+    Ok((
+        crate::effects::Frame {
+            w: dims.0,
+            h: dims.1,
+            d: x.pixels.into_flattened(),
+        },
+        reg,
+    ))
+}
+
+pub(crate) fn registered_aux(
+    src: &Path,
+    part: usize,
+    depth: &str,
+    coverage: &str,
+    normals: Option<[&str; 3]>,
+    dims: (usize, usize),
+) -> Result<(Vec<[f32; 4]>, Option<Vec<[f32; 4]>>, Registration), String> {
+    let channels = Channels {
+        r: depth.into(),
+        g: depth.into(),
+        b: depth.into(),
+        a: Some(coverage.into()),
+    };
+    let r = Request {
+        source_path: String::new(),
+        path: String::new(),
+        part_index: part,
+        channels,
+        domain: Domain::Data,
+        alpha_mode: Some(Alpha::Straight),
+    };
+    let z = load_registered(&r, src, Profile::AuxDepth(dims))?;
+    let reg = registration(&z.part);
+    let normals = if let Some([x, y, nz]) = normals {
+        let r = Request {
+            channels: Channels {
+                r: x.into(),
+                g: y.into(),
+                b: nz.into(),
+                a: Some(coverage.into()),
+            },
+            ..r
+        };
+        let n = load_registered(&r, src, Profile::AuxNormal(dims))?;
+        if registration(&n.part) != reg {
+            return Err("normal/depth registration changed during checkout".into());
+        }
+        Some(n.pixels)
+    } else {
+        None
+    };
+    Ok((z.pixels, normals, reg))
 }
 
 pub(crate) fn extract(args: &Value) -> Result<Value, String> {
@@ -505,7 +776,7 @@ pub(crate) fn extract(args: &Value) -> Result<Value, String> {
         part,
         mapped,
         decoded_blocks,
-    } = load_registered(&r, &src, None)?;
+    } = load_registered(&r, &src, Profile::Extraction)?;
     let display = part.shared_attributes.display_window;
     let data_window = part.data_window();
     let (w, h) = (display.size.width(), display.size.height());

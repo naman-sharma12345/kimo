@@ -318,3 +318,48 @@ picture equality after transfer and after save/load, preserves text geometry
 and animated LUT intensity, rejects lowered schema, recorded-content mismatch
 and missing original, proves immutable prepared bytes despite a same-size LUT
 mutation, and verifies detach cannot silently remove the content pin.
+
+### Named editorial source revisions (reader schema 10)
+
+Use `save_sequence_revision` to retain a named immutable version of the
+canonical root and exactly its reachable canonical source DAG. This is separate
+from overall project undo/checkpoint history, and saves authored edit state
+(including original media IDs and external paths), not copies of source media
+bytes. A version persists with the project, including unplaced sources. Media
+referenced only by a historical source cannot be silently removed from the
+pool. `list_sequence_revisions` returns bounded summaries, optionally compares
+a saved closure with the live definitions, and can inspect one authored source.
+Existing labels cannot be overwritten without explicit deletion.
+
+`restore_sequence_revision` publishes a historical DAG under the **same live
+root ID** and a new monotonic root revision, preserving canonical local
+track/clip identities and outer instance geometry. Exact current descendants
+are reused; changed or missing descendants are forked under fresh identities,
+with canonical references remapped. Repeated restore of the same graph reuses
+the proven historical fork reachable from that root, not unrelated equal-looking
+sources, so it is an exact no-op. Other editorial sources using a now-different
+shared descendant are never rewritten. Incompatible existing picture/audio
+source intervals, canonical track locks/stack positions, locked destination
+instances and discarded external projected bindings fail atomically.
+`delete_sequence_revision` deletes only one historical definition record; a
+live source owning saved revisions cannot be deleted until those records are
+explicitly removed. Descendant snapshots may outlive their original independent
+live source. Source media relink remains shared-pool semantics; versioning does
+not claim source byte archival. Legacy portable collect/relink of historical
+title/effect file dependencies fails closed until revision-aware external-path
+rewrite exists.
+
+Admission: 16 named revisions per source, 128 per project, 32,768 aggregate
+frozen canonical graph nodes and 64 MiB encoded revision state at checkpoint
+and persistence. Arc snapshots with weak identity validation avoid copying or
+revalidating unchanged frozen DAGs on ordinary small edits. Older readers must
+reject schema 10, including saved history that still contains version records.
+
+Native `sequence_revisions` acceptance compares actual float pictures and
+every strict PCM sample on two different trims with a shared descendant;
+restoring a named version forks the changed descendant without affecting its
+other live instance, preserves layer IDs, and supports undo/redo/reload.
+Negative coverage includes stale revisions, canonical and destination locks,
+too-short source restoration, duplicate labels, historical-only missing media,
+forged extraneous dependency definitions, downgraded schema, no-op repeated
+restore, and source deletion admission.

@@ -132,6 +132,7 @@ fn unregistered_path_fields_fail() {
     // (file, field) -> why
     let registered: &[(&str, &str, &str)] = &[
         ("ext/scene_usda/mod.rs", "path", "caller scene USDA output in transient Args; embedded scene/geometry not a project path"),
+        ("ext/flat_exr_aux.rs", "path", "transient raw AOV attachment request; persisted external path is registered Effect.strings.aux_path and beauty Asset.path"),
         ("ext/st_map.rs", "path", "transient raw map request/routing/cache identity; persisted map uses registered Effect.strings.aux_path and host Project::resolve"),
         ("color/exr_channels.rs", "source_path", "per-call EXR extraction input; request struct is never persisted in Project"),
         ("color/exr_channels.rs", "path", "per-call EXR extraction output; request struct is never persisted in Project"),
@@ -197,6 +198,7 @@ fn open_sites_are_classified() {
         ("render/alpha_audio.rs", 2, "encoder inputs: generated raw mixed-PCM spool and a fixed lavfi silent stereo source"),
         ("render/temporal_media.rs", 1, "PROJECT-DERIVED Origin stamps the same resolved media/proxy path provided by renderer preparation"),
         ("audio/nested.rs", 1, "PROJECT-DERIVED decode_child receives path from Project::resolve before nested PCM preflight and decode"),
+        ("ext/flat_exr_aux.rs", 1, "PROJECT-DERIVED beauty/aux originals resolved with Project::resolve then canonicalized and checked regular; full original-byte SHA verification"),
         ("ext/st_map.rs", 1, "PROJECT-DERIVED raw map stamp receives Project::resolve in actual host and authoring, or deps::resolve_str for direct effect API"),
         ("color/exr_channels.rs", 2, "caller extraction source_path or PROJECT-DERIVED STMap path supplied by checked exact host resolver, canonicalized, checked regular then opened; extraction destination is staged caller output"),
         ("color/deep/io.rs", 1, "deep EXR reader receives explicit caller source, other or holdout path; checked regular and parsed with bounded row/offset tables (multipart selects a part, not another path); no persisted project path"),

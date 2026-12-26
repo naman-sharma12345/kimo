@@ -1170,6 +1170,32 @@ mod tests {
         assert_eq!(serde_json::to_value(&s.project).unwrap(), before);
         std::fs::remove_file(path).unwrap();
     }
+    // Newer FFmpeg builds can print the null muxer summary *after* the
+    // loudnorm JSON. Extract exactly one valid input_i record rather than
+    // pretending the entire stderr suffix is a standalone JSON document.
+    fn ffmpeg_input_lufs(text: &str) -> Result<f64, String> {
+        let mut records = text.match_indices('{').filter_map(|(start, _)| {
+            let v = serde_json::Deserializer::from_str(&text[start..])
+                .into_iter::<Value>()
+                .next()?
+                .ok()?;
+            v.get("input_i")?.as_str()?.parse::<f64>().ok()
+        });
+        let value = records.next().ok_or("no loudnorm input_i JSON record")?;
+        if !value.is_finite() || records.next().is_some() {
+            return Err("nonfinite or ambiguous loudnorm input_i record".into());
+        }
+        Ok(value)
+    }
+    #[test]
+    fn loudnorm_json_oracle_accepts_trailing_ffmpeg_stats_not_ambiguous_records() {
+        let json = r#"{ "input_i": "-21.07", "input_tp": "-17.0" }"#;
+        let text = format!("[Parsed_loudnorm_0 @ 123]\r\n{json}\r\n[out#0/null @ 456] video:0KiB audio:188KiB\r\n");
+        assert_eq!(ffmpeg_input_lufs(&text).unwrap(), -21.07);
+        assert!(ffmpeg_input_lufs(&format!("{json}\n{json}")).is_err());
+        assert!(ffmpeg_input_lufs(r#"{ "input_i": "-inf" }"#).is_err());
+        assert!(ffmpeg_input_lufs("no measurements").is_err());
+    }
     #[test]
     fn audio_effects_execute_pan_and_loudness_matches_ffmpeg() {
         let path = fixture("tone", "sine=frequency=1000:sample_rate=48000:duration=2");
@@ -1194,8 +1220,8 @@ mod tests {
             .output()
             .unwrap();
         let text = String::from_utf8_lossy(&out.stderr);
-        let j: Value = serde_json::from_str(&text[text.rfind('{').unwrap()..]).unwrap();
-        let expected = j["input_i"].as_str().unwrap().parse::<f64>().unwrap();
+        assert!(out.status.success(), "FFmpeg loudnorm oracle failed: {text}");
+        let expected = ffmpeg_input_lufs(&text).unwrap_or_else(|e| panic!("{e}: {text}"));
         assert!(
             (measured - expected).abs() < 0.15,
             "ours {measured}, ffmpeg {expected}"

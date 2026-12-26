@@ -728,6 +728,9 @@ fn delete(s: &mut Session, a: &Value) -> Result<Value, String> {
         .get(id)
         .ok_or("no such sequence")?;
     checked_revision(a, q)?;
+    if s.project.editorial.sequence_versions.get(id).is_some_and(|v|!v.is_empty()){
+        return Err("sequence has named saved revisions; delete them explicitly before deleting the source".into())
+    }
     let mut reject = |c: &Clip| {
         if sequence::link(c) == Some(id) {
             Err(format!(

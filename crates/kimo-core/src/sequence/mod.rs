@@ -2,6 +2,7 @@
 //! materialized compatibility view for the existing audio/picture engines.
 //! IDs in that view are derived from the instance, not from draw order.
 pub mod pins;
+pub mod revisions;
 use crate::model::{Clip, Project, Source, Track};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -16,7 +17,7 @@ pub struct Sequence {
     pub fps: f64,
     pub tracks: Vec<Track>,
 }
-type Bin = BTreeMap<String, Arc<Sequence>>;
+pub type Bin = BTreeMap<String, Arc<Sequence>>;
 const NS: &str = "seqscope@";
 pub(crate) const DEPTH: usize = 12;
 pub(crate) const MAX_NODES: usize = 32768;
@@ -145,6 +146,9 @@ fn walk_def(
     Ok(())
 }
 fn validate_bin(p: &Project) -> Result<HashSet<String>, String> {
+    validate_definitions(p, &p.editorial.sequences)
+}
+pub(crate) fn validate_definitions(p: &Project, bin: &Bin) -> Result<HashSet<String>, String> {
     fn media(p: &Project, tracks: &[Track], used: &mut HashSet<String>) -> Result<(), String> {
         for c in tracks.iter().flat_map(|t| &t.clips) {
             match &c.source {
@@ -164,7 +168,6 @@ fn validate_bin(p: &Project) -> Result<HashSet<String>, String> {
         Ok(())
     }
     let mut used_assets = HashSet::new();
-    let bin = &p.editorial.sequences;
     if bin.len() > 256 {
         return Err("at most 256 reusable sequence sources".into());
     }
@@ -286,7 +289,7 @@ fn expand(
     Ok(out)
 }
 
-fn same_tracks(a: &[Track], b: &[Track]) -> bool {
+pub(crate) fn same_tracks(a: &[Track], b: &[Track]) -> bool {
     a.len() == b.len()
         && a.iter().zip(b).all(|(x, y)| {
             x.id == y.id
