@@ -385,7 +385,7 @@ fn decode(p: &Project, c: &Clip, path: &str, a: usize, n: usize, seek_base: Opti
       return Ok(Frames{still:true,working_linear:true,quantized:Default::default(),linear_buf:Some(d),buf:vec![],fs:w as usize*h as usize*4,first:0});
     }
     if p.color_pipeline.enabled&&[".tif",".tiff"].iter().any(|e|path.to_lowercase().ends_with(e)){
-      let mut src=crate::color::interchange::tiff_frame(path,decode_cache_limit())?;
+      let mut src=crate::color::interchange::tiff_frame(path,limit)?;
       let fit=c.props.get("fit").map(|q|q.at(0.)).unwrap_or(0.);
       crate::color::pipeline::input(p,c,&mut src)?;
       let src=if crate::reframe::active(c){let(rx,ry)=crate::reframe::pos(c,0,p.fps);crate::reframe::crop_frame(&src,w as usize,h as usize,rx,ry)}else{src};
@@ -518,7 +518,7 @@ fn decode(p: &Project, c: &Clip, path: &str, a: usize, n: usize, seek_base: Opti
 
 pub(crate) fn media_index(c:&Clip,lt:f64,fps:f64)->usize{if let Some((a,_,_))=c.remap_pos(lt.max(0.),fps){return a}if c.speed_curve.is_some(){return c.source_index(lt,fps)}(lt.max(0.)*fps+1e-6).floor() as usize}
 fn media_total(c:&Clip,fps:f64)->usize{let span=if c.time_remap.is_some(){c.remap_span(0.,c.duration).1+1./fps}else if c.speed_curve.is_some(){c.source_time(c.duration)}else{c.duration};((span*fps).ceil() as usize).max(1)}
-fn decode_cache_limit()->usize{(crate::guard::limits().mem_bytes/3).min(256*1024*1024).max(1024*1024)}
+mod decode_budget;
 
 pub fn prepare(p: &Project, cache: &mut Cache) -> Result<(), String> { prepare_at(p, cache, None) }
 
@@ -571,7 +571,6 @@ impl Cache {
 struct DecodeJob<'a> { c: &'a Clip, apath: String, orig: String, start: usize, count: usize, seek_base: Option<(f64, i64)>, sig: String, ia: usize, ib: usize, selected: bool, using_preview_proxy: bool, alias: Option<usize>, via_file: bool }
 fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize, preview:bool, analysis:bool) -> Result<(), String> {
     cache.proxy_clips.clear();
-    let limit = cache.decode_budget.unwrap_or_else(decode_cache_limit);
     if !t0.is_finite()||!t1.is_finite()||t1<t0{return Err("decode range requires finite ordered times".into())}
     if cache.size != (p.width, p.height, p.fps) { cache.frames.clear(); cache.code.clear(); cache.size = (p.width, p.height, p.fps); }
     let all = t0 == f64::MIN;
@@ -587,7 +586,9 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
     for c in flat.iter().filter(|c| all || active.contains(&c.id)) { if c.transition_in.as_ref().is_some_and(|tr| crate::pushwipe::KINDS.contains(&tr.kind.as_str()) && (all || t0 < c.start + tr.duration)) { if let Some(x) = crate::pushwipe::outgoing_clip(p, c) { if crate::pushwipe::handle_secs(p, c) > 0.0 { pw_ext.insert(x.id.clone(), x); } } } }
     for k in morph_t.keys() { active.insert(k.clone()); }
     if !all { cache.frames.retain(|k, _| active.contains(k)); cache.code.retain(|k, _| active.contains(k)); }
-    let media_count=flat.iter().filter(|c|active.contains(&c.id)&&matches!(c.source,Source::Media{..})&&c.props.get("audio_only").map(|q|q.at(0.)).unwrap_or(0.)<0.5).count().max(1);
+    let (adapted_limit, media_count) = decode_budget::active_budget(p, &flat, &active, cache.export_mode);
+    // Explicit preview/stream callers retain control of their decode budget.
+    let limit = cache.decode_budget.unwrap_or(adapted_limit);
     if !all{let budget=limit/media_count;cache.frames.retain(|_,(_,fr)|fr.buf.len()+fr.linear_buf.as_ref().map(|b|b.len()*5).unwrap_or(0)<=budget);}
     // The windows to decode are collected first and decoded after the loop: one at a time as before, or in parallel (each its
     // own ffmpeg) when several clips need one; results go into the cache in clip order, so the cache ends up exactly as before.
@@ -630,9 +631,12 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
         if let Some(fr)=shared{cache.frames.insert(c.id.clone(),(sig,fr));continue}
         if a.width == 0 { cache.frames.insert(c.id.clone(), (sig, std::sync::Arc::new(Frames { still:false,working_linear:false,quantized:Default::default(),linear_buf: None, buf: vec![], fs: 0, first: 0 }))); continue; }
         // Ramps cache source-frame windows; constant-speed clips cache output-frame windows.
-        let (start, count) = if all { (0, total) } else { (ia, (ib - ia + 1).max(window).min(total - ia)) };
+        // Still images are decoded once regardless of the requested timeline
+        // span; do not reject a multi-frame range against a video-window cap.
+        let still = is_still_path(&apath) || apath.ends_with(".kimopx");
+        let (start, count) = if still { (0, 1) } else if all { (0, total) } else { (ia, (ib - ia + 1).max(window).min(total - ia)) };
         let mut count=count;
-        if !all{let native=p.color_pipeline.enabled&&p.color_pipeline.linear_resample;let pixels=if native{let(dw,dh,_,_)=probe(&apath)?;(dw as usize*dh as usize).max(p.width as usize*p.height as usize)}else{p.width as usize*p.height as usize};let per=pixels*4*if p.color_pipeline.enabled{8}else{1};count=count.min((limit/media_count/per.max(1)).max(1));if count<ib-ia+1{return Err("active decode range exceeds cache budget".into())}}
+        if !all && !still{let native=p.color_pipeline.enabled&&p.color_pipeline.linear_resample;let pixels=if native{let(dw,dh,_,_)=probe(&apath)?;(dw as usize*dh as usize).max(p.width as usize*p.height as usize)}else{p.width as usize*p.height as usize};let per=pixels*4*if p.color_pipeline.enabled{8}else{1};count=count.min((limit/media_count/per.max(1)).max(1));if count<ib-ia+1{return Err("active decode range exceeds cache budget".into())}}
         cache.frames.remove(&c.id);
         // Real-time preview only (prepare_stream_range asks for both proxy kinds): a plain clip seeks straight to its window
         // (1 ms early, so the seek lands on the window's first frame) instead of decoding from its in point and trimming, so a
@@ -641,7 +645,9 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
         let seek_base = if using_analysis_proxy { analysis_proxy.as_ref().and_then(|ap| crate::analysis_proxy::seek_base_for(ap, c, start)) }
             else if stream_seek { Some(((c.in_point + start as f64 / p.fps - 0.001).max(0.0), start as i64)) } else { None };
         // a clip with the very same window as one already queued shares its frames (what the cache lookup above did when decoding was in line)
-        let alias = jobs.iter().position(|j| j.sig == sig && j.start == start && j.count == count && j.ia == ia && j.ib == ib && j.apath == apath);
+        // A still holds frame zero across the whole clip, so different local
+        // timeline windows with the same decode signature may share it too.
+        let alias = jobs.iter().position(|j| j.sig == sig && j.start == start && j.count == count && (still || (j.ia == ia && j.ib == ib)) && j.apath == apath);
         jobs.push(DecodeJob { c, apath, orig: original_path, start, count, seek_base, sig, ia, ib, selected: selected.is_some(), using_preview_proxy, alias, via_file: preview && analysis });
     }
     let run = |j: &DecodeJob| -> Result<(Frames, String, bool), String> {
@@ -1568,12 +1574,13 @@ pub fn export_alpha(p: &Project, path: &str, format: &str, t_in: f64, t_out: f64
     }
     let frame_bytes = (p.width as usize).checked_mul(p.height as usize).and_then(|v| v.checked_mul(if high { 8 } else { 4 })).ok_or("frame overflow")?;
     let mut encoder = crate::color::process::EncodeStream::new(&mut cmd, frame_bytes, crate::color::process::encode_deadline(n))?;
-    let mut cache = Cache::new_export(); let nt = crate::guard::export_threads_n(p.width, p.height, std::thread::available_parallelism().map(|x| x.get()).unwrap_or(2).max(1), frame_buffers(p)); let mut i = 0;
+    let mut cache = Cache::new_export(); let nt = crate::guard::export_threads_n(p.width, p.height, export_cpu_cap(), frame_buffers(p)); let mut i = 0;
     while i < n {
         crate::guard::check(); let mut end = (i + nt * 4).min(n);
         loop { let last = (f0 + end - 1) as f64 / p.fps; match prepare_export_range(p, &mut cache, (f0 + i) as f64 / p.fps, last) { Ok(()) => break, Err(e) if end - i > 1 && (e.contains("cache budget") || e.contains("memory cap") || e.contains("bounded cache")) => { end = i + (end - i).div_ceil(2); cache = Cache::new_export(); }, Err(e) => return Err(e) } }
         let next = std::sync::atomic::AtomicUsize::new(i); let slots: Vec<std::sync::Mutex<Option<Result<Vec<u8>, String>>>> = (i..end).map(|_| std::sync::Mutex::new(None)).collect();
-        std::thread::scope(|sc| { for _ in 0..nt.min(end - i) { let (cache, next, slots) = (&cache, &next, &slots); crate::guard::scope_spawn(sc, move || loop { let k = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst); if k >= end { break; }
+        let batch_workers = crate::guard::export_threads_n(p.width, p.height, nt, frame_buffers(p));
+        std::thread::scope(|sc| { for _ in 0..batch_workers.min(end - i) { let (cache, next, slots) = (&cache, &next, &slots); crate::guard::scope_spawn(sc, move || loop { let k = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst); if k >= end { break; }
             let res = render_frame_opts(p, (f0 + k) as f64 / p.fps, cache, true).and_then(|mut f| {
                 unpremultiply(&mut f);
                 crate::color::pipeline::output(p, &mut f)?;
@@ -1611,17 +1618,43 @@ pub fn join_export(p: &Project, parts: &[String], path: &str, start: f64) -> Res
 /// Anything else (media, precomps, motion blur, 3D, other effects, grade graphs, echo, transitions) keeps the safe 12.
 pub fn frame_buffers(p: &Project) -> usize {
     use crate::model::Source;
-    const SAFE: usize = crate::guard::FRAME_BUFFERS_SAFE;
-    if !p.camera.is_empty() { return SAFE; }
+    // The VFX graph holds these independently rendered full-float pictures
+    // simultaneously across every node/exposure sample. They do not belong to
+    // the decoded media cache; count unique clip bindings, not fan-out edges.
+    fn bound_graph_pictures(tracks: &[Track]) -> usize {
+        let mut maximum = 0;
+        for track in tracks {
+            for clip in &track.clips {
+                for effect in clip.effects.iter().filter(|e| e.kind == "vfx_graph") {
+                    let mut inputs: std::collections::HashSet<_> = crate::layerfx::named_inputs(effect).collect();
+                    if let Some(mask) = effect.strings.get("mask_clip_id") { inputs.insert(mask.as_str()); }
+                    maximum = maximum.max(inputs.len());
+                }
+                if let Source::Precomp { tracks: inner } = &clip.source {
+                    maximum = maximum.max(bound_graph_pictures(inner));
+                }
+            }
+        }
+        maximum
+    }
+    let safe = crate::guard::FRAME_BUFFERS_SAFE.saturating_add(bound_graph_pictures(&p.tracks));
+    if !p.camera.is_empty() { return safe; }
     let mut rich = false;
     for t in &p.tracks { for c in &t.clips {
-        match &c.source { Source::Solid { .. } | Source::Gradient { .. } | Source::Shape { .. } => {}, Source::Adjustment | Source::ShardBurst(_) => rich = true, _ => return SAFE }
-        if c.motion_blur != 0.0 || (p.shutter_for(c) > 0.0 && ["x", "y", "scale", "rotation"].iter().any(|k| c.props.get(*k).is_some_and(|pr| !pr.keys.is_empty() || !pr.expr.is_empty()))) || c.corners.is_some() || c.grade_graph.is_some() || c.echo.is_some() || c.motion_path.is_some() || c.transition_in.is_some() || c.text_fx.is_some() || c.time_remap.is_some() { return SAFE; }
-        if c.props.keys().any(|k| ["rot_x", "rot_y", "pos_z", "flow_blur"].contains(&k.as_str())) { return SAFE; }
+        match &c.source { Source::Solid { .. } | Source::Gradient { .. } | Source::Shape { .. } => {}, Source::Adjustment | Source::ShardBurst(_) => rich = true, _ => return safe }
+        if c.motion_blur != 0.0 || (p.shutter_for(c) > 0.0 && ["x", "y", "scale", "rotation"].iter().any(|k| c.props.get(*k).is_some_and(|pr| !pr.keys.is_empty() || !pr.expr.is_empty()))) || c.corners.is_some() || c.grade_graph.is_some() || c.echo.is_some() || c.motion_path.is_some() || c.transition_in.is_some() || c.text_fx.is_some() || c.time_remap.is_some() { return safe; }
+        if c.props.keys().any(|k| ["rot_x", "rot_y", "pos_z", "flow_blur"].contains(&k.as_str())) { return safe; }
         if c.mask.is_some() { rich = true; }
-        for e in &c.effects { if !["glow", "blur", "bloom", "exposure"].contains(&e.kind.as_str()) { return SAFE; } rich = true; }
+        for e in &c.effects { if !["glow", "blur", "bloom", "exposure"].contains(&e.kind.as_str()) { return safe; } rich = true; }
     } }
     if rich { 9 } else { 4 }
+}
+
+// KIMO_THREADS also bounds frame workers; otherwise an explicit one-worker
+// request still spawned all hardware cores (each with its own full VFX graph).
+fn export_cpu_cap() -> usize {
+    std::thread::available_parallelism().map(|v| v.get()).unwrap_or(1)
+        .min(crate::par::threads()).max(1)
 }
 
 pub fn export(p: &Project, path: &str, crf: u32) -> Result<f64, String> { export_range(p, path, crf, 0.0, p.duration()) }
@@ -1633,9 +1666,9 @@ pub fn export_range_opts(p: &Project, path: &str, crf: u32, t_in: f64, t_out: f6
     let t_out = t_out.min(p.duration()); if t_in >= t_out { return Err("range starts after the end of the timeline".into()); }
     let f0 = (t_in * p.fps).round() as usize; let f1 = ((t_out * p.fps).round() as usize).max(f0 + 1);
     if p.color_pipeline.enabled && [6,7].contains(&p.color_pipeline.output_transfer) { return Err("HDR delivery requires export_high_bit; legacy export is 8-bit SDR".into()); }
-    let (_workers, low_memory) = crate::guard::export_plan_n(p.width, p.height, std::thread::available_parallelism().map(|x| x.get()).unwrap_or(2), low_memory, frame_buffers(p))?;
+    let (workers, low_memory) = crate::guard::export_plan_n(p.width, p.height, export_cpu_cap(), low_memory, frame_buffers(p))?;
     let command=legacy_encoder_command_opts(p,path,crf,low_memory)?;
-    export_range_cmd(p, path, f0, f1, command, false, with_audio)
+    export_range_cmd_planned(p, path, f0, f1, command, false, with_audio, Some(workers))
 }
 
 /// The exact encoder arguments a chunk rendered by `export_range_opts(.., low_memory: true, ..)` gets, minus its rawvideo
@@ -1643,7 +1676,7 @@ pub fn export_range_opts(p: &Project, path: &str, crf: u32, t_in: f64, t_out: f6
 /// (ext::export_hybrid) encodes clean chunks with ffmpeg using these, so its chunks share the rendered chunks' codec
 /// headers and can be stream-copied into one file with them.
 pub(crate) fn chunk_encoder_args(p: &Project, crf: u32) -> Result<(Vec<String>, String), String> {
-    let (_workers, low_memory) = crate::guard::export_plan_n(p.width, p.height, std::thread::available_parallelism().map(|x| x.get()).unwrap_or(2), true, frame_buffers(p))?;
+    let (_workers, low_memory) = crate::guard::export_plan_n(p.width, p.height, export_cpu_cap(), true, frame_buffers(p))?;
     let cmd = legacy_encoder_command_opts(p, "x.mp4", crf, low_memory)?;
     let mut a: Vec<String> = cmd.get_args().map(|v| v.to_string_lossy().into_owned()).collect();
     let i = a.windows(2).position(|w| w[0] == "-i" && w[1] == "-").ok_or("encoder command without a stdin input")?;
@@ -1735,10 +1768,13 @@ const STAGE_NAMES: [&str; 12] = ["decode_first", "decode_wait", "compose_wall", 
 fn stage(i: usize, t: std::time::Instant) { STAGES[i].fetch_add(t.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed); }
 
 pub(crate) fn export_range_cmd(p: &Project, path: &str, f0: usize, f1: usize, command: Command, transparent: bool, audio: bool) -> Result<f64, String> {
+    export_range_cmd_planned(p, path, f0, f1, command, transparent, audio, None)
+}
+fn export_range_cmd_planned(p: &Project, path: &str, f0: usize, f1: usize, command: Command, transparent: bool, audio: bool, admitted_workers: Option<usize>) -> Result<f64, String> {
     let on = std::env::var("KIMO_STAGES").is_ok();
     if on { for s in &STAGES { s.store(0, std::sync::atomic::Ordering::Relaxed); } if let Ok(mut m) = PROF_ALL.lock() { m.clear(); } }
     let t0 = std::time::Instant::now();
-    let r = export_range_cmd_inner(p, path, f0, f1, command, transparent, audio);
+    let r = export_range_cmd_inner(p, path, f0, f1, command, transparent, audio, admitted_workers);
     crate::effects::pool_clear();
     if on {
         let ms: Vec<String> = STAGES.iter().zip(STAGE_NAMES).map(|(s, n)| format!("{n}={:.0}", s.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e6)).collect();
@@ -1747,12 +1783,16 @@ pub(crate) fn export_range_cmd(p: &Project, path: &str, f0: usize, f1: usize, co
     }
     r
 }
-fn export_range_cmd_inner(p: &Project, path: &str, f0: usize, f1: usize, mut command: Command, transparent: bool, audio: bool) -> Result<f64, String> {
+fn export_range_cmd_inner(p: &Project, path: &str, f0: usize, f1: usize, mut command: Command, transparent: bool, audio: bool, admitted_workers: Option<usize>) -> Result<f64, String> {
     let mut cache = Cache::new_export();
     let n = f1 - f0;
     let frame_bytes=(p.width as usize).checked_mul(p.height as usize).and_then(|v|v.checked_mul(4)).ok_or("legacy encoder frame overflow")?;
     let encoder=crate::color::process::EncodeStream::new(&mut command,frame_bytes,crate::color::process::encode_deadline(n))?;
-    let nt = crate::guard::export_threads_n(p.width, p.height, std::thread::available_parallelism().map(|x| x.get()).unwrap_or(2).max(1), frame_buffers(p));
+    // The initial plan has already reserved the encoder's working set. Do
+    // not replace its admitted count with the larger heap-only estimate.
+    let buffers = frame_buffers(p);
+    let nt = crate::guard::export_threads_n(p.width, p.height, export_cpu_cap(), buffers)
+        .min(admitted_workers.unwrap_or(usize::MAX)).max(1);
     let batch = nt * 4;
     // plain frames skip the compositor (plain_frame); KIMO_FAST_COMPOSE=off turns this off for comparisons
     let plain_map = if !transparent && std::env::var("KIMO_FAST_COMPOSE").ok().as_deref() != Some("off") { crate::ext::export_hybrid::picture_map(p).ok() } else { None };
@@ -1786,7 +1826,10 @@ fn export_range_cmd_inner(p: &Project, path: &str, f0: usize, f1: usize, mut com
                 // work queue: nt workers pull frame indices, so one slow frame (shards) no longer idles the other cores
                 let next = std::sync::atomic::AtomicUsize::new(i); let slots: Vec<std::sync::Mutex<Option<Result<Vec<u8>, String>>>> = (i..end).map(|_| std::sync::Mutex::new(None)).collect();
                 let tc = std::time::Instant::now();
-                std::thread::scope(|sc| { for _ in 0..nt.min(end - i) { let (cache, next, slots) = (&cache, &next, &slots); crate::guard::scope_spawn(sc, move || { BASE_SIMPLE.with(|b| *b.borrow_mut() = base_simple.as_ref().map(|s| (p as *const Project as usize, s.clone()))); loop { let k = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst); if k >= end { break; }
+                // Decoded windows now occupy the heap; reduce (never raise)
+                // the admitted worker count before allocating frame scratch.
+                let batch_workers = crate::guard::export_threads_n(p.width, p.height, nt, buffers);
+                std::thread::scope(|sc| { for _ in 0..batch_workers.min(end - i) { let (cache, next, slots) = (&cache, &next, &slots); crate::guard::scope_spawn(sc, move || { BASE_SIMPLE.with(|b| *b.borrow_mut() = base_simple.as_ref().map(|s| (p as *const Project as usize, s.clone()))); loop { let k = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst); if k >= end { break; }
                     if let Some(r) = plain_map.as_ref().and_then(|m| { let tq = std::time::Instant::now(); let r = plain_frame(p, m, (f0 + k) as u64, cache); if r.is_some() { prof("plain_frame", tq); } r }) { *slots[k - i].lock().unwrap() = Some(Ok(r)); continue; }
                     let tf0 = std::time::Instant::now(); let res = render_frame_opts(p, (f0 + k) as f64 / p.fps, cache, transparent).and_then(|mut f| {if transparent { unpremultiply(&mut f); } prof("frame_total", tf0); stage(3, tf0); let tq = std::time::Instant::now(); crate::color::pipeline::output(p,&mut f)?; prof("pipe_out", tq); let tr = std::time::Instant::now(); let r = if p.v10() { to_rgba8_dither(&f, (f0 + k) as u64) } else if p.linear_blend { to_rgba8_tpdf(&f) } else { to_rgba8(&f) }; prof("to_rgba8", tr); stage(4, tq); crate::effects::recycle(std::mem::take(&mut f.d)); Ok(r)}); *slots[k - i].lock().unwrap() = Some(res); } }); } });
                 stage(2, tc);

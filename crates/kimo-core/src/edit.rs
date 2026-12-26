@@ -17,6 +17,17 @@ fn sa<'a>(a: &'a Value, k: &str) -> Result<&'a str, String> { a.get(k).and_then(
 fn na(a: &Value, k: &str) -> Result<f64, String> { a.get(k).and_then(|v| v.as_f64()).ok_or_else(|| crate::errors::arg_err(a, k, "number")) }
 fn on(a: &Value, k: &str, d: f64) -> f64 { a.get(k).and_then(|v| v.as_f64()).unwrap_or(d) }
 const EPS: f64 = 1e-6;
+// Compare in frame units, not a fixed number of milliseconds. The tiny
+// tolerance absorbs f64 round-off at fractional rates and long timecodes,
+// never a visible fraction of a frame.
+const CUT_EPS_FRAMES: f64 = 1e-5;
+fn at_least_frame(duration: f64, fps: f64) -> bool {
+    fps.is_finite() && fps > 0.0 && duration.is_finite()
+        && duration * fps >= 1.0 - CUT_EPS_FRAMES
+}
+fn adjacent(a: f64, b: f64, fps: f64) -> bool {
+    fps.is_finite() && fps > 0.0 && ((a - b) * fps).abs() <= CUT_EPS_FRAMES
+}
 
 /// A `delta`/timecode argument: a plain number (seconds, unchanged behavior) or a timecode-delta string like
 /// "+10", "-5 frames", "3f", "2 sec" (unit defaults to seconds when omitted). Frame units convert through the
@@ -98,14 +109,14 @@ pub fn commands() -> Vec<Command> { vec![
         schema: obj(vec![("clip_id", s("clip")), ("edge", json!({"type":"string","enum":["head","tail"]})), ("delta", delta_schema("seconds, +grow / -shrink"))], &["clip_id","edge","delta"]),
         run: |ss, a| { let id = sa(a, "clip_id")?; let fps = ss.project.fps; let d = delta_arg(a, "delta", fps)?; let (ti, ci) = loc(&ss.project, id)?; unlocked(&ss.project, ti)?;
             let c = ss.project.tracks[ti].cm(ci); let old_end = c.start + c.duration;
-            if c.duration + d < 0.04 { return Err("clip would be shorter than 1 frame".into()); }
+            if !at_least_frame(c.duration + d, fps) { return Err("clip would be shorter than 1 frame".into()); }
             match sa(a, "edge")? { "tail" => { c.duration += d; } "head" => { slices::head(c,-d); c.duration += d; } o => return Err(format!("bad edge {o}")) }
             shift_after(&mut ss.project.tracks[ti], old_end, d, id); Ok(json!({"duration": ss.project.tracks[ti].clips[ci].duration})) } },
     Command { name: "roll_edit", description: "Rolling edit: move the cut between two adjacent clips by `delta` seconds; total length is unchanged.", mutates: true,
         schema: obj(vec![("left_clip_id", s("clip before the cut")), ("right_clip_id", s("clip after the cut")), ("delta", delta_schema("seconds, + moves cut later"))], &["left_clip_id","right_clip_id","delta"]),
         run: |ss, a| { let fps = ss.project.fps; let d = delta_arg(a, "delta", fps)?; let (t1, i1) = loc(&ss.project, sa(a, "left_clip_id")?)?; let (t2, i2) = loc(&ss.project, sa(a, "right_clip_id")?)?; if t1 != t2 { return Err("clips must be on the same track".into()); } unlocked(&ss.project, t1)?;
-            let tr = &mut ss.project.tracks[t1]; if (tr.clips[i1].start + tr.clips[i1].duration - tr.clips[i2].start).abs() > 0.02 { return Err("clips are not adjacent".into()); }
-            if tr.clips[i1].duration + d < 0.04 || tr.clips[i2].duration - d < 0.04 { return Err("roll too large".into()); }
+            let tr = &mut ss.project.tracks[t1]; if !adjacent(tr.clips[i1].start + tr.clips[i1].duration, tr.clips[i2].start, fps) { return Err("clips are not adjacent".into()); }
+            if !at_least_frame(tr.clips[i1].duration + d, fps) || !at_least_frame(tr.clips[i2].duration - d, fps) { return Err("roll too large".into()); }
             tr.cm(i1).duration += d; let r = tr.cm(i2); r.start += d; r.duration -= d; slices::head(r,d); Ok(json!({"ok":true})) } },
     Command { name: "slip_clip", description: "Slip: shift which part of the source shows inside the clip (in-point += delta) without moving or resizing it.", mutates: true,
         schema: obj(vec![("clip_id", s("clip")), ("delta", delta_schema("source seconds"))], &["clip_id","delta"]),
@@ -138,11 +149,11 @@ pub fn commands() -> Vec<Command> { vec![
         schema: obj(vec![("clip_id", s("clip")), ("delta", delta_schema("seconds"))], &["clip_id","delta"]),
         run: |ss, a| { let fps = ss.project.fps; let d = delta_arg(a, "delta", fps)?; let (ti, ci) = loc(&ss.project, sa(a, "clip_id")?)?; unlocked(&ss.project, ti)?;
             let tr = &mut ss.project.tracks[ti]; let (st, en) = (tr.clips[ci].start, tr.clips[ci].start + tr.clips[ci].duration);
-            let prev = tr.clips.iter().position(|c| (c.start + c.duration - st).abs() < 0.02 && c.id != tr.clips[ci].id); let next = tr.clips.iter().position(|c| (c.start - en).abs() < 0.02 && c.id != tr.clips[ci].id);
+            let prev = tr.clips.iter().position(|c| adjacent(c.start + c.duration, st, fps) && c.id != tr.clips[ci].id); let next = tr.clips.iter().position(|c| adjacent(c.start, en, fps) && c.id != tr.clips[ci].id);
             // Validate the entire three-clip move before mutating either neighbor.
             // An ordinary tool error is not an undo entry.
-            if prev.is_some_and(|p| tr.clips[p].duration + d < 0.04) { return Err("previous clip too short".into()); }
-            if next.is_some_and(|x| tr.clips[x].duration - d < 0.04) { return Err("next clip too short".into()); }
+            if prev.is_some_and(|p| !at_least_frame(tr.clips[p].duration + d, fps)) { return Err("previous clip too short".into()); }
+            if next.is_some_and(|x| !at_least_frame(tr.clips[x].duration - d, fps)) { return Err("next clip too short".into()); }
             if st + d < 0.0 { return Err("slide would start before the timeline".into()); }
             if let Some(p) = prev { tr.cm(p).duration += d; }
             if let Some(x) = next { let r = tr.cm(x); r.start += d; r.duration -= d; slices::head(r,d); }
@@ -179,7 +190,7 @@ pub fn commands() -> Vec<Command> { vec![
             let ed = ee - es; tr.cm(l).start = es; tr.cm(e).start = es + ld + gap; let _ = ed; Ok(json!({"first": tr.clips[l].id.clone(), "second": tr.clips[e].id.clone()})) } },
     Command { name: "rate_stretch", description: "Rate stretch: make a clip fit `duration` seconds by changing its speed (source range preserved).", mutates: true,
         schema: obj(vec![("clip_id", s("clip")), ("duration", n("new timeline duration"))], &["clip_id","duration"]),
-        run: |ss, a| { let d = na(a, "duration")?; if d < 0.04 { return Err("duration too short".into()); } let (ti, ci) = loc(&ss.project, sa(a, "clip_id")?)?; let c = ss.project.tracks[ti].cm(ci); let sp = c.speed * c.duration / d; if !(0.1..=100.0).contains(&sp) { return Err(format!("resulting speed {sp:.2} out of 0.1..100")); } c.speed = sp; c.duration = d; Ok(json!({"speed":sp})) } },
+        run: |ss, a| { let d = na(a, "duration")?; if !at_least_frame(d, ss.project.fps) { return Err("duration too short".into()); } let (ti, ci) = loc(&ss.project, sa(a, "clip_id")?)?; let c = ss.project.tracks[ti].cm(ci); let sp = c.speed * c.duration / d; if !(0.1..=100.0).contains(&sp) { return Err(format!("resulting speed {sp:.2} out of 0.1..100")); } c.speed = sp; c.duration = d; Ok(json!({"speed":sp})) } },
     Command { name: "add_marker", description: "Add a timeline marker (cut points, beats, notes). Returns marker id.", mutates: true,
         schema: obj(vec![("time", n("seconds")), ("name", s("label")), ("duration", n("range length, 0 = point")), ("color", s("color name"))], &["time"]),
         run: |ss, a| { let id = new_marker_id(&mut ss.project); ss.project.markers.push(Marker { id: id.clone(), time: na(a, "time")?, duration: on(a, "duration", 0.0), name: a.get("name").and_then(|v| v.as_str()).unwrap_or("").into(), color: a.get("color").and_then(|v| v.as_str()).unwrap_or("blue").into() }); ss.project.markers.sort_by(|x, y| x.time.partial_cmp(&y.time).unwrap()); Ok(json!({"marker_id":id})) } },

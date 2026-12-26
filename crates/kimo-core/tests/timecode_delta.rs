@@ -106,3 +106,57 @@ fn refused_slide_never_changes_a_neighbor_or_history() {
     c(&mut s,"redo",json!({}));
     assert_eq!(serde_json::to_value(&s.project).unwrap(),after);
 }
+
+#[test]
+fn minimum_duration_is_one_frame_at_the_actual_project_timebase() {
+    for fps in [24.0, 30000.0 / 1001.0, 60.0] {
+        let frame = 1.0 / fps;
+        for tool in ["ripple_trim", "roll_edit", "slide_clip", "rate_stretch"] {
+            let (mut s, t) = session_at_fps(fps);
+            let a = clip(&mut s, &t, 0.0, 3.0 * frame);
+            let b = clip(&mut s, &t, 3.0 * frame, 3.0 * frame);
+            let z = clip(&mut s, &t, 6.0 * frame, 3.0 * frame);
+            let target = if tool == "slide_clip" { &z } else { &b };
+            let args = match tool {
+                "ripple_trim" => json!({"clip_id":b,"edge":"tail","delta":"-2f"}),
+                "roll_edit" => json!({"left_clip_id":a,"right_clip_id":b,"delta":"+2f"}),
+                "slide_clip" => json!({"clip_id":b,"delta":"+2f"}),
+                _ => json!({"clip_id":b,"duration":frame}),
+            };
+            let n = s.undo.len();
+            c(&mut s, tool, args);
+            assert!((s.project.find_clip(target).unwrap().duration * fps - 1.0).abs() < 1e-6, "{tool}: fps {fps}");
+            assert_eq!(s.undo.len(), n + 1);
+            let before = serde_json::to_value(&s.project).unwrap();
+            let bad = match tool {
+                "ripple_trim" => json!({"clip_id":b,"edge":"tail","delta":-0.1*frame}),
+                "roll_edit" => json!({"left_clip_id":a,"right_clip_id":b,"delta":0.1*frame}),
+                "slide_clip" => json!({"clip_id":b,"delta":0.1*frame}),
+                _ => json!({"clip_id":b,"duration":0.9*frame}),
+            };
+            assert!(dispatch(&mut s, tool, &bad).is_err(), "{tool}: subframe accepted at {fps}");
+            assert_eq!(serde_json::to_value(&s.project).unwrap(), before);
+            assert_eq!(s.undo.len(), n + 1);
+        }
+    }
+}
+
+#[test]
+fn a_one_frame_gap_is_not_an_adjacent_cut_at_any_supported_edit_rate() {
+    for fps in [24.0, 30000.0 / 1001.0, 60.0] {
+        let frame = 1.0 / fps;
+        let (mut s, t) = session_at_fps(fps);
+        let a = clip(&mut s, &t, 0.0, 3.0 * frame);
+        let b = clip(&mut s, &t, 4.0 * frame, 3.0 * frame);
+        let z = clip(&mut s, &t, 7.0 * frame, 3.0 * frame);
+        let before = serde_json::to_value(&s.project).unwrap();
+        let n = s.undo.len();
+        assert!(dispatch(&mut s, "roll_edit", &json!({"left_clip_id":a,"right_clip_id":b,"delta":"+1f"})).is_err());
+        assert_eq!(serde_json::to_value(&s.project).unwrap(), before);
+        assert_eq!(s.undo.len(), n);
+        c(&mut s, "slide_clip", json!({"clip_id":b,"delta":"+1f"}));
+        // The left neighbor is separated by a real gap and must not be mutated.
+        assert!((s.project.find_clip(&a).unwrap().duration * fps - 3.0).abs() < 1e-6);
+        assert!((s.project.find_clip(&z).unwrap().duration * fps - 2.0).abs() < 1e-6);
+    }
+}
