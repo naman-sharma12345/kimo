@@ -846,9 +846,9 @@ fn open(s: &mut Session, a: &Value) -> Result<Value, String> {
                 .into(),
         );
     }
-    if s.project.tracks.iter().any(|t| t.locked) {
-        return Err("unlock current project tracks before replacing the live project with a verified package".into());
-    }
+    // Exactly like load_project, this independently verified replacement is
+    // not an edit of a locked track in the previous project. The complete
+    // previous snapshot, including all track locks, is kept by undo.
     let c = verify(Path::new(str_arg(a, "directory")?), Some(digest))?;
     let mut r = report(&c)?;
     let mut candidate = c.project;
