@@ -14,6 +14,7 @@ use std::{
     time::Duration,
 };
 mod bus;
+mod dynamics;
 const NAMES: [&str; 6] = ["FL", "FR", "FC", "LFE", "SL", "SR"];
 type Matrix = [[f32; 6]; 6];
 
@@ -283,7 +284,9 @@ fn stereo_track(
         anchor.audio.mute = true;
         q.tracks[0].clips.push(std::sync::Arc::new(anchor));
     }
-    let last = range.end.min((end * 48000.).ceil() as u64);
+    let last = range
+        .end
+        .min(crate::audio::snap_sample(end * 48000.).ceil() as u64);
     if last <= range.start {
         return Ok(());
     }
@@ -472,6 +475,8 @@ pub(crate) fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
             }
             Ok(())
         };
+        let key_buses = graph.key_buses();
+        let mut keys = BTreeMap::new();
         for (r, t, native, m) in &routes {
             if model::effective_mute(&p.tracks, t) || r.stage.mute {
                 continue;
@@ -497,7 +502,7 @@ pub(crate) fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
                 } else {
                     stereo_track(p, t, &mut stem, m, &span)?;
                 }
-                stem.process(&r.stage, span.start, dir)?;
+                stem.process(&r.stage, span.start, dir, &keys)?;
                 deliver(&stem, &r.bus, &r.sends, &mut buses)?;
                 stem.release()?;
             }
@@ -505,14 +510,21 @@ pub(crate) fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
         for &i in &order {
             let b = &graph.buses[i];
             let mut sub = buses.remove(&b.id).ok_or("submix disappeared")?;
-            sub.process(&b.stage, span.start, dir)?;
-            if !b.stage.mute {
+            sub.process(&b.stage, span.start, dir, &keys)?;
+            if !b.stage.mute && !b.detector_only {
                 deliver(&sub, &b.bus, &b.sends, &mut buses)?;
             }
-            sub.release()?;
+            if key_buses.contains(b.id.as_str()) {
+                keys.insert(b.id.clone(), sub);
+            } else {
+                sub.release()?;
+            }
         }
         let mut master = buses.remove(MASTER).ok_or("master disappeared")?;
-        master.process(&graph.master, span.start, dir)?;
+        master.process(&graph.master, span.start, dir, &keys)?;
+        for (_, key) in keys {
+            key.release()?;
+        }
         master.finish_delivery(
             path,
             10f64.powf(gain_db / 20.),
@@ -597,7 +609,7 @@ pub fn commands() -> Vec<Command> {
         run,
     },
     Command{
-        name:"set_surround_mix",description:"Atomically author or clear a persisted discrete 5.1 print graph. Typed stereo/native ingress, named submixes, post-fader sends, absolute-sample dB gain keys, per-speaker trims, compensated symmetric FIR inserts, one optional linked limiter. Reject feedback and invalid track/bus references. Omit routes at export_surround_master to print it. Legacy stereo routes are independent.",
+        name:"set_surround_mix",description:"Atomically author or clear a persisted discrete 5.1 print graph. Typed stereo/native ingress, named submixes, post-fader sends, absolute-sample dB gain keys, per-speaker trims, compensated symmetric FIR and linked compressor/sidechain inserts, one optional linked limiter. Reject feedback and invalid track/bus references. Omit routes at export_surround_master to print it. Legacy stereo routes are independent.",
         mutates:true,
         schema:obj(vec![("graph",serde_json::from_str(include_str!("graph.schema.json")).expect("built-in surround graph schema"))],&["graph"]),
         run:set_mix

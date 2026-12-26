@@ -1,8 +1,9 @@
 //! Disk-backed intermediate. RAM for the summing/quantizing loop is constant;
 //! stereo render stems may still require the existing mixer's memory budget.
+use super::dynamics::Dynamics;
 use crate::audio::delivery_meter::{gain_candidates, Contract, Measurements, Meter, Mode, Report};
-use crate::audio::surround_graph::{Gain, Insert, Stage};
-use std::collections::VecDeque;
+use crate::audio::surround_graph::{Compressor, Gain, Insert, Stage};
+use std::collections::{BTreeMap, VecDeque};
 use std::{
     fs::{File, OpenOptions},
     io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
@@ -177,7 +178,42 @@ impl Bus {
         let old = std::mem::replace(self, next);
         old.release()
     }
-    pub fn process(&mut self, stage: &Stage, origin: u64, dir: &Path) -> Result<(), String> {
+    fn compress(&mut self, c: &Compressor, key: Option<&Bus>, dir: &Path) -> Result<(), String> {
+        if key.is_some_and(|k| k.frames != self.frames) {
+            return Err("compressor key clock differs from signal clock".into());
+        }
+        let mut dynamics = Dynamics::new(c, self.frames)?;
+        let mut input = self.reader()?;
+        let mut key_reader = match key {
+            Some(k) => k.reader()?,
+            None => self.reader()?,
+        };
+        let mut next = Self::new(dir, self.frames)?;
+        {
+            reserve(BLOCK * 24)?;
+            let mut out = BufWriter::with_capacity(BLOCK * 24, &mut next.f);
+            for i in 0..self.frames {
+                if i % BLOCK as u64 == 0 {
+                    crate::guard::check();
+                }
+                let gain = dynamics.next_gain(|| read_frame(&mut key_reader))?;
+                let x = read_frame(&mut input)?;
+                write_frame(&mut out, x.map(|v| (v as f64 * gain) as f32))?;
+            }
+            out.flush().map_err(|e| e.to_string())?;
+        }
+        drop(input);
+        drop(key_reader);
+        let old = std::mem::replace(self, next);
+        old.release()
+    }
+    pub fn process(
+        &mut self,
+        stage: &Stage,
+        origin: u64,
+        dir: &Path,
+        keys: &BTreeMap<String, Bus>,
+    ) -> Result<(), String> {
         if stage.mute {
             self.f
                 .set_len(0)
@@ -187,6 +223,17 @@ impl Bus {
         }
         for insert in &stage.inserts {
             match insert {
+                Insert::Compressor(c) => {
+                    let key = c
+                        .key_bus
+                        .as_ref()
+                        .map(|name| {
+                            keys.get(name)
+                                .ok_or_else(|| format!("compressor key bus '{name}' not processed"))
+                        })
+                        .transpose()?;
+                    self.compress(c, key, dir)?
+                }
                 Insert::Fir { coeffs, speaker } => {
                     self.fir(coeffs, speaker.map(|s| s as usize), dir)?
                 }
@@ -661,6 +708,7 @@ mod graph_bus_proof {
                     },
                     0,
                     &d,
+                    &BTreeMap::new(),
                 )
                 .unwrap();
             // other[4096, FL] is now -.5. above 1.5 -> 1.0 before FIR.
@@ -676,6 +724,7 @@ mod graph_bus_proof {
                     },
                     0,
                     &d,
+                    &BTreeMap::new(),
                 )
                 .unwrap();
             above.send(&mut master, &Gain::default(), 0).unwrap();
@@ -811,6 +860,89 @@ mod delivery_tests {
             .finish_delivery(&impossible, 1., 0..48000, None, Some(rule))
             .unwrap_err();
         assert!(e.contains("cannot meet both delivery limits"), "{e}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod sidechain_tests {
+    use super::*;
+    use crate::audio::surround_graph::Detector;
+    #[test]
+    fn real_disk_bus_linked_key_rms_reduction_and_crop_pcm_oracle() {
+        let dir =
+            std::env::temp_dir().join(format!("kimo-sidechain-oracle-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let n = 8800u64;
+        let key: Vec<[f32; 6]> = (0..n)
+            .map(|i| {
+                let mut x = [0.; 6];
+                if (1990..3190).contains(&i) || i == 5099 {
+                    x[2] = 0.5;
+                }
+                x[3] = 0.7;
+                x
+            })
+            .collect();
+        let mut key_bus = Bus::new(&dir, n).unwrap();
+        key_bus
+            .add(0, n, &IDENTITY, 6, |i| Ok(key[i as usize]))
+            .unwrap();
+        let mut keys = BTreeMap::new();
+        keys.insert("key".into(), key_bus);
+        let c = Compressor {
+            threshold_db: -20.,
+            ratio: 4.,
+            knee_db: 6.,
+            attack_ms: 3.,
+            release_ms: 30.,
+            lookahead_ms: 2.5,
+            detector: Detector::Rms,
+            rms_ms: 4.,
+            key_bus: Some("key".into()),
+            ..Default::default()
+        };
+        let want = super::super::dynamics::tests::oracle(&c, &key);
+        let input = [0.25, -0.125, 0.0625, 0.5, -0.25, 0.03125];
+        let render = |range: std::ops::Range<u64>, file: &Path| {
+            let mut b = Bus::new(&dir, n).unwrap();
+            b.add(0, n, &IDENTITY, 6, |_| Ok(input)).unwrap();
+            b.process(
+                &Stage {
+                    inserts: vec![Insert::Compressor(c.clone())],
+                    ..Default::default()
+                },
+                0,
+                &dir,
+                &keys,
+            )
+            .unwrap();
+            b.finish_range(file, 1., range, None).unwrap();
+        };
+        let full = dir.join("full.wav");
+        render(0..n, &full);
+        let bytes = std::fs::read(&full).unwrap();
+        let data = &bytes[68..];
+        for (i, frame) in data.chunks_exact(18).enumerate() {
+            for ch in 0..6 {
+                let b = &frame[3 * ch..3 * ch + 3];
+                let high = if b[2] & 128 == 0 { 0 } else { 255 };
+                let got = i32::from_le_bytes([b[0], b[1], b[2], high]) as f64 / 8388608.;
+                assert!(
+                    (got - input[ch] as f64 * want[i]).abs() < 1. / 8388608.,
+                    "{i} {ch} {got}"
+                );
+            }
+        }
+        let cut = dir.join("crop.wav");
+        render(2411..8003, &cut);
+        assert_eq!(
+            &std::fs::read(&cut).unwrap()[68..],
+            &data[2411 * 18..8003 * 18]
+        );
+        for (_, b) in keys {
+            b.release().unwrap();
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

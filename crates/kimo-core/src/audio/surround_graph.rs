@@ -94,6 +94,9 @@ fn validate_db(db: f64) -> Result<(), String> {
         Err("gain dB must be finite in -96..24".into())
     }
 }
+fn is_false(b: &bool) -> bool {
+    !*b
+}
 fn master() -> String {
     MASTER.into()
 }
@@ -114,6 +117,83 @@ pub enum Insert {
         #[serde(default)]
         speaker: Option<Speaker>,
     },
+    Compressor(Compressor),
+}
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Detector {
+    #[default]
+    Peak,
+    Rms,
+}
+/// A linked, feed-forward dB-domain compressor. The key can be the input
+/// of this insert, or a named processed submix. One gain scales all speakers.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Compressor {
+    pub threshold_db: f64,
+    pub ratio: f64,
+    pub knee_db: f64,
+    pub attack_ms: f64,
+    pub release_ms: f64,
+    pub lookahead_ms: f64,
+    pub makeup_db: f64,
+    pub detector: Detector,
+    pub rms_ms: f64,
+    pub detector_speakers: Vec<Speaker>,
+    pub key_bus: Option<String>,
+}
+impl Default for Compressor {
+    fn default() -> Self {
+        Self {
+            threshold_db: -18.,
+            ratio: 4.,
+            knee_db: 6.,
+            attack_ms: 10.,
+            release_ms: 100.,
+            lookahead_ms: 0.,
+            makeup_db: 0.,
+            detector: Detector::Peak,
+            rms_ms: 10.,
+            detector_speakers: vec![
+                Speaker::FL,
+                Speaker::FR,
+                Speaker::FC,
+                Speaker::SL,
+                Speaker::SR,
+            ],
+            key_bus: None,
+        }
+    }
+}
+impl Compressor {
+    pub fn validate(&self) -> Result<(), String> {
+        for (name, value, lo, hi) in [
+            ("threshold_db", self.threshold_db, -96., 0.),
+            ("ratio", self.ratio, 1., 40.),
+            ("knee_db", self.knee_db, 0., 24.),
+            ("attack_ms", self.attack_ms, 0., 2000.),
+            ("release_ms", self.release_ms, 0., 10000.),
+            ("lookahead_ms", self.lookahead_ms, 0., 100.),
+            ("makeup_db", self.makeup_db, -24., 24.),
+            ("rms_ms", self.rms_ms, 1., 1000.),
+        ] {
+            if !value.is_finite() || !(lo..=hi).contains(&value) {
+                return Err(format!("compressor {name} must be finite in {lo}..{hi}"));
+            }
+        }
+        let mut unique = BTreeSet::new();
+        if self.detector_speakers.is_empty()
+            || self.detector_speakers.len() > 6
+            || self
+                .detector_speakers
+                .iter()
+                .any(|s| !unique.insert(*s as usize))
+        {
+            return Err("compressor needs 1..6 unique detector_speakers".into());
+        }
+        Ok(())
+    }
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -124,6 +204,17 @@ pub struct Stage {
     pub inserts: Vec<Insert>,
 }
 impl Stage {
+    pub fn key_buses(&self) -> impl Iterator<Item = &str> {
+        self.inserts.iter().filter_map(|i| match i {
+            Insert::Compressor(c) => c.key_bus.as_deref(),
+            _ => None,
+        })
+    }
+    pub fn has_dynamics(&self) -> bool {
+        self.inserts
+            .iter()
+            .any(|i| matches!(i, Insert::Compressor(_)))
+    }
     pub fn validate(&self) -> Result<(), String> {
         self.gain.validate()?;
         for d in self.channel_gain_db {
@@ -134,6 +225,7 @@ impl Stage {
         }
         for insert in &self.inserts {
             match insert {
+                Insert::Compressor(c) => c.validate()?,
                 Insert::Fir { coeffs, .. } => {
                     if coeffs.is_empty()
                         || coeffs.len() > 129
@@ -169,6 +261,10 @@ pub struct Route {
 #[serde(deny_unknown_fields)]
 pub struct Submix {
     pub id: String,
+    /// Explicitly omit this post-fader bus from the audible output. Its
+    /// signal is still available as a named compressor key.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub detector_only: bool,
     #[serde(default = "master")]
     pub bus: String,
     #[serde(default)]
@@ -188,6 +284,20 @@ pub struct Graph {
     pub limiter_ceiling_db: Option<f64>,
 }
 impl Graph {
+    pub fn uses_dynamics(&self) -> bool {
+        self.master.has_dynamics()
+            || self.routes.iter().any(|r| r.stage.has_dynamics())
+            || self
+                .buses
+                .iter()
+                .any(|b| b.detector_only || b.stage.has_dynamics())
+    }
+    pub fn key_buses(&self) -> BTreeSet<&str> {
+        self.master
+            .key_buses()
+            .chain(self.buses.iter().flat_map(|b| b.stage.key_buses()))
+            .collect()
+    }
     pub fn routed_track(&self, id: &str) -> bool {
         self.routes.iter().any(|r| r.track_id == id)
     }
@@ -217,6 +327,23 @@ impl Graph {
                 return Err("invalid or duplicate surround submix ID".into());
             }
             b.stage.validate()?;
+            if b.detector_only && (b.bus != MASTER || !b.sends.is_empty()) {
+                return Err("detector-only bus cannot have audible destinations or sends".into());
+            }
+        }
+        let key_buses = self.key_buses();
+        for key in &key_buses {
+            if !nodes.contains_key(key) {
+                return Err(format!("unknown compressor key bus '{key}'"));
+            }
+        }
+        for b in &self.buses {
+            if b.detector_only && !key_buses.contains(b.id.as_str()) {
+                return Err(format!(
+                    "detector-only bus '{}' is not used by any compressor",
+                    b.id
+                ));
+            }
         }
         let outputs = |primary: &str, sends: &[Send]| -> Result<Vec<usize>, String> {
             if sends.len() > 8 {
@@ -254,6 +381,9 @@ impl Graph {
                 ));
             }
             r.stage.validate()?;
+            if r.stage.key_buses().next().is_some() {
+                return Err("external compressor key_bus is supported only on a submix or master; route into a named submix first".into());
+            }
             outputs(&r.bus, &r.sends)?;
             let n = if r.source == Input::Native5_1 { 6 } else { 2 };
             if let Some(m) = &r.map {
@@ -273,13 +403,21 @@ impl Graph {
             }
         }
         let mut indegree = vec![0usize; self.buses.len()];
-        let mut edges = Vec::new();
-        for b in &self.buses {
-            let e = outputs(&b.bus, &b.sends)?;
-            for &j in &e {
+        let mut edges = vec![BTreeSet::new(); self.buses.len()];
+        for (i, b) in self.buses.iter().enumerate() {
+            if !b.detector_only {
+                edges[i].extend(outputs(&b.bus, &b.sends)?);
+            }
+            for key in b.stage.key_buses() {
+                // Process the post-fader key before its consumer. A path
+                // back via audio/send or key edges would be feedback.
+                edges[nodes[key]].insert(i);
+            }
+        }
+        for edge in &edges {
+            for &j in edge {
                 indegree[j] += 1;
             }
-            edges.push(e);
         }
         let mut ready: BTreeSet<usize> = indegree
             .iter()
@@ -300,5 +438,74 @@ impl Graph {
             return Err("surround routing cycle/feedback is not allowed".into());
         }
         Ok(order)
+    }
+}
+
+#[cfg(test)]
+mod dynamics_graph_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn typed_sidechain_dependency_is_ordered_and_feedback_refused() {
+        let tracks: Vec<Track> =
+            serde_json::from_value(json!([{"id":"bed","clips":[]},{"id":"dialog","clips":[]}]))
+                .unwrap();
+        let g:Graph=serde_json::from_value(json!({
+            "routes":[{"track_id":"bed","source":"stereo_mix","bus":"compress"},
+                     {"track_id":"dialog","source":"stereo_mix","bus":"key"}],
+            "buses":[{"id":"compress","stage":{"inserts":[{"kind":"compressor","key_bus":"key","detector":"rms"}]}},
+                     {"id":"key","detector_only":true}]
+        })).unwrap();
+        assert!(g.uses_dynamics());
+        assert_eq!(g.validate(&tracks).unwrap(), vec![1, 0]);
+        let serialized = serde_json::to_value(&g).unwrap();
+        let reload: Graph = serde_json::from_value(serialized.clone()).unwrap();
+        assert_eq!(reload.validate(&tracks).unwrap(), vec![1, 0]);
+        assert_eq!(serde_json::to_value(reload).unwrap(), serialized);
+        let mut feedback = g.clone();
+        feedback.buses[0].bus = "key".into();
+        assert!(feedback.validate(&tracks).unwrap_err().contains("cycle"));
+        let mut feedback = g.clone();
+        feedback.buses[1]
+            .stage
+            .inserts
+            .push(Insert::Compressor(Compressor {
+                key_bus: Some("compress".into()),
+                ..Default::default()
+            }));
+        assert!(feedback.validate(&tracks).unwrap_err().contains("cycle"));
+        let mut invalid = g.clone();
+        invalid.buses[1].sends.push(Send {
+            bus: MASTER.into(),
+            gain: Gain::default(),
+        });
+        assert!(invalid
+            .validate(&tracks)
+            .unwrap_err()
+            .contains("detector-only"));
+        let mut invalid = g.clone();
+        invalid.routes[0].stage.inserts = g.buses[0].stage.inserts.clone();
+        assert!(invalid
+            .validate(&tracks)
+            .unwrap_err()
+            .contains("only on a submix"));
+        let mut invalid = g.clone();
+        invalid.buses[0].stage.inserts = vec![Insert::Compressor(Compressor {
+            key_bus: Some("missing".into()),
+            ..Default::default()
+        })];
+        assert!(invalid
+            .validate(&tracks)
+            .unwrap_err()
+            .contains("unknown compressor"));
+        let old: Graph = serde_json::from_value(json!({
+            "routes":[{"track_id":"bed","source":"stereo_mix","bus":"ordinary"}],
+            "buses":[{"id":"ordinary"}]
+        }))
+        .unwrap();
+        assert!(!old.uses_dynamics());
+        assert!(serde_json::to_value(&old).unwrap()["buses"][0]
+            .get("detector_only")
+            .is_none());
     }
 }

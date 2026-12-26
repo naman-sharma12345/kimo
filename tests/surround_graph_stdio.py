@@ -113,7 +113,80 @@ def proof(k,d):
         assert decode(f2)==linked_bytes[start*2000*18:end*2000*18]
     print("PASS persistent 5.1 graph; six signals, overs + cancellation before master, compensated FIR, automated send, exact crop/reload, rejected feedback/FIR/missing route; common linked limiter scalar oracle and range state")
 
+def dynamics_proof(k,d):
+    """Persisted external post-fader key. Independent nonlinear PCM oracle."""
+    c=k.call;c("new_project",width=64,height=64,fps=24)
+    bed=[BASE//4,-BASE//8,BASE//16,BASE//2,-BASE//4,BASE//32]
+    def key_sample(i):
+        return BASE//2 if (1990<=i<3190 or 4900<=i<6500 or i==N-1) else 0
+    def track(name,markers):
+        path=d/(name+".wav");source(path,6,markers)
+        aid=c("import_media",path=str(path))["asset_id"]
+        return c("add_audio_clip",asset_id=aid,start=0,duration=N/RATE)["track_id"]
+    bt=track("dynamics-bed",[(i,ch,v) for i in range(N) for ch,v in enumerate(bed)])
+    kt=track("detector",[(i,2,key_sample(i)) for i in range(N) if key_sample(i)]+
+                         [(i,3,BASE*3//4) for i in range(N)])
+    comp={"kind":"compressor","key_bus":"voice","threshold_db":-20,"ratio":4,"knee_db":6,
+          "attack_ms":3,"release_ms":30,"lookahead_ms":2.5,"detector":"rms","rms_ms":4,
+          "detector_speakers":["FC"]}
+    graph={"routes":[{"track_id":bt,"source":"native_5_1","bus":"bed"},
+                     {"track_id":kt,"source":"native_5_1","bus":"voice"}],
+           "buses":[{"id":"bed","stage":{"inserts":[comp]}},
+                    {"id":"voice","detector_only":True,"stage":{"gain":{"db":HALF}}}]}
+    c("set_surround_mix",graph=graph);snapshot=c("inspect_surround_mix")
+    assert snapshot["processing_order"]==["voice","bed"]
+    full=d/"dynamics-full.wav";c("export_surround_master",path=str(full))
+    got=decode(full);assert len(got)==N*18
+    # Recalculate every rectangular causal RMS window and brute-force future
+    # reduction maximum. Key post-fader=.5, LFE key not selected or audible.
+    kp=[(key_sample(i)/BASE*.5)**2 for i in range(N)]
+    desired=[]
+    for i in range(N):
+        p=sum(kp[max(0,i+1-192):i+1])/192
+        if p==0:desired.append(0.);continue
+        x=10*math.log10(p)+20
+        # independently calculate dB output characteristic then reduction
+        if x<=-3:output=x
+        elif x>=3:output=x/4
+        else:output=x+(1/4-1)*(x+3)**2/12
+        desired.append(x-output)
+    state=0.
+    for i in range(N):
+        want=max(desired[i:i+121])
+        a=math.exp(-1/(48*(3 if want>state else 30)))
+        state=a*state+(1-a)*want
+        gain=10**(-state/20)
+        for ch in range(6):
+            at=3*(i*6+ch);sample=int.from_bytes(got[at:at+3],"little",signed=True)
+            assert abs(sample-bed[ch]*gain)<=1.5,(i,ch,sample,bed[ch]*gain)
+    crop=d/"dynamics-crop.wav"
+    c("export_surround_master",path=str(crop),start_frame=2,end_frame=5)
+    assert decode(crop)==got[4000*18:10000*18]
+    project=d/"dynamics.kimo";c("save_project",path=str(project))
+    saved=json.loads(project.read_text());assert saved["kimo"]["schema_version"]==6
+    saved["kimo"]["schema_version"]=5;bad=d/"dynamics-downgrade.kimo";bad.write_text(json.dumps(saved))
+    refused(lambda:c("load_project",path=str(bad)),"schema_version")
+    assert c("inspect_surround_mix")==snapshot
+    c("new_project",width=64,height=64,fps=24);c("load_project",path=str(project))
+    assert c("inspect_surround_mix")==snapshot
+    reload=d/"dynamics-reload.wav";c("export_surround_master",path=str(reload));assert decode(reload)==got
+    badgraph=copy.deepcopy(graph);badgraph["buses"][0]["bus"]="voice"
+    refused(lambda:c("set_surround_mix",graph=badgraph),"cycle")
+    badgraph=copy.deepcopy(graph);badgraph["buses"][0]["stage"]["inserts"][0]["key_bus"]="missing"
+    refused(lambda:c("set_surround_mix",graph=badgraph),"unknown compressor")
+    badgraph=copy.deepcopy(graph);badgraph["buses"][0]["stage"]["inserts"][0]["ratio"]=0
+    refused(lambda:c("set_surround_mix",graph=badgraph),"ratio")
+    assert c("inspect_surround_mix")==snapshot and full.read_bytes()[68:]==got
+    # Mute the key, not the compressed bed: six dry channels (no key leakage).
+    dry=copy.deepcopy(graph);dry["buses"][1]["stage"]["mute"]=True
+    c("set_surround_mix",graph=dry);dry_file=d/"dynamics-muted-key.wav"
+    c("export_surround_master",path=str(dry_file))
+    dry_frame=b"".join(v.to_bytes(3,"little",signed=True) for v in bed)
+    assert decode(dry_file)==dry_frame*N
+    print("PASS sidechain graph order, held RMS/soft knee/attack/release/compensated lookahead against scalar oracle; PCM24 six-channel balance, muted key, crop/reload and invalid dependency refusal")
+
 if __name__=="__main__":
     root=Path(__file__).resolve().parents[1]
     exe=Path(os.environ.get("KIMO_BIN",str(root/"target"/"release"/"kimo-mcp"))).resolve()
-    with tempfile.TemporaryDirectory(prefix="kimo-surround-graph-") as t,Kimo(str(exe),timeout=120) as k:proof(k,Path(t))
+    with tempfile.TemporaryDirectory(prefix="kimo-surround-graph-") as t,Kimo(str(exe),timeout=120) as k:
+        proof(k,Path(t));dynamics_proof(k,Path(t))
