@@ -44,6 +44,7 @@ fn copy_file(src: &Path, dst: &Path, link: bool) -> Result<(), String> {
 }
 
 fn collect(ss: &mut Session, a: &Value) -> Result<Value, String> {
+    if crate::sequence::revisions::has_external_paths(&ss.project){return Err("collecting historical sequence revisions with external title/effect files requires a revision-aware dependency transfer".into())}
     if !ss.project.editorial.pinned_sequence_inputs.is_empty(){return Err("collecting projects with content-pinned sequence inputs requires a canonical dependency transfer; retain the verified original fonts/LUTs".into())}
     let dest = PathBuf::from(str_arg(a, "dest_dir")?); let mode = a.get("copy").and_then(|v| v.as_str()).unwrap_or("copy");
     if !matches!(mode, "copy" | "link") { return Err(format!("invalid_argument: copy must be copy|link, got '{mode}'")); }
@@ -137,6 +138,7 @@ fn collect(ss: &mut Session, a: &Value) -> Result<Value, String> {
 fn walk(dir: &Path, recursive: bool, depth: usize, out: &mut Vec<PathBuf>) { if depth > 12 { return; } if let Ok(rd) = std::fs::read_dir(dir) { let mut es: Vec<_> = rd.flatten().collect(); es.sort_by_key(|e| e.file_name()); for e in es { let p = e.path(); if p.is_dir() { if recursive && !e.file_type().map(|t| t.is_symlink()).unwrap_or(false) { walk(&p, true, depth + 1, out); } } else if p.is_file() { out.push(p); } } } }
 
 fn relink(ss: &mut Session, a: &Value) -> Result<Value, String> {
+    if flag(a,"apply",false)&&crate::sequence::revisions::has_external_paths(&ss.project){return Err("legacy relink cannot safely rewrite historical sequence title/effect files".into())}
     if flag(a,"apply",false)&&!ss.project.editorial.pinned_sequence_inputs.is_empty(){return Err("legacy relink cannot rewrite a content-pinned sequence; retain its verified originals".into())}
     let dirs: Vec<String> = a.get("search_dirs").and_then(|v| v.as_array()).ok_or_else(|| crate::errors::arg_err(a, "search_dirs", "array of directories"))?.iter().filter_map(|v| v.as_str().map(String::from)).collect();
     if dirs.is_empty() { return Err("invalid_argument: search_dirs needs at least one directory".into()); }

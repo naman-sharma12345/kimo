@@ -13,6 +13,10 @@ pub struct Editorial {
     /// the historical path-resolved behavior; schema 9 readers enforce bytes.
     #[serde(default,skip_serializing_if="BTreeMap::is_empty")]
     pub pinned_sequence_inputs:crate::sequence::pins::Registry,
+    /// Named immutable source DAG snapshots, independent of transient undo.
+    #[serde(default,skip_serializing_if="BTreeMap::is_empty")]
+    pub sequence_versions:crate::sequence::revisions::Registry,
+    #[serde(skip)]pub(crate) sequence_versions_proof:std::sync::OnceLock<std::sync::Arc<std::sync::RwLock<crate::sequence::revisions::Proof>>>,
     #[serde(skip)] pub(crate) sequence_proof: std::sync::OnceLock<std::sync::Arc<std::sync::RwLock<crate::sequence::Proof>>>,
     /// Original track and next untouched layer for each grouped run. Optional
     /// project data, not a graphic property; old groups fall back to their
