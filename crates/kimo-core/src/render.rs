@@ -1405,9 +1405,20 @@ pub fn render_frame_opts(p_in: &Project, t: f64, cache: &Cache, transparent: boo
             crate::comp3d::flush(&mut out, &mut g3, p, t); let tpa = std::time::Instant::now(); let mut adj = Frame { w, h, d: out.d.clone() };
             if transparent && p.v10() { unpremultiply(&mut adj); }
             let fl = resolve_flares(p, &c.effects, t, lt, cache)?;
-            for e in fl.as_deref().unwrap_or(&c.effects) { let tq = std::time::Instant::now(); if e.kind=="vfx_graph" && crate::layerfx::driven(e) {
-                crate::vfx_graph::apply_timeline(e,&mut adj,lt,seed,|id|render_clip_alone(p,id,t,cache))?;
-            } else {effects::apply(&e.kind, &e.params, &e.strings, &mut adj, lt, seed)?;} if std::env::var("KIMO_PROF").is_ok() { eprintln!("ADJ {} {:.3}", e.kind, tq.elapsed().as_secs_f64()); } }
+            let resolved;
+            let target = match fl { Some(effects) => { resolved = Clip { effects, ..(**c).clone() }; &resolved }, None => &**c };
+            crate::ec_bridge::with_host(p, target, t, cache, || -> Result<(), String> {
+                for e in &target.effects {
+                    let tq = std::time::Instant::now();
+                    if e.kind == "vfx_graph" && crate::layerfx::driven(e) {
+                        crate::vfx_graph::apply_timeline(e, &mut adj, lt, seed, |id| render_clip_alone(p, id, t, cache))?;
+                    } else {
+                        effects::apply(&e.kind, &e.params, &e.strings, &mut adj, lt, seed)?;
+                    }
+                    if std::env::var("KIMO_PROF").is_ok() { eprintln!("ADJ {} {:.3}", e.kind, tq.elapsed().as_secs_f64()); }
+                }
+                Ok(())
+            })?;
             if let Some(g)=&c.grade_graph{g.apply(&mut adj,lt,seed,p.fps)?;}
             p.grade_scopes.apply_clip(p,&c.id,&mut adj,lt,seed)?;
             if transparent && p.v10() {
@@ -2243,7 +2254,8 @@ pub fn render_clip_alone_as(p: &Project, c: &Clip, t: f64, cache: &Cache) -> Opt
     while let Some(layer) = pending.pop() {
         for e in &layer.effects {
             let hold = crate::layerfx::source_key(&e.kind).and_then(|key|e.strings.get(key));
-            for id in crate::layerfx::named_inputs(e).chain(hold.map(String::as_str)) {
+            let ec = crate::ec_bridge::bound_inputs(e).map(|(_, id)| id);
+            for id in crate::layerfx::named_inputs(e).chain(hold.map(String::as_str)).chain(ec) {
                 if id.is_empty() || !seen.insert(id.to_owned()) { continue; }
                 let Some(original)=p.find_clip(id) else { continue; };
                 pending.push(original);
@@ -2256,7 +2268,10 @@ pub fn render_clip_alone_as(p: &Project, c: &Clip, t: f64, cache: &Cache) -> Opt
     let mut graded=srcs.clone();
     graded.push(std::sync::Arc::new(c.clone()));
     let sub = Project { track_mix: Default::default(), links: vec![], proxies: p.proxies.clone(), grade_scopes: p.grade_scopes.subset(&[crate::model::Track{id:"matte".into(),clips:graded,locked:false,muted:false,solo:false,name:String::new()}]), lights: p.lights.clone(), materials: p.materials.clone(), editorial: p.editorial.clone(), ocio_view_delivery: None, display_finish: None, occluders: p.occluders.clone(), color_pipeline: p.color_pipeline.clone(), linear_blend: p.linear_blend, render_quality: p.render_quality, auto_motion_blur: p.auto_motion_blur, x264_preset: p.x264_preset.clone(), color_tag_sanity: p.color_tag_sanity, frame_blend_conform: p.frame_blend_conform, adaptive_denoise: p.adaptive_denoise, hdr_tonemap: p.hdr_tonemap, hooks: Default::default(), expr_scripts: Default::default(), tracks: std::iter::once(crate::model::Track { id: "matte".into(), clips: vec![std::sync::Arc::new(c)], locked: false, muted: false, solo: false, name: String::new() }).chain((!srcs.is_empty()).then(|| crate::model::Track { id: ALONE_SRC_TRACK.into(), clips: srcs, locked: false, muted: false, solo: false, name: String::new() })).collect(), assets: p.assets.clone(), bins: p.bins.clone(), subclips: p.subclips.clone(), camera: p.camera.clone(), comp3d: p.comp3d.clone(), markers: vec![], name: String::new(), width: p.width, height: p.height, fps: p.fps, next_id: 0, deps: None, templates: vec![], base_dir: p.base_dir.clone(), master_speech_level: 0.0, master_speech_level_scope_end: 0.0 };
-    MATTE_DEPTH.with(|d| d.set(d.get() + 1)); let r = render_frame_opts(&sub, t, cache, true).ok(); MATTE_DEPTH.with(|d| d.set(d.get() - 1)); r
+    struct RestoreDepth;
+    impl Drop for RestoreDepth { fn drop(&mut self) { MATTE_DEPTH.with(|d| d.set(d.get() - 1)); } }
+    MATTE_DEPTH.with(|d| d.set(d.get() + 1)); let _guard = RestoreDepth;
+    render_frame_opts(&sub, t, cache, true).ok()
 }
 
 /// lens_flare mode 1: the source position (strings.source_clip / source_light, else x/y) and the occluder visibility (strings.occluder, rendered alone
@@ -2306,6 +2321,73 @@ fn apply_effects_masked(p: &Project, c: &Clip, f: &mut Frame, lt: f64, seed: u64
         p.grade_scopes.apply_clip(p,&c.id,f,lt,seed)?;
         Ok(())
     })
+}
+// thread-local-ok: active same-thread call path only; the RAII scope is unwound on every exit.
+thread_local! { static EC_LAYER_PATH: std::cell::RefCell<Vec<(String, crate::ec_bridge::LayerStage, u64)>> = const { std::cell::RefCell::new(Vec::new()) }; }
+
+/// EC layer inputs are in *layer space*. Rendering a clip on a clear timeline here would
+/// incorrectly bake in placement, opacity, track mattes and (in v10) return premultiplied
+/// RGB to a caller that premultiplies it again. All three stages return straight float.
+pub(crate) fn render_ec_layer_sample(p: &Project, c: &Clip, t: f64, stage: crate::ec_bridge::LayerStage, cache: &Cache) -> Result<Frame, String> {
+    use crate::ec_bridge::LayerStage;
+    crate::guard::check();
+    if !t.is_finite() { return Err("non-finite layer sample time".into()); }
+    if t < c.start || t >= c.start + c.duration {
+        return Ok(Frame::new(p.width as usize, p.height as usize));
+    }
+    if matches!(c.source, Source::Adjustment) {
+        return Err("adjustment layers do not have independent layer pixels; precompose the backdrop first".into());
+    }
+    let key = (c.id.clone(), stage, t.to_bits());
+    EC_LAYER_PATH.with(|path| {
+        let mut path = path.borrow_mut();
+        if path.len() >= 8 || path.contains(&key) { return Err("recursive layer dependency or layer read depth exceeds 8"); }
+        path.push(key); Ok(())
+    })?;
+    struct Scope(Option<std::rc::Rc<Frame>>, Option<std::rc::Rc<crate::lighting::Scene>>);
+    impl Drop for Scope {
+        fn drop(&mut self) {
+            EC_LAYER_PATH.with(|p| { p.borrow_mut().pop(); });
+            BACKDROP.with(|b| *b.borrow_mut() = self.0.take());
+            crate::lighting::set_scene(self.1.take());
+        }
+    }
+    let _scope = Scope(BACKDROP.with(|b| b.borrow_mut().take()), crate::lighting::scene());
+    crate::lighting::set_scene(None);
+    let mut lt = t - c.start;
+    if c.posterize_fps > 0.0 { lt = ((lt * c.posterize_fps + 1e-6).floor() / c.posterize_fps).max(0.0); }
+    let mut f = render_effect_prefix(p, c, lt, 0, cache)?;
+    if stage == LayerStage::EffectsMasks {
+        if c.effects.iter().any(|e| crate::effects2::needs_backdrop(&e.kind) || crate::effects2::is_post(&e.kind)) {
+            return Err("this layer stack needs the composition backdrop; precompose it before binding Effects & Masks".into());
+        }
+        if c.effects.iter().any(|e| e.kind == "relight") {
+            crate::lighting::set_scene(Some(std::rc::Rc::new(crate::lighting::build_scene(&p.lights, &p.materials, t))));
+        }
+        let resolved;
+        let target = match resolve_flares(p, &c.effects, t, lt, cache)? {
+            Some(effects) => { resolved = Clip { effects, ..c.clone() }; &resolved }
+            None => c
+        };
+        apply_effects_masked(p, target, &mut f, lt, (t * p.fps).round() as u64, t, cache)?;
+    }
+    if stage != LayerStage::Source {
+        if let Some(m) = &c.mask {
+            apply_mask(&mut f, m, lt);
+            if !m.layers.is_empty() {
+                let missing = std::cell::RefCell::new(None);
+                let refs = |id: &str| {
+                    let px = render_clip_alone(p, id, t, cache);
+                    if px.is_none() { *missing.borrow_mut() = Some(format!("cannot render mask reference '{id}'")); }
+                    px
+                };
+                crate::masks::apply_stack(&mut f, &m.layers, lt, &crate::masks::Ctx { refs: &refs, fps: p.fps });
+                if let Some(err) = missing.into_inner() { return Err(err); }
+            }
+        }
+    }
+    if !f.d.iter().all(|v| v.is_finite()) { return Err("sample contains non-finite pixels (source, color transform or effect failed)".into()); }
+    Ok(f)
 }
 /// Sample the same prefix of the real layer effect stack at another layer time. Per-effect
 /// masks and driven inputs are respected; clip-level masks and grading follow the stack at

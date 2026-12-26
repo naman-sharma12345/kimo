@@ -50,10 +50,53 @@ or echo over changing compressed footage can require unprepared source
 frames; no exact media-window parity is claimed. A subsequent milestone
 must plan/retrieve those source frames under the memory budget, diagnose
 unavailable frames explicitly and compare seek/render/export results.
-Other host services (auxiliary EXR/depth/ID channels, source vs mask vs
-effects layer selectors, host audio, actual composition cameras/shutter,
+Other host services (auxiliary EXR/depth/ID channels,
+host audio, actual composition cameras/shutter,
 general color-domain wrappers) remain separate projects; explicit bridged-effect wrappers now fail rather than silently being ignored. A bridged effect
 name in the catalog is not evidence that these inputs work.
 
 The vendoring script replaces `crates/kimo-ec/src`; retain and reapply Kimo's
 local engine fixes and tests when updating EffectCraft.
+
+### Layer parameter stages
+
+For a vendored effect with a layer parameter, set its string to the ID of a
+clip in the **same composition**. Its numeric `<param>_stage` chooses the
+checkout stage. For example:
+
+```json
+{"clip_id":"clip9","kind":"blend","strings":{"blend_with_layer":"clip3"},
+ "params":{"blend_with_layer_stage":1}}
+```
+
+- **-1, or absent**: the effect's own default stage. For example, Blend asks
+  for Effects & Masks; Time Difference normally asks for Source.
+- **0 Source**: decoded or generated source, after input color management,
+  before clip effects, grade graph, clip grade scopes, and masks.
+- **1 Masks**: the same source plus the clip mask and active mask layers.
+- **2 Effects & Masks**: the timeline effect stack (including per-effect
+  masks and driven inputs), clip grade graph and clip grade scopes, then the
+  clip masks in Kimo's normal order. Timeline grades are not applied here.
+
+These are three *layer-space* inputs, not three variants of drawing a
+clip on an otherwise empty timeline. None includes placement, track mattes,
+transition, layer opacity, or the composition backdrop. Signed scene-linear
+RGB with fractional alpha is premultiplied once on the Kimo → EffectCraft
+boundary. Geometry-generating shape operators are part of the native source.
+Sample times use the target clip's own local clock; outside its active span
+the layer is transparent. The stage applies to both current and offset-time
+requests, including effects that have separate sampling paths for each.
+Numeric selectors round to the nearest stage; use hold keys for switches.
+
+Own Source and Masks reads are allowed; own Effects & Masks, recursive
+layer wiring, missing named targets, standalone adjustment-layer sources,
+and stacks that need the composition backdrop are errors. Precompose when
+a dependency actually needs the backdrop. Adjustment-layer effects can use
+ordinary named source layers, but cannot retime the backdrop. Unbound
+parameters retain the effect's documented fallback. Layer-space buffers are
+currently fitted to Kimo's canvas, not cropped to native footage bounds.
+Audio and EXR/3D auxiliary channels are not supplied by this adapter.
+
+Run `cargo test --locked -p kimo-core --test ec_layer_stages` for render-path
+checks, including signed HDR, 50% coverage, transforms excluded from the map,
+an offset-time animated map, recursive/absent targets and deleting a binding.

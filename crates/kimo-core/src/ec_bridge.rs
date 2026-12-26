@@ -8,8 +8,8 @@
 //! - checkboxes are 0/1, popups are the 0-based option index (options listed in the description);
 //! - points are `<name>_x`, `<name>_y` as fractions of the layer (0.5, 0.5 = centre); 3D points add `<name>_z` in px;
 //! - colours are `<name>_r`, `_g`, `_b` (0..1) and `_a` where the colour has alpha.
-//! Layer parameters (another layer as a map or texture) use the layer itself; masks, paths, text and file parameters
-//! keep their defaults.
+//! Layer parameters bind another clip by id. Their numeric `<parameter>_stage` selector chooses
+//! pre-transform source, masks, or effects and masks. Unbound inputs keep the vendor default.
 use crate::effects::{Frame, Params};
 use kimo_ec::{ParamUi, Value};
 use std::collections::{BTreeSet, HashMap};
@@ -21,6 +21,12 @@ type Entry = (&'static str, &'static str, &'static [C]);
 /// How one kimo param feeds one EffectCraft parameter.
 #[derive(Clone)]
 enum Map { Num, Bool, Enum, PointX, PointY, PointZ, Col(usize) }
+/// Stage on a layer wire, not a screen-space composite of the clip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LayerStage { Source, Masks, EffectsMasks }
+
+struct LayerBinding { clip: String, stage: Option<LayerStage> }
+
 struct Bridged { spec: &'static kimo_ec::EffectSpec, params: Vec<(String, &'static str, Map)>, layers: Vec<(String, &'static str)> }
 
 fn leak(s: String) -> &'static str { Box::leak(s.into_boxed_str()) }
@@ -62,7 +68,12 @@ fn table(existing: &BTreeSet<String>) -> &'static (Vec<Entry>, HashMap<&'static 
             }
             // kimo param names must be unique per effect
             let mut seen = BTreeSet::new(); let keep: Vec<bool> = ps.iter().map(|c| seen.insert(c.0)).collect();
-            let ps: Vec<C> = ps.into_iter().zip(&keep).filter(|(_, k)| **k).map(|(c, _)| c).collect(); let mp = mp.into_iter().zip(&keep).filter(|(_, k)| **k).map(|(m, _)| m).collect();
+            let mut ps: Vec<C> = ps.into_iter().zip(&keep).filter(|(_, k)| **k).map(|(c, _)| c).collect(); let mp = mp.into_iter().zip(&keep).filter(|(_, k)| **k).map(|(m, _)| m).collect();
+            // Host-owned selectors do not map to ordinary effect parameters. Keeping an
+            // "effect default" preserves each vendor routine's own source preference.
+            for (name, _) in &lys {
+                ps.push((leak(format!("{name}_stage")), -1.0, "Layer stage: -1 effect default, 0 Source, 1 Masks, 2 Effects & Masks (before placement/opacity)"));
+            }
             let desc = leak(format!("{} (After Effects {}, from EffectCraft){}", spec.name, spec.category, if layered { format!(". Layer inputs: strings {} = a clip id (default: this layer)", lys.iter().map(|l| l.0.as_str()).collect::<Vec<_>>().join(", ")) } else { String::new() }));
             cat.push((kind, desc, &*Box::leak(ps.into_boxed_slice())));
             map.insert(kind, Bridged { spec, params: mp, layers: lys });
@@ -73,6 +84,15 @@ fn table(existing: &BTreeSet<String>) -> &'static (Vec<Entry>, HashMap<&'static 
 
 /// The `strings` keys bridged effect `kind` reads: its layer inputs (clip ids).
 pub fn string_keys(kind: &str) -> Vec<String> { let _ = crate::color::catalog3(); table(&BTreeSet::new()).1.get(kind).map(|b| b.layers.iter().map(|l| l.0.clone()).collect()).unwrap_or_default() }
+
+/// Named layer dependencies of a built-in EC effect. Other string parameters (LUT paths,
+/// source labels, etc.) are never treated as clip IDs, even if their values look like one.
+pub(crate) fn bound_inputs(e: &crate::model::Effect) -> impl Iterator<Item=(&str, &str)> {
+    let _ = crate::color::catalog3();
+    table(&BTreeSet::new()).1.get(e.kind.as_str()).into_iter()
+        .flat_map(|b| &b.layers)
+        .filter_map(|(key, _)| e.strings.get(key).filter(|id| !id.is_empty()).map(|id| (key.as_str(), id.as_str())))
+}
 
 /// Catalogue entries for the bridged effects not already named in `existing`.
 pub fn catalog(existing: &BTreeSet<String>) -> Vec<Entry> { table(existing).0.clone() }
@@ -104,7 +124,7 @@ fn effect_index(c: &crate::model::Clip, kind: &str, params: &Params) -> Option<u
 
 /// EffectCraft's host services on kimo's renderer. Only the rendering thread may use it (the renderer's caches are not
 /// shared across threads): calls from an effect's worker threads get None, as with no host.
-struct KHost { ctx: HostCtx, layers: Vec<String>, before: Option<usize>, scale: f64, bridge: &'static Bridged, layer_size: [f64;2], failure: std::sync::Mutex<Option<String>> }
+struct KHost { ctx: HostCtx, layers: Vec<LayerBinding>, before: Option<usize>, scale: f64, bridge: &'static Bridged, layer_size: [f64;2], failure: std::sync::Mutex<Option<String>> }
 // SAFETY: every method checks it runs on the thread that created the context, inside the renderer's scope (HostGuard).
 unsafe impl Sync for KHost {}
 impl KHost {
@@ -119,15 +139,41 @@ impl KHost {
         // a transparent missing sample.
         if let Ok(mut e) = self.failure.lock() { if e.is_none() { *e = Some(message); } }
     }
+    fn layer_sample(&self, id: u64, t: f64, default: LayerStage) -> Option<kimo_ec::LayerPixels> {
+        let Some((p, owner, cache)) = self.here() else {
+            self.fail("cross-thread layer checkout is unavailable".into());
+            return None;
+        };
+        let binding = self.layers.get(usize::try_from(id).ok()?)?;
+        let stage = binding.stage.unwrap_or(default);
+        let run = || -> Result<_, String> {
+            if !t.is_finite() { return Err("sample time is not finite".into()); }
+            if self.ctx.depth >= 8 { return Err("nested layer sampling exceeds the depth limit of 8 (possible layer-reference cycle)".into()); }
+            let c = p.find_clip(&binding.clip).ok_or("named layer is not in this composition")?;
+            if stage == LayerStage::EffectsMasks && c.id == owner.id {
+                return Err("Effects & Masks cannot read its own running effect stack; choose Source or Masks".into());
+            }
+            crate::guard::check();
+            let frame = crate::render::render_ec_layer_sample(p, c, t, stage, cache)?;
+            Ok(self.pixels(&frame))
+        };
+        match run() {
+            Ok(px) => Some(px),
+            Err(e) => { self.fail(format!("layer '{}' ({stage:?}) at {t}s: {e}", binding.clip)); None }
+        }
+    }
     fn buf(&self, f: &Frame) -> kimo_ec::Buf { kimo_ec::Buf { img: to_img(f), offset: [0.0, 0.0], scale: self.scale } }
     fn pixels(&self, f: &Frame) -> kimo_ec::LayerPixels { kimo_ec::LayerPixels { buf: self.buf(f), size: [f.w as f64 / self.scale, f.h as f64 / self.scale] } }
 }
 impl kimo_ec::EffectHost for KHost {
-    fn layer(&self, id: u64, _with_effects: bool) -> Option<kimo_ec::LayerPixels> {
-        let (p, _, cache) = self.here()?; let cid = self.layers.get(id as usize)?; crate::render::render_clip_alone(p, cid, self.ctx.t, cache).map(|f| self.pixels(&f))
+    fn layer(&self, id: u64, with_effects: bool) -> Option<kimo_ec::LayerPixels> {
+        self.layer_at(id, self.ctx.t, with_effects)
     }
-    fn layer_at(&self, id: u64, comp_time: f64, _with_effects: bool) -> Option<kimo_ec::LayerPixels> {
-        let (p, _, cache) = self.here()?; let cid = self.layers.get(id as usize)?; crate::render::render_clip_alone(p, cid, comp_time, cache).map(|f| self.pixels(&f))
+    fn layer_at(&self, id: u64, comp_time: f64, with_effects: bool) -> Option<kimo_ec::LayerPixels> {
+        self.layer_sample(id, comp_time, if with_effects { LayerStage::EffectsMasks } else { LayerStage::Source })
+    }
+    fn layer_masks(&self, id: u64) -> Option<kimo_ec::LayerPixels> {
+        self.layer_sample(id, self.ctx.t, LayerStage::Masks)
     }
     fn audio(&self, _id: u64, _start: f64, _frames: usize, _rate: u32) -> Option<Vec<f32>> { None }
     fn params_at(&self, layer_time: f64) -> Option<kimo_ec::Params> {
@@ -135,7 +181,10 @@ impl kimo_ec::EffectHost for KHost {
         let e = c.effects.get(self.before?)?;
         if !layer_time.is_finite() { return None; }
         crate::guard::check();
-        Some(evaluate_params(self.bridge, &e.params, &e.strings, self.layer_size, layer_time).0)
+        match evaluate_params(self.bridge, &e.params, &e.strings, self.layer_size, layer_time) {
+            Ok((params, _)) => Some(params),
+            Err(e) => { self.fail(e); None }
+        }
     }
     fn param_at(&self, effect_index: usize, id: &str, layer_time: f64) -> Option<Value> {
         let (_, c, _) = self.here()?;
@@ -185,6 +234,10 @@ impl kimo_ec::EffectHost for KHost {
             self.fail("temporal host sampling requires an actual timeline effect instance".into());
             return None;
         };
+        if matches!(c.source, crate::model::Source::Adjustment) {
+            self.fail("temporal self sampling an adjustment-layer backdrop is not supported".into());
+            return None;
+        }
         let n = effects.min(before);
         match crate::render::render_effect_prefix(p, c, layer_time, n, cache) {
             Ok(f) => Some(self.buf(&f)),
@@ -192,7 +245,7 @@ impl kimo_ec::EffectHost for KHost {
         }
     }
 }
-fn to_img(f: &Frame) -> kimo_ec::Image { kimo_ec::Image { width: f.w as u32, height: f.h as u32, data: f.d.chunks_exact(4).map(|c| { let a = c[3].clamp(0.0, 1.0); [c[0] * a, c[1] * a, c[2] * a, a] }).collect() } }
+fn to_img(f: &Frame) -> kimo_ec::Image { crate::guard::reserve(f.d.len().saturating_mul(4)); kimo_ec::Image { width: f.w as u32, height: f.h as u32, data: f.d.chunks_exact(4).map(|c| { let a = c[3].clamp(0.0, 1.0); [c[0] * a, c[1] * a, c[2] * a, a] }).collect() } }
 
 /// EffectCraft has built-in profile IDs for these standard gamuts. The Kimo camera
 /// capture gamuts (ARRI WG3, Sony SGamut3/Cine) have no corresponding built-in EC profile.
@@ -214,7 +267,7 @@ fn mapped_value(m: &Map, v: Value, x: f64, layer: [f64;2]) -> Value {
     }
 }
 
-fn evaluate_params(b: &Bridged, params: &Params, strings: &std::collections::BTreeMap<String,String>, layer: [f64;2], t: f64) -> (kimo_ec::Params, Vec<String>) {
+fn evaluate_params(b: &Bridged, params: &Params, strings: &std::collections::BTreeMap<String,String>, layer: [f64;2], t: f64) -> Result<(kimo_ec::Params, Vec<LayerBinding>), String> {
     let mut vals: HashMap<String, Value> = b.spec.params.iter().map(|p| (p.id.to_string(), kimo_ec::default_value(p, layer))).collect();
     for (name, id, m) in &b.params {
         let Some(prop) = params.get(name) else { continue }; let x = prop.at(t);
@@ -222,9 +275,19 @@ fn evaluate_params(b: &Bridged, params: &Params, strings: &std::collections::BTr
         *v = mapped_value(m, v.clone(), x, layer);
     }
     // layer inputs: a clip id per layer parameter (index into the host's list); none = the effect's own fallback (this layer)
-    let mut host_layers: Vec<String> = vec![];
-    for (name, id) in &b.layers { if let Some(cid) = strings.get(name).filter(|s| !s.is_empty()) { vals.insert(id.to_string(), Value::Layer(Some(host_layers.len() as u64))); host_layers.push(cid.clone()); } }
-    (kimo_ec::Params { values: vals }, host_layers)
+    let mut host_layers = Vec::new();
+    for (name, id) in &b.layers {
+        let Some(cid) = strings.get(name).filter(|s| !s.is_empty()) else { continue; };
+        let selector = format!("{name}_stage");
+        let v = params.get(&selector).map_or(-1.0, |p| p.at(t));
+        if !(-1.0..=2.0).contains(&v) {
+            return Err(format!("{selector} must be -1 (effect default), 0 (Source), 1 (Masks), or 2 (Effects & Masks); got {v}"));
+        }
+        let stage = match v.round() as i8 { 0 => Some(LayerStage::Source), 1 => Some(LayerStage::Masks), 2 => Some(LayerStage::EffectsMasks), _ => None };
+        vals.insert((*id).to_string(), Value::Layer(Some(host_layers.len() as u64)));
+        host_layers.push(LayerBinding { clip: cid.clone(), stage });
+    }
+    Ok((kimo_ec::Params { values: vals }, host_layers))
 }
 
 /// Run `kind` when it is a bridged effect.
@@ -239,8 +302,13 @@ pub fn apply(kind: &str, params: &Params, strings: &std::collections::BTreeMap<S
     let (w, h) = (f.w, f.h); if w == 0 || h == 0 { return Some(Ok(())); }
     let s = crate::quality::px(1.0) as f64; let s = if s > 0.0 && s.is_finite() { s } else { 1.0 };
     let layer = [w as f64 / s, h as f64 / s];
-    let (prm, host_layers) = evaluate_params(b, params, strings, layer, t);
+    let (prm, host_layers) = match evaluate_params(b, params, strings, layer, t) {
+        Ok(v) => v, Err(e) => return Some(Err(format!("effect {kind}: {e}")))
+    };
     let ctx_now = HOST.with(|h| h.get()).filter(|h| h.thread == std::thread::current().id());
+    if ctx_now.is_none() && !host_layers.is_empty() {
+        return Some(Err(format!("effect {kind}: bound layer input requires a timeline host")));
+    }
     let host = ctx_now.map(|ctx| { let c = unsafe { &*ctx.c }; let before = effect_index(c, kind, params); KHost { ctx, layers: host_layers, before, scale: s, bridge: b, layer_size: layer, failure: std::sync::Mutex::new(None) } });
     let fps = ctx_now.map(|ctx| unsafe { (*ctx.p).fps }).unwrap_or(0.0); let effect_index = host.as_ref().and_then(|h| h.before).unwrap_or(0);
     // Actual working domain is a render scope, not the source/clip's declared encoding.
