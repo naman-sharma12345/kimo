@@ -428,8 +428,10 @@ fn conflict_report_refuses_same_property_new_overlap_order_media_and_link_topolo
         let wav = d.0.join(format!("{name}.wav"));
         let mut waveform = vec![0.; 192000];
         if name == "new" {
-            waveform[2000] = 0.25;
-            waveform[2001] = -0.125;
+            for sample in waveform.chunks_exact_mut(2) {
+                sample[0] = 0.25;
+                sample[1] = -0.125;
+            }
         }
         kimo_core::audio::write_wav(wav.to_str().unwrap(), &waveform).unwrap();
         assets.push(id(
@@ -464,6 +466,61 @@ fn conflict_report_refuses_same_property_new_overlap_order_media_and_link_topolo
         "apply_sequence_revision_merge",
         apply_args(req, &p),
         "media replacement conflicts",
+    );
+
+    // Each split edit is individually legal and preserves a continuous
+    // non-overlapping PCM cut. Combining the complementary displaced edges
+    // independently would erase the middle clip's sound and double-mix the
+    // first/third clip over [1.4,1.6), although picture intervals never overlap.
+    let (aud, atr) = blank(&mut s, "Split sound conflict");
+    let added = edit(
+        &mut s,
+        &aud,
+        json!([
+            {"tool":"add_clip","args":{"track_id":atr,"source_type":"media","asset_id":assets[1],"start":0,"duration":1,"in_point":0}},
+            {"tool":"add_clip","args":{"track_id":atr,"source_type":"media","asset_id":assets[1],"start":1,"duration":1,"in_point":0.5}},
+            {"tool":"add_clip","args":{"track_id":atr,"source_type":"media","asset_id":assets[1],"start":2,"duration":1,"in_point":0.75}}
+        ]),
+    );
+    let middle = id(&added["results"][1], "clip_id");
+    let last = id(&added["results"][2], "clip_id");
+    let tr_live = track(&mut s);
+    op(
+        &mut s,
+        "place_sequence_instance",
+        json!({"sequence_id":aud,"track_id":tr_live,"start":0,"duration":3}),
+    );
+    save(&mut s, &aud, "Sound base");
+    edit(
+        &mut s,
+        &aud,
+        json!([{"tool":"set_split_edit","args":{"clip_id":last,"kind":"j","seconds":0.6}}]),
+    );
+    save(&mut s, &aud, "Incoming J");
+    let incoming_audio = kimo_core::audio::mix_strict(&s.project).unwrap();
+    restore(&mut s, &aud, "Sound base");
+    edit(
+        &mut s,
+        &aud,
+        json!([{"tool":"set_split_edit","args":{"clip_id":middle,"kind":"l","seconds":0.6}}]),
+    );
+    let current_audio = kimo_core::audio::mix_strict(&s.project).unwrap();
+    for y in [&incoming_audio, &current_audio] {
+        let sample = 2 * 72000;
+        assert!((y[sample] - 0.25).abs() < 1e-6 && (y[sample + 1] + 0.125).abs() < 1e-6);
+    }
+    let req = json!({"sequence_id":aud,"base_label":"Sound base","incoming_label":"Incoming J"});
+    let p = plan(&mut s, req.clone());
+    assert_eq!(p["admissible"], false);
+    bad(
+        &mut s,
+        "apply_sequence_revision_merge",
+        apply_args(req, &p),
+        "potential same-track audible overlap",
+    );
+    assert_eq!(
+        kimo_core::audio::mix_strict(&s.project).unwrap(),
+        current_audio
     );
 
     let (outer, ot) = blank(&mut s, "Linked topology");

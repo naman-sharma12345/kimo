@@ -472,8 +472,12 @@ when their order and edits are compatible. Both branches changing the same
 scalar, unkeyed keyframe/curve/list, collection order, structural variant, or
 deleting an independently changed item is a conflict. Independently replacing
 media and editing its source time/framing is also a conflict, even though the
-fields are distinct. A newly introduced same-track picture overlap absent from
-both branch timelines is refused. Existing intentional overlap is retained.
+fields are distinct; so is independently retiming a trimmed or split-edited
+source clock. Newly introduced same-track picture and potential audible
+interval overlaps absent from both branches are refused (actual J/L handles
+use the same effective source view as the audio engine). Existing intentional
+overlap is retained; independently displaced edges may not erase a clip's PCM
+window.
 Combined normal dated-media intervals and ordinary forward linked
 picture/audio handles must remain in bounds; no automatic media retime or
 timeline conflict repair is guessed.
@@ -500,6 +504,7 @@ Native `sequence_revision_merge` verifies disjoint picture and audio
 department edits merging across an actual historical shared-child fork, exact
 rendered f32 frames, every strict PCM sample, preserved projected IDs,
 unrelated live child instances, stale digest, no-op remerge, save/load and
-undo/redo. Negative tests cover same property edits, a new same-track overlap,
+undo/redo. Negative tests cover same property edits, a new same-track picture
+overlap and a new audible overlap between actual separately edited PCM cuts,
 concurrent collection order changes, actual media replacement versus trim,
 and changed linked-source topology.
