@@ -341,3 +341,24 @@ fn persisted_sibling_anchors_restore_layer_order_and_are_garbage_collected() {
     call(&mut s, "delete_clip", json!({"clip_id":g}));
     assert!(s.project.editorial.group_origins.is_empty());
 }
+
+#[test]
+fn broad_range_never_opens_offline_media_at_the_excluded_instance_out() {
+    let mut s = session();
+    let t = call(&mut s, "add_track", json!({}))["track_id"].clone();
+    let x = solid(&mut s, &t, 0., json!([1, 0, 0]));
+    let y = solid(&mut s, &t, 1., json!([0, 1, 0]));
+    let g = call(&mut s, "group_clips", json!({"clip_ids":[x,y]}))["clip_id"].clone();
+    let group = s.project.find_clip_mut(g.as_str().unwrap()).unwrap();
+    group.start = 2.;
+    group.duration = 1.;
+    let Source::Precomp { tracks } = &mut group.source else {
+        panic!()
+    };
+    std::sync::Arc::make_mut(&mut tracks[0].clips[1]).source = Source::Media {
+        asset: "offline beyond the out point".into(),
+    };
+    render::prepare_range(&s.project, &mut s.cache, 2., 4.).unwrap();
+    assert_eq!(px(&s.project, &s.cache, 71), [255, 0, 0, 255]);
+    assert_eq!(px(&s.project, &s.cache, 72), [0, 0, 0, 255]);
+}

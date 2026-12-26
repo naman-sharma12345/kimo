@@ -83,7 +83,10 @@ impl Plan {
             let (lo, hi) = if all {
                 (c.start, c.start + c.duration)
             } else {
-                (t0.max(c.start), t1.min(c.start + c.duration).max(c.start))
+                // Composition excludes t >= end - 1e-9. Never pass that
+                // excluded point down as an inclusive child decode request.
+                let end = (c.start + c.duration - 1e-9).next_down();
+                (t0.max(c.start), t1.min(end).max(c.start))
             };
             extend(&mut spans, &c.id, lo, hi);
             let Some(tr) = &c.transition_in else { continue };

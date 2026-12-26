@@ -47,7 +47,7 @@ fn check_order(
         || c.transition_in.is_some()
         || c.effects
             .iter()
-            .any(|e| crate::effects2::needs_backdrop(&e.kind));
+            .any(|e| crate::effects2::needs_backdrop(&e.kind) || crate::effects2::is_post(&e.kind));
     for (i, t) in p.tracks.iter().enumerate() {
         if !backdrop && (i < from.0.min(to.0) || i > from.0.max(to.0)) {
             continue;
@@ -88,6 +88,19 @@ fn check_bindings(p: &Project, sel: &HashSet<&str>) -> Result<(), String> {
             .into_iter()
             .map(|(_, id)| id)
             .chain(c.parent.iter().cloned())
+            // The keyer's clean plate and flare's depth occluder are
+            // render-alone dependencies, unlike mask_layer/garbage_mask
+            // which refer to masks on the same clip, not other clips.
+            .chain(
+                c.effects
+                    .iter()
+                    .filter_map(|e| match e.kind.as_str() {
+                        "keyer" => e.strings.get("ref_clip"),
+                        "lens_flare" => e.strings.get("occluder"),
+                        _ => None,
+                    })
+                    .cloned(),
+            )
             .any(|id| inner != sel.contains(id.as_str()))
         {
             return Err(format!(

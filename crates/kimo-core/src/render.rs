@@ -809,6 +809,13 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
 /// All clips including those inside precomps, with starts shifted onto the project clock (precomps nest recursively).
 pub fn flat_clips(tracks: &[Track], off: f64) -> Vec<Clip> { let mut v = vec![]; for tr in tracks { for c in &tr.clips { let mut cc = Clip::clone(c); cc.start += off; if let Source::Precomp { tracks: inner } = &c.source { let sub = flat_clips(inner, cc.start); cc.source = Source::Adjustment; v.push(cc); v.extend(sub); } else { v.push(cc); } } } v }
 
+/// New groups composite a transparent subcanvas into a straight-alpha
+/// source slot. Preserve the historical legacy look for old embedded groups
+/// that predate authored origin metadata.
+pub(crate) fn nested_is_premultiplied(p: &Project, tracks: &[Track]) -> bool {
+    p.v10() || tracks.iter().any(|t| p.editorial.group_origins.contains_key(&t.id))
+}
+
 pub(crate) fn nested_project(p: &Project,c:&Clip,tracks:&[Track]) -> Project {
     Project { track_mix: Default::default(), links: vec![], proxies: p.proxies.clone(), grade_scopes: p.grade_scopes.subset(tracks), lights: p.lights.clone(), materials: p.materials.clone(), editorial: p.editorial.clone(), ocio_view_delivery: None, display_finish: None, occluders: p.occluders.clone(), color_pipeline: p.color_pipeline.clone(), linear_blend: p.linear_blend, render_quality: p.render_quality, auto_motion_blur: p.auto_motion_blur, x264_preset: p.x264_preset.clone(), color_tag_sanity: p.color_tag_sanity, frame_blend_conform: p.frame_blend_conform, adaptive_denoise: p.adaptive_denoise, hdr_tonemap: p.hdr_tonemap, hooks: Default::default(), expr_scripts: Default::default(), tracks: tracks.to_vec(), assets: p.assets.clone(), bins: p.bins.clone(), subclips: p.subclips.clone(), camera: p.camera.clone(), comp3d: p.comp3d.clone(), markers: vec![], name: c.id.clone(), width: p.width, height: p.height, fps: p.fps, next_id: 0, deps: None, templates: vec![], base_dir: p.base_dir.clone(), master_speech_level: 0.0, master_speech_level_scope_end: 0.0 }
 }
@@ -842,7 +849,7 @@ fn source_frame_with_media(p: &Project, c: &Clip, lt_in: f64, cache: &Cache, med
             let sub = nested_project(p, c, tracks);
             match crate::nested_clock::picture_at(c, lt_in, p.fps)
                 .and_then(|time| render_frame_opts(&sub, time, cache, true)) {
-                Ok(mut fr) => { if p.v10() { unpremultiply(&mut fr); } f = fr; }
+                Ok(mut fr) => { if nested_is_premultiplied(p, tracks) { unpremultiply(&mut fr); } f = fr; }
                 Err(_) => f.d.fill(f32::NAN),
             }
         }
