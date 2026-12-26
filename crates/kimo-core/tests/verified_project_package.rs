@@ -561,7 +561,19 @@ fn verified_replacement_does_not_clear_nested_refs_or_sync_unrelated_old_edit_st
     let mut old = Session::new();
     old.project = s.project.clone();
     old.project.name = "Unrelated edit with colliding layer IDs".into();
+    old.project.tracks[0].locked = true;
     let old_snapshot = saved(&old.project);
+    assert!(error(
+        &mut old,
+        "set_property",
+        json!({"clip_id":donor,"property":"opacity","value":0.9})
+    )
+    .contains("locked"));
+    assert_eq!(
+        saved(&old.project),
+        old_snapshot,
+        "ordinary locked-track edits still refused"
+    );
     let g = op(&mut s, "group_clips", json!({"clip_ids":[donor,driven]}))["clip_id"]
         .as_str()
         .unwrap()
