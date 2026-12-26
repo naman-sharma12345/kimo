@@ -1,0 +1,307 @@
+//! Structural group edits. They must not silently change channel-strip
+//! processing, lose live bindings, duplicate track IDs, or flatten a retime.
+use super::{json, str_arg, Session, Value};
+use crate::model::{clip_refs, effective_mute, Clip, Project, Source, Track};
+use std::{collections::HashSet, sync::Arc};
+
+fn active_strip(p: &Project, id: &str) -> bool {
+    p.track_mix
+        .get(id)
+        .is_some_and(|m| m.gain_db != 0. || m.pan != 0. || !m.effects.is_empty())
+}
+
+fn intersects(a: f64, b: f64, c: f64, d: f64) -> bool {
+    a < d - 1e-9 && c < b - 1e-9
+}
+
+fn check_bindings(p: &Project, sel: &HashSet<&str>) -> Result<(), String> {
+    for c in p.tracks.iter().flat_map(|t| t.clips.iter()) {
+        let inner = sel.contains(c.id.as_str());
+        if clip_refs(c)
+            .into_iter()
+            .map(|(_, id)| id)
+            .chain(c.parent.iter().cloned())
+            .any(|id| inner != sel.contains(id.as_str()))
+        {
+            return Err(format!(
+                "group edit would break a cross-boundary clip reference on '{}'",
+                c.id
+            ));
+        }
+    }
+    if p.links
+        .iter()
+        .any(|l| sel.contains(l.clip_id.as_str()) || sel.contains(l.driver_clip_id.as_str()))
+        || !p.expr_scripts.is_empty()
+        || p.occluders
+            .iter()
+            .any(|(k, s)| sel.contains(k.as_str()) || sel.contains(s.src.as_str()))
+        || p.editorial
+            .captions
+            .values()
+            .any(|g| g.clips.iter().any(|id| sel.contains(id.as_str())))
+    {
+        return Err(
+            "group edit cannot preserve the current live expression, track, or caption binding"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn group(ss: &mut Session, a: &Value) -> Result<Value, String> {
+    let v = a["clip_ids"].as_array().ok_or("missing clip_ids")?;
+    let ids = v
+        .iter()
+        .map(|i| i.as_str().ok_or("clip_ids must be strings"))
+        .collect::<Result<HashSet<_>, _>>()?;
+    if ids.is_empty() || ids.len() != v.len() {
+        return Err("clip_ids must be nonempty and unique".into());
+    }
+    let p = &ss.project;
+    check_bindings(p, &ids)?;
+    let mut found = 0usize;
+    let mut top = 0usize;
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    for (i, t) in p.tracks.iter().enumerate() {
+        for c in t.clips.iter().filter(|c| ids.contains(c.id.as_str())) {
+            if t.locked
+                || active_strip(p, &t.id)
+                || p.editorial.multicams.values().any(|m| m.track_id == t.id)
+            {
+                return Err(format!("track '{}' is locked, mixed, or multicamera-managed; grouping would change its routing",t.id));
+            }
+            if !c.start.is_finite()
+                || !c.duration.is_finite()
+                || c.duration <= 0.
+                || !(c.start + c.duration).is_finite()
+            {
+                return Err(format!("invalid source interval on {}", c.id));
+            }
+            found += 1;
+            top = i;
+            lo = lo.min(c.start);
+            hi = hi.max(c.start + c.duration);
+        }
+    }
+    if found != ids.len() {
+        return Err("no such clip or ambiguous clip id in group selection".into());
+    }
+    let dest = if let Some(id) = a.get("track_id") {
+        let id = id.as_str().ok_or("track_id must be a string")?;
+        p.tracks
+            .iter()
+            .position(|t| t.id == id)
+            .ok_or("no such track")?
+    } else {
+        top
+    };
+    let target = &p.tracks[dest];
+    if target.locked
+        || active_strip(p, &target.id)
+        || p.editorial
+            .multicams
+            .values()
+            .any(|m| m.track_id == target.id)
+    {
+        return Err(format!(
+            "destination track '{}' is locked, mixed, or multicamera-managed",
+            target.id
+        ));
+    }
+    let muted = p
+        .tracks
+        .iter()
+        .map(|t| effective_mute(&p.tracks, t))
+        .collect::<Vec<_>>();
+    if muted[dest]
+        && p.tracks
+            .iter()
+            .enumerate()
+            .any(|(i, t)| !muted[i] && t.clips.iter().any(|c| ids.contains(c.id.as_str())))
+    {
+        return Err(
+            "group destination is muted or excluded by solo; audible source would be lost".into(),
+        );
+    }
+    // On each source track leave unrelated overlapping edit layers intact.
+    // Without a stored layer-order edit, interleaving a grouped selection with
+    // untouched material is not a reversible extraction.
+    for t in p
+        .tracks
+        .iter()
+        .filter(|t| t.clips.iter().any(|c| ids.contains(c.id.as_str())))
+    {
+        if t.clips.iter().any(|c| {
+            !ids.contains(c.id.as_str()) && intersects(lo, hi, c.start, c.start + c.duration)
+        }) {
+            return Err(format!(
+                "group selection intersects an unselected layer on track '{}'",
+                t.id
+            ));
+        }
+    }
+    let mut g = crate::ext::svg_tools::new_clip(ss, Source::Adjustment, lo, hi - lo);
+    let mut tracks = vec![];
+    for (i, t) in ss.project.tracks.iter_mut().enumerate() {
+        let mut inner = t.clone();
+        inner.clips.clear();
+        t.clips.retain(|c| {
+            if !ids.contains(c.id.as_str()) {
+                return true;
+            }
+            let mut moved = (**c).clone();
+            moved.start -= lo;
+            inner.clips.push(Arc::new(moved));
+            false
+        });
+        if !inner.clips.is_empty() {
+            // Encode the original track as an opaque suffix (including any
+            // punctuation) to allow exact restoration after save/load.
+            inner.id = format!("nest:{}:{}", g.id, t.id);
+            inner.solo = false;
+            inner.muted = muted[i];
+            tracks.push(inner);
+        }
+    }
+    g.source = Source::Precomp { tracks };
+    let result = json!({"clip_id":g.id,"start":g.start,"duration":g.duration});
+    ss.project.tracks[dest].clips.push(Arc::new(g));
+    Ok(result)
+}
+
+fn check_instance(g: &Clip, extent: f64) -> Result<(), String> {
+    let identity =
+        serde_json::to_value(crate::model::default_props()).map_err(|e| e.to_string())?;
+    let props = serde_json::to_value(&g.props).map_err(|e| e.to_string())?;
+    let audio = serde_json::to_value(&g.audio).map_err(|e| e.to_string())?;
+    let plain = serde_json::to_value(crate::model::Audio::default()).map_err(|e| e.to_string())?;
+    if g.in_point != 0.
+        || g.speed != 1.
+        || g.retimed()
+        || !g.speed_blend.is_off()
+        || !matches!(g.time_mode, crate::model::TimeMode::Normal)
+        || (g.duration - extent).abs() > 1e-9
+        || props != identity
+        || audio != plain
+        || g.grade_graph.is_some()
+        || !g.effects.is_empty()
+        || g.blend != "normal"
+        || g.mask.is_some()
+        || g.corners.is_some()
+        || g.echo.is_some()
+        || g.motion_blur != 0.
+        || g.motion_path.is_some()
+        || g.posterize_fps != 0.
+        || g.parent.is_some()
+        || g.transition_in.is_some()
+    {
+        return Err(format!("nested composition {} has a trim, retime, mix, or appearance override; ungroup would discard it",g.id));
+    }
+    Ok(())
+}
+
+pub(super) fn ungroup(ss: &mut Session, a: &Value) -> Result<Value, String> {
+    let id = str_arg(a, "clip_id")?;
+    let p = &ss.project;
+    let (ti, ci) = p
+        .tracks
+        .iter()
+        .enumerate()
+        .find_map(|(i, t)| t.clips.iter().position(|c| c.id == id).map(|j| (i, j)))
+        .ok_or("not a group clip")?;
+    let g = &p.tracks[ti].clips[ci];
+    let Source::Precomp { tracks } = &g.source else {
+        return Err("not a group clip".into());
+    };
+    let extent = tracks
+        .iter()
+        .flat_map(|t| t.clips.iter())
+        .map(|c| c.start + c.duration)
+        .fold(0., f64::max);
+    check_instance(g, extent)?;
+    check_bindings(p, &HashSet::from([id]))?;
+    if active_strip(p, &p.tracks[ti].id)
+        || p.tracks[ti].locked
+        || p.grade_scopes.clip_bindings.contains_key(id)
+        || p.grade_scopes
+            .groups
+            .iter()
+            .any(|g| g.clips.iter().any(|i| i == id))
+    {
+        return Err(
+            "group has a locked track, active mixer strip, or shared grade; ungroup would alter it"
+                .into(),
+        );
+    }
+    let parent_muted = effective_mute(&p.tracks, &p.tracks[ti]);
+    let mut rest = Vec::new();
+    let mut seen: HashSet<&str> = p
+        .tracks
+        .iter()
+        .flat_map(|t| t.clips.iter().map(|c| c.id.as_str()))
+        .collect();
+    let mut n = 0;
+    for inner in tracks {
+        if active_strip(p, &inner.id) {
+            return Err(format!(
+                "nested track '{}' has an active mixer strip; render the group before ungrouping",
+                inner.id
+            ));
+        }
+        let origin = inner
+            .id
+            .strip_prefix("nest:")
+            .and_then(|s| s.split_once(':'))
+            .map(|(_, t)| t)
+            .unwrap_or(&inner.id);
+        let dest = p.tracks.iter().position(|t| t.id == origin);
+        let inner_muted = parent_muted || effective_mute(tracks, inner);
+        if let Some(i) = dest {
+            let t = &p.tracks[i];
+            if t.locked
+                || active_strip(p, &t.id)
+                || effective_mute(&p.tracks, t) != inner_muted
+                || p.editorial.multicams.values().any(|m| m.track_id == t.id)
+            {
+                return Err(format!("cannot restore nested track '{}' without changing its mute, lock or strip state",t.id));
+            }
+        } else if p.tracks.iter().any(|t| t.solo) && !inner_muted {
+            return Err("restored track would be muted by outer solo".into());
+        }
+        let mut restored = inner.clone();
+        restored.id = origin.to_string();
+        restored.solo = false;
+        restored.muted = inner_muted;
+        for (src, c) in inner.clips.iter().zip(&mut restored.clips) {
+            if !seen.insert(src.id.as_str()) {
+                return Err(format!("ungroup would duplicate clip id '{}'", c.id));
+            }
+            let c = Arc::make_mut(c);
+            c.start += g.start;
+            n += 1;
+            if let Some(i) = dest {
+                if p.tracks[i].clips.iter().any(|x| {
+                    x.id != id
+                        && intersects(x.start, x.start + x.duration, c.start, c.start + c.duration)
+                }) {
+                    return Err(format!(
+                        "restoring '{}' would overlap an existing layer on its source track",
+                        c.id
+                    ));
+                }
+            }
+        }
+        rest.push((dest, restored));
+    }
+    ss.project.tracks[ti].clips.remove(ci);
+    for (dest, t) in rest {
+        if let Some(i) = dest {
+            ss.project.tracks[i].clips.extend(t.clips);
+        } else {
+            ss.project.tracks.push(t);
+        }
+    }
+    Ok(json!({"ungrouped":n}))
+}

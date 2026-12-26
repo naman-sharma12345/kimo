@@ -221,6 +221,7 @@ rust tighten_pauses full
 rust time_remap full
 rust timecode_delta full
 rust timeline_splice_integrity fast
+rust nested_sequence_picture fast
 rust title_creator_presets full
 rust tool_discovery full
 rust track_mask full

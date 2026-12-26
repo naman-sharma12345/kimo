@@ -529,6 +529,7 @@ fn media_total(c:&Clip,fps:f64)->usize{
     let span=if c.time_remap.is_some(){c.remap_span(0.,c.duration).1+1./fps}else if c.has_speed_ramp(){c.source_time(c.duration)}else{c.duration};((span*fps).ceil() as usize).max(1)
 }
 mod decode_budget;
+mod nested_inputs;
 mod memory_plan;
 
 pub fn prepare(p: &Project, cache: &mut Cache) -> Result<(), String> { prepare_at(p, cache, None) }
@@ -592,17 +593,10 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
         cache.size = (p.width, p.height, p.fps);
     }
     let all = t0 == f64::MIN;
-    let flat = flat_clips(&p.tracks, 0.0);
-    let mut active: std::collections::HashSet<String> = flat.iter().filter(|c| all || (c.start <= t1 + 1e-9 && c.start + c.duration > t0 + 1e-9)).map(|c| c.id.clone()).collect();
-    // morph_cut: a clip inside its morph needs the outgoing clip's last frame even when the window does not reach it
-    let mut morph_t: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
-    if !all { for c in flat.iter().filter(|c| active.contains(&c.id)) { if let Some(tr) = c.transition_in.as_ref().filter(|tr| tr.kind == "morph_cut") { if t0 < c.start + tr.duration { if let Some(a) = crate::transitions::morph_prev(p, c) { if !active.contains(&a.id) { morph_t.insert(a.id.clone(), a.start + a.duration - 0.5 / p.fps); } } } } } }
-    // push / gradient_wipe (pushwipe.rs): the outgoing abutting clip's last frame and a luma clip are read too
-    if !all { for c in flat.iter().filter(|c| active.contains(&c.id)) { if c.transition_in.as_ref().is_some_and(|tr| crate::pushwipe::KINDS.contains(&tr.kind.as_str()) && t0 < c.start + tr.duration) { for (id, tm) in crate::pushwipe::needs(p, c, t0.max(c.start)) { if !active.contains(&id) { morph_t.insert(id, tm); } } } } }
-    // ... and the outgoing clip is decoded lengthened past its out point (pushwipe::outgoing_clip), a superset of its own frames
-    let mut pw_ext: std::collections::HashMap<String, Clip> = std::collections::HashMap::new();
-    for c in flat.iter().filter(|c| all || active.contains(&c.id)) { if c.transition_in.as_ref().is_some_and(|tr| crate::pushwipe::KINDS.contains(&tr.kind.as_str()) && (all || t0 < c.start + tr.duration)) { if let Some(x) = crate::pushwipe::outgoing_clip(p, c) { if crate::pushwipe::handle_secs(p, c) > 0.0 { pw_ext.insert(x.id.clone(), x); } } } }
-    for k in morph_t.keys() { active.insert(k.clone()); }
+    let plan = nested_inputs::Plan::build(p, t0, t1, all)?;
+    let flat = plan.clips;
+    let times = plan.times;
+    let active: std::collections::HashSet<String> = times.keys().cloned().collect();
     if !all {
         cache.frames.retain(|k, _| active.contains(k)); cache.code.retain(|k, _| active.contains(k));
         cache.statics.write().unwrap_or_else(|e| e.into_inner()).retain(|k, _| active.contains(k));
@@ -615,18 +609,17 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
     // own ffmpeg) when several clips need one; results go into the cache in clip order, so the cache ends up exactly as before.
     let mut jobs: Vec<DecodeJob> = Vec::new();
     for c in &flat {
-        let c = pw_ext.get(&c.id).unwrap_or(c);
         let Source::Media { asset } = &c.source else { continue };
         if !active.contains(&c.id) || c.props.get("audio_only").map(|q| q.at(0.0)).unwrap_or(0.0) >= 0.5 { continue; }
         c.validate_analytic_picture_span(p.fps)?;
         let total = media_total(c,p.fps);
-        let (t0, t1) = match morph_t.get(&c.id) { Some(tm) => (*tm, *tm), None => (t0, t1) };
+        let (t0,t1) = times[&c.id];
         let (ta, tb) = match c.time_mode { _ if c.time_remap.is_some() => (t0, t1), TimeMode::Normal => (t0, t1), TimeMode::Reverse if c.analytic_speed_curve.is_some() => (c.start+c.display_time_at_fps(t1-c.start,p.fps),c.start+c.display_time_at_fps(t0-c.start,p.fps)), TimeMode::Reverse => (c.start + c.duration - (t1 - c.start), c.start + c.duration - (t0 - c.start)), TimeMode::Freeze { at } => (c.start + at, c.start + at) };
         let (t0, t1) = (ta, tb);
         let (ia, mut ib) = if all {
             let first=if c.analytic_speed_curve.is_some()&&c.time_remap.is_none(){let local=if let TimeMode::Freeze{at}=c.time_mode{at.max(0.)}else{0.};c.source_index(local,p.fps).min(total-1)}else{0};
             (first,total-1)
-        } else if let Some(r)=&c.time_remap{let (lo,hi)=c.remap_span((t0-c.start).clamp(0.,c.duration),(t1-c.start).clamp(0.,c.duration));(((lo*p.fps).floor() as usize).min(total-1),((hi*p.fps).ceil() as usize+usize::from(r.blend!=crate::model::FrameBlend::Off)).min(total-1))} else if c.has_speed_ramp(){let clock_end=if c.analytic_speed_curve.is_some(){match c.time_mode{TimeMode::Freeze{at}=>c.duration.max(at),_=>c.duration}}else{c.duration};(media_index(c,(t0-c.start).min(clock_end),p.fps).min(total-1),(media_index(c,(t1-c.start).min(clock_end),p.fps)+usize::from(!c.speed_blend.is_off())).min(total-1))}else { ((((t0 - c.start).max(0.0) * p.fps).floor() as usize).min(total - 1), (((t1 - c.start).max(0.0) * p.fps).ceil() as usize).min(total - 1)) };
+        } else if let Some(r)=&c.time_remap{let (lo,hi)=c.remap_span((t0-c.start).clamp(0.,c.duration),(t1-c.start).clamp(0.,c.duration));(((lo*p.fps).floor() as usize).min(total-1),((hi*p.fps).ceil() as usize+usize::from(r.blend!=crate::model::FrameBlend::Off)).min(total-1))} else if c.has_speed_ramp(){let clock_end=if c.analytic_speed_curve.is_some(){match c.time_mode{TimeMode::Freeze{at}=>c.duration.max(at),_=>c.duration}}else{c.duration};(media_index(c,(t0-c.start).min(clock_end),p.fps).min(total-1),(media_index(c,(t1-c.start).min(clock_end),p.fps)+usize::from(!c.speed_blend.is_off())).min(total-1))}else { media_index(c, (t0-c.start).max(0.), p.fps).min(total-1), (((t1 - c.start).max(0.0) * p.fps).ceil() as usize).min(total - 1)) };
         // Instant normal playback samples floor(index), except flow needs the next frame.
         if !all&&c.time_remap.is_none()&&matches!(c.time_mode,TimeMode::Normal)&&t0==t1{let flow=c.props.get("flow_blur").map(|v|v.at((t0-c.start).max(0.))>0.).unwrap_or(false)||c.ramp_pos((t0-c.start).max(0.),p.fps).is_some_and(|q|q.2>0.);ib=if flow{(ia+1).min(total-1)}else{ia};}
         // Vector flow blur also needs the previous frame.
@@ -758,6 +751,7 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
     for c in &flat {
         let Source::Code(cc) = &c.source else { continue };
         if !active.contains(&c.id) { continue; }
+        let (t0,t1) = times[&c.id];
         let n = crate::codeclip::slot_count(c, p.fps);
         let (ka, kb) = if all { (0, n - 1) } else {
             let (a, b) = (c.display_time((t0 - c.start).clamp(0.0, c.duration)), c.display_time((t1 - c.start).clamp(0.0, c.duration)));
@@ -786,6 +780,10 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
 /// All clips including those inside precomps, with starts shifted onto the project clock (precomps nest recursively).
 pub fn flat_clips(tracks: &[Track], off: f64) -> Vec<Clip> { let mut v = vec![]; for tr in tracks { for c in &tr.clips { let mut cc = Clip::clone(c); cc.start += off; if let Source::Precomp { tracks: inner } = &c.source { let sub = flat_clips(inner, cc.start); cc.source = Source::Adjustment; v.push(cc); v.extend(sub); } else { v.push(cc); } } } v }
 
+pub(crate) fn nested_project(p: &Project,c:&Clip,tracks:&[Track]) -> Project {
+    Project { track_mix: Default::default(), links: vec![], proxies: p.proxies.clone(), grade_scopes: p.grade_scopes.subset(tracks), lights: p.lights.clone(), materials: p.materials.clone(), editorial: p.editorial.clone(), ocio_view_delivery: None, display_finish: None, occluders: p.occluders.clone(), color_pipeline: p.color_pipeline.clone(), linear_blend: p.linear_blend, render_quality: p.render_quality, auto_motion_blur: p.auto_motion_blur, x264_preset: p.x264_preset.clone(), color_tag_sanity: p.color_tag_sanity, frame_blend_conform: p.frame_blend_conform, adaptive_denoise: p.adaptive_denoise, hdr_tonemap: p.hdr_tonemap, hooks: Default::default(), expr_scripts: Default::default(), tracks: tracks.to_vec(), assets: p.assets.clone(), bins: p.bins.clone(), subclips: p.subclips.clone(), camera: p.camera.clone(), comp3d: p.comp3d.clone(), markers: vec![], name: c.id.clone(), width: p.width, height: p.height, fps: p.fps, next_id: 0, deps: None, templates: vec![], base_dir: p.base_dir.clone(), master_speech_level: 0.0, master_speech_level_scope_end: 0.0 }
+}
+
 fn source_frame(p: &Project, c: &Clip, lt_in: f64, cache: &Cache) -> Frame { source_frame_h(p, c, lt_in, cache).0 }
 /// also returns the pixel region (x0,y0,x1,y1 exclusive) outside which the frame is exactly zero, when the source knows it (bounded plain rect)
 fn source_frame_h(p: &Project, c: &Clip, lt_in: f64, cache: &Cache) -> (Frame, Option<(usize, usize, usize, usize)>) {
@@ -808,7 +806,14 @@ fn source_frame_h(p: &Project, c: &Clip, lt_in: f64, cache: &Cache) -> (Frame, O
                 let al = if a1 == a2 { a1 } else { a1*(1.0-k)+a2*k };
                 for j in 0..3 { f.d[i+j] = if al > 0.0 { ((c1[j]*a1*(1.0-k)+c2[j]*a2*k)/al) as f32 } else { (c1[j]*(1.0-k)+c2[j]*k) as f32 }; } f.d[i+3]=(al*fa) as f32; } } },
         Source::Adjustment => {}
-        Source::Precomp { tracks } => { let mut sub = Project { track_mix: Default::default(), links: vec![], proxies: p.proxies.clone(), grade_scopes: p.grade_scopes.subset(tracks), lights: p.lights.clone(), materials: p.materials.clone(), editorial: p.editorial.clone(), ocio_view_delivery: None, display_finish: None, occluders: p.occluders.clone(), color_pipeline: p.color_pipeline.clone(), linear_blend: p.linear_blend, render_quality: p.render_quality, auto_motion_blur: p.auto_motion_blur, x264_preset: p.x264_preset.clone(), color_tag_sanity: p.color_tag_sanity, frame_blend_conform: p.frame_blend_conform, adaptive_denoise: p.adaptive_denoise, hdr_tonemap: p.hdr_tonemap, hooks: Default::default(), expr_scripts: Default::default(), tracks: tracks.clone(), assets: p.assets.clone(), bins: p.bins.clone(), subclips: p.subclips.clone(), camera: p.camera.clone(), comp3d: p.comp3d.clone(), markers: vec![], name: String::new(), width: p.width, height: p.height, fps: p.fps, next_id: 0, deps: None, templates: vec![], base_dir: p.base_dir.clone(), master_speech_level: 0.0, master_speech_level_scope_end: 0.0 }; sub.name = c.id.clone(); match render_frame_opts(&sub, lt, cache, true) {Ok(mut fr)=>{ if p.v10() { unpremultiply(&mut fr); } f=fr },Err(_)=>f.d.fill(f32::NAN)} }
+        Source::Precomp { tracks } => {
+            let sub = nested_project(p, c, tracks);
+            match crate::nested_clock::picture_at(c, lt_in, p.fps)
+                .and_then(|time| render_frame_opts(&sub, time, cache, true)) {
+                Ok(mut fr) => { if p.v10() { unpremultiply(&mut fr); } f = fr; }
+                Err(_) => f.d.fill(f32::NAN),
+            }
+        }
         Source::Shape { shape, width, height, fill, stroke_width, stroke_color, sides, corner_radius } => {
             let (cx, cy) = (w as f64 / 2.0, h as f64 / 2.0); let (hw, hh) = (width / 2.0, height / 2.0);
             // signed distance (negative inside), then shape modifiers (offset/repeater/merge) from shapemods.rs
@@ -1372,6 +1377,7 @@ pub fn render_frame_opts(p_in: &Project, t: f64, cache: &Cache, transparent: boo
         if !crate::editorial::caption_visible(p, &c.id) { continue; }
         if t < c.start - 1e-9 || t >= c.start + c.duration - 1e-9 || (hidden.contains(c.id.as_str()) && MATTE_DEPTH.with(|d| d.get()) == 0) || tr.id == ALONE_SRC_TRACK { continue; }
         crate::guard::check();
+        if matches!(&c.source, Source::Precomp {..}) {crate::nested_clock::picture_at(c, 0., p.fps)?;}
         let first = !drew_any; drew_any = true;
         // Capture the actual underlay once, outside the echo loop. Each side
         // includes its own grading, motion, blend modes, mattes and coverage.
