@@ -104,7 +104,7 @@ fn effect_index(c: &crate::model::Clip, kind: &str, params: &Params) -> Option<u
 
 /// EffectCraft's host services on kimo's renderer. Only the rendering thread may use it (the renderer's caches are not
 /// shared across threads): calls from an effect's worker threads get None, as with no host.
-struct KHost { ctx: HostCtx, layers: Vec<String>, before: Option<usize>, scale: f64 }
+struct KHost { ctx: HostCtx, layers: Vec<String>, before: Option<usize>, scale: f64, bridge: &'static Bridged, layer_size: [f64;2] }
 // SAFETY: every method checks it runs on the thread that created the context, inside the renderer's scope (HostGuard).
 unsafe impl Sync for KHost {}
 impl KHost {
@@ -124,6 +124,47 @@ impl kimo_ec::EffectHost for KHost {
         let (p, _, cache) = self.here()?; let cid = self.layers.get(id as usize)?; crate::render::render_clip_alone(p, cid, comp_time, cache).map(|f| self.pixels(&f))
     }
     fn audio(&self, _id: u64, _start: f64, _frames: usize, _rate: u32) -> Option<Vec<f32>> { None }
+    fn params_at(&self, layer_time: f64) -> Option<kimo_ec::Params> {
+        let (_, c, _) = self.here()?;
+        let e = c.effects.get(self.before?)?;
+        if !layer_time.is_finite() { return None; }
+        crate::guard::check();
+        Some(evaluate_params(self.bridge, &e.params, &e.strings, self.layer_size, layer_time).0)
+    }
+    fn param_at(&self, effect_index: usize, id: &str, layer_time: f64) -> Option<Value> {
+        let (_, c, _) = self.here()?;
+        if self.before != Some(effect_index) || !layer_time.is_finite() { return None; }
+        let e = c.effects.get(effect_index)?;
+        let def = self.bridge.spec.params.iter().find(|p| p.id == id)?;
+        crate::guard::check();
+        let mut v = kimo_ec::default_value(def, self.layer_size);
+        // Evaluate only the requested parameter (Timewarp integrates up to 50,000 speed
+        // samples; creating an entire effect Params map at each sample is unnecessary).
+        for (name, key, mapper) in &self.bridge.params {
+            if *key == id {
+                if let Some(p) = e.params.get(name) {
+                    v = mapped_value(mapper, v, p.at(layer_time), self.layer_size);
+                }
+            }
+        }
+        let mut layer_index=0u64;
+        for (name, key) in &self.bridge.layers {
+            if e.strings.get(name).is_some_and(|s| !s.is_empty()) {
+                if *key == id { return Some(Value::Layer(Some(layer_index))); }
+                layer_index+=1;
+            }
+        }
+        Some(v)
+    }
+    fn param_is_static(&self, effect_index: usize, id: &str) -> bool {
+        let Some((_, c, _)) = self.here() else { return false; };
+        if self.before != Some(effect_index) || !self.bridge.spec.params.iter().any(|p| p.id == id) {
+            return false;
+        }
+        let Some(e) = c.effects.get(effect_index) else { return false; };
+        self.bridge.params.iter().filter(|(_, key, _)| *key == id)
+            .all(|(name, _, _)| e.params.get(name).is_none_or(|p| p.keys.is_empty() && p.expr.is_empty()))
+    }
     fn self_at(&self, layer_time: f64, effects: usize) -> Option<kimo_ec::Buf> {
         let (p, c, cache) = self.here()?;
         // Nested temporal effects strictly decrease the prefix length, but sample branching can
@@ -147,6 +188,29 @@ fn ec_working_space(gamut: usize) -> Option<kimo_ec::color::ColorSpace> {
     }
 }
 
+fn mapped_value(m: &Map, v: Value, x: f64, layer: [f64;2]) -> Value {
+    match (m, v) {
+        (Map::Num, _) => Value::Scalar(x), (Map::Bool, _) => Value::Bool(x >= 0.5), (Map::Enum, _) => Value::Enum(x.round().max(0.0) as u32),
+        (Map::PointX, Value::Vec2(c)) => Value::Vec2([x * layer[0], c[1]]), (Map::PointY, Value::Vec2(c)) => Value::Vec2([c[0], x * layer[1]]),
+        (Map::PointX, Value::Vec3(c)) => Value::Vec3([x * layer[0], c[1], c[2]]), (Map::PointY, Value::Vec3(c)) => Value::Vec3([c[0], x * layer[1], c[2]]), (Map::PointZ, Value::Vec3(c)) => Value::Vec3([c[0], c[1], x]),
+        (Map::Col(i), Value::Color(mut c)) => { c[*i] = x; Value::Color(c) }
+        (_, old) => old,
+    }
+}
+
+fn evaluate_params(b: &Bridged, params: &Params, strings: &std::collections::BTreeMap<String,String>, layer: [f64;2], t: f64) -> (kimo_ec::Params, Vec<String>) {
+    let mut vals: HashMap<String, Value> = b.spec.params.iter().map(|p| (p.id.to_string(), kimo_ec::default_value(p, layer))).collect();
+    for (name, id, m) in &b.params {
+        let Some(prop) = params.get(name) else { continue }; let x = prop.at(t);
+        let v = vals.entry(id.to_string()).or_insert(Value::Scalar(0.0));
+        *v = mapped_value(m, v.clone(), x, layer);
+    }
+    // layer inputs: a clip id per layer parameter (index into the host's list); none = the effect's own fallback (this layer)
+    let mut host_layers: Vec<String> = vec![];
+    for (name, id) in &b.layers { if let Some(cid) = strings.get(name).filter(|s| !s.is_empty()) { vals.insert(id.to_string(), Value::Layer(Some(host_layers.len() as u64))); host_layers.push(cid.clone()); } }
+    (kimo_ec::Params { values: vals }, host_layers)
+}
+
 /// Run `kind` when it is a bridged effect.
 pub fn apply(kind: &str, params: &Params, strings: &std::collections::BTreeMap<String, String>, f: &mut Frame, t: f64, seed: u64) -> Option<Result<(), String>> {
     let _ = crate::color::catalog3(); // builds the table with kimo's own kinds excluded
@@ -154,25 +218,10 @@ pub fn apply(kind: &str, params: &Params, strings: &std::collections::BTreeMap<S
     let (w, h) = (f.w, f.h); if w == 0 || h == 0 { return Some(Ok(())); }
     let s = crate::quality::px(1.0) as f64; let s = if s > 0.0 && s.is_finite() { s } else { 1.0 };
     let layer = [w as f64 / s, h as f64 / s];
-    let mut vals: HashMap<String, Value> = b.spec.params.iter().map(|p| (p.id.to_string(), kimo_ec::default_value(p, layer))).collect();
-    for (name, id, m) in &b.params {
-        let Some(prop) = params.get(name) else { continue }; let x = prop.at(t);
-        let v = vals.entry(id.to_string()).or_insert(Value::Scalar(0.0));
-        *v = match (m, v.clone()) {
-            (Map::Num, _) => Value::Scalar(x), (Map::Bool, _) => Value::Bool(x >= 0.5), (Map::Enum, _) => Value::Enum(x.round().max(0.0) as u32),
-            (Map::PointX, Value::Vec2(c)) => Value::Vec2([x * layer[0], c[1]]), (Map::PointY, Value::Vec2(c)) => Value::Vec2([c[0], x * layer[1]]),
-            (Map::PointX, Value::Vec3(c)) => Value::Vec3([x * layer[0], c[1], c[2]]), (Map::PointY, Value::Vec3(c)) => Value::Vec3([c[0], x * layer[1], c[2]]), (Map::PointZ, Value::Vec3(c)) => Value::Vec3([c[0], c[1], x]),
-            (Map::Col(i), Value::Color(mut c)) => { c[*i] = x; Value::Color(c) }
-            (_, old) => old,
-        };
-    }
-    // layer inputs: a clip id per layer parameter (index into the host's list); none = the effect's own fallback (this layer)
-    let mut host_layers: Vec<String> = vec![];
-    for (name, id) in &b.layers { if let Some(cid) = strings.get(name).filter(|s| !s.is_empty()) { vals.insert(id.to_string(), Value::Layer(Some(host_layers.len() as u64))); host_layers.push(cid.clone()); } }
+    let (prm, host_layers) = evaluate_params(b, params, strings, layer, t);
     let ctx_now = HOST.with(|h| h.get()).filter(|h| h.thread == std::thread::current().id());
-    let host = ctx_now.map(|ctx| { let c = unsafe { &*ctx.c }; let before = effect_index(c, kind, params); KHost { ctx, layers: host_layers.clone(), before, scale: s } });
+    let host = ctx_now.map(|ctx| { let c = unsafe { &*ctx.c }; let before = effect_index(c, kind, params); KHost { ctx, layers: host_layers, before, scale: s, bridge: b, layer_size: layer } });
     let fps = ctx_now.map(|ctx| unsafe { (*ctx.p).fps }).unwrap_or(0.0); let effect_index = host.as_ref().and_then(|h| h.before).unwrap_or(0);
-    let prm = kimo_ec::Params { values: vals };
     // Actual working domain is a render scope, not the source/clip's declared encoding.
     // Managed projects preserve signed, scene-linear 32-bit float through EC effects. Legacy
     // projects retain the historical display-style clipping policy.

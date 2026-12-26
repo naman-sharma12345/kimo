@@ -38,3 +38,24 @@ fn nested_temporal_effects_read_other_layers_at_the_sampled_comp_time() {
     call(&mut s,"add_effect",json!({"clip_id":id,"kind":"echo","params":{"echo_time":-1.0,"number_of_echoes":1.0,"echo_operator":0.0}}));
     assert!((red(&s,1.5)-0.125).abs()<1e-6,"nested host must sample absent target at .5, not current at 1.5");
 }
+
+#[test]
+fn animated_timewarp_integrates_speed_and_keeps_prior_motion_continuous() {
+    let mut s=scene();
+    let id=solid(&mut s,0.0,3.0,0.1);
+    let grade=call(&mut s,"add_effect",json!({"clip_id":id,"kind":"grade","params":{"lift_r":0.0}}))["effect_id"].clone();
+    for (t,lift) in [(0.0,0.0),(2.0,0.4)] {
+        call(&mut s,"set_keyframe",json!({"clip_id":id,"effect_id":grade,"property":"lift_r","time":t,"value":lift,"ease":"linear"}));
+    }
+    // Timewarp samples its source before effects; a precomp makes its animated grade
+    // genuine source animation, not a preceding effect that Timewarp intentionally ignores.
+    assert!((red(&s,2.0)-0.5).abs()<1e-6);
+    let gid=call(&mut s,"group_clips",json!({"clip_ids":[id]}))["clip_id"].clone();
+    let warp=call(&mut s,"add_effect",json!({"clip_id":gid,"kind":"timewarp","params":{"method":0,"adjust_time_by":0,"speed":0.0}}))["effect_id"].clone();
+    for (t,rate) in [(0.0,0.0),(2.0,100.0)] {
+        call(&mut s,"set_keyframe",json!({"clip_id":gid,"effect_id":warp,"property":"speed","time":t,"value":rate,"ease":"linear"}));
+    }
+    // Integrating rate 0→100% over 2 seconds advances exactly one second in the source:
+    // red at source time 1 = 0.1+0.4/2 = .3. Former current-rate product jumps to .5.
+    assert!((red(&s,2.0)-0.3).abs()<1e-6,"use the integral of speed, not t × current speed");
+}
