@@ -310,30 +310,107 @@ pub fn classify(e: &str) -> String {
 }
 fn tail(e: &str) -> String { let t: Vec<&str> = e.lines().rev().take(6).collect(); let mut v: Vec<&str> = t; v.reverse(); let j = v.join(" | "); if j.len() > 600 { { let mut i = j.len() - 600; while !j.is_char_boundary(i) { i += 1; } j[i..].to_string() } } else { j } }
 
+/// The render loop owns the lifetime of its concurrent chunk writer. An
+/// ordinary error or unwind must stop that writer and reap its process BEFORE
+/// quarantine/index cleanup or release of the directory lock. This private
+/// abort flag is separate from Job::cancel: an ordinary render error remains
+/// a failure, not a user cancellation.
+struct HybridTask {
+    abort: crate::guard::Cancel,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+impl HybridTask {
+    fn start(run: impl FnOnce(crate::guard::Cancel) + Send + 'static) -> Self {
+        let abort = crate::guard::new_token();
+        let worker_abort = abort.clone();
+        let handle = crate::guard::spawn_with_token(move || run(worker_abort));
+        Self { abort, handle: Some(handle) }
+    }
+    fn finish(mut self) {
+        if let Some(handle) = self.handle.take() { let _ = handle.join(); }
+    }
+}
+impl Drop for HybridTask {
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            self.abort.store(true, std::sync::atomic::Ordering::Relaxed);
+            let _ = handle.join();
+        }
+    }
+}
+
+/// Child processes are not killed by dropping std::process::Child. Reap the
+/// encoder and its stderr reader even on cancellation, I/O error or panic.
+struct HybridChild {
+    child: std::process::Child,
+    stderr: Option<std::thread::JoinHandle<String>>,
+}
+impl HybridChild {
+    fn new(mut child: std::process::Child) -> Self {
+        let stderr = child.stderr.take();
+        let mut owned = Self { child, stderr: None };
+        owned.stderr = Some(crate::guard::spawn_with_token(move || {
+            // Drain continuously without retaining arbitrarily large
+            // decoder diagnostics. Keep the useful end of the error stream.
+            let mut tail = Vec::with_capacity(32 * 1024); let mut buf = [0u8; 4096];
+            if let Some(mut pipe) = stderr {
+                use std::io::Read;
+                loop { match pipe.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        let excess = (tail.len()+n).saturating_sub(32 * 1024);
+                        tail.drain(..excess);
+                        tail.extend_from_slice(&buf[..n]);
+                    }
+                    Err(e) if e.kind()==std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }}
+            }
+            String::from_utf8_lossy(&tail).into_owned()
+        }));
+        owned
+    }
+    fn errors(&mut self) -> String {
+        self.stderr.take().map(|h| h.join().unwrap_or_default()).unwrap_or_default()
+    }
+}
+impl Drop for HybridChild {
+    fn drop(&mut self) {
+        // try_wait() on an already reaped Child returns its cached status.
+        // Never leave an encoder writing its partial path after worker exit.
+        if !matches!(self.child.try_wait(), Ok(Some(_))) {
+            let _ = self.child.kill();
+        }
+        let _ = self.child.wait();
+        let _ = self.errors();
+    }
+}
+
 /// Hybrid export worker (export_hybrid): encodes each run of clean chunks with one ffmpeg, in order, and reports every
 /// chunk of the run as made (its `chunk_N.partial.mp4` exists) or failed. Runs beside the renderer, which takes the dirty chunks.
-fn hybrid_worker(j: Arc<Job>, p: crate::model::Project, m: super::export_hybrid::PicMap, runs: Vec<super::export_hybrid::Run>, dir: std::path::PathBuf, cf: u64, crf: u32, tx: std::sync::mpsc::Sender<(u64, Result<(), String>)>) {
+fn hybrid_worker(j: Arc<Job>, p: crate::model::Project, m: super::export_hybrid::PicMap, runs: Vec<super::export_hybrid::Run>, dir: std::path::PathBuf, cf: u64, crf: u32, tx: std::sync::mpsc::Sender<(u64, Result<(), String>)>, abort: crate::guard::Cancel) {
+    let stop = || abort.load(std::sync::atomic::Ordering::Relaxed) || j.cancel.load(std::sync::atomic::Ordering::Relaxed);
     let enc = crate::render::chunk_encoder_args(&p, crf);
     for run in runs {
+        if stop() { return; }
         let res = (|| -> Result<(), String> {
             let (enc, vf) = enc.as_ref().map_err(|e| e.clone())?;
             let argv = super::export_hybrid::run_argv(&m, run.f0, run.f1, cf, run.first, p.fps, enc, vf, &dir).ok_or("the run is not clean")?;
             let mut c = std::process::Command::new("ffmpeg"); c.args(&argv).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
             #[cfg(windows)]
             { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000); }
-            let mut child = c.spawn().map_err(|e| format!("cannot start ffmpeg: {e}"))?;
-            let err_h = { let e = child.stderr.take(); crate::guard::spawn_with_token(move || { let mut s = String::new(); if let Some(mut e) = e { use std::io::Read; let _ = e.read_to_string(&mut s); } s }) };
+            let mut encoder = HybridChild::new(c.spawn().map_err(|e| format!("cannot start ffmpeg: {e}"))?);
             let st = loop {
-                if j.cancel.load(std::sync::atomic::Ordering::Relaxed) { let _ = child.kill(); let _ = child.wait(); return Err("cancelled".into()); }
-                match child.try_wait() { Ok(Some(st)) => break st, Ok(None) => std::thread::sleep(std::time::Duration::from_millis(100)), Err(e) => return Err(e.to_string()) }
+                if stop() { return Err("hybrid worker stopped".into()); }
+                match encoder.child.try_wait() { Ok(Some(st)) => break st, Ok(None) => std::thread::sleep(std::time::Duration::from_millis(100)), Err(e) => return Err(e.to_string()) }
             };
-            let err = err_h.join().unwrap_or_default();
+            let err = encoder.errors();
             if !st.success() { return Err(format!("ffmpeg: {}", err.lines().rev().take(3).collect::<Vec<_>>().join(" | "))); }
             for i in run.first..=run.last { if !dir.join(format!("chunk_{i:05}.partial.mp4")).exists() { return Err(format!("ffmpeg did not write chunk {i}")); } }
             Ok(())
         })();
+        if stop() { return; }
         for i in run.first..=run.last { if tx.send((i, res.clone())).is_err() { return; } }
-        if j.cancel.load(std::sync::atomic::Ordering::Relaxed) { return; }
     }
 }
 
@@ -352,7 +429,7 @@ fn run(j: Arc<Job>, p: crate::model::Project, dir: std::path::PathBuf, out: Stri
         let hruns = match &pmap { Ok(pm) => super::export_hybrid::runs(pm, &todo), Err(_) => vec![] };
         let clean_set: std::collections::BTreeSet<u64> = hruns.iter().flat_map(|r| r.first..=r.last).collect();
         let (htx, hrx) = std::sync::mpsc::channel::<(u64, Result<(), String>)>();
-        let hworker = match (&pmap, hruns.is_empty()) { (Ok(pm), false) => { let (j3, p3, m3, d3) = (j.clone(), p.clone(), pm.clone(), dir.clone()); Some(crate::guard::spawn_with_token(move || hybrid_worker(j3, p3, m3, hruns, d3, cf, crf, htx))) } _ => { drop(htx); None } };
+        let hworker = match (&pmap, hruns.is_empty()) { (Ok(pm), false) => { let (j3, p3, m3, d3) = (j.clone(), p.clone(), pm.clone(), dir.clone()); Some(HybridTask::start(move |abort| hybrid_worker(j3, p3, m3, hruns, d3, cf, crf, htx, abort))) } _ => { drop(htx); None } };
         let mut hgot: BTreeMap<u64, Result<(), String>> = BTreeMap::new(); let mut by_ffmpeg: Vec<u64> = vec![];
         for (c, why) in chunks.iter().zip(plan.iter()) {
             let idx = c["index"].as_u64().unwrap_or(0); let range = [c["range"][0].as_u64().unwrap_or(0), c["range"][1].as_u64().unwrap_or(0)]; let file = dir.join(chunk_name(idx));
@@ -384,7 +461,7 @@ fn run(j: Arc<Job>, p: crate::model::Project, dir: std::path::PathBuf, out: Stri
         }
         let parts: Vec<String> = (0..chunks.len() as u64).map(|i| dir.join(chunk_name(i)).to_string_lossy().into_owned()).collect();
         set(&j, |s| s.stage = "joining chunks and mixing audio".into());
-        if let Some(h) = hworker { let _ = h.join(); }
+        if let Some(h) = hworker { h.finish(); }
         let joined = match join_verified(&p, &parts, &out) {
             Err(e) if e.contains("join_contract") && !by_ffmpeg.is_empty() => {
                 // the ffmpeg-made chunks do not match the rendered ones closely enough to stream-copy together: render them too
@@ -582,5 +659,74 @@ mod first_frame_row_tests {
     #[test]
     fn anything_beyond_one_empty_trailing_field_is_refused() {
         for bad in ["", "1", "1,", ",I", "1,I,x", "1,I,,", "1,I,0", "I,1", "2,I", "true,I", " 1,I"] { assert!(parse_first_frame(bad).is_err(), "'{bad}' must be refused"); }
+    }
+}
+
+#[cfg(test)]
+mod hybrid_lifetime_tests {
+    use super::*;
+    use std::sync::atomic::Ordering::Relaxed;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn early_failure_and_unwind_join_writer_before_directory_cleanup() {
+        for panic in [false, true] {
+            // The real run() holds LockGuard outside its catch_unwind
+            // closure. Simulate the same ownership ordering, with an
+            // observable condition for the worker during shutdown.
+            let directory_owned = crate::guard::new_token();
+            directory_owned.store(true, Relaxed);
+            let user_cancel = crate::guard::new_token();
+            let finished = crate::guard::new_token();
+            let held = directory_owned.clone();
+            let done = finished.clone();
+            let inherited = user_cancel.clone();
+            let (started, ready) = std::sync::mpsc::channel();
+            let result = crate::guard::with_token(&user_cancel, || std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), &'static str> {
+                let _worker = HybridTask::start(move |abort| {
+                    started.send(()).unwrap();
+                    let deadline = Instant::now() + Duration::from_secs(2);
+                    // Failure to deliver abort must fail this test, not
+                    // leave a fixture thread sitting around indefinitely.
+                    while !abort.load(Relaxed) && Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    assert!(abort.load(Relaxed));
+                    assert!(held.load(Relaxed), "writer must exit before quarantine/unlock");
+                    assert!(std::sync::Arc::ptr_eq(&crate::guard::current_token().unwrap(), &inherited));
+                    assert!(!inherited.load(Relaxed), "private abort must not cancel the inherited job token");
+                    done.store(true, Relaxed);
+                });
+                ready.recv_timeout(Duration::from_secs(2)).unwrap();
+                if panic { panic!("fixture: render panicked"); }
+                Err("fixture: renderer failed")
+            })));
+            // This is where run() quarantines partials and unlocks.
+            directory_owned.store(false, Relaxed);
+            assert!(finished.load(Relaxed), "chunk writer was detached");
+            assert!(!user_cancel.load(Relaxed), "ordinary failure must not become cancelled");
+            if panic { assert!(result.is_err()); }
+            else { assert_eq!(result.unwrap(), Err("fixture: renderer failed")); }
+        }
+    }
+
+    #[test]
+    fn hybrid_child_drop_reaps_a_running_encoder() {
+        let mut command = std::process::Command::new("ffmpeg");
+        command.args(["-v","error","-nostdin","-re","-f","lavfi","-i","anullsrc=sample_rate=48000",
+            "-t","30","-f","null","-"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped());
+        let Ok(mut child) = command.spawn() else { eprintln!("ffmpeg missing: child lifecycle fixture skipped"); return; };
+        assert!(child.try_wait().unwrap().is_none(), "encoder fixture exited early");
+        let pid = child.id();
+        let start = Instant::now();
+        drop(HybridChild::new(child));
+        assert!(start.elapsed() < Duration::from_secs(10), "drop waited for a natural 30-second encode");
+        #[cfg(any(windows,target_os="linux"))]
+        assert!(start_ticks(pid).is_none(), "encoder PID survived its owning worker");
+        #[cfg(not(any(windows,target_os="linux")))]
+        let _ = pid;
     }
 }
