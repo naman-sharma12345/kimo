@@ -17,6 +17,39 @@ impl Bvh {
  }
  pub fn raycast(&self,mesh:&Mesh,r:&Ray)->Result<Option<Hit>,String>{mesh.validate()?;valid_ray(r)?;let mut best:Option<Hit>=None;let mut stack=vec![0usize];while let Some(i)=stack.pop(){crate::guard::check();let n=self.nodes.get(i).ok_or("invalid BVH node")?;if !slab(n.bounds,r,best.as_ref().map(|h|h.t).unwrap_or(r.t_max)){continue;}if let Some(children)=n.children{stack.extend(children);}for id in &n.triangles{if *id>=mesh.indices.len(){return Err("BVH mesh mismatch".into());}if let Some(h)=triangle(mesh,*id,r){if best.as_ref().map(|b|h.t<b.t||h.t==b.t&&h.triangle<b.triangle).unwrap_or(true){best=Some(h);}}}}Ok(best)}
 }
+/// Prepared immutable triangle geometry and BVH for repeated exact segment visibility.
+/// Unlike the public debug raycast, no full mesh revalidation per ray, and no direction jitter.
+/// Sheared ray-space edge tests share identical arithmetic for adjacent triangle edges.
+pub(super) struct Occluders { mesh:Mesh, bvh:Bvh }
+impl Occluders {
+ pub(super) fn build(mesh:Mesh)->Result<Self,String>{let bvh=Bvh::build(&mesh)?;Ok(Self{mesh,bvh})}
+ pub(super) fn triangles(&self)->usize{self.mesh.indices.len()}
+ pub(super) fn blocked(&self,r:&Ray,work:&mut u64)->Result<bool,String>{
+  valid_ray(r)?;
+  fn charge(work:&mut u64)->Result<(),String>{*work=work.checked_sub(1).ok_or("limit_exceeded: shadow catcher traversal work budget")?;if *work%4096==0{crate::guard::check();}Ok(())}
+  // Median-split tree over <=1M triangles has depth <=20. Reused fixed stack avoids
+  // allocations per ray. Traversal budget charges empty branches and triangle tests.
+  let mut stack=[0usize;32];let mut count=1;
+  while count>0{count-=1;let i=stack[count];charge(work)?;let n=&self.bvh.nodes[i];if !slab(n.bounds,r,r.t_max){continue;}
+   if let Some([a,b])=n.children{if count+2>stack.len(){return Err("internal: shadow catcher BVH depth exceeded".into());}stack[count]=a;stack[count+1]=b;count+=2;}
+   for &id in &n.triangles{charge(work)?;let p=self.mesh.indices[id].map(|i|self.mesh.positions[i as usize]);if watertight_segment(p,r){return Ok(true);}}
+  }Ok(false)
+ }
+}
+/// Shear along the dominant ray axis (Woop/Benthin/Wald ray-space formulation).
+/// The edge equations are two-sided, use no scene-scale-dependent determinant epsilon,
+/// and accept shared boundaries. Input mesh/ray validated by the caller.
+fn watertight_segment(p:[[f64;3];3],r:&Ray)->bool{
+ let kz=(0..3).max_by(|&a,&b|r.direction[a].abs().total_cmp(&r.direction[b].abs())).unwrap();
+ let(mut kx,mut ky)=((kz+1)%3,(kz+2)%3);if r.direction[kz]<0.{std::mem::swap(&mut kx,&mut ky);}
+ let sx=r.direction[kx]/r.direction[kz];let sy=r.direction[ky]/r.direction[kz];
+ let q=p.map(|v|{let a=sub(v,r.origin);[a[kx]-sx*a[kz],a[ky]-sy*a[kz],a[kz]/r.direction[kz]]});
+ let e=[q[1][0]*q[2][1]-q[1][1]*q[2][0],q[2][0]*q[0][1]-q[2][1]*q[0][0],q[0][0]*q[1][1]-q[0][1]*q[1][0]];
+ if e.iter().any(|v|*v<0.)&&e.iter().any(|v|*v>0.){return false;}
+ let det=e.iter().sum::<f64>();if det==0.||!det.is_finite(){return false;}
+ let t=(e[0]*q[0][2]+e[1]*q[1][2]+e[2]*q[2][2])/det;
+ t.is_finite()&&t>=r.t_min&&t<=r.t_max
+}
 pub fn brute_force(mesh:&Mesh,r:&Ray)->Result<Option<Hit>,String>{mesh.validate()?;valid_ray(r)?;let mut best:Option<Hit>=None;for i in 0..mesh.indices.len(){if let Some(h)=triangle(mesh,i,r){if best.as_ref().map(|b|h.t<b.t).unwrap_or(true){best=Some(h);}}}Ok(best)}
 /// Plane convention dot(n,p)+d>=0 is inside. Boundary boxes retained.
 pub fn intersects_frustum(bounds:[[f64;3];2],planes:[[f64;4];6])->Result<bool,String>{if bounds.iter().flatten().chain(planes.iter().flatten()).any(|v|!v.is_finite())||(0..3).any(|i|bounds[0][i]>bounds[1][i]){return Err("finite ordered bounds and planes required".into());}for p in planes{if p[..3].iter().all(|v|*v==0.0){return Err("frustum plane normal nonzero required".into());}let far:[f64;3]=std::array::from_fn(|j|if p[j]>=0.0{bounds[1][j]}else{bounds[0][j]});if p[0]*far[0]+p[1]*far[1]+p[2]*far[2]+p[3]<0.0{return Ok(false);}}Ok(true)}
@@ -67,4 +100,25 @@ mod tests{
   let mut bad=p;bad[0]=[0.,0.,0.,1.];assert_eq!(intersects_frustum([[0.;3],[1.;3]],bad).unwrap_err(),"frustum plane normal nonzero required");
   assert_eq!(intersects_frustum([[1.;3],[0.;3]],p).unwrap_err(),"finite ordered bounds and planes required");
   let mut nan=[[0.;3],[1.;3]];nan[0][1]=f64::NAN;assert_eq!(intersects_frustum(nan,p).unwrap_err(),"finite ordered bounds and planes required");}
+}
+
+#[cfg(test)]
+mod shadow_segments {
+ use super::*;
+ #[test]
+ fn watertight_shared_edge_axial_rays_and_scale_independence(){
+  for scale in [1e-12,1e-7,1.,1000000.]{
+   let m=Mesh{positions:vec![[0.,0.,0.],[scale,0.,0.],[scale,scale,0.],[0.,scale,0.]],indices:vec![[0,1,2],[0,2,3]]};
+   let g=Occluders::build(m).unwrap();let mut budget=1000;
+   for sign in [-1.,1.]{
+    let ray=|xy:[f64;2],limit:f64|Ray{origin:[xy[0]*scale,xy[1]*scale,sign*scale],direction:[0.,0.,-sign],t_min:0.,t_max:limit*scale};
+    for p in [[0.,0.],[0.25,0.25],[0.5,0.5],[1.,1.],[0.75,0.25],[0.25,0.75]]{
+     assert!(g.blocked(&ray(p,1.5),&mut budget).unwrap(),"scale {scale}, sign {sign}, p {p:?}");
+     assert!(!g.blocked(&ray(p,0.99),&mut budget).unwrap());
+    }
+    assert!(!g.blocked(&ray([1.01,0.5],1.5),&mut budget).unwrap());
+   }
+   assert!(g.blocked(&Ray{origin:[0.,0.,scale],direction:[0.,0.,-1.],t_min:0.,t_max:2.*scale},&mut 0).is_err());
+  }
+ }
 }

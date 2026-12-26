@@ -721,6 +721,32 @@ pub(crate) fn registered_motion(src:&Path,part:usize,xy:[&str;2],validity:&str,c
     Ok((x.pixels,reg))
 }
 
+/// Read only the explicit shadow-catcher plate subset. No data/color channels
+/// may disappear into the RGBA result, and source association remains raw:
+/// multiplying storage RGB commutes with alpha association (including emission
+/// at zero alpha), so unassociating before multiplication is unnecessary.
+pub(crate) fn registered_shadow_plate(
+    src: &Path, dims: (usize, usize), gamut: usize, white: f64,
+) -> Result<crate::effects::Frame, String> {
+    let r = Request {
+        source_path: String::new(), path: String::new(), part_index: 0,
+        channels: Channels { r:"R".into(), g:"G".into(), b:"B".into(), a:Some("A".into()) },
+        domain: Domain::Color, alpha_mode: Some(Alpha::Straight),
+    };
+    let x = load_registered(&r, src, Profile::AuxBeauty(dims, false))?;
+    verify_beauty_color(&x.part, gamut, white)?;
+    let reg = registration(&x.part);
+    if reg.display.position != Vec2(0,0)
+        || reg.world_to_camera.is_some() || reg.world_to_ndc.is_some()
+    {
+        return Err("shadow plate requires origin-zero display and no unsupported embedded camera matrices; normalize to the authored pinhole camera first".into());
+    }
+    if x.part.channels.list.len()!=4 {
+        return Err("shadow plate must contain exactly R,G,B,A: extract other data passes separately".into());
+    }
+    Ok(crate::effects::Frame { w:dims.0, h:dims.1, d:x.pixels.into_flattened() })
+}
+
 pub(crate) fn registered_aux(
     src: &Path,
     part: usize,

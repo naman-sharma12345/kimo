@@ -1,0 +1,354 @@
+//! Native geometry and EXR transport tests, with independent projected-disk
+//! integration and pixel-coordinate analytic oracles.
+use exr::prelude::*;
+use kimo_core::{
+    commands::{dispatch, Session},
+    effects::Frame,
+    threed::{
+        scene::Scene,
+        shadow_catcher::{self, Options},
+    },
+};
+use serde_json::{json, Value};
+#[path = "support/fixture_temp.rs"]
+mod fixture_temp;
+use fixture_temp::FixtureDir;
+use std::path::Path;
+const N: usize = 65;
+
+fn args() -> Value {
+    let v = |p: [f64; 3]| json!({"position":p,"normal":[0,0,-1],"uv":[0,0],"tangent":[1,0,0,-1]});
+    json!({
+      "scene":{
+        "sources":[{"kind":"stream","stream":{"vertices":[v([-10.,-10.,0.]),v([0.,-10.,0.]),v([0.,10.,0.]),v([-10.,10.,0.])],"indices":[[0,2,1],[0,3,2]]}}],
+        "nodes":[{"source":0,"world":[[1,0,0,0],[0,1,0,0],[0,0,1,2],[0,0,0,1]],"material":0}],
+        "materials":[{"albedo":[0.5,0.5,0.5],"metallic":0,"roughness":0.5,"base":null,"metal_rough":null,"occlusion":null,"normal":null,"ao_strength":1,"normal_scale":1,"double_sided":false}],
+        "lights":[{"kind":"directional","travel_direction":[0,0,1],"radiance":[3,2,4]}],
+        "camera":{"eye":[0,0,0],"pan":0,"tilt":0,"roll":0,"sensor_height":1,"focal_length":1,"near":0.1}},
+      "options":{"receiver":{"center":[0,0,4],"normal":[0,0,-1],"u_axis":[1,0,0],"half_size":[10,10]},"ambient_irradiance":[1,2,0],"pixel_grid":1},
+      "width":N,"height":N,"gamut_id":3,"reference_white_nits":100
+    })
+}
+fn render(a: &Value) -> shadow_catcher::Output {
+    let scene: Scene = serde_json::from_value(a["scene"].clone()).unwrap();
+    let opts: Options = serde_json::from_value(a["options"].clone()).unwrap();
+    shadow_catcher::render(
+        &scene,
+        a["width"].as_u64().unwrap() as usize,
+        a["height"].as_u64().unwrap() as usize,
+        &opts,
+    )
+    .unwrap()
+}
+fn pixel(f: &Frame, x: usize, y: usize) -> [f32; 4] {
+    let i = (y * f.w + x) * 4;
+    f.d[i..i + 4].try_into().unwrap()
+}
+fn close(a: f32, b: f64, tol: f64) {
+    assert!((a as f64 - b).abs() <= tol, "{a} vs {b}");
+}
+
+#[test]
+fn hard_shadow_geometry_exactly_projects_and_mirror_moves_occlusion() {
+    let mut a = args();
+    let out = render(&a);
+    let f = &out.transfer;
+    assert_eq!(out.stats.receiver_pixels, N * N);
+    assert_eq!(out.stats.caster_triangles, 2);
+    for y in 0..N {
+        for x in 0..N {
+            // Receiver world z=4, ray x=(pixel+0.5-N/2)/N. Caster x<=0
+            // and hard source toward -z. At the exact shared contact edge, closed.
+            let expect = if x <= N / 2 {
+                [0.25, 0.5, 0., 1.]
+            } else {
+                [1.; 4]
+            };
+            assert_eq!(pixel(f, x, y), expect, "x={x}, y={y}");
+        }
+    }
+    assert_eq!(out.stats.changed_pixels, (N / 2 + 1) * N);
+    a["scene"]["nodes"][0]["world"][0][0] = json!(-1);
+    let out = render(&a);
+    for y in 0..N {
+        for x in 0..N {
+            assert_eq!(
+                pixel(&out.transfer, x, y),
+                if x >= N / 2 {
+                    [0.25, 0.5, 0., 1.]
+                } else {
+                    [1.; 4]
+                }
+            );
+        }
+    }
+}
+
+/// Independent exact projected-disk measure: uniform angular radiance incident
+/// on a plane normal to the disk axis gives uniform irradiance over projected
+/// (u,v) direction coordinates. A ray at receiver x/gap=k meets the blocker
+/// iff u <= -k/sqrt(1+k²)*sqrt(1-v²). Integrate blocked chord lengths, not
+/// the engine's solid-angle sample locations/weights.
+fn reference_visible(k: f64, theta: f64) -> f64 {
+    let r = theta.to_radians().sin();
+    let n = 8192;
+    let dv = 2. * r / n as f64;
+    let blocked = (0..n)
+        .map(|j| {
+            let v = -r + (j as f64 + 0.5) * dv;
+            let h = (r * r - v * v).max(0.).sqrt();
+            let boundary = -k / (1. + k * k).sqrt() * (1. - v * v).sqrt();
+            (boundary + h).clamp(0., 2. * h)
+        })
+        .sum::<f64>()
+        * dv
+        / (std::f64::consts::PI * r * r);
+    (1. - blocked).clamp(0., 1.)
+}
+#[test]
+fn finite_sun_penumbra_matches_independent_disk_measure_and_scales_with_distance() {
+    let mut a = args();
+    a["options"]["suns"] = json!([{"light":0,"angular_radius_deg":20,"samples":128}]);
+    let far = render(&a);
+    a["scene"]["nodes"][0]["world"][2][3] = json!(3);
+    let near = render(&a);
+    let mut worst = 0f64;
+    let mut far_partial = 0;
+    let mut near_partial = 0;
+    for (o, gap, count) in [(&far, 2., &mut far_partial), (&near, 1., &mut near_partial)] {
+        for x in 0..N {
+            let wx = 4. * (x as f64 + 0.5 - N as f64 / 2.) / N as f64;
+            let v = reference_visible(wx / gap, 20.);
+            let got = pixel(&o.transfer, x, N / 2);
+            let expect = [(1. + 3. * v) / 4., (2. + 2. * v) / 4., v];
+            for j in 0..3 {
+                worst = worst.max((got[j] as f64 - expect[j]).abs());
+            }
+            if got[2] > 0. && got[2] < 1. {
+                *count += 1;
+            }
+        }
+    }
+    assert!(
+        worst < 0.04,
+        "128 angular samples max transfer error {worst}"
+    );
+    assert!(
+        far_partial > near_partial + 5,
+        "far={far_partial}, near={near_partial}"
+    );
+    close(pixel(&far.transfer, N / 2, N / 2)[2], 0.5, 1e-7);
+    assert_eq!(far.stats.shadow_rays, (N * N * 128) as u64);
+    // Repeated output is deterministic, no per-pixel temporal noise.
+    assert_eq!(near.transfer.d, render(&a).transfer.d);
+}
+
+#[test]
+fn point_segment_inverse_square_ambient_precision_and_neutral_empty() {
+    let mut a = args();
+    a["scene"]["lights"] =
+        json!([{"kind":"point","position":[0,0,2.5],"intensity":[9,18,36],"min_distance":0.01}]);
+    // Geometry at z2 is beyond emitter z2.5 relative to receiver z4.
+    let out = render(&a);
+    assert!(out.transfer.d.iter().all(|v| *v == 1.));
+    a["scene"]["nodes"][0]["world"][2][3] = json!(3);
+    let out = render(&a);
+    let p = pixel(&out.transfer, N / 2, N / 2);
+    // distance 1.5, E = [4,8,16]; ambient [1,2,0].
+    close(p[0], 0.2, 1e-7);
+    close(p[1], 0.2, 1e-7);
+    assert_eq!(p[2], 0.);
+    a["options"]["ambient_irradiance"] = json!([1e-20, 0, 0]);
+    let out = render(&a);
+    let p = pixel(&out.transfer, N / 2, N / 2);
+    assert!(p[0] > 0.);
+    assert!((p[0] as f64 / 2.5e-21 - 1.).abs() < 1e-6);
+    a["scene"]["nodes"] = json!([]);
+    let out = render(&a);
+    assert!(out.transfer.d.iter().all(|v| *v == 1.));
+    assert_eq!(out.stats.shadow_rays, 0);
+}
+
+#[test]
+fn finite_receiver_clipping_and_projected_subpixel_identity() {
+    let mut a = args();
+    a["options"]["receiver"]["half_size"] = json!([0.02, 10]);
+    a["options"]["pixel_grid"] = json!(4);
+    let o = render(&a);
+    // Center pixel has 4 x samples at -0.02308,-0.00769,+0.00769,+0.02308.
+    // Only the inner two hit the receiver; only negative x is shadowed.
+    assert_eq!(pixel(&o.transfer, N / 2, N / 2), [0.8125, 0.875, 0.75, 1.]);
+    assert_eq!(o.stats.receiver_subsamples, (N * 8) as u64);
+    assert_eq!(pixel(&o.transfer, N / 2 - 1, N / 2), [1.; 4]);
+    a["scene"]["camera"]["near"] = json!(4.1);
+    let o = render(&a);
+    assert_eq!(o.stats.receiver_pixels, 0);
+    assert!(o.transfer.d.iter().all(|v| *v == 1.));
+    a["scene"]["camera"]["near"] = json!(0.1);
+    a["options"]["receiver"]["normal"] = json!([0, 0, 1]);
+    let o = render(&a);
+    assert_eq!(o.stats.receiver_pixels, 0);
+}
+
+fn write_plate(path: &str, origin: Vec2<i32>, matrix: bool) {
+    let mut attr = LayerAttributes::named("plate").with_position(origin);
+    if matrix {
+        attr.world_to_camera = Some([
+            1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+        ]);
+    }
+    let layer = Layer::new(
+        (N, N),
+        attr,
+        Encoding::SMALL_FAST_LOSSLESS,
+        SpecificChannels::rgba(|p: Vec2<usize>| {
+            let x = p.x() as f32;
+            (
+                4. + x / 16.,
+                -2. - x / 32.,
+                x / 8.,
+                if p.y() % 2 == 0 { 0.25f32 } else { 0. },
+            )
+        }),
+    );
+    Image::from_layer(layer)
+        .write()
+        .non_parallel()
+        .to_file(path)
+        .unwrap();
+}
+fn read_rgba(path: &str) -> Vec<[f32; 4]> {
+    read_first_rgba_layer_from_file(
+        path,
+        |res, _| vec![[0.; 4]; res.area()],
+        |pixels, pos, (r, g, b, a): (f32, f32, f32, f32)| {
+            pixels[pos.y() * N + pos.x()] = [r, g, b, a];
+        },
+    )
+    .unwrap()
+    .layer_data
+    .channel_data
+    .pixels
+}
+fn run(s: &mut Session, a: &Value) -> std::result::Result<Value, String> {
+    dispatch(s, "render_scene3d_shadow_catcher", a)
+}
+#[test]
+fn real_exr_transfer_and_registered_plate_preserve_hdr_signed_alpha_bits() {
+    let d = FixtureDir::new("shadow-catcher");
+    let dst = d.file("transfer.exr");
+    let plate = d.file("plate.exr");
+    let shadowed = d.file("shadowed.exr");
+    let associated = d.file("shadowed-associated.exr");
+    write_plate(&plate, Vec2(0, 0), false);
+    let mut a = args();
+    a["path"] = json!(dst);
+    let mut ss = Session::new();
+    let before = serde_json::to_vec(&ss.project).unwrap();
+    let r = run(&mut ss, &a).unwrap();
+    assert_eq!(r["mode"], "dimensionless_shadow_transfer");
+    assert_eq!(r["foreground_beauty_merged"], false);
+    let transfer = read_rgba(&dst);
+    let orig = read_rgba(&plate);
+    let metadata = kimo_core::color::interchange::exr_info(&dst).unwrap();
+    assert_eq!(metadata["layers"][0]["chromaticities_xy"], Value::Null);
+    assert!(metadata["layers"][0]["channels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|ch| ch["sample_type"] == "F32"));
+    a["path"] = json!(shadowed);
+    a["plate"] = json!({"path":plate,"camera_registered":true,"alpha_mode":"straight"});
+    let r = run(&mut ss, &a).unwrap();
+    assert_eq!(r["plate_alpha_mode"], "straight");
+    let out = read_rgba(&shadowed);
+    for (i, (p, t)) in orig.iter().zip(&transfer).enumerate() {
+        let expect = [p[0] * t[0], p[1] * t[1], p[2] * t[2], p[3]];
+        for j in 0..4 {
+            assert_eq!(out[i][j].to_bits(), expect[j].to_bits());
+        }
+    }
+    // Multiplication also preserves associated raw RGB, including zero-alpha
+    // emission, without unpremultiply/reassociate roundtrip or hidden clipping.
+    a["path"] = json!(associated);
+    a["plate"]["alpha_mode"] = json!("associated");
+    let r = run(&mut ss, &a).unwrap();
+    assert_eq!(r["plate_alpha_mode"], "associated");
+    assert_eq!(read_rgba(&associated), out);
+    let metadata = kimo_core::color::interchange::exr_info(&shadowed).unwrap();
+    assert_eq!(metadata["layers"][0]["matching_gamut_ids"], json!([3]));
+    assert_eq!(metadata["layers"][0]["declared_white_luminance"], 100.);
+    assert_eq!(serde_json::to_vec(&ss.project).unwrap(), before);
+    let old = std::fs::read(&shadowed).unwrap();
+    a["path"] = json!(shadowed);
+    assert!(run(&mut ss, &a).unwrap_err().contains("output exists"));
+    assert_eq!(std::fs::read(&shadowed).unwrap(), old);
+}
+#[test]
+fn invalid_registration_geometry_sampling_and_limits_leave_no_artifact() {
+    let d = FixtureDir::new("shadow-reject");
+    let plate = d.file("plate.exr");
+    let shifted = d.file("shifted.exr");
+    let camera = d.file("camera.exr");
+    write_plate(&plate, Vec2(0, 0), false);
+    write_plate(&shifted, Vec2(1, -3), false);
+    write_plate(&camera, Vec2(0, 0), true);
+    let path = d.file("result.exr");
+    let mut a = args();
+    a["path"] = json!(path);
+    let mut ss = Session::new();
+    let cases = [
+        (
+            "unmatched",
+            json!({"path":plate,"camera_registered":false,"alpha_mode":"straight"}),
+        ),
+        (
+            "shifted",
+            json!({"path":shifted,"camera_registered":true,"alpha_mode":"straight"}),
+        ),
+        (
+            "matrix",
+            json!({"path":camera,"camera_registered":true,"alpha_mode":"straight"}),
+        ),
+        (
+            "alpha",
+            json!({"path":plate,"camera_registered":true,"alpha_mode":"guess"}),
+        ),
+    ];
+    for (name, p) in cases {
+        let mut b = a.clone();
+        b["plate"] = p;
+        assert!(run(&mut ss, &b).is_err(), "{name}");
+        assert!(!Path::new(&path).exists());
+    }
+    let mut b = a.clone();
+    b["plate"] = json!({"path":plate,"camera_registered":true,"alpha_mode":"straight"});
+    b["width"] = json!(64);
+    assert!(run(&mut ss, &b).is_err());
+    assert!(!Path::new(&path).exists());
+    let mut b = a.clone();
+    b["options"]["receiver"]["u_axis"] = json!([0, 0, 1]);
+    assert!(run(&mut ss, &b).is_err());
+    b = a.clone();
+    b["scene"]["materials"][0]["base"] =
+        json!({"image":0,"wrap_s":"repeat","wrap_t":"repeat","linear":true});
+    assert!(run(&mut ss, &b).is_err());
+    b = a.clone();
+    b["options"]["suns"] = json!([{"light":0,"angular_radius_deg":2,"samples":17}]);
+    assert!(run(&mut ss, &b).is_err());
+    b = a.clone();
+    b["options"]["suns"] = json!([{"light":0,"angular_radius_deg":2,"samples":128}]);
+    b["width"] = json!(4096);
+    b["height"] = json!(4096);
+    assert!(run(&mut ss, &b).is_err());
+    b = a.clone();
+    b["options"]["suns"] = json!([{"light":0,"angular_radius_deg":2,"samples":32},{"light":0,"angular_radius_deg":2,"samples":32}]);
+    assert!(run(&mut ss, &b).is_err());
+    assert!(!Path::new(&path).exists());
+    let parent = Path::new(&path).parent().unwrap();
+    assert_eq!(
+        std::fs::read_dir(parent).unwrap().count(),
+        3,
+        "staging must clean up every rejection"
+    );
+}
