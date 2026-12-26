@@ -41,6 +41,7 @@ pub mod matte;
 pub mod keyframe;
 pub mod hud;
 pub mod flow;
+pub(crate) mod tracked_temporal_denoise;
 pub mod planar;
 pub mod motion;
 pub mod masks;

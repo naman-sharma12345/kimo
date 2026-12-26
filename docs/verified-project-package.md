@@ -13,7 +13,7 @@ Every original must be available and match its whole-file SHA-256, not just
 its name, length, nominal frame rate or partial digest.
 
 1. `collect_verified_original_media {dest_dir:<new absolute local directory>}`
-   streams original bytes into a private sibling staging directory, computes
+   streams original bytes into a unpublished sibling staging directory, computes
    the full digest as it copies, compares it with the recorded original pin,
    then independently rereads the staged file. Exactly identical original
    bytes with the same decoding extension share one blob. Every duplicate
@@ -23,7 +23,7 @@ its name, length, nominal frame rate or partial digest.
    manifest are also verified from disk before a no-replace directory
    publication. No project mutation, no destination overwrite and no source
    deletion. A failed operation does not publish a partial package; abrupt
-   process death may leave only the private sibling staging directory.
+   process death may leave only the unpublished sibling staging directory.
 2. The resulting directory contains:
    - `project.kimo`: ordinary schema-11-or-newer portable project, exact
      unchanged stable media IDs, current canonical source definitions and
@@ -87,8 +87,13 @@ package profile needs verified file bytes, embedding permissions and scoped
 path rebase across live and frozen canonical definitions. No claim of that
 support is made in v1.
 
-Publisher supports Windows and Linux atomic no-replace directory semantics.
-Other platforms may inspect/open a valid package, but directory publication
+Publisher supports Windows and Linux same-volume no-replace directory
+publication. Linux uses `renameat2(RENAME_NOREPLACE)` plus actual directory
+`fsync`; Windows uses `MoveFileExW(MOVEFILE_WRITE_THROUGH)` without either
+replace or cross-volume-copy flags. Windows reports `parent_directory_sync: false`:
+a write-through rename is not an independently verified parent-directory
+flush. A successful publication is not a claim of crash-proof behavior on
+every filesystem. Other platforms may inspect/open a valid package, but directory publication
 fails loudly rather than risking an overwrite. Verification is streaming
 for original media. Snapshot JSON and manifest sizes are explicitly bounded
 (128 MiB project, 8 MiB manifest) with resource admission; oversized projects

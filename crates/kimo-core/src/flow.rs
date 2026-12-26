@@ -13,14 +13,32 @@ fn boxf(src: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> { let mut t = vec
 /// Forward flow from `a` to `b` at HALF resolution: (u, v, w, h). Pixel units of the half-res grid.
 pub fn flow(a: &Frame, b: &Frame, quality: usize) -> (Vec<f32>, Vec<f32>, usize, usize) {
     let (w0, h0) = (a.w, a.h); let (g0a, w1, h1) = down(&gray(a), w0, h0); let (g0b, _, _) = down(&gray(b), w0, h0);
+    solve_half(g0a,g0b,w1,h1,quality)
+}
+/// Dense LK from an already prepared finite mono guide. The separate entry
+/// point avoids allocating full four-channel guide pictures; it shares the
+/// original arithmetic exactly. Caller uses an even padded raster so half
+/// sample centers have a known full-resolution position.
+pub(crate) fn flow_gray(a:&[f32],b:&[f32],w:usize,h:usize,quality:usize)->Result<(Vec<f32>,Vec<f32>,usize,usize),String>{
+    let n=w.checked_mul(h).ok_or("flow guide dimensions overflow")?;
+    if w<16||h<16||w%2!=0||h%2!=0||a.len()!=n||b.len()!=n{
+        return Err("flow guides require equal even dimensions of at least 16×16".into());
+    }
+    crate::guard::check();
+    let (ga,gw,gh)=down(a,w,h);
+    let (gb,_,_)=down(b,w,h);
+    Ok(solve_half(ga,gb,gw,gh,quality))
+}
+fn solve_half(g0a:Vec<f32>,g0b:Vec<f32>,w1:usize,h1:usize,quality:usize)->(Vec<f32>,Vec<f32>,usize,usize){
     // v10: more pyramid levels (fast motion), more iterations and a larger step, and a median (edge-keeping) smooth
     let v10 = crate::quality::v10(); let (iters, lim, levels) = if v10 { (6, 8.0f32, quality.max(4).clamp(2, 6)) } else { (4, 4.0, quality.clamp(2, 6)) };
     let mut pa = vec![(g0a, w1, h1)]; let mut pb = vec![(g0b, w1, h1)];
     for _ in 1..levels { let (la, lw, lh) = pa.last().unwrap().clone(); if lw < 24 || lh < 24 { break; } pa.push(down(&la, lw, lh)); let (lb, _, _) = pb.last().unwrap().clone(); pb.push(down(&lb, lw, lh)); }
     let n = pa.len(); let (mut u, mut v): (Vec<f32>, Vec<f32>) = (vec![], vec![]);
-    for lvl in (0..n).rev() { let (ia, w, h) = (&pa[lvl].0, pa[lvl].1, pa[lvl].2); let ib = &pb[lvl].0;
+    for lvl in (0..n).rev() { crate::guard::check(); let (ia, w, h) = (&pa[lvl].0, pa[lvl].1, pa[lvl].2); let ib = &pb[lvl].0;
         if lvl == n - 1 { u = vec![0.0; w * h]; v = vec![0.0; w * h]; } else { let (pw, ph) = (pa[lvl + 1].1, pa[lvl + 1].2); u = up_flow(&u, pw, ph, w, h); v = up_flow(&v, pw, ph, w, h); }
         for _ in 0..iters {
+            crate::guard::check();
             let mut bw = vec![0f32; w * h]; { let (uu, vv) = (&u, &v); crate::par::rows_mut(&mut bw, w, |y, row| for x in 0..w { let i = y * w + x; row[x] = bil(ib, w, h, x as f32 + uu[i], y as f32 + vv[i]); }); }
             let (mut ixx, mut ixy, mut iyy, mut ixt, mut iyt) = (vec![0f32; w * h], vec![0f32; w * h], vec![0f32; w * h], vec![0f32; w * h], vec![0f32; w * h]);
             { use crate::par::SyncPtr as P; let (p1, p2, p3, p4, p5) = (P(ixx.as_mut_ptr()), P(ixy.as_mut_ptr()), P(iyy.as_mut_ptr()), P(ixt.as_mut_ptr()), P(iyt.as_mut_ptr())); let bwr = &bw;

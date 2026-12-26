@@ -85,6 +85,7 @@ rust exr_channel_extract fast
 rust flat_exr_aux fast
 rust flat_exr_cryptomatte fast
 rust flat_exr_motion fast
+rust tracked_temporal_denoise fast
 rust deep_exr fast
 rust fc_audio full
 rust film_burn full
