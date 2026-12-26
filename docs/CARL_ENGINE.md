@@ -195,3 +195,15 @@ invalid dependency rejection). The integrated engine's lossless conform
 proofs compare 8-bit and 10-bit native decoded pictures against the independent
 presentation-interval reference; the SDK checks actual blendshape animation
 points and normals and existing frame/project golden appearance stays exact.
+
+The complete integrated Phase 6 Linux check yielded **95 passing tests, zero
+failures, one intentionally ignored subprocess-helper entry** (the parent
+actually invokes that helper in process-death tests). Both actual MCP stdio
+proofs passed: accepted expectation transactions recover exact history and
+reject tentative generations, and the linked RMS/sidechain graph matches
+the scalar PCM24 oracle with exact crop/reload, muted key and invalid-route
+refusal. The production motion proof verified 75,435 visible correspondences
+and rejected/invalidated 2,083 current-visible target points, with exact
+analytic signed displacement and occlusion validity. Official OpenEXR SDK
+readback was performed on the original EXRs. Registry inventory is now 626;
+the original frame/project goldens remain unchanged.
