@@ -70,7 +70,7 @@ sparse misses may scan from the in-point and time out on very long or slow
 sources: this is a correctness path, not a real-time playback guarantee.
 No complete GPU/large-studio performance or vendor parity is claimed.
 
-Other host services (auxiliary EXR/depth/ID channels, host audio, actual composition cameras/shutter,
+Other host services (EXR auxiliary channels, host audio, actual composition cameras/shutter,
 general color-domain wrappers) remain separate projects; explicit bridged-effect wrappers now fail rather than silently being ignored. A bridged effect
 name in the catalog is not evidence that these inputs work.
 
@@ -118,8 +118,45 @@ A generic VFX graph `effect` node may run an unbound EC effect, but cannot
 embed a clip ID in its JSON parameters. Put a bound EC effect on the clip's
 timeline effect stack, or connect explicit `clip_inputs` to a graph operator.
 This keeps clip dependencies visible to grouping, deletion and frame checkout.
-Audio and EXR/3D auxiliary channels are not supplied by this adapter.
+Audio and external EXR auxiliary channels are not supplied by this adapter.
 
 Run `cargo test --locked -p kimo-core --test ec_layer_stages` for render-path
 checks, including signed HDR, 50% coverage, transforms excluded from the map,
 an offset-time animated map, recursive/absent targets and deleting a binding.
+
+### Native scene visibility channels
+
+A timeline effect on an opaque `add_scene3d` source can now check out actual
+camera-space **Z**, **ObjectID** and **Coverage** from the same triangle raster
+that drew its picture. These are geometry samples, not RGB or luma-derived
+estimates. Z is distance along the view axis in scene units; the vendor
+background sentinel is `1e10`. Each object taking part in an ID operation
+needs an authored `object_id: 1..65535`; labels can be shared intentionally.
+Zero means no visible surface. Holdouts occlude without contributing a label.
+
+- Use `depth_matte` or `id_matte` with `id_selection` and `use_coverage:1`.
+  They integrate over the source's actual supersamples. They weight the
+  **already resolved beauty** by the ratio of selected to visible samples:
+  an isolated half-covered edge stays half opaque, not quarter opaque. A matte
+  on an already mixed boundary cannot recover uncombined surface colors.
+- `3d_channel_extract` can visualize Z, Object ID and Coverage;
+  `identifier` can visualize/select Object ID. Fog 3D and Depth of Field
+  read the depth plane with their existing per-pixel kernels. Raw planes do
+  not pass through tone, transfer, gamut or alpha conversion. Categorical
+  lookups never interpolate labels; use a matte for filtered selection,
+  not an averaged preview of an ID visualization.
+- Registration is pre-transform on the source's fitted canvas and source
+  clock (including camera/scene animation). The 3D effect may follow plain
+  grade/HSL/color-wheel/managed-color stages, not an arbitrary warp or
+  temporal effect. Extract the pass before warping. A flat visibility
+  transaction rejects source shutter blur, depth-of-field blur, translucent
+  geometry, shadow catchers, graph-embedded effects and unavailable classes
+  of AOV rather than silently passing the input through.
+- This is not a deep buffer, a Cryptomatte implementation, an EXR auxiliary
+  decoder, or a surface-normal/material pass. There is a bounded extra
+  visibility traversal only for effects using auxiliary planes (no second
+  shading, shadow-map rendering or tone mapping). No throughput claim.
+
+`cargo test -p kimo-core --test scene_aux_channels` checks the real render
+path against analytic camera depths and an independently projected fractional
+silhouette / two-object occlusion edge.

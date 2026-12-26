@@ -246,27 +246,45 @@ fn map_rgb(b: &Buf, idx: &[Option<usize>], f: impl Fn(usize) -> [f32; 3] + Sync)
 
 // ---------------------------------------------------------------- Depth Matte
 
+// An explicitly registered Kimo geometry pass contains one value for each
+// original supersample of the source beauty. Integrate only covered samples:
+// beauty is already associated with its geometric coverage, so multiplying
+// by absolute coverage again would darken a silhouette twice. This is a
+// matte on a resolved plate, not recovery of uncombined subpixel colors.
+fn geometry_mask(ctx:&EffectCtx, b:&Buf, a:&AuxChannels, test:impl Fn(usize)->f32 + Sync) -> Option<Plane> {
+    let ss=usize::from(ctx.env.host?.geometry_coverage_grid()?);
+    let (w,h)=(b.img.width as usize,b.img.height as usize);
+    let (sw,sh)=(a.width as usize,a.height as usize);
+    if !(1..=4).contains(&ss) || a.scale!=b.scale*ss as f64 || b.offset!=[0.,0.] ||
+        w.checked_mul(ss)!=Some(sw) || h.checked_mul(ss)!=Some(sh) {return None;}
+    let cov=a.coverage()?;
+    let data=(0..w*h).into_par_iter().map(|i|{
+        let (sx,sy)=(i%w*ss,i/w*ss);
+        let (mut keep,mut visible)=(0.0,0.0);
+        for dy in 0..ss { for dx in 0..ss { let j=(sy+dy)*sw+sx+dx;
+            let c=cov[j]; if c>0.0 {keep+=c*test(j); visible+=c;}
+        }}
+        if visible>0.0 {keep/visible} else {0.0}
+    }).collect();
+    Some(Plane{w,h,data})
+}
+
 fn depth_matte(ctx: &EffectCtx, mut b: Buf) -> Buf {
     let Some(a) = aux(ctx) else { return b };
     let Some(z) = a.depth() else { return b };
-    let idx = index_map(&b, &a);
     let depth = ctx.params.f("depth") as f32;
     let feather = ctx.params.f("feather").max(0.0) as f32;
     let invert = ctx.params.b("invert");
-    // Keeps what lies at or beyond Depth (Invert keeps what is in front), with a soft ramp of
-    // `feather` depth units centred on the threshold.
-    let zp = plane_of(&b, &idx, z, BACKGROUND_DEPTH);
-    b.img.data.par_iter_mut().zip(zp.data.par_iter()).for_each(|(px, &zv)| {
-        let k = if feather > 0.0 {
-            ((zv - depth) / feather + 0.5).clamp(0.0, 1.0)
-        } else if zv >= depth {
-            1.0
-        } else {
-            0.0
-        };
-        let k = if invert { 1.0 - k } else { k };
-        *px = px.map(|v| v * k);
-    });
+    let weight=|zv:f32| {
+        let k=if feather>0.0 {((zv-depth)/feather+0.5).clamp(0.0,1.0)} else if zv>=depth {1.0} else {0.0};
+        if invert {1.0-k} else {k}
+    };
+    if let Some(m)=geometry_mask(ctx,&b,&a,|i|weight(z[i])) {
+        b.img.data.par_iter_mut().zip(m.data).for_each(|(px,k)| *px=px.map(|v|v*k));
+    } else {
+        let zp=plane_of(&b,&index_map(&b,&a),z,BACKGROUND_DEPTH);
+        b.img.data.par_iter_mut().zip(zp.data).for_each(|(px,zv)| *px=px.map(|v|v*weight(zv)));
+    }
     b
 }
 
@@ -362,14 +380,15 @@ fn id_channel(a: &AuxChannels, which: u32) -> Option<&[f32]> {
 fn id_matte(ctx: &EffectCtx, mut b: Buf) -> Buf {
     let Some(a) = aux(ctx) else { return b };
     let Some(ids) = id_channel(&a, ctx.params.e("auxChannel")) else { return b };
-    let idx = index_map(&b, &a);
     let sel = ctx.params.f("idSelection").round() as f32;
-    let cov = if ctx.params.b("useCoverage") { a.coverage() } else { None };
-    let mut m = Plane {
-        w: b.img.width as usize,
-        h: b.img.height as usize,
-        data: idx.par_iter().map(|i| i.map_or(0.0, |i| if ids[i].round() == sel { cov.map_or(1.0, |c| c[i].clamp(0.0, 1.0)) } else { 0.0 })).collect(),
-    };
+    let coverage=ctx.params.b("useCoverage");
+    let filtered=if coverage {geometry_mask(ctx,&b,&a,|i| if ids[i]==sel {1.0} else {0.0})} else {None};
+    let mut m=filtered.unwrap_or_else(|| {
+        let idx=index_map(&b,&a);
+        let cov=if coverage {a.coverage()} else {None};
+        Plane { w:b.img.width as usize, h:b.img.height as usize,
+            data:idx.par_iter().map(|i|i.map_or(0.0,|i|if ids[i].round()==sel {cov.map_or(1.0,|c|c[i].clamp(0.0,1.0))} else {0.0})).collect() }
+    });
     let feather = ctx.params.f("feather").max(0.0) * b.scale;
     if feather > 0.0 {
         m = gauss_plane(&m, feather * 0.5, feather * 0.5);

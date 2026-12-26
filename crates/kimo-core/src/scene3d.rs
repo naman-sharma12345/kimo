@@ -13,6 +13,9 @@ fn d3() -> [f64; 3] { [0.0; 3] } fn d1() -> [f64; 3] { [1.0; 3] } fn dsz() -> [f
 pub struct Key { pub t: f64, #[serde(default)] pub pos: Option<[f64; 3]>, #[serde(default)] pub rot: Option<[f64; 3]>, #[serde(default)] pub scale: Option<[f64; 3]> }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Obj {
+    /// Stable, authored object-pass label (zero is reserved for empty pixels).
+    /// Labels may be shared for intentionally grouped selections.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub object_id: Option<u16>,
     #[serde(default = "dkind")] pub kind: String, // box | rbox | cylinder | capsule | sphere | plane | null
     #[serde(default = "dsz")] pub size: [f64; 3], #[serde(default)] pub round: f64, // rbox corner radius
     #[serde(default = "d3")] pub pos: [f64; 3], #[serde(default = "d3")] pub rot: [f64; 3], #[serde(default = "d1")] pub scale: [f64; 3],
@@ -131,7 +134,7 @@ pub fn prepare_config(cfg: serde_json::Value) -> Result<(serde_json::Value, Vec<
     let mut top = match cfg { Value::Object(m) => m, Value::Null => Map::new(), o => return Err(format!("config must be an object, got {o}")) };
     const TOP: &[(&str, &str)] = &[("objects", "list"), ("lights", "list"), ("ambient", "rgb"), ("dof", "num"), ("focus", "num"), ("ssaa", "num"), ("shadows", "bool"), ("ao", "num"), ("env", "num"),
         ("shutter_deg", "num"), ("blur_samples", "num"), ("look", "str"), ("tonemap", "str"), ("exposure", "num"), ("shadow_soft", "num")];
-    const OBJ: &[(&str, &str)] = &[("kind", "str"), ("size", "vec3"), ("round", "num"), ("pos", "vec3"), ("rot", "vec3"), ("scale", "vec3"), ("parent", "num"), ("keys", "list"), ("color", "rgb"),
+    const OBJ: &[(&str, &str)] = &[("kind", "str"), ("object_id", "num"), ("size", "vec3"), ("round", "num"), ("pos", "vec3"), ("rot", "vec3"), ("scale", "vec3"), ("parent", "num"), ("keys", "list"), ("color", "rgb"),
         ("rough", "num"), ("metal", "num"), ("emissive", "rgb"), ("opacity", "num"), ("flat", "bool"), ("tris", "list"), ("catcher", "bool"), ("holdout", "bool")];
     const LIGHT: &[(&str, &str)] = &[("kind", "str"), ("dir", "vec3"), ("pos", "vec3"), ("color", "rgb"), ("intensity", "num")];
     const KEY: &[(&str, &str)] = &[("t", "num"), ("pos", "vec3"), ("rot", "vec3"), ("scale", "vec3")];
@@ -159,6 +162,9 @@ pub fn prepare_config(cfg: serde_json::Value) -> Result<(serde_json::Value, Vec<
     check(&mut top, TOP, "", &mut warn)?;
     if let Some(Value::Array(objs)) = top.get_mut("objects") { for (i, o) in objs.iter_mut().enumerate() { let at = format!("objects[{i}].");
         let Value::Object(m) = o else { return Err(format!("objects[{i}] must be an object")) }; check(m, OBJ, &at, &mut warn)?;
+        if m.get("object_id").is_some_and(|v| !v.as_u64().is_some_and(|id| (1..=65535).contains(&id))) {
+            return Err(format!("{at}object_id must be an integer in 1..65535"));
+        }
         if let Some(k) = m.get("kind").and_then(|v| v.as_str()) { const KINDS: &[&str] = &["box", "rbox", "cylinder", "capsule", "sphere", "plane", "null", "mesh"]; if !KINDS.contains(&k) { return Err(format!("{at}kind '{k}' is not one of {}", KINDS.join(", "))); } }
         if let Some(Value::Array(ks)) = m.get_mut("keys") { for (j, k) in ks.iter_mut().enumerate() { let Value::Object(km) = k else { return Err(format!("{at}keys[{j}] must be an object")) }; check(km, KEY, &format!("{at}keys[{j}]."), &mut warn)?; if !km.contains_key("t") { return Err(format!("{at}keys[{j}] needs t (seconds from the clip's start)")); } } } } }
     if let Some(Value::Array(ls)) = top.get_mut("lights") { for (i, l) in ls.iter_mut().enumerate() { let at = format!("lights[{i}].");
@@ -277,11 +283,11 @@ fn env_brdf(rough: f64, nv: f64) -> (f64, f64) {
 /// MeshStandardMaterial), image-based light from the studio environment for reflections and fill, soft slope-biased
 /// shadows, shadow catchers, near-plane clipping and tone mapping before the supersamples are averaged (so a hot
 /// highlight on an edge does not alias), written out as display sRGB like every other layer.
-fn render_studio(sc: &Scene3D, f: &mut Frame, t: f64, cam: &Camera) {
+fn render_studio(sc: &Scene3D, f: &mut Frame, t: f64, cam: &Camera, mut pass: Option<&mut aux::Raster>) {
     use std::f64::consts::PI;
     let (w, h) = (f.w, f.h); let ss = if sc.ssaa == 0 { 2 } else { sc.ssaa.min(4) as usize }; let (sw, sh) = (w * ss, h * ss);
     let cv = CamView::new_ss(sw, sh, cam, ss); let eye = cv.eye(); let fl = cv.focal() / ss as f64;
-    let mut zb = vec![f32::INFINITY; sw * sh]; let mut cb = vec![0f32; sw * sh * 4];
+    let mut zb = vec![f32::INFINITY; sw * sh]; let mut cb = if pass.is_some() { Vec::new() } else { vec![0f32; sw * sh * 4] };
     struct Draw { tris: Vec<Tri>, all: Vec<Tri>, oi: usize, zc: f64 }
     let mut draws: Vec<Draw> = vec![];
     for (i, o) in sc.objects.iter().enumerate() { if o.kind == "null" { continue; } let (rm, wp, ws) = world(&sc.objects, i, t, 0);
@@ -297,7 +303,7 @@ fn render_studio(sc: &Scene3D, f: &mut Frame, t: f64, cam: &Camera) {
     let lights: Vec<(V3, V3, f64, bool)> = sc.lights.iter().map(|l| (if l.kind == "point" { l.pos } else { norm([-l.dir[0], -l.dir[1], -l.dir[2]]) }, lin3(l.color), l.intensity, l.kind == "point")).collect();
     // shadow casters: solid objects, not ground planes (a huge floor would spread the shadow map's texels thin), whole (not near-clipped)
     let casters: Vec<&Tri> = draws.iter().filter(|d| { let o = &sc.objects[d.oi]; solid(o) && o.kind != "plane" }).flat_map(|d| d.all.iter()).collect();
-    let shadows: Vec<Option<Shadow>> = lights.iter().map(|l| if sc.shadows && !l.3 && !casters.is_empty() { Some(Shadow::build(l.0, &casters)) } else { None }).collect();
+    let shadows: Vec<Option<Shadow>> = lights.iter().map(|l| if pass.is_none() && sc.shadows && !l.3 && !casters.is_empty() { Some(Shadow::build(l.0, &casters)) } else { None }).collect();
     let soft = sc.shadow_soft.max(0.0); let env = sc.env.max(0.0); let amb = lin3(sc.ambient); let expo = 2f64.powf(sc.exposure.clamp(-8.0, 8.0)); let tm = sc.tonemap.as_str();
     for d in &draws { let o = &sc.objects[d.oi]; let opaque = solid(o); let alb = lin3(o.color); let emi = lin3(o.emissive); let rough = o.rough.clamp(0.045, 1.0); let a2 = (rough * rough).powi(2); let metal = o.metal.clamp(0.0, 1.0);
         let f0 = [0, 1, 2].map(|c| 0.04 * (1.0 - metal) + alb[c] * metal); let dif = [0, 1, 2].map(|c| alb[c] * (1.0 - metal));
@@ -309,6 +315,7 @@ fn render_studio(sc: &Scene3D, f: &mut Frame, t: f64, cam: &Camera) {
             for y in y0..=y1 { crate::guard::check(); for x in x0..=x1 { let (px, py) = (x as f64 + 0.5, y as f64 + 0.5);
                 let w0 = ((sp[1].0 - px) * (sp[2].1 - py) - (sp[2].0 - px) * (sp[1].1 - py)) / area; let w1 = ((sp[2].0 - px) * (sp[0].1 - py) - (sp[0].0 - px) * (sp[2].1 - py)) / area; let w2 = 1.0 - w0 - w1;
                 if w0 < -1e-9 || w1 < -1e-9 || w2 < -1e-9 { continue; } let z = 1.0 / (w0 * iz[0] + w1 * iz[1] + w2 * iz[2]); let o_ = y * sw + x; if (z as f32) >= zb[o_] { continue; }
+                if let Some(a) = pass.as_deref_mut() { zb[o_] = z as f32; a.hit(o_, o); continue; }
                 if o.holdout { zb[o_] = z as f32; continue; }
                 let (b0, b1, b2) = (w0 * iz[0] * z, w1 * iz[1] * z, w2 * iz[2] * z); let pw = [0, 1, 2].map(|a| b0 * tri.p[0][a] + b1 * tri.p[1][a] + b2 * tri.p[2][a]); let mut n = norm([0, 1, 2].map(|a| b0 * tri.n[0][a] + b1 * tri.n[1][a] + b2 * tri.n[2][a]));
                 if o.flat { n = norm(cross(sub(tri.p[1], tri.p[0]), sub(tri.p[2], tri.p[0]))); }
@@ -330,6 +337,7 @@ fn render_studio(sc: &Scene3D, f: &mut Frame, t: f64, cam: &Camera) {
                 for c in 0..3 { col[c] = (col[c] + emi[c]) * expo; } let col = tonemap(tm, col);
                 let a = if opaque { 1.0 } else { (o.opacity + (1.0 - o.opacity) * (1.0 - nv).powi(5)).clamp(0.0, 1.0) as f32 };
                 if opaque { zb[o_] = z as f32; for c in 0..3 { cb[i4 + c] = col[c] as f32; } cb[i4 + 3] = 1.0; } else { let ia = 1.0 - a; for c in 0..3 { cb[i4 + c] = cb[i4 + c] * ia + col[c] as f32 * a; } cb[i4 + 3] = cb[i4 + 3] * ia + a; } } } } }
+    if let Some(a) = pass { a.z = zb; return; }
     post(sc, f, &cb, &zb, ss, &cv, fl, true);
 }
 
@@ -355,13 +363,18 @@ pub fn render_blur(sc: &Scene3D, f: &mut Frame, t: f64, fps: f64, cam_at: &dyn F
 }
 
 pub fn render(sc: &Scene3D, f: &mut Frame, t: f64, cam: &Camera) {
+    raster(sc, f, t, cam, None);
+}
+
+pub(crate) mod aux;
+fn raster(sc: &Scene3D, f: &mut Frame, t: f64, cam: &Camera, mut pass: Option<&mut aux::Raster>) {
     if let Err(e) = holdout::validate_sample(sc, t, cam) { panic!("{e}"); }
     crate::guard::reserve(holdout::sample_workspace_bytes(sc, f.w, f.h));
     // The source is a fresh transparent image, including fully held-out pixels.
     if holdout::has(sc) { f.d.fill(0.0); }
-    if sc.look == "studio" { return render_studio(sc, f, t, cam); }
+    if sc.look == "studio" { return render_studio(sc, f, t, cam, pass); }
     let (w, h) = (f.w, f.h); let ss = if sc.ssaa == 0 { 2 } else { sc.ssaa.min(4) as usize }; let (sw, sh) = (w * ss, h * ss); let cv = if crate::quality::v10() { CamView::new_ss(sw, sh, cam, ss) } else { CamView::new(sw, sh, cam) }; /* legacy projects keep their half-size look */ let eye = cv.eye(); let fl = cv.focal() / ss as f64;
-    let mut zb = vec![f32::INFINITY; sw * sh]; let mut cb = vec![0f32; sw * sh * 4]; // premultiplied color + coverage
+    let mut zb = vec![f32::INFINITY; sw * sh]; let mut cb = if pass.is_some() { Vec::new() } else { vec![0f32; sw * sh * 4] }; // premultiplied color + coverage
     // gather draw list: opaque first, then transparent back-to-front by object center depth
     struct Draw { tris: Vec<Tri>, oi: usize, zc: f64 }
     let mut draws: Vec<Draw> = vec![];
@@ -375,7 +388,7 @@ pub fn render(sc: &Scene3D, f: &mut Frame, t: f64, cam: &Camera) {
     draws.sort_by(|a, b| { priority(&sc.objects[b.oi]).cmp(&priority(&sc.objects[a.oi])).then(b.zc.partial_cmp(&a.zc).unwrap_or(std::cmp::Ordering::Equal)) });
     // opaque (true) first: cmp(bo,ao) puts opaque first; within group farther first (fine for z-buffer)
     let lights: Vec<(V3, V3, f64, bool)> = sc.lights.iter().map(|l| (if l.kind == "point" { l.pos } else { norm([-l.dir[0], -l.dir[1], -l.dir[2]]) }, l.color, l.intensity, l.kind == "point")).collect();
-    let shadows: Vec<Option<Shadow>> = if sc.shadows { let all: Vec<&Tri> = draws.iter().filter(|d| { let o = &sc.objects[d.oi]; o.opacity >= 0.999 && !o.holdout }).flat_map(|d| d.tris.iter()).collect(); lights.iter().map(|l| if l.3 || (holdout::has(sc) && all.is_empty()) { None } else { Some(Shadow::build(l.0, &all)) }).collect() } else { lights.iter().map(|_| None).collect() };
+    let shadows: Vec<Option<Shadow>> = if pass.is_none() && sc.shadows { let all: Vec<&Tri> = draws.iter().filter(|d| { let o = &sc.objects[d.oi]; o.opacity >= 0.999 && !o.holdout }).flat_map(|d| d.tris.iter()).collect(); lights.iter().map(|l| if l.3 || (holdout::has(sc) && all.is_empty()) { None } else { Some(Shadow::build(l.0, &all)) }).collect() } else { lights.iter().map(|_| None).collect() };
     for d in &draws { let o = &sc.objects[d.oi]; let opaque = o.opacity >= 0.999; let rough = o.rough.clamp(0.04, 1.0); let shin = (2.0 / (rough * rough) - 2.0).clamp(2.0, 2000.0); let f0 = |c: f64| 0.04 * (1.0 - o.metal) + c * o.metal;
         for tri in &d.tris { let mut sp = [(0.0, 0.0, 0.0); 3]; let mut ok = true; for k in 0..3 { match cv.project(tri.p[k]) { Some(q) => sp[k] = q, None => ok = false } } if !ok { continue; }
             let area = (sp[1].0 - sp[0].0) * (sp[2].1 - sp[0].1) - (sp[2].0 - sp[0].0) * (sp[1].1 - sp[0].1); if area.abs() < 1e-9 { continue; }
@@ -385,6 +398,7 @@ pub fn render(sc: &Scene3D, f: &mut Frame, t: f64, cam: &Camera) {
             for y in y0..=y1 { crate::guard::check(); for x in x0..=x1 { let (px, py) = (x as f64 + 0.5, y as f64 + 0.5);
                 let w0 = ((sp[1].0 - px) * (sp[2].1 - py) - (sp[2].0 - px) * (sp[1].1 - py)) / area; let w1 = ((sp[2].0 - px) * (sp[0].1 - py) - (sp[0].0 - px) * (sp[2].1 - py)) / area; let w2 = 1.0 - w0 - w1;
                 if w0 < -1e-9 || w1 < -1e-9 || w2 < -1e-9 { continue; } let izp = w0 * iz[0] + w1 * iz[1] + w2 * iz[2]; let z = 1.0 / izp; let o_ = y * sw + x; if (z as f32) >= zb[o_] { continue; }
+                if let Some(a) = pass.as_deref_mut() { zb[o_] = z as f32; a.hit(o_, o); continue; }
                 if o.holdout { zb[o_] = z as f32; continue; }
                 let (b0, b1, b2) = (w0 * iz[0] * z, w1 * iz[1] * z, w2 * iz[2] * z); let pw = [0, 1, 2].map(|a| b0 * tri.p[0][a] + b1 * tri.p[1][a] + b2 * tri.p[2][a]); let mut n = norm([0, 1, 2].map(|a| b0 * tri.n[0][a] + b1 * tri.n[1][a] + b2 * tri.n[2][a]));
                 if o.flat { n = norm(cross(sub(tri.p[1], tri.p[0]), sub(tri.p[2], tri.p[0]))); }
@@ -398,6 +412,7 @@ pub fn render(sc: &Scene3D, f: &mut Frame, t: f64, cam: &Camera) {
                 let rim = (1.0 - nv).powi(5) * (1.0 - rough) * 0.5; for c in 0..3 { col[c] += o.emissive[c] + rim * 0.5; }
                 let a = if opaque { 1.0 } else { (o.opacity + (1.0 - o.opacity) * rim * 2.0).clamp(0.0, 1.0) };
                 let i4 = o_ * 4; if opaque { zb[o_] = z as f32; for c in 0..3 { cb[i4 + c] = col[c] as f32; } cb[i4 + 3] = 1.0; } else { let ia = 1.0 - a as f32; for c in 0..3 { cb[i4 + c] = cb[i4 + c] * ia + col[c] as f32 * a as f32; } cb[i4 + 3] = cb[i4 + 3] * ia + a as f32; } } } } }
+    if let Some(a) = pass { a.z = zb; return; }
     post(sc, f, &cb, &zb, ss, &cv, fl, false);
 }
 

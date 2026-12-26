@@ -479,6 +479,10 @@ pub trait EffectHost: Sync {
     fn aux(&self) -> Option<std::sync::Arc<AuxChannels>> {
         None
     }
+    /// Kimo native opaque visibility sub-samples per axis on the original beauty
+    /// grid. When present, Coverage is a per-sample 0/1 visibility measure,
+    /// not a second alpha to multiply into the already-resolved beauty.
+    fn geometry_coverage_grid(&self) -> Option<u8> { None }
     /// The composition's camera and first light relative to the effect's layer (Card
     /// Dance / Shatter / Card Wipe's Comp Camera and First Comp Light). `None` when unknown.
     fn comp_scene(&self) -> Option<CompScene> {

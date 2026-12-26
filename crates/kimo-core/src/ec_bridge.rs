@@ -124,7 +124,7 @@ fn effect_index(c: &crate::model::Clip, kind: &str, params: &Params) -> Option<u
 
 /// EffectCraft's host services on kimo's renderer. Only the rendering thread may use it (the renderer's caches are not
 /// shared across threads): calls from an effect's worker threads get None, as with no host.
-struct KHost { ctx: HostCtx, layers: Vec<LayerBinding>, before: Option<usize>, scale: f64, bridge: &'static Bridged, layer_size: [f64;2], failure: std::sync::Mutex<Option<String>> }
+struct KHost { aux: Option<crate::scene3d::aux::Pass>, ctx: HostCtx, layers: Vec<LayerBinding>, before: Option<usize>, scale: f64, bridge: &'static Bridged, layer_size: [f64;2], failure: std::sync::Mutex<Option<String>> }
 // SAFETY: every method checks it runs on the thread that created the context, inside the renderer's scope (HostGuard).
 unsafe impl Sync for KHost {}
 impl KHost {
@@ -166,6 +166,8 @@ impl KHost {
     fn pixels(&self, f: &Frame) -> kimo_ec::LayerPixels { kimo_ec::LayerPixels { buf: self.buf(f), size: [f.w as f64 / self.scale, f.h as f64 / self.scale] } }
 }
 impl kimo_ec::EffectHost for KHost {
+    fn aux(&self) -> Option<std::sync::Arc<kimo_ec::AuxChannels>> { self.aux.as_ref().map(|a| a.data.clone()) }
+    fn geometry_coverage_grid(&self) -> Option<u8> { self.aux.as_ref().map(|a| a.ss) }
     fn layer(&self, id: u64, with_effects: bool) -> Option<kimo_ec::LayerPixels> {
         self.layer_at(id, self.ctx.t, with_effects)
     }
@@ -324,7 +326,16 @@ pub fn apply(kind: &str, params: &Params, strings: &std::collections::BTreeMap<S
     if ctx_now.is_none() && !host_layers.is_empty() {
         return Some(Err(format!("effect {kind}: bound layer input requires a timeline host")));
     }
-    let host = ctx_now.map(|ctx| { let c = unsafe { &*ctx.c }; let before = effect_index(c, kind, params); KHost { ctx, layers: host_layers, before, scale: s, bridge: b, layer_size: layer, failure: std::sync::Mutex::new(None) } });
+    let host = if let Some(ctx) = ctx_now {
+        let (p,c) = unsafe { (&*ctx.p,&*ctx.c) };
+        let before = effect_index(c, kind, params);
+        let aux = match crate::scene3d::aux::checkout(p,c,t,before,b.spec.id,&prm,s,(w,h)) {
+            Ok(a) => a, Err(e) => return Some(Err(format!("effect {kind}: {e}"))),
+        };
+        Some(KHost { aux, ctx, layers: host_layers, before, scale: s, bridge: b, layer_size: layer, failure: std::sync::Mutex::new(None) })
+    } else if kimo_ec::channel3d::reads_aux(b.spec.id) {
+        return Some(Err(format!("effect {kind}: auxiliary checkout requires a timeline Scene3D source")));
+    } else { None };
     let fps = ctx_now.map(|ctx| unsafe { (*ctx.p).fps }).unwrap_or(0.0); let effect_index = host.as_ref().and_then(|h| h.before).unwrap_or(0);
     // Actual working domain is a render scope, not the source/clip's declared encoding.
     // Managed projects preserve signed, scene-linear 32-bit float through EC effects. Legacy
