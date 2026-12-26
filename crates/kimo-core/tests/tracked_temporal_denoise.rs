@@ -228,16 +228,40 @@ fn unsupported_ordering_retime_and_bad_controls_roll_back() {
     let fx = call(&mut s, "add_effect", effect(&c, 1.))["effect_id"].clone();
     call(
         &mut s,
-        "set_property",
-        json!({"clip_id":c,"property":"input_transfer","value":0}),
+        "set_clip_input_color",
+        json!({"clip_id":c,"transfer":0,"gamut":0}),
     );
     let driver_track = call(&mut s, "add_track", json!({}))["track_id"].clone();
     let driver=call(&mut s,"add_clip",json!({"track_id":driver_track,"source_type":"solid","start":0,"duration":1,"color":[0,0,0]}))["clip_id"].clone();
     let linking_before = serde_json::to_vec(&s.project).unwrap();
-    let err=dispatch(&mut s,"link_property",&json!({"clip_id":c,"property":"input_transfer","driver_clip_id":driver,"driver_property":"opacity"})).unwrap_err();
+    // flow_blur really is a linkable timeline control. A live/keyframed
+    // geometry change must not be accepted while the denoiser is attached.
+    let err = dispatch(
+        &mut s,
+        "link_property",
+        &json!({
+            "clip_id":c,"property":"flow_blur","driver_clip_id":driver,"driver_property":"opacity"
+        }),
+    )
+    .unwrap_err();
     assert!(
-        err.contains("static source interpretation")
+        err.contains("normal source playback")
             || err.contains("source interpretation and temporal geometry cannot be linked"),
+        "{err}"
+    );
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(), linking_before);
+    // The public link tool does not author input_transfer, which is static.
+    // Exercise the actual saved-project guard for malformed legacy/raw
+    // declarations instead of asserting on a nonexistent authoring route.
+    let bad_link = d.file("linked-source-transfer.kimo");
+    call(&mut s, "save_project", json!({"path":bad_link}));
+    let mut raw: Value = serde_json::from_slice(&std::fs::read(&bad_link).unwrap()).unwrap();
+    raw["links"] = json!([{"clip_id":c,"property":"input_transfer","driver_clip_id":driver,
+        "driver_property":"opacity","multiplier":1,"offset":0,"delay":0,"fps":24}]);
+    std::fs::write(&bad_link, serde_json::to_vec(&raw).unwrap()).unwrap();
+    let err = dispatch(&mut s, "load_project", &json!({"path":bad_link})).unwrap_err();
+    assert!(
+        err.contains("source interpretation and temporal geometry cannot be linked"),
         "{err}"
     );
     assert_eq!(serde_json::to_vec(&s.project).unwrap(), linking_before);
