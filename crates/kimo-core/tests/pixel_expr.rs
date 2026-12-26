@@ -234,13 +234,16 @@ fn process_env_override_child() {
         assert_eq!(r["memory_bytes"]["process_budget"], 128 * 1024 * 1024);
         return;
     }
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "process_env_override_child", "--test-threads=1"])
         .env("KIMO_LIMIT_CHILD", "1")
         .env("KIMO_MEMORY_BUDGET_BYTES", "134217728")
-        .status()
+        .output()
         .unwrap();
-    assert!(status.success());
+    // Do not interleave a child's independent libtest summary with the
+    // parent's Cargo target summary, but retain both streams on failure.
+    assert!(child.status.success(), "child test failed: {}\n{}",
+        String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
 }
 #[test]
 fn renderer_expr_limits_and_named_structured_errors() {

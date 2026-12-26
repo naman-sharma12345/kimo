@@ -1,7 +1,7 @@
 # Everyday CI: the full engine and app test suites on Windows and Linux, on every push and pull request.
-# Tests that already fail are listed in tests/known_failures/<os>.txt; CI fails only on NEW failures, so the
-# baseline can be paid down over time without hiding regressions. The first run on each OS (no list yet) reports
-# its failures and uploads the list as an artifact to commit.
+# Only individually reviewed, target-qualified known failures may be listed in
+# tests/known_failures/<os>.txt. A missing list means no failures are accepted.
+# Missing/incomplete targets, unexpected exit status, and unreviewed failures fail CI.
 name: ci
 
 on:
@@ -74,17 +74,36 @@ jobs:
           set -o pipefail
           # feature-gated targets are skipped (they need --features libav / flat-sah)
           ARGS=""
-          for f in crates/kimo-core/tests/*.rs; do n=$(basename "$f" .rs); case "$n" in libav_vfr_conform|flat_sah) ;; *) ARGS="$ARGS --test $n";; esac; done
-          cargo test --profile gate -p kimo-core --lib $ARGS --no-fail-fast -- --test-threads=4 2>&1 | tee engine-tests.log || true
+          printf 'src/lib.rs\n' > engine-test-targets.txt
+          for f in crates/kimo-core/tests/*.rs; do
+            n=$(basename "$f" .rs)
+            case "$n" in
+              libav_vfr_conform|flat_sah) ;;
+              *) ARGS="$ARGS --test $n"; printf 'tests/%s.rs\n' "$n" >> engine-test-targets.txt ;;
+            esac
+          done
+          # Record Cargo and tee independently; compare accounts for known failures
+          # without swallowing crashes, build errors, or missing test results.
+          set +e
+          cargo test --color never --profile gate -p kimo-core --lib $ARGS --no-fail-fast -- --test-threads=4 2>&1 | tee engine-tests.log
+          statuses=("${PIPESTATUS[@]}")
+          set -e
+          printf '%s\n' "${statuses[0]}" > engine-cargo-exit.txt
+          exit "${statuses[1]}"
 
       - name: App tests
         shell: bash
         working-directory: crates/kimo-gui
-        run: cargo test --release --lib 2>&1 | tee ../../app-tests.log
+        run: |
+          set -o pipefail
+          cargo test --color never --release --lib 2>&1 | tee ../../app-tests.log
 
-      - name: Compare with the known failures
+      - name: Compare with the reviewed known failures
+        if: ${{ !cancelled() }}
         shell: bash
-        run: python3 tools/ci/compare_failures.py engine-tests.log "tests/known_failures/${{ runner.os }}.txt" failures-now.txt
+        run: |
+          python3 tools/ci/test_compare_failures.py
+          python3 tools/ci/compare_failures.py engine-tests.log "tests/known_failures/${{ runner.os }}.txt" failures-now.txt engine-cargo-exit.txt engine-test-targets.txt
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -92,5 +111,7 @@ jobs:
           name: test-results-${{ matrix.os }}
           path: |
             engine-tests.log
+            engine-cargo-exit.txt
+            engine-test-targets.txt
             app-tests.log
             failures-now.txt
