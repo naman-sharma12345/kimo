@@ -118,3 +118,21 @@ fn deleting_layer_unbinds_only_actual_clip_references() {
     assert!(s.project.dangling_refs().is_empty());
     check(&render(&s,1.).unwrap(),8,[1.,0.,0.,1.]);
 }
+
+#[test]
+fn adjustment_can_sample_a_donors_graph_without_its_layer_opacity() {
+    let mut s = scene();
+    let donor = solid(&mut s,0.,2.,[1.,0.,0.,1.]);
+    call(&mut s,"set_property",json!({"clip_id":donor,"property":"opacity","value":0}));
+    call(&mut s,"add_vfx_graph",json!({"clip_id":donor,"fade":0,"graph":{
+        "nodes":[{"id":"plate","type":"solid","params":{"color":[2.0,-0.25,0.5,1]}}],
+        "output":"plate"
+    }}));
+    let _base = solid(&mut s,0.,2.,[0.,0.,1.,1.]);
+    let tr = call(&mut s,"add_track",json!({}))["track_id"].clone();
+    let adj = call(&mut s,"add_adjustment_layer",json!({"track_id":tr,"start":0,"duration":2}))["clip_id"].as_str().unwrap().to_owned();
+    let fx = blend(&mut s,&adj,&donor,2);
+    check(&render(&s,1.).unwrap(),8,[2.,-0.25,0.5,1.]);
+    set(&mut s,&adj,&fx,"blend_with_layer_stage",0);
+    check(&render(&s,1.).unwrap(),8,[1.,0.,0.,1.]);
+}
