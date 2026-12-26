@@ -394,9 +394,7 @@ mod tests {
     }
     #[test]
     fn exact_inter_bold_a_regression_covers_outline_without_overlaps() {
-        let v: serde_json::Value = serde_json::from_str(include_str!(
-            "../../tests/fixtures/text3d/inter-bold-A.json"
-        ))
+        let v: serde_json::Value = serde_json::from_str(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/text3d/inter-bold-A.json")))
         .unwrap();
         let contours: Vec<Vec<P>> = serde_json::from_value(v["contours"].clone()).unwrap();
         assert_eq!(
