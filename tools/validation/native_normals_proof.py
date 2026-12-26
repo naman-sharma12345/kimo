@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Generate beauty, signed native normals and geometry mattes through the Kimo MCP.
 
-Requires the compiled Kimo MCP, FFmpeg, and Python stdlib only. All source
+Requires compiled Kimo MCP and FFmpeg. For float EXR readback, prefer the
+official OpenEXR Python SDK; some FFmpeg builds cannot reliably decode
+tiled PIZ and must fail closed rather than supply black pixels. All source
 geometry is authored here and rasterized by Kimo; no generated/stock plates.
 The signed EXR's RGB is vector data, not color. Treat coverage as the validity
 mask (the existing float writer uses the project working-gamut header).
@@ -23,11 +25,41 @@ FF = ["ffmpeg", "-nostdin", "-v", "error", "-y"]
 W, H = 768, 432
 
 
+try:
+    import OpenEXR as _exr
+except ImportError:
+    _exr = None
+
+READBACK = (
+    "OpenEXR SDK " + getattr(_exr,"__version__","") if _exr
+    else "FFmpeg strict EXR decode"
+)
+
+
 def signed_planes(path, w, h):
-    raw = subprocess.check_output(
-        FF + ["-i", str(path), "-frames:v", "1", "-f", "rawvideo",
-              "-pix_fmt", "gbrapf32le", "pipe:1"], timeout=120)
-    a = array.array("f", raw)
+    if _exr is not None:
+        with _exr.File(str(path),separate_channels=True) as f:
+            channels = f.channels()
+            planes=[]
+            for name in "RGBA":
+                samples=channels[name].pixels
+                assert samples.shape==(h,w) and str(samples.dtype)=="float32", name
+                planes.append(array.array("f",samples.ravel()))
+            return planes
+    # A decoder's successful process exit alone is not a valid proof:
+    # older FFmpeg tiled PIZ decoders can log a failed block but return
+    # a zeroed partial picture. Treat any error text as a failure.
+    result = subprocess.run(
+        FF + ["-xerror", "-err_detect", "explode", "-i", str(path),
+              "-frames:v", "1", "-f", "rawvideo",
+              "-pix_fmt", "gbrapf32le", "pipe:1"], timeout=120,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+    if result.returncode or result.stderr.strip():
+        raise RuntimeError(
+            "EXR readback failed; install/use official OpenEXR SDK: "+
+            result.stderr.decode(errors="replace")
+        )
+    a = array.array("f", result.stdout)
     if sys.byteorder != "little":
         a.byteswap()
     n = w*h
@@ -106,6 +138,11 @@ def verify_analytic(c, out):
     })["clip_id"]
     path = out / "analytic-normal.exr"
     normal_checkout(c, clip, path)
+    return verify_analytic_readback(path)
+
+
+def verify_analytic_readback(path):
+    w=h=64
     x,y,z = -.125,1/24,-1.
     length = math.sqrt(x*x+y*y+z*z)
     sn,cs = math.sin(math.radians(12)),math.cos(math.radians(12))
@@ -122,6 +159,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("binary",type=Path)
     p.add_argument("output",type=Path)
+    p.add_argument("--verify-existing",action="store_true",
+                   help="Read unchanged prior render files and build derived proof/manifest only")
     a = p.parse_args()
     out = a.output.resolve()
     out.mkdir(parents=True,exist_ok=True)
@@ -129,34 +168,40 @@ def main():
              "signed-normal.exr","coverage.exr","coverage.png",
              "facing-matte.png","comparison.png","analytic-normal.exr",
              "proof.json","README.txt"]
-    for name in names:
-        if (out/name).exists():
-            raise FileExistsError(out/name)
-    os.environ["KIMO_INLINE_IMAGES"]="0"
-    os.environ["KIMO_OBSERVE"]="off"
-    with Kimo(exe=str(a.binary.resolve()),timeout=120) as k:
-        c = k.call
-        clip = make_scene(c)
-        c("save_project",path=str(out/"beauty.kimo.json"))
-        c("render_frame",time=1,path=str(out/"beauty.png"))
-        args = dict(channel=3,black_point=0,white_point=1,
-                    antialias=1,clamp_output=1)
-        fx = c("add_effect",clip_id=clip,kind="3d_channel_extract",
-               params=args)["effect_id"]
-        c("render_frame",time=1,path=str(out/"normals-preview.png"))
-        c("remove_effect",clip_id=clip,effect_id=fx)
-        normal_checkout(c,clip,out/"signed-normal.exr")
-        fx = c("add_effect",clip_id=clip,kind="3d_channel_extract",
-               params=dict(channel=4,black_point=0,white_point=1,
-                           antialias=0,clamp_output=1))["effect_id"]
-        c("render_float_exr",time=1,path=str(out/"coverage.exr"))
-        c("render_frame",time=1,path=str(out/"coverage.png"))
-        c("remove_effect",clip_id=clip,effect_id=fx)
-        c("add_effect",clip_id=clip,kind="normal_direction_matte",params={
-            "polar":35,"azimuth":0,"cone_angle":40,"angular_feather":12,
-        })
-        c("render_frame",time=1,path=str(out/"facing-matte.png"))
-        analytic = verify_analytic(c,out)
+    if a.verify_existing:
+        for name in names:
+            if name not in ("comparison.png","proof.json","README.txt") and not (out/name).is_file():
+                raise FileNotFoundError(out/name)
+        analytic=verify_analytic_readback(out/"analytic-normal.exr")
+    else:
+        for name in names:
+            if (out/name).exists():
+                raise FileExistsError(out/name)
+        os.environ["KIMO_INLINE_IMAGES"]="0"
+        os.environ["KIMO_OBSERVE"]="off"
+        with Kimo(exe=str(a.binary.resolve()),timeout=120) as k:
+            c = k.call
+            clip = make_scene(c)
+            c("save_project",path=str(out/"beauty.kimo.json"))
+            c("render_frame",time=1,path=str(out/"beauty.png"))
+            args = dict(channel=3,black_point=0,white_point=1,
+                        antialias=1,clamp_output=1)
+            fx = c("add_effect",clip_id=clip,kind="3d_channel_extract",
+                   params=args)["effect_id"]
+            c("render_frame",time=1,path=str(out/"normals-preview.png"))
+            c("remove_effect",clip_id=clip,effect_id=fx)
+            normal_checkout(c,clip,out/"signed-normal.exr")
+            fx = c("add_effect",clip_id=clip,kind="3d_channel_extract",
+                   params=dict(channel=4,black_point=0,white_point=1,
+                               antialias=0,clamp_output=1))["effect_id"]
+            c("render_float_exr",time=1,path=str(out/"coverage.exr"))
+            c("render_frame",time=1,path=str(out/"coverage.png"))
+            c("remove_effect",clip_id=clip,effect_id=fx)
+            c("add_effect",clip_id=clip,kind="normal_direction_matte",params={
+                "polar":35,"azimuth":0,"cone_angle":40,"angular_feather":12,
+            })
+            c("render_frame",time=1,path=str(out/"facing-matte.png"))
+            analytic = verify_analytic(c,out)
 
     # Independent readback of actual signed normals. The non-AA plate selects
     # one defined visibility sample per output pixel and never averages
@@ -183,7 +228,7 @@ def main():
                     ["beauty.png","normals-preview.png","facing-matte.png","coverage.png"]],[])
                     +["-filter_complex","xstack=inputs=4:layout=0_0|w0_0|0_h0|w0_h0",
                       "-frames:v","1",str(out/"comparison.png")],check=True,timeout=120)
-    proof=dict(analytic,valid_native_normal_pixels=valid,background_pixels=empty,
+    proof=dict(analytic,readback_method=READBACK,valid_native_normal_pixels=valid,background_pixels=empty,
                max_unit_length_error=max_unit_error,signed_xyz_extrema=extrema,
                resolution=[W,H],normal_coordinates="camera space: +X right, +Y down, +Z away",
                rgb_vector_data=True,coverage_required_for_validity=True,
@@ -198,7 +243,7 @@ def main():
         "plate coverage.exr. Read as raw vector data, ignoring color-space metadata "
         "from the working-float writer and ignoring EXR alpha; no-hit pixels are zero. "
         "The anti-aliased visual preview is not an averaged unit-vector data pass.\n"
-        "The analytic sloped plane provides an independent camera-space math oracle. "
+        "The analytic sloped plane provides an independent camera-space math oracle. Float readback uses the decoder identified in proof.json. "
         "These are native opaque Scene3D geometry passes, not external EXR AOV parsing, "
         "deep compositing, or a benchmark against competing products.\n",
         encoding="utf-8")
