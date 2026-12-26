@@ -253,7 +253,7 @@ fn open_sites_are_classified() {
         ("commands/tools_4.rs", 4, "3 PROJECT-DERIVED, resolved through deps (resolve / resolve_str) at the call site; 1 caller path: export reads the size of the output file it just wrote"),
         ("deps.rs", 3, "PROJECT-DERIVED, resolved through deps (resolve / resolve_str) at the call site"),
         ("editorial/dailies.rs", 1, "project-derived original media input already resolved by editorial_tools::source_path / Project::resolve"),
-        ("ext/surround_master/bus.rs", 3, "private engine-generated PCM spool and two test-only inspections of emitted WAVE fixtures"),
+        ("ext/surround_master/bus.rs", 5, "private engine-generated PCM spool and four test-only inspections of emitted WAVE fixtures, including exact sidechain full/crop comparisons"),
         ("editorial.rs", 1, "caller path (tool argument / output / temp file / test), not stored in the project"),
         ("ext/auto_captions.rs", 3, "2 PROJECT-DERIVED: a clip's media for its audio and sample frames, resolved through deps (Project::resolve); 1 temp: the recognizer's JSON output"),
         ("ext/add_keyword_pops.rs", 1, "no project path: synth_pop_sfx's own fixed temp WAV path for the synthesized pop sound (same bytes every call, reused, never stored in the project -- media is never committed, and this is not read from a file that was)"),
