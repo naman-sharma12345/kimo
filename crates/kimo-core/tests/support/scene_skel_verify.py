@@ -54,6 +54,19 @@ def check(stage, root, refs):
         assert (
             len(times) == 4 and max(abs(a - b) for a, b in zip(times, expected)) < 1e-10
         )
+        # The SkelRoot bound must enclose actual skinned surfaces, not just
+        # its skeleton/bind pose. Probe dense off-key samples using Pixar's
+        # BBoxCache plus its skin evaluator (no native bound oracle).
+        assert skelroot.GetExtentAttr().HasAuthoredValueOpinion()
+        for k in range(33):
+            t = times[0] + (times[-1] - times[0]) * k / 32
+            points = Vt.Vec3fArray(mesh.GetPointsAttr().Get())
+            assert skin.ComputeSkinnedPoints(q.ComputeSkinningTransforms(t), points, t)
+            bound = UsdGeom.BBoxCache(t, ["default"]).ComputeLocalBound(prim).ComputeAlignedRange()
+            actual = Gf.Range3d()
+            for p in points:
+                actual.UnionWith(Gf.Vec3d(p))
+            assert bound.Contains(actual), (prim.GetPath(), t, bound, actual)
         for ref in refs:
             t = ref["code"]
             ref = ref["draws"][i]
@@ -143,7 +156,7 @@ def main():
         Usd.GetVersion(),
         "live rigs: local/world/DQ unit normal max errors",
         errors,
-        "; 7 time samples inc. off-key, 3 rigs, relocated and USDC passed",
+        "; 7 pose times + 33 bound times, 3 rigs, relocated and USDC passed",
     )
 
 

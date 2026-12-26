@@ -246,6 +246,97 @@ fn values(out: &mut String, samples: &[Sample], rotation: bool) {
     }
     out.push(']');
 }
+// A SkelRoot is a Boundable. Without authored extent, Pixar's generic
+// BBoxCache can use joint-only bounds that miss actual skinned surface points
+// (including off-key motion). Bound the *whole declared interval* without
+// requiring a per-frame deformation bake or relying on a sampling heuristic.
+fn extent_radius(
+    skin: &Skin,
+    rig: &Rig,
+    index: &HashMap<&str, usize>,
+    bind: &[Matrix],
+    o: &Options,
+    scale: f64,
+) -> Result<f32, String> {
+    let norm = |p: [f64; 3]| p.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let bind_origins: Vec<[f64; 3]> = bind.iter().map(|m| [m[0][3], m[1][3], m[2][3]]).collect();
+    let mut pose_bounds: Vec<f64> = Vec::with_capacity(rig.order.len());
+    for &j in &rig.order {
+        let joint = &skin.joints[j];
+        // Translation is piecewise linear. The Euclidean norm is convex,
+        // so endpoints and interior native keys bound every interpolant.
+        let local = joint
+            .keys
+            .iter()
+            .filter(|k| k.time > o.start_time && k.time < o.end_time)
+            .map(|k| norm(k.local.translation))
+            .fold(
+                norm(joint.local_at(o.start_time).translation)
+                    .max(norm(joint.local_at(o.end_time).translation)),
+                f64::max,
+            );
+        // All parent rotations are rigid. Triangle inequality bounds the
+        // world-space origin from the root along its joint chain.
+        let parent = joint
+            .parent
+            .as_deref()
+            .map_or(0., |p| pose_bounds[index[p]]);
+        pose_bounds.push(parent + local);
+    }
+    let mut radius = 0.0f64;
+    for (i, (v, weights)) in skin.stream.vertices.iter().zip(&skin.weights).enumerate() {
+        if i % 4096 == 0 {
+            crate::guard::check();
+        }
+        let p = v.position.map(f64::from);
+        let sum: f64 = weights.iter().map(|w| w.weight).sum();
+        let r = if matches!(skin.method, Method::DualQuaternion) && weights.len() > 1 {
+            // For rigid relative transforms, each dual quaternion's real
+            // norm is 1 and dual norm = |translation|/2. Hemisphere-aligned
+            // real blend norm >= the anchor's weight (strongest influence).
+            // The projection step removes only a scalar from the recovered
+            // translation: |t_blend| <= sum(w_i * |t_i|) / max(w_i).
+            let anchor = weights.iter().map(|w| w.weight).fold(0., f64::max);
+            let tr: f64 = weights
+                .iter()
+                .map(|w| {
+                    let j = index[w.joint.as_str()];
+                    w.weight * (pose_bounds[j] + norm(bind_origins[j]))
+                })
+                .sum();
+            norm(p) + tr / anchor
+        } else {
+            // Linear blend (or a single rigid weight): each transformed
+            // point's norm <= its bind distance to joint + pose origin bound.
+            weights
+                .iter()
+                .map(|w| {
+                    let j = index[w.joint.as_str()];
+                    let relative = std::array::from_fn(|k| p[k] - bind_origins[j][k]);
+                    w.weight * (norm(relative) + pose_bounds[j]) / sum
+                })
+                .sum()
+        };
+        // Cancellation in a small deformed position can still involve large
+        // bind/pose operands. Absolute precision headroom therefore depends
+        // on their *un-cancelled* magnitudes, not only the final radius.
+        let operands = norm(p)
+            + weights
+                .iter()
+                .map(|w| {
+                    let j = index[w.joint.as_str()];
+                    pose_bounds[j] + norm(bind_origins[j])
+                })
+                .fold(0., f64::max);
+        radius = radius.max(r + 1e-4 * (r + operands));
+    }
+    // Apply the same positive scale as the mesh. The precision headroom
+    // above covers quantization and accumulation through a <=64-deep chain.
+    // A tiny positive normal fallback protects outward rounding of subnormals.
+    f32_checked((radius * scale).max(4. * f64::from(f32::MIN_POSITIVE)))
+        .map_err(|e| format!("USD animated skeleton extent: {e}"))
+}
+
 pub(super) fn write_rig(
     out: &mut String,
     id: &str,
@@ -273,7 +364,8 @@ pub(super) fn write_rig(
         rest.push(m);
     }
     let bind = world_matrices(&nodes, 0)?;
-    writeln!(out,"def SkelRoot \"{id}\" {{\n def Skeleton \"Skeleton\" (prepend apiSchemas = [\"SkelBindingAPI\"]) {{").unwrap();
+    let e = extent_radius(skin, &rig, &index, &bind, o, scale)?;
+    writeln!(out,"def SkelRoot \"{id}\" {{\n float3[] extent = [(-{e:e},-{e:e},-{e:e}),({e:e},{e:e},{e:e})]\n def Skeleton \"Skeleton\" (prepend apiSchemas = [\"SkelBindingAPI\"]) {{").unwrap();
     tokens(out, "joints", rig.names.iter());
     tokens(
         out,
