@@ -1090,3 +1090,252 @@ fn stack_frame_labels_cannot_conflict_when_first_beauty_is_untagged() {
     assert!(e.contains("timeCode"), "{e}");
     assert_eq!(fs::read(&dst).unwrap(), prior);
 }
+
+// Independent tiny reader of Kimo's UNCOMPRESSED float32 output scanlines.
+// Deliberately bypasses the production deep reader and its sorting/flattening
+// so a hidden sample-order or multiplicity loss would be caught.
+fn raw_deep_scan(path: &Path, w: usize, h: usize, channels: usize) -> Vec<Vec<Vec<f32>>> {
+    let bytes = fs::read(path).unwrap();
+    let (at, len) = attr(&bytes, "type");
+    assert_eq!(&bytes[at..at + len], b"deepscanline");
+    assert_eq!(bytes[attr(&bytes, "compression").0], 0);
+    let table = attr(&bytes, "").0;
+    let u32at = |i| u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap()) as usize;
+    let u64at = |i| u64::from_le_bytes(bytes[i..i + 8].try_into().unwrap()) as usize;
+    let mut pixels = Vec::new();
+    for y in 0..h {
+        let off = u64at(table + y * 8);
+        assert_eq!(u64at(off + 4), w * 4);
+        let raw = u64at(off + 12);
+        assert_eq!(u64at(off + 20), raw);
+        let total = u32at(off + 28 + (w - 1) * 4);
+        assert_eq!(raw, total * channels * 4);
+        let source = off + 28 + w * 4;
+        let mut start = 0;
+        for x in 0..w {
+            let end = u32at(off + 28 + x * 4);
+            let samples = (start..end)
+                .map(|i| {
+                    (0..channels)
+                        .map(|c| {
+                            let a = source + (c * total + i) * 4;
+                            f32::from_le_bytes(bytes[a..a + 4].try_into().unwrap())
+                        })
+                        .collect()
+                })
+                .collect();
+            pixels.push(samples);
+            start = end;
+        }
+    }
+    pixels
+}
+#[test]
+fn registered_crop_pad_copies_original_samples_and_order_without_tidy() {
+    let d = Dir::new();
+    let src = fixture("subset.exr");
+    let scan = d.path("crop.exr");
+    let tiled = d.path("crop_tile.exr");
+    let query =
+        json!({"source_path":src,"source_part_index":0,"data_window":[-3,3,0,5],"path":scan});
+    let r = call("subset_deep_exr", query.clone()).unwrap();
+    assert_eq!(r["source_samples"], 12);
+    assert_eq!(r["output_deep_samples"], 10);
+    assert_eq!(r["spatially_removed_samples"], 2);
+    assert_eq!(r["depth_removed_samples"], 0);
+    assert_eq!(r["clipped_volume_samples"], 0);
+    assert_eq!(r["data_window"], json!([-3, 3, 0, 5]));
+    assert_eq!(r["display_window"], json!([-4, 0, 1, 5]));
+    let original = raw_deep_scan(&scan, 4, 3, 6);
+    assert!(original[0].is_empty());
+    assert!(original[11].is_empty());
+    // Byte order by channel is A,B,G,R,Z,ZBack. The original source
+    // list intentionally is unsorted; it must not be flattened or tidied.
+    assert_eq!(
+        original[2],
+        vec![
+            vec![0., 0., 6., -4., 1., 1.],
+            vec![1., 0., 1., 0., 3., 3.],
+            vec![0.25, 3., 0., 0., 2., 2.],
+            vec![0.5, 0., 0., 1., 0., 0.],
+        ]
+    );
+    // Two exact coincident opaque points survive independently.
+    assert_eq!(original[5][0], vec![1., 0., 0., 3., 2., 2.]);
+    assert_eq!(original[5][1], vec![1., 0., 6., 0., 2., 2.]);
+    let mut q = query;
+    q["path"] = json!(tiled);
+    q["tile_size"] = json!([3, 2]);
+    call("subset_deep_exr", q).unwrap();
+    let a = d.path("a.exr");
+    let b = d.path("b.exr");
+    flat(&scan, &a).unwrap();
+    flat(&tiled, &b).unwrap();
+    assert_eq!(fs::read(a).unwrap(), fs::read(b).unwrap());
+    let bytes = fs::read(&tiled).unwrap();
+    assert_eq!(attr(&bytes, "chromaticities").1, 32);
+    assert_eq!(attr(&bytes, "timeCode").1, 8);
+    assert_eq!(attr(&bytes, "worldToCamera").1, 64);
+}
+#[test]
+fn physical_slab_preserves_optical_density_emission_and_half_open_points() {
+    let d = Dir::new();
+    let src = fixture("subset.exr");
+    let slab = d.path("slab.exr");
+    let out = d.path("flat.exr");
+    let r = call(
+        "subset_deep_exr",
+        json!({"source_path":src,"source_part_index":0,"depth_range":[1,3],"path":slab}),
+    )
+    .unwrap();
+    assert_eq!(r["output_deep_samples"], 8);
+    assert_eq!(r["depth_removed_samples"], 4);
+    assert_eq!(r["clipped_volume_samples"], 4);
+    assert_eq!(r["spatially_removed_samples"], 0);
+    let actual = raw_deep_scan(&slab, 4, 2, 6);
+    assert_eq!(actual[0][0], vec![0.5, 4. / 3., -1., 2., 1., 3.]);
+    assert_eq!(
+        actual[1],
+        vec![
+            vec![0., 0., 6., -4., 1., 1.],
+            vec![0.25, 3., 0., 0., 2., 2.]
+        ]
+    );
+    assert_eq!(actual[2][0], vec![0., 1., -2., 4., 1., 3.]);
+    assert_eq!(actual[3][0], vec![1., -2., 1., 3., 1., 3.]);
+    assert_eq!(actual[4].len(), 2);
+    // A naive 1-pow(1-a,f) would cancel the tiny positive opacity.
+    assert!((actual[5][0][0] - 5e-21).abs() < 1e-27);
+    assert_eq!(actual[5][0][1..], [2., 1., -1.5, 1., 3.]);
+    assert!(actual[7].is_empty());
+    flat(&slab, &out).unwrap();
+    approx(
+        &pixels(&out),
+        &[
+            [2., -1., 4. / 3., 0.5],
+            [-4., 6., 3., 0.25],
+            [4., -2., 1., 0.],
+            [3., 1., -2., 1.],
+            [1.5, 3., 0., 1.],
+            [-1.5, 1., 2., 5e-21],
+            [0.; 4],
+            [0.; 4],
+        ],
+    );
+    // Real A/Z/ZBack output, not a synthetic RGBA conversion. Verify a
+    // subsequent deep occlusion operation can consume it as a physical matte.
+    let matte = d.path("matte.exr");
+    let mt = d.path("matte_tile.exr");
+    let r=call("subset_deep_exr",json!({"source_path":src,"source_part_index":1,"role":"holdout","depth_range":[1,3],"path":matte})).unwrap();
+    assert_eq!(r["output_channels"], json!(["A", "Z", "ZBack"]));
+    assert_eq!(r["output_deep_samples"], 2);
+    assert_eq!(r["clipped_volume_samples"], 1);
+    let values = raw_deep_scan(&matte, 4, 2, 3);
+    assert_eq!(values[0][0], vec![0.5, 1., 3.]);
+    assert_eq!(values[2][0], vec![0.5, 2., 2.]);
+    call("subset_deep_exr",json!({"source_path":src,"source_part_index":1,"role":"holdout","depth_range":[1,3],"tile_size":[3,2],"path":mt})).unwrap();
+    let held = d.path("held.exr");
+    let held2 = d.path("held2.exr");
+    for (m, p) in [(&matte, &held), (&mt, &held2)] {
+        call(
+            "holdout_deep_exr",
+            json!({"source_path":slab,"holdout_path":m,"path":p}),
+        )
+        .unwrap();
+        let px = pixels(p);
+        approx(
+            &[px[0], px[2]],
+            &[[1.5, -0.75, 1., 0.375], [3., -1.5, 0.75, 0.]],
+        );
+    }
+    assert_eq!(fs::read(held).unwrap(), fs::read(held2).unwrap());
+}
+#[test]
+fn subset_disjoint_padding_routes_and_selected_sample_limits() {
+    let d = Dir::new();
+    let src = fixture("subset.exr");
+    let dst = d.path("empty.exr");
+    let out = d.path("flat.exr");
+    for window in [
+        [100, 100, 100, 100],
+        [-100, -100, -100, -100],
+        [i32::MAX, i32::MAX, i32::MAX, i32::MAX],
+    ] {
+        let r = call(
+            "subset_deep_exr",
+            json!({"source_path":src,"source_part_index":0,"data_window":window,"path":dst}),
+        )
+        .unwrap();
+        assert_eq!(r["source_samples"], 12);
+        assert_eq!(r["output_deep_samples"], 0);
+        assert_eq!(r["spatially_removed_samples"], 12);
+        assert!(raw_deep_scan(&dst, 1, 1, 6)[0].is_empty());
+        if window[0] != i32::MAX {
+            flat(&dst, &out).unwrap();
+            assert_eq!(pixels(&out), [[0.; 4]]);
+        }
+    }
+    let src = fixture("layered_deep_tiles.exr");
+    let r=call("subset_deep_exr",json!({"source_path":src,"source_part_index":1,"source_channels":routed("beauty"),"path":dst})).unwrap();
+    assert_eq!(r["source_ignored_channels"], 30);
+    assert_eq!(r["output_deep_samples"], 5);
+    let r=call("subset_deep_exr",json!({"source_path":src,"source_part_index":3,"role":"holdout","source_channels":{"a":"coverage.A"},"path":dst})).unwrap();
+    assert_eq!(r["source_ignored_channels"], 26);
+    assert_eq!(r["output_deep_samples"], 4);
+    assert_eq!(r["output_channels"], json!(["A", "Z", "ZBack"]));
+}
+#[test]
+fn crop_cannot_hide_malformed_discarded_rows_or_overwrite_master() {
+    let d = Dir::new();
+    let src = fixture("beauty.exr");
+    let bad = d.path("bad.exr");
+    let dst = d.path("master.exr");
+    fs::write(&dst, b"previous master").unwrap();
+    let original = fs::read(&src).unwrap();
+    let table = attr(&original, "").0;
+    // Malform opacity in either selected source row. Crop the other row:
+    // validation must still read the discarded data and refuse publication.
+    for i in 0..2 {
+        let off = u64::from_le_bytes(
+            original[table + i * 8..table + i * 8 + 8]
+                .try_into()
+                .unwrap(),
+        ) as usize;
+        let mut raw = original.clone();
+        raw[off + 40..off + 44].copy_from_slice(&f32::NAN.to_le_bytes());
+        fs::write(&bad, raw).unwrap();
+        let y = 4 - i as i32;
+        let e = call(
+            "subset_deep_exr",
+            json!({"source_path":bad,"data_window":[-2,y,0,y],"path":dst}),
+        )
+        .unwrap_err();
+        assert!(e.contains("invalid deep EXR sample"), "{e}");
+        assert_eq!(fs::read(&dst).unwrap(), b"previous master");
+    }
+    for query in [
+        json!({"source_path":src,"depth_range":[2,1],"path":dst}),
+        json!({"source_path":src,"depth_range":[-1,2],"path":dst}),
+        json!({"source_path":src,"depth_range":[1.,1.000000001],"path":dst}),
+        json!({"source_path":src,"depth_range":[0.,1e38_f64*4.],"path":dst}),
+        json!({"source_path":src,"data_window":[1,1,0,1],"path":dst}),
+        json!({"source_path":src,"data_window":[i32::MIN,0,i32::MAX,1],"path":dst}),
+        json!({"source_path":src,"tile_size":[0,1],"path":dst}),
+        json!({"source_path":src,"role":"invalid","path":dst}),
+        json!({"source_path":src,"resample":true,"path":dst}),
+    ] {
+        assert!(call("subset_deep_exr", query).is_err());
+        assert_eq!(fs::read(&dst).unwrap(), b"previous master");
+    }
+    assert!(call("subset_deep_exr", json!({"source_path":src,"path":src})).is_err());
+    assert_eq!(fs::read(&src).unwrap(), original);
+    let query = json!({"source_path":src,"data_window":[-2,3,0,3],"path":dst});
+    let mut ss = Session::new();
+    ss.resource_limits.max_samples = 4;
+    assert!(dispatch(&mut ss, "subset_deep_exr", &query).is_err());
+    assert_eq!(fs::read(&dst).unwrap(), b"previous master");
+    ss.resource_limits.max_samples = 10;
+    ss.resource_limits.memory_bytes = 9 << 20;
+    assert!(dispatch(&mut ss, "subset_deep_exr", &query).is_err());
+    assert_eq!(fs::read(&dst).unwrap(), b"previous master");
+}

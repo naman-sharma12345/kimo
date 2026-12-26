@@ -9,6 +9,7 @@ A beauty pass plus a single flat Z channel cannot describe a surface inside fog.
 | `holdout_deep_exr` | `source_path` (beauty), `holdout_path` (occluder), `path` | Flat associated RGBA EXR of **only the visible beauty**. No matte color is written. |
 | `merge_deep_stack` | `plates` (2–16), `path`, optional `tile_size` | All original inputs in a single simultaneous deep sweep; one tidy scanline or tiled deep EXR. |
 | `flatten_deep_stack` | `plates` (at least one), optional `holdouts`, `path` | One flat associated RGBA integration of all original beauty and matte samples, at most 16 combined input plates. |
+| `subset_deep_exr` | `source_path`, `path`, optional `data_window`, `depth_range`, `role`, `tile_size` | Original deep samples at registered pixels, optionally clipped to a physical depth slab; scanline or tiled RGBA/Z, or A/Z-only holdout. |
 
 Example: merge a deep fog element and a deep CG character, then optionally mask them with a deep set reconstruction:
 
@@ -32,7 +33,7 @@ The response reports the actual selected indices, names and storage types. Outpu
 {"source_path":"shot.exr","source_part_index":1,"other_path":"shot.exr","other_part_index":2,"path":"merged_tiled.exr","tile_size":[64,64]}
 ```
 
-The two flattened operations always write scanlines; tile_size applies only to deep merge.
+All flattened operations always write scanlines; tile_size applies only to deep outputs.
 
 ### Select an actual deep color pass
 
@@ -66,6 +67,28 @@ The first beauty supplies agreed camera/color registration and optional frame la
 
 Stack limits are **aggregate**, not multiplied by input count: 16 inputs total, session max_samples (capped at 256M originals and independently for output), 16 GiB original selected decoded bytes, 262,144 validated chunks across source opens (including validation of unselected multipart siblings), 1,048,576 aggregate row samples, 4,096 combined originals or output samples per pixel and 256M raster pixel-input visits. The existing per-input row/tile-strip/byte limits and 256M overlap work ceiling still apply. All retained chunk tables, row/tile-strip decode plans, output strip and compositing scratch are charged under the same operation memory budget. Sources are checked for exact consumption and modification before publishing. Invalid registration, a malformed plate, or an insufficient aggregate budget preserves the previous destination rather than publishing partial pixels.
 
+## Isolate part of a deep plate without flattening or tidying it
+
+Use `subset_deep_exr` to pull a registered region or a physical depth slab out of a deep shot. Unlike merge (which tidies), this operation retains the original per-pixel sample sequence, including unsorted depths and multiple distinct opaque samples at identical depth. The optional inclusive absolute `data_window: [xmin,ymin,xmax,ymax]` crops or pads only the data coverage; the display window, camera registration, color tags and optional timeCode stay the same. A requested region outside the original data window has no samples. The region may be larger, smaller, partly overlapping or entirely disjoint, subject to normal dimension, pixel and memory limits. No pixel-center movement or resampling takes place.
+
+```json
+{"source_path":"fog.exr","data_window":[-64,0,1919,1080],"path":"fog_overscan.exr","tile_size":[64,64]}
+```
+
+An optional `depth_range:[near,far]` restricts the original physical depth coordinates to a half-open slab `[near,far)`. Values are represented in float32 (as the EXR depths are), must be finite/nonnegative, and near must be strictly smaller than far **after** conversion. A point on near is kept; a point on far is removed. A homogeneous volume crossing either boundary is shortened to the intersection, rather than dropping it or retaining its original whole-interval opacity. If the retained length fraction is f and the original opacity is a, the new opacity is `1-(1-a)^f`; associated RGB is multiplied by new-opacity/original-opacity. The computation uses float64 log1p/expm1 to avoid cancellation of tiny positive opacity. At zero opacity, additive radiance is scaled by f. At exactly one opacity the finite original density is unrecoverable; the defined opaque homogeneous model remains opaque with unchanged associated color over every nonempty intersection. This is volume isolation, **not** occlusion through the removed foreground, a depth-key applied to a flattened image, or an inferred heterogeneous/subpixel density. Output gets one float32 storage rounding; retain the original plate for subsequent independent slicing.
+
+```json
+{"source_path":"fog.exr","depth_range":[12.5,30.0],"path":"mid_fog.exr"}
+```
+
+The default role is beauty and outputs float32 RGBA, Z and ZBack. For an opacity/depth-only matte, `role:"holdout"` writes **only A, Z and ZBack**, without fake RGB. Use `source_part_index` for multipart and `source_channels` for explicit layered routing, e.g. `{"a":"coverage.A"}` for a matte. These outputs remain valid real deep holdout inputs; a selected matte drops RGB intentionally. Exact valid retained HALF/FLOAT sample values are represented losslessly as float32 when no depth restriction shortens them, with the normal point convention (missing ZBack or ZBack ≤ Z becomes ZBack=Z). Original compression, arbitrary AOVs, unrecognized header metadata and original HALF channel storage are not retained. The report includes source/target windows, selected part, true kept/removed/clipped sample counts and channel mappings.
+
+```json
+{"source_path":"shot.exr","source_part_index":3,"source_channels":{"a":"coverage.A"},"role":"holdout","depth_range":[12.5,30.0],"path":"set_slab.exr","tile_size":[64,64]}
+```
+
+The operator streams the source and output, calculating absolute-coordinate overlap rather than iterating over gaps between distant windows. Every selected original row/chunk is decoded and validated, even those entirely discarded by the new data window; unselected multipart sibling payloads remain outside the integrity check. A malformed source sample outside the visible crop therefore cannot silently succeed. Per-row input decode/strip and output storage share one memory budget, including padded count storage when no samples survive. Empty subsets still write valid deep files. The previous destination survives any validation or writing failure.
+
 ## Optical and registration contract
 
 * Supply registered plates in the **same scene-linear color space and depth units**. No color or camera conversion is inferred. Required channels: base R, G, B, A, Z. Optional ZBack. An occluder supplied to holdout may omit RGB entirely (only A, Z and optional ZBack are needed). One scalar effective opacity per sample; RGB is already associated with it. Signed colors and highlights above one are retained. No separate coverage/opacity pair, per-channel AR/AG/AB or subpixel coverage masks.
@@ -90,4 +113,5 @@ Processing streams scanlines directly; a tiled input decodes one horizontal tile
 * For `tiles_multipart.exr`, merge parts 1 and 2 with `tile_size:[3,4]`, flatten the resulting tiled `merged.exr` as `flat.exr`, and hold out part 1 with part 3 as `held.exr`. Run `python tools/validation/deep_reference.py --verify-tiled <output_directory>`. The independent OpenEXR SDK checks every ordered deep RGBA/Z/ZBack sample, exact data/display origins, clipped tiles and both flat composites against a separate point-sample oracle.
 * For `layered_deep.exr` or `layered_deep_tiles.exr`, select parts 1 and 2 for merge, each with the `beauty.R/G/B/A` route, flatten `merged.exr` to `flat.exr`, and hold out part 1 (same beauty route) with part 3 and `holdout_channels:{"a":"coverage.A"}` to `held.exr`. Run `python tools/validation/deep_reference.py --verify-routed <output_directory>`. The independent SDK checks the selected output channels, RGBA/Z samples, absolute windows and inherited optional metadata.
 * For `stack.exr`, use `merge_deep_stack` with selected original parts 0, 1, 2 and `tile_size:[2,1]` to produce `merged.exr`; flatten that to `from_merged.exr`; use `flatten_deep_stack` with the same original parts to produce `flat.exr` and with original matte parts 3 and 4 additionally to produce `held.exr`. Run `python tools/validation/deep_reference.py --verify-stack <output_directory>`. The SDK checks the retained deep samples and both flat paths against closed-form coincident opacity, signed emission, overlapping volume and two spatially separated matte expectations. A separate native five-medium ray march independently checks three overlapping beauty volumes (including zero-opacity emission) and two volume mattes.
+* For `subset.exr`, select beauty part 0 with `data_window:[-3,3,0,5]` and `tile_size:[3,2]` to produce `crop.exr`; select part 0 with `depth_range:[1,3]` to produce `slab.exr`; select matte part 1 with `role:"holdout"`, `depth_range:[1,3]` and `tile_size:[3,2]` to produce `matte.exr`; select part 0 with wholly disjoint `data_window:[100,100,100,100]` to produce `empty.exr`. Run `python tools/validation/deep_reference.py --verify-subset <output_directory>`. The independent SDK checks every original/shortened sample, exact signed registered windows, inherited camera/color/time labels, empty output and actual A/Z/ZBack-only tiles. Native tests independently read original-order raw scanline samples, test depth boundary and tiny-alpha behavior, and deliberately corrupt selected samples outside the crop to verify fail-closed publication.
 * References: [Interpreting OpenEXR Deep Pixels](https://openexr.com/en/latest/InterpretingDeepPixels.html), [OpenEXR file layout](https://openexr.com/en/latest/OpenEXRFileLayout.html), [OpenEXR Python module](https://openexr.com/en/latest/python.html), [standard attributes](https://openexr.com/en/latest/StandardAttributes.html). Correctness for these fixtures is not a tool-parity or performance benchmark.

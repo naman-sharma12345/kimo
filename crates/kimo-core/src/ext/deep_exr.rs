@@ -58,7 +58,15 @@ pub fn commands() -> Vec<Command> {
         ],
         &["plates", "path"],
     );
+    let mut subset = one();
+    subset.retain(|(key, _)| *key != "source_channels");
+    subset.push(("source_channels",json!({"type":"object","description":"Explicit associated r/g/b/a route for beauty, a-only route for holdout","properties":{"r":{"type":"string"},"g":{"type":"string"},"b":{"type":"string"},"a":{"type":"string"}},"required":["a"],"additionalProperties":false})));
+    subset.push(("role",json!({"type":"string","enum":["beauty","holdout"],"description":"Beauty RGBA or pure A/Z/ZBack matte; default beauty"})));
+    subset.push(("data_window",json!({"type":"array","description":"Inclusive absolute EXR [xmin,ymin,xmax,ymax], outside source transparent; default exact input window","minItems":4,"maxItems":4,"items":{"type":"integer","minimum":-2147483648i64,"maximum":2147483647i64}})));
+    subset.push(("depth_range",json!({"type":"array","description":"Optional half-open physical depth slab [near,far); intersect homogeneous volumes and preserve optical density","minItems":2,"maxItems":2,"items":{"type":"number","minimum":0}})));
+    subset.push(("tile_size",json!({"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1,"maximum":1024}})));
     vec![
+        Command{name:"subset_deep_exr",description:"Crop or pad registered deep pixels and optionally restrict physical depth, preserving original sample order and multiplicity.",mutates:false,schema:obj(subset,&["source_path","path"]),run:|_,a|deep::subset::run(a)},
         Command{name:"merge_deep_stack",description:"Merge up to 16 original deep plates in one optical-depth sweep, preserving coincident opaque multiplicity before one tidy EXR write.",mutates:false,schema:stack_merge,run:|_,a|deep::stack::run(true,a)},
         Command{name:"flatten_deep_stack",description:"Composite original deep beauty and optional holdout plates together in depth, without intermediate deep-write rounding, to associated RGBA.",mutates:false,schema:stack_flat,run:|_,a|deep::stack::run(false,a)},
         Command{name:"merge_deep_exr",description:"Combine deep RGBA,Z[,ZBack] EXRs in optical depth, split overlapping volumes and write a tidy float32 deep scanline or one-level tiled EXR. No flat-layer approximation.",mutates:false,schema:obj(two,&["source_path","other_path","path"]),run:|_,a|deep::run(Op::Merge,a)},

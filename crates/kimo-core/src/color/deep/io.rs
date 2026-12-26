@@ -596,6 +596,10 @@ impl Layout {
             self.data[2].max(other.data[2]),
             self.data[3].max(other.data[3]),
         ];
+        self.with_data_window(d, max_pixels)
+    }
+    /// Change only data coverage, never camera/display registration.
+    pub fn with_data_window(&self, d: [i32; 4], max_pixels: u64) -> Res<Self> {
         let bytes: Vec<_> = d.into_iter().flat_map(i32::to_le_bytes).collect();
         let (data, w, h) = geom(&bytes, max_pixels)?;
         Ok(Self {
@@ -1103,6 +1107,7 @@ pub(super) struct Writer {
     offsets: Vec<u64>,
     lay: Layout,
     deep: bool,
+    matte: bool,
     storage: Storage,
     seen_rows: usize,
     band: Vec<Row>,
@@ -1115,6 +1120,24 @@ impl Writer {
         path: &str,
         lay: &Layout,
         deep: bool,
+        tile: Option<[usize; 2]>,
+        band_limit: usize,
+    ) -> Res<Self> {
+        Self::create_with_role(path, lay, deep, false, tile, band_limit)
+    }
+    pub fn create_matte(
+        path: &str,
+        lay: &Layout,
+        tile: Option<[usize; 2]>,
+        band_limit: usize,
+    ) -> Res<Self> {
+        Self::create_with_role(path, lay, true, true, tile, band_limit)
+    }
+    fn create_with_role(
+        path: &str,
+        lay: &Layout,
+        deep: bool,
+        matte: bool,
         tile: Option<[usize; 2]>,
         band_limit: usize,
     ) -> Res<Self> {
@@ -1148,7 +1171,14 @@ impl Writer {
             Ok(())
         };
         let mut list = Vec::new();
-        for &n in &[b"A".as_slice(), b"B", b"G", b"R", b"Z", b"ZBack"][..if deep { 6 } else { 4 }] {
+        let channels: &[&[u8]] = if matte {
+            &[b"A", b"Z", b"ZBack"]
+        } else if deep {
+            &[b"A", b"B", b"G", b"R", b"Z", b"ZBack"]
+        } else {
+            &[b"A", b"B", b"G", b"R"]
+        };
+        for &n in channels {
             list.extend_from_slice(n);
             list.push(0);
             list.extend_from_slice(&2i32.to_le_bytes());
@@ -1205,6 +1235,7 @@ impl Writer {
             offsets: Vec::with_capacity(chunks),
             lay: lay.clone(),
             deep,
+            matte,
             storage,
             seen_rows: 0,
             band: Vec::with_capacity(band_rows),
@@ -1236,14 +1267,14 @@ impl Writer {
         match self.storage {
             Storage::Scan { .. } => {
                 self.begin()?;
-                let size = row.data.len() * 24;
+                let size = row.data.len() * if self.matte { 12 } else { 24 };
                 for n in [self.lay.w * 4, size, size] {
                     self.f.write_all(&(n as u64).to_le_bytes())?;
                 }
                 for &n in &row.ends {
                     self.f.write_all(&(n as u32).to_le_bytes())?;
                 }
-                write_samples(&mut self.f, &row.data)?;
+                write_samples(&mut self.f, &row.data, self.matte)?;
             }
             Storage::Tile { th, .. } => {
                 if self.band.is_empty() {
@@ -1291,7 +1322,7 @@ impl Writer {
                     to - from
                 })
                 .sum();
-            let size = total * 24;
+            let size = total * if self.matte { 12 } else { 24 };
             self.offsets.push(self.f.stream_position()?);
             for v in [tx as i32, ty as i32, 0, 0] {
                 self.f.write_all(&v.to_le_bytes())?;
@@ -1313,7 +1344,7 @@ impl Writer {
             }
             for row in &self.band {
                 let (from, to) = samples(row);
-                write_samples(&mut self.f, &row.data[from..to])?;
+                write_samples(&mut self.f, &row.data[from..to], self.matte)?;
             }
         }
         self.band.clear();
@@ -1349,8 +1380,13 @@ impl Writer {
     }
 }
 
-fn write_samples(f: &mut impl Write, samples: &[Sample]) -> Res<()> {
-    for slot in [3, 2, 1, 0, 4, 5] {
+fn write_samples(f: &mut impl Write, samples: &[Sample], matte: bool) -> Res<()> {
+    let channels: &[usize] = if matte {
+        &[3, 4, 5]
+    } else {
+        &[3, 2, 1, 0, 4, 5]
+    };
+    for &slot in channels {
         for (k, s) in samples.iter().enumerate() {
             if k % 65536 == 0 {
                 crate::guard::check();

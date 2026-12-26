@@ -1,5 +1,5 @@
 """Generate tiny independent deep-EXR acceptance fixtures using ASWF's Python SDK.
-Pass --verify, --verify-multipart, --verify-tiled, --verify-routed or --verify-stack OUTPUT_DIR to decode Kimo output and check numeric results.
+Pass --verify, --verify-multipart, --verify-tiled, --verify-routed, --verify-stack or --verify-subset OUTPUT_DIR to decode Kimo output and check numeric results.
 Requires OpenEXR>=3.3 and numpy; not required by the engine.
 """
 import argparse
@@ -281,6 +281,72 @@ def verify_stack(base):
                     else: np.testing.assert_allclose(got,[v[k] for v in samples],atol=2e-6,rtol=0)
     print('SDK decoded one-pass deep stack and two independent holdouts; all sample values and closed-form RGBA expectations passed')
 
+# A mixture of unsorted and coincident original samples, boundary points,
+# finite/tiny/empty/opaque density, signed associated HDR and alpha-zero
+# volumetric radiance. A separate real A/Z matte is the second part.
+SUBSET=[
+    [[(0,4,3,-1.5,2,.75)],
+     [(1,1,-4,6,0,0),(3,3,0,1,0,1),(2,2,0,0,3,.25),(0,0,1,0,0,.5)],
+     [(0,4,8,-4,2,0)],[(0,4,3,1,-2,1)]],
+    [[(2,2,3,0,0,1),(2,2,0,6,0,1),(4,4,1,1,1,.5)],
+     [(0,4,-3,2,4,1e-20)],[],[(0,1,9,2,-1,.5)]],
+]
+SUBSET_MATTE=[[[ (0,4,0,0,0,.75)],[],[(2,2,0,0,0,.5)],[]],
+              [[],[(3,3,0,0,0,1)],[],[]]]
+def make_subset(base):
+    parts=[]
+    for grid,matte,label in [(SUBSET,False,'volume layers'),(SUBSET_MATTE,True,'alpha matte')]:
+        p=make_part(grid,exr.ZIPS_COMPRESSION,names=['A','Z','ZBack'] if matte else None,part_name=label)
+        hdr=dict(p.header);hdr['type']=exr.deeptile
+        td=exr.TileDescription();td.xSize,td.ySize=(3,1) if matte else (2,2);hdr['tiles']=td
+        hdr['timeCode']=shot_time()
+        if not matte:hdr['chromaticities']=CHROMA
+        parts.append(exr.Part(hdr,{k:v.pixels for k,v in p.channels.items()},label))
+    exr.File(parts).write(str(base/'subset.exr'))
+def verify_subset(base):
+    # A spatial crop/pad without depth processing is an exact selected-sample
+    # copy in absolute coordinates. HALF -> FLOAT conversions retain all bits
+    # of the original representable values.
+    out=[
+        [[],SUBSET[0][0],SUBSET[0][1],SUBSET[0][2]],
+        [[],SUBSET[1][0],SUBSET[1][1],SUBSET[1][2]],
+        [[],[],[],[]],
+    ]
+    clip=[
+        [[(1,3,2,-1,4/3,.5)],[(1,1,-4,6,0,0),(2,2,0,0,3,.25)],
+         [(1,3,4,-2,1,0)],[(1,3,3,1,-2,1)]],
+        [[(2,2,3,0,0,1),(2,2,0,6,0,1)],[(1,3,-1.5,1,2,5e-21)],[],[]],
+    ]
+    matte=[[[ (1,3,0,0,0,.5)],[],[(2,2,0,0,0,.5)],[]],[[],[],[],[]]]
+    for name,expected,origin,names,kind in [
+        ('crop',out,(-3,3),NAMES,exr.deeptile),
+        ('slab',clip,(-2,3),NAMES,exr.deepscanline),
+        ('matte',matte,(-2,3),['A','Z','ZBack'],exr.deeptile),
+        ('empty',[[[]]],(100,100),NAMES,exr.deepscanline),
+    ]:
+        with exr.File(str(base/(name+'.exr')),separate_channels=True) as f:
+            h=f.header()
+            assert h['type']==kind
+            assert tuple(h['dataWindow'][0])==origin
+            assert tuple(h['dataWindow'][1])==(origin[0]+len(expected[0])-1,origin[1]+len(expected)-1)
+            assert tuple(h['displayWindow'][0])==(-4,0)
+            assert tuple(h['displayWindow'][1])==(1,5)
+            np.testing.assert_array_equal(h['worldToCamera'],np.eye(4))
+            np.testing.assert_allclose(h['chromaticities'],CHROMA,atol=1e-7)
+            assert (h['timeCode'].hours,h['timeCode'].minutes,h['timeCode'].seconds,h['timeCode'].frame)==(1,2,3,4)
+            assert set(f.channels())==set(names)
+            for y,row in enumerate(expected):
+                for x,pixel in enumerate(row):
+                    for n in names:
+                        got=f.channels()[n].pixels[y,x]
+                        if not pixel: assert got is None
+                        else:
+                            want=[s[NAMES.index(n)] for s in pixel]
+                            # Explicit tolerance for one partial-volume float32
+                            # rounding; relative check includes tiny nonzero A.
+                            np.testing.assert_allclose(got,want,rtol=1e-6,atol=0)
+    print('SDK verified exact original sample order/multiplicity, crop/pad/depth slab, tiny opacity, pure deep matte and empty output')
+
 def verify_routed(base):
     verify(base)
     # Verify inherited standard attributes on the actual deep and flat outputs.
@@ -344,13 +410,14 @@ def verify(base):
 
 if __name__=='__main__':
     p=argparse.ArgumentParser(); g=p.add_mutually_exclusive_group(required=True)
-    g.add_argument('--generate',type=Path);g.add_argument('--verify',type=Path);g.add_argument('--verify-multipart',type=Path);g.add_argument('--verify-tiled',type=Path);g.add_argument('--verify-routed',type=Path);g.add_argument('--verify-stack',type=Path)
+    g.add_argument('--generate',type=Path);g.add_argument('--verify',type=Path);g.add_argument('--verify-multipart',type=Path);g.add_argument('--verify-tiled',type=Path);g.add_argument('--verify-routed',type=Path);g.add_argument('--verify-stack',type=Path);g.add_argument('--verify-subset',type=Path)
     args=p.parse_args()
     if args.generate:
         make_multipart(args.generate/'multipart.exr')
         make_tiled(args.generate)
         make_routed(args.generate)
         make_stack(args.generate)
+        make_subset(args.generate)
         make(args.generate/'beauty.exr',A,exr.NO_COMPRESSION)
         make(args.generate/'matte.exr',B,exr.ZIPS_COMPRESSION)
         exr.File([make_part(B,exr.NO_COMPRESSION,(16384,3))]).write(str(args.generate/'distant.exr'))
@@ -367,4 +434,5 @@ if __name__=='__main__':
     elif args.verify_tiled: verify_tiled(args.verify_tiled)
     elif args.verify_routed: verify_routed(args.verify_routed)
     elif args.verify_stack: verify_stack(args.verify_stack)
+    elif args.verify_subset: verify_subset(args.verify_subset)
     else: verify(args.verify)
