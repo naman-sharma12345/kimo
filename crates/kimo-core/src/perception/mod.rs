@@ -5,6 +5,7 @@ pub mod audio_targets;
 pub mod analysis;
 
 pub mod cuts;
+pub(crate) mod native_shots;
 pub mod vad;
 pub mod timebase;
 pub mod audio_raw;

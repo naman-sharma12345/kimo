@@ -208,6 +208,7 @@ fn open_sites_are_classified() {
         ("ext/lottie.rs", 2, "PROJECT-DERIVED still embed uses self.p.resolve(asset.path); imported Lottie JSON file is explicit caller input; no external JSON ref is persisted"),
         ("ext/conform_source_media.rs", 1, "PROJECT-DERIVED original asset resolved through Project::resolve; decoder/hash/encode all share that input helper, verification uses its own private staged MOV"),
         ("ext/reel_edl.rs", 1, "explicit caller CMX EDL document checked regular and bounded; reel video evidence resolves Project::resolve or an explicit document-relative original before probing/import"),
+        ("ext/detect_source_scenes.rs", 1, "PROJECT-DERIVED original asset resolved via Project::resolve; native source timestamp probe and ordinal decoder share that original path, no persistent analysis path"),
         ("ext/trim_monitor.rs", 1, "PROJECT-DERIVED raw source monitor gets original asset path from Project::resolve and verifies stamps before and after decode"),
         ("ext/separate_stems.rs", 1, "PROJECT-DERIVED selected clip/asset path resolved via Project::resolve, or explicit caller path used unchanged"),
         ("ext/aaf_tools.rs", 1, "explicit caller AAF import document; imported source media becomes a normal registered Asset.path"),
