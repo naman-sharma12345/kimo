@@ -647,11 +647,24 @@ fn auto_duck_leaves_clips_outside_the_dialogue_shared_with_the_undo_snapshot() {
 }
 #[test] fn collect_and_relink_reject_bad_arguments_without_touching_the_project() {
     let (s, _t1, _t2, _c) = one_clip();
-    row_err(&s, "collect_project", json!({"dest_dir": "/tmp", "copy": "zip"}), Some("copy must be"));
-    row_err(&s, "collect_project", json!({"dest_dir": "/tmp"}), Some("dest_exists"));
+    // /tmp is not a drive-absolute existing directory on Windows. Use an
+    // owned, actually occupied destination and an actually absent sibling.
+    let d=std::env::temp_dir().join(format!("kimo-tc-collect-bad-{}-{}",std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir(&d).unwrap();
+    struct Cleanup(std::path::PathBuf);impl Drop for Cleanup{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+    let _cleanup=Cleanup(d.clone());
+    let occupied=d.join("occupied");std::fs::create_dir(&occupied).unwrap();
+    std::fs::write(occupied.join("sentinel"),b"keep this").unwrap();
+    let absent=d.join("absent");assert!(!absent.exists());
+    row_err(&s, "collect_project", json!({"dest_dir": occupied, "copy": "zip"}), Some("copy must be"));
+    row_err(&s, "collect_project", json!({"dest_dir": occupied}), Some("dest_exists"));
     row_err(&s, "relink_media", json!({"search_dirs": []}), Some("search_dirs"));
-    row_err(&s, "relink_media", json!({"search_dirs": ["/nonexistent_kimo_dir"]}), Some("not a directory"));
-    row_err(&s, "relink_media", json!({"search_dirs": ["/tmp"], "match": "x"}), Some("match must be"));
+    row_err(&s, "relink_media", json!({"search_dirs": [absent]}), Some("not a directory"));
+    row_err(&s, "relink_media", json!({"search_dirs": [occupied], "match": "x"}), Some("match must be"));
+    assert_eq!(std::fs::read(occupied.join("sentinel")).unwrap(),b"keep this");
+    assert_eq!(std::fs::read_dir(&occupied).unwrap().count(),1,"failed collect must create no files");
+    assert!(!absent.exists());
 }
 
 // ---- RV-8 transcript tools: row() enforces apply/undo/redo byte-exactness and that the registry `mutates` flag matches whether the project changed.

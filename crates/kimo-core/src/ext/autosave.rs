@@ -285,6 +285,28 @@ fn sync_directory(dir: &Path) -> Result<bool, String> {
         Ok(false)
     }
 }
+// Windows scanners and indexers can briefly hold a newly created file
+// with a sharing/lock restriction. Retry only transient storage errors on
+// idempotent operations, with a small bounded delay. In particular a
+// hard_link never replaces a committed generation, even on retry.
+fn transient_recovery_error(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::Interrupted
+        || (cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33)))
+}
+fn recovery_io<T>(mut run: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    const DELAYS_MS: [u64; 5] = [5, 10, 20, 40, 80];
+    for ms in DELAYS_MS {
+        match run() {
+            Ok(v) => return Ok(v),
+            Err(e) if transient_recovery_error(&e) => {
+                crate::guard::check();
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    run()
+}
 fn publish(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<File>) -> Result<(), String>,
@@ -311,19 +333,17 @@ fn publish(
     let mut writer = BufWriter::with_capacity(65536, f);
     write(&mut writer)?;
     writer.flush().map_err(|e| e.to_string())?;
-    writer
-        .get_ref()
-        .sync_all()
-        .map_err(|e| format!("sync recovery draft: {e}"))?;
+    recovery_io(|| writer.get_ref().sync_all()).map_err(|e| format!("sync recovery draft: {e}"))?;
     drop(writer);
     crate::guard::check();
     // Unique destination per session generation; never replace a prior
     // committed file even on platforms whose rename would overwrite it.
-    fs::hard_link(&stage.path, path).map_err(|e| format!("publish recovery generation: {e}"))?;
+    recovery_io(|| fs::hard_link(&stage.path, path))
+        .map_err(|e| format!("publish recovery generation: {e}"))?;
     // Published record already names the same durable inode. Remove the
     // temporary link only; an abrupt process exit here leaves an ignored
     // draft, never a partially visible generation.
-    let _ = fs::remove_file(&stage.path);
+    let _ = recovery_io(|| fs::remove_file(&stage.path));
     stage.published = true;
     sync_directory(dir)
 }
@@ -452,7 +472,7 @@ fn save(ss: &Session, st: &mut State) -> Result<Value, String> {
         if kept == 0 || (kept < st.keep && !over_disk) {
             kept += 1;
             retained = next;
-        } else if fs::remove_file(&item.path).is_err() {
+        } else if recovery_io(|| fs::remove_file(&item.path)).is_err() {
             prune_errors += 1;
             retained = next;
         }
@@ -827,4 +847,53 @@ pub fn commands() -> Vec<Command> {
     Command{name:"list_autosaves",description:"List autosave generations and session streams, newest first, with mode, age and last write error.",mutates:false,schema:obj(vec![],&[]),run:list_autosaves},
     Command{name:"recover_autosave",description:"Restore a selected snapshot or verified recovery journal, including its saved undo/redo and checkpoints. Automatic journal fallback stays within the selected session stream; an explicit corrupt file fails.",mutates:true,schema:obj(vec![("path",s("exact autosave file")),("stream_id",s("optional session stream when selecting the newest generation"))],&[]),run:recover_autosave},
 ]
+}
+
+#[cfg(test)]
+mod recovery_retry_tests {
+    use super::*;
+    #[test]
+    fn transient_recovery_operations_retry_but_never_replace_a_commit() {
+        let mut attempts = 0;
+        let r = recovery_io(|| {
+            attempts += 1;
+            if attempts < 3 {
+                Err(io::Error::from(io::ErrorKind::Interrupted))
+            } else {
+                Ok(42)
+            }
+        })
+        .unwrap();
+        assert_eq!((r, attempts), (42, 3));
+        let mut attempts = 0;
+        let e = recovery_io::<()>(|| {
+            attempts += 1;
+            Err(io::Error::from(io::ErrorKind::AlreadyExists))
+        })
+        .unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(attempts, 1);
+        let mut attempts = 0;
+        let e = recovery_io::<()>(|| {
+            attempts += 1;
+            Err(io::Error::from(io::ErrorKind::Interrupted))
+        })
+        .unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(attempts, 6);
+    }
+    #[cfg(windows)]
+    #[test]
+    fn windows_sharing_lock_and_access_denied_retryable_not_existing_destination() {
+        for code in [5, 32, 33] {
+            assert!(transient_recovery_error(&io::Error::from_raw_os_error(
+                code
+            )));
+        }
+        for code in [80, 183] {
+            assert!(!transient_recovery_error(&io::Error::from_raw_os_error(
+                code
+            )));
+        }
+    }
 }
