@@ -380,7 +380,8 @@ pub(super) fn raster(poly: &[Point], w: usize, h: usize) -> Result<Vec<f64>, Str
         };
         let first = a[1].floor().clamp(0., h as f64) as usize;
         let end = b[1].ceil().clamp(0., h as f64) as usize;
-        let dxdy = (b[0] - a[0]) / (b[1] - a[1]);
+        let dx = b[0] - a[0];
+        let dy = b[1] - a[1];
         for y in first..end {
             if y % 1024 == 0 {
                 crate::guard::check();
@@ -390,8 +391,10 @@ pub(super) fn raster(poly: &[Point], w: usize, h: usize) -> Result<Vec<f64>, Str
             if yh <= yl {
                 continue;
             }
-            let xa = a[0] + dxdy * (yl - a[1]);
-            let xb = a[0] + dxdy * (yh - a[1]);
+            // Interpolate bounded fractions rather than forming dx/dy,
+            // which can overflow on a perfectly valid near-horizontal edge.
+            let xa = a[0] + dx * ((yl - a[1]) / dy);
+            let xb = a[0] + dx * ((yh - a[1]) / dy);
             let left = xa.min(xb).floor().clamp(0., w as f64) as usize;
             let right = xa.max(xb).ceil().clamp(0., w as f64) as usize;
             work = work
@@ -497,6 +500,8 @@ mod tests {
         let tri = [[0., 0.], [1., 0.], [0., 1.]];
         let t = raster(&tri, 1, 1).unwrap();
         assert!((t[0] - 0.5).abs() < 1e-12);
+        let near_horizontal = [[0., 1e-310], [1., 2e-310], [1., 1.], [0., 1.]];
+        assert!((raster(&near_horizontal, 1, 1).unwrap()[0] - 1.).abs() < 1e-12);
     }
     fn bez(c: &[Point; 4], u: f64) -> Point {
         let v = 1. - u;
