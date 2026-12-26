@@ -45,7 +45,7 @@ fn via_problems(owner: &str, desc: &str) -> Vec<String> {
             let mut s = Session::new(); let tr = dispatch(&mut s, "add_track", &json!({})).unwrap()["track_id"].as_str().unwrap().to_string();
             let cl = dispatch(&mut s, "add_shape", &json!({"track_id": tr, "shape": "rect", "width": 50, "height": 50, "start": 0, "duration": 2})).unwrap()["clip_id"].as_str().unwrap().to_string();
             let mut a = serde_json::Map::new(); for r in c.schema.get("required").and_then(|r| r.as_array()).cloned().unwrap_or_default() { let k = r.as_str().unwrap().to_string(); let t = props.get(&k).and_then(|x| x.get("type")).and_then(|t| t.as_str()).unwrap_or("string");
-                a.insert(k.clone(), match t { "number" | "integer" => json!(1), "boolean" => json!(true), "array" => json!([]), "object" => json!({}), _ => if k == "clip_id" { json!(cl) } else if k == "track_id" { json!(tr) } else { json!(vals[0]) } }); }
+                a.insert(k.clone(), match t { "number" | "integer" => json!(1), "boolean" => json!(true), "array" => json!([]), "object" => json!({}), _ => if k == "clip_id" { json!(cl) } else if k == "track_id" { json!(tr) } else if let Some(first) = props.get(&k).and_then(|p| p.get("enum")).and_then(|e| e.as_array()).and_then(|a| a.first()).and_then(|v| v.as_str()) { json!(first) } else { json!(vals[0]) } }); }
             for (k, v) in a.clone() { if v == json!("x") { a.insert(k, json!(cl.clone())); } }
             if props.contains_key("clip_id") { a.entry("clip_id".to_string()).or_insert(json!(cl)); } if props.contains_key("track_id") { a.entry("track_id".to_string()).or_insert(json!(tr)); }
             a.insert(pname.clone(), json!("zz_bogus")); total += 1;
