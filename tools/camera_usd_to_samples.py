@@ -47,9 +47,10 @@ def main():
         raise ValueError("finite timecodes, positive rate and explicit source unit required")
     if rate <= 0 or meters_per_unit <= 0 or end < start or offset > start:
         raise ValueError("invalid source time/rate/unit; imported timeline must be nonnegative")
-    count = math.floor((end - start) * args.samples_per_timecode + 1e-8) + 1
-    if count > 100000:
+    span = (end - start) * args.samples_per_timecode
+    if not math.isfinite(span) or span >= 100000:
         raise ValueError("camera sample limit 100000")
+    count = math.floor(span + 1e-8) + 1
     times = [start + i / args.samples_per_timecode for i in range(count)]
     if end - times[-1] > 1e-8:
         times.append(end)
@@ -57,6 +58,10 @@ def main():
         times[-1] = end
     if len(times) > 100000:
         raise ValueError("camera sample limit 100000")
+    seconds = [(t - offset) / rate for t in times]
+    if (not all(math.isfinite(t) for t in seconds) or
+            any(b - a <= 1e-6 for a, b in zip(seconds, seconds[1:]))):
+        raise ValueError("source timecode precision/rate cannot represent distinct imported samples")
     up_axis = UsdGeom.GetStageUpAxis(stage)
     if up_axis not in ("Y", "Z"):
         raise ValueError("unsupported stage up-axis")

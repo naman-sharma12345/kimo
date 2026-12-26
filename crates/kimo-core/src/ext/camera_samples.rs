@@ -118,7 +118,13 @@ fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
             "camera sample limit: 1..{MAX_SAMPLES} and session max_samples"
         ));
     }
-    crate::guard::reserve(samples.len().saturating_mul(1024));
+    crate::resource_limits::reserve(
+        samples
+            .len()
+            .checked_mul(1024)
+            .ok_or("camera allocation overflow")?,
+    )?;
+    crate::guard::check();
     let fields = [
         "cam_x", "cam_y", "cam_z", "cam_pan", "cam_tilt", "cam_roll", "cam_fov",
     ];

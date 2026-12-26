@@ -50,7 +50,11 @@ fn project_sample(
     scale: f64,
     film_height: f32,
 ) -> Result<Sample, String> {
-    let cam = Camera::from_props(&p.camera, frame / p.fps);
+    let time = frame / p.fps;
+    if !time.is_finite() {
+        return Err("camera sample time overflow".into());
+    }
+    let cam = Camera::from_props(&p.camera, time);
     let half = cam.fov.to_radians() * 0.5;
     let focal_px = p.height as f64 / 2.0 / half.tan();
     // Preserve Kimo's *optical eye*, including focal-length animation,
@@ -152,7 +156,8 @@ fn stage(p: &Project, o: &Options) -> Result<(String, usize), String> {
     if near >= far {
         return Err("USD clipping planes collapse at float precision".into());
     }
-    crate::guard::reserve(count.saturating_mul(640));
+    crate::resource_limits::reserve(count.checked_mul(640).ok_or("camera allocation overflow")?)?;
+    crate::guard::check();
     let mut samples: Vec<Sample> = Vec::with_capacity(count);
     for i in 0..count {
         crate::guard::check();
