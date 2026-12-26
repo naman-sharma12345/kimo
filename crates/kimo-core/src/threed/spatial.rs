@@ -24,31 +24,38 @@ pub(super) struct Occluders { mesh:Mesh, bvh:Bvh }
 impl Occluders {
  pub(super) fn build(mesh:Mesh)->Result<Self,String>{let bvh=Bvh::build(&mesh)?;Ok(Self{mesh,bvh})}
  pub(super) fn triangles(&self)->usize{self.mesh.indices.len()}
- pub(super) fn blocked(&self,r:&Ray,work:&mut u64)->Result<bool,String>{
+ pub(super) fn triangle_points(&self,id:usize)->[[f64;3];3]{self.mesh.indices[id].map(|i|self.mesh.positions[i as usize])}
+ pub(super) fn blocked(&self,r:&Ray,work:&mut u64)->Result<bool,String>{self.blocked_except(r,work,None)}
+ pub(super) fn blocked_except(&self,r:&Ray,work:&mut u64,skip:Option<usize>)->Result<bool,String>{Ok(self.query(r,work,true,|id|Some(id)!=skip)?.is_some())}
+ pub(super) fn closest(&self,r:&Ray,work:&mut u64,accept:impl Fn(usize)->bool)->Result<Option<Hit>,String>{self.query(r,work,false,accept)}
+ fn query(&self,r:&Ray,work:&mut u64,any:bool,accept:impl Fn(usize)->bool)->Result<Option<Hit>,String>{
   valid_ray(r)?;
-  fn charge(work:&mut u64)->Result<(),String>{*work=work.checked_sub(1).ok_or("limit_exceeded: shadow catcher traversal work budget")?;if *work%4096==0{crate::guard::check();}Ok(())}
-  // Median-split tree over <=1M triangles has depth <=20. Reused fixed stack avoids
+  fn charge(work:&mut u64)->Result<(),String>{*work=work.checked_sub(1).ok_or("limit_exceeded: native opaque ray traversal work budget")?;if *work%4096==0{crate::guard::check();}Ok(())}
+  // Median-split tree over <=1M triangles has depth <=20. Fixed stack avoids
   // allocations per ray. Traversal budget charges empty branches and triangle tests.
-  let mut stack=[0usize;32];let mut count=1;
-  while count>0{count-=1;let i=stack[count];charge(work)?;let n=&self.bvh.nodes[i];if !slab(n.bounds,r,r.t_max){continue;}
-   if let Some([a,b])=n.children{if count+2>stack.len(){return Err("internal: shadow catcher BVH depth exceeded".into());}stack[count]=a;stack[count+1]=b;count+=2;}
-   for &id in &n.triangles{charge(work)?;let p=self.mesh.indices[id].map(|i|self.mesh.positions[i as usize]);if watertight_segment(p,r){return Ok(true);}}
-  }Ok(false)
+  let mut stack=[0usize;32];let mut count=1;let mut best:Option<Hit>=None;
+  while count>0{count-=1;let i=stack[count];charge(work)?;let n=&self.bvh.nodes[i];if !slab(n.bounds,r,best.as_ref().map(|h|h.t).unwrap_or(r.t_max)){continue;}
+   if let Some([a,b])=n.children{if count+2>stack.len(){return Err("internal: native opaque ray BVH depth exceeded".into());}stack[count]=a;stack[count+1]=b;count+=2;}
+   for &id in &n.triangles{charge(work)?;if !accept(id){continue;}if let Some((t,barycentric))=watertight_segment(self.triangle_points(id),r){
+    let h=Hit{triangle:id,t,barycentric};if any{return Ok(Some(h));}
+    if best.as_ref().map(|b|t<b.t||(t==b.t&&id<b.triangle)).unwrap_or(true){best=Some(h);}
+   }}
+  }Ok(best)
  }
 }
 /// Shear along the dominant ray axis (Woop/Benthin/Wald ray-space formulation).
 /// The edge equations are two-sided, use no scene-scale-dependent determinant epsilon,
 /// and accept shared boundaries. Input mesh/ray validated by the caller.
-fn watertight_segment(p:[[f64;3];3],r:&Ray)->bool{
+fn watertight_segment(p:[[f64;3];3],r:&Ray)->Option<(f64,[f64;3])>{
  let kz=(0..3).max_by(|&a,&b|r.direction[a].abs().total_cmp(&r.direction[b].abs())).unwrap();
  let(mut kx,mut ky)=((kz+1)%3,(kz+2)%3);if r.direction[kz]<0.{std::mem::swap(&mut kx,&mut ky);}
  let sx=r.direction[kx]/r.direction[kz];let sy=r.direction[ky]/r.direction[kz];
  let q=p.map(|v|{let a=sub(v,r.origin);[a[kx]-sx*a[kz],a[ky]-sy*a[kz],a[kz]/r.direction[kz]]});
  let e=[q[1][0]*q[2][1]-q[1][1]*q[2][0],q[2][0]*q[0][1]-q[2][1]*q[0][0],q[0][0]*q[1][1]-q[0][1]*q[1][0]];
- if e.iter().any(|v|*v<0.)&&e.iter().any(|v|*v>0.){return false;}
- let det=e.iter().sum::<f64>();if det==0.||!det.is_finite(){return false;}
+ if e.iter().any(|v|*v<0.)&&e.iter().any(|v|*v>0.){return None;}
+ let det=e.iter().sum::<f64>();if det==0.||!det.is_finite(){return None;}
  let t=(e[0]*q[0][2]+e[1]*q[1][2]+e[2]*q[2][2])/det;
- t.is_finite()&&t>=r.t_min&&t<=r.t_max
+ if t.is_finite()&&t>=r.t_min&&t<=r.t_max{Some((t,e.map(|v|v/det)))}else{None}
 }
 pub fn brute_force(mesh:&Mesh,r:&Ray)->Result<Option<Hit>,String>{mesh.validate()?;valid_ray(r)?;let mut best:Option<Hit>=None;for i in 0..mesh.indices.len(){if let Some(h)=triangle(mesh,i,r){if best.as_ref().map(|b|h.t<b.t).unwrap_or(true){best=Some(h);}}}Ok(best)}
 /// Plane convention dot(n,p)+d>=0 is inside. Boundary boxes retained.
@@ -105,6 +112,20 @@ mod tests{
 #[cfg(test)]
 mod shadow_segments {
  use super::*;
+ #[test]
+ fn nearest_watertight_barycentrics_are_hit_identity_and_depth(){
+  let m=Mesh{positions:vec![[0.,0.,2.],[2.,0.,2.],[0.,2.,2.],[0.,0.,1.],[2.,0.,1.],[0.,2.,1.]],indices:vec![[0,1,2],[3,4,5],[3,4,5]]};
+  let g=Occluders::build(m).unwrap();
+  let ray=Ray{origin:[0.4,0.6,0.],direction:[0.,0.,2.],t_min:0.,t_max:3.};
+  let mut work=1000;
+  let h=g.closest(&ray,&mut work,|_|true).unwrap().unwrap();
+  assert_eq!(h.triangle,1);assert_eq!(h.t,0.5);
+  for (a,b) in h.barycentric.into_iter().zip([0.5,0.2,0.3]){assert!((a-b).abs()<1e-14);}
+  let h=g.closest(&ray,&mut work,|i|i==0).unwrap().unwrap();assert_eq!(h.triangle,0);assert_eq!(h.t,1.);
+  let mut clipped=ray.clone();clipped.t_min=0.6;
+  assert_eq!(g.closest(&clipped,&mut work,|_|true).unwrap().unwrap().triangle,0);
+  assert!(g.blocked_except(&ray,&mut work,Some(1)).unwrap()); // duplicate remains a real caster
+ }
  #[test]
  fn watertight_shared_edge_axial_rays_and_scale_independence(){
   for scale in [1e-12,1e-7,1.,1000000.]{

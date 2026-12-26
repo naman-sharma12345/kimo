@@ -13,28 +13,28 @@ use serde::{Deserialize, Serialize};
 
 const MAX_TRIANGLES: usize = 250_000;
 const MAX_VERTICES: usize = 500_000;
-const MAX_TRAVERSAL: u64 = 200_000_000;
-const MAX_RAYS: u64 = 48_000_000;
-const MAX_WORLD: f64 = 1e9;
-type V3 = [f64; 3];
+pub(super) const MAX_TRAVERSAL: u64 = 200_000_000;
+pub(super) const MAX_RAYS: u64 = 48_000_000;
+pub(super) const MAX_WORLD: f64 = 1e9;
+pub(super) type V3 = [f64; 3];
 
-fn dot(a: V3, b: V3) -> f64 {
+pub(super) fn dot(a: V3, b: V3) -> f64 {
     a.iter().zip(b).map(|(a, b)| a * b).sum()
 }
-fn cross(a: V3, b: V3) -> V3 {
+pub(super) fn cross(a: V3, b: V3) -> V3 {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
         a[0] * b[1] - a[1] * b[0],
     ]
 }
-fn sub(a: V3, b: V3) -> V3 {
+pub(super) fn sub(a: V3, b: V3) -> V3 {
     std::array::from_fn(|j| a[j] - b[j])
 }
 fn at(a: V3, b: V3, t: f64) -> V3 {
     std::array::from_fn(|j| a[j] + b[j] * t)
 }
-fn bounded_vec(a: V3) -> bool {
+pub(super) fn bounded_vec(a: V3) -> bool {
     a.iter().all(|v| v.is_finite() && v.abs() <= MAX_WORLD)
 }
 
@@ -162,17 +162,17 @@ fn world_vector(camera: &Camera, mut p: V3) -> V3 {
     let (s, c) = camera.pan.to_radians().sin_cos();
     [c * p[0] + s * p[2], p[1], -s * p[0] + c * p[2]]
 }
-struct CameraRays {
-    origin: V3,
+pub(super) struct CameraRays {
+    pub(super) origin: V3,
     right: V3,
     down: V3,
     forward: V3,
     focal: f64,
-    near: f64,
+    pub(super) near: f64,
     half: [f64; 2],
 }
 impl CameraRays {
-    fn new(c: &Camera, w: usize, h: usize) -> Result<Self, String> {
+    pub(super) fn new(c: &Camera, w: usize, h: usize) -> Result<Self, String> {
         c.validate()?;
         let focal = h as f64 * (c.focal_length / c.sensor_height);
         if !bounded_vec(c.eye)
@@ -193,7 +193,7 @@ impl CameraRays {
             half: [w as f64 / 2., h as f64 / 2.],
         })
     }
-    fn direction(&self, x: f64, y: f64) -> V3 {
+    pub(super) fn direction(&self, x: f64, y: f64) -> V3 {
         let (u, v) = (
             (x - self.half[0]) / self.focal,
             (y - self.half[1]) / self.focal,
@@ -253,7 +253,7 @@ fn sun_directions(axis: V3, radius_deg: f64, samples: usize) -> Result<Vec<(V3, 
 }
 
 #[derive(Clone, Copy)]
-enum Beam {
+pub(super) enum Beam {
     Directional {
         dir: V3,
         irradiance: V3,
@@ -264,10 +264,14 @@ enum Beam {
         min_distance: f64,
     },
 }
-fn beams(lights: &[Light], opts: &Options, n: V3) -> Result<Vec<Beam>, String> {
+pub(super) fn beams(
+    lights: &[Light],
+    suns: &[Sun],
+    normal: Option<V3>,
+) -> Result<Vec<Beam>, String> {
     lighting_stage::validate(lights)?;
     let mut sun_at = vec![None; lights.len()];
-    for sun in &opts.suns {
+    for sun in suns {
         if sun.light >= lights.len()
             || !matches!(lights[sun.light], Light::Directional { .. })
             || sun_at[sun.light].replace(sun).is_some()
@@ -289,7 +293,7 @@ fn beams(lights: &[Light], opts: &Options, n: V3) -> Result<Vec<Beam>, String> {
                     vec![(axis, 1.)]
                 };
                 for (dir, weight) in samples {
-                    let c = dot(n, dir).max(0.) * weight;
+                    let c = normal.map_or(1., |n| dot(n, dir).max(0.)) * weight;
                     let irradiance = radiance.map(|v| v * c);
                     if irradiance.iter().any(|v| *v > 0.) {
                         out.push(Beam::Directional { dir, irradiance });
@@ -314,7 +318,7 @@ fn beams(lights: &[Light], opts: &Options, n: V3) -> Result<Vec<Beam>, String> {
     Ok(out)
 }
 
-fn caster_geometry(scene: &Scene) -> Result<Option<Occluders>, String> {
+pub(super) fn opaque_geometry(scene: &Scene) -> Result<scene::Compiled, String> {
     // This profile is *explicitly opaque*. Any texture slots would be discarded by
     // a geometry-only caster, so reject instead of assuming a masked/translucent mesh.
     for node in &scene.nodes {
@@ -363,6 +367,13 @@ fn caster_geometry(scene: &Scene) -> Result<Option<Occluders>, String> {
                 .into(),
         );
     }
+    Ok(compiled)
+}
+
+fn caster_geometry(scene: &Scene) -> Result<Option<Occluders>, String> {
+    let compiled = opaque_geometry(scene)?;
+    let verts = compiled.stats.vertices;
+    let tris = compiled.stats.triangles;
     if compiled.draws.is_empty() {
         return Ok(None);
     }
@@ -481,7 +492,7 @@ pub fn render(scene: &Scene, w: usize, h: usize, opts: &Options) -> Result<Outpu
     }
     let plane = Plane::new(&opts.receiver)?;
     let camera = CameraRays::new(&scene.camera, w, h)?;
-    let beams = beams(&scene.lights, opts, plane.n)?;
+    let beams = beams(&scene.lights, &opts.suns, Some(plane.n))?;
     let samples = (opts.pixel_grid * opts.pixel_grid) as u64;
     let planned = (pixels as u64)
         .checked_mul(samples)
