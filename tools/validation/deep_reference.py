@@ -151,6 +151,74 @@ def verify_tiled(base):
                     else: np.testing.assert_allclose(got,[p[k] for p in samples],atol=2e-6)
     print("official SDK verified all real tiled output samples, clipped tiles, merged display registration and flat/held results")
 
+CHROMA=(.64,.33,.30,.60,.15,.06,.3127,.329)
+def shot_time():
+    t=exr.TimeCode();t.hours=1;t.minutes=2;t.seconds=3;t.frame=4
+    return t
+def routed_part(grid,name,matte=False,share_chroma=False,share_time=False,tile=None):
+    p=make_part(grid,exr.ZIPS_COMPRESSION,part_name=name)
+    channels={k:p.channels[k].pixels for k in ('Z','ZBack')}
+    h,w=len(grid),len(grid[0])
+    for i,key in enumerate(NAMES):
+        if key not in 'RGBA':continue
+        if matte and key!='A':continue
+        pixels=np.empty((h,w),dtype=object)
+        for y,row in enumerate(grid):
+            for x,samples in enumerate(row):
+                pixels[y,x]=np.array([s[i] for s in samples],dtype=np.float16 if key=='G' else np.float32) if samples else None
+        channels[('coverage.' if matte else 'beauty.')+key]=pixels
+        if not matte:
+            doubled=np.empty((h,w),dtype=object)
+            for y in range(h):
+                for x in range(w):
+                    v=pixels[y,x]
+                    doubled[y,x]=(v.copy() if key=='A' else v*2) if v is not None else None
+            channels['lighting.'+key]=doubled
+    # Unselected data are deliberately not beauty. UINT hashes are beyond
+    # exact float32 integer representation, and a utility channel uses NaN.
+    for j in range(26):
+        ar=np.empty((h,w),dtype=object)
+        for y,row in enumerate(grid):
+            for x,samples in enumerate(row):
+                ar[y,x]=(np.array([0xffffffff]*len(samples),dtype=np.uint32) if j==0 else
+                         np.array([np.nan if j==1 else j]*len(samples),dtype=np.float32)) if samples else None
+        chname='object.ID' if j==0 else 'utility.nan' if j==1 else 'extra.%02d'%j
+        channels[chname]=ar
+    hdr=dict(p.header)
+    if matte:hdr.pop('colorInteropID',None)
+    if share_chroma:hdr['chromaticities']=CHROMA
+    if share_time:hdr['timeCode']=shot_time()
+    if tile:
+        td=exr.TileDescription();td.xSize,td.ySize=tile
+        hdr['type']=exr.deeptile;hdr['tiles']=td
+    return exr.Part(hdr,channels,name)
+def make_routed(base):
+    # Optional shared metadata is deliberately written on only some parts;
+    # OpenEXR semantics inherit it for the selected beauty where absent.
+    header={'type':exr.scanlineimage,'compression':exr.NO_COMPRESSION,
+            'displayWindow':(np.array([-4,0],np.int32),np.array([1,5],np.int32)),
+            'chromaticities':CHROMA,'timeCode':shot_time()}
+    # A normal tiled sibling is also allowed, but this first header only
+    # carries shared registration and an unrelated flat ID.
+    refs=exr.Part(header,{'preview.ID':np.array([[42]],dtype=np.uint32)},'flat reference')
+    parts=[refs,routed_part(A,'layered beauty'),routed_part(B,'layered fill',share_chroma=True),
+           routed_part(B,'layered holdout',matte=True,share_time=True)]
+    exr.File(parts).write(str(base/'layered_deep.exr'))
+    tiled=[exr.Part(header,{'preview.ID':np.array([[42]],dtype=np.uint32)},'flat reference'),
+           routed_part(A,'layered beauty',tile=(2,2)),
+           routed_part(B,'layered fill',share_chroma=True),
+           routed_part(B,'layered holdout',matte=True,share_time=True,tile=(2,1))]
+    exr.File(tiled).write(str(base/'layered_deep_tiles.exr'))
+def verify_routed(base):
+    verify(base)
+    # Verify inherited standard attributes on the actual deep and flat outputs.
+    for name in ('merged','flat','held'):
+        with exr.File(str(base/(name+'.exr')),separate_channels=True) as f:
+            np.testing.assert_allclose(f.header()['chromaticities'],CHROMA,atol=1e-7)
+            tc=f.header()['timeCode']; assert (tc.hours,tc.minutes,tc.seconds,tc.frame)==(1,2,3,4)
+            assert set(f.channels())==({'R','G','B','A','Z','ZBack'} if name=='merged' else {'R','G','B','A'})
+    print('SDK verified routed deep pass channels and inherited chromaticities/timeCode')
+
 def verify_multipart(base):
     expected = np.array([
         [[0,0,0,0],[0,0,8,1],[0,0,2,.5],[0,0,0,0]],
@@ -204,11 +272,12 @@ def verify(base):
 
 if __name__=='__main__':
     p=argparse.ArgumentParser(); g=p.add_mutually_exclusive_group(required=True)
-    g.add_argument('--generate',type=Path);g.add_argument('--verify',type=Path);g.add_argument('--verify-multipart',type=Path);g.add_argument('--verify-tiled',type=Path)
+    g.add_argument('--generate',type=Path);g.add_argument('--verify',type=Path);g.add_argument('--verify-multipart',type=Path);g.add_argument('--verify-tiled',type=Path);g.add_argument('--verify-routed',type=Path)
     args=p.parse_args()
     if args.generate:
         make_multipart(args.generate/'multipart.exr')
         make_tiled(args.generate)
+        make_routed(args.generate)
         make(args.generate/'beauty.exr',A,exr.NO_COMPRESSION)
         make(args.generate/'matte.exr',B,exr.ZIPS_COMPRESSION)
         exr.File([make_part(B,exr.NO_COMPRESSION,(16384,3))]).write(str(args.generate/'distant.exr'))
@@ -223,4 +292,5 @@ if __name__=='__main__':
             exr.File({'compression':compression,'type':exr.deepscanline},pts).write(str(args.generate/(suffix+'.exr')))
     elif args.verify_multipart: verify_multipart(args.verify_multipart)
     elif args.verify_tiled: verify_tiled(args.verify_tiled)
+    elif args.verify_routed: verify_routed(args.verify_routed)
     else: verify(args.verify)

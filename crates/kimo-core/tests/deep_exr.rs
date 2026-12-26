@@ -715,3 +715,162 @@ fn tile_admission_limits_and_output_options_fail_closed() {
     assert!(e.contains("strip exceeds"), "{e}");
     assert_eq!(fs::read(&dst).unwrap(), b"previous master");
 }
+
+fn routed(layer: &str) -> Value {
+    json!({"r":format!("{layer}.R"),"g":format!("{layer}.G"),"b":format!("{layer}.B"),"a":format!("{layer}.A")})
+}
+#[test]
+fn explicit_layered_pass_route_inherits_shared_header_and_skips_only_requested_aovs() {
+    let d = Dir::new();
+    let src = fixture("layered_deep.exr");
+    let dst = d.path("flat.exr");
+    let expected_path = d.path("reference.exr");
+    flat(&fixture("beauty.exr"), &expected_path).unwrap();
+    // No implicit suffix matching, no silent dropped UINT/utility/AOV fields.
+    assert!(call(
+        "flatten_deep_exr",
+        json!({"source_path":src,"source_part_index":1,"path":dst})
+    )
+    .is_err());
+    assert!(!dst.exists());
+    let a=call("flatten_deep_exr",json!({"source_path":src,"source_part_index":1,"source_channels":routed("beauty"),"path":dst})).unwrap();
+    assert_eq!(a["source_ignored_channels"], 30);
+    assert_eq!(a["source_channels"]["r"], "beauty.R");
+    assert_eq!(a["source_channels"]["z"], "Z");
+    assert_eq!(a["source_channels"]["z_back"], "ZBack");
+    let original = pixels(&expected_path);
+    assert_eq!(pixels(&dst), original);
+    let bytes = fs::read(&dst).unwrap();
+    assert_eq!(attr(&bytes, "chromaticities").1, 32);
+    assert_eq!(attr(&bytes, "timeCode").1, 8);
+    call("flatten_deep_exr",json!({"source_path":src,"source_part_index":1,"source_channels":routed("lighting"),"path":dst})).unwrap();
+    approx(
+        &pixels(&dst),
+        &original
+            .iter()
+            .map(|p| [2. * p[0], 2. * p[1], 2. * p[2], p[3]])
+            .collect::<Vec<_>>(),
+    );
+    let merged = d.path("merged.exr");
+    let tiled = fixture("layered_deep_tiles.exr");
+    let r=call("merge_deep_exr",json!({"source_path":tiled,"source_part_index":1,"source_channels":routed("beauty"),"other_path":tiled,"other_part_index":2,"other_channels":routed("beauty"),"tile_size":[2,1],"path":merged})).unwrap();
+    assert_eq!(r["source_storage"], "deeptile");
+    assert_eq!(r["output_deep_samples"], 10);
+    assert_eq!(r["other_ignored_channels"], 30);
+    flat(&merged, &dst).unwrap();
+    approx(
+        &pixels(&dst),
+        &[
+            [2., -1., 4., 1.],
+            [0.75, 0., 1.5, 0.75],
+            [0.; 4],
+            [-4., 6., 0., 0.],
+            [11. / 6., 0., 4. / 3., 0.9375],
+            [0.5, 2., 0., 1.],
+        ],
+    );
+    let r=call("holdout_deep_exr",json!({"source_path":tiled,"source_part_index":1,"source_channels":routed("beauty"),"holdout_path":tiled,"holdout_part_index":3,"holdout_channels":{"a":"coverage.A"},"path":dst})).unwrap();
+    assert_eq!(r["other_storage"], "deeptile");
+    assert_eq!(r["other_ignored_channels"], 26);
+    approx(
+        &pixels(&dst),
+        &[
+            [2., -1., 0., 0.5],
+            [0.75, 0., 0., 0.375],
+            [0.; 4],
+            [-4., 6., 0., 0.],
+            [0.; 4],
+            [0.5, 2., 0., 1.],
+        ],
+    );
+}
+
+fn header_attr_in_part(bytes: &[u8], id: usize, key: &str) -> usize {
+    let mut i = 8;
+    for part in 0..=id {
+        while bytes[i] != 0 {
+            let n = bytes[i..].iter().position(|v| *v == 0).unwrap();
+            let name = &bytes[i..i + n];
+            i += n + 1;
+            i += bytes[i..].iter().position(|v| *v == 0).unwrap() + 1;
+            let l = u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap()) as usize;
+            i += 4;
+            if part == id && name == key.as_bytes() {
+                return i;
+            }
+            i += l;
+        }
+        i += 1;
+    }
+    panic!("attribute {key} absent from part {id}")
+}
+
+#[test]
+fn conflicting_shared_multipart_attributes_and_frame_labels_fail_closed() {
+    let d = Dir::new();
+    let src = fixture("layered_deep.exr");
+    let dst = d.path("master.exr");
+    let bad = d.path("bad.exr");
+    fs::write(&dst, b"published master").unwrap();
+    let raw = fs::read(&src).unwrap();
+    for (part, attr, value) in [
+        (0, "pixelAspectRatio", 2.0f32.to_le_bytes()),
+        (2, "chromaticities", 0.1f32.to_le_bytes()),
+        (3, "timeCode", 0u32.to_le_bytes()),
+    ] {
+        let mut bytes = raw.clone();
+        let at = header_attr_in_part(&bytes, part, attr);
+        bytes[at..at + 4].copy_from_slice(&value);
+        fs::write(&bad, bytes).unwrap();
+        let e=call("flatten_deep_exr",json!({"source_path":bad,"source_part_index":1,"source_channels":routed("beauty"),"path":dst})).unwrap_err();
+        assert!(e.contains("multipart"), "{e}");
+        assert_eq!(fs::read(&dst).unwrap(), b"published master");
+    }
+    // Internally consistent multipart, but its shared timecode disagrees with
+    // the original plate. Do not composite different frame labels silently.
+    let mut different = raw.clone();
+    for id in [0, 3] {
+        let at = header_attr_in_part(&different, id, "timeCode");
+        different[at] ^= 1;
+    }
+    fs::write(&bad, different).unwrap();
+    call("flatten_deep_exr",json!({"source_path":bad,"source_part_index":1,"source_channels":routed("beauty"),"path":d.path("valid.exr")})).unwrap();
+    let e=call("merge_deep_exr",json!({"source_path":src,"source_part_index":1,"source_channels":routed("beauty"),"other_path":bad,"other_part_index":1,"other_channels":routed("beauty"),"path":dst})).unwrap_err();
+    assert!(e.contains("timeCode"), "{e}");
+    assert_eq!(fs::read(&dst).unwrap(), b"published master");
+}
+
+#[test]
+fn malformed_routes_and_raw_byte_budget_refuse_before_publication() {
+    let d = Dir::new();
+    let src = fixture("layered_deep.exr");
+    let dst = d.path("master.exr");
+    fs::write(&dst, b"published master").unwrap();
+    let mut bad = vec![
+        json!({"r":"beauty.R","a":"beauty.A"}),
+        json!({"r":"beauty.R","g":"beauty.G","b":"beauty.B","a":"beauty.A","z":"Z"}),
+    ];
+    for r in ["Z", "object.ID", "utility.nan", "missing.R", "beauty.G"] {
+        let mut route = routed("beauty");
+        route["r"] = json!(r);
+        bad.push(route);
+    }
+    for route in bad {
+        assert!(
+            call(
+                "flatten_deep_exr",
+                json!({"source_path":src,"source_part_index":1,"source_channels":route,"path":dst})
+            )
+            .is_err(),
+            "{route}"
+        );
+        assert_eq!(fs::read(&dst).unwrap(), b"published master");
+    }
+    // 36 channels create far more decompressed bytes per sample than the
+    // prior RGBAZ cap. This request fits the sample count but not byte budget.
+    let mut ss = Session::new();
+    ss.resource_limits.memory_bytes = (8 << 20) + 1536;
+    let e=dispatch(&mut ss,"flatten_deep_exr",&json!({"source_path":src,"source_part_index":1,"source_channels":routed("beauty"),"path":dst})).unwrap_err();
+    assert!(e.contains("decoded-byte limit"), "{e}");
+    assert_eq!(fs::read(&dst).unwrap(), b"published master");
+}

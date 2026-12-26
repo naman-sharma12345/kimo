@@ -37,9 +37,20 @@ fn run_inner(op: Op, a: &Value) -> Res<Value> {
     } else {
         "other_part_index"
     };
+    let aux_route = if op == Op::Holdout {
+        "holdout_channels"
+    } else {
+        "other_channels"
+    };
     for k in obj.keys() {
-        if !["source_path", "source_part_index", "path"].contains(&k.as_str())
-            && (op == Op::Flatten || (k != aux && k != aux_part))
+        if ![
+            "source_path",
+            "source_part_index",
+            "source_channels",
+            "path",
+        ]
+        .contains(&k.as_str())
+            && (op == Op::Flatten || (k != aux && k != aux_part && k != aux_route))
             && !(op == Op::Merge && k == "tile_size")
         {
             return err("unexpected deep command argument");
@@ -106,16 +117,40 @@ fn run_inner(op: Op, a: &Value) -> Res<Value> {
             })
             .transpose()
     };
-    let open = |p: &Path, i: Option<usize>, matte: bool| {
-        io::Reader::open(p, i, matte, limits.max_pixels, total_limit, cap, band_cap)
+    let route = |k: &str| -> Res<Option<io::Route>> {
+        a.get(k)
+            .map(|v| serde_json::from_value(v.clone()).map_err(|e| e.into()))
+            .transpose()
     };
-    let mut main = open(source, part("source_part_index")?, false)?;
+    let source_route = route("source_channels")?;
+    let other_route = route(aux_route)?;
+    let byte_limit = ((limits.memory_bytes - fixed) / 4).min(128 << 20) as usize;
+    let open = |p: &Path, i: Option<usize>, matte: bool, route: Option<&io::Route>| {
+        io::Reader::open(
+            p,
+            i,
+            matte,
+            route,
+            limits.max_pixels,
+            total_limit,
+            cap,
+            band_cap,
+            byte_limit,
+        )
+    };
+    let mut main = open(
+        source,
+        part("source_part_index")?,
+        false,
+        source_route.as_ref(),
+    )?;
     let mut secondary = other
-        .map(|p| open(p, part(aux_part)?, op == Op::Holdout))
+        .map(|p| open(p, part(aux_part)?, op == Op::Holdout, other_route.as_ref()))
         .transpose()?;
+
     let output = if let Some(b) = &secondary {
         if !main.lay.compatible(&b.lay, op == Op::Holdout) {
-            return err("deep EXR display windows, pixel aspect, camera or color metadata differ; align and color-manage inputs before compositing");
+            return err("deep EXR display windows, pixel aspect, camera, timeCode or color metadata differ; align and color-manage inputs before compositing");
         }
         // Deep merge and flattened holdout preserve the registered union of
         // the input data windows, including transparent overscan.
@@ -219,6 +254,6 @@ fn run_inner(op: Op, a: &Value) -> Res<Value> {
         process().map_err(|e| e.to_string())
     })?;
     Ok(
-        json!({"path":dst,"format":if tile.is_some(){"deeptile"}else if deep{"deepscanline"}else{"scanlineimage"},"tile_size":tile,"source_storage":if main.is_tiled(){"deeptile"}else{"deepscanline"},"other_storage":secondary.as_ref().map(|v|if v.is_tiled(){"deeptile"}else{"deepscanline"}),"source_samples":main.samples,"other_samples":secondary.as_ref().map_or(0,|v|v.samples),"output_deep_samples":if deep{Some(emitted)}else{None},"data_window":output.data,"display_window":output.display,"source_part_index":main.part_index,"source_part_name":main.part_name,"other_part_index":secondary.as_ref().map(|r|r.part_index),"other_part_name":secondary.as_ref().and_then(|r|r.part_name.as_ref()),"alpha":"associated","color_transform_applied":false,"sample_type":"float32"}),
+        json!({"path":dst,"format":if tile.is_some(){"deeptile"}else if deep{"deepscanline"}else{"scanlineimage"},"tile_size":tile,"source_storage":if main.is_tiled(){"deeptile"}else{"deepscanline"},"other_storage":secondary.as_ref().map(|v|if v.is_tiled(){"deeptile"}else{"deepscanline"}),"source_samples":main.samples,"other_samples":secondary.as_ref().map_or(0,|v|v.samples),"output_deep_samples":if deep{Some(emitted)}else{None},"data_window":output.data,"display_window":output.display,"source_channels":main.selected_channels,"source_ignored_channels":main.ignored_channels,"other_channels":secondary.as_ref().map(|v|&v.selected_channels),"other_ignored_channels":secondary.as_ref().map(|v|v.ignored_channels),"source_part_index":main.part_index,"source_part_name":main.part_name,"other_part_index":secondary.as_ref().map(|r|r.part_index),"other_part_name":secondary.as_ref().and_then(|r|r.part_name.as_ref()),"alpha":"associated","color_transform_applied":false,"sample_type":"float32"}),
     )
 }

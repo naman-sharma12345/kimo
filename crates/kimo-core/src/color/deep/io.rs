@@ -13,7 +13,6 @@ use std::{
 type Attrs = BTreeMap<Vec<u8>, (Vec<u8>, Vec<u8>)>;
 const MAGIC: [u8; 4] = [0x76, 0x2f, 0x31, 1];
 const HEADER_MAX: usize = 1 << 20;
-const RGBAZ: [&[u8]; 6] = [b"R", b"G", b"B", b"A", b"Z", b"ZBack"];
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Layout {
     pub data: [i32; 4],
@@ -124,7 +123,9 @@ pub(super) struct Reader {
     f: BufReader<File>,
     stamp: Metadata,
     pub lay: Layout,
-    chans: Vec<(usize, usize)>,
+    chans: Vec<(Option<usize>, usize)>,
+    pub selected_channels: BTreeMap<String, String>,
+    pub ignored_channels: usize,
     stride: usize,
     codec: u8,
     pub part_index: usize,
@@ -163,11 +164,142 @@ struct Part {
     codec: u8,
     storage: Storage,
     chunks: usize,
-    // Some(slot) for the six supported deep base channels, None for siblings.
-    chans: Vec<(Option<usize>, usize)>,
+    chans: Vec<Channel>,
+
     stride: usize,
 }
 
+struct Channel {
+    name: Vec<u8>,
+    kind: i32,
+    size: usize,
+}
+/// Explicit pass routing: the caller declares that selected RGB is associated
+/// with the selected scalar A. Depth is always the physical base Z/ZBack.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Route {
+    pub r: Option<String>,
+    pub g: Option<String>,
+    pub b: Option<String>,
+    pub a: String,
+}
+fn routing(
+    p: &Part,
+    route: Option<&Route>,
+    matte: bool,
+) -> Res<(Vec<(Option<usize>, usize)>, BTreeMap<String, String>, usize)> {
+    let wanted = [b"R".as_slice(), b"G", b"B", b"A", b"Z", b"ZBack"];
+    let mut selected: [Option<&[u8]>; 6] = wanted.map(Some);
+    if let Some(r) = route {
+        if matte {
+            if r.r.is_some() || r.g.is_some() || r.b.is_some() {
+                return err("holdout_channels accepts only a; matte RGB is not composited");
+            }
+        } else if r.r.is_none() || r.g.is_none() || r.b.is_none() {
+            return err("explicit deep color routing requires r, g, b and a");
+        }
+        for (i, v) in [
+            r.r.as_deref(),
+            r.g.as_deref(),
+            r.b.as_deref(),
+            Some(r.a.as_str()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            selected[i] = v.map(str::as_bytes);
+        }
+        // Avoid ambiguous assignments and never reinterpret physical depths
+        // as RGB/opacity. ZBack may legitimately be absent.
+        let mut names = BTreeSet::new();
+        for n in selected.iter().flatten() {
+            if n.is_empty() || n.len() > 255 || n.contains(&0) || !names.insert(*n) {
+                return err("deep channel routing requires distinct valid names, with base Z/ZBack reserved");
+            }
+        }
+    }
+    let mut chans = Vec::with_capacity(p.chans.len());
+    let mut actual = BTreeMap::new();
+    let mut required = 0u8;
+    let mut ignored = 0;
+    for ch in &p.chans {
+        let slot = selected
+            .iter()
+            .position(|n| n.is_some_and(|v| v == ch.name));
+        if let Some(v) = slot {
+            if !matches!(ch.kind, 1 | 2) {
+                return err(
+                    "routed deep color, opacity and depth channels must be HALF or FLOAT, not UINT",
+                );
+            }
+            required |= 1 << v;
+            actual.insert(
+                ["r", "g", "b", "a", "z", "z_back"][v].into(),
+                String::from_utf8(ch.name.clone())?,
+            );
+        } else {
+            if route.is_none() {
+                return err("selected deep EXR contains additional channels; provide an explicit channel route instead of silently dropping AOVs");
+            }
+            ignored += 1;
+        }
+        chans.push((slot, ch.size));
+    }
+    if required & 24 != 24 || (!matte && required & 31 != 31) {
+        return err("selected deep EXR requires routed R G B A and base Z (holdout may omit RGB)");
+    }
+    Ok((chans, actual, ignored))
+}
+/// These are shared multipart header attributes, not independent layers.
+/// Optional chromaticities and timeCode inherit from any part defining them.
+fn validate_shared(parts: &mut [Part]) -> Res<()> {
+    let mut shared: Attrs = Attrs::new();
+    let mut aspect = None;
+    for p in parts.iter() {
+        let a = fixed(&p.attrs, b"pixelAspectRatio", b"float", 4)?;
+        let v = f32::from_le_bytes(a.try_into()?);
+        if !v.is_finite() || v <= 0. {
+            return err("invalid EXR pixel aspect");
+        }
+        if aspect.is_some_and(|old: f32| old != v) {
+            return err("multipart EXR pixel aspect ratios disagree");
+        }
+        aspect = Some(v);
+        for (key, typ, n) in [
+            (
+                b"chromaticities".as_slice(),
+                b"chromaticities".as_slice(),
+                32,
+            ),
+            (b"timeCode", b"timecode", 8),
+        ] {
+            if p.attrs.contains_key(key) {
+                let val = fixed(&p.attrs, key, typ, n)?;
+                if key == b"chromaticities"
+                    && val
+                        .chunks_exact(4)
+                        .any(|v| !f32::from_le_bytes(v.try_into().unwrap()).is_finite())
+                {
+                    return err("nonfinite shared EXR chromaticities");
+                }
+                if let Some(old) = shared.get(key) {
+                    if old.1 != val {
+                        return err("multipart EXR shared chromaticities or timeCode disagree");
+                    }
+                } else {
+                    shared.insert(key.to_vec(), (typ.to_vec(), val.to_vec()));
+                }
+            }
+        }
+    }
+    for p in parts.iter_mut() {
+        for (k, v) in &shared {
+            p.attrs.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+    }
+    Ok(())
+}
 fn parse_parts(f: &mut BufReader<File>, max_pixels: u64) -> Res<(bool, Vec<Part>)> {
     if bytes::<4>(f)? != MAGIC {
         return err("not an OpenEXR file");
@@ -234,6 +366,7 @@ fn parse_parts(f: &mut BufReader<File>, max_pixels: u64) -> Res<(bool, Vec<Part>
     if !result.iter().any(|p| p.deep) {
         return err("deep flag without a deep EXR part");
     }
+    validate_shared(&mut result)?;
     Ok((multipart, result))
 }
 fn parse_part(attrs: Attrs, max_pixels: u64, multipart: bool, max_name: usize) -> Res<Part> {
@@ -319,8 +452,7 @@ fn parse_part(attrs: Attrs, max_pixels: u64, multipart: bool, max_name: usize) -
         if n <= prev || chans.len() >= 256 {
             return err("repeated, unsorted or excessive EXR channels");
         }
-        let slot = RGBAZ.iter().position(|v| *v == n);
-        prev = n;
+        prev = n.clone();
         let t = i32::from_le_bytes(bytes(&mut ch)?);
         let size = match t {
             0 | 2 => 4,
@@ -337,7 +469,11 @@ fn parse_part(attrs: Attrs, max_pixels: u64, multipart: bool, max_name: usize) -
                 return err("EXR scanline selection requires unit sampling in all parts");
             }
         }
-        chans.push((if t == 0 { None } else { slot }, size));
+        chans.push(Channel {
+            name: n,
+            kind: t,
+            size,
+        });
         stride += size;
     }
     if !ch.is_empty() || chans.is_empty() {
@@ -400,6 +536,10 @@ fn layout(p: &Part) -> Res<Layout> {
             meta.insert(name.to_vec(), (kind.clone(), value.clone()));
         }
     }
+    if attrs.contains_key(b"timeCode".as_slice()) {
+        let v = fixed(attrs, b"timeCode", b"timecode", 8)?;
+        meta.insert(b"timeCode".to_vec(), (b"timecode".to_vec(), v.to_vec()));
+    }
     if attrs.contains_key(b"multiView".as_slice()) {
         return err("multiview deep EXR not supported");
     }
@@ -414,22 +554,29 @@ fn layout(p: &Part) -> Res<Layout> {
 }
 impl Layout {
     pub fn compatible(&self, other: &Self, matte: bool) -> bool {
-        if self.display != other.display {
+        if self.display != other.display
+            || self
+                .meta
+                .get(b"timeCode".as_slice())
+                .zip(other.meta.get(b"timeCode".as_slice()))
+                .is_some_and(|(a, b)| a != b)
+        {
             return false;
         }
         // Holdout uses only A and Z/ZBack. Its RGB encoding (or absence of
         // RGB) cannot affect extinction, but camera and view still must match.
         let relevant = |name: &[u8]| {
-            !matte
-                || ![
-                    b"chromaticities".as_slice(),
-                    b"whiteLuminance",
-                    b"adoptedNeutral",
-                    b"colorInteropID",
-                    b"ocioColorSpace",
-                    b"oiio:ColorSpace",
-                ]
-                .contains(&name)
+            name != b"timeCode"
+                && (!matte
+                    || ![
+                        b"chromaticities".as_slice(),
+                        b"whiteLuminance",
+                        b"adoptedNeutral",
+                        b"colorInteropID",
+                        b"ocioColorSpace",
+                        b"oiio:ColorSpace",
+                    ]
+                    .contains(&name))
         };
         self.meta
             .iter()
@@ -458,10 +605,12 @@ impl Reader {
         path: &Path,
         part: Option<usize>,
         matte: bool,
+        route: Option<&Route>,
         max_pixels: u64,
         sample_limit: usize,
         row_limit: usize,
         band_limit: usize,
+        byte_limit: usize,
     ) -> Res<Self> {
         if !path.metadata()?.is_file() {
             return err("deep EXR source must be a regular file");
@@ -483,16 +632,7 @@ impl Reader {
         if !p.deep {
             return err("selected EXR part is flat, not deep");
         }
-        let mut chans = Vec::new();
-        let mut required = 0;
-        for &(slot, n) in &p.chans {
-            let v=slot.ok_or("selected deep EXR supports only HALF/FLOAT R G B A Z and optional ZBack; extra or UINT channels refused")?;
-            required |= 1 << v;
-            chans.push((v, n));
-        }
-        if required & 24 != 24 || (!matte && required & 31 != 31) {
-            return err("selected deep EXR requires R G B A Z (holdout may omit RGB)");
-        }
+        let (chans, selected_channels, ignored_channels) = routing(p, route, matte)?;
         let lay = layout(p)?;
         // Every part's offset table and every chunk header are validated, even
         // when another part is selected. Never trust a selected offset into
@@ -509,6 +649,7 @@ impl Reader {
         let mut it = offsets.into_iter();
         for (id, sibling) in parts.iter().enumerate() {
             let mut declared = 0usize;
+            let mut declared_bytes = 0u64;
             let mut strip_samples = 0usize;
             for i in 0..sibling.chunks {
                 if i % 256 == 0 {
@@ -594,6 +735,12 @@ impl Reader {
                         return err("deep EXR exceeds total sample budget per part");
                     }
                     if id == part_index {
+                        declared_bytes = declared_bytes
+                            .checked_add(raw as u64)
+                            .ok_or("deep byte count overflow")?;
+                        if raw > byte_limit || declared_bytes > (16u64 << 30) {
+                            return err("selected deep raw payload exceeds per-chunk or total decoded-byte limit");
+                        }
                         chunks.push(Chunk {
                             offset,
                             counts,
@@ -636,6 +783,8 @@ impl Reader {
             stamp,
             lay,
             chans,
+            selected_channels,
+            ignored_channels,
             stride: p.stride,
             codec: p.codec,
             chunks,
@@ -690,7 +839,14 @@ impl Reader {
                     }
                     // Includes decoded/stitched rows, one compressed tile and
                     // reconstructed counts, sample buffers and Vec growth.
-                    crate::resource_limits::reserve((2 << 20) + nx * tw * th * 32 + n * 160)?;
+                    let raw = self.chunks[begin..begin + nx]
+                        .iter()
+                        .map(|c| c.raw)
+                        .max()
+                        .unwrap_or(0);
+                    crate::resource_limits::reserve(
+                        (2 << 20) + nx * tw * th * 32 + n * 160 + raw * 3,
+                    )?;
                     let h = th.min(self.lay.h - first);
                     let mut rows: Vec<Row> = (0..h)
                         .map(|_| Row {
@@ -753,7 +909,13 @@ impl Reader {
     }
     fn decode_chunk(&mut self, i: usize) -> Res<Vec<Row>> {
         let c = self.chunks[i];
-        let (cw, ch, _, _) = self.storage.shape(self.lay.w, self.lay.h, i);
+        let (cw, ch, nw, nh) = self.storage.shape(self.lay.w, self.lay.h, i);
+        crate::resource_limits::reserve(
+            (1 << 20)
+                + nw * nh * 32
+                + c.raw * 3
+                + (c.raw / self.stride) * std::mem::size_of::<Sample>(),
+        )?;
         self.f.seek(SeekFrom::Start(c.offset))?;
         let count_size = if self.codec == 0 {
             c.counts
@@ -800,6 +962,13 @@ impl Reader {
         for (ends, n) in ends {
             let mut data = vec![Sample::default(); n];
             for &(slot, size) in &self.chans {
+                let Some(slot) = slot else {
+                    // Byte loss is explicit, and the decompressed size still
+                    // includes this channel. Do not coerce utility UINTs,
+                    // nonfinite auxiliary values, IDs or normals into RGB.
+                    at += n * size;
+                    continue;
+                };
                 for (k, s) in data.iter_mut().enumerate() {
                     if k % 65536 == 0 {
                         crate::guard::check();
