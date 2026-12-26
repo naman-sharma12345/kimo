@@ -961,6 +961,10 @@ fn whole_mixed_range_extract_is_one_exact_ntsc_picture_pcm_and_caption_transacti
     assert_eq!(p["changes"]["removed_clips"], 3);
     assert_eq!(p["changes"]["moved_clips"], 5);
     assert_eq!(p["changes"]["marker_changes"], 2);
+    assert_eq!(
+        p["changes"]["caption_memberships_removed"],
+        json!([{"caption_id":cap_group,"clip_id":cap_deleted}])
+    );
     let mut apply = req;
     apply["expected_plan_sha256"] = p["plan_sha256"].clone();
     let h = s.undo.len();
@@ -1149,4 +1153,51 @@ fn mixed_range_extract_refuses_earlier_unlinked_l_tail_crossing_cut() {
     assert_eq!(p["admissible"], false);
     assert!(p["blocker"].as_str().unwrap().contains("split audio edges"));
     assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
+}
+
+#[test]
+fn mixed_range_extract_preserves_nearby_earlier_off_grid_clip_and_marker() {
+    let mut s = Session::new();
+    op(
+        &mut s,
+        "project_set",
+        json!({"width":64,"height":64,"fps":24}),
+    );
+    let tr = track(&mut s);
+    let before=op(&mut s,"add_clip",json!({"track_id":tr,"source_type":"solid","start":0,"duration":0.499999999,"color":[1,0,0]}))["clip_id"].as_str().unwrap().to_owned();
+    let later = op(
+        &mut s,
+        "add_clip",
+        json!({"track_id":tr,"source_type":"solid","start":1.5,"duration":0.5,"color":[0,1,0]}),
+    )["clip_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let marker = op(
+        &mut s,
+        "add_marker",
+        json!({"time":0.499999999,"name":"Untouched earlier point"}),
+    )["marker_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let frozen = serde_json::to_vec(s.project.find_clip(&before).unwrap()).unwrap();
+    let old_time = s.project.markers[0].time.to_bits();
+    let mut q = json!({"start_frame":12,"end_frame":24,"track_ids":[tr],"marker_mode":"ripple"});
+    let p = op(&mut s, "plan_linked_range_extract", q.clone());
+    assert_eq!(p["admissible"], true, "{p}");
+    assert_eq!(p["changes"]["moved_clips"], 1);
+    assert_eq!(p["changes"]["marker_changes"], 0);
+    q["expected_plan_sha256"] = p["plan_sha256"].clone();
+    op(&mut s, "apply_linked_range_extract", q);
+    assert_eq!(
+        serde_json::to_vec(s.project.find_clip(&before).unwrap()).unwrap(),
+        frozen
+    );
+    assert_eq!(s.project.find_clip(&later).unwrap().start, 1.);
+    assert!(s
+        .project
+        .markers
+        .iter()
+        .any(|m| m.id == marker && m.time.to_bits() == old_time));
 }

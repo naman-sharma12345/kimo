@@ -95,6 +95,9 @@ struct Changes {
     removed_groups: Vec<String>,
     moved_groups: Vec<String>,
     markers: Vec<Value>,
+    caption_memberships_removed: Vec<Value>,
+    grade_bindings_removed: Vec<Value>,
+    group_origins_removed: Vec<String>,
 }
 impl Changes {
     fn push(&mut self, id: &str, movement: Option<Move>, row: Value) -> Result<(), String> {
@@ -119,7 +122,7 @@ impl Changes {
         !self.rows.is_empty() || !self.markers.is_empty()
     }
     fn report(&self) -> Value {
-        json!({"clips":self.rows,"removed_group_ids":self.removed_groups,"moved_group_ids":self.moved_groups,"markers":self.markers,"removed_clips":self.removed.len(),"moved_clips":self.moved.len(),"marker_changes":self.markers.len()})
+        json!({"clips":self.rows,"removed_group_ids":self.removed_groups,"moved_group_ids":self.moved_groups,"markers":self.markers,"removed_clips":self.removed.len(),"moved_clips":self.moved.len(),"marker_changes":self.markers.len(),"caption_memberships_removed":self.caption_memberships_removed,"grade_bindings_removed":self.grade_bindings_removed,"group_origins_removed":self.group_origins_removed})
     }
 }
 fn picture_or_audio(p: &Project, c: &Clip) -> Result<bool, String> {
@@ -319,7 +322,7 @@ fn ordinary(
                 }
                 return Err(format!("unlinked clip '{}' has split audio edges touching the extract scope; link/align or print its sound first",c.id));
             }
-            if end < k.seconds(lo) - 1e-8 {
+            if end <= k.seconds(lo) {
                 continue;
             }
             let picture = picture_or_audio(p, c)?;
@@ -389,7 +392,7 @@ fn live_layers<'a>(
 }
 fn bindings(
     p: &Project,
-    changes: &Changes,
+    changes: &mut Changes,
     candidate: &mut Project,
 ) -> Result<Vec<String>, String> {
     if changes.rows.is_empty() {
@@ -549,8 +552,19 @@ fn bindings(
     // Manual caption membership and pure grade ownership can safely travel
     // with a complete clip. Remove only records owned by deleted clips.
     if !removed.is_empty() {
-        candidate.grade_scopes.remove_clips(&removed);
-        for g in candidate.editorial.captions.values_mut() {
+        for (field, clip_id) in candidate.grade_scopes.remove_clips(&removed) {
+            changes
+                .grade_bindings_removed
+                .push(json!({"field":field,"clip_id":clip_id}));
+        }
+        for (gid, g) in &mut candidate.editorial.captions {
+            for clip in &g.clips {
+                if removed_set.contains(clip.as_str()) {
+                    changes
+                        .caption_memberships_removed
+                        .push(json!({"caption_id":gid,"clip_id":clip}));
+                }
+            }
             g.clips.retain(|id| !removed_set.contains(id.as_str()));
         }
     }
@@ -571,7 +585,8 @@ fn markers(
     let mut result = vec![];
     for mut m in p.markers.clone() {
         crate::guard::check();
-        if m.time + m.duration < k.seconds(lo) - 1e-8 {
+        let cut = k.seconds(lo);
+        if (m.duration == 0. && m.time < cut) || (m.duration > 0. && m.time + m.duration <= cut) {
             result.push(m);
             continue;
         }
@@ -647,7 +662,7 @@ fn build(p: &Project, r: &Request, k: Clock) -> Result<(Project, Changes), Strin
     let mut changes = Changes::default();
     groups(p, r, k, lo, hi, &mut candidate, &mut changes)?;
     ordinary(p, r, k, lo, hi, &mut changes)?;
-    let removed_layers = bindings(p, &changes, &mut candidate)?;
+    let removed_layers = bindings(p, &mut changes, &mut candidate)?;
     markers(p, r, k, lo, hi, &mut candidate, &mut changes)?;
     for t in &mut candidate.tracks {
         t.clips.retain(|c| !changes.removed.contains(&c.id));
@@ -668,6 +683,13 @@ fn build(p: &Project, r: &Request, k: Clock) -> Result<(Project, Changes), Strin
     // or modifying the original. The enclosing command handles one undo.
     if !removed_layers.is_empty() {
         candidate.prune_group_origins();
+        changes.group_origins_removed = p
+            .editorial
+            .group_origins
+            .keys()
+            .filter(|id| !candidate.editorial.group_origins.contains_key(*id))
+            .cloned()
+            .collect();
     }
     crate::sequence::reconcile(p, &mut candidate, "range_extract_plan")?;
     crate::sequence::revisions::check_discarded_bindings(p, &candidate)?;

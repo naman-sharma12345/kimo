@@ -548,7 +548,10 @@ scope does not implicitly change a protected unselected track.
 The read-only plan lists all affected clip/group/marker IDs and old/new exact
 clock positions, blockers or a deterministic full-state SHA-256; application
 requires that exact reviewed digest, validates the complete candidate project
-and creates exactly one undo entry. No persisted model change. Empty plans are
+and creates exactly one undo entry. Explicit removal of caption membership,
+grade bindings and saved ungroup-origin metadata is included in the plan;
+material/markers entirely before the cut stay unchanged even when off-grid.
+No persisted model change. Empty plans are
 true no-ops; failed/stale plans never mutate the live project. Bounded scope:
 64 tracks, 8,192 changes, 32,768 live layers, exact integer/NTSC rates and the
 existing 256 MiB streamed plan-state budget.
