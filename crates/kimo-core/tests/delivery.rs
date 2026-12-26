@@ -6,7 +6,35 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn sh(args: &[&str]) { let o = Command::new(args[0]).args(&args[1..]).output().expect(args[0]); assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr)); }
-fn framemd5(p: &str) -> String { String::from_utf8(Command::new("ffmpeg").args(["-v", "error", "-i", p, "-map", "0:v", "-f", "framemd5", "-"]).output().unwrap().stdout).unwrap() }
+fn framemd5(p: &str) -> String {
+    let o=Command::new("ffmpeg").args(["-v","error","-i",p,"-map","0:v","-f","framemd5","-"]).output().unwrap();
+    assert!(o.status.success(),"framemd5 {p}: {}",String::from_utf8_lossy(&o.stderr));
+    let s=String::from_utf8(o.stdout).unwrap();
+    assert_eq!(s.lines().filter(|v|!v.starts_with('#')&&!v.trim().is_empty()).count(),75,"export frame count for {p}");
+    s
+}
+// Separate real decoder and compositor evidence from H.264 rate-control,
+// process scheduling and container output. A collect regression must
+// preserve all pre-encode frames, including the deduplicated third clip.
+fn native_source_rgba(p:&str)->Vec<u8>{
+    let o=Command::new("ffmpeg").args(["-v","error","-ss","0","-i",p,"-vf","setpts=PTS/1,fps=25,trim=start_frame=0:end_frame=25,setpts=PTS-STARTPTS,scale=160:90,format=rgba","-frames:v","25","-fps_mode","passthrough","-f","rawvideo","-pix_fmt","rgba","-"]).output().unwrap();
+    assert!(o.status.success(),"source decode {p}: {}",String::from_utf8_lossy(&o.stderr));
+    assert_eq!(o.stdout.len(),160*90*4*25,"source decode must include all 25 complete frames");
+    o.stdout
+}
+fn picture_hashes(project:&kimo_core::model::Project)->Vec<String>{
+    use kimo_core::render;
+    let count=(project.duration()*project.fps).round() as usize;
+    assert_eq!(count,75);
+    let mut cache=render::Cache::new_export();
+    render::prepare_export_range(project,&mut cache,0.,(count-1) as f64/project.fps).unwrap();
+    (0..count).map(|i|{
+        let frame=render::export_frame_rgba8(project,i as f64/project.fps,&cache)
+            .unwrap_or_else(|e|panic!("pre-encode frame {i}: {e}"));
+        assert_eq!(frame.len(),160*90*4);
+        sha256_hex(&frame)
+    }).collect()
+}
 fn c(ss: &mut Session, n: &str, v: Value) -> Value { dispatch(ss, n, &v).unwrap_or_else(|e| panic!("{n}: {e}")) }
 fn err(ss: &mut Session, n: &str, v: Value) -> String { dispatch(ss, n, &v).err().unwrap_or_else(|| panic!("{n} should fail")) }
 fn tree(d: &Path) -> Vec<(String, String)> { let mut out = vec![]; let mut st = vec![d.to_path_buf()]; while let Some(x) = st.pop() { for e in std::fs::read_dir(&x).unwrap().flatten() { let p = e.path(); if p.is_dir() { st.push(p) } else { out.push((p.strip_prefix(d).unwrap().to_string_lossy().into_owned(), sha256_hex(&std::fs::read(&p).unwrap()))); } } } out.sort(); out }
@@ -82,13 +110,43 @@ fn collect_and_relink() {
     let dest3 = root.join("killed"); std::fs::create_dir_all(dest3.join(".collect-tmp/media")).unwrap(); std::fs::write(dest3.join(".collect-tmp/media/junk"), b"x").unwrap();
     c(&mut ss, "collect_project", json!({"dest_dir": p(&dest3)})); assert!(!dest3.join(".collect-tmp").exists() && dest3.join("project.kimo").exists());
 
+    // Independently prove the deduplicated path resolves to the same bytes
+    // and FFmpeg pictures before deleting every original. Windows CI once
+    // differed only on the third clip (the reused first asset's bytes).
+    let dedup=dest.join("media").join(media.iter().find(|v|v.ends_with("_v one.mp4")).unwrap());
+    assert_eq!(std::fs::read(&v1dup).unwrap(),std::fs::read(&dedup).unwrap());
+    let native=native_source_rgba(&p(&v1dup));
+    assert_eq!(native,native_source_rgba(&p(&dedup)),"deduplicated source FFmpeg RGBA sequence differs");
+    let expected_pictures=picture_hashes(&ss.project);
+    // The third clip is unstyled full-canvas opaque source at normal speed,
+    // exact project/source FPS. Its 25 timeline frames must equal the full
+    // native source decode sequence (no timestamp shift, blank or EOF hold).
+    for (i,frame) in native.chunks_exact(160*90*4).enumerate(){
+        assert_eq!(sha256_hex(frame),expected_pictures[50+i],"reference third clip source frame {i} shifted or altered");
+    }
     // reference render, then delete every original and open the copy in a fresh session with the CWD elsewhere
-    let (ref_png, ref_mp4) = (p(&root.join("ref.png")), p(&root.join("ref.mp4"))); c(&mut ss, "render_frame", json!({"time": 0.5, "path": ref_png})); c(&mut ss, "export", json!({"path": ref_mp4}));
+    let (ref_png, ref3_png, ref_mp4) = (p(&root.join("ref.png")),p(&root.join("ref3.png")),p(&root.join("ref.mp4")));
+    c(&mut ss, "render_frame", json!({"time": 0.5, "path": ref_png}));
+    c(&mut ss, "render_frame", json!({"time": 2.0, "path": ref3_png}));
+    c(&mut ss, "export", json!({"path": ref_mp4}));
     std::fs::remove_dir_all(root.join("src dir")).unwrap(); std::env::set_current_dir(&other).unwrap();
     let mut b = Session::new(); let lp = c(&mut b, "load_project", json!({"path": p(&dest.join("project.kimo"))})); let _ = lp;
     let l = c(&mut b, "list_dependencies", json!({"check_hash": true})); assert_eq!(l["summary"]["missing"], 0, "{l}"); assert_eq!(l["summary"]["changed"], 0, "{l}");
-    let (b_png, b_mp4) = (p(&root.join("b.png")), p(&root.join("b.mp4"))); c(&mut b, "render_frame", json!({"time": 0.5, "path": b_png})); c(&mut b, "export", json!({"path": b_mp4}));
-    assert_eq!(std::fs::read(&ref_png).unwrap(), std::fs::read(&b_png).unwrap(), "collected frame differs"); assert_eq!(framemd5(&ref_mp4), framemd5(&b_mp4), "collected export differs");
+    let actual_pictures=picture_hashes(&b.project);
+    for (i,(a,b)) in expected_pictures.iter().zip(&actual_pictures).enumerate(){
+        assert_eq!(a,b,"collected pre-encode RGBA frame {i} differs");
+    }
+    let (b_png,b3_png,b_mp4) = (p(&root.join("b.png")),p(&root.join("b3.png")),p(&root.join("b.mp4")));
+    c(&mut b,"render_frame",json!({"time":0.5,"path":b_png}));
+    c(&mut b,"render_frame",json!({"time":2.0,"path":b3_png}));
+    c(&mut b,"export",json!({"path":b_mp4}));
+    assert_eq!(std::fs::read(&ref_png).unwrap(),std::fs::read(&b_png).unwrap(),"collected first clip frame differs");
+    assert_eq!(std::fs::read(&ref3_png).unwrap(),std::fs::read(&b3_png).unwrap(),"collected deduplicated third clip frame differs");
+    // Preserve the strict full decoded export assertion. If it fails despite
+    // bit-identical isolated source/renderer frames, the discrepancy is in
+    // export composition/encode rather than corrupt media transfer.
+    let a_md5=framemd5(&ref_mp4);let b_md5=framemd5(&b_mp4);
+    assert_eq!(a_md5,b_md5,"collected export differs after all 75 pre-encode frames and both direct PNGs matched exactly");
 
     // relink: move the media dir (restore the originals under a new name), dry run, ambiguous, apply, undo
     let mut m = Session::new(); c(&mut m, "load_project", json!({"path": p(&dest.join("project.kimo"))}));

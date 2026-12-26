@@ -19,7 +19,7 @@ add_depth_parallax cc1c6063f0930b13
 add_detection_box e740cc0690940b44
 add_displacement_map be79622940cf29ef
 add_droste_zoom 6613207b378704f2
-add_effect b04bac73a34a664d
+add_effect 52d17b56f4ed9979
 add_emitter e83d9d11950d01a0
 add_glitch_confetti ea3c9845ccf22d20
 add_glow_text 11957bdb81e0bc57
@@ -73,9 +73,11 @@ apply_asc_cdl 86d1717d70b3605b
 apply_camera_solve 8c5467b72c933c98
 apply_motion_preset 7cfb92221fb1f5d8
 apply_responsive_time cf77602d5eaadee4
+apply_source_scene_razor 950ab33f398fa418
 apply_track_fit 74c6d9729218d521
 apply_vfx_preset d710ba04806b42c4
 attach_camera_lens 173a35ee6c2a8cda
+attach_flat_exr_aux e0a9df9fadf835ad
 attach_st_map 93df90c3bffeb6a1
 audio_effect_describe 07a0a16b3052585b
 audio_filter_response 4cae8e36278fcc87
@@ -156,6 +158,7 @@ decompose_track_homography 59de4e8c4deda02d
 delete_bin 29303ec26c9b2be7
 delete_clip f4a1f352f81309a7
 delete_linked_av a2583720ce2fe13c
+delete_sequence_revision cce1a2387d833ad0
 delete_sequence_source 6a2b27c055801caa
 delete_subclip 226368377cade575
 delete_track e83a622c3e4b81fe
@@ -216,7 +219,7 @@ export_reel_edl 12f38f6b4622d707
 export_scene3d_point_cache_usda 154a6cee3ac6e725
 export_scene3d_skel_usda f8ae1095b8c087bc
 export_scene3d_usda d1b53a23bed0a107
-export_st_map 3f5ee25e85b4552c
+export_st_map 64a26243ed273d24
 export_surround_master e2eb696128e8fa96
 export_surround_stems 3b279221c409695b
 export_template_package 06beed823cd97eb5
@@ -273,6 +276,7 @@ import_reel_edl 97a26a6a852988a9
 import_samples 8a66895f38c7ad58
 import_sequence_source b278a8ad2f5f764e
 import_srt 6bd61ba44116a50a
+import_surround_stems 0dba71c337675512
 import_svg 338e43b9ca8798fb
 import_template_package 4bddfa764c1bca8a
 import_timeline 2a852abf69ccbadf
@@ -298,11 +302,13 @@ inspect_scene_matrices b676789695e0fd2f
 inspect_sdf_graph 9e3e075357bb85a5
 inspect_sequence_sources 9d11db43e99b13b7
 inspect_surround_mix cbbb541ac8f6c8b5
+inspect_surround_stems 98260aa7cb307ac0
 inspect_svg bad038e5976995b6
 inspect_threed_backend c448f0e8502b0106
 inspect_vertex_stream 1131d4d20cf1ffed
 instantiate_gltf_scene 84530f639eee8159
 job_status ffd018be66e31a3e
+join_deep_channels 1637bcf07c380d96
 join_export b38ba03540491255
 key_graph 55c9126c27d2abe3
 kimo_info 22a891990956a689
@@ -332,6 +338,7 @@ list_materials a1570dac684e15c2
 list_modifiers 361eba969d2e859a
 list_multicam 8575d1fdef62185c
 list_project_templates e6682e617926ee36
+list_sequence_revisions d0701a880f0bbcd1
 list_shape_modifiers eca977ef4f45ce0c
 list_subclips 80943e29cb08f2ff
 list_transitions e316853ba177f3f8
@@ -377,6 +384,7 @@ pin_layer 141a292e07c94a12
 place_at_track e69bc7f50736dc25
 place_broll 45fd6f96e1a0ffaa
 place_sequence_instance 53b36ada2fc48ed0
+plan_source_scene_razor c80329746bab3321
 preview_material f0654be5429689e8
 preview_range 27365e61d374a963
 preview_stream eddb00e7c52a1c00
@@ -458,6 +466,7 @@ reorder_timeline_sections d5363ed682e209e2
 replace_clip_media 5b0c47bea309e749
 replace_sequence_instance 920971c0a7c2f8fb
 restore dab5b50df493b4be
+restore_sequence_revision 26926b432622900d
 resume_job ddf7317d0c4d5591
 review_export 01faaf79df6bf84c
 ripple_delete af7455d513b9e3c9
@@ -483,6 +492,7 @@ sample_sdf_graph b9b932be852b16ac
 sample_sdf_raw b0e579f1cde1279c
 sample_texture_material 4a03308329ef702a
 save_project d51a7abb5be457b3
+save_sequence_revision c8c3ee899dd51885
 scene_split e3169bf97fff6916
 score_windows 2ee81cf98be42143
 search_assets 99bc5644005ec22f

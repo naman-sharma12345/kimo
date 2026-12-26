@@ -83,13 +83,38 @@ fn three_point_editing_and_timecode() {
 
 #[test]
 fn autosave_writes_rolling_files_and_recovers() {
-    let d = dir("auto"); let mut s = session(320, 180);
-    c(&mut s, "set_autosave", json!({"enabled": true, "interval_s": 0, "keep": 3, "dir": d.to_string_lossy()}));
-    for i in 0..5 { let t = c(&mut s, "add_track", json!({}))["track_id"].as_str().unwrap().to_string(); c(&mut s, "add_shape", json!({"track_id": t, "shape": "rect", "start": i as f64, "duration": 1.0})); std::thread::sleep(std::time::Duration::from_millis(5)); }
-    let l = c(&mut s, "list_autosaves", json!({})); assert_eq!(l["autosaves"].as_array().unwrap().len(), 3, "rolling, keep 3: {l}");
-    let mut s2 = Session::new(); c(&mut s2, "set_autosave", json!({"dir": d.to_string_lossy()})); c(&mut s2, "recover_autosave", json!({}));
-    assert_eq!(s2.project.tracks.iter().map(|t| t.clips.len()).sum::<usize>(), 5, "the newest autosave has all five clips");
-    c(&mut s, "set_autosave", json!({"enabled": false}));
+    // One owned directory per invocation; no stale stream from a reused
+    // Windows process ID, and no assumption about filesystem timestamp granularity.
+    let d=std::env::temp_dir().join(format!("kimo-b12-auto-{}-{}",std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir(&d).unwrap();
+    struct Cleanup(std::path::PathBuf);impl Drop for Cleanup{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+    let _cleanup=Cleanup(d.clone());
+    let mut s=Session::new();
+    c(&mut s,"set_autosave",json!({"enabled":false}));
+    c(&mut s,"project_set",json!({"width":320,"height":180,"fps":25}));
+    let set=c(&mut s,"set_autosave",json!({"enabled":true,"interval_s":0,"keep":3,"dir":d.to_string_lossy()}));
+    for i in 0..5{
+        let t=c(&mut s,"add_track",json!({}));
+        assert_ne!(t["autosave"]["durable"],false,"track {i} snapshot write failed: {t}");
+        let shape=c(&mut s,"add_shape",json!({"track_id":t["track_id"],"shape":"rect","start":i as f64,"duration":1.0}));
+        assert_ne!(shape["autosave"]["durable"],false,"clip {i} snapshot write failed: {shape}");
+    }
+    assert_eq!(s.project.tracks.iter().map(|t|t.clips.len()).sum::<usize>(),5,"five mutations must exist in the live project");
+    let l=c(&mut s,"list_autosaves",json!({}));
+    assert!(l["last_error"].is_null(),"latest snapshot did not publish: {l}");
+    let rows=l["autosaves"].as_array().unwrap();
+    assert_eq!(rows.len(),3,"rolling, keep 3: {l}");
+    assert!(rows.iter().all(|v|v["stream_id"]==set["stream_id"]),"unexpected recovery stream: {l}");
+    let mut generations=rows.iter().map(|v|v["generation"].as_u64().unwrap()).collect::<Vec<_>>();
+    generations.sort_unstable();assert_eq!(generations,vec![8,9,10],"the newest successful mutation must publish generation 10");
+    let snapshot:Value=serde_json::from_slice(&std::fs::read(l["last_good"].as_str().unwrap()).unwrap()).unwrap();
+    assert_eq!(snapshot["tracks"].as_array().unwrap().iter().map(|t|t["clips"].as_array().unwrap().len()).sum::<usize>(),5,"latest durable file itself must contain every clip");
+    let mut s2=Session::new();c(&mut s2,"set_autosave",json!({"dir":d.to_string_lossy()}));
+    let recovered=c(&mut s2,"recover_autosave",json!({}));
+    assert_eq!(recovered["recovered"],l["last_good"],"automatic recovery chose an older generation: {recovered} vs {l}");
+    assert_eq!(s2.project.tracks.iter().map(|t|t.clips.len()).sum::<usize>(),5,"the newest autosave has all five clips");
+    c(&mut s,"set_autosave",json!({"enabled":false}));
 }
 
 #[test]
