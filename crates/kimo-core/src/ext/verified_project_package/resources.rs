@@ -30,6 +30,21 @@ fn relative(pin: &InputPin, stored: &str) -> Result<String, String> {
         .to_ascii_lowercase();
     pins::portable_name(pin, &ext)
 }
+fn prior_full_record(p: &Project, path: &str, pin: &InputPin) -> Result<(), String> {
+    if let Some(row) = p
+        .deps
+        .as_ref()
+        .and_then(|rows| rows.get(path))
+        .filter(|r| r.hash_mode == "full")
+    {
+        if row.sha256 != pin.sha256 || row.size != pin.bytes {
+            return Err(format!(
+                "pinned resource '{path}' conflicts with its recorded original resource identity"
+            ));
+        }
+    }
+    Ok(())
+}
 /// A path must already be explicitly pinned in the source project's own
 /// registry. In particular, family names and unrecorded same-name files are
 /// never observed and silently declared safe during package collection.
@@ -61,6 +76,8 @@ pub(super) fn require(p: &Project, stored: &str, kind: Kind, field: &str) -> Res
         ));
     }
     relative(pin, stored)?;
+    prior_full_record(p, stored, pin)?;
+    prior_full_record(p, &resolved, pin)?;
     Ok(())
 }
 /// Installable embedding bits are necessary, NOT sufficient permission to
@@ -346,6 +363,13 @@ pub(super) fn collect(
     for (stored, pin) in &source.editorial.pinned_sequence_inputs {
         crate::guard::check();
         let native = source_path(source, stored)?;
+        prior_full_record(source, stored, pin)?;
+        prior_full_record(source, &source.resolve(stored), pin)?;
+        prior_full_record(
+            source,
+            native.to_str().ok_or("non-UTF8 pinned resource path")?,
+            pin,
+        )?;
         let (bytes, digest) = read_bounded(&native, MAX_FILE)?;
         check_bytes(&bytes, &digest, pin)?;
         let relative = relative(pin, stored)?;

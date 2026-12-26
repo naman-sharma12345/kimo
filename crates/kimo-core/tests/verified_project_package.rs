@@ -745,6 +745,40 @@ fn exact_pinned_font_lut_package_rebases_live_and_historical_scopes_with_explici
     assert!(!denied.exists());
     let approval =
         json!([{"font_sha256":font_sha,"redistribution_authorized":true,"license_path":notice}]);
+    let pin_path = s
+        .project
+        .editorial
+        .pinned_sequence_inputs
+        .iter()
+        .find(|(_, pin)| pin.sha256 == cube_sha)
+        .unwrap()
+        .0
+        .clone();
+    let old_record = s.project.deps.as_ref().unwrap()[&pin_path].clone();
+    s.project
+        .deps
+        .as_mut()
+        .unwrap()
+        .get_mut(&pin_path)
+        .unwrap()
+        .sha256 = "0".repeat(64);
+    let contradictory = saved(&s.project);
+    let denied = f.p("contradictory full resource identity");
+    assert!(error(
+        &mut s,
+        "collect_verified_original_media",
+        json!({"dest_dir":denied,"font_licenses":approval})
+    )
+    .contains("recorded original resource identity"));
+    assert!(!denied.exists());
+    assert_eq!(saved(&s.project), contradictory);
+    assert_eq!(s.undo.len(), hist);
+    s.project
+        .deps
+        .as_mut()
+        .unwrap()
+        .insert(pin_path, old_record);
+    assert_eq!(saved(&s.project), before);
     let pack = f.p("portable pinned resources");
     let report = op(
         &mut s,
