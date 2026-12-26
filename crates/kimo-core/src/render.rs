@@ -1827,7 +1827,8 @@ pub fn frame_buffers(p: &Project) -> usize {
             let fb=w.saturating_mul(h).saturating_mul(16).max(1);
             let workspace=if clip.effects.iter().any(|e| crate::ec_bridge::reads_aux(&e.kind)) {
                 let normals=clip.effects.iter().any(crate::scene3d::aux::may_request_normals);
-                crate::scene3d::aux::workspace_bytes(sc,w,h,true,normals)
+                let motion=clip.effects.iter().any(crate::scene3d::aux::may_request_motion);
+                crate::scene3d::aux::workspace_bytes(sc,w,h,true,normals,motion)
             } else { crate::scene3d::workspace_bytes(sc,w,h) };
             workspace.div_ceil(fb)
         } else {0};

@@ -224,3 +224,61 @@ normal readback. See the proof's README/JSON for exact interpretation.
 The expanded scene_aux_channels proof uses an analytic mirrored and
 nonuniform sloped mesh with a rotated camera, native studio/basic paths,
 subpixel occlusion/silhouette edges, and undefined-transform refusal.
+
+
+### Native verified surface motion vectors
+
+The new motion checkout transports the exact visible surface point at the
+current rendered geometry sample through its native Scene3D object's TRS at
+a signed timeline-frame offset, and projects it through the corresponding
+target camera. This uses the native renderer's actual hierarchy convention
+and source/target camera clock: no image gradients or synthetic velocity
+from color. Reverse and frozen source clocks are honored. A target time
+outside the clip's half-open span is explicitly unavailable.
+
+The target checks a bounded projected-triangle BVH at the **continuous
+projected location** (not a neighboring depth pixel). The native near-plane,
+perspective interpolation, holdout priority and f32 depth tie ordering are
+shared. A match is valid only if the target winning *object identity* and
+depth agree with the transported surface point, including occlusion by a
+different face of the same object. Shared authored ObjectID labels do not
+prove correspondence. Offscreen, invisible, occluded, absent-time and
+endpoint scale-sign-changing correspondences are invalid. The current
+geometry can still exist when there is no valid target.
+
+- **motion_vector_extract**: frame_offset is a signed nonzero offset of up
+  to eight timeline frames (including fractional frame offsets). In raw
+  display=0 (managed float required), R/G are signed displacements in
+  **native output pixels** (+X right, +Y down), B=1 for a verified target,
+  0 otherwise. Raw vectors use one registered center-selected visibility
+  sample per output pixel, without mixing vectors across surfaces.
+  Transparent no-hit pixels are distinct from visible invalid geometry
+  at the layer-effect boundary; ordinary opaque working exports flatten
+  the background, so a separate Coverage pass identifies current hits.
+  The current static surface with a verified target is (0,0,1), not
+  (0,0,0). display=1 offers an explicit false-color visualization with
+  .5-centered XY channels, scaled by display_scale pixels and B validity.
+- **motion_speed_matte** selects by the magnitude of net projected
+  displacement divided by the sampled interval (native px/s). The speed
+  threshold and feather are in px/s; invert selects slower **valid**
+  surfaces only. It integrates every original geometry supersample
+  conditional on visible current coverage, avoiding double alpha. This
+  is the endpoint displacement rate, not path length integrated during
+  the interval, not optical flow, and not a motion-blur reconstruction.
+- This is rigid/native TRS correspondence, not deforming/skinned meshes,
+  external render passes, translucent, deep or shutter-averaged geometry.
+  Posterized source clocks and image-space effects preceding the
+  checkout are explicitly unavailable. The existing source's native
+  shutter blur is a different physically sampled renderer, not faked here.
+
+The worker envelope accounts for motion planes and a bounded target
+projection index, not an unnecessary second full beauty raster. Current
+limits are 262144 projected triangles, 200 million visibility work
+iterations and the existing supersample/memory limits. Resource exhaustion
+produces an error, not misleading zero vectors.
+
+The scene_motion_vectors integration proof tests exact signed translations,
+backward/frozen/reverse clips, camera perspective, target occlusion with
+shared labels, holdouts, within-object self-occlusion, invalid temporal and
+screen bounds, signed-float vs false-color display, and coverage-correct
+motion-speed feathering.

@@ -88,6 +88,11 @@ fn mesh(o: &Obj) -> Vec<Tri> {
 }
 fn mat_mul(a: [[f64; 3]; 3], b: [[f64; 3]; 3]) -> [[f64; 3]; 3] { let mut r = [[0.0; 3]; 3]; for i in 0..3 { for j in 0..3 { for k in 0..3 { r[i][j] += a[i][k] * b[k][j]; } } } r }
 fn mv(m: [[f64; 3]; 3], v: V3) -> V3 { [m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2], m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2], m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2]] }
+fn world_point(rm:[[f64;3];3],wp:V3,ws:V3,p:V3)->V3 {
+    let q=[p[0]*ws[0],p[1]*ws[1],p[2]*ws[2]];
+    let r=mv(rm,q);
+    [r[0]+wp[0],r[1]+wp[1],r[2]+wp[2]]
+}
 /// Local (pos, rot, scale) at time t from keys (smoothstep between keys).
 fn local(o: &Obj, t: f64) -> (V3, V3, V3) {
     let (mut p, mut r, mut s) = (o.pos, o.rot, o.scale); if o.keys.is_empty() { return (p, r, s); }
@@ -321,7 +326,7 @@ fn render_studio(sc: &Scene3D, f: &mut Frame, t: f64, cam: &Camera, mut pass: Op
     struct Draw { tris: Vec<Tri>, all: Vec<Tri>, oi: usize, zc: f64 }
     let mut draws: Vec<Draw> = vec![];
     for (i, o) in sc.objects.iter().enumerate() { if o.kind == "null" { continue; } let (rm, wp, ws) = world(&sc.objects, i, t, 0);
-        let tr = |p: V3| { let q = [p[0] * ws[0], p[1] * ws[1], p[2] * ws[2]]; let r = mv(rm, q); [r[0] + wp[0], r[1] + wp[1], r[2] + wp[2]] };
+        let tr = |p: V3| world_point(rm,wp,ws,p);
         // Interpolate inverse-transposed covectors, then normalize at the
         // visible fragment. Normalizing before interpolation distorts smooth
         // normals under non-uniform scaling (and abs(scale) breaks mirrors).
@@ -354,10 +359,14 @@ fn render_studio(sc: &Scene3D, f: &mut Frame, t: f64, cam: &Camera, mut pass: Op
                 let w0 = ((sp[1].0 - px) * (sp[2].1 - py) - (sp[2].0 - px) * (sp[1].1 - py)) / area; let w1 = ((sp[2].0 - px) * (sp[0].1 - py) - (sp[0].0 - px) * (sp[2].1 - py)) / area; let w2 = 1.0 - w0 - w1;
                 if w0 < -1e-9 || w1 < -1e-9 || w2 < -1e-9 { continue; } let z = 1.0 / (w0 * iz[0] + w1 * iz[1] + w2 * iz[2]); let o_ = y * sw + x; if (z as f32) >= zb[o_] { continue; }
                 if let Some(a) = pass.as_deref_mut() {
-                    if o.holdout || !a.needs_normals() { zb[o_] = z as f32; a.hit(o_, o, [0.;3]); continue; }
+                    if o.holdout || (!a.needs_normals() && !a.needs_motion()) { zb[o_] = z as f32; a.hit(o_, o, [0.;3]); continue; }
                 }
                 if o.holdout { zb[o_] = z as f32; continue; }
-                let (b0, b1, b2) = (w0 * iz[0] * z, w1 * iz[1] * z, w2 * iz[2] * z); let pw = [0, 1, 2].map(|a| b0 * tri.p[0][a] + b1 * tri.p[1][a] + b2 * tri.p[2][a]); let mut n = norm([0, 1, 2].map(|a| b0 * tri.n[0][a] + b1 * tri.n[1][a] + b2 * tri.n[2][a]));
+                let (b0, b1, b2) = (w0 * iz[0] * z, w1 * iz[1] * z, w2 * iz[2] * z); let pw = [0, 1, 2].map(|a| b0 * tri.p[0][a] + b1 * tri.p[1][a] + b2 * tri.p[2][a]);
+                if let Some(a)=pass.as_deref_mut() {
+                    if a.needs_motion() { zb[o_]=z as f32; a.hit_motion(o_,o,d.oi,pw); continue; }
+                }
+                let mut n = norm([0, 1, 2].map(|a| b0 * tri.n[0][a] + b1 * tri.n[1][a] + b2 * tri.n[2][a]));
                 if o.flat { n = norm(cross(sub(tri.p[1], tri.p[0]), sub(tri.p[2], tri.p[0]))); }
                 let vdir = norm(sub(eye, pw)); if dotv(n, vdir) < 0.0 { n = [-n[0], -n[1], -n[2]]; }
                 if let Some(a) = pass.as_deref_mut() {
@@ -414,6 +423,7 @@ pub fn render(sc: &Scene3D, f: &mut Frame, t: f64, cam: &Camera) {
 // Windows reserves the AUX device basename even with a .rs suffix.
 #[path = "scene3d/aux_channels.rs"]
 pub(crate) mod aux;
+mod motion;
 fn raster(sc: &Scene3D, f: &mut Frame, t: f64, cam: &Camera, mut pass: Option<&mut aux::Raster>) {
     if let Err(e) = holdout::validate_sample(sc, t, cam) { panic!("{e}"); }
     crate::guard::reserve(holdout::sample_workspace_bytes(sc, f.w, f.h));
@@ -426,7 +436,7 @@ fn raster(sc: &Scene3D, f: &mut Frame, t: f64, cam: &Camera, mut pass: Option<&m
     struct Draw { tris: Vec<Tri>, oi: usize, zc: f64 }
     let mut draws: Vec<Draw> = vec![];
     for (i, o) in sc.objects.iter().enumerate() { if o.kind == "null" { continue; } let (rm, wp, ws) = world(&sc.objects, i, t, 0); let tris = mesh(o);
-        let tr = |p: V3| { let q = [p[0] * ws[0], p[1] * ws[1], p[2] * ws[2]]; let r = mv(rm, q); [r[0] + wp[0], r[1] + wp[1], r[2] + wp[2]] };
+        let tr = |p: V3| world_point(rm,wp,ws,p);
         // Interpolate inverse-transposed covectors, then normalize at the
         // visible fragment. Normalizing before interpolation distorts smooth
         // normals under non-uniform scaling (and abs(scale) breaks mirrors).
@@ -454,10 +464,14 @@ fn raster(sc: &Scene3D, f: &mut Frame, t: f64, cam: &Camera, mut pass: Option<&m
                 let w0 = ((sp[1].0 - px) * (sp[2].1 - py) - (sp[2].0 - px) * (sp[1].1 - py)) / area; let w1 = ((sp[2].0 - px) * (sp[0].1 - py) - (sp[0].0 - px) * (sp[2].1 - py)) / area; let w2 = 1.0 - w0 - w1;
                 if w0 < -1e-9 || w1 < -1e-9 || w2 < -1e-9 { continue; } let izp = w0 * iz[0] + w1 * iz[1] + w2 * iz[2]; let z = 1.0 / izp; let o_ = y * sw + x; if (z as f32) >= zb[o_] { continue; }
                 if let Some(a) = pass.as_deref_mut() {
-                    if o.holdout || !a.needs_normals() { zb[o_] = z as f32; a.hit(o_, o, [0.;3]); continue; }
+                    if o.holdout || (!a.needs_normals() && !a.needs_motion()) { zb[o_] = z as f32; a.hit(o_, o, [0.;3]); continue; }
                 }
                 if o.holdout { zb[o_] = z as f32; continue; }
-                let (b0, b1, b2) = (w0 * iz[0] * z, w1 * iz[1] * z, w2 * iz[2] * z); let pw = [0, 1, 2].map(|a| b0 * tri.p[0][a] + b1 * tri.p[1][a] + b2 * tri.p[2][a]); let mut n = norm([0, 1, 2].map(|a| b0 * tri.n[0][a] + b1 * tri.n[1][a] + b2 * tri.n[2][a]));
+                let (b0, b1, b2) = (w0 * iz[0] * z, w1 * iz[1] * z, w2 * iz[2] * z); let pw = [0, 1, 2].map(|a| b0 * tri.p[0][a] + b1 * tri.p[1][a] + b2 * tri.p[2][a]);
+                if let Some(a)=pass.as_deref_mut() {
+                    if a.needs_motion() { zb[o_]=z as f32; a.hit_motion(o_,o,d.oi,pw); continue; }
+                }
+                let mut n = norm([0, 1, 2].map(|a| b0 * tri.n[0][a] + b1 * tri.n[1][a] + b2 * tri.n[2][a]));
                 if o.flat { n = norm(cross(sub(tri.p[1], tri.p[0]), sub(tri.p[2], tri.p[0]))); }
                 let vdir = norm(sub(eye, pw)); if dotv(n, vdir) < 0.0 { n = [-n[0], -n[1], -n[2]]; }
                 if let Some(a) = pass.as_deref_mut() {

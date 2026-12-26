@@ -38,7 +38,7 @@ fn spec(id: &'static str, name: &'static str, params: Vec<crate::ParamSpec>, ren
 
 /// The effects that read their layer's auxiliary channels ([`crate::EffectHost::aux`]): every
 /// 3D Channel effect but 3D Layer Instance.
-const READS_AUX: [&str; 9] = [
+const READS_AUX: [&str; 11] = [
     "ec.3d.channelextract",
     "ec.3d.cryptomatte",
     "ec.3d.depthmatte",
@@ -48,6 +48,8 @@ const READS_AUX: [&str; 9] = [
     "ec.3d.idmatte",
     "ec.3d.identifier",
     "kimo.3d.normal_direction_matte",
+    "kimo.3d.motion_vector_extract",
+    "kimo.3d.motion_speed_matte",
 ];
 
 /// The parameters that pick which channels or which Cryptomatte layer an effect reads. They
@@ -95,6 +97,8 @@ pub fn aux_needs(id: &str, params: &crate::Params) -> Option<Vec<AuxLookup>> {
         },
         "ec.3d.depthmatte" | "ec.3d.depthoffield" | "ec.3d.fog3d" => vec![find(&DEPTH_NAMES)],
         "kimo.3d.normal_direction_matte" => vec![find(&["N.X"]),find(&["N.Y"]),find(&["N.Z"]),find(&COVERAGE_NAMES)],
+        "kimo.3d.motion_vector_extract" | "kimo.3d.motion_speed_matte" =>
+            vec![find(&["Motion.X"]),find(&["Motion.Y"]),find(&["Motion.Valid"]),find(&COVERAGE_NAMES)],
         // (Use Coverage can be animated, as in After Effects: its channel is read whatever its
         // value, so the need doesn't change over time)
         "ec.3d.idmatte" => vec![ids(params.e("auxChannel")), find(&COVERAGE_NAMES)],
@@ -125,7 +129,7 @@ pub fn aux_need(id: &str, params: &crate::Params) -> crate::raster::channels3d::
 /// pixel depends on that pixel alone, `None` for every other (it may read anywhere).
 pub fn pixel_margin(id: &str, params: &crate::Params) -> Option<f64> {
     match id {
-        "ec.3d.channelextract" | "ec.3d.depthmatte" | "ec.3d.identifier" | "ec.3d.cryptomatte" | "ec.3d.extractor" | "kimo.3d.normal_direction_matte" => Some(0.0),
+        "ec.3d.channelextract" | "ec.3d.depthmatte" | "ec.3d.identifier" | "ec.3d.cryptomatte" | "ec.3d.extractor" | "kimo.3d.normal_direction_matte" | "kimo.3d.motion_vector_extract" | "kimo.3d.motion_speed_matte" => Some(0.0),
         // (its Gradient Layer reads another layer)
         "ec.3d.fog3d" if params.f("layerContribution") <= 0.0 => Some(0.0),
         // (Feather blurs the matte)
@@ -340,6 +344,51 @@ fn normal_direction_matte(ctx:&EffectCtx, mut b:Buf)->Buf {
             (u*u*(3.-2.*u)) as f32
         };
         if invert {1.-k} else {k}
+    }) else{return b};
+    b.img.data.par_iter_mut().zip(m.data).for_each(|(px,k)|*px=px.map(|v|v*k));
+    b
+}
+
+// Kimo native motion checkout is one verified, signed correspondence at
+// the source sample, NOT optical flow or screen-space blur approximation.
+// Raw RGB is (dx, dy, valid); output alpha indicates visible current geometry.
+// A real static sample is (0,0,1), distinguishable from occlusion (0,0,0).
+fn motion_vector_extract(ctx:&EffectCtx,mut b:Buf)->Buf{
+    let Some(a)=aux(ctx) else{return b};
+    let (Some(dx),Some(dy),Some(valid),Some(cov))=(a.get("Motion.X"),a.get("Motion.Y"),a.get("Motion.Valid"),a.coverage()) else{return b};
+    let idx=index_map(&b,&a);
+    let visualize=ctx.params.e("display")==1;
+    let scale=ctx.params.f("displayScale").max(1e-6) as f32;
+    let mut out=Image::new(b.img.width,b.img.height);
+    out.data.par_iter_mut().zip(idx.par_iter()).for_each(|(px,i)|{
+        if let Some(i)=*i {
+            if cov[i]<=0.{return;}
+            if valid[i]<=0. { *px=[0.,0.,0.,1.];return; }
+            *px=if visualize{
+                [(0.5+0.5*dx[i]/scale).clamp(0.,1.),(0.5+0.5*dy[i]/scale).clamp(0.,1.),1.,1.]
+            }else{[dx[i],dy[i],1.,1.]};
+        }
+    });
+    b.img=out;b
+}
+
+// Net displacement-rate in native output pixels per second, independent of
+// frame-offset direction. This is not the path length through the interval. Invalid matches never enter the selection, even when inverted.
+fn motion_speed_matte(ctx:&EffectCtx,mut b:Buf)->Buf{
+    let Some(a)=aux(ctx) else{return b};
+    let (Some(dx),Some(dy),Some(valid))=(a.get("Motion.X"),a.get("Motion.Y"),a.get("Motion.Valid")) else{return b};
+    let rate=ctx.env.frame_rate/ctx.params.f("frameOffset").abs();
+    if !rate.is_finite() || rate<=0. {return b;}
+    let threshold=ctx.params.f("speed");let feather=ctx.params.f("feather");
+    let invert=ctx.params.b("invert");
+    let Some(m)=geometry_mask(ctx,&b,&a,|i|{
+        if valid[i]<=0.{return 0.;}
+        let speed=(dx[i] as f64).hypot(dy[i] as f64)*rate;
+        let k=if feather>0.{
+            let u=((speed-threshold)/feather+0.5).clamp(0.,1.);
+            (u*u*(3.-2.*u)) as f32
+        }else if speed>=threshold{1.}else{0.};
+        if invert{1.-k}else{k}
     }) else{return b};
     b.img.data.par_iter_mut().zip(m.data).for_each(|(px,k)|*px=px.map(|v|v*k));
     b
@@ -1087,6 +1136,27 @@ pub fn specs() -> Vec<EffectSpec> {
                 text("layerName", "Layer Name", ""),
             ],
             cryptomatte,
+        ),
+        spec(
+            "kimo.3d.motion_vector_extract",
+            "Motion Vector Extract",
+            vec![
+                p("frameOffset", "Signed target offset in timeline frames (nonzero)", num(1.), slider(-8.,8.,-2.,2.,3)),
+                p("display", "Vector representation", Value::Enum(0), popup(&["Raw signed native pixels XY; validity B","False color (center .5; validity B)"])),
+                p("displayScale", "Pixels of displacement at visual red/green extrema", num(32.), slider(1e-6,1e7,1.,128.,3)),
+            ],
+            motion_vector_extract,
+        ),
+        spec(
+            "kimo.3d.motion_speed_matte",
+            "Motion Speed Matte",
+            vec![
+                p("frameOffset", "Signed target offset in timeline frames (nonzero)", num(1.), slider(-8.,8.,-2.,2.,3)),
+                p("speed", "Select above this net native displacement rate (px/s)", num(40.), slider(0.,1e7,0.,1000.,3)),
+                p("feather", "Displacement-rate feather width (px/s)", num(0.), slider(0.,1e7,0.,1000.,3)),
+                p("invert", "Select slower valid correspondences", Value::Bool(false), ParamUi::Checkbox),
+            ],
+            motion_speed_matte,
         ),
         spec(
             "kimo.3d.normal_direction_matte",

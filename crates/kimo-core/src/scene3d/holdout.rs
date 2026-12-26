@@ -18,7 +18,7 @@ fn bounded(v: f64) -> bool { v.is_finite() && v.abs() <= MAX_LOCAL }
 fn bounded3(v: &[f64; 3]) -> bool { v.iter().copied().all(bounded) }
 fn span(v: [f64; 3]) -> f64 { v.iter().map(|x| x.abs()).fold(0.0, f64::max) }
 
-fn geometry(o: &Obj, at: &str) -> Result<f64, String> {
+pub(super) fn geometry(o: &Obj, at: &str) -> Result<f64, String> {
     let positive = |v: f64| bounded(v) && v > 0.;
     let radius = match o.kind.as_str() {
         "null" if !o.holdout => 0.,
@@ -223,7 +223,7 @@ pub(super) fn sample_workspace_bytes(sc: &Scene3D, w: usize, h: usize) -> usize 
     raw.saturating_add(post).saturating_add(geom).saturating_add(keys).saturating_add(overhead).saturating_add(shadow_maps)
 }
 
-fn triangle_bound(o: &Obj) -> usize {
+pub(super) fn triangle_bound(o: &Obj) -> usize {
     match o.kind.as_str() {
         "null" => 0,
         "mesh" => o.tris.len(),
