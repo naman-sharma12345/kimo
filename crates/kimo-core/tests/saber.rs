@@ -15,7 +15,11 @@ fn session() -> (Session, String) {
     use std::io::Write;
     let mut s = Session::new(); c(&mut s, "project_set", json!({"width": W, "height": H, "fps": 10}));
     let t = id(&c(&mut s, "add_track", json!({})), "track_id");
-    let path = std::env::temp_dir().join(format!("kimo-saber-{}-rect.png", std::process::id()));
+    // Tests run concurrently; another encoder must never truncate a fixture
+    // still being probed/rendered by a separate project.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!("kimo-saber-{}-rect-{n}.png", std::process::id()));
     let mut ch = std::process::Command::new("ffmpeg").args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{W}x{H}"), "-i", "-", "-frames:v", "1", path.to_str().unwrap()]).stdin(std::process::Stdio::piped()).spawn().expect("ffmpeg");
     { let mut si = ch.stdin.take().unwrap(); let mut o = Vec::with_capacity(W * H * 4); for y in 0..H { for x in 0..W { if rect(x, y) { o.extend_from_slice(&[77, 77, 77, 255]); } else { o.extend_from_slice(&[0, 0, 0, 0]); } } } si.write_all(&o).unwrap(); }
     assert!(ch.wait().unwrap().success());
@@ -63,8 +67,11 @@ fn b_colours_size_and_fill_mode_do_what_they_say() {
 
 #[test]
 fn c_the_reveal_writes_the_stroke_on_along_its_angle() {
-    let (s0, _) = session(); let base = frame(&s0, 0.0);
-    let (mut s, v) = session(); let e = id(&saber(&mut s, &v, json!({"start": 0.0, "end": 0.5, "reveal_angle": 0})), "effect_id");
+    let (mut s, v) = session();
+    // Establish the exact underlying picture from the same immutable asset.
+    let base = frame(&s, 0.0);
+    assert!((lum(px(&base, 80,45)) - 77./255.).abs() < 1e-5,"fixture center must contain the authored rectangle");
+    let e = id(&saber(&mut s, &v, json!({"start": 0.0, "end": 0.5, "reveal_angle": 0})), "effect_id");
     let f = frame(&s, 0.5);
     assert!(lum(px(&f, 60, 45)) > 0.85, "left edge (revealed half) burns");
     let (pr, br) = (px(&f, 99, 45), px(&base, 99, 45)); for j in 0..4 { assert!((pr[j] - br[j]).abs() < 1e-6, "right edge (not yet revealed) untouched: {pr:?} vs {br:?}"); }

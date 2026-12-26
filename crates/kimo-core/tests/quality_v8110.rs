@@ -209,19 +209,24 @@ fn skin_hue_does_not_shift_wildly_after_tonemap() {
     assert!((after_bg_ratio - ref_bg_ratio).abs() < 0.08, "skin B/G ratio shifted too far: ref={ref_bg_ratio:.3} after={after_bg_ratio:.3}");
 }
 
-/// hdr_source()'s fallback branch: bt2020 primaries with no recognizable SDR transfer tag (simulated the
-/// same way quality_v881 simulates a mistagged source -- remux the HLG fixture's own bytes with the
-/// transfer tag stripped via h264_metadata, a copy, no re-encode) is still treated as HDR (assumed HLG) and
-/// corrected, not left to decode as if it were ordinary bt709.
+/// hdr_source()'s fallback branch: BT.2020 primaries with an unspecified
+/// transfer are treated as HDR (assumed HLG). Build the same HLG-coded signal
+/// into a lossless FFV1 Matroska plate, with explicit unspecified transfer.
+/// H264-in-MP4 can have *two* transfer declarations (VUI and container colr);
+/// stripping only one leaves different answers across FFmpeg builds.
 #[test]
 fn bt2020_primaries_with_no_transfer_tag_is_still_treated_as_hdr() {
     let hlg = hdr_fixture("q8110_fallback_src.mp4", "arib-std-b67");
-    let untagged = fixture_dir().join("q8110_fallback_untagged.mp4");
+    let untagged = fixture_dir().join("q8110_fallback_untagged.mkv");
     if !untagged.exists() {
-        ffmpeg(&["-i", &hlg, "-c:v", "copy", "-bsf:v", "h264_metadata=transfer_characteristics=2", untagged.to_str().unwrap()]);
+        ffmpeg(&["-i", &hlg, "-map", "0:v:0", "-an", "-vf", "setparams=color_trc=unknown:color_primaries=bt2020:colorspace=bt2020nc",
+            "-pix_fmt", "yuv420p10le", "-c:v", "ffv1", "-level", "3",
+            "-color_trc", "unknown", "-color_primaries", "bt2020", "-colorspace", "bt2020nc", "-color_range", "tv",
+            untagged.to_str().unwrap()]);
     }
     let probe = |p: &str, field: &str| -> String {
         let out = Command::new("ffprobe").args(["-v", "error", "-select_streams", "v:0", "-show_entries", &format!("stream={field}"), "-of", "default=nw=1:nk=1", p]).output().unwrap();
+        assert!(out.status.success(), "ffprobe failed: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     };
     let untagged = untagged.to_str().unwrap();
