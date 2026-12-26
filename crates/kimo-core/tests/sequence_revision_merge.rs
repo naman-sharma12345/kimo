@@ -533,6 +533,48 @@ fn conflict_report_refuses_same_property_new_overlap_order_media_and_link_topolo
         current_audio
     );
 
+    // Two independently moved native PCM clips are individually disjoint.
+    // The merged edges straddle sample 57600 by less than one nanosecond;
+    // the picture tolerance is intentionally larger than this continuous gap,
+    // but the actual nested audio placement duplicates one 48 kHz sample.
+    let (micro, microtr) = blank(&mut s, "Single PCM sample conflict");
+    let delta = 1e-10;
+    let added = edit(
+        &mut s,
+        &micro,
+        json!([
+            {"tool":"add_clip","args":{"track_id":microtr,"source_type":"media","asset_id":assets[1],"start":0,"duration":1}},
+            {"tool":"add_clip","args":{"track_id":microtr,"source_type":"media","asset_id":assets[1],"start":1.2+2.*delta,"duration":1}}
+        ]),
+    );
+    let a = id(&added["results"][0], "clip_id");
+    let b = id(&added["results"][1], "clip_id");
+    save(&mut s, &micro, "Micro base");
+    edit(
+        &mut s,
+        &micro,
+        json!([{"tool":"move_clip","args":{"clip_id":b,"start":1.2-delta}}]),
+    );
+    save(&mut s, &micro, "Incoming sample edge");
+    restore(&mut s, &micro, "Micro base");
+    edit(
+        &mut s,
+        &micro,
+        json!([{"tool":"move_clip","args":{"clip_id":a,"start":0.2+delta}}]),
+    );
+    assert_eq!(((1.2 + delta) * 48000f64).ceil(), 57601.);
+    assert_eq!(((1.2 + 2. * delta) * 48000f64).ceil(), 57601.);
+    assert_eq!(((1.2 - delta) * 48000f64).ceil(), 57600.);
+    let req = json!({"sequence_id":micro,"base_label":"Micro base","incoming_label":"Incoming sample edge"});
+    let p = plan(&mut s, req.clone());
+    assert_eq!(p["admissible"], false);
+    bad(
+        &mut s,
+        "apply_sequence_revision_merge",
+        apply_args(req, &p),
+        "potential same-track audible overlap",
+    );
+
     let (outer, ot) = blank(&mut s, "Linked topology");
     let (ch, ct) = blank(&mut s, "Child");
     edit(

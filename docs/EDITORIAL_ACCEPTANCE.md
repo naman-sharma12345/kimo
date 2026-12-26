@@ -475,7 +475,8 @@ media and editing its source time/framing is also a conflict, even though the
 fields are distinct; so is independently retiming a trimmed or split-edited
 source clock. Newly introduced same-track picture and potential audible
 interval overlaps absent from both branches are refused (actual J/L handles
-use the same effective source view as the audio engine). Existing intentional
+use the same effective view and exact half-open 48 kHz sample lattice as the
+nested audio engine, including a single duplicated sample). Existing intentional
 overlap is retained; independently displaced edges may not erase a clip's PCM
 window.
 Combined normal dated-media intervals and ordinary forward linked

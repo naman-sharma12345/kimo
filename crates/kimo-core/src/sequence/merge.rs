@@ -437,11 +437,14 @@ fn merge_value(
         }
     }
 }
-fn overlap(a: (f64, f64), b: (f64, f64)) -> bool {
-    a.0 < b.1 - 1e-9 && b.0 < a.1 - 1e-9
+fn overlap(a: (f64, f64), b: (f64, f64), epsilon: f64) -> bool {
+    a.0 < b.1 - epsilon && b.0 < a.1 - epsilon
 }
 fn potential_audio(p: &Project, c: &Clip) -> bool {
-    if c.audio.mute || c.duration <= 0. {
+    if c.audio.mute
+        || c.duration <= 0.
+        || (c.time_remap.is_none() && matches!(c.time_mode, crate::model::TimeMode::Freeze { .. }))
+    {
         return false;
     }
     match &c.source {
@@ -454,25 +457,56 @@ fn potential_audio(p: &Project, c: &Clip) -> bool {
         _ => false,
     }
 }
-fn span(p: &Project, c: &Clip, audio: bool) -> Option<(f64, f64)> {
-    if audio {
-        if !potential_audio(p, c) {
-            return None;
-        }
-        let (v, _) = crate::audio::audio_view(c);
-        Some((v.start, v.start + v.duration))
-    } else {
-        Some((c.start, c.start + c.duration))
+/// Canonical media and precomp audio is rendered at depth > 0, using the
+/// exact half-open integer 48 kHz placement in audio::nested. Continuous
+/// seconds with a picture epsilon can miss a single doubled sample where
+/// two independently displaced edges straddle a sample by tiny fractions.
+fn audio_span(p: &Project, c: &Clip) -> Result<Option<(f64, f64)>, String> {
+    if !potential_audio(p, c) {
+        return Ok(None);
     }
+    let (v, _) = crate::audio::audio_view(c);
+    let sr = crate::audio::SR as f64;
+    let snap = crate::audio::nested::snap;
+    let start = snap(v.start * sr);
+    let first = start.ceil();
+    let last = snap(start + v.duration * sr).ceil();
+    if !first.is_finite()
+        || !last.is_finite()
+        || first < 0.
+        || last < first
+        || last >= 9007199254740992.
+        || last >= usize::MAX as f64 / 16.
+    {
+        return Err(format!(
+            "merged audio '{}' is outside the exact addressable sample range",
+            c.id
+        ));
+    }
+    Ok((first < last).then_some((first, last)))
 }
-fn intervals<'a>(p: &Project, t: Option<&'a Track>, audio: bool) -> BTreeMap<&'a str, (f64, f64)> {
-    t.into_iter()
-        .flat_map(|t| &t.clips)
-        .filter_map(|c| span(p, c, audio).map(|v| (c.id.as_str(), v)))
-        .collect()
+fn intervals<'a>(
+    p: &Project,
+    t: Option<&'a Track>,
+    audio: bool,
+) -> Result<BTreeMap<&'a str, (f64, f64)>, String> {
+    let mut out = BTreeMap::new();
+    for c in t.into_iter().flat_map(|t| &t.clips) {
+        let span = if audio {
+            audio_span(p, c)?
+        } else {
+            Some((c.start, c.start + c.duration))
+        };
+        if let Some(v) = span {
+            out.insert(c.id.as_str(), v);
+        }
+    }
+    Ok(out)
 }
-fn prior_overlap(m: &BTreeMap<&str, (f64, f64)>, a: &str, b: &str) -> bool {
-    m.get(a).zip(m.get(b)).is_some_and(|(a, b)| overlap(*a, *b))
+fn prior_overlap(m: &BTreeMap<&str, (f64, f64)>, a: &str, b: &str, epsilon: f64) -> bool {
+    m.get(a)
+        .zip(m.get(b))
+        .is_some_and(|(a, b)| overlap(*a, *b, epsilon))
 }
 fn child_scope<'a>(ts: &'a [Track], id: &str) -> &'a [Track] {
     ts.iter()
@@ -504,13 +538,16 @@ fn overlap_conflicts(
 ) -> Result<(), String> {
     for t in merged {
         for audio in [false, true] {
-            let o = intervals(p, ours.iter().find(|x| x.id == t.id), audio);
-            let i = intervals(p, theirs.iter().find(|x| x.id == t.id), audio);
-            let mut order = intervals(p, Some(t), audio).into_iter().collect::<Vec<_>>();
+            let epsilon = if audio { 0. } else { 1e-9 };
+            let o = intervals(p, ours.iter().find(|x| x.id == t.id), audio)?;
+            let i = intervals(p, theirs.iter().find(|x| x.id == t.id), audio)?;
+            let mut order = intervals(p, Some(t), audio)?
+                .into_iter()
+                .collect::<Vec<_>>();
             order.sort_by(|a, b| a.1 .0.total_cmp(&b.1 .0).then(a.0.cmp(b.0)));
             let mut active: Vec<(&str, (f64, f64))> = vec![];
             for (id, span) in order {
-                active.retain(|(_, old)| old.1 > span.0 + 1e-9);
+                active.retain(|(_, old)| old.1 > span.0 + epsilon);
                 let previous = *budget;
                 *budget = budget
                     .checked_sub(active.len())
@@ -519,9 +556,9 @@ fn overlap_conflicts(
                     crate::guard::check();
                 }
                 for (other, old) in &active {
-                    if overlap(span, *old)
-                        && !prior_overlap(&o, id, other)
-                        && !prior_overlap(&i, id, other)
+                    if overlap(span, *old, epsilon)
+                        && !prior_overlap(&o, id, other, epsilon)
+                        && !prior_overlap(&i, id, other, epsilon)
                     {
                         let kind = if audio {
                             "potential same-track audible overlap"
