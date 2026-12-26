@@ -1,6 +1,6 @@
 //! Registered raw map intake exercises the actual timeline-host effect,
 //! checked EXR decode, linear alpha resampling, saved dependencies and schema.
-use exr::{meta::attribute::Chromaticities,prelude::*};
+use exr::{meta::attribute::Chromaticities, prelude::*};
 use kimo_core::{
     commands::{dispatch, Session},
     effects::Frame,
@@ -124,7 +124,21 @@ fn actual_host_identity_and_integer_translation_copy_pixels_and_clear_edges() {
     let p = d.file("identity.exr");
     write_map(&p, bounds(), bounds(), 0., 0., 1., false);
     let (mut s, c) = setup(false);
+    // A real rendered two-dimensional grid makes wrong vertical direction,
+    // source quantization, phase or axis swaps observable (not just edges
+    // of a horizontally varying ramp).
+    call(
+        &mut s,
+        "add_effect",
+        json!({"clip_id":c,"kind":"checkerboard","params":{"size":7,"r":0.8,"g":0.2,"b":0.1,"opacity":0.6}}),
+    );
+    call(
+        &mut s,
+        "add_effect",
+        json!({"clip_id":c,"kind":"grid","params":{"size":11,"width":1,"r":0.1,"g":0.8,"b":0.2,"opacity":0.7}}),
+    );
     let expected = frame(&s);
+    assert_ne!(pix(&expected, 7, 5), pix(&expected, 7, 8));
     let fx = attach(&mut s, &c, &p);
     assert_eq!(
         frame(&s).d,
@@ -220,7 +234,8 @@ fn map_cache_reloads_modified_source_and_rejects_missing_file() {
     std::fs::remove_file(&p).unwrap();
     assert!(
         render::render_frame_opts(&s.project, 0.4, &render::Cache::new(), true)
-            .err().expect("missing map must fail render")
+            .err()
+            .expect("missing map must fail render")
             .contains("STMap source")
     );
 }
@@ -300,4 +315,30 @@ fn native_analytic_lens_exr_round_trip_and_old_reader_refusal() {
     assert!(dispatch(&mut b, "load_project", &json!({"path":saved}))
         .unwrap_err()
         .contains("schema_version 8"));
+}
+
+#[test]
+fn real_native_hdr_geometry_warps_before_alpha_composite_without_clipping() {
+    let d = Temp::new();
+    let p = d.file("hdr-translation.exr");
+    write_map(&p, bounds(), bounds(), 0.5, 0., 1., false);
+    let (mut s, _) = setup(false);
+    // Remove setup's gradient clip to leave a transparent geometry layer.
+    let old = s.project.tracks[0].clips[0].id.clone();
+    call(&mut s, "delete_clip", json!({"clip_id":old}));
+    call(&mut s, "set_camera", json!({"cam_fov":90}));
+    let tr = call(&mut s, "add_track", json!({}))["track_id"].clone();
+    let c=call(&mut s,"add_scene3d",json!({"track_id":tr,"start":0,"duration":1,"config":{
+        "look":"studio","ssaa":1,"tonemap":"none","ao":0,"dof":0,"env":0,"ambient":[0,0,0],"lights":[],
+        "exposure":2,"shadows":false,"shutter_deg":180,"blur_samples":2,"physical_shutter":{"output":"radiance"},
+        "objects":[{"kind":"mesh","color":[0,0,0],"emissive":[1,0,0],
+                    "tris":[[-8,-8,0,8,-8,0,8,8,0],[-8,-8,0,8,8,0,-8,8,0]]}]
+    }}))["clip_id"].clone();
+    let before = frame(&s);
+    near(pix(&before, 24, 18), [4., 0., 0., 1.]);
+    near(pix(&before, 23, 18), [0.; 4]);
+    attach(&mut s, &c, &p);
+    let warped = frame(&s);
+    near(pix(&warped, 23, 18), [2., 0., 0., 0.5]);
+    near(pix(&warped, 30, 18), [4., 0., 0., 1.]);
 }
