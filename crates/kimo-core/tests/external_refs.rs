@@ -134,6 +134,7 @@ fn unregistered_path_fields_fail() {
         ("ext/scene_usda/mod.rs", "path", "caller scene USDA output in transient Args; embedded scene/geometry not a project path"),
         ("ext/surround_master/stem_import.rs", "file", "transient bounded TAR manifest member name, mapped to verified internal archive entry; never a persisted project path"),
         ("ext/flat_exr_aux/motion.rs", "path", "transient raw motion AOV attachment request; persisted project companion is existing Effect.strings.aux_path, original beauty Asset.path"),
+        ("threed/scene_texture.rs", "path", "explicit caller-supplied transient texture for one-shot native scene-linear beauty; not persisted in project"),
         ("ext/scene_shadow_catcher.rs", "path", "explicit caller-supplied one-shot shadow plate registration; not persisted in Project"),
         ("ext/flat_exr_aux.rs", "path", "transient raw AOV attachment request; persisted external path is registered Effect.strings.aux_path and beauty Asset.path"),
         ("ext/st_map.rs", "path", "transient raw map request/routing/cache identity; persisted map uses registered Effect.strings.aux_path and host Project::resolve"),
@@ -196,6 +197,7 @@ fn unregistered_path_fields_fail() {
 #[test]
 fn open_sites_are_classified() {
     const SITES: &[(&str, usize, &str)] = &[
+        ("threed/scene_texture.rs", 2, "explicit caller transient TIFF texture; checked regular/size before bounded native decoder, no persisted project paths"),
         ("ext/verified_project_package.rs", 3, "PROJECT-DERIVED canonical verified original read during streaming copy; bounded caller package manifest/project read; sync of engine-owned staging and parent directories"),
         ("ext/verified_media.rs", 1, "PROJECT-DERIVED prior partial hash comparison uses media_pins::resolved_original native canonical original; full candidate hashes use explicit canonical caller paths and proxy::fingerprint"),
         ("ext/autosave.rs", 2, "engine-owned recovery directory sync and caller-selected or enumerated journal generation read; original media paths are stored as base-directory metadata, never opened at these sites"),
