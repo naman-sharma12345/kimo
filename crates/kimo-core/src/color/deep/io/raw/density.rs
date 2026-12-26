@@ -41,6 +41,8 @@ struct Request {
     #[serde(default)]
     metadata_keys: Vec<String>,
     tile_size: Option<[usize; 2]>,
+    #[serde(default)]
+    compression: OutputCompression,
 }
 #[derive(Clone, Copy, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -84,6 +86,8 @@ struct MaskRequest {
     #[serde(default)]
     metadata_keys: Vec<String>,
     tile_size: Option<[usize; 2]>,
+    #[serde(default)]
+    compression: OutputCompression,
 }
 struct MaskSpec {
     channel: String,
@@ -531,6 +535,7 @@ fn mask_inner(a: &Value) -> Res<Value> {
         density_scale: 0.,
         metadata_keys: r.metadata_keys,
         tile_size: r.tile_size,
+        compression: r.compression,
     };
     process(base, Some(spec))
 }
@@ -613,6 +618,7 @@ fn process(r: Request, mask: Option<MaskSpec>) -> Res<Value> {
                 r.tile_size,
                 band,
                 bytes,
+                r.compression,
             )?;
             for y in 0..layout.h {
                 crate::guard::check();
@@ -670,7 +676,7 @@ fn process(r: Request, mask: Option<MaskSpec>) -> Res<Value> {
         .collect();
     if let Some(spec) = mask {
         return Ok(
-            json!({"path":dst,"format":if r.tile_size.is_some(){"deeptile"}else{"deepscanline"},"tile_size":r.tile_size,"source_part_index":reader.source.part_index,"source_part_name":reader.source.part_name,
+            json!({"path":dst,"format":if r.tile_size.is_some(){"deeptile"}else{"deepscanline"},"tile_size":r.tile_size,"compression":r.compression.label(),"source_part_index":reader.source.part_index,"source_part_name":reader.source.part_name,
             "source_samples":reader.source.samples,"output_deep_samples":emitted,"volume_samples":stats.volumes,"point_samples":stats.points,"matched_ID_samples":stats.matched,"muted_samples":stats.affected,"unmuted_samples":emitted-stats.affected,
             "id_channel":spec.channel,"id_domain":spec.domain.label(),"ids":spec.words(),"mode":spec.mode.label(),"independent_color_channels":spec.independent,"opacity_channel":r.opacity_channel,"role":if r.role==Role::Beauty{"beauty"}else{"holdout"},"edited_pass_channels":selected,
             "source_channel_count":reader.output_channels.len(),"native_unedited_channels":reader.output_channels.len()-edit.indices.len(),"sample_order_preserved":true,"native_depth_ID_and_auxiliary_bits_preserved":true,"all_original_channel_types_preserved":true,"all_unmuted_native_bits_preserved":true,"muted_optical_channels_native_positive_zero":true,"unselected_derived_aovs_not_recomputed":true,
@@ -678,7 +684,7 @@ fn process(r: Request, mask: Option<MaskSpec>) -> Res<Value> {
         );
     }
     Ok(
-        json!({"path":dst,"format":if r.tile_size.is_some(){"deeptile"}else{"deepscanline"},"tile_size":r.tile_size,
+        json!({"path":dst,"format":if r.tile_size.is_some(){"deeptile"}else{"deepscanline"},"tile_size":r.tile_size,"compression":r.compression.label(),
         "source_part_index":reader.source.part_index,"source_part_name":reader.source.part_name,
         "source_samples":reader.source.samples,"output_deep_samples":emitted,"volume_samples":stats.volumes,"point_samples":stats.points,
         "density_remapped_samples":stats.affected,"density_scale":r.density_scale,"opacity_channel":r.opacity_channel,

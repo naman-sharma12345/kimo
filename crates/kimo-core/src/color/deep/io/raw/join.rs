@@ -26,6 +26,8 @@ struct Request {
     #[serde(default)]
     metadata_keys: Vec<String>,
     tile_size: Option<[usize; 2]>,
+    #[serde(default)]
+    compression: OutputCompression,
 }
 
 fn key(row: &RawRow, i: usize, anchor: &[(usize, usize)]) -> Key {
@@ -359,8 +361,16 @@ fn inner(a: &Value) -> Res<Value> {
     let mut emitted = 0usize;
     crate::render::staged_output::publish_completed(dst, |stage| {
         let process = || -> Res<()> {
-            let mut writer =
-                RawWriter::create(stage, &layout, &a.channels, attrs, r.tile_size, band, bytes)?;
+            let mut writer = RawWriter::create(
+                stage,
+                &layout,
+                &a.channels,
+                attrs,
+                r.tile_size,
+                band,
+                bytes,
+                r.compression,
+            )?;
             for y in 0..layout.h {
                 crate::guard::check();
                 let mut plan = retained
@@ -421,7 +431,7 @@ fn inner(a: &Value) -> Res<Value> {
     let channels:Vec<_>=a.channels.iter().zip(&a.sources).map(|(c,(j,_))|json!({"name":String::from_utf8_lossy(&c.name),"name_bytes_hex":if std::str::from_utf8(&c.name).is_err(){Some(c.name.iter().map(|b|format!("{b:02x}")).collect::<String>())}else{None},"source_index":j,"sample_type":match c.kind{0=>"UINT",1=>"HALF",_=>"FLOAT"},"p_linear":c.p_linear==1})).collect();
     let inputs:Vec<_>=readers.iter().zip(&r.inputs).map(|(v,input)|json!({"source_path":input.source_path,"part_index":v.source.part_index,"part_name":v.source.part_name,"samples":v.source.samples,"channels":v.output_channels.len()})).collect();
     Ok(
-        json!({"path":dst,"format":if r.tile_size.is_some(){"deeptile"}else{"deepscanline"},"tile_size":r.tile_size,
+        json!({"path":dst,"format":if r.tile_size.is_some(){"deeptile"}else{"deepscanline"},"tile_size":r.tile_size,"compression":r.compression.label(),
         "inputs":inputs,"input_samples":total_samples,"output_deep_samples":emitted,"channels":channels,"anchors":r.anchors,
         "data_window":layout.data,"display_window":layout.display,"copied_custom_metadata":r.metadata_keys,
         "native_sample_bits_preserved":true,"primary_sample_order_preserved":true,"optical_values_validated":false,

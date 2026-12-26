@@ -1,5 +1,5 @@
 """Generate tiny independent deep-EXR acceptance fixtures using ASWF's Python SDK.
-Pass --verify, --verify-multipart, --verify-tiled, --verify-routed, --verify-stack, --verify-subset, --verify-color, --verify-raw, --verify-join, --verify-density, --verify-visibility, --verify-id-mattes, --verify-contributions, --verify-contribution-cancel or --verify-id-mask OUTPUT_DIR to decode Kimo output and check numeric results.
+Pass --verify, --verify-multipart, --verify-tiled, --verify-routed, --verify-stack, --verify-subset, --verify-color, --verify-raw, --verify-join, --verify-density, --verify-visibility, --verify-id-mattes, --verify-contributions, --verify-contribution-cancel --verify-id-mask or --verify-zips-output OUTPUT_DIR to decode Kimo output and check numeric results.
 Requires OpenEXR>=3.3 and numpy; not required by the engine.
 """
 import argparse
@@ -1127,9 +1127,117 @@ def verify(base):
                 np.testing.assert_allclose(p[1,1],expect,atol=1e-6)
     print('official OpenEXR SDK deep/flat sample and metadata checks passed')
 
+# Same authored native utility samples in SDK NONE scanline and ZIPS tile
+# containers. A repeated band compresses strongly, PRNG-native 32-bit words
+# in another band cannot profitably compress, and the clipped bottom/right
+# corner is a single real sample (count and chosen UINT payload raw fallback).
+ZIPS_SIZE=(65,5)
+ZIPS_ORIGIN=(-7,11)
+ZIPS_TILE=(32,2)
+ZIPS_DISPLAY=((-10,8),(60,16))
+ZIPS_NAMES=('object.ID','utility.half','utility.float')
+def zips_arrays():
+    w,h=ZIPS_SIZE
+    channels={n:np.empty((h,w),dtype=object) for n in ZIPS_NAMES}
+    rng=np.random.default_rng(20261227)
+    for y in range(h):
+        for x in range(w):
+            count=(4 if x<64 else 0) if y<4 else int(x==64)
+            if not count:
+                for a in channels.values(): a[y,x]=None
+                continue
+            ids=(np.full(count,0xdeadbeef,dtype=np.uint32) if y<2 else
+                 rng.integers(0,2**32,count,dtype=np.uint32))
+            if y==4: ids[0]=0xffffffff
+            half=np.resize(np.array([0x8000,0x7e11,0x0001,0x3c00],dtype=np.uint16),count)
+            bits=np.resize(np.array([0x7fc01234,0x80000000,0xff800000,0x00000001],dtype=np.uint32),count)
+            channels['object.ID'][y,x]=ids
+            channels['utility.half'][y,x]=half.view(np.float16)
+            channels['utility.float'][y,x]=bits.view(np.float32)
+    return channels
+
+def make_zips_output(base):
+    arrays=zips_arrays();parts=[];w,h=ZIPS_SIZE;x,y=ZIPS_ORIGIN
+    for codec,tile,name in [(exr.NO_COMPRESSION,None,'SDK raw scanlines'),(exr.ZIPS_COMPRESSION,ZIPS_TILE,'SDK compressed tiles')]:
+        hdr={'type':exr.deeptile if tile else exr.deepscanline,'compression':codec,
+             'dataWindow':(np.array([x,y],np.int32),np.array([x+w-1,y+h-1],np.int32)),
+             'displayWindow':tuple(np.array(v,np.int32) for v in ZIPS_DISPLAY),
+             'worldToCamera':np.eye(4,dtype=np.float32),'timeCode':shot_time(),
+             'colorInteropID':'data','studio.sampleDictionary':'exact ZIPS native utility words'}
+        if tile:
+            td=exr.TileDescription();td.xSize,td.ySize=tile;hdr['tiles']=td
+        chans={n:exr.Channel(n,a,1,1,n=='object.ID') for n,a in arrays.items()}
+        parts.append(exr.Part(hdr,chans,name))
+    exr.File(parts).write(str(base/'zips_output.exr'))
+
+def verify_zips_output(source,base):
+    import struct,zlib
+    w,h=ZIPS_SIZE;x,y=ZIPS_ORIGIN;arrays=zips_arrays()
+    def check(hdr,chans,names,codec,kind):
+        assert hdr['type']==kind and hdr['compression']==codec
+        assert tuple(hdr['dataWindow'][0])==(x,y) and tuple(hdr['dataWindow'][1])==(x+w-1,y+h-1)
+        assert tuple(map(tuple,hdr['displayWindow']))==ZIPS_DISPLAY
+        assert hdr['colorInteropID']=='data' and hdr['studio.sampleDictionary']=='exact ZIPS native utility words'
+        assert set(chans)==set(names)
+        for n in names:
+            c=chans[n];want=arrays[n];assert c.pLinear==(n=='object.ID')
+            for p in np.ndindex(want.shape):
+                a,b=c.pixels[p],want[p]
+                if b is None: assert a is None
+                else:
+                    assert a.dtype==b.dtype
+                    dtype=np.uint16 if n=='utility.half' else np.uint32
+                    np.testing.assert_array_equal(a.view(dtype),b.view(dtype))
+    with exr.File(str(source),separate_channels=True) as f:
+        for i,p in enumerate(f.parts):
+            check(p.header,p.channels,ZIPS_NAMES,[exr.NO_COMPRESSION,exr.ZIPS_COMPRESSION][i],[exr.deepscanline,exr.deeptile][i])
+    for name,names,codec,kind in [('scan_none',ZIPS_NAMES,exr.NO_COMPRESSION,exr.deepscanline),
+                                  ('scan_zips',ZIPS_NAMES,exr.ZIPS_COMPRESSION,exr.deepscanline),
+                                  ('tile_zips',ZIPS_NAMES,exr.ZIPS_COMPRESSION,exr.deeptile),
+                                  ('tile_ids',('object.ID',),exr.ZIPS_COMPRESSION,exr.deeptile)]:
+        with exr.File(str(base/(name+'.exr')),separate_channels=True) as f:
+            check(f.header(),f.channels(),names,codec,kind)
+    assert (base/'scan_zips.exr').stat().st_size<(base/'scan_none.exr').stat().st_size
+    # Independently read the on-disk header/table and actual separate zlib
+    # blocks from the Kimo-written selected ID tiles. Do not infer compression
+    # from the compression header alone, including mixed raw fallback cases.
+    b=(base/'tile_ids.exr').read_bytes();off=8
+    while b[off]:
+        off=b.index(0,off)+1;off=b.index(0,off)+1
+        size=struct.unpack_from('<I',b,off)[0];off+=4+size
+    off+=1
+    tw,th=ZIPS_TILE;nx=(w+tw-1)//tw;ny=(h+th-1)//th
+    outcomes={'compressed_counts':0,'compressed_samples':0,'raw_counts':0,'raw_samples':0,'empty_samples':0}
+    def unpack(packed,n):
+        if len(packed)==n: return packed
+        d=bytearray(zlib.decompress(packed));assert len(d)==n
+        for i in range(1,n): d[i]=(d[i]+d[i-1]-128)%256
+        raw=bytearray(n);raw[::2]=d[:(n+1)//2];raw[1::2]=d[(n+1)//2:];return bytes(raw)
+    for i in range(nx*ny):
+        q=struct.unpack_from('<Q',b,off+8*i)[0]
+        tx,ty,lx,ly,cn,pn,rn=struct.unpack_from('<iiiiQQQ',b,q)
+        assert (tx,ty,lx,ly)==(i%nx,i//nx,0,0)
+        cw=min(tw,w-tx*tw);ch=min(th,h-ty*th);expected_count_bytes=cw*ch*4
+        assert 0<cn<=expected_count_bytes and 0<=pn<=rn
+        counts=unpack(b[q+40:q+40+cn],expected_count_bytes)
+        payload=unpack(b[q+40+cn:q+40+cn+pn],rn)
+        want_counts=[];want_payload=[]
+        for yy in range(ty*th,ty*th+ch):
+            cumulative=0
+            for xx in range(tx*tw,tx*tw+cw):
+                a=arrays['object.ID'][yy,xx]
+                if a is not None: cumulative+=len(a);want_payload.extend(a.tolist())
+                want_counts.append(cumulative)
+        assert counts==np.asarray(want_counts,dtype='<u4').tobytes()
+        assert payload==np.asarray(want_payload,dtype='<u4').tobytes()
+        outcomes['raw_counts' if cn==expected_count_bytes else 'compressed_counts']+=1
+        outcomes['empty_samples' if rn==0 else ('raw_samples' if pn==rn else 'compressed_samples')]+=1
+    assert all(outcomes.values()),outcomes
+    print('SDK and independent raw zlib decoded every typed original deep word with exact counts/order/window; actual chunk coverage:',outcomes)
+
 if __name__=='__main__':
     p=argparse.ArgumentParser(); g=p.add_mutually_exclusive_group(required=True)
-    g.add_argument('--generate',type=Path);g.add_argument('--verify',type=Path);g.add_argument('--verify-multipart',type=Path);g.add_argument('--verify-tiled',type=Path);g.add_argument('--verify-routed',type=Path);g.add_argument('--verify-stack',type=Path);g.add_argument('--verify-subset',type=Path);g.add_argument('--verify-color',type=Path);g.add_argument('--verify-raw',type=Path);g.add_argument('--verify-join',type=Path);g.add_argument('--verify-density',type=Path);g.add_argument('--verify-visibility',type=Path);g.add_argument('--verify-id-mattes',type=Path);g.add_argument('--verify-contributions',type=Path);g.add_argument('--verify-contribution-cancel',type=Path);g.add_argument('--verify-id-mask',type=Path);p.add_argument('--raw-source',type=Path);p.add_argument('--matte-source',type=Path)
+    g.add_argument('--generate',type=Path);g.add_argument('--verify',type=Path);g.add_argument('--verify-multipart',type=Path);g.add_argument('--verify-tiled',type=Path);g.add_argument('--verify-routed',type=Path);g.add_argument('--verify-stack',type=Path);g.add_argument('--verify-subset',type=Path);g.add_argument('--verify-color',type=Path);g.add_argument('--verify-raw',type=Path);g.add_argument('--verify-join',type=Path);g.add_argument('--verify-density',type=Path);g.add_argument('--verify-visibility',type=Path);g.add_argument('--verify-id-mattes',type=Path);g.add_argument('--verify-contributions',type=Path);g.add_argument('--verify-contribution-cancel',type=Path);g.add_argument('--verify-id-mask',type=Path);g.add_argument('--verify-zips-output',type=Path);p.add_argument('--raw-source',type=Path);p.add_argument('--matte-source',type=Path)
     args=p.parse_args()
     if args.generate:
         make_multipart(args.generate/'multipart.exr')
@@ -1139,6 +1247,7 @@ if __name__=='__main__':
         make_subset(args.generate)
         make_color(args.generate)
         make_raw(args.generate)
+        make_zips_output(args.generate)
         make_join(args.generate)
         make_density(args.generate)
         make_visibility(args.generate)
@@ -1189,4 +1298,7 @@ if __name__=='__main__':
     elif args.verify_id_mask:
         if args.raw_source is None or args.matte_source is None:p.error("--verify-id-mask requires --raw-source and --matte-source")
         verify_id_mask(args.raw_source,args.matte_source,args.verify_id_mask)
+    elif args.verify_zips_output:
+        if args.raw_source is None: p.error("--verify-zips-output requires --raw-source")
+        verify_zips_output(args.raw_source,args.verify_zips_output)
     else: verify(args.verify)

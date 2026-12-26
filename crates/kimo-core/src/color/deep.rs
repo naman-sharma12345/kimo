@@ -75,7 +75,7 @@ fn run_inner(op: Op, a: &Value) -> Res<Value> {
         ]
         .contains(&k.as_str())
             && (op == Op::Flatten || (k != aux && k != aux_part && k != aux_route))
-            && !(op == Op::Merge && k == "tile_size")
+            && !(op == Op::Merge && (k == "tile_size" || k == "compression"))
         {
             return err("unexpected deep command argument");
         }
@@ -130,6 +130,11 @@ fn run_inner(op: Op, a: &Value) -> Res<Value> {
             Ok([parse(&v[0])?, parse(&v[1])?])
         })
         .transpose()?;
+    let compression: io::OutputCompression = a
+        .get("compression")
+        .map(|v| serde_json::from_value(v.clone()))
+        .transpose()?
+        .unwrap_or_default();
     let part = |k: &str| -> Res<Option<usize>> {
         a.get(k)
             .map(|v| {
@@ -188,7 +193,7 @@ fn run_inner(op: Op, a: &Value) -> Res<Value> {
     let mut emitted = 0usize;
     crate::render::staged_output::publish_completed(dst, |stage| -> Result<(), String> {
         let mut process = || -> Res<()> {
-            let mut writer = io::Writer::create(stage, &output, deep, tile, band_cap)?;
+            let mut writer = io::Writer::create(stage, &output, deep, tile, band_cap, compression)?;
             for y in 0..output.h {
                 crate::guard::check();
                 // Recheck against *current* live allocation and process cap,
@@ -278,6 +283,6 @@ fn run_inner(op: Op, a: &Value) -> Res<Value> {
         process().map_err(|e| e.to_string())
     })?;
     Ok(
-        json!({"path":dst,"format":if tile.is_some(){"deeptile"}else if deep{"deepscanline"}else{"scanlineimage"},"tile_size":tile,"source_storage":if main.is_tiled(){"deeptile"}else{"deepscanline"},"other_storage":secondary.as_ref().map(|v|if v.is_tiled(){"deeptile"}else{"deepscanline"}),"source_samples":main.samples,"other_samples":secondary.as_ref().map_or(0,|v|v.samples),"output_deep_samples":if deep{Some(emitted)}else{None},"data_window":output.data,"display_window":output.display,"source_channels":main.selected_channels,"source_ignored_channels":main.ignored_channels,"other_channels":secondary.as_ref().map(|v|&v.selected_channels),"other_ignored_channels":secondary.as_ref().map(|v|v.ignored_channels),"source_part_index":main.part_index,"source_part_name":main.part_name,"other_part_index":secondary.as_ref().map(|r|r.part_index),"other_part_name":secondary.as_ref().and_then(|r|r.part_name.as_ref()),"alpha":"associated","color_transform_applied":false,"sample_type":"float32"}),
+        json!({"path":dst,"format":if tile.is_some(){"deeptile"}else if deep{"deepscanline"}else{"scanlineimage"},"tile_size":tile,"compression":compression.label(),"source_storage":if main.is_tiled(){"deeptile"}else{"deepscanline"},"other_storage":secondary.as_ref().map(|v|if v.is_tiled(){"deeptile"}else{"deepscanline"}),"source_samples":main.samples,"other_samples":secondary.as_ref().map_or(0,|v|v.samples),"output_deep_samples":if deep{Some(emitted)}else{None},"data_window":output.data,"display_window":output.display,"source_channels":main.selected_channels,"source_ignored_channels":main.ignored_channels,"other_channels":secondary.as_ref().map(|v|&v.selected_channels),"other_ignored_channels":secondary.as_ref().map(|v|v.ignored_channels),"source_part_index":main.part_index,"source_part_name":main.part_name,"other_part_index":secondary.as_ref().map(|r|r.part_index),"other_part_name":secondary.as_ref().and_then(|r|r.part_name.as_ref()),"alpha":"associated","color_transform_applied":false,"sample_type":"float32"}),
     )
 }

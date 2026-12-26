@@ -17,6 +17,9 @@ const HEADER_MAX: usize = 1 << 20;
 pub(super) mod flat_aov;
 #[path = "io/raw.rs"]
 pub(super) mod raw;
+#[path = "io/zips.rs"]
+mod zips;
+pub(super) use zips::OutputCompression;
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Layout {
     pub data: [i32; 4],
@@ -1165,6 +1168,7 @@ pub(super) struct Writer {
     lay: Layout,
     deep: bool,
     matte: bool,
+    compression: OutputCompression,
     storage: Storage,
     seen_rows: usize,
     band: Vec<Row>,
@@ -1179,16 +1183,18 @@ impl Writer {
         deep: bool,
         tile: Option<[usize; 2]>,
         band_limit: usize,
+        compression: OutputCompression,
     ) -> Res<Self> {
-        Self::create_with_role(path, lay, deep, false, tile, band_limit)
+        Self::create_with_role(path, lay, deep, false, tile, band_limit, compression)
     }
     pub fn create_matte(
         path: &str,
         lay: &Layout,
         tile: Option<[usize; 2]>,
         band_limit: usize,
+        compression: OutputCompression,
     ) -> Res<Self> {
-        Self::create_with_role(path, lay, true, true, tile, band_limit)
+        Self::create_with_role(path, lay, true, true, tile, band_limit, compression)
     }
     fn create_with_role(
         path: &str,
@@ -1197,7 +1203,11 @@ impl Writer {
         matte: bool,
         tile: Option<[usize; 2]>,
         band_limit: usize,
+        compression: OutputCompression,
     ) -> Res<Self> {
+        if !deep && compression != OutputCompression::None {
+            return err("ZIPS output applies only to supported deep operations");
+        }
         let storage = match tile {
             Some([tw, th]) if deep => Storage::tile(lay.w, lay.h, tw, th)?,
             Some(_) => return err("tiled output is available for deep merge only"),
@@ -1255,7 +1265,12 @@ impl Writer {
         for (k, (t, v)) in &lay.meta {
             attr(&mut f, k, t, v)?;
         }
-        attr(&mut f, b"compression", b"compression", &[0])?;
+        attr(
+            &mut f,
+            b"compression",
+            b"compression",
+            &[compression.code()],
+        )?;
         attr(&mut f, b"lineOrder", b"lineOrder", &[0])?;
         if deep {
             attr(
@@ -1293,6 +1308,7 @@ impl Writer {
             lay: lay.clone(),
             deep,
             matte,
+            compression,
             storage,
             seen_rows: 0,
             band: Vec::with_capacity(band_rows),
@@ -1325,13 +1341,24 @@ impl Writer {
             Storage::Scan { .. } => {
                 self.begin()?;
                 let size = row.data.len() * if self.matte { 12 } else { 24 };
-                for n in [self.lay.w * 4, size, size] {
-                    self.f.write_all(&(n as u64).to_le_bytes())?;
-                }
-                for &n in &row.ends {
-                    self.f.write_all(&(n as u32).to_le_bytes())?;
-                }
-                write_samples(&mut self.f, &row.data, self.matte)?;
+                let retained = self.retained_bytes() as u64
+                    + row.ends.capacity() as u64 * 8
+                    + row.data.capacity() as u64 * std::mem::size_of::<Sample>() as u64;
+                let matte = self.matte;
+                zips::write_blocks(
+                    &mut self.f,
+                    self.compression,
+                    self.lay.w * 4,
+                    size,
+                    retained,
+                    |f| {
+                        for &n in &row.ends {
+                            f.write_all(&(n as u32).to_le_bytes())?;
+                        }
+                        Ok(())
+                    },
+                    |f| write_samples(f, &row.data, matte),
+                )?;
             }
             Storage::Tile { th, .. } => {
                 if self.band.is_empty() {
@@ -1384,25 +1411,37 @@ impl Writer {
             for v in [tx as i32, ty as i32, 0, 0] {
                 self.f.write_all(&v.to_le_bytes())?;
             }
-            for n in [tw * th * 4, size, size] {
-                self.f.write_all(&(n as u64).to_le_bytes())?;
-            }
-            // Valid rows are packed at clipped width, followed by trailing
-            // zero padding to the nominal table size. No uninitialized data.
-            for row in &self.band {
-                let (from, _) = samples(row);
-                for x in 0..cw {
-                    self.f
-                        .write_all(&((row.ends[x0 + x] - from) as u32).to_le_bytes())?;
-                }
-            }
-            for _ in self.band.len() * cw..tw * th {
-                self.f.write_all(&0u32.to_le_bytes())?;
-            }
-            for row in &self.band {
-                let (from, to) = samples(row);
-                write_samples(&mut self.f, &row.data[from..to], self.matte)?;
-            }
+            let pixels = self.compression.count_pixels(tw * th, self.band.len() * cw);
+            let retained = self.retained_bytes() as u64;
+            let band = &self.band;
+            let matte = self.matte;
+            zips::write_blocks(
+                &mut self.f,
+                self.compression,
+                pixels * 4,
+                size,
+                retained,
+                |f| {
+                    for row in band {
+                        let (from, _) = samples(row);
+                        for x in 0..cw {
+                            f.write_all(&((row.ends[x0 + x] - from) as u32).to_le_bytes())?;
+                        }
+                    }
+                    // Only NONE retains nominal-size trailing zero padding.
+                    for _ in band.len() * cw..pixels {
+                        f.write_all(&0u32.to_le_bytes())?;
+                    }
+                    Ok(())
+                },
+                |f| {
+                    for row in band {
+                        let (from, to) = samples(row);
+                        write_samples(f, &row.data[from..to], matte)?;
+                    }
+                    Ok(())
+                },
+            )?;
         }
         self.band.clear();
         self.band_samples = 0;
@@ -1437,7 +1476,7 @@ impl Writer {
     }
 }
 
-fn write_samples(f: &mut impl Write, samples: &[Sample], matte: bool) -> Res<()> {
+fn write_samples(f: &mut (impl Write + ?Sized), samples: &[Sample], matte: bool) -> Res<()> {
     let channels: &[usize] = if matte {
         &[3, 4, 5]
     } else {
@@ -1476,7 +1515,14 @@ mod tile_budget_tests {
             h: 1024,
             meta: Attrs::new(),
         };
-        let result = Writer::create(path.to_str().unwrap(), &lay, true, Some([1024, 1024]), 1);
+        let result = Writer::create(
+            path.to_str().unwrap(),
+            &lay,
+            true,
+            Some([1024, 1024]),
+            1,
+            OutputCompression::None,
+        );
         assert!(
             result.is_err(),
             "an empty pixel strip still requires its count/row storage"

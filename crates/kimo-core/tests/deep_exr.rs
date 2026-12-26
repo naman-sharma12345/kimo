@@ -3569,3 +3569,225 @@ fn id_mask_sibling_alpha_cannot_infer_independence_if_repurposed_as_identity_or_
     assert!(e.contains("undeclared RGB pass"), "{e}");
     assert_eq!(fs::read(&output).unwrap(), good);
 }
+
+const ZIPS_META: &str = "studio.sampleDictionary";
+fn raw_zips_request(src: &Path, part: usize, path: &Path) -> Value {
+    json!({"source_path":src,"source_part_index":part,"path":path,"metadata_keys":[ZIPS_META],"preserve_color_metadata":true})
+}
+fn zips_output_fixture(dst: &Path) {
+    let src = fixture("zips_output.exr");
+    let before = fs::read(&src).unwrap();
+    for (name, part, compression, tiled, select_ids) in [
+        ("scan_none", 0, "none", false, false),
+        ("scan_zips", 0, "zips", false, false),
+        ("tile_zips", 1, "zips", true, false),
+        ("tile_ids", 0, "zips", true, true),
+    ] {
+        let out = dst.join(format!("{name}.exr"));
+        let mut r = raw_zips_request(&src, part, &out);
+        r["compression"] = json!(compression);
+        if tiled {
+            r["tile_size"] = json!([32, 2]);
+        }
+        if select_ids {
+            r["channels"] = json!(["object.ID"]);
+        }
+        let report = call("extract_deep_channels", r.clone()).unwrap();
+        assert_eq!(report["compression"], compression);
+        assert_eq!(report["output_deep_samples"], 1025);
+        let bytes = fs::read(&out).unwrap();
+        assert_eq!(
+            bytes[attr(&bytes, "compression").0],
+            if compression == "zips" { 2 } else { 0 }
+        );
+        // No RNG, timestamp, or parallel chunk completion order in the writer.
+        call("extract_deep_channels", r).unwrap();
+        assert_eq!(fs::read(&out).unwrap(), bytes);
+    }
+    assert_eq!(fs::read(&src).unwrap(), before);
+}
+#[test]
+fn native_deep_zips_mixed_compressed_raw_empty_and_edge_counts_are_lossless() {
+    let d = Dir::new();
+    zips_output_fixture(&d.0);
+    let none = d.path("scan_none.exr");
+    let scan = d.path("scan_zips.exr");
+    let tile = d.path("tile_zips.exr");
+    let ids = d.path("tile_ids.exr");
+    let norm = d.path("normalized.exr");
+    let original = fs::read(&none).unwrap();
+    assert!(fs::metadata(&scan).unwrap().len() < original.len() as u64);
+    for p in [&scan, &tile] {
+        call("extract_deep_channels", raw_zips_request(p, 0, &norm)).unwrap();
+        assert_eq!(fs::read(&norm).unwrap(), original);
+        assert_eq!(native_scan(&norm, 65, 5), native_scan(&none, 65, 5));
+    }
+    let mut expected = raw_zips_request(&none, 0, &norm);
+    expected["channels"] = json!(["object.ID"]);
+    call("extract_deep_channels", expected).unwrap();
+    let exact = fs::read(&norm).unwrap();
+    call("extract_deep_channels", raw_zips_request(&ids, 0, &norm)).unwrap();
+    assert_eq!(fs::read(&norm).unwrap(), exact);
+    let (ch, px) = native_scan(&norm, 65, 5);
+    assert_eq!(ch.len(), 1);
+    assert_eq!(ch[0].name, "object.ID");
+    assert_eq!(px[0], vec![vec![0xdeadbeef]; 4]);
+    assert_eq!(px[4 * 65 + 64], vec![vec![0xffffffff]]);
+    // Read real tile chunk headers, not just EXR compression metadata.
+    // Count cumulative tables must use clipped raw byte length for ZIPS.
+    let bytes = fs::read(&ids).unwrap();
+    let table = attr(&bytes, "").0;
+    let u64at = |i| u64::from_le_bytes(bytes[i..i + 8].try_into().unwrap()) as usize;
+    let mut forms = [0; 5]; // compressed counts, raw counts, packed samples, raw samples, empty samples
+    let mut corrupted = None;
+    for i in 0..9 {
+        let off = u64at(table + i * 8);
+        let cw = (65 - i % 3 * 32).min(32);
+        let ch = (5 - i / 3 * 2).min(2);
+        let count = u64at(off + 16);
+        let packed = u64at(off + 24);
+        let raw = u64at(off + 32);
+        assert!(count > 0 && count <= cw * ch * 4 && packed <= raw);
+        forms[usize::from(count == cw * ch * 4)] += 1;
+        let slot = if raw == 0 {
+            4
+        } else if packed == raw {
+            3
+        } else {
+            2
+        };
+        forms[slot] += 1;
+        if slot == 2 && corrupted.is_none() {
+            let mut bad = bytes.clone();
+            // Corrupt the final byte in the actual zlib checksum, preserving
+            // all legal header counts, sizes and offset-table locations.
+            bad[off + 40 + count + packed - 1] ^= 0x80;
+            corrupted = Some(bad);
+        }
+    }
+    assert!(forms.iter().all(|n| *n > 0), "mixed block modes {forms:?}");
+    let bad = d.path("bad_checksum.exr");
+    fs::write(&bad, corrupted.unwrap()).unwrap();
+    fs::write(&norm, b"previous master").unwrap();
+    assert!(call("extract_deep_channels", raw_zips_request(&bad, 0, &norm)).is_err());
+    assert_eq!(fs::read(&norm).unwrap(), b"previous master");
+    // Explicit invalid codec is never silently treated as NONE or a flat ZIP.
+    for value in [json!("zip"), json!("dwaa"), json!(2)] {
+        let mut r = raw_zips_request(&none, 0, &norm);
+        r["compression"] = value;
+        assert!(call("extract_deep_channels", r).is_err());
+        assert_eq!(fs::read(&norm).unwrap(), b"previous master");
+    }
+}
+
+// Every operation with a native deep output uses the same block codec, and
+// plain/packed transport must not alter any computed or original native bits.
+// Normalization to NONE permits exact raw-byte equality rather than a fuzzy
+// numerical comparison (the independent SDK additionally checks the codec).
+fn compare_zips_transport(op: &str, args: Value, d: &Dir) {
+    let none = d.path("none.exr");
+    let zip = d.path("zips.exr");
+    let a = d.path("normalized-none.exr");
+    let b = d.path("normalized-zips.exr");
+    for tiled in [false, true] {
+        let mut request = args.clone();
+        request["path"] = json!(none);
+        if tiled {
+            request["tile_size"] = json!([3, 2]);
+        }
+        let report = call(op, request.clone()).unwrap();
+        assert_eq!(report["compression"], "none", "{op}");
+        request["path"] = json!(zip);
+        request["compression"] = json!("zips");
+        let report = call(op, request).unwrap();
+        assert_eq!(report["compression"], "zips", "{op}");
+        let zip_bytes = fs::read(&zip).unwrap();
+        assert_eq!(zip_bytes[attr(&zip_bytes, "compression").0], 2, "{op}");
+        let meta = if op == "mask_deep_ids" {
+            json!([ZIPS_META, "kimoDeepIdMask"])
+        } else if matches!(op, "annotate_deep_visibility" | "join_deep_channels") {
+            json!([ZIPS_META])
+        } else {
+            json!([])
+        };
+        for (src, dst) in [(&none, &a), (&zip, &b)] {
+            call(
+                "extract_deep_channels",
+                json!({"source_path":src,"path":dst,"metadata_keys":meta}),
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            fs::read(&a).unwrap(),
+            fs::read(&b).unwrap(),
+            "{op}, tile={tiled}"
+        );
+    }
+}
+#[test]
+fn every_deep_writer_supports_zips_without_changing_sample_values() {
+    let d = Dir::new();
+    let beauty = fixture("beauty.exr");
+    let matte = fixture("matte.exr");
+    let density = fixture("density.exr");
+    let join = fixture("join_plates.exr");
+    let dst = d.path("ignored.exr");
+    for (op, args) in [
+        (
+            "merge_deep_exr",
+            json!({"source_path":beauty,"other_path":matte}),
+        ),
+        (
+            "merge_deep_stack",
+            json!({"plates":[{"source_path":beauty},{"source_path":matte}]}),
+        ),
+        (
+            "subset_deep_exr",
+            json!({"source_path":beauty,"depth_range":[1.,2.5]}),
+        ),
+        (
+            "subset_deep_exr",
+            json!({"source_path":density,"source_part_index":1,"role":"holdout","source_channels":{"a":"A"},"depth_range":[1.,3.]}),
+        ),
+        (
+            "convert_deep_color",
+            json!({"source_path":fixture("color_deep.exr"),"from_space":"lin_rec709_scene","to_space":"lin_ap1_scene"}),
+        ),
+        (
+            "join_deep_channels",
+            json!({"inputs":[join_part(&join,0),join_part(&join,1)],"anchors":JOIN_ANCHORS,"allow_reorder":true,"metadata_keys":[ZIPS_META]}),
+        ),
+        (
+            "remap_deep_density",
+            json!({"source_path":density,"source_part_index":0,"opacity_channel":"A","color_passes":density_passes(),"density_scale":0.5}),
+        ),
+        ("annotate_deep_visibility", visibility_args(&density, &dst)),
+        (
+            "mask_deep_ids",
+            id_mask_args(
+                &fixture("id_mattes.exr"),
+                &dst,
+                "remove",
+                "uint32",
+                json!(["0xffffffff"]),
+            ),
+        ),
+    ] {
+        compare_zips_transport(op, args, &d);
+    }
+    // Explicit ZIPS is scoped to native deep outputs; no implicit change to
+    // the ordinary flat output profiles or their existing uncompressed data.
+    let path = d.path("flat.exr");
+    fs::write(&path, b"previous").unwrap();
+    assert!(call(
+        "flatten_deep_exr",
+        json!({"source_path":beauty,"compression":"zips","path":path})
+    )
+    .is_err());
+    assert!(call(
+        "flatten_deep_stack",
+        json!({"plates":[{"source_path":beauty}],"compression":"zips","path":path})
+    )
+    .is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"previous");
+}

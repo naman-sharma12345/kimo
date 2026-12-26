@@ -30,6 +30,8 @@ struct Request {
     exposure_stops: f64,
     matrix: Option<managed::Mat>,
     tile_size: Option<[usize; 2]>,
+    #[serde(default)]
+    compression: io::OutputCompression,
 }
 fn space(s: &str) -> Res<usize> {
     SPACES
@@ -282,7 +284,8 @@ fn inner(a: &Value) -> Res<Value> {
     let mut emitted = 0usize;
     crate::render::staged_output::publish_completed(dst, |stage| {
         let mut process = || -> Res<()> {
-            let mut writer = io::Writer::create(stage, &layout, true, r.tile_size, band)?;
+            let mut writer =
+                io::Writer::create(stage, &layout, true, r.tile_size, band, r.compression)?;
             for y in 0..layout.h {
                 crate::guard::check();
                 // The source row is transformed in place and transferred to
@@ -323,7 +326,7 @@ fn inner(a: &Value) -> Res<Value> {
     })?;
     Ok(json!({
         "path":dst,"format":if r.tile_size.is_some(){"deeptile"}else{"deepscanline"},
-        "tile_size":r.tile_size,"source_part_index":reader.part_index,"source_part_name":reader.part_name,
+        "tile_size":r.tile_size,"compression":r.compression.label(),"source_part_index":reader.part_index,"source_part_name":reader.part_name,
         "source_storage":if reader.is_tiled(){"deeptile"}else{"deepscanline"},
         "source_channels":reader.selected_channels,"source_ignored_channels":reader.ignored_channels,
         "source_samples":reader.samples,"output_deep_samples":emitted,

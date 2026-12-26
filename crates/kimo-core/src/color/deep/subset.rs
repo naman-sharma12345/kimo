@@ -26,6 +26,8 @@ struct Request {
     data_window: Option<[i32; 4]>,
     depth_range: Option<[f32; 2]>,
     tile_size: Option<[usize; 2]>,
+    #[serde(default)]
+    compression: io::OutputCompression,
 }
 
 fn slab(s: Sample, [near, far]: [f32; 2]) -> Res<Option<(Sample, bool)>> {
@@ -158,9 +160,9 @@ fn inner(a: &Value) -> Res<Value> {
     crate::render::staged_output::publish_completed(dst, |stage| {
         let mut process = || -> Res<()> {
             let mut writer = if matte {
-                io::Writer::create_matte(stage, &layout, r.tile_size, band)?
+                io::Writer::create_matte(stage, &layout, r.tile_size, band, r.compression)?
             } else {
-                io::Writer::create(stage, &layout, true, r.tile_size, band)?
+                io::Writer::create(stage, &layout, true, r.tile_size, band, r.compression)?
             };
             let input_y0 = i64::from(reader.lay.data[1]);
             let input_h = reader.lay.h;
@@ -237,7 +239,7 @@ fn inner(a: &Value) -> Res<Value> {
     })?;
     Ok(json!({
         "path":dst,"format":if r.tile_size.is_some(){"deeptile"}else{"deepscanline"},
-        "tile_size":r.tile_size,"role":if matte{"holdout"}else{"beauty"},
+        "tile_size":r.tile_size,"compression":r.compression.label(),"role":if matte{"holdout"}else{"beauty"},
         "source_part_index":reader.part_index,"source_part_name":reader.part_name,
         "source_storage":if reader.is_tiled(){"deeptile"}else{"deepscanline"},
         "source_channels":reader.selected_channels,"source_ignored_channels":reader.ignored_channels,

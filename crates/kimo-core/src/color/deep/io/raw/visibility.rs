@@ -24,6 +24,8 @@ struct Request {
     #[serde(default)]
     metadata_keys: Vec<String>,
     tile_size: Option<[usize; 2]>,
+    #[serde(default)]
+    compression: OutputCompression,
 }
 struct Optical {
     alpha: usize,
@@ -492,6 +494,7 @@ fn inner(a: &Value) -> Res<Value> {
                 r.tile_size,
                 stream.band,
                 stream.bytes,
+                r.compression,
             )?;
             (emitted, work) = stream.walk(
                 &mut writer,
@@ -507,7 +510,7 @@ fn inner(a: &Value) -> Res<Value> {
     })?;
     let primary = &stream.primary;
     Ok(
-        json!({"path":dst,"format":if r.tile_size.is_some(){"deeptile"}else{"deepscanline"},"tile_size":r.tile_size,
+        json!({"path":dst,"format":if r.tile_size.is_some(){"deeptile"}else{"deepscanline"},"tile_size":r.tile_size,"compression":r.compression.label(),
         "source_part_index":primary.source.part_index,"source_part_name":primary.source.part_name,"source_samples":primary.source.samples,
         "holdout_samples":stream.holdout_samples(),"output_deep_samples":emitted,
         "visibility_channel":r.visibility_channel,"visible_alpha_channel":r.visible_alpha_channel,"opacity_channel":r.opacity_channel,

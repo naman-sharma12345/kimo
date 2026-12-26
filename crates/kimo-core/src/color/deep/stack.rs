@@ -29,6 +29,8 @@ struct Request {
     holdouts: Vec<Input>,
     path: PathBuf,
     tile_size: Option<[usize; 2]>,
+    #[serde(default)]
+    compression: io::OutputCompression,
 }
 fn check_path(p: &Path) -> Res<()> {
     if p.extension().is_some_and(|v| v.eq_ignore_ascii_case("exr")) {
@@ -54,8 +56,8 @@ fn inner(deep: bool, args: &Value) -> Res<Value> {
     if deep && args.get("holdouts").is_some() {
         return err("deep stack merge cannot retain holdouts as editable deep samples; flatten the stack instead");
     }
-    if !deep && args.get("tile_size").is_some() {
-        return err("tile_size applies to deep stack merge only");
+    if !deep && (args.get("tile_size").is_some() || args.get("compression").is_some()) {
+        return err("tile_size and compression apply to deep stack merge only");
     }
     let inputs: Vec<_> = r
         .plates
@@ -79,7 +81,8 @@ fn inner(deep: bool, args: &Value) -> Res<Value> {
     let dst = r.path.to_str().ok_or("invalid deep stack output path")?;
     crate::render::staged_output::publish_completed(dst, |stage| {
         let mut process = || -> Res<()> {
-            let mut writer = io::Writer::create(stage, &layout, deep, r.tile_size, band)?;
+            let mut writer =
+                io::Writer::create(stage, &layout, deep, r.tile_size, band, r.compression)?;
             let mut row_indices = vec![None; count];
             for y in 0..layout.h {
                 crate::guard::check();
@@ -165,7 +168,7 @@ fn inner(deep: bool, args: &Value) -> Res<Value> {
     })).collect();
     Ok(
         json!({"path":dst,"format":if r.tile_size.is_some(){"deeptile"}else if deep{"deepscanline"}else{"scanlineimage"},
-        "tile_size":r.tile_size,"inputs":report,"beauty_count":beauties,"holdout_count":count-beauties,
+        "tile_size":r.tile_size,"compression":r.compression.label(),"inputs":report,"beauty_count":beauties,"holdout_count":count-beauties,
         "input_samples":total_samples,"input_decoded_bytes":total_bytes,
         "output_deep_samples":if deep{Some(emitted)}else{None},
         "data_window":layout.data,"display_window":layout.display,"alpha":"associated",

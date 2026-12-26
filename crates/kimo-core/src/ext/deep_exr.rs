@@ -2,6 +2,7 @@ use super::kit::*;
 use crate::color::deep::{self, Op};
 pub fn commands() -> Vec<Command> {
     let color_route = || json!({"type":"object","description":"Explicit associated deep color pass channel names; base Z/ZBack always used. When provided, unselected AOVs are ignored.","properties":{"r":{"type":"string"},"g":{"type":"string"},"b":{"type":"string"},"a":{"type":"string"}},"required":["r","g","b","a"],"additionalProperties":false});
+    let compression = || json!({"type":"string","enum":["none","zips"],"description":"Lossless native deep EXR output compression, default none; ZIPS separately compresses counts and samples with raw fallback"});
     let one = || {
         vec![
             (
@@ -21,6 +22,7 @@ pub fn commands() -> Vec<Command> {
     two.push(("other_part_index",json!({"type":"integer","minimum":0,"description":"File-order part index; required for multipart"})));
     two.push(("tile_size",json!({"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1,"maximum":1024},"description":"Optional deep tiled output [width,height]; default scanlines"})));
     two.push(("other_channels", color_route()));
+    two.push(("compression", compression()));
     let mut mask = one();
     mask.push((
         "holdout_path",
@@ -40,6 +42,7 @@ pub fn commands() -> Vec<Command> {
         vec![
             ("plates", plates(2)),
             ("path", s("Single tidy deep output EXR")),
+            ("compression", compression()),
             (
                 "tile_size",
                 json!({"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1,"maximum":1024}}),
@@ -64,6 +67,7 @@ pub fn commands() -> Vec<Command> {
     subset.push(("role",json!({"type":"string","enum":["beauty","holdout"],"description":"Beauty RGBA or pure A/Z/ZBack matte; default beauty"})));
     subset.push(("data_window",json!({"type":"array","description":"Inclusive absolute EXR [xmin,ymin,xmax,ymax], outside source transparent; default exact input window","minItems":4,"maxItems":4,"items":{"type":"integer","minimum":-2147483648i64,"maximum":2147483647i64}})));
     subset.push(("depth_range",json!({"type":"array","description":"Optional half-open physical depth slab [near,far); intersect homogeneous volumes and preserve optical density","minItems":2,"maxItems":2,"items":{"type":"number","minimum":0}})));
+    subset.push(("compression", compression()));
     subset.push(("tile_size",json!({"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1,"maximum":1024}})));
     let mut conversion = one();
     let space = || json!({"type":"string","enum":["lin_rec709_scene","lin_rec2020_scene","lin_p3d65_scene","lin_ap1_scene","lin_ap0_scene"],"description":"Declared scene-linear ASWF Color Interop ID"});
@@ -71,6 +75,7 @@ pub fn commands() -> Vec<Command> {
     conversion.push(("to_space", space()));
     conversion.push(("exposure_stops",json!({"type":"number","minimum":-20,"maximum":20,"description":"Optional scene-linear radiance scaling, default zero stops"})));
     conversion.push(("matrix",json!({"type":"array","description":"Optional creative 3x3 linear RGB matrix in destination primaries, applied after gamut conversion; no offset/curve","minItems":3,"maxItems":3,"items":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":-16,"maximum":16}}})));
+    conversion.push(("compression", compression()));
     conversion.push(("tile_size",json!({"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1,"maximum":1024}})));
     let mut raw = one();
     raw.retain(|(key, _)| *key != "source_channels");
@@ -78,6 +83,7 @@ pub fn commands() -> Vec<Command> {
     raw.push(("data_window",json!({"type":"array","description":"Optional inclusive absolute registered EXR crop/pad [xmin,ymin,xmax,ymax]","minItems":4,"maxItems":4,"items":{"type":"integer","minimum":-2147483648i64,"maximum":2147483647i64}})));
     raw.push(("preserve_color_metadata",json!({"type":"boolean","description":"Retain original part-wide color tags; defaults true for all-channel copy, false for channel subset"})));
     raw.push(("metadata_keys",json!({"type":"array","description":"Explicit custom nonstructural header attributes to copy as opaque original bytes; no semantic verification","maxItems":64,"uniqueItems":true,"items":{"type":"string"}})));
+    raw.push(("compression", compression()));
     raw.push(("tile_size",json!({"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1,"maximum":1024}})));
     let join = obj(
         vec![
@@ -90,6 +96,7 @@ pub fn commands() -> Vec<Command> {
                 json!({"type":"array","description":"Same named native channels in each input, forming an exact unique sample key per pixel","minItems":1,"maxItems":8,"uniqueItems":true,"items":{"type":"string"}}),
             ),
             ("path", s("Destination combined native-channel deep EXR")),
+            ("compression", compression()),
             (
                 "allow_reorder",
                 json!({"type":"boolean","description":"Explicitly permit unique exact keyed reordering of nonprimary sample lists; default false"}),
@@ -113,6 +120,7 @@ pub fn commands() -> Vec<Command> {
             ),
             ("source_part_index", json!({"type":"integer","minimum":0})),
             ("path", s("Output native channel deep EXR")),
+            ("compression", compression()),
             (
                 "opacity_channel",
                 s("Exact selected scalar effective opacity channel"),
@@ -148,6 +156,7 @@ pub fn commands() -> Vec<Command> {
         ("source_path",s("Input deep EXR with explicit opacity and physical base Z/ZBack")),
         ("source_part_index",json!({"type":"integer","minimum":0})),
         ("path",s("Destination native deep EXR, distinct from all inputs")),
+        ("compression",compression()),
         ("opacity_channel",s("Original scalar effective opacity channel shared by associated passes")),
         ("holdout",json!({"type":"object","description":"Optional registered extinction-only deep plate; nonoverlapping data pixels are transparent","properties":{"source_path":{"type":"string"},"part_index":{"type":"integer","minimum":0},"opacity_channel":{"type":"string"}},"required":["source_path","opacity_channel"],"additionalProperties":false})),
         ("visibility_channel",s("New FLOAT utility coefficient for original associated radiance; not an opacity replacement")),
@@ -193,6 +202,7 @@ pub fn commands() -> Vec<Command> {
         ("source_path",s("Original deep EXR with explicitly assigned categorical native IDs, effective opacity and physical base depths")),
         ("source_part_index",json!({"type":"integer","minimum":0})),
         ("path",s("Distinct destination native deep EXR; input is not modified")),
+        ("compression",compression()),
         ("id_channel",s("Exact native object/instance ID channel, not selected opacity/radiance or physical depth")),
         ("id_domain",json!({"type":"string","enum":["uint32","float32_bits"]})),
         ("ids",json!({"type":"array","minItems":1,"maxItems":4096,"uniqueItems":true,"description":"Exact opaque 32-bit ID words, not numerical float labels","items":{"type":"string","pattern":"^0x[0-9a-fA-F]{8}$"}})),

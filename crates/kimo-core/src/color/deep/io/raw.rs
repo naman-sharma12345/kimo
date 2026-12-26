@@ -44,6 +44,8 @@ struct Request {
     #[serde(default)]
     metadata_keys: Vec<String>,
     tile_size: Option<[usize; 2]>,
+    #[serde(default)]
+    compression: OutputCompression,
 }
 struct RawRow {
     ends: Vec<usize>,     // sample offsets, not byte offsets
@@ -294,6 +296,7 @@ struct RawWriter {
     offsets: Vec<u64>,
     layout: Layout,
     storage: Storage,
+    compression: OutputCompression,
     sizes: Vec<usize>,
     stride: usize,
     seen: usize,
@@ -312,6 +315,7 @@ impl RawWriter {
         tile: Option<[usize; 2]>,
         band_limit: usize,
         byte_limit: usize,
+        compression: OutputCompression,
     ) -> Res<Self> {
         let storage = match tile {
             Some([tw, th]) => Storage::tile(layout.w, layout.h, tw, th)?,
@@ -352,7 +356,10 @@ impl RawWriter {
                 ),
             );
         }
-        attrs.insert(b"compression".to_vec(), (b"compression".to_vec(), vec![0]));
+        attrs.insert(
+            b"compression".to_vec(),
+            (b"compression".to_vec(), vec![compression.code()]),
+        );
         attrs.insert(b"lineOrder".to_vec(), (b"lineOrder".to_vec(), vec![0]));
         attrs.insert(
             b"type".to_vec(),
@@ -405,6 +412,7 @@ impl RawWriter {
             offsets: Vec::with_capacity(chunks),
             layout: layout.clone(),
             storage,
+            compression,
             sizes: chans.iter().map(|c| c.size).collect(),
             stride: chans.iter().map(|c| c.size).sum(),
             seen: 0,
@@ -421,17 +429,14 @@ impl RawWriter {
             + self.offsets.capacity() as u64 * 8
             + (1 << 20)
     }
-    fn header(&mut self, pixels: usize, samples: usize) -> Res<()> {
+    fn raw_bytes(&self, samples: usize) -> Res<usize> {
         let raw = samples
             .checked_mul(self.stride)
             .ok_or("raw output chunk byte overflow")?;
         if raw > self.byte_limit {
             return err("raw output chunk exceeds decoded byte limit");
         }
-        for n in [pixels * 4, raw, raw] {
-            self.f.write_all(&(n as u64).to_le_bytes())?;
-        }
-        Ok(())
+        Ok(raw)
     }
     fn row(&mut self, r: RawRow) -> Res<()> {
         if self.seen >= self.layout.h
@@ -449,14 +454,31 @@ impl RawWriter {
                 self.offsets.push(self.f.stream_position()?);
                 self.f
                     .write_all(&(self.layout.data[1] + self.seen as i32).to_le_bytes())?;
-                self.header(self.layout.w, r.n())?;
-                for n in r.ends {
-                    self.f.write_all(&(n as u32).to_le_bytes())?;
-                }
-                for p in r.planes {
-                    crate::guard::check();
-                    self.f.write_all(&p)?;
-                }
+                let raw = self.raw_bytes(r.n())?;
+                let retained = self.retained()
+                    + r.ends.capacity() as u64 * 8
+                    + r.planes.iter().map(|v| v.capacity() as u64).sum::<u64>()
+                    + r.planes.capacity() as u64 * std::mem::size_of::<Vec<u8>>() as u64;
+                zips::write_blocks(
+                    &mut self.f,
+                    self.compression,
+                    self.layout.w * 4,
+                    raw,
+                    retained,
+                    |f| {
+                        for &n in &r.ends {
+                            f.write_all(&(n as u32).to_le_bytes())?;
+                        }
+                        Ok(())
+                    },
+                    |f| {
+                        for p in &r.planes {
+                            crate::guard::check();
+                            f.write_all(p)?;
+                        }
+                        Ok(())
+                    },
+                )?;
                 self.seen += 1;
             }
             Storage::Tile { th, .. } => {
@@ -499,24 +521,40 @@ impl RawWriter {
             for v in [tx as i32, ty as i32, 0, 0] {
                 self.f.write_all(&v.to_le_bytes())?;
             }
-            self.header(tw * th, n)?;
-            for row in &self.band {
-                let (base, _) = row.from_to(x, cw);
-                for at in x..x + cw {
-                    self.f
-                        .write_all(&((row.ends[at] - base) as u32).to_le_bytes())?;
-                }
-            }
-            for _ in self.band.len() * cw..tw * th {
-                self.f.write_all(&0u32.to_le_bytes())?;
-            }
-            for row in &self.band {
-                let (a, b) = row.from_to(x, cw);
-                for (plane, size) in row.planes.iter().zip(&self.sizes) {
-                    crate::guard::check();
-                    self.f.write_all(&plane[a * size..b * size])?;
-                }
-            }
+            let raw = self.raw_bytes(n)?;
+            let pixels = self.compression.count_pixels(tw * th, self.band.len() * cw);
+            let retained = self.retained();
+            let band = &self.band;
+            let sizes = &self.sizes;
+            zips::write_blocks(
+                &mut self.f,
+                self.compression,
+                pixels * 4,
+                raw,
+                retained,
+                |f| {
+                    for row in band {
+                        let (base, _) = row.from_to(x, cw);
+                        for at in x..x + cw {
+                            f.write_all(&((row.ends[at] - base) as u32).to_le_bytes())?;
+                        }
+                    }
+                    for _ in band.len() * cw..pixels {
+                        f.write_all(&0u32.to_le_bytes())?;
+                    }
+                    Ok(())
+                },
+                |f| {
+                    for row in band {
+                        let (a, b) = row.from_to(x, cw);
+                        for (plane, size) in row.planes.iter().zip(sizes) {
+                            crate::guard::check();
+                            f.write_all(&plane[a * size..b * size])?;
+                        }
+                    }
+                    Ok(())
+                },
+            )?;
         }
         self.band.clear();
         self.band_samples = 0;
@@ -658,6 +696,7 @@ fn inner(a: &Value) -> Res<Value> {
                 r.tile_size,
                 band,
                 bytes,
+                r.compression,
             )?;
             let input_y0 = i64::from(reader.source.lay.data[1]);
             let input_h = reader.source.lay.h;
@@ -708,7 +747,7 @@ fn inner(a: &Value) -> Res<Value> {
     })?;
     let channels:Vec<_>=reader.output_channels.iter().map(|c|json!({"name":String::from_utf8_lossy(&c.name),"name_bytes_hex":if std::str::from_utf8(&c.name).is_err(){Some(c.name.iter().map(|b|format!("{b:02x}")).collect::<String>())}else{None},"sample_type":match c.kind{0=>"UINT",1=>"HALF",_=>"FLOAT"},"p_linear":c.p_linear==1})).collect();
     Ok(
-        json!({"path":dst,"format":if r.tile_size.is_some(){"deeptile"}else{"deepscanline"},"tile_size":r.tile_size,
+        json!({"path":dst,"format":if r.tile_size.is_some(){"deeptile"}else{"deepscanline"},"tile_size":r.tile_size,"compression":r.compression.label(),
         "source_part_index":reader.source.part_index,"source_part_name":reader.source.part_name,
         "source_storage":if reader.source.is_tiled(){"deeptile"}else{"deepscanline"},
         "source_data_window":reader.source.lay.data,"data_window":layout.data,"display_window":layout.display,
