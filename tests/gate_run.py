@@ -5,6 +5,7 @@ Builds the release binaries of this commit (unless --no-build), runs every entry
 commit), KIMO_FONTS, PYTHONPATH=examples. A proof prints 'SKIP: <reason>' and exits 77 to be reported as skipped; a proof that needs the oracle binary
 (KIMO_ORACLE, default /tmp/kimo-oracle) is reported skipped(oracle unavailable) when it is absent. Fails if a proof leaves a stray file in the repo."""
 import os, re, subprocess, sys, tempfile, time
+from gate_owned_process import run_owned
 root = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 os.chdir(root)
 tier = sys.argv[1] if len(sys.argv) > 1 else "fast"; nobuild = "--no-build" in sys.argv; pyonly = "--py-only" in sys.argv   # --py-only: skip every cargo step (proofs against the existing release binary)
@@ -86,11 +87,10 @@ for kind, name, _ in ent:
             rows.append((f"py {name}", f"skipped(oracle unavailable: {env['KIMO_ORACLE']} missing)", 0, "")); continue
         if name == "decode_admission_stdio.py" and sys.platform != "linux":
             rows.append((f"py {name}", "skipped(Linux decoder process/concurrency instrumentation)", 0, "")); continue
-        subprocess.run(["pkill", "kimo-mcp"], capture_output=True)
         with tempfile.TemporaryDirectory(prefix="kimo-gate-proof-") as scratch:
-            rc, out, sec = sh(
+            rc, out, sec = run_owned(
                 [sys.executable, path] + proof_args(name, scratch),
-                timeout=int(os.environ.get("PROOF_TIMEOUT", "300")),
+                timeout=int(os.environ.get("PROOF_TIMEOUT", "300")), env=env,
             )
         last = out.strip().splitlines()[-1] if out.strip() else ""
         st = "pass" if rc == 0 else (f"skipped({last.split('SKIP:', 1)[1].strip()})" if rc == 77 and "SKIP:" in last else "fail")
