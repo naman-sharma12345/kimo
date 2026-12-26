@@ -14,6 +14,8 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
+mod motion;
+
 pub(crate) const KIND: &str = "flat_exr_aux";
 pub(crate) const CRYPTO_EFFECT: &str = "cryptomatte_select";
 const CACHE_CAP: usize = 128 * 1024 * 1024;
@@ -46,17 +48,21 @@ struct Spec {
     beauty_white_bits: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     crypto_layer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    motion: Option<motion::MotionSpec>,
 }
 impl Spec {
     fn check(&self) -> Result<(), String> {
         if self.part_index > 255
             || (self.crypto_layer.is_none()
+                && self.motion.is_none()
                 && (self.depth_convention != "camera_axis_positive"
                     || self.depth_units.trim().is_empty()
                     || self.depth_units.len() > 64))
             || self.beauty_gamut > 7
             || !(1. ..=10000.).contains(&f64::from_bits(self.beauty_white_bits))
             || self.normals.is_some() != self.normal_axes.is_some()
+            || (self.crypto_layer.is_some() && self.motion.is_some())
         {
             return Err("flat EXR auxiliary binding requires explicit camera_axis_positive depth units, part_index 0..255, and a normal convention iff XYZ are present".into());
         }
@@ -73,6 +79,16 @@ impl Spec {
             {
                 return Err("Cryptomatte attachment needs an exact single layer prefix and no depth/normal route".into());
             }
+        } else if let Some(m) = &self.motion {
+            if !self.depth.is_empty()
+                || !self.depth_convention.is_empty()
+                || !self.depth_units.is_empty()
+                || self.normals.is_some()
+                || self.normal_axes.is_some()
+            {
+                return Err("external motion attachment is one exact motion/coverage route, not a depth/normal interpretation".into());
+            }
+            m.check(&self.coverage)?;
         } else {
             let mut seen = BTreeSet::new();
             for ch in [&self.depth, &self.coverage]
@@ -260,6 +276,9 @@ struct Key {
 impl Key {
     fn new(p: &Project, c: &Clip, s: Spec, aux: &str) -> Result<Self, String> {
         check_input_binding(p, c, &s)?;
+        if let Some(m) = &s.motion {
+            m.required_offset(p.fps)?;
+        }
         let (beauty, beauty_stamp) = canonical_file(&source_path(p, c)?)?;
         let (aux, aux_stamp) = canonical_file(Path::new(&p.resolve(aux)))?;
         Ok(Self {
@@ -389,6 +408,23 @@ fn load_pair(k: Key) -> Result<Arc<Pair>, String> {
         let pair = Arc::new(Pair {
             planes: Arc::new(a),
             crypto: Some(crypto),
+        });
+        if bytes
+            <= CACHE_CAP.min(
+                (crate::resource_limits::current().memory_bytes / 8).min(usize::MAX as u64)
+                    as usize,
+            )
+        {
+            *cache().lock().unwrap_or_else(|e| e.into_inner()) = Some((k, pair.clone()));
+        }
+        return Ok(pair);
+    }
+    if let Some(m) = &k.spec.motion {
+        let (planes, bytes) = m.planes(&k, &beauty, &beauty_reg)?;
+        k.unchanged()?;
+        let pair = Arc::new(Pair {
+            planes: Arc::new(planes),
+            crypto: None,
         });
         if bytes
             <= CACHE_CAP.min(
@@ -575,7 +611,10 @@ pub(crate) fn checkout(
     if s.crypto_layer.is_some() {
         return Err("Cryptomatte attachment supplies only named object/material selection; use cryptomatte_select".into());
     }
-    match effect{
+    if let Some(m) = &s.motion {
+        m.validate_runtime(effect, params, p.fps)?;
+    } else {
+        match effect{
         "ec.3d.depthmatte"=>{},
         "ec.3d.channelextract" if matches!(params.e("channel"),0|4)=>{},
         "ec.3d.channelextract" if params.e("channel")==3&&s.normals.is_some()=>{},
@@ -586,15 +625,22 @@ pub(crate) fn checkout(
         }
         _=>return Err("flat EXR attachment supplies explicit Z/coverage and optionally unit camera normals for matte/extract only; unsupported pass/effect".into())
     }
+    }
     if (f.w, f.h) != (p.width as usize, p.height as usize) {
         return Err("registered EXR checkout requires exact pre-transform full canvas".into());
     }
+    let external_motion = s.motion.is_some();
     let k = Key::new(p, c, s, aux)?;
     let pair = load_pair(k)?;
     if pair.planes.scale != scale {
         return Err("registered EXR plane scale no longer matches layer sampling".into());
     }
-    alpha_match(f, pair.planes.coverage().ok_or("external coverage absent")?)?;
+    let coverage = pair.planes.coverage().ok_or("external coverage absent")?;
+    if external_motion {
+        motion::validate_alpha(f, coverage)?;
+    } else {
+        alpha_match(f, coverage)?;
+    }
     Ok(Some(crate::scene3d::aux::Pass {
         data: pair.planes.clone(),
         ss: 1,
@@ -761,6 +807,9 @@ pub(crate) fn validate_project(p: &Project) -> Result<(), String> {
                         );
                     }
                     let (s, _) = spec(&e.params, &e.strings)?;
+                    if let Some(m) = &s.motion {
+                        m.required_offset(p.fps)?;
+                    }
                     if historical {
                         // Frozen revision may be offline or have been authored
                         // under a different current working pipeline. Verify
@@ -817,6 +866,10 @@ pub(crate) fn validate_project(p: &Project) -> Result<(), String> {
                         )
                     }) {
                         return Err("external EXR auxiliary pass must be consumed before geometry/temporal or alpha-changing effects".into());
+                    }
+                    if let Some(m) = &s.motion {
+                        m.validate_consumer(p, c, e, historical)?;
+                        continue;
                     }
                     if e.kind == CRYPTO_EFFECT {
                         if s.crypto_layer.is_none() {
@@ -951,6 +1004,52 @@ pub(crate) fn project_has_crypto(p: &Project) -> bool {
         || p.hooks.values().flatten().any(|h| declared(&h.args))
 }
 
+/// External motion is a new persisted profile under the existing marker;
+/// native Scene3D motion effects retain their previously supported schema7.
+pub(crate) fn project_has_motion(p: &Project) -> bool {
+    fn tracks(t: &[Track]) -> bool {
+        t.iter().flat_map(|t| &t.clips).any(|c| {
+            c.effects.iter().any(|e| {
+                e.kind == KIND
+                    && e.strings
+                        .get("profile")
+                        .and_then(|v| serde_json::from_str::<Spec>(v).ok())
+                        .is_some_and(|s| s.motion.is_some())
+            }) || matches!(&c.source,Source::Precomp{tracks:n,..} if tracks(n))
+        })
+    }
+    fn declared(v: &Value) -> bool {
+        match v {
+            Value::String(s) => {
+                s == "attach_flat_exr_motion"
+                    || (s.contains("\"motion\"")
+                        && serde_json::from_str::<Spec>(s)
+                            .ok()
+                            .is_some_and(|s| s.motion.is_some()))
+            }
+            Value::Array(a) => a.iter().any(declared),
+            Value::Object(m) => m.values().any(declared),
+            _ => false,
+        }
+    }
+    tracks(&p.tracks)
+        || p.editorial.sequences.values().any(|s| tracks(&s.tracks))
+        || p.editorial
+            .sequence_versions
+            .values()
+            .flat_map(|v| v.values())
+            .flat_map(|v| v.sources.values())
+            .any(|s| tracks(&s.tracks))
+        || p.templates.iter().any(|t| {
+            t.ops.iter().any(declared)
+                || t.params
+                    .iter()
+                    .filter_map(|p| p.default.as_ref())
+                    .any(declared)
+        })
+        || p.hooks.values().flatten().any(|h| declared(&h.args))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
@@ -985,6 +1084,7 @@ fn attach(ss: &mut Session, a: &Value) -> Result<Value, String> {
         beauty_gamut: input_gamut(&ss.project, c)?,
         beauty_white_bits: ss.project.color_pipeline.reference_white.to_bits(),
         crypto_layer: None,
+        motion: None,
     };
     s.check()?;
     crate::commands::dispatch_nested(
@@ -1039,6 +1139,7 @@ fn attach_crypto(ss: &mut Session, a: &Value) -> Result<Value, String> {
         beauty_gamut: input_gamut(&ss.project, c)?,
         beauty_white_bits: ss.project.color_pipeline.reference_white.to_bits(),
         crypto_layer: Some(r.layer),
+        motion: None,
     };
     s.check()?;
     let profile = serde_json::to_string(&s).map_err(|e| e.to_string())?;
@@ -1061,5 +1162,5 @@ pub fn commands() -> Vec<Command> {
             ("beauty_alpha",json!({"type":"string","enum":["straight","associated"]})),("depth_convention",json!({"type":"string","enum":["camera_axis_positive"]})),("depth_units",s("caller-declared scene depth units"))],&["clip_id","path","depth_channel","coverage_channel","beauty_alpha","depth_convention","depth_units"]),
         mutates:true,run:attach},
         Command{name:"attach_flat_exr_cryptomatte",description:"Register a still EXR picture with a standard named Cryptomatte layer and inline hash manifest. Full FLOAT lossless rank pairs, embedded MurmurHash3_32/uint32_to_float32 manifest, contiguous 00..07, exact matched display window and camera metadata; no sidecars, missing IDs, hash collisions, lossy compression, deep or animated plates. Beauty must be managed linear RGBA; declared straight/associated, exact SHA-256 pins. Rank coverage must not exceed actual beauty alpha. Returns exact manifest_names. Use cryptomatte_select with strings.selection JSON name array and mode matte (opaque absolute coverage) or cutout (replace alpha; mixed RGB is not unmixed). Attach before all source effects; schema11.",
-        schema:obj(vec![("clip_id",s("full-float RGBA EXR clip")),("path",s("registered raw Cryptomatte EXR, may be same single-part beauty file")),("part_index",n("exact flat part, default0")),("layer",s("exact case-sensitive Cryptomatte layer prefix")),("beauty_alpha",json!({"type":"string","enum":["straight","associated"]}))],&["clip_id","path","layer","beauty_alpha"]),mutates:true,run:attach_crypto}]
+        schema:obj(vec![("clip_id",s("full-float RGBA EXR clip")),("path",s("registered raw Cryptomatte EXR, may be same single-part beauty file")),("part_index",n("exact flat part, default0")),("layer",s("exact case-sensitive Cryptomatte layer prefix")),("beauty_alpha",json!({"type":"string","enum":["straight","associated"]}))],&["clip_id","path","layer","beauty_alpha"]),mutates:true,run:attach_crypto},motion::command()]
 }

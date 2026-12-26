@@ -133,6 +133,7 @@ fn unregistered_path_fields_fail() {
     let registered: &[(&str, &str, &str)] = &[
         ("ext/scene_usda/mod.rs", "path", "caller scene USDA output in transient Args; embedded scene/geometry not a project path"),
         ("ext/surround_master/stem_import.rs", "file", "transient bounded TAR manifest member name, mapped to verified internal archive entry; never a persisted project path"),
+        ("ext/flat_exr_aux/motion.rs", "path", "transient raw motion AOV attachment request; persisted project companion is existing Effect.strings.aux_path, original beauty Asset.path"),
         ("ext/flat_exr_aux.rs", "path", "transient raw AOV attachment request; persisted external path is registered Effect.strings.aux_path and beauty Asset.path"),
         ("ext/st_map.rs", "path", "transient raw map request/routing/cache identity; persisted map uses registered Effect.strings.aux_path and host Project::resolve"),
         ("color/exr_channels.rs", "source_path", "per-call EXR extraction input; request struct is never persisted in Project"),

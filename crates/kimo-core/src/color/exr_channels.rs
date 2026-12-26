@@ -100,6 +100,7 @@ enum Profile {
     StMap((usize, usize)),
     AuxDepth((usize, usize)),
     AuxNormal((usize, usize)),
+    AuxMotion((usize, usize)),
     AuxBeauty((usize, usize), bool),
     Crypto((usize, usize)),
 }
@@ -107,7 +108,7 @@ impl Profile {
     fn dims(self) -> Option<(usize, usize)> {
         match self {
             Self::Extraction => None,
-            Self::StMap(d) | Self::AuxDepth(d) | Self::AuxNormal(d) | Self::AuxBeauty(d, _) | Self::Crypto(d) => Some(d),
+            Self::StMap(d) | Self::AuxDepth(d) | Self::AuxNormal(d) | Self::AuxMotion(d) | Self::AuxBeauty(d, _) | Self::Crypto(d) => Some(d),
         }
     }
     fn depth_inf(self, mask: u8, v: f32) -> bool {
@@ -180,7 +181,7 @@ fn load_registered(r: &Request, src: &Path, profile: Profile) -> Result<Loaded, 
     let display = part.shared_attributes.display_window;
     match profile {
         Profile::StMap(_) => validate_st_header(part, &r.channels)?,
-        Profile::AuxDepth(_) | Profile::AuxNormal(_) => {
+        Profile::AuxDepth(_) | Profile::AuxNormal(_) | Profile::AuxMotion(_) => {
             validate_aux_header(part, &r.channels, false, false)?
         }
         Profile::Crypto(_) => validate_aux_header(part, &r.channels, false, true)?,
@@ -705,6 +706,19 @@ pub(crate) fn registered_beauty(
         },
         reg,
     ))
+}
+
+/// Explicit raw motion XY, binary validity and absolute coverage, with
+/// exact pixel/display registration. No transfer, normalization or color
+/// conversion occurs during this native EXR decoding stage.
+pub(crate) fn registered_motion(src:&Path,part:usize,xy:[&str;2],validity:&str,coverage:&str,dims:(usize,usize))
+    -> Result<(Vec<[f32;4]>,Registration),String>{
+    let r=Request{source_path:String::new(),path:String::new(),part_index:part,
+        channels:Channels{r:xy[0].into(),g:xy[1].into(),b:validity.into(),a:Some(coverage.into())},
+        domain:Domain::Data,alpha_mode:Some(Alpha::Straight)};
+    let x=load_registered(&r,src,Profile::AuxMotion(dims))?;
+    let reg=registration(&x.part);
+    Ok((x.pixels,reg))
 }
 
 pub(crate) fn registered_aux(
