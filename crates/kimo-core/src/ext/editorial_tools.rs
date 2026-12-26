@@ -758,7 +758,7 @@ fn sync_clips_inner(ss: &mut Session, a: &Value) -> Result<Value, String> {
     }).collect();
     if !dry{for (id,start) in names.iter().zip(starts){ss.project.find_clip_mut(id).unwrap().start=start;}}
     Ok(json!({"clip_ids":names,"offsets_seconds":offsets,"correlations":scores,"origin_shift":-min,"method":by,
-        "audio_resolution_seconds":1./sr,"audio_sample_rate":crate::audio::SR,"dry_run":dry,"positions":positions,
+        "audio_resolution_seconds":1./sr,"audio_sample_rate":crate::audio::SR,"dry_run":dry,"no_history":dry,"positions":positions,
         "evidence":evidence,"timecode_mode":"explicit source in-point or embedded source-start SMPTE; per-source rates; no midnight wrap",
         "clock_model":"constant offset; does not correct drift or infer acoustic propagation delay"}))
 }

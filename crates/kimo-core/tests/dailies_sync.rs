@@ -100,7 +100,14 @@ fn measured_samples_multiple_recorders_and_fixed_audio_survive_frame_cuts() {
     ];
     let before = serde_json::to_vec(&s.project).unwrap();
     let params = json!({"clip_ids":ids,"by":"audio","window":2.,"max_offset":0.1,"min_correlation":0.70,"channels":[0,0,0],"dry_run":true});
+    let undo = s.undo.len();
+    let redo = s.redo.len();
     let plan = call(&mut s, "sync_clips", params.clone());
+    assert_eq!(
+        (s.undo.len(), s.redo.len()),
+        (undo, redo),
+        "dry run must not touch edit history"
+    );
     assert_eq!(
         before,
         serde_json::to_vec(&s.project).unwrap(),
