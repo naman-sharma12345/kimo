@@ -139,9 +139,9 @@ impl Spec {
             if [p.x, p.y, p.ix, p.iy, p.ox, p.oy]
                 .iter()
                 .any(|v| !v.is_finite())
-                || [p.p(), p.incoming(), p.outgoing()]
-                    .iter()
-                    .any(|p| !geometry::inside(&s.reference_quad, *p))
+                || [p.p(), p.incoming(), p.outgoing()].iter().any(|p| {
+                    p.iter().any(|v| !v.is_finite()) || !geometry::inside(&s.reference_quad, *p)
+                })
             {
                 return Err("projective roto every anchor and tangent control must be finite and inside the registered reference quad".into());
             }
@@ -376,6 +376,12 @@ fn check_bound_target(p: &Project, c: &Clip, e: &Effect, n: &Value) -> Result<()
         "projective roto tracked source-clock drift: remove/rebuild or re-track before source slip, replacement, fit, retime or out-of-span extension".to_string()
     };
     if !b.valid()
+        || [c.in_point, c.duration, c.start, c.speed, p.fps, end]
+            .iter()
+            .any(|v| !v.is_finite())
+        || c.in_point < 0.
+        || c.duration <= 0.
+        || end <= 0.
         || !matches!(&c.source,Source::Media{asset} if asset==&b.asset_id)
         || p.fps != b.fps
         || p.frame_blend_conform != b.frame_blend

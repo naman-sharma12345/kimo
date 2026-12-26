@@ -141,6 +141,10 @@ fn run_mode(ss:&mut Session,a:&Value,matte:bool)->Result<Value,String>{
     }else{
         keys(a,&["fit_id","target_clip_id","dry_run","expect_revision","replace_existing","allow_carried","min_heldout","max_heldout_p95_px","include_rows"])?;
     }
+    // Validate the declared output enum and geometric precision before any
+    // fit lookup or source file hashing, including on malformed requests.
+    let matte_output=if matte{Some(choice(a,"output","matte",&["matte","cutout"])?)}else{None};
+    let matte_tolerance=if matte{Some(finite_num(a,"tolerance_px",0.001,0.0001,0.05)?)}else{None};
     let fid=required_id(a,"fit_id")?;let target_id=required_id(a,"target_clip_id")?;
     let dry=boolean(a,"dry_run",true)?;let replace=boolean(a,"replace_existing",false)?;
     let allow_carried=boolean(a,"allow_carried",false)?;let include_rows=boolean(a,"include_rows",false)?;
@@ -222,8 +226,8 @@ fn run_mode(ss:&mut Session,a:&Value,matte:bool)->Result<Value,String>{
         });
         if ready{
             let points=a.get("points").filter(|v|v.is_array()).ok_or("projective roto points must be an array")?;
-            let output=choice(a,"output","matte",&["matte","cutout"])?;
-            let tolerance=finite_num(a,"tolerance_px",0.001,0.0001,0.05)?;
+            let output=matte_output.ok_or("missing validated projective roto output")?;
+            let tolerance=matte_tolerance.ok_or("missing validated projective roto tolerance")?;
             let norm=|q:[P;4]|q.map(|(x,y)|[x/p.width as f64,y/p.height as f64]);
             let keyframes=quads.iter().enumerate().map(|(i,q)|q.map(|q|json!({"t":i as f64/fps,"quad":norm(q)}))).collect::<Option<Vec<_>>>().ok_or("incomplete projective roto plan")?;
             let mut graph=json!({"nodes":[{"id":"tracked-roto","type":"projective_roto_matte",

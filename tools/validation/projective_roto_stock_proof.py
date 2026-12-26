@@ -83,11 +83,11 @@ def visual(out,rows):
         if gray:a=np.repeat(a[:,:,None],3,axis=-1)
         else:a=np.where(a<=.0031308,12.92*a,1.055*a**(1/2.4)-.055)
         return Image.fromarray(np.uint8(np.round(a*255)))
-    im=Image.new("RGB",(1008,480),(16,21,31));d=ImageDraw.Draw(im)
+    im=Image.new("RGB",(1008,500),(16,21,31));d=ImageDraw.Draw(im)
     title=ImageFont.load_default(size=22);label=ImageFont.load_default(size=17)
     d.text((16,10),"KIMO / Measured planar-vector roto and selective grading",font=title,fill=(232,242,252))
     for i,(frame,source,matte,grade) in enumerate(rows):
-        y=76+196*i
+        y=76+205*i
         for j,(text,data,gray) in enumerate([("Actual source",source,False),("Tracked vector matte",matte,True),("Matte-driven island grade",grade,False)]):
             x=16+j*332
             if i==0:d.text((x,48),text,font=label,fill=(193,214,232))
@@ -145,8 +145,8 @@ def run(binary,prepared,out):
               "outside_mask_unchanged_pixels":int((actual==0).sum())}
         rows.append((frame,src,actual,grade))
     visual(out,rows)
-    report["files_sha256"]={n.name:sha(n) for n in out.iterdir()}
     (out/"fit-and-plan.json").write_text(json.dumps({"track":track,"fit":fit,"H":f,"plan":plan},indent=2)+"\n")
+    report["files_sha256"]={n.name:sha(n) for n in out.iterdir()}
     (out/"proof.json").write_text(json.dumps(report,indent=2)+"\n")
     print(json.dumps(report,indent=2))
 if __name__=="__main__":
