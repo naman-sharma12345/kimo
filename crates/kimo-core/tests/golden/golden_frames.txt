@@ -19,9 +19,9 @@ particles@0.9 f32=761f93fbb19ded2b rgba8=1dbc18a384ac84b2
 scene3d@0.1 f32=22480d58c8fb8632 rgba8=e393a6b57485191d
 scene3d@0.5 f32=22480d58c8fb8632 rgba8=e393a6b57485191d
 scene3d@0.9 f32=22480d58c8fb8632 rgba8=e393a6b57485191d
-precomp@0.1 f32=e158d58d0fd7c8dd rgba8=3818e1a53edbe805
-precomp@0.5 f32=e158d58d0fd7c8dd rgba8=3818e1a53edbe805
-precomp@0.9 f32=e158d58d0fd7c8dd rgba8=3818e1a53edbe805
+precomp@0.1 f32=fd7d38b761853a8d rgba8=b16c3601e21a8ab5
+precomp@0.5 f32=fd7d38b761853a8d rgba8=b16c3601e21a8ab5
+precomp@0.9 f32=fd7d38b761853a8d rgba8=b16c3601e21a8ab5
 shards@0.1 f32=6d363527a751feca rgba8=4dd2b662191854ab
 shards@0.5 f32=065e2b66e2e42d2e rgba8=e9dbcbc48dc39cb7
 shards@0.9 f32=6f3e038e9e407c54 rgba8=ef67f62261ce39b3

@@ -86,3 +86,37 @@ fn compare(file: &str, got: &[String], update: bool, fails: &mut Vec<String>) {
     }
     eprintln!("golden cache equality: {n} frames cold/warm/refilled bit-identical");
 }
+
+/// Grouping the two antialiased shapes must not darken their edges. Use the
+/// identical authored scene with just its final group edit undone as the oracle.
+/// Also prove that a persisted old-style group still produces its old bytes.
+#[test]
+fn precomp_matches_ungrouped_golden_scene_and_preserves_legacy_file_appearance() {
+    let (_, fixture) = scenes().into_iter().find(|(name, _)| *name == "precomp").unwrap();
+    let mut ss = build(fixture);
+    let grouped = ss.project.clone();
+    call(&mut ss, "undo", json!({}));
+    let flat = ss.project;
+    let mut legacy = grouped.clone();
+    let origins = std::mem::take(&mut legacy.editorial.group_origins);
+    assert_eq!(origins.len(), 2);
+    let group = legacy.tracks.iter_mut().flat_map(|t| &mut t.clips)
+        .find(|c| matches!(c.source, kimo_core::model::Source::Precomp { .. })).unwrap();
+    if let kimo_core::model::Source::Precomp { tracks, .. } = &mut std::sync::Arc::make_mut(group).source {
+        for track in tracks {
+            let original = &origins[&track.id];
+            assert!(original.before.is_empty());
+            track.id.clone_from(&original.track_id);
+        }
+    }
+    // These are the only serialized differences from the historical scene.
+    assert_eq!(fnv(serde_json::to_string(&legacy).unwrap().as_bytes()), 0xaeec76692b253b57);
+    for t in TIMES {
+        let frame = |p| render::render_frame(p, t, &render::Cache::new()).unwrap();
+        let a = frame(&grouped);
+        let b = frame(&flat);
+        assert!(a.d == b.d, "grouped floating point pixels differ from flat at {t}");
+        assert!(render::to_rgba8(&a) == render::to_rgba8(&b));
+        assert_eq!(fnv(&render::to_rgba8(&frame(&legacy))), 0x3818e1a53edbe805);
+    }
+}
