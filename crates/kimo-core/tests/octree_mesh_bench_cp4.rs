@@ -9,6 +9,7 @@ use std::time::Instant;
 #[path="support/peak_rss.rs"] mod peak_rss;
 use kimo_core::threed::{sdf_graph::{Field,Graph},octree::{self,OctreeConfig},contour_wrapped,scene,vertex_stream::Stream,texture_material::Surface,lighting_stage::Light};
 use kimo_core::camera_projection::Camera;
+#[path="support/sdf_frame_dump.rs"] mod evidence;
 
 fn cfg(min_d:u32,max_d:u32)->OctreeConfig{OctreeConfig{bounds:[[-2.2;3],[2.2;3]],min_depth:min_d,max_depth:max_d,error_tolerance:0.02,normal_angle_degrees:20.,normal_epsilon:0.001}}
 fn sphere()->Graph{Graph{nodes:vec![Field::Sphere{center:[0.;3],radius:1.}],output:0}}
@@ -106,24 +107,18 @@ fn folds(s:&Stream)->(usize,usize){
 }
 
 #[test]fn cp4_density_contact_sheet(){
- let dump_env=std::env::var("KIMO_SDF_FRAMES").is_ok();
- if dump_env{std::fs::create_dir_all("/tmp/pm3-frames/cp4").unwrap();}
+ let dump_env=evidence::enabled();
  // red(small/dense) -> blue(large/flat) ramp, 6 sextile bins per scene (per-scene quantiles:
  // colors compare density WITHIN a scene, not across scenes - captioned on the sheet)
  let ramp=[[0.85,0.2,0.2],[0.9,0.5,0.15],[0.85,0.75,0.2],[0.2,0.75,0.45],[0.15,0.65,0.8],[0.18,0.35,0.85]];
  let scenes:[(&str,Graph,OctreeConfig);4]=[("sphere",sphere(),cfg(2,6)),("torus",torus(),cfg(2,7)),("box-d8",boxg(),OctreeConfig{bounds:[[-1.6;3],[1.6;3]],..cfg(2,8)}),("crease-d8",union_scene(),cfg(2,8))];
- let dump=|frame:&kimo_core::effects::Frame,path:&str|{
-  let rgba=kimo_core::render::to_rgba8_tpdf(frame);
-  let mut ch=std::process::Command::new("ffmpeg").args(["-v","error","-y","-f","rawvideo","-pix_fmt","rgba","-s","640x360","-i","-","-frames:v","1",path]).stdin(std::process::Stdio::piped()).spawn().unwrap();
-  std::io::Write::write_all(&mut ch.stdin.take().unwrap(),&rgba).unwrap();assert!(ch.wait().unwrap().success());
-  println!("CP4-FRAME dumped {path}");};
  for(name,g,c)in &scenes{
   let m=octree::extract_mesh(g,c).unwrap();
   assert_eq!((m.boundary_edges,m.nonmanifold_edges),(0,0),"{name} closed manifold");
   if dump_env{ // lit companion (same camera/lights, base material, existing scene path)
    let sc=scene::Scene{sources:vec![scene::Source::Stream{stream:m.stream.clone()}],nodes:vec![scene::Node{source:0,world:ident(),material:0}],materials:vec![surf([0.74,0.68,0.6])],lights:vec![dir_light(),point_light()],camera:camera()};
    let c2=scene::compile(&sc,&mut scene::Cache::new()).unwrap();
-   let out=scene::render_cpu(&c2,640,360).unwrap();dump(&out.frame,&format!("/tmp/pm3-frames/cp4/{name}_lit.png"));}
+   let out=scene::render_cpu(&c2,640,360).unwrap();evidence::dump(&out.frame,&format!("cp4/{name}_lit.png"));}
   let mut order:Vec<usize>=(0..m.stream.indices.len()).collect();
   let areas=face_areas(&m.stream);
   order.sort_by(|a,b|areas[*a].partial_cmp(&areas[*b]).unwrap());
@@ -140,16 +135,16 @@ fn folds(s:&Stream)->(usize,usize){
   let c2=scene::compile(&sc,&mut scene::Cache::new()).unwrap();
   let out=scene::render_cpu(&c2,320,180).unwrap();
   assert!(out.covered>1500,"{name} density covered {}",out.covered);
-  if dump_env{let out=scene::render_cpu(&c2,640,360).unwrap();dump(&out.frame,&format!("/tmp/pm3-frames/cp4/{name}_density.png"));}
+  if dump_env{let out=scene::render_cpu(&c2,640,360).unwrap();evidence::dump(&out.frame,&format!("cp4/{name}_density.png"));}
  // grazing-angle pair for the crease (lit + density) at the low camera
  if *name=="crease-d8"{
   let grz=Camera{eye:[4.5,0.4,-6.4],pan:324.79,tilt:2.9,roll:0.,sensor_height:24.,focal_length:50.,near:0.05};
   let sc=scene::Scene{sources:sources,nodes,materials,lights:vec![dir_light(),point_light()],camera:grz};
   let c2=scene::compile(&sc,&mut scene::Cache::new()).unwrap();
   let out=scene::render_cpu(&c2,320,180).unwrap();assert!(out.covered>500,"grazing density covered {}",out.covered);
-  if dump_env{let out=scene::render_cpu(&c2,640,360).unwrap();dump(&out.frame,"/tmp/pm3-frames/cp4/crease_grazing_density.png");
+  if dump_env{let out=scene::render_cpu(&c2,640,360).unwrap();evidence::dump(&out.frame,"cp4/crease_grazing_density.png");
    let sc=scene::Scene{sources:vec![scene::Source::Stream{stream:m.stream.clone()}],nodes:vec![scene::Node{source:0,world:ident(),material:0}],materials:vec![surf([0.74,0.68,0.6])],lights:vec![dir_light(),point_light()],camera:grz};
-   let c2=scene::compile(&sc,&mut scene::Cache::new()).unwrap();let out=scene::render_cpu(&c2,640,360).unwrap();dump(&out.frame,"/tmp/pm3-frames/cp4/crease_grazing_lit.png");}}}
+   let c2=scene::compile(&sc,&mut scene::Cache::new()).unwrap();let out=scene::render_cpu(&c2,640,360).unwrap();evidence::dump(&out.frame,"cp4/crease_grazing_lit.png");}}}
 }
 
 #[test]fn cp4_leaf_counts_planar_vs_curved(){
@@ -222,7 +217,7 @@ fn folds(s:&Stream)->(usize,usize){
  // face-weighted normals must not tear across LOD transitions: sweep the directional light
  // 6x60deg around the crease scene; coverage must stay stable and every frame renders full.
  let m=octree::extract_mesh(&union_scene(),&cfg(2,8)).unwrap();
- let dump_env=std::env::var("KIMO_SDF_FRAMES").is_ok();
+ let dump_env=evidence::enabled();
  let mut covs=Vec::new();
  for i in 0..6{
   let a=(i as f64)*std::f64::consts::PI/3.;
@@ -232,9 +227,8 @@ fn folds(s:&Stream)->(usize,usize){
   let out=scene::render_cpu(&c2,320,180).unwrap();
   assert!(out.covered>1500,"sweep {i} covered {}",out.covered);
   covs.push(out.covered);
-  if dump_env{let out=scene::render_cpu(&c2,640,360).unwrap();let rgba=kimo_core::render::to_rgba8_tpdf(&out.frame);
-   let mut ch=std::process::Command::new("ffmpeg").args(["-v","error","-y","-f","rawvideo","-pix_fmt","rgba","-s","640x360","-i","-","-frames:v","1",&format!("/tmp/pm3-frames/cp4/sweep_{i}.png")]).stdin(std::process::Stdio::piped()).spawn().unwrap();
-   std::io::Write::write_all(&mut ch.stdin.take().unwrap(),&rgba).unwrap();assert!(ch.wait().unwrap().success());}}
+  if dump_env{let out=scene::render_cpu(&c2,640,360).unwrap();evidence::dump(&out.frame,&format!("cp4/sweep_{i}.png"));}}
+
  let(mx,mn)=(covs.iter().max().unwrap(),covs.iter().min().unwrap());
  println!("CP4-SWEEP covered min={mn} max={mx} spread={:.3}",*mx as f64/ *mn as f64);
  assert!((*mx as f64)/(*mn as f64)<1.05,"coverage stable across sweep: {mn}..{mx}");

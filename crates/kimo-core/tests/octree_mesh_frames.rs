@@ -6,6 +6,7 @@
 #![cfg(feature="surface-contour")]
 use kimo_core::threed::{sdf_graph::{Field,Graph},octree::{self,OctreeConfig},lit_raster,pbr::Material,lighting_stage::Light};
 use kimo_core::camera_projection::Camera;
+#[path="support/sdf_frame_dump.rs"] mod evidence;
 
 fn fnv(bytes:&[u8])->u64{let mut h=0xcbf29ce484222325u64;for b in bytes{h^=*b as u64;h=h.wrapping_mul(0x100000001b3);}h}
 
@@ -39,14 +40,9 @@ fn hash_of(f:&kimo_core::effects::Frame)->u64{let mut raw=Vec::with_capacity(f.d
   let out=lit_raster::render(&m.stream,&camera(),320,180,&material,&lights).unwrap();
   println!("ADCM-FRAME {name} 320x180 covered={} tris={} euler={}",out.covered,m.stream.indices.len(),m.euler_characteristic);
   assert!(out.covered>2000,"{name} mesh must cover frame area");
-  if std::env::var("KIMO_SDF_FRAMES").is_ok(){
-   std::fs::create_dir_all("/tmp/pm3-frames").unwrap();
+  if evidence::enabled(){
    let out=lit_raster::render(&m.stream,&camera(),640,360,&material,&lights).unwrap();
-   let rgba=kimo_core::render::to_rgba8_tpdf(&out.frame);
-   let path=format!("/tmp/pm3-frames/oct2_{name}_adaptive.png");
-   let mut ch=std::process::Command::new("ffmpeg").args(["-v","error","-y","-f","rawvideo","-pix_fmt","rgba","-s","640x360","-i","-","-frames:v","1",&path]).stdin(std::process::Stdio::piped()).spawn().unwrap();
-   std::io::Write::write_all(&mut ch.stdin.take().unwrap(),&rgba).unwrap();assert!(ch.wait().unwrap().success());
-   println!("ADCM-FRAME {name} 640x360 dumped {path}");
+   evidence::dump(&out.frame,&format!("oct2_{name}_adaptive.png"));
   }
  }
 }
@@ -57,16 +53,13 @@ fn hash_of(f:&kimo_core::effects::Frame)->u64{let mut raw=Vec::with_capacity(f.d
  println!("ADCM-FRAME union 320x180 covered={covered} hash={hash:016x} tris={} folds-artifact-see-lib-test bnd={} euler={}",m.stream.indices.len(),m.boundary_edges,m.euler_characteristic);
  assert_eq!((m.boundary_edges,m.nonmanifold_edges,m.euler_characteristic),(0,0,2),"closed manifold crack-free");
  assert!(covered>2000,"mesh must cover frame area: {covered}");
- if std::env::var("KIMO_SDF_FRAMES").is_ok(){
-  std::fs::create_dir_all("/tmp/pm3-frames").unwrap();
+ if evidence::enabled(){
   let m=octree::extract_mesh(&union_scene(),&cfg()).unwrap();
   let material=Material{albedo:[0.74,0.68,0.6],metallic:0.,roughness:0.55};
   let lights=[Light::Directional{travel_direction:[-0.3,-0.5,1.],radiance:[2.5;3]},Light::Point{position:[2.,3.,-4.],intensity:[1.2;3],min_distance:0.01}];
   let out=lit_raster::render(&m.stream,&camera(),640,360,&material,&lights).unwrap();
   let(frame,covered)=(out.frame,out.covered);
-  let rgba=kimo_core::render::to_rgba8_tpdf(&frame);
-  let mut ch=std::process::Command::new("ffmpeg").args(["-v","error","-y","-f","rawvideo","-pix_fmt","rgba","-s","640x360","-i","-","-frames:v","1","/tmp/pm3-frames/oct2_crease_adaptive.png"]).stdin(std::process::Stdio::piped()).spawn().unwrap();
-  std::io::Write::write_all(&mut ch.stdin.take().unwrap(),&rgba).unwrap();assert!(ch.wait().unwrap().success());
-  println!("ADCM-FRAME union 640x360 covered={covered} tris={} dumped /tmp/pm3-frames/oct2_crease_adaptive.png",m.stream.indices.len());
+  evidence::dump(&frame,"oct2_crease_adaptive.png");
+  println!("ADCM-FRAME union 640x360 covered={covered} tris={}",m.stream.indices.len());
  }
 }
