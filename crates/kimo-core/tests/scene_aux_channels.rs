@@ -347,3 +347,38 @@ fn invisible_holdout_has_no_normal_even_when_it_writes_nearest_depth() {
     check_rgba(sample(&f, 12), [0., 0., 0., 0.]);
     check_rgba(sample(&f, 20), [0.5, 0.5, 0., 1.]);
 }
+
+#[test]
+fn normal_readbacks_do_not_invent_a_plane_for_bitmap_or_warped_sources() {
+    let (mut s, c) = scene();
+    effect(&mut s, &c, "twirl", json!({"angle":20}));
+    effect(
+        &mut s,
+        &c,
+        "normal_direction_matte",
+        json!({"cone_angle":30}),
+    );
+    assert!(frame(&s, 2.5).err().unwrap().contains("image-space"));
+    let mut s = Session::new();
+    call(
+        &mut s,
+        "project_set",
+        json!({"width":32,"height":32,"fps":24}),
+    );
+    let tr = call(&mut s, "add_track", json!({}))["track_id"].clone();
+    let c = call(
+        &mut s,
+        "add_clip",
+        json!({"track_id":tr,"source_type":"solid","color":[1,0,0],"start":0,"duration":2}),
+    )["clip_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    effect(&mut s, &c, "normal_direction_matte", json!({}));
+    assert!(
+        frame(&s, 1.)
+            .err()
+            .unwrap()
+            .contains("requires a native Scene3D source")
+    );
+}

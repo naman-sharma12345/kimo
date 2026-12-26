@@ -208,6 +208,19 @@ fail instead of providing invented vectors.
 - Allocation reserves only requested normal planes for a single frame;
   the export worker envelope also accounts for animated selectors.
 
+For a selected **signed unit-normal RGB readback** rather than the remapped
+preview, set channel=3, black_point=0.5, white_point=1, clamp_output=0,
+antialias=0. This exactly inverts the visualization mapping at one registered
+geometry sample per pixel. Pair this with a channel=4 coverage readback
+(black_point=0, white_point=1, antialias=0). The existing working-float EXR
+export embeds color metadata and opaque canvas alpha: interpret RGB as raw
+vector numbers, use the separately exported coverage to identify hits, and
+do not apply a display/working-gamut transform to the normals.
+`python tools/validation/native_normals_proof.py <mcp-binary> <new-output-dir>`
+renders the same original native geometry as beauty, visualized normals,
+signed normal EXR and facing matte, plus an independent analytic camera
+normal readback. See the proof's README/JSON for exact interpretation.
+
 The expanded scene_aux_channels proof uses an analytic mirrored and
 nonuniform sloped mesh with a rotated camera, native studio/basic paths,
 subpixel occlusion/silhouette edges, and undefined-transform refusal.
