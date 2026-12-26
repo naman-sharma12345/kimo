@@ -152,3 +152,10 @@ Original Kimo-only synthetic visual proof is reproducible using
 `tools/validation/studio_motion_evidence.py` (beauty, camera Z, object ID and
 30 distinct decoded H.264 motion-preview frames). See
 `tools/validation/native_normals_proof.py` for registered surface normals.
+
+The integrated native normals proof additionally passed official OpenEXR SDK
+readback of 191,555 covered vectors at 768×432, with maximum unit-length error
+1.14e-7 and independent analytic camera-vector coordinate error 3.21e-8.
+An FFmpeg PIZ decoder returned success despite reporting a partial block
+failure; the proof now refuses such partial fallback decodes and prefers
+the independent SDK. Original signed normal and coverage EXRs are preserved.
