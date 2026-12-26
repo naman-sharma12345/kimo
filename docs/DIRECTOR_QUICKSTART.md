@@ -30,7 +30,7 @@ Times are timeline seconds unless a tool says clip-local.
 | Project | `project_set {width: 720, height: 1280, fps: 30}` then `import_media {path}` per clip (absolute paths). |
 | Find the speech | `audio_speech_intervals {target: {path: ".../take2.mp4"}, aggressiveness: 1, min_silence_ms: 300, pad_ms: 120}` returns speech intervals and `cut_suggestions` with frame-aligned `start`/`end`. A second pass with `aggressiveness: 2, min_silence_ms: 100` finds the pauses between phrases (cut points for b-roll and captions). |
 | Lay the take | `add_track {}`, `add_clip {track_id, source_type: "media", asset_id, start: 0, duration, fit: "cover"}`. |
-| Cut the dead air | `remove_silence_cuts {track_id, ranges: [[s, e], ...]}` with the suggested ranges. The clip is split and rippled: its ids change, so call `find {track: "<track_id>"}` afterwards for the new ones. |
+| Cut the dead air | `remove_silence_cuts {track_id, ranges: [[s, e], ...]}` with the suggested ranges. Use `dry_run: true` to inspect the union of original-time ranges before applying. The result includes edited clip IDs, removed seconds and output splice times. One undo restores the full edit. |
 | B-roll | a second `add_track`, then `add_clip` per shot at the pause times, `in_point` for the part of the source you want, `fit: "cover"`. Mute or lower its audio with `set_audio {clip_id, volume: 0.12, fade_in, fade_out}`. |
 | Stabilize | `stabilize {clip_id}` (warp engine, smooth motion, auto-scale crop). It keys x/y/scale/rotation on the clip at every frame and adds the crop mask, so stabilize after the clip's in-point and duration are final. |
 | Colour | measure with `get_scopes {time}` (avg_rgb, luma). Match a shot to a good one with `match_grade {clip_id, ref_clip_id, time, ref_time, strength: 0.9}`, or fix a cast with `set_color_wheels {clip_id, gain: [r, g, b, 1], saturation}`. Re-measure with `get_scopes`. |
@@ -69,7 +69,7 @@ op over a list (`{"foreach": {"var": "k", "in": ["clip30", "clip31"]}, "ops": [{
   last as a power (gamma > 1 lifts the mids), then master on luma, then contrast around pivot, then saturation.
   Re-measure with `get_scopes` after every grade.
 - **Captions are a track of their own.** Put `add_caption_cues` on a new track above the picture, not on the talking-head track.
-- **`session_stats`** counts calls made inside other tools (`remove_silence_cuts` calls `lift_range`).
+- **`session_stats`** counts top-level calls; `remove_silence_cuts` does not issue a separate call per range.
 
 ## 4. Checklist before export
 

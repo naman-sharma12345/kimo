@@ -102,7 +102,7 @@ kimo 9 is the first release where **the desktop app is the product**: one downlo
 </td><td width="50%" valign="top">
 
 #### The engine
-- 👁️ **Engine eyes.** Every edit is observed: before and after frames, measured, and judged by critics (black gaps, unreadable text, jitter, clipped highlights), each finding with its fix.
+- 👁️ **Edit evidence.** Inspect sampled before/after frames, touched time ranges, exposure measurements and motion paths. Kimo does not rate your creative choices. [Observation and migration guide](docs/edit-evidence.md).
 - 🧩 **Asset creation.** SVGs as animatable layers, CSV-driven animated charts, a searchable library of openly licensed icons and figures, Indian number grouping (1,00,000).
 - 🪟 **Windows-solid.** Long exports, code clips and audio on hour-long edits fixed on Windows; an untouched clip exports by stream copy in seconds.
 

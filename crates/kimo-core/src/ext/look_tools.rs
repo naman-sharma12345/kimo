@@ -162,9 +162,9 @@ fn look(ss: &mut Session, a: &Value) -> Result<Value, String> {
         let bx = alpha_box(&ir, w2, h2);
         let xf = crate::render::resolve_xform(&p, c, t - c.start);
         let lt = t - c.start;
-        let keys: serde_json::Map<String, Value> = c.props.iter().filter(|(_, pr)| !pr.keys.is_empty()).map(|(n, pr)| (n.clone(), json!(pr.keys.iter().map(|k| crate::critic::r3(c.start + k.t)).collect::<Vec<_>>()))).collect();
-        let mut e = json!({"id": c.id, "name": c.name, "kind": kind(c), "track": track, "z": z, "opacity": crate::critic::r3(xf.opacity),
-            "clip_time": crate::critic::r3(lt), "transform": {"x": r1(xf.x), "y": r1(xf.y), "scale": crate::critic::r3(xf.scale), "rotation": r1(xf.rotation)}});
+        let keys: serde_json::Map<String, Value> = c.props.iter().filter(|(_, pr)| !pr.keys.is_empty()).map(|(n, pr)| (n.clone(), json!(pr.keys.iter().map(|k| crate::observe::r3(c.start + k.t)).collect::<Vec<_>>()))).collect();
+        let mut e = json!({"id": c.id, "name": c.name, "kind": kind(c), "track": track, "z": z, "opacity": crate::observe::r3(xf.opacity),
+            "clip_time": crate::observe::r3(lt), "transform": {"x": r1(xf.x), "y": r1(xf.y), "scale": crate::observe::r3(xf.scale), "rotation": r1(xf.rotation)}});
         if !keys.is_empty() { e["keyframes"] = Value::Object(keys); }
         let col = PALETTE[i % PALETTE.len()];
         match bx {
@@ -172,7 +172,7 @@ fn look(ss: &mut Session, a: &Value) -> Result<Value, String> {
             Some((b, cover)) => {
                 let k = cw / w2 as f64;
                 let cb = [b[0] as f64 * k, b[1] as f64 * k, b[2] as f64 * k, b[3] as f64 * k];
-                e["box"] = json!(cb.map(r1)); e["area_share"] = json!(crate::critic::r3(cover));
+                e["box"] = json!(cb.map(r1)); e["area_share"] = json!(crate::observe::r3(cover));
                 if cb[0] <= 0.5 && cb[1] <= 0.5 && cb[2] >= cw - 0.5 && cb[3] >= ch - 0.5 { e["fills_frame"] = json!(true); }
                 if has("ids") {
                     cv.rect(cb[0] * s, cb[1] * s, cb[2] * s - 1.0, cb[3] * s - 1.0, col, 2.0, false);
@@ -205,7 +205,7 @@ fn look(ss: &mut Session, a: &Value) -> Result<Value, String> {
     cv.label(6.0, ih as f64 - fsize as f64 - 10.0, &format!("t={t:.3}s  {}x{}", p.width, p.height), fsize, [240, 240, 240, 255], [0, 0, 0, 190]);
     let path = save(ss, &cv, a.get("path").and_then(|v| v.as_str()), "look")?;
     clips.reverse(); // top of the stack first
-    Ok(json!({"time": crate::critic::r3(t), "image": path, "image_size": [cv.w, cv.h], "canvas": [p.width, p.height],
+    Ok(json!({"time": crate::observe::r3(t), "image": path, "image_size": [cv.w, cv.h], "canvas": [p.width, p.height],
         "safe": {"title": [r1(cw * 0.05), r1(ch * 0.05), r1(cw * 0.95), r1(ch * 0.95)], "action": [r1(cw * 0.035), r1(ch * 0.035), r1(cw * 0.965), r1(ch * 0.965)]},
         "clips": clips, "warnings": warnings, "overlays": ov, "ms": t0.elapsed().as_millis() as u64,
         "legend": "each clip outlined in its own colour with id (or @name), kind and z (stack order, 0 = bottom); boxes are exact (each clip rendered alone); dashed white = title safe, dashed grey = action safe; lines = motion paths, white dots = keyframes"}))
@@ -283,11 +283,10 @@ fn watch(ss: &mut Session, a: &Value) -> Result<Value, String> {
         }
         if let (Some(f0), Some(fl)) = (pts.first(), pts.last()) { cv.dot(f0.0 * s, f0.1 * s, 4.0, [255, 255, 255, 255]); cv.dot(fl.0 * s, fl.1 * s, 6.0, [255, 60, 40, 255]);
             cv.label(fl.0 * s + 8.0, fl.1 * s - 8.0, &title(c), fsize, [12, 12, 14, 255], PALETTE[ci % PALETTE.len()]); }
-        elems.push(json!({"id": c.id, "name": c.name, "kind": kind(c), "from_s": crate::critic::r3(a0), "to_s": crate::critic::r3(a1),
+        elems.push(json!({"id": c.id, "name": c.name, "kind": kind(c), "from_s": crate::observe::r3(a0), "to_s": crate::observe::r3(a1),
             "path_px": r1(path_len), "max_speed_px_s": r1(vmax), "mean_speed_px_s": r1(path_len / (a1 - a0).max(fr)), "max_accel_px_s2": r1(acc.iter().cloned().fold(0.0, f64::max)),
             "reversals": {"x": rev(0), "y": rev(1)}, "eased_in": eased_in, "eased_out": eased_out,
-            "scale": [crate::critic::r3(pts[0].2), crate::critic::r3(pts[pts.len() - 1].2)],
-            "verdict": if rev(0) + rev(1) >= 3 { "jittery: keeps reversing" } else if vmax > 1.0 && !eased_in && !eased_out { "mechanical: starts and stops at full speed (no ease)" } else if vmax <= 1.0 { "barely moves in this range" } else { "smooth" }}));
+            "scale": [crate::observe::r3(pts[0].2), crate::observe::r3(pts[pts.len() - 1].2)]}));
     }
     // the frames themselves, small, under the onion skin
     for (i, f) in frames.iter().enumerate() {
@@ -297,7 +296,7 @@ fn watch(ss: &mut Session, a: &Value) -> Result<Value, String> {
         cv.label(x as f64 + 2.0, y as f64 + 2.0, &format!("{:.2}s", times[i]), (fsize * 0.75).max(10.0), [240, 240, 240, 255], [0, 0, 0, 170]);
     }
     let path = save(ss, &cv, a.get("path").and_then(|v| v.as_str()), "watch")?;
-    Ok(json!({"range": [crate::critic::r3(start), crate::critic::r3(stop)], "frames": times.iter().map(|t| crate::critic::r3(*t)).collect::<Vec<_>>(), "image": path, "image_size": [cv.w, cv.h],
+    Ok(json!({"range": [crate::observe::r3(start), crate::observe::r3(stop)], "frames": times.iter().map(|t| crate::observe::r3(*t)).collect::<Vec<_>>(), "image": path, "image_size": [cv.w, cv.h],
         "elements": elems, "ms": t0.elapsed().as_millis() as u64,
         "legend": "top: onion skin of the range (later frames stronger) with each keyed element's path, blue = slow, red = fast, white dot = start, red dot = end; bottom: the frames in order"}))
 }
@@ -357,13 +356,13 @@ fn compare_reference(ss: &mut Session, a: &Value) -> Result<Value, String> {
     if at > 0.5 || ao > 0.5 { let ratio = (ao + 0.01) / (at + 0.01); if ratio > 1.6 { todo.push(format!("motion: yours moves {ratio:.1}x as much frame to frame: calmer moves or longer shots")); } else if ratio < 0.6 { todo.push(format!("motion: yours moves {:.1}x less frame to frame: more movement (punch-ins, camera moves) or faster cuts", 1.0 / ratio)); } }
     // full-reference SSIM/PSNR through compare_ranges (same frames, same time base)
     let b_src = match &ref_path { Some(path) => format!("file:{path}"), None => "composite".into() };
-    let q = crate::commands::dispatch_nested(ss, "compare_ranges", &json!({"a": {"source": "composite", "start": s0}, "b": {"source": b_src, "start": ref_start}, "duration": crate::critic::r3((s1 - s0).min(60.0)), "max_points": 12, "quality": ["ssim", "psnr"]}));
+    let q = crate::commands::dispatch_nested(ss, "compare_ranges", &json!({"a": {"source": "composite", "start": s0}, "b": {"source": b_src, "start": ref_start}, "duration": crate::observe::r3((s1 - s0).min(60.0)), "max_points": 12, "quality": ["ssim", "psnr"]}));
     let quality = match q {
         Ok(v) => json!({"ssim_mean": v.pointer("/ssim/mean").cloned().unwrap_or(Value::Null), "ssim_min": v.pointer("/ssim/min").cloned().unwrap_or(Value::Null), "psnr_mean_db": v.pointer("/psnr/mean").cloned().unwrap_or(Value::Null)}),
         Err(e) if e.contains("size_mismatch") => json!({"skipped": "SSIM/PSNR need the same frame size on both sides (they compare the same shot pixel by pixel); colour and motion above still compare", "detail": e}),
         Err(e) => json!({"error": e}),
     };
-    let f3 = |x: Look| json!({"brightness": crate::critic::r3(x.luma), "contrast": crate::critic::r3(x.contrast), "saturation": crate::critic::r3(x.sat), "warmth": crate::critic::r3(x.warmth), "tint": crate::critic::r3(x.tint)});
+    let f3 = |x: Look| json!({"brightness": crate::observe::r3(x.luma), "contrast": crate::observe::r3(x.contrast), "saturation": crate::observe::r3(x.sat), "warmth": crate::observe::r3(x.warmth), "tint": crate::observe::r3(x.tint)});
     Ok(json!({"yours": f3(o), "reference": f3(r), "motion_energy": {"yours": r1(ao), "reference": r1(at)}, "quality": quality,
         "close": todo.is_empty(), "to_match": todo, "samples": k, "ms": t0.elapsed().as_millis() as u64,
         "note": "colour and motion are averages over the samples; SSIM/PSNR compare the same moments pixel by pixel (1 = identical) and only mean something for the same shot"}))
@@ -375,7 +374,7 @@ pub fn commands() -> Vec<Command> { vec![
             ("overlays", json!({"type":"array","items":{"type":"string","enum":["ids","safe","motion_paths","alpha","scopes"]},"description":"default ids, safe, motion_paths"})),
             ("max_clips", n("outline at most this many clips, top of the stack first (default 16)")), ("path", s("optional .png path"))], &["time"]),
         run: look },
-    Command { name: "watch", description: "Inspect motion in an onion skin. Shows every keyframed element's path drawn on it (blue slow, red fast, white start, red end) and the frames in order underneath. Per element: path length, max/mean speed, max acceleration, direction reversals, whether it eases in/out, and a verdict (smooth, mechanical, jittery). Use it to judge animation and motion graphics without video.", mutates: false,
+    Command { name: "watch", description: "Inspect motion in an onion skin. Shows every keyframed element's path drawn on it (blue slow, red fast, white start, red end) and the frames in order underneath. Per element: path length, max/mean speed, max acceleration, direction reversals, and whether it eases in/out.", mutates: false,
         schema: obj(vec![("start", n("seconds, default 0")), ("end", n("seconds, default start + 2")), ("frames", n("frames in the strip, 2..16, default 8")), ("px", n("onion skin width, default 640")), ("path", s("optional .png path"))], &[]),
         run: watch },
     Command { name: "compare_reference", description: "Compare part of your edit with a reference (a video file, or another stretch of this timeline). Measures brightness, contrast, saturation, warmth and tint, frame-to-frame motion energy, and SSIM/PSNR at the same moments, with a to_match list saying what to change (and which effect does it). Use it to make a grade, a look or a pace match a reference.", mutates: false,
@@ -386,7 +385,7 @@ pub fn commands() -> Vec<Command> { vec![
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::critic::testkit::*;
+    use crate::observe::testkit::*;
     #[test]
     fn look_boxes_are_exact_and_labelled() {
         let mut ss = session();
@@ -420,7 +419,7 @@ mod tests {
         let e = &r["elements"][0];
         assert!((e["path_px"].as_f64().unwrap() - 1200.0).abs() < 30.0, "{e}");
         assert_eq!(e["eased_in"], true); assert_eq!(e["eased_out"], true);
-        assert_eq!(e["verdict"], "smooth");
+        assert!(e.get("verdict").is_none());
     }
     #[test]
     fn compare_two_stretches_of_the_timeline() {

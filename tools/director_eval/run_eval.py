@@ -12,7 +12,11 @@ import score as S
 
 def one(it, root):
     out = os.path.join(root, it["name"]); os.makedirs(out, exist_ok=True)
-    if os.path.exists(os.path.join(out, "score.json")): return json.load(open(os.path.join(out, "result.json")))
+    result_file = os.path.join(out, "result.json")
+    if os.path.isfile(result_file):
+        with open(result_file) as f: cached = json.load(f)
+        if cached.get("metrics_version") == 2: return cached
+        raise ValueError(f"legacy evaluation in {out}; choose a new run name or results directory")
     fset = os.path.join(os.environ["FOOTAGE"], it["set"])
     # each run edits its own read-only copy of the footage: a model that writes over a source clip (seen: contact_sheet with
     # path = a source .mp4) must not change the footage of runs beside it, nor the set the scorer reads
@@ -31,13 +35,13 @@ def one(it, root):
     with open(os.path.join(out, "agent.out"), "w") as fo, open(os.path.join(out, "agent.err"), "w") as fe:
         subprocess.run(cmd, stdout=fo, stderr=fe, stdin=subprocess.DEVNULL, env=env)
     run = json.load(open(os.path.join(out, "run.json"))) if os.path.exists(os.path.join(out, "run.json")) else {"stop": "crashed"}
-    try: sc = S.score(out, fset, os.environ["SCORE_KIMO"], judge=True)
-    except Exception as e: sc = {"finished": False, "composite": 0.0, "error": repr(e)[:300]}
+    try: sc = S.score(out, fset, os.environ["SCORE_KIMO"])
+    except Exception as e: sc = {"finished": False, "error": repr(e)[:300]}
     json.dump(sc, open(os.path.join(out, "score.json"), "w"), indent=1)
-    res = {"name": it["name"], "set": it["set"], "model": it["model"], "tools": it.get("tools") or "grouped", "label": it.get("label", ""),
-           "finished": sc.get("finished"), "composite": sc.get("composite"), "judge": (sc.get("judge") or {}).get("score"), "checks": sc.get("checks"),
+    res = {"metrics_version": 2, "name": it["name"], "set": it["set"], "model": it["model"], "tools": it.get("tools") or "grouped", "label": it.get("label", ""),
+           "finished": sc.get("finished"), "checks": sc.get("checks"),
            "calls": run.get("calls"), "errors": run.get("errors"), "wall_s": run.get("wall_s"), "cost_usd": run.get("cost_usd"), "stop": run.get("stop"),
-           "judge_cost": (sc.get("judge") or {}).get("cost_usd"), "tokens": run.get("tokens"),
+           "tokens": run.get("tokens"),
            "harness_finished": run.get("harness_finished"), "model_exported": run.get("model_exported"), "finish_phase_at_s": run.get("finish_phase_at_s"),
            "provider_retries": len(run.get("provider_retries") or [])}
     json.dump(res, open(os.path.join(out, "result.json"), "w"), indent=1)
@@ -48,4 +52,4 @@ if __name__ == "__main__":
     with cf.ThreadPoolExecutor(par) as ex:
         for res in ex.map(lambda it: one(it, root), plan):
             with open(os.path.join(root, "results.jsonl"), "a") as f: f.write(json.dumps(res) + "\n")
-            print(json.dumps({k: res[k] for k in ("name", "composite", "judge", "calls", "errors", "wall_s", "cost_usd", "stop")}), flush=True)
+            print(json.dumps({k: res[k] for k in ("name", "finished", "calls", "errors", "wall_s", "cost_usd", "stop")}), flush=True)

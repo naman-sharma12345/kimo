@@ -32,7 +32,7 @@ fn run_guarded(ss: &Arc<Mutex<Session>>, name: &str, args: &Value, out: &mut imp
             let msg = json!({"jsonrpc":"2.0","id":id,"result":{"content":[{"type":"text","text":text}],"isError":true}});
             let _ = writeln!(out, "{msg}"); let _ = out.flush(); std::process::exit(124); }
     };
-    // every edit comes back with what it did (before/after frames, measurements, findings); a failed expect rolls it back
+    // every edit comes back with what it did (before/after frames and measurements); a failed expect rolls it back
     let r = match r {
         Ok(v) => { let mut g = ss.lock().unwrap_or_else(|e| e.into_inner());
             match kimo_core::observe::finish(&mut g, edits_before, &meta, v) {

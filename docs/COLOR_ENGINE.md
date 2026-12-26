@@ -813,3 +813,27 @@ scratch outside cachedframe budget. Radius0..512, sharpenamount0..3, keyframed
 invalidvalueserror. No backdropglows/compositor or arbitrary spatialeffects.
 Curves/hue-vs-hue/hue-vs-sat/hue-vs-lum/log wheels were already supported and are
 now tested for exactdirectgrade parity rather than duplicated with new math.
+
+### Import a 1D shaper and a 3D look as a single `.cube`
+
+The native `lut` effect accepts three forward-transform layouts: 1D only,
+3D only, or a Resolve-style 1D shaper followed by a 3D lattice. For example:
+
+```json
+{"clip_id":"<clip>","kind":"lut","strings":{"path":"/project/looks/show-look.cube"},"params":{"intensity":1.0}}
+```
+
+Use this with `add_effect`; `strings.cube_text` can replace `path` for a
+small self-contained effect. A 1D LUT independently interpolates the R, G and B
+columns linearly. A combined file must declare both sizes before any rows;
+1D rows come first, followed by red-fastest 3D rows with tetrahedral
+interpolation. `LUT_1D_INPUT_RANGE lo hi` normalizes input to the shaper;
+`LUT_3D_INPUT_RANGE lo hi` separately normalizes its output to the lattice.
+Both default to 0..1. Standalone files also accept per-channel
+`DOMAIN_MIN/MAX`; mixing these with stage ranges or a combined file is
+rejected rather than guessed. Each stage clamps **input coordinates**
+to its table, not output colors. Alpha is preserved; intensity blends RGB
+after the full transform. Caps: 2..65,536 1D rows, 2..65 nodes per 3D axis,
+32 MiB per file. Supply the look's intended input encoding; this does not
+convert camera spaces automatically or apply inverse LUTs.
+`export_grade_lut` still writes standalone 3D cubes.

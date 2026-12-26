@@ -90,3 +90,49 @@ fn media_scene(tag: &str) -> (Session, String) {
     assert!(!has_reframe, "the reframe window should be removed again after the variant that needed it");
     let _ = std::fs::remove_file(&p);
 }
+
+#[test]
+fn authored_reframe_and_undo_stack_survive_success_and_encoder_failure() {
+    let (mut s, clip) = media_scene("authored-crop");
+    c(&mut s, "auto_reframe", json!({"clip_id":clip, "x":0.19, "y":0.72}));
+    s.project.find_clip_mut(&clip).unwrap().props.get_mut("reframe_x").unwrap()
+        .set_key(0.25, 0.83, kimo_core::keyframe::Ease::Linear);
+    let original = serde_json::to_value(&s.project).unwrap();
+    let undo_len = s.undo.len();
+    let good = out("authored-crop", "vertical");
+    let bad = good.join("impossible.mp4"); // parent is a regular file, not a directory
+    let result = c(&mut s, "export_variants", json!({"auto_reframe":true, "audio":false,
+        "variants":[{"name":"vertical","path":good,"width":48,"height":64},
+                    {"name":"bad","path":bad,"width":48,"height":64}]}));
+    assert_eq!(result["variants"][0]["ok"], true, "{result}");
+    assert_eq!(result["variants"][1]["ok"], false, "{result}");
+    assert_eq!(serde_json::to_value(&s.project).unwrap(), original, "export modified the authored edit");
+    assert_eq!(s.undo.len(), undo_len);
+    let _ = std::fs::remove_file(good);
+}
+
+#[test]
+fn full_duration_audio_false_delivers_no_audio_stream() {
+    use std::process::Command;
+    let (mut s, _) = solid_scene("audio-streams");
+    let wav = out("audio-streams", "src").with_extension("wav");
+    assert!(Command::new("ffmpeg").args(["-v","error","-y","-f","lavfi","-i",
+        "sine=frequency=440:sample_rate=48000:duration=0.2"]).arg(&wav).status().unwrap().success());
+    let track = c(&mut s, "add_track", json!({}))["track_id"].clone();
+    let asset = c(&mut s, "import_media", json!({"path":wav}))["asset_id"].clone();
+    c(&mut s, "add_clip", json!({"track_id":track,"source_type":"media","asset_id":asset,"start":0.0,"duration":0.2}));
+    for audio in [true, false] {
+        let path = out("audio-streams", if audio {"with"} else {"without"});
+        let result = c(&mut s, "export_variants", json!({"audio":audio,"variants":[{"name":"delivery","path":path}]}));
+        assert_eq!(result["ok"], true, "{result}");
+        let probe = Command::new("ffprobe").args(["-v","error","-show_entries","stream=codec_type","-of","json"])
+            .arg(&path).output().unwrap();
+        assert!(probe.status.success());
+        let streams = serde_json::from_slice::<Value>(&probe.stdout).unwrap();
+        let streams = streams["streams"].as_array().unwrap();
+        assert_eq!(streams.iter().filter(|s| s["codec_type"] == "video").count(), 1);
+        assert_eq!(streams.iter().filter(|s| s["codec_type"] == "audio").count(), usize::from(audio));
+        let _ = std::fs::remove_file(path);
+    }
+    let _ = std::fs::remove_file(wav);
+}

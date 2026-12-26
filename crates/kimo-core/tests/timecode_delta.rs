@@ -79,3 +79,30 @@ fn an_unrecognized_unit_is_a_clear_error() {
     let e = err(&mut s, "ripple_trim", json!({"clip_id": a, "edge": "tail", "delta": "5 fortnights"}));
     assert!(e.to_lowercase().contains("unit") || e.to_lowercase().contains("fortnight"), "got: {e}");
 }
+
+#[test]
+fn refused_slide_never_changes_a_neighbor_or_history() {
+    let mut s = Session::new();
+    let track = c(&mut s, "add_track", json!({}))["track_id"].as_str().unwrap().to_owned();
+    let mut ids = Vec::new();
+    for (start, duration) in [(0., 2.), (2., 2.), (4., 1.)] {
+        ids.push(c(&mut s,"add_clip",json!({"track_id":track,"source_type":"solid","color":[1,0,0],"start":start,"duration":duration}))["clip_id"].as_str().unwrap().to_owned());
+    }
+    let before=serde_json::to_value(&s.project).unwrap();
+    let undo=s.undo.len();
+    for (clip,delta) in [(&ids[1],1.25), (&ids[1],-2.1), (&ids[0],-0.25)] {
+        assert!(dispatch(&mut s,"slide_clip",&json!({"clip_id":clip,"delta":delta})).is_err());
+        assert_eq!(serde_json::to_value(&s.project).unwrap(),before,"failed slide has no undo entry, so it cannot mutate anything");
+        assert_eq!(s.undo.len(),undo);
+    }
+    c(&mut s,"slide_clip",json!({"clip_id":ids[1],"delta":0.25}));
+    assert_eq!(s.undo.len(),undo+1);
+    assert_eq!(s.project.find_clip(&ids[0]).unwrap().duration,2.25);
+    assert_eq!(s.project.find_clip(&ids[1]).unwrap().start,2.25);
+    assert_eq!(s.project.find_clip(&ids[2]).unwrap().duration,0.75);
+    let after=serde_json::to_value(&s.project).unwrap();
+    c(&mut s,"undo",json!({}));
+    assert_eq!(serde_json::to_value(&s.project).unwrap(),before);
+    c(&mut s,"redo",json!({}));
+    assert_eq!(serde_json::to_value(&s.project).unwrap(),after);
+}

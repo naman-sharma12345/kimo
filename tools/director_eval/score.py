@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 """Score one director run from what it produced: <out>/final.mp4 and <out>/project.json, against the footage's truth.json.
 
-  python3 score.py --out RUN_DIR --footage FOOTAGE_SET_DIR --kimo /path/kimo-mcp [--judge]
+  python3 score.py --out RUN_DIR --footage FOOTAGE_SET_DIR --kimo /path/kimo-mcp
 
 Every check is 0..1 and measured, never self-reported: picture from decoded export frames, sound from ffmpeg ebur128 on the export,
 timing from the saved project mapped onto the footage truth, text boxes from kimo's own compute_text_bounds.
-The composite is the mean of the checks that apply to the set, x100. --judge adds a vision judge's 1-10 on a contact sheet (reported apart).
+Each measurement is returned separately. The harness does not rate creative quality.
 """
-import argparse, base64, io, json, math, os, re, subprocess, sys
+import argparse, json, math, os, re, subprocess, sys
 import numpy as np
-from PIL import Image
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from mcp import Kimo
 
@@ -151,7 +150,7 @@ def jitter(fr):
 
 def norm_words(s): return re.findall(r"[a-z0-9']+", s.lower().replace("’", "'"))
 
-def score(out, footage, kimo_bin, judge=False, judge_model="claude-opus-5-5"):
+def score(out, footage, kimo_bin):
     truth = json.load(open(os.path.join(footage, "truth.json"))); br = truth["brief"]
     final = os.path.join(out, "final.mp4"); projp = os.path.join(out, "project.json")
     checks, notes = {}, {}
@@ -160,7 +159,7 @@ def score(out, footage, kimo_bin, judge=False, judge_model="claude-opus-5-5"):
     res = {"finished": finished, "checks": checks, "notes": notes}
     if not finished:
         # no usable deliverable (missing, broken, wrong size, or overwritten): nothing else is worth scoring
-        notes["format"] = pr; res["composite"] = 0.0; return res
+        notes["format"] = pr; return res
     d = pr["duration"]; notes["duration_s"] = round(d, 2)
     if br.get("duration"):  # a brief that leaves the length to the editor has none
         lo, hi = br["duration"]; checks["duration"] = 1.0 if lo <= d <= hi else lin(min(abs(d - lo), abs(d - hi)), 0, 3)
@@ -182,8 +181,8 @@ def score(out, footage, kimo_bin, judge=False, judge_model="claude-opus-5-5"):
         if any(c.get("shaky") for c in truth["clips"].values()): want.append("stabilized")
         if any(c.get("dark") or c.get("cast") or c.get("overexposed") for c in truth["clips"].values()): want.append("grade")
         for w in want + ["text_safe"]: checks[w] = 0.0
-        res["composite"] = round(100 * float(np.mean(list(checks.values()))), 1)
-        if judge: res["judge"] = judge_pass(final, out, open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "briefs", truth["set"] + ".txt")).read(), judge_model)
+
+
         return res
     proj = json.load(open(projp)); tl = Timeline(proj, truth)
     runs = tl.picture_runs(); cuts = [a for a, b, m in runs[1:]]
@@ -281,46 +280,12 @@ def score(out, footage, kimo_bin, judge=False, judge_model="claude-opus-5-5"):
             if not ok: outs.append({"clip": x["id"], "text": x["text_str"][:30], "rect": [round(v) for v in bb["canvas_rect"]]})
         checks["text_safe"] = (sum(inside) / len(inside)) if inside else 0.0; notes["text_out_of_safe"] = outs[:6]
     finally: k.close()
-    res["composite"] = round(100 * float(np.mean(list(checks.values()))), 1)
-    if judge: res["judge"] = judge_pass(final, out, open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "briefs", truth["set"] + ".txt")).read(), judge_model)
+
+
     return res
-
-def contact_sheet(final, path, n=12, cols=4):
-    d = probe(final)["duration"]; tiles = []
-    for i in range(n):
-        t = min(d - 0.05, d * (i + 0.5) / n)
-        r = subprocess.run(["timeout", "-k", "5", "60", "ffmpeg", "-v", "error", "-ss", f"{t:.3f}", "-i", final, "-frames:v", "1", "-vf", "scale=180:320", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True)
-        tiles.append(Image.frombytes("RGB", (180, 320), r.stdout[:180 * 320 * 3]) if len(r.stdout) >= 180 * 320 * 3 else Image.new("RGB", (180, 320), (255, 0, 255)))
-    rows = math.ceil(n / cols); sh = Image.new("RGB", (cols * 180, rows * 320))
-    for i, im in enumerate(tiles): sh.paste(im, ((i % cols) * 180, (i // cols) * 320))
-    sh.save(path); return path
-
-JUDGE_PROMPT = """You are judging a vertical short made by an automatic editor from the brief below. The image is a contact sheet: 12 frames
-evenly spaced in time, left to right, top to bottom. Judge only what you can see: shot choice and order, colour and exposure,
-stability blur, text legibility and placement (inside a phone's safe area, not cut off), and whether it looks like a finished,
-creator-quality short that meets the brief. Answer with JSON only, no code fence: {"score": <1-10>, "issues": [up to 4 short strings]}.
-
-BRIEF:
-"""
-
-def judge_pass(final, out, brief, model):
-    import requests
-    sheet = contact_sheet(final, os.path.join(out, "judge_sheet.png"))
-    cap = json.load(open(os.environ["KIMO_EVAL_CAPABILITY"])) if os.path.exists(os.environ.get("KIMO_EVAL_CAPABILITY", "")) else {}
-    base = os.environ.get("ANTHROPIC_BASE_URL") or (cap.get("base_url", "") + "/anthropic"); key = os.environ.get("ANTHROPIC_API_KEY") or cap.get("token")
-    b64 = base64.b64encode(open(sheet, "rb").read()).decode()
-    body = {"model": model, "max_tokens": 1200, "messages": [{"role": "user", "content": [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64}}, {"type": "text", "text": JUDGE_PROMPT + brief.split("DELIVER:")[0]}]}]}
-    r = requests.post(base.rstrip("/") + "/v1/messages", headers={"x-api-key": key, "anthropic-version": "2023-06-01"}, json=body, timeout=180)
-    if r.status_code != 200: return {"error": r.text[:300]}
-    t = "".join(b.get("text", "") for b in r.json()["content"]); u = r.json().get("usage", {})
-    m = re.search(r"\{.*\}", t, re.S)
-    try: j = json.loads(m.group(0)) if m else {"raw": t}
-    except ValueError: j = {"raw": t}
-    j["model"] = model; j["cost_usd"] = round((u.get("input_tokens", 0) * 4 + u.get("output_tokens", 0) * 20) / 1e6, 4)
-    return j
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(); ap.add_argument("--out", required=True); ap.add_argument("--footage", required=True); ap.add_argument("--kimo", required=True)
-    ap.add_argument("--judge", action="store_true"); ap.add_argument("--judge-model", default="claude-opus-5-5")
-    a = ap.parse_args(); r = score(a.out, a.footage, a.kimo, a.judge, a.judge_model)
+
+    a = ap.parse_args(); r = score(a.out, a.footage, a.kimo)
     json.dump(r, open(os.path.join(a.out, "score.json"), "w"), indent=1); print(json.dumps(r, indent=1))

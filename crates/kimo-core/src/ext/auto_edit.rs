@@ -3,8 +3,7 @@
 //! given a transcript) -> a slow Ken Burns push-in on static b-roll cutaways -> jump-cut punch-ins (only on the segments that stay on screen, so the zoom is never
 //! hidden under b-roll) -> word-synced captions -> an optional cold-open hook title -> an optional music bed
 //! -> auto color -> a b-roll color/exposure match to the talking head -> a final audio mix to a YouTube
-//! loudness target -> a subscribe-style end screen -> lint_edit's
-//! own review, auto-applying whatever it can fix by itself. Built because an
+//! loudness target -> a subscribe-style end screen. Built because an
 //! agent handed a folder of raw clips had no single call for "edit this well"; it had to compose eight-plus
 //! tool calls in the right order to get a result that didn't look assembled by hand. Every stage below is an
 //! ordinary existing tool, called through dispatch_nested (same validation, same locks, one undo step for
@@ -734,33 +733,13 @@ fn auto_edit(ss: &mut Session, a: &Value) -> Result<Value, String> {
         stages.insert("end_screen".into(), title);
     }
 
-    // 9. Let the edit catch its own remaining mistakes: lint_edit's own checks, auto-applying whatever has
-    // a concrete fix (no guessing at anything that needs a human call). apply_review_fixes re-checks with a
-    // fresh lint_edit pass after applying anything, so a fix that solves one problem and creates a new one
-    // (the real bug this chain exists to prevent -- a caption fix landing on the hook title) is caught here
-    // rather than silently shipped.
-    let fixes = call(ss, "apply_review_fixes", &json!({"platform": platform}))?;
-    let after = if fixes["lint_edit_after"].is_object() { &fixes["lint_edit_after"] } else { &fixes["lint_edit"] };
-    let lint_ok = after["ok"].as_bool().unwrap_or(true);
-    let applied_keys: Vec<(Option<&str>, Option<&str>)> = fixes["applied"].as_array().map(|v| v.iter().map(|f| (f["code"].as_str(), f["clip_id"].as_str())).collect()).unwrap_or_default();
-    let mut remaining: Vec<Value> = after["problems"].as_array().cloned().unwrap_or_default().into_iter()
-        .filter(|p| !applied_keys.contains(&(p["code"].as_str(), p.get("clip_id").and_then(|v| v.as_str())))).collect();
-    if let Some(introduced) = fixes["introduced_problems"].as_array() {
-        for p in introduced { if !remaining.iter().any(|r| r["code"] == p["code"] && r["clip_id"] == p["clip_id"]) { remaining.push(p.clone()); } }
-        if !introduced.is_empty() { warnings.push(format!("a fix introduced {} new problem(s) of its own (see remaining_problems) -- not auto-chased, worth a look", introduced.len())); }
-    }
-    stages.insert("review".into(), fixes);
-
-    // 10. End-card music swell: once the dialogue ends there is nothing left for the music to duck under,
+    // 9. End-card music swell: once the dialogue ends there is nothing left for the music to duck under,
     // but finish_audio/duck_timeline both only ever set the bed's level for USE UNDER SPEECH -- measured on
     // real_v21, the end card's own span played ~12.6 LU quieter than the speech body (no voice to protect
     // there, so there is nothing pulling the bed back up). A short ramp (starting right where the dialogue
     // ends, finishing before the card is even readable) brings the bed up to a normal "voice is gone, let
     // the music breathe" level; the segment's own tail fade_out (job 1, set when the music clip was built
-    // in step 6) still takes it back down to silence in its last <=0.5s, unchanged by this. Runs LAST, after
-    // apply_review_fixes (step 9): a review fix that re-invokes finish_audio replaces a clip's whole volume
-    // Prop (Prop::new, dropping any keys) rather than merging into it, so a swell keyed any earlier in the
-    // pipeline could be silently wiped by the review pass -- this is the one stage guaranteed to survive.
+    // in step 6) still takes it back down to silence in its last <=0.5s, unchanged by this. Runs after the mix so its keys are preserved.
     //
     // V8.1Q correction (second pass): the V8.0Q note below was wrong about the mechanism, and the swell
     // amount itself was never actually the problem. level_dynamics is now properly scoped to the dialogue
@@ -831,7 +810,7 @@ fn auto_edit(ss: &mut Session, a: &Value) -> Result<Value, String> {
 
     Ok(json!({
         "ok": true, "track_id": track_id, "duration": edit_duration, "total_duration": total_duration, "mix_lufs": audio["mix_lufs"],
-        "stages": stages, "warnings": warnings, "lint_clean": lint_ok, "remaining_problems": remaining,
+        "stages": stages, "warnings": warnings,
         "linear_compositing": linear_compositing_on,
         "encoder_quality": encoder_quality_on,
         "color_tag_sanity": color_tag_sanity_on,
@@ -840,14 +819,14 @@ fn auto_edit(ss: &mut Session, a: &Value) -> Result<Value, String> {
         "frame_blend_conform": frame_blend_conform_on,
         "adaptive_denoise": adaptive_denoise_on,
         "hdr_tonemap": hdr_tonemap_on,
-        "next": "export when ready; self_review or review_export to look at it first",
+        "next": "export when ready; inspect the timeline with contact_sheet or the encoded file with review_export",
     }))
 }
 
 pub fn commands() -> Vec<Command> {
     let ids = |d: &str| json!({"type": "array", "items": {"type": "string"}, "description": d});
     vec![
-        Command { name: "auto_edit", description: "One call, raw clips to a finished edit. Chains rough cut (dead air out), b-roll, jump-cut punch-ins (only where the face stays on screen), word-synced captions, an optional hook title and music bed, auto color, a final mix to target loudness, and lint_edit's own auto-fixes -- the ordering (b-roll before punch-ins) keeps a zoom from landing on a clip nothing shows, which is the mistake this exists to prevent.", mutates: true,
+        Command { name: "auto_edit", description: "One call, raw clips to a finished edit. Chains rough cut (dead air out), b-roll, jump-cut punch-ins (only where the face stays on screen), word-synced captions, an optional hook title and music bed, auto color, and a final mix to target loudness -- the ordering (b-roll before punch-ins) keeps a zoom from landing on a clip nothing shows, which is the mistake this exists to prevent.", mutates: true,
             schema: obj(vec![
                 ("talking_head_asset_ids", ids("required: talking-head assets, in story order (import_media first)")),
                 ("broll_asset_ids", ids("optional: b-roll cutaways, in order")),
@@ -867,7 +846,7 @@ pub fn commands() -> Vec<Command> {
                 ("grade", json!({"type": "boolean", "description": "default true: auto_grade every clip"})),
                 ("broll_color_match", json!({"type": "boolean", "description": "default true (with b-roll): match b-roll's look to the talking head's"})),
                 ("target_lufs", n("final mix loudness target, default -14 (YouTube)")),
-                ("platform", s("passed to lint_edit/apply_review_fixes: tiktok|reels|shorts|none (default none)")),
+                ("platform", s("outro-card defaults for: tiktok|reels|shorts|none (default none)")),
                 ("level_dynamics", json!({"type": "boolean", "description": "passed to finish_audio: gentle speech leveling, default true"})),
                 ("level_strength", n("passed to finish_audio: leveling factor 1..4, default 2.5")),
                 ("match_strength", n("passed to finish_audio: match_strength 0..1, default 1.0")),

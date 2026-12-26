@@ -237,17 +237,9 @@ pub fn analyze(path: &str, min_gap: f64) -> (Vec<f64>, f64) {
 }
 pub fn detect_beats(path: &str, min_gap: f64) -> Vec<f64> { analyze(path, min_gap).0 }
 
-/// Lookahead peak limiter (5 ms lookahead, 80 ms release) with a ceiling in dBFS; keeps AAC/true-peak overshoot below about -1 dBTP at the default.
-pub fn limit(pcm: &mut [f32], ceiling_db: f64) {
-    let ceil = 10f32.powf(ceiling_db as f32 / 20.0); let la = (SR as f32 * 0.005) as usize; let rel = (-1.0 / (SR as f32 * 0.08)).exp(); let n = pcm.len() / 2;
-    let mut need = vec![1f32; n]; for i in 0..n { let pk = pcm[i * 2].abs().max(pcm[i * 2 + 1].abs()); if pk > ceil { need[i] = ceil / pk; } }
-    // lookahead min over [i, i+la], then smooth release
-    let mut g = vec![1f32; n]; let mut dq: std::collections::VecDeque<usize> = std::collections::VecDeque::new();
-    for i in (0..n).rev() { while let Some(&b) = dq.back() { if need[b] >= need[i] { dq.pop_back(); } else { break; } } dq.push_back(i); while let Some(&f) = dq.front() { if f > i + la { dq.pop_front(); } else { break; } } g[i] = need[*dq.front().unwrap()]; }
-    let att = 1.0 - (-3.0 / la.max(1) as f32).exp(); let mut cur = 1f32;
-    for i in 0..n { let t = g[i]; if t < cur { cur += (t - cur) * att; } else { cur = t + (cur - t) * rel; } let gain = cur.min(1.0).max(0.0); pcm[i * 2] *= gain; pcm[i * 2 + 1] *= gain; }
-    for v in pcm.iter_mut() { *v = v.clamp(-ceil, ceil); }
-}
+// Bounded, sample-accurate lookahead for the shared master limiter.
+mod limiter;
+pub use limiter::limit;
 #[cfg(test)]mod wav_tests{use super::*;
 fn prior(pcm:&[f32])->Vec<u8>{let data=(pcm.len()*2) as u32;let mut b=Vec::new();b.extend(b"RIFF");b.extend((36+data).to_le_bytes());b.extend(b"WAVEfmt ");b.extend(16u32.to_le_bytes());b.extend(1u16.to_le_bytes());b.extend(2u16.to_le_bytes());b.extend((SR as u32).to_le_bytes());b.extend((SR as u32*4).to_le_bytes());b.extend(4u16.to_le_bytes());b.extend(16u16.to_le_bytes());b.extend(b"data");b.extend(data.to_le_bytes());for v in pcm{b.extend(((v*32767.) as i16).to_le_bytes());}b}
 #[test]fn wav_byte_identity_empty_single_and_chunks(){let path=std::env::temp_dir().join(format!("kimo-wav-proof-{}.wav",std::process::id()));for pcm in [vec![],vec![0.25],(0..70001).map(|i|i as f32/17000.-2.).collect()]{write_wav(path.to_str().unwrap(),&pcm).unwrap();assert_eq!(std::fs::read(&path).unwrap(),prior(&pcm));}std::fs::remove_file(path).unwrap();}
@@ -301,15 +293,9 @@ fn mix_strict_plain(p:&Project)->Result<Vec<f32>,AudioError>{
 }
 
 fn strict_limit(pcm: &mut [f32], ceiling_db: f64) {
-    let ceil = 10f32.powf(ceiling_db as f32 / 20.0); let la = (SR as f32 * 0.005) as usize; let rel = (-1.0 / (SR as f32 * 0.08)).exp(); let n = pcm.len() / 2;
-    crate::guard::reserve(n.checked_mul(8).and_then(|v|v.checked_add((la+2)*8)).expect("limiter allocation overflow")); let mut need = vec![1f32; n]; for i in 0..n {if i%32768==0{crate::guard::check()} let pk = pcm[i * 2].abs().max(pcm[i * 2 + 1].abs()); if pk > ceil { need[i] = ceil / pk; } }
-    // lookahead min over [i, i+la], then smooth release
-    let mut g = vec![1f32; n]; let mut dq: std::collections::VecDeque<usize> = std::collections::VecDeque::with_capacity(la+2);
-    for i in (0..n).rev() {if i%32768==0{crate::guard::check()} while let Some(&b) = dq.back() { if need[b] >= need[i] { dq.pop_back(); } else { break; } } dq.push_back(i); while let Some(&f) = dq.front() { if f > i + la { dq.pop_front(); } else { break; } } g[i] = need[*dq.front().unwrap()]; }
-    let att = 1.0 - (-3.0 / la.max(1) as f32).exp(); let mut cur = 1f32;
-    for i in 0..n {if i%32768==0{crate::guard::check()} let t = g[i]; if t < cur { cur += (t - cur) * att; } else { cur = t + (cur - t) * rel; } let gain = cur.min(1.0).max(0.0); pcm[i * 2] *= gain; pcm[i * 2 + 1] *= gain; }
-    for(i,v) in pcm.iter_mut().enumerate() {if i%65536==0{crate::guard::check()} *v = v.clamp(-ceil, ceil); }
-}#[cfg(test)]mod strict_tests{use super::*;
+    limiter::limit_with(pcm, ceiling_db, crate::guard::reserve, crate::guard::check);
+}
+#[cfg(test)]mod strict_tests{use super::*;
 fn session(path:&std::path::Path)->crate::commands::Session{use crate::commands::{dispatch,Session};use serde_json::json;let mut s=Session::new();let a=dispatch(&mut s,"import_media",&json!({"path":path})).unwrap()["asset_id"].clone();let tr=dispatch(&mut s,"add_track",&json!({})).unwrap()["track_id"].clone();dispatch(&mut s,"add_clip",&json!({"track_id":tr,"source_type":"media","asset_id":a,"start":0.00001,"duration":0.2})).unwrap();s}
 #[test]fn strict_mix_matches_legacy_pcm_and_limiter(){let path=std::env::temp_dir().join(format!("kimo-strict-audio-{}.wav",std::process::id()));assert!(Command::new("ffmpeg").args(["-v","error","-y","-f","lavfi","-i","sine=frequency=440:sample_rate=48000:duration=0.3","-ac","2",path.to_str().unwrap()]).status().unwrap().success());let s=session(&path);assert_eq!(mix_strict(&s.project).unwrap(),mix(&s.project));let mut a:Vec<f32>=(0..20000).map(|i|(i as f32/30.).sin()*2.).collect();let mut b=a.clone();limit(&mut a,-1.5);strict_limit(&mut b,-1.5);assert_eq!(a,b);std::fs::remove_file(path).unwrap();}
 #[test]fn absent_audio_and_decode_failure_are_typed(){let path=std::env::temp_dir().join(format!("kimo-strict-video-{}.mp4",std::process::id()));assert!(Command::new("ffmpeg").args(["-v","error","-y","-f","lavfi","-i","color=s=16x16:r=25:d=0.2","-c:v","libx264",path.to_str().unwrap()]).status().unwrap().success());let s=session(&path);let c=&s.project.tracks[0].clips[0];assert_eq!(strict_decode(path.to_str().unwrap(),c).unwrap_err(),AudioError::NoAudioTrack);assert!(mix_strict(&s.project).unwrap().iter().all(|v|*v==0.));std::fs::remove_file(&path).unwrap();assert!(matches!(strict_decode(path.to_str().unwrap(),c),Err(AudioError::DecodeFailed(_))));let mut c=(**c).clone();c.speed=0.;assert!(matches!(strict_decode("unused",&c),Err(AudioError::InvalidInput(_))));}

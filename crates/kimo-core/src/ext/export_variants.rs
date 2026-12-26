@@ -1,12 +1,5 @@
-//! v7 additions: export_variants -- batch-export several size/aspect-ratio deliverables from one project
-//! in a single call (e.g. 1080p landscape, a 9:16 vertical cut, a 1:1 square) -- the brief's own example.
-//! `batch` explicitly forbids export*, and no existing tool renders more than one output size per call, so
-//! the only way to do this today is several separate export calls with the project's width/height hand-
-//! edited (and hand-restored) in between. This tool does exactly that, safely: each variant temporarily
-//! sets the project canvas to its target size, optionally re-runs auto_reframe on every media clip for the
-//! new aspect (removed again before moving on, so nothing is left behind), exports, and the project's own
-//! width/height/clip state is restored to exactly what it was before this call returned -- net effect on
-//! the project is nothing; the only lasting result is the rendered files.
+//! Batch-export multiple sizes from independent snapshots of the same edit.
+//! Export-only crops must not alter the original canvas, authored reframes, or edit history.
 use super::kit::*;
 use crate::model::Source;
 
@@ -32,7 +25,6 @@ fn export_variants(ss: &mut Session, a: &Value) -> Result<Value, String> {
     if !path_template.contains("{name}") && variants.iter().any(|v| v.get("path").is_none()) { return Err("path_template must contain {name}, or give every variant its own path".into()); }
     let auto_reframe = a.get("auto_reframe").and_then(|v| v.as_bool()).unwrap_or(false);
     let crf = opt_num(a, "crf", 18.0) as u32; let low_memory = a.get("low_memory").and_then(|v| v.as_bool()).unwrap_or(false);
-    let has_range = a.get("start").is_some() || a.get("end").is_some();
     let (start, end) = (opt_num(a, "start", 0.0), opt_num(a, "end", ss.project.duration()));
     let with_audio = a.get("audio").and_then(|v| v.as_bool()).unwrap_or(true);
 
@@ -47,21 +39,34 @@ fn export_variants(ss: &mut Session, a: &Value) -> Result<Value, String> {
         let name = v.get("name").and_then(|x| x.as_str()).unwrap();
         let path = v.get("path").and_then(|x| x.as_str()).map(String::from).unwrap_or_else(|| path_template.replace("{name}", name));
         let size = match variant_size(v, orig) { Ok(s) => s, Err(e) => { results.push(json!({"name": name, "ok": false, "error": e})); continue; } };
-        ss.project.width = size.0; ss.project.height = size.1;
+        // Auto-reframe writes source-clock crop keys and may synchronize other clip
+        // state. Applying it to the editor and "removing" it afterwards would erase
+        // an existing manual crop. A fresh snapshot per output also isolates errors
+        // and keeps one variant's crop out of the next, including same-aspect exports.
+        let mut variant = Session::new();
+        variant.resource_limits = ss.resource_limits;
+        variant.project = ss.project.clone(); // clip payloads are copy-on-write
+        variant.project.width = size.0;
+        variant.project.height = size.1;
         let aspect_changed = (size.0 as f64 * orig.1 as f64 - size.1 as f64 * orig.0 as f64).abs() > 1e-6;
-        let mut reframed = vec![];
-        if auto_reframe && aspect_changed { for cid in &media_clips { if crate::commands::dispatch_nested(ss, "auto_reframe", &json!({"clip_id": cid, "motion": "default"})).is_ok() { reframed.push(cid.clone()); } } }
-
-        let exp = if has_range { crate::render::export_range_opts(&ss.project, &path, crf, start, end, low_memory, with_audio) } else { crate::render::export_opts(&ss.project, &path, crf, low_memory) };
-        let r = match exp {
+        let mut warnings = Vec::new();
+        if auto_reframe && aspect_changed {
+            for cid in &media_clips {
+                if let Err(e) = crate::commands::dispatch_nested(&mut variant, "auto_reframe", &json!({"clip_id": cid, "motion": "default"})) {
+                    warnings.push(json!({"clip_id":cid, "warning":e}));
+                }
+            }
+        }
+        // The full-timeline path has the same audio contract as an explicit range.
+        let exp = crate::render::export_range_opts(&variant.project, &path, crf, start, end, low_memory, with_audio);
+        let mut r = match exp {
             Ok(dur) => std::fs::metadata(&path).map(|m| json!({"name": name, "ok": true, "path": path, "width": size.0, "height": size.1, "duration": dur, "bytes": m.len()}))
                 .unwrap_or_else(|e| json!({"name": name, "ok": false, "error": format!("export wrote no readable file at {path}: {e}")})),
             Err(e) => json!({"name": name, "ok": false, "error": e}),
         };
-        for cid in &reframed { let _ = crate::commands::dispatch_nested(ss, "auto_reframe", &json!({"clip_id": cid, "remove": true})); }
+        if !warnings.is_empty() { r["warnings"] = json!(warnings); }
         results.push(r);
     }
-    ss.project.width = orig.0; ss.project.height = orig.1; // always restored, success or failure
     let ok = results.iter().all(|r| r["ok"] == true);
     Ok(json!({"ok": ok, "variants": results, "no_history": true}))
 }

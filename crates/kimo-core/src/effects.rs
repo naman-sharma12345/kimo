@@ -71,7 +71,7 @@ pub const CATALOG: &[(&str, &str, &[(&str, f64, &str)])] = &[
     ("rgb_split", "Formula: channel(x,y)=src(x+offset_channel*cos(angle),y+offset_channel*sin(angle)); offset truncated toward zero before adding integer position, clamp edges", &[("amount",6.,"legacy +/- red/blue px"),("r_offset",6.,"red px"),("g_offset",0.,"green px"),("b_offset",-6.,"blue px"),("angle",0.,"degrees")]),
     ("invert", "Invert colors", &[]),
     ("chroma_key", "Remove a key color to alpha (space 1: YCbCr chroma distance)", &[("r",0.0,"key R"),("g",1.0,"key G"),("b",0.0,"key B"),("tolerance",0.35,"0..1"),("softness",0.1,"0..1"),("space",0.0,"0 RGB distance (default), 1 YCbCr chroma distance (ignores screen shading)")]),
-    ("lut", "3D LUT (.cube) via strings.path", &[("intensity", 1.0, "0..1")]),
+    ("lut", ".cube LUT via strings.path or strings.cube_text: linear 1D shaper, tetrahedral 3D grid, or shaper then grid; preserves alpha", &[("intensity", 1.0, "0..1")]),
     ("hsl", "Hue/Sat/Lum, global + per color band (red,yellow,green,cyan,blue,magenta _hue/_sat/_lum)", &[("hue",0.0,"-1..1 (x60deg)"),("sat",0.0,"-1..1"),("lum",0.0,"-1..1"),("red_sat",0.0,"band"),("blue_hue",0.0,"band")]),
     ("sharpen", "Unsharp mask", &[("amount", 0.8, "0..3"), ("radius", 2.0, "px")]),
     ("pixelate", "Mosaic blocks", &[("size", 12.0, "px")]),

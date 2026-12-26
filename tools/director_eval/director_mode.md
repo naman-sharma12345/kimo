@@ -27,10 +27,9 @@ the caption words and any labels. Do the steps in this order and keep every path
 8. Optional labels: `add_track {}` then `add_text {track_id, text, start, duration, size: 56}` (1-4 words, at most 3, size 48 or more,
    never at the same time as the title). Plain letters only: emoji and symbols are not in the font.
 9. `finish_audio {}` levels the voice and mixes to -14 LUFS.
-10. `lint_edit {}` lists real problems, each with the exact call that fixes it. Fix them, then run it again until it is clean.
-11. `save_project {path}` then `export {path, crf: 20}` to the final.mp4 path in the brief.
-12. `review_export {path}` shows frames from the exported file. Fix the single worst thing you see and export again.
-   Do not rebuild the edit from scratch after exporting: change one thing, then export again right away.
+10. Inspect `contact_sheet` or a frame if it answers a question about the brief. If there is a specific delivery constraint, use an appropriate measurement (for example, `measure_loudness`) or run `validate_timeline` for a structural check. `lint_edit` is optional; its default presentation rules may not suit this brief.
+11. `save_project {path}`, then `export {path, crf: 20}` to the final.mp4 path in the brief.
+12. `review_export {path}` inspects the delivered file. Re-export only if you have a concrete correction. The harness will not edit the output for you.
 
 `timeline_summary {}` shows the edit at any time. `undo {}` reverts the last call (a whole recipe call is one step).
 Times are seconds on the timeline. Don't guess clip ids: use the ones returned to you.

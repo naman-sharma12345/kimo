@@ -1,21 +1,17 @@
-//! Observe: every edit comes back with what it did. After any call that changed the project, the engine diffs the
-//! project before and after, picks the moments the edit touched, renders them before and after at draft size, measures
-//! them, runs the critics on what the edit touched, and returns all of it (plus one before/after strip image the agent
-//! sees inline). Agents no longer edit blind or have to remember to render a frame.
-//!
-//! Per call: `observe: "off" | "numbers" | "fast" | "full"` (default `KIMO_OBSERVE`, else fast) and `expect: [...]`
-//! (see expect.rs; a failed expectation rolls the edit back). Both are read here and never reach the tool itself.
-//! Budget: `KIMO_OBSERVE_MS` (default 1500 ms fast, 6000 ms full). Over budget, further frames are skipped (the timeline
-//! critics always run) and the result says so.
+//! Observe: changed clips/spans and optionally sampled before/after images and measurements.
+//! Per-call modes: off, numbers (no renders), fast and full; KIMO_OBSERVE_MS limits sampling.
 use crate::commands::{Media, Session};
-use crate::critic::{self, picture, Finding};
+mod picture;
 use crate::model::Project;
 use serde_json::{json, Value};
 
 pub mod expect;
 
-/// What every agent should know about observe/expect/review (sent as the MCP server's initialize instructions).
-pub const AGENT_GUIDE: &str = "kimo shows you every edit: each call that changes the project returns `observe` (what it touched, before/after frames as an image, brightness numbers, and findings: mistakes with severity and the exact fix call). Read it after every edit and fix any error or warning before moving on. For anything that must hold, pass expect: [...] on the edit (visible/hidden at a time, inside title_safe, luma range, no_black_frames, readable, max_findings); if it fails the edit is rolled back and you are told why. Run review before export. Use observe: \"full\" for a sharper look, or render_frame/contact_sheet for any moment you want to see. Editing craft: pace to the genre (social and promos 1-3 s shots, vlogs and talking heads 3-8 s, documentary and drama 4-10 s), cut on action or on the beat, and vary shot length. Use straight cuts almost everywhere; a dissolve (0.3-0.7 s) marks time or place passing and never takes more than 40% of the shorter shot; moving transitions (slide, push, whip, zoom, spin) need motion blur. Loudness: YouTube and social -14 LUFS, podcasts -16, broadcast -23 integrated, true peak under -1 dBTP, music at least 10 dB under speech (finish_audio, duck_timeline). Colour: grade first (auto_grade), then match the shots of each scene to each other (match_shot_look); keep skin on the skin line; mark scenes with markers named \"Scene ...\". Captions: short lines (about 32-42 characters, two lines at most), on screen long enough to read (about 15 characters a second), inside title safe and clear of the platform's buttons. Type and graphics: restraint reads as professional, decoration reads as cheap. Keep one typeface family for the whole edit (the defaults use Inter), sentence case for captions, white with a soft shadow rather than thick outlines, at most one accent colour used sparingly, and no per-word bouncing, rainbow highlights or emoji. Use keyword pops, titles and other on-screen text only where they add meaning (a keyword pop at most every 20-30 seconds, one lower third per speaker, an optional title), never over a face, with simple 150-300 ms fades or slides; skip glow text, neon, speed lines and spinning or zooming text unless the user asks for that look. Before you call an edit finished, run review, fix every error and warning it reports, and run it again.";
+/// Initialize instructions for AI editing clients.
+pub const AGENT_GUIDE: &str = "Kimo returns edit evidence, not creative ratings. Mutating calls can return touched clips and time ranges; fast/full observation includes sampled before/after frames and pixel measurements when available. With observe: numbers, skip rendering; off disables the report. Use render_frame, contact_sheet or watch to inspect specific moments. Optional expect predicates (visible, hidden, inside, luma and sampled no_black_frames) check your explicit constraints and roll back a failing edit unless on_fail is keep. Use validate_timeline for structural checks and review_export to inspect an encoded file.";
+
+pub(crate) fn r3(v: f64) -> f64 { (v * 1000.0).round() / 1000.0 }
+fn frame(p: &Project) -> f64 { 1.0 / if p.fps > 0.0 { p.fps } else { 30.0 } }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode { Off, Numbers, Fast, Full }
@@ -56,17 +52,56 @@ pub fn split_meta(args: &Value) -> (Value, Meta) {
 /// Time spans the edit touched: every clip added, removed or changed (its old and new extent), and whether something
 /// global changed (canvas, grade, colour pipeline, markers...).
 pub fn spans(before: &Project, after: &Project) -> (Vec<[f64; 2]>, bool, Vec<String>) {
-    use std::collections::BTreeMap;
-    let map = |p: &Project| -> BTreeMap<String, (f64, f64, Value)> {
-        p.tracks.iter().flat_map(|t| t.clips.iter().map(move |c| (c.id.clone(), (c.start, c.start + c.duration, { let mut v = serde_json::to_value(c.as_ref()).unwrap_or(Value::Null); v["_track"] = json!(t.id); v }))))
-            .collect()
-    };
-    let (a, b) = (map(before), map(after));
+    use std::{collections::BTreeMap, sync::Arc};
+    // Compare cheap project snapshots by shared clip identity first. Most edits replace a single
+    // Arc, so serializing every untouched clip twice makes an otherwise local edit timeline-sized.
+    struct Entry<'a> {
+        clip: &'a Arc<crate::model::Clip>,
+        track: &'a str,
+        layer: usize,
+        muted: bool,
+    }
+    fn index(p: &Project) -> BTreeMap<&str, Entry<'_>> {
+        let mut result = BTreeMap::new();
+        let solo = p.tracks.iter().any(|t| t.solo);
+        for (layer, track) in p.tracks.iter().filter(|t| !t.clips.is_empty()).enumerate() {
+            let muted = if solo { !track.solo } else { track.muted };
+            for c in &track.clips {
+                result.insert(c.id.as_str(), Entry { clip: c, track: &track.id, layer, muted });
+            }
+        }
+        result
+    }
+    let (a, b) = (index(before), index(after));
     let mut sp = vec![]; let mut ids = vec![];
-    for (id, (s, e, v)) in &a { match b.get(id) { None => { sp.push([*s, *e]); ids.push(id.clone()); } Some((s2, e2, v2)) => if v != v2 { sp.push([s.min(*s2), e.max(*e2)]); ids.push(id.clone()); } } }
-    for (id, (s, e, _)) in &b { if !a.contains_key(id) { sp.push([*s, *e]); ids.push(id.clone()); } }
-    let strip = |p: &Project| { let mut v = serde_json::to_value(p).unwrap_or(Value::Null); if let Some(o) = v.as_object_mut() { o.remove("tracks"); o.remove("assets"); } v };
-    let global = strip(before) != strip(after);
+    for (id, old) in &a {
+        let c = old.clip;
+        if let Some(new) = b.get(id) {
+            let d = new.clip;
+            if old.track == new.track && old.layer == new.layer && old.muted == new.muted
+                && (Arc::ptr_eq(c, d) || serde_json::to_value(c.as_ref()).ok() == serde_json::to_value(d.as_ref()).ok()) {
+                continue;
+            }
+            sp.push([c.start.min(d.start), (c.start + c.duration).max(d.start + d.duration)]);
+        } else {
+            sp.push([c.start, c.start + c.duration]);
+        }
+        ids.push((*id).to_owned());
+    }
+    for (id, added) in &b {
+        if !a.contains_key(id) {
+            let c = added.clip;
+            sp.push([c.start, c.start + c.duration]);
+            ids.push((*id).to_owned());
+        }
+    }
+    // Keep the complete global field set (including fields added in future releases). Remove
+    // cheap shared clip references *before* serialization rather than materializing whole clips.
+    let globals = |p: &Project| {
+        let header = Project { tracks: Default::default(), assets: Default::default(), ..p.clone() };
+        serde_json::to_value(&header).ok()
+    };
+    let global = globals(before) != globals(after);
     sp.sort_by(|x, y| x[0].partial_cmp(&y[0]).unwrap_or(std::cmp::Ordering::Equal));
     let mut merged: Vec<[f64; 2]> = vec![];
     for s in sp { if let Some(l) = merged.last_mut() { if s[0] <= l[1] + 0.05 { l[1] = l[1].max(s[1]); continue; } } merged.push(s); }
@@ -76,7 +111,7 @@ pub fn spans(before: &Project, after: &Project) -> (Vec<[f64; 2]>, bool, Vec<Str
 /// The moments to look at: each touched span's middle, then its first and last frames, then transition middles and
 /// key times inside it; evenly cut down to `max`. A global change looks at the start, middle and end of the timeline.
 pub fn probes(after: &Project, spans: &[[f64; 2]], global: bool, max: usize) -> Vec<f64> {
-    let fr = critic::frame(after);
+    let fr = frame(after);
     let end = crate::ext::export_manifest::project_end(after);
     if end <= 0.0 || max == 0 { return vec![]; }
     let clampt = |t: f64| t.clamp(0.0, (end - fr).max(0.0));
@@ -90,14 +125,18 @@ pub fn probes(after: &Project, spans: &[[f64; 2]], global: bool, max: usize) -> 
     if global || first.is_empty() { first.extend([clampt(end * 0.1), clampt(end * 0.5), clampt(end * 0.9)]); }
     let mut all = first; all.extend(more);
     let mut out: Vec<f64> = vec![];
-    for t in all { if !out.iter().any(|o: &f64| (o - t).abs() < fr * 2.0) { out.push(crate::critic::r3(t)); } if out.len() >= max { break; } }
+    for t in all { if !out.iter().any(|o: &f64| (o - t).abs() < fr * 2.0) { out.push(r3(t)); } if out.len() >= max { break; } }
     out.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     out
 }
 
 /// A draft render: decode through the analysis proxies, composite, box-downscale so the long side is `px`.
 pub fn draft(p: &Project, cache: &mut crate::render::Cache, t: f64, px: usize) -> Result<(Vec<u8>, usize, usize), String> {
-    let key = draft_key(p, t, px);
+    draft_with_stamp(p, cache, t, px, project_stamp(p)?)
+}
+
+fn draft_with_stamp(p: &Project, cache: &mut crate::render::Cache, t: f64, px: usize, stamp: u64) -> Result<(Vec<u8>, usize, usize), String> {
+    let key = (stamp, t.to_bits(), px);
     if let Some(hit) = DRAFTS.lock().unwrap_or_else(|e| e.into_inner()).get(&key) { return Ok(hit.clone()); }
     let _nb = crate::analysis_proxy::NonBlocking::new();
     crate::render::prepare_draft_at(p, cache, t)?;
@@ -116,12 +155,23 @@ pub fn draft(p: &Project, cache: &mut crate::render::Cache, t: f64, px: usize) -
 
 /// Draft frames by (project content, time, size): the "before" of an edit is usually a frame the previous edit already
 /// rendered as its "after", so most observations render only half their frames.
-static DRAFTS: std::sync::LazyLock<std::sync::Mutex<std::collections::BTreeMap<(u64, i64, usize), (Vec<u8>, usize, usize)>>> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::BTreeMap::new()));
-fn draft_key(p: &Project, t: f64, px: usize) -> (u64, i64, usize) {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    serde_json::to_string(p).unwrap_or_default().hash(&mut h);
-    (h.finish(), (t * 1000.0).round() as i64, px)
+static DRAFTS: std::sync::LazyLock<std::sync::Mutex<std::collections::BTreeMap<(u64, u64, usize), (Vec<u8>, usize, usize)>>> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::BTreeMap::new()));
+// Hash once per snapshot (not once per sample). Feed the serializer into the hasher, avoiding
+// a second full-project string. Use exact time bits in the key to avoid sub-ms sample aliasing.
+fn project_stamp(p: &Project) -> Result<u64, String> {
+    use std::{hash::Hasher, io};
+    #[derive(Default)]
+    struct Sink(std::collections::hash_map::DefaultHasher);
+    impl io::Write for Sink {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.write(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> { Ok(()) }
+    }
+    let mut sink = Sink::default();
+    serde_json::to_writer(&mut sink, p).map_err(|err| err.to_string())?;
+    Ok(sink.0.finish())
 }
 
 struct Probe { t: f64, before: Option<(Vec<u8>, picture::Stats)>, after: (Vec<u8>, picture::Stats), w: usize, h: usize }
@@ -133,7 +183,6 @@ pub fn after_edit(ss: &mut Session, label: &str, mode: Mode) -> Value {
     let Some(before) = ss.undo.last().cloned() else { return Value::Null };
     let (sp, global, ids) = spans(&before, &ss.project);
     if sp.is_empty() && !global { return Value::Null; } // e.g. import_media: nothing on the timeline changed
-    let mut findings: Vec<Finding> = if sp.is_empty() && !global { vec![] } else if global { critic::timeline(&ss.project) } else { critic::timeline_in(&ss.project, &sp) };
     let times = probes(&ss.project, &sp, global, mode.probes());
     let budget = mode.budget_ms();
     let mut shots: Vec<Probe> = vec![];
@@ -141,38 +190,28 @@ pub fn after_edit(ss: &mut Session, label: &str, mode: Mode) -> Value {
     let mut render_err: Option<String> = None;
     if mode != Mode::Numbers {
         let px = mode.tile_px();
+        let before_stamp = project_stamp(&before);
+        let after_stamp = project_stamp(&ss.project);
         for &t in &times {
             if t0.elapsed().as_millis() > budget { skipped += 1; continue; }
-            let after = { let Session { project, cache, .. } = &mut *ss; draft(project, cache, t, px) };
+            let after = { let Session { project, cache, .. } = &mut *ss; after_stamp.as_ref().map_err(Clone::clone).and_then(|stamp| draft_with_stamp(project, cache, t, px, *stamp)) };
             let (a_rgba, w, h) = match after { Ok(x) => x, Err(e) => { render_err.get_or_insert(e); continue; } };
-            let b = { let Session { cache, .. } = &mut *ss; draft(&before, cache, t, px).ok() };
+            let b = { let Session { cache, .. } = &mut *ss; before_stamp.as_ref().ok().and_then(|stamp| draft_with_stamp(&before, cache, t, px, *stamp).ok()) };
             let a_st = picture::stats(&a_rgba);
             let b_pair = b.filter(|(_, bw, bh)| *bw == w && *bh == h).map(|(rgba, _, _)| { let st = picture::stats(&rgba); (rgba, st) });
-            findings.extend(picture::check_frame(t, &a_st, b_pair.as_ref().map(|x| &x.1)));
             shots.push(Probe { t, before: b_pair, after: (a_rgba, a_st), w, h });
         }
     }
-    // sound: only when the edit touched a clip with audio, measured over the touched spans (cached)
-    findings.extend(critic::audio::check_edit(&ss.project, &sp, &ids));
-    // colour: the touched shots against their scenes (every shot on a global change), inside what is left of the budget
-    if mode != Mode::Numbers && (global || ids.iter().any(|id| ss.project.find_clip(id).map(|c| matches!(c.source, crate::model::Source::Media { .. })).unwrap_or(false))) {
-        let deadline = t0 + std::time::Duration::from_millis(budget as u64);
-        let end = crate::ext::export_manifest::project_end(&ss.project);
-        let focus = if global { None } else { Some(ids.as_slice()) };
-        findings.extend(critic::color::check(ss, 0.0, end, focus, deadline, mode == Mode::Full).0);
-    }
-    critic::sort(&mut findings);
     let mut out = json!({
         "mode": mode.name(), "edit": label, "touched": {"spans": sp, "clips": ids, "global": global},
-        "findings": findings, "counts": critic::counts(&findings),
     });
     if !shots.is_empty() {
         let mut probes_json = vec![]; let mut boxes = vec![];
         for s in &shots {
             let (bx, share) = s.before.as_ref().map(|(b, _)| picture::changed_box(b, &s.after.0, s.w, s.h, 16)).unwrap_or((None, 0.0));
             let scale = ss.project.width as f64 / s.w as f64;
-            let canvas_box = bx.map(|b| [b[0] as f64 * scale, b[1] as f64 * scale, (b[2] + 1) as f64 * scale, (b[3] + 1) as f64 * scale].map(crate::critic::r3));
-            probes_json.push(json!({"t": s.t, "after": s.after.1, "before": s.before.as_ref().map(|x| x.1), "changed_share": crate::critic::r3(share), "changed_box": canvas_box}));
+            let canvas_box = bx.map(|b| [b[0] as f64 * scale, b[1] as f64 * scale, (b[2] + 1) as f64 * scale, (b[3] + 1) as f64 * scale].map(r3));
+            probes_json.push(json!({"t": s.t, "after": s.after.1, "before": s.before.as_ref().map(|x| x.1), "changed_share": r3(share), "changed_box": canvas_box}));
             boxes.push(bx);
         }
         out["probes"] = json!(probes_json);
@@ -242,7 +281,7 @@ pub fn finish(ss: &mut Session, edits_before: u32, meta: &Meta, mut v: Value) ->
     let media_before = ss.media.len();
     let obs = after_edit(ss, &label, meta.mode);
     if let Some(ex) = &meta.expect {
-        let fails = expect::check(ss, ex, &obs);
+        let fails = expect::check(ss, ex);
         if !fails.is_empty() {
             if meta.keep_on_fail {
                 if let Some(o) = v.as_object_mut() { o.insert("expect_failed".into(), json!(fails)); o.insert("observe".into(), obs); }
@@ -264,7 +303,7 @@ pub fn finish(ss: &mut Session, edits_before: u32, meta: &Meta, mut v: Value) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::critic::testkit::*;
+    use crate::observe::testkit::*;
     #[test]
     fn meta_is_split_off_top_level_and_group_args() {
         let (a, m) = split_meta(&json!({"action": "add_clip", "args": {"x": 1, "observe": "full", "expect": {"visible": "c1", "at": 1}}}));
@@ -295,6 +334,8 @@ mod tests {
         let r = wrap(&mut ss, &json!({"track_id": t, "source_type": "solid", "color": [1, 0, 0], "start": 0, "duration": 2, "observe": "numbers"}), |ss, a| crate::commands::dispatch(ss, "add_clip", a)).unwrap();
         assert_eq!(r["observe"]["mode"], "numbers");
         assert_eq!(r["observe"]["touched"]["spans"][0], json!([0.0, 2.0]));
+        assert!(r["observe"].get("findings").is_none());
+        assert!(r["observe"].get("counts").is_none());
         let r2 = wrap(&mut ss, &json!({}), |ss, a| crate::commands::dispatch(ss, "timeline_summary", a)).unwrap();
         assert!(r2.get("observe").is_none(), "a read is not observed");
     }
@@ -304,12 +345,33 @@ mod tests {
         let t = track(&mut ss);
         solid(&mut ss, &t, 0.0, 2.0);
         let before = serde_json::to_string(&ss.project).unwrap();
-        // a 2-frame flash clip, with an expectation of no warnings: rolled back
-        let e = wrap(&mut ss, &json!({"track_id": t, "source_type": "solid", "color": [1, 1, 1], "start": 2.0, "duration": 0.066, "observe": "numbers", "expect": {"max_findings": "info"}}), |ss, a| crate::commands::dispatch(ss, "add_clip", a)).unwrap_err();
-        assert!(e.contains("rolled back") && e.contains("flash_clip"), "{e}");
+        // Only the explicitly requested missing clip fails, not the intentional two-frame flash.
+        let e = wrap(&mut ss, &json!({"track_id": t, "source_type": "solid", "color": [1, 1, 1], "start": 2.0, "duration": 0.066, "observe": "numbers", "expect": {"visible": "@missing", "at": 2.0}}), |ss, a| crate::commands::dispatch(ss, "add_clip", a)).unwrap_err();
+        assert!(e.contains("rolled back") && e.contains("@missing"), "{e}");
         assert_eq!(serde_json::to_string(&ss.project).unwrap(), before, "the project is exactly as before the edit");
         // the same edit with on_fail keep stays, and says what failed
-        let ok = wrap(&mut ss, &json!({"track_id": t, "source_type": "solid", "color": [1, 1, 1], "start": 2.0, "duration": 0.066, "observe": "numbers", "expect": {"max_findings": "info"}, "on_fail": "keep"}), |ss, a| crate::commands::dispatch(ss, "add_clip", a)).unwrap();
+        let ok = wrap(&mut ss, &json!({"track_id": t, "source_type": "solid", "color": [1, 1, 1], "start": 2.0, "duration": 0.066, "observe": "numbers", "expect": {"visible": "@missing", "at": 2.0}, "on_fail": "keep"}), |ss, a| crate::commands::dispatch(ss, "add_clip", a)).unwrap();
         assert!(ok["expect_failed"].is_array());
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testkit {
+    //! Real sessions built through the engine's own tools (no media decoded: solid colour and text clips), so the
+    //! checks use projects exactly as agents make them.
+    use crate::commands::{dispatch, Session};
+    use serde_json::{json, Value};
+    pub fn session() -> Session {
+        let mut ss = Session::new();
+        dispatch(&mut ss, "project_set", &json!({"width": 1920, "height": 1080, "fps": 30})).unwrap();
+        ss
+    }
+    pub fn call(ss: &mut Session, name: &str, args: Value) -> Value { dispatch(ss, name, &args).unwrap_or_else(|e| panic!("{name}: {e}")) }
+    pub fn track(ss: &mut Session) -> String { call(ss, "add_track", json!({}))["track_id"].as_str().unwrap().to_string() }
+    pub fn solid(ss: &mut Session, track: &str, start: f64, dur: f64) -> String {
+        call(ss, "add_clip", json!({"track_id": track, "source_type": "solid", "color": [0.2, 0.3, 0.4], "start": start, "duration": dur}))["clip_id"].as_str().unwrap().to_string()
+    }
+    pub fn text(ss: &mut Session, track: &str, t: &str, start: f64, dur: f64) -> String {
+        call(ss, "add_text", json!({"track_id": track, "text": t, "start": start, "duration": dur}))["clip_id"].as_str().unwrap().to_string()
     }
 }

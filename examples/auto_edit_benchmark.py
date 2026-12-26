@@ -2,7 +2,7 @@
 
 Built to make the quality benchmark reproducible instead of a one-off shell session: point it at a folder of
 raw clips and it imports them, calls auto_edit with sensible defaults, exports an mp4, and prints the numbers
-(duration, mix_lufs, lint_clean, warnings) auto_edit itself already hands back -- the same honest read a human
+(duration, mix_lufs, warnings) auto_edit itself already hands back -- the same honest read a human
 watching the render would want before trusting it.
 
 Clip discovery in <clips_dir> (by filename, case-insensitive, sorted within each group so multi-take talking
@@ -269,9 +269,7 @@ def main():
             "out": args.out,
             "duration": result.get("duration"),
             "mix_lufs": result.get("mix_lufs"),
-            "lint_clean": result.get("lint_clean"),
             "warnings": result.get("warnings", []),
-            "remaining_problems": [p.get("code") for p in result.get("remaining_problems", [])],
             "talking_head_clips": len(th_ids),
             "broll_clips": len(broll_ids),
             "music": bool(music_id),

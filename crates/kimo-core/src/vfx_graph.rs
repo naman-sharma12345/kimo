@@ -10,6 +10,7 @@ mod program;
 mod studio;
 mod spatial;
 mod bloom;
+mod depth_merge;
 mod inputs;
 mod finishing;
 mod atmosphere;
@@ -43,6 +44,7 @@ pub const NODE_CATALOG: &[(&str, &str, &[&str])] = &[
     ("displace", "Distort source through a map. kind vector (RG), height (surface gradients) or uv (absolute RG). x/y pixel amplitudes, dispersion, mix, edge transparent/clamp/repeat/mirror.", &["source","map"]),
     ("affine", "Animated signed scale_x/scale_y, skew_x and rotation (degrees), normalized pivot_x/pivot_y, pixel x/y and edge transparent/clamp/repeat/mirror. Optional SVG path offsets in pixels with progress 0..1 by length, step_progress, wrap, auto_orient and normal_offset.", &["source"]),
     ("repeater", "Instance a layer with animated count 1..256, offset, delay in graph time per copy, step_x/step_y pixels, step_rotation degrees, step_scale ratio, opacity, decay, mode. Supports all affine controls. Delay samples placement and opacity, not the source.", &["source"]),
+    ("depth_merge", "Composite two straight-RGBA passes by registered depth maps (raw data, same units). near dark/bright, positive bias favors B, softness is the full transition width. channel_a/channel_b red/green/blue/alpha/luma. output composite/order; hard ties choose B. Not a deep EXR reader.", &["a","b","depth_a","depth_b"]),
     ("bloom", "Linear multiscale highlight diffusion. threshold, knee, intensity, scatter, levels 1..10, tint RGB, output composite/glow. Preserves HDR and generates coverage outside the silhouette.", &["source"]),
     ("effect", "Wraps any existing Kimo effect kind by name: params.effect_kind plus that effect's own params/strings. The whole catalog is available this way (twirl, bulge, kaleidoscope, turbulent_displace, droste_zoom, portal_mirror, melt_drip, bloom, glow, halation, chromatic_aberration, hsl, color_wheels, grade, displace, convolution, pixel_expr, coherent_noise, field_operator, posterize, grain, wave, ripple, zoom_blur, light_rays, edge_glow, saber, light_sweep, tilt_shift, channel_blur, ...). Use list_effects/effect_describe for the full list and each one's own params.", &["source"]),
     ("solid", "Flat colour generator (no input). params.color [r,g,b,a] 0..1, each entry a number or a keyframe Prop.", &[]),
@@ -90,6 +92,7 @@ pub fn validate(g: &Graph) -> Result<Vec<String>, String> {
     let all_kinds: Vec<&str> = NODE_CATALOG.iter().map(|(k, _, _)| *k).collect();
     for n in &g.nodes {
         studio::validate(n).and_then(|_|finishing::validate(n)).map_err(|e| format!("node '{}': {e}", n.id))?;
+        if n.kind == "depth_merge" { depth_merge::validate(n).map_err(|e| format!("node '{}': {e}", n.id))?; }
         if n.kind == "atmosphere" {
             atmosphere::Settings::read(&n.params, 0.).map_err(|e| format!("node '{}': {e}", n.id))?;
         }
@@ -438,6 +441,7 @@ fn evaluate<'a>(plan: &'a [GNode], mut uses: HashMap<&'a str, usize>, output: &s
             "field" => studio::field(source.w, source.h, &n.params, t)?,
             "displace" => spatial::displace(get_input("source")?, get_input("map")?, &n.params, t)?,
             "affine" | "repeater" => spatial::instances(get_input("source")?, n, t)?,
+            "depth_merge" => depth_merge::apply(get_input("a")?, get_input("b")?, get_input("depth_a")?, get_input("depth_b")?, &n.params, t)?,
             "bloom" => bloom::apply(get_input("source")?, &n.params, t)?,
             "transform" => {
                 let scale = num(&n.params, "scale", 1., t)?;

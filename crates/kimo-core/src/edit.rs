@@ -1,5 +1,6 @@
 //! Premiere-style editing tools: ripple/roll/slip/slide, markers, track control, range ops.
 mod slices;
+mod silence;
 pub(crate) use slices::cut;
 use crate::commands::Command;
 use crate::model::*;
@@ -131,8 +132,13 @@ pub fn commands() -> Vec<Command> { vec![
         run: |ss, a| { let fps = ss.project.fps; let d = delta_arg(a, "delta", fps)?; let (ti, ci) = loc(&ss.project, sa(a, "clip_id")?)?; unlocked(&ss.project, ti)?;
             let tr = &mut ss.project.tracks[ti]; let (st, en) = (tr.clips[ci].start, tr.clips[ci].start + tr.clips[ci].duration);
             let prev = tr.clips.iter().position(|c| (c.start + c.duration - st).abs() < 0.02 && c.id != tr.clips[ci].id); let next = tr.clips.iter().position(|c| (c.start - en).abs() < 0.02 && c.id != tr.clips[ci].id);
-            if let Some(p) = prev { if tr.clips[p].duration + d < 0.04 { return Err("previous clip too short".into()); } tr.cm(p).duration += d; }
-            if let Some(x) = next { if tr.clips[x].duration - d < 0.04 { return Err("next clip too short".into()); } let r = tr.cm(x); r.start += d; r.duration -= d; slices::head(r,d); }
+            // Validate the entire three-clip move before mutating either neighbor.
+            // An ordinary tool error is not an undo entry.
+            if prev.is_some_and(|p| tr.clips[p].duration + d < 0.04) { return Err("previous clip too short".into()); }
+            if next.is_some_and(|x| tr.clips[x].duration - d < 0.04) { return Err("next clip too short".into()); }
+            if st + d < 0.0 { return Err("slide would start before the timeline".into()); }
+            if let Some(p) = prev { tr.cm(p).duration += d; }
+            if let Some(x) = next { let r = tr.cm(x); r.start += d; r.duration -= d; slices::head(r,d); }
             tr.cm(ci).start += d; Ok(json!({"ok":true})) } },
     Command { name: "insert_gap", description: "Insert empty time on a track at `at`: clips starting at/after it shift later by `duration` (a clip spanning `at` is split).", mutates: true,
         schema: obj(vec![("track_id", s("track")), ("at", n("seconds")), ("duration", n("seconds"))], &["track_id","at","duration"]),
@@ -193,13 +199,7 @@ pub fn commands() -> Vec<Command> { vec![
         schema: obj(vec![("at", n("seconds"))], &["at"]),
         run: |ss, a| { let at = na(a, "at")?; let tracks: Vec<_> = (0..ss.project.tracks.len()).filter(|&i|!ss.project.tracks[i].locked).collect();
             let cnt = slices::razor(&mut ss.project,&tracks,at); Ok(json!({"split": cnt})) } },
-    Command { name: "remove_silence_cuts", description: "Given [start,end] ranges (e.g. from silence detection), ripple-extract them from a track.", mutates: true,
-        schema: obj(vec![("track_id", s("track")), ("ranges", json!({"type":"array","items":{"type":"array","items":{"type":"number"}}}))], &["track_id","ranges"]),
-        run: |ss, a| { let tid = sa(a, "track_id")?.to_string(); let mut r: Vec<(f64, f64)> = a.get("ranges").and_then(|v| v.as_array()).ok_or("ranges")?.iter().filter_map(|p| { let p = p.as_array()?; Some((p.get(0)?.as_f64()?, p.get(1)?.as_f64()?)) }).collect();
-            r.sort_by(|x, y| y.0.partial_cmp(&x.0).unwrap()); for (st, en) in &r { let ids = [ss.project.gen_id("clip"), ss.project.gen_id("clip")]; let _ = ids; crate::commands::dispatch(ss, "lift_range", &json!({"track_id": tid, "start": st, "end": en, "extract": true}))?; }
-            // the clips the track holds now, so the caller has the new ids without a lookup
-            let clips: Vec<Value> = ss.project.tracks.iter().find(|t| t.id == tid).map(|t| t.clips.iter().map(|c| json!({"clip_id": c.id, "start": c.start, "end": c.start + c.duration})).collect()).unwrap_or_default();
-            // V10: a short audio crossfade at every splice this made, so the cuts never click
-            let crossfaded = crate::ext::director_tools::declick_cuts(&mut ss.project, &tid, crate::ext::director_tools::DECLICK_MS / 1000.0);
-            Ok(json!({"removed": r.len(), "clips": clips, "crossfaded_cuts": crossfaded})) } },
+    Command { name: "remove_silence_cuts", description: "Ripple-extract silence ranges on one track, in original timeline seconds. Overlapping, repeated and touching ranges are removed once. Preview the normalized cuts with dry_run; applying the plan is one undo step.", mutates: true,
+        schema: obj(vec![("track_id", s("track")), ("ranges", json!({"type":"array","maxItems":4096,"items":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number","minimum":0}}})), ("dry_run", json!({"type":"boolean","description":"report the plan without changing the project or undo history"}))], &["track_id","ranges"]),
+        run: silence::remove },
 ] }

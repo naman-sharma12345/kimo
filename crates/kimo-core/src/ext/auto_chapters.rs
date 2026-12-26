@@ -3,8 +3,7 @@
 //! mux_chapters. This composes the two: if the timeline already has enough markers, it chapters the
 //! export from those (no detection run, no markers touched); if it does not, it runs mark_scene_cuts
 //! first (same scene-cut detector, same thresholds) to create them, then chapters from the result.
-//! Pure composition through dispatch_nested -- no new marker/chapter logic, same pattern mark_scene_cuts
-//! and self_review already established.
+//! Pure composition through dispatch_nested -- no new marker/chapter logic, same pattern as mark_scene_cuts.
 use super::kit::*;
 use crate::commands::{dispatch_nested, Session};
 

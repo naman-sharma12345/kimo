@@ -1808,11 +1808,26 @@ fn export_range_cmd_inner(p: &Project, path: &str, f0: usize, f1: usize, mut com
     let writer_result: Result<(), String> = writer.join().map_err(|_| "encoder writer thread panicked".to_string())?;
     loop_result?;
     writer_result?;
-    // mux mixed audio
-    let ta = std::time::Instant::now();
-    let pcm_full = crate::audio::mix(p); let (s0, s1) = ((f0 as f64 / p.fps * crate::audio::SR as f64) as usize * 2, (f1 as f64 / p.fps * crate::audio::SR as f64) as usize * 2); let pcm: Vec<f32> = { let a = s0.min(pcm_full.len()); let b = s1.min(pcm_full.len()); let mut v = pcm_full[a..b].to_vec(); v.resize(s1 - s0, 0.0); v };
-    if audio && pcm.iter().any(|v|v.abs()>1e-6){crate::color::mux::legacy_audio(path,&pcm,n)?}
-    stage(8, ta);
+    // Chunked exports render many picture-only ranges, then mix the soundtrack
+    // once at join. Don't decode audio or allocate a movie-length PCM buffer
+    // for each picture-only chunk.
+    if audio {
+        let ta = std::time::Instant::now();
+        let mut pcm = crate::audio::mix(p);
+        let sample = |frame: usize| (frame as f64 / p.fps * crate::audio::SR as f64) as usize * 2;
+        let (s0, s1) = (sample(f0), sample(f1));
+        let span = &pcm[s0.min(pcm.len())..s1.min(pcm.len())];
+        if span.iter().any(|v| v.abs() > 1e-6) {
+            // Rounding the last frame can leave a fraction of a frame to pad.
+            // Otherwise mux a borrowed slice, not another whole PCM allocation.
+            if pcm.len() < s1 {
+                pcm.try_reserve_exact(s1 - pcm.len()).map_err(|e| format!("audio tail padding: {e}"))?;
+                pcm.resize(s1, 0.0);
+            }
+            crate::color::mux::legacy_audio(path, &pcm[s0..s1], n)?;
+        }
+        stage(8, ta);
+    }
     Ok(n as f64 / p.fps)
 }
 

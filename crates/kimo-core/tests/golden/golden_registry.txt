@@ -73,7 +73,6 @@ apply_asc_cdl 86d1717d70b3605b
 apply_camera_solve 01dc5fd029068bb6
 apply_motion_preset 7cfb92221fb1f5d8
 apply_responsive_time cf77602d5eaadee4
-apply_review_fixes d9f13340b644fab9
 apply_vfx_preset d710ba04806b42c4
 audio_effect_describe 07a0a16b3052585b
 audio_filter_response 4cae8e36278fcc87
@@ -87,7 +86,7 @@ auto_captions 36d46b20ddb0125e
 auto_chapters fff8eaf584738d1c
 auto_color 86d35765cf0dcf74
 auto_duck d92901f26ddb2d0b
-auto_edit 4ef8c5e3d9d923cd
+auto_edit a5bd34b333614504
 auto_grade 790c6f283feb3410
 auto_reframe 62c25d0e6fc84dd1
 auto_rough_cut 3c2a492a08be57b8
@@ -385,7 +384,7 @@ remove_modifier d418a02ffbbc3695
 remove_motion_path 8b49bd1e1fe590d5
 remove_shape_modifier 0c0966c1c2c1bbce
 remove_shared_grade_graph 54cee89bce4b911b
-remove_silence_cuts 56793b2e69774680
+remove_silence_cuts 8de056e91dfde2cd
 remove_track_matte 66605cc59575b1f4
 remove_transition 3e30257f658c5d9a
 rename_bin 779e2fadc6976716
@@ -417,7 +416,6 @@ reorder_mask b182a28a665330c4
 replace_clip_media 5b0c47bea309e749
 restore dab5b50df493b4be
 resume_job ddf7317d0c4d5591
-review b62f59ab52cf194a
 review_export 01faaf79df6bf84c
 ripple_delete af7455d513b9e3c9
 ripple_trim 5be54654d9c33c34
@@ -444,7 +442,6 @@ save_project d51a7abb5be457b3
 scene_split e3169bf97fff6916
 score_windows 2ee81cf98be42143
 search_assets 99bc5644005ec22f
-self_review 60d5d56439bd1c85
 separate_stems 3bdb69481ad35c7f
 session_stats 08b78ec5daffb184
 set_3d_compositor c3fab2e718ae3113
@@ -590,4 +587,4 @@ validate_planar_track 3b16f4f833d08581
 validate_timeline 1c72f3a9cfcf888a
 vfx_graph_describe 84a378a55d8b4ae3
 vfx_preview 9488241ca789a77e
-watch f27833661fc3b978
+watch 5081a191b6874f4c

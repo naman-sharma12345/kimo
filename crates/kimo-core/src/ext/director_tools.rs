@@ -121,6 +121,10 @@ pub(crate) const DECLICK_MS: f64 = 8.0;
 /// overlapping split edit keep the clips "simple", so export's FFmpeg fast path (afade) still applies to them.
 /// Returns how many cuts were treated.
 pub(crate) fn declick_cuts(p: &mut crate::model::Project, track_id: &str, fade_s: f64) -> usize {
+    declick_where(p, track_id, fade_s, |_| true)
+}
+/// Limit de-clicking to the joins the caller actually created, preserving unrelated audio edits.
+pub(crate) fn declick_where(p: &mut crate::model::Project, track_id: &str, fade_s: f64, at: impl Fn(f64) -> bool) -> usize {
     if !(fade_s > 0.0) { return 0; }
     let Some(tr) = p.tracks.iter_mut().find(|t| t.id == track_id && !t.locked) else { return 0 };
     let mut order: Vec<usize> = (0..tr.clips.len()).collect();
@@ -130,7 +134,7 @@ pub(crate) fn declick_cuts(p: &mut crate::model::Project, track_id: &str, fade_s
         let (a, b) = (w[0], w[1]);
         let (ca, cb) = (&tr.clips[a], &tr.clips[b]);
         if !matches!(ca.source, Source::Media { .. }) || !matches!(cb.source, Source::Media { .. }) { continue; }
-        if ((ca.start + ca.duration) - cb.start).abs() > 1e-3 { continue; }
+        if ((ca.start + ca.duration) - cb.start).abs() > 1e-3 || !at(cb.start) { continue; }
         let f = fade_s.min(ca.duration / 4.0).min(cb.duration / 4.0);
         if ca.audio.fade_out <= 0.0 { tr.cm(a).audio.fade_out = f; }
         if tr.clips[b].audio.fade_in <= 0.0 { tr.cm(b).audio.fade_in = f; }
@@ -856,7 +860,7 @@ fn finish_audio(ss: &mut Session, a: &Value) -> Result<Value, String> {
     // audio::mix/mix_strict) -- the latest end of any clip this pass just classified as dialogue, which is
     // exactly the boundary beyond which only music/ambience (an end card, a music-only tail) ever plays.
     // `dia` is populated above from clips already on the timeline right now, so this is correct whenever
-    // finish_audio runs, including a later re-invocation from apply_review_fixes after an end card exists --
+    // finish_audio runs, including a later explicit re-invocation after an end card exists --
     // the end card's own title/background clips are never classified as dialogue, so they never move this.
     let dia_end = dia.iter().filter_map(|id| ss.project.find_clip(id)).map(|c| c.start + c.duration).fold(0.0_f64, f64::max);
     ss.project.master_speech_level_scope_end = if level_on { dia_end } else { 0.0 };
@@ -1460,7 +1464,7 @@ fn lint_edit(ss: &mut Session, a: &Value) -> Result<Value, String> {
             // Clearing the subject needs to get the box off the salient peak, not relocate it across the
             // whole frame: a caption sitting in the bottom band that trips this on one sampled instant used
             // to jump all the way to top_lim -- right into a cold-open hook title's own territory, the exact
-            // "a fix introduced a new problem" shape apply_review_fixes' re-check (two commits ago) exists to
+            // "a fix introduced a new problem" case the later overlap check exists to
             // catch, except this one is avoidable at the source. Capped to one box-height of clearance plus a
             // margin, in the same direction the un-capped math already picked; a subject too large for that
             // to clear shows up as a remaining/introduced problem on the re-check instead of silently landing
@@ -1478,8 +1482,8 @@ fn lint_edit(ss: &mut Session, a: &Value) -> Result<Value, String> {
             // Still not enough on its own: a box can stay on its own side of the midline and still land on
             // another text clip that's on screen at the same moment (a hook title straddles the midline by
             // design, reaching down into the bottom half). Real benchmark finding: the capped, midline-safe
-            // nudge above still put a caption on top of a cold-open hook title, which apply_review_fixes'
-            // re-check caught as an introduced text_overlap -- but the honest fix here is to not create that
+            // nudge above still put a caption on top of a cold-open hook title, which the overlap
+            // check identified as a new text_overlap -- but the honest fix here is to not create that
             // collision in the first place, not to let a later pass delete the hook title to silence it.
             // Checked against every OTHER text clip on screen during THIS PAGE's own span only now (not the
             // whole group's spans) since the fix only ever moves this one page.

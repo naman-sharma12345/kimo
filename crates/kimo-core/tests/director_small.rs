@@ -672,6 +672,18 @@ fn gray_pixels(png: &str, w: usize, h: usize) -> Vec<u8> {
     assert_eq!(keys.len(), 4, "the fix must not have touched the scale keyframes: {keys:?}");
 }
 
+// Apply only the specific, explicitly chosen badge-size adjustment.
+fn apply_badge_size_fix(ss: &mut Session, text_id: &str) {
+    let report = call(ss, "lint_edit", json!({"platform":"none"}));
+    let issue = report["problems"].as_array().unwrap().iter()
+        .find(|p| p["code"] == "text_too_small" && p["clip_id"] == text_id).unwrap();
+    let mut step = &issue["fix"];
+    while let Some(tool) = step["tool"].as_str() {
+        call(ss, tool, step["args"].clone());
+        step = &step["then"];
+    }
+}
+
 /// 8.5.4: a real end card found by the montage review. subscribe_pop's own pill is correctly sized
 /// for its OWN default text size (text_size = 30*k) -- but that default is, by construction, always
 /// exactly half of lint_edit's min_px threshold (min_px = min(w,h)/18 = 2 * (30 * min(w,h)/1080)), so
@@ -692,8 +704,7 @@ fn gray_pixels(png: &str, w: usize, h: usize) -> Vec<u8> {
 
     let pill_w_before = match &ss.project.find_clip(&pill_id).unwrap().source { Source::Shape { width, .. } => *width, s => panic!("not a shape: {s:?}") };
 
-    let fixes = call(&mut ss, "apply_review_fixes", json!({"codes": ["text_too_small"]}));
-    assert_eq!(fixes["failed"], json!([]), "{fixes}");
+    apply_badge_size_fix(&mut ss, &text_id);
 
     let after = call(&mut ss, "lint_edit", json!({"platform": "none"}));
     assert!(!after["problems"].as_array().unwrap().iter().any(|p| p["code"] == json!("text_too_small")), "the fix should clear the problem: {after}");
@@ -753,8 +764,7 @@ fn gray_pixels(png: &str, w: usize, h: usize) -> Vec<u8> {
     assert!(pad_before > 0.0, "the dot must sit INSIDE the pill, past its left edge, not floating outside it: left_pad {pad_before}px");
     assert!(dot_right_clearance(&ss, &pill_id, &dot_id) > 0.0, "the dot must not poke out the pill's right edge either");
 
-    let fixes = call(&mut ss, "apply_review_fixes", json!({"codes": ["text_too_small"]}));
-    assert_eq!(fixes["failed"], json!([]), "{fixes}");
+    apply_badge_size_fix(&mut ss, &text_id);
     assert!(ss.project.find_clip(&dot_id).is_some(), "the dot clip must survive the fix chain");
 
     let pad_after = dot_left_pad(&ss, &pill_id, &dot_id);
