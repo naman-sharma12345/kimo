@@ -243,6 +243,20 @@ fn lock_and_check(p: &Project, by: &Index<'_>, m: &Member, k: Clock) -> Result<(
     // Reject clips which are managed by another editorial/compositing clock.
     // Layer-local masks/effects may travel with the clip; live project ties
     // cannot be inferred from a trim delta.
+    // Some render-alone consumers predate model::clip_refs. Treat
+    // their driver links as scope boundaries too, rather than creating a
+    // duplicated key/flare that silently uses another shot's driver.
+    let aux = |clip: &Clip| {
+        clip.effects
+            .iter()
+            .filter_map(|e| match e.kind.as_str() {
+                "keyer" => e.strings.get("ref_clip"),
+                "lens_flare" => e.strings.get("occluder"),
+                _ => None,
+            })
+            .cloned()
+            .collect::<Vec<_>>()
+    };
     if p.editorial.multicams.values().any(|mc| mc.track_id == t.id)
         || p.editorial
             .captions
@@ -251,15 +265,18 @@ fn lock_and_check(p: &Project, by: &Index<'_>, m: &Member, k: Clock) -> Result<(
         || p.editorial.cue_words.contains_key(&c.id)
         || c.parent.is_some()
         || !crate::model::clip_refs(c).is_empty()
+        || !aux(c).is_empty()
         || p.tracks.iter().flat_map(|t| &t.clips).any(|o| {
             o.parent.as_deref() == Some(&c.id)
                 || crate::model::clip_refs(o).iter().any(|(_, id)| id == &c.id)
+                || aux(o).iter().any(|id| id == &c.id)
         })
         || p.links
             .iter()
             .any(|l| l.clip_id == c.id || l.driver_clip_id == c.id)
         || !p.expr_scripts.is_empty()
         || p.occluders.contains_key(&c.id)
+        || p.occluders.values().any(|spec| spec.src == c.id)
     {
         return Err(format!(
             "linked clip '{}' is managed by an unsupported live editorial/compositing binding",
