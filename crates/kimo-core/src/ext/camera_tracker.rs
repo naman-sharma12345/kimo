@@ -280,7 +280,10 @@ fn export_st_map(ss: &mut Session, a: &Value) -> Result<Value, String> {
         provenance=json!({"clip_id":cid,"effect_id":eid,"source_sha256_at_attachment":effect.strings.get(CAL_SHA),"source_reverified":false});
         (k,format!("{cid}:{eid}"))
     }else{lens_from_args(a,w,h)?};
-    let bytes=w.checked_mul(h).and_then(|n|n.checked_mul(56)).ok_or("ST map allocation overflow")?;crate::guard::reserve(bytes);
+    let pixels=w.checked_mul(h).ok_or("ST map pixel count overflow")?;
+    if pixels as u64>crate::resource_limits::current().max_pixels{return Err("ST map exceeds session pixel limit".into());}
+    let bytes=pixels.checked_mul(56).ok_or("ST map allocation overflow")?;
+    crate::resource_limits::reserve(bytes)?;crate::guard::reserve(bytes);
     let (st, outside) = st_map(&k, w, h, dir == "undistort");
     let exr=std::path::Path::new(&path).extension().is_some_and(|v|v.eq_ignore_ascii_case("exr"));
     if exr {

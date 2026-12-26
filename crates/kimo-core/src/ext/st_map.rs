@@ -67,7 +67,9 @@ impl Route {
                 .as_ref()
                 .is_some_and(|v| v.is_empty() || v == &s || v == &t || v.len() > 255)
         {
-            return Err("STMap requires distinct nonempty S/T/validity names, max 255 bytes".into());
+            return Err(
+                "STMap requires distinct nonempty S/T/validity names, max 255 bytes".into(),
+            );
         }
         let filter = match strings
             .get("mode")
@@ -473,13 +475,19 @@ pub fn commands() -> Vec<Command> {
 /// Lossless STMap export for the existing analytic camera-lens tool.
 pub(crate) fn write_exr(path: &str, w: usize, h: usize, st: &[[f64; 2]]) -> Result<(), String> {
     use exr::prelude::*;
-    if w.checked_mul(h) != Some(st.len())
-        || st
+    if w.checked_mul(h) != Some(st.len()) {
+        return Err("STMap coordinate array does not match its raster".into());
+    }
+    for (i, st) in st.iter().enumerate() {
+        if i % 65536 == 0 {
+            crate::guard::check();
+        }
+        if st
             .iter()
-            .flatten()
             .any(|v| !v.is_finite() || !(*v as f32).is_finite())
-    {
-        return Err("STMap coordinates exceed finite float32 range".into());
+        {
+            return Err("STMap coordinates exceed finite float32 range".into());
+        }
     }
     let mut attributes = LayerAttributes::named("STMap");
     attributes.comments = Some("Kimo raw ST map: R=S, G=T, B=0, A=1; no color profile".into());
