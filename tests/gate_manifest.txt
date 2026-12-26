@@ -209,6 +209,7 @@ rust scene_usda fast
 rust scene_skel_usda fast
 rust scene_shadow_catcher fast
 rust scene_linear_beauty fast
+rust float_exr_sequence fast
 rust scene_material_textures fast
 rust scene_motion_vectors fast
 rust st_map fast

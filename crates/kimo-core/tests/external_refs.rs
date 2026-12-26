@@ -197,6 +197,7 @@ fn unregistered_path_fields_fail() {
 #[test]
 fn open_sites_are_classified() {
     const SITES: &[(&str, usize, &str)] = &[
+        ("ext/float_exr_sequence.rs", 0, "OpenOptions reopens engine-owned generated EXR output for writable fsync and creates the manifest inside isolated caller-destination stage; source reads only through original export renderer, existing pin verification and normal resolver"),
         ("threed/scene_texture.rs", 2, "explicit caller transient TIFF texture; checked regular/size before bounded native decoder, no persisted project paths"),
         ("ext/verified_project_package.rs", 3, "PROJECT-DERIVED canonical verified original read during streaming copy; bounded caller package manifest/project read; sync of engine-owned staging and parent directories"),
         ("ext/verified_media.rs", 1, "PROJECT-DERIVED prior partial hash comparison uses media_pins::resolved_original native canonical original; full candidate hashes use explicit canonical caller paths and proxy::fingerprint"),
