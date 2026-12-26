@@ -199,6 +199,7 @@ rust scene3d_studio full
 rust scene3d_worker_admission full
 rust scene_split full
 rust scene_usda fast
+rust scene_skin fast
 rust scope_data full
 rust scopes_numeric full
 rust search_tools full

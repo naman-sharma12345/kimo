@@ -1,0 +1,287 @@
+use super::*;
+use crate::threed::primitives::Vertex;
+fn tr(translation: [f64; 3], rotation: [f64; 4], scale: [f64; 3]) -> Trs {
+    Trs {
+        translation,
+        rotation,
+        scale,
+    }
+}
+fn move_only(t: [f64; 3]) -> Trs {
+    tr(t, [1., 0., 0., 0.], [1.; 3])
+}
+fn q_z(deg: f64) -> [f64; 4] {
+    let h = deg.to_radians() * 0.5;
+    [h.cos(), 0., 0., h.sin()]
+}
+fn q_x(deg: f64) -> [f64; 4] {
+    let h = deg.to_radians() * 0.5;
+    [h.cos(), h.sin(), 0., 0.]
+}
+fn joint(id: &str, parent: Option<&str>, bind: Trs, pose: Option<Trs>) -> Joint {
+    Joint {
+        id: id.into(),
+        parent: parent.map(str::to_owned),
+        bind_local: bind,
+        pose_local: pose,
+        keys: vec![],
+    }
+}
+fn w(j: &str, weight: f64) -> Influence {
+    Influence {
+        joint: j.into(),
+        weight,
+    }
+}
+fn near(a: [f32; 3], b: [f64; 3], tol: f64) {
+    for i in 0..3 {
+        assert!((f64::from(a[i]) - b[i]).abs() < tol, "{a:?} != {b:?}");
+    }
+}
+fn triangle() -> Stream {
+    Stream {
+        vertices: [[0., 0., 0.], [2., 0., 0.], [0., 4., 3.]]
+            .into_iter()
+            .zip([[0., 0.], [1., 0.], [0., 1.]])
+            .map(|(position, uv)| Vertex {
+                position,
+                uv,
+                normal: [0., -0.6, 0.8],
+                tangent: [1., 0., 0., -1.],
+            })
+            .collect(),
+        indices: vec![[0, 1, 2]],
+    }
+}
+fn rig() -> Skin {
+    Skin {
+        stream: triangle(),
+        joints: vec![
+            joint(
+                "child",
+                Some("root"),
+                move_only([1., 0., 0.]),
+                Some(tr([1., 0., 0.], [1., 0., 0., 0.], [2., 1., 3.])),
+            ),
+            joint(
+                "root",
+                None,
+                move_only([10., 0., 0.]),
+                Some(move_only([13., 2., 0.])),
+            ),
+        ],
+        weights: vec![vec![w("root", 0.25), w("child", 0.75)]; 3],
+        method: Method::LinearBlend,
+    }
+}
+#[test]
+fn bind_pose_bit_exact_and_affine_weighted_normals() {
+    let mut sc = rig();
+    let out = sc.deform().unwrap();
+    // P_child B_child^-1 = (diag(2,1,3),[-8,2,0]);
+    // P_root B_root^-1 = (I,[3,2,0]).
+    // Blend position slope (1.75,1,2.5) and translation (-5.25,2,0).
+    let n = [0., -0.6, 0.8 / 2.5];
+    let l = f64::hypot(n[1], n[2]);
+    for (v, orig) in out.vertices.iter().zip(&sc.stream.vertices) {
+        let [x, y, z] = orig.position.map(f64::from);
+        near(v.position, [1.75 * x - 5.25, y + 2., 2.5 * z], 1e-6);
+        near(v.normal, n.map(|x| x / l), 1e-6);
+        assert_eq!(v.uv, orig.uv);
+        assert_eq!(v.tangent, orig.tangent);
+    }
+    sc.joints.reverse();
+    for row in &mut sc.weights {
+        row.reverse();
+    }
+    let reordered = sc.deform().unwrap();
+    assert_eq!(
+        serde_json::to_vec(&out).unwrap(),
+        serde_json::to_vec(&reordered).unwrap()
+    );
+    sc.joints.iter_mut().for_each(|j| j.pose_local = None);
+    assert_eq!(
+        serde_json::to_vec(&sc.stream).unwrap(),
+        serde_json::to_vec(&sc.deform().unwrap()).unwrap()
+    );
+}
+#[test]
+fn hierarchy_and_pose_keys_use_local_pivots() {
+    let mut sc = rig();
+    sc.joints = vec![
+        joint("tip", Some("child"), move_only([2., 0., 0.]), None),
+        joint("child", Some("root"), move_only([3., 0., 0.]), None),
+        joint("root", None, move_only([1., 0., 0.]), None),
+    ];
+    sc.weights = vec![vec![w("tip", 1.)]; 3];
+    sc.joints[1].keys = vec![
+        Key {
+            time: 0.,
+            local: move_only([3., 0., 0.]),
+        },
+        Key {
+            time: 2.,
+            local: tr([3., 0., 0.], q_z(180.), [1.; 3]),
+        },
+    ];
+    let mut mid = sc.clone();
+    mid.sample(1.).unwrap();
+    let out = mid.deform().unwrap();
+    // Child pivot world bind at x=4. Child rotates 90 degrees at halfway;
+    // tip inherits the child transform even though tip itself has no keys.
+    for (v, base) in out.vertices.iter().zip(&sc.stream.vertices) {
+        let [x, y, z] = base.position.map(f64::from);
+        near(v.position, [4. - y, x - 4., z], 1e-5);
+    }
+    assert!(mid.joints.iter().all(|j| j.keys.is_empty()));
+    sc.sample(-999.).unwrap();
+    assert_eq!(
+        serde_json::to_vec(&sc.deform().unwrap()).unwrap(),
+        serde_json::to_vec(&sc.stream).unwrap()
+    );
+}
+#[test]
+fn dual_quaternion_retains_twist_radius_and_transports_tangent_frame() {
+    let mut sc = rig();
+    sc.joints = vec![
+        joint("root", None, move_only([0.; 3]), None),
+        joint(
+            "twist",
+            Some("root"),
+            move_only([0.; 3]),
+            Some(tr([0.; 3], q_x(160.), [1.; 3])),
+        ),
+    ];
+    sc.weights = vec![vec![w("root", 0.5), w("twist", 0.5)]; 3];
+    let linear = sc.deform().unwrap();
+    sc.method = Method::DualQuaternion;
+    let dual = sc.deform().unwrap();
+    let r = 80_f64.to_radians();
+    let rotate = |[x, y, z]: [f64; 3]| [x, y * r.cos() - z * r.sin(), y * r.sin() + z * r.cos()];
+    for (v, base) in dual.vertices.iter().zip(&sc.stream.vertices) {
+        near(v.position, rotate(base.position.map(f64::from)), 1e-6);
+        near(v.normal, rotate(base.normal.map(f64::from)), 1e-6);
+    }
+    let radius = |v: &Vertex| v.position[1].hypot(v.position[2]);
+    assert!((radius(&linear.vertices[2]) - 5. * r.cos() as f32).abs() < 1e-6);
+    assert!((radius(&dual.vertices[2]) - 5.).abs() < 1e-6);
+    // q and -q describe the same physical rotation.
+    sc.joints[1].pose_local.as_mut().unwrap().rotation = q_x(160.).map(|x| -x);
+    assert_eq!(
+        serde_json::to_vec(&dual).unwrap(),
+        serde_json::to_vec(&sc.deform().unwrap()).unwrap()
+    );
+}
+#[test]
+fn dual_quaternion_screw_rotation_matches_analytic_midpoint() {
+    let mut sc = rig();
+    let pivot = [3., 4., 0.];
+    let b = move_only(pivot);
+    sc.joints = vec![
+        joint("base", None, move_only([0.; 3]), None),
+        joint("turn", Some("base"), b, Some(tr(pivot, q_z(90.), [1.; 3]))),
+    ];
+    sc.method = Method::DualQuaternion;
+    sc.weights = vec![vec![w("base", 0.5), w("turn", 0.5)]; 3];
+    let d = sc.deform().unwrap();
+    let c = 0.5f64.sqrt();
+    for (v, orig) in d.vertices.iter().zip(&sc.stream.vertices) {
+        let [x, y, z] = orig.position.map(f64::from);
+        near(
+            v.position,
+            [
+                pivot[0] + c * (x - pivot[0]) - c * (y - pivot[1]),
+                pivot[1] + c * (x - pivot[0]) + c * (y - pivot[1]),
+                z,
+            ],
+            1e-6,
+        );
+    }
+}
+#[test]
+fn rejects_bad_hierarchy_influences_keys_and_singular_deformation() {
+    let sc = rig();
+    for modification in 0..9 {
+        let mut s = sc.clone();
+        match modification {
+            0 => s.joints[1].parent = Some("child".into()),
+            1 => s.joints[0].parent = Some("missing".into()),
+            2 => s.weights[0][0].joint = "ghost".into(),
+            3 => s.weights[0][1].joint = "root".into(),
+            4 => s.weights[0][0].weight = 0.19,
+            5 => s.joints[0].pose_local.as_mut().unwrap().scale[0] = 0.,
+            6 => s.joints[0].pose_local.as_mut().unwrap().rotation = [0.; 4],
+            7 => s.method = Method::DualQuaternion, // affine scale/shear unsupported
+            _ => s.weights.pop().map(|_| ()).unwrap(),
+        };
+        assert!(
+            s.deform().is_err(),
+            "malformed fixture {modification} accepted"
+        );
+    }
+    let mut singular = sc;
+    singular.joints = vec![
+        joint("root", None, move_only([0.; 3]), None),
+        joint(
+            "child",
+            Some("root"),
+            move_only([0.; 3]),
+            Some(tr([0.; 3], [0., 1., 0., 0.], [1.; 3])),
+        ),
+    ];
+    singular.weights = vec![vec![w("root", 0.5), w("child", 0.5)]; 3];
+    assert!(singular.deform().unwrap_err().contains("singular"));
+}
+
+#[test]
+fn failed_nonrigid_pose_sample_keeps_original_editable_rig() {
+    let mut sc = rig();
+    sc.method = Method::DualQuaternion;
+    sc.joints[0].pose_local = None;
+    sc.joints[0].keys = vec![
+        Key {
+            time: 0.,
+            local: sc.joints[0].bind_local,
+        },
+        Key {
+            time: 1.,
+            local: tr([1., 0., 0.], [1., 0., 0., 0.], [2., 1., 1.]),
+        },
+    ];
+    let before = serde_json::to_vec(&sc).unwrap();
+    assert!(sc.sample(1.).unwrap_err().contains("requires rigid"));
+    assert_eq!(before, serde_json::to_vec(&sc).unwrap());
+}
+#[test]
+fn opposing_quaternion_hemispheres_do_not_collapse_a_near_half_turn() {
+    // Average 179 and -179 degrees. They are only two degrees apart:
+    // a naive average of the real quaternion components may incorrectly
+    // snap near identity rather than a half-turn.
+    let mut sc = rig();
+    sc.joints = vec![
+        joint(
+            "A",
+            None,
+            move_only([0.; 3]),
+            Some(tr([0.; 3], q_z(179.), [1.; 3])),
+        ),
+        joint(
+            "B",
+            None,
+            move_only([0.; 3]),
+            Some(tr([0.; 3], q_z(-179.), [1.; 3])),
+        ),
+    ];
+    sc.method = Method::DualQuaternion;
+    sc.weights = vec![vec![w("A", 0.5), w("B", 0.5)]; 3];
+    let out = sc.deform().unwrap();
+    near(out.vertices[1].position, [-2., 0., 0.], 1e-6);
+    sc.joints.reverse();
+    for w in &mut sc.weights {
+        w.reverse();
+    }
+    assert_eq!(
+        serde_json::to_vec(&out).unwrap(),
+        serde_json::to_vec(&sc.deform().unwrap()).unwrap()
+    );
+}

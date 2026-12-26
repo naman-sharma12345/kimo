@@ -90,7 +90,10 @@ pub fn validate(s:&Scene,a:&Animation)->Result<(),String>{
 pub fn sample(s:&Scene,a:&Animation,t:f64)->Result<Scene,String>{
  if !t.is_finite(){return Err("finite sample time required".into());}
  validate(s,a)?;
+ let mut skin_bytes=0usize;for src in &s.sources{if let super::scene::Source::Skin{skin}=src{skin.validate()?;skin_bytes=skin_bytes.checked_add(skin.clone_bytes()?).ok_or("skin clone budget overflow")?;}}
+ if skin_bytes>0{crate::resource_limits::reserve(skin_bytes)?;}
  let mut out=s.clone();
+ for (i,src) in out.sources.iter_mut().enumerate(){if let super::scene::Source::Skin{skin}=src{skin.sample(t).map_err(|e|if e.starts_with("limit_exceeded:"){e}else{format!("invalid_source: skin source {i}: {e}")})?;}}
  for n in &a.nodes{out.nodes[n.node].world=node_world(n,t)?;}
  if let Some(c)=&a.camera{let cam:&mut Camera=&mut out.camera;
   if let Some(k)=&c.eye{cam.eye=sample_vec3(k,t);}

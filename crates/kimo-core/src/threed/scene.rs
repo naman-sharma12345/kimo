@@ -1,6 +1,6 @@
 //! Scene descriptor + compile-to-draws (scene composition CP1). Original code, zero new deps.
 //! A Scene binds named geometry sources (uniform SDF contour, adaptive octree contour, primitive,
-//! raw stream, glTF scene) to
+//! raw stream, native skinned stream, glTF scene) to
 //! nodes carrying an explicit row-major affine world matrix and a material index, plus the
 //! pass-level context (lights, camera-v2). compile() resolves each referenced source once,
 //! then emits one Draw per (node, source instance): stream coordinates are SOURCE-local,
@@ -24,7 +24,7 @@ use super::{mesh::Matrix,primitives::{generate,Primitive},vertex_stream::Stream,
 use crate::camera_projection::Camera;
 
 #[derive(Clone,Debug,Serialize,Deserialize)]#[serde(tag="kind",rename_all="snake_case",deny_unknown_fields)]
-pub enum Source{Primitive{primitive:Primitive},SdfContour{graph:Graph,config:contour_wrapped::Config},#[cfg(feature="surface-contour")]OctreeContour{graph:Graph,config:super::octree::OctreeConfig},Stream{stream:Stream},GltfScene{bytes:Vec<u8>,buffers:Vec<Vec<u8>>,derive_tangents:bool,scene_index:usize}}
+pub enum Source{Primitive{primitive:Primitive},SdfContour{graph:Graph,config:contour_wrapped::Config},#[cfg(feature="surface-contour")]OctreeContour{graph:Graph,config:super::octree::OctreeConfig},Stream{stream:Stream},Skin{skin:super::skin::Skin},GltfScene{bytes:Vec<u8>,buffers:Vec<Vec<u8>>,derive_tangents:bool,scene_index:usize}}
 
 #[derive(Clone,Debug,Serialize,Deserialize)]#[serde(deny_unknown_fields)]
 pub struct Node{pub source:usize,pub world:Matrix,pub material:usize}
@@ -106,6 +106,7 @@ pub fn validate(s:&Scene)->Result<(),String>{
  for(i,src)in s.sources.iter().enumerate(){match src{
   Source::Primitive{..}|Source::GltfScene{..}=>{}
   Source::Stream{stream}=>stream.validate().map_err(|e|format!("source {i}: {e}"))?,
+  Source::Skin{skin}=>skin.validate().map_err(|e|if e.starts_with("limit_exceeded:"){e}else{format!("invalid_source: skin source {i}: {e}")})?,
   Source::SdfContour{graph,..}=>graph.validate().map_err(|e|format!("source {i}: {e}"))?,
   #[cfg(feature="surface-contour")]
   Source::OctreeContour{graph,..}=>graph.validate().map_err(|e|format!("source {i}: {e}"))?,}}
@@ -126,6 +127,7 @@ pub fn compile(s:&Scene,cache:&mut Cache)->Result<Compiled,String>{
    let streams=match &s.sources[n.source]{
     Source::Primitive{primitive}=>{let g=generate(primitive)?;vec![Stream{vertices:g.vertices,indices:g.indices}]}
     Source::Stream{stream}=>vec![stream.clone()],
+    Source::Skin{skin}=>vec![skin.deform().map_err(|e|if e.starts_with("limit_exceeded:"){e}else{format!("invalid_source: skin source {}: {e}",n.source)})?],
     Source::SdfContour{graph,config}=>{
      let key=fnv1a64(&serde_json::to_vec(&(graph,config)).map_err(|e|e.to_string())?);
      if let Some(cached)=cache.contour_get(key){hits+=1;vec![cached.clone()]}

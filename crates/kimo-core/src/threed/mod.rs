@@ -10,6 +10,7 @@ pub mod contour_wrapped;
 pub mod octree;
 pub mod node_ingest;
 pub mod scene;
+pub mod skin;
 pub mod animate;
 pub mod offscreen_wgpu;
 pub mod texture_material;
