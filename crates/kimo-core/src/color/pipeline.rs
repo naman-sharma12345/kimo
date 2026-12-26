@@ -135,6 +135,13 @@ fn transform(f:&mut Frame,from:usize,to:usize,a:usize,b:usize,white:f64,tone:boo
     let mut params=crate::effects::Params::new();for(k,v)in[("from_gamut",from as f64),("to_gamut",to as f64),("from_transfer",a as f64),("to_transfer",b as f64),("reference_white",white),("tone_map",if tone{1.}else{0.}),("gamut_compress",if compress{1.}else{0.})]{params.insert(k.into(),crate::keyframe::Prop::new(v));}super::managed::apply(&params,f,0.)
 }
 fn static_input(c:&Clip)->Result<(),String>{for k in ["input_gamut","input_transfer"]{if let Some(v)=c.props.get(k){if !v.keys.is_empty()||!v.expr.is_empty(){return Err("input color encoding is static; remove input_gamut/input_transfer animation".into())}}}Ok(())}
+/// Native synthetic radiance is already linear Rec709; adapt primaries only.
+pub(crate) fn synthetic_linear_input(p:&Project,f:&mut Frame)->Result<(),String>{
+    let q=&p.color_pipeline;
+    if !q.enabled{return Err("native radiance requires managed working-linear color".into())}
+    q.validate()?;q.check_reference_input(0,0)?;q.check_reference_decoder(p)?;
+    transform(f,0,q.working_gamut,0,0,q.reference_white,false,false)
+}
 pub fn input(p:&Project,c:&Clip,f:&mut Frame)->Result<(),String>{let q=&p.color_pipeline;if !q.enabled{return Ok(())}q.validate()?;
     let is_media=matches!(c.source,crate::model::Source::Media{..});let (g,t)=if is_media {static_input(c)?;let g=c.props.get("input_gamut").map(|v|v.base).unwrap_or(q.input_gamut as f64);let t=c.props.get("input_transfer").map(|v|v.base).unwrap_or(q.input_transfer as f64);if g.fract()!=0.||t.fract()!=0.||!(0. ..=7.).contains(&g)||!(0. ..=8.).contains(&t){return Err("invalid clip input color".into())}(g as usize,t as usize)}else{(0,1)};
     q.check_reference_input(g,t)?;q.check_reference_decoder(p)?;

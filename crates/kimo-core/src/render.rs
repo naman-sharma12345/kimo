@@ -905,6 +905,13 @@ fn source_frame_with_media(p: &Project, c: &Clip, lt_in: f64, cache: &Cache, med
         Source::SpeedLines(s) => crate::speedlines::render(s, &mut f, lt),
         Source::GlitchConfetti(s) => crate::confetti::render(s, &mut f, lt),
         Source::Particles3D(e) => crate::particles3d::render_layer(p, c, e, lt, &mut f, cache),
+        Source::Scene3D(e) if e.physical_shutter.is_some() => {
+            match crate::scene3d::physical_shutter::render_timeline(p,c,e,&mut f,lt_in) {
+                Ok(true) => {source_linear=true;if let Err(e)=crate::color::pipeline::synthetic_linear_input(p,&mut f){panic!("{e}");}},
+                Ok(false) => {},
+                Err(e) => panic!("{e}"),
+            }
+        },
         Source::Scene3D(e) => { let t0 = c.start + lt; crate::scene3d::render_blur(e, &mut f, lt, p.fps, &|off| crate::three_d::Camera::from_props(&p.camera, t0 + off)) }
         Source::ShardBurst(e) => { if let Some(tid) = e.plane.as_ref().and_then(|pl| pl.occlusion_target.as_ref()) { if let Some(occ) = target_screen_occ(p, tid, c.start + lt) { crate::shards::EXT_OCC.with(|cell| *cell.borrow_mut() = Some(occ)); } } let ctx = crate::shards::RenderCtx { work_linear: p.color_pipeline.enabled && p.color_pipeline.linear_resample }; crate::shards::render_ctx(&ctx, e, &mut f, lt, &crate::three_d::Camera::from_props(&p.camera, c.start + lt), p.fps, c.duration) }
         Source::Particles { kind, count, color, size, seed } if crate::quality::v10() =>

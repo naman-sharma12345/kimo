@@ -91,14 +91,15 @@ fn bounds(o: &Obj, at: &str) -> Result<(f64, f64), String> {
 /// Validate all geometry/transforms participating in a holdout scene.
 /// Legacy scenes with no holdouts remain untouched.
 pub(crate) fn validate(sc: &Scene3D) -> Result<(), String> {
-    if !has(sc) { return Ok(()); }
+    if !has(sc) && sc.physical_shutter.is_none() { return Ok(()); }
     if sc.ao != 0. || sc.dof != 0. {
         return Err("Scene3D holdouts require ao=0 and dof=0 (screen-space AO/DOF cannot respect geometry holdout coverage)".into());
     }
+    let max_samples=if sc.physical_shutter.is_some(){64}else{32};
     if !matches!(sc.look.as_str(), "" | "basic" | "studio") || sc.ssaa > 4
         || !sc.shutter_deg.is_finite() || !(0. ..=720.).contains(&sc.shutter_deg)
-        || (sc.blur_samples != 0 && !(2..=32).contains(&sc.blur_samples)) {
-        return Err("Scene3D holdouts require a supported look, ssaa 0..4, shutter_deg 0..720 and blur_samples 0 or 2..32".into());
+        || (sc.blur_samples != 0 && !(2..=max_samples).contains(&sc.blur_samples)) {
+        return Err(format!("Scene3D holdouts/physical shutter require a supported look, ssaa 0..4, shutter_deg 0..720 and blur_samples 0 or 2..{max_samples}"));
     }
     if sc.objects.len() > 500 || sc.lights.len() > 16 {
         return Err("Scene3D holdouts support at most 500 objects and 16 lights".into());
@@ -195,6 +196,10 @@ pub(super) fn validate_sample(sc: &Scene3D, t: f64, cam: &crate::three_d::Camera
     if sc.look != "studio" && !crate::quality::v10() {
         return Err("basic Scene3D holdouts require render_quality=current".into());
     }
+    validate_camera_time(t,cam)
+}
+
+pub(super) fn validate_camera_time(t:f64,cam:&crate::three_d::Camera)->Result<(),String>{
     if !t.is_finite() || !bounded3(&cam.pos) || !bounded(cam.pan) || !bounded(cam.tilt)
         || !bounded(cam.roll) || !(5. ..=170.).contains(&cam.fov) {
         return Err("Scene3D holdouts require a finite, bounded centered pinhole camera".into());

@@ -282,3 +282,73 @@ backward/frozen/reverse clips, camera perspective, target occlusion with
 shared labels, holdouts, within-object self-occlusion, invalid temporal and
 screen bounds, signed-float vs false-color display, and coverage-correct
 motion-speed feathering.
+
+### Physical temporal exposure on native geometry
+
+`add_scene3d` optionally accepts a typed `config.physical_shutter` object;
+existing scenes without it keep the previous centered shutter renderer and
+its saved project appearance. This is a full geometry rerasterizer, **not**
+an image/vector smear or optical-flow interpolation. For example:
+
+```json
+{
+  "look": "studio",
+  "tonemap": "none",
+  "ao": 0,
+  "dof": 0,
+  "shutter_deg": 360,
+  "blur_samples": 24,
+  "physical_shutter": {
+    "phase_degrees": -180,
+    "curve": "triangle",
+    "output": "radiance"
+  }
+}
+```
+
+- The phase is the shutter opening relative to the output frame, in degrees
+  (360 degrees = one output frame; −720 to +720). Omit it for centered
+  exposure. Angle must be positive and <=720; 2–64 temporal samples
+  (0 selects 8). Curves are `box`, `triangle`, `gaussian` (sigma one
+  sixth of the interval), or `custom` with 2–64 strictly increasing
+  `points: [[position,weight],...]` spanning 0..1 and nonnegative finite
+  weights with positive area. Piecewise-linear curves use exact stratum
+  mass and its time centroid; Gaussian uses midpoint quadrature. The
+  normalized finite quadrature approximates a continuous shutter. It is
+  not exact continuous-time visibility or adaptive ray tracing.
+- On each tap the native geometry, camera, depth visibility, emissive and
+  direct lighting, and shadow maps are re-evaluated. Newly disoccluded
+  objects are drawn from their own geometry; holdouts block the actual
+  visible surface at that time. No missing image pixels are invented.
+  Source-local time follows the clip's native normal, reverse or freeze
+  mapping on *each* tap; camera time stays composition-local. Outside the
+  active clip the shutter contribution is transparent, with its original
+  exposure weight retained. This is a source-space shutter, not a promise
+  that the downstream independent 2D effects or all timeline layers are
+  re-evaluated at each native sample.
+- Exposure is accumulated in premultiplied linear Rec709 radiance and
+  coverage with f64 temporal sums. `output: "radiance"` (requires
+  `tonemap: "none"` and a managed working-linear project, not an already
+  authored reference-display master) bypasses scene tone mapping and
+  transfer encoding, converting primaries into the working gamut only.
+  Components can exceed 1. `output: "display"` (default) performs the
+  selected scene tone mapping once after temporal/spatial integration, then
+  produces straight sRGB with the original integrated alpha. Only the
+  radiance route preserves unclipped scene light for later compositing.
+- The strict new mode supports opaque native studio geometry and geometric
+  holdouts, but rejects catchers, translucency, screen-space AO/DOF,
+  posterize and media-time conform. A flat single-time Z, ID, normal or
+  motion attachment is not registered to a time-integrated pixel, so native
+  auxiliary consumers reject this mode rather than pretending those fields
+  are valid. Render a separate sharp native layer for an auxiliary pass.
+- The renderer uses one sample and its bounded workspace at a time, plus a
+  checked accumulator, with cancellation checks. Projects using the new
+  field, including nested/linked sources and literal templates/hooks,
+  require reader schema 7. Legacy projects retain their existing schema
+  and shutter paths.
+
+`scene_physical_shutter` includes independent emissive-plate visibility
+and exposure oracles for HDR disocclusion, animated holdout coverage,
+deferred tone-mapping, clip-edge exposure, narrow pulses missed by
+midpoint-only quadrature, exact source and camera clocks, explicit
+unsupported inputs and schema round trip.

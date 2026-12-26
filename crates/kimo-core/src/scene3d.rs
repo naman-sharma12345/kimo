@@ -6,7 +6,12 @@ use crate::three_d::{rot_matrix, CamView, Camera};
 use serde::{Deserialize, Serialize};
 
 mod holdout;
-pub(crate) use holdout::{project_has_holdouts, validate_project as validate_holdout_project};
+pub(crate) use holdout::project_has_holdouts;
+pub mod physical_shutter;
+pub(crate) fn validate_holdout_project(p:&crate::model::Project)->Result<(),String>{
+    holdout::validate_project(p)?;
+    physical_shutter::validate_project(p)
+}
 
 fn d3() -> [f64; 3] { [0.0; 3] } fn d1() -> [f64; 3] { [1.0; 3] } fn dsz() -> [f64; 3] { [100.0, 100.0, 100.0] } fn dcol() -> [f64; 3] { [0.8, 0.8, 0.8] } fn dr() -> f64 { 0.5 } fn dop() -> f64 { 1.0 } fn dkind() -> String { "box".into() }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -38,6 +43,9 @@ pub struct Light { #[serde(default = "dlk")] pub kind: String, #[serde(default =
 fn dam() -> [f64; 3] { [0.08, 0.09, 0.11] }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Scene3D { #[serde(default)] pub objects: Vec<Obj>, #[serde(default)] pub lights: Vec<Light>, #[serde(default = "dam")] pub ambient: [f64; 3], #[serde(default)] pub dof: f64, #[serde(default)] pub focus: f64, #[serde(default)] pub ssaa: u32, #[serde(default)] pub shadows: bool, #[serde(default)] pub ao: f64, #[serde(default)] pub env: f64, #[serde(default)] pub shutter_deg: f64, #[serde(default)] pub blur_samples: u32,
+    /// Opt-in full geometry scene-linear temporal exposure; old scenes retain their renderer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub physical_shutter: Option<physical_shutter::PhysicalShutter>,
     /// "" (basic, the look before studio; what saved projects keep) or "studio": linear-light physically based shading (GGX), a
     /// soft studio environment for reflections and fill, filmic tone mapping, near-plane clipping and soft shadows. add_scene3d
     /// picks "studio" for new scenes.
@@ -154,7 +162,9 @@ fn reject_descriptor_fields(v:&serde_json::Value)->Result<(),String>{
 pub(crate) fn deserialize_timeline_scene<'de,D>(d:D)->Result<Scene3D,D::Error> where D:serde::Deserializer<'de>{
     let v=serde_json::Value::deserialize(d)?;
     reject_descriptor_fields(&v).map_err(serde::de::Error::custom)?;
-    serde_json::from_value(v).map_err(serde::de::Error::custom)
+    let sc = serde_json::from_value(v).map_err(serde::de::Error::custom)?;
+    physical_shutter::validate_scene(&sc).map_err(serde::de::Error::custom)?;
+    Ok(sc)
 }
 
 /// Check and normalise an add_scene3d `config` before it is parsed, so a mistake names its field instead of surfacing
@@ -168,7 +178,7 @@ pub fn prepare_config(cfg: serde_json::Value) -> Result<(serde_json::Value, Vec<
     let mut warn: Vec<String> = vec![];
     let mut top = match cfg { Value::Object(m) => m, Value::Null => Map::new(), o => return Err(format!("config must be an object, got {o}")) };
     const TOP: &[(&str, &str)] = &[("objects", "list"), ("lights", "list"), ("ambient", "rgb"), ("dof", "num"), ("focus", "num"), ("ssaa", "num"), ("shadows", "bool"), ("ao", "num"), ("env", "num"),
-        ("shutter_deg", "num"), ("blur_samples", "num"), ("look", "str"), ("tonemap", "str"), ("exposure", "num"), ("shadow_soft", "num")];
+        ("shutter_deg", "num"), ("blur_samples", "num"), ("physical_shutter", "object"), ("look", "str"), ("tonemap", "str"), ("exposure", "num"), ("shadow_soft", "num")];
     const OBJ: &[(&str, &str)] = &[("kind", "str"), ("object_id", "num"), ("size", "vec3"), ("round", "num"), ("pos", "vec3"), ("rot", "vec3"), ("scale", "vec3"), ("parent", "num"), ("keys", "list"), ("color", "rgb"),
         ("rough", "num"), ("metal", "num"), ("emissive", "rgb"), ("opacity", "num"), ("flat", "bool"), ("tris", "list"), ("catcher", "bool"), ("holdout", "bool")];
     const LIGHT: &[(&str, &str)] = &[("kind", "str"), ("dir", "vec3"), ("pos", "vec3"), ("color", "rgb"), ("intensity", "num")];
@@ -185,6 +195,7 @@ pub fn prepare_config(cfg: serde_json::Value) -> Result<(serde_json::Value, Vec<
                 "num" => if !v.is_number() { return Err(format!("{path} must be a number, got {v}")); },
                 "bool" => if !v.is_boolean() { return Err(format!("{path} must be true or false, got {v}")); },
                 "str" => if !v.is_string() { return Err(format!("{path} must be a string, got {v}")); },
+                "object" => if !v.is_object() { return Err(format!("{path} must be an object, got {v}")); },
                 "list" => if !v.is_array() { return Err(format!("{path} must be a list, got {v}")); },
                 "vec3" => { if let Some(x) = v.as_f64() { *v = json!([x, x, x]); } else if !num3(&*v) { return Err(format!("{path} must be [x, y, z] in pixels (or one number for all three), got {v}")); } }
                 _ /* rgb */ => { let fixed: Option<Value> = if let Some(s) = v.as_str() { match crate::commands::hex_rgba(s) { Some(c) => Some(json!([c[0], c[1], c[2]])), None => return Err(format!("{path}: '{s}' is not a colour; use \"#rrggbb\" or [r, g, b] from 0 to 1")) } }
@@ -207,15 +218,16 @@ pub fn prepare_config(cfg: serde_json::Value) -> Result<(serde_json::Value, Vec<
         if let Some(k) = m.get("kind").and_then(|v| v.as_str()) { if k != "directional" && k != "point" { return Err(format!("{at}kind '{k}' must be directional or point")); } } } }
     if let Some(t) = top.get("tonemap").and_then(|v| v.as_str()) { if !["neutral", "aces", "none"].contains(&t) { return Err(format!("tonemap '{t}' must be neutral, aces or none")); } }
     match top.get("look").and_then(|v| v.as_str()) { None => { top.insert("look".into(), json!("studio")); } Some("studio") | Some("basic") | Some("") => {} Some(o) => return Err(format!("look '{o}' must be studio or basic")) }
+    let physical_shutter = top.contains_key("physical_shutter");
     let has_holdout = top.get("objects").and_then(Value::as_array).is_some_and(|os| os.iter().any(|o| o.get("holdout").and_then(Value::as_bool) == Some(true)));
     if top.get("look").and_then(|v| v.as_str()) == Some("studio") {
-        for (k, v) in [("env", json!(1.0)), ("shadows", json!(true)), ("ao", json!(if has_holdout { 0.0 } else { 0.4 })), ("ambient", json!([0.0, 0.0, 0.0])), ("tonemap", json!("neutral"))] { top.entry(k).or_insert(v); }
+        for (k, v) in [("env", json!(1.0)), ("shadows", json!(true)), ("ao", json!(if has_holdout || physical_shutter { 0.0 } else { 0.4 })), ("ambient", json!([0.0, 0.0, 0.0])), ("tonemap", json!("neutral"))] { top.entry(k).or_insert(v); }
         top.entry("lights").or_insert(json!([{"kind": "directional", "dir": [0.45, 0.8, 0.55], "color": [1.0, 0.97, 0.92], "intensity": 1.6}]));
     }
     let normalized = Value::Object(top);
-    if has_holdout {
+    if has_holdout || physical_shutter {
         let sc: Scene3D = serde_json::from_value(normalized.clone()).map_err(|e| format!("bad holdout scene config: {e}"))?;
-        holdout::validate(&sc)?;
+        if physical_shutter { physical_shutter::validate_scene(&sc)?; } else { holdout::validate(&sc)?; }
     }
     Ok((normalized, warn))
 }
@@ -318,7 +330,7 @@ fn env_brdf(rough: f64, nv: f64) -> (f64, f64) {
 /// MeshStandardMaterial), image-based light from the studio environment for reflections and fill, soft slope-biased
 /// shadows, shadow catchers, near-plane clipping and tone mapping before the supersamples are averaged (so a hot
 /// highlight on an edge does not alias), written out as display sRGB like every other layer.
-fn render_studio(sc: &Scene3D, f: &mut Frame, t: f64, cam: &Camera, mut pass: Option<&mut aux::Raster>) {
+fn render_studio(sc: &Scene3D, f: &mut Frame, t: f64, cam: &Camera, mut pass: Option<&mut aux::Raster>, radiance_premul: bool) {
     use std::f64::consts::PI;
     let (w, h) = (f.w, f.h); let ss = if sc.ssaa == 0 { 2 } else { sc.ssaa.min(4) as usize }; let (sw, sh) = (w * ss, h * ss);
     let cv = CamView::new_ss(sw, sh, cam, ss); let eye = cv.eye(); let fl = cv.focal() / ss as f64;
@@ -388,18 +400,18 @@ fn render_studio(sc: &Scene3D, f: &mut Frame, t: f64, cam: &Camera, mut pass: Op
                     for c in 0..3 { let fc = f0[c] + (1.0 - f0[c]) * fr; col[c] += lc[c] * e * (dif[c] * (1.0 - fc) + PI * dist * vis * fc); } }
                 if env > 0.0 { let r = [2.0 * nv * n[0] - vdir[0], 2.0 * nv * n[1] - vdir[1], 2.0 * nv * n[2] - vdir[2]]; let (ea, eb) = env_brdf(rough, nv); let spc = env_spec(r, rough); let irr = env_irr(n);
                     for c in 0..3 { let fs = f0[c] * ea + eb; col[c] += env * (spc[c] * fs + irr[c] * dif[c] * (1.0 - fs)); } }
-                for c in 0..3 { col[c] = (col[c] + emi[c]) * expo; } let col = tonemap(tm, col);
+                for c in 0..3 { col[c] = (col[c] + emi[c]) * expo; } let col = if radiance_premul { col } else { tonemap(tm, col) };
                 let a = if opaque { 1.0 } else { (o.opacity + (1.0 - o.opacity) * (1.0 - nv).powi(5)).clamp(0.0, 1.0) as f32 };
                 if opaque { zb[o_] = z as f32; for c in 0..3 { cb[i4 + c] = col[c] as f32; } cb[i4 + 3] = 1.0; } else { let ia = 1.0 - a; for c in 0..3 { cb[i4 + c] = cb[i4 + c] * ia + col[c] as f32 * a; } cb[i4 + 3] = cb[i4 + 3] * ia + a; } } } } }
     if let Some(a) = pass { a.z = zb; return; }
-    post(sc, f, &cb, &zb, ss, &cv, fl, true);
+    post(sc, f, &cb, &zb, ss, &cv, fl, true, radiance_premul);
 }
 
 /// Extra peak workspace excluding the caller's existing destination Frame.
 /// For shutter blur the single sample and accumulator coexist with raw SSAA.
 pub(crate) fn workspace_bytes(sc: &Scene3D, w: usize, h: usize) -> usize {
     holdout::sample_workspace_bytes(sc, w, h).saturating_add(if sc.shutter_deg > 0. {
-        w.saturating_mul(h).saturating_mul(32)
+        w.saturating_mul(h).saturating_mul(if sc.physical_shutter.is_some(){48}else{32})
     } else { 0 })
 }
 
@@ -407,6 +419,11 @@ pub(crate) fn workspace_bytes(sc: &Scene3D, w: usize, h: usize) -> usize {
 /// premultiplied results. Object animation and camera moves (via `cam_at`, which gets the offset in seconds) both blur, because each sample re-poses the whole scene.
 /// shutter_deg = 0 renders once, identical to `render`.
 pub fn render_blur(sc: &Scene3D, f: &mut Frame, t: f64, fps: f64, cam_at: &dyn Fn(f64) -> Camera) {
+    if sc.physical_shutter.is_some() {
+        // Direct scene rendering has no encompassing clip interval.
+        if let Err(e)=physical_shutter::render(sc,f,fps,|off|Some((t+off,cam_at(off)))) {panic!("{e}");}
+        return;
+    }
     if sc.shutter_deg <= 0.0 { render(sc, f, t, &cam_at(0.0)); return; }
     crate::guard::reserve(workspace_bytes(sc, f.w, f.h));
     let n = if sc.blur_samples == 0 { 8 } else { sc.blur_samples.clamp(2, 32) as usize }; let sh = sc.shutter_deg.clamp(0.0, 720.0) / 360.0 / fps.max(1.0);
@@ -429,7 +446,7 @@ fn raster(sc: &Scene3D, f: &mut Frame, t: f64, cam: &Camera, mut pass: Option<&m
     crate::guard::reserve(holdout::sample_workspace_bytes(sc, f.w, f.h));
     // The source is a fresh transparent image, including fully held-out pixels.
     if holdout::has(sc) { f.d.fill(0.0); }
-    if sc.look == "studio" { return render_studio(sc, f, t, cam, pass); }
+    if sc.look == "studio" { return render_studio(sc, f, t, cam, pass, false); }
     let (w, h) = (f.w, f.h); let ss = if sc.ssaa == 0 { 2 } else { sc.ssaa.min(4) as usize }; let (sw, sh) = (w * ss, h * ss); let cv = if crate::quality::v10() { CamView::new_ss(sw, sh, cam, ss) } else { CamView::new(sw, sh, cam) }; /* legacy projects keep their half-size look */ let eye = cv.eye(); let fl = cv.focal() / ss as f64;
     let mut zb = vec![f32::INFINITY; sw * sh]; let mut cb = if pass.is_some() { Vec::new() } else { vec![0f32; sw * sh * 4] }; // premultiplied color + coverage
     // gather draw list: opaque first, then transparent back-to-front by object center depth
@@ -489,13 +506,31 @@ fn raster(sc: &Scene3D, f: &mut Frame, t: f64, cam: &Camera, mut pass: Option<&m
                 let a = if opaque { 1.0 } else { (o.opacity + (1.0 - o.opacity) * rim * 2.0).clamp(0.0, 1.0) };
                 let i4 = o_ * 4; if opaque { zb[o_] = z as f32; for c in 0..3 { cb[i4 + c] = col[c] as f32; } cb[i4 + 3] = 1.0; } else { let ia = 1.0 - a as f32; for c in 0..3 { cb[i4 + c] = cb[i4 + c] * ia + col[c] as f32 * a as f32; } cb[i4 + 3] = cb[i4 + 3] * ia + a as f32; } } } } }
     if let Some(a) = pass { a.z = zb; return; }
-    post(sc, f, &cb, &zb, ss, &cv, fl, false);
+    post(sc, f, &cb, &zb, ss, &cv, fl, false, false);
 }
 
 /// Shared tail of both looks: downsample the supersampled buffers, screen-space AO, depth of field, then un-premultiply into
 /// `f`. `encode` (studio look) turns the linear-light result into display sRGB; basic writes its values as they are.
-fn post(sc: &Scene3D, f: &mut Frame, cb: &[f32], zb: &[f32], ss: usize, cv: &CamView, fl: f64, encode: bool) {
-    let (w, h) = (f.w, f.h); let sw = w * ss; let mut zout = vec![0f32; w * h];
+/// The physical shutter opt-in resolves only raw associated radiance and coverage here.
+fn post(sc: &Scene3D, f: &mut Frame, cb: &[f32], zb: &[f32], ss: usize, cv: &CamView, fl: f64, encode: bool, radiance_premul: bool) {
+    let (w, h) = (f.w, f.h); let sw = w * ss;
+    if radiance_premul {
+        // Physical mode explicitly excludes screen-space AO and DOF.
+        // Resolve associated radiance/coverage without allocating Z/beauty
+        // intermediates, or unassociating a subpixel silhouette.
+        let n=(ss*ss) as f32;
+        for y in 0..h { crate::guard::check(); for x in 0..w {
+            let mut sum=[0f32;4];
+            for sy in 0..ss { for sx in 0..ss {
+                let off=((y*ss+sy)*sw+x*ss+sx)*4;
+                for c in 0..4 {sum[c]+=cb[off+c];}
+            }}
+            let off=(y*w+x)*4;
+            for c in 0..4 {f.d[off+c]=sum[c]/n;}
+        }}
+        return;
+    }
+    let mut zout = vec![0f32; w * h];
     // downsample + depth
     let ssn = (ss * ss) as f32; let mut tmp = vec![0f32; w * h * 4];
     for y in 0..h { for x in 0..w { let mut acc = [0f32; 4]; let mut zs = 0.0f32; let mut zn = 0f32; for sy in 0..ss { for sx in 0..ss { let o = ((y * ss + sy) * sw + x * ss + sx) * 4; for c in 0..4 { acc[c] += cb[o + c]; } let z = zb[(y * ss + sy) * sw + x * ss + sx]; if z.is_finite() { zs += z; zn += 1.0; } } }
