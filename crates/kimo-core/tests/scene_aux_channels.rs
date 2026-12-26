@@ -379,6 +379,6 @@ fn normal_readbacks_do_not_invent_a_plane_for_bitmap_or_warped_sources() {
         frame(&s, 1.)
             .err()
             .unwrap()
-            .contains("requires a native Scene3D source")
+            .contains("auxiliary checkout requires a timeline Scene3D source or a registered flat EXR picture")
     );
 }
