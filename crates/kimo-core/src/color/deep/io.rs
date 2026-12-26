@@ -10,14 +10,14 @@ use std::{
     io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::Path,
 };
-type Attrs = BTreeMap<Vec<u8>, (Vec<u8>, Vec<u8>)>;
+pub(super) type Attrs = BTreeMap<Vec<u8>, (Vec<u8>, Vec<u8>)>;
 const MAGIC: [u8; 4] = [0x76, 0x2f, 0x31, 1];
 const HEADER_MAX: usize = 1 << 20;
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Layout {
     pub data: [i32; 4],
     pub display: [i32; 4],
-    meta: Attrs,
+    pub(super) meta: Attrs,
     pub w: usize,
     pub h: usize,
 }
@@ -130,6 +130,7 @@ pub(super) struct Reader {
     codec: u8,
     pub part_index: usize,
     pub part_name: Option<String>,
+    pub aces_container: Option<bool>,
     chunks: Vec<Chunk>,
     validated_chunks: usize,
     storage: Storage,
@@ -644,6 +645,17 @@ impl Reader {
         }
         let (chans, selected_channels, ignored_channels) = routing(p, route, matte)?;
         let lay = layout(p)?;
+        // A container flag is an additional source-color assertion, not a
+        // promise that our rewritten deep output is an ACES image container.
+        let aces_container = if p.attrs.contains_key(b"acesImageContainerFlag".as_slice()) {
+            match fixed(&p.attrs, b"acesImageContainerFlag", b"int", 4)? {
+                [0, 0, 0, 0] => Some(false),
+                [1, 0, 0, 0] => Some(true),
+                _ => return err("invalid ACES image container flag"),
+            }
+        } else {
+            None
+        };
         // Every part's offset table and every chunk header are validated, even
         // when another part is selected. Never trust a selected offset into
         // unselected payload bytes or decompress an unselected chunk.
@@ -807,6 +819,7 @@ impl Reader {
             row_limit,
             part_index,
             part_name: p.name.clone(),
+            aces_container,
         })
     }
     pub fn input_row(&self, y: i64) -> Option<usize> {

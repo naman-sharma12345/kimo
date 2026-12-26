@@ -1,5 +1,5 @@
 """Generate tiny independent deep-EXR acceptance fixtures using ASWF's Python SDK.
-Pass --verify, --verify-multipart, --verify-tiled, --verify-routed, --verify-stack or --verify-subset OUTPUT_DIR to decode Kimo output and check numeric results.
+Pass --verify, --verify-multipart, --verify-tiled, --verify-routed, --verify-stack, --verify-subset or --verify-color OUTPUT_DIR to decode Kimo output and check numeric results.
 Requires OpenEXR>=3.3 and numpy; not required by the engine.
 """
 import argparse
@@ -347,6 +347,101 @@ def verify_subset(base):
                             np.testing.assert_allclose(got,want,rtol=1e-6,atol=0)
     print('SDK verified exact original sample order/multiplicity, crop/pad/depth slab, tiny opacity, pure deep matte and empty output')
 
+# Independent ASWF standard xy and linear-algebra calculation (not Kimo's
+# managed::conversion), plus ACES published AP0->AP1 reference matrix.
+LINEAR_CHROMA={
+    'lin_rec709_scene':CHROMA,
+    'lin_rec2020_scene':(.708,.292,.170,.797,.131,.046,.3127,.3290),
+    'lin_p3d65_scene':(.680,.320,.265,.690,.150,.060,.3127,.3290),
+    'lin_ap1_scene':(.713,.293,.165,.830,.128,.044,.32168,.33767),
+    'lin_ap0_scene':(.7347,.2653,0.,1.,.0001,-.0770,.32168,.33767),
+}
+CREATIVE=np.array([[1,.125,0],[-.25,1.5,.25],[0,.5,.75]])
+AP0_TO_AP1=np.array([[1.4514393161,-.2365107469,-.2149285693],
+                     [-.0765537734,1.1762296998,-.0996759264],
+                     [.0083161484,-.0060324498,.9977163014]])
+def reference_matrix(source,destination):
+    def XYZ(xy):
+        x,y=xy
+        return np.array([x/y,1.,(1.-x-y)/y])
+    def npm_and_white(space):
+        c=np.reshape(LINEAR_CHROMA[space],(4,2))
+        primaries=np.column_stack([XYZ(v) for v in c[:3]])
+        white=XYZ(c[3])
+        npm=primaries@np.diag(np.linalg.solve(primaries,white))
+        return npm,white
+    frm,wf=npm_and_white(source); dst,wt=npm_and_white(destination)
+    b=np.array([[.8951,.2664,-.1614],[-.7502,1.7135,.0367],[.0389,-.0685,1.0296]])
+    cat=np.linalg.solve(b,np.diag((b@wt)/(b@wf))@b)
+    return np.linalg.solve(dst,cat@frm)
+def make_color(base):
+    for gamut,filename,alias in [
+        ('lin_rec709_scene','color_deep.exr','Linear Rec.709 (sRGB)'),
+        ('lin_ap0_scene','color_ap0.exr','ACES2065-1'),
+    ]:
+        p=make_part(SUBSET,exr.ZIPS_COMPRESSION)
+        hdr=dict(p.header);hdr['type']=exr.deeptile
+        td=exr.TileDescription();td.xSize,td.ySize=3,2;hdr['tiles']=td
+        hdr['colorInteropID']=gamut
+        hdr['chromaticities']=LINEAR_CHROMA[gamut]
+        hdr['ocioColorSpace']=alias
+        hdr['oiio:ColorSpace']=gamut
+        hdr['whiteLuminance']=100.
+        hdr['adoptedNeutral']=np.array(LINEAR_CHROMA[gamut][6:],dtype=np.float32)
+        hdr['timeCode']=shot_time()
+        if gamut=='lin_ap0_scene':
+            # The flag asserts AP0 only; our output does not inherit a
+            # container compliance claim merely by selecting AP0 samples.
+            hdr['acesImageContainerFlag']=1
+        exr.File([exr.Part(hdr,{k:v.pixels for k,v in p.channels.items()})]).write(str(base/filename))
+def verify_color(base):
+    # Reference matrix calculation uses NumPy's independent linear solver.
+    m709=reference_matrix('lin_rec709_scene','lin_ap1_scene')
+    np.testing.assert_allclose(reference_matrix('lin_ap0_scene','lin_ap1_scene'),AP0_TO_AP1,atol=1e-10)
+    for filename,src,dst,matrix,kind in [
+        ('acescg','lin_rec709_scene','lin_ap1_scene',m709,exr.deeptile),
+        ('creative','lin_rec709_scene','lin_ap1_scene',2.*CREATIVE@m709,exr.deepscanline),
+        ('rec2020','lin_rec709_scene','lin_rec2020_scene',reference_matrix('lin_rec709_scene','lin_rec2020_scene'),exr.deepscanline),
+        ('ap0_ap1','lin_ap0_scene','lin_ap1_scene',AP0_TO_AP1,exr.deeptile),
+        ('identity','lin_rec709_scene','lin_rec709_scene',np.eye(3),exr.deepscanline),
+    ]:
+        with exr.File(str(base/(filename+'.exr')),separate_channels=True) as f:
+            h=f.header()
+            assert h['type']==kind
+            assert h['colorInteropID']==dst
+            np.testing.assert_allclose(h['chromaticities'],LINEAR_CHROMA[dst],atol=1e-7)
+            np.testing.assert_allclose(h['adoptedNeutral'],LINEAR_CHROMA[dst][6:],atol=1e-7)
+            assert h['whiteLuminance']==100.
+            assert 'ocioColorSpace' not in h and 'oiio:ColorSpace' not in h
+            assert 'acesImageContainerFlag' not in h
+            assert (h['timeCode'].hours,h['timeCode'].minutes,h['timeCode'].seconds,h['timeCode'].frame)==(1,2,3,4)
+            assert tuple(h['dataWindow'][0])==(-2,3)
+            assert tuple(h['displayWindow'][0])==(-4,0)
+            np.testing.assert_array_equal(h['worldToCamera'],np.eye(4))
+            for y,row in enumerate(SUBSET):
+                for x,ss in enumerate(row):
+                    c=f.channels()
+                    if not ss:
+                        assert all(c[n].pixels[y,x] is None for n in NAMES)
+                        continue
+                    expected=np.array(ss)
+                    rgb=(matrix@expected[:,2:5].T).T
+                    for i,n in enumerate('RGB'):
+                        np.testing.assert_allclose(c[n].pixels[y,x],rgb[:,i],atol=1e-6,rtol=1e-6)
+                    # Alpha, Z, ZBack are bit-identical originals, including
+                    # tiny A and original unsorted/coincident sample lists.
+                    for k,n in [(0,'Z'),(1,'ZBack'),(5,'A')]:
+                        np.testing.assert_array_equal(c[n].pixels[y,x],expected[:,k].astype(np.float32))
+    # The matrix may be applied before flattening or to associated flattened
+    # radiance. All original overlapping and additive samples commute, to
+    # one rounding in each stored sample; alpha must not change.
+    with exr.File(str(base/'flat_src.exr'),separate_channels=True) as a, exr.File(str(base/'flat_dst.exr'),separate_channels=True) as b:
+        ar=np.stack([a.channels()[n].pixels for n in 'RGB'],-1)
+        br=np.stack([b.channels()[n].pixels for n in 'RGB'],-1)
+        np.testing.assert_allclose(br,ar@(2.*CREATIVE@m709).T,atol=3e-6,rtol=1e-6)
+        np.testing.assert_array_equal(a.channels()['A'].pixels,b.channels()['A'].pixels)
+    print('SDK decoded all deep RGB/Z/A samples and canonical tags; independent Bradford and published ACES matrix and flat commutation passed')
+
 def verify_routed(base):
     verify(base)
     # Verify inherited standard attributes on the actual deep and flat outputs.
@@ -410,7 +505,7 @@ def verify(base):
 
 if __name__=='__main__':
     p=argparse.ArgumentParser(); g=p.add_mutually_exclusive_group(required=True)
-    g.add_argument('--generate',type=Path);g.add_argument('--verify',type=Path);g.add_argument('--verify-multipart',type=Path);g.add_argument('--verify-tiled',type=Path);g.add_argument('--verify-routed',type=Path);g.add_argument('--verify-stack',type=Path);g.add_argument('--verify-subset',type=Path)
+    g.add_argument('--generate',type=Path);g.add_argument('--verify',type=Path);g.add_argument('--verify-multipart',type=Path);g.add_argument('--verify-tiled',type=Path);g.add_argument('--verify-routed',type=Path);g.add_argument('--verify-stack',type=Path);g.add_argument('--verify-subset',type=Path);g.add_argument('--verify-color',type=Path)
     args=p.parse_args()
     if args.generate:
         make_multipart(args.generate/'multipart.exr')
@@ -418,6 +513,7 @@ if __name__=='__main__':
         make_routed(args.generate)
         make_stack(args.generate)
         make_subset(args.generate)
+        make_color(args.generate)
         make(args.generate/'beauty.exr',A,exr.NO_COMPRESSION)
         make(args.generate/'matte.exr',B,exr.ZIPS_COMPRESSION)
         exr.File([make_part(B,exr.NO_COMPRESSION,(16384,3))]).write(str(args.generate/'distant.exr'))
@@ -435,4 +531,5 @@ if __name__=='__main__':
     elif args.verify_routed: verify_routed(args.verify_routed)
     elif args.verify_stack: verify_stack(args.verify_stack)
     elif args.verify_subset: verify_subset(args.verify_subset)
+    elif args.verify_color: verify_color(args.verify_color)
     else: verify(args.verify)

@@ -7,6 +7,8 @@ mod math;
 pub(crate) mod stack;
 #[path = "deep/subset.rs"]
 pub(crate) mod subset;
+#[path = "deep/transform.rs"]
+pub(crate) mod transform;
 use serde_json::{json, Value};
 use std::path::Path;
 type Res<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;

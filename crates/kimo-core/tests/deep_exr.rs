@@ -1339,3 +1339,344 @@ fn crop_cannot_hide_malformed_discarded_rows_or_overwrite_master() {
     assert!(dispatch(&mut ss, "subset_deep_exr", &query).is_err());
     assert_eq!(fs::read(&dst).unwrap(), b"previous master");
 }
+
+// Independently calculated with NumPy linear solve (ASWF standard xy and
+// Bradford; no Kimo conversion implementation involved).
+const REC709_AP1: [[f64; 3]; 3] = [
+    [0.61309740240119, 0.33952314618411, 0.04737945141471],
+    [0.07019372246958, 0.91635387905734, 0.01345239847307],
+    [0.02061559288223, 0.10956977293814, 0.86981463417964],
+];
+// Normative ACEScg specification TRA1, published to 10 decimal digits.
+const AP0_AP1: [[f64; 3]; 3] = [
+    [1.4514393161, -0.2365107469, -0.2149285693],
+    [-0.0765537734, 1.1762296998, -0.0996759264],
+    [0.0083161484, -0.0060324498, 0.9977163014],
+];
+const CREATIVE_DEEP: [[f64; 3]; 3] = [[1., 0.125, 0.], [-0.25, 1.5, 0.25], [0., 0.5, 0.75]];
+fn test_mv(m: [[f64; 3]; 3], x: [f64; 3]) -> [f64; 3] {
+    m.map(|r| r[0] * x[0] + r[1] * x[1] + r[2] * x[2])
+}
+fn assert_matrix(v: &Value, expected: [[f64; 3]; 3]) {
+    for (i, row) in expected.iter().enumerate() {
+        for (j, want) in row.iter().enumerate() {
+            let got = v[i][j].as_f64().unwrap();
+            assert!((got - want).abs() < 1e-9, "{got} vs {want}");
+        }
+    }
+}
+fn deep_color(src: &Path, dst: &Path, from: &str, to: &str) -> Result<Value, String> {
+    call(
+        "convert_deep_color",
+        json!({"source_path":src,"path":dst,"from_space":from,"to_space":to}),
+    )
+}
+fn raw_close(got: &[Vec<Vec<f32>>], src: &[Vec<Vec<f32>>], matrix: impl Fn([f64; 3]) -> [f64; 3]) {
+    assert_eq!(got.len(), src.len());
+    for (ga, sa) in got.iter().zip(src) {
+        assert_eq!(ga.len(), sa.len());
+        for (g, s) in ga.iter().zip(sa) {
+            // alpha, Z and ZBack must remain bit-exact. Per-pixel sequence
+            // and duplicate sample multiplicity are also part of the contract.
+            for i in [0, 4, 5] {
+                assert_eq!(g[i].to_bits(), s[i].to_bits());
+            }
+            let want = matrix([f64::from(s[3]), f64::from(s[2]), f64::from(s[1])]);
+            for (v, w) in [g[3], g[2], g[1]].iter().zip(want) {
+                assert!(
+                    (f64::from(*v) - w).abs() < 2e-6 + 2e-7 * w.abs(),
+                    "{v} vs {w}"
+                );
+            }
+        }
+    }
+}
+fn header_has(bytes: &[u8], key: &str) -> bool {
+    let end = attr(bytes, "").0;
+    let mut target = key.as_bytes().to_vec();
+    target.push(0);
+    bytes[..end].windows(target.len()).any(|v| v == target)
+}
+#[test]
+fn deep_gamut_transform_keeps_every_original_sample_and_canonical_metadata() {
+    let d = Dir::new();
+    let src = fixture("color_deep.exr");
+    let originals = d.path("src.exr");
+    let dst = d.path("acescg.exr");
+    call(
+        "subset_deep_exr",
+        json!({"source_path":src,"path":originals}),
+    )
+    .unwrap();
+    let source = raw_deep_scan(&originals, 4, 2, 6);
+    let r = deep_color(&src, &dst, "lin_rec709_scene", "lin_ap1_scene").unwrap();
+    assert_eq!(r["source_samples"], 12);
+    assert_eq!(r["output_deep_samples"], 12);
+    assert_eq!(r["source_color_declaration_only"], false);
+    assert_eq!(
+        r["source_metadata_agreement"],
+        json!([
+            "colorInteropID",
+            "chromaticities",
+            "ocioColorSpace",
+            "oiio:ColorSpace"
+        ])
+    );
+    assert_eq!(
+        r["discarded_format_or_config_color_labels"],
+        json!(["ocioColorSpace", "oiio:ColorSpace"])
+    );
+    assert_matrix(&r["gamut_matrix"], REC709_AP1);
+    raw_close(&raw_deep_scan(&dst, 4, 2, 6), &source, |v| {
+        test_mv(REC709_AP1, v)
+    });
+    let bytes = fs::read(&dst).unwrap();
+    let (at, len) = attr(&bytes, "colorInteropID");
+    assert_eq!(&bytes[at..at + len], b"lin_ap1_scene");
+    let (at, _) = attr(&bytes, "chromaticities");
+    let chroma: [f32; 8] = std::array::from_fn(|i| {
+        f32::from_le_bytes(bytes[at + 4 * i..at + 4 * i + 4].try_into().unwrap())
+    });
+    assert_eq!(
+        chroma,
+        [0.713, 0.293, 0.165, 0.830, 0.128, 0.044, 0.32168, 0.33767]
+    );
+    let (at, _) = attr(&bytes, "adoptedNeutral");
+    let xy: [f32; 2] = std::array::from_fn(|i| {
+        f32::from_le_bytes(bytes[at + 4 * i..at + 4 * i + 4].try_into().unwrap())
+    });
+    assert_eq!(xy, [0.32168, 0.33767]);
+    let (at, _) = attr(&bytes, "whiteLuminance");
+    assert_eq!(
+        f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()),
+        100.
+    );
+    assert!(header_has(&bytes, "worldToCamera") && header_has(&bytes, "timeCode"));
+    assert!(!header_has(&bytes, "ocioColorSpace") && !header_has(&bytes, "oiio:ColorSpace"));
+    // Exact identity on the original signed samples, no arithmetic rewrite.
+    let r = deep_color(&src, &dst, "lin_rec709_scene", "lin_rec709_scene").unwrap();
+    assert_eq!(r["color_transform_applied"], false);
+    assert_eq!(raw_deep_scan(&dst, 4, 2, 6), source);
+    // A false ST2065-4 compliance claim must not leak into deep output.
+    let ap0 = fixture("color_ap0.exr");
+    let r = deep_color(&ap0, &dst, "lin_ap0_scene", "lin_ap1_scene").unwrap();
+    assert_matrix(&r["gamut_matrix"], AP0_AP1);
+    raw_close(&raw_deep_scan(&dst, 4, 2, 6), &source, |v| {
+        test_mv(AP0_AP1, v)
+    });
+    assert!(!header_has(
+        &fs::read(&dst).unwrap(),
+        "acesImageContainerFlag"
+    ));
+}
+#[test]
+fn linear_deep_color_matrix_commutes_with_associated_flat_composite() {
+    let d = Dir::new();
+    let src = fixture("color_deep.exr");
+    let converted = d.path("converted.exr");
+    let scan = d.path("scan.exr");
+    let before = d.path("before.exr");
+    let after = d.path("after.exr");
+    let again = d.path("again.exr");
+    let args = json!({"source_path":src,"path":converted,"from_space":"lin_rec709_scene","to_space":"lin_ap1_scene","exposure_stops":1,"matrix":CREATIVE_DEEP,"tile_size":[3,2]});
+    call("convert_deep_color", args.clone()).unwrap();
+    let mut q = args;
+    q["path"] = json!(scan);
+    q.as_object_mut().unwrap().remove("tile_size");
+    call("convert_deep_color", q).unwrap();
+    flat(&src, &before).unwrap();
+    flat(&converted, &after).unwrap();
+    flat(&scan, &again).unwrap();
+    assert_eq!(fs::read(&after).unwrap(), fs::read(&again).unwrap());
+    let original = pixels(&before);
+    let transformed = pixels(&after);
+    for (a, b) in original.iter().zip(transformed) {
+        let c = test_mv(
+            CREATIVE_DEEP,
+            test_mv(REC709_AP1, [a[0] as f64, a[1] as f64, a[2] as f64]),
+        )
+        .map(|v| 2. * v);
+        for j in 0..3 {
+            assert!((c[j] - f64::from(b[j])).abs() < 3e-6);
+        }
+        assert_eq!(a[3].to_bits(), b[3].to_bits());
+    }
+    // Alpha-zero volumetric emission is not erased by unpremultiplication.
+    assert_eq!(original[2][3], 0.);
+    let transformed = pixels(&again);
+    assert_eq!(transformed[2][3], 0.);
+    assert!(transformed[2][0].abs() > 1.);
+}
+#[test]
+fn all_scene_linear_gamut_roundtrips_and_explicit_routes() {
+    let d = Dir::new();
+    let src = fixture("color_deep.exr");
+    let original = d.path("original.exr");
+    call(
+        "subset_deep_exr",
+        json!({"source_path":src,"path":original}),
+    )
+    .unwrap();
+    let raw = raw_deep_scan(&original, 4, 2, 6);
+    let a = d.path("a.exr");
+    let b = d.path("b.exr");
+    for space in [
+        "lin_rec2020_scene",
+        "lin_p3d65_scene",
+        "lin_ap1_scene",
+        "lin_ap0_scene",
+    ] {
+        deep_color(&src, &a, "lin_rec709_scene", space).unwrap();
+        deep_color(&a, &b, space, "lin_rec709_scene").unwrap();
+        raw_close(&raw_deep_scan(&b, 4, 2, 6), &raw, |v| v);
+    }
+    let r = deep_color(
+        &fixture("points.exr"),
+        &a,
+        "lin_rec709_scene",
+        "lin_rec2020_scene",
+    )
+    .unwrap();
+    assert_eq!(r["source_color_declaration_only"], true);
+    let layered = fixture("layered_deep_tiles.exr");
+    let q = json!({"source_path":layered,"source_part_index":1,"source_channels":routed("beauty"),"path":a,"from_space":"lin_rec709_scene","to_space":"lin_ap1_scene"});
+    let r = call("convert_deep_color", q).unwrap();
+    assert_eq!(r["source_ignored_channels"], 30);
+    assert_eq!(r["output_deep_samples"], 5);
+}
+#[test]
+fn deep_color_conflicting_or_invalid_metadata_and_rgb_overflow_fail_closed() {
+    let d = Dir::new();
+    let src = fixture("color_deep.exr");
+    let dst = d.path("master.exr");
+    let bad = d.path("bad.exr");
+    fs::write(&dst, b"previous master").unwrap();
+    let original = fs::read(&src).unwrap();
+    assert!(deep_color(&src, &dst, "lin_rec2020_scene", "lin_ap1_scene")
+        .unwrap_err()
+        .contains("colorInteropID"));
+    for (key, value, msg) in [
+        (
+            "chromaticities",
+            0.65f32.to_le_bytes().to_vec(),
+            "chromaticities",
+        ),
+        ("ocioColorSpace", vec![b'X'], "OCIO"),
+        ("oiio:ColorSpace", vec![b'X'], "OIIO"),
+        (
+            "whiteLuminance",
+            0f32.to_le_bytes().to_vec(),
+            "whiteLuminance",
+        ),
+        (
+            "adoptedNeutral",
+            0.3f32.to_le_bytes().to_vec(),
+            "adoptedNeutral",
+        ),
+    ] {
+        let mut raw = original.clone();
+        let at = attr(&raw, key).0;
+        raw[at..at + value.len()].copy_from_slice(&value);
+        fs::write(&bad, &raw).unwrap();
+        let e = deep_color(&bad, &dst, "lin_rec709_scene", "lin_ap1_scene").unwrap_err();
+        assert!(e.contains(msg), "{e}");
+        assert_eq!(fs::read(&dst).unwrap(), b"previous master");
+        if key == "adoptedNeutral" {
+            // Same nominal white point: preserve the custom neutral.
+            let oth = d.path("same_white.exr");
+            deep_color(&bad, &oth, "lin_rec709_scene", "lin_rec2020_scene").unwrap();
+            let raw = fs::read(&oth).unwrap();
+            let at = attr(&raw, key).0;
+            assert_eq!(f32::from_le_bytes(raw[at..at + 4].try_into().unwrap()), 0.3);
+        }
+    }
+    // Input RGB can be finite float32 yet exposure makes the output overflow.
+    // The original NONE-compressed first beauty scanline contains 2 samples
+    // and channels A,B,G(HALF),R,Z,ZBack in file order.
+    let mut raw = fs::read(fixture("beauty.exr")).unwrap();
+    let table = attr(&raw, "").0;
+    let off = u64::from_le_bytes(raw[table..table + 8].try_into().unwrap()) as usize;
+    raw[off + 60..off + 64].copy_from_slice(&f32::MAX.to_le_bytes());
+    fs::write(&bad, &raw).unwrap();
+    let e=call("convert_deep_color",json!({"source_path":bad,"path":dst,"from_space":"lin_rec709_scene","to_space":"lin_rec709_scene","exposure_stops":1})).unwrap_err();
+    assert!(e.contains("range"), "{e}");
+    assert_eq!(fs::read(&dst).unwrap(), b"previous master");
+    let base = json!({"source_path":src,"path":dst,"from_space":"lin_rec709_scene","to_space":"lin_ap1_scene"});
+    for (key, val) in [
+        ("from_space", json!("srgb_rec709_scene")),
+        ("to_space", json!("lin_ciexyzd65_scene")),
+        ("matrix", json!([[17, 0, 0], [0, 1, 0], [0, 0, 1]])),
+        ("matrix", json!([[1, 0], [0, 1]])),
+        ("exposure_stops", json!(21)),
+        ("gamma", json!(2.2)),
+        ("path", json!(src)),
+        ("tile_size", json!([0, 1])),
+    ] {
+        let mut q = base.clone();
+        q[key] = val;
+        assert!(call("convert_deep_color", q).is_err(), "{key}");
+        assert_eq!(fs::read(&dst).unwrap(), b"previous master");
+    }
+    assert_eq!(fs::read(&src).unwrap(), original);
+    let mut ss = Session::new();
+    ss.resource_limits.memory_bytes = 9 << 20;
+    assert!(dispatch(&mut ss, "convert_deep_color", &base).is_err());
+    assert_eq!(fs::read(&dst).unwrap(), b"previous master");
+}
+
+#[test]
+fn independently_color_managed_original_plates_merge_without_flattening() {
+    let d = Dir::new();
+    let a = d.path("rec709_to_ap1.exr");
+    let b = d.path("ap0_to_ap1.exr");
+    deep_color(
+        &fixture("color_deep.exr"),
+        &a,
+        "lin_rec709_scene",
+        "lin_ap1_scene",
+    )
+    .unwrap();
+    deep_color(
+        &fixture("color_ap0.exr"),
+        &b,
+        "lin_ap0_scene",
+        "lin_ap1_scene",
+    )
+    .unwrap();
+    let merged = d.path("merged.exr");
+    let flat_path = d.path("flattened.exr");
+    let r = call(
+        "merge_deep_stack",
+        json!({"plates":[{"source_path":a},{"source_path":b}],"path":merged,"tile_size":[3,2]}),
+    )
+    .unwrap();
+    assert_eq!(r["input_samples"], 24);
+    flat(&merged, &flat_path).unwrap();
+    let actual = pixels(&flat_path);
+    // Two equal-density coincident volumes, A=.75 each. Combined alpha is
+    // .9375 and the original associated RGBs contribute with factor .625.
+    let rgb_a = test_mv(REC709_AP1, [3., -1.5, 2.]);
+    let rgb_b = test_mv(AP0_AP1, [3., -1.5, 2.]);
+    let want: [f32; 4] = std::array::from_fn(|i| {
+        if i == 3 {
+            0.9375
+        } else {
+            (0.625 * (rgb_a[i] + rgb_b[i])) as f32
+        }
+    });
+    approx(&[actual[0]], &[want]);
+    // Two coincident alpha-zero radiance volumes add, never disappear.
+    let rgb_a = test_mv(REC709_AP1, [8., -4., 2.]);
+    let rgb_b = test_mv(AP0_AP1, [8., -4., 2.]);
+    let want: [f32; 4] = std::array::from_fn(|i| {
+        if i == 3 {
+            0.
+        } else {
+            (rgb_a[i] + rgb_b[i]) as f32
+        }
+    });
+    // Both independent source transforms round to float32 once before merge.
+    for i in 0..4 {
+        assert!((actual[2][i] - want[i]).abs() < 4e-6);
+    }
+}

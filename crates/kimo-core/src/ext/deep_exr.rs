@@ -65,7 +65,15 @@ pub fn commands() -> Vec<Command> {
     subset.push(("data_window",json!({"type":"array","description":"Inclusive absolute EXR [xmin,ymin,xmax,ymax], outside source transparent; default exact input window","minItems":4,"maxItems":4,"items":{"type":"integer","minimum":-2147483648i64,"maximum":2147483647i64}})));
     subset.push(("depth_range",json!({"type":"array","description":"Optional half-open physical depth slab [near,far); intersect homogeneous volumes and preserve optical density","minItems":2,"maxItems":2,"items":{"type":"number","minimum":0}})));
     subset.push(("tile_size",json!({"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1,"maximum":1024}})));
+    let mut conversion = one();
+    let space = || json!({"type":"string","enum":["lin_rec709_scene","lin_rec2020_scene","lin_p3d65_scene","lin_ap1_scene","lin_ap0_scene"],"description":"Declared scene-linear ASWF Color Interop ID"});
+    conversion.push(("from_space", space()));
+    conversion.push(("to_space", space()));
+    conversion.push(("exposure_stops",json!({"type":"number","minimum":-20,"maximum":20,"description":"Optional scene-linear radiance scaling, default zero stops"})));
+    conversion.push(("matrix",json!({"type":"array","description":"Optional creative 3x3 linear RGB matrix in destination primaries, applied after gamut conversion; no offset/curve","minItems":3,"maxItems":3,"items":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":-16,"maximum":16}}})));
+    conversion.push(("tile_size",json!({"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1,"maximum":1024}})));
     vec![
+        Command{name:"convert_deep_color",description:"Convert original associated deep RGB between declared scene-linear gamuts with Bradford adaptation; preserve alpha, sample order and depth.",mutates:false,schema:obj(conversion,&["source_path","path","from_space","to_space"]),run:|_,a|deep::transform::run(a)},
         Command{name:"subset_deep_exr",description:"Crop or pad registered deep pixels and optionally restrict physical depth, preserving original sample order and multiplicity.",mutates:false,schema:obj(subset,&["source_path","path"]),run:|_,a|deep::subset::run(a)},
         Command{name:"merge_deep_stack",description:"Merge up to 16 original deep plates in one optical-depth sweep, preserving coincident opaque multiplicity before one tidy EXR write.",mutates:false,schema:stack_merge,run:|_,a|deep::stack::run(true,a)},
         Command{name:"flatten_deep_stack",description:"Composite original deep beauty and optional holdout plates together in depth, without intermediate deep-write rounding, to associated RGBA.",mutates:false,schema:stack_flat,run:|_,a|deep::stack::run(false,a)},
