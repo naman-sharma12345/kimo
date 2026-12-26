@@ -117,6 +117,35 @@ impl Bus {
             File::open(&self.path).map_err(|e| e.to_string())?,
         ))
     }
+    /// Read an exact six-channel float spool slice (no DSP or quantizer).
+    pub(super) fn float_range(
+        &self,
+        range: std::ops::Range<u64>,
+    ) -> Result<(u64, std::io::Take<File>), String> {
+        if range.end > self.frames || range.end <= range.start {
+            return Err("invalid float stem crop".into());
+        }
+        let bytes = (range.end - range.start)
+            .checked_mul(24)
+            .ok_or("float stem size overflow")?;
+        let mut f = File::open(&self.path).map_err(|e| e.to_string())?;
+        if f.metadata().map_err(|e| e.to_string())?.len()
+            != self
+                .frames
+                .checked_mul(24)
+                .ok_or("float spool size overflow")?
+        {
+            return Err("float stem spool has incorrect sample count".into());
+        }
+        f.seek(SeekFrom::Start(
+            range
+                .start
+                .checked_mul(24)
+                .ok_or("float stem offset overflow")?,
+        ))
+        .map_err(|e| e.to_string())?;
+        Ok((bytes, f.take(bytes)))
+    }
     pub fn release(self) -> Result<(), String> {
         drop(self.f);
         std::fs::remove_file(self.path).map_err(|e| e.to_string())

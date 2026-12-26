@@ -65,6 +65,8 @@ A graph is round-tripped in project files and changes are undoable.
 This is an authored **offline surround print workflow**, not a general
 real-time DAW, native 5.1 interactive preview, immersive/Atmos print or movie
 mux. Legacy stereo movie/preview/export continue using their stereo mix.
-Six-channel WAV/RF64 is the only graph print format; six-channel compressed
+Selected same-clock float bus taps and optional master can also be delivered
+in an atomic [surround stem package](SURROUND_STEMS.md). Six-channel WAV/RF64
+is the only graph audio print format; six-channel compressed
 delivery and normalization reject when authored, rather than substitute the
 old upmix. Omitted legacy graph preserves old project serialization.

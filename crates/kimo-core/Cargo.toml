@@ -24,6 +24,8 @@ tiff = "0.10"
 exr = "1.74"
 # Bounded zlib stream decoding for deep-scanline OpenEXR ZIPS (already locked transitively).
 flate2 = "1.1"
+# Uncompressed atomic stem package, already locked through workspace build dependencies.
+tar = { version = "=0.4.46", default-features = false }
 
 gltf = { version = "=1.4.1", default-features = false, features = ["utils", "names"], optional = true }
 tobj = { version = "=4.0.5", default-features = false, optional = true }

@@ -15,6 +15,7 @@ use std::{
 };
 mod bus;
 mod dynamics;
+mod stems;
 const NAMES: [&str; 6] = ["FL", "FR", "FC", "LFE", "SL", "SR"];
 type Matrix = [[f32; 6]; 6];
 
@@ -323,13 +324,28 @@ fn potential_media(c: &model::Clip) -> bool {
     }
 }
 pub(crate) fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
+    run_print(ss, a, false)
+}
+fn run_stems(ss: &mut Session, a: &Value) -> Result<Value, String> {
+    run_print(ss, a, true)
+}
+fn run_print(ss: &mut Session, a: &Value, stem_package: bool) -> Result<Value, String> {
     let p = &ss.project;
     let dst = str_arg(a, "path")?;
+    let ext = if stem_package { "tar" } else { "wav" };
     if !Path::new(dst)
         .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("wav"))
+        .is_some_and(|e| e.eq_ignore_ascii_case(ext))
     {
-        return Err("surround master requires a .wav output".into());
+        return Err(format!(
+            "surround {} requires a .{ext} output",
+            if stem_package { "stems" } else { "master" }
+        ));
+    }
+    if stem_package && a.get("routes").is_some() {
+        return Err(
+            "stem export requires a saved surround graph; one-shot routes are not accepted".into(),
+        );
     }
     let overwrite = a.get("overwrite").map_or(Ok(false), |v| {
         v.as_bool().ok_or("overwrite must be boolean")
@@ -387,6 +403,12 @@ pub(crate) fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
             .map_err(|e| format!("invalid surround routes: {e}"))?
     };
     let order = graph.validate(&p.tracks)?;
+    let request = if stem_package {
+        Some(stems::Request::parse(a, &graph, range.start)?)
+    } else {
+        None
+    };
+    let include_master = request.as_ref().is_none_or(|r| r.include_master);
     let mut seen = HashSet::new();
     let mut routes = Vec::new();
     for r in &graph.routes {
@@ -443,6 +465,11 @@ pub(crate) fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
         let path = Path::new(draft);
         let dir = path.parent().ok_or("no output stage")?;
         let frames = span.end - span.start;
+        let relative = (range.start - span.start)..(range.end - span.start);
+        let mut package = request
+            .as_ref()
+            .map(|r| stems::Package::new(r, path, relative.clone()))
+            .transpose()?;
         let mut buses = BTreeMap::new();
         for id in graph
             .buses
@@ -511,6 +538,9 @@ pub(crate) fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
             let b = &graph.buses[i];
             let mut sub = buses.remove(&b.id).ok_or("submix disappeared")?;
             sub.process(&b.stage, span.start, dir, &keys)?;
+            if let Some(pkg) = &mut package {
+                pkg.submix(b, &sub)?;
+            }
             if !b.stage.mute && !b.detector_only {
                 deliver(&sub, &b.bus, &b.sends, &mut buses)?;
             }
@@ -521,30 +551,59 @@ pub(crate) fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
             }
         }
         let mut master = buses.remove(MASTER).ok_or("master disappeared")?;
-        master.process(&graph.master, span.start, dir, &keys)?;
-        for (_, key) in keys {
-            key.release()?;
+        if let Some(pkg) = &mut package {
+            pkg.master_input(&master)?;
         }
-        master.finish_delivery(
-            path,
-            10f64.powf(gain_db / 20.),
-            (range.start - span.start)..(range.end - span.start),
-            graph.limiter_ceiling_db,
-            delivery.clone(),
-        )
+        let reference = dir.join("reference-master.wav");
+        let final_report = if include_master {
+            master.process(&graph.master, span.start, dir, &keys)?;
+            for (_, key) in keys {
+                key.release()?;
+            }
+            let output: &Path = if package.is_some() { &reference } else { path };
+            let (peak, large, report) = master.finish_delivery(
+                output,
+                10f64.powf(gain_db / 20.),
+                relative,
+                graph.limiter_ceiling_db,
+                delivery.clone(),
+            )?;
+            let mut result = json!({"path":dst,"layout":"5.1(side)","channel_order":NAMES,"rate":48000,"bits":24,"container":if large{"RF64"}else{"WAVE"},
+                "start_frame":f0,"end_frame":f1,"start_sample":range.start,"sample_frames":n,"sample_peak_per_channel":peak,"unrouted_media_track_ids":unrouted,"authored_graph":authored,"limiter_ceiling_db":graph.limiter_ceiling_db});
+            if let Some(report) = report {
+                result["delivery"] = json!(report);
+            }
+            if let Some(pkg) = &mut package {
+                // The archive member has its own name and BWF-compatible
+                // header. Report DSP/PCM measurements, not a fake file path.
+                let mut info = result.clone();
+                info.as_object_mut().unwrap().remove("path");
+                info.as_object_mut().unwrap().remove("container");
+                pkg.master(&reference, large, info)?;
+                std::fs::remove_file(&reference).map_err(|e| e.to_string())?;
+            }
+            Some(result)
+        } else {
+            for (_, key) in keys {
+                key.release()?;
+            }
+            master.release()?;
+            None
+        };
+        if let Some(pkg) = package {
+            let manifest = pkg.finish(f0, f1, range.start, &unrouted)?;
+            Ok(json!({"path":dst,"archive":"tar","manifest":manifest}))
+        } else {
+            final_report.ok_or("missing surround master result".into())
+        }
     };
-    let (peak, large, report) = if overwrite {
+    if overwrite {
         crate::render::staged_output::publish_completed(dst, render)
     } else {
         crate::render::staged_output::publish_new(dst, render)
-    }?;
-    let mut result = json!({"path":dst,"layout":"5.1(side)","channel_order":NAMES,"rate":48000,"bits":24,"container":if large{"RF64"}else{"WAVE"},
-        "start_frame":f0,"end_frame":f1,"start_sample":range.start,"sample_frames":n,"sample_peak_per_channel":peak,"unrouted_media_track_ids":unrouted,"authored_graph":authored,"limiter_ceiling_db":graph.limiter_ceiling_db});
-    if let Some(report) = report {
-        result["delivery"] = json!(report);
     }
-    Ok(result)
 }
+
 fn set_mix(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let graph = a.get("graph").ok_or("provide graph or null to clear")?;
     let g = if graph.is_null() {
@@ -572,6 +631,18 @@ fn inspect_mix(ss: &mut Session, _: &Value) -> Result<Value, String> {
         json!({"graph":p.surround_mix,"processing_order":ids,"layout":"5.1(side)","channel_order":NAMES,"sample_rate":48000}),
     )
 }
+fn delivery_schema() -> Value {
+    json!({
+        "type":"object","additionalProperties":false,
+        "description":"Optional actual PCM24 loudness and true-peak delivery contract. Analyze reports, verify refuses unmet targets, normalize_gain uses one verified post-master gain.",
+        "properties":{
+            "mode":{"enum":["analyze","verify","normalize_gain"]},
+            "target_lufs":{"type":"number","minimum":-69.9,"maximum":0},
+            "max_true_peak_dbtp":{"type":"number","minimum":-24,"maximum":0},
+            "tolerance_lu":{"type":"number","minimum":0.02,"maximum":2}
+        }
+    })
+}
 pub fn commands() -> Vec<Command> {
     vec![Command {
         name: "export_surround_master",
@@ -593,20 +664,30 @@ pub fn commands() -> Vec<Command> {
                 ),
                 ("allow_unrouted", json!({"type":"boolean"})),
                 ("overwrite", json!({"type":"boolean"})),
-                ("delivery",json!({
-                    "type":"object","additionalProperties":false,
-                    "description":"Optional actual PCM24 loudness and true-peak delivery contract. Analyze reports, verify refuses unmet targets, normalize_gain uses one verified post-master gain.",
-                    "properties":{
-                        "mode":{"enum":["analyze","verify","normalize_gain"]},
-                        "target_lufs":{"type":"number","minimum":-69.9,"maximum":0},
-                        "max_true_peak_dbtp":{"type":"number","minimum":-24,"maximum":0},
-                        "tolerance_lu":{"type":"number","minimum":0.02,"maximum":2}
-                    }
-                })),
+                ("delivery",delivery_schema()),
             ],
             &["path"],
         ),
         run,
+    },
+    Command{
+        name:"export_surround_stems",
+        description:"Export selected authored surround bus taps in one atomic TAR package. Exact six-channel float32 WAVE/RF64 with BWF-compatible time-reference and routing manifest; optional pre-master sum and PCM24 master. Taps may overlap through sends, and detector-only keys are not audible. Crops preserve full DSP state. Omit include_master to print final master too.",
+        mutates:false,
+        schema:obj(vec![
+            ("path",s("output .tar file (same-volume staged publication)")),
+            ("buses",json!({"type":"array","items":{"type":"string"},"maxItems":16,"uniqueItems":true,"description":"selected named post-fader submix IDs"})),
+            ("master_input",json!({"type":"boolean","default":false,"description":"also capture exact sum before master inserts, faders and limiter"})),
+            ("include_master",json!({"type":"boolean","default":true,"description":"also print final PCM24 master; false permits only float taps"})),
+            ("timeline_origin_samples",json!({"oneOf":[{"type":"integer","minimum":0,"maximum":4147199999u64},{"type":"string","pattern":"^[0-9]{1,10}$"}],"description":"project timecode-origin sample at 48 kHz, default 0; use a decimal string for large offsets; exported first sample must be within one day"})),
+            ("start_frame",json!({"type":"integer","minimum":0})),
+            ("end_frame",json!({"type":"integer","minimum":1})),
+            ("output_gain_db",n("master only, -96..0 dB")),
+            ("delivery",delivery_schema()),
+            ("allow_unrouted",json!({"type":"boolean"})),
+            ("overwrite",json!({"type":"boolean"})),
+        ],&["path"]),
+        run:run_stems
     },
     Command{
         name:"set_surround_mix",description:"Atomically author or clear a persisted discrete 5.1 print graph. Typed stereo/native ingress, named submixes, post-fader sends, absolute-sample dB gain keys, per-speaker trims, compensated symmetric FIR and linked compressor/sidechain inserts, one optional linked limiter. Reject feedback and invalid track/bus references. Omit routes at export_surround_master to print it. Legacy stereo routes are independent.",

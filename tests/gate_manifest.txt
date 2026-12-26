@@ -532,6 +532,7 @@ py noise_fields_1080p.py full
 rust proxy_workflow full
 py surround_master_stdio.py fast
 py surround_graph_stdio.py fast
+py surround_stems_stdio.py fast
 py surround_delivery_stdio.py fast
 
 py gate_owned_process.py helper # scoped gate process launcher
