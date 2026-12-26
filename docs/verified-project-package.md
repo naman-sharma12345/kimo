@@ -55,6 +55,10 @@ its name, length, nominal frame rate or partial digest.
    `project.kimo` and package files remain unchanged. The package can also
    be directly opened as an ordinary relative-path .kimo by a compatible
    engine; use the verified opener for full manifest validation first.
+   Directly loaded relative pinned originals require same-directory Save As,
+   including saved undo/checkpoint entries. Saving elsewhere without their
+   verified original paths is refused before writing; open the reviewed
+   package to use verified absolute paths for that workflow.
 
 The package survives moving the entire directory to another location or
 machine and losing every original path, provided its complete verified

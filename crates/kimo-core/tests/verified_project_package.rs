@@ -308,12 +308,49 @@ fn verified_package_roundtrip_preserves_every_original_current_and_historical_fr
     );
     assert_eq!(frames(&direct.project), before);
     assert_eq!(audio::mix_strict(&direct.project).unwrap(), before_pcm);
+    let prohibited = f.p("stranded originals.kimo");
+    let direct_base = direct.project.base_dir.clone();
+    let direct_snapshot = saved(&direct.project);
+    assert!(
+        error(&mut direct, "save_project", json!({"path":prohibited}))
+            .contains("relative pinned inputs")
+    );
+    assert!(!prohibited.exists());
+    assert_eq!(direct.project.base_dir, direct_base);
+    assert_eq!(saved(&direct.project), direct_snapshot);
+    // Direct package edits and undo remain relative to the same directory.
+    let working = moved.join("working.kimo");
+    op(
+        &mut direct,
+        "restore_sequence_revision",
+        json!({"sequence_id":root,"label":"Approved red"}),
+    );
+    op(
+        &mut direct,
+        "save_project",
+        json!({"path":working,"with_history":true}),
+    );
+    let mut recovered = Session::new();
+    op(
+        &mut recovered,
+        "load_project",
+        json!({"path":working,"with_history":true,"restore":true}),
+    );
+    assert_eq!(frames(&recovered.project), historical);
+    op(&mut recovered, "undo", json!({}));
+    assert_eq!(recovered.project.base_dir, direct_base);
+    assert_eq!(frames(&recovered.project), before);
+    assert_eq!(audio::mix_strict(&recovered.project).unwrap(), before_pcm);
     let mut q = Session::new();
     op(
         &mut q,
         "new_project",
         json!({"width":32,"height":32,"fps":24}),
     );
+    // Unpinned ordinary saves retain the existing behavior.
+    let ordinary = f.p("ordinary project.kimo");
+    op(&mut q, "save_project", json!({"path":ordinary}));
+    assert!(ordinary.is_file());
     let old = saved(&q.project);
     let h = q.undo.len();
     op(
@@ -339,6 +376,20 @@ fn verified_package_roundtrip_preserves_every_original_current_and_historical_fr
         .all(|a| Path::new(&a.path).is_absolute()));
     assert_eq!(frames(&q.project), before);
     assert_eq!(audio::mix_strict(&q.project).unwrap(), before_pcm);
+    let absolute_save = f.p("verified absolute project.kimo");
+    op(
+        &mut q,
+        "save_project",
+        json!({"path":absolute_save,"with_history":true}),
+    );
+    let mut reopened = Session::new();
+    op(
+        &mut reopened,
+        "load_project",
+        json!({"path":absolute_save,"with_history":true,"restore":true}),
+    );
+    assert_eq!(frames(&reopened.project), before);
+    assert_eq!(audio::mix_strict(&reopened.project).unwrap(), before_pcm);
     let opened = saved(&q.project);
     op(&mut q, "undo", json!({}));
     assert_eq!(saved(&q.project), old);
