@@ -47,7 +47,7 @@ fn gaussian(ctx: &EffectCtx, mut b: Buf) -> Buf {
     b.img = if crate::raster::gaussian_is_exact(sx, sy) {
         crate::raster::gaussian_blur_exact(&b.img, sx, sy, repeat || ctx.adjustment)
     } else {
-        gaussian_blur(&b.img, sx, sy, repeat || ctx.adjustment)
+        crate::raster::blur::gaussian_blur_owned(b.img, sx, sy, repeat || ctx.adjustment)
     };
     b
 }
@@ -72,15 +72,17 @@ fn box_blur(ctx: &EffectCtx, mut b: Buf) -> Buf {
         b.cover(ctx.layer_size);
     }
     let edge = repeat || ctx.adjustment;
-    let lo = crate::raster::box_blur(&b.img, r * kx as usize, r * ky as usize, it, edge);
     if frac == 0.0 {
-        b.img = lo;
+        b.img = crate::raster::blur::box_blur_owned(b.img, r * kx as usize, r * ky as usize, it, edge);
         return b;
     }
-    let hi = crate::raster::box_blur(&b.img, (r + 1) * kx as usize, (r + 1) * ky as usize, it, edge);
-    for ((l, h), o) in lo.data.iter().zip(hi.data.iter()).zip(b.img.data.iter_mut()) {
+    let lo = crate::raster::box_blur(&b.img, r * kx as usize, r * ky as usize, it, edge);
+    b.img = crate::raster::blur::box_blur_owned(b.img, (r + 1) * kx as usize, (r + 1) * ky as usize, it, edge);
+    for (l, h) in lo.data.iter().zip(&mut b.img.data) {
         for c in 0..4 {
-            o[c] = l[c] + (h[c] - l[c]) * frac;
+            // Opposite signed finite HDR colors can overflow a float delta even at t < 1.
+            let a = f64::from(l[c]);
+            h[c] = (a + (f64::from(h[c]) - a) * f64::from(frac)) as f32;
         }
     }
     b

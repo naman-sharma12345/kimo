@@ -7,9 +7,11 @@
 //!
 //! Box passes run straight on row-major pixels: horizontal passes per row, vertical passes over
 //! blocks of rows with a per-column running sum (no transposes), ping-ponging between two
-//! buffers so a Gaussian allocates two images regardless of the number of passes.
+//! buffers only when a second pass is necessary. Sliding sums are widened before subtraction:
+//! f32 source/outputs retain HDR range without a bright sample leaving a trail in the shadows.
 
 use rayon::prelude::*;
+use std::borrow::Cow;
 
 use crate::raster::{Image, Px};
 
@@ -20,7 +22,7 @@ fn box_h_into(src: &[Px], out: &mut [Px], w: usize, r: usize, repeat: bool) {
         out.copy_from_slice(src);
         return;
     }
-    let norm = 1.0 / (2 * r + 1) as f32;
+    let norm = 1.0 / (2.0 * r as f64 + 1.0);
     out.par_chunks_mut(w).zip(src.par_chunks(w)).for_each(|(o, row)| {
         let get = |i: isize| -> Px {
             if i < 0 {
@@ -33,29 +35,29 @@ fn box_h_into(src: &[Px], out: &mut [Px], w: usize, r: usize, repeat: bool) {
         };
         // The starting window: the pixels inside the row once each, and the repeated edge pixels
         // counted rather than visited (a radius far past the row would otherwise loop over it).
-        let mut acc = [0.0f32; 4];
+        let mut acc = [0.0f64; 4];
         let inside = r.min(w - 1);
         for p in &row[..=inside] {
             for c in 0..4 {
-                acc[c] += p[c];
+                acc[c] += f64::from(p[c]);
             }
         }
         if repeat {
-            let (left, right) = (r as f32, (r - inside) as f32);
+            let (left, right) = (r as f64, (r - inside) as f64);
             for c in 0..4 {
-                acc[c] += row[0][c] * left;
+                acc[c] += f64::from(row[0][c]) * left;
                 // A zero count adds nothing (0 * NaN would be NaN).
                 if right > 0.0 {
-                    acc[c] += row[w - 1][c] * right;
+                    acc[c] += f64::from(row[w - 1][c]) * right;
                 }
             }
         }
         for x in 0..w {
-            o[x] = acc.map(|v| v * norm);
+            o[x] = acc.map(|v| (v * norm) as f32);
             let add = get(x as isize + r as isize + 1);
             let sub = get(x as isize - r as isize);
             for c in 0..4 {
-                acc[c] += add[c] - sub[c];
+                acc[c] += f64::from(add[c]) - f64::from(sub[c]);
             }
         }
     });
@@ -67,7 +69,7 @@ fn box_v_into(src: &[Px], out: &mut [Px], w: usize, h: usize, r: usize, repeat: 
         out.copy_from_slice(src);
         return;
     }
-    let norm = 1.0 / (2 * r + 1) as f32;
+    let norm = 1.0 / (2.0 * r as f64 + 1.0);
     let block = (4 * r).clamp(32, 256);
     let row = |i: isize| -> Option<&[Px]> {
         if i < 0 {
@@ -80,17 +82,17 @@ fn box_v_into(src: &[Px], out: &mut [Px], w: usize, h: usize, r: usize, repeat: 
     };
     out.par_chunks_mut(w * block).enumerate().for_each(|(bi, chunk)| {
         let ya = (bi * block) as isize;
-        let mut acc = vec![[0.0f32; 4]; w];
+        let mut acc = vec![[0.0f64; 4]; w];
         // The starting window: rows inside the image once each, the repeated edge rows counted.
         let (lo, hi) = (ya - r as isize, ya + r as isize);
-        let add = |acc: &mut [Px], rw: &[Px], k: f32| {
+        let add = |acc: &mut [[f64; 4]], rw: &[Px], k: f64| {
             // A zero count adds nothing (0 * NaN would be NaN).
             if k == 0.0 {
                 return;
             }
             for (a, p) in acc.iter_mut().zip(rw) {
                 for c in 0..4 {
-                    a[c] += p[c] * k;
+                    a[c] += f64::from(p[c]) * k;
                 }
             }
         };
@@ -98,35 +100,35 @@ fn box_v_into(src: &[Px], out: &mut [Px], w: usize, h: usize, r: usize, repeat: 
             add(&mut acc, &src[i as usize * w..(i as usize + 1) * w], 1.0);
         }
         if repeat {
-            let above = (-lo).max(0) as f32;
-            let below = (hi - (h as isize - 1)).max(0) as f32;
+            let above = (-lo).max(0) as f64;
+            let below = (hi - (h as isize - 1)).max(0) as f64;
             add(&mut acc, &src[0..w], above);
             add(&mut acc, &src[(h - 1) * w..h * w], below);
         }
         for (yy, o) in chunk.chunks_mut(w).enumerate() {
             let y = ya + yy as isize;
             for (o, a) in o.iter_mut().zip(&acc) {
-                *o = a.map(|v| v * norm);
+                *o = a.map(|v| (v * norm) as f32);
             }
             match (row(y + r as isize + 1), row(y - r as isize)) {
                 (Some(add), Some(sub)) => {
                     for ((a, p), q) in acc.iter_mut().zip(add).zip(sub) {
                         for c in 0..4 {
-                            a[c] += p[c] - q[c];
+                            a[c] += f64::from(p[c]) - f64::from(q[c]);
                         }
                     }
                 }
                 (Some(add), None) => {
                     for (a, p) in acc.iter_mut().zip(add) {
                         for c in 0..4 {
-                            a[c] += p[c];
+                            a[c] += f64::from(p[c]);
                         }
                     }
                 }
                 (None, Some(sub)) => {
                     for (a, q) in acc.iter_mut().zip(sub) {
                         for c in 0..4 {
-                            a[c] -= q[c];
+                            a[c] -= f64::from(q[c]);
                         }
                     }
                 }
@@ -137,24 +139,37 @@ fn box_v_into(src: &[Px], out: &mut [Px], w: usize, h: usize, r: usize, repeat: 
 }
 
 /// Run horizontal passes with radii `rx` then vertical passes with radii `ry`.
-fn box_passes(img: &Image, rx: &[usize], ry: &[usize], repeat: bool) -> Image {
+fn box_passes(img: Cow<'_, Image>, rx: &[usize], ry: &[usize], repeat: bool) -> Image {
     let (w, h) = (img.width as usize, img.height as usize);
-    let passes: Vec<(bool, usize)> = rx.iter().map(|&r| (false, r)).chain(ry.iter().map(|&r| (true, r))).filter(|p| p.1 > 0).collect();
-    if passes.is_empty() || w == 0 || h == 0 {
-        return img.clone();
+    let mut passes = rx.iter().map(|&r| (false, r)).chain(ry.iter().map(|&r| (true, r))).filter(|p| p.1 > 0);
+    let Some(first) = passes.next() else { return img.into_owned() };
+    if w == 0 || h == 0 {
+        return img.into_owned();
     }
-    let mut a = Image::new(img.width, img.height);
-    let mut b = Image::new(img.width, img.height);
-    for (i, &(vertical, r)) in passes.iter().enumerate() {
-        let src: &[Px] = if i == 0 { &img.data } else { &a.data };
+    let run = |(vertical, r), src: &Image, dst: &mut Image| {
         if vertical {
-            box_v_into(src, &mut b.data, w, h, r, repeat);
+            box_v_into(&src.data, &mut dst.data, w, h, r, repeat);
         } else {
-            box_h_into(src, &mut b.data, w, r, repeat);
+            box_h_into(&src.data, &mut dst.data, w, r, repeat);
         }
-        std::mem::swap(&mut a, &mut b);
+    };
+    let mut out = Image::new(img.width, img.height);
+    run(first, &img, &mut out);
+    // A single nonidentity pass needs only its output; a 4K RGBA32F scratch is ~127 MiB.
+    if let Some(second) = passes.next() {
+        // Effect-chain callers own the input: after its first read that whole frame is reusable.
+        let mut scratch = match img {
+            Cow::Owned(input) => input,
+            Cow::Borrowed(input) => Image::new(input.width, input.height),
+        };
+        run(second, &out, &mut scratch);
+        std::mem::swap(&mut out, &mut scratch);
+        for pass in passes {
+            run(pass, &out, &mut scratch);
+            std::mem::swap(&mut out, &mut scratch);
+        }
     }
-    a
+    out
 }
 
 /// Box radii for `n` passes approximating a Gaussian of `sigma` (Kovesi / "boxes for Gauss").
@@ -176,11 +191,25 @@ fn box_radii(sigma: f64, n: usize) -> Vec<usize> {
 /// Separable box blur with given radii, `iterations` passes.
 pub fn box_blur(img: &Image, rx: usize, ry: usize, iterations: usize, repeat: bool) -> Image {
     let n = iterations.max(1);
-    box_passes(img, &vec![rx; n], &vec![ry; n], repeat)
+    box_passes(Cow::Borrowed(img), &vec![rx; n], &vec![ry; n], repeat)
+}
+
+/// Same kernel as [`box_blur`], reusing the input frame on subsequent passes.
+pub(crate) fn box_blur_owned(img: Image, rx: usize, ry: usize, iterations: usize, repeat: bool) -> Image {
+    let n = iterations.max(1);
+    box_passes(Cow::Owned(img), &vec![rx; n], &vec![ry; n], repeat)
 }
 
 /// Gaussian blur with standard deviations in pixels (3 box passes per axis).
 pub fn gaussian_blur(img: &Image, sigma_x: f64, sigma_y: f64, repeat: bool) -> Image {
+    gaussian_boxes(Cow::Borrowed(img), sigma_x, sigma_y, repeat)
+}
+
+pub(crate) fn gaussian_blur_owned(img: Image, sigma_x: f64, sigma_y: f64, repeat: bool) -> Image {
+    gaussian_boxes(Cow::Owned(img), sigma_x, sigma_y, repeat)
+}
+
+fn gaussian_boxes(img: Cow<'_, Image>, sigma_x: f64, sigma_y: f64, repeat: bool) -> Image {
     let rx = if sigma_x > 0.05 { box_radii(sigma_x, 3) } else { vec![] };
     let ry = if sigma_y > 0.05 { box_radii(sigma_y, 3) } else { vec![] };
     box_passes(img, &rx, &ry, repeat)
