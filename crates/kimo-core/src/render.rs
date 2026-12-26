@@ -1043,12 +1043,20 @@ fn transform_sample(src: &Frame, bb: Option<(usize, usize, usize, usize)>, scale
     for (qx, qy) in [(bx0 as f64 - 1.0, by0 as f64 - 1.0), (bx1 as f64 + 2.0, by0 as f64 - 1.0), (bx0 as f64 - 1.0, by1 as f64 + 2.0), (bx1 as f64 + 2.0, by1 as f64 + 2.0)] {
         let (ux, uy) = ((qx - cx) * scale, (qy - cy) * scale); let fx = ux * co - uy * s + cx + dx; let fy = ux * s + uy * co + cy + dy; ox0 = ox0.min(fx); oy0 = oy0.min(fy); ox1 = ox1.max(fx); oy1 = oy1.max(fy); }
     let (rx0, ry0) = ((ox0.floor() - 2.0).max(0.0) as usize, (oy0.floor() - 2.0).max(0.0) as usize); let (rx1, ry1) = (((ox1.ceil() + 2.0).min(w as f64 - 1.0)).max(0.0) as usize, ((oy1.ceil() + 2.0).min(h as f64 - 1.0)).max(0.0) as usize);
-    if ox1 < 0.0 || oy1 < 0.0 || ox0 > w as f64 || oy0 > h as f64 { return o; }
+    // A tiny downscaled layer may lie wholly left/above the first texel
+    // centre and still contribute to that texel's half-pixel footprint.
+    let lower_edge = if area { -0.5 } else { 0.0 };
+    if ox1 < lower_edge || oy1 < lower_edge || ox0 > w as f64 || oy0 > h as f64 { return o; }
     LAST_RECT.with(|l| l.set(Some((rx0, ry0, rx1, ry1))));
     // rot==0: sx depends only on (x, sub-x) and sy only on (y, sub-y); precompute (exactly the same f64 expressions, since px*1.0+py*0.0 == px)
     let axis_aligned = rot_deg == 0.0;
     let xt: Vec<f64> = if axis_aligned { (0..w * ns).map(|k| { let (x, sx_) = (k / ns, k % ns); let px = x as f64 + (sx_ as f64 + 0.5) / nsf - 0.5 - cx - dx; (px * co + 0.0 * s) * inv + cx }).collect() } else { vec![] };
     let yt: Vec<f64> = if axis_aligned { (0..h * ns).map(|k| { let (y, sy_) = (k / ns, k % ns); let py = y as f64 + (sy_ as f64 + 0.5) / nsf - 0.5 - cy - dy; (-0.0 * s + py * co) * inv + cy }).collect() } else { vec![] };
+    // Full-quality minification: the projection of one output texel rotates
+    // with the inverse map. Quarter-turn squares remain axis aligned. Fast
+    // shutter taps deliberately keep their cheaper reference approximation.
+    let rotated = (area && !fast && rot_deg.rem_euclid(90.) != 0.)
+        .then(|| rotated_area::Footprint::new(inv, co, s));
     let yy_row = |y: usize, _r0: usize| y;
     let tpl = std::time::Instant::now();
     if area && axis_aligned && resample::axis_area(src, &mut o, (rx0, ry0, rx1, ry1), &xt, &yt, inv.max(1.0), encoded) {
@@ -1063,7 +1071,9 @@ fn transform_sample(src: &Frame, bb: Option<(usize, usize, usize, usize)>, scale
             let px = x as f64 + (sx_ as f64 + 0.5) / nsf - 0.5 - cx - dx; let py = y as f64 + (sy_ as f64 + 0.5) / nsf - 0.5 - cy - dy;
             ((px*co + py*s)*inv + cx, (-px*s + py*co)*inv + cy) };
             if area {
-                orow[x*4..x*4+4].copy_from_slice(&resample::area(src, sx, sy, inv.max(1.0), encoded));
+                let p = if let Some(shape) = &rotated { shape.sample(src, sx, sy, encoded) }
+                    else { resample::area(src, sx, sy, inv.max(1.0), encoded) };
+                orow[x*4..x*4+4].copy_from_slice(&p);
                 continue;
             }
             if cubic {
@@ -1130,6 +1140,7 @@ pub const BLEND_MODES: &[&str] = &["normal", "add", "multiply", "screen", "overl
 
 pub(crate) mod composite;
 pub(crate) mod resample;
+mod rotated_area;
 
 /// V8.7.0: sRGB EOTF/OETF via a small interpolated LUT -- no powf() in the per-pixel hot path. 1024 entries
 /// linearly interpolated is well under 1/4096 of an 8-bit step of error, far smaller than anything visible.

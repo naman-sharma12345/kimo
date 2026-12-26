@@ -29,7 +29,7 @@ Current quality changes these parts of the render.
 
 - The 2D compositor, depth-sorted layers and graph blends share source-over coverage. A half-opaque source over a half-opaque backdrop has 75% coverage. A blend function affects only the overlap.
 - Footage and transitions mix in linear light. The timeline keeps its display-space opacity convention for ordinary text, solid, gradient and shape layers. Managed frames already contain linear working color. They skip sRGB conversion during compositing.
-- Shrinking a layer integrates texel area, weighted by alpha and light. This covers all contributing texels at large reductions. The box is exact for axis-aligned reductions. Rotated reductions approximate the footprint with a source-axis box. Magnification uses cubic reconstruction outside shutter sampling.
+- Shrinking a layer integrates texel area, weighted by alpha and light. This covers all contributing texels at large reductions. Full-quality reductions integrate the projected pixel footprint at its actual angle. Only its overlap with each source texel contributes; missing coverage outside the source stays transparent. The cheaper fast shutter-sample path retains its source-axis box approximation. Magnification uses cubic reconstruction outside shutter sampling.
 - The canvas stores premultiplied RGBA. Effects, graph buffers and output files use straight RGBA. Nested compositions convert at the boundary. Rust callers of `render_frame_opts(..., true)` receive a premultiplied canvas.
 - Retimed frame mixes and optical flow weight colors by coverage, including the fallback where forward and backward flow disagree.
 

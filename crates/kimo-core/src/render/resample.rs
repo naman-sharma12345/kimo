@@ -1,6 +1,7 @@
 //! Filter straight RGBA as associated light. Reduction integrates the entire
 //! footprint in source axes, including fractional edge texels. This is exact
-//! box coverage for axis-aligned reductions and an approximation for rotation.
+//! box coverage for axis-aligned reductions. Full-quality rotated footprints
+//! use the sibling rotated_area module.
 //! Work scales with the covered input area, even for tiny thumbnails.
 use super::{
     composite::{decode, encode},
