@@ -571,4 +571,37 @@ mod tests {
         s.project.find_clip_mut(&id).unwrap().time_mode=TimeMode::Freeze{at:0.1};
         assert!(mix_for_mux(&s.project,long..7200*SR).unwrap().is_none());std::fs::remove_file(path).unwrap();
     }
+    #[test]
+    fn linked_sound_exact_sample_roundoff_and_sparse_range_match_origin_decode() {
+        let path=std::env::temp_dir().join(format!("kimo-linked-range-{}.wav",std::process::id()));
+        struct File(std::path::PathBuf);
+        impl Drop for File{fn drop(&mut self){let _=std::fs::remove_file(&self.0);}}
+        let _file=File(path.clone());
+        let mut raw=vec![0f32;96000];raw[2*5003]=0.25;raw[2*5003+1]=-0.125;
+        super::super::write_wav(path.to_str().unwrap(),&raw).unwrap();
+        let mut s=Session::new();
+        let mut op=|s:&mut Session,n:&str,a:serde_json::Value|dispatch(s,n,&a).unwrap();
+        let fps=30000./1001.;
+        op(&mut s,"project_set",json!({"width":64,"height":64,"fps":fps}));
+        let asset=op(&mut s,"import_media",json!({"path":path}))["asset_id"].as_str().unwrap().to_string();
+        s.project.assets.insert("picture".into(),crate::model::Asset{origin:None,hash:None,kind:None,id:"picture".into(),path:"offline-picture".into(),width:64,height:64,duration:2.,fps,bin:None});
+        let v=op(&mut s,"add_track",json!({}))["track_id"].clone();
+        let a=op(&mut s,"add_track",json!({}))["track_id"].clone();
+        let pic=op(&mut s,"add_clip",json!({"track_id":v,"source_type":"media","asset_id":"picture","start":30./fps,"duration":10./fps}))["clip_id"].clone();
+        op(&mut s,"set_audio",json!({"clip_id":pic,"mute":true}));
+        // Find an actual binary64 conversion that used to produce sample-1.
+        let sample=(48000..49000).find(|i|(*i as f64/48000.)*48000.<*i as f64).unwrap();
+        let snd=op(&mut s,"add_audio_clip",json!({"track_id":a,"asset_id":asset,"start":sample as f64/48000.,"duration":16016.0/48000.,"in_point":37./48000.}))["clip_id"].clone();
+        let pre=super::super::mix_strict(&s.project).unwrap();
+        let first=sample+5003-37;
+        assert!((pre[2*first]-0.25).abs()<0.001);
+        assert_eq!(pre[2*(first-1)],0.);
+        let group=op(&mut s,"link_av_clips",json!({"picture_clip_id":pic,"audio_clip_ids":[snd]}))["group_id"].clone();
+        for _ in 0..5 {op(&mut s,"edit_linked_av",json!({"group_id":group,"kind":"move","delta_frames":1}));}
+        let full=super::super::mix_strict(&s.project).unwrap();
+        let event=first+8008;
+        assert!((full[2*event]-0.25).abs()<0.001);assert_eq!(full[2*(event-1)],0.);
+        assert_eq!(mix_export_range(&s.project,event-511..event+377).unwrap(),full[2*(event-511)..2*(event+377)]);
+    }
+
 }
