@@ -565,3 +565,22 @@ partial-range and live-binding rejection, stale state, fractional unlinked sound
 refusal, and an earlier L-cut whose picture ends before the extraction but
 whose sound does not. This profile does not claim arbitrary partial clip
 extraction, transcript or multicam ripple, or cross-rate nested rendering.
+
+#### Linked edit audible occupancy
+
+Linked move/trim/roll/ripple and duplicate retain their existing picture-track
+occupancy guards and additionally check actual potential sound occupancy on
+native 48 kHz samples. An unlinked J/L handle is evaluated with the audio
+engine's effective audio view, including an earlier L-tail that extends beyond
+its visible clip. Unlinked flat media uses its legacy floor-start / floor-
+duration placement, while nested and persistent linked sound uses the exact
+half-open ceil lattice. Within the existing picture-overlap tolerance, a fractional interval
+that contributes no ordinary sound sample remains admissible; even one actually duplicated nested
+sample is rejected. Unverified unmuted media is conservatively considered
+potential sound rather than assumed silent. Ripple also refuses an earlier
+unlinked audible tail crossing the selected sound-member boundary.
+
+Native regression uses real signed PCM16 impulses and an independent full
+sample placement oracle: linked move/duplicate/ripple into an earlier ordinary
+L-tail refuse atomically; two otherwise identical clips ending 0.1 ns beyond a
+sample boundary demonstrate the distinct actual ordinary/nested occupancy.

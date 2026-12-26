@@ -169,20 +169,39 @@ fn duplicate(s: &mut Session, a: &Value) -> Result<Value, String> {
     )?;
     let by = index(&s.project)?;
     let mut copy = original.clone();
+    let sound_members = s
+        .project
+        .editorial
+        .av_links
+        .values()
+        .flat_map(|g| &g.members)
+        .filter(|m| !m.picture)
+        .map(|m| m.clip_id.as_str())
+        .collect::<HashSet<_>>();
     for m in &mut copy.members {
         m.change("move", d, k)?;
         lock_and_check(&s.project, &by, m, k)?;
         let (track, _) = by[m.clip_id.as_str()];
-        let (st, len, _) = m.projected(k)?;
-        if track
-            .clips
-            .iter()
-            .any(|c| st < c.start + c.duration - 1e-9 && st + len > c.start + 1e-9)
-        {
-            return Err(format!(
-                "linked duplicate overlaps existing material on '{}'",
-                track.id
-            ));
+        let next = occupancy::Occupied::member(m, k)?;
+        for c in &track.clips {
+            let old = occupancy::Occupied::clip(
+                &s.project,
+                c,
+                sound_members.contains(c.id.as_str()),
+                !m.picture,
+            )?;
+            if next.picture_overlap(old) {
+                return Err(format!(
+                    "linked duplicate overlaps existing material on '{}'",
+                    track.id
+                ));
+            }
+            if next.sound_overlap(old) {
+                return Err(format!(
+                    "linked duplicate overlaps existing audible samples on '{}'",
+                    track.id
+                ));
+            }
         }
     }
     let mut candidate = s.project.clone();

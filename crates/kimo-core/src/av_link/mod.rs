@@ -3,6 +3,7 @@
 //! renderer or timeline. Generic editing fails closed if it would invalidate
 //! a link; one plan validates all changed members before publishing.
 mod clock;
+mod occupancy;
 mod range_extract;
 mod structure;
 use crate::commands::Session;
@@ -514,10 +515,19 @@ fn edit(s: &mut Session, a: &Value) -> Result<Value, String> {
                 let (t, _) = by[m.clip_id.as_str()];
                 let (_, old_duration, _) = m.projected(k)?;
                 let boundary = m.projected(k)?.0 + old_duration;
-                if t.clips.iter().any(|c| {
-                    !all_linked.contains(c.id.as_str()) && c.start + c.duration > boundary - 1e-9
-                }) {
-                    return Err(format!("linked ripple reaches unlinked material on '{}'; use a complete explicit edit scope",t.id));
+                for c in &t.clips {
+                    if all_linked.contains(c.id.as_str()) {
+                        continue;
+                    }
+                    if c.start + c.duration > boundary - 1e-9 {
+                        return Err(format!("linked ripple reaches unlinked material on '{}'; use a complete explicit edit scope",t.id));
+                    }
+                    if !m.picture
+                        && occupancy::audio(p, c, false)?
+                            .is_some_and(|(_, end)| end > k.nearest_sample(m.end))
+                    {
+                        return Err(format!("linked ripple reaches an unlinked audible tail on '{}'; use a complete explicit edit scope",t.id));
+                    }
                 }
             }
             for m in &mut plan.get_mut(id).unwrap().members {
@@ -531,31 +541,61 @@ fn edit(s: &mut Session, a: &Value) -> Result<Value, String> {
         }
     }
     let affected = ids_value(&plan);
-    let mut occupied: HashMap<&str, Vec<(f64, f64, &str)>> = HashMap::new();
-    for t in &p.tracks {
+    let affected_tracks = plan
+        .values()
+        .flat_map(|g| &g.members)
+        .map(|m| m.track_id.as_str())
+        .collect::<HashSet<_>>();
+    let sound_tracks = plan
+        .values()
+        .flat_map(|g| &g.members)
+        .filter(|m| !m.picture)
+        .map(|m| m.track_id.as_str())
+        .collect::<HashSet<_>>();
+    let sound_members = original
+        .values()
+        .flat_map(|g| &g.members)
+        .filter(|m| !m.picture)
+        .map(|m| m.clip_id.as_str())
+        .collect::<HashSet<_>>();
+    let mut occupied: HashMap<&str, Vec<occupancy::Occupied>> = HashMap::new();
+    for t in p
+        .tracks
+        .iter()
+        .filter(|t| affected_tracks.contains(t.id.as_str()))
+    {
         for c in &t.clips {
             if !affected.contains(c.id.as_str()) {
                 occupied
                     .entry(&t.id)
                     .or_default()
-                    .push((c.start, c.start + c.duration, &c.id))
+                    .push(occupancy::Occupied::clip(
+                        p,
+                        c,
+                        sound_members.contains(c.id.as_str()),
+                        sound_tracks.contains(t.id.as_str()),
+                    )?);
             }
         }
     }
     for g in plan.values() {
         for m in &g.members {
             lock_and_check(p, &by, m, k)?;
-            let (st, len, _) = m.projected(k)?;
+            let next = occupancy::Occupied::member(m, k)?;
             let v = occupied.entry(&m.track_id).or_default();
-            if v.iter()
-                .any(|(a, b, _)| st < *b - 1e-9 && st + len > *a + 1e-9)
-            {
+            if v.iter().any(|old| next.picture_overlap(*old)) {
                 return Err(format!(
                     "linked edit overlaps another clip on '{}'",
                     m.track_id
                 ));
             }
-            v.push((st, st + len, &m.clip_id));
+            if v.iter().any(|old| next.sound_overlap(*old)) {
+                return Err(format!(
+                    "linked edit overlaps existing audible samples on '{}'",
+                    m.track_id
+                ));
+            }
+            v.push(next);
         }
     }
     let mut candidate = p.clone();

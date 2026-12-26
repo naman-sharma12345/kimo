@@ -1201,3 +1201,169 @@ fn mixed_range_extract_preserves_nearby_earlier_off_grid_clip_and_marker() {
         .iter()
         .any(|m| m.id == marker && m.time.to_bits() == old_time));
 }
+
+#[test]
+fn linked_sound_edits_respect_actual_unlinked_l_tails_and_native_sample_rounding() {
+    let wav = std::env::temp_dir().join(format!(
+        "kimo-linked-audible-{}-{}.wav",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _files = Files(vec![wav.clone()]);
+    let mut raw_pcm = vec![0f32; 2 * 192000];
+    for (i, (l, r)) in [
+        (30000, (0.125, -0.0625)),
+        (48000, (-0.25, 0.125)),
+        (90000, (0.125, -0.25)),
+        (120000, (0.25, 0.125)),
+        (130000, (0.0625, -0.125)),
+    ] {
+        raw_pcm[2 * i] = l;
+        raw_pcm[2 * i + 1] = r;
+    }
+    kimo_core::audio::write_wav(wav.to_str().unwrap(), &raw_pcm).unwrap();
+    let bytes = std::fs::read(&wav).unwrap();
+    assert_eq!(&bytes[36..40], b"data");
+    assert_eq!(u16::from_le_bytes(bytes[34..36].try_into().unwrap()), 16);
+    let source = bytes[44..]
+        .chunks_exact(2)
+        .map(|v| i16::from_le_bytes([v[0], v[1]]) as f32 / 32768.)
+        .collect::<Vec<_>>();
+    let oracle = |frames: usize, spans: &[(usize, usize, usize)]| {
+        let mut out = vec![0f32; 2 * frames];
+        for &(dst, ip, len) in spans {
+            for i in 0..2 * len {
+                out[2 * dst + i] += source[2 * ip + i];
+            }
+        }
+        out
+    };
+    let exact = |actual: &[f32], expected: &[f32]| {
+        assert_eq!(actual.len(), expected.len());
+        for (i, (a, b)) in actual.iter().zip(expected).enumerate() {
+            assert_eq!(a.to_bits(), b.to_bits(), "PCM {i}: {a} vs {b}");
+        }
+    };
+    let setup = || {
+        let mut s = Session::new();
+        op(
+            &mut s,
+            "project_set",
+            json!({"width":64,"height":64,"fps":24}),
+        );
+        let v = track(&mut s);
+        let a = track(&mut s);
+        mock(&mut s, "P", 24.);
+        let aa = op(&mut s, "import_media", json!({"path":wav}))["asset_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        (s, v, a, aa)
+    };
+    let add = |s: &mut Session, tr: &str, asset: &str, start: f64, duration: f64, in_point: f64| {
+        op(s,"add_audio_clip",json!({"track_id":tr,"asset_id":asset,"start":start,"duration":duration,"in_point":in_point}))["clip_id"].as_str().unwrap().to_owned()
+    };
+    let bad = |s: &mut Session, tool: &str, args: Value, needle: &str| {
+        let p = serde_json::to_vec(&s.project).unwrap();
+        let h = (s.undo.len(), s.redo.len(), s.project.next_id);
+        let e = dispatch(s, tool, &args).unwrap_err();
+        assert!(e.contains(needle), "{tool}: {e}");
+        assert_eq!(serde_json::to_vec(&s.project).unwrap(), p);
+        assert_eq!((s.undo.len(), s.redo.len(), s.project.next_id), h);
+    };
+
+    // An earlier ordinary picture interval ends at 1s, but its real L-cut
+    // source PCM continues until 1.5s. A linked move or a duplicate into
+    // that audible space must fail, not silently double-mix the tail.
+    let (mut s, v, a, aa) = setup();
+    let left = add(&mut s, &a, &aa, 0., 1., 0.5);
+    let companion = add(&mut s, &a, &aa, 1., 1., 0.5);
+    op(
+        &mut s,
+        "set_split_edit",
+        json!({"clip_id":companion,"kind":"l","seconds":0.5}),
+    );
+    op(&mut s, "delete_clip", json!({"clip_id":companion}));
+    assert_eq!(s.project.find_clip(&left).unwrap().audio.tail, 0.5);
+    let (g, _, _) = pair(&mut s, &v, &a, "P", &aa, 24, 1, 48, 72, 0, 120000);
+    let baseline = kimo_core::audio::mix_strict(&s.project).unwrap();
+    exact(
+        &baseline,
+        &oracle(144000, &[(0, 24000, 72000), (96000, 120000, 48000)]),
+    );
+    assert_eq!(baseline[2 * 66000].to_bits(), source[2 * 90000].to_bits());
+    bad(
+        &mut s,
+        "edit_linked_av",
+        json!({"group_id":g,"kind":"move","delta_frames":-18}),
+        "audible samples",
+    );
+    bad(
+        &mut s,
+        "duplicate_linked_av",
+        json!({"group_id":g,"delta_frames":-24,"dry_run":true}),
+        "audible samples",
+    );
+    bad(
+        &mut s,
+        "duplicate_linked_av",
+        json!({"group_id":g,"delta_frames":-24}),
+        "audible samples",
+    );
+    exact(
+        &kimo_core::audio::mix_strict(&s.project).unwrap(),
+        &baseline,
+    );
+    let (prev, _, _) = pair(&mut s, &v, &a, "P", &aa, 24, 1, 24, 30, 30, 36000);
+    bad(
+        &mut s,
+        "edit_linked_av",
+        json!({"group_id":prev,"kind":"ripple_tail","delta_frames":1}),
+        "unlinked audible tail",
+    );
+
+    // The declared end of this clip is only 1e-10 seconds past sample
+    // 48000. Ordinary flat audio floors the duration (48000 samples), while
+    // its grouped/nested equivalent intentionally uses exact half-open ceil
+    // placement (48001 samples). The old picture epsilon hides both cases;
+    // only the true nested extra sample must block the linked move.
+    for nested in [false, true] {
+        let (mut s, v, a, aa) = setup();
+        let short = add(&mut s, &a, &aa, 0., 1. + 1e-10, 0.);
+        if nested {
+            op(&mut s, "group_clips", json!({"clip_ids":[short]}));
+        }
+        let (g, _, _) = pair(&mut s, &v, &a, "P", &aa, 24, 1, 48, 72, 0, 120000);
+        let before = kimo_core::audio::mix_strict(&s.project).unwrap();
+        let len = if nested { 48001 } else { 48000 };
+        exact(
+            &before,
+            &oracle(144000, &[(0, 0, len), (96000, 120000, 48000)]),
+        );
+        if nested {
+            assert_eq!(before[2 * 48000].to_bits(), source[2 * 48000].to_bits());
+            bad(
+                &mut s,
+                "edit_linked_av",
+                json!({"group_id":g,"kind":"move","delta_frames":-24}),
+                "audible samples",
+            );
+            exact(&kimo_core::audio::mix_strict(&s.project).unwrap(), &before);
+        } else {
+            assert_eq!(before[2 * 48000], 0.);
+            op(
+                &mut s,
+                "edit_linked_av",
+                json!({"group_id":g,"kind":"move","delta_frames":-24}),
+            );
+            let after = kimo_core::audio::mix_strict(&s.project).unwrap();
+            exact(
+                &after,
+                &oracle(96000, &[(0, 0, 48000), (48000, 120000, 48000)]),
+            );
+        }
+    }
+}
