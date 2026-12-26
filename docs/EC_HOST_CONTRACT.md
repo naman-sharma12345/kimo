@@ -352,3 +352,13 @@ and exposure oracles for HDR disocclusion, animated holdout coverage,
 deferred tone-mapping, clip-edge exposure, narrow pulses missed by
 midpoint-only quadrature, exact source and camera clocks, explicit
 unsupported inputs and schema round trip.
+
+Reader compatibility: base native Z/ObjectID/Coverage declarations still
+require schema 4. Normal extraction (channel 3), the direction matte, and
+both geometry motion effects now require schema 7. Schemas 4–6 were already
+used by readers that did not necessarily know these later registered
+operators. The gate is selective and recurses into embedded/linked source
+definitions, authored templates and hook arguments, and persisted history
+snapshots, including currently unused sources. Dynamic extraction selectors
+in templates are conservatively gated; literal base Z/ID extraction keeps
+schema 4.

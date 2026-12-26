@@ -264,3 +264,186 @@ fn history_only_labels_force_schema4_even_when_active_project_is_legacy() {
         "history snapshot",
     );
 }
+
+#[test]
+fn advanced_native_channels_use_schema7_but_ordinary_extractors_remain_v4() {
+    let d = Scratch::new();
+    for (name, params, expected) in [
+        ("3d_channel_extract", json!({"channel":0}), 4),
+        ("3d_channel_extract", json!({"channel":1}), 4),
+        ("3d_channel_extract", json!({"channel":3}), 7),
+        ("normal_direction_matte", json!({}), 7),
+        ("motion_vector_extract", json!({"display":1}), 7),
+        ("motion_speed_matte", json!({}), 7),
+    ] {
+        let (mut s, t) = setup();
+        call(
+            &mut s,
+            "set_color_pipeline",
+            json!({"settings":{"enabled":true,"working_gamut":0}}),
+        );
+        let id = add(
+            &mut s,
+            &t,
+            json!({"objects":[{"kind":"box","object_id":7}],"ao":0}),
+        );
+        call(
+            &mut s,
+            "add_effect",
+            json!({"clip_id":id,"kind":name,"params":params}),
+        );
+        // The feature must be discovered below an embedded precomp too.
+        call(&mut s, "group_clips", json!({"clip_ids":[id]}));
+        let path = d.0.join("aux.kimo");
+        let mut raw = schema(&mut s, &path, false);
+        assert_eq!(raw["kimo"]["schema_version"], expected, "{name} {params}");
+        if expected == 7 {
+            raw["kimo"]["schema_version"] = json!(6);
+            write(&path, &raw);
+            assert_rejected(
+                &mut Session::new(),
+                "load_project",
+                json!({"path":path}),
+                "schema_version 7",
+            );
+        }
+    }
+}
+
+#[test]
+fn unused_canonical_sequence_normal_consumer_still_requires_schema7() {
+    let d = Scratch::new();
+    let (mut s, t) = setup();
+    call(
+        &mut s,
+        "set_color_pipeline",
+        json!({"settings":{"enabled":true,"working_gamut":0}}),
+    );
+    let id = add(&mut s, &t, json!({"objects":[{"kind":"box"}],"ao":0}));
+    call(
+        &mut s,
+        "add_effect",
+        json!({"clip_id":id,"kind":"normal_direction_matte"}),
+    );
+    let parent = call(&mut s, "group_clips", json!({"clip_ids":[id]}))["clip_id"].clone();
+    let seq = call(
+        &mut s,
+        "publish_sequence_source",
+        json!({"clip_id":parent,"name":"Normals shot"}),
+    )["sequence_id"]
+        .clone();
+    call(&mut s, "delete_clip", json!({"clip_id":parent}));
+    assert!(s
+        .project
+        .editorial
+        .sequences
+        .contains_key(seq.as_str().unwrap()));
+    assert!(s.project.tracks.iter().all(|tr| tr.clips.is_empty()));
+    let p = d.0.join("unused.kimo");
+    let mut raw = schema(&mut s, &p, false);
+    assert_eq!(raw["kimo"]["schema_version"], 7);
+    raw["kimo"]["schema_version"] = json!(6);
+    write(&p, &raw);
+    assert_rejected(
+        &mut Session::new(),
+        "load_project",
+        json!({"path":p}),
+        "schema_version 7",
+    );
+}
+
+#[test]
+fn authored_templates_and_hooks_gate_literal_and_parameterized_advanced_aux() {
+    let d = Scratch::new();
+    let (mut s, _) = setup();
+    call(
+        &mut s,
+        "template_define",
+        json!({"name":"depth","ops":[
+            {"tool":"add_effect","args":{"clip_id":"clip1","kind":"3d_channel_extract","params":{"channel":0}}}
+        ]}),
+    );
+    assert_eq!(
+        schema(&mut s, &d.0.join("depth.kimo"), false)["kimo"]["schema_version"],
+        4
+    );
+    call(
+        &mut s,
+        "template_define",
+        json!({"name":"normal_select","params":[{"name":"channel","type":"number","default":0}],"ops":[
+            {"tool":"add_effect","args":{"clip_id":"clip1","kind":"3d_channel_extract","params":{"channel":"{{channel}}"}}}
+        ]}),
+    );
+    assert_eq!(
+        schema(&mut s, &d.0.join("normal.kimo"), false)["kimo"]["schema_version"],
+        7
+    );
+    let (mut s, _) = setup();
+    call(
+        &mut s,
+        "template_define",
+        json!({"name":"effect_kind","params":[{"name":"fx","type":"string"}],"ops":[
+            {"tool":"add_effect","args":{"clip_id":"clip1","kind":"{{fx}}"}}
+        ]}),
+    );
+    call(
+        &mut s,
+        "register_hook",
+        json!({"event":"before_render","template":"effect_kind","args":{"fx":"motion_speed_matte"}}),
+    );
+    let path = d.0.join("hook.kimo");
+    let mut raw = schema(&mut s, &path, false);
+    assert_eq!(raw["kimo"]["schema_version"], 7);
+    raw["kimo"]["schema_version"] = json!(6);
+    write(&path, &raw);
+    assert_rejected(
+        &mut Session::new(),
+        "load_project",
+        json!({"path":path}),
+        "schema_version 7",
+    );
+}
+
+#[test]
+fn advanced_aux_only_in_history_requires_schema7() {
+    let d = Scratch::new();
+    let (mut s, t) = setup();
+    let id = add(&mut s, &t, json!({"objects":[{"kind":"box"}],"ao":0}));
+    call(
+        &mut s,
+        "add_effect",
+        json!({"clip_id":id,"kind":"normal_direction_matte","params":{}}),
+    );
+    call(&mut s, "checkpoint", json!({"name":"normals"}));
+    call(&mut s, "undo", json!({"steps":1}));
+    assert!(s
+        .project
+        .find_clip(id.as_str().unwrap())
+        .unwrap()
+        .effects
+        .is_empty());
+    assert_eq!(
+        schema(&mut s, &d.0.join("active.kimo"), false)["kimo"]["schema_version"],
+        2
+    );
+    let p = d.0.join("history-advanced.kimo");
+    let mut raw = schema(&mut s, &p, true);
+    assert_eq!(raw["kimo"]["schema_version"], 7);
+    raw["kimo"]["schema_version"] = json!(6);
+    write(&p, &raw);
+    let mut h = 0xcbf29ce484222325u64;
+    for b in std::fs::read(&p).unwrap() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    let hp = d.0.join("history-advanced.kimo.history");
+    let mut history = saved(&hp);
+    history["project_sha"] = json!(format!("{h:016x}"));
+    write(&hp, &history);
+    assert_rejected(
+        &mut Session::new(),
+        "load_project",
+        json!({"path":p,"with_history":true}),
+        "history snapshot",
+    );
+}

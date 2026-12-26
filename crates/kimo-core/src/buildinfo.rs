@@ -15,7 +15,8 @@ pub const SCHEMA_VERSION: u32 = 7;
 pub const BASE_SCHEMA_VERSION: u32 = 2;
 
 pub(crate) fn project_schema_version(project: &crate::model::Project) -> u32 {
-    if crate::scene3d::physical_shutter::project_has_physical_shutter(project) { return 7; }
+    if crate::scene3d::physical_shutter::project_has_physical_shutter(project)
+        || crate::scene3d::aux::project_has_advanced_aux_features(project) { return 7; }
     if project.surround_mix.as_ref().is_some_and(|g|g.uses_dynamics()) { return 6; }
     if crate::av_link::has_links(project) { return 5; }
     if crate::sequence::has_sources(project) || project.surround_mix.is_some() || crate::scene3d::aux::project_has_aux_features(project) { return 4; }

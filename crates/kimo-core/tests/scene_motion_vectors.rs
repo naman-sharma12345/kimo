@@ -253,14 +253,14 @@ fn motion_consumer_requires_new_schema_even_without_authored_object_ids() {
     ));
     call(&mut s, "save_project", json!({"path":path.0}));
     let mut v: Value = serde_json::from_slice(&std::fs::read(&path.0).unwrap()).unwrap();
-    assert_eq!(v["kimo"]["schema_version"], 4);
+    assert_eq!(v["kimo"]["schema_version"], 7);
     let mut r = Session::new();
     call(&mut r, "load_project", json!({"path":path.0}));
     assert_eq!(frame(&r, 2.5).unwrap().d, expected.d);
-    v["kimo"]["schema_version"] = json!(3);
+    v["kimo"]["schema_version"] = json!(6);
     std::fs::write(&path.0, serde_json::to_vec(&v).unwrap()).unwrap();
     let e = dispatch(&mut r, "load_project", &json!({"path":path.0})).unwrap_err();
-    assert!(e.contains("schema_version 4"), "{e}");
+    assert!(e.contains("schema_version 7"), "{e}");
 }
 
 #[test]

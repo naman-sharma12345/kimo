@@ -475,3 +475,95 @@ pub(crate) fn project_has_aux_features(project: &Project) -> bool {
             .flatten()
             .any(|h| declaration(&h.args))
 }
+
+/// Schema four introduced Z/ID/Coverage. Readers of schemas four through
+/// six may *not* know the later normal and motion signatures, even though
+/// they know the original effect registry. Explicitly gate these additions
+/// at schema seven; avoid bumping ordinary depth/ID-only projects.
+pub(crate) fn project_has_advanced_aux_features(project: &Project) -> bool {
+    fn new_kind(kind: &str) -> bool {
+        matches!(
+            kind,
+            "normal_direction_matte"
+                | "motion_vector_extract"
+                | "motion_speed_matte"
+                | "kimo.3d.normal_direction_matte"
+                | "kimo.3d.motion_vector_extract"
+                | "kimo.3d.motion_speed_matte"
+        )
+    }
+    fn extractor(kind: &str) -> bool {
+        matches!(kind, "3d_channel_extract" | "ec.3d.channelextract")
+    }
+    fn normal_selector(v: f64) -> bool {
+        // The bridge converts Enum parameters by rounding. A corrupt or
+        // animated selector is conservatively gated, not interpreted as Z.
+        !v.is_finite() || v.round() == 3.
+    }
+    fn tracks_have(tracks: &[crate::model::Track]) -> bool {
+        tracks.iter().flat_map(|tr| &tr.clips).any(|c| {
+            c.effects.iter().any(|e| {
+                new_kind(&e.kind)
+                    || (extractor(&e.kind)
+                        && e.params.get("channel").is_some_and(|ch| {
+                            normal_selector(ch.base)
+                                || !ch.keys.is_empty()
+                                || !ch.expr.is_empty()
+                        }))
+            }) || match &c.source {
+                Source::Precomp { tracks, .. } => tracks_have(tracks),
+                _ => false,
+            }
+        })
+    }
+    // Unmaterialized template operations and hook arguments are saved
+    // capabilities too, not just currently visible effects. Numeric
+    // literal selectors stay selective. A parameterized selector can
+    // resolve to Normal at invocation; gate that declaration rather than
+    // guessing a default Z selection. A kind passed as an argument or
+    // default is conservatively an unknown selector for the extractor.
+    fn declaration(v: &serde_json::Value, argument: bool) -> bool {
+        match v {
+            serde_json::Value::Object(m) => {
+                if let Some(k) = m.get("kind").and_then(|v| v.as_str()) {
+                    if new_kind(k) {
+                        return true;
+                    }
+                    if extractor(k) {
+                        if argument {
+                            return true;
+                        }
+                        if let Some(params) = m.get("params") {
+                            if !params.is_object() {
+                                return true;
+                            }
+                            if params.get("channel").is_some_and(|x| {
+                                x.as_f64().map_or(true, normal_selector)
+                            }) {
+                                return true;
+                            }
+                        }
+                        if m.get("channel").is_some_and(|x| {
+                            x.as_f64().map_or(true, normal_selector)
+                        }) {
+                            return true;
+                        }
+                    }
+                }
+                m.iter().any(|(k, v)| k != "kind" && declaration(v, argument))
+            }
+            serde_json::Value::Array(a) => a.iter().any(|v| declaration(v, argument)),
+            serde_json::Value::String(k) => new_kind(k) || extractor(k),
+            _ => false,
+        }
+    }
+    tracks_have(&project.tracks)
+        || project.editorial.sequences.values().any(|seq| tracks_have(&seq.tracks))
+        || project.templates.iter().any(|t| {
+            t.ops.iter().any(|v| declaration(v, false))
+                || t.params.iter().filter_map(|p| p.default.as_ref())
+                    .any(|v| declaration(v, true))
+        })
+        || project.hooks.values().flatten()
+            .any(|h| declaration(&h.args, true))
+}
