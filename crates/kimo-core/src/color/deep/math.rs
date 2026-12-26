@@ -1,0 +1,276 @@
+//! Optical-depth integration of OpenEXR point and homogeneous volume samples.
+//! All working arithmetic is f64; round only when storing an output channel.
+use super::{err, Res, Sample, PER_PIXEL};
+use std::collections::BTreeSet;
+
+#[derive(Default, Clone, Copy)]
+struct Sum {
+    total: f64,
+    low: f64,
+}
+impl Sum {
+    fn add(&mut self, x: f64) {
+        let t = self.total + x;
+        self.low += if self.total.abs() >= x.abs() {
+            (self.total - t) + x
+        } else {
+            (x - t) + self.total
+        };
+        self.total = t;
+    }
+    fn get(self) -> f64 {
+        self.total + self.low
+    }
+}
+#[derive(Default)]
+struct Medium {
+    tau: Sum,
+    emission: [Sum; 4],
+    opaque: usize,
+    opaque_values: [Sum; 4],
+}
+impl Medium {
+    // Fourth auxiliary contribution measures *beauty* opacity; a holdout absorbs
+    // incident light but emits neither RGB nor that auxiliary contribution.
+    fn add(&mut self, s: &Sample, fraction: f64, matte: bool) {
+        let rgba = if matte {
+            [0.; 4]
+        } else {
+            s.rgba.map(f64::from)
+        };
+        let alpha = f64::from(s.rgba[3]);
+        if alpha == 1. {
+            self.opaque += 1;
+            for (sum, v) in self.opaque_values.iter_mut().zip(rgba) {
+                sum.add(v);
+            }
+        } else {
+            let tau = -(-alpha).ln_1p();
+            self.tau.add(tau * fraction);
+            let scale = if alpha == 0. {
+                fraction
+            } else {
+                (tau / alpha) * fraction
+            };
+            for (sum, v) in self.emission.iter_mut().zip(rgba) {
+                sum.add(v * scale);
+            }
+        }
+    }
+    fn finish(self) -> Bin {
+        if self.opaque > 0 {
+            return Bin {
+                alpha: 1.,
+                trans: 0.,
+                rgba: self.opaque_values.map(|c| c.get() / self.opaque as f64),
+            };
+        }
+        let tau = self.tau.get();
+        let alpha = -(-tau).exp_m1();
+        let scale = if tau == 0. { 1. } else { alpha / tau };
+        Bin {
+            alpha,
+            trans: (-tau).exp(),
+            rgba: self.emission.map(|c| c.get() * scale),
+        }
+    }
+}
+pub(super) struct Bin {
+    pub alpha: f64,
+    trans: f64,
+    pub rgba: [f64; 4],
+}
+#[derive(Default)]
+pub(super) struct Flat {
+    channels: [Sum; 4],
+    optical_trans: Option<f64>,
+}
+impl Flat {
+    pub fn add(&mut self, bin: &Bin) {
+        let t = self.optical_trans.unwrap_or(1.);
+        for (s, c) in self.channels.iter_mut().zip(bin.rgba) {
+            s.add(t * c);
+        }
+        self.optical_trans = Some(t * bin.trans);
+    }
+    pub fn finish(self) -> Res<[f32; 4]> {
+        checked(self.channels.map(Sum::get))
+    }
+}
+pub(super) fn checked(rgba: [f64; 4]) -> Res<[f32; 4]> {
+    let p = rgba.map(|c| c as f32);
+    if p.iter().all(|c| c.is_finite()) && (0.0..=1.0).contains(&p[3]) {
+        Ok(p)
+    } else {
+        err("deep composite exceeds finite float32 RGBA range")
+    }
+}
+// Endpoint sweep: ending volumes, then coincident points, then starting
+// volumes. A point at the start of an interval is in front of that interval.
+pub(super) fn sweep(
+    a: &[Sample],
+    b: &[Sample],
+    holdout: bool,
+    budget: &mut usize,
+    mut emit: impl FnMut(f32, f32, Bin) -> Res<()>,
+) -> Res<()> {
+    if a.len() + b.len() > PER_PIXEL {
+        return err("combined deep pixel exceeds sample limit");
+    }
+    // Most plate pixels are empty or have just one surface. Preserve isolated
+    // samples exactly and avoid heap allocation and transcendentals here.
+    if a.len() + b.len() < 2 {
+        if let Some(s) = a.first().or_else(|| b.first()) {
+            let alpha = f64::from(s.rgba[3]);
+            let rgba = if holdout && a.is_empty() {
+                [0.; 4]
+            } else {
+                s.rgba.map(f64::from)
+            };
+            emit(
+                s.z,
+                s.back,
+                Bin {
+                    alpha,
+                    trans: 1. - alpha,
+                    rgba,
+                },
+            )?;
+        }
+        return Ok(());
+    }
+    let mut ev = Vec::with_capacity((a.len() + b.len()) * 2);
+    for (i, s) in a.iter().chain(b).enumerate() {
+        // Positive float bit order is numerical order. Map either sign of zero to +0.
+        let key = |z: f32| if z == 0. { 0 } else { z.to_bits() };
+        if s.back > s.z {
+            ev.push((key(s.z), 2, i));
+            ev.push((key(s.back), 0, i));
+        } else {
+            ev.push((key(s.z), 1, i));
+        }
+    }
+    ev.sort_unstable();
+    let src = |i: usize| {
+        if i < a.len() {
+            (&a[i], false)
+        } else {
+            (&b[i - a.len()], holdout)
+        }
+    };
+    let mut active = BTreeSet::new();
+    let mut i = 0;
+    let mut groups = 0;
+    while i < ev.len() {
+        groups += 1;
+        if groups % 32 == 0 {
+            crate::guard::check();
+        }
+        let z = ev[i].0;
+        let mut points = Medium::default();
+        let mut has_point = false;
+        while i < ev.len() && ev[i].0 == z {
+            match ev[i].1 {
+                0 => {
+                    active.remove(&ev[i].2);
+                }
+                1 => {
+                    let (s, m) = src(ev[i].2);
+                    points.add(s, 1., m);
+                    has_point = true;
+                }
+                _ => {
+                    active.insert(ev[i].2);
+                }
+            }
+            i += 1;
+        }
+        let front = f32::from_bits(z);
+        if has_point {
+            emit(front, front, points.finish())?;
+        }
+        if i == ev.len() || active.is_empty() {
+            continue;
+        }
+        *budget = budget
+            .checked_sub(active.len())
+            .ok_or("deep overlap work limit exceeded")?;
+        let back = f32::from_bits(ev[i].0);
+        let span = f64::from(back) - f64::from(front);
+        let mut segment = Medium::default();
+        for &j in &active {
+            let (s, m) = src(j);
+            segment.add(s, span / (f64::from(s.back) - f64::from(s.z)), m);
+        }
+        emit(front, back, segment.finish())?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn vol(z: f32, back: f32, c: [f32; 4]) -> Sample {
+        Sample { z, back, rgba: c }
+    }
+    #[test]
+    fn independently_marched_two_absorbers_with_and_without_holdout() {
+        // Constant source radiance per unit optical depth and a partly
+        // overlapping second medium. Independent midpoint ray march, not
+        // the production sample splitter, merge rules or alpha recurrence.
+        let a = [vol(0., 2., [1.5, -0.75, 3., 0.75])];
+        let b = [vol(0.5, 3.5, [0., 7., -0.875, 0.875])];
+        let steps = 16384;
+        let dz = 4. / f64::from(steps);
+        for hold in [false, true] {
+            let mut optical = 0.;
+            let mut ref_px = [0.; 4];
+            for j in 0..steps {
+                let z = (f64::from(j) + 0.5) * dz;
+                let mut rho = 0.;
+                let mut source = [0.; 4];
+                for (s, m) in [(&a[0], false), (&b[0], hold)] {
+                    if z >= f64::from(s.z) && z < f64::from(s.back) {
+                        let alpha = f64::from(s.rgba[3]);
+                        let density = (1. / (1. - alpha)).ln() / f64::from(s.back - s.z);
+                        rho += density;
+                        if !m {
+                            for (v, c) in source.iter_mut().zip(s.rgba) {
+                                *v += density * f64::from(c) / alpha;
+                            }
+                        }
+                    }
+                }
+                let trans = (-optical - rho * dz / 2.).exp();
+                for (p, source) in ref_px.iter_mut().zip(source) {
+                    *p += trans * source * dz;
+                }
+                optical += rho * dz;
+            }
+            let mut flat = Flat::default();
+            let mut budget = 100;
+            sweep(&a, &b, hold, &mut budget, |_, _, b| {
+                flat.add(&b);
+                Ok(())
+            })
+            .unwrap();
+            for (c, r) in flat.finish().unwrap().iter().zip(ref_px) {
+                assert!((f64::from(*c) - r).abs() < 2e-6);
+            }
+        }
+    }
+    #[test]
+    fn overlapping_opaque_group_is_symmetric_and_work_is_bounded() {
+        let a = [vol(2., 4., [3., 0., 0., 1.]), vol(2., 4., [0., 6., 0., 1.])];
+        let b = [vol(2., 4., [0., 0., 9., 1.])];
+        let mut pixels = Vec::new();
+        let mut budget = 3;
+        sweep(&a, &b, false, &mut budget, |_, _, bin| {
+            pixels.push(bin.rgba);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(pixels, [[1., 2., 3., 1.]]);
+        assert!(sweep(&a, &b, false, &mut 2, |_, _, _| Ok(())).is_err());
+    }
+}

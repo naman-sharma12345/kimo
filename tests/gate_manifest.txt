@@ -80,6 +80,7 @@ rust export_presets full
 rust export_variants full
 rust expr_interp_v7 full
 rust exr_channel_extract fast
+rust deep_exr fast
 rust fc_audio full
 rust film_burn full
 rust find_assets_shot_list_v72 full

@@ -1137,6 +1137,7 @@ dependencies = [
  "criterion",
  "exr",
  "ffmpeg-next",
+ "flate2",
  "gltf",
  "isosurface",
  "kimo-ec",

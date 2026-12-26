@@ -30,6 +30,7 @@ pub(crate) mod process;
 pub(crate) mod mux;
 pub mod interchange;
 pub(crate) mod exr_channels;
+pub(crate) mod deep;
 pub mod exposure;
 pub mod output_audit;
 pub mod shoulder;

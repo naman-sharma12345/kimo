@@ -31,3 +31,5 @@ Both plates are cropped/padded to the original display window, then written at o
 `cargo test --locked -p kimo-core --test exr_channel_extract` builds a real multipart EXR with mismatched nonzero data/display origins, a mixed HALF/FLOAT/UINT channel set, duplicate names in distinct parts, alpha and depth. It checks the exact derived pixel samples, preserved alignment, malformed unselected tile and cross-part chunk rejection, failure isolation, and managed ingest (requires FFmpeg). The tests are format/engine correctness evidence, not proof of competitive parity.
 
 Reference: [OpenEXR Technical Introduction](https://openexr.com/en/latest/TechnicalIntroduction.html) (channels, display/data windows, associated alpha, deep vs. flat); existing dependency [exr 1.74.2](https://docs.rs/crate/exr/1.74.2) (flat multipart support and codec limitations).
+
+For actual deep RGBA plates rather than flat named-channel extraction, see [deep merge, flatten and holdout](DEEP_EXR.md). The deep commands have a different file/channel contract.
