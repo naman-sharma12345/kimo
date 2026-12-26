@@ -165,6 +165,9 @@ pub fn plan(p: &crate::model::Project) -> Result<Plan, String> {
     if !pristine(&pj["grade_scopes"]["timeline"]) || !pristine(&pj["grade_scopes"]["clip_bindings"]) { return Err("a grade is applied".into()); }
     if !p.links.is_empty() || !p.expr_scripts.is_empty() || !p.hooks.is_empty() { return Err("the project has live links, expressions or hooks".into()); }
     if !p.occluders.is_empty() || p.comp3d.is_some() || p.ocio_view_delivery.is_some() { return Err("the project uses occluders, 3D compositing or an OCIO view".into()); }
+    // The fast path can mix clip gain/fades but does not implement track
+    // strip gain, pan or inserts. Never publish the dry sources instead.
+    if !p.track_mix.is_empty() { return Err("track mixer gain, pan or inserts require the full mixer".into()); }
     if p.master_speech_level > 0.0 { return Err("master speech levelling is on (the full mixer applies it)".into()); }
     let tracks = pj["tracks"].as_array().ok_or("no tracks")?;
     if tracks.iter().any(|t| t["solo"].as_bool().unwrap_or(false)) { return Err("a track is soloed".into()); }
@@ -316,6 +319,12 @@ mod tests {
             "source":{"type":"media","asset":"a1"},"effects":[],"mask":null,"transition_in":null,"motion_blur":0.0,
             "props":{"opacity":{"base":1.0,"keys":[],"expr":[]},"scale":{"base":1.0,"keys":[],"expr":[]},"x":{"base":0.0,"keys":[],"expr":[]}},
             "audio":{"volume":{"base":0.8,"keys":[],"expr":[]},"fade_in":0.5,"fade_out":0.0,"mute":false,"effects":[],"pitch":0.0,"duck_gain":{"base":1.0,"keys":[],"expr":[]}}})
+    }
+    #[test]
+    fn track_mix_is_never_silently_bypassed_by_stream_copy_or_direct_encode() {
+        let mut p = crate::model::Project::fresh();
+        p.track_mix.insert("track1".into(), crate::model::TrackMix { gain_db: -12.0, pan: -1.0, ..Default::default() });
+        assert!(matches!(plan(&p), Err(ref e) if e.contains("track mixer")));
     }
     #[test]
     fn pristine_and_simple_clips() {
