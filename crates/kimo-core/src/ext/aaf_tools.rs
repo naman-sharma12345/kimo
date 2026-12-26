@@ -3,6 +3,7 @@
 //! gain, dissolves, markers; OMF is sound only) with the media referenced by path; import_aaf places a document's
 //! first composition on new kimo tracks.
 use super::kit::*;
+#[path = "aaf_tools/audio_post.rs"]
 mod audio_post;
 use crate::model::Source as KSource;
 use craft_aaf::model::{CClip, CItem, CKind, CMarker, CTrack, CTransition, Composition, Document, Gain, Source};
