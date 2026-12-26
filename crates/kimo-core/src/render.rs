@@ -1923,9 +1923,36 @@ pub fn export_range_opts(p: &Project, path: &str, crf: u32, t_in: f64, t_out: f6
     if p.color_pipeline.enabled && [6,7].contains(&p.color_pipeline.output_transfer) { return Err("HDR delivery requires export_high_bit; legacy export is 8-bit SDR".into()); }
     let (workers, low_memory) = crate::guard::export_plan_n(p.width, p.height, export_cpu_cap(), low_memory, frame_buffers(p).saturating_add(1))?;
     staged_output::publish_completed(path, |dst| {
-        let command=legacy_encoder_command_opts(p,dst,crf,low_memory)?;
-        export_range_cmd_planned(p, dst, f0, f1, command, false, with_audio, Some(workers))
+        legacy_frames_to(p, dst, f0, f1, crf, low_memory, with_audio, workers)
     })
+}
+
+fn legacy_frames_to(p: &Project, path: &str, f0: usize, f1: usize, crf: u32, low_memory: bool, with_audio: bool, workers: usize) -> Result<f64,String> {
+    let command=legacy_encoder_command_opts(p,path,crf,low_memory)?;
+    export_range_cmd_planned(p, path, f0, f1, command, false, with_audio, Some(workers))
+}
+
+/// An export job has already acquired the chunk-directory lock. Its partial is
+/// deliberately visible DURING rendering and is never a deliverable: on cancel
+/// or crash the job quarantines it; only the job commits completed chunks.
+pub(crate) fn render_job_chunk(p:&Project, partial:&std::path::Path, crf:u32, f0:u64, f1:u64)->Result<f64,String> {
+    let path=partial.to_str().ok_or("invalid chunk path")?;
+    if !partial.file_name().and_then(|s|s.to_str()).is_some_and(|s|s.starts_with("chunk_") && s.ends_with(".partial.mp4")) {return Err("expected an owned partial chunk path".into());}
+    let first=usize::try_from(f0).map_err(|_|"chunk start overflows")?;
+    let end=usize::try_from(f1).map_err(|_|"chunk end overflows")?;
+    if end<=first {return Err("chunk must contain at least one frame".into());}
+    if p.color_pipeline.enabled && [6,7].contains(&p.color_pipeline.output_transfer) {return Err("HDR delivery requires export_high_bit; legacy export is 8-bit SDR".into());}
+    let (workers,low_memory)=crate::guard::export_plan_n(p.width,p.height,export_cpu_cap(),true,frame_buffers(p).saturating_add(1))?;
+    // A failed speculative hybrid encode can leave a partial in this exact
+    // slot. Never follow a symlink or truncate a nonregular destination.
+    match std::fs::symlink_metadata(partial) {
+        Ok(meta) if meta.file_type().is_file()=>std::fs::remove_file(partial).map_err(|e|e.to_string())?,
+        Ok(_)=>return Err("refusing non-regular partial chunk destination".into()),
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>(),
+        Err(e)=>return Err(format!("inspect chunk partial: {e}"))
+    }
+    std::fs::OpenOptions::new().create_new(true).write(true).open(partial).map_err(|e|format!("create chunk partial: {e}"))?;
+    legacy_frames_to(p,path,first,end,crf,low_memory,false,workers)
 }
 
 /// The exact encoder arguments a chunk rendered by `export_range_opts(.., low_memory: true, ..)` gets, minus its rawvideo

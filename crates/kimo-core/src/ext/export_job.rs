@@ -368,7 +368,7 @@ fn run(j: Arc<Job>, p: crate::model::Project, dir: std::path::PathBuf, out: Stri
                         if j.cancel.load(std::sync::atomic::Ordering::Relaxed) { return Err("cancelled".into()); }
                         match hrx.recv_timeout(std::time::Duration::from_millis(200)) { Ok((i, r)) => { hgot.insert(i, r); } Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {} Err(_) => break false }
                     };
-                    let r = if made { by_ffmpeg.push(idx); Ok(0.0) } else { crate::render::export_range_opts(&p, part.to_str().unwrap_or(""), crf, range[0] as f64 / fps, range[1] as f64 / fps, true, false) };
+                    let r = if made { by_ffmpeg.push(idx); Ok(0.0) } else { crate::render::render_job_chunk(&p, &part, crf, range[0], range[1]) };
                     // Commit section: once the encode returned, the chunk is made final (rename) and recorded in index.json without a
                     // cancellation point in between (hashing the chunk calls guard::check). A cancel landing here would otherwise leave a
                     // finished chunk_N.mp4 that the index does not vouch for, which the next run quarantines and re-renders. The job's own
@@ -392,7 +392,7 @@ fn run(j: Arc<Job>, p: crate::model::Project, dir: std::path::PathBuf, out: Stri
                 for &idx in &by_ffmpeg {
                     if j.cancel.load(std::sync::atomic::Ordering::Relaxed) { return Err("cancelled".into()); }
                     let c = &chunks[idx as usize]; let range = [c["range"][0].as_u64().unwrap_or(0), c["range"][1].as_u64().unwrap_or(0)]; let file = dir.join(chunk_name(idx)); let part = dir.join(format!("chunk_{idx:05}.partial.mp4"));
-                    crate::render::export_range_opts(&p, part.to_str().unwrap_or(""), crf, range[0] as f64 / fps, range[1] as f64 / fps, true, false).map_err(|e| format!("chunk {}: {e}", idx + 1))?;
+                    crate::render::render_job_chunk(&p, &part, crf, range[0], range[1]).map_err(|e| format!("chunk {}: {e}", idx + 1))?;
                     let _commit = crate::guard::install_token(&crate::guard::new_token());
                     sync_file(&part)?; rename_retrying(&part, &file).map_err(|e| e.to_string())?; sync_dir(&dir);
                     index["chunks"][idx.to_string()] = json!({"file": chunk_name(idx), "frames": range[1] - range[0], "key": c["key"], "range": range, "crf": crf, "sha256": file_sha(&file), "bytes": std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0)});
