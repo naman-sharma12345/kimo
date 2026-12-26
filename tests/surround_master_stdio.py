@@ -67,10 +67,10 @@ def clock_and_tail(k, d):
                     "-itsoffset","0.5","-i",str(src),"-map","0:v","-map","1:a",
                     "-c:v","mpeg4","-c:a","pcm_s24le",str(delayed)],check=True)
     subprocess.run(["ffmpeg","-v","error","-i",str(src),"-af",
-                    "asetnsamples=n=1200,asetpts=PTS+gte(T\\,0.25)*12000","-c:a","flac",
+                    "asetnsamples=n=1200,asetpts=PTS+gte(T\\,0.25)*12000+gte(T\\,0.5)","-c:a","flac",
                     "-frame_size","1200",str(gap)],check=True)
     for file, wanted in [(delayed,[(s+24000,c,a) for s,c,a in marks if s+24000<48000]),
-                         (gap,[(s+(12000 if s>=12000 else 0),c,a) for s,c,a in marks])]:
+                         (gap,[(s+(12000 if s>=12000 else 0)+(1 if s>=24000 else 0),c,a) for s,c,a in marks])]:
         k.call("new_project",width=64,height=64,fps=25)
         aid=k.call("import_media",path=str(file))["asset_id"]
         track=k.call("add_audio_clip",asset_id=aid,start=0,duration=1)["track_id"]

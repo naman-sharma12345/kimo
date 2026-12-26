@@ -215,7 +215,7 @@ fn native_track(
         cmd.args(["-v", "error", "-nostdin", "-y", "-copyts", "-start_at_zero", "-i"])
             .arg(&file)
             .args(["-map", "0:a:0", "-vn", "-af"])
-            .arg(format!("aresample=48000:async=1:min_hard_comp=0.00001:first_pts=0,atrim=start_sample={inp}:end_sample={end}"))
+            .arg(format!("aresample=48000:async=1:min_comp=0.00001:min_hard_comp=0.00001:first_pts=0,atrim=start_sample={inp}:end_sample={end}"))
             .args(["-c:a", "pcm_f32le", "-f", "f32le"])
             .arg(&raw);
         crate::color::process::wait_command(
