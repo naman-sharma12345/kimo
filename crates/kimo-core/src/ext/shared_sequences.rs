@@ -253,6 +253,7 @@ fn edit(s: &mut Session, a: &Value) -> Result<Value, String> {
         "delete_clip",
     ];
     let mut local = Session::new();
+    local.canonical_edit_scope = true;
     local.project = Project {
         width: def.width,
         height: def.height,

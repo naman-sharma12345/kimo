@@ -355,6 +355,48 @@ fn collect_roots<'a>(tracks: &'a [Track], m: &mut HashMap<&'a str, RootSnapshot<
         }
     }
 }
+/// An isolated source editor must preserve canonical linked references as
+/// empty placeholders rather than try to mount them without the owning bin.
+/// The outer command still validates the complete source DAG, media/driver
+/// references, control definitions, pins and materialized destination locks.
+/// This check runs only for the crate-private scoped editor, never live edits.
+pub(crate) fn validate_authored_edit_scope(tracks: &[Track]) -> Result<(), String> {
+    fn visit(tracks: &[Track], depth: usize, budget: &mut usize) -> Result<(), String> {
+        if depth > DEPTH {
+            return Err("sequence nesting exceeds depth limit".into());
+        }
+        charge(tracks.len(), budget)?;
+        for track in tracks {
+            charge(track.clips.len(), budget)?;
+            for clip in &track.clips {
+                if let Source::Precomp {
+                    sequence_id,
+                    tracks,
+                    overrides,
+                } = &clip.source
+                {
+                    if !overrides.is_empty() {
+                        return Err(
+                            "canonical authored children cannot carry instance overrides".into(),
+                        );
+                    }
+                    if sequence_id.is_some() {
+                        if !tracks.is_empty() {
+                            return Err(
+                                "canonical sequence reference must not own projected tracks".into(),
+                            );
+                        }
+                    } else {
+                        visit(tracks, depth + 1, budget)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    let mut budget = MAX_NODES;
+    visit(tracks, 0, &mut budget)
+}
 /// Reconcile within the ordinary command's rollback/lock/undo transaction.
 /// A moved/truncated instance keeps its outer clip geometry. A copied or
 /// split instance gets its own namespace even when its source didn't change.
