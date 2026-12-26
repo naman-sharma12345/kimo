@@ -3,6 +3,7 @@
 //! renderer or timeline. Generic editing fails closed if it would invalidate
 //! a link; one plan validates all changed members before publishing.
 mod clock;
+mod range_extract;
 mod structure;
 use crate::commands::Session;
 use crate::ext::kit::*;
@@ -607,5 +608,6 @@ pub fn commands() -> Vec<Command> {
     Command{name:"edit_linked_av",description:"Atomically move, trim, slip, roll or ripple complete persistent audio/video link groups by exact project frames. Source handles and track locks are checked for every member; unsupported overlapping or unlinked ripple scope is refused.",mutates:true,schema:obj(vec![("group_id",s("target or left linked group")),("kind",json!({"type":"string","enum":["move","trim_head","trim_tail","slip","roll","ripple_tail"]})),("delta_frames",json!({"type":"integer"})),("right_group_id",s("required right group for roll")),("dry_run",json!({"type":"boolean"})),("expect_revision",s("optimistic revision from a preview"))],&["group_id","kind","delta_frames"]),run:edit},
 ];
     commands.extend(structure::commands());
+    commands.extend(range_extract::commands());
     commands
 }

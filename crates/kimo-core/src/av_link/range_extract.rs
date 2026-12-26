@@ -1,0 +1,757 @@
+//! Whole-material, exact-frame mixed-track range extraction. Reuse the
+//! persistent A/V member clock; no parallel time model or implicit sync scope.
+use super::*;
+use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
+
+const MAX_TRACKS: usize = 64;
+const MAX_CHANGES: usize = 8192;
+const MAX_LAYERS: usize = 32768;
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum MarkerMode {
+    Preserve,
+    Ripple,
+}
+#[derive(Clone, Debug, Serialize)]
+struct Request {
+    start_frame: i64,
+    end_frame: i64,
+    track_ids: BTreeSet<String>,
+    marker_mode: MarkerMode,
+}
+fn request(p: &Project, a: &Value) -> Result<Request, String> {
+    let start_frame = a["start_frame"]
+        .as_i64()
+        .filter(|x| *x >= 0)
+        .ok_or("start_frame must be a nonnegative integer")?;
+    let end_frame = a["end_frame"]
+        .as_i64()
+        .filter(|x| *x > start_frame)
+        .ok_or("end_frame must exceed start_frame (end exclusive)")?;
+    let tracks = a["track_ids"]
+        .as_array()
+        .filter(|v| !v.is_empty() && v.len() <= MAX_TRACKS)
+        .ok_or("explicitly select 1..64 sync-scope track IDs")?;
+    let mut track_ids = BTreeSet::new();
+    for item in tracks {
+        let id = item
+            .as_str()
+            .filter(|x| !x.is_empty())
+            .ok_or("track_ids must be nonempty strings")?;
+        if !p.tracks.iter().any(|t| t.id == id) {
+            return Err(format!("no track '{id}'"));
+        }
+        if !track_ids.insert(id.to_owned()) {
+            return Err(format!("duplicate selected track '{id}'"));
+        }
+    }
+    let marker_mode = match a["marker_mode"].as_str() {
+        Some("preserve") => MarkerMode::Preserve,
+        Some("ripple") => MarkerMode::Ripple,
+        _ => return Err("explicitly choose marker_mode preserve or ripple".into()),
+    };
+    Ok(Request {
+        start_frame,
+        end_frame,
+        track_ids,
+        marker_mode,
+    })
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Class {
+    Before,
+    Remove,
+    Shift,
+}
+fn class(a: i64, b: i64, l: i64, r: i64) -> Result<Class, String> {
+    if b <= a {
+        return Err("nonpositive material interval".into());
+    }
+    if b <= l {
+        Ok(Class::Before)
+    } else if a >= r {
+        Ok(Class::Shift)
+    } else if a >= l && b <= r {
+        Ok(Class::Remove)
+    } else {
+        Err(
+            "range boundary crosses material; split or trim it before whole-range extraction"
+                .into(),
+        )
+    }
+}
+#[derive(Clone)]
+struct Move {
+    start: f64,
+    duration: Option<f64>,
+    source_in: Option<f64>,
+}
+#[derive(Default)]
+struct Changes {
+    moved: BTreeMap<String, Move>,
+    removed: BTreeSet<String>,
+    rows: Vec<Value>,
+    removed_groups: Vec<String>,
+    moved_groups: Vec<String>,
+    markers: Vec<Value>,
+}
+impl Changes {
+    fn push(&mut self, id: &str, movement: Option<Move>, row: Value) -> Result<(), String> {
+        if self.rows.len() >= MAX_CHANGES {
+            return Err("range extract exceeds bounded affected clip count".into());
+        }
+        if self.removed.contains(id) || self.moved.contains_key(id) {
+            return Err("duplicate affected clip identity".into());
+        }
+        self.rows.push(row);
+        if let Some(m) = movement {
+            self.moved.insert(id.to_owned(), m);
+        } else {
+            self.removed.insert(id.to_owned());
+        }
+        Ok(())
+    }
+    fn affected(&self, id: &str) -> bool {
+        self.removed.contains(id) || self.moved.contains_key(id)
+    }
+    fn changed(&self) -> bool {
+        !self.rows.is_empty() || !self.markers.is_empty()
+    }
+    fn report(&self) -> Value {
+        json!({"clips":self.rows,"removed_group_ids":self.removed_groups,"moved_group_ids":self.moved_groups,"markers":self.markers,"removed_clips":self.removed.len(),"moved_clips":self.moved.len(),"marker_changes":self.markers.len()})
+    }
+}
+fn picture_or_audio(p: &Project, c: &Clip) -> Result<bool, String> {
+    let explicit = c.props.get("audio_only");
+    if explicit.is_some_and(|v| !v.keys.is_empty() || !v.expr.is_empty()) {
+        return Err(format!(
+            "clip '{}' has an animated audio-only role; conform explicitly",
+            c.id
+        ));
+    }
+    let audio_only = explicit.is_some_and(|v| v.base >= 0.5);
+    if let Source::Media { asset } = &c.source {
+        let a = p
+            .assets
+            .get(asset)
+            .ok_or_else(|| format!("missing media '{asset}'"))?;
+        if audio_only {
+            Ok(false)
+        } else if a.width > 0 && a.height > 0 {
+            Ok(true)
+        } else if a.width == 0 && a.height == 0 && a.fps == 0. {
+            Ok(false)
+        } else {
+            Err(format!("clip '{}' has ambiguous media stream geometry; declare its audio-only role explicitly",c.id))
+        }
+    } else if audio_only {
+        Err(format!(
+            "clip '{}' has an unsupported non-media audio-only role",
+            c.id
+        ))
+    } else {
+        Ok(true)
+    }
+}
+fn may_sound(p: &Project, c: &Clip) -> bool {
+    if c.audio.mute || (c.time_remap.is_none() && matches!(c.time_mode, TimeMode::Freeze { .. })) {
+        return false;
+    }
+    match &c.source {
+        Source::Media { asset } => p
+            .assets
+            .get(asset)
+            .is_none_or(|a| !crate::render::is_still_path(&a.path) && !a.path.ends_with(".kimopx")),
+        Source::Precomp { .. } => true,
+        _ => false,
+    }
+}
+fn known_source(c: &Clip) -> Result<bool, String> {
+    fn walk(c: &Clip, depth: usize, budget: &mut usize) -> Result<bool, String> {
+        if depth > 32 || *budget == 0 {
+            return Err("range extract source nesting exceeds bound".into());
+        }
+        *budget -= 1;
+        crate::guard::check();
+        match &c.source {
+            Source::Media { .. }
+            | Source::Solid { .. }
+            | Source::Gradient { .. }
+            | Source::Text { .. }
+            | Source::Shape { .. } => Ok(true),
+            Source::Adjustment if depth > 0 => Ok(true), // local backdrop travels with its complete group
+            Source::Precomp { tracks, .. } => {
+                for inner in tracks.iter().flat_map(|t| &t.clips) {
+                    if !walk(inner, depth + 1, budget)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+    let mut budget = MAX_LAYERS;
+    walk(c, 0, &mut budget)
+}
+fn project_last_frame(p: &Project, k: Clock) -> Result<i64, String> {
+    let dur = p.duration();
+    let raw = dur * k.hz as f64 / k.frame as f64;
+    if !raw.is_finite() || raw < 0. || raw >= i64::MAX as f64 {
+        return Err("timeline duration outside exact frame address range".into());
+    }
+    // Only remove arithmetic roundoff at an integer frame, not subframes.
+    let n = if (raw - raw.round()).abs()
+        <= (16. * f64::EPSILON * raw.abs().max(1.)).clamp(1e-10, 1e-5)
+    {
+        raw.round()
+    } else {
+        raw.ceil()
+    };
+    Ok(n as i64)
+}
+fn member_row(m: &Member, next: Option<&Member>, k: Clock, gid: &str) -> Value {
+    json!({"clip_id":m.clip_id,"track_id":m.track_id,"group_id":gid,"action":if next.is_some(){"shift"}else{"remove"},"picture":m.picture,"old_start_tick":m.start,"old_end_tick":m.end,"source_in_tick":m.source_in,"new_start_tick":next.map(|x|x.start),"new_end_tick":next.map(|x|x.end),"old_start_sample":(!m.picture).then(||k.nearest_sample(m.start)),"new_start_sample":next.filter(|_| !m.picture).map(|x|k.nearest_sample(x.start))})
+}
+fn groups(
+    p: &Project,
+    r: &Request,
+    k: Clock,
+    lo: i64,
+    hi: i64,
+    candidate: &mut Project,
+    changes: &mut Changes,
+) -> Result<(), String> {
+    let by = index(p)?;
+    for (id, g) in &p.editorial.av_links {
+        crate::guard::check();
+        let selected: Vec<_> = g
+            .members
+            .iter()
+            .filter(|m| r.track_ids.contains(&m.track_id))
+            .collect();
+        if selected.is_empty() {
+            continue;
+        }
+        let mut touched = false;
+        for m in &selected {
+            let c = class(m.start, m.end, lo, hi)
+                .map_err(|e| format!("linked group '{id}', member '{}': {e}", m.clip_id))?;
+            touched |= c != Class::Before;
+        }
+        if !touched {
+            continue;
+        }
+        if selected.len() != g.members.len() {
+            return Err(format!("linked group '{id}' crosses the explicit sync track scope; select every member track"));
+        }
+        if g.clock(p)? != k {
+            return Err("linked group clock mismatch".into());
+        }
+        let action = class(g.picture().start, g.picture().end, lo, hi)?;
+        if action == Class::Before
+            || g.members
+                .iter()
+                .any(|m| class(m.start, m.end, lo, hi) != Ok(action))
+        {
+            return Err(format!("linked group '{id}' has interleaved sound handles across the range; split or align the whole group first"));
+        }
+        match action {
+            Class::Remove => {
+                for m in &g.members {
+                    lock_and_check(p, &by, m, k)?;
+                    changes.push(&m.clip_id, None, member_row(m, None, k, id))?;
+                }
+                candidate.editorial.av_links.remove(id);
+                changes.removed_groups.push(id.clone());
+            }
+            Class::Shift => {
+                let mut moved = g.clone();
+                for (old, m) in g.members.iter().zip(&mut moved.members) {
+                    m.change("move", lo - hi, k)?;
+                    lock_and_check(p, &by, m, k)?;
+                    let (start, duration, source_in) = m.projected(k)?;
+                    changes.push(
+                        &old.clip_id,
+                        Some(Move {
+                            start,
+                            duration: Some(duration),
+                            source_in: Some(source_in),
+                        }),
+                        member_row(old, Some(m), k, id),
+                    )?;
+                }
+                candidate.editorial.av_links.insert(id.clone(), moved);
+                changes.moved_groups.push(id.clone());
+            }
+            Class::Before => unreachable!(),
+        }
+    }
+    Ok(())
+}
+fn ordinary(
+    p: &Project,
+    r: &Request,
+    k: Clock,
+    lo: i64,
+    hi: i64,
+    changes: &mut Changes,
+) -> Result<(), String> {
+    let linked = ids_value(&p.editorial.av_links);
+    for t in p.tracks.iter().filter(|t| r.track_ids.contains(&t.id)) {
+        for c in &t.clips {
+            crate::guard::check();
+            if linked.contains(c.id.as_str()) {
+                continue;
+            }
+            // Far earlier untouched off-grid material is not in the edit.
+            // A clip at the boundary is admitted with the same exact ULP
+            // allowance as the persistent linked clock.
+            let end = c.start + c.duration;
+            if c.audio.lead != 0. || c.audio.tail != 0. {
+                // The picture can end before the range while its L-cut
+                // sound still crosses it. Inspect the effective audio view
+                // before the early unaffected-picture shortcut.
+                let (audio, _) = crate::audio::audio_view(c);
+                if end <= k.seconds(lo) && audio.start + audio.duration <= k.seconds(lo) {
+                    continue;
+                }
+                return Err(format!("unlinked clip '{}' has split audio edges touching the extract scope; link/align or print its sound first",c.id));
+            }
+            if end < k.seconds(lo) - 1e-8 {
+                continue;
+            }
+            let picture = picture_or_audio(p, c)?;
+            let step = if picture { k.frame } else { k.sample };
+            let a = k
+                .admit(c.start, step)
+                .map_err(|e| format!("ordinary clip '{}' start: {e}", c.id))?;
+            let b = k
+                .admit(end, step)
+                .map_err(|e| format!("ordinary clip '{}' end: {e}", c.id))?;
+            let op = class(a, b, lo, hi).map_err(|e| format!("ordinary clip '{}': {e}", c.id))?;
+            if op == Class::Before {
+                continue;
+            }
+            if !known_source(c)? {
+                return Err(format!("clip '{}' has unsupported source/backdrop semantics for whole-range extract; print a local plate first",c.id));
+            }
+            if op == Class::Shift && (!picture || may_sound(p, c)) && (hi - lo) % k.sample != 0 {
+                return Err(format!("unlinked sound on '{}' requires an integral 48 kHz sample displacement; link sound or choose a sample-aligned frame range",c.id));
+            }
+            // Verify source origin for an ordinary audio-only clip is on the
+            // native sample lattice; picture content is unchanged and its
+            // own source-in may be a legitimate fractional picture trim.
+            if !picture {
+                k.admit(c.in_point, k.sample)
+                    .map_err(|e| format!("unlinked audio '{}' source in: {e}", c.id))?;
+            }
+            let new = if op == Class::Shift {
+                Some(Clock::add(a, lo - hi)?)
+            } else {
+                None
+            };
+            let next_end = if op == Class::Shift {
+                Some(Clock::add(b, lo - hi)?)
+            } else {
+                None
+            };
+            changes.push(&c.id,new.map(|tick|Move{start:k.seconds(tick),duration:None,source_in:None}),
+                json!({"clip_id":c.id,"track_id":t.id,"group_id":Value::Null,"action":if op==Class::Shift{"shift"}else{"remove"},"picture":picture,"old_start_tick":a,"old_end_tick":b,"new_start_tick":new,"new_end_tick":next_end,"old_start_sample":(!picture).then(||k.nearest_sample(a)),"new_start_sample":new.filter(|_|!picture).map(|x|k.nearest_sample(x))}))?;
+        }
+    }
+    Ok(())
+}
+
+fn live_layers<'a>(
+    tracks: &'a [crate::model::Track],
+    root: Option<&'a str>,
+    all: &mut BTreeMap<&'a str, (&'a Clip, &'a str)>,
+    depth: usize,
+) -> Result<(), String> {
+    if depth > 32 {
+        return Err("range extract live nesting exceeds depth limit".into());
+    }
+    for c in tracks.iter().flat_map(|t| &t.clips) {
+        let owner = root.unwrap_or(c.id.as_str());
+        if all.len() >= MAX_LAYERS {
+            return Err("range extract exceeds bounded live layer count".into());
+        }
+        if all.insert(&c.id, (c, owner)).is_some() {
+            return Err("range extract requires unambiguous live clip identity; detach ambiguous embedded instances first".into());
+        }
+        if let Source::Precomp { tracks, .. } = &c.source {
+            live_layers(tracks, Some(owner), all, depth + 1)?;
+        }
+    }
+    Ok(())
+}
+fn bindings(
+    p: &Project,
+    changes: &Changes,
+    candidate: &mut Project,
+) -> Result<Vec<String>, String> {
+    if changes.rows.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut all = BTreeMap::new();
+    live_layers(&p.tracks, None, &mut all, 0)?;
+    let affected = all
+        .iter()
+        .filter(|(_, (_, owner))| changes.affected(owner))
+        .map(|(id, (_, owner))| (*id, *owner))
+        .collect::<BTreeMap<_, _>>();
+    let removed = affected
+        .iter()
+        .filter(|(_, owner)| changes.removed.contains(**owner))
+        .map(|(id, _)| (*id).to_owned())
+        .collect::<Vec<_>>();
+    let removed_set = removed.iter().map(String::as_str).collect::<BTreeSet<_>>();
+    let assets = affected
+        .keys()
+        .filter_map(|id| match &all[*id].0.source {
+            Source::Media { asset } => Some(asset.as_str()),
+            _ => None,
+        })
+        .collect::<BTreeSet<_>>();
+    if !p.expr_scripts.is_empty() {
+        return Err(
+            "range extract cannot infer opaque project expression bindings; bake them first".into(),
+        );
+    }
+    if !p.camera.is_empty() || p.comp3d.is_some() || !p.lights.is_empty() {
+        return Err("range extract cannot implicitly retime global 3D camera/light clocks; print a local plate first".into());
+    }
+    for (id, (clip, _)) in &all {
+        crate::guard::check();
+        let who = affected.get(id);
+        let mut refs = crate::model::clip_refs(clip)
+            .into_iter()
+            .map(|(_, id)| id)
+            .collect::<Vec<_>>();
+        refs.extend(clip.parent.iter().cloned());
+        // Also refuse exact live-clip identities in less common effect/mask
+        // and grade-node string slots, even if not a registered driver kind.
+        for e in &clip.effects {
+            refs.extend(
+                e.strings
+                    .values()
+                    .filter(|x| all.contains_key(x.as_str()))
+                    .cloned(),
+            );
+        }
+        if let Some(mask) = &clip.mask {
+            for l in &mask.layers {
+                refs.extend(
+                    l.strings
+                        .values()
+                        .filter(|x| all.contains_key(x.as_str()))
+                        .cloned(),
+                );
+            }
+        }
+        if let Some(g) = &clip.grade_graph {
+            for n in g.nodes.values() {
+                if let Some(e) = &n.effect {
+                    refs.extend(
+                        e.strings
+                            .values()
+                            .filter(|x| all.contains_key(x.as_str()))
+                            .cloned(),
+                    );
+                }
+                if let Some(m) = &n.mask {
+                    refs.extend(
+                        m.strings
+                            .values()
+                            .filter(|x| all.contains_key(x.as_str()))
+                            .cloned(),
+                    );
+                }
+            }
+        }
+        for target in refs {
+            let other = affected.get(target.as_str());
+            if (who.is_some() || other.is_some()) && who != other {
+                return Err(format!("range extract crosses live clip binding '{id}' -> '{target}'; bake or remove the binding first"));
+            }
+        }
+    }
+    if p.editorial.multicams.values().any(|g| {
+        g.generated_ids
+            .values()
+            .any(|id| affected.contains_key(id.as_str()))
+    }) {
+        return Err(
+            "range extract touches managed multicam generated sound/picture; flatten first".into(),
+        );
+    }
+    if p.links.iter().any(|l| {
+        affected.contains_key(l.clip_id.as_str())
+            || affected.contains_key(l.driver_clip_id.as_str())
+    }) {
+        return Err("range extract crosses live property links".into());
+    }
+    if p.occluders
+        .iter()
+        .any(|(id, o)| affected.contains_key(id.as_str()) || affected.contains_key(o.src.as_str()))
+    {
+        return Err("range extract crosses live occlusion bindings".into());
+    }
+    for g in p.grade_scopes.graphs.values() {
+        for n in g.nodes.values() {
+            let bound = n.effect.as_ref().is_some_and(|e| {
+                e.strings
+                    .values()
+                    .any(|v| affected.contains_key(v.as_str()))
+            }) || n.mask.as_ref().is_some_and(|m| {
+                m.strings
+                    .values()
+                    .any(|v| affected.contains_key(v.as_str()))
+            });
+            if bound {
+                return Err("range extract crosses shared grade source bindings".into());
+            }
+        }
+    }
+    if p.editorial.group_origins.values().any(|o| {
+        o.before
+            .values()
+            .any(|id| removed_set.contains(id.as_str()))
+    }) {
+        return Err("range extract removes a saved ungroup-order anchor; ungroup first".into());
+    }
+    if p.editorial
+        .cue_words
+        .keys()
+        .any(|id| affected.contains_key(id.as_str()))
+        || p.editorial.captions.values().any(|g| {
+            g.transcript_id.is_some() && g.clips.iter().any(|id| affected.contains_key(id.as_str()))
+        })
+        || p.editorial
+            .transcripts
+            .values()
+            .flat_map(|t| &t.takes)
+            .any(|t| {
+                t.source
+                    .clip_id
+                    .as_deref()
+                    .is_some_and(|id| affected.contains_key(id))
+                    || t.source
+                        .asset_id
+                        .as_deref()
+                        .is_some_and(|id| assets.contains(id))
+            })
+    {
+        return Err("range extract crosses a transcript-derived timeline/caption clock; conform that transcript explicitly".into());
+    }
+    // Manual caption membership and pure grade ownership can safely travel
+    // with a complete clip. Remove only records owned by deleted clips.
+    if !removed.is_empty() {
+        candidate.grade_scopes.remove_clips(&removed);
+        for g in candidate.editorial.captions.values_mut() {
+            g.clips.retain(|id| !removed_set.contains(id.as_str()));
+        }
+    }
+    Ok(removed)
+}
+fn markers(
+    p: &Project,
+    r: &Request,
+    k: Clock,
+    lo: i64,
+    hi: i64,
+    candidate: &mut Project,
+    changes: &mut Changes,
+) -> Result<(), String> {
+    if r.marker_mode == MarkerMode::Preserve {
+        return Ok(());
+    }
+    let mut result = vec![];
+    for mut m in p.markers.clone() {
+        crate::guard::check();
+        if m.time + m.duration < k.seconds(lo) - 1e-8 {
+            result.push(m);
+            continue;
+        }
+        let a = k
+            .admit(m.time, k.frame)
+            .map_err(|e| format!("marker '{}': {e}", m.id))?;
+        let b = k
+            .admit(m.time + m.duration, k.frame)
+            .map_err(|e| format!("marker '{}' end: {e}", m.id))?;
+        let op = if a == b {
+            if a < lo {
+                Class::Before
+            } else if a >= hi {
+                Class::Shift
+            } else {
+                Class::Remove
+            }
+        } else {
+            class(a, b, lo, hi).map_err(|e| format!("marker '{}': {e}", m.id))?
+        };
+        if op == Class::Before {
+            result.push(m);
+            continue;
+        }
+        if changes.markers.len() >= MAX_CHANGES {
+            return Err("range extract exceeds bounded marker changes".into());
+        }
+        let next = if op == Class::Shift {
+            Some(Clock::add(a, lo - hi)?)
+        } else {
+            None
+        };
+        changes.markers.push(json!({"marker_id":m.id,"action":if next.is_some(){"shift"}else{"remove"},"old_start_tick":a,"old_end_tick":b,"new_start_tick":next}));
+        if let Some(x) = next {
+            m.time = k.seconds(x);
+            m.duration = k.seconds(b - a);
+            result.push(m);
+        }
+    }
+    candidate.markers = result;
+    Ok(())
+}
+fn build(p: &Project, r: &Request, k: Clock) -> Result<(Project, Changes), String> {
+    validate(p)?;
+    crate::sequence::validate_snapshot(p)?;
+    if r.end_frame > project_last_frame(p, k)? {
+        return Err("range end exceeds displayed timeline frame count".into());
+    }
+    let lo = Clock::checked(k.delta(r.start_frame)?)?;
+    let hi = Clock::checked(k.delta(r.end_frame)?)?;
+    for t in p.tracks.iter().filter(|t| r.track_ids.contains(&t.id)) {
+        if t.locked {
+            return Err(format!("selected sync track '{}' is locked", t.id));
+        }
+        if t.clips
+            .iter()
+            .any(|c| c.transition_in.is_some() && c.start + c.duration > k.seconds(lo) - 1e-8)
+        {
+            return Err(format!("range extract encounters transition on '{}' at/after the cut; remove or print it first",t.id));
+        }
+        if t.clips
+            .iter()
+            .any(|c| c.start + c.duration > k.seconds(lo) - 1e-8)
+            && p.editorial.multicams.values().any(|m| m.track_id == t.id)
+        {
+            return Err(format!(
+                "selected track '{}' contains managed multicam timing; flatten first",
+                t.id
+            ));
+        }
+    }
+    let mut candidate = p.clone();
+    let mut changes = Changes::default();
+    groups(p, r, k, lo, hi, &mut candidate, &mut changes)?;
+    ordinary(p, r, k, lo, hi, &mut changes)?;
+    let removed_layers = bindings(p, &changes, &mut candidate)?;
+    markers(p, r, k, lo, hi, &mut candidate, &mut changes)?;
+    for t in &mut candidate.tracks {
+        t.clips.retain(|c| !changes.removed.contains(&c.id));
+        for c in &mut t.clips {
+            if let Some(m) = changes.moved.get(&c.id) {
+                let q = tcm(c);
+                q.start = m.start;
+                if let Some(d) = m.duration {
+                    q.duration = d;
+                }
+                if let Some(ip) = m.source_in {
+                    q.in_point = ip;
+                }
+            }
+        }
+    }
+    // Recompute and check real project scopes without global tracker cleanup
+    // or modifying the original. The enclosing command handles one undo.
+    if !removed_layers.is_empty() {
+        candidate.prune_group_origins();
+    }
+    crate::sequence::reconcile(p, &mut candidate, "range_extract_plan")?;
+    crate::sequence::revisions::check_discarded_bindings(p, &candidate)?;
+    let removed_set = removed_layers
+        .iter()
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>();
+    if let Some(bad) = candidate
+        .dangling_refs()
+        .iter()
+        .find(|r| removed_set.contains(r.removed_id.as_str()))
+    {
+        return Err(format!(
+            "range extract would discard an external clip binding to '{}'",
+            bad.removed_id
+        ));
+    }
+    crate::guard::check_project(&candidate, crate::guard::limits())?;
+    Ok((candidate, changes))
+}
+fn tcm(c: &mut std::sync::Arc<Clip>) -> &mut Clip {
+    std::sync::Arc::make_mut(c)
+}
+
+fn hash(p: &Project, r: &Request) -> Result<String, String> {
+    crate::sequence::plan_state::digest(p, r, b"kimo-linked-range-extract-v1")
+}
+fn response(
+    r: &Request,
+    k: Clock,
+    h: &str,
+    changes: Option<&Changes>,
+    blocker: Option<&str>,
+) -> Value {
+    json!({"admissible":blocker.is_none(),"plan_sha256":h,"start_frame":r.start_frame,"end_frame":r.end_frame,"removed_frames":r.end_frame-r.start_frame,"rate_num":k.num,"rate_den":k.den,"ticks_per_second":k.hz,"track_ids":r.track_ids,"marker_mode":r.marker_mode,"automation_policy":"track/master automation remains anchored on the timeline; clip-local controls travel with clips","changes":changes.map(Changes::report),"blocker":blocker})
+}
+fn plan(s: &mut Session, a: &Value) -> Result<Value, String> {
+    let r = request(&s.project, a)?;
+    let k = Clock::from_fps(s.project.fps)?;
+    let h = hash(&s.project, &r)?;
+    match build(&s.project, &r, k) {
+        Ok((_, changes)) => Ok(response(&r, k, &h, Some(&changes), None)),
+        Err(e) => Ok(response(&r, k, &h, None, Some(&e))),
+    }
+}
+fn apply(s: &mut Session, a: &Value) -> Result<Value, String> {
+    let r = request(&s.project, a)?;
+    let k = Clock::from_fps(s.project.fps)?;
+    let h = hash(&s.project, &r)?;
+    if str_arg(a, "expected_plan_sha256")? != h {
+        return Err("stale linked range extract plan; inspect a new plan first".into());
+    }
+    let (candidate, changes) = build(&s.project, &r, k)?;
+    let changed = changes.changed();
+    if changed {
+        s.project = candidate;
+    }
+    let mut out = response(&r, k, &h, Some(&changes), None);
+    out["applied"] = json!(changed);
+    out["no_history"] = json!(!changed);
+    Ok(out)
+}
+pub(super) fn commands() -> Vec<Command> {
+    let fields = || {
+        vec![
+            ("start_frame", json!({"type":"integer","minimum":0})),
+            (
+                "end_frame",
+                json!({"type":"integer","minimum":1,"description":"exclusive ending frame"}),
+            ),
+            (
+                "track_ids",
+                json!({"type":"array","minItems":1,"maxItems":64,"items":{"type":"string"},"description":"explicit complete sync track scope"}),
+            ),
+            (
+                "marker_mode",
+                json!({"type":"string","enum":["preserve","ripple"],"description":"explicit global timeline marker policy"}),
+            ),
+        ]
+    };
+    let mut commit = fields();
+    commit.push(("expected_plan_sha256", s("exact reviewed plan digest")));
+    vec![
+        Command{name:"plan_linked_range_extract",description:"Plan an exact-frame mixed-track extraction of whole A/V link groups and ordinary clips. Explicit sync tracks and marker policy; refuses partial clips, incomplete linked scopes or untreatable clocks.",mutates:false,schema:obj(fields(),&["start_frame","end_frame","track_ids","marker_mode"]),run:plan},
+        Command{name:"apply_linked_range_extract",description:"Apply a reviewed mixed linked/unlinked range extract atomically, closing gaps on explicitly selected sync tracks. Retains exact source windows, downstream IDs and stable linked sample clocks; requires plan digest.",mutates:true,schema:obj(commit,&["start_frame","end_frame","track_ids","marker_mode","expected_plan_sha256"]),run:apply},
+    ]
+}

@@ -508,3 +508,57 @@ undo/redo. Negative tests cover same property edits, a new same-track picture
 overlap and a new audible overlap between actual separately edited PCM cuts,
 concurrent collection order changes, actual media replacement versus trim,
 and changed linked-source topology.
+
+### Exact mixed linked/unlinked whole-range extraction
+
+`plan_linked_range_extract` / `apply_linked_range_extract` close one explicit
+half-open picture frame range on a named sync-track set. This fills the gap
+between the existing generic ripple splice (which cannot alter persisted A/V
+links) and linked-only ripple trim (which rejects ordinary material). The
+planner uses the authoritative integer frame/48 kHz lattice already used by
+persistent A/V links. All selected tracks must be unlocked. Every affected
+linked group's complete set of picture/sound members must belong to the scope
+and must share one whole-material operation; delete complete contained groups
+and shift complete downstream groups together, preserving source ticks and
+stable surviving IDs. Independent sound edges crossing the range, incomplete
+track scopes, and partially intersected clips refuse the edit rather than
+truncate handles; razor/align the desired boundary first with existing tools.
+
+Ordinary affected picture clips require exact frame-interval geometry; ordinary
+sound-only clips require an exact 48 kHz interval/source-in. Ordinary media or
+nested clips which may carry audio can shift only by an integral native sample
+count. A fractional-frame-to-sample displacement therefore requires a linked
+clock or a different range; no cumulative rounding of an unlinked sound start
+is guessed. Earlier unlinked L-cut tails are evaluated before treating their
+picture as unaffected. Whole media, generator/text/shape and supported nested
+sources retain source windows and clip-local effects/keys. Transitions,
+ambiguous scoped IDs, managed multicam/transcript clocks, opaque/live
+cross-layer bindings and global camera/light clocks fail closed where their
+semantics would be affected. Manual (not transcript-derived) caption groups
+retain the identity of every surviving cue and remove only explicitly extracted
+cues. Clip-local properties travel; track/master automation remains anchored to
+the existing timeline and is explicitly disclosed in the plan.
+
+`marker_mode` is mandatory: `preserve` leaves all global markers fixed, while
+`ripple` removes point/whole-range markers contained in the extraction and
+moves frame-aligned downstream markers by the exact delta. A marker range
+straddling a cut is refused rather than silently shortened. The explicit track
+scope does not implicitly change a protected unselected track.
+
+The read-only plan lists all affected clip/group/marker IDs and old/new exact
+clock positions, blockers or a deterministic full-state SHA-256; application
+requires that exact reviewed digest, validates the complete candidate project
+and creates exactly one undo entry. No persisted model change. Empty plans are
+true no-ops; failed/stale plans never mutate the live project. Bounded scope:
+64 tracks, 8,192 changes, 32,768 live layers, exact integer/NTSC rates and the
+existing 256 MiB streamed plan-state budget.
+
+Native `av_links` regressions add a real FFV1 source with ordinal frames and
+independently parsed signed 16-bit stereo PCM at 30000/1001 fps. They cover
+mixed linked dialogue, ordinary B-roll, independent sound, manual captions,
+explicit markers, an excluded locked track, independently placed picture
+reference, every sample before/after/inverse/reload, explicit lock/cross-scope,
+partial-range and live-binding rejection, stale state, fractional unlinked sound
+refusal, and an earlier L-cut whose picture ends before the extraction but
+whose sound does not. This profile does not claim arbitrary partial clip
+extraction, transcript or multicam ripple, or cross-rate nested rendering.

@@ -711,3 +711,442 @@ fn split_preserves_actual_gain_pan_and_active_fade_envelopes() {
         );
     }
 }
+
+#[test]
+fn whole_mixed_range_extract_is_one_exact_ntsc_picture_pcm_and_caption_transaction() {
+    let base = std::env::temp_dir().join(format!(
+        "kimo-mixed-extract-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let video = base.with_extension("mkv");
+    let raw = base.with_extension("rgb");
+    let audio = base.with_extension("wav");
+    let saved = base.with_extension("kimo");
+    let _files = Files(vec![
+        video.clone(),
+        raw.clone(),
+        audio.clone(),
+        saved.clone(),
+        PathBuf::from(format!("{}.history", saved.display())),
+    ]);
+    let mut pixels = vec![];
+    for i in 0..150u8 {
+        for _ in 0..64 * 64 {
+            pixels.extend([i, ((i as u16 * 3) % 251) as u8, 255 - i]);
+        }
+    }
+    std::fs::write(&raw, pixels).unwrap();
+    let ff = std::process::Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-nostdin",
+            "-y",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "-s",
+            "64x64",
+            "-r",
+            "30000/1001",
+            "-i",
+        ])
+        .arg(&raw)
+        .args([
+            "-c:v",
+            "ffv1",
+            "-pix_fmt",
+            "bgr0",
+            "-threads:v",
+            "1",
+            "-filter_threads",
+            "1",
+        ])
+        .arg(&video)
+        .output()
+        .unwrap();
+    assert!(
+        ff.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ff.stderr)
+    );
+    let mut pcm = vec![0f32; 2 * 240000];
+    for (i, (l, r)) in [
+        (5000, (0.125, -0.0625)),
+        (69000, (0.25, -0.125)),
+        (126000, (-0.125, 0.0625)),
+        (190500, (0.0625, 0.125)),
+    ] {
+        pcm[2 * i] = l;
+        pcm[2 * i + 1] = r;
+    }
+    kimo_core::audio::write_wav(audio.to_str().unwrap(), &pcm).unwrap();
+    let n = 30000;
+    let d = 1001;
+    let t = |f: i64| f as f64 * d as f64 / n as f64;
+    let mut s = Session::new();
+    op(
+        &mut s,
+        "project_set",
+        json!({"width":64,"height":64,"fps":30000./1001.,"render_quality":"current","auto_motion_blur":0}),
+    );
+    let v = track(&mut s);
+    let a = track(&mut s);
+    let b = track(&mut s);
+    let captions = track(&mut s);
+    let foley = track(&mut s);
+    let excluded = track(&mut s);
+    let pa = op(&mut s, "import_media", json!({"path":video}))["asset_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let aa = op(&mut s, "import_media", json!({"path":audio}))["asset_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (left, _, _) = pair(&mut s, &v, &a, &pa, &aa, n, d, 0, 30, 0, 1000);
+    let (deleted, dp, da) = pair(&mut s, &v, &a, &pa, &aa, n, d, 30, 60, 30, 60000);
+    let (later, lp, la) = pair(&mut s, &v, &a, &pa, &aa, n, d, 65, 95, 60, 120000);
+    let broll=op(&mut s,"add_clip",json!({"track_id":b,"source_type":"media","asset_id":pa,"start":t(95),"duration":t(25),"in_point":t(100)}))["clip_id"].as_str().unwrap().to_owned();
+    op(&mut s, "set_audio", json!({"clip_id":broll,"mute":true}));
+    let font = kimo_core::text::system_fallback_font().expect("runner requires fallback font");
+    let cues = op(
+        &mut s,
+        "add_caption_cues",
+        json!({"track_id":captions,"font":font,"size":12,"y":18,"cues":[{"start":t(30),"end":t(60),"text":"REMOVE"},{"start":t(90),"end":t(120),"text":"RETAIN"}]}),
+    );
+    let cap_group = cues["caption_id"].as_str().unwrap().to_owned();
+    let cap_deleted = cues["clip_ids"][0].as_str().unwrap().to_owned();
+    let cap_kept = cues["clip_ids"][1].as_str().unwrap().to_owned();
+    let standalone_start = sample(90, n, d) + 13;
+    let fx=op(&mut s,"add_audio_clip",json!({"track_id":foley,"asset_id":aa,"start":standalone_start as f64/48000.,"duration":2400./48000.,"in_point":190000./48000.}))["clip_id"].as_str().unwrap().to_owned();
+    let protected=op(&mut s,"add_clip",json!({"track_id":excluded,"source_type":"solid","start":t(130),"duration":t(5),"color":[0.2,0.4,0.8]}))["clip_id"].as_str().unwrap().to_owned();
+    op(
+        &mut s,
+        "set_track",
+        json!({"track_id":excluded,"locked":true}),
+    );
+    let frozen_protected =
+        serde_json::to_vec(&s.project.tracks.iter().find(|t| t.id == excluded).unwrap()).unwrap();
+    let keep_marker = op(&mut s, "add_marker", json!({"time":t(15),"name":"Before"}))["marker_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let remove_marker = op(&mut s, "add_marker", json!({"time":t(45),"name":"Inside"}))
+        ["marker_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let move_marker = op(&mut s, "add_marker", json!({"time":t(100),"name":"Review"}))["marker_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let crossing = op(
+        &mut s,
+        "add_marker",
+        json!({"time":t(20),"duration":t(20),"name":"Crossing"}),
+    )["marker_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let req = json!({"start_frame":30,"end_frame":60,"track_ids":[v,a,b,captions,foley],"marker_mode":"ripple"});
+    let plan = |s: &mut Session, q: Value| {
+        let before = serde_json::to_vec(&s.project).unwrap();
+        let h = (s.undo.len(), s.redo.len(), s.project.next_id);
+        let p = op(s, "plan_linked_range_extract", q);
+        assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
+        assert_eq!((s.undo.len(), s.redo.len(), s.project.next_id), h);
+        p
+    };
+    let mut preserve = req.clone();
+    preserve["marker_mode"] = json!("preserve");
+    assert_eq!(plan(&mut s, preserve)["admissible"], true);
+    let p = plan(&mut s, req.clone());
+    assert_eq!(p["admissible"], false);
+    assert!(p["blocker"].as_str().unwrap().contains("marker"));
+    op(&mut s, "remove_marker", json!({"marker_id":crossing}));
+    let mut partial = req.clone();
+    partial["track_ids"] = json!([v]);
+    let p = plan(&mut s, partial);
+    assert_eq!(p["admissible"], false);
+    assert!(p["blocker"].as_str().unwrap().contains("scope"));
+    let mut part = req.clone();
+    part["start_frame"] = json!(35);
+    let p = plan(&mut s, part);
+    assert_eq!(p["admissible"], false);
+    assert!(p["blocker"].as_str().unwrap().contains("range boundary"));
+    let p = plan(&mut s, req.clone());
+    assert_eq!(p["admissible"], true, "{p}");
+    op(&mut s, "set_track", json!({"track_id":a,"locked":true}));
+    let locked = plan(&mut s, req.clone());
+    assert_eq!(locked["admissible"], false);
+    assert!(locked["blocker"].as_str().unwrap().contains("locked"));
+    let mut stale = req.clone();
+    stale["expected_plan_sha256"] = p["plan_sha256"].clone();
+    let snap = serde_json::to_vec(&s.project).unwrap();
+    let h = s.undo.len();
+    assert!(dispatch(&mut s, "apply_linked_range_extract", &stale)
+        .unwrap_err()
+        .contains("stale"));
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(), snap);
+    assert_eq!(s.undo.len(), h);
+    op(&mut s, "set_track", json!({"track_id":a,"locked":false}));
+    // A cross-scope transform parent must not silently become desynchronized.
+    op(
+        &mut s,
+        "set_parent",
+        json!({"clip_id":broll,"parent_id":protected,"mode":"keep_local"}),
+    );
+    let blocked = plan(&mut s, req.clone());
+    assert_eq!(blocked["admissible"], false);
+    assert!(blocked["blocker"].as_str().unwrap().contains("binding"));
+    op(&mut s, "undo", json!({}));
+    let frame = |s: &mut Session, f: i64| {
+        render::prepare_range(&s.project, &mut s.cache, t(f), t(f)).unwrap();
+        render::render_frame(&s.project, t(f), &s.cache).unwrap().d
+    };
+    let before_frames = [5, 70, 100, 132].map(|f| frame(&mut s, f));
+    // Independent native signed PCM16 source oracle, explicit original
+    // sample placements; use half-up integer picture-to-sample arithmetic.
+    let bytes = std::fs::read(&audio).unwrap();
+    assert_eq!(&bytes[36..40], b"data");
+    assert_eq!(u16::from_le_bytes(bytes[34..36].try_into().unwrap()), 16);
+    assert_eq!(bytes.len(), 44 + 240000 * 4);
+    let src = bytes[44..]
+        .chunks_exact(2)
+        .map(|x| i16::from_le_bytes([x[0], x[1]]) as f32 / 32768.)
+        .collect::<Vec<_>>();
+    let oracle = |after: bool| {
+        let mut out = vec![0f32; 2 * sample(135, n, d) as usize];
+        let shift = if after { sample(30, n, d) } else { 0 };
+        let mut spans = vec![
+            (0, 1000, sample(30, n, d)),
+            (
+                sample(65, n, d) - shift,
+                120000,
+                sample(95, n, d) - sample(65, n, d),
+            ),
+            (standalone_start - shift, 190000, 2400),
+        ];
+        if !after {
+            spans.push((sample(30, n, d), 60000, sample(60, n, d) - sample(30, n, d)));
+        }
+        for (dst, ip, len) in spans {
+            for i in 0..2 * len as usize {
+                out[2 * dst as usize + i] += src[2 * ip as usize + i];
+            }
+        }
+        out
+    };
+    let exact = |actual: &[f32], want: &[f32], stage: &str| {
+        assert_eq!(actual.len(), want.len(), "{stage}");
+        for (i, (a, b)) in actual.iter().zip(want).enumerate() {
+            assert_eq!(a.to_bits(), b.to_bits(), "{stage} PCM {i}: {a} vs {b}");
+        }
+    };
+    let before = kimo_core::audio::mix_strict(&s.project).unwrap();
+    exact(&before, &oracle(false), "before mixed extract");
+    let before_sound = sound(&mut s, &later);
+    let before_left = sound(&mut s, &left);
+    let before_project = serde_json::to_vec(&s.project).unwrap();
+    let p = plan(&mut s, req.clone());
+    assert_eq!(p["admissible"], true, "{p}");
+    assert_eq!(p["changes"]["removed_group_ids"], json!([deleted]));
+    assert_eq!(p["changes"]["moved_group_ids"], json!([later]));
+    assert_eq!(p["changes"]["removed_clips"], 3);
+    assert_eq!(p["changes"]["moved_clips"], 5);
+    assert_eq!(p["changes"]["marker_changes"], 2);
+    let mut apply = req;
+    apply["expected_plan_sha256"] = p["plan_sha256"].clone();
+    let h = s.undo.len();
+    op(&mut s, "apply_linked_range_extract", apply);
+    assert_eq!(s.undo.len(), h + 1);
+    assert!(!s.project.editorial.av_links.contains_key(&deleted));
+    assert!(
+        s.project.find_clip(&dp).is_none()
+            && s.project.find_clip(&da).is_none()
+            && s.project.find_clip(&cap_deleted).is_none()
+    );
+    assert_eq!(sound(&mut s, &left), before_left);
+    let now = sound(&mut s, &later);
+    let shift = sample(30, n, d);
+    assert_eq!(
+        now,
+        (
+            before_sound.0 - shift,
+            before_sound.1 - shift,
+            before_sound.2
+        )
+    );
+    assert_eq!(
+        s.project.find_clip(&lp).unwrap().start.to_bits(),
+        t(35).to_bits()
+    );
+    assert_eq!(
+        s.project.find_clip(&la).unwrap().in_point.to_bits(),
+        (120000. / 48000f64).to_bits()
+    );
+    assert_eq!(
+        s.project.find_clip(&broll).unwrap().start.to_bits(),
+        t(65).to_bits()
+    );
+    assert_eq!(
+        s.project.find_clip(&fx).unwrap().start.to_bits(),
+        ((standalone_start - shift) as f64 / 48000.).to_bits()
+    );
+    assert_eq!(
+        s.project.editorial.captions[&cap_group].clips,
+        vec![cap_kept.clone()]
+    );
+    assert_eq!(
+        s.project.find_clip(&cap_kept).unwrap().start.to_bits(),
+        t(60).to_bits()
+    );
+    assert_eq!(
+        serde_json::to_vec(&s.project.tracks.iter().find(|t| t.id == excluded).unwrap()).unwrap(),
+        frozen_protected
+    );
+    assert!(s
+        .project
+        .markers
+        .iter()
+        .any(|m| m.id == keep_marker && m.time.to_bits() == t(15).to_bits()));
+    assert!(!s.project.markers.iter().any(|m| m.id == remove_marker));
+    assert!(s
+        .project
+        .markers
+        .iter()
+        .any(|m| m.id == move_marker && m.time.to_bits() == t(70).to_bits()));
+    let actual = kimo_core::audio::mix_strict(&s.project).unwrap();
+    exact(&actual, &oracle(true), "after mixed extract");
+    for (f, want) in [5, 40, 70, 132].into_iter().zip(&before_frames) {
+        assert_eq!(
+            frame(&mut s, f),
+            *want,
+            "preserved complete picture at frame {f}"
+        );
+    }
+    // Explicitly place media source ordinal 65 with no linked/extract code,
+    // proving the moved linked picture is still that original frame.
+    let mut reference = Session::new();
+    op(
+        &mut reference,
+        "project_set",
+        json!({"width":64,"height":64,"fps":30000./1001.,"render_quality":"current","auto_motion_blur":0}),
+    );
+    let tr = track(&mut reference);
+    let id = op(&mut reference, "import_media", json!({"path":video}))["asset_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let clip=op(&mut reference,"add_clip",json!({"track_id":tr,"source_type":"media","asset_id":id,"start":0,"duration":t(1),"in_point":t(65)}))["clip_id"].as_str().unwrap().to_owned();
+    op(
+        &mut reference,
+        "set_audio",
+        json!({"clip_id":clip,"mute":true}),
+    );
+    assert_eq!(frame(&mut reference, 0), frame(&mut s, 40));
+    op(&mut s, "undo", json!({}));
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(), before_project);
+    exact(
+        &kimo_core::audio::mix_strict(&s.project).unwrap(),
+        &oracle(false),
+        "undo",
+    );
+    op(&mut s, "redo", json!({}));
+    exact(
+        &kimo_core::audio::mix_strict(&s.project).unwrap(),
+        &oracle(true),
+        "redo",
+    );
+    op(
+        &mut s,
+        "save_project",
+        json!({"path":saved,"with_history":true}),
+    );
+    let mut reopened = Session::new();
+    op(
+        &mut reopened,
+        "load_project",
+        json!({"path":saved,"with_history":true,"restore":true}),
+    );
+    exact(
+        &kimo_core::audio::mix_strict(&reopened.project).unwrap(),
+        &oracle(true),
+        "reload",
+    );
+    assert_eq!(frame(&mut reopened, 40), before_frames[1]);
+}
+
+#[test]
+fn mixed_range_extract_refuses_fractional_unlinked_sound_displacement() {
+    let mut s = Session::new();
+    op(
+        &mut s,
+        "project_set",
+        json!({"width":64,"height":64,"fps":30000./1001.}),
+    );
+    let a = track(&mut s);
+    mock(&mut s, "A", 0.);
+    op(
+        &mut s,
+        "add_audio_clip",
+        json!({"track_id":a,"asset_id":"A","start":sample(10,30000,1001) as f64/48000.,"duration":1.,"in_point":0}),
+    );
+    let before = serde_json::to_vec(&s.project).unwrap();
+    let h = s.undo.len();
+    let req = json!({"start_frame":0,"end_frame":1,"track_ids":[a],"marker_mode":"preserve"});
+    let p = op(&mut s, "plan_linked_range_extract", req.clone());
+    assert_eq!(p["admissible"], false);
+    assert!(p["blocker"].as_str().unwrap().contains("integral 48 kHz"));
+    let mut q = req;
+    q["expected_plan_sha256"] = p["plan_sha256"].clone();
+    assert!(dispatch(&mut s, "apply_linked_range_extract", &q)
+        .unwrap_err()
+        .contains("integral 48 kHz"));
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
+    assert_eq!(s.undo.len(), h);
+}
+
+#[test]
+fn mixed_range_extract_refuses_earlier_unlinked_l_tail_crossing_cut() {
+    let mut s = Session::new();
+    op(
+        &mut s,
+        "project_set",
+        json!({"width":64,"height":64,"fps":24}),
+    );
+    let a = track(&mut s);
+    mock(&mut s, "A", 0.);
+    let add = |s: &mut Session, start: f64| {
+        op(
+            s,
+            "add_audio_clip",
+            json!({"track_id":a,"asset_id":"A","start":start,"duration":1.,"in_point":1.}),
+        )["clip_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let left = add(&mut s, 0.);
+    let right = add(&mut s, 1.);
+    op(
+        &mut s,
+        "set_split_edit",
+        json!({"clip_id":right,"kind":"l","seconds":0.5}),
+    );
+    op(&mut s, "delete_clip", json!({"clip_id":right}));
+    assert_eq!(s.project.find_clip(&left).unwrap().audio.tail, 0.5);
+    add(&mut s, 2.);
+    let req = json!({"start_frame":26,"end_frame":28,"track_ids":[a],"marker_mode":"preserve"});
+    let before = serde_json::to_vec(&s.project).unwrap();
+    let p = op(&mut s, "plan_linked_range_extract", req);
+    assert_eq!(p["admissible"], false);
+    assert!(p["blocker"].as_str().unwrap().contains("split audio edges"));
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
+}
