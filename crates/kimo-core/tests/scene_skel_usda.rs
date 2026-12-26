@@ -1,0 +1,182 @@
+//! Export actual animated native skin sources; the optional SDK independently
+//! computes skinning transforms and all mesh points, rather than parsing text.
+use kimo_core::{
+    commands::{dispatch, Session},
+    threed::{
+        animate::{self, Animation},
+        node_ingest,
+        scene::{self, Scene},
+    },
+};
+use serde_json::{json, Value};
+use std::{
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
+struct Scratch(PathBuf);
+impl Scratch {
+    fn new() -> Self {
+        static N: AtomicU64 = AtomicU64::new(0);
+        let p = std::env::temp_dir().join(format!(
+            "kimo-usdskel-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&p).unwrap();
+        Self(p)
+    }
+}
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+fn qz(deg: f64) -> [f64; 4] {
+    let a = deg.to_radians() / 2.;
+    [a.cos(), 0., 0., a.sin()]
+}
+fn qx(deg: f64) -> [f64; 4] {
+    let a = deg.to_radians() / 2.;
+    [a.cos(), a.sin(), 0., 0.]
+}
+fn pose(t: [f64; 3], q: [f64; 4]) -> Value {
+    json!({"translation":t,"rotation":q,"scale":[1,1,1]})
+}
+fn fixture(path: &Path) -> Value {
+    let mut sc: Value =
+        serde_json::from_str(include_str!("../../../examples/skin_rig/arm.json")).unwrap();
+    let sk = &mut sc["sources"][0]["skin"];
+    sk["joints"][0]["keys"] = json!([{"time":0,"local":pose([0.;3],qz(0.))},
+        {"time":1.375,"local":pose([0.5,-0.2,0.3],qz(-33.))},{"time":2,"local":pose([0.,0.4,0.4],qz(22.))}]);
+    sk["joints"][1]["keys"] = json!([{"time":0,"local":pose([2.,0.,0.],qz(0.))},
+        {"time":0.75,"local":pose([2.,0.,0.],qx(55.))},{"time":2,"local":pose([2.,0.,0.],qz(80.))}]);
+    // Child declared before parent proves path/topological ordering, separate from author array order.
+    sk["joints"].as_array_mut().unwrap().reverse();
+    let mut lbs = sc["sources"][0].clone();
+    lbs["skin"]["method"] = json!("linear_blend");
+    sc["sources"].as_array_mut().unwrap().push(lbs);
+    sc["nodes"][0]["world"] = json!([
+        [0., -1.2, 0., 1.],
+        [1.2, 0., 0., 0.],
+        [0., 0., 0.9, 3.],
+        [0., 0., 0., 1.]
+    ]);
+    let mut third = sc["nodes"][1].clone();
+    third["source"] = json!(1);
+    third["material"] = json!(1);
+    third["world"] = json!([
+        [-1., 0., 0., 4.],
+        [0., 1., 0., 2.],
+        [0., 0., 1., 3.],
+        [0., 0., 0., 1.]
+    ]);
+    sc["nodes"].as_array_mut().unwrap().push(third);
+    let mut m = sc["materials"][0].clone();
+    m["double_sided"] = json!(true);
+    m["albedo"] = json!([0.15, 0.6, 0.4]);
+    sc["materials"].as_array_mut().unwrap().push(m);
+    json!({"scene":sc,"path":path,"ids":{"sources":["ArmDQ","ArmLBS"],"nodes":["A","B","C"],"materials":["Warm","Cool"],"lights":["Key"],"parents":{"B":"A"}},
+       "meters_per_scene_unit":0.025,"meters_per_unit":0.01,"width":320,"height":180,"far":100,
+       "animation":{"start_time":0.125,"end_time":1.875,"time_codes_per_second":24000./1001.,"start_time_code":1001.}})
+}
+fn run(s: &mut Session, a: &Value) -> Result<Value, String> {
+    dispatch(s, "export_scene3d_skel_usda", a)
+}
+#[test]
+fn animated_skin_interop_no_clobber_and_optional_sdk_numeric_oracle() {
+    let d = Scratch::new();
+    let path = d.0.join("shot.usda");
+    let a = fixture(&path);
+    let mut ss = Session::new();
+    let project = serde_json::to_vec(&ss.project).unwrap();
+    let r = run(&mut ss, &a).unwrap();
+    assert_eq!(r["rig_sources"], 2);
+    assert_eq!(r["unique_vertices"], 578);
+    let bytes = std::fs::read(&path).unwrap();
+    assert!(run(&mut ss, &a).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert_eq!(serde_json::to_vec(&ss.project).unwrap(), project);
+    let body = std::str::from_utf8(&bytes).unwrap();
+    assert!(
+        body.contains("def Skeleton")
+            && body.contains("primvars:skel:jointWeights")
+            && body.contains("quatf[] rotations.timeSamples")
+    );
+    let Some(python) = std::env::var_os("KIMO_OPENUSD_PYTHON") else {
+        return;
+    };
+    let scene: Scene = serde_json::from_value(a["scene"].clone()).unwrap();
+    let times = [0.125, 0.31, 0.75, 1.05, 1.375, 1.62, 1.875];
+    let mut refs = vec![];
+    for time in times {
+        let sampled = animate::sample(&scene, &Animation::default(), time).unwrap();
+        let compiled = scene::compile(&sampled, &mut scene::Cache::new()).unwrap();
+        let mut draws = vec![];
+        for d in &compiled.draws {
+            let world = node_ingest::transform(&d.stream, d.world).unwrap();
+            draws.push(
+                json!({"local":d.stream.vertices.iter().map(|v|v.position).collect::<Vec<_>>(),
+                "normals":d.stream.vertices.iter().map(|v|v.normal).collect::<Vec<_>>(),
+                "world":world.vertices.iter().map(|v|v.position).collect::<Vec<_>>()}),
+            );
+        }
+        refs.push(json!({"code":1001.+(time-0.125)*24000./1001.,"draws":draws}));
+    }
+    let oracle = d.0.join("oracle.json");
+    std::fs::write(&oracle, serde_json::to_vec(&refs).unwrap()).unwrap();
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/scene_skel_verify.py");
+    assert!(std::process::Command::new(python)
+        .arg(script)
+        .arg(&path)
+        .arg(&oracle)
+        .status()
+        .unwrap()
+        .success());
+}
+#[test]
+fn skeletal_export_refuses_unsupported_or_invalid_before_publication() {
+    let d = Scratch::new();
+    let path = d.0.join("no.usda");
+    let mut ss = Session::new();
+    for (pointer, v, needle) in [
+        (
+            "/scene/sources/0/skin/joints/0/keys/1/local/scale",
+            json!([2, 1, 1]),
+            "unit local",
+        ),
+        (
+            "/scene/sources/0/skin/weights/0/0/weight",
+            json!(0.1),
+            "sum to one",
+        ),
+        ("/animation/end_time", json!(0.01), "time interval"),
+        (
+            "/animation/time_codes_per_second",
+            json!(0),
+            "time interval",
+        ),
+        (
+            "/scene/materials/0/normal",
+            json!({"image":0,"linear":true,"wrap_s":"repeat","wrap_t":"repeat"}),
+            "texture",
+        ),
+        ("/ids/parents/A", json!("B"), "cycle"),
+    ] {
+        let mut a = fixture(&path);
+        if let Some(x) = a.pointer_mut(pointer) {
+            *x = v;
+        } else {
+            let (p, k) = pointer.rsplit_once('/').unwrap();
+            a.pointer_mut(p).unwrap()[k] = v;
+        }
+        let e = run(&mut ss, &a).unwrap_err();
+        assert!(e.contains(needle), "{pointer}: {e}");
+        assert!(!path.exists());
+    }
+    let mut a = fixture(&path);
+    a.as_object_mut().unwrap().remove("animation");
+    assert!(dispatch(&mut ss, "export_scene3d_usda", &a)
+        .unwrap_err()
+        .contains("unsupported geometry"));
+    assert_eq!(std::fs::read_dir(&d.0).unwrap().count(), 0);
+}

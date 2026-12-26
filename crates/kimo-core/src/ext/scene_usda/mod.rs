@@ -14,6 +14,8 @@ use std::{
 };
 #[path = "matrix.rs"]
 mod matrix;
+#[path = "skel.rs"]
+mod skel;
 use matrix::{basis, convert, local, pose, travel, xform};
 
 /// Name maps are explicit: never silently shift an asset's identity on reorder.
@@ -171,7 +173,15 @@ fn node(
     } else {
         "One"
     };
-    writeln!(out,"def Xform \"Asset\" (\n instanceable = true\n prepend references = </_Library/{side}/{src}>\n prepend apiSchemas = [\"MaterialBindingAPI\"]\n) {{\n rel material:binding = </World/Looks/{mat}>\n}}").unwrap();
+    if matches!(&sc.sources[n.source], Source::Skin { .. }) {
+        let two = sc.materials[n.material].double_sided;
+        // A library reference preserves shared authored bind data and animation;
+        // do not mark an animated rig instanceable (resolved skeleton bindings
+        // need distinct instance namespaces). Per-node material/sidedness stays local.
+        writeln!(out,"def SkelRoot \"Asset\" (\n prepend references = </_Library/Rigs/{src}>\n prepend apiSchemas = [\"MaterialBindingAPI\"]\n) {{\n rel material:binding = </World/Looks/{mat}>\n over \"Mesh\" {{\n uniform bool doubleSided = {two}\n }}\n}}").unwrap();
+    } else {
+        writeln!(out,"def Xform \"Asset\" (\n instanceable = true\n prepend references = </_Library/{side}/{src}>\n prepend apiSchemas = [\"MaterialBindingAPI\"]\n) {{\n rel material:binding = </World/Looks/{mat}>\n}}").unwrap();
+    }
     for (c, p) in links.iter().enumerate() {
         if *p == Some(i) {
             node(out, sc, ids, links, c, s)?;
@@ -191,9 +201,16 @@ struct Args {
     width: u32,
     height: u32,
     far: f64,
+    #[serde(default)]
+    animation: Option<skel::Options>,
 }
 fn render(a: &Args) -> Result<(String, usize, usize), String> {
     let (sc, ids) = (&a.scene, &a.ids);
+    if let Some(o) = &a.animation {
+        o.check()?;
+    }
+    let mut rig_bytes = 0usize;
+    let mut num_rigs = 0;
     crate::threed::scene::validate(sc)?;
     names(&ids.sources, sc.sources.len(), "sources")?;
     names(&ids.materials, sc.materials.len(), "materials")?;
@@ -234,10 +251,19 @@ fn render(a: &Args) -> Result<(String, usize, usize), String> {
     for (i, src) in sc.sources.iter().enumerate() {
         let (v,t)=match src{
         Source::Primitive{primitive}=>primitive.counts()?,Source::Stream{stream}=>(stream.vertices.len(),stream.indices.len()),
+        Source::Skin{skin} if a.animation.is_some()=>{
+            let o=a.animation.as_ref().unwrap();
+            rig_bytes=rig_bytes.checked_add(skel::estimate(skin,o)?).ok_or("USD rig estimate overflow")?;
+            num_rigs+=1;
+            (skin.stream.vertices.len(),skin.stream.indices.len())
+        },
         _=>return Err(format!("unsupported geometry source {}: only primitive and stream are losslessly handed off",ids.sources[i]))
     };
         nv += v;
         nt += t;
+    }
+    if a.animation.is_some() && num_rigs == 0 {
+        return Err("skeletal USD export requires at least one native skin source".into());
     }
     // Bound arithmetic on 32-bit hosts before computing the byte estimate.
     if nv > 1_000_000 || nt > 1_000_000 {
@@ -256,6 +282,7 @@ fn render(a: &Args) -> Result<(String, usize, usize), String> {
                     + 8192,
             )
         })
+        .and_then(|size| size.checked_add(rig_bytes))
         .ok_or("stage size overflow")?;
     if size > 128 * 1024 * 1024 || (nt as u64) > crate::resource_limits::current().max_samples {
         return Err(
@@ -267,7 +294,11 @@ fn render(a: &Args) -> Result<(String, usize, usize), String> {
     let mut out = String::new();
     out.try_reserve_exact(size)
         .map_err(|_| "stage allocation failed")?;
-    writeln!(out,"#usda 1.0\n(\n defaultPrim = \"World\"\n upAxis = \"Y\"\n metersPerUnit = {:e}\n renderSettingsPrimPath = \"/World/Render/Settings\"\n)\nclass \"_Library\" {{\n def Scope \"Meshes\" {{",a.meters_per_unit).unwrap();
+    writeln!(out,"#usda 1.0\n(\n defaultPrim = \"World\"\n upAxis = \"Y\"\n metersPerUnit = {:e}\n renderSettingsPrimPath = \"/World/Render/Settings\"",a.meters_per_unit).unwrap();
+    if let Some(o) = &a.animation {
+        writeln!(out," timeCodesPerSecond = {:e}\n framesPerSecond = {:e}\n startTimeCode = {:e}\n endTimeCode = {:e}",o.time_codes_per_second,o.time_codes_per_second,o.start_time_code,o.end_code()).unwrap();
+    }
+    out.push_str(")\nclass \"_Library\" {\n def Scope \"Meshes\" {\n");
     for (i, src) in sc.sources.iter().enumerate() {
         crate::guard::check();
         match src {
@@ -284,6 +315,7 @@ fn render(a: &Args) -> Result<(String, usize, usize), String> {
                 )?;
             }
             Source::Stream { stream } => mesh(&mut out, &ids.sources[i], stream, s)?,
+            Source::Skin { skin } => mesh(&mut out, &ids.sources[i], &skin.stream, s)?,
             _ => unreachable!(),
         }
     }
@@ -292,6 +324,15 @@ fn render(a: &Args) -> Result<(String, usize, usize), String> {
         writeln!(out, "def Scope \"{alias}\" {{").unwrap();
         for src in &ids.sources {
             writeln!(out,"def Xform \"{src}\" {{\n def Mesh \"Mesh\" (prepend references = </_Library/Meshes/{src}>) {{\n uniform bool doubleSided = {two}\n }}\n}}").unwrap();
+        }
+        out.push_str("}\n");
+    }
+    if let Some(o) = &a.animation {
+        out.push_str("def Scope \"Rigs\" {\n");
+        for (i, source) in sc.sources.iter().enumerate() {
+            if let Source::Skin { skin } = source {
+                skel::write_rig(&mut out, &ids.sources[i], skin, s, o)?;
+            }
         }
         out.push_str("}\n");
     }
@@ -354,7 +395,7 @@ fn render(a: &Args) -> Result<(String, usize, usize), String> {
 }
 /// Bound the second, typed allocation even for an input that is deliberately
 /// invalid. In particular, do not copy an embedded glTF blob we cannot export.
-fn preflight(v: &Value) -> Result<(), String> {
+fn preflight(v: &Value, allow_skin: bool) -> Result<(), String> {
     let sc = &v["scene"];
     let ids = &v["ids"];
     for (k, n) in [
@@ -385,6 +426,7 @@ fn preflight(v: &Value) -> Result<(), String> {
     }
     let mut verr = 0usize;
     let mut terr = 0usize;
+    let mut skin_input_bytes = 0usize;
     if let Some(srcs) = sc["sources"].as_array() {
         for source in srcs {
             match source["kind"].as_str(){
@@ -399,7 +441,21 @@ fn preflight(v: &Value) -> Result<(), String> {
                 let t=st["indices"].as_array().map_or(0,Vec::len);
                 verr=verr.saturating_add(n);terr=terr.saturating_add(t);
             }
-            Some(_)=>return Err("invalid_source: unsupported geometry source; only primitive and stream are supported".into()),
+            Some("skin") if allow_skin=>{
+                let skin=&source["skin"];let st=&skin["stream"];
+                let n=st["vertices"].as_array().map_or(0,Vec::len);let t=st["indices"].as_array().map_or(0,Vec::len);
+                verr=verr.saturating_add(n);terr=terr.saturating_add(t);
+                if skin["weights"].as_array().is_some_and(|rows|rows.len()!=n||rows.iter().any(|r|r.as_array().is_some_and(|w|w.len()>8)))||
+                    skin["joints"].as_array().is_some_and(|js|js.len()>256||js.iter().any(|j|j["keys"].as_array().is_some_and(|k|k.len()>4096))){
+                    return Err("limit_exceeded: USD skin influence/key limits".into());
+                }
+                // Bound typed asset allocation before parsing arbitrary weight IDs.
+                let mut keys=0usize;
+                if let Some(js)=skin["joints"].as_array(){for j in js{keys=keys.saturating_add(j["keys"].as_array().map_or(0,Vec::len));}}
+                if keys>65536{return Err("limit_exceeded: max65536 skin keys per source".into());}
+                skin_input_bytes=skin_input_bytes.saturating_add(n.saturating_mul(1024)).saturating_add(keys.saturating_mul(128)).saturating_add(t.saturating_mul(12));
+            }
+            Some(_)=>return Err("invalid_source: unsupported geometry source; only primitive and stream are supported by the static exporter (use skeletal export for skin)".into()),
             None=>return Err("invalid_source: expected a geometry source kind".into()),
         }
         }
@@ -411,12 +467,15 @@ fn preflight(v: &Value) -> Result<(), String> {
     {
         return Err("limit_exceeded: stream geometry exceeds stage authoring budget".into());
     }
-    crate::resource_limits::reserve(verr * 48 + terr * 12)
+    crate::resource_limits::reserve((verr * 48 + terr * 12).saturating_add(skin_input_bytes))
         .map_err(|e| format!("limit_exceeded: {e}"))
 }
 fn run(_: &mut Session, v: &Value) -> Result<Value, String> {
-    preflight(v)?;
+    preflight(v, false)?;
     let a = Args::deserialize(v).map_err(|e| format!("invalid_argument: scene_usda: {e}"))?;
+    if a.animation.is_some() {
+        return Err("invalid_argument: static scene export does not accept animation; use export_scene3d_skel_usda".into());
+    }
     let (body, nv, nt) = render(&a).map_err(|e| {
         if e.starts_with("limit_exceeded:") {
             e
@@ -427,6 +486,33 @@ fn run(_: &mut Session, v: &Value) -> Result<Value, String> {
     super::camera_usd::publish(Path::new(&a.path), &body)?;
     Ok(
         json!({"path":a.path,"default_prim":"/World","camera_prim":"/World/Camera","settings_prim":"/World/Render/Settings","sources":a.scene.sources.len(),"instances":a.scene.nodes.len(),"unique_vertices":nv,"unique_triangles":nt,"materials":a.scene.materials.len(),"lights":a.scene.lights.len(),"mutated":false}),
+    )
+}
+fn run_skel(_: &mut Session, v: &Value) -> Result<Value, String> {
+    preflight(v, true)?;
+    let a = Args::deserialize(v).map_err(|e| format!("invalid_argument: scene_usda: {e}"))?;
+    let timing = a
+        .animation
+        .as_ref()
+        .ok_or("invalid_argument: skeletal animation range required")?;
+    let (body, nv, nt) = render(&a).map_err(|e| {
+        if e.starts_with("limit_exceeded:") {
+            e
+        } else {
+            format!("invalid_source: scene_usda: {e}")
+        }
+    })?;
+    super::camera_usd::publish(Path::new(&a.path), &body)?;
+    let rigs = a
+        .scene
+        .sources
+        .iter()
+        .filter(|s| matches!(s, Source::Skin { .. }))
+        .count();
+    Ok(
+        json!({"path":a.path,"default_prim":"/World","rig_sources":rigs,
+        "unique_vertices":nv,"unique_triangles":nt,"startTimeCode":timing.start_time_code,
+        "endTimeCode":timing.end_code(),"timeCodesPerSecond":timing.time_codes_per_second,"mutated":false}),
     )
 }
 pub fn commands() -> Vec<Command> {
@@ -464,5 +550,14 @@ pub fn commands() -> Vec<Command> {
             "far",
         ],
     );
-    vec![Command{name:"export_scene3d_usda",description:"Export a static Kimo scene descriptor as editable OpenUSD ASCII. Includes parent transforms, reusable native mesh instances (points, normals, triangle indices, UV and tangent), bound scalar UsdPreviewSurface materials, directional Lux lights, explicit camera and RenderSettings. Y-up with physical units. Rejects unsupported inputs, no overwrite, no project mutation; not a renderer, general USD import, rig or simulation export.",mutates:false,schema,run}]
+    let mut skeletal_schema = schema.clone();
+    skeletal_schema["properties"]["scene"] = json!({"type":"object","description":"Native scene descriptor with at least one skin source (unit joint scales), optional primitive/stream, scalar materials, directional lights and camera-v2."});
+    skeletal_schema["properties"]["animation"] = json!({"type":"object","required":["start_time","end_time","time_codes_per_second","start_time_code"],"additionalProperties":false,
+        "properties":{"start_time":{"type":"number","minimum":0},"end_time":{"type":"number","minimum":0},"time_codes_per_second":{"type":"number","minimum":0.001,"maximum":480},"start_time_code":{"type":"number"}}});
+    skeletal_schema["required"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("animation"));
+    vec![Command{name:"export_scene3d_skel_usda",description:"Export native Kimo skin rigs as animated OpenUSD UsdSkel assets. Rigid joint TRS, original joint-key times, bind/rest matrices, stable IDs and weight bindings; scalar materials, explicit physical units and static node/camera/light poses. Rejects nonunit joint scales, unsupported sources, texture graphs and overwrite. No timeline mutation, general UsdSkel import or constraints.",mutates:false,schema:skeletal_schema,run:run_skel},
+    Command{name:"export_scene3d_usda",description:"Export a static Kimo scene descriptor as editable OpenUSD ASCII. Includes parent transforms, reusable native mesh instances (points, normals, triangle indices, UV and tangent), bound scalar UsdPreviewSurface materials, directional Lux lights, explicit camera and RenderSettings. Y-up with physical units. Rejects unsupported inputs, no overwrite, no project mutation; not a renderer, general USD import, rig or simulation export.",mutates:false,schema,run}]
 }

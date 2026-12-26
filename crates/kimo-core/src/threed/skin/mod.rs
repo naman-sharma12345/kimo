@@ -23,7 +23,7 @@ pub struct Trs {
     pub scale: [f64; 3],
 }
 impl Trs {
-    fn matrix(self) -> Result<Matrix, String> {
+    pub(crate) fn matrix(self) -> Result<Matrix, String> {
         if self
             .translation
             .iter()
@@ -65,6 +65,32 @@ pub struct Joint {
     /// Full local TRS keys sampled by sample_scene3d_animation/render_scene3d_sequence.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keys: Vec<Key>,
+}
+impl Joint {
+    /// Actual native joint-local sampling; callers validate the rig and finite time.
+    pub(crate) fn local_at(&self, t: f64) -> Trs {
+        if self.keys.is_empty() {
+            return self.pose_local.unwrap_or(self.bind_local);
+        }
+        let i = self.keys.partition_point(|k| k.time <= t);
+        let a = if i == 0 {
+            self.keys[0].local
+        } else if i == self.keys.len() {
+            self.keys[i - 1].local
+        } else {
+            let (a, b) = (&self.keys[i - 1], &self.keys[i]);
+            let u = (t - a.time) / (b.time - a.time);
+            let lerp =
+                |a: [f64; 3], b: [f64; 3]| std::array::from_fn(|j| a[j] * (1. - u) + b[j] * u);
+            let unit = |q: [f64; 4]| q.map(|x| x / q.iter().map(|v| v * v).sum::<f64>().sqrt());
+            Trs {
+                translation: lerp(a.local.translation, b.local.translation),
+                scale: lerp(a.local.scale, b.local.scale),
+                rotation: quat_slerp(unit(a.local.rotation), unit(b.local.rotation), u),
+            }
+        };
+        a
+    }
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -271,23 +297,7 @@ impl Skin {
                 sampled.push(j.pose_local);
                 continue;
             }
-            let i = j.keys.partition_point(|k| k.time <= t);
-            let a = if i == 0 {
-                j.keys[0].local
-            } else if i == j.keys.len() {
-                j.keys[i - 1].local
-            } else {
-                let (a, b) = (&j.keys[i - 1], &j.keys[i]);
-                let u = (t - a.time) / (b.time - a.time);
-                let lerp =
-                    |a: [f64; 3], b: [f64; 3]| std::array::from_fn(|j| a[j] * (1. - u) + b[j] * u);
-                let unit = |q: [f64; 4]| q.map(|x| x / q.iter().map(|v| v * v).sum::<f64>().sqrt());
-                Trs {
-                    translation: lerp(a.local.translation, b.local.translation),
-                    scale: lerp(a.local.scale, b.local.scale),
-                    rotation: quat_slerp(unit(a.local.rotation), unit(b.local.rotation), u),
-                }
-            };
+            let a = j.local_at(t);
             sampled.push(Some(a));
         }
         let ids = self.ids()?;
