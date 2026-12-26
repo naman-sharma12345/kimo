@@ -1,0 +1,112 @@
+"""Actual opt-in native discrete tape conform: reverse, rate, aliasing, phase and crops."""
+import copy,json,math,os,struct,subprocess,tempfile
+from pathlib import Path
+from surround_master_stdio import Kimo,source,pcm,refused
+from surround_native_src_stdio import wave
+from surround_stems_stdio import unpack
+from surround_convolution_stdio import floats
+from surround_schema_stdio import strict_valid,tools_schema
+
+RATE=48000
+BASE=1<<23
+
+def signal(path,rate,n,freqs):
+    raw=bytearray()
+    for i in range(n):
+        frame=[round(.2*math.sin(math.tau*f*i/rate)*BASE) if f else BASE//32 for f in freqs]
+        raw.extend(b''.join(v.to_bytes(3,'little',signed=True) for v in frame))
+    wave(path,rate,raw);return bytes(raw)
+
+def audio(path):
+    return subprocess.check_output(['ffmpeg','-v','error','-i',str(path),'-map','0:a:0','-c:a','pcm_s24le','-f','s24le','-'])
+
+def reverse(raw,stride):return b''.join(raw[i:i+stride] for i in range(len(raw)-stride,-1,-stride))
+
+def proof(k,d):
+    c=k.call
+    def project(path,start,duration,inp=0,speed=1,tape=True,direction='normal'):
+        c('new_project',width=32,height=32,fps=25)
+        aid=c('import_media',path=str(path))['asset_id'];clip=c('add_audio_clip',asset_id=aid,start=start,duration=duration,in_point=inp)
+        cid=clip['clip_id'];t=clip['track_id']
+        if speed!=1:c('set_speed',clip_id=cid,speed=speed)
+        if direction!='normal':c('set_time_mode',clip_id=cid,mode=direction)
+        route={'track_id':t,'source':'native_5_1'}
+        if tape:route['tape_conform']=True
+        graph={'routes':[route]}
+        result=c('set_surround_mix',graph=graph)['graph'];assert strict_valid({'graph':graph},tools_schema(k,'set_surround_mix')) and strict_valid({'graph':result},tools_schema(k,'set_surround_mix'))
+        return cid,graph
+    def master(name,**kwargs):
+        out=d/(name+'.wav');result=c('export_surround_master',path=str(out),**kwargs);return result,audio(out)
+    def tap(name,**kwargs):
+        out=d/(name+'.tar');c('export_surround_stems',path=str(out),master_input=True,include_master=False,**kwargs)
+        meta,data=unpack(out,d);return meta,data['master-input.wav']
+    def report(meta):return meta['native_rate_conform']['tape_conform']['reported_clips'][0]
+    # Exact unity forward/reverse. Each speaker has a distinguishable
+    # signed marker, including just inside/outside the selected source span.
+    path=d/'markers.wav';offset=1440;count=9600;start=1920
+    marks=[(offset-1,0,BASE//8),(offset,1,BASE//4),(offset+count-1,2,-BASE//8),(offset+count,3,BASE//4)]
+    marks += [(offset+99+ch*700,ch,(-1)**ch*(ch+1)*64201) for ch in range(6)]
+    source(path,6,marks);cid,graph=project(path,.04,.2,.03,tape=False)
+    a,straight=master('unity-default')
+    want=pcm(start+count,6,[(start+s-offset,ch,v) for s,ch,v in marks if offset<=s<offset+count]);assert straight==want
+    c('set_time_mode',clip_id=cid,mode='reverse');old=d/'old.wav';old.write_bytes(b'old native master')
+    refused(lambda:c('export_surround_master',path=str(old),overwrite=True),'unity-speed');assert old.read_bytes()==b'old native master'
+    graph['routes'][0]['tape_conform']=True;c('set_surround_mix',graph=graph)
+    meta,rev=master('reverse-unity');expected=pcm(start+count,6,[(start+count-1-(s-offset),ch,v) for s,ch,v in marks if offset<=s<offset+count]);assert rev==expected
+    assert report(meta)['direction']=='reverse' and report(meta)['effective_tape_rate']==48000
+    cutmeta,cut=master('reverse-unity-crop',start_frame=2,end_frame=5);assert cut==rev[2*1920*18:5*1920*18]
+    assert cutmeta['start_sample']==3840
+    save=d/'tape.kimo';c('save_project',path=str(save));p=json.loads(save.read_text());assert p['kimo']['schema_version']==16
+    p['kimo']['schema_version']=15;bad=d/'old-reader.kimo';bad.write_text(json.dumps(p))
+    refused(lambda:c('load_project',path=str(bad)),'schema_version 16')
+    c('new_project',width=32,height=32,fps=25);c('load_project',path=str(save));_,reload=master('reverse-reload');assert reload==rev
+    c('set_time_mode',clip_id=cid,mode='normal');_,straight_flag=master('unity-flag');assert straight_flag==straight
+
+    # 96 kHz native source physically contains 32 kHz. Slow .5x to 16 kHz.
+    # A wrong pre-conversion to 48k would remove that source component.
+    path=d/'native96k.wav';raw=signal(path,96000,48000,(32000,8000,17000,0,2000,500))
+    cid,graph=project(path,.04,.4,.025,.5)
+    sm,slow=master('native96k-slow');wanted=bytes(1920*18)+raw[2400*18:21600*18]
+    assert slow==wanted,'slowed native high-band and all channel samples must remain exact'
+    r=report(sm);assert (r['source_rate'],r['effective_tape_rate'],r['retimed_source_in_sample'],r['direction'])==(96000,48000,2400,'forward')
+    c('set_time_mode',clip_id=cid,mode='reverse');_,slow_rev=master('native96k-slow-reverse')
+    assert slow_rev==bytes(1920*18)+reverse(raw[2400*18:21600*18],18)
+    _,cut=master('native96k-slow-reverse-crop',start_frame=2,end_frame=8);assert cut==slow_rev[2*1920*18:8*1920*18]
+
+    # Speed 2x, exact input phase and independently measured low-band
+    # response plus a 16 kHz original component that would badly alias.
+    path=d/'native48k-fast.wav';signal(path,48000,48000,(1000,700,16000,0,400,600))
+    cid,graph=project(path,0,.4,.04,2.)
+    meta,fast=tap('fast');y=floats(fast);first=960;lo=1000;hi=18000
+    err=max(abs(y[i*6]-.2*math.sin(math.tau*2000*(first+i)/48000)) for i in range(lo,hi))
+    alias=math.sqrt(sum(y[i*6+2]**2 for i in range(lo,hi))/(hi-lo));db=20*math.log10(max(alias,1e-20)/(.2/math.sqrt(2)))
+    assert err<1e-5 and db<-80,(err,db)
+    assert (report(meta)['effective_tape_rate'],report(meta)['speed'])==(96000,2.)
+    _,fast_crop=tap('fast-crop',start_frame=1,end_frame=7);assert fast_crop==fast[1920*24:7*1920*24]
+    c('set_time_mode',clip_id=cid,mode='reverse');_,fast_rev=tap('fast-reverse');assert fast_rev==reverse(fast,24)
+    _,rv_crop=tap('fast-reverse-crop',start_frame=1,end_frame=7);assert rv_crop==fast_rev[1920*24:7*1920*24]
+
+    # Unsupported source lattice, fractional timeline edits and freeze must
+    # fail without touching a prior master. Old one-shot API never silently
+    # accepts the opted-in persisted tape route mode.
+    good=d/'prior.wav';c('export_surround_master',path=str(good));prior=good.read_bytes()
+    c('set_time_mode',clip_id=cid,mode='freeze',at=0.)
+    refused(lambda:c('export_surround_master',path=str(good),overwrite=True),'freeze is not supported');assert good.read_bytes()==prior
+    c('set_time_mode',clip_id=cid,mode='normal');c('move_clip',clip_id=cid,start=.5/RATE)
+    refused(lambda:c('export_surround_master',path=str(good),overwrite=True),'timeline start');assert good.read_bytes()==prior
+    c('move_clip',clip_id=cid,start=0.);c('trim_clip',clip_id=cid,in_point=1/RATE)
+    refused(lambda:c('export_surround_master',path=str(good),overwrite=True),'source in-point divided by speed');assert good.read_bytes()==prior
+    c('trim_clip',clip_id=cid,in_point=0.);c('set_speed',clip_id=cid,speed=1000/1001)
+    refused(lambda:c('export_surround_master',path=str(good),overwrite=True),'effective input rate');assert good.read_bytes()==prior
+    unsupported=copy.deepcopy(graph);unsupported['routes'][0]['source']='stereo_mix';snapshot=c('inspect_surround_mix')
+    refused(lambda:c('set_surround_mix',graph=unsupported),'only supported on native_5_1');assert c('inspect_surround_mix')==snapshot
+    c('set_surround_mix',graph=None);refused(lambda:c('export_surround_master',path=str(good),routes=graph['routes'],overwrite=True),'requires a saved surround graph');assert good.read_bytes()==prior
+    print(json.dumps({'exact_unity_reverse_and_crop_reload':True,'unity_forward_legacy_unchanged':True,
+        'native96k_slow_direct_preserves_32khz_source_samples':True,'fast_low_band_max_abs_error':err,
+        'fast_alias_rejection_db':db,'exact_fast_forward_reverse_crop_float32_identity':True,
+        'unsupported_clock_keeps_prior_master':True,'minimum_schema':16}))
+
+if __name__=='__main__':
+    root=Path(__file__).resolve().parents[1]
+    exe=Path(os.environ.get('KIMO_BIN',str(root/'target'/'release'/('kimo-mcp.exe' if os.name=='nt' else 'kimo-mcp')))).resolve()
+    with tempfile.TemporaryDirectory(prefix='kimo-native-tape-') as t,Kimo(str(exe),timeout=240) as k:proof(k,Path(t))

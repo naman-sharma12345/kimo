@@ -19,6 +19,7 @@ mod dynamics;
 mod multiband;
 mod movie;
 mod native_src;
+mod native_tape;
 mod noise_restore;
 mod stem_import;
 mod stems;
@@ -119,6 +120,8 @@ fn native_track(
     range: &std::ops::Range<u64>,
     dir: &Path,
     conformed_rates: &mut BTreeSet<u32>,
+    tape_conform: bool,
+    tape_report: &mut native_tape::Audit,
 ) -> Result<(), String> {
     let strip = p.track_mix.get(&t.id);
     if strip.is_some_and(|s| s.pan != 0. || !s.effects.is_empty()) {
@@ -133,10 +136,18 @@ fn native_track(
             continue;
         }
         crate::media_pins::verify_asset(p,asset)?;
+        // Retain the original clip clock for opted-in reverse/nonunity tape.
+        // A split-edit view must not accidentally hide an unsupported edge.
+        let tape_requested=tape_conform&&(c.speed!=1.||!matches!(c.time_mode,model::TimeMode::Normal));
         let (view, key_offset) = crate::audio::audio_view(c);
+        // Ignore only geometrically disjoint clips on a cropped print. A
+        // fractional/off-lattice edge touching the range must still refuse,
+        // not disappear through legacy flooring. Continuous DSP passes use
+        // the complete programme range here.
+        if tape_requested&&((view.start*48000.)>=range.end as f64||((view.start+view.duration)*48000.)<=range.start as f64){continue;}
+        let tape=if tape_requested{Some(native_tape::Clock::new(c).map_err(|e|format!("clip {}: {e}",c.id))?)}else{None};
         let c = &*view;
-        let clip0 = samples(c.start)?;
-        let clip_end = samples(c.start + c.duration)?;
+        let (clip0,clip_end)=if let Some(clock)=tape{(clock.start,clock.start.checked_add(clock.count).ok_or("native tape end overflow")?)}else{(samples(c.start)?,samples(c.start+c.duration)?)};
         let first = clip0.max(range.start);
         let last = clip_end.min(range.end);
         if first >= last {
@@ -165,14 +176,13 @@ fn native_track(
                 v.as_object_mut().ok_or("invalid audio settings")?.remove(k);
             }
         }
-        if !matches!(c.time_mode, model::TimeMode::Normal)
-            || c.speed != 1.
+        if (tape.is_none()&&(!matches!(c.time_mode, model::TimeMode::Normal)||c.speed!=1.))
             || c.time_remap.is_some()
             || c.speed_curve.is_some()
             || c.analytic_speed_curve.is_some()
             || au != neutral
         {
-            return Err(format!("clip {}: native 5.1 requires unity-speed, neutral pan and no stereo processors; print remaps and effects to a 5.1 stem first",c.id));
+            return Err(format!("clip {}: native 5.1 requires unity-speed unless explicit tape_conform, neutral pan and no stereo processors; print unsupported remaps and effects to a 5.1 stem first",c.id));
         }
         let asset = p.assets.get(asset).ok_or("missing native surround asset")?;
         let file = p.resolve(&asset.path);
@@ -215,10 +225,19 @@ fn native_track(
         let rate = rate.ok_or("missing native sample rate")?;
         let n = last - first;
         let local = first - clip0;
-        let inp = samples(c.in_point)?
-            .checked_add(local)
-            .ok_or("native in-point overflow")?;
-        let end = inp.checked_add(n).ok_or("native end overflow")?;
+        let tape_window=tape.map(|clock|clock.window(rate,local,n).map_err(|e|format!("clip {}: {e}",c.id))).transpose()?;
+        let (end,filter)=if let Some(w)=tape_window{
+            (w.end,native_src::tape_filter(rate,w.effective_rate,w.first,w.end)?)
+        }else{
+            let inp=samples(c.in_point)?.checked_add(local).ok_or("native in-point overflow")?;
+            let end=inp.checked_add(n).ok_or("native end overflow")?;
+            (end,native_src::filter(rate,inp,end)?)
+        };
+        let source_prefix_frames=if let Some(clock)=tape{
+            let needed=(end as f64/1600.*clock.speed.max(1.)).ceil()+1.;
+            if !needed.is_finite()||needed>=usize::MAX as f64{return Err("native tape origin pass clock overflow".into())}
+            needed as usize
+        }else{usize::try_from(end/1600+1).map_err(|_|"native origin pass clock overflow")?};
         // The source is disk-streamed, but its fixed read and summing blocks
         // must still fit the active session before decoding.
         crate::audio::reserve_audio(256 * 1024).map_err(|e| e.to_string())?;
@@ -239,14 +258,12 @@ fn native_track(
         ])
         .arg(&file)
         .args(["-map", "0:a:0", "-vn", "-af"])
-        .arg(native_src::filter(rate, inp, end)?)
+        .arg(filter)
         .args(["-c:a", "pcm_f32le", "-f", "f32le"])
         .arg(&raw);
         crate::color::process::wait_command(
             &mut cmd,
-            crate::color::process::encode_deadline(
-                usize::try_from(end / 1600 + 1).map_err(|_| "native origin pass clock overflow")?,
-            ),
+            crate::color::process::encode_deadline(source_prefix_frames),
         )?;
         let f = File::open(&raw).map_err(|e| e.to_string())?;
         if f.metadata().map_err(|e| e.to_string())?.len()
@@ -259,9 +276,11 @@ fn native_track(
         }
         crate::audio::reserve_audio(128 * 1024).map_err(|e| e.to_string())?;
         let mut f = BufReader::with_capacity(128 * 1024, f);
+        let mut backwards=if tape.is_some_and(|clock|clock.reverse){Some(native_tape::Backwards::new(n)?)}else{None};
         bus.add(first - range.start, n, m, 6, |i| {
-            let mut bytes = [0u8; 24];
-            f.read_exact(&mut bytes).map_err(|e| e.to_string())?;
+            let bytes=if let Some(reader)=&mut backwards{reader.read(&mut f)?}else{
+                let mut bytes=[0u8;24];f.read_exact(&mut bytes).map_err(|e|e.to_string())?;bytes
+            };
             let time = (local + i) as f64 / 48000.;
             let key = time - key_offset;
             let gain = track_gain
@@ -274,9 +293,8 @@ fn native_track(
         })?;
         drop(f);
         std::fs::remove_file(raw).map_err(|e| e.to_string())?;
-        if rate != 48000 {
-            conformed_rates.insert(rate);
-        }
+        if rate!=48000||tape_window.is_some_and(|w|w.effective_rate!=48000){conformed_rates.insert(rate);}
+        if let (Some(clock),Some(w))=(tape,tape_window){tape_report.record(clock,c,rate,w)?;}
     }
     Ok(())
 }
@@ -435,6 +453,7 @@ fn run_print(ss: &mut Session, a: &Value, stem_package: bool) -> Result<Value, S
             .map_err(|e| format!("invalid surround routes: {e}"))?
     };
     let order = graph.validate(&p.tracks)?;
+    if !authored&&graph.uses_tape_conform(){return Err("native tape_conform requires a saved surround graph; use set_surround_mix".into())}
     if !authored && graph.uses_spatial() {
         return Err("moving spatial automation requires a saved surround graph; use set_surround_mix".into());
     }
@@ -541,6 +560,7 @@ fn run_print(ss: &mut Session, a: &Value, stem_package: bool) -> Result<Value, S
         let key_buses = graph.key_buses();
         let mut keys = BTreeMap::new();
         let mut conformed_rates = BTreeSet::new();
+        let mut tape_report=native_tape::Audit::default();
         for (r, t, native, m) in &routes {
             if model::effective_mute(&p.tracks, t) || r.stage.mute {
                 continue;
@@ -555,14 +575,14 @@ fn run_print(ss: &mut Session, a: &Value, stem_package: bool) -> Result<Value, S
             {
                 let dest = buses.get_mut(MASTER).unwrap();
                 if *native {
-                    native_track(p, t, dest, m, &span, dir, &mut conformed_rates)?;
+                    native_track(p,t,dest,m,&span,dir,&mut conformed_rates,r.tape_conform,&mut tape_report)?;
                 } else {
                     stereo_track(p, t, dest, m, r.spatial.as_ref(), &span)?;
                 }
             } else {
                 let mut stem = bus::Bus::new(dir, frames)?;
                 if *native {
-                    native_track(p, t, &mut stem, m, &span, dir, &mut conformed_rates)?;
+                    native_track(p,t,&mut stem,m,&span,dir,&mut conformed_rates,r.tape_conform,&mut tape_report)?;
                 } else {
                     stereo_track(p, t, &mut stem, m, r.spatial.as_ref(), &span)?;
                 }
@@ -587,7 +607,12 @@ fn run_print(ss: &mut Session, a: &Value, stem_package: bool) -> Result<Value, S
                 sub.release()?;
             }
         }
-        let native_conform = native_src::report(&conformed_rates);
+        let mut native_conform=native_src::report(&conformed_rates);
+        if let Some(tapes)=tape_report.finish(){
+            let report=native_conform.get_or_insert_with(||json!({"source_rates":[],"target_rate":48000}));
+            report["tape_conform"]=tapes;
+            report["tape_clock"] = json!("native source PTS alignment, exact effective sample rate, direct rational Kaiser SRC to 48k; explicit last-sample reverse, pitch changes with speed");
+        }
         let mut master = buses.remove(MASTER).ok_or("master disappeared")?;
         if let Some(pkg) = &mut package {
             pkg.master_input(&master)?;
@@ -783,7 +808,7 @@ pub fn commands() -> Vec<Command> {
         run:inspect_ir
     },
     Command{
-        name:"set_surround_mix",description:"Atomically author or clear a persisted discrete 5.1 print graph. Typed stereo/native ingress, sample-clock horizontal spatial object panning on stereo routes, named submixes, post-fader sends, absolute-sample dB gain keys, per-speaker trims, compensated FIR, linked compressor/sidechain, learned noise-print restoration, pinned IR convolution, explicit waveform repair and multiband linked dynamics inserts, one optional linked limiter. Reject feedback and invalid track/bus references. Omit routes at export_surround_master to print it. Legacy stereo routes are independent.",
+        name:"set_surround_mix",description:"Atomically author or clear a persisted discrete 5.1 print graph. Typed stereo/native ingress, explicit native tape_conform for supported constant pitch-changing and reverse playback, sample-clock horizontal spatial object panning on stereo routes, named submixes, post-fader sends, absolute-sample dB gain keys, per-speaker trims, compensated FIR, linked compressor/sidechain, learned noise-print restoration, pinned IR convolution, explicit waveform repair and multiband linked dynamics inserts, one optional linked limiter. Reject feedback and invalid track/bus references. Omit routes at export_surround_master to print it. Legacy stereo routes are independent.",
         mutates:true,
         schema:obj(vec![("graph",serde_json::from_str(include_str!("graph.schema.json")).expect("built-in surround graph schema"))],&["graph"]),
         run:set_mix

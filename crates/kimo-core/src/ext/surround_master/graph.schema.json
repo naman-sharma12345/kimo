@@ -839,6 +839,11 @@
                   }
                 ],
                 "description": "Sample-clock horizontal VBAP moving object(s). Only stereo_mix input; exclusive with map and pan. Mono object uses equal arithmetic mono input, stereo objects retain distinct stereo inputs. No vertical/Atmos claim or implicit LFE. Requires a saved surround graph; not supported by legacy one-shot routes."
+              },
+              "tape_conform": {
+                "type": "boolean",
+                "default": false,
+                "description": "Explicit native_5_1 only: pitch-changing constant tape-rate/reverse conform on exact supported sample lattices; saved graph required, nonlinear/unsupported clocks refused."
               }
             }
           }

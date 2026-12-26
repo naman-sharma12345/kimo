@@ -49,6 +49,24 @@ pub(super) fn filter(rate: u32, first: u64, end: u64) -> Result<String, String> 
     // support. No per-clip reset at in-point and no arbitrary interpolation.
     Ok(format!("{align}:osf=dblp,aresample={OUTPUT}:resampler=swr:filter_size={FILTER_SIZE}:phase_shift=12:exact_rational=1:linear_interp=0:cutoff=0.95:filter_type=kaiser:kaiser_beta=10:tsf=dblp:osf=flt:dither_method=none,atrim=start_sample={first}:end_sample={end}"))
 }
+/// Exact rational phase count after slowing or speeding the *native* source
+/// rate, not a lower-rate intermediate. Effective rates are bounded by the
+/// tape clock; never silently enable approximate phase interpolation.
+pub(super) fn exact_phases(rate:u32)->bool{
+    if rate==0{return false}
+    let mut a=rate;let mut b=OUTPUT;while b!=0{let r=a%b;a=b;b=r;}
+    OUTPUT/a<=4096
+}
+pub(super) fn tape_filter(rate:u32,effective:u32,first:u64,end:u64)->Result<String,String>{
+    if !RATES.contains(&rate)||!(8000..=384000).contains(&effective)||!exact_phases(effective)||first>=end{return Err("invalid native tape rate or output interval".into())}
+    if rate==effective{return filter(rate,first,end)}
+    let epsilon=0.25/rate as f64;
+    // Align real media timestamps first on the original source grid. Only
+    // then change sample-rate metadata (tape pitch) and run an exact rational
+    // Kaiser lowpass to 48 kHz, in double precision, directly from the native
+    // rate. No 48k pre-conversion that would discard slower-shifted high bands.
+    Ok(format!("aresample={rate}:async=1:min_comp={epsilon:.12}:min_hard_comp={epsilon:.12}:first_pts=0:osf=dblp,asetrate={effective},aresample={OUTPUT}:resampler=swr:filter_size={FILTER_SIZE}:phase_shift=12:exact_rational=1:linear_interp=0:cutoff=0.95:filter_type=kaiser:kaiser_beta=10:tsf=dblp:osf=flt:dither_method=none,atrim=start_sample={first}:end_sample={end}"))
+}
 pub(super) fn report(rates: &BTreeSet<u32>) -> Option<Value> {
     (!rates.is_empty()).then(|| {
         json!({"source_rates":rates,"target_rate":OUTPUT,
@@ -60,6 +78,18 @@ pub(super) fn report(rates: &BTreeSet<u32>) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_tape_rate_aligns_before_exact_pitch_change_and_sinc(){
+        assert_eq!(tape_filter(48000,48000,321,500).unwrap(),filter(48000,321,500).unwrap());
+        assert_eq!(tape_filter(96000,96000,321,500).unwrap(),filter(96000,321,500).unwrap());
+        let t=tape_filter(96000,48000,2400,21600).unwrap();
+        let align=t.find("aresample=96000:async=1").unwrap();let rate=t.find("asetrate=48000").unwrap();let sinc=t.find("aresample=48000:resampler=swr").unwrap();
+        assert!(align<rate&&rate<sinc&&t.ends_with("atrim=start_sample=2400:end_sample=21600"));
+        assert!(t.contains("filter_size=128:phase_shift=12:exact_rational=1:linear_interp=0"));
+        assert!(exact_phases(66150)&&exact_phases(72000)&&!exact_phases(47999));
+        assert!(tape_filter(48000,47999,0,50).is_err());
+        assert!(tape_filter(48000,384001,0,50).is_err());
+    }
     #[test]
     fn admitted_clock_and_filter_no_phase_fallback_or_legacy_change() {
         let gcd = |mut a: u32, mut b: u32| {

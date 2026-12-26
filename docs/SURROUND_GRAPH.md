@@ -45,7 +45,9 @@ native surround master/stem exports are unaffected. Print the native
   [high-quality source-rate conform](SURROUND_NATIVE_SRC.md) also accepts
   common native sound-post rates with precise source timestamps. Ingress maps
   channels by speaker or the existing surround panner. Thereafter every
-  named bus is six independent channels. No hidden upmix.
+  named bus is six independent channels. No hidden upmix. Explicit saved native routes can opt into
+  [sample-clock tape-rate/reverse conform](SURROUND_TAPE.md); ordinary
+  unity-forward and independent legacy stereo behavior are unchanged.
 - Each route has a primary destination and up to eight post-fader sends to
   distinct destinations. Named submixes similarly target another submix or
   master. Up to 16 submixes and 128 unique track routes. DAG validation rejects
@@ -77,10 +79,13 @@ native surround master/stem exports are unaffected. Print the native
   the ordinary stereo source mixer remains bounded by available memory.
 
 This is an authored **offline surround print workflow**, not a general
-real-time DAW, native 5.1 interactive preview, immersive/Atmos print or movie
-mux. Legacy stereo movie/preview/export continue using their stereo mix.
+real-time DAW, native 5.1 interactive preview, or immersive/Atmos print.
+Explicit [native lossless surround movies](SURROUND_MOVIE.md) mux the authored
+graph without substituting stereo. Legacy stereo movie/preview/export continue
+using their stereo mix.
 Selected same-clock float bus taps and optional master can also be delivered
-in an atomic [surround stem package](SURROUND_STEMS.md). Six-channel WAV/RF64
-is the only graph audio print format; six-channel compressed
-delivery and normalization reject when authored, rather than substitute the
-old upmix. Omitted legacy graph preserves old project serialization.
+in an atomic [surround stem package](SURROUND_STEMS.md). Standalone master
+prints use six-channel PCM24 WAV/RF64; explicit movie profiles use the same
+verified PCM in lossless containers. Unsupported legacy lossy six-channel
+delivery rejects when authored, rather than substitute the old upmix. Native
+master loudness delivery uses its own verified contract. Omitted legacy graph preserves old project serialization.
