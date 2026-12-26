@@ -1,5 +1,5 @@
 """Generate tiny independent deep-EXR acceptance fixtures using ASWF's Python SDK.
-Pass --verify, --verify-multipart, --verify-tiled, --verify-routed, --verify-stack, --verify-subset, --verify-color, --verify-raw, --verify-join, --verify-density, --verify-visibility, --verify-id-mattes or --verify-contributions OUTPUT_DIR to decode Kimo output and check numeric results.
+Pass --verify, --verify-multipart, --verify-tiled, --verify-routed, --verify-stack, --verify-subset, --verify-color, --verify-raw, --verify-join, --verify-density, --verify-visibility, --verify-id-mattes, --verify-contributions or --verify-contribution-cancel OUTPUT_DIR to decode Kimo output and check numeric results.
 Requires OpenEXR>=3.3 and numpy; not required by the engine.
 """
 import argparse
@@ -961,6 +961,31 @@ def verify_contributions(source,base):
                 for c in 'RGBA':np.testing.assert_allclose(channels[c].pixels,sum(channels[label+'.'+c].pixels for label in CONTRIB_LABELS[:3]),rtol=2e-6,atol=2e-6)
     print('SDK verified genuine named per-original-plate RGB/coverage and holdout absorption against independent depth quadrature, union registration, and conserved optical transmittance')
 
+# An irreducible signed-HDR cancellation residual. The original ray emits
+# +max, +1, -max at distinct depths with no extinction. Each stored plate
+# subtotal rounds to ±max, yet the native one-pass beauty must retain +1.
+def make_contribution_cancel(base):
+    m=float(np.finfo(np.float32).max)
+    a=make_part([[[(1,1,m,0,0,0),(2,2,1,0,0,0)]]],exr.ZIPS_COMPRESSION,part_name='positive emission')
+    b=make_part([[[(3,3,-m,0,0,0)]]],exr.NO_COMPRESSION,part_name='negative emission')
+    exr.File([a,b]).write(str(base/'contribution_cancel.exr'))
+
+def verify_contribution_cancel(source,base):
+    import math
+    with exr.File(str(source),separate_channels=True) as f:
+        original=[v for p in f.parts for v in p.channels['R'].pixels[0,0].astype(np.float64)]
+        want=math.fsum(original)
+        assert want==1. and all(np.all(p.channels['A'].pixels[0,0]==0.) for p in f.parts)
+    with exr.File(str(base/'cancel.exr'),separate_channels=True) as f:
+        m=np.finfo(np.float32).max;ch=f.channels()
+        assert ch['positive.R'].pixels[0,0]==m and ch['negative.R'].pixels[0,0]==-m
+        assert float(ch['positive.R'].pixels[0,0])+float(ch['negative.R'].pixels[0,0])==0.
+        # Root total is not reconstructed from these rounded layer outputs.
+        assert ch['R'].pixels[0,0]==want
+        assert all(ch[n].pixels[0,0]==0. for n in ('A','G','B','positive.A','negative.A'))
+        assert ch['ray.T'].pixels[0,0]==1.
+    print('SDK verified native root total retains exact signed HDR cancellation residual despite separate FLOAT AOV rounding')
+
 def verify_routed(base):
     verify(base)
     # Verify inherited standard attributes on the actual deep and flat outputs.
@@ -1024,7 +1049,7 @@ def verify(base):
 
 if __name__=='__main__':
     p=argparse.ArgumentParser(); g=p.add_mutually_exclusive_group(required=True)
-    g.add_argument('--generate',type=Path);g.add_argument('--verify',type=Path);g.add_argument('--verify-multipart',type=Path);g.add_argument('--verify-tiled',type=Path);g.add_argument('--verify-routed',type=Path);g.add_argument('--verify-stack',type=Path);g.add_argument('--verify-subset',type=Path);g.add_argument('--verify-color',type=Path);g.add_argument('--verify-raw',type=Path);g.add_argument('--verify-join',type=Path);g.add_argument('--verify-density',type=Path);g.add_argument('--verify-visibility',type=Path);g.add_argument('--verify-id-mattes',type=Path);g.add_argument('--verify-contributions',type=Path);p.add_argument('--raw-source',type=Path)
+    g.add_argument('--generate',type=Path);g.add_argument('--verify',type=Path);g.add_argument('--verify-multipart',type=Path);g.add_argument('--verify-tiled',type=Path);g.add_argument('--verify-routed',type=Path);g.add_argument('--verify-stack',type=Path);g.add_argument('--verify-subset',type=Path);g.add_argument('--verify-color',type=Path);g.add_argument('--verify-raw',type=Path);g.add_argument('--verify-join',type=Path);g.add_argument('--verify-density',type=Path);g.add_argument('--verify-visibility',type=Path);g.add_argument('--verify-id-mattes',type=Path);g.add_argument('--verify-contributions',type=Path);g.add_argument('--verify-contribution-cancel',type=Path);p.add_argument('--raw-source',type=Path)
     args=p.parse_args()
     if args.generate:
         make_multipart(args.generate/'multipart.exr')
@@ -1039,6 +1064,7 @@ if __name__=='__main__':
         make_visibility(args.generate)
         make_id_mattes(args.generate)
         make_contributions(args.generate)
+        make_contribution_cancel(args.generate)
         make(args.generate/'beauty.exr',A,exr.NO_COMPRESSION)
         make(args.generate/'matte.exr',B,exr.ZIPS_COMPRESSION)
         exr.File([make_part(B,exr.NO_COMPRESSION,(16384,3))]).write(str(args.generate/'distant.exr'))
@@ -1075,4 +1101,7 @@ if __name__=='__main__':
     elif args.verify_contributions:
         if args.raw_source is None: p.error("--verify-contributions requires --raw-source")
         verify_contributions(args.raw_source,args.verify_contributions)
+    elif args.verify_contribution_cancel:
+        if args.raw_source is None: p.error("--verify-contribution-cancel requires --raw-source")
+        verify_contribution_cancel(args.raw_source,args.verify_contribution_cancel)
     else: verify(args.verify)

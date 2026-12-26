@@ -195,16 +195,27 @@ pub(super) fn stack_contributions(
     inputs: &[(&[Sample], bool)],
     budget: &mut usize,
     out: &mut Vec<[f64; 4]>,
-) -> Res<f64> {
+    include_total: bool,
+) -> Res<(f64, Option<[f32; 4]>)> {
     if inputs.is_empty() || inputs.len() > 16 {
         return err("deep contribution stack requires 1..16 original layers");
     }
     let mut sums = [[Sum::default(); 4]; 16];
+    // The independently rounded plate totals can lose a small but exactly
+    // representable residual of cross-plate signed HDR cancellation, even
+    // when retained as f64. Accumulate the real native Flat in the SAME bin
+    // callback as ordinary flatten, not a second sweep or sum of layer sums.
+    let mut total = include_total.then(Flat::default);
     let t = sweep_impl(
         inputs,
         budget,
         Some(Attribution::Plates(&mut sums[..inputs.len()])),
-        |_, _, _| Ok(()),
+        |_, _, bin| {
+            if let Some(f) = total.as_mut() {
+                f.add(&bin);
+            }
+            Ok(())
+        },
     )?;
     out.clear();
     let mut mass = Sum::default();
@@ -221,21 +232,7 @@ pub(super) fn stack_contributions(
     if !t.is_finite() || !(0. ..=1.).contains(&t) || (mass.get() - 1.).abs() > 1e-10 {
         return err("deep plate optical contribution coverage does not conserve ray opacity");
     }
-    Ok(t)
-}
-pub(super) fn beauty_contribution_total(parts: &[[f64; 4]]) -> Res<[f32; 4]> {
-    let mut sums = [Sum::default(); 4];
-    for p in parts {
-        for (s, v) in sums.iter_mut().zip(p) {
-            s.add(*v);
-        }
-    }
-    let mut v = sums.map(Sum::get);
-    if !(-1e-12..=1. + 1e-12).contains(&v[3]) {
-        return err("deep beauty contribution total outside opacity range");
-    }
-    v[3] = v[3].clamp(0., 1.);
-    checked(v)
+    Ok((t, total.map(Flat::finish).transpose()?))
 }
 enum Attribution<'a> {
     Primary(&'a mut [Sum]),
@@ -429,24 +426,58 @@ mod tests {
         let mut work = 1000;
         let layers = [(a.as_slice(), false); 16];
         assert_eq!(
-            stack_contributions(&layers, &mut work, &mut out).unwrap(),
-            0.
+            stack_contributions(&layers, &mut work, &mut out, true).unwrap(),
+            (0., Some([16., -8., 4., 1.]))
         );
         assert_eq!(out, vec![[1., -0.5, 0.25, 1. / 16.]; 16]);
-        assert_eq!(beauty_contribution_total(&out).unwrap(), [16., -8., 4., 1.]);
-        assert!(stack_contributions(&[(a.as_slice(), false); 17], &mut work, &mut out).is_err());
-        assert!(stack_contributions(&layers, &mut 0, &mut out).is_err());
+        assert!(
+            stack_contributions(&[(a.as_slice(), false); 17], &mut work, &mut out, true).is_err()
+        );
+        assert!(stack_contributions(&layers, &mut 0, &mut out, true).is_err());
         assert_eq!(
-            stack_contributions(&[(empty, false), (empty, true)], &mut work, &mut out).unwrap(),
-            1.
+            stack_contributions(&[(empty, false), (empty, true)], &mut work, &mut out, true)
+                .unwrap(),
+            (1., Some([0.; 4]))
         );
         assert_eq!(out, vec![[0.; 4]; 2]);
         let matte = [vol(0., 3., [7., 8., 9., 0.25])];
         assert_eq!(
-            stack_contributions(&[(empty, false), (&matte, true)], &mut work, &mut out).unwrap(),
-            0.75
+            stack_contributions(&[(empty, false), (&matte, true)], &mut work, &mut out, true)
+                .unwrap(),
+            (0.75, Some([0.; 4]))
         );
         assert_eq!(out, vec![[0.; 4], [0., 0., 0., 0.25]]);
+    }
+    #[test]
+    fn stack_contribution_total_preserves_native_cross_plate_signed_cancellation() {
+        // Exact result 1; neither individual f32 nor collapsed f64 plate
+        // sums can represent f32::MAX + 1. The Flat accumulator must retain
+        // its compensation across all original optical bins.
+        let a = [
+            vol(1., 1., [f32::MAX, 0., 0., 0.]),
+            vol(2., 2., [1., 0., 0., 0.]),
+        ];
+        let b = [vol(3., 3., [-f32::MAX, 0., 0., 0.])];
+        let inputs = [(a.as_slice(), false), (b.as_slice(), false)];
+        let mut parts = Vec::new();
+        let mut work = 100;
+        let (t, total) = stack_contributions(&inputs, &mut work, &mut parts, true).unwrap();
+        assert_eq!(t, 1.);
+        assert_eq!(parts[0][0], f64::from(f32::MAX));
+        assert_eq!(parts[1][0], -f64::from(f32::MAX));
+        assert_eq!(parts[0][0] + parts[1][0], 0.); // irrecoverable plate rounding
+        let mut flat = Flat::default();
+        sweep_stack(&inputs, &mut work, |_, _, bin| {
+            flat.add(&bin);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(total.unwrap(), [1., 0., 0., 0.]);
+        assert_eq!(total.unwrap(), flat.finish().unwrap());
+        assert_eq!(
+            stack_contributions(&inputs, &mut work, &mut parts, false).unwrap(),
+            (1., None)
+        );
     }
     #[test]
     fn original_visibility_matches_independent_ray_integrals_and_optical_flatten() {

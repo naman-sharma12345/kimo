@@ -523,16 +523,14 @@ fn contributions_inner(args: &Value) -> Res<Value> {
                     for (j, (reader, row)) in readers.iter().zip(&rows).enumerate() {
                         pixel.push((reader.pixel(row.as_ref(), ax), j >= beauties));
                     }
-                    let t = math::stack_contributions(&pixel, &mut work, &mut values)? as f32;
+                    let (t, total) =
+                        math::stack_contributions(&pixel, &mut work, &mut values, r.include_total)?;
+                    let t = t as f32;
+                    let total = total.unwrap_or([0.; 4]);
                     encoded.clear();
                     for p in &values {
                         encoded.push(math::checked(*p)?);
                     }
-                    let total = if r.include_total {
-                        math::beauty_contribution_total(&values[..beauties])?
-                    } else {
-                        [0.; 4]
-                    };
                     for (plane, field) in planes.iter_mut().zip(&fields) {
                         plane[x] = match *field {
                             Field::Layer(i, c) => encoded[i][c],

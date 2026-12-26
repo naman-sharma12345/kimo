@@ -3107,3 +3107,33 @@ fn deep_stack_contribution_schema_limits_and_float_overflow_preserve_output() {
     assert!(e.contains("float32 RGBA range"), "{e}");
     assert_eq!(fs::read(&hdr).unwrap(), keep);
 }
+
+#[test]
+fn deep_contribution_total_retains_signed_hdr_cancellation_residual() {
+    let d = Dir::new();
+    let src = fixture("contribution_cancel.exr");
+    let output = d.path("cancel.exr");
+    let flat = d.path("flat.exr");
+    let q = json!({"plates":[{"label":"positive","source_path":src,"part_index":0},{"label":"negative","source_path":src,"part_index":1}],"path":output});
+    call("render_deep_stack_contributions", q.clone()).unwrap();
+    let (maps, _) = named_flat_planes(&output, 1, 1, 3);
+    assert_eq!(maps["positive.R"], vec![f32::MAX]);
+    assert_eq!(maps["negative.R"], vec![-f32::MAX]);
+    assert_eq!(maps["positive.R"][0] + maps["negative.R"][0], 0.);
+    assert_eq!(maps["R"], vec![1.]);
+    assert_eq!(maps["A"], vec![0.]);
+    assert_eq!(maps["positive.A"], vec![0.]);
+    assert_eq!(maps["negative.A"], vec![0.]);
+    assert_eq!(maps["ray.T"], vec![1.]);
+    call("flatten_deep_stack",json!({"plates":[{"source_path":src,"part_index":0},{"source_path":src,"part_index":1}],"path":flat})).unwrap();
+    assert_eq!(pixels(&flat), vec![[1., 0., 0., 0.]]);
+    // The exact native total and its cancellation compensation cannot be
+    // reconstructed from the separately serialized FLOAT contribution AOVs.
+    let mut passes = q;
+    passes["include_total"] = json!(false);
+    call("render_deep_stack_contributions", passes).unwrap();
+    let (maps, _) = named_flat_planes(&output, 1, 1, 3);
+    assert!(!maps.contains_key("R"));
+    assert_eq!(maps["positive.R"], vec![f32::MAX]);
+    assert_eq!(maps["negative.R"], vec![-f32::MAX]);
+}
