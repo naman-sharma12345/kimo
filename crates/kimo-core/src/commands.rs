@@ -203,7 +203,8 @@ fn dispatch_core(ss: &mut Session, name: &str, args: &Value) -> Result<Value, St
 const ENUM_GUARDS: &[(&str, &str, &[(&str, &str)])] = &[("add_text", "align", &[("centre", "center")]), ("set_mask", "shape", &[]), ("add_particles", "kind", &[]), ("add_text_animator", "unit", &[]), ("add_text_animator", "ease", &[]),
     ("add_transition", "ease", &[]), ("add_transition", "kind", &[]), ("set_blend", "mode", &[]),
     ("stabilize", "method", &[("similarity", "position_scale_rotation")]), ("stabilize", "mode", &[]), ("stabilize", "smoothing", &[]), ("stabilize", "framing", &[]), ("animate_from_data", "ease", &[]),
-    ("attach_flat_exr_aux", "beauty_alpha", &[]), ("attach_flat_exr_aux", "depth_convention", &[]), ("attach_flat_exr_aux", "normal_axes", &[]), ("attach_flat_exr_cryptomatte", "beauty_alpha", &[])];
+    ("attach_flat_exr_aux", "beauty_alpha", &[]), ("attach_flat_exr_aux", "depth_convention", &[]), ("attach_flat_exr_aux", "normal_axes", &[]), ("attach_flat_exr_cryptomatte", "beauty_alpha", &[]),
+    ("add_mask", "interp", &[]), ("sample_field", "kind", &[]), ("sample_field", "warp_kind", &[])];
 fn guard_enums(name: &str, args: &Value) -> Result<Option<Value>, String> {
     let mut out: Option<Value> = None;
     for (tool, prop, aliases) in ENUM_GUARDS { if *tool != name { continue; } let Some(v) = args.get(*prop).and_then(|v| v.as_str()) else { continue };
