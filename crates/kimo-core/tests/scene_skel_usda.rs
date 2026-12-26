@@ -469,3 +469,132 @@ fn affine_and_morph_point_cache_has_exact_samples_shared_topology_and_sdk_readba
         "{why}"
     );
 }
+
+#[test]
+fn shot_cache_samples_actual_node_camera_light_tracks_and_compensates_static_child() {
+    let d = Scratch::new();
+    let path = d.0.join("shot-context.usda");
+    let mut a = fixture(&path);
+    a.as_object_mut().unwrap().remove("animation");
+    let times = [0.125, 0.5, 0.875, 1.25, 1.875];
+    a["point_cache"] =
+        json!({"times":times,"time_codes_per_second":24000./1001.,"start_time_code":1001.});
+    a["scene"]["sources"][1]["skin"]["joints"][0]["keys"][1]["local"]["scale"] =
+        json!([1.15, 0.85, 1.1]);
+    a["scene"]["sources"][0]["skin"]["morphs"] = json!([{"id":"TipLift","weight":0.,"keys":[{"time":0.,"weight":0.},{"time":0.75,"weight":1.}],"deltas":(272..289).map(|i|json!({"vertex":i,"position":[0.,0.,0.6],"normal":[0.04,0.,0.],"tangent":[0.,0.05,0.]})).collect::<Vec<_>>() }]);
+    a["scene_animation"] = json!({
+      "nodes":[
+        {"node":0,"translation":{"times":[0.,2.],"values":[[0.1,0.1,2.8],[1.5,-0.4,3.7]]},"rotation":{"times":[0.,1.2,2.],"values":[qz(-20.),qz(35.),qz(10.)]},"scale":{"times":[0.,2.],"values":[[1.2,0.9,1.1],[0.8,1.25,1.0]]}},
+        {"node":2,"translation":{"times":[0.,2.],"values":[[4.,2.,3.],[3.2,1.2,2.]]},"rotation":{"times":[0.,2.],"values":[qx(5.),qx(-20.)]},"scale":{"times":[0.,2.],"values":[[-1.,1.,1.],[-1.2,0.85,1.1]]}}
+      ],
+      "camera":{"eye":{"times":[0.,2.],"values":[[2.0,0.,-7.0],[2.4,-0.6,-7.5]]},"pan":{"times":[0.,2.],"values":[-5.,7.]},"tilt":{"times":[0.,2.],"values":[-2.,4.]},"roll":{"times":[0.,2.],"values":[0.,15.]}},
+      "lights":[{"light":0,"travel_direction":{"times":[0.,2.],"values":[[0.3,0.25,1.],[-0.4,0.7,0.3]]},"radiance":{"times":[0.,0.875,2.],"values":[[3.,2.,1.],[0.,0.,0.],[0.8,2.5,4.]]}}]
+    });
+    let scene: Scene = serde_json::from_value(a["scene"].clone()).unwrap();
+    let anim: Animation = serde_json::from_value(a["scene_animation"].clone()).unwrap();
+    let first = animate::sample(&scene, &anim, times[0]).unwrap();
+    let last = animate::sample(&scene, &anim, times[4]).unwrap();
+    assert_eq!(
+        first.nodes[1].world, last.nodes[1].world,
+        "native static child stays fixed despite stage parent motion"
+    );
+    let first_image = scene::render_cpu(
+        &scene::compile(&first, &mut scene::Cache::new()).unwrap(),
+        320,
+        180,
+    )
+    .unwrap();
+    let last_image = scene::render_cpu(
+        &scene::compile(&last, &mut scene::Cache::new()).unwrap(),
+        320,
+        180,
+    )
+    .unwrap();
+    assert!(
+        first_image.covered > 0
+            && last_image.covered > 0
+            && first_image.frame.d != last_image.frame.d
+    );
+    let mut ss = Session::new();
+    let before = serde_json::to_vec(&ss.project).unwrap();
+    let r = dispatch(&mut ss, "export_scene3d_point_cache_usda", &a).unwrap();
+    assert_eq!(r["sampled_scene_context"], true);
+    assert_eq!(r["cache_sources"], 2);
+    let body = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        body.contains("xformOp:transform.timeSamples")
+            && body.contains("inputs:intensity.timeSamples")
+            && body.contains("inputs:color.timeSamples")
+    );
+    assert_eq!(serde_json::to_vec(&ss.project).unwrap(), before);
+    // Source-local animation sampled at a bad intermediate pose must fail closed.
+    let no = d.0.join("bad-shot.usda");
+    let mut invalid = a.clone();
+    invalid["path"] = json!(no);
+    invalid["scene_animation"]["nodes"][0]["scale"] =
+        json!({"times":[0.,0.875,2.],"values":[[1.,1.,1.],[0.,1.,1.],[1.,1.,1.]]});
+    assert!(
+        dispatch(&mut ss, "export_scene3d_point_cache_usda", &invalid)
+            .unwrap_err()
+            .contains("singular")
+    );
+    assert!(!no.exists());
+    let mut invalid = a.clone();
+    invalid["path"] = json!(no);
+    invalid["scene_animation"]["lights"][0]["travel_direction"] =
+        json!({"times":[0.,0.875,2.],"values":[[0.,0.,1.],[0.,0.,0.],[1.,0.,0.]]});
+    assert!(
+        dispatch(&mut ss, "export_scene3d_point_cache_usda", &invalid)
+            .unwrap_err()
+            .contains("shot light")
+    );
+    assert!(!no.exists());
+    let mut invalid = a.clone();
+    invalid["path"] = json!(no);
+    invalid["animation"] =
+        json!({"start_time":0.,"end_time":2.,"start_time_code":0.,"time_codes_per_second":24.});
+    assert!(dispatch(&mut ss, "export_scene3d_skel_usda", &invalid)
+        .unwrap_err()
+        .contains("scene_animation"));
+    assert!(!no.exists());
+    // Valid timed placement/camera/light shot with ordinary static mesh only.
+    let static_path = d.0.join("static-geometry-shot.usda");
+    let mut pure = a.clone();
+    pure["path"] = json!(static_path);
+    for src in pure["scene"]["sources"].as_array_mut().unwrap() {
+        let stream = src["skin"]["stream"].clone();
+        *src = json!({"kind":"stream","stream":stream});
+    }
+    let r = dispatch(&mut ss, "export_scene3d_point_cache_usda", &pure).unwrap();
+    assert_eq!(r["cache_sources"], 0);
+    assert_eq!(r["vertex_samples"], 0);
+    let body = std::fs::read_to_string(&static_path).unwrap();
+    assert!(body.contains("xformOp:transform.timeSamples") && !body.contains("points.timeSamples"));
+    assert!(dispatch(&mut ss, "export_scene3d_usda", &pure)
+        .unwrap_err()
+        .contains("scene_animation"));
+    let Some(python) = std::env::var_os("KIMO_OPENUSD_PYTHON") else {
+        return;
+    };
+    let mut refs = vec![];
+    for time in times {
+        let sampled = animate::sample(&scene, &anim, time).unwrap();
+        let compiled = scene::compile(&sampled, &mut scene::Cache::new()).unwrap();
+        let mut draws = vec![];
+        for d in &compiled.draws {
+            let world = node_ingest::transform(&d.stream, d.world).unwrap();
+            draws.push(json!({"matrix":d.world,"points":d.stream.vertices.iter().map(|v|v.position).collect::<Vec<_>>(),"world":world.vertices.iter().map(|v|v.position).collect::<Vec<_>>(),"pixels":world.vertices.iter().map(|v|sampled.camera.project(v.position.map(f64::from),320,180).unwrap()).collect::<Vec<_>>() }));
+        }
+        refs.push(json!({"code":1001.+(time-0.125)*(24000./1001.),"draws":draws,"camera":sampled.camera,"lights":sampled.lights}));
+    }
+    let oracle = d.0.join("shot-oracle.json");
+    std::fs::write(&oracle, serde_json::to_vec(&refs).unwrap()).unwrap();
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/scene_shot_verify.py");
+    assert!(std::process::Command::new(python)
+        .arg(script)
+        .arg(path)
+        .arg(oracle)
+        .status()
+        .unwrap()
+        .success());
+}

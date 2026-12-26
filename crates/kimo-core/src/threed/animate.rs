@@ -86,6 +86,28 @@ pub fn validate(s:&Scene,a:&Animation)->Result<(),String>{
    Light::Point{..}=>{if l.travel_direction.is_some()||l.radiance.is_some(){return Err(format!("light {l} is point: travel_direction/radiance tracks do not apply",l=l.light));}}}}
  Ok(())}
 
+/// Copy only sampled shot context (no vertex stream, rig or material clones).
+/// This uses the same sampler as the native render path.
+pub(crate) struct Context{pub nodes:Vec<super::scene::Node>,pub camera:Camera,pub lights:Vec<Light>}
+pub(crate) fn sample_context(s:&Scene,a:&Animation,t:f64)->Result<Context,String>{
+ if !t.is_finite(){return Err("finite sample time required".into());}
+ validate(s,a)?;
+ let mut c=Context{nodes:s.nodes.clone(),camera:s.camera,lights:s.lights.clone()};
+ apply_context(&mut c.nodes,&mut c.camera,&mut c.lights,a,t)?;
+ Ok(c)
+}
+fn apply_context(nodes:&mut [super::scene::Node],camera:&mut Camera,lights:&mut [Light],a:&Animation,t:f64)->Result<(),String>{
+ for n in &a.nodes{nodes[n.node].world=node_world(n,t)?;}
+ if let Some(c)=&a.camera{let cam:&mut Camera=camera;
+  if let Some(k)=&c.eye{cam.eye=sample_vec3(k,t);}
+  if let Some(k)=&c.pan{cam.pan=sample_scalar(k,t);}
+  if let Some(k)=&c.tilt{cam.tilt=sample_scalar(k,t);}
+  if let Some(k)=&c.roll{cam.roll=sample_scalar(k,t);}}
+ for l in &a.lights{match &mut lights[l.light]{
+  Light::Directional{travel_direction,radiance}=>{if let Some(k)=&l.travel_direction{*travel_direction=sample_vec3(k,t);}if let Some(k)=&l.radiance{*radiance=sample_vec3(k,t);}}
+  Light::Point{position,intensity,min_distance}=>{if let Some(k)=&l.position{*position=sample_vec3(k,t);}if let Some(k)=&l.intensity{*intensity=sample_vec3(k,t);}if let Some(k)=&l.min_distance{*min_distance=sample_scalar(k,t);}}}}
+ Ok(())}
+
 /// Sample the animation at time t into a fresh static Scene (sources/materials shared by clone).
 pub fn sample(s:&Scene,a:&Animation,t:f64)->Result<Scene,String>{
  if !t.is_finite(){return Err("finite sample time required".into());}
@@ -94,15 +116,7 @@ pub fn sample(s:&Scene,a:&Animation,t:f64)->Result<Scene,String>{
  if skin_bytes>0{crate::resource_limits::reserve(skin_bytes)?;}
  let mut out=s.clone();
  for (i,src) in out.sources.iter_mut().enumerate(){if let super::scene::Source::Skin{skin}=src{skin.sample(t).map_err(|e|if e.starts_with("limit_exceeded:"){e}else{format!("invalid_source: skin source {i}: {e}")})?;}}
- for n in &a.nodes{out.nodes[n.node].world=node_world(n,t)?;}
- if let Some(c)=&a.camera{let cam:&mut Camera=&mut out.camera;
-  if let Some(k)=&c.eye{cam.eye=sample_vec3(k,t);}
-  if let Some(k)=&c.pan{cam.pan=sample_scalar(k,t);}
-  if let Some(k)=&c.tilt{cam.tilt=sample_scalar(k,t);}
-  if let Some(k)=&c.roll{cam.roll=sample_scalar(k,t);}}
- for l in &a.lights{match &mut out.lights[l.light]{
-  Light::Directional{travel_direction,radiance}=>{if let Some(k)=&l.travel_direction{*travel_direction=sample_vec3(k,t);}if let Some(k)=&l.radiance{*radiance=sample_vec3(k,t);}}
-  Light::Point{position,intensity,min_distance}=>{if let Some(k)=&l.position{*position=sample_vec3(k,t);}if let Some(k)=&l.intensity{*intensity=sample_vec3(k,t);}if let Some(k)=&l.min_distance{*min_distance=sample_scalar(k,t);}}}}
+ apply_context(&mut out.nodes,&mut out.camera,&mut out.lights,a,t)?;
  Ok(out)}
 
 #[cfg(test)]mod tests{use super::*;

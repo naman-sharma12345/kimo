@@ -105,11 +105,11 @@ pub(super) fn travel(dir: V3) -> Result<Matrix, String> {
     let x = unit(cross(anchor, z))?;
     Ok(pose([x, cross(z, x), z], [0.; 3]))
 }
-pub(super) fn xform(out: &mut String, m: &Matrix) -> Result<(), String> {
+pub(super) fn matrix_value(out: &mut String, m: &Matrix) -> Result<(), String> {
     if m.iter().flatten().any(|v| !v.is_finite()) {
         return Err("non-finite USD matrix".into());
     }
-    out.push_str("matrix4d xformOp:transform = (");
+    out.push('(');
     for j in 0..4 {
         if j != 0 {
             out.push_str(", ");
@@ -121,6 +121,25 @@ pub(super) fn xform(out: &mut String, m: &Matrix) -> Result<(), String> {
         )
         .unwrap();
     }
-    out.push_str(")\nuniform token[] xformOpOrder = [\"xformOp:transform\"]\n");
+    out.push(')');
+    Ok(())
+}
+pub(super) fn xform(out: &mut String, m: &Matrix) -> Result<(), String> {
+    out.push_str("matrix4d xformOp:transform = ");
+    matrix_value(out, m)?;
+    out.push_str("\nuniform token[] xformOpOrder = [\"xformOp:transform\"]\n");
+    Ok(())
+}
+pub(super) fn sampled_xforms<'a>(
+    out: &mut String,
+    frames: impl IntoIterator<Item = (f64, &'a Matrix)>,
+) -> Result<(), String> {
+    out.push_str("matrix4d xformOp:transform.timeSamples = {\n");
+    for (code, m) in frames {
+        write!(out, "{code:e}: ").unwrap();
+        matrix_value(out, m)?;
+        out.push_str(",\n");
+    }
+    out.push_str("}\n");
     Ok(())
 }
