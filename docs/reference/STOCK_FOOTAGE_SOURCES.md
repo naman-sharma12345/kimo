@@ -21,3 +21,27 @@ actual frame/output properties, original checksum and Kimo project for each
 validation render. Do not equate a creative shot with a vendor-quality
 benchmark, or assign synthesized depth/objects to a flat stock plate as if
 they were captured scene geometry.
+
+## Observed native clocks and initial real-output proofs
+
+The actual original VP8 decodes contain different timing patterns despite
+both announcing 25 fps. The speedboat source contains 338 decoded pictures,
+with 323 adjacent 40 ms intervals and 14 adjacent 80 ms intervals; Mt. Hood
+contains 173 pictures with 172 adjacent 40 ms intervals. The integrated
+native scene detector consumed every original picture and agreed with
+FFprobe's presentation ordinals/timestamps, reporting no scene cuts or
+gradual transitions in either continuous original. In particular, these
+sources are not both constant-frame-rate merely because the rate label says
+25.
+
+A real Kimo speedboat picture/Foley mux delivered 50 lossless picture frames
+and 96,000 stereo PCM24 sample frames. Frame-linked head/tail trims then
+delivered 20 frames and 38,400 stereo PCM sample frames; independently
+decoded frame hashes and every PCM byte equaled the selected master slice.
+Foley was newly generated nonmusical sound, not an extracted stock soundtrack.
+
+The creative proof also includes actual Kimo grade, luma-isolated emission
+and animated title work on the sea plate, and actual deep compositing of eight
+authored beauty layers with 559,623 samples over the flat stock card.
+A separate synthetic alpha/depth-only holdout demonstrated depth-aware
+occlusion. No camera depth is asserted for the original flat footage.

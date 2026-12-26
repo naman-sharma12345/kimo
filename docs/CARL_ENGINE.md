@@ -207,3 +207,45 @@ and rejected/invalidated 2,083 current-visible target points, with exact
 analytic signed displacement and occlusion validity. Official OpenEXR SDK
 readback was performed on the original EXRs. Registry inventory is now 626;
 the original frame/project goldens remain unchanged.
+
+## Phases 7–8: usable editing and DCC handoff
+
+Further native workflows now include exact coordinated linked razor/split,
+duplicate and lift; strict same-rate picture CMX reel turnover with
+verified source timecode/native presentation extent; time-referenced float
+surround stem archives with bounded output admission; analytic two-bone
+IK with explicit pole/reach/bend constraints; real rerasterized linear-light
+shutter exposure with temporal holdouts; and registered deep crop/pad and
+optical density depth slabs without flattening.
+
+Phase 8 adds explicit canonical sequence lifecycle and verified cross-project
+dependency closure, native-frame scene detection distinguishing hard cuts,
+brief flash returns and supported gradual intervals, high-quality native
+surround rate conformance with source-native timestamp gap handling, scene-linear
+deep colorspace conversion preserving associated radiance, and sampled fixed-topology
+OpenUSD point caches with exact native skeletal/morph geometry.
+
+Integrated Linux phase-7 initial run: 101 passing targeted cases, three
+failures. Two authoring/test-contract fixes and one production-sandbox
+coordinate fixture correction were applied; all three originally failing
+cases passed in the subsequent actual integrated suites. The actual
+stem-archive stdio proof passed: exact float taps (including overs), exact
+PCM24 reference, aligned crop, explicit key-only routing and preservation
+of the prior master on a late strict-delivery failure.
+
+The subsequent phase-8 integrated run passed **91 targeted tests, zero
+failures, zero ignores**, including all three corrected phase-7 cases,
+deep EXR 32, scene schema boundaries 7, physical shutter 9, scene motion
+vectors 10, native scene detection 2, cross-project sequence 2, skin and
+actual USD cache/rig/shape export, registry and frame/project goldens.
+Actual stdio native sample-rate conversion also passed, including preserved
+sample positions, verified full/crop hashes and real 192 kHz one-sample
+timestamp-gap admission. Registry now has 642 tools. Only registry hashes
+were updated; image/project golden baselines remain unchanged.
+
+Real footage is addressed separately in
+[stock footage provenance and observed clocks](reference/STOCK_FOOTAGE_SOURCES.md).
+The native Windows/Linux complete gate remains distinct from these local
+targeted tests. Media/FX features have intentionally explicit limits,
+and user-facing superiority requires matched vendor workflows and output
+quality comparisons, not simply more tools.
