@@ -20,7 +20,7 @@ pub(super) fn command() -> Command {
     }
 }
 
-fn check_source(p: &Project, c: &Clip, new_in: f64, new_dur: f64) -> Result<(), String> {
+pub(super) fn check_source(p: &Project, c: &Clip, new_in: f64, new_dur: f64) -> Result<(), String> {
     if c.retimed()
         || !matches!(c.time_mode, TimeMode::Normal)
         || c.audio.reverse
@@ -42,7 +42,7 @@ fn check_source(p: &Project, c: &Clip, new_in: f64, new_dur: f64) -> Result<(), 
             }
         }
         Source::Solid{..}|Source::Gradient{..}|Source::Shape{..}=>{}
-        _=>return Err(format!("clip {}: this roll supports forward media, solids, shapes and gradients; nested or procedural sources require an explicit edit",c.id)),
+        _=>return Err(format!("clip {}: supported media handles require forward media, solids, shapes or gradients; nested or procedural sources require an explicit edit",c.id)),
     }
     Ok(())
 }

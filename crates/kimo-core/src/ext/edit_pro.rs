@@ -23,7 +23,10 @@ fn insert_edit(ss: &mut Session, a: &Value) -> Result<Value, String> {
     if !ss.project.tracks.iter().any(|t| t.id == tid) { return Err(format!("no track '{tid}'")); }
     let all = a.get("sync").and_then(|v| v.as_str()).unwrap_or("track") == "all";
     let tracks: Vec<String> = if all { ss.project.tracks.iter().filter(|t| !t.locked).map(|t| t.id.clone()).collect() } else { vec![tid.clone()] };
-    for t in &tracks { crate::commands::dispatch_nested(ss, "insert_gap", &json!({"track_id": t, "at": at, "duration": dur}))?; }
+    // Plan every selected track together, so cross-track clip references on
+    // a split child can be rebound to the corresponding shifted parent.
+    if !tracks.contains(&tid) { return Err(format!("track '{tid}' is locked")); }
+    crate::edit::insert_gaps(ss, tracks.iter().map(String::as_str), at, dur)?;
     let cid = place(ss, &tid, &asset, at, src_in, dur)?;
     let mk: Vec<Value> = ss.project.markers.iter().filter(|m| all && m.time >= at).map(|m| json!(m.id)).collect(); if all { for m in ss.project.markers.iter_mut().filter(|m| m.time >= at) { m.time += dur; } }
     Ok(json!({"clip_id": cid, "inserted": dur, "rippled_tracks": tracks, "markers_moved": mk.len()}))

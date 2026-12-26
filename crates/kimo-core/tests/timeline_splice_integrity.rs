@@ -445,3 +445,164 @@ fn atomic_subcommands_do_not_publish_nested_history_or_discard_redo_during_rehea
     run(&mut s, "undo", json!({}));
     assert_eq!(serde_json::to_value(&s.project).unwrap(), before["project"]);
 }
+
+#[test]
+fn three_point_sync_insert_preserves_cross_track_bindings_and_marker_timing() {
+    use kimo_core::model::Asset;
+    let mut s = Session::new();
+    let pic = run(&mut s, "add_track", json!({}))["track_id"].clone();
+    let lower = run(&mut s, "add_track", json!({}))["track_id"].clone();
+    let locked = run(&mut s, "add_track", json!({}))["track_id"].clone();
+    let base = solid(&mut s, &pic, 0., 3., "#ff0000");
+    let child = solid(&mut s, &lower, 0., 3., "#00ff00");
+    let pin = solid(&mut s, &locked, 0., 3., "#0000ff");
+    run(
+        &mut s,
+        "set_parent",
+        json!({"clip_id":child,"parent_id":base,"mode":"keep_local"}),
+    );
+    run(
+        &mut s,
+        "set_track",
+        json!({"track_id":locked,"locked":true}),
+    );
+    run(&mut s, "add_marker", json!({"time":1.5}));
+    // Structural fixture: media metadata is already imported; no decoding in
+    // this command, so there is deliberately no external media dependency.
+    s.project.assets.insert(
+        "fixture".into(),
+        Asset {
+            id: "fixture".into(),
+            path: "unneeded.mp4".into(),
+            width: 64,
+            height: 64,
+            duration: 4.,
+            fps: 30.,
+            origin: None,
+            hash: None,
+            kind: None,
+            bin: None,
+        },
+    );
+    let before = edit_session_state(&s);
+    let history = s.undo.len();
+    assert!(dispatch(&mut s,"insert_edit",&json!({"asset_id":"fixture","source_in":0.5,"duration":0.5,"track_id":locked,"at":1,"sync":"all"})).is_err());
+    assert_eq!(edit_session_state(&s), before);
+    let r = run(
+        &mut s,
+        "insert_edit",
+        json!({"asset_id":"fixture","source_in":0.5,"duration":0.5,"track_id":pic,"at":1,"sync":"all"}),
+    );
+    assert_eq!(r["rippled_tracks"], json!([pic, lower]));
+    assert_eq!(
+        s.project.find_clip(&child).unwrap().parent.as_deref(),
+        Some(base.as_str())
+    );
+    let p = &s.project.tracks[0].clips[1];
+    let q = &s.project.tracks[1].clips[1];
+    assert_ne!(p.id, base);
+    assert_eq!(q.parent.as_deref(), Some(p.id.as_str()));
+    assert_eq!((p.start, q.start), (1.5, 1.5));
+    assert_eq!(s.project.markers[0].time, 2.);
+    assert_eq!(s.project.find_clip(&pin).unwrap().duration, 3.);
+    assert_eq!(s.undo.len(), history + 1);
+    run(&mut s, "undo", json!({}));
+    assert_eq!(serde_json::to_value(&s.project).unwrap(), before["project"]);
+}
+
+#[test]
+fn synchronized_slip_shifts_audio_content_without_moving_the_edit() {
+    use kimo_core::audio;
+    let mut s = Session::new();
+    run(
+        &mut s,
+        "project_set",
+        json!({"width":40,"height":32,"fps":24}),
+    );
+    let pic = run(&mut s, "add_track", json!({}))["track_id"].clone();
+    solid(&mut s, &pic, 0., 1., "#f00");
+    let path = std::env::temp_dir().join(format!("kimo-synced-slip-{}.wav", std::process::id()));
+    let mut samples = vec![0.12_f32; 4 * audio::SR as usize];
+    samples[3 * audio::SR as usize / 2..].fill(-0.12);
+    audio::write_wav(path.to_str().unwrap(), &samples).unwrap();
+    let asset = run(&mut s, "import_media", json!({"path":path}))["asset_id"].clone();
+    let mut ids = Vec::new();
+    let mut tracks = Vec::new();
+    for _ in 0..2 {
+        let tr = run(&mut s, "add_track", json!({}))["track_id"].clone();
+        ids.push(
+            run(
+                &mut s,
+                "add_audio_clip",
+                json!({"track_id":tr,"asset_id":asset,
+            "start":0,"in_point":0.25,"duration":1}),
+            )["clip_id"]
+                .clone(),
+        );
+        tracks.push(tr);
+    }
+    let old_pcm = audio::mix_strict(&s.project).unwrap();
+    let ix = audio::SR as usize / 4; // 0.125s, stereo
+    assert!(old_pcm[ix] > 0.10);
+    let before = edit_session_state(&s);
+    for frames in [-7, 19] {
+        let err = dispatch(
+            &mut s,
+            "slip_synced_clips",
+            &json!({"clip_ids":ids,"delta_frames":frames}),
+        )
+        .unwrap_err();
+        assert!(err.contains("handle"), "{err}");
+        assert_eq!(edit_session_state(&s), before);
+    }
+    assert!(dispatch(
+        &mut s,
+        "slip_synced_clips",
+        &json!({"clip_ids":[ids[0],ids[0]],"delta_frames":12})
+    )
+    .is_err());
+    let preview = run(
+        &mut s,
+        "slip_synced_clips",
+        json!({"clip_ids":ids,"delta_frames":12,"dry_run":true}),
+    );
+    assert_eq!(edit_session_state(&s), before);
+    assert_eq!(preview["clips"][0]["new_in"], 0.75);
+    assert!(dispatch(
+        &mut s,
+        "slip_synced_clips",
+        &json!({"clip_ids":ids,"delta_frames":12,"expect_revision":"stale"})
+    )
+    .is_err());
+    let image = draw(&s, 0.125);
+    run(
+        &mut s,
+        "slip_synced_clips",
+        json!({"clip_ids":ids,"delta_frames":12,"expect_revision":preview["revision"]}),
+    );
+    let new_pcm = audio::mix_strict(&s.project).unwrap();
+    assert_eq!(old_pcm.len(), new_pcm.len());
+    assert!(new_pcm[ix] < -0.10);
+    assert_eq!(draw(&s, 0.125), image);
+    for id in &ids {
+        let c = s.project.find_clip(id.as_str().unwrap()).unwrap();
+        assert_eq!((c.start, c.duration, c.in_point), (0., 1., 0.75));
+    }
+    assert_eq!(s.undo.len(), before["undo"].as_array().unwrap().len() + 1);
+    run(&mut s, "undo", json!({}));
+    assert_eq!(serde_json::to_value(&s.project).unwrap(), before["project"]);
+    run(
+        &mut s,
+        "set_track",
+        json!({"track_id":tracks[1],"locked":true}),
+    );
+    let locked = edit_session_state(&s);
+    assert!(dispatch(
+        &mut s,
+        "slip_synced_clips",
+        &json!({"clip_ids":ids,"delta_frames":12})
+    )
+    .is_err());
+    assert_eq!(edit_session_state(&s), locked);
+    std::fs::remove_file(&path).unwrap();
+}
