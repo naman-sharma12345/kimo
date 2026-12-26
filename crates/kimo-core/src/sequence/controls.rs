@@ -141,6 +141,12 @@ fn safe_property(property: &str, min: f64, max: f64) -> bool {
 }
 pub(crate) fn default_value(seq: &Sequence, definition: &Definition) -> Result<Value, String> {
     let c = direct(seq, definition.target.clip_id())?;
+    if c.props
+        .get("audio_only")
+        .is_some_and(|v| v.base >= 0.5 || !v.keys.is_empty() || !v.expr.is_empty())
+    {
+        return Err("picture template controls cannot target an audio-only layer".into());
+    }
     let val = match &definition.target {
         Target::Text { .. } => {
             let Source::Text { text, .. } = &c.source else {
@@ -154,7 +160,23 @@ pub(crate) fn default_value(seq: &Sequence, definition: &Definition) -> Result<V
             }
             Value::Text(text.clone())
         }
-        Target::Color { slot, .. } => Value::Color(color(&c.source, *slot)?),
+        Target::Color { slot, .. } => {
+            if *slot == ColorSlot::Text
+                && c.text_fx.as_ref().is_some_and(|f| {
+                    !f.layers.is_empty()
+                        || f.gradient.is_some()
+                        || f.runs.iter().any(|r| r.color.is_some())
+                })
+            {
+                return Err("base text color is replaced by authored shading/gradient/range colors; expose a plain text fill instead".into());
+            }
+            if *slot == ColorSlot::ShapeStroke
+                && matches!(&c.source,Source::Shape{stroke_width,..} if *stroke_width<=0.)
+            {
+                return Err("shape stroke color control requires an authored visible stroke".into());
+            }
+            Value::Color(color(&c.source, *slot)?)
+        }
         Target::Property {
             property, min, max, ..
         } => {
@@ -163,6 +185,30 @@ pub(crate) fn default_value(seq: &Sequence, definition: &Definition) -> Result<V
                     "unsupported template property or bounds outside its safe domain".into(),
                 );
             }
+            let source_uses = match property.as_str() {
+                "fill_alpha" => matches!(
+                    c.source,
+                    Source::Solid { .. } | Source::Gradient { .. } | Source::Shape { .. }
+                ),
+                "stroke_alpha" => {
+                    matches!(&c.source,Source::Shape{stroke_width,..} if *stroke_width>0.)
+                }
+                "reveal" => matches!(c.source, Source::Text { .. }),
+                "gradient_angle" => {
+                    matches!(c.source, Source::Gradient { .. })
+                        && !c.props.get("gradient_radial").is_some_and(|v| {
+                            v.base >= 0.5 || !v.keys.is_empty() || !v.expr.is_empty()
+                        })
+                }
+                "opacity" => true,
+                _ => !matches!(c.source, Source::Adjustment),
+            };
+            if !source_uses {
+                return Err(
+                    "this canonical layer does not render the requested template property".into(),
+                );
+            }
+
             Value::Number(static_value(
                 c.props
                     .get(property)
@@ -213,8 +259,11 @@ pub(crate) fn default_value(seq: &Sequence, definition: &Definition) -> Result<V
                 .chain(crate::effects2::CATALOG2.iter())
                 .chain(crate::color::catalog3().iter())
                 .any(|(kind, _, params)| *kind == e.kind && params.iter().any(|p| p.0 == param));
+            let normalized = matches!(param.as_str(), "mix" | "opacity");
+            let bounds = definition.target.bounds().unwrap();
             if !safe
                 || !registered
+                || (normalized && (bounds.0 < 0. || bounds.1 > 1.))
                 || (param == "gamut" && e.strings.contains_key("bound_linear_gamut"))
                 || param.starts_with('_')
             {

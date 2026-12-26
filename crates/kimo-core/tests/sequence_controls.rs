@@ -185,6 +185,20 @@ fn independent_template_variants_are_exact_and_reusable_through_copy_split_and_i
         json!({"sequence_id":seq,"edits":[{"tool":"set_keyframe","args":{"clip_id":title,"property":"opacity","time":0.5,"value":0.4}}]}),
         "static value",
     );
+    // Merely adding a legal property name to the source does not make that
+    // property a meaningful control: a solid never consumes gradient_angle.
+    op(
+        &mut s,
+        "edit_sequence_source",
+        json!({"sequence_id":seq,"edits":[{"tool":"set_property","args":{"clip_id":bg,"property":"gradient_angle","value":0}}]}),
+    );
+    bad(
+        &mut s,
+        "define_sequence_control",
+        json!({"sequence_id":seq,"control_id":"inert","label":"Inert","target":{"kind":"property","clip_id":bg,"property":"gradient_angle","min":0,"max":360}}),
+        "does not render",
+    );
+    let revision = s.project.editorial.sequences[&seq].revision;
     let defaults = pix(&mut s, 0.5);
     let display = op(
         &mut s,
