@@ -21,7 +21,7 @@
 use crate::model::*;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 /// Seconds of audio per chunk. Short enough that the first chunk is ready almost at once, long enough that the number of
@@ -256,22 +256,49 @@ pub struct FrameOut { pub seq: u64, pub index: i64, pub time: f64, pub name: Str
 pub struct ChunkOut { pub chunk: u64, pub start: f64, pub end: f64, pub name: String, pub audible: bool, pub ms: f64 }
 
 struct State {
-    project: Arc<Project>, rev: u64, gen: u32, arev: u32, run: Run, ring: Ring<FrameOut>, busy: Vec<u64>,
+    project: Arc<Project>, rev: u64, gen: u64, arev: u64, run: Run, ring: Ring<FrameOut>, busy: Vec<u64>,
     playing: bool, audio_on: bool, playhead: f64, audio: BTreeMap<u64, ChunkOut>, audio_busy: Option<u64>,
     rate: f64, skip: i64, run_rendered: u64,
     error: Option<String>, audio_error: Option<String>, rendered: u64, render_ms: f64, fps_made: f64, first_ms: Option<f64>, started: std::time::Instant, run_started: std::time::Instant,
     proxies: Vec<String>, scrub: Vec<(u64, i64, PathBuf)>,
 }
 
-pub struct Stream { dir: PathBuf, scale: f64, w: usize, h: usize, fps: f64, end: f64, st: Mutex<State>, cv: Condvar, stop: Arc<AtomicBool>, tok: crate::guard::Cancel, scrub_cache: Mutex<crate::render::Cache> }
+/// Source/decode routing only; both modes compose through the same SDR engine.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MediaMode { Draft, Originals }
+
+impl MediaMode {
+    fn prepare(self, p: &Project, cache: &mut crate::render::Cache, t0: f64, t1: f64, scrub: bool) -> Result<(), String> {
+        match (self, scrub) {
+            (Self::Draft, true) => crate::render::prepare_stream_frame(p, cache, t0),
+            (Self::Draft, false) => crate::render::prepare_stream_range(p, cache, t0, t1),
+            (Self::Originals, true) => crate::render::prepare_original_scrub_frame(p, cache, t0),
+            (Self::Originals, false) => crate::render::prepare_range(p, cache, t0, t1),
+        }
+    }
+    fn name(self) -> &'static str { match self { Self::Draft => "draft", Self::Originals => "originals" } }
+}
+
+pub struct Stream { media_mode: MediaMode, session: u64, dir: PathBuf, scale: f64, w: usize, h: usize, fps: f64, end: f64, st: Mutex<State>, cv: Condvar, stop: Arc<AtomicBool>, tok: crate::guard::Cancel, scrub_cache: Mutex<crate::render::Cache> }
 
 static STREAM: Mutex<Option<Arc<Stream>>> = Mutex::new(None);
+// One process owns one session. Serialize replace/stop so concurrent starts
+// cannot install two worker pairs and leave the superseded pair running.
+static LIFECYCLE: Mutex<()> = Mutex::new(());
 
 /// Decode cache budget of the playback worker: enough for full 24-frame windows of a few 1080p layers (one ffmpeg start per
 /// window per clip instead of one every few frames), never more than a third of the engine's memory budget.
 fn stream_decode_budget() -> usize { (crate::guard::limits().mem_bytes / 3).min(1 << 30).max(1 << 20) }
-fn frame_name(gen: u32, index: i64) -> String { format!("{gen:08x}{:08x}.bmp", index as u32) }
-fn chunk_name(arev: u32, k: u64) -> String { format!("{arev:08x}{:08x}.wav", k as u32) }
+// Frame generations must not restart at 1 when a structural edit rebuilds
+// the stream: the viewer invalidates its ready frames by comparing generations.
+// Distinct file namespaces also keep a retiring audio worker from deleting a
+// replacement stream's chunk in the same output directory.
+fn next_epoch() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+fn frame_name(gen: u64, index: i64) -> String { format!("{gen:016x}{index:016x}.bmp") }
+fn chunk_name(arev: u64, k: u64) -> String { format!("{arev:016x}{k:016x}.wav") }
 fn rm(dir: &Path, name: &str) { let _ = std::fs::remove_file(dir.join(name)); }
 
 impl Stream {
@@ -282,7 +309,7 @@ impl Stream {
     /// A new run from `t` at `rate`: new generation, ring emptied (its files deleted).
     fn restart(&self, st: &mut State, t: f64, rate: f64) {
         for (_, f) in st.ring.clear() { rm(&self.dir, &f.name); }
-        st.gen = st.gen.wrapping_add(1);
+        st.gen = next_epoch();
         st.rate = rate;
         st.run = Run::for_rate(self.index_at(t), rate);
         st.run.stride = (st.run.stride * st.skip).clamp(1, 16);
@@ -293,7 +320,7 @@ impl Stream {
     }
     /// Swap in a new project snapshot (after an edit): every frame and chunk is stale.
     fn reload(&self, st: &mut State, p: Project, rev: u64) {
-        st.project = Arc::new(p); st.rev = rev; st.arev = st.arev.wrapping_add(1);
+        st.project = Arc::new(p); st.rev = rev; st.arev = next_epoch();
         for (_, c) in std::mem::take(&mut st.audio) { rm(&self.dir, &c.name); }
         let (t, rate) = (st.playhead, st.rate);
         self.restart(st, t, rate);
@@ -331,7 +358,7 @@ impl Stream {
             let (t0, t1) = (times.iter().cloned().fold(f64::MAX, f64::min), times.iter().cloned().fold(f64::MIN, f64::max));
             let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<Vec<Result<(Vec<u8>, f64), String>>, String> {
                 let _nb = crate::analysis_proxy::NonBlocking::new();
-                crate::render::prepare_stream_range(&p, &mut cache, t0, t1)?;
+                self.media_mode.prepare(&p, &mut cache, t0, t1, false)?;
                 let cache = &cache; let slots: Vec<Mutex<Option<Result<(Vec<u8>, f64), String>>>> = times.iter().map(|_| Mutex::new(None)).collect();
                 let next = std::sync::atomic::AtomicUsize::new(0);
                 std::thread::scope(|sc| { for _ in 0..threads.min(times.len()) { let (p, slots, next, times) = (&p, &slots, &next, &times); crate::guard::scope_spawn(sc, move || loop {
@@ -388,14 +415,21 @@ impl Stream {
             };
             let (c0, c1) = (k as f64 * AUDIO_CHUNK, ((k + 1) as f64 * AUDIO_CHUNK).min(self.end));
             let t = std::time::Instant::now();
-            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { let pcm = mix_window_memo(&p, c0, c1, &mut memo)?; let audible = pcm.iter().any(|v| v.abs() > 1e-6); let name = chunk_name(arev, k); crate::audio::write_wav(self.dir.join(&name).to_str().unwrap_or(""), &pcm).map(|_| (name, audible)) }));
-            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| mix_window_memo(&p, c0, c1, &mut memo)));
             let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
             st.audio_busy = None;
-            if self.stop.load(Ordering::Relaxed) { if let Ok(Ok((name, _))) = &res { rm(&self.dir, name); } return; }
+            if self.stop.load(Ordering::Relaxed) { return; }
+            if st.arev != arev { continue; } // an edit invalidated both results and errors
             match res {
-                Ok(Ok((name, audible))) => {
-                    if st.arev != arev { rm(&self.dir, &name); continue; }
+                Ok(Ok(pcm)) => {
+                    let audible = pcm.iter().any(|v| v.abs() > 1e-6);
+                    let name = chunk_name(arev, k);
+                    // Publish only under the same state lock stop() uses to drain
+                    // files. Mixing/decoding is outside it; a WAV is at most 1 second.
+                    if let Err(e) = crate::audio::write_wav(self.dir.join(&name).to_str().unwrap_or(""), &pcm) {
+                        rm(&self.dir, &name); st.audio_on = false; st.audio_error = Some(e); continue;
+                    }
+                    let ms = t.elapsed().as_secs_f64() * 1000.0;
                     st.audio.insert(k, ChunkOut { chunk: k, start: c0, end: c1, name, audible, ms });
                     // keep the chunks around the playhead, drop the farthest
                     while st.audio.len() > AUDIO_CAP { let ph = (st.playhead / AUDIO_CHUNK) as i64; let far = *st.audio.keys().max_by_key(|&&x| (x as i64 - ph).abs()).unwrap(); if let Some(c) = st.audio.remove(&far) { rm(&self.dir, &c.name); } }
@@ -416,7 +450,7 @@ impl Stream {
         let elapsed = st.started.elapsed().as_secs_f64();
         serde_json::json!({
             "gen": st.gen, "rev": format!("{:016x}", st.rev), "run": {"start": st.run.start, "dir": st.run.dir, "stride": st.run.stride},
-            "fps": self.fps, "duration": self.end, "width": self.w, "height": self.h, "scale": self.scale, "playing": st.playing,
+            "fps": self.fps, "duration": self.end, "width": self.w, "height": self.h, "scale": self.scale, "media_mode": self.media_mode.name(), "playing": st.playing,
             "frames": frames, "audio": audio, "audio_on": st.audio_on, "ready_ahead": st.ring.ready_ahead(), "ring": st.ring.cap(),
             "render_ms": st.render_ms, "render_fps": st.fps_made, "skip": st.skip, "rate": st.rate,
             "first_frame_ms": st.first_ms, "rendered": st.rendered, "uptime_s": elapsed, "proxies": st.proxies, "error": st.error, "audio_error": st.audio_error,
@@ -428,6 +462,10 @@ fn current() -> Option<Arc<Stream>> { STREAM.lock().unwrap_or_else(|e| e.into_in
 
 /// Stop the stream (if any) and delete its files.
 pub fn stop() -> bool {
+    let _lifecycle = LIFECYCLE.lock().unwrap_or_else(|e| e.into_inner());
+    stop_current()
+}
+fn stop_current() -> bool {
     let Some(s) = STREAM.lock().unwrap_or_else(|e| e.into_inner()).take() else { return false };
     s.stop.store(true, Ordering::Relaxed); s.tok.store(true, Ordering::Relaxed); s.cv.notify_all();
     let mut st = s.st.lock().unwrap_or_else(|e| e.into_inner());
@@ -439,24 +477,39 @@ pub fn stop() -> bool {
 
 /// Start (or restart) the stream for `p` into `dir`, at `scale` (0.5 or 0.25), from timeline time `t`.
 pub fn start(p: &Project, dir: &Path, scale: f64, t: f64, rate: f64, playing: bool) -> Result<serde_json::Value, String> {
+    start_with_media(p, dir, scale, t, rate, playing, MediaMode::Draft)
+}
+
+/// The originals route bypasses all proxy and approximate seek paths. At
+/// scale 1 its top-down BGRA file holds the composed SDR export frame,
+/// without an encode. This is not an HDR reference-display route.
+pub fn start_with_media(p: &Project, dir: &Path, scale: f64, t: f64, rate: f64, playing: bool, media_mode: MediaMode) -> Result<serde_json::Value, String> {
     crate::color::pipeline::reject_reference_route(p,"SDR preview stream")?;
     let end = p.duration();
     if !(end > 0.0) { return Err("out_of_range: the timeline is empty".into()); }
     if !(scale > 0.0 && scale <= 1.0) { return Err("out_of_range: scale must be between 0 and 1 (0.5 half, 0.25 quarter)".into()); }
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    stop();
+    let _lifecycle = LIFECYCLE.lock().unwrap_or_else(|e| e.into_inner());
+    stop_current();
     let fps = if p.fps > 0.0 { p.fps } else { 30.0 };
     let (w, h) = draft_size(p.width, p.height, scale);
     let now = std::time::Instant::now();
-    let st = State { project: Arc::new(p.clone()), rev: project_rev(p), gen: 0, arev: 0, run: Run::for_rate(0, 1.0), ring: Ring::new(RING_CAP, BEHIND), busy: vec![],
+    let session = next_epoch();
+    let st = State { project: Arc::new(p.clone()), rev: project_rev(p), gen: 0, arev: session, run: Run::for_rate(0, 1.0), ring: Ring::new(RING_CAP, BEHIND), busy: vec![],
         playing, audio_on: true, rate: 1.0, skip: 1, run_rendered: 0, playhead: t, audio: BTreeMap::new(), audio_busy: None, error: None, audio_error: None, rendered: 0, render_ms: 0.0, fps_made: 0.0, first_ms: None, started: now, run_started: now, proxies: vec![], scrub: vec![] };
     let tok = crate::guard::new_token();
-    let s = Arc::new(Stream { dir: dir.to_path_buf(), scale, w, h, fps, end, st: Mutex::new(st), cv: Condvar::new(), stop: Arc::new(AtomicBool::new(false)), tok: tok.clone(), scrub_cache: Mutex::new(crate::render::Cache::new()) });
+    let s = Arc::new(Stream { media_mode, session, dir: dir.to_path_buf(), scale, w, h, fps, end, st: Mutex::new(st), cv: Condvar::new(), stop: Arc::new(AtomicBool::new(false)), tok: tok.clone(), scrub_cache: Mutex::new(crate::render::Cache::new()) });
     { let mut st = s.st.lock().unwrap(); s.restart(&mut st, t.clamp(0.0, end), rate); st.playing = playing; }
     for (name, audio) in [("kimo-preview-stream", false), ("kimo-preview-audio", true)] {
         let (s2, tok2) = (s.clone(), tok.clone());
         // a token of the stream's own (not the starting call's): stop() cancels the workers' renders at their next guard check
-        crate::guard::spawn_builder_with_token(std::thread::Builder::new().name(name.into()), move || crate::guard::with_token(&tok2, || if audio { s2.audio_loop() } else { s2.video_loop() })).map_err(|e| format!("cannot start the preview worker: {e}"))?;
+        if let Err(e) = crate::guard::spawn_builder_with_token(std::thread::Builder::new().name(name.into()), move || crate::guard::with_token(&tok2, || if audio { s2.audio_loop() } else { s2.video_loop() })) {
+            // The first worker may already own s even if the second spawn fails.
+            s.stop.store(true, Ordering::Relaxed); s.tok.store(true, Ordering::Relaxed); s.cv.notify_all();
+            let mut st = s.st.lock().unwrap_or_else(|e| e.into_inner());
+            for (_, f) in st.ring.clear() { rm(&s.dir, &f.name); }
+            return Err(format!("cannot start the preview worker: {e}"));
+        }
     }
     *STREAM.lock().unwrap_or_else(|e| e.into_inner()) = Some(s.clone());
     let st = s.st.lock().unwrap();
@@ -471,13 +524,17 @@ pub fn update(p: &Project, t: f64, rate: Option<f64>, playing: Option<bool>, see
     let rev = project_rev(p);
     let mut st = s.st.lock().unwrap_or_else(|e| e.into_inner());
     if (p.duration() - s.end).abs() > 1e-9 || p.width != st.project.width || p.height != st.project.height || p.fps != st.project.fps {
-        drop(st); let (dir, scale) = (s.dir.clone(), s.scale);
-        return start(p, &dir, scale, t, rate.unwrap_or(1.0), playing.unwrap_or(false));
+        let (new_rate, new_playing) = (rate.unwrap_or(st.rate), playing.unwrap_or(st.playing));
+        drop(st);
+        return start_with_media(p, &s.dir, s.scale, t, new_rate, new_playing, s.media_mode);
     }
     let t = t.clamp(0.0, s.end);
     if let Some(pl) = playing { st.playing = pl; }
     let cur_rate = st.rate;
-    let rate_changed = rate.is_some_and(|r| Run::for_rate(0, r) != Run::for_rate(0, cur_rate));
+    // Different transport rates can map to the same integer frame stride
+    // (e.g. half speed and normal). They still change the reported rate
+    // and whether timeline-speed audio can be scheduled.
+    let rate_changed = rate.is_some_and(|r| r != cur_rate);
     if rev != st.rev { st.playhead = t; if let Some(r) = rate { st.rate = r; } s.reload(&mut st, p.clone(), rev); }
     else if seek || rate_changed {
         let f = s.index_at(t); let r = rate.unwrap_or(cur_rate);
@@ -522,14 +579,20 @@ pub fn frame(p: &Project, t: f64) -> Result<serde_json::Value, String> {
     let file = {
         let mut cache = s.scrub_cache.lock().unwrap_or_else(|e| e.into_inner());
         let _nb = crate::analysis_proxy::NonBlocking::new();
-        crate::render::prepare_stream_frame(p, &mut cache, at)?;
+        s.media_mode.prepare(p, &mut cache, at, at, true)?;
         render_draft_bmp(p, at, &cache, s.w, s.h)?
     };
-    let name = format!("{rev:016x}{:08x}.bmp", idx as u32);
+    let name = format!("{:016x}{rev:016x}{idx:016x}.bmp", s.session);
     let path = s.dir.join(&name);
-    write_atomic(&path, &file)?;
     let mut st = s.st.lock().unwrap_or_else(|e| e.into_inner());
-    st.scrub.push((rev, idx, path));
+    // Stop may have drained this session while the caller rendered. Do
+    // not create a file that nobody owns, or publish two eviction records
+    // for one file if concurrent scrubs requested the same frame.
+    if s.stop.load(Ordering::Relaxed) { return Err("preview stream stopped during scrub".into()); }
+    if !st.scrub.iter().any(|(r, i, _)| *r == rev && *i == idx) {
+        write_atomic(&path, &file)?;
+        st.scrub.push((rev, idx, path));
+    }
     while st.scrub.len() > 48 { let (_, _, f) = st.scrub.remove(0); let _ = std::fs::remove_file(f); }
     Ok(serde_json::json!({"index": idx, "time": at, "name": name, "cached": false, "ms": t0.elapsed().as_secs_f64() * 1000.0, "width": s.w, "height": s.h}))
 }

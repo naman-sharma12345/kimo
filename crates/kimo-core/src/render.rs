@@ -568,6 +568,8 @@ pub fn prepare_draft_at(p:&Project,cache:&mut Cache,t:f64)->Result<(),String>{pr
 pub fn prepare_stream_range(p:&Project,cache:&mut Cache,t0:f64,t1:f64)->Result<(),String>{prepare_window(p,cache,t0,t1,WINDOW,true,true)}
 /// One real-time-preview frame now (a scrub): the same proxies and direct seek, a one-frame window.
 pub fn prepare_stream_frame(p:&Project,cache:&mut Cache,t:f64)->Result<(),String>{prepare_window(p,cache,t,t,1,true,true)}
+/// Source-accurate single-frame review: original media and export-conform timing with no lookahead.
+pub fn prepare_original_scrub_frame(p:&Project,cache:&mut Cache,t:f64)->Result<(),String>{prepare_window(p,cache,t,t,1,false,false)}
 pub fn prepare_analysis_range(p:&Project,cache:&mut Cache,t0:f64,t1:f64)->Result<(),String>{*ANALYSIS_PREPARE_CALLS.lock().unwrap().entry(std::thread::current().id()).or_insert(0)+=1;prepare_window(p,cache,t0,t1,256,false,true)}
 impl Cache {
     pub fn proxy_assets(&self)->Vec<String>{self.proxy_clips.values().cloned().collect::<std::collections::BTreeSet<_>>().into_iter().collect()}
