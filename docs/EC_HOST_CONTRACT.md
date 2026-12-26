@@ -160,3 +160,14 @@ Zero means no visible surface. Holdouts occlude without contributing a label.
 `cargo test -p kimo-core --test scene_aux_channels` checks the real render
 path against analytic camera depths and an independently projected fractional
 silhouette / two-object occlusion edge.
+
+### Driver-effect names
+
+The native timeline's displacement-map and set-matte tools own
+displacement_map and set_matte; clearing their input must not turn those
+operators into vendor defaults. EffectCraft's alternative algorithms with
+those names are listed as ec_displacement_map and ec_set_matte.
+Saved effects with unambiguous vendor-specific parameter/port names retain
+the vendor implementation. If an old effect supplied neither native nor
+vendor-specific configuration, the safe native no-driver behavior takes
+precedence.

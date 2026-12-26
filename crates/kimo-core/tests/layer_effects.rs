@@ -150,12 +150,16 @@ fn set_matte_takes_the_alpha_from_another_clips_channel() {
 
 #[test]
 fn deleting_the_driving_clip_clears_the_reference() {
-    let (mut s, a, t2) = scene(); let m = solid(&mut s, &t2, [1.0, 0.5, 0.5]); let k = solid(&mut s, &t2, [0.0, 0.0, 0.0]);
+    let (mut s, a, t2) = scene(); let plain = frame(&s, 0.5); let m = solid(&mut s, &t2, [1.0, 0.5, 0.5]); let k = solid(&mut s, &t2, [0.0, 0.0, 0.0]);
     c(&mut s, "add_displacement_map", json!({"clip_id": a, "map_clip_id": m, "max_horizontal": 20})); c(&mut s, "set_matte", json!({"clip_id": a, "matte_clip_id": k, "channel": "luma", "invert": true}));
     let f = frame(&s, 0.5); near(col(&f, 50), 70.0, "displaced and matted (inverted black = keep)");
     assert!(s.project.dangling_refs().is_empty()); c(&mut s, "delete_clip", json!({"clip_id": m})); c(&mut s, "delete_clip", json!({"clip_id": k}));
     assert!(s.project.dangling_refs().is_empty(), "dangling: {:?}", s.project.dangling_refs());
     let f = frame(&s, 0.5); near(col(&f, 50), 50.0, "with its map gone the clip renders unshifted and unmatted");
+    assert_eq!(plain.d, f.d, "an unbound native driver is identity, not a vendor effect's self-layer default");
+    let catalog = c(&mut s, "list_effects", json!({}));
+    assert!(catalog.as_array().unwrap().iter().any(|e| e["kind"]=="ec_displacement_map"));
+    assert!(catalog.as_array().unwrap().iter().any(|e| e["kind"]=="ec_set_matte"));
 }
 
 #[test]

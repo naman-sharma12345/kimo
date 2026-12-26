@@ -123,8 +123,8 @@ pub fn build(a: &Value, duration: f64, height: u32) -> Result<Value, String> {
         "snap_zoom" => {
             let dz = (get("zoom", 1.42, 1., 4.)? - 1.) * amount;
             let z = keys(&[
-                (0., 1., "in_cubic"),
-                (0.21, 1. + 0.24 * dz, "out_cubic"),
+                (0., 1., "in"),
+                (0.21, 1. + 0.24 * dz, "out"),
                 (0.53, 1. + 1.065 * dz, "in_out"),
                 (0.8, 1. + 0.988 * dz, "out"),
                 (1., 1. + dz, "linear"),
@@ -152,7 +152,7 @@ pub fn build(a: &Value, duration: f64, height: u32) -> Result<Value, String> {
                     (
                         times[j],
                         base + amount * v[j],
-                        if j < 2 { "out_cubic" } else { "in_out" },
+                        if j < 2 { "out" } else { "in_out" },
                     )
                 }))
             };
@@ -219,7 +219,7 @@ pub fn build(a: &Value, duration: f64, height: u32) -> Result<Value, String> {
             let zoom = get("zoom", 1.85, 1., 5.)?;
             let entry = |v| {
                 keys(&[
-                    (0., 0., "out_cubic"),
+                    (0., 0., "out"),
                     (0.19, v * 1.04, "in_out"),
                     (0.32, v, "linear"),
                 ])

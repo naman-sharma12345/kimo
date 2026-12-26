@@ -47,7 +47,15 @@ fn table(existing: &BTreeSet<String>) -> &'static (Vec<Entry>, HashMap<&'static 
     T.get_or_init(|| {
         let (mut cat, mut map) = (vec![], HashMap::new());
         for spec in kimo_ec::registry() {
-            let kind = kind_of(spec.name); if kind.is_empty() || existing.contains(&kind) || map.contains_key(kind.as_str()) { continue; }
+            let kind = kind_of(spec.name);
+            // Driver-only native operators historically weren't in CATALOG2,
+            // but their kinds are already reserved by the timeline renderer.
+            // Keep the distinct vendor algorithm accessible under a qualified
+            // kind; an unbound native operator must never become an EC effect.
+            let kind = if crate::layerfx::KINDS.contains(&kind.as_str()) && !existing.contains(&kind) {
+                format!("ec_{kind}")
+            } else { kind };
+            if kind.is_empty() || existing.contains(&kind) || map.contains_key(kind.as_str()) { continue; }
             let kind = leak(kind); let mut ps: Vec<C> = vec![]; let mut mp = vec![]; let mut lys: Vec<(String, &'static str)> = vec![];
             let mut layered = false;
             for p in &spec.params {
@@ -95,7 +103,8 @@ pub(crate) fn reads_aux(kind: &str) -> bool {
 /// source labels, etc.) are never treated as clip IDs, even if their values look like one.
 pub(crate) fn bound_inputs(e: &crate::model::Effect) -> impl Iterator<Item=(&str, &str)> {
     let _ = crate::color::catalog3();
-    table(&BTreeSet::new()).1.get(e.kind.as_str()).into_iter()
+    let (_, map) = table(&BTreeSet::new());
+    resolve_bridge(map,&e.kind,&e.params,&e.strings).into_iter()
         .flat_map(|b| &b.layers)
         .filter_map(|(key, _)| e.strings.get(key).filter(|id| !id.is_empty()).map(|id| (key.as_str(), id.as_str())))
 }
@@ -313,10 +322,31 @@ fn evaluate_params(b: &Bridged, params: &Params, strings: &std::collections::BTr
     Ok((kimo_ec::Params { values: vals }, host_layers))
 }
 
+// Compatibility for saved generic EC effects with an unambiguous vendor-only
+// parameter/port. Native driver effects still use their prior parameter names
+// or hide, including after deletion clears their source. A completely
+// unconfigured ambiguous old name now has the safe native no-driver behavior.
+fn resolve_bridge<'a>(
+    map: &'a HashMap<&'static str, Bridged>,
+    kind: &str,
+    params: &Params,
+    strings: &std::collections::BTreeMap<String,String>,
+) -> Option<&'a Bridged> {
+    if let Some(b)=map.get(kind) { return Some(b); }
+    if !crate::layerfx::KINDS.contains(&kind) || strings.contains_key("hide")
+        || crate::layerfx::source_key(kind).is_some_and(|key| strings.contains_key(key)) {
+        return None;
+    }
+    let b=map.get(format!("ec_{kind}").as_str())?;
+    let vendor_param = b.params.iter().any(|(k,_,_)| params.contains_key(k));
+    let vendor_port = b.layers.iter().any(|(k,_)| strings.contains_key(k) || params.contains_key(&format!("{k}_stage")));
+    (vendor_param || vendor_port).then_some(b)
+}
+
 /// Run `kind` when it is a bridged effect.
 pub fn apply(kind: &str, params: &Params, strings: &std::collections::BTreeMap<String, String>, f: &mut Frame, t: f64, seed: u64) -> Option<Result<(), String>> {
     let _ = crate::color::catalog3(); // builds the table with kimo's own kinds excluded
-    let (_, map) = table(&BTreeSet::new()); let b = map.get(kind)?;
+    let (_, map) = table(&BTreeSet::new()); let b = resolve_bridge(map,kind,params,strings)?;
     // The bridge runs before the generic native color wrappers in effects::apply. Its host
     // samples also need a consistent declared domain, so don't pretend these wrappers work.
     if strings.contains_key("wrapper_working_gamut") || strings.contains_key("ocio_domain") {

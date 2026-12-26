@@ -39,7 +39,9 @@ pub fn apply(pr:&Params,f:&mut Frame,t:f64)->Result<(),String>{super::frame::val
     let sm:[f64;3]=std::array::from_fn(|j|g(&format!("s{j}"),0.));let tm:[f64;3]=std::array::from_fn(|j|g(&format!("t{j}"),0.));let strength=g("strength",1.);let compress=g("gamut_compress",1.);if !strength.is_finite()||!compress.is_finite(){return Err("nonfinite match strength/gamut_compress".into())}let strength=strength.clamp(0.,1.);let compress=compress>0.5;
     // V10 protections (both 0 by default, so match_grade is unchanged): highlights above L 0.8 are eased out of the
     // transfer, and skin-coloured source pixels (near the Rec.709 vectorscope skin line at 123 deg) keep part of their own chroma.
-    let ph=g("protect_highlights",0.).clamp(0.,1.);let ps=g("protect_skin",0.).clamp(0.,1.);
+    let (ph,ps)=(g("protect_highlights",0.),g("protect_skin",0.));
+    if !ph.is_finite()||!ps.is_finite(){return Err("nonfinite match protect_highlights/protect_skin".into())}
+    let (ph,ps)=(ph.clamp(0.,1.),ps.clamp(0.,1.));
     if a.iter().flatten().chain(sm.iter()).chain(tm.iter()).any(|v|!v.is_finite()||v.abs()>100.){return Err("invalid match transform".into())}
     for(i,px) in f.d.chunks_exact_mut(4).enumerate(){if i%65536==0{crate::guard::check()}let c=[px[0] as f64,px[1] as f64,px[2] as f64];let lab=to_lab(c);let delta=std::array::from_fn(|j|lab[j]-sm[j]);let mut out=mv(a,delta);let w=strength*(1.-ph*sstep(0.8,1.0,lab[0]));let wc=w*(1.-ps*skin_likelihood(c));out[0]=lab[0]+(out[0]+tm[0]-lab[0])*w;for j in 1..3{out[j]=lab[j]+(out[j]+tm[j]-lab[j])*wc}let mut rgb=from_lab(out);
         if compress {let lin=rgb.map(|v|super::managed::decode(1,v,100.));rgb=super::managed::gamut_compress(lin).map(|v|super::managed::encode(1,v,100.))}
