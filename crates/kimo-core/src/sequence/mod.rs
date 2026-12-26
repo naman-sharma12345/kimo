@@ -359,7 +359,10 @@ fn collect_roots<'a>(tracks: &'a [Track], m: &mut HashMap<&'a str, RootSnapshot<
 /// A moved/truncated instance keeps its outer clip geometry. A copied or
 /// split instance gets its own namespace even when its source didn't change.
 pub(crate) fn reconcile(before: &Project, p: &mut Project, tool: &str) -> Result<(), String> {
-    let force = matches!(tool, "load_project" | "restore" | "sequence_refresh");
+    let force = matches!(
+        tool,
+        "load_project" | "restore" | "sequence_refresh" | "open_verified_project_package"
+    );
     if p.editorial.sequences.is_empty()
         && before.editorial.sequences.is_empty()
         && !force
@@ -392,7 +395,10 @@ pub(crate) fn reconcile(before: &Project, p: &mut Project, tool: &str) -> Result
     // Loading another file or the session's own checkpoint is not a source
     // replacement: IDs across two projects can agree accidentally, but the
     // loaded snapshot was independently validated against its own controls.
-    if !matches!(tool, "load_project" | "restore") {
+    if !matches!(
+        tool,
+        "load_project" | "restore" | "open_verified_project_package"
+    ) {
         collect_roots(&before.tracks, &mut old);
     }
     // In this profile strips belong to parent tracks, not to generated inner
