@@ -267,6 +267,78 @@ fn source_dag_rejects_cycles_stale_edits_locked_instances_and_forged_projections
         .contains("duplicate"));
 }
 #[test]
+fn scoped_parent_edit_preserves_empty_link_placeholders_and_other_source_users() {
+    let mut s = session();
+    let ta = track(&mut s);
+    let tb = track(&mut s);
+    let a = solid(&mut s, &ta, 0., 1., [1., 0., 0.]);
+    let ainst = group(&mut s, &[a]);
+    let sa = publish(&mut s, &ainst, "A independently mounted");
+    let b = solid(&mut s, &tb, 2., 1., [0., 0., 1.]);
+    let binst = group(&mut s, &[b]);
+    let sb = publish(&mut s, &binst, "parent B");
+    let btrack = op(
+        &mut s,
+        "inspect_sequence_sources",
+        json!({"sequence_id":sb}),
+    )["tracks"][0]["id"]
+        .clone();
+    let child=op(&mut s,"place_sequence_instance",json!({"sequence_id":sa,"parent_sequence_id":sb,"expected_revision":1,"track_id":btrack,"start":0}))["clip_id"].as_str().unwrap().to_owned();
+    assert_eq!(pixel(&mut s, 0.5), vec![1., 0., 0., 1.]);
+    assert_eq!(pixel(&mut s, 2.5), vec![1., 0., 0., 1.]);
+    let original_child = s.project.editorial.sequences[&sa].clone();
+    let original_instance = serde_json::to_value(s.project.find_clip(&ainst).unwrap()).unwrap();
+    let before = serde_json::to_vec(&s.project).unwrap();
+    let undo = s.undo.len();
+    let edit = json!({"sequence_id":sb,"expected_revision":2,"edits":[{"tool":"set_property","args":{"clip_id":child,"property":"opacity","value":0}}]});
+    op(&mut s, "set_track", json!({"track_id":tb,"locked":true}));
+    let locked_state = serde_json::to_vec(&s.project).unwrap();
+    assert!(dispatch(&mut s, "edit_sequence_source", &edit)
+        .unwrap_err()
+        .contains("locked"));
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(), locked_state);
+    op(&mut s, "undo", json!({}));
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
+    assert_eq!(s.undo.len(), undo);
+    op(&mut s, "edit_sequence_source", edit);
+    assert_eq!(s.undo.len(), undo + 1);
+    assert!(Arc::ptr_eq(
+        &s.project.editorial.sequences[&sa],
+        &original_child
+    ));
+    assert_eq!(
+        serde_json::to_value(s.project.find_clip(&ainst).unwrap()).unwrap(),
+        original_instance
+    );
+    let parent = &s.project.editorial.sequences[&sb];
+    assert_eq!(parent.revision, 3);
+    let authored = parent
+        .tracks
+        .iter()
+        .flat_map(|t| &t.clips)
+        .find(|c| c.id == child)
+        .unwrap();
+    match &authored.source {
+        Source::Precomp {
+            sequence_id,
+            tracks,
+            overrides,
+        } => {
+            assert_eq!(sequence_id.as_deref(), Some(sa.as_str()));
+            assert!(tracks.is_empty() && overrides.is_empty());
+        }
+        _ => panic!("canonical linked child changed source kind"),
+    }
+    kimo_core::sequence::validate_snapshot(&s.project).unwrap();
+    assert_eq!(pixel(&mut s, 0.5), vec![1., 0., 0., 1.]);
+    assert_eq!(pixel(&mut s, 2.5), vec![0., 0., 1., 1.]);
+    op(&mut s, "undo", json!({}));
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
+    assert_eq!(pixel(&mut s, 2.5), vec![1., 0., 0., 1.]);
+    op(&mut s, "redo", json!({}));
+    assert_eq!(pixel(&mut s, 2.5), vec![0., 0., 1., 1.]);
+}
+#[test]
 fn duplicate_split_and_detach_keep_independent_ids_and_rebind_local_matte() {
     let mut s = session();
     let t = track(&mut s);
