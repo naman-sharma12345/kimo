@@ -166,8 +166,10 @@ pub struct Video {
     /// not a rate problem -- the VALUE is what matters, see inspect).
     pub avg_num: u32,
     pub avg_den: u32,
-    /// True when r_frame_rate and avg_frame_rate disagree (variable frame rate). VFR sources get
-    /// passthrough proxies that keep every frame ordinal; callers choose the build path with this.
+    /// Rate tags disagree or actual presentation ticks do not lie on the stated grid.
+    /// Passthrough proxies preserve presentation time, not just frame count.
+    pub time_base: (u32, u32),
+    pub presentation_ticks: Vec<i64>,
     pub vfr: bool,
     /// First video stream's codec name, lowercase ("" when unknown).
     pub codec: String,
@@ -209,7 +211,7 @@ pub fn inspect(path: &Path, timeout: Duration) -> Result<Video, String> {
         let bytes = crate::color::process::decode_capture(&mut cmd, 32 << 20, timeout)?;
         serde_json::from_slice(&bytes).map_err(|e| e.to_string())
     };
-    let s = probe("stream=codec_name,width,height,r_frame_rate,avg_frame_rate,start_time,pix_fmt,sample_aspect_ratio,color_transfer,has_b_frames:stream_tags=rotate:stream_side_data=rotation:stream_disposition=attached_pic", false)?["streams"]
+    let s = probe("stream=codec_name,width,height,r_frame_rate,avg_frame_rate,start_time,pix_fmt,sample_aspect_ratio,time_base,color_range,color_space,color_primaries,color_transfer,has_b_frames:stream_tags=rotate:stream_side_data=rotation:stream_disposition=attached_pic", false)?["streams"]
         .as_array()
         .and_then(|a| a.first())
         .cloned()
@@ -230,7 +232,10 @@ pub fn inspect(path: &Path, timeout: Duration) -> Result<Video, String> {
     };
     let (rnum, rden) = rate("r_frame_rate")?;
     let (anum, aden) = rate("avg_frame_rate")?;
-    let vfr = (rnum as f64 / rden as f64 - anum as f64 / aden as f64).abs() > 1e-6;
+    let different_rates = (rnum as f64 / rden as f64 - anum as f64 / aden as f64).abs() > 1e-6;
+    let (tn, td) = s["time_base"].as_str().and_then(|v| v.split_once('/'))
+        .and_then(|(n,d)| Some((n.parse::<u32>().ok()?, d.parse::<u32>().ok()?)))
+        .filter(|&(n,d)| n > 0 && d > 0).ok_or("invalid video time base")?;
     if number(&s, "start_time")?.abs() > 0.0001 {
         return Err("proxy requires a video stream starting at zero".into());
     }
@@ -291,43 +296,37 @@ pub fn inspect(path: &Path, timeout: Duration) -> Result<Video, String> {
     // quirk: -show_entries names sections in the singular (packet=/frame=) while the JSON output
     // section is plural (packets/frames).
     let (spec, section, key, threads) = match s["has_b_frames"].as_u64() {
-        Some(0) => ("packet", "packets", "pts_time", false),
-        _ => ("frame", "frames", "best_effort_timestamp_time", true),
+        Some(0) => ("packet", "packets", "pts", false),
+        _ => ("frame", "frames", "best_effort_timestamp", true),
     };
-    let scan = probe(&format!("{spec}={key}"), threads)?[section]
-        .as_array()
-        .cloned()
-        .ok_or("video timestamps missing")?;
+    let evidence = probe(&format!("{spec}={key}"), threads)?;
+    let scan = evidence[section].as_array().ok_or("video timestamps missing")?;
     if scan.is_empty() || scan.len() > 216_000 {
         return Err("proxy requires 1..216000 video frames".into());
     }
+    // Metadata alone cannot detect jitter: real footage can have matching
+    // average and nominal rates yet irregular interior frame timestamps.
     let mut ts = Vec::with_capacity(scan.len());
-    for f in &scan {
+    let tick_s = f64::from(tn) / f64::from(td);
+    let mut vfr = different_rates;
+    for (i, frame) in scan.iter().enumerate() {
         crate::guard::check();
-        ts.push(number(f, key)?);
-    }
-    if vfr {
-        // VFR source: the renderer indexes frames by ordinal (media_index = time*fps -> decode
-        // position), so the proxy must preserve the frame SEQUENCE, which a passthrough encode
-        // does. What must still hold: timestamps strictly increase with no long stall (a sane,
-        // decodable stream) -- the ordinal contract's VFR counterpart of the CFR grid check.
-        let mut prev = -1.0f64;
-        for t in &ts {
-            if *t <= prev {
-                return Err("nonmonotonic video timestamps: this stream cannot be proxied".into());
-            }
-            if *t - prev > 1.0 {
+        let pts = frame[key].as_i64().or_else(|| frame[key].as_str()?.parse().ok())
+            .ok_or("missing integer video timestamp")?;
+        if pts < 0 || i == 0 && pts as f64 * tick_s > 0.0001 {
+            return Err("proxy requires a video stream starting at zero".into());
+        }
+        if let Some(&prev) = ts.last() {
+            if pts <= prev { return Err("nonmonotonic video timestamps: this stream cannot be proxied".into()); }
+            if i128::from(pts - prev) * i128::from(tn) > i128::from(td) {
                 return Err("video timestamps stall for over a second: this stream cannot be proxied".into());
             }
-            prev = *t;
         }
-    } else {
-        let dt = rden as f64 / rnum as f64;
-        for (i, t) in ts.iter().enumerate() {
-            if (t - i as f64 * dt).abs() > dt * 0.02 + 0.00001 {
-                return Err("nonuniform video timestamps: conform variable frame rate before generating proxies".into());
-            }
-        }
+        // Compare against the nearest representable source tick; do not
+        // mistake 1-ms Matroska rounding of a rational CFR grid for jitter.
+        let nominal = i as f64 * rden as f64 / rnum as f64;
+        if (pts as f64 * tick_s - nominal).abs() > tick_s * 0.5 + 1e-10 { vfr = true; }
+        ts.push(pts);
     }
     let width = s["width"]
         .as_u64()
@@ -349,11 +348,54 @@ pub fn inspect(path: &Path, timeout: Duration) -> Result<Video, String> {
         frames: scan.len(),
         avg_num,
         avg_den,
+        time_base: (tn, td),
+        presentation_ticks: ts,
         vfr,
         codec: s["codec_name"].as_str().unwrap_or("").to_string(),
         color_tags,
     })
 }
+/// Per-frame temporal and declared HDR metadata contract shared by both
+/// explicit and background proxy builders. Identical counts/rates cannot
+/// detect an interior frame appearing at the wrong time.
+pub(crate) fn validate_encoded(source: &Video, proxy: &Video, w: u32, h: u32) -> Result<(), String> {
+    let rate_ok = if source.vfr {
+        (avg_fps(proxy) - avg_fps(source)).abs() <= avg_fps(source) * 0.01 + 0.01
+    } else {
+        (proxy.num as f64 / proxy.den as f64 - source.num as f64 / source.den as f64).abs() <= 1e-6
+    };
+    if source.frames != proxy.frames || proxy.width != w || proxy.height != h || !rate_ok {
+        return Err("proxy failed frame-count/rate/dimension validation".into());
+    }
+    if source.vfr {
+        let (sn, sd) = source.time_base;
+        let (pn, pd) = proxy.time_base;
+        // Compare rational timestamps in integer arithmetic. Tolerance is
+        // exactly half one output tick (VFR MP4 target: 1/90000 second).
+        let src_unit = i128::from(sn) * i128::from(pd);
+        let dst_unit = i128::from(pn) * i128::from(sd);
+        for (i, (&s, &p)) in source.presentation_ticks.iter().zip(&proxy.presentation_ticks).enumerate() {
+            if (i128::from(s) * src_unit - i128::from(p) * dst_unit).abs() > dst_unit / 2 {
+                return Err(format!("proxy presentation timestamp differs at frame {i}"));
+            }
+        }
+    }
+    if let Some(src) = &source.color_tags {
+        let dst = proxy.color_tags.as_ref().ok_or("proxy lost HDR transfer declaration")?;
+        for (label,a,b) in [("range",&src.0,&dst.0),("matrix",&src.1,&dst.1),
+                            ("primaries",&src.2,&dst.2),("transfer",&src.3,&dst.3)] {
+            if a != "unknown" && a != b { return Err(format!("proxy changed declared HDR {label}: {a} -> {b}")); }
+        }
+    }
+    Ok(())
+}
+
+/// Set the encoder clock too: setting just the MP4 track timescale changes
+/// timestamp units but cannot recover timestamps quantized by the encoder.
+pub(crate) fn passthrough_clock(cmd: &mut Command) {
+    cmd.args(["-fps_mode", "passthrough", "-enc_time_base", "1:90000", "-video_track_timescale", "90000"]);
+}
+
 /// Reduce a rate rational by gcd so metadata rates fit u32 without changing the value.
 fn fit_rate(num: u64, den: u64) -> (u32, u32) {
     let (mut a, mut b) = (num, den);
@@ -508,7 +550,7 @@ pub fn generate(
         // VFR source: keep every frame and its real timestamp (passthrough). The renderer maps
         // time to frame ordinals, so the proxy must hold the same frame sequence -- a CFR
         // resample would duplicate/drop frames and shift every later frame.
-        cmd.args(["-fps_mode", "passthrough", "-video_track_timescale", "90000"]);
+        passthrough_clock(&mut cmd);
     } else {
         cmd.args([
             "-r",
@@ -553,7 +595,7 @@ pub fn generate(
             ]);
         if let Some(t) = &v.color_tags { color_args(&mut cmd, t); }
         if v.vfr {
-            cmd.args(["-fps_mode", "passthrough", "-video_track_timescale", "90000"]);
+            passthrough_clock(&mut cmd);
         } else {
             cmd.args([
                 "-r",
@@ -570,18 +612,7 @@ pub fn generate(
         attempt?;
     }
     let encoded = inspect(&tmp.0, remaining())?;
-    let rate_ok = if v.vfr {
-        (avg_fps(&encoded) - avg_fps(&v)).abs() <= avg_fps(&v) * 0.01 + 0.01
-    } else {
-        (encoded.num as f64 / encoded.den as f64 - v.num as f64 / v.den as f64).abs() <= 1e-6
-    };
-    if encoded.frames != v.frames
-        || encoded.width != width
-        || encoded.height != height
-        || !rate_ok
-    {
-        return Err("proxy failed frame-count/rate/dimension validation".into());
-    }
+    validate_encoded(&v, &encoded, width, height)?;
     let proxy = fingerprint(&tmp.0)?;
     let source_after = fingerprint(&source_path)?;
     if source_after.stamp != source.stamp || source_after.sha256 != source.sha256 {

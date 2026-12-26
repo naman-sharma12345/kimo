@@ -500,7 +500,7 @@ fn ten_bit_hlg_camera_footage_gets_a_tag_preserving_proxy() {
         }
     };
     let tags = v.color_tags.as_ref().expect("HLG sources carry their color tags");
-    assert_eq!(tags.3, "arib-std-b67", "{v:?}");
+    assert_eq!(tags, &("tv".to_string(), "bt2020nc".to_string(), "bt2020".to_string(), "arib-std-b67".to_string()), "source range, matrix, primaries and transfer must all be probed");
     let id = call(&mut f.s, "import_media", json!({"path":hlg}))["asset_id"]
         .as_str()
         .unwrap()
@@ -747,4 +747,31 @@ fn nested_compositions_use_proxies_only_in_preview() {
     is_blue(&render::export_frame_rgba8(&f.s.project, 0.2, &f.s.cache).unwrap());
     render::prepare_export_range(&f.s.project, &mut f.s.cache, 0.2, 0.2).unwrap();
     is_red(&render::export_frame_rgba8(&f.s.project, 0.2, &f.s.cache).unwrap());
+}
+
+/// Frame count, duration, nominal and average fps are all identical to a
+/// constant-rate clip. Only presentation ticks reveal a 2.12 ms jitter on
+/// every third packet. A 25-fps encoder clock erases that timing even if the
+/// resulting MP4 has a 90 kHz track timescale.
+#[test]
+fn matching_rate_tags_do_not_hide_real_camera_timestamp_jitter() {
+    let mut f = fixture();
+    let constant = f.dir.join("steady-clock.mp4");
+    let camera = f.dir.join("jitter-clock.mp4");
+    ff(&["-f","lavfi","-i","testsrc2=s=192x108:r=25:d=1","-c:v","libx264","-g","1","-bf","0",
+         "-pix_fmt","yuv420p","-video_track_timescale","90000"],&constant);
+    ff(&["-i",constant.to_str().unwrap(),"-c","copy","-bsf:v",
+         "setts=pts='PTS+if(eq(mod(N,3),1),191,0)':dts='DTS+if(eq(mod(N,3),1),191,0)'",
+         "-video_track_timescale","90000"],&camera);
+    let v = proxy::inspect(&camera, Duration::from_secs(20)).unwrap();
+    assert_eq!((v.num,v.den),(v.avg_num,v.avg_den));
+    assert!(v.vfr, "inspect the real clock, not just the tags");
+    assert_eq!(v.time_base,(1,90000));
+    assert_eq!(&v.presentation_ticks[..3], &[0,3791,7200]);
+    let id = call(&mut f.s,"import_media",json!({"path":camera}))["asset_id"].clone();
+    let out = f.dir.join("jitter-proxy.mp4");
+    call(&mut f.s,"proxy_generate",json!({"asset_id":id,"path":out,"max_side":64}));
+    let p = proxy::inspect(&out,Duration::from_secs(20)).unwrap();
+    assert_eq!(p.time_base,v.time_base);
+    assert_eq!(p.presentation_ticks,v.presentation_ticks);
 }

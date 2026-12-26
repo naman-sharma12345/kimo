@@ -212,3 +212,19 @@ graph; no extra product capability gate is enabled). A live stdio MCP run found
 447 flat entries, verified all six proxy tools, and exercised generation,
 enabled preview rendering, deep validation, detachment and undo. CLI version
 reporting also passed. Logs are in the ignored `target/proxy-*.log` files.
+
+
+### Frame-accurate VFR proxy clock
+New registered and automatic edit proxies inspect integer presentation timestamps
+on the source's rational time base. Agreement between nominal and average rates
+does not imply a steady cadence: embedded timing jitter selects passthrough too.
+The encoder and MP4 track both use a 90 kHz clock for VFR. Every output frame must
+land within half an output tick of its source frame; matching counts and average
+rate are not sufficient. Unrepresentable timing fails validation before publish.
+For supported HLG/PQ material, declared range, matrix, primaries and transfer are
+checked after encoding. This is metadata/clock validation, not a reference HDR
+mastering workflow; the 8-bit edit proxy remains lossy.
+
+Automatic edit caches use a new key. Explicit proxies created by older versions
+are not re-inspected automatically; regenerate them if this clock validation is
+required. Use [original-media review](ORIGINALS_PREVIEW.md) to bypass all proxies.

@@ -412,7 +412,7 @@ fn cache_name(source: &str, key: &str) -> String {
 fn edit_slot(source: &str) -> Option<(PathBuf, String)> {
     let dir = edit_cache_dir()?;
     let st = crate::proxy::stamp(Path::new(source)).ok()?;
-    let key = format!("{}-{}-{}", st.bytes, st.modified_ns, EDIT_MAX_SIDE);
+    let key = format!("presentation-clock-v2-{}-{}-{}", st.bytes, st.modified_ns, EDIT_MAX_SIDE);
     Some((dir.join(cache_name(source, &key)), key))
 }
 
@@ -502,7 +502,8 @@ fn build_edit(t: &Task, progress: &mut dyn FnMut(f64)) -> Result<String, EditErr
         // 10-bit HLG/PQ sources: re-declare the source's color tags on the 8-bit proxy.
         if let Some(t) = &v.color_tags { crate::proxy::color_args(&mut cmd, t); }
         if v.vfr {
-            cmd.args(["-fps_mode", "passthrough", "-video_track_timescale", "90000", "-f", "mp4"]);
+            crate::proxy::passthrough_clock(&mut cmd);
+            cmd.args(["-f", "mp4"]);
         } else {
             cmd.args(["-r", &format!("{}/{}", v.num, v.den), "-fps_mode", "cfr", "-video_track_timescale", &v.num.to_string(), "-f", "mp4"]);
         }
@@ -518,14 +519,7 @@ fn build_edit(t: &Task, progress: &mut dyn FnMut(f64)) -> Result<String, EditErr
             attempt?;
         }
         let e = crate::proxy::inspect(&tmp, INSPECT_TIMEOUT)?;
-        let rate_ok = if v.vfr {
-            (crate::proxy::avg_fps(&e) - crate::proxy::avg_fps(&v)).abs() <= crate::proxy::avg_fps(&v) * 0.01 + 0.01
-        } else {
-            (e.num as f64 / e.den as f64 - v.num as f64 / v.den as f64).abs() <= 1e-6
-        };
-        if e.frames != v.frames || e.width != w || e.height != h || !rate_ok {
-            return Err("the encoded proxy failed its frame-count/rate/size check".to_string());
-        }
+        crate::proxy::validate_encoded(&v, &e, w, h)?;
         if crate::proxy::stamp(src)? != before {
             return Err("the source changed while its proxy was built; import it again to retry".to_string());
         }
