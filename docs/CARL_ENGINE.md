@@ -95,3 +95,17 @@ is not evidence that a Windows runner or GPU passes. No failing test is
 excluded to declare success. File format support and professional superiority
 are separate claims; continue to measure the latter with representative
 licensed/synthetic projects, matched output settings and independent review.
+
+The final pre-push phase-4 candidate compiled successfully in the default
+Linux profile. Eleven focused integration suites had 144 passing cases and
+three failures initially; the three failing cases were corrected and rerun
+against the integrated engine successfully, with the original 144 passing
+outcomes retained (147 distinct cases passed across those runs, one declared
+ignore). The corrections test the actual nested precomp traversal, genuine
+typed auxiliary checkout rather than invented bitmap depth, and per-glyph
+projected contour coverage against the resolved font. The recipe and golden
+frame suites both passed in full. The process-ownership and FFmpeg prerequisite
+proofs also passed, including an actual AV1 decode. A separate development
+MCP rebuild was interrupted by local memory pressure; the successful
+integration tests are the pre-push gate here. A fresh native Windows/Linux
+full CI run remains necessary.
