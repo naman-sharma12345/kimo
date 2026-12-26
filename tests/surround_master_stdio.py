@@ -96,10 +96,19 @@ def clock_and_tail(k, d):
     k.call("export_surround_master",path=str(master),start_frame=5,end_frame=8,
            routes=[{"source":"stereo_mix","track_id":t,"map":["FL","SR"]}])
     check_media(master,pcm(5760,6,[(2400,5,83886)]),5760)
+    # Grouping an already shared strip would change its processor topology.
+    refused(lambda:k.call("group_clips",clip_ids=[outgoing["clip_id"]],track_id=t),"mix")
+    k.call("set_track_mix",track_id=t,gain_db=0)
     k.call("group_clips",clip_ids=[outgoing["clip_id"]],track_id=t)
+    # The 0.1 s L tail must remain in the group's source extent, rather
+    # than truncating its marker at the .2 s picture edge.
+    k.call("set_track_mix",track_id=t,gain_db=-6.020599913279624)
+    k.call("export_surround_master",path=str(master),overwrite=True,start_frame=5,end_frame=8,
+           routes=[{"source":"stereo_mix","track_id":t,"map":["FL","SR"]}])
+    check_media(master,pcm(5760,6,[(2400,5,83886)]),5760)
     before=master.read_bytes()
     refused(lambda: k.call("export_surround_master",path=str(master),overwrite=True,
-                           routes=[{"source":"stereo_mix","track_id":t}]), "contains audio in clip")
+                           routes=[{"source":"native_5_1","track_id":t}]), "nested audio")
     assert master.read_bytes()==before
 
 

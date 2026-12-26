@@ -61,7 +61,7 @@ fn remix_music(ss: &mut Session, a: &Value) -> Result<Value, String> {
 }
 
 fn set_track_mix(ss: &mut Session, a: &Value) -> Result<Value, String> {
-    let tid = str_arg(a, "track_id")?.to_string(); if !ss.project.tracks.iter().any(|t| t.id == tid) { return Err(format!("no track '{tid}'")); }
+    let tid = str_arg(a,"track_id")?.to_owned();crate::audio::nested::check_strip_target(&ss.project,&tid)?;
     let add = match a.get("add_effect") { Some(e) => Some(crate::ext::editorial_tools::dsp_effect_from(e.get("kind").and_then(|k| k.as_str()).ok_or("add_effect needs kind")?, &e.get("params").cloned().unwrap_or(json!({})))?), None => None };
     let m = ss.project.track_mix.entry(tid.clone()).or_default();
     if let Some(g) = a.get("gain_db").and_then(|v| v.as_f64()) { if !(-96.0..=24.0).contains(&g) { return Err("gain_db must be -96..24".into()); } m.gain_db = g; }

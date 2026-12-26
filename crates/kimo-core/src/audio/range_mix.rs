@@ -19,7 +19,7 @@ fn clock(seconds: f64, ceil: bool) -> Result<usize, String> {
     }
     Ok(if ceil { n.ceil() as usize } else { n as usize })
 }
-fn budget() -> usize {
+pub(super) fn budget() -> usize {
     let profile = crate::guard::MemProfile::host();
     let session = crate::guard::effective_limits().memory_bytes as usize;
     session

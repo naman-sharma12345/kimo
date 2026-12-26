@@ -8,6 +8,7 @@ rust add_pip full
 rust agent_evidence full
 rust analysis_proxy full
 rust analytic_speed_clock full
+rust nested_submix fast
 rust apply_track_fit full
 rust audio_pan_keyframe full
 rust audio_spectrum full

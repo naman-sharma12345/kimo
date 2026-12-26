@@ -74,6 +74,30 @@ pub(crate) struct Plan {
     streams: HashMap<String, Option<f64>>,
     groups: std::collections::HashSet<usize>,
 }
+/// Return globally unique mixer identities, including embedded sequence tracks.
+fn count_strips<'a>(
+    tracks: &'a [Track],
+    counts: &mut HashMap<&'a str, usize>,
+    depth: usize,
+) -> Result<()> {
+    depth_ok(depth)?;
+    for t in tracks {
+        *counts.entry(t.id.as_str()).or_default() += 1;
+        for c in &t.clips {
+            if let Source::Precomp { tracks } = &c.source {
+                count_strips(tracks, counts, depth + 1)?;
+            }
+        }
+    }
+    Ok(())
+}
+pub(crate) fn check_strip_target(p: &Project, id: &str) -> std::result::Result<(), String> {
+    let mut counts = HashMap::new();
+    count_strips(&p.tracks, &mut counts, 0).map_err(|e| e.to_string())?;
+    match counts.get(id){
+        None=>Err(format!("no track '{id}'")),Some(1)=>Ok(()),_=>Err(format!("ambiguous nested mixer strip '{id}'; old groups with shared track IDs must be regrouped before changing this strip"))
+    }
+}
 impl Plan {
     pub(super) fn build<'a>(
         p: &Project,
@@ -86,7 +110,7 @@ impl Plan {
             c: &Clip,
             depth: usize,
             native: bool,
-            ancestry: &mut Vec<&str>,
+            counts: &HashMap<&str, usize>,
         ) -> Result<bool> {
             depth_ok(depth)?;
             crate::guard::check();
@@ -98,20 +122,16 @@ impl Plan {
                     let mut heard = false;
                     for t in tracks.iter().filter(|t| !effective_mute(tracks, t)) {
                         let mut feeds = false;
-                        // Track IDs are strings owned by the project; avoid
-                        // retaining references across recursive descent.
-                        let mut inner = ancestry.clone();
-                        inner.push(&t.id);
                         for leaf in &t.clips {
-                            feeds |= visit(plan, p, leaf, depth + 1, native, &mut inner)?;
+                            feeds |= visit(plan, p, leaf, depth + 1, native, counts)?;
                         }
                         if feeds
-                            && ancestry.contains(&t.id.as_str())
+                            && counts.get(t.id.as_str()).copied().unwrap_or(0) > 1
                             && p.track_mix.get(&t.id).is_some_and(|s| {
                                 s.gain_db != 0. || s.pan != 0. || !s.effects.is_empty()
                             })
                         {
-                            return Err(AudioError::InvalidInput(format!("nested audio {}: ambiguous legacy mixer strip {} is used by a parent and a child; assign distinct track IDs or print it first",c.id,t.id)));
+                            return Err(AudioError::InvalidInput(format!("nested audio {}: ambiguous legacy mixer strip {} has multiple track owners; assign distinct track IDs or print it first",c.id,t.id)));
                         }
                         heard |= feeds;
                     }
@@ -178,13 +198,17 @@ impl Plan {
             }
         }
         let mut plan = Self::default();
+        let mut counts = HashMap::new();
+        if !p.track_mix.is_empty() {
+            count_strips(&p.tracks, &mut counts, 0)?;
+        }
         for t in selected
             .into_iter()
             .filter(|t| !effective_mute(&p.tracks, t))
         {
             for c in &t.clips {
                 if matches!(&c.source, Source::Precomp { .. }) {
-                    visit(&mut plan, p, c, 0, native, &mut vec![&t.id])?;
+                    visit(&mut plan, p, c, 0, native, &counts)?;
                 }
             }
         }
@@ -225,7 +249,9 @@ fn zeros(frames: usize) -> Result<Vec<f32>> {
     let bytes = frames
         .checked_mul(8)
         .ok_or_else(|| AudioError::ResourceLimit("stereo submix size overflow".into()))?;
-    if bytes > super::strict_audio_cap() {
+    if bytes > super::strict_audio_cap()
+        || (bytes >= 1024 * 1024 && bytes > super::range_mix::budget())
+    {
         return Err(AudioError::ResourceLimit(format!("continuous stereo submix exceeds {} byte budget; shorten the interval or raise KIMO_MEM_MB",super::strict_audio_cap())));
     }
     crate::guard::reserve(bytes);

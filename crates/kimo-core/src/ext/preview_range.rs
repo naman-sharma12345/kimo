@@ -33,8 +33,9 @@ fn preview(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let out = match a.get("path").and_then(|v| v.as_str()) { Some(x) => std::path::PathBuf::from(x), None => std::env::temp_dir().join("kimo-preview").join(format!("preview-{}-{}.mp4", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))) };
     if in_job_dir(&out) { return Err("out_of_range: a preview must not be written into an export job's chunk directory (path is inside one)".into()); }
     if let Some(d) = out.parent().filter(|d| !d.as_os_str().is_empty()) { std::fs::create_dir_all(d).map_err(|e| format!("cannot create {}: {e}", d.display()))?; }
+    crate::render::staged_output::publish_completed(out.to_str().ok_or("invalid preview path")?, |stage| {
     let idxs: Vec<usize> = (f0..f1).step_by(div).collect(); let n = idxs.len(); let ofps = fps / div as f64;
-    let tmp = std::path::PathBuf::from(format!("{}.tmp", out.display()));
+    let tmp = std::path::PathBuf::from(stage);
     let mut cmd = std::process::Command::new("ffmpeg"); cmd.args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{nw}x{nh}"), "-r", &ofps.to_string(), "-i", "-", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28", "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-pix_fmt", "yuv420p", "-an", "-f", "mp4"]).arg(&tmp).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| format!("encoder_failed: cannot start ffmpeg: {e}"))?; let mut stdin = child.stdin.take().ok_or("encoder_failed: no encoder stdin")?;
     let nt = crate::guard::export_threads_n(p.width, p.height, std::thread::available_parallelism().map(|x| x.get()).unwrap_or(2).max(1), crate::render::frame_buffers(p)).max(1);
@@ -60,8 +61,6 @@ fn preview(ss: &mut Session, a: &Value) -> Result<Value, String> {
             Err(e) => { let _ = std::fs::remove_file(&tmp); return Err(e.to_string()); }
         }
     } else { Vec::new() };
-    let audio=crate::render::staged_output::publish_completed(out.to_str().ok_or("invalid preview path")?, |stage| {
-    std::fs::rename(&tmp,stage).map_err(|e|e.to_string())?;
     let mut audio = json!({"included": false});
     if want_audio {
         let sr = crate::audio::SR as f64; let (s0, s1) = ((f0 as f64 / fps * sr) as usize * 2, (f1 as f64 / fps * sr) as usize * 2);
@@ -70,12 +69,11 @@ fn preview(ss: &mut Session, a: &Value) -> Result<Value, String> {
         if audible { crate::color::mux::legacy_audio(stage, &pcm, n)?; }
         audio = json!({"included": audible, "samples": pcm.len() / 2, "pcm_sha256": sha256_hex(&bytes), "audible": audible});
     }
-    Ok(audio)
-    })?;
     let mut r = json!({"path": out.to_str(), "frames": n, "width": nw, "height": nh, "fps": ofps, "scale": scale, "fps_divisor": div, "start": f0 as f64 / fps, "end": f1 as f64 / fps, "duration": n as f64 / ofps, "audio": audio,"proxy_assets":proxy_assets,"use_proxies":use_proxies,"pixel_domain":crate::color::display_finish::evidence_domain(p),
-        "timing_ms": {"first_frame": first_ms, "total": t_all.elapsed().as_secs_f64() * 1000.0}, "bytes": std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0), "note": "draft quality (x264 ultrafast crf 28); not a delivery encode"});
+        "timing_ms": {"first_frame": first_ms, "total": t_all.elapsed().as_secs_f64() * 1000.0}, "bytes": std::fs::metadata(stage).map(|m| m.len()).unwrap_or(0), "note": "draft quality (x264 ultrafast crf 28); not a delivery encode"});
     if want_hashes { r["frame_hashes"] = json!(hashes); }
     Ok(r)
+    })
 }
 pub fn commands() -> Vec<Command> { vec![
     Command { name: "preview_range", mutates: false,
