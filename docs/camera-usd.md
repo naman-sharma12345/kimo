@@ -30,3 +30,17 @@ Reference conventions: [OpenUSD Camera](https://openusd.org/release/api/class_us
 ## Verification
 
 `cargo test --locked -p kimo-core --test camera_usd` exercises the actual engine dispatch, time sampling, real file publication, cancellation-safe no-clobber staging behavior (failure cleanup), and read-only state. For an independent OpenUSD interoperability check, install the official Python `usd-core` SDK in a separate test environment, then set `KIMO_OPENUSD_PYTHON` to that Python's executable. The same test reopens the actual USDA with Pixar's SDK and compares its camera's projected pixels against the real Kimo CamView across animated orientation, translation, FOV, non-centimeter units and fractional sample times. Without the opt-in environment variable, the external SDK check is explicitly not run.
+
+## Import back from a DCC
+
+The optional bridge reads an arbitrary **loaded rigid, centered, perspective** UsdGeomCamera (including composed parent transforms) using the official SDK and prints a normalized sample packet for the engine command `import_camera_samples`:
+
+```sh
+python tools/camera_usd_to_samples.py shot_010_camera.usda /Camera --meters-per-kimo-pixel 0.001 --start 1001 --end 1100 --samples-per-timecode 4 > camera_args.json
+```
+
+Pass the JSON object as the arguments to `import_camera_samples` via the CLI or MCP. The adapter handles Y-up or Z-up stages, authored world units (or explicit override), stage timeCode rate, and quaternion world transforms; the start timecode maps to timeline zero by default. `--timecode-offset` allows a different alignment. The tool rejects a non-rigid camera transform, off-axis aperture offsets or an orthographic lens instead of silently baking an invalid pinhole camera. Payloads are not automatically loaded.
+
+The engine checks finite unit quaternions, strictly increasing sample times, film gate aspect against the square-pixel project, and the supported vertical FOV (5–170 degrees). It converts optical eye to Kimo's focal-plane position control, unwraps Euler angles including crossing gimbal lock, and writes seven curves together in one undoable edit. Existing project camera controls require explicit `replace:true` (bridge flag `--replace`). Rotation and projection are preserved at authored samples; between them Kimo uses its ordinary per-channel linear interpolation, so bake adequately dense samples. Near/far, lens distortion, asymmetric film gates, non-square pixels, orthographic cameras and complete USD scene data are not imported.
+
+The optional SDK test now also imports the exact output of the bridge, compares 27 projected points on the reimported camera against its pre-export state, and reports maximum pixel error. A separate Rust regression tests an orientation trajectory crossing a 90-degree tilt, and verifies atomic import/undo and explicit replacement.

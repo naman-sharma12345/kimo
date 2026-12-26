@@ -118,6 +118,53 @@ fn exports_camera_samples_without_mutating_or_clobbering() {
             st.success(),
             "OpenUSD verified projection round-trip failed"
         );
+        // Take the actual stage through the optional Pixar bridge and import
+        // the resulting frame-sampled camera into a fresh Kimo project.
+        let bridge = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tools/camera_usd_to_samples.py");
+        let python = std::env::var("KIMO_OPENUSD_PYTHON").unwrap();
+        let output = std::process::Command::new(&python)
+            .arg(bridge)
+            .arg(&path)
+            .args([
+                "/Camera",
+                "--meters-per-kimo-pixel",
+                "0.001",
+                "--samples-per-timecode",
+                "4",
+            ])
+            .output()
+            .expect("run OpenUSD bridge");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let packet: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let mut reloaded = Session::new();
+        call(
+            &mut reloaded,
+            "project_set",
+            json!({"width":1920,"height":1080,"fps":s.project.fps}),
+        );
+        let result = call(&mut reloaded, "import_camera_samples", packet);
+        assert_eq!(result["samples"], 9);
+        let mut max_error = 0.0f64;
+        for i in 0..9 {
+            let t = f64::from(i) / 4.0 / s.project.fps;
+            let a = kimo_core::three_d::Camera::from_props(&s.project.camera, t);
+            let b = kimo_core::three_d::Camera::from_props(&reloaded.project.camera, t);
+            let av = kimo_core::three_d::CamView::new(1920, 1080, &a);
+            let bv = kimo_core::three_d::CamView::new(1920, 1080, &b);
+            for pt in points {
+                let (ax, ay, az) = av.project(pt).unwrap();
+                let (bx, by, bz) = bv.project(pt).unwrap();
+                max_error = max_error.max((ax - bx).abs()).max((ay - by).abs());
+                assert!((az - bz).abs() < 1e-6);
+            }
+        }
+        eprintln!("OpenUSD reimport max projection error {max_error}");
+        assert!(max_error < 0.0002);
     } else {
         eprintln!("OpenUSD SDK verification not requested; set KIMO_OPENUSD_PYTHON (SDK must be installed).");
     }
