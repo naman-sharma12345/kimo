@@ -689,6 +689,12 @@ fn sync_clips_inner(ss: &mut Session, a: &Value) -> Result<Value, String> {
     if !(2..=16).contains(&names.len()){return Err("sync requires 2..16 clips".into());}
     let clips=standalone_dailies(&ss.project,&names)?;
     let by=str_arg(a,"by")?;
+    check_unbound(&ss.project,&names)?;
+    let source_stamps=if by=="audio"||by=="recorded_timecode" {
+        clips.iter().map(|c|{let path=source_path(&ss.project,c)?;
+            let stamp=crate::proxy::stamp(std::path::Path::new(&path))?;Ok((path,stamp))
+        }).collect::<Result<Vec<_>,String>>()?
+    } else {vec![]};
     let mut offsets=vec![0.];let mut scores=vec![1.];
     let mut evidence=vec![];
     if by=="audio" {
@@ -742,6 +748,11 @@ fn sync_clips_inner(ss: &mut Session, a: &Value) -> Result<Value, String> {
         }
         for t in starts.iter().skip(1){offsets.push(t-starts[0]);scores.push(1.);}
     }else{return Err("by must be audio, timecode or recorded_timecode".into());}
+    for (path,before) in source_stamps {
+        if crate::proxy::stamp(std::path::Path::new(&path))?!=before {
+            return Err("source changed during dailies analysis; no sync applied".into());
+        }
+    }
     let min=offsets.iter().copied().fold(0.,f64::min);
     let origin=clips[0].start;let sr=crate::audio::SR as f64;
     let anchor=(origin*sr).round();

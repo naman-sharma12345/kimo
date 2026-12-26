@@ -236,7 +236,7 @@ fn verify_regions(
     let region = (n / 5).min(SR / 4);
     let search = 48i64;
     let mut chosen = Vec::new();
-    for frac in [0.05, 0.40, 0.75] {
+    for frac in [0.05, 0.50, 0.95] {
         crate::guard::check();
         let begin = ((n - region) as f64 * frac) as usize;
         let aa = &a[i + begin..i + begin + region];
@@ -261,6 +261,11 @@ fn verify_regions(
                 return Err(format!("audio sync clock mismatch: local peak moved {} samples; no constant offset applied",best.0));
             }
             chosen.push(off + best.0);
+        } else if energy(&b[j + begin..j + begin + region]) / (region as f64) >= MIN_RMS * MIN_RMS {
+            return Err(format!(
+                "audio sync local regions disagree (peak {:.3}); no constant offset applied",
+                best.1
+            ));
         }
     }
     if chosen.len() < 2 {
@@ -326,7 +331,9 @@ pub(crate) fn read_pcm(
     }
     let first = first as usize;
     let n = (duration * SR as f64).floor() as usize;
-    let last = first + n;
+    let last = first
+        .checked_add(n)
+        .ok_or("source sample out-point overflow")?;
     let cap = n * 8;
     workspace(cap.saturating_mul(2))?;
     let af=format!("aresample={SR}:first_pts=0,aformat=sample_fmts=flt:channel_layouts=stereo,atrim=start_sample={first}:end_sample={last}");
@@ -435,14 +442,14 @@ pub(crate) fn recorded_clock(path: &str) -> Result<RecordedClock, String> {
         .iter()
         .find(|s| s["codec_type"] == "video")
         .ok_or("recorded timecode requires camera video")?;
-    let rate = |k: &str| -> Option<f64> {
-        let (n, d) = v[k].as_str()?.split_once('/')?;
+    let rate = |stream: &serde_json::Value, k: &str| -> Option<f64> {
+        let (n, d) = stream[k].as_str()?.split_once('/')?;
         let (n, d) = (n.parse::<f64>().ok()?, d.parse::<f64>().ok()?);
         let r = n / d;
         (r.is_finite() && r >= 1. && r <= 120.).then_some(r)
     };
-    let fps = rate("r_frame_rate").ok_or("missing source timecode rate")?;
-    if rate("avg_frame_rate").is_none_or(|q| (q - fps).abs() > 1e-4) {
+    let fps = rate(v, "r_frame_rate").ok_or("missing source timecode rate")?;
+    if rate(v, "avg_frame_rate").is_none_or(|q| (q - fps).abs() > 1e-4) {
         return Err("recorded timecode needs a supported constant-rate camera stream; supply explicit in-point labels for VFR".into());
     }
     let ts = |v: &serde_json::Value| v.as_str().and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.);
@@ -454,6 +461,14 @@ pub(crate) fn recorded_clock(path: &str) -> Result<RecordedClock, String> {
     let mut labels = std::collections::BTreeSet::new();
     for s in streams {
         if let Some(tc) = s["tags"]["timecode"].as_str() {
+            if s["codec_type"] == "data"
+                && rate(s, "avg_frame_rate").is_none_or(|q| (q - fps).abs() > 1e-4)
+            {
+                return Err(
+                    "recorded timecode track rate differs from video; supply explicit labels"
+                        .into(),
+                );
+            }
             labels.insert(tc.to_owned());
         }
     }
