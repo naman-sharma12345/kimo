@@ -82,7 +82,7 @@ fn asset_session() -> (Session, String) {
     let mut all = cases(); all.push(("product_reveal", json!({"asset_id": asset, "title": "Kimo", "tagline": "Edit by tool call"})));
     for (n, p) in all { let (mut ss, _) = asset_session(); let r = c(&mut ss, "recipe_apply", json!({"name": n, "start": 0.0, "params": p})); assert!(r["ok"].as_bool().unwrap(), "{n}"); out += &format!("{n}\t{}\n", hashes(&ss).iter().map(|h| format!("{h:016x}")).collect::<Vec<_>>().join(" ")); }
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/recipe_frames.txt");
-    if std::env::var("KIMO_UPDATE_GOLDEN").is_ok() { std::fs::write(&path, &out).unwrap(); } else { assert_eq!(std::fs::read_to_string(&path).unwrap_or_default(), out, "recipe frame hashes changed (regenerate with KIMO_UPDATE_GOLDEN=1 only for intended changes)"); }
+    if std::env::var("KIMO_UPDATE_GOLDEN").as_deref()==Ok("1") { std::fs::write(&path, &out).unwrap(); } else { assert_eq!(std::fs::read_to_string(&path).unwrap().replace("\r\n", "\n"), out, "recipe frame hashes changed (regenerate with KIMO_UPDATE_GOLDEN=1 only for intended changes)"); }
 }
 /// Acceptance 9: real call counts for a lower third + title card + diagram scene, by hand (one call per primitive op) versus recipe_apply, with identical frames.
 #[test] fn call_count_metric_hand_versus_recipes() {

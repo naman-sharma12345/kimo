@@ -101,7 +101,7 @@ fn calls(t1: &str, c: &str) -> Vec<(&'static str, Value)> {
     }
     let text = lines.join("\n") + "\n"; let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/error_texts.txt");
     if std::env::var("KIMO_UPDATE_GOLDEN").map(|v| v == "1").unwrap_or(false) { std::fs::write(&p, &text).unwrap(); return; }
-    let want = std::fs::read_to_string(&p).expect("run once with KIMO_UPDATE_GOLDEN=1 to record the baseline"); assert_eq!(text, want, "error text changed");
+    let want = std::fs::read_to_string(&p).expect("run once with KIMO_UPDATE_GOLDEN=1 to record the baseline").replace("\r\n","\n"); assert_eq!(text, want, "error text changed");
 }
 
 #[test] fn every_baseline_row_has_the_expected_code_param_and_hint() {
@@ -126,7 +126,7 @@ fn calls(t1: &str, c: &str) -> Vec<(&'static str, Value)> {
     eprintln!("classified as other: {other} of {n}");
     let text = lines.join("\n") + "\n"; let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/error_codes.txt");
     if std::env::var("KIMO_UPDATE_GOLDEN").map(|v| v == "1").unwrap_or(false) { std::fs::write(&p, &text).unwrap(); return; }
-    assert_eq!(text, std::fs::read_to_string(&p).expect("record with KIMO_UPDATE_GOLDEN=1"), "codes changed");
+    assert_eq!(text, std::fs::read_to_string(&p).expect("record with KIMO_UPDATE_GOLDEN=1").replace("\r\n","\n"), "codes changed");
 }
 #[test]fn audio_transients_structured_errors_additive(){let(mut s,t,_t2,c)=setup();for (a,code)in[(json!({"target":c}),"no_audio"),(json!({"target":t,"start":100}),"range_empty"),(json!({"target":"/nonexistent/audio_transients.wav"}),"decode_failed"),(json!({"target":"mix","end":0.01}),"insufficient_data")]{let e=dispatch_ex(&mut s,"audio_transients",&a).unwrap_err();assert_eq!(e.code,code,"{}",e.message);}}
 #[test]fn visual_perception_errors_additive(){let(mut s,_,_,_)=setup();for(tool,a,code)in[("diff_frames",json!({"a":{"source":"bad"},"b":{}}),"invalid_source"),("diff_frames",json!({"a":{},"b":{},"metrics":["bad"]}),"invalid_metric"),("diff_frames",json!({"a":{},"b":{},"threshold":2}),"out_of_range"),("detect_cuts",json!({"source":"bad"}),"invalid_source"),("detect_cuts",json!({"method":"bad"}),"invalid_method"),("detect_cuts",json!({"fps":100}),"out_of_range")]{assert_eq!(dispatch_ex(&mut s,tool,&a).unwrap_err().code,code);}}
