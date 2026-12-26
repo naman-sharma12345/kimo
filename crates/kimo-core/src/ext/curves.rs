@@ -18,8 +18,6 @@ fn parse_keys(a: &Value) -> Result<Vec<Key>, String> {
     }
     Ok(out)
 }
-/// Same semantics as one `set_keyframe` call per key, in order (a key within 1e-6 s of an existing one replaces it); keeps `bez` when given.
-fn put(p: &mut Prop, k: &Key) { p.set_key(k.t, k.v, k.ease); if let Some(x) = p.keys.iter_mut().find(|x| (x.t - k.t).abs() <= 1e-6) { if k.bez.is_some() { x.bez = k.bez; } x.out = k.out; x.inn = k.inn; } }
 fn set_keyframes(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let prop = str_arg(a, "property")?.to_string(); let keys = parse_keys(a)?;
     let mode = a.get("mode").and_then(|v| v.as_str()).unwrap_or("replace_all"); if !["replace_all", "merge", "replace_range"].contains(&mode) { return Err("mode is not allowed. Valid: replace_all, merge, replace_range".into()); }
@@ -30,8 +28,8 @@ fn set_keyframes(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let p = match eid { Some(id) => c.effects.iter_mut().find(|x| x.id == id).ok_or("no such effect")?.params.entry(prop).or_insert(Prop::new(first)), None => c.props.entry(prop).or_insert(Prop::new(first)) };
     let old = p.keys.clone();
     match mode { "replace_all" => p.keys.clear(), "replace_range" => { let (lo, hi) = keys.iter().fold((f64::MAX, f64::MIN), |(l, h), k| (l.min(k.t), h.max(k.t))); p.keys.retain(|x| x.t < lo - 1e-6 || x.t > hi + 1e-6); } _ => {} }
-    for k in &keys { put(p, k); }
-    let replaced = old.iter().filter(|o| !p.keys.iter().any(|n| (n.t - o.t).abs() <= 1e-6 && n.v == o.v && n.ease == o.ease && n.bez == o.bez && n.out == o.out && n.inn == o.inn)).count();
+    p.put_keys(&keys);
+    let replaced = old.iter().filter(|o| !p.keys[p.matching_times(o.t)].iter().any(|n| n.v == o.v && n.ease == o.ease && n.bez == o.bez && n.out == o.out && n.inn == o.inn)).count();
     Ok(json!({"keys": p.keys.len(), "written": keys.len(), "replaced": replaced, "mode": mode}))
 }
 
@@ -91,7 +89,7 @@ fn bake_property(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let p: &mut Prop = if cam { ss.project.camera.get_mut(&prop).unwrap() } else { let c = ss.project.find_clip_mut(str_arg(a, "clip_id")?).unwrap();
         match &eff { Some(id) => c.effects.iter_mut().find(|x| x.id == *id).unwrap().params.get_mut(&prop).unwrap(), None => { if needs_default { c.props.insert(prop.clone(), old.clone()); } c.props.get_mut(&prop).unwrap() } } };
     let dropped = old.expr.len(); let (lo, hi) = (ts[0], *ts.last().unwrap());
-    p.keys.retain(|x| x.t < lo - 1e-6 || x.t > hi + 1e-6); for k in &keys { put(p, k); } p.expr.clear();
+    p.keys.retain(|x| x.t < lo - 1e-6 || x.t > hi + 1e-6); p.put_keys(&keys); p.expr.clear();
     let mut max_err = 0.0f64; let mut at = lo;
     for w in ts.windows(2) { let m = (w[0] + w[1]) / 2.0; let e = (old.at(m) - p.at(m)).abs(); if e > max_err { max_err = e; at = m; } }
     let outside = dropped > 0 && (lo > 1e-6 || hi < span - 1e-6);

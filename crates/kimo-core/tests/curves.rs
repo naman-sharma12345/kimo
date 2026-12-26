@@ -230,3 +230,145 @@ fn prop2(a: Key, b: Key) -> Prop { let mut p = Prop::new(0.0); p.keys = vec![a, 
     // old shape: keys without handles serialize with no in/out fields
     let (mut s2, i2) = scene(); keys_on(&mut s2, &i2, "x", json!([{"t": 0.0, "v": 0.0}, {"t": 1.0, "v": 1.0}])); let j = pj(&s2); assert!(!j.contains("\"in\"") && !j.contains("\"out\""), "{j}");
 }
+
+#[test]
+fn loop_offset_is_continuous_at_both_ends_and_repeats_the_same_curve() {
+    let (mut ss, clip) = scene();
+    // A non-linear, non-zero-origin curve; raw values in [4, 6] are 30, 50, 40.
+    keys_on(&mut ss, &clip, "x", json!([
+        {"t":4, "v":30}, {"t":5, "v":50}, {"t":6, "v":40}
+    ]));
+    for op in ["loop_in", "loop_out"] {
+        c(&mut ss, "set_expression", json!({"clip_id":clip, "property":"x", "op":op, "mode":"offset"}));
+    }
+    let mut times = Vec::new();
+    let mut expected = Vec::new();
+    for period in -2..=3 {
+        for (phase, value) in [(0.0, 30.0), (0.25, 35.0), (1.0, 50.0), (1.75, 42.5)] {
+            times.push(4.0 + 2.0 * f64::from(period) + phase);
+            expected.push(value + 10.0 * f64::from(period));
+        }
+    }
+    let r = c(&mut ss, "sample_property", json!({"clip_id":clip, "property":"x", "times":times, "space":"clip"}));
+    let values = r["values"].as_array().unwrap();
+    assert_eq!(values.len(), expected.len());
+    for ((value, expected), t) in values.iter().zip(expected).zip(times) {
+        assert!((value.as_f64().unwrap() - expected).abs() < 1e-10, "t={t}, got {value}, want {expected}");
+    }
+}
+
+#[test]
+fn merge_collapses_both_epsilon_neighbours_and_preserves_full_key() {
+    let (mut ss, clip) = scene();
+    keys_on(&mut ss, &clip, "x", json!([
+        {"t":0, "v":-1}, {"t":2, "v":20}, {"t":1.0000016, "v":2}, {"t":1.0, "v":1}
+    ]));
+    let replacement = json!({"t":1.0000008, "v":7, "bez":[0.1,0.3,0.2,1], "out":{"dt":0.1,"dv":2}, "in":{"dt":0.2,"dv":1}});
+    let req = json!({"clip_id":clip, "property":"x", "mode":"merge", "keys":[replacement]});
+    let r = c(&mut ss, "set_keyframes", req.clone());
+    assert_eq!((r["keys"].as_u64(), r["replaced"].as_u64()), (Some(3), Some(2)));
+    let saved = &ss.project.find_clip(&clip).unwrap().props["x"].keys;
+    assert_eq!((saved[0].t, saved[1].t, saved[2].t), (0.0, 1.0000008, 2.0));
+    assert_eq!(saved[1].bez.unwrap(), [0.1, 0.3, 0.2, 1.0]);
+    assert_eq!(saved[1].out.unwrap().dv, 2.0);
+    assert_eq!(saved[1].inn.unwrap().dt, 0.2);
+    let r = c(&mut ss, "set_keyframes", req);
+    assert_eq!(r["replaced"], 0, "an identical full key is not a replacement");
+}
+
+// Frozen pre-optimization reference. This includes the original inclusive
+// 1e-6s match and stable sort after *each* write, not a bulk-sort surrogate.
+fn legacy_write(p: &mut kimo_core::keyframe::Prop, k: kimo_core::keyframe::Key) {
+    p.keys.retain(|old| (old.t - k.t).abs() > 1e-6);
+    p.keys.push(k);
+    p.keys.sort_by(|a,b| a.t.partial_cmp(&b.t).unwrap());
+}
+
+#[test]
+fn dense_key_insert_matches_reference_including_float_edges() {
+    use kimo_core::keyframe::{Ease, Key, Prop};
+    let mut reference = Prop::new(0.0);
+    let mut actual = Prop::new(0.0);
+    for (i, base) in [0.0, 3.0, 1e6, -1e6].iter().cycle().take(400).enumerate() {
+        let t = base + ((i * 7919) % 89) as f64 * 2e-6
+            + [0.0, 1e-6, -1e-6, 1.0000001e-6, 0.75e-6][i % 5];
+        let (v, ease) = (i as f64, if i % 3 == 0 { Ease::Hold } else { Ease::Linear });
+        legacy_write(&mut reference, Key { t, v, ease, bez: None, inn: None, out: None });
+        actual.set_key(t, v, ease);
+        assert_eq!(reference.keys.len(), actual.keys.len());
+        for (a,b) in reference.keys.iter().zip(&actual.keys) {
+            assert_eq!((a.t, a.v, a.ease), (b.t, b.v, b.ease));
+        }
+    }
+}
+
+/// Opt-in microbenchmark: actual Prop::set_key versus the previous implementation
+/// on identical, monotonically increasing frame samples. No CI timing threshold.
+/// cargo test -p kimo-core --profile gate --test curves bench_dense_motion_keys -- --ignored --nocapture
+#[test]
+#[ignore = "opt-in timing benchmark"]
+fn bench_dense_motion_keys() {
+    use kimo_core::keyframe::{Ease, Key, Prop};
+    use std::{hint::black_box, time::Instant};
+    for n in [1_000, 4_000, 16_000] {
+        let mut baseline = Vec::new();
+        let mut updated = Vec::new();
+        for trial in 0..5 {
+            let mut checks = Vec::new();
+            for pass in 0..2 {
+                let legacy = (trial + pass) % 2 == 0;
+                let mut p = Prop::new(0.0);
+                let start = Instant::now();
+                for i in 0..n {
+                    let (t, v) = (i as f64 / 60.0, ((i * 7919) % 997) as f64);
+                    if legacy {
+                        legacy_write(&mut p, Key { t, v, ease: Ease::Linear, bez: None, out: None, inn: None });
+                    } else {
+                        p.set_key(t, v, Ease::Linear);
+                    }
+                }
+                black_box(&p);
+                let elapsed = start.elapsed();
+                if legacy { baseline.push(elapsed); } else { updated.push(elapsed); }
+                checks.push(p.keys);
+            }
+            assert_eq!(checks[0].len(), n);
+            assert_eq!(checks[1].len(), n);
+            for (a,b) in checks[0].iter().zip(&checks[1]) {
+                assert_eq!((a.t, a.v, a.ease), (b.t, b.v, b.ease));
+            }
+        }
+        baseline.sort();
+        updated.sort();
+        eprintln!("keys={n} baseline_median={:?} optimized_median={:?}", baseline[2], updated[2]);
+    }
+}
+
+#[test]
+fn sorted_batch_merge_is_equivalent_to_sequential_writes_not_bulk_dedup() {
+    use kimo_core::keyframe::{Ease, Key, Prop};
+    let mut reference = Prop::new(0.0);
+    let mut serial = |t: f64, v: f64| {
+        let key = Key { t, v, ease: Ease::Linear, bez:None, inn:None, out:None };
+        legacy_write(&mut reference, key);
+        json!({"t":t, "v":v})
+    };
+    // For every group, even old keys that only an *intermediate* incoming
+    // write touched must stay removed when a later write replaces that write.
+    let original: Vec<_> = (0..256).flat_map(|i| {
+        let t = i as f64 * 1e-4;
+        [serial(t - 0.9e-6, 2.0), serial(t + 1.8e-6, 4.0), serial(t + 9e-6, 8.0)]
+    }).collect();
+    let added: Vec<_> = (0..256).flat_map(|i| {
+        let t = i as f64 * 1e-4;
+        [serial(t, 5.0), serial(t + 0.9e-6, 6.0), serial(t + 1.8e-6, 7.0)]
+    }).collect();
+    let (mut ss, clip) = scene();
+    keys_on(&mut ss, &clip, "x", json!(original));
+    c(&mut ss, "set_keyframes", json!({"clip_id":clip, "property":"x", "mode":"merge", "keys":added}));
+    let actual = &ss.project.find_clip(&clip).unwrap().props["x"].keys;
+    assert_eq!(actual.len(), reference.keys.len());
+    for (a,b) in actual.iter().zip(&reference.keys) {
+        assert_eq!((a.t,a.v,a.ease), (b.t,b.v,b.ease));
+    }
+}

@@ -119,6 +119,8 @@ pub fn bezier_ease(b: [f64; 4], x: f64) -> f64 { bez_solve(b[0], b[1], b[2], b[3
 fn bez_solve(x1: f64, y1: f64, x2: f64, y2: f64, ye: f64, x: f64) -> f64 { let (x1, x2) = (x1.clamp(0.0, 1.0), x2.clamp(0.0, 1.0)); let cx = |t: f64| 3.0 * x1 * t * (1.0 - t).powi(2) + 3.0 * x2 * t * t * (1.0 - t) + t.powi(3); let cy = |t: f64| 3.0 * y1 * t * (1.0 - t).powi(2) + 3.0 * y2 * t * t * (1.0 - t) + ye * t.powi(3);
     let (mut lo, mut hi) = (0.0, 1.0); for _ in 0..40 { let m = 0.5 * (lo + hi); if cx(m) < x { lo = m; } else { hi = m; } } cy(0.5 * (lo + hi)) }
 
+const KEY_TIME_EPSILON: f64 = 1e-6;
+
 impl Prop {
     pub fn new(v: f64) -> Self { Prop { base: v, keys: vec![], expr: vec![] } }
     /// Evaluate with expressions: time ops (posterize, loops) first, then keyframes, then value ops (wiggle, sin, inertia, clamp).
@@ -130,7 +132,7 @@ impl Prop {
             Op::LoopOut { mode } if self.keys.len() >= 2 => { let (t0, t1) = (self.keys[0].t, self.keys[self.keys.len() - 1].t); if tt > t1 && t1 > t0 { let d = t1 - t0; let n = ((tt - t0) / d).floor(); let ph = (tt - t0) - n * d;
                 match mode.as_str() { "pingpong" => { tt = if (n as i64) % 2 == 0 { t0 + ph } else { t1 - ph }; } "offset" => { tt = t0 + ph; add += n * (self.raw(t1) - self.raw(t0)); } "continue" => { let v = (self.raw(t1) - self.raw(t1 - 1e-3)) / 1e-3; add += v * (tt - t1); tt = t1; } _ => { tt = t0 + ph; } } } }
             Op::LoopIn { mode } if self.keys.len() >= 2 => { let (t0, t1) = (self.keys[0].t, self.keys[self.keys.len() - 1].t); if tt < t0 && t1 > t0 { let d = t1 - t0; let n = ((t1 - tt) / d).floor(); let ph = (t1 - tt) - n * d;
-                match mode.as_str() { "pingpong" => { tt = if (n as i64) % 2 == 0 { t1 - ph } else { t0 + ph }; } "offset" => { tt = t1 - ph; add -= (n + 1.0) * (self.raw(t1) - self.raw(t0)); add += 0.0; } "continue" => { let v = (self.raw(t0 + 1e-3) - self.raw(t0)) / 1e-3; add += v * (tt - t0); tt = t0; } _ => { tt = t1 - ph; } } } }
+                match mode.as_str() { "pingpong" => { tt = if (n as i64) % 2 == 0 { t1 - ph } else { t0 + ph }; } "offset" => { tt = t1 - ph; add -= n * (self.raw(t1) - self.raw(t0)); } "continue" => { let v = (self.raw(t0 + 1e-3) - self.raw(t0)) / 1e-3; add += v * (tt - t0); tt = t0; } _ => { tt = t1 - ph; } } } }
             _ => {} } }
         let mut v = self.raw(tt) + add;
         for op in &self.expr { match op {
@@ -167,10 +169,73 @@ impl Prop {
         let u = if let Some(bez) = a.bez { bezier_ease(bez, u) } else { a.ease.apply(u) };
         a.v + (b.v - a.v) * u
     }
+    /// Range of keys that a write at `t` replaces. Use the difference, not
+    /// `t +/- EPS`: the latter rounds differently at large absolute times.
+    /// As in `raw`, key times are finite and sorted ascending.
+    pub(crate) fn matching_times(&self, t: f64) -> std::ops::Range<usize> {
+        let lo = self.keys.partition_point(|k| k.t - t < -KEY_TIME_EPSILON);
+        let n = self.keys[lo..].partition_point(|k| k.t - t <= KEY_TIME_EPSILON);
+        lo..lo + n
+    }
+
+    /// Insert the complete key, including handles. A chronological bake is
+    /// amortized O(1) per key; arbitrary insertion still moves the Vec tail.
+    /// All neighbours in the inclusive tolerance are replaced, not just the
+    /// closest one: overlapping epsilon windows can cover two distinct keys.
+    pub(crate) fn put_key(&mut self, key: Key) {
+        if self.keys.last().is_none_or(|k| key.t - k.t > KEY_TIME_EPSILON) {
+            self.keys.push(key);
+            return;
+        }
+        let hit = self.matching_times(key.t);
+        if hit.is_empty() {
+            self.keys.insert(hit.start, key);
+        } else {
+            self.keys[hit.start] = key;
+            self.keys.drain(hit.start + 1..hit.end);
+        }
+    }
+
+    /// Writes have input-order semantics, including nontransitive epsilon
+    /// collisions (A close to B, B close to C, A not close to C). A sorted
+    /// batch can stream through the existing keys once instead of shifting
+    /// the remaining tail for every inserted frame.
+    pub(crate) fn put_keys(&mut self, incoming: &[Key]) {
+        if incoming.is_empty() {
+            return;
+        }
+        // Old files can be hand-authored; normalize a malformed order once
+        // at this bulk boundary, just as the old per-write sort would.
+        if !self.keys.is_sorted_by(|a, b| a.t <= b.t) {
+            self.keys.sort_by(|a, b| a.t.total_cmp(&b.t));
+        }
+        if self.keys.is_empty() || !incoming.is_sorted_by(|a, b| a.t <= b.t) {
+            for &key in incoming {
+                self.put_key(key);
+            }
+            return;
+        }
+        let mut merged: Vec<Key> = Vec::with_capacity(self.keys.len().max(incoming.len()));
+        let mut old = std::mem::take(&mut self.keys).into_iter().peekable();
+        for &key in incoming {
+            while old.peek().is_some_and(|k| k.t - key.t < -KEY_TIME_EPSILON) {
+                merged.push(old.next().unwrap());
+            }
+            // The suffix of 'merged' may include a prior write in range.
+            while merged.last().is_some_and(|k| key.t - k.t <= KEY_TIME_EPSILON) {
+                merged.pop();
+            }
+            while old.peek().is_some_and(|k| k.t - key.t <= KEY_TIME_EPSILON) {
+                old.next();
+            }
+            merged.push(key);
+        }
+        merged.extend(old);
+        self.keys = merged;
+    }
+
     pub fn set_key(&mut self, t: f64, v: f64, ease: Ease) {
-        self.keys.retain(|k| (k.t - t).abs() > 1e-6);
-        self.keys.push(Key { t, v, ease, bez: None, out: None, inn: None });
-        self.keys.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap());
+        self.put_key(Key { t, v, ease, bez: None, out: None, inn: None });
     }
 }
 
