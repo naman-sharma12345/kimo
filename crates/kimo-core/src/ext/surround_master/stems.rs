@@ -20,6 +20,7 @@ pub(super) struct Request {
     pub master_input: bool,
     pub include_master: bool,
     pub time_reference: u64,
+    max_archive_bytes: Option<u64>,
 }
 impl Request {
     pub fn parse(a: &Value, g: &Graph, first: u64) -> Result<Self, String> {
@@ -59,12 +60,55 @@ impl Request {
         })?;
         let time_reference=origin.checked_add(first).filter(|v|*v<DAY)
             .ok_or("first BWF time-reference sample must be within one 48 kHz timeline day (no silent wrap)")?;
+        let max_archive_bytes = a
+            .get("max_archive_bytes")
+            .map(|v| {
+                v.as_u64()
+                    .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+                    .filter(|n| *n > 0)
+                    .ok_or("max_archive_bytes must be a positive integer or decimal string")
+            })
+            .transpose()?;
         Ok(Self {
             buses,
             master_input,
             include_master,
             time_reference,
+            max_archive_bytes,
         })
+    }
+    fn check_cap(&self, need: u64) -> Result<(), String> {
+        if self.max_archive_bytes.is_some_and(|cap| need > cap) {
+            return Err(format!(
+                "stem archive exceeds max_archive_bytes: at least {need} bytes, cap {}",
+                self.max_archive_bytes.unwrap()
+            ));
+        }
+        Ok(())
+    }
+    fn minimum_archive_bytes(&self, frames: u64) -> Result<u64, String> {
+        let wave_bytes = |float: bool| -> Result<u64, String> {
+            let (head, _) = wave_header(frames, float, self.time_reference)?;
+            frames
+                .checked_mul(if float { 24 } else { 18 })
+                .and_then(|n| n.checked_add(head.len() as u64))
+                .ok_or("stem archive size overflow".into())
+        };
+        let float_taps = (self.buses.len() + self.master_input as usize) as u64;
+        let float_bytes = tar_member_size(wave_bytes(true)?)?
+            .checked_mul(float_taps)
+            .ok_or("stem archive size overflow")?;
+        let master_bytes = if self.include_master {
+            tar_member_size(wave_bytes(false)?)?
+        } else {
+            0
+        };
+        // At least one nonempty manifest member (512 header + 512 data)
+        // and the two final TAR record blocks. Actual JSON checked at append.
+        float_bytes
+            .checked_add(master_bytes)
+            .and_then(|n| n.checked_add(2048))
+            .ok_or("stem archive size overflow".into())
     }
     fn stem_name(&self, id: &str) -> Option<String> {
         self.buses
@@ -72,6 +116,70 @@ impl Request {
             .position(|b| b == id)
             .map(|i| format!("stem-{:02}.wav", i + 1))
     }
+}
+
+fn tar_member_size(bytes: u64) -> Result<u64, String> {
+    bytes
+        .div_ceil(512)
+        .checked_add(1)
+        .and_then(|n| n.checked_mul(512))
+        .ok_or("stem TAR record size overflow".into())
+}
+
+/// Current free bytes available to this caller, not total volume capacity.
+/// A failure to query is not a false "disk full"; writes still fail closed.
+#[cfg(unix)]
+fn available_bytes(dir: &Path) -> Option<u64> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let path = CString::new(dir.as_os_str().as_bytes()).ok()?;
+    let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: valid NUL-terminated directory path and writable statvfs storage.
+    if unsafe { libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    let stat = unsafe { stat.assume_init() };
+    let unit = if stat.f_frsize > 0 {
+        stat.f_frsize
+    } else {
+        stat.f_bsize
+    };
+    Some((stat.f_bavail as u64).saturating_mul(unit as u64))
+}
+#[cfg(windows)]
+fn available_bytes(dir: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetDiskFreeSpaceExW(
+            directory: *const u16,
+            available: *mut u64,
+            total: *mut u64,
+            free: *mut u64,
+        ) -> i32;
+    }
+    let dir = std::fs::canonicalize(dir).ok()?;
+    let mut wide: Vec<u16> = dir.as_os_str().encode_wide().collect();
+    // A directory including UNC paths requires a trailing backslash.
+    if wide.last() != Some(&(b'\\' as u16)) {
+        wide.push(b'\\' as u16);
+    }
+    wide.push(0);
+    let mut available = 0u64;
+    // SAFETY: NUL-terminated UTF-16 path, valid ULARGE_INTEGER output, optional
+    // unused outputs null. Caller-available bytes include per-user quota.
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut available,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    (ok != 0).then_some(available)
+}
+#[cfg(not(any(unix, windows)))]
+fn available_bytes(_: &Path) -> Option<u64> {
+    None
 }
 
 // WAVEFORMATEXTENSIBLE, 5.1(side), optional RF64 sizes and bext version
@@ -199,6 +307,7 @@ pub(super) struct Package<'a> {
     frames: u64,
     tar: tar::Builder<BufWriter<File>>,
     members: Vec<Value>,
+    written: u64,
 }
 impl<'a> Package<'a> {
     pub fn new(req: &'a Request, path: &Path, range: Range<u64>) -> Result<Self, String> {
@@ -207,6 +316,16 @@ impl<'a> Package<'a> {
             .checked_sub(range.start)
             .filter(|n| *n > 0)
             .ok_or("empty package range")?;
+        let minimum = req.minimum_archive_bytes(frames)?;
+        req.check_cap(minimum)?;
+        let dir = path
+            .parent()
+            .ok_or("missing stem archive staging directory")?;
+        if let Some(free) = available_bytes(dir) {
+            if free < minimum {
+                return Err(format!("disk_space_low: stem archive alone needs at least {minimum} bytes but only {free} bytes are available (DSP spools need additional disk)"));
+            }
+        }
         crate::audio::reserve_audio(128 * 1024).map_err(|e| e.to_string())?;
         let writer =
             BufWriter::with_capacity(128 * 1024, File::create(path).map_err(|e| e.to_string())?);
@@ -216,9 +335,19 @@ impl<'a> Package<'a> {
             frames,
             tar: tar::Builder::new(writer),
             members: vec![],
+            written: 0,
         })
     }
     fn append(&mut self, name: &str, len: u64, r: impl Read) -> Result<(), String> {
+        let after = self
+            .written
+            .checked_add(tar_member_size(len)?)
+            .ok_or("stem archive byte count overflow")?;
+        self.req.check_cap(
+            after
+                .checked_add(1024)
+                .ok_or("stem archive byte count overflow")?,
+        )?;
         let mut h = tar::Header::new_gnu();
         h.set_path(name).map_err(|e| e.to_string())?;
         h.set_size(len);
@@ -236,7 +365,9 @@ impl<'a> Package<'a> {
                     left: len,
                 },
             )
-            .map_err(|e| format!("append stem '{name}': {e}"))
+            .map_err(|e| format!("append stem '{name}': {e}"))?;
+        self.written = after;
+        Ok(())
     }
     fn float(&mut self, name: &str, b: &Bus, meta: Value) -> Result<(), String> {
         let (head, large) = wave_header(self.frames, true, self.req.time_reference)?;
@@ -253,12 +384,18 @@ impl<'a> Package<'a> {
     }
     pub fn submix(&mut self, b: &Submix, signal: &Bus) -> Result<(), String> {
         if let Some(name) = self.req.stem_name(&b.id) {
+            // Manifest describes topology and the presence of automation;
+            // never clone thousands of authoring keys per send into both
+            // archive and tool response. Exact curves stay in the project.
+            let sends:Vec<Value>=b.sends.iter().map(|s|json!({
+                "bus":s.bus,"base_gain_db":s.gain.db,"gain_automation_keys":s.gain.keys.len()
+            })).collect();
             self.float(
                 &name,
                 signal,
                 json!({"kind":"post_fader_submix","bus_id":b.id,
                 "detector_only":b.detector_only,"muted":b.stage.mute,
-                "destination":if b.detector_only{None}else{Some(&b.bus)},"sends":b.sends}),
+                "destination":if b.detector_only{None}else{Some(&b.bus)},"sends":sends}),
             )?;
         }
         Ok(())
@@ -301,7 +438,7 @@ impl<'a> Package<'a> {
         end_frame: usize,
         start_sample: u64,
         unrouted: &[&str],
-    ) -> Result<Value, String> {
+    ) -> Result<(Value, u64), String> {
         let expected = self.req.buses.len()
             + self.req.master_input as usize
             + self.req.include_master as usize;
@@ -326,7 +463,20 @@ impl<'a> Package<'a> {
         use std::io::Write;
         writer.flush().map_err(|e| e.to_string())?;
         writer.get_ref().sync_all().map_err(|e| e.to_string())?;
-        Ok(manifest)
+        let expected = self
+            .written
+            .checked_add(1024)
+            .ok_or("stem archive byte count overflow")?;
+        let archive_bytes = writer
+            .get_ref()
+            .metadata()
+            .map_err(|e| e.to_string())?
+            .len();
+        if archive_bytes != expected {
+            return Err("stem archive byte count differs from checked TAR records".into());
+        }
+        self.req.check_cap(archive_bytes)?;
+        Ok((manifest, archive_bytes))
     }
 }
 
@@ -369,7 +519,8 @@ mod tests {
         let master = d.join("actual-master.wav");
         let (_, large) = b.finish_range(&master, 0.5, 5..9, None).unwrap();
         out.master(&master, large, json!({"test":true})).unwrap();
-        let m = out.finish(0, 1, 5, &[]).unwrap();
+        let (m, len) = out.finish(0, 1, 5, &[]).unwrap();
+        assert_eq!(len, std::fs::metadata(&package).unwrap().len());
         assert_eq!(m["time_reference_samples"], 172800005);
         let mut archive = tar::Archive::new(File::open(&package).unwrap());
         let mut names = BTreeSet::new();
@@ -411,8 +562,77 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
     #[test]
+    fn exact_tar_limit_refuses_before_io_and_at_final_manifest() {
+        let d = std::env::temp_dir().join(format!("kimo-stem-cap-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let graph: Graph =
+            serde_json::from_value(json!({"routes":[],"buses":[{"id":"bed"},{"id":"key"}]}))
+                .unwrap();
+        let strict = Request::parse(
+            &json!({"buses":["bed","key"],"master_input":true,"include_master":false,
+            "max_archive_bytes":"1"}),
+            &graph,
+            0,
+        )
+        .unwrap();
+        let path = d.join("never-created.tar");
+        assert!(Package::new(&strict, &path, 0..10)
+            .err()
+            .unwrap()
+            .contains("max_archive_bytes"));
+        assert!(!path.exists());
+        let mut req = Request::parse(
+            &json!({"buses":["bed","key"],"master_input":true,"include_master":false}),
+            &graph,
+            0,
+        )
+        .unwrap();
+        // Same slots, but gain curves can be long. Summary avoids cloning
+        // Curve data; full routing automation remains in the project.
+        let mut b0 = graph.buses[0].clone();
+        b0.sends.push(crate::audio::surround_graph::Send {
+            bus: "key".into(),
+            gain: crate::audio::surround_graph::Gain {
+                db: -6.,
+                keys: (0..4096)
+                    .map(|i| crate::audio::surround_graph::GainKey { sample: i, db: -6. })
+                    .collect(),
+            },
+        });
+        let b = Bus::new(&d, 10).unwrap();
+        let bytes_min = req.minimum_archive_bytes(10).unwrap();
+        req.max_archive_bytes = Some(bytes_min);
+        let path = d.join("manifest-crosses-cap.tar");
+        let mut p = Package::new(&req, &path, 0..10).unwrap();
+        p.submix(&b0, &b).unwrap();
+        p.submix(&graph.buses[1], &b).unwrap();
+        p.master_input(&b).unwrap();
+        let e = p.finish(0, 1, 0, &[]).unwrap_err();
+        assert!(e.contains("max_archive_bytes"), "{e}");
+        req.max_archive_bytes = None;
+        let path = d.join("all.tar");
+        let mut p = Package::new(&req, &path, 0..10).unwrap();
+        p.submix(&b0, &b).unwrap();
+        p.submix(&graph.buses[1], &b).unwrap();
+        p.master_input(&b).unwrap();
+        let (m, bytes) = p.finish(0, 1, 0, &[]).unwrap();
+        let item = m["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["file"] == "stem-01.wav")
+            .unwrap();
+        assert_eq!(item["tap"]["sends"][0]["gain_automation_keys"], 4096);
+        assert!(item["tap"]["sends"][0].get("gain").is_none());
+        assert!(bytes < 16384);
+        b.release().unwrap();
+        std::fs::remove_dir_all(d).unwrap();
+    }
+    #[test]
     fn rf64_sizes_and_exact_read_failure() {
-        let n = 300_000_000u64;
+        // Both WAVE and TAR sizes exceed their legacy 32-bit/octal
+        // ranges; GNU tar header must retain the full logical size.
+        let n = 600_000_000u64;
         for float in [false, true] {
             let (h, large) = wave_header(n, float, 0x123456789).unwrap();
             assert!(large);
@@ -430,6 +650,11 @@ mod tests {
                 0x123456789
             );
             assert_eq!(&h[h.len() - 4..], &u32::MAX.to_le_bytes());
+            let mut tar = tar::Header::new_gnu();
+            let len = data + h.len() as u64;
+            tar.set_size(len);
+            assert_eq!(tar.size().unwrap(), len);
+            assert_eq!(tar_member_size(len).unwrap(), 512 + len.div_ceil(512) * 512);
         }
         let mut read = Exact {
             inner: &b"abc"[..],

@@ -71,6 +71,7 @@ def proof(k,d):
     opts={"buses":[KEY,"bed","room"],"master_input":True,"timeline_origin_samples":str(ORIGIN)}
     whole=d/"whole.tar";reply=c("export_surround_stems",path=str(whole),**opts)
     m,data=unpack(whole,d)
+    assert reply["archive_bytes"]==whole.stat().st_size
     assert m==reply["manifest"] and m["sample_frames"]==N and m["time_reference_samples"]==ORIGIN
     by={x["file"]:x for x in m["members"]}
     assert by["stem-01.wav"]["tap"]["detector_only"] and by["stem-01.wav"]["tap"]["bus_id"]==KEY
@@ -104,6 +105,13 @@ def proof(k,d):
         stride=18 if name=="master.wav" else 24
         assert cdata[name]==data[name][start*stride:end*stride],name
     previous=whole.read_bytes()
+    # The minimum footprint catches very small caps before rendering; a
+    # near-final limit still refuses the complete archive, never replaces
+    # an existing successful package, and returns a precise output size.
+    for limit in ["1",str(len(previous)-1)]:
+        refused(lambda:c("export_surround_stems",path=str(whole),overwrite=True,
+            max_archive_bytes=limit,**opts),"max_archive_bytes")
+        assert whole.read_bytes()==previous
     refused(lambda:c("export_surround_stems",path=str(whole),overwrite=True,buses=["missing"]),"unknown")
     assert whole.read_bytes()==previous
     refused(lambda:c("export_surround_stems",path=str(whole),overwrite=True,**opts,

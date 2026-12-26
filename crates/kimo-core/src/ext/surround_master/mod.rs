@@ -591,8 +591,10 @@ fn run_print(ss: &mut Session, a: &Value, stem_package: bool) -> Result<Value, S
             None
         };
         if let Some(pkg) = package {
-            let manifest = pkg.finish(f0, f1, range.start, &unrouted)?;
-            Ok(json!({"path":dst,"archive":"tar","manifest":manifest}))
+            let (manifest, archive_bytes) = pkg.finish(f0, f1, range.start, &unrouted)?;
+            Ok(
+                json!({"path":dst,"archive":"tar","archive_bytes":archive_bytes,"manifest":manifest}),
+            )
         } else {
             final_report.ok_or("missing surround master result".into())
         }
@@ -679,6 +681,7 @@ pub fn commands() -> Vec<Command> {
             ("buses",json!({"type":"array","items":{"type":"string"},"maxItems":16,"uniqueItems":true,"description":"selected named post-fader submix IDs"})),
             ("master_input",json!({"type":"boolean","default":false,"description":"also capture exact sum before master inserts, faders and limiter"})),
             ("include_master",json!({"type":"boolean","default":true,"description":"also print final PCM24 master; false permits only float taps"})),
+            ("max_archive_bytes",json!({"oneOf":[{"type":"integer","minimum":1},{"type":"string","pattern":"^[0-9]{1,20}$"}],"description":"optional exact TAR output byte limit, excluding DSP working spools; decimal string for large sizes"})),
             ("timeline_origin_samples",json!({"oneOf":[{"type":"integer","minimum":0,"maximum":4147199999u64},{"type":"string","pattern":"^[0-9]{1,10}$"}],"description":"project timecode-origin sample at 48 kHz, default 0; use a decimal string for large offsets; exported first sample must be within one day"})),
             ("start_frame",json!({"type":"integer","minimum":0})),
             ("end_frame",json!({"type":"integer","minimum":1})),

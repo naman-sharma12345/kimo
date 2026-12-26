@@ -53,11 +53,13 @@ the WAVs are ordinary six-channel WAVEFORMATEXTENSIBLE or RF64 when necessary.
   reference and [EBU Tech 3306 / ITU-R BS.2088](https://tech.ebu.ch/publications/tech3306)
   for RF64 structure.
 - `manifest.json` describes member type, actual bus ID, detector-only and mute
-  state, primary destination and sends, range, speaker order, encoding and
+  state, primary destination and send destinations/base gain/key counts, range, speaker order, encoding and
   master report. Generated `stem-01.wav`, etc. follow the requested bus
   selection order and never embed an authored bus ID as a filename.
   `master-input.wav` and `master.wav` identify the optional reference
-  signals. The manifest labels taps rather than implying additive routing.
+  signals. Exact send automation curves remain in the saved project rather
+  than being duplicated into large package metadata. The manifest labels
+  taps rather than implying additive routing.
 - Publication is one same-volume staged TAR rename or no-clobber hard link.
   A failed late master verification, short spool, encode/write error,
   cancellation, or invalid request does not replace a previous package.
@@ -67,7 +69,15 @@ the WAVs are ordinary six-channel WAVEFORMATEXTENSIBLE or RF64 when necessary.
   optional reference master uses one staged PCM24 file, streamed into TAR
   once and removed. Disk consumption includes bus spools and the archive,
   approximately 24 bytes per sample frame per float tap plus 18 per master.
-  Disk exhaustion fails closed; there is not yet a project disk quota.
+  Set optional `max_archive_bytes` (decimal string for large sizes) to limit
+  the complete TAR, including member headers, padding, manifest and end
+  records; the exact published size is returned as `archive_bytes`.
+  Before decoding, the engine checks the minimum final archive footprint
+  against this cap and current caller-available disk bytes, where supported
+  (POSIX statvfs, Windows GetDiskFreeSpaceExW). Actual archive records are
+  checked during writes and the completed byte count is verified. Additional
+  DSP spools may still need disk space; disk exhaustion fails closed. This
+  output cap is not a project disk quota.
 
 Validation: `surround_stems_stdio.py` independently parses TAR/WAVE chunks
 and BWF time-reference, decodes every actual file with FFmpeg, checks
