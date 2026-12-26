@@ -200,6 +200,7 @@ rust scene3d_worker_admission full
 rust scene_split full
 rust scene_usda fast
 rust scene_skin fast
+rust scene3d_schema_boundary fast
 rust scope_data full
 rust scopes_numeric full
 rust search_tools full

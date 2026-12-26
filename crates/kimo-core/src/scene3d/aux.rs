@@ -179,3 +179,48 @@ fn rasterize(
         ss: ss as u8,
     })
 }
+
+/// Native labels and the registered auxiliary effects cannot be recovered by
+/// schema-2/3 readers. Nested projections and authored templates/hooks count
+/// even when no current beauty pixel uses the label.
+pub(crate) fn project_has_aux_features(project: &Project) -> bool {
+    use crate::model::Track;
+    fn walk(tracks: &[Track]) -> bool {
+        tracks.iter().flat_map(|t| &t.clips).any(|c| {
+            c.effects
+                .iter()
+                .any(|e| crate::ec_bridge::reads_aux(&e.kind))
+                || match &c.source {
+                    Source::Scene3D(scene) => scene.objects.iter().any(|o| o.object_id.is_some()),
+                    Source::Precomp { tracks, .. } => walk(tracks),
+                    _ => false,
+                }
+        })
+    }
+    fn declaration(v: &serde_json::Value) -> bool {
+        match v {
+            serde_json::Value::Object(m) => {
+                m.get("object_id").is_some_and(|o| !o.is_null())
+                    || m.get("kind")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(crate::ec_bridge::reads_aux)
+                    || m.values().any(declaration)
+            }
+            serde_json::Value::Array(a) => a.iter().any(declaration),
+            _ => false,
+        }
+    }
+    walk(&project.tracks)
+        || project.templates.iter().any(|t| {
+            t.ops.iter().any(declaration)
+                || t.params
+                    .iter()
+                    .filter_map(|p| p.default.as_ref())
+                    .any(|v| declaration(v) || v.as_str().is_some_and(crate::ec_bridge::reads_aux))
+        })
+        || project
+            .hooks
+            .values()
+            .flatten()
+            .any(|h| declaration(&h.args))
+}

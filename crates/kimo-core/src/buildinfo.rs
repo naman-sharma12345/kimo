@@ -15,7 +15,7 @@ pub const SCHEMA_VERSION: u32 = 4;
 pub const BASE_SCHEMA_VERSION: u32 = 2;
 
 pub(crate) fn project_schema_version(project: &crate::model::Project) -> u32 {
-    if crate::sequence::has_sources(project) || project.surround_mix.is_some() { return 4; }
+    if crate::sequence::has_sources(project) || project.surround_mix.is_some() || crate::scene3d::aux::project_has_aux_features(project) { return 4; }
     if crate::scene3d::project_has_holdouts(project)
         || project.uses_analytic_speed_clock()
         || crate::ext::camera_tracker::project_uses_calibrated_lens(project)

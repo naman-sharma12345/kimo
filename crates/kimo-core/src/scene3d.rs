@@ -123,12 +123,42 @@ impl Shadow {
 fn env_col(r: V3, lights: &[(V3, V3, f64, bool)]) -> V3 { let up = (-r[1]).clamp(-1.0, 1.0) * 0.5 + 0.5; let mut c = [0.02 + 0.10 * up, 0.03 + 0.14 * up, 0.05 + 0.2 * up];
     for (lp, lc, li, point) in lights { if *point { continue; } let d = dotv(r, *lp).max(0.0).powi(24) * li * 2.5; for k in 0..3 { c[k] += lc[k] * d; } } c }
 
+/// A descriptor is deliberately not the project's legacy triangle/primitive
+/// scene. The old permissive JSON reader is retained for unrelated metadata,
+/// but reject fields which would otherwise silently erase an authored rig.
+fn reject_descriptor_fields(v:&serde_json::Value)->Result<(),String>{
+    let incompatible=|o:&serde_json::Value|["skin","joints","weights","bind_local","pose_local"].iter().any(|k|o.get(k).is_some());
+    if v.get("sources").is_some()||v.get("nodes").is_some()||incompatible(v){
+        return Err("native 3D scene descriptor/skin is not a timeline Scene3D config; use render_scene3d_cpu, render_scene3d_sequence or bake_scene3d_skins".into());
+    }
+    if let Some(objects)=v.get("objects").and_then(|a|a.as_array()){
+        for (i,o) in objects.iter().enumerate(){
+            if incompatible(o)||o.get("kind").or_else(||o.get("type")).and_then(|k|k.as_str())==Some("skin"){
+                return Err(format!("objects[{i}]: live skin geometry is descriptor-only, not a timeline Scene3D object"));
+            }
+            if o.get("object_id").is_some_and(|id|!id.is_null()&&!id.as_u64().is_some_and(|n|(1..=65535).contains(&n))){
+                return Err(format!("objects[{i}].object_id must be an integer in 1..65535"));
+            }
+        }
+    }
+    Ok(())
+}
+/// Source deserialization, including all nested precomps, sequence assets and
+/// history snapshots. Do not let serde's legacy unknown-field policy turn a
+/// descriptor into an empty scene or a skinned character into a fallback box.
+pub(crate) fn deserialize_timeline_scene<'de,D>(d:D)->Result<Scene3D,D::Error> where D:serde::Deserializer<'de>{
+    let v=serde_json::Value::deserialize(d)?;
+    reject_descriptor_fields(&v).map_err(serde::de::Error::custom)?;
+    serde_json::from_value(v).map_err(serde::de::Error::custom)
+}
+
 /// Check and normalise an add_scene3d `config` before it is parsed, so a mistake names its field instead of surfacing
 /// as a bare serde message ("invalid type: sequence, expected f64"). Also: hex colours ("#ff5c28") and a single number
 /// for size/scale are accepted, common three.js names (roughness, metalness, position, rotation, type) are mapped, and a
 /// new scene gets the studio look with its defaults (environment light, soft shadows, light AO, a key light when no
 /// `lights` are given). Unknown keys are dropped with a warning. Returns (config, warnings).
 pub fn prepare_config(cfg: serde_json::Value) -> Result<(serde_json::Value, Vec<String>), String> {
+    reject_descriptor_fields(&cfg)?;
     use serde_json::{json, Map, Value};
     let mut warn: Vec<String> = vec![];
     let mut top = match cfg { Value::Object(m) => m, Value::Null => Map::new(), o => return Err(format!("config must be an object, got {o}")) };

@@ -18,6 +18,7 @@ pub enum Source {
     ShardBurst(crate::shards::ShardBurst),
     SpeedLines(crate::speedlines::SpeedLines),
     GlitchConfetti(crate::confetti::GlitchConfetti),
+    #[serde(deserialize_with = "crate::scene3d::deserialize_timeline_scene")]
     Scene3D(crate::scene3d::Scene3D),
     /// 3D particle layer (Trapcode Particular class) seen through the project camera; closed-form physics, scrub-exact (see particles3d.rs).
     #[serde(rename = "particles3d")]
