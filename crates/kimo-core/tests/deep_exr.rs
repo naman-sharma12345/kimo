@@ -303,3 +303,180 @@ fn deep_to_flat_to_kimo_plate_is_explicit_about_association() {
     assert!(error.contains("zero alpha"), "{error}");
     assert_eq!(fs::read(&kimo).unwrap(), prior);
 }
+
+#[test]
+fn multipart_selected_deep_parts_register_in_global_coordinates_and_alpha_only_holdout() {
+    let d = Dir::new();
+    let src = fixture("multipart.exr");
+    let flat_out = d.path("flat.exr");
+    // Existing file-order header inspection is the selection UI, not the
+    // special parser's guess from a substring of a name.
+    let info = call("inspect_float_media", json!({"path":src})).unwrap();
+    assert_eq!(info["layers"][0]["part_name"], "object IDs (flat)");
+    assert_eq!(info["layers"][1]["part_name"], "deep beauty");
+    assert_eq!(info["layers"][2]["part_name"], "deep fog");
+    assert_eq!(info["layers"][3]["part_name"], "alpha-only set");
+    let selected = call(
+        "flatten_deep_exr",
+        json!({"source_path":src,"source_part_index":1,"path":flat_out}),
+    )
+    .unwrap();
+    assert_eq!(selected["source_part_name"], "deep beauty");
+    assert_eq!(selected["source_samples"], 5);
+    let beauty = pixels(&flat_out);
+    flat(&fixture("beauty.exr"), &flat_out).unwrap();
+    assert_eq!(beauty, pixels(&flat_out));
+    let merged = d.path("merged.exr");
+    let status=call("merge_deep_exr",json!({"source_path":src,"source_part_index":1,"other_path":src,"other_part_index":2,"path":merged})).unwrap();
+    assert_eq!(status["data_window"], json!([-2, 2, 1, 4]));
+    assert_eq!(status["other_part_name"], "deep fog");
+    flat(&merged, &flat_out).unwrap();
+    approx(
+        &pixels(&flat_out),
+        &[
+            [0.; 4],
+            [0., 0., 8., 1.],
+            [0., 0., 2., 0.5],
+            [0.; 4],
+            [3., -1.5, 0., 0.75],
+            [1., 0., 0., 0.5],
+            [11. / 6., 0., 4. / 3., 0.9375],
+            [0.; 4],
+            [-4., 6., 0., 0.],
+            [0.; 4],
+            [0.5, 2., 0., 1.],
+            [0.; 4],
+        ],
+    );
+    let held = d.path("held.exr");
+    let status=call("holdout_deep_exr",json!({"source_path":src,"source_part_index":1,"holdout_path":src,"holdout_part_index":3,"path":held})).unwrap();
+    assert_eq!(status["data_window"], json!([-2, 3, 1, 4]));
+    approx(
+        &pixels(&held),
+        &[
+            [2., -1., 0., 0.5],
+            [1., 0., 0., 0.5],
+            [0.; 4],
+            [0.; 4],
+            [-4., 6., 0., 0.],
+            [0.; 4],
+            [0.375, 1.5, 0., 0.75],
+            [0.; 4],
+        ],
+    );
+}
+
+fn multipart_tables(mut file: &[u8]) -> (Vec<usize>, usize) {
+    let len = file.len();
+    file = &file[8..];
+    let mut counts = Vec::new();
+    while file[0] != 0 {
+        while file[0] != 0 {
+            let n = file.iter().position(|v| *v == 0).unwrap();
+            let name = &file[..n];
+            file = &file[n + 1..];
+            let n = file.iter().position(|v| *v == 0).unwrap();
+            file = &file[n + 1..];
+            let l = u32::from_le_bytes(file[..4].try_into().unwrap()) as usize;
+            file = &file[4..];
+            if name == b"chunkCount" {
+                counts.push(u32::from_le_bytes(file[..l].try_into().unwrap()) as usize);
+            }
+            file = &file[l..];
+        }
+        file = &file[1..];
+    }
+    (counts, len - file.len() + 1)
+}
+
+#[test]
+fn refuse_ambiguous_or_cross_part_offsets_even_for_unselected_parts() {
+    let d = Dir::new();
+    let src = fixture("multipart.exr");
+    let dest = d.path("master.exr");
+    fs::write(&dest, b"previous master").unwrap();
+    for selection in [
+        Value::Null,
+        json!(0),
+        json!(4),
+        json!(-1),
+        json!(1.2),
+        json!(3),
+    ] {
+        let mut q = json!({"source_path":src,"path":dest});
+        if selection != Value::Null {
+            q["source_part_index"] = selection;
+        }
+        assert!(call("flatten_deep_exr", q).is_err());
+        assert_eq!(fs::read(&dest).unwrap(), b"previous master");
+    }
+    let raw = fs::read(&src).unwrap();
+    let (counts, t) = multipart_tables(&raw);
+    assert_eq!(counts, [1, 2, 2, 2]);
+    let at =
+        |i: usize| u64::from_le_bytes(raw[t + 8 * i..t + 8 * i + 8].try_into().unwrap()) as usize;
+    let patches = [
+        (t + 8, (at(3) as u64).to_le_bytes().to_vec()), // selected -> other deep
+        (t + 8 * 3, (at(1) as u64).to_le_bytes().to_vec()), // unselected -> selected
+        (at(0), 1u32.to_le_bytes().to_vec()),           // unselected flat part id
+        (at(0) + 8, i32::MAX.to_le_bytes().to_vec()),   // unselected flat packed length
+        (at(5) + 8, u64::MAX.to_le_bytes().to_vec()),   // unselected matte counts length
+        (at(6) + 4, 88i32.to_le_bytes().to_vec()),      // unselected matte chunk y
+        (at(3) + 24, u64::MAX.to_le_bytes().to_vec()),
+    ]; // unselected deep raw size
+    for (i, v) in patches {
+        let mut bad = raw.clone();
+        bad[i..i + v.len()].copy_from_slice(&v);
+        let bad_file = d.path("malformed.exr");
+        fs::write(&bad_file, bad).unwrap();
+        assert!(call(
+            "flatten_deep_exr",
+            json!({"source_path":bad_file,"source_part_index":1,"path":dest})
+        )
+        .is_err());
+        assert_eq!(fs::read(&dest).unwrap(), b"previous master");
+    }
+}
+
+#[test]
+fn sdk_rle_compressed_and_malformed_runs() {
+    let d = Dir::new();
+    let src = fixture("points_rle.exr");
+    let out = d.path("flat.exr");
+    flat(&src, &out).unwrap();
+    let rows = pixels(&out);
+    assert_eq!(&rows[..64], &[[-3., 4., 6., 1e-20]; 64]);
+    assert_eq!(&rows[64..], &[[0.; 4]; 64]);
+    let raw = fs::read(src).unwrap();
+    let t = attr(&raw, "").0;
+    let first = u64::from_le_bytes(raw[t..t + 8].try_into().unwrap()) as usize;
+    assert!(u64::from_le_bytes(raw[first + 4..first + 12].try_into().unwrap()) < 64 * 4);
+    let bad = d.path("bad.exr");
+    let previous = fs::read(&out).unwrap();
+    // A corrupted count token either expands the wrong number of bytes or
+    // produces an invalid cumulative count, so neither can become samples.
+    let mut modified = raw.clone();
+    modified[first + 28] = 127;
+    fs::write(&bad, modified).unwrap();
+    assert!(flat(&bad, &out).is_err());
+    assert_eq!(fs::read(&out).unwrap(), previous);
+}
+
+#[test]
+fn union_window_budget_refuses_distant_registered_overscan() {
+    let d = Dir::new();
+    let src = fixture("beauty.exr");
+    let other = fixture("distant.exr");
+    let out = d.path("flat.exr");
+    // Each part alone has 6 data pixels and a valid small common display.
+    flat(&other, &out).unwrap();
+    let prev = fs::read(&out).unwrap();
+    // Union bounding rectangle is wider than the engine's dimension bound.
+    let error = call(
+        "merge_deep_exr",
+        json!({"source_path":src,"other_path":other,"path":out}),
+    )
+    .unwrap_err();
+    assert!(error.contains("dimension limit"), "{error}");
+    assert_eq!(fs::read(&out).unwrap(), prev);
+}

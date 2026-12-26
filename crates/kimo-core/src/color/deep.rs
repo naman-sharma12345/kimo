@@ -32,8 +32,15 @@ fn run_inner(op: Op, a: &Value) -> Res<Value> {
     } else {
         "other_path"
     };
+    let aux_part = if op == Op::Holdout {
+        "holdout_part_index"
+    } else {
+        "other_part_index"
+    };
     for k in obj.keys() {
-        if k != "source_path" && k != "path" && (op == Op::Flatten || k != aux) {
+        if !["source_path", "source_part_index", "path"].contains(&k.as_str())
+            && (op == Op::Flatten || (k != aux && k != aux_part))
+        {
             return err("unexpected deep command argument");
         }
     }
@@ -71,48 +78,82 @@ fn run_inner(op: Op, a: &Value) -> Res<Value> {
     crate::resource_limits::reserve(fixed as usize)?;
     let cap = ((limits.memory_bytes - fixed) / 256).min(524_288) as usize;
     let total_limit = limits.max_samples.min(256_000_000) as usize;
-    let open = |p: &Path| io::Reader::open(p, limits.max_pixels, total_limit, cap);
-    let mut main = open(source)?;
-    let mut secondary = other.map(open).transpose()?;
-    if secondary.as_ref().is_some_and(|r| r.lay != main.lay) {
-        return err("deep EXR windows, pixel aspect, camera or color metadata differ; align and color-manage inputs before compositing");
-    }
+    let part = |k: &str| -> Res<Option<usize>> {
+        a.get(k)
+            .map(|v| {
+                usize::try_from(
+                    v.as_u64()
+                        .ok_or("part index must be a nonnegative integer")?,
+                )
+                .map_err(|e| e.into())
+            })
+            .transpose()
+    };
+    let open = |p: &Path, i: Option<usize>, matte: bool| {
+        io::Reader::open(p, i, matte, limits.max_pixels, total_limit, cap)
+    };
+    let mut main = open(source, part("source_part_index")?, false)?;
+    let mut secondary = other
+        .map(|p| open(p, part(aux_part)?, op == Op::Holdout))
+        .transpose()?;
+    let output = if let Some(b) = &secondary {
+        if !main.lay.compatible(&b.lay, op == Op::Holdout) {
+            return err("deep EXR display windows, pixel aspect, camera or color metadata differ; align and color-manage inputs before compositing");
+        }
+        // Deep merge and flattened holdout preserve the registered union of
+        // the input data windows, including transparent overscan.
+        main.lay.union(&b.lay, limits.max_pixels)?
+    } else {
+        main.lay.clone()
+    };
     let deep = op == Op::Merge;
     let dst = dst.to_str().ok_or("invalid output path")?;
     let mut work = 256_000_000usize;
     let mut emitted = 0usize;
     crate::render::staged_output::publish_completed(dst, |stage| -> Result<(), String> {
         let mut process = || -> Res<()> {
-            let mut writer = io::Writer::create(stage, &main.lay, deep)?;
-            for y in 0..main.lay.h {
+            let mut writer = io::Writer::create(stage, &output, deep)?;
+            for y in 0..output.h {
                 crate::guard::check();
                 // Recheck against *current* live allocation and process cap,
                 // not just the session budget. Output has <2 bins per input
                 // sample; allow vec growth, ZIP buffers, the pixel event set
                 // and the input rows using the actual row declarations.
-                let n = main.row_samples(y) + secondary.as_ref().map_or(0, |r| r.row_samples(y));
-                crate::resource_limits::reserve((1 << 20) + main.lay.w * 64 + n * 196)?;
-                let a = main.row(y)?;
-                let b = secondary.as_mut().map(|r| r.row(y)).transpose()?;
+                let y = i64::from(output.data[1]) + y as i64;
+                let ay = main.input_row(y);
+                let by = secondary.as_ref().and_then(|b| b.input_row(y));
+                let n = ay.map_or(0, |y| main.row_samples(y))
+                    + secondary
+                        .as_ref()
+                        .zip(by)
+                        .map_or(0, |(b, y)| b.row_samples(y));
+                crate::resource_limits::reserve((1 << 20) + output.w * 64 + n * 196)?;
+                let a = ay.map(|y| main.row(y)).transpose()?;
+                let b = secondary
+                    .as_mut()
+                    .zip(by)
+                    .map(|(r, y)| r.row(y))
+                    .transpose()?;
                 let mut out = io::Row {
                     ends: Vec::new(),
                     data: Vec::new(),
                 };
                 let mut flat = Vec::new();
                 if deep {
-                    out.ends.reserve(main.lay.w)
+                    out.ends.reserve(output.w)
                 } else {
-                    flat.reserve(main.lay.w)
+                    flat.reserve(output.w)
                 }
-                for x in 0..main.lay.w {
+                for x in 0..output.w {
                     if x % 256 == 0 {
                         crate::guard::check();
                     }
+                    let x = i64::from(output.data[0]) + x as i64;
                     let mut f = math::Flat::default();
                     let mut per_pixel = 0;
                     math::sweep(
-                        a.pixel(x),
-                        b.as_ref().map_or(&[], |r| r.pixel(x)),
+                        main.pixel(a.as_ref(), x),
+                        secondary.as_ref().map_or(&[], |r| r.pixel(b.as_ref(), x)),
                         op == Op::Holdout,
                         &mut work,
                         |z, back, bin| {
@@ -159,6 +200,6 @@ fn run_inner(op: Op, a: &Value) -> Res<Value> {
         process().map_err(|e| e.to_string())
     })?;
     Ok(
-        json!({"path":dst,"format":if deep{"deepscanline"}else{"scanlineimage"},"source_samples":main.samples,"other_samples":secondary.as_ref().map_or(0,|v|v.samples),"output_deep_samples":if deep{Some(emitted)}else{None},"data_window":main.lay.data,"display_window":main.lay.display,"alpha":"associated","color_transform_applied":false,"sample_type":"float32"}),
+        json!({"path":dst,"format":if deep{"deepscanline"}else{"scanlineimage"},"source_samples":main.samples,"other_samples":secondary.as_ref().map_or(0,|v|v.samples),"output_deep_samples":if deep{Some(emitted)}else{None},"data_window":output.data,"display_window":output.display,"source_part_index":main.part_index,"source_part_name":main.part_name,"other_part_index":secondary.as_ref().map(|r|r.part_index),"other_part_name":secondary.as_ref().and_then(|r|r.part_name.as_ref()),"alpha":"associated","color_transform_applied":false,"sample_type":"float32"}),
     )
 }
