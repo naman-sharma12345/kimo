@@ -2,7 +2,9 @@
 //! materialized compatibility view for the existing audio/picture engines.
 //! IDs in that view are derived from the instance, not from draw order.
 pub mod controls;
+pub(crate) mod merge;
 pub mod pins;
+pub(crate) mod plan_state;
 pub mod revisions;
 use crate::model::{Clip, Project, Source, Track};
 use serde::{Deserialize, Serialize};

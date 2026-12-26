@@ -8,13 +8,11 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::{self, Write},
     sync::Arc,
 };
 
 const MAX_MAPPINGS: usize = 32;
 const MAX_USAGES: usize = 4096;
-const MAX_DIGEST_BYTES: usize = 256 << 20;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -98,50 +96,6 @@ fn parse(p: &Project, a: &Value) -> Result<Request, String> {
         scope,
         instance_ids,
     })
-}
-struct DigestWriter {
-    hash: crate::deps::Sha256,
-    n: usize,
-}
-impl Write for DigestWriter {
-    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
-        let before = self.n;
-        self.n = self
-            .n
-            .checked_add(b.len())
-            .ok_or_else(|| io::Error::other("conform digest input overflow"))?;
-        if self.n > MAX_DIGEST_BYTES {
-            return Err(io::Error::other(
-                "conform plan state exceeds 256 MiB digest budget",
-            ));
-        }
-        if self.n / (1 << 20) != before / (1 << 20) {
-            crate::guard::check()
-        }
-        self.hash.update(b);
-        Ok(b.len())
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-fn digest(p: &Project, request: &Request) -> Result<String, String> {
-    let mut w = DigestWriter {
-        hash: crate::deps::Sha256::new(),
-        n: 0,
-    };
-    w.write_all(b"kimo-sequence-conform-v1\0")
-        .map_err(|e| e.to_string())?;
-    serde_json::to_writer(&mut w, request).map_err(|e| e.to_string())?;
-    w.write_all(b"\0").map_err(|e| e.to_string())?;
-    serde_json::to_writer(&mut w, p).map_err(|e| e.to_string())?;
-    w.write_all(&p.next_id.to_le_bytes())
-        .map_err(|e| e.to_string())?;
-    if let Some(dir) = &p.base_dir {
-        w.write_all(dir.to_string_lossy().as_bytes())
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(w.hash.finish_hex())
 }
 #[derive(Clone, Debug, Serialize)]
 struct Usage {
@@ -358,7 +312,7 @@ impl Plan {
 }
 fn make_plan(p: &Project, req: &Request) -> Result<Plan, String> {
     sequence::validate_snapshot(p)?;
-    let hash = digest(p, req)?;
+    let hash = sequence::plan_state::digest(p, req, b"kimo-sequence-conform-v1")?;
     let mut builder = Builder {
         p,
         req,

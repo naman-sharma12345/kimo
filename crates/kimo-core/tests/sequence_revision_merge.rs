@@ -1,0 +1,499 @@
+//! Actual independent picture/audio department edits from a named common
+//! base, historical fork correspondence and conservative conflict rejection.
+use kimo_core::{
+    commands::{dispatch, Session},
+    model::Source,
+    render,
+};
+use serde_json::{json, Value};
+use std::{fs, path::PathBuf};
+fn op(s: &mut Session, n: &str, a: Value) -> Value {
+    dispatch(s, n, &a).unwrap_or_else(|e| panic!("{n}: {e}"))
+}
+fn id(v: &Value, k: &str) -> String {
+    v[k].as_str().unwrap().to_owned()
+}
+fn session() -> Session {
+    let mut s = Session::new();
+    op(
+        &mut s,
+        "project_set",
+        json!({"width":64,"height":64,"fps":24,"render_quality":"current","auto_motion_blur":0}),
+    );
+    s
+}
+fn track(s: &mut Session) -> String {
+    id(&op(s, "add_track", json!({})), "track_id")
+}
+fn blank(s: &mut Session, name: &str) -> (String, String) {
+    let q = op(s, "create_sequence_source", json!({"name":name}));
+    (
+        id(&q, "sequence_id"),
+        q["track_ids"][0].as_str().unwrap().to_owned(),
+    )
+}
+fn pix(s: &mut Session, t: f64) -> Vec<f32> {
+    render::prepare_range(&s.project, &mut s.cache, t, t).unwrap();
+    render::render_frame(&s.project, t, &s.cache).unwrap().d
+}
+fn bad(s: &mut Session, n: &str, a: Value, needle: &str) {
+    let before = serde_json::to_vec(&s.project).unwrap();
+    let h = (s.undo.len(), s.redo.len(), s.project.next_id);
+    let e = dispatch(s, n, &a).expect_err(n);
+    assert!(e.contains(needle), "{n}: {e}");
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
+    assert_eq!((s.undo.len(), s.redo.len(), s.project.next_id), h);
+}
+struct Temp(PathBuf);
+impl Temp {
+    fn new() -> Self {
+        let d = std::env::temp_dir().join(format!(
+            "kimo-revision-merge-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&d).unwrap();
+        Self(d)
+    }
+}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+fn save(s: &mut Session, seq: &str, label: &str) {
+    op(
+        s,
+        "save_sequence_revision",
+        json!({"sequence_id":seq,"label":label}),
+    );
+}
+fn restore(s: &mut Session, seq: &str, label: &str) {
+    op(
+        s,
+        "restore_sequence_revision",
+        json!({"sequence_id":seq,"label":label}),
+    );
+}
+fn edit(s: &mut Session, seq: &str, ops: Value) -> Value {
+    op(
+        s,
+        "edit_sequence_source",
+        json!({"sequence_id":seq,"edits":ops}),
+    )
+}
+fn plan(s: &mut Session, r: Value) -> Value {
+    let before = serde_json::to_vec(&s.project).unwrap();
+    let h = (s.undo.len(), s.redo.len(), s.project.next_id);
+    let p = op(s, "plan_sequence_revision_merge", r);
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
+    assert_eq!((s.undo.len(), s.redo.len(), s.project.next_id), h);
+    p
+}
+fn apply_args(mut r: Value, p: &Value) -> Value {
+    r["expected_plan_sha256"] = p["plan_sha256"].clone();
+    r
+}
+fn child(s: &Session, root: &str) -> String {
+    let c = &s.project.editorial.sequences[root].tracks[0].clips[0];
+    kimo_core::sequence::link(c).unwrap().into()
+}
+fn all_ids(s: &Session, inst: &str) -> Vec<String> {
+    fn visit(c: &kimo_core::model::Clip, ids: &mut Vec<String>) {
+        ids.push(c.id.clone());
+        if let Source::Precomp { tracks, .. } = &c.source {
+            for c in tracks.iter().flat_map(|t| &t.clips) {
+                visit(c, ids)
+            }
+        }
+    }
+    let mut ids = vec![];
+    visit(s.project.find_clip(inst).unwrap(), &mut ids);
+    ids
+}
+#[test]
+fn merge_combines_disjoint_nested_picture_and_audio_edits_across_historical_forks() {
+    let d = Temp::new();
+    let wav = d.0.join("original.wav");
+    let mut tone = vec![0f32; 96000];
+    for i in [12000usize, 30000] {
+        tone[2 * i] = 0.125;
+        tone[2 * i + 1] = -0.0625;
+    }
+    kimo_core::audio::write_wav(wav.to_str().unwrap(), &tone).unwrap();
+    let mut s = session();
+    let v = track(&mut s);
+    let a = track(&mut s);
+    let pic = id(
+        &op(
+            &mut s,
+            "add_clip",
+            json!({"track_id":v,"source_type":"solid","start":0,"duration":1,"color":[1,0,0]}),
+        ),
+        "clip_id",
+    );
+    let asset = id(&op(&mut s, "import_media", json!({"path":wav})), "asset_id");
+    let pcm = id(
+        &op(
+            &mut s,
+            "add_audio_clip",
+            json!({"asset_id":asset,"track_id":a,"start":0,"duration":1}),
+        ),
+        "clip_id",
+    );
+    let grp = id(
+        &op(&mut s, "group_clips", json!({"clip_ids":[pic,pcm]})),
+        "clip_id",
+    );
+    let original = id(
+        &op(
+            &mut s,
+            "publish_sequence_source",
+            json!({"clip_id":grp,"name":"Shared shot"}),
+        ),
+        "sequence_id",
+    );
+    let (root, local) = blank(&mut s, "Editor branch");
+    let local_child = id(
+        &op(
+            &mut s,
+            "place_sequence_instance",
+            json!({"sequence_id":original,"parent_sequence_id":root,"track_id":local,"start":0,"duration":1}),
+        ),
+        "clip_id",
+    );
+    let r1 = id(
+        &op(
+            &mut s,
+            "place_sequence_instance",
+            json!({"sequence_id":root,"track_id":a,"start":2,"duration":1}),
+        ),
+        "clip_id",
+    );
+    let r2 = id(
+        &op(
+            &mut s,
+            "place_sequence_instance",
+            json!({"sequence_id":root,"track_id":a,"start":4,"source_in":0.5,"duration":0.5}),
+        ),
+        "clip_id",
+    );
+    save(&mut s, &root, "Common base");
+
+    // Incoming sound editor updates one shared child. Save full DAG.
+    edit(
+        &mut s,
+        &original,
+        json!([{"tool":"set_audio","args":{"clip_id":pcm,"volume":0.5}}]),
+    );
+    save(&mut s, &root, "Sound department");
+    // Restore base for this root without rewriting the original shared child.
+    restore(&mut s, &root, "Common base");
+    let fork = child(&s, &root);
+    assert_ne!(fork, original);
+    edit(
+        &mut s,
+        &fork,
+        json!([{"tool":"set_property","args":{"clip_id":pic,"property":"opacity","value":0.75}}]),
+    );
+    edit(
+        &mut s,
+        &root,
+        json!([{"tool":"set_property","args":{"clip_id":local_child,"property":"x","value":5}}]),
+    );
+    let outsider = id(
+        &op(
+            &mut s,
+            "place_sequence_instance",
+            json!({"sequence_id":fork,"track_id":a,"start":6,"duration":1}),
+        ),
+        "clip_id",
+    );
+    let ids1 = all_ids(&s, &r1);
+    let ids2 = all_ids(&s, &r2);
+    let times = [0.25, 2.25, 4.125, 6.25];
+    let before_pic: Vec<_> = times.into_iter().map(|t| pix(&mut s, t)).collect();
+    assert_ne!(before_pic[0], before_pic[1]);
+    let before = kimo_core::audio::mix_strict(&s.project).unwrap();
+    let req =
+        json!({"sequence_id":root,"base_label":"Common base","incoming_label":"Sound department"});
+    let preview = plan(&mut s, req.clone());
+    assert_eq!(preview["admissible"], true);
+    assert_eq!(preview["conflict_count"], 0);
+    assert_eq!(preview["changed_logical_source_ids"], json!([original]));
+    op(&mut s, "set_track", json!({"track_id":a,"locked":true}));
+    let lock = plan(&mut s, req.clone());
+    assert_eq!(lock["admissible"], false);
+    bad(
+        &mut s,
+        "apply_sequence_revision_merge",
+        apply_args(req.clone(), &lock),
+        "locked destination",
+    );
+    op(&mut s, "set_track", json!({"track_id":a,"locked":false}));
+    let preview = plan(&mut s, req.clone());
+    op(
+        &mut s,
+        "set_property",
+        json!({"clip_id":outsider,"property":"opacity","value":0.9}),
+    );
+    bad(
+        &mut s,
+        "apply_sequence_revision_merge",
+        apply_args(req.clone(), &preview),
+        "stale",
+    );
+    op(&mut s, "undo", json!({}));
+    let preview = plan(&mut s, req.clone());
+    let revision = s.project.editorial.sequences[&root].revision;
+    let undo = s.undo.len();
+    let applied = op(
+        &mut s,
+        "apply_sequence_revision_merge",
+        apply_args(req.clone(), &preview),
+    );
+    assert_eq!(applied["revision"], revision + 1);
+    assert_eq!(s.undo.len(), undo + 1);
+    let combined = child(&s, &root);
+    assert_ne!(combined, original);
+    assert_ne!(combined, fork);
+    assert_eq!(all_ids(&s, &r1), ids1);
+    assert_eq!(all_ids(&s, &r2), ids2);
+    for (t, b) in times.into_iter().zip(&before_pic) {
+        assert_eq!(pix(&mut s, t), *b, "picture at {t}");
+    }
+    let after = kimo_core::audio::mix_strict(&s.project).unwrap();
+    for (i, (x, y)) in before.iter().zip(&after).enumerate() {
+        let n = i / 2;
+        let want = if (96000..144000).contains(&n) || (192000..216000).contains(&n) {
+            x * 0.5
+        } else {
+            *x
+        };
+        assert!((want - y).abs() < 2e-6, "PCM {i}: {want} {y}");
+    }
+    let Source::Precomp {
+        sequence_id: Some(other),
+        ..
+    } = &s.project.find_clip(&outsider).unwrap().source
+    else {
+        panic!()
+    };
+    assert_eq!(other, &fork);
+    let n = s.project.editorial.sequences.len();
+    let h = s.undo.len();
+    let same = plan(&mut s, req.clone());
+    let repeated = op(
+        &mut s,
+        "apply_sequence_revision_merge",
+        apply_args(req, &same),
+    );
+    assert_eq!(repeated["unchanged"], true);
+    assert_eq!(s.undo.len(), h);
+    assert_eq!(s.project.editorial.sequences.len(), n);
+    op(&mut s, "undo", json!({}));
+    assert_eq!(kimo_core::audio::mix_strict(&s.project).unwrap(), before);
+    op(&mut s, "redo", json!({}));
+    assert_eq!(kimo_core::audio::mix_strict(&s.project).unwrap(), after);
+    let saved = d.0.join("merged.kimo");
+    op(
+        &mut s,
+        "save_project",
+        json!({"path":saved,"with_history":true}),
+    );
+    let mut reopened = session();
+    op(
+        &mut reopened,
+        "load_project",
+        json!({"path":saved,"with_history":true,"restore":true}),
+    );
+    assert_eq!(
+        kimo_core::audio::mix_strict(&reopened.project).unwrap(),
+        after
+    );
+    for (t, b) in times.into_iter().zip(&before_pic) {
+        assert_eq!(pix(&mut reopened, t), *b);
+    }
+}
+#[test]
+fn conflict_report_refuses_same_property_new_overlap_order_media_and_link_topology() {
+    let d = Temp::new();
+    let mut s = session();
+    let (root, tr) = blank(&mut s, "Property conflicts");
+    let added = edit(
+        &mut s,
+        &root,
+        json!([
+            {"tool":"add_clip","args":{"track_id":tr,"source_type":"solid","start":0,"duration":1,"color":[1,0,0]}},
+            {"tool":"add_clip","args":{"track_id":tr,"source_type":"solid","start":2,"duration":1,"color":[0,1,0]}}
+        ]),
+    );
+    let first = added["results"][0]["clip_id"].as_str().unwrap().to_owned();
+    let second = added["results"][1]["clip_id"].as_str().unwrap().to_owned();
+    save(&mut s, &root, "Base");
+    edit(
+        &mut s,
+        &root,
+        json!([{"tool":"set_property","args":{"clip_id":first,"property":"opacity","value":0.3}}]),
+    );
+    save(&mut s, &root, "Other opacity");
+    restore(&mut s, &root, "Base");
+    edit(
+        &mut s,
+        &root,
+        json!([{"tool":"set_property","args":{"clip_id":first,"property":"opacity","value":0.7}}]),
+    );
+    let req = json!({"sequence_id":root,"base_label":"Base","incoming_label":"Other opacity"});
+    let p = plan(&mut s, req.clone());
+    assert_eq!(p["admissible"], false);
+    assert!(p["conflicts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v["path"].as_str().unwrap().ends_with("/props/opacity/base")));
+    bad(
+        &mut s,
+        "apply_sequence_revision_merge",
+        apply_args(req, &p),
+        "same authored value",
+    );
+    restore(&mut s, &root, "Base");
+    edit(
+        &mut s,
+        &root,
+        json!([{"tool":"set_keyframe","args":{"clip_id":first,"property":"opacity","time":0.5,"value":0.5}}]),
+    );
+    let req = json!({"sequence_id":root,"base_label":"Base","incoming_label":"Other opacity"});
+    let p = plan(&mut s, req.clone());
+    assert_eq!(p["admissible"], false);
+    bad(
+        &mut s,
+        "apply_sequence_revision_merge",
+        apply_args(req, &p),
+        "coupled animation property",
+    );
+
+    restore(&mut s, &root, "Base");
+    edit(
+        &mut s,
+        &root,
+        json!([{"tool":"move_clip","args":{"clip_id":second,"start":1.2}}]),
+    );
+    save(&mut s, &root, "Other move");
+    restore(&mut s, &root, "Base");
+    edit(
+        &mut s,
+        &root,
+        json!([{"tool":"move_clip","args":{"clip_id":first,"start":0.4}}]),
+    );
+    let req = json!({"sequence_id":root,"base_label":"Base","incoming_label":"Other move"});
+    let p = plan(&mut s, req.clone());
+    assert_eq!(p["admissible"], false);
+    bad(
+        &mut s,
+        "apply_sequence_revision_merge",
+        apply_args(req, &p),
+        "same-track overlap",
+    );
+
+    restore(&mut s, &root, "Base");
+    edit(
+        &mut s,
+        &root,
+        json!([{"tool":"add_clip","args":{"track_id":tr,"source_type":"solid","start":4,"duration":1,"color":[0,0,1]}}]),
+    );
+    save(&mut s, &root, "Other ordering");
+    restore(&mut s, &root, "Base");
+    edit(
+        &mut s,
+        &root,
+        json!([{"tool":"add_clip","args":{"track_id":tr,"source_type":"solid","start":6,"duration":1,"color":[1,1,1]}}]),
+    );
+    let req = json!({"sequence_id":root,"base_label":"Base","incoming_label":"Other ordering"});
+    let p = plan(&mut s, req.clone());
+    assert_eq!(p["admissible"], false);
+    bad(
+        &mut s,
+        "apply_sequence_revision_merge",
+        apply_args(req, &p),
+        "ordered stable-ID collection",
+    );
+
+    let (med, mt) = blank(&mut s, "Media conflicts");
+    let mut assets = vec![];
+    for name in ["old", "new"] {
+        let wav = d.0.join(format!("{name}.wav"));
+        let mut waveform = vec![0.; 192000];
+        if name == "new" {
+            waveform[2000] = 0.25;
+            waveform[2001] = -0.125;
+        }
+        kimo_core::audio::write_wav(wav.to_str().unwrap(), &waveform).unwrap();
+        assets.push(id(
+            &op(&mut s, "import_media", json!({"path":wav})),
+            "asset_id",
+        ));
+    }
+    let m = edit(
+        &mut s,
+        &med,
+        json!([{"tool":"add_clip","args":{"track_id":mt,"source_type":"media","asset_id":assets[0],"start":0,"duration":1}}]),
+    );
+    let clip = m["results"][0]["clip_id"].as_str().unwrap().to_owned();
+    save(&mut s, &med, "Media base");
+    edit(
+        &mut s,
+        &med,
+        json!([{"tool":"replace_clip_media","args":{"clip_id":clip,"asset_id":assets[1]}}]),
+    );
+    save(&mut s, &med, "Replacement");
+    restore(&mut s, &med, "Media base");
+    edit(
+        &mut s,
+        &med,
+        json!([{"tool":"trim_clip","args":{"clip_id":clip,"in_point":0.25,"duration":0.5}}]),
+    );
+    let req = json!({"sequence_id":med,"base_label":"Media base","incoming_label":"Replacement"});
+    let p = plan(&mut s, req.clone());
+    assert_eq!(p["admissible"], false);
+    bad(
+        &mut s,
+        "apply_sequence_revision_merge",
+        apply_args(req, &p),
+        "media replacement conflicts",
+    );
+
+    let (outer, ot) = blank(&mut s, "Linked topology");
+    let (ch, ct) = blank(&mut s, "Child");
+    edit(
+        &mut s,
+        &ch,
+        json!([{"tool":"add_clip","args":{"track_id":ct,"source_type":"solid","start":0,"duration":1,"color":[1,0,0]}}]),
+    );
+    op(
+        &mut s,
+        "place_sequence_instance",
+        json!({"sequence_id":ch,"parent_sequence_id":outer,"track_id":ot,"start":0,"duration":1}),
+    );
+    save(&mut s, &outer, "Topology base");
+    op(
+        &mut s,
+        "place_sequence_instance",
+        json!({"sequence_id":ch,"parent_sequence_id":outer,"track_id":ot,"start":2,"duration":1}),
+    );
+    save(&mut s, &outer, "Extra link");
+    restore(&mut s, &outer, "Topology base");
+    let req =
+        json!({"sequence_id":outer,"base_label":"Topology base","incoming_label":"Extra link"});
+    let p = plan(&mut s, req.clone());
+    assert_eq!(p["admissible"], false);
+    bad(
+        &mut s,
+        "apply_sequence_revision_merge",
+        apply_args(req, &p),
+        "linked reference topology changed",
+    );
+}
