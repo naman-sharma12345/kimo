@@ -166,6 +166,10 @@ fn source_path(p: &Project, c: &Clip) -> Result<PathBuf, String> {
     {
         return Err("registered external EXR picture requires current managed scene-linear project and explicit linear input transfer (0)".into());
     }
+    check_source_clock(c)?;
+    Ok(path)
+}
+fn check_source_clock(c: &Clip) -> Result<(), String> {
     if c.in_point != 0.
         || c.speed != 1.
         || c.speed_curve.is_some()
@@ -180,7 +184,7 @@ fn source_path(p: &Project, c: &Clip) -> Result<PathBuf, String> {
     {
         return Err("registered EXR auxiliary picture forbids source reframe, media-time remap, flow blur and posterize".into());
     }
-    Ok(path)
+    Ok(())
 }
 fn input_gamut(p: &Project, c: &Clip) -> Result<usize, String> {
     let prop = c.props.get("input_gamut");
@@ -747,7 +751,7 @@ pub(crate) fn validate_attach(
     Ok(())
 }
 pub(crate) fn validate_project(p: &Project) -> Result<(), String> {
-    fn walk(p: &Project, tracks: &[Track]) -> Result<(), String> {
+    fn walk(p: &Project, tracks: &[Track], historical: bool) -> Result<(), String> {
         for c in tracks.iter().flat_map(|tr| &tr.clips) {
             for (i, e) in c.effects.iter().enumerate() {
                 if e.kind == KIND {
@@ -757,14 +761,39 @@ pub(crate) fn validate_project(p: &Project) -> Result<(), String> {
                         );
                     }
                     let (s, _) = spec(&e.params, &e.strings)?;
-                    source_path(p, c)?;
-                    check_input_binding(p, c, &s)?;
-                    if p.links
-                        .iter()
-                        .any(|l| l.clip_id == c.id && l.effect_id.as_deref() == Some(e.id.as_str()))
-                        || p.expr_scripts.iter().any(|l| {
+                    if historical {
+                        // Frozen revision may be offline or have been authored
+                        // under a different current working pipeline. Verify
+                        // its original declared structure now; restore and
+                        // checkout validate current interpretation and bytes.
+                        let Source::Media { asset } = &c.source else {
+                            return Err(
+                                "historical registered EXR binding requires a media source".into(),
+                            );
+                        };
+                        let asset = p
+                            .assets
+                            .get(asset)
+                            .ok_or("historical registered EXR beauty asset missing")?;
+                        if !Path::new(&asset.path)
+                            .extension()
+                            .is_some_and(|v| v.eq_ignore_ascii_case("exr"))
+                        {
+                            return Err(
+                                "historical registered EXR beauty requires EXR asset".into()
+                            );
+                        }
+                        check_source_clock(c)?;
+                    } else {
+                        source_path(p, c)?;
+                        check_input_binding(p, c, &s)?;
+                    }
+                    if !historical
+                        && (p.links.iter().any(|l| {
                             l.clip_id == c.id && l.effect_id.as_deref() == Some(e.id.as_str())
-                        })
+                        }) || p.expr_scripts.iter().any(|l| {
+                            l.clip_id == c.id && l.effect_id.as_deref() == Some(e.id.as_str())
+                        }))
                     {
                         return Err("registered flat EXR binding cannot be linked or driven".into());
                     }
@@ -796,11 +825,13 @@ pub(crate) fn validate_project(p: &Project) -> Result<(), String> {
                             );
                         }
                         crypto_selection(&e.params, &e.strings)?;
-                        if p.links.iter().any(|l| {
-                            l.clip_id == c.id && l.effect_id.as_deref() == Some(e.id.as_str())
-                        }) || p.expr_scripts.iter().any(|l| {
-                            l.clip_id == c.id && l.effect_id.as_deref() == Some(e.id.as_str())
-                        }) {
+                        if !historical
+                            && (p.links.iter().any(|l| {
+                                l.clip_id == c.id && l.effect_id.as_deref() == Some(e.id.as_str())
+                            }) || p.expr_scripts.iter().any(|l| {
+                                l.clip_id == c.id && l.effect_id.as_deref() == Some(e.id.as_str())
+                            }))
+                        {
                             return Err("Cryptomatte selection is explicit/static and cannot be linked or driven".into());
                         }
                         continue;
@@ -825,14 +856,25 @@ pub(crate) fn validate_project(p: &Project) -> Result<(), String> {
                 }
             }
             if let Source::Precomp { tracks, .. } = &c.source {
-                walk(p, tracks)?
+                walk(p, tracks, historical)?
             }
         }
         Ok(())
     }
-    walk(p, &p.tracks)?;
+    walk(p, &p.tracks, false)?;
     for seq in p.editorial.sequences.values() {
-        walk(p, &seq.tracks)?
+        walk(p, &seq.tracks, false)?
+    }
+    for saved in p
+        .editorial
+        .sequence_versions
+        .values()
+        .flat_map(|v| v.values())
+    {
+        crate::guard::check();
+        for seq in saved.sources.values() {
+            walk(p, &seq.tracks, true)?;
+        }
     }
     Ok(())
 }
@@ -893,6 +935,12 @@ pub(crate) fn project_has_crypto(p: &Project) -> bool {
     }
     tracks(&p.tracks)
         || p.editorial.sequences.values().any(|s| tracks(&s.tracks))
+        || p.editorial
+            .sequence_versions
+            .values()
+            .flat_map(|v| v.values())
+            .flat_map(|v| v.sources.values())
+            .any(|s| tracks(&s.tracks))
         || p.templates.iter().any(|t| {
             t.ops.iter().any(declared)
                 || t.params

@@ -443,3 +443,90 @@ fn same_single_part_beauty_and_cryptomatte_file_is_a_real_plate() {
     let f = frame(&mut s).unwrap();
     near(pixel(&f, 30, 18), [1., -0.25, 0.5, 0.25]);
 }
+#[test]
+fn historical_crypto_revision_keeps_reader_gate_and_validates_offline_structure() {
+    let d = Temp::new();
+    let b = d.file("beauty.exr");
+    let a = d.file("ranked.exr");
+    beauty(&b, false, Vec2(0, 0));
+    crypto(&a, Vec2(0, 0), MANIFEST, "", false);
+    let (mut s, c) = setup(&b);
+    call(
+        &mut s,
+        "attach_flat_exr_cryptomatte",
+        crypto_args(&c, &a, false),
+    );
+    call(
+        &mut s,
+        "add_effect",
+        select(&c, r#"["ship,hero"]"#, "cutout"),
+    );
+    let expected = frame(&mut s).unwrap();
+    let group = call(&mut s, "group_clips", json!({"clip_ids":[c]}))["clip_id"].clone();
+    let seq = call(
+        &mut s,
+        "publish_sequence_source",
+        json!({"clip_id":group,"name":"Crypto revision"}),
+    )["sequence_id"]
+        .clone();
+    call(
+        &mut s,
+        "save_sequence_revision",
+        json!({"sequence_id":seq,"label":"Named matte"}),
+    );
+    let track = s.project.editorial.sequences[seq.as_str().unwrap()].tracks[0]
+        .id
+        .clone();
+    call(
+        &mut s,
+        "edit_sequence_source",
+        json!({"sequence_id":seq,"expected_revision":1,"edits":[
+            {"tool":"delete_clip","args":{"clip_id":c}},
+            {"tool":"add_clip","args":{"track_id":track,"source_type":"solid","start":0,"duration":1,"color":[0,1,0]}}
+        ]}),
+    );
+    let p = d.file("historic-crypto.kimo");
+    call(&mut s, "save_project", json!({"path":p}));
+    let v: Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+    assert_eq!(
+        v["kimo"]["schema_version"], 11,
+        "history-only Cryptomatte may not collapse to revision schema10"
+    );
+    let mut old = v.clone();
+    old["kimo"]["schema_version"] = json!(10);
+    std::fs::write(&p, serde_json::to_vec(&old).unwrap()).unwrap();
+    let mut loaded = Session::new();
+    assert!(dispatch(&mut loaded, "load_project", &json!({"path":p}))
+        .unwrap_err()
+        .contains("schema_version 11"));
+    // A corrupted stored consumer is refused at load without trying to
+    // decode or silently accept its historical unsupported strings.
+    let mut malformed = v.clone();
+    let effects = malformed["editorial"]["sequence_versions"][seq.as_str().unwrap()]["Named matte"]
+        ["sources"][seq.as_str().unwrap()]["tracks"][0]["clips"][0]["effects"]
+        .as_array_mut()
+        .unwrap();
+    let e = effects
+        .iter_mut()
+        .find(|e| e["kind"] == "cryptomatte_select")
+        .unwrap();
+    e["strings"]["mode"] = json!("invented");
+    std::fs::write(&p, serde_json::to_vec(&malformed).unwrap()).unwrap();
+    // The historical companion does not have to be online to validate its
+    // structure. A valid restoration later checks its exact original digest.
+    let offline = d.file("temporarily-offline.exr");
+    std::fs::rename(&a, &offline).unwrap();
+    let err = dispatch(&mut loaded, "load_project", &json!({"path":p})).unwrap_err();
+    assert!(err.contains("Cryptomatte mode"), "{err}");
+    std::fs::write(&p, serde_json::to_vec(&v).unwrap()).unwrap();
+    call(&mut loaded, "load_project", json!({"path":p}));
+    std::fs::rename(&offline, &a).unwrap();
+    call(
+        &mut loaded,
+        "restore_sequence_revision",
+        json!({"sequence_id":seq,"label":"Named matte","expected_revision":2}),
+    );
+    let restored = frame(&mut loaded).unwrap();
+    near(pixel(&restored, 8, 18), pixel(&expected, 8, 18));
+    near(pixel(&restored, 24, 18), pixel(&expected, 24, 18));
+}
