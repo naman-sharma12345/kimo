@@ -882,7 +882,7 @@ impl Bus {
     }
 }
 /// 24-bit WAVE_FORMAT_EXTENSIBLE; switch to RF64 before RIFF's 4 GiB ceiling.
-fn header(w: &mut impl Write, frames: u64) -> io::Result<bool> {
+pub(super) fn header(w: &mut impl Write, frames: u64) -> io::Result<bool> {
     let data = frames.checked_mul(18).ok_or(io::ErrorKind::InvalidInput)?;
     let riff = data.checked_add(60).ok_or(io::ErrorKind::InvalidInput)?;
     let large = riff > u32::MAX as u64;

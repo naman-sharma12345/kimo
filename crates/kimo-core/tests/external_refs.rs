@@ -273,6 +273,7 @@ fn open_sites_are_classified() {
         ("commands/tools_4.rs", 4, "3 PROJECT-DERIVED, resolved through deps (resolve / resolve_str) at the call site; 1 caller path: export reads the size of the output file it just wrote"),
         ("deps.rs", 3, "PROJECT-DERIVED, resolved through deps (resolve / resolve_str) at the call site"),
         ("editorial/dailies.rs", 1, "project-derived original media input already resolved by editorial_tools::source_path / Project::resolve"),
+        ("ext/surround_master/movie.rs", 5, "one private native WAVE PCM header/hash read, three FFmpeg input sites reading only engine-generated staged picture/master/movie, one final staged movie size"),
         ("ext/surround_master/bus.rs", 6, "two private engine-generated PCM spool reads (bus processing and exact float tap) plus four test-only emitted WAVE inspections"),
         ("ext/surround_master/stems.rs", 4, "private staged PCM24 master read before packaging; three test-only reads/stats of generated TAR/WAV fixtures"),
         ("ext/surround_master/convolution.rs", 1, "PROJECT-DERIVED registered impulse-response asset resolved through Project::resolve before bounded regular WAVE stat/open and exact content pin"),

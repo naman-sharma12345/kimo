@@ -172,20 +172,32 @@ pub fn export_high(p:&Project,path:&str,format:&str,crf:u32)->Result<f64,String>
 }
 /// Shared encoding mechanics; caller provides an explicit delivery declaration and transform.
 pub(crate) fn export_high_with(p:&Project,path:&str,format:&str,crf:u32,delivery_settings:&Pipeline,transform:impl FnMut(&mut Frame,u64)->Result<(),String>)->Result<f64,String>{
-    crate::render::staged_output::publish_completed(path,|dest|encode_high_with(p,dest,format,crf,delivery_settings,transform))
+    crate::render::staged_output::publish_completed(path,|dest|encode_high_with(p,dest,format,crf,delivery_settings,None,true,transform))
 }
-fn encode_high_with(p:&Project,path:&str,format:&str,crf:u32,delivery_settings:&Pipeline,mut transform:impl FnMut(&mut Frame,u64)->Result<(),String>)->Result<f64,String>{
-    crate::audio::validate_project_audio(p).map_err(|e|e.to_string())?;
+/// The same high-bit compositor/output transform as existing masters, on
+/// an exact frame interval, without the independent legacy stereo mix.
+/// PNG RGB48 in MOV and FFV1 RGB16 in MKV are lossless integer display
+/// pictures. This is the ordinary opaque canvas, not a transparent or
+/// scene-linear floating-point VFX interchange.
+pub(crate) fn export_lossless_picture_range(p:&Project,path:&str,png_mov:bool,frames:std::ops::Range<usize>)->Result<f64,String>{
+    let finish=super::display_finish::Prepared::for_project(p)?;
+    if p.color_pipeline.is_reference_display_master(){validate_reference_delivery(p,&p.color_pipeline)?;}
+    let format=if png_mov{"png16_mov"}else{"ffv1_16"};
+    crate::render::staged_output::publish_completed(path,|dest|encode_high_with(p,dest,format,18,&p.color_pipeline,Some(frames),false,|f,i|super::display_finish::output(p,f,i,finish.as_ref())))
+}
+fn encode_high_with(p:&Project,path:&str,format:&str,crf:u32,delivery_settings:&Pipeline,frames:Option<std::ops::Range<usize>>,legacy_audio:bool,mut transform:impl FnMut(&mut Frame,u64)->Result<(),String>)->Result<f64,String>{
+    if legacy_audio{crate::audio::validate_project_audio(p).map_err(|e|e.to_string())?;}
     use std::process::Command;
-    let (codec,pix)=match format{"hevc10"=>("libx265","yuv420p10le"),"ffv1_16"=>("ffv1","gbrp16le"),_=>return Err("format must be hevc10 or ffv1_16".into())};
+    let (codec,pix)=match format{"hevc10"=>("libx265","yuv420p10le"),"ffv1_16"=>("ffv1","gbrp16le"),"png16_mov" if !legacy_audio=>("png","rgb48be"),_=>return Err("format must be hevc10 or ffv1_16".into())};
     if crf>51{return Err("crf 0..51 required".into())}p.color_pipeline.validate()?;
     let duration=p.duration();if (duration*p.fps).round()<1.{return Err("timeline rounds to zero output frames".into())}if p.width==0||p.height==0||!p.fps.is_finite()||p.fps<=0.||!duration.is_finite()||duration<=0.{return Err("high-bit export requires nonzero dimensions, positive finite fps and duration".into())}
     if format=="hevc10"&&(p.width%2!=0||p.height%2!=0){return Err("HEVC420 requires even dimensions".into())}crate::guard::check_project(p,crate::guard::limits())?;
     let hdr=delivery_settings.enabled&&delivery_settings.output_transfer==6;
     if hdr&&delivery_settings.output_gamut!=1{return Err("PQ export requires Rec2020 output gamut=1".into())}
     if delivery_settings.enabled&&delivery_settings.output_transfer==7&&delivery_settings.output_gamut!=1{return Err("HLG export requires Rec2020 output gamut=1".into())}
-    let delivery=super::encode_contract::high(delivery_settings,format)?;
+    let delivery=super::encode_contract::high(delivery_settings,if format=="png16_mov"{"ffv1_16"}else{format})?;
     if format=="ffv1_16"&&!path.to_lowercase().ends_with(".mkv"){return Err("ffv1_16 requires .mkv".into())}
+    if format=="png16_mov"&&!path.to_lowercase().ends_with(".mov"){return Err("png16_mov requires .mov".into())}
     let mut cmd=Command::new("ffmpeg");cmd.args(["-v","error","-y","-f","rawvideo","-pix_fmt","rgba64le","-s",&format!("{}x{}",p.width,p.height),"-r",&p.fps.to_string(),"-i","-","-c:v",codec,"-pix_fmt",pix]);
     if delivery_settings.mastering.is_some()&&format!="hevc10"{return Err("static mastering metadata supported by HEVC10 only".into())}
     let mut encoder_params="pools=2:frame-threads=2:log-level=error".to_string();if let Some(m)=&delivery_settings.mastering{encoder_params.push(':');encoder_params.push_str(&m.x265()?);}
@@ -197,9 +209,16 @@ fn encode_high_with(p:&Project,path:&str,format:&str,crf:u32,delivery_settings:&
     let tags = format!("{scale}format={pix},setparams=range={range}:color_primaries={}:color_trc={}:colorspace={matrix}", delivery.primaries, delivery.transfer_tag);
     cmd.args(["-vf", &tags]);
     cmd.args(["-color_range",delivery.range,"-color_primaries",delivery.primaries,"-color_trc",delivery.transfer_tag,"-colorspace",delivery.matrix]);
-    let count=(p.duration()*p.fps).round() as usize;let frame_bytes=(p.width as usize).checked_mul(p.height as usize).and_then(|v|v.checked_mul(8)).ok_or("encoder frame overflow")?;
+    if format=="png16_mov"{cmd.args(["-movflags","+write_colr"]);}
+    let total=(p.duration()*p.fps).round() as usize;
+    let frames=frames.unwrap_or(0..total);
+    if frames.start>=frames.end||frames.end>total{return Err(format!("choose a nonempty picture frame range within [0,{total}]"))}
+    let count=frames.end-frames.start;let frame_bytes=(p.width as usize).checked_mul(p.height as usize).and_then(|v|v.checked_mul(8)).ok_or("encoder frame overflow")?;
     let mut encoder=super::process::EncodeStream::new_rendered(cmd.arg(path),frame_bytes,count)?;let mut cache=crate::render::Cache::new();
-    for i in 0..count{crate::guard::check();let t=i as f64/p.fps;crate::render::prepare_export_range(p,&mut cache,t,t)?;let mut f=crate::render::render_frame(p,t,&cache)?;transform(&mut f,i as u64)?;encoder.write(rgba16(&f)?)?}encoder.finish()?;
+    for i in frames{crate::guard::check();let t=i as f64/p.fps;crate::render::prepare_export_range(p,&mut cache,t,t)?;let mut f=crate::render::render_frame(p,t,&cache)?;transform(&mut f,i as u64)?;let rgba=rgba16(&f)?;
+        if !legacy_audio&&rgba.chunks_exact(8).any(|p|p[6]!=255||p[7]!=255){return Err("opaque RGB16 movie profile cannot discard non-opaque display alpha".into())}
+        encoder.write(rgba)?}encoder.finish()?;
+    if !legacy_audio{return Ok(count as f64/p.fps)}
     // Keep PCM audio intact in FFV1/MKV; AAC for MP4 HEVC.
     let mut pcm=crate::audio::mix_strict(p).map_err(|e|e.to_string())?;
     if format=="ffv1_16"{

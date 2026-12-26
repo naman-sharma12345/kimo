@@ -17,6 +17,7 @@ mod bus;
 mod convolution;
 mod dynamics;
 mod multiband;
+mod movie;
 mod native_src;
 mod noise_restore;
 mod stem_import;
@@ -717,6 +718,22 @@ pub fn commands() -> Vec<Command> {
             &["path"],
         ),
         run,
+    },
+    Command{
+        name:"export_surround_movie",
+        description:"Export an authored 5.1 graph with a native lossless RGB16 picture in MOV or MKV. Explicit ffv1_flac_mkv (FFV1 RGB16, FLAC24 preserving 5.1(side)) or png_pcm_mov (PNG RGB48, PCM24 exact 48 kHz clock). Opaque display master; use an alpha/float interchange for those workflows. Exact frame range, shared audio sample span, verified decoded PCM24, picture packets, stream layouts, tags and timestamps before atomic publication. No legacy stereo, lossy audio or shortest-stream trimming. Optional native loudness contract and explicit unrouted-track permission.",
+        mutates:false,
+        schema:obj(vec![
+            ("path",s("output .mkv or .mov, according to profile")),
+            ("profile",json!({"type":"string","enum":["ffv1_flac_mkv","png_pcm_mov"]})),
+            ("start_frame",json!({"type":"integer","minimum":0})),
+            ("end_frame",json!({"type":"integer","minimum":1})),
+            ("output_gain_db",n("surround master only, -96..0 dB")),
+            ("delivery",delivery_schema()),
+            ("allow_unrouted",json!({"type":"boolean"})),
+            ("overwrite",json!({"type":"boolean"})),
+        ],&["path","profile"]),
+        run:movie::run
     },
     Command{
         name:"export_surround_stems",
