@@ -179,3 +179,15 @@ fn bad_input_is_refused_without_changing_the_project() {
     ] { let e = dispatch(&mut s, tool, &args).expect_err(&format!("{tool} {args} must be refused")); assert!(e.contains(want), "{tool} {args}: {e}"); assert_eq!(pj(&s), before, "{tool} {args} changed the project"); }
     c(&mut s, "set_matte", json!({"clip_id": a, "matte_clip_id": m})); assert_eq!(c(&mut s, "set_matte", json!({"clip_id": a, "remove": true}))["removed"], 1);
 }
+
+#[test]
+fn legacy_vendor_specific_driver_keeps_its_distinct_algorithm() {
+    let (mut s,a,_)=scene();
+    let f=frame(&s,0.5);
+    let fx=c(&mut s,"add_effect",json!({"clip_id":a,"kind":"ec_displacement_map","params":{"max_horizontal":12,"max_vertical":0}}))["effect_id"].as_str().unwrap().to_owned();
+    let vendor=frame(&s,0.5);
+    assert_ne!(f.d,vendor.d,"alternative vendor displacement should run");
+    // Simulate an old saved effect without its new namespace.
+    s.project.find_clip_mut(&a).unwrap().effects.iter_mut().find(|e|e.id==fx).unwrap().kind="displacement_map".into();
+    assert_eq!(vendor.d,frame(&s,0.5).d);
+}

@@ -91,7 +91,14 @@ fn table(existing: &BTreeSet<String>) -> &'static (Vec<Entry>, HashMap<&'static 
 }
 
 /// The `strings` keys bridged effect `kind` reads: its layer inputs (clip ids).
-pub fn string_keys(kind: &str) -> Vec<String> { let _ = crate::color::catalog3(); table(&BTreeSet::new()).1.get(kind).map(|b| b.layers.iter().map(|l| l.0.clone()).collect()).unwrap_or_default() }
+pub fn string_keys(kind: &str) -> Vec<String> {
+    let _ = crate::color::catalog3();
+    let (_, map)=table(&BTreeSet::new());
+    let b=map.get(kind).or_else(|| {
+        crate::layerfx::KINDS.contains(&kind).then(|| map.get(format!("ec_{kind}").as_str())).flatten()
+    });
+    b.map(|b|b.layers.iter().map(|l|l.0.clone()).collect()).unwrap_or_default()
+}
 
 /// Whether a timeline effect requests native auxiliary visibility planes.
 pub(crate) fn reads_aux(kind: &str) -> bool {
