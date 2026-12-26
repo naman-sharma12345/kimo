@@ -19,7 +19,7 @@ use serde_json::json;
 #[test] fn preview_parameter_edges_never_panic() {
  let mut s=Session::new();dispatch(&mut s,"project_set",&json!({"width":16,"height":16,"fps":25})).unwrap();
  for (i,v) in [json!(-1e300),json!(1e300),json!(-1),json!(0),json!(1),json!("bad"),json!(null),json!({}),json!([])].into_iter().enumerate(){
- let p=format!("/tmp/qa-frame-{}-{i}.png",std::process::id());let r=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||dispatch(&mut s,"render_frame",&json!({"time":v,"path":p})))); assert!(r.is_ok(),"render_frame {v}");
+ let p=std::env::temp_dir().join(format!("qa-frame-{}-{i}.png",std::process::id()));let r=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||dispatch(&mut s,"render_frame",&json!({"time":v,"path":p})))); assert!(r.is_ok(),"render_frame {v}");
  let r=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||dispatch(&mut s,"contact_sheet",&json!({"times":[v],"path":p,"tile_px":v,"cols":v,"n":v}))));assert!(r.is_ok(),"contact_sheet {v}");let _=std::fs::remove_file(p);
  }
  for v in [json!(0),json!(-1),json!(1e300),json!("bad"),json!(null)]{let r=dispatch(&mut s,"transcript_edit_word",&json!({"from_index":v,"to_index":v,"display":"x"}));assert!(r.is_err());}
