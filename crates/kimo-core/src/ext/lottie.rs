@@ -89,7 +89,7 @@ fn map_subs(subs: &[Sub], m: &Aff) -> Vec<Sub> { subs.iter().map(|s| Sub { v: s.
 
 const BLEND: &[(&str, u32)] = &[("normal", 0), ("multiply", 1), ("screen", 2), ("overlay", 3), ("darken", 4), ("lighten", 5), ("color_dodge", 6), ("color_burn", 7), ("hard_light", 8), ("soft_light", 9), ("difference", 10), ("exclusion", 11), ("hue", 12), ("saturation", 13), ("color", 14), ("luminosity", 15), ("add", 16)];
 
-struct Ex<'a> { p: &'a Project, fps: f64, warn: Vec<String>, assets: Vec<Value>, ind: i64, embed: bool, comps: usize }
+struct Ex<'a> { p: &'a Project, fps: f64, warn: Vec<String>, assets: Vec<Value>, ind: i64, embed: bool, comps: usize, pin_error: Option<String> }
 
 fn st(v: Value) -> Value { json!({"a": 0, "k": v}) }
 fn kv(v: f64, dims: usize) -> Value { if dims == 1 { json!([r3(v)]) } else { json!(vec![r3(v); dims]) } }
@@ -161,6 +161,7 @@ impl Ex<'_> {
     }
 
     fn layer(&mut self, c: &Clip, w: f64, h: f64) -> Option<Value> {
+        if self.pin_error.is_some(){return None;}
         let fps = self.fps; self.ind += 1; let ind = self.ind;
         let nm = c.name.clone().unwrap_or_else(|| c.id.clone());
         let bm = BLEND.iter().find(|(n, _)| *n == c.blend).map(|b| b.1).unwrap_or_else(|| { self.warn(format!("blend mode '{}' has no Lottie equivalent; exported as normal", c.blend)); 0 });
@@ -206,7 +207,9 @@ impl Ex<'_> {
                 let (aw, ah) = (a.width.max(1) as f64, a.height.max(1) as f64);
                 let fit = c.props.get("fit").map_or(0.0, |q| q.at(0.0)); let (kx, ky) = if fit >= 1.5 { (w / aw, h / ah) } else { let k = if fit >= 0.5 { (w / aw).max(h / ah) } else { (w / aw).min(h / ah) }; (k, k) };
                 let id = format!("image_{}", self.assets.len());
-                let asset_json = if self.embed { let bytes = std::fs::read(&path).ok()?; if bytes.len() > 12 << 20 { self.warn(format!("{nm}: image over 12 MB not embedded")); return None; }
+                let asset_json = if self.embed { let bytes = if self.p.editorial.pinned_media.contains_key(asset){
+                        match pinned_still_bytes(self.p,asset){Ok(bytes)=>bytes,Err(e)=>{self.pin_error=Some(e);return None;}}
+                    }else{std::fs::read(&path).ok()?}; if bytes.len() > 12 << 20 { self.warn(format!("{nm}: image over 12 MB not embedded")); return None; }
                         let ext = std::path::Path::new(&path).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default(); let mime = match ext.as_str() { "jpg" | "jpeg" => "image/jpeg", "webp" => "image/webp", "gif" => "image/gif", _ => "image/png" };
                         json!({"id": id, "w": aw, "h": ah, "u": "", "p": format!("data:{mime};base64,{}", crate::perception::audio_raw::b64(&bytes)), "e": 1}) }
                     else { let pp = std::path::Path::new(&path); json!({"id": id, "w": aw, "h": ah, "u": pp.parent().map(|d| format!("{}/", d.to_string_lossy())).unwrap_or_default(), "p": pp.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default(), "e": 0}) };
@@ -276,19 +279,50 @@ fn tr_identity() -> Value { json!({"ty": "tr", "p": st(json!([0, 0])), "a": st(j
 fn hex(c: &[f64; 3]) -> String { format!("#{:02x}{:02x}{:02x}", (c[0].clamp(0.0, 1.0) * 255.0).round() as u8, (c[1].clamp(0.0, 1.0) * 255.0).round() as u8, (c[2].clamp(0.0, 1.0) * 255.0).round() as u8) }
 fn align_of(s: &Source) -> String { match s { Source::Text { align, .. } if !align.is_empty() => align.clone(), _ => "center".into() } }
 
-pub fn export_doc(p: &Project, embed: bool) -> (Value, Vec<String>) {
+// Validate the exact bytes that will be embedded, not a preceding stat or
+// descriptor alone. Pinned stills beyond the format cap fail closed.
+fn pinned_still_bytes(p:&Project,id:&str)->Result<Vec<u8>,String>{
+    use std::io::Read;
+    const CAP:u64=12<<20;
+    let a=p.assets.get(id).ok_or("missing pinned still")?;
+    let pin=p.editorial.pinned_media.get(id).ok_or("missing still pin")?;
+    if pin.bytes>CAP{return Err("pinned still exceeds Lottie 12 MiB embedding limit".into())}
+    crate::media_pins::verify_asset(p,id)?;
+    let native=crate::media_pins::resolved_original(p,a)?;
+    crate::resource_limits::reserve((pin.bytes as usize).checked_mul(3).ok_or("embedded still memory overflow")?)?;
+    let mut bytes=Vec::with_capacity(pin.bytes as usize);
+    std::fs::File::open(&native).map_err(|e|e.to_string())?.take(CAP+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+    if bytes.len()as u64!=pin.bytes||crate::deps::sha256_hex(&bytes)!=pin.sha256{return Err(format!("pinned original '{id}' content identity mismatch during still embedding"))}
+    Ok(bytes)
+}
+fn export_doc_checked(p:&Project,embed:bool)->Result<(Value,Vec<String>),String>{
+    // Glyph outlines are another direct picture consumer. Prepare only the
+    // actually referenced pinned fonts, not unrelated assets or LUTs which
+    // Lottie does not export. Same loaded bytes power rendering and outlines.
+    let _font_scope=if p.editorial.pinned_sequence_inputs.values().any(|pin|pin.kind==crate::sequence::pins::Kind::Font){
+        let mut fonts=p.clone();fonts.editorial.pinned_sequence_inputs.retain(|_,pin|pin.kind==crate::sequence::pins::Kind::Font);
+        let bytes=crate::sequence::pins::prepare(&fonts,&std::sync::Arc::new(Default::default()),false)?;
+        Some(crate::sequence::pins::enter(&fonts,&bytes)?)
+    }else{None};
     let fps = if p.fps > 0.0 { p.fps } else { 30.0 }; let (w, h) = (p.width as f64, p.height as f64);
-    let mut ex = Ex { p, fps, warn: vec![], assets: vec![], ind: 0, embed, comps: 0 };
+    let mut ex = Ex { p, fps, warn: vec![], assets: vec![], ind: 0, embed, comps: 0, pin_error:None };
     let layers = ex.layers(&p.tracks, w, h);
+    if let Some(e)=ex.pin_error{return Err(e);}
+
     let markers: Vec<Value> = p.markers.iter().map(|m| json!({"tm": r3(m.time * fps), "cm": m.name, "dr": r3(m.duration * fps)})).collect();
     let doc = json!({"v": "5.7.4", "fr": fps, "ip": 0, "op": (p.duration() * fps).ceil().max(1.0), "w": p.width, "h": p.height, "nm": if p.name.is_empty() { "kimo" } else { p.name.as_str() }, "ddd": 0, "assets": ex.assets, "layers": layers, "markers": markers, "meta": {"g": "kimo"}});
-    (doc, ex.warn)
+    Ok((doc, ex.warn))
+}
+// Preserve the existing raw document API: a failed content identity check
+// yields no document and an explicit warning, never substituted glyphs/images.
+pub fn export_doc(p:&Project,embed:bool)->(Value,Vec<String>){
+    export_doc_checked(p,embed).unwrap_or_else(|e|(Value::Null,vec![e]))
 }
 
 fn export_lottie(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let embed = a.get("embed_images").and_then(|v| v.as_bool()).unwrap_or(true);
     if ss.project.tracks.iter().all(|t| t.clips.is_empty()) { return Err("the project is empty; nothing to export".into()); }
-    let (doc, warnings) = export_doc(&ss.project, embed);
+    let (doc, warnings) = export_doc_checked(&ss.project, embed)?;
     let text = serde_json::to_string(&doc).map_err(|e| e.to_string())?;
     let layers = doc["layers"].as_array().map_or(0, |l| l.len());
     let mut r = json!({"layers": layers, "frames": doc["op"], "fps": doc["fr"], "warnings": warnings, "bytes": text.len()});

@@ -42,10 +42,11 @@ fn template_define(ss: &mut Session, a: &Value) -> Result<Value, String> {
 }
 fn find<'a>(ss: &'a Session, name: &str) -> Result<&'a Template, String> { ss.project.templates.iter().find(|t| t.name == name).ok_or_else(|| { let names: Vec<String> = ss.project.templates.iter().map(|t| t.name.clone()).collect(); format!("unknown_template: no template '{name}' (defined: {})", if names.is_empty() { "none".into() } else { names.join(", ") }) }) }
 fn guard_pinned_template_export(p:&crate::model::Project,t:&Template)->Result<(),String>{
-    if p.editorial.pinned_media.is_empty(){return Ok(())}
-    fn contains(v:&Value,id:&str,stored:&str,resolved:&str)->bool{match v{Value::String(s)=>s==id||s==stored||s==resolved,Value::Array(a)=>a.iter().any(|v|contains(v,id,stored,resolved)),Value::Object(o)=>o.values().any(|v|contains(v,id,stored,resolved)),_=>false}}
+    if p.editorial.pinned_media.is_empty()&&p.editorial.pinned_sequence_inputs.is_empty(){return Ok(())}
+    fn contains(v:&Value,paths:&[&str])->bool{match v{Value::String(s)=>paths.iter().any(|path|s.as_str()==*path),Value::Array(a)=>a.iter().any(|v|contains(v,paths)),Value::Object(o)=>o.values().any(|v|contains(v,paths)),_=>false}}
     let v=serde_json::to_value(t).map_err(|e|e.to_string())?;
-    for id in p.editorial.pinned_media.keys(){if let Some(a)=p.assets.get(id){if contains(&v,id,&a.path,&p.resolve(&a.path)){return Err(format!("template literal references pinned original {id}; use parameterized recipe inputs or verified sequence transfer instead of a media-free template package"))}}}
+    for id in p.editorial.pinned_media.keys(){if let Some(a)=p.assets.get(id){if contains(&v,&[id,&a.path,&p.resolve(&a.path)]){return Err(format!("template literal references pinned original {id}; use parameterized recipe inputs or verified sequence transfer instead of a media-free template package"))}}}
+    for path in p.editorial.pinned_sequence_inputs.keys(){if contains(&v,&[path,&p.resolve(path)]){return Err(format!("template literal references content-pinned font/LUT resource '{path}'; a media-free template cannot preserve this identity; use verified reusable sequence transfer"))}}
     Ok(())
 }
 fn template_list(ss: &mut Session, a: &Value) -> Result<Value, String> {

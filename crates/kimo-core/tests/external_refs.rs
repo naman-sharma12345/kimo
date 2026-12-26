@@ -217,7 +217,7 @@ fn open_sites_are_classified() {
         ("ext/interchange_tools.rs", 1, "explicit caller interchange XML/OTIO import file; any imported media becomes normal registered Asset.path"),
         ("ext/captions_io.rs", 1, "explicit caller captions SRT/ASS/etc import file; cue data is copied, not a project input path"),
         ("ext/caption_engine.rs", 2, "both detector-frame and voice prescan FFmpeg reads use VisibleMedia whose path is resolved via Project::resolve"),
-        ("ext/lottie.rs", 2, "PROJECT-DERIVED still embed uses self.p.resolve(asset.path); imported Lottie JSON file is explicit caller input; no external JSON ref is persisted"),
+        ("ext/lottie.rs", 3, "PROJECT-DERIVED ordinary still embed resolves asset.path; pinned embedded still reads fully verified native canonical file with a bounded read and checks actual bytes; imported Lottie JSON is explicit caller input"),
         ("ext/conform_source_media.rs", 1, "PROJECT-DERIVED original asset resolved through Project::resolve; decoder/hash/encode all share that input helper, verification uses its own private staged MOV"),
         ("ext/reel_edl.rs", 1, "explicit caller CMX EDL document checked regular and bounded; reel video evidence resolves Project::resolve or an explicit document-relative original before probing/import"),
         ("ext/detect_source_scenes.rs", 1, "PROJECT-DERIVED original asset resolved via Project::resolve; native source timestamp probe and ordinal decoder share that original path, no persistent analysis path"),
