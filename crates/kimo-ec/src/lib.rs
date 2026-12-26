@@ -456,6 +456,10 @@ pub trait EffectHost: Sync {
     fn layer_masks(&self, id: u64) -> Option<LayerPixels> {
         self.layer(id, false)
     }
+    /// Before materializing a batch of source buffers, i.e. Echo / Timewarp.
+    /// A bounded-memory host may decline (and report a render error). Outputs
+    /// include duplicates even when the source frame itself was fetched once.
+    fn admit_temporal_batch(&self, _unique: usize, _outputs: usize) -> bool { true }
     /// The effect's own layer at another **layer time** `layer_time` (seconds): its source with
     /// masks applied, followed by the first `effects` effects of its stack (0 = none; the host
     /// never goes past the effect being rendered). `None` when unavailable (no host, recursion

@@ -178,12 +178,14 @@ fn fetch(ctx: &EffectCtx, times: &[f64]) -> Option<Frames> {
 /// [`fetch`] with the first `effects` effects of the stack only (0: source and masks).
 fn fetch_with(ctx: &EffectCtx, times: &[f64], effects: usize) -> Option<Frames> {
     let host = ctx.env.host?;
-    // Dedupe times (sub-microsecond differences are the same frame).
-    let mut uniq: Vec<i64> = times.iter().map(|t| (t * 1e6).round() as i64).collect();
+    // Deduplicate identical requests, but preserve the original instant. Rounding
+    // 2/24 s to 0.083333 s samples the preceding picture on a half-open timeline.
+    let mut uniq: Vec<u64> = times.iter().map(|t| t.to_bits()).collect();
     uniq.sort_unstable();
     uniq.dedup();
+    if !host.admit_temporal_batch(uniq.len(), times.len()) { return None; }
     // Every effect before this one (the host bounds the count to them).
-    let bufs: Vec<(i64, Option<Buf>)> = uniq.iter().map(|&k| (k, host.self_at(k as f64 / 1e6, effects))).collect();
+    let bufs: Vec<(u64, Option<Buf>)> = uniq.iter().map(|&k| (k, host.self_at(f64::from_bits(k), effects))).collect();
     let first = bufs.iter().find_map(|(_, b)| b.as_ref())?;
     let scale = first.scale;
     // Union of every frame's extent in layer pixels (offset = where layer (0,0) sits).
@@ -222,11 +224,11 @@ fn fetch_with(ctx: &EffectCtx, times: &[f64], effects: usize) -> Option<Frames> 
         });
         out
     };
-    let placed: Vec<(i64, Image)> = bufs.iter().map(|(k, b)| (*k, b.as_ref().map(place).unwrap_or_else(|| Image::new(w, h)))).collect();
+    let placed: Vec<(u64, Image)> = bufs.iter().map(|(k, b)| (*k, b.as_ref().map(place).unwrap_or_else(|| Image::new(w, h)))).collect();
     let imgs = times
         .iter()
         .map(|t| {
-            let k = (t * 1e6).round() as i64;
+            let k = t.to_bits();
             placed.iter().find(|(q, _)| *q == k).map(|(_, i)| i.clone()).unwrap_or_else(|| Image::new(w, h))
         })
         .collect();

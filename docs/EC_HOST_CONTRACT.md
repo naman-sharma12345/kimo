@@ -44,14 +44,33 @@ and, for scoped unwind behavior,
 These fixtures check procedural frames, a nested animation and signed HDR
 against independent expected values; they are not Adobe or DNEG comparisons.
 
-A timeline media decode window is still determined by the current render
-range, not the complete temporal-effect dependency set. Long-shot retiming
-or echo over changing compressed footage can require unprepared source
-frames; no exact media-window parity is claimed. A subsequent milestone
-must plan/retrieve those source frames under the memory budget, diagnose
-unavailable frames explicitly and compare seek/render/export results.
-Other host services (auxiliary EXR/depth/ID channels,
-host audio, actual composition cameras/shutter,
+Compressed-media temporal requests now resolve the actual requested instant on
+the project-rate conform grid (not a guessed native frame number). A prepared
+canonical window or still is reused only when it covers the required source
+frames, including retime interpolation and flow neighbours. Otherwise a sparse
+reader decodes the same selected file from the clip's conform origin; a small
+bounded recent window amortizes nearby reads. It does not read all the pictures
+between distant taps into RAM. Output seeks do not truncate a VFR hold at an
+artificial input EOF. EC's time batch retains original timestamps, not
+microsecond-rounded times that can fall onto a preceding picture.
+
+Windowed children of a temporal precomp and native multi-layer/mask drivers
+are prepared on the sampled sequence clock. Original-media mode is required
+for a compound dependency with an active proxy; Kimo will not mix original
+and proxy pixels in one such reference. A read past available media, missing
+code-frame slot, changed source or refused allocation is an error, not a
+repeated edge frame. Individual sparse misses serialize admission per process.
+The retained sparse window is at most eight frames or 32 MiB and a quarter of
+the decode budget; minimum required frames may be transiently larger if
+admitted. Batch image retrieval has a separate working-set admission check.
+
+Run `cargo test --locked -p kimo-core --test ec_temporal_media` for the H.264
+VFR/long-GOP tests and independent uninterrupted FFmpeg conform. Distant
+sparse misses may scan from the in-point and time out on very long or slow
+sources: this is a correctness path, not a real-time playback guarantee.
+No complete GPU/large-studio performance or vendor parity is claimed.
+
+Other host services (auxiliary EXR/depth/ID channels, host audio, actual composition cameras/shutter,
 general color-domain wrappers) remain separate projects; explicit bridged-effect wrappers now fail rather than silently being ignored. A bridged effect
 name in the catalog is not evidence that these inputs work.
 

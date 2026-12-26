@@ -220,6 +220,21 @@ impl kimo_ec::EffectHost for KHost {
         self.bridge.params.iter().filter(|(_, key, _)| *key == id)
             .all(|(name, _, _)| e.params.get(name).is_none_or(|p| p.keys.is_empty() && p.expr.is_empty()))
     }
+    fn admit_temporal_batch(&self, unique: usize, outputs: usize) -> bool {
+        let Some((p,_,_))=self.here() else {return false};
+        // EC fetch_with holds the original inputs, resampled working copies,
+        // ordered output images (including duplicates), and the common grid.
+        // Admission here is for that batch, not a total estimate of every
+        // possible effect's scratch memory. Nested calls check live usage again.
+        let count=unique.saturating_mul(2).saturating_add(outputs).saturating_add(2);
+        let bytes=(p.width as usize).saturating_mul(p.height as usize).saturating_mul(16).saturating_mul(count);
+        let m=crate::guard::MemProfile::host();
+        let budget=m.budget.min(crate::guard::limits().mem_bytes);
+        if bytes> (budget/3).min(budget.saturating_sub(m.live)).min(m.available.unwrap_or(usize::MAX)) {
+            self.fail(format!("temporal effect batch of {outputs} picture(s) exceeds memory admission; reduce samples or resolution"));
+            false
+        } else {true}
+    }
     fn self_at(&self, layer_time: f64, effects: usize) -> Option<kimo_ec::Buf> {
         let (p, c, cache) = self.here()?;
         // Nested temporal effects strictly decrease the prefix length, but sample branching can
