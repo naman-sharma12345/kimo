@@ -954,7 +954,7 @@ fn prove_aux_effect(k:&str) {
         if let Err(e) = dispatch(&mut ss, "add_effect", &json!({"clip_id": a, "kind": k})) { failed.push(format!("{k}: add_effect: {e}")); continue; }
         if AUX_EC.contains(&k.as_str()) {
             let err=render::render_frame(&ss.project,1.0,&render::Cache::new()).err().expect("flat bitmap cannot supply registered auxiliary samples");
-            assert!(err.contains("requires a native Scene3D source"),"{k}: {err}");
+            assert!(err.contains("no registered auxiliary passes") && err.contains("native Scene3D") && err.contains("attach_flat_exr_aux"),"{k}: {err}");
             prove_aux_effect(k);
             continue;
         }

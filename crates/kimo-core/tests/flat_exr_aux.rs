@@ -44,7 +44,7 @@ fn near(g: [f32; 4], w: [f32; 4]) {
         assert!((a - b).abs() < 3e-5, "{g:?} != {w:?}")
     }
 }
-fn frame(s: &mut Session) -> Result<Frame, String> {
+fn frame(s: &mut Session) -> std::result::Result<Frame, String> {
     render::prepare_at(&s.project, &mut s.cache, Some(0.5))?;
     render::render_frame_opts(&s.project, 0.5, &s.cache, true)
 }
