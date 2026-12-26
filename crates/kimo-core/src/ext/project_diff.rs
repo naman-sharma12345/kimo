@@ -9,7 +9,19 @@ pub fn resolve_rev(ss: &Session, r: &str) -> Result<Project, String> {
     if r == "current" { return Ok(ss.project.clone()); }
     if let Some(n) = r.strip_prefix("undo:") { let n: usize = n.parse().ok().filter(|n| *n >= 1).ok_or("undo:<n> needs n >= 1 (undo:1 = the state before the last change)")?; return ss.undo.len().checked_sub(n).and_then(|i| ss.undo.get(i)).cloned().ok_or_else(|| format!("undo:{n} is out of range: {} undo entries exist", ss.undo.len())); }
     if let Some(n) = r.strip_prefix("checkpoint:") { return ss.checkpoints.iter().find(|c| c.0 == n).map(|c| c.1.clone()).ok_or_else(|| format!("no checkpoint '{n}'. Existing: {}", ss.checkpoints.iter().map(|c| c.0.as_str()).collect::<Vec<_>>().join(", "))); }
-    if let Some(pth) = r.strip_prefix("file:") { let t = std::fs::read_to_string(pth).map_err(|e| format!("cannot read {pth}: {e}"))?; return serde_json::from_str(&t).map_err(|e| format!("{pth} is not a project file: {e}")); }
+    if let Some(pth) = r.strip_prefix("file:") {
+        let t = std::fs::read_to_string(pth).map_err(|e| format!("cannot read {pth}: {e}"))?;
+        let raw:Value=serde_json::from_str(&t).map_err(|e| format!("{pth} is not a project file: {e}"))?;
+        let version=raw.get("kimo").and_then(|k|k.get("schema_version")).and_then(Value::as_u64).unwrap_or(1);
+        if version>crate::buildinfo::SCHEMA_VERSION as u64 {
+            return Err(format!("project schema_version {version} is newer than this build supports ({})",crate::buildinfo::SCHEMA_VERSION));
+        }
+        let p:Project=serde_json::from_value(raw).map_err(|e|format!("{pth} is not a project file: {e}"))?;
+        // Revision files underpin clip import and merge; do not allow those
+        // paths to bypass the same reader gate applied by load_project.
+        crate::buildinfo::validate_project_schema(&p,version as u32)?;
+        return Ok(p);
+    }
     Err(format!("revision '{r}' is not allowed. Valid: current, undo:<n>, checkpoint:<name>, file:<path.kimo>"))
 }
 fn rev_arg(ss: &Session, a: &Value, k: &str) -> Result<Project, String> { resolve_rev(ss, a.get(k).and_then(|v| v.as_str()).ok_or_else(|| format!("{k} must be a revision string: current, undo:<n>, checkpoint:<name> or file:<path.kimo>"))?) }

@@ -61,3 +61,10 @@ in-points may require more decode work than seek-based editing.
 Source-bearing link projects require schema 5 because older editors cannot
 honor these persisted edit constraints. Ordinary projects remain byte/reader
 compatible; schema-4 sequences and surround mixes stay schema 4.
+
+Clip-only project_merge and import_clips cannot transfer linked group clocks
+across revisions or projects. They refuse selected linked members (and
+link metadata changes even when no clip JSON changed) rather than silently
+producing an unlinked copy. Unrelated ordinary clip edits remain mergeable.
+A strict sound-post AAF carries exact projected PCM edit units, not link
+group ownership; reimport creates independent sound clips explicitly.

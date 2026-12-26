@@ -33,6 +33,10 @@ fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
     if !time_offset.is_finite() { return Err("time_offset must be a finite number".into()); }
 
     let source = resolve_rev(ss, source_rev)?;
+    crate::av_link::validate(&source)?;
+    if clip_ids.iter().any(|id|crate::av_link::is_member(&source,id)) {
+        return Err("import_clips cannot copy linked A/V members onto a single destination track; unlink in the source revision or import a supported sound handoff".into());
+    }
 
     // Destination track: the one named, or a fresh one (created only once, even for several clips).
     let (dest_ti, created_track) = match a.get("track_id") {

@@ -38,6 +38,15 @@ fn apply_clip(ss: &mut Session, theirs: &Project, id: &str, created_tracks: &mut
 fn project_merge(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let base_rev = str_arg(a, "base")?; let theirs_rev = str_arg(a, "theirs")?;
     let base = resolve_rev(ss, base_rev)?; let theirs = resolve_rev(ss, theirs_rev)?;
+    crate::av_link::validate(&base)?;
+    crate::av_link::validate(&theirs)?;
+    // Clip-only diffs cannot transfer the authoritative link clock. Even
+    // linking/unlinking alone changes no clip JSON and must not be called
+    // an empty successful merge.
+    if serde_json::to_value(&base.editorial.av_links).map_err(|e|e.to_string())? !=
+        serde_json::to_value(&theirs.editorial.av_links).map_err(|e|e.to_string())? {
+        return Err("project_merge cannot merge linked A/V group metadata; apply coordinated edits or unlink in the source revision first".into());
+    }
     let on_conflict = a.get("on_conflict").and_then(|v| v.as_str()).unwrap_or("fail");
     if !["fail", "theirs", "base"].contains(&on_conflict) { return Err(format!("on_conflict '{on_conflict}' is not allowed. Valid: fail, theirs, base")); }
     let dry_run = a.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -82,6 +91,11 @@ fn project_merge(ss: &mut Session, a: &Value) -> Result<Value, String> {
 
     if on_conflict == "fail" && !conflicts.is_empty() {
         return Ok(json!({"ok": false, "applied": false, "conflicts": conflicts, "message": format!("{} conflict(s); nothing applied (on_conflict:\"fail\", the default). Pass on_conflict:\"theirs\" or \"base\", or resolve by hand and retry.", conflicts.len()), "no_history": true}));
+    }
+    // In particular a preview must not promise a clip edit that the common
+    // project invariant will roll back during the real merge.
+    if apply_ids.iter().chain(&remove_ids).any(|id|[&base,&theirs,&ss.project].into_iter().any(|p|crate::av_link::is_member(p,id))) {
+        return Err("project_merge cannot apply or remove linked A/V members; use a coordinated linked edit".into());
     }
     if dry_run {
         return Ok(json!({"ok": true, "applied": false, "dry_run": true, "would_apply": apply_ids.len(), "would_remove": remove_ids.len(), "conflicts": conflicts, "no_history": true}));

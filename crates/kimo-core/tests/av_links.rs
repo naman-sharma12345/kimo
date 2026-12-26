@@ -315,3 +315,150 @@ fn exact_linked_sound_and_picture_survive_move_slip_undo_and_reload() {
     assert_eq!(sound(&mut loaded, &g), now);
     assert_eq!(kimo_core::audio::mix_strict(&loaded.project).unwrap(), p);
 }
+
+#[test]
+fn partial_edits_and_revision_copy_fail_closed_and_history_keeps_reader_gate() {
+    let mut s = Session::new();
+    op(
+        &mut s,
+        "project_set",
+        json!({"width":64,"height":64,"fps":24}),
+    );
+    let v = track(&mut s);
+    let a = track(&mut s);
+    let other = track(&mut s);
+    mock(&mut s, "P", 24.);
+    mock(&mut s, "A", 0.);
+    mock(&mut s, "replacement", 24.);
+    let (g, p, snd) = pair(&mut s, &v, &a, "P", "A", 24, 1, 12, 36, 24, 1000);
+    let initial = sound(&mut s, &g);
+    let baseline = serde_json::to_vec(&s.project).unwrap();
+    let history = s.undo.len();
+    let fail = [
+        ("trim_clip", json!({"clip_id":p,"duration":0.25})),
+        (
+            "ripple_trim",
+            json!({"clip_id":p,"edge":"tail","delta":0.25}),
+        ),
+        (
+            "replace_clip_media",
+            json!({"clip_id":p,"asset_id":"replacement"}),
+        ),
+        ("delete_track", json!({"track_id":a})),
+        ("insert_gap", json!({"track_id":v,"at":0.,"duration":0.25})),
+        (
+            "extract_frames",
+            json!({"ranges":[[0,3]],"track_ids":[v,a]}),
+        ),
+        ("project_set", json!({"fps":25})),
+        ("duplicate_clip", json!({"clip_id":snd,"start":4})),
+        (
+            "import_clips",
+            json!({"source":"current","clip_ids":[p,snd],"track_id":other}),
+        ),
+        (
+            "batch",
+            json!({"ops":[{"tool":"set_property","args":{"clip_id":p,"property":"x","value":12}},{"tool":"move_clip","args":{"clip_id":snd,"start":2}}]}),
+        ),
+    ];
+    for (n, args) in fail {
+        let e = dispatch(&mut s, n, &args).unwrap_err();
+        assert!(e.contains("linked"), "{n}: {e}");
+        assert_eq!(
+            serde_json::to_vec(&s.project).unwrap(),
+            baseline,
+            "{n} rollback"
+        );
+        assert_eq!(s.undo.len(), history);
+    }
+    // Nonatomic batches still isolate a rejected op; nearby supported edits
+    // succeed and one Undo restores the initial linked snapshot.
+    let result = op(
+        &mut s,
+        "batch",
+        json!({"atomic":false,"stop_on_error":false,"ops":[
+            {"tool":"set_property","args":{"clip_id":p,"property":"x","value":12}},
+            {"tool":"move_clip","args":{"clip_id":snd,"start":2}},
+            {"tool":"set_audio","args":{"clip_id":snd,"volume":0.5}}
+        ]}),
+    );
+    assert_eq!(result["applied"], 2);
+    assert_eq!(sound(&mut s, &g), initial);
+    assert_eq!(s.project.find_clip(&p).unwrap().props["x"].base, 12.);
+    assert_eq!(s.project.find_clip(&snd).unwrap().audio.volume.base, 0.5);
+    op(&mut s, "undo", json!({}));
+    assert!(kimo_core::av_link::validate(&s.project).is_ok());
+    op(&mut s, "checkpoint", json!({"name":"linked"}));
+    op(&mut s, "unlink_av_clips", json!({"group_id":g}));
+    op(&mut s, "checkpoint", json!({"name":"unlinked"}));
+    let before = serde_json::to_vec(&s.project).unwrap();
+    let history = s.undo.len();
+    let err = dispatch(
+        &mut s,
+        "project_merge",
+        &json!({"base":"checkpoint:unlinked","theirs":"checkpoint:linked","dry_run":true}),
+    )
+    .unwrap_err();
+    assert!(err.contains("linked A/V group metadata"), "{err}");
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
+    assert_eq!(s.undo.len(), history);
+    let base = std::env::temp_dir().join(format!(
+        "kimo-linked-history-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let saved = base.with_extension("kimo");
+    let no_history = base.with_extension("plain");
+    let corrupt = base.with_extension("forged");
+    let _files = Files(vec![
+        saved.clone(),
+        no_history.clone(),
+        corrupt.clone(),
+        PathBuf::from(format!("{}.history", saved.display())),
+    ]);
+    op(&mut s, "save_project", json!({"path":no_history}));
+    let read = |p: &PathBuf| serde_json::from_slice::<Value>(&std::fs::read(p).unwrap()).unwrap();
+    assert_eq!(read(&no_history)["kimo"]["schema_version"], 2);
+    op(
+        &mut s,
+        "save_project",
+        json!({"path":saved,"with_history":true}),
+    );
+    let raw = read(&saved);
+    assert_eq!(raw["kimo"]["schema_version"], 5);
+    assert!(
+        raw["editorial"].get("av_links").is_none(),
+        "current project is deliberately unlinked"
+    );
+    let mut loaded = Session::new();
+    op(
+        &mut loaded,
+        "load_project",
+        json!({"path":saved,"with_history":true,"restore":true}),
+    );
+    assert!(loaded.project.editorial.av_links.is_empty());
+    op(&mut loaded, "undo", json!({}));
+    assert_eq!(sound(&mut loaded, &g), initial);
+    let mut forged = serde_json::to_value(&loaded.project).unwrap();
+    forged["kimo"] = json!({"schema_version":4});
+    std::fs::write(&corrupt, serde_json::to_vec(&forged).unwrap()).unwrap();
+    assert!(
+        dispatch(&mut loaded, "load_project", &json!({"path":corrupt}))
+            .unwrap_err()
+            .contains("requiring schema_version 5")
+    );
+    // The clip revision reader must enforce the same gate, not silently
+    // ignore a link catalogue it doesn't know how to copy.
+    let source = format!("file:{}", corrupt.display());
+    assert!(dispatch(
+        &mut loaded,
+        "import_clips",
+        &json!({"source":source,"clip_ids":[p]})
+    )
+    .unwrap_err()
+    .contains("requiring schema_version 5"));
+    assert_eq!(sound(&mut loaded, &g), initial);
+}
