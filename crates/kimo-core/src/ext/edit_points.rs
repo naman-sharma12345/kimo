@@ -101,7 +101,7 @@ pub fn commands() -> Vec<Command> { vec![
 
             let mut place = json!({"track_id": tid, "source_type": "media", "asset_id": aid, "start": ti, "duration": to - ti, "in_point": si, "speed": speed, "mode": mode});
             if !ripple_tracks.is_empty() { place["ripple_tracks"] = json!(ripple_tracks); }
-            let r = crate::commands::dispatch(ss, "add_clip", &place)?;
+            let r = crate::commands::dispatch_nested(ss, "add_clip", &place)?;
             Ok(json!({"clip_id": r["clip_id"], "source_in": si, "source_out": so, "timeline_in": ti, "timeline_out": to, "speed": speed, "point_count": n_given}))
         } },
 ] }

@@ -369,7 +369,7 @@ pub fn commands() -> Vec<Command> {
             let mut order = merged.clone();
             order.sort_by(|x, y| y.0.partial_cmp(&x.0).unwrap());
             for (st, en) in &order {
-                crate::commands::dispatch(ss, "lift_range", &json!({"track_id": track_id, "start": st, "end": en, "extract": true}))?;
+                crate::commands::dispatch_nested(ss, "lift_range", &json!({"track_id": track_id, "start": st, "end": en, "extract": true}))?;
             }
 
             // Captions live on their own track, which the lift_range calls above never touched -- `merged` is the

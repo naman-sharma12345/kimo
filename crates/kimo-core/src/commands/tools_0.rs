@@ -81,10 +81,14 @@ pub(super) fn tools(eff_kinds: &[&str]) -> Vec<Command> {
         schema: obj(vec![("width", n("frame width in pixels (default 1920)")), ("height", n("frame height in pixels (default 1080)")), ("fps", n("frames per second (default 30)")),
             ("render_quality", json!({"type":"string","enum":["current","legacy"],"description":"current (default) or legacy (the look before 26.11)"}))], &[]),
         run: |ss, a| {
+            if let Some(t) = ss.project.tracks.iter().find(|t| t.locked) {
+                return Err(format!("track '{}' is locked: tool 'new_project' would modify it; unlock with set_track locked=false", t.id));
+            }
             ss.project = Project::fresh();
-            ss.cache = render::Cache::new(); ss.created_with = None;
             let mut set = serde_json::Map::new(); for k in ["width", "height", "fps", "render_quality"] { if let Some(v) = a.get(k) { set.insert(k.into(), v.clone()); } }
             if !set.is_empty() { crate::commands::dispatch_nested(ss, "project_set", &Value::Object(set))?; }
+            crate::guard::check_project(&ss.project, crate::guard::limits()).map_err(|e| format!("rejected by sandbox (project rolled back): {e}"))?;
+            ss.cache = render::Cache::new(); ss.created_with = None; ss.source_marks.clear();
             let p = &ss.project; Ok(json!({"width":p.width,"height":p.height,"fps":p.fps,"render_quality":p.render_quality.name(),"tracks":0,"assets":0})) } },
     Command { name: "add_clip", description: "Add a clip to a track. source_type: media (needs asset_id), solid (color [r,g,b] 0..1), gradient (color, color2; linear at angle, or radial).", mutates: true,
         schema: obj(vec![("track_id", s("target track")), ("source_type", json!({"type":"string","enum":["media","solid","gradient"]})), ("asset_id", s("for media")),

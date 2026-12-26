@@ -148,7 +148,7 @@ fn add_clip_from_subclip(ss: &mut Session, a: &Value) -> Result<Value, String> {
     // Delegates to add_clip so a subclip-placed clip is produced by the exact same code path (and stays
     // byte-identical in output) as a hand-placed one with the same asset_id/in_point/duration -- a subclip is a
     // saved bookmark of those three numbers, not a new kind of timeline clip.
-    let r = crate::commands::dispatch(ss, "add_clip", &json!({"track_id": track_id, "source_type": "media", "asset_id": sc.asset_id, "start": start, "duration": duration, "in_point": sc.in_point}))?;
+    let r = crate::commands::dispatch_nested(ss, "add_clip", &json!({"track_id": track_id, "source_type": "media", "asset_id": sc.asset_id, "start": start, "duration": duration, "in_point": sc.in_point}))?;
     Ok(json!({"clip_id": r["clip_id"], "subclip_id": subclip_id, "asset_id": sc.asset_id, "in_point": sc.in_point, "duration": duration}))
 }
 

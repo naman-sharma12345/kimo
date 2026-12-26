@@ -167,13 +167,21 @@ pub fn batch(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let (errs, warns) = validate(ss, &ops); if !errs.is_empty() { return Err(validation_error(&errs)); }
     let before = ss.project.clone();
     let floor = match a.get("min_clip_frames") { None | Some(Value::Null) => 2u32, Some(v) => match v.as_u64() { Some(n) if (0..=4).contains(&n) => n as u32, _ => return Err("min_clip_frames must be a whole number from 0 to 4 (0 disables the check)".into()) } };
+    let may_restore = atomic || dry;
+    let reset = ops.iter().any(|op| op.tool == "new_project");
+    let marks = (may_restore && (reset || ops.iter().any(|op| matches!(op.tool.as_str(), "mark_source" | "clear_source_marks")))).then(|| ss.source_marks.clone());
+    let origin = (may_restore && reset).then(|| ss.created_with.clone());
+    let restore_context = |s: &mut Session| {
+        if let Some(previous) = marks { s.source_marks = previous; }
+        if let Some(previous) = origin { s.created_with = previous; }
+    };
     let mut run = run_ops(ss, &ops, &warns, atomic, stop);
     if run.failed.is_empty() && floor > 0 { let short = short_clips(&before, &ss.project, floor);
         if !short.is_empty() { let list = short.iter().map(|(id, f)| format!("{id} ({:.2} frames)", f)).collect::<Vec<_>>().join(", "); let m = format!("clip_too_short: {list} would end up under {floor} frame(s); a trim or drift correction collapsed a clip (fix the ops or pass min_clip_frames lower; 0 disables)");
             if atomic || dry { let i = ops.len().saturating_sub(1); run.failed.push(json!({"index": i, "id": ops[i].id, "tool": ops[i].tool, "error": {"code": "clip_too_short", "message": m, "param": "min_clip_frames"}, "clips": short.iter().map(|x| x.0.clone()).collect::<Vec<_>>()})); }
             else { run.warnings.push(json!({"index": ops.len().saturating_sub(1), "code": "clip_too_short", "warnings": [m]})); } } }
     if !run.failed.is_empty() && (atomic || dry) {
-        ss.project = before; let f = run.failed[0].clone(); let i = f["index"].as_u64().unwrap_or(0);
+        ss.project = before; restore_context(ss); let f = run.failed[0].clone(); let i = f["index"].as_u64().unwrap_or(0);
         return Err(err_text("batch_failed", &format!("ops[{i}] ({}) failed: {} (rolled back, nothing applied)", f["tool"].as_str().unwrap_or(""), f["error"]["message"].as_str().unwrap_or("")), json!({"failed_op": f, "applied": 0, "rolled_back": true})));
     }
     let n = run.results.len(); let created = created(&run.results);
@@ -182,7 +190,7 @@ pub fn batch(ss: &mut Session, a: &Value) -> Result<Value, String> {
     out["results"] = Value::Array(run.results.iter().map(|x| if quiet.contains(&(x["index"].as_u64().unwrap_or(u64::MAX) as usize)) { json!({"index": x["index"], "id": x["id"], "tool": x["tool"], "quiet": true}) } else if mode == "ids" { let mut m = BTreeMap::new(); id_fields(&x["result"], &mut m); json!({"index": x["index"], "id": x["id"], "tool": x["tool"], "ok": true, "created": m.into_values().flatten().collect::<Vec<_>>()}) } else if full { x.clone() } else { json!({"index": x["index"], "id": x["id"], "tool": x["tool"], "result_brief": brief(&x["result"])}) }).collect());
     if !run.failed.is_empty() { out["failed_op"] = run.failed[0].clone(); out["failed_ops"] = json!(run.failed); out["rolled_back"] = json!(false); }
     if serde_json::to_string(&out).map(|s| s.len()).unwrap_or(0) > MAX_OUT_BYTES { out["results"] = Value::Array(run.results.iter().map(|x| json!({"index": x["index"], "id": x["id"], "tool": x["tool"]})).collect()); out["note"] = json!("output over the size cap: per-op results reduced to index/id/tool; created ids are complete"); }
-    if dry { ss.project = before; out["no_history"] = json!(true); out["note"] = json!("dry run: nothing was applied; ids are those a real run on the same project creates"); if was_expanded { out["expanded_ops"] = a["ops"].clone(); } return Ok(shape(out, mode, &run.ids)); }
+    if dry { ss.project = before; restore_context(ss); out["no_history"] = json!(true); out["note"] = json!("dry run: nothing was applied; ids are those a real run on the same project creates"); if was_expanded { out["expanded_ops"] = a["ops"].clone(); } return Ok(shape(out, mode, &run.ids)); }
     if !run.any_mutation || n == 0 { out["no_history"] = json!(true); } else { out["history_label"] = json!(format!("batch: {} x{}", label.unwrap_or_else(|| run.tools.first().cloned().unwrap_or_default()), n)); }
     Ok(shape(out, mode, &run.ids))
 }

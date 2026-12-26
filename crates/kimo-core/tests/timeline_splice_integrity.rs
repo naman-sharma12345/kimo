@@ -339,3 +339,100 @@ fn sync_roll_moves_real_pcm_and_picture_to_the_same_frame_and_checks_source_hand
         std::fs::remove_file(p).unwrap();
     }
 }
+
+/// Snapshot all user-editable state, not caches, call counters, or return media.
+fn edit_session_state(s: &Session) -> Value {
+    json!({"project":s.project,"undo":s.undo,"redo":s.redo,
+        "undo_labels":s.undo_labels,"redo_labels":s.redo_labels,
+        "checkpoints":s.checkpoints,"origin":s.created_with,"source_marks":s.source_marks})
+}
+
+#[test]
+fn rejected_project_replacement_leaves_provenance_history_and_marks_intact() {
+    let (mut s, tr, _, _) = scene();
+    s.created_with = Some(json!({"fixture":"original"}));
+    s.source_marks
+        .insert("asset1".into(), (Some(0.5), Some(1.)));
+    run(&mut s, "checkpoint", json!({"name":"keep"}));
+    run(&mut s, "add_marker", json!({"time":0.25}));
+    run(&mut s, "undo", json!({}));
+    let before = edit_session_state(&s);
+    assert!(dispatch(&mut s, "new_project", &json!({"height":0})).is_err());
+    assert_eq!(edit_session_state(&s), before);
+
+    // An out-of-limits project with an otherwise valid, matching history. A
+    // crash restore returns no_history, so testing only normal load misses it.
+    let path = std::env::temp_dir().join(format!(
+        "kimo-edit-invalid-load-{}.json",
+        std::process::id()
+    ));
+    let sidecar = path.with_extension("json.history");
+    let mut invalid = s.project.clone();
+    invalid.fps = 0.;
+    let bytes = serde_json::to_vec(&invalid).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    std::fs::write(
+        &sidecar,
+        serde_json::to_vec(&json!({
+            "project_sha":format!("{:016x}",kimo_core::commands::fnv64(&bytes)),
+            "undo":[], "undo_labels":[],"checkpoints":[]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    for restore in [false, true] {
+        assert!(dispatch(
+            &mut s,
+            "load_project",
+            &json!({"path":path,"with_history":true,"restore":restore})
+        )
+        .is_err());
+        assert_eq!(edit_session_state(&s), before);
+    }
+    std::fs::remove_file(&path).unwrap();
+    std::fs::remove_file(&sidecar).unwrap();
+    run(&mut s, "set_track", json!({"track_id":tr,"locked":true}));
+    let locked = edit_session_state(&s);
+    assert!(dispatch(&mut s, "new_project", &json!({})).is_err());
+    assert_eq!(edit_session_state(&s), locked);
+}
+
+#[test]
+fn atomic_subcommands_do_not_publish_nested_history_or_discard_redo_during_rehearsal() {
+    let (mut s, tr, _, _) = scene();
+    s.created_with = Some(json!({"fixture":"held"}));
+    s.source_marks.insert("asset1".into(), (Some(0.), Some(1.)));
+    run(&mut s, "add_marker", json!({"time":0.25}));
+    run(&mut s, "undo", json!({}));
+    let before = edit_session_state(&s);
+    let path_shape = json!({"tool":"add_path_shape","args":{
+        "track_id":tr,"start":0.0,"duration":1.0,"d":"M0 0 L8 2 L1 7 Z"}});
+    let rehearsal = run(
+        &mut s,
+        "batch",
+        json!({"dry_run":true,"ops":[
+            path_shape,{"tool":"clear_source_marks","args":{}},{"tool":"new_project","args":{}}
+        ]}),
+    );
+    assert_eq!(rehearsal["applied"], 3);
+    assert_eq!(edit_session_state(&s), before);
+    assert!(dispatch(
+        &mut s,
+        "batch",
+        &json!({"ops":[path_shape,
+            {"tool":"new_project","args":{}},
+            {"tool":"duplicate_clip","args":{"clip_id":"absent","start":1}}
+        ]})
+    )
+    .is_err());
+    assert_eq!(edit_session_state(&s), before);
+    let count = s.undo.len();
+    run(&mut s, "add_path_shape", path_shape["args"].clone());
+    assert_eq!(
+        s.undo.len(),
+        count + 1,
+        "shape creation is one undo, not two"
+    );
+    run(&mut s, "undo", json!({}));
+    assert_eq!(serde_json::to_value(&s.project).unwrap(), before["project"]);
+}

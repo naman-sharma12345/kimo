@@ -146,6 +146,9 @@ pub(super) fn tools(eff_kinds: &[&str]) -> Vec<Command> {
             crate::migrations::migrate(&mut raw, file_schema_version);
             let proj: Project = serde_json::from_value(raw).map_err(|e| e.to_string())?;
             crate::buildinfo::validate_project_schema(&proj, file_schema_version)?;
+            // History restore can return no_history (and skip the outer post-check).
+            // Validate before publishing provenance, history, source marks or proxy jobs.
+            crate::guard::check_project(&proj, crate::guard::limits()).map_err(|e| format!("rejected by sandbox (project rolled back): {e}"))?;
             for (id, asset) in &proj.assets { if std::path::Path::new(&asset.path).is_file() || crate::deps::seq_frame(&asset.path, 0).is_some() { render::check_importable(&asset.path).map_err(|e| format!("asset {id}: {e}"))?; } }
             let mut ignored: Option<String> = None; let hist = if a.get("with_history").and_then(|v| v.as_bool()).unwrap_or(false) { match std::fs::read(format!("{pth}.history")) { Err(e) => { ignored = Some(format!("missing ({e})")); None } Ok(ht) => { let h: Value = serde_json::from_slice(&ht).map_err(|e| e.to_string())?;
                 let want = h.get("project_sha").and_then(|v| v.as_str()).unwrap_or(""); let have = format!("{:016x}", fnv64(t.as_bytes()));
@@ -154,10 +157,11 @@ pub(super) fn tools(eff_kinds: &[&str]) -> Vec<Command> {
                 if u.len() != ul.len() { return Err("history file is inconsistent (undo and labels differ in length)".into()); }
                 for snapshot in u.iter().chain(cp.iter().map(|c| &c.1)) {
                     crate::buildinfo::validate_project_schema(snapshot, file_schema_version).map_err(|e| format!("history snapshot: {e}"))?;
+                    crate::guard::check_project(snapshot, crate::guard::limits()).map_err(|e| format!("history snapshot: {e}"))?;
                 }
                 Some((u, ul, cp)) } } } } else { None };
             ss.created_with = Some(kimo_header.and_then(|k| k.get("created_with").cloned()).unwrap_or_else(|| json!({"version": "unknown", "note": "saved before build identity existed"})));
-            let restored = hist.is_some(); ss.project = proj; ss.project.base_dir = crate::deps::dir_of(&pth); crate::deps::set_base_dir(ss.project.base_dir.clone()); crate::auto_proxy::on_project_loaded(&ss.project); if let Some((u, ul, cp)) = hist { ss.undo = u; ss.undo_labels = ul; ss.checkpoints = cp; ss.redo.clear(); ss.redo_labels.clear(); }
+            let restored = hist.is_some(); ss.source_marks.clear(); ss.project = proj; ss.project.base_dir = crate::deps::dir_of(&pth); crate::deps::set_base_dir(ss.project.base_dir.clone()); crate::auto_proxy::on_project_loaded(&ss.project); if let Some((u, ul, cp)) = hist { ss.undo = u; ss.undo_labels = ul; ss.checkpoints = cp; ss.redo.clear(); ss.redo_labels.clear(); }
             { let others: Vec<&Project> = ss.undo.iter().chain(ss.redo.iter()).chain(ss.checkpoints.iter().map(|c| &c.1)).collect(); ss.project.continue_ids_after_load(&others); } let mut out = json!({"tracks":ss.project.tracks.len(),"next_id":ss.project.next_id,"undo_steps":ss.undo.len(),"checkpoints":ss.checkpoints.len(),"history_ignored":ignored});
             if restored && a.get("restore").and_then(|v| v.as_bool()).unwrap_or(false) { out["no_history"] = json!(true); } // crash restore: the saved history is the whole history (no load step on top)
             if a.get("report").and_then(|v| v.as_bool()).unwrap_or(false) { let items = crate::deps::list_dependencies(&ss.project, false); let bad: Vec<&crate::deps::DepItem> = items.iter().filter(|i| i.status != "ok").collect(); out["dependencies"] = json!({"total": items.len(), "missing": items.iter().filter(|i| i.status == "missing").count(), "changed": items.iter().filter(|i| i.status == "changed").count(), "not_ok": bad}); }

@@ -217,14 +217,14 @@ pub fn commands() -> Vec<Command> { vec![
                     let m = a.get("depth_clip_id").and_then(|v| v.as_str()).ok_or("preset=vertigo needs depth_clip_id (the depth map clip)")?.to_string();
                     let dur = ss.project.find_clip(&cid).unwrap().duration;
                     let start = num(&a, "start_time", 0.0, 0.0, dur)?; let end = num(&a, "end_time", dur, start, dur)?;
-                    crate::commands::dispatch(ss, "add_vertigo_zoom", &json!({"clip_id": cid, "depth_clip_id": m, "intensity": intensity, "start_time": start, "end_time": end}))?; applied.push("vertigo_zoom (depth_parallax)"); }
+                    crate::commands::dispatch_nested(ss, "add_vertigo_zoom", &json!({"clip_id": cid, "depth_clip_id": m, "intensity": intensity, "start_time": start, "end_time": end}))?; applied.push("vertigo_zoom (depth_parallax)"); }
                 "echo" => {
                     // Space trails in whole project frames. Normalized weights keep
                     // full-frame footage visible behind the leading exposure.
                     let count = if intensity == 0. { 0. } else { (2. + intensity * 6.).round() };
                     let spacing = (ss.project.fps * 0.045).round().max(1.) / ss.project.fps.max(1.);
                     let decay = 0.78 * intensity.sqrt();
-                    crate::commands::dispatch(ss, "set_echo", &json!({"clip_id": cid, "count": count, "spacing": spacing, "decay": decay, "mode": "trail"}))?; applied.push("set_echo"); }
+                    crate::commands::dispatch_nested(ss, "set_echo", &json!({"clip_id": cid, "count": count, "spacing": spacing, "decay": decay, "mode": "trail"}))?; applied.push("set_echo"); }
                 look => {
                     // V8.5 look library: one vfx_graph per look (see vfx_look_library.rs), full-strength mix ramped
                     // in/out over start_time..end_time exactly like add_vfx_graph's own window -- intensity scales
@@ -257,7 +257,7 @@ pub fn commands() -> Vec<Command> { vec![
                         let floor = min_fade.min(((end - start) / 2.0).max(0.05));
                         vfx_args["fade"] = json!(default_fade.max(floor));
                     }
-                    crate::commands::dispatch(ss, "add_vfx_graph", &vfx_args)?;
+                    crate::commands::dispatch_nested(ss, "add_vfx_graph", &vfx_args)?;
                     match look {
                         "dreamy" => applied.extend(["glow","halation","chromatic_aberration","vignette"]),
                         "glitch" => applied.extend(["pixel_sort","glitch_blocks","chromatic_aberration","vhs"]),
