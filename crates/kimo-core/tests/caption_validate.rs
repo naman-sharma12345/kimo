@@ -39,7 +39,12 @@ fn c(ss: &mut Session, n: &str, v: Value) -> Value { dispatch(ss, n, &v).unwrap_
     let _ = std::fs::remove_file(p);
 }
 
-fn hwm_kb() -> u64 { std::fs::read_to_string("/proc/self/status").ok().and_then(|s| s.lines().find(|l| l.starts_with("VmHWM")).and_then(|l| l.split_whitespace().nth(1)?.parse().ok())).unwrap_or(0) }
+#[cfg(any(target_os="linux",target_os="windows"))]
+#[path="support/peak_rss.rs"] mod peak_rss;
+#[cfg(any(target_os="linux",target_os="windows"))]
+fn hwm_kb() -> Option<u64> { Some(peak_rss::peak_rss_kib().expect("process peak resident memory measurement")) }
+#[cfg(not(any(target_os="linux",target_os="windows")))]
+fn hwm_kb() -> Option<u64> { None }
 #[test] fn timing_numbers_and_large_validation_memory() {
     use std::time::Instant;
     let mut tm = 0.0; let mut csv = String::from("word,start,end,confidence\n"); for i in 0..250 { csv.push_str(&format!("word{},{:.3},{:.3},0.9\n", i % 40, tm, tm + 0.34)); tm += 0.36; } // ~90 s, 250 words
@@ -53,6 +58,10 @@ fn hwm_kb() -> u64 { std::fs::read_to_string("/proc/self/status").ok().and_then(
     // large file: 50k cues through the pure validator; peak RSS growth must stay small
     let before = hwm_kb(); let cues: Vec<CueIn> = (0..50_000).map(|i| cue(&format!("c{i}"), i as f64 * 3.0, i as f64 * 3.0 + 2.5, "A line of caption text\nwith two lines here")).collect();
     let t0 = Instant::now(); let f = validate(&cues, &profile("web").unwrap(), 25.0, None); let big = t0.elapsed(); let after = hwm_kb();
-    eprintln!("RV8_TIMING validate(50000 cues)={:?} findings={} peak_rss_growth_kb={}", big, f.len(), after.saturating_sub(before));
-    assert!(f.is_empty()); assert!(after.saturating_sub(before) < 100_000, "validation of 50k cues grew RSS by {} kB", after.saturating_sub(before)); let _ = std::fs::remove_file(p);
+    let growth=after.zip(before).map(|(a,b)|a.saturating_sub(b));
+    eprintln!("RV8_TIMING validate(50000 cues)={:?} findings={} peak_rss_growth_kib={growth:?}", big, f.len());
+    assert!(f.is_empty());
+    if let Some(growth)=growth {assert!(growth<100_000,"validation of 50k cues grew RSS by {growth} KiB");}
+    else {eprintln!("Peak RSS measurement unsupported on this OS; functional validator gate still checked.");}
+    let _ = std::fs::remove_file(p);
 }

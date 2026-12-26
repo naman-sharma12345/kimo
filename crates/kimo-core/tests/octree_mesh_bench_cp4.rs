@@ -5,6 +5,8 @@
 //! (no new pipeline, no shading changes).
 #![cfg(feature="surface-contour")]
 use std::time::Instant;
+#[cfg(any(target_os="linux",target_os="windows"))]
+#[path="support/peak_rss.rs"] mod peak_rss;
 use kimo_core::threed::{sdf_graph::{Field,Graph},octree::{self,OctreeConfig},contour_wrapped,scene,vertex_stream::Stream,texture_material::Surface,lighting_stage::Light};
 use kimo_core::camera_projection::Camera;
 
@@ -191,13 +193,16 @@ fn folds(s:&Stream)->(usize,usize){
  assert_eq!(na120,427,"near-tangent adaptive folds120 changed - re-pin only with a note");
 }
 #[test]fn cp4_peak_memory_box_depth8(){
- let rss=||->u64{let s=std::fs::read_to_string("/proc/self/status").unwrap();let h=s.lines().find(|l|l.starts_with("VmHWM")).unwrap().split_whitespace().nth(1).unwrap().parse::<u64>().unwrap();h};
  let bc=OctreeConfig{bounds:[[-1.6;3],[1.6;3]],..cfg(2,8)};
  let m=octree::extract_mesh(&boxg(),&bc).unwrap();
  assert_eq!((m.boundary_edges,m.nonmanifold_edges,m.euler_characteristic),(0,0,2),"box d8 closed manifold");
- let peak=rss();
- println!("CP4-MEM box depth8 VmHWM={}kB tris={} verts={} (no OOM; process peak incl. harness)",peak,m.stream.indices.len(),m.stream.vertices.len());
- assert!(peak<1_800_000,"peak RSS {}kB must stay well under the 2GB box",peak);
+ #[cfg(any(target_os="linux",target_os="windows"))] {
+  let peak=peak_rss::peak_rss_kib().expect("process peak resident memory measurement");
+  println!("CP4-MEM box depth8 process_peak_working_set={} KiB tris={} verts={} (no OOM; process peak incl. harness)",peak,m.stream.indices.len(),m.stream.vertices.len());
+  assert!(peak<1_800_000,"peak resident memory {} KiB must stay well under the 2GB box",peak);
+ }
+ #[cfg(not(any(target_os="linux",target_os="windows")))]
+ println!("CP4-MEM peak measurement unsupported on this OS; box topology still verified");
 }
 
 #[cfg(all(feature="gpu3d",feature="mesh-import",feature="material-textures",feature="flat-sah"))]
