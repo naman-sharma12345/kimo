@@ -328,7 +328,7 @@ Ids (`track1`, `asset2`) are what the previous call returned, so read them from 
 
 ## ✦ Connect your AI
 
-609 registered tools are callable by name. The default grouped list keeps discovery compact; search for an action or expand a group.
+617 registered tools are callable by name. The default grouped list keeps discovery compact; search for an action or expand a group.
 
 kimo is a standard MCP stdio server. Your client launches `kimo-mcp` itself; you only give it the path.
 
@@ -457,7 +457,7 @@ Set it like this: `claude mcp add --transport stdio --env KIMO_TOOLS=core kimo -
 
 ## ✦ What it can do
 
-**452 tools in 14 groups.** 438 are live in the default build; 16 more are feature-gated (OCIO, mesh import) and answer with a clear refusal until built in.
+Tools are organized into discovery groups. Optional feature-gated operations report their requirements explicitly; callable registry entries are not a claim of feature-film parity.
 
 | Area | Groups | Examples |
 |---|---|---|
