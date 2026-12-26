@@ -102,4 +102,3 @@ after review, actual picture and PCM equality, stable canonical sequence
 references, undo/redo, transfer and schema downgrade refusal. Deliberately
 wrong alternatives are rejected without modifying original media or any
 selected paths.
-
