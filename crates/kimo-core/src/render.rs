@@ -787,10 +787,6 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
 pub fn flat_clips(tracks: &[Track], off: f64) -> Vec<Clip> { let mut v = vec![]; for tr in tracks { for c in &tr.clips { let mut cc = Clip::clone(c); cc.start += off; if let Source::Precomp { tracks: inner } = &c.source { let sub = flat_clips(inner, cc.start); cc.source = Source::Adjustment; v.push(cc); v.extend(sub); } else { v.push(cc); } } } v }
 
 fn source_frame(p: &Project, c: &Clip, lt_in: f64, cache: &Cache) -> Frame { source_frame_h(p, c, lt_in, cache).0 }
-/// A clip's own layer frame at clip-local time `lt`, before its effects and transform (ec_bridge: time effects reading other frames).
-pub(crate) fn source_frame_pub(p: &Project, c: &Clip, lt: f64, cache: &Cache) -> Frame { source_frame(p, c, lt, cache) }
-/// Run a list of a clip's effects on a frame (ec_bridge: the effects before a time effect, on a neighbouring frame).
-pub(crate) fn apply_effects_pub(effs: &[crate::model::Effect], f: &mut Frame, lt: f64, seed: u64) -> Result<(), String> { apply_effects_local(effs, f, lt, seed) }
 /// also returns the pixel region (x0,y0,x1,y1 exclusive) outside which the frame is exactly zero, when the source knows it (bounded plain rect)
 fn source_frame_h(p: &Project, c: &Clip, lt_in: f64, cache: &Cache) -> (Frame, Option<(usize, usize, usize, usize)>) {
     let lt = c.display_time_at_fps(lt_in,p.fps); let mut hint: Option<(usize, usize, usize, usize)> = None;
@@ -2266,12 +2262,31 @@ fn layer_place(p: &Project, c: &Clip, lt: f64, w: usize, h: usize) -> crate::lay
     pl
 }
 fn apply_effects_masked(p: &Project, c: &Clip, f: &mut Frame, lt: f64, seed: u64, t: f64, cache: &Cache) -> Result<(), String> {
-    let _host = crate::ec_bridge::enter(p, c, t, cache); // bridged EffectCraft effects may read other clips and this clip at other times
+    crate::ec_bridge::with_host(p, c, t, cache, || {
+        apply_effect_stack(p, c, &c.effects, f, lt, seed, t, cache)?;
+        if let Some(g)=&c.grade_graph{g.apply(f,lt,seed,p.fps)?;}
+        p.grade_scopes.apply_clip(p,&c.id,f,lt,seed)?;
+        Ok(())
+    })
+}
+/// Sample the same prefix of the real layer effect stack at another layer time. Per-effect
+/// masks and driven inputs are respected; clip-level masks and grading follow the stack at
+/// composition time, as in the main renderer. Do not grade or render later effects twice.
+pub(crate) fn render_effect_prefix(p: &Project, c: &Clip, lt: f64, count: usize, cache: &Cache) -> Result<Frame, String> {
+    let t = c.start + lt;
+    let seed = (t * p.fps).round() as u64;
+    crate::ec_bridge::with_host(p, c, t, cache, || {
+        let mut f = source_frame(p, c, lt, cache);
+        apply_effect_stack(p, c, &c.effects[..count.min(c.effects.len())], &mut f, lt, seed, t, cache)?;
+        Ok(f)
+    })
+}
+fn apply_effect_stack(p: &Project, c: &Clip, effs: &[crate::model::Effect], f: &mut Frame, lt: f64, seed: u64, t: f64, cache: &Cache) -> Result<(), String> {
     let special = |e: &crate::model::Effect| e.strings.contains_key("mask_layer") || keyer_aux_fx(e) || crate::layerfx::driven(e) || e.kind == "set_channels";
-    if !c.effects.iter().any(special) { apply_effects_local(&c.effects, f, lt, seed)?;if let Some(g)=&c.grade_graph{g.apply(f,lt,seed,p.fps)?;}p.grade_scopes.apply_clip(p,&c.id,f,lt,seed)?;return Ok(()); }
+    if !effs.iter().any(special) { return apply_effects_local(effs, f, lt, seed); }
     let mut i = 0;
-    while i < c.effects.len() {
-        let e = &c.effects[i];
+    while i < effs.len() {
+        let e = &effs[i];
         if special(e) {
             let before = Frame { w: f.w, h: f.h, d: f.d.clone() };
             let refs = |id: &str| render_clip_alone(p, id, t, cache); let ctx = crate::masks::Ctx { refs: &refs, fps: p.fps };
@@ -2300,9 +2315,8 @@ fn apply_effects_masked(p: &Project, c: &Clip, f: &mut Frame, lt: f64, seed: u64
                 } }
             }
             i += 1;
-        } else { let j = (i..c.effects.len()).find(|&j| special(&c.effects[j])).unwrap_or(c.effects.len()); apply_effects_local(&c.effects[i..j], f, lt, seed)?; i = j; }
+        } else { let j = (i..effs.len()).find(|&j| special(&effs[j])).unwrap_or(effs.len()); apply_effects_local(&effs[i..j], f, lt, seed)?; i = j; }
     }
-    if let Some(g)=&c.grade_graph{g.apply(f,lt,seed,p.fps)?;}p.grade_scopes.apply_clip(p,&c.id,f,lt,seed)?;
     Ok(())
 }
 

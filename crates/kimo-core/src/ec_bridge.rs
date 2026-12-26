@@ -79,20 +79,32 @@ pub fn catalog(existing: &BTreeSet<String>) -> Vec<Entry> { table(existing).0.cl
 
 /// What the renderer is drawing while a clip's effects run: lets bridged effects read other clips and this clip at other times.
 #[derive(Clone, Copy)]
-struct HostCtx { p: *const crate::model::Project, c: *const crate::model::Clip, t: f64, cache: *const crate::render::Cache, thread: std::thread::ThreadId }
+struct HostCtx { p: *const crate::model::Project, c: *const crate::model::Clip, t: f64, cache: *const crate::render::Cache, thread: std::thread::ThreadId, depth: usize }
 // thread-local-ok: HostGuard restores the previous render context when a nested effect finishes or unwinds.
 thread_local! { static HOST: std::cell::Cell<Option<HostCtx>> = const { std::cell::Cell::new(None) }; }
-/// Restores the previous host context when dropped.
-pub struct HostGuard(Option<HostCtx>);
-impl Drop for HostGuard { fn drop(&mut self) { let prev = self.0; HOST.with(|h| h.set(prev)); } }
-/// Make `c` (on `p` at comp time `t`) the clip whose effects run until the guard drops.
-pub fn enter(p: &crate::model::Project, c: &crate::model::Clip, t: f64, cache: &crate::render::Cache) -> HostGuard {
-    let ctx = HostCtx { p, c, t, cache, thread: std::thread::current().id() }; HostGuard(HOST.with(|h| h.replace(Some(ctx))))
+/// Restores the previous host context during normal return and unwinding.
+/// The guard must never leave `with_host`; even a safe mem::forget on an exported guard would
+/// allow later effects to dereference the dead Project/Clip/Cache in the TLS slot.
+struct HostGuard(Option<HostCtx>);
+impl Drop for HostGuard { fn drop(&mut self) { HOST.with(|h| h.set(self.0)); } }
+/// Execute a renderer call with this borrowed clip as its effect host. The private guard cannot
+/// be moved, leaked or dropped out of sequence by a caller. All reads stay on this thread.
+pub(crate) fn with_host<R>(p: &crate::model::Project, c: &crate::model::Clip, t: f64, cache: &crate::render::Cache, run: impl FnOnce() -> R) -> R {
+    let prev = HOST.with(|h| h.get());
+    let ctx = HostCtx { p, c, t, cache, thread: std::thread::current().id(), depth: prev.map_or(0, |h| h.depth.saturating_add(1)) };
+    let _guard = HostGuard(HOST.with(|h| h.replace(Some(ctx))));
+    run()
+}
+
+/// Numeric parameter map belonging to a concrete effect instance, not just its name. A
+/// generic VFX node does not own a temporal clip-prefix and must not pretend to have one.
+fn effect_index(c: &crate::model::Clip, kind: &str, params: &Params) -> Option<usize> {
+    c.effects.iter().position(|e| e.kind == kind && std::ptr::eq(&e.params, params))
 }
 
 /// EffectCraft's host services on kimo's renderer. Only the rendering thread may use it (the renderer's caches are not
 /// shared across threads): calls from an effect's worker threads get None, as with no host.
-struct KHost { ctx: HostCtx, layers: Vec<String>, before: usize, scale: f64 }
+struct KHost { ctx: HostCtx, layers: Vec<String>, before: Option<usize>, scale: f64 }
 // SAFETY: every method checks it runs on the thread that created the context, inside the renderer's scope (HostGuard).
 unsafe impl Sync for KHost {}
 impl KHost {
@@ -113,9 +125,13 @@ impl kimo_ec::EffectHost for KHost {
     }
     fn audio(&self, _id: u64, _start: f64, _frames: usize, _rate: u32) -> Option<Vec<f32>> { None }
     fn self_at(&self, layer_time: f64, effects: usize) -> Option<kimo_ec::Buf> {
-        let (p, c, cache) = self.here()?; if !(0.0..c.duration).contains(&layer_time) { return None; }
-        let mut f = crate::render::source_frame_pub(p, c, layer_time, cache);
-        let n = effects.min(self.before); if n > 0 { crate::render::apply_effects_pub(&c.effects[..n], &mut f, layer_time, ((c.start + layer_time) * p.fps).round() as u64).ok()?; }
+        let (p, c, cache) = self.here()?;
+        // Nested temporal effects strictly decrease the prefix length, but sample branching can
+        // still explode; bound recursive host reads and honor the renderer cancellation token.
+        if self.ctx.depth >= 8 || !(0.0..c.duration).contains(&layer_time) { return None; }
+        crate::guard::check();
+        let n = effects.min(self.before?);
+        let f = crate::render::render_effect_prefix(p, c, layer_time, n, cache).ok()?;
         Some(self.buf(&f))
     }
 }
@@ -144,8 +160,8 @@ pub fn apply(kind: &str, params: &Params, strings: &std::collections::BTreeMap<S
     let mut host_layers: Vec<String> = vec![];
     for (name, id) in &b.layers { if let Some(cid) = strings.get(name).filter(|s| !s.is_empty()) { vals.insert(id.to_string(), Value::Layer(Some(host_layers.len() as u64))); host_layers.push(cid.clone()); } }
     let ctx_now = HOST.with(|h| h.get()).filter(|h| h.thread == std::thread::current().id());
-    let host = ctx_now.map(|ctx| { let c = unsafe { &*ctx.c }; let before = c.effects.iter().position(|e| e.kind == kind).unwrap_or(0); KHost { ctx, layers: host_layers.clone(), before, scale: s } });
-    let fps = ctx_now.map(|ctx| unsafe { (*ctx.p).fps }).unwrap_or(0.0); let effect_index = host.as_ref().map_or(0, |h| h.before);
+    let host = ctx_now.map(|ctx| { let c = unsafe { &*ctx.c }; let before = effect_index(c, kind, params); KHost { ctx, layers: host_layers.clone(), before, scale: s } });
+    let fps = ctx_now.map(|ctx| unsafe { (*ctx.p).fps }).unwrap_or(0.0); let effect_index = host.as_ref().and_then(|h| h.before).unwrap_or(0);
     let prm = kimo_ec::Params { values: vals };
     let img = to_img(f);
     let ctx = kimo_ec::EffectCtx { params: &prm, time: t, layer_size: layer, seed: (seed ^ (seed >> 32)) as u32, adjustment: false, env: kimo_ec::EffectEnv { host: host.as_ref().map(|h| h as &dyn kimo_ec::EffectHost), frame_rate: fps, effect_index, comp_time: ctx_now.map_or(t, |c| c.t), ..Default::default() } };
@@ -161,6 +177,27 @@ pub fn apply(kind: &str, params: &Params, strings: &std::collections::BTreeMap<S
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn scoped_host_restores_on_nested_panic() {
+        let cache = crate::render::Cache::new();
+        let mut session = crate::commands::Session::new();
+        let track = crate::commands::dispatch(&mut session, "add_track", &serde_json::json!({})).unwrap()["track_id"].clone();
+        let id = crate::commands::dispatch(&mut session, "add_clip", &serde_json::json!({"track_id":track,"source_type":"solid","start":0,"duration":2})).unwrap()["clip_id"].as_str().unwrap().to_owned();
+        let p = &session.project;
+        let c = p.find_clip(&id).unwrap();
+        assert!(HOST.with(|h| h.get().is_none()));
+        with_host(p, c, 1.0, &cache, || {
+            assert_eq!(HOST.with(|h| h.get().unwrap().t), 1.0);
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                with_host(p, c, 0.25, &cache, || {
+                    assert_eq!(HOST.with(|h| h.get().unwrap().t), 0.25);
+                    panic!("test unwind")
+                })
+            })).is_err());
+            assert_eq!(HOST.with(|h| h.get().unwrap().t), 1.0);
+        });
+        assert!(HOST.with(|h| h.get().is_none()));
+    }
     #[test]
     fn names_are_snake_case() { assert_eq!(kind_of("Card Dance"), "card_dance"); assert_eq!(kind_of("Color Balance (HLS)"), "color_balance_hls"); assert_eq!(kind_of("Black & White"), "black_and_white"); assert_eq!(snake("matchingTolerance"), "matching_tolerance"); assert_eq!(kind_of("Particle Emitter 2D"), "particle_emitter_2d"); assert_eq!(kind_of("3D Glasses"), "3d_glasses"); assert_eq!(kind_of("4-Color Gradient"), "four_color_gradient"); assert_eq!(kind_of("CC Ball Action"), "cc_ball_action"); }
 }
