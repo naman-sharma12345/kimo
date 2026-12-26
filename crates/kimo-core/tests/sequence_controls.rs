@@ -185,20 +185,41 @@ fn independent_template_variants_are_exact_and_reusable_through_copy_split_and_i
         json!({"sequence_id":seq,"edits":[{"tool":"set_keyframe","args":{"clip_id":title,"property":"opacity","time":0.5,"value":0.4}}]}),
         "static value",
     );
-    // Merely adding a legal property name to the source does not make that
-    // property a meaningful control: a solid never consumes gradient_angle.
-    op(
+    // Genuine radial gradients accept an authored angle at creation, but
+    // radial rendering does not consume it. A linear gradient's angle does.
+    // Keep this acceptance fixture in an unplaced source so it cannot change
+    // the independent title-reference pictures below.
+    let gradient = op(
+        &mut s,
+        "create_sequence_source",
+        json!({"name":"Gradient control profile"}),
+    );
+    let gradient_id = gradient["sequence_id"].as_str().unwrap().to_owned();
+    let gradient_track = gradient["track_ids"][0].as_str().unwrap().to_owned();
+    let radial = op(
         &mut s,
         "edit_sequence_source",
-        json!({"sequence_id":seq,"edits":[{"tool":"set_property","args":{"clip_id":bg,"property":"gradient_angle","value":0}}]}),
+        json!({"sequence_id":gradient_id,"edits":[{"tool":"add_clip","args":{"track_id":gradient_track,"source_type":"gradient","gradient":"radial","angle":30,"color":[0.1,0.2,0.3],"color2":[0.8,0.7,0.6],"start":0,"duration":1}}]}),
     );
+    let radial_id = radial["results"][0]["clip_id"].as_str().unwrap().to_owned();
     bad(
         &mut s,
         "define_sequence_control",
-        json!({"sequence_id":seq,"control_id":"inert","label":"Inert","target":{"kind":"property","clip_id":bg,"property":"gradient_angle","min":0,"max":360}}),
+        json!({"sequence_id":gradient_id,"control_id":"inert","label":"Inert radial angle","target":{"kind":"property","clip_id":radial_id,"property":"gradient_angle","min":0,"max":360}}),
         "does not render",
     );
-    let revision = s.project.editorial.sequences[&seq].revision;
+    let linear = op(
+        &mut s,
+        "edit_sequence_source",
+        json!({"sequence_id":gradient_id,"edits":[{"tool":"add_clip","args":{"track_id":gradient_track,"source_type":"gradient","gradient":"linear","angle":45,"color":[0.1,0.2,0.3],"color2":[0.8,0.7,0.6],"start":1,"duration":1}}]}),
+    );
+    let linear_id = linear["results"][0]["clip_id"].as_str().unwrap().to_owned();
+    let valid = op(
+        &mut s,
+        "define_sequence_control",
+        json!({"sequence_id":gradient_id,"control_id":"angle","label":"Linear angle","target":{"kind":"property","clip_id":linear_id,"property":"gradient_angle","min":0,"max":360}}),
+    );
+    assert_eq!(valid["default"], 45.0);
     let defaults = pix(&mut s, 0.5);
     let display = op(
         &mut s,
