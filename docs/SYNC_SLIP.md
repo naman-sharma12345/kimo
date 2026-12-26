@@ -36,3 +36,10 @@ Variable speed/remap, reverse/freeze, J/L audio handles and clips with incoming
 or possibly outgoing transitions are rejected rather than silently revealing
 media outside the requested handle. No UI or automatic clip linking is required.
 The original single-clip `slip_clip` keeps its existing behavior.
+
+**Metadata, not a decode test:** Handle validation uses the imported asset's
+recorded duration. Offline media can still be edited; the operation does not
+open files, check for changed originals, or certify picture and audio stream
+coverage individually. Relink/reprobe changed media and inspect actual source
+pictures (for example with the trim monitor) before a final conform. Export
+must still validate decoding.
