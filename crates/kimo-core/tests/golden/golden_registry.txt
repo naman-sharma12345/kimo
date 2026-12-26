@@ -69,10 +69,12 @@ analyze_color 34563f36b4186ca4
 analyze_exposure 9ca9ecd0326382b4
 analyze_exposure_sequence 635cbb61a9b00303
 animate_from_data 1b9dc88e9b6edc1b
+annotate_deep_visibility 1599a2eb0ccc9788
 apply_asc_cdl 86d1717d70b3605b
 apply_camera_solve 8c5467b72c933c98
 apply_motion_preset 7cfb92221fb1f5d8
 apply_responsive_time cf77602d5eaadee4
+apply_sequence_conform e6b3d1df6c3652b6
 apply_source_scene_razor 950ab33f398fa418
 apply_track_fit 74c6d9729218d521
 apply_verified_media_relink 32a30898e3e7eeeb
@@ -80,6 +82,7 @@ apply_vfx_preset d710ba04806b42c4
 attach_camera_lens 173a35ee6c2a8cda
 attach_flat_exr_aux e0a9df9fadf835ad
 attach_flat_exr_cryptomatte 13caa4df60eec275
+attach_flat_exr_motion 7ab8b89ff2d6a498
 attach_st_map 93df90c3bffeb6a1
 audio_effect_describe 07a0a16b3052585b
 audio_filter_response 4cae8e36278fcc87
@@ -133,6 +136,7 @@ clear_source_marks 6d6920f190cf86fe
 clone_sequence_source 90297e976443c433
 close_gaps 58442d9f3b71d85e
 collect_project 91bcadd45280c914
+collect_verified_original_media 81f880bce9e2e992
 compare_aces2_reference 59ec416ff6c4de21
 compare_linear_exposure afcdd34f6dab8f45
 compare_ranges c56b1ff8d178638e
@@ -310,6 +314,7 @@ inspect_surround_mix cbbb541ac8f6c8b5
 inspect_surround_stems 98260aa7cb307ac0
 inspect_svg bad038e5976995b6
 inspect_threed_backend c448f0e8502b0106
+inspect_verified_project_package f9276a3fe8125ab8
 inspect_vertex_stream 1131d4d20cf1ffed
 instantiate_gltf_scene 84530f639eee8159
 job_status ffd018be66e31a3e
@@ -377,6 +382,7 @@ music_structure 77b309b94b4fd03c
 mux_chapters d4c909f56caca1e1
 new_project 6f33ccb3ecb0ac22
 normalize_loudness d77d16d8f58e8b00
+open_verified_project_package 93b5ec9883299048
 organize_bins 1d9acfb9e939f902
 overwrite_edit b7f4e398f19fb5e0
 particle_simulate_raw 13a7503832a95aad
@@ -390,6 +396,7 @@ pin_original_media 37c6adac0cd16eca
 place_at_track e69bc7f50736dc25
 place_broll 45fd6f96e1a0ffaa
 place_sequence_instance a256e2b229db80f9
+plan_sequence_conform 4948db7396a05df9
 plan_source_scene_razor c80329746bab3321
 plan_verified_media_relink 6f3e348ae070657e
 preview_material f0654be5429689e8
@@ -465,6 +472,7 @@ render_particle_flow 95a456d9c677b106
 render_particle_flow_motion b6298607fed11ab0
 render_scene3d_cpu 50f3d3d5293b26fd
 render_scene3d_sequence d5ead1993608f34f
+render_scene3d_shadow_catcher 63f4b605c0fde135
 render_scene3d_wgpu 4ee85471cd6e77f7
 render_scope bb0897a817028034
 render_textured_bvh ff1f91fde6db4cfa
@@ -578,7 +586,7 @@ set_shape_size f706b2947f49454d
 set_speed 0e5aa672ac57bbd2
 set_speed_ramp 7a38d97338abef9f
 set_split_edit af640587669e23fa
-set_surround_mix 4c062468e3b4ae3a
+set_surround_mix 083e2516d64de54a
 set_text bf73cb4b26840f22
 set_text_keyframes dda757a560a914da
 set_text_layers 7d9ae8e42beeff8c
