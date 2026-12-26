@@ -6,10 +6,10 @@ use super::*;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Matte {
-    source_path: PathBuf,
-    part_index: Option<usize>,
-    opacity_channel: String,
+pub(super) struct Matte {
+    pub(super) source_path: PathBuf,
+    pub(super) part_index: Option<usize>,
+    pub(super) opacity_channel: String,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -131,10 +131,22 @@ struct Stats {
     fully_visible: usize,
     partially_visible: usize,
 }
+pub(super) type MatteRow<'a> = Option<(&'a RawRow, &'a [Sample], &'a Layout)>;
+pub(super) fn matte_pixel<'a>(matte: MatteRow<'a>, x: i64) -> &'a [Sample] {
+    matte.map_or(&[][..], |(row, samples, lay)| {
+        let mx = x - i64::from(lay.data[0]);
+        if mx < 0 || mx >= lay.w as i64 {
+            &[]
+        } else {
+            let (a, b) = row.from_to(mx as usize, 1);
+            &samples[a..b]
+        }
+    })
+}
 fn annotate(
     mut row: RawRow,
     samples: &[Sample],
-    matte: Option<(&RawRow, &[Sample], &Layout)>,
+    matte: MatteRow<'_>,
     layout: &Layout,
     added: &[Added],
     work: &mut usize,
@@ -155,15 +167,7 @@ fn annotate(
             continue;
         }
         let ax = i64::from(layout.data[0]) + x as i64;
-        let hold = matte.map_or(&[][..], |(row, samples, lay)| {
-            let mx = ax - i64::from(lay.data[0]);
-            if mx < 0 || mx >= lay.w as i64 {
-                &[]
-            } else {
-                let (a, b) = row.from_to(mx as usize, 1);
-                &samples[a..b]
-            }
-        });
+        let hold = matte_pixel(matte, ax);
         math::visibility_weights(&samples[pos..end], hold, work, &mut result)?;
         for (w, s) in result.iter().zip(&samples[pos..end]) {
             // New channel is FLOAT, not HALF or normalized display data.
@@ -205,55 +209,257 @@ fn path_ok(p: &Path) -> Res<()> {
         err("deep visibility requires .exr paths")
     }
 }
+/// One shared bounded optical input stream for native contribution annotation
+/// and named ID mattes. The latter selects only opacity/depth and the exact
+/// raw identity channel, but the common reader validates full payload layout.
+pub(super) struct StreamSpec<'a> {
+    pub source_path: &'a Path,
+    pub source_part_index: Option<usize>,
+    pub opacity_channel: &'a str,
+    pub holdout: Option<&'a Matte>,
+    pub path: &'a Path,
+    /// None preserves every primary channel. Some selects the optical set
+    /// plus exactly one non-optical identity channel.
+    pub identity: Option<&'a str>,
+}
+pub(super) struct OpticalStream {
+    pub primary: RawReader,
+    opt: Optical,
+    matte: Option<(RawReader, Optical)>,
+    pub layout: Layout,
+    available: u64,
+    retained: u64,
+    pub band: usize,
+    pub bytes: usize,
+}
+fn selected(source: Reader, opacity: &str, identity: Option<&str>) -> Res<RawReader> {
+    let (ch, _) = source
+        .raw_info
+        .as_ref()
+        .ok_or("missing deep optical channel list")?;
+    let _ = Optical::new(ch, opacity)?;
+    let mut names = vec![opacity.to_owned(), "Z".into()];
+    if ch.iter().any(|c| c.name == b"ZBack") {
+        names.push("ZBack".into());
+    }
+    if let Some(id) = identity {
+        if id == "ZBack" || names.iter().any(|n| n == id) {
+            return err("identity channel cannot be physical depth or opacity");
+        }
+        names.push(id.to_owned());
+    }
+    RawReader::new(source, Some(&names))
+}
+impl OpticalStream {
+    pub fn open(spec: StreamSpec<'_>) -> Res<Self> {
+        path_ok(spec.path)?;
+        let dst_id = spec.path.canonicalize().ok();
+        for input in Some(spec.source_path)
+            .into_iter()
+            .chain(spec.holdout.map(|v| v.source_path.as_path()))
+        {
+            path_ok(input)?;
+            if Some(input.canonicalize()?) == dst_id {
+                return err("cannot overwrite deep visibility source");
+            }
+        }
+        let limits = crate::resource_limits::current();
+        let fixed = (8u64 << 20)
+            + if spec.holdout.is_some() {
+                4u64 << 20
+            } else {
+                0
+            };
+        let memory = limits
+            .memory_bytes
+            .min(crate::guard::BUDGET.load(Ordering::Relaxed) as u64);
+        let available = memory
+            .checked_sub(fixed)
+            .filter(|n| *n > 0)
+            .ok_or("insufficient deep visibility memory")?;
+        crate::resource_limits::reserve(fixed as usize)?;
+        let cap = (available / 256).min(524_288) as usize;
+        let band = (available / 192).min(4_194_304) as usize;
+        let total = limits.max_samples.min(256_000_000) as usize;
+        let bytes = (available / 4).min(128 << 20) as usize;
+        let open = |p: &Path, part: Option<usize>| {
+            Reader::open_impl(
+                p,
+                part,
+                false,
+                None,
+                limits.max_pixels,
+                total,
+                cap,
+                band,
+                bytes,
+                true,
+            )
+        };
+        let source = open(spec.source_path, spec.source_part_index)?;
+        let primary = if spec.identity.is_some() {
+            selected(source, spec.opacity_channel, spec.identity)?
+        } else {
+            RawReader::new(source, None)?
+        };
+        let opt = Optical::new(&primary.output_channels, spec.opacity_channel)?;
+        let matte=spec.holdout.map(|m|->Res<(RawReader,Optical)>{
+            let src=selected(open(&m.source_path,m.part_index)?,&m.opacity_channel,None)?;
+            let opt=Optical::new(&src.output_channels,&m.opacity_channel)?;
+            if !primary.source.lay.compatible(&src.source.lay,true){return err("deep visibility holdout registered display/camera/aspect/view or time metadata differs");}
+            Ok((src,opt))
+        }).transpose()?;
+        let mut declared = primary.source.declared_samples();
+        let mut raw_bytes = primary.source.declared_bytes();
+        let mut chunks = primary.source.chunk_count();
+        let mut retained = primary.source.retained_chunks_bytes() as u64;
+        if let Some((m, _)) = &matte {
+            declared = declared
+                .checked_add(m.source.declared_samples())
+                .ok_or("aggregate deep visibility sample overflow")?;
+            raw_bytes = raw_bytes
+                .checked_add(m.source.declared_bytes())
+                .ok_or("aggregate deep visibility byte overflow")?;
+            chunks = chunks
+                .checked_add(m.source.chunk_count())
+                .ok_or("aggregate deep visibility chunk overflow")?;
+            retained = retained
+                .checked_add(m.source.retained_chunks_bytes() as u64)
+                .ok_or("aggregate deep visibility memory overflow")?;
+        }
+        if declared > total as u64
+            || raw_bytes > (16u64 << 30)
+            || chunks > 262_144
+            || retained > available
+        {
+            return err("aggregate deep visibility sample/byte/chunk/memory limit exceeded");
+        }
+        let layout = primary.source.lay.clone();
+        Ok(Self {
+            primary,
+            opt,
+            matte,
+            layout,
+            available,
+            retained,
+            band,
+            bytes,
+        })
+    }
+    pub fn holdout_samples(&self) -> usize {
+        self.matte.as_ref().map_or(0, |(m, _)| m.source.samples)
+    }
+    pub fn walk<W>(
+        &mut self,
+        writer: &mut W,
+        writer_retained: impl Fn(&W) -> u64,
+        extra_scratch: impl Fn(usize, usize) -> u64,
+        mut visit: impl FnMut(&mut W, RawRow, &[Sample], MatteRow<'_>, &Layout, &mut usize) -> Res<()>,
+    ) -> Res<(usize, usize)> {
+        let mut emitted = 0usize;
+        let mut work = 256_000_000usize;
+        let (mut y, mut my) = (0usize, 0usize);
+        let mh = self.matte.as_ref().map_or(0, |(m, _)| m.source.lay.h);
+        // Merge row streams by absolute registered Y. Do not allocate or
+        // iterate the empty union gap. All selected matte rows are validated.
+        while y < self.layout.h || my < mh {
+            crate::guard::check();
+            let py = (y < self.layout.h).then(|| i64::from(self.layout.data[1]) + y as i64);
+            let hy = (my < mh)
+                .then(|| i64::from(self.matte.as_ref().unwrap().0.source.lay.data[1]) + my as i64);
+            let current = py
+                .into_iter()
+                .chain(hy)
+                .min()
+                .ok_or("missing deep visibility row")?;
+            let main_here = py == Some(current);
+            let hold_here = hy == Some(current);
+            let plan = self.retained
+                + writer_retained(writer)
+                + if y < self.layout.h {
+                    self.primary.plan(y)
+                } else {
+                    0
+                }
+                + if my < mh {
+                    self.matte.as_ref().unwrap().0.plan(my)
+                } else {
+                    0
+                };
+            if plan > self.available {
+                return err(
+                    "aggregate deep visibility input and output strip memory exceeds budget",
+                );
+            }
+            let pr = main_here.then(|| self.primary.row(y)).transpose()?;
+            let hr = hold_here
+                .then(|| self.matte.as_mut().unwrap().0.row(my))
+                .transpose()?;
+            let pn = pr.as_ref().map_or(0, RawRow::n);
+            let hn = hr.as_ref().map_or(0, RawRow::n);
+            let scratch = (1u64 << 20)
+                + pn as u64 * 32
+                + hn as u64 * 32
+                + PER_PIXEL as u64 * 192
+                + extra_scratch(pn, if main_here { self.layout.w } else { 0 });
+            if plan.checked_add(scratch).is_none_or(|n| n > self.available) {
+                return err("deep visibility optical/sample scratch exceeds memory budget");
+            }
+            crate::resource_limits::reserve(usize::try_from(scratch)?)?;
+            let hs = hr
+                .as_ref()
+                .zip(self.matte.as_ref())
+                .map(|(row, (m, o))| o.decode(row, &m.output_channels))
+                .transpose()?;
+            if let Some(row) = pr {
+                let ps = self.opt.decode(&row, &self.primary.output_channels)?;
+                let h = hr
+                    .as_ref()
+                    .zip(hs.as_deref())
+                    .zip(self.matte.as_ref())
+                    .map(|((a, b), (m, _))| (a, b, &m.source.lay));
+                emitted = emitted
+                    .checked_add(row.n())
+                    .ok_or("deep visibility output sample overflow")?;
+                visit(writer, row, &ps, h, &self.layout, &mut work)?;
+                y += 1;
+            }
+            if hold_here {
+                my += 1;
+            }
+        }
+        if self.primary.source.samples as u64 != self.primary.source.declared_samples()
+            || self.primary.source.samples != emitted
+        {
+            return err("deep visibility did not consume every original primary sample");
+        }
+        self.primary.source.unchanged()?;
+        if let Some((m, _)) = &self.matte {
+            if m.source.samples as u64 != m.source.declared_samples() {
+                return err("deep visibility holdout sample counts disagree");
+            }
+            m.source.unchanged()?;
+        }
+        Ok((emitted, work))
+    }
+}
 pub fn run(a: &Value) -> Result<Value, String> {
     inner(a).map_err(|e| format!("deep visibility: {e}"))
 }
 fn inner(a: &Value) -> Res<Value> {
     let r: Request = serde_json::from_value(a.clone())?;
-    path_ok(&r.path)?;
-    let dst_id = r.path.canonicalize().ok();
-    for input in Some(&r.source_path)
-        .into_iter()
-        .chain(r.holdout.as_ref().map(|v| &v.source_path))
-    {
-        path_ok(input)?;
-        if Some(input.canonicalize()?) == dst_id {
-            return err("cannot overwrite deep visibility source");
-        }
-    }
-    let limits = crate::resource_limits::current();
-    let fixed = (8u64 << 20) + if r.holdout.is_some() { 4u64 << 20 } else { 0 };
-    let memory = limits
-        .memory_bytes
-        .min(crate::guard::BUDGET.load(Ordering::Relaxed) as u64);
-    let available = memory
-        .checked_sub(fixed)
-        .filter(|n| *n > 0)
-        .ok_or("insufficient deep visibility memory")?;
-    crate::resource_limits::reserve(fixed as usize)?;
-    let cap = (available / 256).min(524_288) as usize;
-    let band = (available / 192).min(4_194_304) as usize;
-    let total = limits.max_samples.min(256_000_000) as usize;
-    let bytes = (available / 4).min(128 << 20) as usize;
-    let open = |p: &Path, part: Option<usize>| {
-        Reader::open_impl(
-            p,
-            part,
-            false,
-            None,
-            limits.max_pixels,
-            total,
-            cap,
-            band,
-            bytes,
-            true,
-        )
-    };
-    let mut primary = RawReader::new(open(&r.source_path, r.source_part_index)?, None)?;
-    let opt = Optical::new(&primary.output_channels, &r.opacity_channel)?;
-    let (channels, added) = output_channels(&r, &primary.output_channels)?;
+    let mut stream = OpticalStream::open(StreamSpec {
+        source_path: &r.source_path,
+        source_part_index: r.source_part_index,
+        opacity_channel: &r.opacity_channel,
+        holdout: r.holdout.as_ref(),
+        path: &r.path,
+        identity: None,
+    })?;
+    let (channels, added) = output_channels(&r, &stream.primary.output_channels)?;
     let stride = channels.iter().map(|c| c.size).sum::<usize>();
-    if primary
+    if stream
+        .primary
         .source
         .declared_samples()
         .checked_mul(stride as u64)
@@ -261,147 +467,43 @@ fn inner(a: &Value) -> Res<Value> {
     {
         return err("deep visibility output exceeds raw sample byte limit");
     }
-    let mut matte=r.holdout.as_ref().map(|m|->Res<(RawReader,Optical)>{
-        let source=open(&m.source_path,m.part_index)?;
-        let (ch,_)=source.raw_info.as_ref().ok_or("missing deep visibility matte channel list")?;
-        let _=Optical::new(ch,&m.opacity_channel)?;
-        let mut names=vec![m.opacity_channel.clone(),"Z".into()];
-        if ch.iter().any(|c|c.name==b"ZBack"){names.push("ZBack".into());}
-        let src=RawReader::new(source,Some(&names))?;
-        let opt=Optical::new(&src.output_channels,&m.opacity_channel)?;
-        if !primary.source.lay.compatible(&src.source.lay,true) {return err("deep visibility holdout registered display/camera/aspect/view or time metadata differs");}
-        Ok((src,opt))
-    }).transpose()?;
-    let mut declared = primary.source.declared_samples();
-    let mut raw_bytes = primary.source.declared_bytes();
-    let mut chunks = primary.source.chunk_count();
-    let mut retained = primary.source.retained_chunks_bytes() as u64;
-    if let Some((m, _)) = &matte {
-        declared = declared
-            .checked_add(m.source.declared_samples())
-            .ok_or("aggregate deep visibility sample overflow")?;
-        raw_bytes = raw_bytes
-            .checked_add(m.source.declared_bytes())
-            .ok_or("aggregate deep visibility byte overflow")?;
-        chunks = chunks
-            .checked_add(m.source.chunk_count())
-            .ok_or("aggregate deep visibility chunk overflow")?;
-        retained = retained
-            .checked_add(m.source.retained_chunks_bytes() as u64)
-            .ok_or("aggregate deep visibility memory overflow")?;
-    }
-    if declared > total as u64
-        || raw_bytes > (16u64 << 30)
-        || chunks > 262_144
-        || retained > available
-    {
-        return err("aggregate deep visibility sample/byte/chunk/memory limit exceeded");
-    }
-    let layout = primary.source.lay.clone();
-    let attrs = metadata(&primary, true, &r.metadata_keys)?;
+    let layout = stream.layout.clone();
+    let attrs = metadata(&stream.primary, true, &r.metadata_keys)?;
     let dst = r
         .path
         .to_str()
         .ok_or("invalid deep visibility output path")?;
     let mut stats = Stats::default();
     let mut emitted = 0usize;
-    let mut work = 256_000_000usize;
+    let mut work = 0usize;
     crate::render::staged_output::publish_completed(dst, |stage| {
         let process = || -> Res<()> {
-            let mut writer =
-                RawWriter::create(stage, &layout, &channels, attrs, r.tile_size, band, bytes)?;
-            let (mut y, mut my) = (0usize, 0usize);
-            let mh = matte.as_ref().map_or(0, |(m, _)| m.source.lay.h);
-            // Merge row streams by absolute registered Y; no allocation or
-            // iteration over the potentially enormous empty union gap. Every
-            // selected matte row, even outside the primary, is validated.
-            while y < layout.h || my < mh {
-                crate::guard::check();
-                let py = (y < layout.h).then(|| i64::from(layout.data[1]) + y as i64);
-                let hy = (my < mh)
-                    .then(|| i64::from(matte.as_ref().unwrap().0.source.lay.data[1]) + my as i64);
-                let current = py
-                    .into_iter()
-                    .chain(hy)
-                    .min()
-                    .ok_or("missing deep visibility row")?;
-                let main_here = py == Some(current);
-                let hold_here = hy == Some(current);
-                // Include both current/retained strips even for a row only
-                // one reader contributes to; all row plans include declared
-                // decode bytes and native assembly overhead.
-                let plan = retained
-                    + writer.retained()
-                    + if y < layout.h { primary.plan(y) } else { 0 }
-                    + if my < mh {
-                        matte.as_ref().unwrap().0.plan(my)
-                    } else {
-                        0
-                    };
-                if plan > available {
-                    return err(
-                        "aggregate deep visibility input and output strip memory exceeds budget",
-                    );
-                }
-                let pr = main_here.then(|| primary.row(y)).transpose()?;
-                let hr = hold_here
-                    .then(|| matte.as_mut().unwrap().0.row(my))
-                    .transpose()?;
-                let pn = pr.as_ref().map_or(0, RawRow::n);
-                let hn = hr.as_ref().map_or(0, RawRow::n);
-                // Full optical sample vec(s), new float planes + vector
-                // growth and one maximum-size per-pixel event/active sweep.
-                let scratch = (1u64 << 20)
-                    + pn as u64 * (32 + 8 * added.len() as u64)
-                    + hn as u64 * 32
-                    + PER_PIXEL as u64 * 192;
-                if plan.checked_add(scratch).is_none_or(|n| n > available) {
-                    return err("deep visibility optical/sample scratch exceeds memory budget");
-                }
-                crate::resource_limits::reserve(usize::try_from(scratch)?)?;
-                let hs = hr
-                    .as_ref()
-                    .zip(matte.as_ref())
-                    .map(|(row, (m, o))| o.decode(row, &m.output_channels))
-                    .transpose()?;
-                if let Some(row) = pr {
-                    let ps = opt.decode(&row, &primary.output_channels)?;
-                    let h = hr
-                        .as_ref()
-                        .zip(hs.as_deref())
-                        .zip(matte.as_ref())
-                        .map(|((a, b), (m, _))| (a, b, &m.source.lay));
-                    let out = annotate(row, &ps, h, &layout, &added, &mut work, &mut stats)?;
-                    emitted = emitted
-                        .checked_add(out.n())
-                        .ok_or("deep visibility output sample overflow")?;
-                    writer.row(out)?;
-                    y += 1;
-                }
-                if hold_here {
-                    my += 1;
-                }
-            }
-            if primary.source.samples as u64 != primary.source.declared_samples()
-                || primary.source.samples != emitted
-            {
-                return err("deep visibility did not preserve every original primary sample");
-            }
-            primary.source.unchanged()?;
-            if let Some((m, _)) = &matte {
-                if m.source.samples as u64 != m.source.declared_samples() {
-                    return err("deep visibility holdout sample counts disagree");
-                }
-                m.source.unchanged()?;
-            }
+            let mut writer = RawWriter::create(
+                stage,
+                &layout,
+                &channels,
+                attrs,
+                r.tile_size,
+                stream.band,
+                stream.bytes,
+            )?;
+            (emitted, work) = stream.walk(
+                &mut writer,
+                RawWriter::retained,
+                |n, _| n as u64 * 8 * added.len() as u64,
+                |writer, row, ps, h, layout, work| {
+                    writer.row(annotate(row, ps, h, layout, &added, work, &mut stats)?)
+                },
+            )?;
             writer.finish()
         };
         process().map_err(|e| e.to_string())
     })?;
+    let primary = &stream.primary;
     Ok(
         json!({"path":dst,"format":if r.tile_size.is_some(){"deeptile"}else{"deepscanline"},"tile_size":r.tile_size,
         "source_part_index":primary.source.part_index,"source_part_name":primary.source.part_name,"source_samples":primary.source.samples,
-        "holdout_samples":matte.as_ref().map_or(0,|(m,_)|m.source.samples),"output_deep_samples":emitted,
+        "holdout_samples":stream.holdout_samples(),"output_deep_samples":emitted,
         "visibility_channel":r.visibility_channel,"visible_alpha_channel":r.visible_alpha_channel,"opacity_channel":r.opacity_channel,
         "native_original_channels":primary.output_channels.len(),"native_original_bits_preserved":true,"original_sample_order_preserved":true,
         "stored_zero_weight_samples":stats.fully_occluded,"stored_unit_weight_samples":stats.fully_visible,"stored_partial_weight_samples":stats.partially_visible,

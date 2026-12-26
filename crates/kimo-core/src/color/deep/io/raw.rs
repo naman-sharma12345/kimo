@@ -6,6 +6,11 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+#[path = "raw/id_matte.rs"]
+mod id_matte;
+pub fn render_id_mattes(a: &Value) -> Result<Value, String> {
+    id_matte::run(a)
+}
 #[path = "raw/visibility.rs"]
 mod visibility;
 pub fn annotate_visibility(a: &Value) -> Result<Value, String> {

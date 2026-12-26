@@ -1,5 +1,5 @@
 """Generate tiny independent deep-EXR acceptance fixtures using ASWF's Python SDK.
-Pass --verify, --verify-multipart, --verify-tiled, --verify-routed, --verify-stack, --verify-subset, --verify-color, --verify-raw, --verify-join, --verify-density or --verify-visibility OUTPUT_DIR to decode Kimo output and check numeric results.
+Pass --verify, --verify-multipart, --verify-tiled, --verify-routed, --verify-stack, --verify-subset, --verify-color, --verify-raw, --verify-join, --verify-density, --verify-visibility or --verify-id-mattes OUTPUT_DIR to decode Kimo output and check numeric results.
 Requires OpenEXR>=3.3 and numpy; not required by the engine.
 """
 import argparse
@@ -825,6 +825,66 @@ def verify_visibility(source,base):
                         np.testing.assert_allclose(alpha,(expected*np.array([s[2] for s in p])).astype(np.float32),rtol=2e-6,atol=1e-27)
     print('SDK verified exact original native bits, true registered shifted matte, opaque tie limits, and per-sample optical weights against independent depth quadrature')
 
+# Genuine object labels, including repeated UINT identities and opaque FLOAT
+# words which deliberately encode signed-zero and distinct NaN/Inf patterns.
+# They are renderer-provided labels for this fixture, not numerical floats.
+ID_UINT=[0xffffffff,0x01000001,0xffffffff,0xdeadbeef,0x00000000]
+ID_FLOAT=[0x7fc01234,0x80000000,0x00000000,0x7fc05678,0x7f800000]
+ID_UINT_GROUPS={"A":[0xffffffff,0x01000001,0xdeadbeef,0],"hero.mask":[0xffffffff],"props.mask":[0x01000001],"joined.mask":[0xffffffff,0x01000001],"absent.mask":[0x12345678]}
+ID_FLOAT_GROUPS={"A":ID_FLOAT,"negativeZero.mask":[0x80000000],"positiveZero.mask":[0x00000000],"nanFirst.mask":[0x7fc01234],"nanSecond.mask":[0x7fc05678],"inf.mask":[0x7f800000]}
+def make_id_mattes(base):
+    with exr.File(str(base/'visibility.exr'),separate_channels=True) as old:
+        parts=[]
+        for i,p in enumerate(old.parts):
+            channels={n:exr.Channel(n,c.pixels,1,1,c.pLinear) for n,c in p.channels.items()}
+            if i==0:
+                for name,pattern,dtype in [('object.ID',ID_UINT,np.uint32),('object.floatBits',ID_FLOAT,np.float32)]:
+                    values=np.empty((2,4),dtype=object)
+                    for y,row in enumerate(VIS_GRID):
+                        for x,pixel in enumerate(row):
+                            values[y,x]=np.array([pattern[(x+2*y+j)%len(pattern)] for j in range(len(pixel))],dtype=np.uint32).view(dtype) if pixel else None
+                    channels[name]=exr.Channel(name,values,1,1,True)
+            parts.append(exr.Part(dict(p.header),channels,'native ID primary' if i==0 else 'shifted ID extinction'))
+        exr.File(parts).write(str(base/'id_mattes.exr'))
+
+def verify_id_mattes(source,base):
+    import json
+    with exr.File(str(source),separate_channels=True) as original:
+        for filename,domain,id_name,groups,use_hold in [('uint','uint32','object.ID',ID_UINT_GROUPS,False),('uint_held','uint32','object.ID',ID_UINT_GROUPS,True),('float_held','float32_bits','object.floatBits',ID_FLOAT_GROUPS,True)]:
+            expect={n:np.zeros((2,4),np.float64) for n in groups}
+            id_pixels=original.parts[0].channels[id_name].pixels
+            for y,row in enumerate(VIS_GRID):
+                for x,pixel in enumerate(row):
+                    if not pixel:continue
+                    p=[(float(s[0]),float(s[1]),float(np.float32(s[-1]))) for s in pixel]
+                    h=[] if not use_hold or x+1>=len(VIS_HOLD[0]) else [(float(s[0]),float(s[1]),float(np.float32(s[-1]))) for s in VIS_HOLD[y+1][x+1]]
+                    contribution=reference_visibility(p,h)*np.array([s[2] for s in p])
+                    ids=id_pixels[y,x].view(np.uint32)
+                    pattern=ID_UINT if domain=='uint32' else ID_FLOAT
+                    np.testing.assert_array_equal(ids,np.array([pattern[(x+2*y+j)%len(pattern)] for j in range(len(pixel))],dtype=np.uint32))
+                    for n,members in groups.items():expect[n][y,x]=sum(c for c,u in zip(contribution,ids) if int(u) in members)
+            with exr.File(str(base/(filename+'.exr')),separate_channels=True) as out:
+                hdr=out.header();channels=out.channels()
+                assert hdr['type']==exr.scanlineimage and tuple(hdr['dataWindow'][0])==(-2,3) and tuple(hdr['displayWindow'][1])==(1,5)
+                assert hdr['colorInteropID']=='data' and 'chromaticities' not in hdr
+                np.testing.assert_array_equal(hdr['worldToCamera'],np.eye(4,dtype=np.float32))
+                manifest=json.loads(hdr['kimoDeepIdMatte'])
+                assert manifest['id_domain']==domain and manifest['id_channel']==id_name
+                assert {g['channel']:{int(i,16) for i in g['ids']} for g in manifest['groups']}=={n:set(v) for n,v in groups.items()}
+                assert set(channels)==set(groups)
+                for n,c in channels.items():
+                    assert c.pLinear and c.pixels.dtype==np.float32
+                    np.testing.assert_allclose(c.pixels,expect[n].astype(np.float32),rtol=2e-6,atol=1e-27)
+                if domain=='uint32':
+                    np.testing.assert_allclose(channels['joined.mask'].pixels,channels['hero.mask'].pixels+channels['props.mask'].pixels,rtol=2e-6,atol=1e-27)
+                    assert np.all(channels['absent.mask'].pixels==0)
+                else:
+                    # Equal numeric zero values are distinct raw labels; the
+                    # fixture contains separate visible -0 and +0 identities.
+                    assert not np.array_equal(channels['negativeZero.mask'].pixels,channels['positiveZero.mask'].pixels)
+                    assert expect['nanSecond.mask'][0,3]>0. # tiny alpha, not NaN sanitization
+    print('SDK verified real flat named FLOAT ID mattes, exact UINT and FLOAT-word membership and independently integrated sums including shifted holdout, distinct signed zeros and NaN payloads')
+
 def verify_routed(base):
     verify(base)
     # Verify inherited standard attributes on the actual deep and flat outputs.
@@ -888,7 +948,7 @@ def verify(base):
 
 if __name__=='__main__':
     p=argparse.ArgumentParser(); g=p.add_mutually_exclusive_group(required=True)
-    g.add_argument('--generate',type=Path);g.add_argument('--verify',type=Path);g.add_argument('--verify-multipart',type=Path);g.add_argument('--verify-tiled',type=Path);g.add_argument('--verify-routed',type=Path);g.add_argument('--verify-stack',type=Path);g.add_argument('--verify-subset',type=Path);g.add_argument('--verify-color',type=Path);g.add_argument('--verify-raw',type=Path);g.add_argument('--verify-join',type=Path);g.add_argument('--verify-density',type=Path);g.add_argument('--verify-visibility',type=Path);p.add_argument('--raw-source',type=Path)
+    g.add_argument('--generate',type=Path);g.add_argument('--verify',type=Path);g.add_argument('--verify-multipart',type=Path);g.add_argument('--verify-tiled',type=Path);g.add_argument('--verify-routed',type=Path);g.add_argument('--verify-stack',type=Path);g.add_argument('--verify-subset',type=Path);g.add_argument('--verify-color',type=Path);g.add_argument('--verify-raw',type=Path);g.add_argument('--verify-join',type=Path);g.add_argument('--verify-density',type=Path);g.add_argument('--verify-visibility',type=Path);g.add_argument('--verify-id-mattes',type=Path);p.add_argument('--raw-source',type=Path)
     args=p.parse_args()
     if args.generate:
         make_multipart(args.generate/'multipart.exr')
@@ -901,6 +961,7 @@ if __name__=='__main__':
         make_join(args.generate)
         make_density(args.generate)
         make_visibility(args.generate)
+        make_id_mattes(args.generate)
         make(args.generate/'beauty.exr',A,exr.NO_COMPRESSION)
         make(args.generate/'matte.exr',B,exr.ZIPS_COMPRESSION)
         exr.File([make_part(B,exr.NO_COMPRESSION,(16384,3))]).write(str(args.generate/'distant.exr'))
@@ -931,4 +992,7 @@ if __name__=='__main__':
     elif args.verify_visibility:
         if args.raw_source is None: p.error("--verify-visibility requires --raw-source")
         verify_visibility(args.raw_source,args.verify_visibility)
+    elif args.verify_id_mattes:
+        if args.raw_source is None: p.error("--verify-id-mattes requires --raw-source")
+        verify_id_mattes(args.raw_source,args.verify_id_mattes)
     else: verify(args.verify)

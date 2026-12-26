@@ -9,6 +9,9 @@ pub(crate) mod stack;
 pub(crate) mod subset;
 #[path = "deep/transform.rs"]
 pub(crate) mod transform;
+pub(crate) fn render_id_mattes(a: &serde_json::Value) -> Result<serde_json::Value, String> {
+    io::raw::render_id_mattes(a)
+}
 pub(crate) fn annotate_visibility(a: &serde_json::Value) -> Result<serde_json::Value, String> {
     io::raw::annotate_visibility(a)
 }

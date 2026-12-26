@@ -155,7 +155,19 @@ pub fn commands() -> Vec<Command> {
         ("metadata_keys",json!({"type":"array","maxItems":64,"uniqueItems":true,"items":{"type":"string"}})),
         ("tile_size",json!({"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1,"maximum":1024}})),
     ], &["source_path","path","opacity_channel","visibility_channel"]);
+    let id_mattes = obj(vec![
+        ("source_path",s("Original deep EXR with native identity, opacity and physical base depths")),
+        ("source_part_index",json!({"type":"integer","minimum":0})),
+        ("path",s("Destination registered flat named FLOAT scalar matte EXR")),
+        ("opacity_channel",s("Exact effective opacity shared by original samples")),
+        ("id_channel",s("Exact native object/instance ID channel; must not be opacity or physical depth")),
+        ("id_domain",json!({"type":"string","enum":["uint32","float32_bits"],"description":"Explicit native UINT IDs or opaque FLOAT 32-bit words; no float numeric equality"})),
+        ("groups",json!({"type":"array","minItems":1,"maxItems":32,"description":"Each output scalar FLOAT coverage AOV sums original visible-alpha contributions for the exact declared IDs. Groups can overlap.","items":{"type":"object","properties":{"channel":{"type":"string","minLength":1,"maxLength":255},"ids":{"type":"array","minItems":1,"maxItems":256,"uniqueItems":true,"items":{"type":"string","pattern":"^0x[0-9a-fA-F]{8}$"}}},"required":["channel","ids"],"additionalProperties":false}})),
+        ("holdout",json!({"type":"object","description":"Optional registered extinction-only deep plate, all selected matte values validated","properties":{"source_path":{"type":"string"},"part_index":{"type":"integer","minimum":0},"opacity_channel":{"type":"string"}},"required":["source_path","opacity_channel"],"additionalProperties":false})),
+        ("metadata_keys",json!({"type":"array","maxItems":64,"uniqueItems":true,"items":{"type":"string"}})),
+    ], &["source_path","path","opacity_channel","id_channel","id_domain","groups"]);
     vec![
+        Command{name:"render_deep_id_mattes",description:"Render registered exact object/instance contribution mattes from original native deep UINT or FLOAT-bit identities, summing visible opacity across overlapping depths and optional holdout. Named flat FLOAT data channels, not averaged IDs.",mutates:false,schema:id_mattes,run:|_,a|deep::render_id_mattes(a)},
         Command{name:"annotate_deep_visibility",description:"Add per-original-sample optical visibility weights (with optional deep holdout) for associated radiance/AOV or identity matte contribution; retain every original native channel and sample.",mutates:false,schema:visibility,run:|_,a|deep::annotate_visibility(a)},
         Command{name:"remap_deep_density",description:"Scale homogeneous deep optical density and associated radiance while retaining all original sample identities and unedited native AOV bits.",mutates:false,schema:density,run:|_,a|deep::remap_density(a)},
         Command{name:"join_deep_channels",description:"Reassemble native deep AOV channels by explicitly declared unique per-pixel sample keys; preserve exact bits and primary sample order.",mutates:false,schema:join,run:|_,a|deep::join_raw(a)},

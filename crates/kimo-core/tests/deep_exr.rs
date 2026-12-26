@@ -2607,3 +2607,248 @@ fn deep_visibility_shifted_matte_and_exact_native_output_is_transactional() {
     assert!(e.contains("aggregate deep visibility"), "{e}");
     assert_eq!(fs::read(&output).unwrap(), good);
 }
+
+// Independent decoder for the actual named FLOAT flat data channels. No
+// EXR display transform or normalizing ID conversion on this proof path.
+fn scalar_masks(
+    path: &Path,
+    w: usize,
+    h: usize,
+    ymin: i32,
+) -> std::collections::BTreeMap<String, Vec<f32>> {
+    let raw = fs::read(path).unwrap();
+    let word = |i: usize| u32::from_le_bytes(raw[i..i + 4].try_into().unwrap());
+    let qword = |i: usize| u64::from_le_bytes(raw[i..i + 8].try_into().unwrap());
+    assert_eq!(word(4) & 0x800, 0, "mask must be a flat EXR");
+    assert_eq!(raw[attr(&raw, "compression").0], 0);
+    let (mut i, len) = attr(&raw, "channels");
+    let end = i + len;
+    let mut names = Vec::new();
+    while raw[i] != 0 {
+        let n = raw[i..end].iter().position(|v| *v == 0).unwrap();
+        names.push(String::from_utf8(raw[i..i + n].to_vec()).unwrap());
+        i += n + 1;
+        assert_eq!(word(i), 2);
+        assert_eq!(raw[i + 4], 1);
+        assert_eq!(word(i + 8), 1);
+        assert_eq!(word(i + 12), 1);
+        i += 16;
+    }
+    assert_eq!(i + 1, end);
+    assert!(names.windows(2).all(|v| v[0] < v[1]));
+    let table = attr(&raw, "").0;
+    let mut maps = vec![Vec::new(); names.len()];
+    for y in 0..h {
+        let off = qword(table + 8 * y) as usize;
+        assert_eq!(word(off) as i32, ymin + y as i32);
+        assert_eq!(word(off + 4) as usize, w * names.len() * 4);
+        for (j, p) in maps.iter_mut().enumerate() {
+            for x in 0..w {
+                p.push(f32::from_bits(word(off + 8 + (j * w + x) * 4)));
+            }
+        }
+    }
+    let (i, n) = attr(&raw, "colorInteropID");
+    assert_eq!(&raw[i..i + n], b"data");
+    names.into_iter().zip(maps).collect()
+}
+fn uint_matte_groups() -> Value {
+    json!([{ "channel":"A","ids":["0xffffffff","0x01000001","0xdeadbeef","0x00000000"]},
+        {"channel":"hero.mask","ids":["0xffffffff"]},{"channel":"props.mask","ids":["0x01000001"]},
+        {"channel":"joined.mask","ids":["0xffffffff","0x01000001"]},{"channel":"absent.mask","ids":["0x12345678"]}])
+}
+fn float_matte_groups() -> Value {
+    json!([{ "channel":"A","ids":["0x7fc01234","0x80000000","0x00000000","0x7fc05678","0x7f800000"]},
+        {"channel":"negativeZero.mask","ids":["0x80000000"]},{"channel":"positiveZero.mask","ids":["0x00000000"]},
+        {"channel":"nanFirst.mask","ids":["0x7fc01234"]},{"channel":"nanSecond.mask","ids":["0x7fc05678"]},{"channel":"inf.mask","ids":["0x7f800000"]}])
+}
+fn id_matte_args(src: &Path, path: &Path, float: bool) -> Value {
+    json!({"source_path":src,"source_part_index":0,"path":path,"opacity_channel":"A","id_channel":if float{"object.floatBits"}else{"object.ID"},"id_domain":if float{"float32_bits"}else{"uint32"},"groups":if float{float_matte_groups()}else{uint_matte_groups()},"metadata_keys":["studio.sampleDictionary"]})
+}
+#[test]
+fn deep_id_mattes_exact_native_labels_and_visible_sum_in_actual_output() {
+    let d = Dir::new();
+    let src = fixture("id_mattes.exr");
+    let original = fs::read(&src).unwrap();
+    let output = d.path("mattes.exr");
+    let annotation = d.path("visible.exr");
+    let flat = d.path("flat.exr");
+    for (float, hold) in [(false, false), (false, true), (true, true)] {
+        let mut q = id_matte_args(&src, &output, float);
+        let mut vis = visibility_args(&src, &annotation);
+        if hold {
+            let h = json!({"source_path":src,"part_index":1,"opacity_channel":"A"});
+            q["holdout"] = h.clone();
+            vis["holdout"] = h;
+        }
+        let r = call("render_deep_id_mattes", q.clone()).unwrap();
+        assert_eq!(r["source_samples"], 17);
+        assert_eq!(r["holdout_samples"], if hold { 7 } else { 0 });
+        assert_eq!(r["deep_output"], false);
+        assert_eq!(r["data_window"], json!([-2, 3, 1, 4]));
+        assert_eq!(r["display_window"], json!([-4, 0, 1, 5]));
+        assert_eq!(fs::read(&src).unwrap(), original);
+        let masks = scalar_masks(&output, 4, 2, 3);
+        let raw = fs::read(&output).unwrap();
+        let (i, n) = attr(&raw, "kimoDeepIdMatte");
+        let manifest: Value = serde_json::from_slice(&raw[i..i + n]).unwrap();
+        assert_eq!(manifest["id_domain"], q["id_domain"]);
+        assert_eq!(manifest["id_channel"], q["id_channel"]);
+        call("annotate_deep_visibility", vis).unwrap();
+        let (channels, samples) = native_scan(&annotation, 4, 2);
+        let id = channels
+            .iter()
+            .position(|c| c.name == q["id_channel"].as_str().unwrap())
+            .unwrap();
+        let a = channels.iter().position(|c| c.name == "vis.alpha").unwrap();
+        // Cross-check every group and pixel by selecting the exact raw word
+        // in each original list and independently summing its visible alpha.
+        for g in q["groups"].as_array().unwrap() {
+            let name = g["channel"].as_str().unwrap();
+            let ids: Vec<u32> = g["ids"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| u32::from_str_radix(&v.as_str().unwrap()[2..], 16).unwrap())
+                .collect();
+            for (p, row) in samples.iter().enumerate() {
+                let expected = row
+                    .iter()
+                    .filter(|s| ids.contains(&s[id]))
+                    .map(|s| f64::from(f32::from_bits(s[a])))
+                    .sum::<f64>() as f32;
+                assert!(
+                    (masks[name][p] - expected).abs() <= expected.abs() * 2e-6 + 1e-27,
+                    "{name} {p}"
+                );
+            }
+        }
+        // Actual compositor flat beauty alpha must equal the group of ALL
+        // original identity words; holdout union is larger/shifted.
+        let mut flatten = json!({"source_path":src,"source_part_index":0,"source_channels":{"r":"R","g":"G","b":"B","a":"A"},"path":flat});
+        if hold {
+            flatten["holdout_path"] = json!(src);
+            flatten["holdout_part_index"] = json!(1);
+            flatten["holdout_channels"] = json!({"a":"A"});
+        }
+        call(
+            if hold {
+                "holdout_deep_exr"
+            } else {
+                "flatten_deep_exr"
+            },
+            flatten,
+        )
+        .unwrap();
+        let px = pixels(&flat);
+        for y in 0..2 {
+            for x in 0..4 {
+                let pos = if hold { (y + 1) * 5 + x + 1 } else { y * 4 + x };
+                assert!((masks["A"][y * 4 + x] - px[pos][3]).abs() < 2e-6);
+            }
+        }
+        if !float {
+            // same-depth opaque original beauty samples and matte: exactly
+            // one third each; do NOT average IDs or count them as two opaque
+            // successive samples. Multiple repeated hero labels sum.
+            let cover = if hold { 1. / 3. } else { 0.5 };
+            assert_eq!(masks["hero.mask"][1], cover);
+            assert_eq!(masks["props.mask"][1], cover);
+            assert_eq!(masks["joined.mask"][1], cover * 2.);
+            assert_eq!(masks["hero.mask"][2], if hold { 0.25 } else { 0.5 });
+            assert!(masks["absent.mask"].iter().all(|a| *a == 0.));
+            assert_eq!(
+                r["groups"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|g| g["channel"] == "absent.mask")
+                    .unwrap()["matched_samples"],
+                0
+            );
+            let hero = &masks["hero.mask"];
+            let props = &masks["props.mask"];
+            for i in 0..8 {
+                assert!((masks["joined.mask"][i] - hero[i] - props[i]).abs() < 1e-7);
+            }
+            // Named scalar coverage can be routed into the actual flat EXR
+            // data extraction path for EC/other consumers; no color mapping.
+            let routed = d.path("routed.exr");
+            call("extract_exr_channels",json!({"source_path":output,"path":routed,"part_index":0,"channels":{"r":"hero.mask","g":"hero.mask","b":"hero.mask"},"domain":"data"})).unwrap();
+            assert_eq!(pixels(&routed)[3 * 6 + 3], [cover, cover, cover, 1.]);
+        } else {
+            assert_ne!(masks["negativeZero.mask"], masks["positiveZero.mask"]);
+            assert_eq!(masks["negativeZero.mask"][1], 1. / 3.);
+            assert_eq!(masks["positiveZero.mask"][1], 1. / 3.);
+            assert!((masks["nanSecond.mask"][3] - 1e-20).abs() < 1e-27);
+            // Alpha-zero emission may contribute signed RGB but is not
+            // geometric/visible-alpha coverage; ID membership is still exact.
+            assert_eq!(masks["inf.mask"][3], 0.);
+        }
+    }
+}
+#[test]
+fn deep_id_mattes_fail_closed_on_identity_schema_and_aggregate_limits() {
+    let d = Dir::new();
+    let src = fixture("id_mattes.exr");
+    let output = d.path("master.exr");
+    let mut q = id_matte_args(&src, &output, false);
+    q["holdout"] = json!({"source_path":src,"part_index":1,"opacity_channel":"A"});
+    call("render_deep_id_mattes", q.clone()).unwrap();
+    let good = fs::read(&output).unwrap();
+    // All 32 bits of the group-membership map and the long-channel-name
+    // regular OpenEXR flag are exercised by an actual generated file.
+    let wide = d.path("wide.exr");
+    let mut many = q.clone();
+    many["path"] = json!(wide);
+    let groups:Vec<_>=(0..32).map(|i|json!({"channel":format!("coverage.object.identity.long.channel.name.{i:02}"),"ids":["0xffffffff"]})).collect();
+    many["groups"] = json!(groups);
+    let r = call("render_deep_id_mattes", many).unwrap();
+    assert_eq!(r["groups"].as_array().unwrap().len(), 32);
+    let expected = scalar_masks(&output, 4, 2, 3)["hero.mask"].clone();
+    for mask in scalar_masks(&wide, 4, 2, 3).values() {
+        assert_eq!(mask, &expected);
+    }
+    let wb = fs::read(&wide).unwrap();
+    assert_ne!(u32::from_le_bytes(wb[4..8].try_into().unwrap()) & 0x400, 0);
+    for (key, value) in [
+        ("id_domain", json!("float32_bits")),
+        ("id_domain", json!("guess")),
+        ("id_channel", json!("utility.half")),
+        ("id_channel", json!("A")),
+        ("id_channel", json!("Z")),
+        ("id_channel", json!("missing")),
+        ("opacity_channel", json!("object.ID")),
+        ("groups", json!([])),
+        ("groups", json!([{"channel":"foo","ids":[1]}])),
+        ("groups", json!([{"channel":"foo","ids":["0x1"]}])),
+        (
+            "groups",
+            json!([{"channel":"foo","ids":["0xffffffff","0xFFFFFFFF"]}]),
+        ),
+        (
+            "groups",
+            json!([{"channel":"foo","ids":["0xffffffff"]},{"channel":"foo","ids":["0xdeadbeef"]}]),
+        ),
+        (
+            "groups",
+            json!([{"channel":"bad/name","ids":["0xffffffff"]}]),
+        ),
+        ("path", json!(src)),
+        ("metadata_keys", json!(["missing"])),
+    ] {
+        let mut a = q.clone();
+        a[key] = value;
+        assert!(call("render_deep_id_mattes", a).is_err(), "{key}");
+        assert_eq!(fs::read(&output).unwrap(), good);
+    }
+    let mut ss = Session::new();
+    ss.resource_limits.max_samples = 17;
+    let error = dispatch(&mut ss, "render_deep_id_mattes", &q).unwrap_err();
+    assert!(error.contains("aggregate deep visibility"), "{error}");
+    assert_eq!(fs::read(&output).unwrap(), good);
+    let mut ss = Session::new();
+    ss.resource_limits.memory_bytes = 12 << 20;
+    assert!(dispatch(&mut ss, "render_deep_id_mattes", &q).is_err());
+    assert_eq!(fs::read(&output).unwrap(), good);
+}
