@@ -526,3 +526,6 @@ py surround_master_stdio.py fast
 
 py gate_owned_process.py helper # scoped gate process launcher
 py gate_owned_process_proof.py fast
+
+rust ec_layer_stages fast
+rust ec_temporal_media fast
