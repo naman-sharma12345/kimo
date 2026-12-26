@@ -9,31 +9,43 @@ use kimo_core::commands::{dispatch, Session};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+#[path="support/whisper_fixture.rs"] mod whisper_fixture;
 
-fn dir() -> PathBuf { let d = std::env::temp_dir().join(format!("kimo_caption_confidence_{}", std::process::id())); std::fs::create_dir_all(&d).unwrap(); d }
+fn dir() -> PathBuf {
+    static DIR:std::sync::OnceLock<PathBuf>=std::sync::OnceLock::new();
+    DIR.get_or_init(||{
+        let d=std::env::temp_dir().join(format!("kimo caption confidence {} {}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&d).unwrap();d
+    }).clone()
+}
 fn call(ss: &mut Session, name: &str, a: Value) -> Value { dispatch(ss, name, &a).unwrap_or_else(|e| panic!("{name} {a}: {e}")) }
 fn sid(v: &Value, k: &str) -> String { v[k].as_str().unwrap_or_else(|| panic!("no {k} in {v}")).to_string() }
 
 /// A stub whisper-cli that "hears" three words at a fixed confidence `p`, whatever audio or args it is actually given
 /// (same whisper.cpp `--output-json-full` shape the real auto_captions tests stub).
 fn stub(p: f32, tag: &str) -> PathBuf {
-    let d = dir(); let bin = d.join(format!("whisper_conf_{tag}.sh"));
     let tok = |t: &str, ms: u32, dtw: u32| format!("{{\"text\":\"{t}\",\"offsets\":{{\"from\":{ms},\"to\":{}}},\"p\":{p},\"t_dtw\":{dtw}}}", ms + 200);
     let body = format!("[{{\"text\":\"[_BEG_]\",\"offsets\":{{\"from\":0,\"to\":0}},\"p\":0.9,\"t_dtw\":-1}},{},{},{}]",
         tok(" one", 300, 80), tok(" two", 800, 130), tok(" three", 1200, 185));
-    let script = format!("#!/bin/sh\nOF=''\nwhile [ $# -gt 0 ]; do case \"$1\" in -of) OF=\"$2\"; shift;; esac; shift; done\ncat > \"$OF.json\" <<EOF\n{{\"result\":{{\"language\":\"en\"}},\"transcription\":[{{\"offsets\":{{\"from\":0,\"to\":2000}},\"text\":\" one two three.\",\"tokens\":{body}}}]}}\nEOF\n");
-    std::fs::write(&bin, script).unwrap(); Command::new("chmod").arg("+x").arg(&bin).status().unwrap(); bin
+    let template=format!("{{\"result\":{{\"language\":\"__LANG__\"}},\"transcription\":[{{\"offsets\":{{\"from\":0,\"to\":2000}},\"text\":\" one two three.\",\"tokens\":{body}}}]}}");
+    whisper_fixture::make(&dir(),tag,"en",&template).0
 }
-fn model() -> PathBuf { let p = dir().join("ggml-small-q5_1.bin"); if !p.exists() { std::fs::write(&p, b"stub").unwrap(); } p }
+fn model()->PathBuf{
+    static MODEL:std::sync::OnceLock<PathBuf>=std::sync::OnceLock::new();
+    MODEL.get_or_init(||{let p=dir().join("ggml-small-q5_1.bin");std::fs::write(&p,b"fixture response sidecar, not weights").unwrap();p}).clone()
+}
 
 /// 2 s of 360x640 video with three tone bursts (speech stand-ins) - the same fixture shape auto_captions's own tests use,
 /// so the dialogue-track speech detector has something to time cues against.
 fn bursts() -> PathBuf {
-    let p = dir().join("bursts.mp4"); if !p.exists() {
+    static BURSTS:std::sync::OnceLock<PathBuf>=std::sync::OnceLock::new();
+    BURSTS.get_or_init(||{
+        let p=dir().join("bursts.mp4");
         let st = Command::new("ffmpeg").args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=360x640:r=30:d=2", "-f", "lavfi", "-i",
             "aevalsrc='0.5*sin(2*PI*1000*t)*(between(t,0.3,0.5)+between(t,0.8,1.0)+between(t,1.2,1.4))':s=48000:d=2", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"])
-            .arg(&p).stdin(Stdio::null()).status().unwrap(); assert!(st.success()); }
-    p
+            .arg(&p).stdin(Stdio::null()).status().unwrap(); assert!(st.success());
+        p
+    }).clone()
 }
 fn with_clip() -> (Session, String, String) {
     let mut ss = Session::new(); call(&mut ss, "project_set", json!({"width": 360, "height": 640, "fps": 30}));

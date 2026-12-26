@@ -7,6 +7,7 @@ use kimo_core::render::{render_frame, Cache};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+#[path="support/whisper_fixture.rs"] mod whisper_fixture;
 
 /// `no_recognizer_at_all_names_the_real_situation_and_a_real_fallback` and `a_missing_recognizer_says_how_to_get_one`
 /// mutate process-global PATH/KIMO_MODELS/KIMO_WHISPER_BIN to simulate "no recognizer installed"; under the default
@@ -16,7 +17,13 @@ use std::process::{Command, Stdio};
 static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 fn env_guard() -> std::sync::MutexGuard<'static, ()> { ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner()) }
 
-fn dir() -> PathBuf { let d = std::env::temp_dir().join(format!("kimo_auto_captions_{}", std::process::id())); std::fs::create_dir_all(&d).unwrap(); d }
+fn dir() -> PathBuf {
+    static DIR:std::sync::OnceLock<PathBuf>=std::sync::OnceLock::new();
+    DIR.get_or_init(||{
+        let d=std::env::temp_dir().join(format!("kimo auto captions {} {}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&d).unwrap();d
+    }).clone()
+}
 fn call(ss: &mut Session, name: &str, a: Value) -> Value { dispatch(ss, name, &a).unwrap_or_else(|e| panic!("{name} {a}: {e}")) }
 fn portrait() -> Session {
     let mut ss = Session::new(); call(&mut ss, "project_set", json!({"width": 360, "height": 640, "fps": 30}));
@@ -162,13 +169,12 @@ fn ink(ss: &Session, t: f64) -> Ink {
 fn stub(lang_auto: &str) -> (PathBuf, PathBuf) { stub_as(lang_auto, lang_auto) }
 /// The same stub under its own file names (`tag`), so tests running in parallel keep separate argument logs.
 fn stub_as(lang_auto: &str, tag: &str) -> (PathBuf, PathBuf) {
-    let d = dir(); let log = d.join(format!("args_{tag}.txt")); let bin = d.join(format!("whisper_stub_{tag}.sh"));
     let tok = |t: &str, ms: u32, dtw: u32| format!("{{\"text\":\"{t}\",\"offsets\":{{\"from\":{ms},\"to\":{}}},\"p\":0.93,\"t_dtw\":{dtw}}}", ms + 200);
     // two tokens per word, like real output: the first token's DTW time is the onset + 0.25 s, the last one's is the next onset - 0.04 s
     let body = format!("[{{\"text\":\"[_BEG_]\",\"offsets\":{{\"from\":0,\"to\":0}},\"p\":0.9,\"t_dtw\":-1}},{},{},{},{},{},{},{}]",
         tok(" o", 300, 80), tok("ne", 500, 101), tok(" tw", 800, 130), tok("o", 900, 156), tok(" thr", 1200, 185), tok("ee", 1400, 200), tok(".", 1500, 201));
-    let script = format!("#!/bin/sh\necho \"$@\" >> {log}\nOF=''\nL=''\nwhile [ $# -gt 0 ]; do case \"$1\" in -of) OF=\"$2\"; shift;; -l) L=\"$2\"; shift;; esac; shift; done\nif [ \"$L\" = auto ]; then LG={lang_auto}; else LG=$L; fi\ncat > \"$OF.json\" <<EOF\n{{\"result\":{{\"language\":\"$LG\"}},\"transcription\":[{{\"offsets\":{{\"from\":0,\"to\":2000}},\"text\":\" one two three.\",\"tokens\":{body}}}]}}\nEOF\n", log = log.display());
-    std::fs::write(&bin, script).unwrap(); Command::new("chmod").arg("+x").arg(&bin).status().unwrap(); let _ = std::fs::remove_file(&log); (bin, log)
+    let template=format!("{{\"result\":{{\"language\":\"__LANG__\"}},\"transcription\":[{{\"offsets\":{{\"from\":0,\"to\":2000}},\"text\":\" one two three.\",\"tokens\":{body}}}]}}");
+    whisper_fixture::make(&dir(),tag,lang_auto,&template)
 }
 /// 2 s of 360x640 video with three 1 kHz tone bursts (speech stand-ins) starting at 0.55, 1.05 and 1.60 s.
 fn bursts() -> PathBuf {
@@ -224,10 +230,9 @@ fn with_clip(start: f64) -> Session {
 
 /// A stub whisper-cli that "hears" `said` (one token per word, 300 ms apart from 0.3 s), whatever the language asked for.
 fn stub_said(tag: &str, said: &[&str]) -> PathBuf {
-    let d = dir(); let bin = d.join(format!("whisper_said_{tag}.sh"));
     let toks: Vec<String> = said.iter().enumerate().map(|(i, w)| { let ms = 300 + 300 * i as u32; format!("{{\"text\":\" {w}\",\"offsets\":{{\"from\":{ms},\"to\":{}}},\"p\":0.93,\"t_dtw\":{}}}", ms + 250, ms / 10 + 25) }).collect();
-    let script = format!("#!/bin/sh\nOF=''\nL=''\nwhile [ $# -gt 0 ]; do case \"$1\" in -of) OF=\"$2\"; shift;; -l) L=\"$2\"; shift;; esac; shift; done\nif [ \"$L\" = auto ]; then LG=hi; else LG=$L; fi\ncat > \"$OF.json\" <<EOF\n{{\"result\":{{\"language\":\"$LG\"}},\"transcription\":[{{\"offsets\":{{\"from\":0,\"to\":2000}},\"text\":\" {}\",\"tokens\":[{}]}}]}}\nEOF\n", said.join(" "), toks.join(","));
-    std::fs::write(&bin, script).unwrap(); Command::new("chmod").arg("+x").arg(&bin).status().unwrap(); bin
+    let template=format!("{{\"result\":{{\"language\":\"__LANG__\"}},\"transcription\":[{{\"offsets\":{{\"from\":0,\"to\":2000}},\"text\":\" {}\",\"tokens\":[{}]}}]}}",said.join(" "),toks.join(","));
+    whisper_fixture::make(&dir(),tag,"hi",&template).0
 }
 
 #[test] fn hinglish_variants_are_written_one_way_and_english_is_left_alone() { let _env_guard = env_guard();

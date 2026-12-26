@@ -6,10 +6,11 @@ fn c(s: &mut Session, n: &str, a: Value) -> Value { dispatch(s, n, &a).unwrap_or
 fn err(s: &mut Session, n: &str, a: Value) -> String { dispatch(s, n, &a).unwrap_err() }
 
 fn fixture(name: &str, dur: f64) -> String {
-    let p = format!("/tmp/kimo-binsub-{}-{name}.mp4", std::process::id());
-    assert!(std::process::Command::new("ffmpeg")
-        .args(["-v", "error", "-y", "-f", "lavfi", "-i", &format!("testsrc=size=64x48:rate=25:duration={dur}"), "-pix_fmt", "yuv420p", &p])
-        .status().unwrap().success());
+    let p=std::env::temp_dir().join(format!("kimo-binsub-{}-{name}-{}.mp4",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos())).to_string_lossy().into_owned();
+    let out=std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i", &format!("testsrc=size=64x48:rate=25:duration={dur}"), "-c:v","libx264","-threads","1","-pix_fmt", "yuv420p", &p])
+        .output().unwrap();
+    assert!(out.status.success(),"ffmpeg fixture: {}",String::from_utf8_lossy(&out.stderr));
     p
 }
 

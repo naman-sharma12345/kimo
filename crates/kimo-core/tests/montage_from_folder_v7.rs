@@ -15,24 +15,32 @@ fn session() -> Session {
 /// Writes a tiny solid-color PNG using ffmpeg (no extra crate dependency).
 fn write_png(path: &std::path::Path, rgb: [u8; 3]) {
     let ch = std::process::Command::new("ffmpeg")
-        .args(["-v", "error", "-y", "-f", "lavfi", "-i", &format!("color=c=#{:02x}{:02x}{:02x}:s=16x9", rgb[0], rgb[1], rgb[2]), "-frames:v", "1", path.to_str().unwrap()])
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i", &format!("color=c=#{:02x}{:02x}{:02x}:s=32x18", rgb[0], rgb[1], rgb[2]), "-frames:v", "1", path.to_str().unwrap()])
         .output().expect("ffmpeg png");
-    assert!(ch.status.success());
+    assert!(ch.status.success(),"ffmpeg fixture: {}",String::from_utf8_lossy(&ch.stderr));
 }
 
 /// Writes a tiny 1s solid-color video using ffmpeg.
 fn write_video(path: &std::path::Path, rgb: [u8; 3], secs: f64) {
     let ch = std::process::Command::new("ffmpeg")
-        .args(["-v", "error", "-y", "-f", "lavfi", "-i", &format!("color=c=#{:02x}{:02x}{:02x}:s=16x9:d={secs}:r=10", rgb[0], rgb[1], rgb[2]),
-               "-c:v", "libx264", "-qp", "0", "-pix_fmt", "yuv420p", path.to_str().unwrap()])
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i", &format!("color=c=#{:02x}{:02x}{:02x}:s=32x18:d={secs}:r=10", rgb[0], rgb[1], rgb[2]),
+               "-c:v", "libx264", "-preset","ultrafast","-crf","18","-threads","1","-pix_fmt", "yuv420p", path.to_str().unwrap()])
         .output().expect("ffmpeg video");
-    assert!(ch.status.success());
+    assert!(ch.status.success(),"ffmpeg fixture: {}",String::from_utf8_lossy(&ch.stderr));
 }
 
-fn tmpdir(tag: &str) -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!("kimo_montage_{tag}_{}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
+struct TempDir(std::path::PathBuf);
+impl std::ops::Deref for TempDir {
+    type Target=std::path::Path;
+    fn deref(&self)->&Self::Target {&self.0}
+}
+impl Drop for TempDir {
+    fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}
+}
+fn tmpdir(tag: &str) -> TempDir {
+    let d=std::env::temp_dir().join(format!("kimo_montage_{tag}_{}_{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir(&d).unwrap();
+    TempDir(d)
 }
 
 #[test]
