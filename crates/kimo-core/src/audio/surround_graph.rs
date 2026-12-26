@@ -123,6 +123,7 @@ pub enum Insert {
     NoiseRestore(NoiseRestore),
     Convolution(Convolution),
     WaveformRepair(WaveformRepair),
+    Multiband(Multiband),
 }
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -439,6 +440,91 @@ impl WaveformRepair {
         Ok(())
     }
 }
+fn multiband_taps() -> usize {
+    4097
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Band {
+    pub gain_db: f64,
+    pub mute: bool,
+    pub compressor: Option<Compressor>,
+}
+/// Complementary, centered linear-phase crossovers. Ordered bands from
+/// low to high each have their own linked internal dynamics detector;
+/// speakers excluded here are copied through exactly.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Multiband {
+    pub crossovers_hz: Vec<f64>,
+    #[serde(default = "multiband_taps")]
+    pub taps: usize,
+    pub bands: Vec<Band>,
+    #[serde(default = "repair_speakers")]
+    pub speakers: Vec<Speaker>,
+}
+impl Multiband {
+    pub fn validate(&self) -> Result<(), String> {
+        if !(1..=3).contains(&self.crossovers_hz.len())
+            || self.bands.len() != self.crossovers_hz.len() + 1
+        {
+            return Err("multiband requires 1..3 ordered crossovers and exactly 2..4 bands".into());
+        }
+        if !matches!(self.taps, 257 | 513 | 1025 | 2049 | 4097 | 8193 | 16385) {
+            return Err("multiband taps must be 257,513,1025,2049,4097,8193 or 16385".into());
+        }
+        // Conservative Blackman-Harris main-lobe width. Reject crossover
+        // bands too close to resolve rather than inventing separation.
+        let width = 8. * 48000. / (self.taps - 1) as f64;
+        let mut previous = None;
+        for &f in &self.crossovers_hz {
+            if !f.is_finite()
+                || f < 20.
+                || f > 20000.
+                || f < width / 2.
+                || 24000. - f < width / 2.
+                || previous.is_some_and(|p| f - p < width)
+            {
+                return Err(format!("multiband crossovers must be ascending 20..20000 Hz, separated by at least {width:.3} Hz for these taps and away from DC/Nyquist"));
+            }
+            previous = Some(f);
+        }
+        let mut selected = BTreeSet::new();
+        if self.speakers.is_empty()
+            || self.speakers.len() > 6
+            || self.speakers.iter().any(|s| !selected.insert(*s as usize))
+        {
+            return Err("multiband requires 1..6 unique selected speakers".into());
+        }
+        for band in &self.bands {
+            validate_db(band.gain_db)?;
+            if let Some(c) = &band.compressor {
+                c.validate()?;
+                if c.key_bus.is_some() {
+                    return Err("multiband compressor uses internal band detector only; no external key_bus".into());
+                }
+                if c.detector_speakers
+                    .iter()
+                    .any(|s| !selected.contains(&(*s as usize)))
+                {
+                    return Err(
+                        "multiband detector speakers must be a subset of processed speakers".into(),
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+    pub fn neutral(&self) -> bool {
+        self.bands.iter().all(|b| {
+            !b.mute
+                && b.gain_db == 0.
+                && b.compressor
+                    .as_ref()
+                    .is_none_or(|c| c.ratio == 1. && c.makeup_db == 0.)
+        })
+    }
+}
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Stage {
@@ -453,6 +539,11 @@ impl Stage {
             Insert::Compressor(c) => c.key_bus.as_deref(),
             _ => None,
         })
+    }
+    pub fn has_multiband(&self) -> bool {
+        self.inserts
+            .iter()
+            .any(|i| matches!(i, Insert::Multiband(_)))
     }
     pub fn has_waveform_repair(&self) -> bool {
         self.inserts
@@ -483,6 +574,7 @@ impl Stage {
                 Insert::NoiseRestore(c) => c.validate()?,
                 Insert::Convolution(c) => c.validate()?,
                 Insert::WaveformRepair(c) => c.validate()?,
+                Insert::Multiband(c) => c.validate()?,
                 Insert::Fir { coeffs, .. } => {
                     if coeffs.is_empty()
                         || coeffs.len() > 129
@@ -565,6 +657,11 @@ impl Graph {
         }
         Ok(())
     }
+    pub fn uses_multiband(&self) -> bool {
+        self.master.has_multiband()
+            || self.routes.iter().any(|r| r.stage.has_multiband())
+            || self.buses.iter().any(|b| b.stage.has_multiband())
+    }
     pub fn uses_waveform_repair(&self) -> bool {
         self.master.has_waveform_repair()
             || self.routes.iter().any(|r| r.stage.has_waveform_repair())
@@ -599,6 +696,16 @@ impl Graph {
         self.master.validate()?;
         if self.convolutions().count() > 16 {
             return Err("surround graph supports at most sixteen convolution inserts".into());
+        }
+        if std::iter::once(&self.master)
+            .chain(self.routes.iter().map(|r| &r.stage))
+            .chain(self.buses.iter().map(|b| &b.stage))
+            .flat_map(|s| s.inserts.iter())
+            .filter(|i| matches!(i, Insert::Multiband(_)))
+            .count()
+            > 16
+        {
+            return Err("surround graph supports at most sixteen multiband inserts".into());
         }
         if std::iter::once(&self.master)
             .chain(self.routes.iter().map(|r| &r.stage))
@@ -880,5 +987,40 @@ mod waveform_repair_graph_tests {
             });
         }
         assert!(b.validate(&tracks).unwrap_err().contains("nonoverlapping"));
+    }
+}
+
+#[cfg(test)]
+mod multiband_graph_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn typed_multiband_persists_and_refuses_external_key_or_unselected_detector() {
+        let tracks: Vec<Track> =
+            serde_json::from_value(json!([{"id":"track","clips":[]}])).unwrap();
+        let g: Graph = serde_json::from_value(json!({
+            "routes":[{"track_id":"track","source":"stereo_mix","stage":{"inserts":[
+                {"kind":"multiband","crossovers_hz":[120,2500],"speakers":["FL","FR"],
+                  "bands":[{},{"compressor":{"threshold_db":-20,"detector_speakers":["FL"]}},{}]}
+            ]}}]
+        }))
+        .unwrap();
+        assert!(g.uses_multiband());
+        g.validate(&tracks).unwrap();
+        let v = serde_json::to_value(&g).unwrap();
+        let mut other: Graph = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&other).unwrap(), v);
+        if let Insert::Multiband(c) = &mut other.routes[0].stage.inserts[0] {
+            c.bands[1].compressor.as_mut().unwrap().key_bus = Some("other".into());
+        }
+        assert!(other
+            .validate(&tracks)
+            .unwrap_err()
+            .contains("internal band detector"));
+        let mut other = g;
+        if let Insert::Multiband(c) = &mut other.routes[0].stage.inserts[0] {
+            c.bands[1].compressor.as_mut().unwrap().detector_speakers = vec![Speaker::FC];
+        }
+        assert!(other.validate(&tracks).unwrap_err().contains("subset"));
     }
 }

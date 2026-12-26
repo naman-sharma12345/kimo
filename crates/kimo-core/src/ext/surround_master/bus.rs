@@ -4,7 +4,7 @@ use super::dynamics::Dynamics;
 use super::noise_restore::Restorer;
 use crate::audio::delivery_meter::{gain_candidates, Contract, Measurements, Meter, Mode, Report};
 use crate::audio::surround_graph::{
-    Compressor, Convolution, Gain, Insert, NoiseRestore, Stage, WaveformRepair,
+    Compressor, Convolution, Gain, Insert, Multiband, NoiseRestore, Stage, WaveformRepair,
 };
 use std::collections::{BTreeMap, VecDeque};
 use std::{
@@ -332,6 +332,191 @@ impl Bus {
         let old = std::mem::replace(self, next);
         old.release()
     }
+    fn multiband(&mut self, c: &Multiband, dir: &Path) -> Result<(), String> {
+        c.validate()?;
+        if c.neutral() {
+            return Ok(());
+        }
+        let count = c.bands.len();
+        let active = c.bands.iter().filter(|b| !b.mute).count();
+        let dynamics = c.bands.iter().any(|b| {
+            !b.mute
+                && b.compressor
+                    .as_ref()
+                    .is_some_and(|comp| comp.ratio != 1. || comp.makeup_db != 0.)
+        });
+        let pick = super::multiband::selected(c);
+        let gains: Vec<_> = c
+            .bands
+            .iter()
+            .map(|b| {
+                if b.mute {
+                    0.
+                } else {
+                    10f64.powf(b.gain_db / 20.)
+                }
+            })
+            .collect();
+        // Static band trims/mutes can stream directly into a replacement
+        // bus. Dynamics require each audible split spool and one replacement
+        // during compressor processing/rejoin. Never materialize muted bands.
+        let extra = if dynamics { active + 1 } else { 1 };
+        let disk = self
+            .frames
+            .checked_mul(24)
+            .and_then(|v| v.checked_mul(extra as u64))
+            .ok_or("multiband spool bytes overflow")?;
+        if let Some(free) = super::stems::available_bytes(dir) {
+            if disk > free {
+                return Err(format!("disk_space_low: multiband needs {disk} additional spool bytes, only {free} available"));
+            }
+        }
+        if !dynamics {
+            let mut next = Self::new(dir, self.frames)?;
+            {
+                let mut input = self.reader()?;
+                reserve(BLOCK * 24)?;
+                let mut out = BufWriter::with_capacity(BLOCK * 24, &mut next.f);
+                if active == 0 {
+                    for i in 0..self.frames {
+                        if i % 4096 == 0 {
+                            crate::guard::check();
+                        }
+                        let x = read_frame(&mut input)?;
+                        write_frame(
+                            &mut out,
+                            std::array::from_fn(|ch| if pick[ch] { 0. } else { x[ch] }),
+                        )?;
+                    }
+                } else {
+                    let original = std::cell::Cell::new([0f32; 6]);
+                    let mut dry = self.reader()?;
+                    let mut sum = [0.0f64; 6];
+                    super::multiband::split(
+                        c,
+                        self.frames,
+                        || read_frame(&mut input),
+                        || {
+                            let x = read_frame(&mut dry)?;
+                            original.set(x);
+                            Ok(x)
+                        },
+                        |k, x| {
+                            for ch in 0..6 {
+                                if pick[ch] {
+                                    sum[ch] += x[ch] as f64 * gains[k];
+                                }
+                            }
+                            if k + 1 == count {
+                                let old = original.get();
+                                write_frame(
+                                    &mut out,
+                                    std::array::from_fn(|ch| {
+                                        if pick[ch] {
+                                            sum[ch] as f32
+                                        } else {
+                                            old[ch]
+                                        }
+                                    }),
+                                )?;
+                                sum = [0.; 6];
+                            }
+                            Ok(())
+                        },
+                    )?;
+                }
+                out.flush().map_err(|e| e.to_string())?;
+            }
+            let old = std::mem::replace(self, next);
+            return old.release();
+        }
+        let mut buses = Vec::with_capacity(count);
+        for band in &c.bands {
+            buses.push(if band.mute {
+                None
+            } else {
+                Some(Self::new(dir, self.frames)?)
+            });
+        }
+        {
+            reserve(BLOCK * 24 * active)?;
+            let mut writers = buses
+                .iter_mut()
+                .map(|b| {
+                    b.as_mut()
+                        .map(|b| BufWriter::with_capacity(BLOCK * 24, &mut b.f))
+                })
+                .collect::<Vec<_>>();
+            let mut input = self.reader()?;
+            let mut dry = self.reader()?;
+            super::multiband::split(
+                c,
+                self.frames,
+                || read_frame(&mut input),
+                || read_frame(&mut dry),
+                |k, x| {
+                    if let Some(w) = &mut writers[k] {
+                        write_frame(w, x)
+                    } else {
+                        Ok(())
+                    }
+                },
+            )?;
+            for w in writers.iter_mut().flatten() {
+                w.flush().map_err(|e| e.to_string())?;
+            }
+        }
+        for (band, bus) in c.bands.iter().zip(&mut buses) {
+            if let (Some(comp), Some(bus)) = (&band.compressor, bus) {
+                if comp.ratio != 1. || comp.makeup_db != 0. {
+                    bus.compress(comp, None, dir)?;
+                }
+            }
+        }
+        let mut next = Self::new(dir, self.frames)?;
+        {
+            let mut readers = buses
+                .iter()
+                .map(|b| b.as_ref().map(Self::reader).transpose())
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut input = self.reader()?;
+            reserve(BLOCK * 24)?;
+            let mut out = BufWriter::with_capacity(BLOCK * 24, &mut next.f);
+            for i in 0..self.frames {
+                if i % 4096 == 0 {
+                    crate::guard::check();
+                }
+                let original = read_frame(&mut input)?;
+                let mut sum = [0.0f64; 6];
+                for (r, g) in readers.iter_mut().zip(&gains) {
+                    if let Some(r) = r {
+                        let v = read_frame(r)?;
+                        for ch in 0..6 {
+                            if pick[ch] {
+                                sum[ch] += v[ch] as f64 * g;
+                            }
+                        }
+                    }
+                }
+                write_frame(
+                    &mut out,
+                    std::array::from_fn(|ch| {
+                        if pick[ch] {
+                            sum[ch] as f32
+                        } else {
+                            original[ch]
+                        }
+                    }),
+                )?;
+            }
+            out.flush().map_err(|e| e.to_string())?;
+        }
+        for b in buses.into_iter().flatten() {
+            b.release()?;
+        }
+        let old = std::mem::replace(self, next);
+        old.release()
+    }
     #[cfg(test)]
     pub fn process(
         &mut self,
@@ -361,6 +546,7 @@ impl Bus {
             match insert {
                 Insert::NoiseRestore(c) => self.noise_restore(c, origin, dir)?,
                 Insert::WaveformRepair(c) => self.waveform_repair(c, origin, dir)?,
+                Insert::Multiband(c) => self.multiband(c, dir)?,
                 Insert::Convolution(c) => self.convolution(
                     project.ok_or("convolution requires the authored project")?,
                     c,
@@ -1210,6 +1396,131 @@ mod waveform_repair_bus_tests {
                 [0.125, -0.25, 0., 0., 0., 0.25]
             );
         }
+        drop(r);
+        b.release().unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod multiband_bus_tests {
+    use super::*;
+    use crate::audio::surround_graph::{Band, Detector, Speaker};
+    #[test]
+    fn actual_disk_multiband_compares_independent_compressor_oracle_and_unaffected_channels() {
+        let dir = std::env::temp_dir().join(format!(
+            "kimo-multiband-bus-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let n = 3300usize;
+        let x: Vec<[f32; 6]> = (0..n)
+            .map(|i| {
+                let t = i as f64 * std::f64::consts::TAU / 48000.;
+                let a = (0.13 * (1800. * t).sin() + 0.32 * (8000. * t).cos()) as f32;
+                [a, -0.5 * a, 0.25, 0.375, 0., -0.125]
+            })
+            .collect();
+        let comp = Compressor {
+            threshold_db: -22.,
+            ratio: 3.,
+            knee_db: 2.,
+            attack_ms: 0.2,
+            release_ms: 5.,
+            lookahead_ms: 1.,
+            detector: Detector::Rms,
+            rms_ms: 2.,
+            detector_speakers: vec![Speaker::FL],
+            ..Default::default()
+        };
+        let mut c = Multiband {
+            crossovers_hz: vec![5000., 13000.],
+            taps: 257,
+            bands: vec![Band::default(); 3],
+            speakers: vec![Speaker::FL, Speaker::FR],
+        };
+        // First prove exact neutral bypass, then actual independently
+        // computed band dynamics and post-compression gain on the disk bus.
+        let mut b = Bus::new(&dir, n as u64).unwrap();
+        b.add(0, n as u64, &IDENTITY, 6, |i| Ok(x[i as usize]))
+            .unwrap();
+        let mut stage = Stage {
+            inserts: vec![Insert::Multiband(c.clone())],
+            ..Default::default()
+        };
+        b.process(&stage, 0, &dir, &BTreeMap::new()).unwrap();
+        {
+            let mut r = b.reader().unwrap();
+            for f in &x {
+                assert_eq!(read_frame(&mut r).unwrap(), *f);
+            }
+        }
+        let split = super::super::multiband::tests::bands(&x, &c);
+        // Static solo and all-muted dispatch use one streaming output,
+        // never creating unnecessary per-band disk spools.
+        let mut solo = Bus::new(&dir, n as u64).unwrap();
+        solo.add(0, n as u64, &IDENTITY, 6, |i| Ok(x[i as usize]))
+            .unwrap();
+        let mut sc = c.clone();
+        sc.bands[1].mute = true;
+        sc.bands[2].mute = true;
+        let mut solo_stage = Stage {
+            inserts: vec![Insert::Multiband(sc.clone())],
+            ..Default::default()
+        };
+        solo.process(&solo_stage, 0, &dir, &BTreeMap::new())
+            .unwrap();
+        {
+            let mut reader = solo.reader().unwrap();
+            for i in 0..n {
+                let actual = read_frame(&mut reader).unwrap();
+                for ch in 0..6 {
+                    let expected = if ch < 2 { split[0][i][ch] } else { x[i][ch] };
+                    assert_eq!(actual[ch], expected);
+                }
+            }
+        }
+        sc.bands[0].mute = true;
+        solo_stage.inserts = vec![Insert::Multiband(sc)];
+        solo.process(&solo_stage, 0, &dir, &BTreeMap::new())
+            .unwrap();
+        {
+            let mut r = solo.reader().unwrap();
+            for f in &x {
+                assert_eq!(
+                    read_frame(&mut r).unwrap(),
+                    [0., 0., f[2], f[3], f[4], f[5]]
+                );
+            }
+        }
+        solo.release().unwrap();
+        c.bands[1].compressor = Some(comp.clone());
+        c.bands[2].gain_db = -6.;
+        let dynamics = super::super::dynamics::tests::oracle(&comp, &split[1]);
+        stage.inserts = vec![Insert::Multiband(c)];
+        b.process(&stage, 0, &dir, &BTreeMap::new()).unwrap();
+        let mut r = b.reader().unwrap();
+        let mut maximum = 0.0f64;
+        for i in 0..n {
+            let y = read_frame(&mut r).unwrap();
+            for ch in 0..6 {
+                let want = if ch < 2 {
+                    (split[0][i][ch] as f64
+                        + (split[1][i][ch] as f64 * dynamics[i]) as f32 as f64
+                        + split[2][i][ch] as f64 * 10f64.powf(-6. / 20.)) as f32
+                } else {
+                    x[i][ch]
+                };
+                maximum = maximum.max((want as f64 - y[ch] as f64).abs());
+                if ch >= 2 {
+                    assert_eq!(y[ch].to_bits(), x[i][ch].to_bits());
+                }
+            }
+            assert!((y[1] + 0.5 * y[0]).abs() < 1e-6);
+        }
+        eprintln!("disk crossover + linked dynamics max scalar error {maximum:e}");
+        assert!(maximum < 1e-7);
         drop(r);
         b.release().unwrap();
         std::fs::remove_dir(&dir).unwrap();

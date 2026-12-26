@@ -554,6 +554,7 @@ py surround_native_src_stdio.py fast
 py surround_noise_restore_stdio.py fast
 py surround_convolution_stdio.py fast
 py surround_waveform_repair_stdio.py fast
+py surround_multiband_stdio.py fast
 py surround_delivery_stdio.py fast
 
 py gate_owned_process.py helper # scoped gate process launcher
