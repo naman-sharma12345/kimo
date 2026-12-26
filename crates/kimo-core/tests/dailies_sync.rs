@@ -180,7 +180,16 @@ fn measured_samples_multiple_recorders_and_fixed_audio_survive_frame_cuts() {
         audio::mix_strict(&s.project).unwrap(),
         "camera switching cannot perturb the sound"
     );
-    let saved: Project = serde_json::from_slice(&serde_json::to_vec(&s.project).unwrap()).unwrap();
+    let persisted = serde_json::to_vec(&s.project).unwrap();
+    let saved: Project = serde_json::from_slice(&persisted).unwrap();
+    // Exact authored numeric identity is required; a tolerance or rounding
+    // here could silently discard real edits and invalidate switch keys.
+    assert_eq!(
+        persisted,
+        serde_json::to_vec(&saved).unwrap(),
+        "loading an untouched cut must not change its persisted identity"
+    );
+    let previous_ids = tr.clips.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
     s.project = saved;
     let r = call(
         &mut s,
@@ -188,7 +197,18 @@ fn measured_samples_multiple_recorders_and_fixed_audio_survive_frame_cuts() {
         json!({"multicam_id":id,"t":3.5,"angle":2}),
     );
     assert_eq!(r["picture_frame"], 84);
-    // Refuse replacing a manually edited generated track.
+    let tr = s
+        .project
+        .tracks
+        .iter()
+        .find(|t| t.id == g.track_id)
+        .unwrap();
+    assert_eq!(tr.clips[0].id, previous_ids[0]);
+    assert_eq!(tr.clips[1].id, previous_ids[1]);
+    assert_eq!(tr.clips.last().unwrap().id, fixed);
+    assert_eq!(pre_pcm, audio::mix_strict(&s.project).unwrap());
+    // Refuse replacing a manually edited generated track, even when its
+    // edit is too small to distinguish with a lossy numeric tolerance.
     let tr = s
         .project
         .tracks
@@ -196,7 +216,8 @@ fn measured_samples_multiple_recorders_and_fixed_audio_survive_frame_cuts() {
         .find(|t| t.id == g.track_id)
         .unwrap();
     let first = tr.clips[0].id.clone();
-    s.project.find_clip_mut(&first).unwrap().duration -= 1. / 24.;
+    let duration = s.project.find_clip_mut(&first).unwrap();
+    duration.duration = f64::from_bits(duration.duration.to_bits() - 1);
     let before = serde_json::to_vec(&s.project).unwrap();
     let err = dispatch(
         &mut s,
