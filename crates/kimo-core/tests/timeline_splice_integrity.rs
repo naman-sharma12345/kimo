@@ -216,3 +216,126 @@ fn synchronized_insert_rebinds_parent_across_tracks_and_shifts_each_track_once()
     run(&mut s, "redo", json!({}));
     assert_eq!(serde_json::to_vec(&s.project).unwrap(), after);
 }
+
+#[test]
+fn sync_roll_refuses_any_unsafe_track_and_applies_one_exact_fractional_rate_edit() {
+    let mut s = Session::new();
+    let fps = 30000. / 1001.;
+    let f = 108_000_i64;
+    run(
+        &mut s,
+        "project_set",
+        json!({"width":40,"height":32,"fps":fps}),
+    );
+    let mut tracks = Vec::new();
+    let mut right_ids = Vec::new();
+    for _ in 0..3 {
+        let t = run(&mut s, "add_track", json!({}))["track_id"].clone();
+        solid(&mut s, &t, (f - 9) as f64 / fps, 9. / fps, "#880000");
+        right_ids.push(solid(&mut s, &t, f as f64 / fps, 11. / fps, "#008800"));
+        tracks.push(t);
+    }
+    let req = json!({"track_ids":[tracks[0],tracks[1]],"cut_frame":f,"delta_frames":-4});
+    let snap = serde_json::to_vec(&s.project).unwrap();
+    let mut preview = req.clone();
+    preview["dry_run"] = json!(true);
+    let depth = s.undo.len();
+    let plan = run(&mut s, "roll_synced_cut", preview.clone());
+    assert_eq!(plan["pairs"].as_array().unwrap().len(), 2);
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(), snap);
+    assert_eq!(s.undo.len(), depth);
+    for bad in [
+        json!({"track_ids":[tracks[0],tracks[0]],"cut_frame":f,"delta_frames":-4}),
+        json!({"track_ids":[tracks[0],tracks[1]],"cut_frame":f+1,"delta_frames":-4}),
+        json!({"track_ids":[tracks[0],tracks[1]],"cut_frame":f,"delta_frames":11}),
+        json!({"track_ids":[tracks[0],tracks[1]],"cut_frame":f,"delta_frames":1.5}),
+    ] {
+        assert!(dispatch(&mut s, "roll_synced_cut", &bad).is_err());
+        assert_eq!(serde_json::to_vec(&s.project).unwrap(), snap);
+        assert_eq!(s.undo.len(), depth);
+    }
+    run(
+        &mut s,
+        "set_track",
+        json!({"track_id":tracks[1],"locked":true}),
+    );
+    assert!(dispatch(&mut s, "roll_synced_cut", &req)
+        .unwrap_err()
+        .contains("locked"));
+    let mut stale = req.clone();
+    stale["expect_revision"] = plan["revision"].clone();
+    assert!(dispatch(&mut s, "roll_synced_cut", &stale)
+        .unwrap_err()
+        .contains("stale"));
+    run(&mut s, "undo", json!({}));
+    let r = run(&mut s, "roll_synced_cut", stale);
+    assert_eq!(r["to_frame"], f - 4);
+    for (i, id) in right_ids.iter().enumerate() {
+        let clip = s.project.find_clip(id).unwrap();
+        let expect = if i < 2 { f - 4 } else { f };
+        assert!((clip.start * fps - expect as f64).abs() < 1e-6);
+        assert!(((clip.start + clip.duration) * fps - (f + 11) as f64).abs() < 1e-6);
+    }
+    assert_eq!(s.undo.len(), depth + 1);
+    run(&mut s, "undo", json!({}));
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(), snap);
+}
+
+#[test]
+fn sync_roll_moves_real_pcm_and_picture_to_the_same_frame_and_checks_source_handles() {
+    use kimo_core::audio;
+    let mut s = Session::new();
+    run(
+        &mut s,
+        "project_set",
+        json!({"width":40,"height":32,"fps":24}),
+    );
+    let pic = run(&mut s, "add_track", json!({}))["track_id"].clone();
+    let snd = run(&mut s, "add_track", json!({}))["track_id"].clone();
+    solid(&mut s, &pic, 0., 1., "#ff0000");
+    solid(&mut s, &pic, 1., 1., "#0000ff");
+    let mut paths = Vec::new();
+    for (i, value) in [0.2_f32, -0.35].into_iter().enumerate() {
+        let path =
+            std::env::temp_dir().join(format!("kimo-sync-roll-{}-{i}.wav", std::process::id()));
+        // Synthetic DC samples are unambiguous on both sides of the cut.
+        audio::write_wav(
+            path.to_str().unwrap(),
+            &vec![value; 2 * 2 * audio::SR as usize],
+        )
+        .unwrap();
+        let asset = run(&mut s, "import_media", json!({"path":path}))["asset_id"].clone();
+        run(
+            &mut s,
+            "add_audio_clip",
+            json!({"track_id":snd,"asset_id":asset,"in_point":0.5,"start":i as f64,"duration":1}),
+        );
+        paths.push(path);
+    }
+    let req = |delta: i32| json!({"cut_frame":24,"delta_frames":delta,"track_ids":[pic,snd]});
+    let original = serde_json::to_vec(&s.project).unwrap();
+    // Both changes fit the timeline but would expose nonexistent source media.
+    for delta in [-13, 13] {
+        assert!(dispatch(&mut s, "roll_synced_cut", &req(delta))
+            .unwrap_err()
+            .contains("handle"));
+        assert_eq!(serde_json::to_vec(&s.project).unwrap(), original);
+    }
+    let a = draw(&s, 0.5);
+    let b = draw(&s, 1.5);
+    assert_ne!(a, b);
+    run(&mut s, "roll_synced_cut", req(6));
+    assert_eq!(draw(&s, 29. / 24.), a);
+    assert_eq!(draw(&s, 30. / 24.), b);
+    let samples = audio::mix_strict(&s.project).unwrap();
+    let cut = (audio::SR as usize * 5 / 4) * 2;
+    assert_eq!(samples.len(), audio::SR as usize * 4);
+    assert!(
+        samples[cut - 2] > 0.1 && samples[cut] < -0.1,
+        "wrong PCM at synchronized cut: {:?}",
+        &samples[cut - 2..cut + 2]
+    );
+    for p in paths {
+        std::fs::remove_file(p).unwrap();
+    }
+}

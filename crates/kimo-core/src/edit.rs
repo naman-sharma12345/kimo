@@ -1,5 +1,6 @@
 //! Premiere-style editing tools: ripple/roll/slip/slide, markers, track control, range ops.
 mod slices;
+mod sync_roll;
 mod silence;
 mod sections;
 pub(crate) use slices::split_one;
@@ -104,6 +105,7 @@ pub(crate) fn do_lift_range(ss: &mut crate::commands::Session, track_id: &str, s
 fn new_marker_id(p: &mut Project) -> String { p.gen_id("marker") }
 
 pub fn commands() -> Vec<Command> { vec![
+    sync_roll::command(),
     Command { name: "reorder_timeline_sections", description: "Reorder a complete partition of the timeline as half-open frame ranges. All tracks and markers move together; one undo. Dry-run validates unsupported boundaries.", mutates:true,
         schema: obj(vec![
             ("ranges", json!({"type":"array","minItems":1,"maxItems":4096,"items":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":0}},"description":"New order of [first,end_exclusive) original-frame ranges; must cover every frame exactly once."})),
