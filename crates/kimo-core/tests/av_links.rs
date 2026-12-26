@@ -331,6 +331,79 @@ fn exact_linked_sound_and_picture_survive_move_slip_undo_and_reload() {
     op(&mut loaded, "undo", json!({}));
     assert_eq!(sound(&mut loaded, &g), now);
     assert_eq!(kimo_core::audio::mix_strict(&loaded.project).unwrap(), p);
+    // Linked razor must retain actual source pixels and samples on both
+    // sides, even at an absolute NTSC frame that falls between samples.
+    let frames = |s: &mut Session| {
+        let t = |f: i64| f as f64 * 1001. / 30000.;
+        render::prepare_range(&s.project, &mut s.cache, t(10), t(29)).unwrap();
+        (10..30)
+            .map(|f| render::render_frame(&s.project, t(f), &s.cache).unwrap().d)
+            .collect::<Vec<_>>()
+    };
+    let picture_before = frames(&mut loaded);
+    let frozen = serde_json::to_vec(&loaded.project).unwrap();
+    let history = loaded.undo.len();
+    let preview = op(
+        &mut loaded,
+        "split_linked_av",
+        json!({"group_id":g,"cut_frame":17,"dry_run":true}),
+    );
+    assert_eq!(serde_json::to_vec(&loaded.project).unwrap(), frozen);
+    assert_eq!(loaded.undo.len(), history);
+    let cut = op(
+        &mut loaded,
+        "split_linked_av",
+        json!({"group_id":g,"cut_frame":17,"expect_revision":preview["revision"]}),
+    );
+    let right = cut["right_group_id"].as_str().unwrap().to_owned();
+    assert_eq!(cut["right_group_id"], preview["right_group_id"]);
+    assert_eq!(cut["clips"], preview["clips"]);
+    let l = sound(&mut loaded, &g);
+    let r = sound(&mut loaded, &right);
+    assert_eq!(l.1, r.0);
+    assert_eq!((r.2 - l.2), (r.0 - l.0));
+    assert_eq!(l.1, sample(17, 30000, 1001));
+    assert_eq!(
+        kimo_core::audio::mix_strict(&loaded.project).unwrap(),
+        p,
+        "razor must not move any PCM event"
+    );
+    assert_eq!(
+        frames(&mut loaded),
+        picture_before,
+        "razor must not change picture ordinals"
+    );
+    assert_eq!(loaded.undo.len(), history + 1);
+    op(&mut loaded, "undo", json!({}));
+    assert!(!loaded.project.editorial.av_links.contains_key(&right));
+    op(&mut loaded, "redo", json!({}));
+    assert!(loaded.project.editorial.av_links.contains_key(&right));
+    // Duplicate the right group onto a free region at +30 frames and
+    // compare the complete PCM interval at its new timeline position.
+    let dup = op(
+        &mut loaded,
+        "duplicate_linked_av",
+        json!({"group_id":right,"delta_frames":30}),
+    );
+    let new_id = dup["group_id"].as_str().unwrap().to_owned();
+    let cp = sound(&mut loaded, &new_id);
+    assert_eq!((cp.0 - r.0, cp.1 - r.1, cp.2), (48048, 48048, r.2));
+    let pcm_copy = kimo_core::audio::mix_strict(&loaded.project).unwrap();
+    assert_eq!(
+        &pcm_copy[2 * cp.0 as usize..2 * cp.1 as usize],
+        &p[2 * r.0 as usize..2 * r.1 as usize]
+    );
+    let f1 = frame(&mut loaded, 18);
+    let f2 = frame(&mut loaded, 48);
+    assert_eq!(f1, f2);
+    let delete = op(&mut loaded, "delete_linked_av", json!({"group_id":new_id}));
+    assert_eq!(delete["removed_clip_ids"].as_array().unwrap().len(), 2);
+    assert!(!loaded.project.editorial.av_links.contains_key(&new_id));
+    assert_eq!(kimo_core::audio::mix_strict(&loaded.project).unwrap(), p);
+    op(&mut loaded, "undo", json!({}));
+    assert_eq!(sound(&mut loaded, &new_id), cp);
+    op(&mut loaded, "redo", json!({}));
+    assert!(!loaded.project.editorial.av_links.contains_key(&new_id));
 }
 
 #[test]
@@ -508,4 +581,133 @@ fn complete_mix_does_not_invent_terminal_sample_at_an_exact_endpoint() {
         kimo_core::audio::mix_strict(&s.project).unwrap().len(),
         2 * 1605
     );
+}
+
+#[test]
+fn structural_edit_admission_covers_independently_timed_sound_and_locked_tracks() {
+    let mut s = Session::new();
+    op(&mut s, "project_set", json!({"fps":30000./1001.}));
+    let v = track(&mut s);
+    let a = track(&mut s);
+    mock(&mut s, "P", 30000. / 1001.);
+    mock(&mut s, "A", 0.);
+    let pic=op(&mut s,"add_clip",json!({"track_id":v,"source_type":"media","asset_id":"P","start":0,"duration":20.*1001./30000.,"in_point":10.*1001./30000.}))["clip_id"].clone();
+    op(&mut s, "set_audio", json!({"clip_id":pic,"mute":true}));
+    // Sound starts later than picture and ends later. Its subframe offset
+    // must survive the razor, not be forced to the picture's first frame.
+    let snd=op(&mut s,"add_audio_clip",json!({"track_id":a,"asset_id":"A","start":1700./48000.,"duration":34000./48000.,"in_point":1000./48000.}))["clip_id"].clone();
+    let g = op(
+        &mut s,
+        "link_av_clips",
+        json!({"picture_clip_id":pic,"audio_clip_ids":[snd]}),
+    )["group_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let before = serde_json::to_vec(&s.project).unwrap();
+    let h = s.undo.len();
+    assert!(dispatch(
+        &mut s,
+        "split_linked_av",
+        &json!({"group_id":g,"cut_frame":1})
+    )
+    .unwrap_err()
+    .contains("does not cross"));
+    assert!(dispatch(
+        &mut s,
+        "duplicate_linked_av",
+        &json!({"group_id":g,"delta_frames":1})
+    )
+    .unwrap_err()
+    .contains("overlaps"));
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
+    assert_eq!(h, s.undo.len());
+    op(&mut s, "set_track", json!({"track_id":a,"locked":true}));
+    let before = serde_json::to_vec(&s.project).unwrap();
+    let h = s.undo.len();
+    for (n, args) in [
+        ("split_linked_av", json!({"group_id":g,"cut_frame":5})),
+        (
+            "duplicate_linked_av",
+            json!({"group_id":g,"delta_frames":50}),
+        ),
+        ("delete_linked_av", json!({"group_id":g})),
+    ] {
+        assert!(
+            dispatch(&mut s, n, &args).unwrap_err().contains("locked"),
+            "{n}"
+        );
+        assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
+        assert_eq!(h, s.undo.len());
+    }
+    op(&mut s, "set_track", json!({"track_id":a,"locked":false}));
+    let q = op(
+        &mut s,
+        "split_linked_av",
+        json!({"group_id":g,"cut_frame":5}),
+    );
+    let right = q["right_group_id"].as_str().unwrap();
+    assert_eq!(sound(&mut s, &g), (1700, 8008, 1000));
+    assert_eq!(sound(&mut s, right), (8008, 35700, 7308));
+}
+
+#[test]
+fn split_preserves_actual_gain_pan_and_active_fade_envelopes() {
+    let path = std::env::temp_dir().join(format!(
+        "kimo-linked-envelope-{}-{}.wav",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _files = Files(vec![path.clone()]);
+    let mut pcm = Vec::with_capacity(96000);
+    for i in 0..48000 {
+        let x = (i as f32 * 0.071).sin() * 0.18;
+        pcm.extend([x, -x * 0.7]);
+    }
+    kimo_core::audio::write_wav(path.to_str().unwrap(), &pcm).unwrap();
+    let mut s = Session::new();
+    op(&mut s, "project_set", json!({"fps":24}));
+    let v = track(&mut s);
+    let a = track(&mut s);
+    mock(&mut s, "P", 24.);
+    let asset = op(&mut s, "import_media", json!({"path":path}))["asset_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (g, _, snd) = pair(&mut s, &v, &a, "P", &asset, 24, 1, 0, 24, 0, 0);
+    op(
+        &mut s,
+        "set_audio",
+        json!({"clip_id":snd,"fade_in":0.6,"fade_out":0.7,"fade_curve":"equal_power"}),
+    );
+    for (time, val, pan) in [(0., 0.3, -0.3), (0.55, 0.8, 0.25), (1., 0.4, -0.1)] {
+        op(
+            &mut s,
+            "set_audio_volume_key",
+            json!({"clip_id":snd,"time":time,"value":val}),
+        );
+        op(
+            &mut s,
+            "set_audio_pan_key",
+            json!({"clip_id":snd,"time":time,"value":pan}),
+        );
+    }
+    let before = kimo_core::audio::mix_strict(&s.project).unwrap();
+    op(
+        &mut s,
+        "split_linked_av",
+        json!({"group_id":g,"cut_frame":9}),
+    );
+    let after = kimo_core::audio::mix_strict(&s.project).unwrap();
+    assert_eq!(before.len(), 96000);
+    assert_eq!(before.len(), after.len());
+    for (i, (x, y)) in before.iter().zip(&after).enumerate() {
+        assert!(
+            (x - y).abs() < 2e-6,
+            "envelope moved at sample channel {i}: {x} -> {y}"
+        );
+    }
 }

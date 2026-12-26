@@ -5,6 +5,7 @@ mod sync_slip;
 mod silence;
 mod sections;
 pub(crate) use slices::{split_one,rebind};
+pub(crate) use slices::cut as cut_linked_member;
 use crate::commands::Command;
 use crate::model::*;
 use serde_json::{json, Value};

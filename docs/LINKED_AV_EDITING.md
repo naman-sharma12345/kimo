@@ -55,7 +55,7 @@ clip split-audio handles or clip time-changing audio processing. Link creation
 does not detect sync or measure source drift. Actual VFR frame association
 continues to depend on the media conform engine. This is not yet a complete
 sync-lock/track targeting or all-forms linked clip edit algebra, particularly
-linked split/duplicate, multicamera-managed tracks, arbitrary ripple,
+multicamera-managed tracks, arbitrary ripple,
 live layer references and cross-project interchange. Original source
 decode costs remain bounded by session resources. Sources with very late
 in-points may require more decode work than seek-based editing.
@@ -70,3 +70,29 @@ link metadata changes even when no clip JSON changed) rather than silently
 producing an unlinked copy. Unrelated ordinary clip edits remain mergeable.
 A strict sound-post AAF carries exact projected PCM edit units, not link
 group ownership; reimport creates independent sound clips explicitly.
+
+## Coordinated structural edits
+
+split_linked_av {group_id,cut_frame} razors picture and every sound member
+at one absolute picture frame. Each member must cover both sides after
+sample/frame projection (including staggered sound), or nothing is cut.
+Original IDs identify the left group and clips; the right group and its
+clips get new stable IDs. Right source-in advances by the actual projected
+record sample count, preserving cut-through PCM rather than rounding source
+and timeline independently. The shared clip slicer rebases local keys
+and active fade phases; supported frame-only appearance stays on both
+sides. Reject temporal/externally shared appearance, time-varying sound
+processors and unsupported cross-layer bindings when cut-through semantics
+cannot be guaranteed.
+
+duplicate_linked_av {group_id,delta_frames} copies the complete group to
+a free range on the same member tracks, keeping source-in clocks, rate,
+local keys and grade membership. New clips have independent IDs and no
+ambiguous inherited user-assigned name; the original names stay intact.
+delete_linked_av {group_id} atomically lifts the complete group (no ripple),
+removes its group record and grade membership, and leaves unrelated clips
+unchanged. Every structural operation shares dry_run and expect_revision
+semantics, prechecks locks and source handles, and records one undo step.
+The rendered fixture compares actual lossless picture ordinals and complete
+PCM on either side of a fractional-rate razor, duplicate and delete, and
+a separate gain/pan/fade fixture checks every output sample.

@@ -3,6 +3,7 @@
 //! renderer or timeline. Generic editing fails closed if it would invalidate
 //! a link; one plan validates all changed members before publishing.
 mod clock;
+mod structure;
 use crate::commands::Session;
 use crate::ext::kit::*;
 use crate::model::{Clip, Project, Source, TimeMode};
@@ -582,10 +583,12 @@ fn edit(s: &mut Session, a: &Value) -> Result<Value, String> {
     )
 }
 pub fn commands() -> Vec<Command> {
-    vec![
+    let mut commands=vec![
     Command{name:"link_av_clips",description:"Persist one picture clip and its separate sound clips as an exact frame/sample-linked editorial group. Requires muted picture audio, audio-only sound clips on distinct tracks and supported 1x source handles.",mutates:true,schema:obj(vec![("picture_clip_id",s("picture media clip with audio muted")),("audio_clip_ids",json!({"type":"array","minItems":1,"maxItems":16,"items":{"type":"string"}}))],&["picture_clip_id","audio_clip_ids"]),run:link},
     Command{name:"inspect_av_links",description:"Inspect persistent A/V group identities, frame-rate rationals, authoritative ticks, sound sample boundaries and project revision.",mutates:false,schema:obj(vec![("group_id",s("optional linked group"))],&[]),run:inspect},
     Command{name:"unlink_av_clips",description:"Remove a persistent A/V link without moving any media; ordinary independent timeline edits then become available.",mutates:true,schema:obj(vec![("group_id",s("linked group"))],&["group_id"]),run:unlink},
     Command{name:"edit_linked_av",description:"Atomically move, trim, slip, roll or ripple complete persistent audio/video link groups by exact project frames. Source handles and track locks are checked for every member; unsupported overlapping or unlinked ripple scope is refused.",mutates:true,schema:obj(vec![("group_id",s("target or left linked group")),("kind",json!({"type":"string","enum":["move","trim_head","trim_tail","slip","roll","ripple_tail"]})),("delta_frames",json!({"type":"integer"})),("right_group_id",s("required right group for roll")),("dry_run",json!({"type":"boolean"})),("expect_revision",s("optimistic revision from a preview"))],&["group_id","kind","delta_frames"]),run:edit},
-]
+];
+    commands.extend(structure::commands());
+    commands
 }
