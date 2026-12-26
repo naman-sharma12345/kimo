@@ -359,6 +359,24 @@ fn tracks_have_matte(t: &[Track]) -> bool {
             || matches!(&c.source,Source::Precomp{tracks:n,..} if tracks_have_matte(n))
     })
 }
+// The adjustment renderer mixes only RGB back into the backdrop; it cannot
+// honor this node's declared opaque scalar or newly reconstructed coverage.
+// Reject the unsupported host rather than silently discard the solved alpha.
+fn adjustment_host(c: &crate::model::Clip) -> Result<(), String> {
+    if matches!(c.source, Source::Adjustment) && actual_graphs(c).next().is_some() {
+        return Err("closed_form_matte cannot use an adjustment layer: precompose the backdrop into a picture layer to preserve solved alpha".into());
+    }
+    Ok(())
+}
+fn validate_adjustment_hosts(t: &[Track]) -> Result<(), String> {
+    for c in t.iter().flat_map(|t| &t.clips) {
+        adjustment_host(c)?;
+        if let Source::Precomp { tracks, .. } = &c.source {
+            validate_adjustment_hosts(tracks)?;
+        }
+    }
+    Ok(())
+}
 fn managed_project(p: &Project) -> bool {
     p.v10() && p.color_pipeline.enabled && !p.color_pipeline.is_reference_display_master()
 }
@@ -368,6 +386,7 @@ fn managed_project(p: &Project) -> bool {
 // repeatedly parsing every graph in valid contexts; runtime nodes also
 // check their quality scope and wrappers.
 pub(crate) fn validate_render_project(p: &Project) -> Result<(), String> {
+    validate_adjustment_hosts(&p.tracks)?;
     if !managed_project(p)
         && (tracks_have_matte(&p.tracks)
             || p.editorial
@@ -405,6 +424,7 @@ pub(crate) fn project_has(p: &Project) -> bool {
 pub(crate) fn validate_project(p: &Project) -> Result<(), String> {
     fn tracks(p: &Project, t: &[Track], historical: bool) -> Result<(), String> {
         for c in t.iter().flat_map(|t| &t.clips) {
+            adjustment_host(c)?;
             for (v, effect) in actual_graphs(c) {
                 if let Some(e) = effect {
                     validate_wrapper(&e.strings)?;
