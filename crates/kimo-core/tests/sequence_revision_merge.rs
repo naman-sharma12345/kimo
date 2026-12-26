@@ -505,9 +505,19 @@ fn conflict_report_refuses_same_property_new_overlap_order_media_and_link_topolo
         json!([{"tool":"set_split_edit","args":{"clip_id":middle,"kind":"l","seconds":0.6}}]),
     );
     let current_audio = kimo_core::audio::mix_strict(&s.project).unwrap();
+    let raw = fs::read(d.0.join("new.wav")).unwrap();
+    assert_eq!(&raw[36..40], b"data");
+    assert_eq!(u16::from_le_bytes(raw[34..36].try_into().unwrap()), 16);
+    // Normalize actual signed PCM16 codes independently; the engine never
+    // receives the ideal .25/-.125 floats after the source WAV is written.
+    let exact = [
+        i16::from_le_bytes([raw[44], raw[45]]) as f32 / 32768.,
+        i16::from_le_bytes([raw[46], raw[47]]) as f32 / 32768.,
+    ];
     for y in [&incoming_audio, &current_audio] {
         let sample = 2 * 72000;
-        assert!((y[sample] - 0.25).abs() < 1e-6 && (y[sample + 1] + 0.125).abs() < 1e-6);
+        assert_eq!(y[sample].to_bits(), exact[0].to_bits());
+        assert_eq!(y[sample + 1].to_bits(), exact[1].to_bits());
     }
     let req = json!({"sequence_id":aud,"base_label":"Sound base","incoming_label":"Incoming J"});
     let p = plan(&mut s, req.clone());
