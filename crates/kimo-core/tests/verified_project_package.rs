@@ -13,6 +13,16 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
+// Legacy unpinned relative resource rendering uses the compatibility process-
+// wide dependency base. Keep these independent Session fixtures from changing
+// it concurrently while comparing actual pre-pin picture buffers. All cases
+// still run, and prepared pinned resources use their own scoped aliases.
+static SESSION_FIXTURE_SCOPE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+fn fixture_scope() -> std::sync::MutexGuard<'static, ()> {
+    SESSION_FIXTURE_SCOPE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
@@ -150,6 +160,7 @@ fn manifest(d: &Path) -> Value {
 
 #[test]
 fn verified_package_roundtrip_preserves_every_original_current_and_historical_frame_pcm_and_ids() {
+    let _fixture_scope = fixture_scope();
     let f = Fixture::new();
     let src = f.p("source media ünï");
     std::fs::create_dir(&src).unwrap();
@@ -442,6 +453,7 @@ fn snapshot_sha(d: &Path) -> String {
 
 #[test]
 fn package_refuses_historical_fonts_and_wrong_original_without_partial_directory() {
+    let _fixture_scope = fixture_scope();
     let f = Fixture::new();
     let original = f.p("picture.mov");
     let wrong = f.p("other.mov");
@@ -536,6 +548,7 @@ fn package_refuses_historical_fonts_and_wrong_original_without_partial_directory
 
 #[test]
 fn verified_replacement_does_not_clear_nested_refs_or_sync_unrelated_old_edit_state() {
+    let _fixture_scope = fixture_scope();
     let f = Fixture::new();
     let original = f.p("pooled original.mov");
     video(&original, "blue");
@@ -621,6 +634,7 @@ fn verified_replacement_does_not_clear_nested_refs_or_sync_unrelated_old_edit_st
 
 #[test]
 fn exact_pinned_font_lut_package_rebases_live_and_historical_scopes_with_explicit_notice() {
+    let _fixture_scope = fixture_scope();
     let f = Fixture::new();
     let originals = f.p("resource library");
     std::fs::create_dir(&originals).unwrap();
@@ -940,6 +954,7 @@ fn exact_pinned_font_lut_package_rebases_live_and_historical_scopes_with_explici
 
 #[test]
 fn direct_project_resource_pinning_is_atomic_idempotent_and_historical_aware() {
+    let _fixture_scope = fixture_scope();
     let f = Fixture::new();
     let font = f.p("real-title.ttf");
     std::fs::copy(
