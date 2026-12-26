@@ -242,3 +242,41 @@ rendering, differently trimmed/rated and overlapping instances, project
 reload, undo/redo, and rejection without mutation. It does not benchmark
 commercial editors or establish independent source canvases, a reusable
 sequence library, arbitrary nonlinear remapping, or Windows GPU throughput.
+
+### Canonical source-bin lifecycle and cross-project transfer
+
+The source bin exposes `create_sequence_source` (empty source, 1–32 local
+tracks), `clone_sequence_source` (deep independent DAG fork), and
+`delete_sequence_source` (only an unreferenced definition). Forks allocate fresh
+canonical sequence/track/layer IDs, preserve scoped mask/parent/graph bindings,
+and share the same local original media pool. Deletion never garbage-collects
+media or other source definitions. `replace_sequence_instance` keeps the outer
+instance ID, existing trim, position, rate, properties and effects; it rejects
+locked tracks, stale source revisions, insufficient replacement source duration,
+unsupported nonlinear/reverse clocks, and bindings into the discarded projection.
+
+`import_sequence_source` imports the selected canonical definition plus exactly
+its reachable source/media closure from a saved project, not unrelated sequences
+or source timeline instances. It requires matching canvas, frame rate, nested
+render/color settings, and available native, supported original single-file
+media. Each original is resolved against the **source project file's** directory,
+content-fingerprinted without a cache, probed against its authored metadata, and
+stored as an absolute original path in a newly identified destination asset.
+Recorded full dependency/proxy-source fingerprints must match; if no prior
+full identity exists the result explicitly distinguishes the observed current
+bytes from a historically verified original. The full observed identity is
+recorded in destination dependencies. No proxy, media bin, source timeline
+routing, instance overrides, unrelated project state or media copies are imported.
+Fonts, external effect assets, opaque graph bindings, unsupported media
+containers and mismatched inherited project render settings fail closed. This
+initial strict profile does not claim portable relink after the original moves,
+cross-canvas conform, external font/LUT packaging or network/media-manifest
+dependency discovery.
+
+`sequence_transfer` acceptance uses ordinary public commands, same-named and
+equal-sized original/decoy WAVs, a canonical dependency DAG and local matte
+reference, differently trimmed instances, actual rendered floating-point
+pixels and strict PCM, independent fork revision and relink, undo/redo, source
+file nonmutation, pinned-content mismatch, missing original, lock/trim/revision
+rejection and unplaced font dependency rejection. Failure leaves project IDs,
+state and history unchanged.

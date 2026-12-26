@@ -217,6 +217,26 @@ fn validate_bin(p: &Project) -> Result<HashSet<String>, String> {
     Ok(used_assets)
 }
 
+/// Use the identical scope remapping for materialization and canonical forks.
+pub(crate) fn rebind_local(c: &mut Clip, ids: &HashMap<String, String>) {
+    crate::edit::rebind(c, ids);
+    for e in &mut c.effects {
+        let checked = crate::ec_bridge::bound_inputs(e)
+            .map(|(k, _)| k.to_owned())
+            .collect::<Vec<_>>();
+        for k in checked
+            .into_iter()
+            .chain(("lens_flare" == e.kind).then(|| "occluder".into()))
+        {
+            if let Some(val) = e.strings.get_mut(&k) {
+                if let Some(new) = ids.get(val) {
+                    val.clone_from(new);
+                }
+            }
+        }
+    }
+}
+
 fn expand(
     ts: &[Track],
     owner: &str,
@@ -243,22 +263,7 @@ fn expand(
         for orig in &t.clips {
             let mut c = (**orig).clone();
             c.id = ids[&orig.id].clone();
-            crate::edit::rebind(&mut c, &ids);
-            for e in &mut c.effects {
-                let checked = crate::ec_bridge::bound_inputs(e)
-                    .map(|(k, _)| k.to_owned())
-                    .collect::<Vec<_>>();
-                for k in checked
-                    .into_iter()
-                    .chain(("lens_flare" == e.kind).then(|| "occluder".into()))
-                {
-                    if let Some(val) = e.strings.get_mut(&k) {
-                        if let Some(new) = ids.get(val) {
-                            val.clone_from(new);
-                        }
-                    }
-                }
-            }
+            rebind_local(&mut c, &ids);
             if let Source::Precomp {
                 tracks,
                 sequence_id,
