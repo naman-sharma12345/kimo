@@ -20,6 +20,7 @@ mod native_src;
 mod noise_restore;
 mod stem_import;
 mod stems;
+mod waveform_repair;
 const NAMES: [&str; 6] = ["FL", "FR", "FC", "LFE", "SL", "SR"];
 type Matrix = [[f32; 6]; 6];
 
@@ -748,7 +749,7 @@ pub fn commands() -> Vec<Command> {
         run:inspect_ir
     },
     Command{
-        name:"set_surround_mix",description:"Atomically author or clear a persisted discrete 5.1 print graph. Typed stereo/native ingress, named submixes, post-fader sends, absolute-sample dB gain keys, per-speaker trims, compensated FIR, linked compressor/sidechain, learned noise-print restoration and pinned IR convolution inserts, one optional linked limiter. Reject feedback and invalid track/bus references. Omit routes at export_surround_master to print it. Legacy stereo routes are independent.",
+        name:"set_surround_mix",description:"Atomically author or clear a persisted discrete 5.1 print graph. Typed stereo/native ingress, named submixes, post-fader sends, absolute-sample dB gain keys, per-speaker trims, compensated FIR, linked compressor/sidechain, learned noise-print restoration, pinned IR convolution and explicit waveform repair inserts, one optional linked limiter. Reject feedback and invalid track/bus references. Omit routes at export_surround_master to print it. Legacy stereo routes are independent.",
         mutates:true,
         schema:obj(vec![("graph",serde_json::from_str(include_str!("graph.schema.json")).expect("built-in surround graph schema"))],&["graph"]),
         run:set_mix

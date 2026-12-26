@@ -3,7 +3,9 @@
 use super::dynamics::Dynamics;
 use super::noise_restore::Restorer;
 use crate::audio::delivery_meter::{gain_candidates, Contract, Measurements, Meter, Mode, Report};
-use crate::audio::surround_graph::{Compressor, Convolution, Gain, Insert, NoiseRestore, Stage};
+use crate::audio::surround_graph::{
+    Compressor, Convolution, Gain, Insert, NoiseRestore, Stage, WaveformRepair,
+};
 use std::collections::{BTreeMap, VecDeque};
 use std::{
     fs::{File, OpenOptions},
@@ -306,6 +308,30 @@ impl Bus {
         let old = std::mem::replace(self, next);
         old.release()
     }
+    fn waveform_repair(
+        &mut self,
+        c: &WaveformRepair,
+        origin: u64,
+        dir: &Path,
+    ) -> Result<(), String> {
+        let mut input = self.reader()?;
+        let mut next = Self::new(dir, self.frames)?;
+        {
+            reserve(BLOCK * 24)?;
+            let mut out = BufWriter::with_capacity(BLOCK * 24, &mut next.f);
+            super::waveform_repair::process(
+                c,
+                origin,
+                self.frames,
+                || read_frame(&mut input),
+                |x| write_frame(&mut out, x),
+            )?;
+            out.flush().map_err(|e| e.to_string())?;
+        }
+        drop(input);
+        let old = std::mem::replace(self, next);
+        old.release()
+    }
     #[cfg(test)]
     pub fn process(
         &mut self,
@@ -334,6 +360,7 @@ impl Bus {
         for insert in &stage.inserts {
             match insert {
                 Insert::NoiseRestore(c) => self.noise_restore(c, origin, dir)?,
+                Insert::WaveformRepair(c) => self.waveform_repair(c, origin, dir)?,
                 Insert::Convolution(c) => self.convolution(
                     project.ok_or("convolution requires the authored project")?,
                     c,
@@ -1131,5 +1158,60 @@ mod noise_bus_tests {
         assert_eq!(floats(dry.float_range(0..n).unwrap().1), input);
         dry.release().unwrap();
         std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod waveform_repair_bus_tests {
+    use super::*;
+    use crate::audio::surround_graph::{RepairRegion, Speaker};
+    #[test]
+    fn actual_disk_bus_repairs_only_marked_float_samples() {
+        let dir = std::env::temp_dir().join(format!(
+            "kimo-repair-bus-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let frames = 5000u64;
+        let mut b = Bus::new(&dir, frames).unwrap();
+        b.add(0, frames, &IDENTITY, 6, |i| {
+            Ok([
+                if (2400..2420).contains(&i) {
+                    1.5
+                } else {
+                    0.125
+                },
+                -0.25,
+                0.,
+                0.,
+                0.,
+                0.25,
+            ])
+        })
+        .unwrap();
+        let stage = Stage {
+            inserts: vec![Insert::WaveformRepair(WaveformRepair {
+                regions: vec![RepairRegion {
+                    start_sample: 2400,
+                    end_sample: 2420,
+                }],
+                context_samples: 512,
+                predictor_order: 16,
+                speakers: vec![Speaker::FL],
+            })],
+            ..Default::default()
+        };
+        b.process(&stage, 0, &dir, &BTreeMap::new()).unwrap();
+        let mut r = b.reader().unwrap();
+        for _ in 0..frames {
+            assert_eq!(
+                read_frame(&mut r).unwrap(),
+                [0.125, -0.25, 0., 0., 0., 0.25]
+            );
+        }
+        drop(r);
+        b.release().unwrap();
+        std::fs::remove_dir(&dir).unwrap();
     }
 }

@@ -122,6 +122,7 @@ pub enum Insert {
     Compressor(Compressor),
     NoiseRestore(NoiseRestore),
     Convolution(Convolution),
+    WaveformRepair(WaveformRepair),
 }
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -351,6 +352,93 @@ impl Convolution {
         Ok(())
     }
 }
+fn repair_context() -> usize {
+    1024
+}
+fn repair_order() -> usize {
+    24
+}
+fn repair_speakers() -> Vec<Speaker> {
+    vec![
+        Speaker::FL,
+        Speaker::FR,
+        Speaker::FC,
+        Speaker::LFE,
+        Speaker::SL,
+        Speaker::SR,
+    ]
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepairRegion {
+    #[serde(
+        deserialize_with = "read_clock_sample",
+        serialize_with = "write_clock_sample"
+    )]
+    pub start_sample: u64,
+    #[serde(
+        deserialize_with = "read_clock_sample",
+        serialize_with = "write_clock_sample"
+    )]
+    pub end_sample: u64,
+}
+/// Explicit manual damaged-sample intervals. No detector guesses whether a
+/// transient is unwanted. Each gap has separate unmodified context before
+/// and after, used for a two-sided linear-prediction bridge.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WaveformRepair {
+    pub regions: Vec<RepairRegion>,
+    #[serde(default = "repair_context")]
+    pub context_samples: usize,
+    #[serde(default = "repair_order")]
+    pub predictor_order: usize,
+    #[serde(default = "repair_speakers")]
+    pub speakers: Vec<Speaker>,
+}
+impl WaveformRepair {
+    pub fn validate(&self) -> Result<(), String> {
+        if !(128..=4096).contains(&self.context_samples)
+            || !(2..=64).contains(&self.predictor_order)
+            || self.predictor_order > self.context_samples / 4
+        {
+            return Err("waveform_repair requires context_samples 128..4096 and predictor_order 2..64 no more than context/4".into());
+        }
+        if self.regions.is_empty() || self.regions.len() > 64 {
+            return Err("waveform_repair requires 1..64 explicit damaged intervals".into());
+        }
+        let mut selected = BTreeSet::new();
+        if self.speakers.is_empty()
+            || self.speakers.len() > 6
+            || self.speakers.iter().any(|s| !selected.insert(*s as usize))
+        {
+            return Err("waveform_repair requires 1..6 unique selected speakers".into());
+        }
+        let context = self.context_samples as u64;
+        let mut previous_context_end = 0u64;
+        let mut total = 0u64;
+        for r in &self.regions {
+            let length = r.end_sample.checked_sub(r.start_sample).unwrap_or(0);
+            if !(1..=512).contains(&length)
+                || r.end_sample > 48000 * 86400 * 30 - context
+                || r.start_sample < context
+            {
+                return Err("waveform_repair needs 1..512 sample half-open intervals with full surrounding context on the programme clock".into());
+            }
+            if r.start_sample - context < previous_context_end {
+                return Err("waveform_repair regions and their clean contexts must be sorted and nonoverlapping".into());
+            }
+            previous_context_end = r.end_sample + context;
+            total += length;
+        }
+        if total > 8192 {
+            return Err(
+                "waveform_repair supports at most 8192 total repaired samples per insert".into(),
+            );
+        }
+        Ok(())
+    }
+}
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Stage {
@@ -365,6 +453,11 @@ impl Stage {
             Insert::Compressor(c) => c.key_bus.as_deref(),
             _ => None,
         })
+    }
+    pub fn has_waveform_repair(&self) -> bool {
+        self.inserts
+            .iter()
+            .any(|i| matches!(i, Insert::WaveformRepair(_)))
     }
     pub fn has_noise_restore(&self) -> bool {
         self.inserts
@@ -389,6 +482,7 @@ impl Stage {
                 Insert::Compressor(c) => c.validate()?,
                 Insert::NoiseRestore(c) => c.validate()?,
                 Insert::Convolution(c) => c.validate()?,
+                Insert::WaveformRepair(c) => c.validate()?,
                 Insert::Fir { coeffs, .. } => {
                     if coeffs.is_empty()
                         || coeffs.len() > 129
@@ -471,6 +565,11 @@ impl Graph {
         }
         Ok(())
     }
+    pub fn uses_waveform_repair(&self) -> bool {
+        self.master.has_waveform_repair()
+            || self.routes.iter().any(|r| r.stage.has_waveform_repair())
+            || self.buses.iter().any(|b| b.stage.has_waveform_repair())
+    }
     pub fn uses_noise_restore(&self) -> bool {
         self.master.has_noise_restore()
             || self.routes.iter().any(|r| r.stage.has_noise_restore())
@@ -500,6 +599,16 @@ impl Graph {
         self.master.validate()?;
         if self.convolutions().count() > 16 {
             return Err("surround graph supports at most sixteen convolution inserts".into());
+        }
+        if std::iter::once(&self.master)
+            .chain(self.routes.iter().map(|r| &r.stage))
+            .chain(self.buses.iter().map(|b| &b.stage))
+            .flat_map(|s| s.inserts.iter())
+            .filter(|i| matches!(i, Insert::WaveformRepair(_)))
+            .count()
+            > 16
+        {
+            return Err("surround graph supports at most sixteen waveform repair inserts".into());
         }
         if self
             .limiter_ceiling_db
@@ -739,5 +848,37 @@ mod noise_graph_tests {
             .validate(&t)
             .unwrap_err()
             .contains("8 complete FFT windows"));
+    }
+}
+
+#[cfg(test)]
+mod waveform_repair_graph_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn repair_large_absolute_sample_clock_roundtrips_and_invalid_geometry_is_refused() {
+        let tracks: Vec<Track> =
+            serde_json::from_value(json!([{"id":"track","clips":[]}])).unwrap();
+        let g:Graph=serde_json::from_value(json!({
+            "routes":[{"track_id":"track","source":"stereo_mix","stage":{"inserts":[
+                {"kind":"waveform_repair","regions":[{"start_sample":"172800000","end_sample":"172800021"}],"speakers":["FL","FR"]}
+            ]}}]
+        })).unwrap();
+        assert!(g.uses_waveform_repair());
+        assert!(!g.uses_convolution());
+        g.validate(&tracks).unwrap();
+        let v = serde_json::to_value(&g).unwrap();
+        let r = &v["routes"][0]["stage"]["inserts"][0]["regions"][0];
+        assert_eq!(r["start_sample"], "172800000");
+        let reload: Graph = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(serde_json::to_value(reload).unwrap(), v);
+        let mut b = g.clone();
+        if let Insert::WaveformRepair(c) = &mut b.routes[0].stage.inserts[0] {
+            c.regions.push(RepairRegion {
+                start_sample: 172800030,
+                end_sample: 172800031,
+            });
+        }
+        assert!(b.validate(&tracks).unwrap_err().contains("nonoverlapping"));
     }
 }
