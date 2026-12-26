@@ -312,13 +312,110 @@ fn projected(ts: &[Track], out: &mut HashSet<String>) {
         }
     }
 }
-fn mentions(v: &serde_json::Value, ids: &HashSet<String>) -> bool {
-    match v {
-        serde_json::Value::String(s) => ids.contains(s),
-        serde_json::Value::Array(a) => a.iter().any(|v| mentions(v, ids)),
-        serde_json::Value::Object(m) => m.iter().any(|(k, v)| ids.contains(k) || mentions(v, ids)),
-        _ => false,
+/// Stream exact JSON string tokens (keys as well as values), rather than
+/// allocate another full Value tree just to check a handful of discarded
+/// projected IDs. Escaped quotes/backslashes and chunk boundaries are handled.
+struct BindingScan<'a> {
+    ids: &'a HashSet<String>,
+    in_string: bool,
+    escaped: bool,
+    candidate: bool,
+    token: Vec<u8>,
+    found: bool,
+    n: usize,
+}
+impl Write for BindingScan<'_> {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        const PREFIX: &[u8] = b"\"seqscope@";
+        let previous = self.n;
+        self.n = self
+            .n
+            .checked_add(b.len())
+            .ok_or_else(|| io::Error::other("binding scan overflow"))?;
+        if self.n > 256 << 20 {
+            return Err(io::Error::other("live binding scan exceeds 256 MiB budget"));
+        }
+        if previous / (1 << 20) != self.n / (1 << 20) {
+            crate::guard::check()
+        }
+        for &v in b {
+            if !self.in_string {
+                if v == b'"' {
+                    self.in_string = true;
+                    self.candidate = true;
+                    self.escaped = false;
+                    self.token.clear();
+                    self.token.push(v);
+                }
+                continue;
+            }
+            if self.candidate {
+                if self.token.len() >= super::MAX_ID * 6 + 2 {
+                    self.candidate = false;
+                    self.token.clear();
+                } else {
+                    self.token.push(v);
+                    if self.token.len() <= PREFIX.len() && !PREFIX.starts_with(&self.token) {
+                        self.candidate = false;
+                        self.token.clear();
+                    }
+                }
+            }
+            if self.escaped {
+                self.escaped = false;
+                continue;
+            }
+            if v == b'\\' {
+                self.escaped = true;
+                continue;
+            }
+            if v == b'"' {
+                if self.candidate
+                    && serde_json::from_slice::<String>(&self.token)
+                        .is_ok_and(|s| self.ids.contains(&s))
+                {
+                    self.found = true;
+                    return Err(io::Error::other("discarded projected reference"));
+                }
+                self.in_string = false;
+                self.token.clear();
+            }
+        }
+        Ok(b.len())
     }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+pub(crate) fn check_discarded_bindings(p: &Project, next: &Project) -> Result<(), String> {
+    let mut discarded = HashSet::new();
+    let mut kept = HashSet::new();
+    projected(&p.tracks, &mut discarded);
+    projected(&next.tracks, &mut kept);
+    discarded.retain(|id| !kept.contains(id));
+    if !discarded.is_empty() {
+        // Saved history intentionally contains historical authored identities;
+        // it is not a live driver. Check every other live serialized binding.
+        let mut live = next.clone();
+        live.editorial.sequence_versions.clear();
+        let mut scan = BindingScan {
+            ids: &discarded,
+            in_string: false,
+            escaped: false,
+            candidate: false,
+            token: vec![],
+            found: false,
+            n: 0,
+        };
+        let result = serde_json::to_writer(&mut scan, &live);
+        if scan.found {
+            return Err(
+                "sequence edit would discard a projected layer with external bindings".into(),
+            );
+        }
+        result.map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 #[derive(Debug)]
 pub(crate) struct Restore {
@@ -523,23 +620,7 @@ pub(crate) fn restore(p: &Project, root: &str, label: &str) -> Result<(Project, 
         }),
     );
     super::reconcile(p, &mut next, "sequence_refresh")?;
-    let mut discarded = HashSet::new();
-    let mut kept = HashSet::new();
-    projected(&p.tracks, &mut discarded);
-    projected(&next.tracks, &mut kept);
-    discarded.retain(|id| !kept.contains(id));
-    if !discarded.is_empty() {
-        // Saved history intentionally contains historical authored identities;
-        // it is not a live driver. Check every other live serialized binding.
-        let mut live = next.clone();
-        live.editorial.sequence_versions.clear();
-        let tree = serde_json::to_value(&live).map_err(|e| e.to_string())?;
-        if mentions(&tree, &discarded) {
-            return Err(
-                "saved revision would discard a projected layer with external bindings".into(),
-            );
-        }
-    }
+    check_discarded_bindings(p, &next)?;
     Ok((
         next,
         Restore {
@@ -549,4 +630,40 @@ pub(crate) fn restore(p: &Project, root: &str, label: &str) -> Result<(Project, 
             unchanged: false,
         },
     ))
+}
+
+#[cfg(test)]
+mod binding_scan_tests {
+    use super::{BindingScan, HashSet, Write};
+    fn scan(ids: &HashSet<String>, json: &[u8]) -> bool {
+        let mut s = BindingScan {
+            ids,
+            in_string: false,
+            escaped: false,
+            candidate: false,
+            token: vec![],
+            found: false,
+            n: 0,
+        };
+        for chunk in json.chunks(2) {
+            if s.write_all(chunk).is_err() {
+                break;
+            }
+        }
+        s.found
+    }
+    #[test]
+    fn exact_projected_json_tokens_survive_chunk_boundaries_and_escapes() {
+        let id = r#"seqscope@6:owner/c4:a"\b"#.to_owned();
+        let ids = HashSet::from([id.clone()]);
+        let v = serde_json::to_vec(&serde_json::json!({"tag":id})).unwrap();
+        assert!(scan(&ids, &v));
+        let v = serde_json::to_vec(&serde_json::json!({(id.clone()):true})).unwrap();
+        assert!(scan(&ids, &v));
+        let v = serde_json::to_vec(
+            &serde_json::json!({"tag":format!("{id}-suffix"),"x":format!("prefix-{id}")}),
+        )
+        .unwrap();
+        assert!(!scan(&ids, &v));
+    }
 }

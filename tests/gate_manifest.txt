@@ -241,6 +241,7 @@ rust sequence_transfer fast
 rust sequence_input_pins fast
 rust sequence_revisions fast
 rust sequence_controls fast
+rust sequence_conform fast
 rust av_links fast
 rust aaf_audio_post fast
 rust conform_source_media fast

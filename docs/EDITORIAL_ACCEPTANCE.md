@@ -417,3 +417,43 @@ source/default revisions, explicit-old-default overrides, scope isolation,
 duplicate/split/detach, source version restore, undo/redo, clone, exact
 cross-project pinned-font template transfer, reload and lowered schema,
 with lock/stale/type/range/duplicate-target refusal and atomic history/ID checks.
+
+### Atomic multi-source conform / turnover
+
+`plan_sequence_conform` computes a read-only simultaneous replacement plan
+for 1–32 distinct canonical source pairs. Default scope `timeline` visits
+linked uses in the live timeline (including ordinary embedded groups), not
+the child projection of a linked source; optional explicit instance IDs
+restrict it to a selection. Scope `all` explicitly also visits authored
+canonical source DAG references, bumping each modified parent revision once.
+The plan reports original and replacement source revision/duration, local
+scope/time and embedding path, original picture/audio source intervals, each
+use's compatibility blockers, affected canonical parents, and graph-wide
+conflicts. Uses are paginated; at most 4096 uses per operation. Mapping pairs
+act on the original graph, never cascade: A→B and B→A swap simultaneously.
+No media or historical version definitions are rewritten.
+
+`apply_sequence_conform` requires the exact SHA-256 supplied by the plan,
+computed by streaming normalized request and complete current serialized
+project state (including base-directory/ID context), with a 256 MiB input
+budget. Re-plans against the current edit; stale or mismatched input, unmapped
+selections, unsupported nonlinear/reverse clocks, insufficient picture/audio
+handles, incompatible template controls, explicit or dependent locked
+destination tracks, canonical DAG cycles or discarded externally referenced
+projection IDs reject the **whole** operation. The candidate is structurally
+reconciled and resource-validated before committing; exact projected binding
+conflict detection scans bounded JSON string tokens without constructing
+another entire JSON tree. A successful conform is one undo entry, outer
+instance IDs and existing trim/position/rate values preserved bit-for-bit.
+Source bytes and registered pins continue to be the shared media pool's own
+identity contract. No automatic retime or source-offset guessing is claimed.
+
+Native `sequence_conform` uses distinct real original PCM impulses and
+different picture sources, a canonical child, two differently trimmed
+instances and an explicit source-compatible template override. It checks
+every output PCM sample and rendered RGB, bit-exact existing edit geometry,
+read-only/paginated plan hashes, stale digest, partial/locked/cyclic/too-short
+rejection, discarded binding rejection, historical revision isolation,
+simultaneous non-cascading swap, save/load and undo/redo. The binding scanner
+unit checks exact IDs versus prefix/suffix matches, JSON escapes and write
+chunk boundaries.

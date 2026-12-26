@@ -53,7 +53,7 @@ pub fn group_of(n: &str) -> &'static str {
         "import_sequence_source" | "delete_sequence_source" | "replace_sequence_instance" |
         "save_sequence_revision" | "list_sequence_revisions" | "restore_sequence_revision" | "delete_sequence_revision" |
         "define_sequence_control" | "set_sequence_control_default" | "set_sequence_instance_controls" |
-        "inspect_sequence_controls" | "remove_sequence_control" => return "timeline",
+        "inspect_sequence_controls" | "remove_sequence_control" | "plan_sequence_conform" | "apply_sequence_conform" => return "timeline",
         "set_surround_mix" | "inspect_surround_mix" | "inspect_surround_stems" | "import_surround_stems" | "inspect_surround_ir" => return "audio",
         "extract_exr_channels" | "extract_deep_channels" | "join_deep_channels" | "convert_deep_color" => return "color_science",
         "merge_deep_exr" | "flatten_deep_exr" | "holdout_deep_exr" | "merge_deep_stack" | "flatten_deep_stack" | "subset_deep_exr" | "remap_deep_density" | "annotate_deep_visibility" => return "effects",
