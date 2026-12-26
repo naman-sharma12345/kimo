@@ -40,8 +40,7 @@ struct Power {
     select: [bool; 6],
     ring: Vec<[f64; 6]>,
     pos: usize,
-    sum: [f64; 6],
-    carry: [f64; 6],
+    prefix: [f64; 6],
 }
 impl Power {
     fn new(c: &Compressor, rms: usize) -> Result<Self, String> {
@@ -57,17 +56,8 @@ impl Power {
             select,
             ring,
             pos: 0,
-            sum: [0.; 6],
-            carry: [0.; 6],
+            prefix: [0.; 6],
         })
-    }
-    fn add(&mut self, ch: usize, v: f64) {
-        // Compensated additions avoid decay/pumping from accumulated
-        // floating-point cancellation in a very long moving window.
-        let y = v - self.carry[ch];
-        let t = self.sum[ch] + y;
-        self.carry[ch] = (t - self.sum[ch]) - y;
-        self.sum[ch] = t;
     }
     fn push(&mut self, x: [f32; 6]) -> f64 {
         let power = std::array::from_fn(|ch| {
@@ -80,29 +70,41 @@ impl Power {
         if self.ring.is_empty() {
             return power.into_iter().fold(0., f64::max);
         }
-        let old = self.ring[self.pos];
+        // Split the fixed moving window into the current block's prefix
+        // and the preceding block's suffix. The ring initially holds suffix
+        // sums; replace each consumed slot with the new raw power. At a
+        // block boundary convert those raw powers to suffix sums backwards.
+        // No subtraction of large leaving powers: a finite very loud key
+        // cannot erase a quieter continuing signal. Same single-window RAM
+        // as a subtractive rolling sum, O(1) amortized work.
         self.ring[self.pos] = power;
         for ch in 0..6 {
-            self.add(ch, -old[ch]);
-            self.add(ch, power[ch]);
+            self.prefix[ch] += power[ch];
         }
-        self.pos = (self.pos + 1) % self.ring.len();
-        // Rebase once per window (amortized constant work), including
-        // exact silence after a loud transient has left the ring.
-        if self.pos == 0 {
-            self.sum = [0.; 6];
-            self.carry = [0.; 6];
-            for i in 0..self.ring.len() {
+        self.pos += 1;
+        let suffix = self.ring.get(self.pos).copied().unwrap_or([0.; 6]);
+        let result = self
+            .prefix
+            .iter()
+            .zip(suffix)
+            .map(|(a, b)| a + b)
+            .fold(0., f64::max)
+            / self.ring.len() as f64;
+        if self.pos == self.ring.len() {
+            let mut acc = [0.; 6];
+            for i in (0..self.ring.len()).rev() {
                 if i % 4096 == 0 {
                     crate::guard::check();
                 }
-                let p = self.ring[i];
                 for ch in 0..6 {
-                    self.add(ch, p[ch]);
+                    acc[ch] += self.ring[i][ch];
+                    self.ring[i][ch] = acc[ch];
                 }
             }
+            self.pos = 0;
+            self.prefix = [0.; 6];
         }
-        self.sum.iter().copied().fold(0., f64::max) / self.ring.len() as f64
+        result
     }
 }
 
@@ -303,6 +305,44 @@ pub(super) mod tests {
             }
             assert_eq!(i, key.len());
             assert!(d.next_gain(|| Ok([0.; 6])).is_err());
+        }
+    }
+    #[test]
+    fn very_loud_departing_key_does_not_erase_quiet_retained_window() {
+        use crate::audio::surround_graph::Speaker;
+        let c = Compressor {
+            threshold_db: -30.,
+            ratio: 4.,
+            knee_db: 0.,
+            attack_ms: 0.,
+            release_ms: 0.,
+            detector: Detector::Rms,
+            rms_ms: 1.,
+            detector_speakers: vec![Speaker::FC],
+            ..Default::default()
+        };
+        let key: Vec<[f32; 6]> = (0..200)
+            .map(|i| {
+                // A detector-only internal bus may exceed unity. The large
+                // key exits the 48-sample window at i=53, NOT a ring boundary.
+                [0., 0., if i == 5 { 1.0e12 } else { 0.25 }, 0., 0., 0.]
+            })
+            .collect();
+        let expected = oracle(&c, &key);
+        let mut d = Dynamics::new(&c, key.len() as u64).unwrap();
+        let mut i = 0;
+        for (n, want) in expected.into_iter().enumerate() {
+            let got = d
+                .next_gain(|| {
+                    let x = key[i];
+                    i += 1;
+                    Ok(x)
+                })
+                .unwrap();
+            assert!(
+                (got - want).abs() < 1e-12,
+                "frame {n}, got {got} expected {want}"
+            );
         }
     }
     #[test]

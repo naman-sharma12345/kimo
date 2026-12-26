@@ -177,6 +177,18 @@ def dynamics_proof(k,d):
     badgraph=copy.deepcopy(graph);badgraph["buses"][0]["stage"]["inserts"][0]["ratio"]=0
     refused(lambda:c("set_surround_mix",graph=badgraph),"ratio")
     assert c("inspect_surround_mix")==snapshot and full.read_bytes()[68:]==got
+    # A graph can exist only in saved undo history. Reader schema must
+    # still cover it, and crash-style restore must recover exact undo PCM.
+    c("set_surround_mix",graph=None)
+    history=d/"dynamics-history.kimo"
+    c("save_project",path=str(history),with_history=True,history_steps=1)
+    assert json.loads(history.read_text())["kimo"]["schema_version"]==6
+    c("new_project",width=64,height=64,fps=24)
+    c("load_project",path=str(history),with_history=True,restore=True)
+    assert c("inspect_surround_mix")["graph"] is None
+    c("undo");assert c("inspect_surround_mix")==snapshot
+    undo_file=d/"dynamics-restored-history.wav"
+    c("export_surround_master",path=str(undo_file));assert decode(undo_file)==got
     # Mute the key, not the compressed bed: six dry channels (no key leakage).
     dry=copy.deepcopy(graph);dry["buses"][1]["stage"]["mute"]=True
     c("set_surround_mix",graph=dry);dry_file=d/"dynamics-muted-key.wav"

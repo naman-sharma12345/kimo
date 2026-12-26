@@ -40,7 +40,9 @@ Select the speakers contributing to the detector. Default FL/FR/FC/SL/SR
 excludes LFE pumping; choosing LFE explicitly includes it. Peak detector
 uses maximum absolute selected speaker; RMS uses the largest per-speaker
 causal rectangular window mean-square (fixed-length zero padding at
-programme start). A common gain reduces every speaker, including LFE,
+programme start). The window uses positive prefix/suffix sums rather than
+subtracting a departing huge power, so a very loud finite internal key cannot
+erase the retained quiet powers by cancellation. A common gain reduces every speaker, including LFE,
 regardless of detector selection. RMS isn't LUFS.
 
 Threshold T in dBFS, ratio R, knee width W in dB. For input detector level
