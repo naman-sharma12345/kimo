@@ -198,7 +198,7 @@ fn encode_high_with(p:&Project,path:&str,format:&str,crf:u32,delivery_settings:&
     cmd.args(["-vf", &tags]);
     cmd.args(["-color_range",delivery.range,"-color_primaries",delivery.primaries,"-color_trc",delivery.transfer_tag,"-colorspace",delivery.matrix]);
     let count=(p.duration()*p.fps).round() as usize;let frame_bytes=(p.width as usize).checked_mul(p.height as usize).and_then(|v|v.checked_mul(8)).ok_or("encoder frame overflow")?;
-    let mut encoder=super::process::EncodeStream::new(cmd.arg(path),frame_bytes,super::process::encode_deadline(count))?;let mut cache=crate::render::Cache::new();
+    let mut encoder=super::process::EncodeStream::new_rendered(cmd.arg(path),frame_bytes,count)?;let mut cache=crate::render::Cache::new();
     for i in 0..count{crate::guard::check();let t=i as f64/p.fps;crate::render::prepare_export_range(p,&mut cache,t,t)?;let mut f=crate::render::render_frame(p,t,&cache)?;transform(&mut f,i as u64)?;encoder.write(rgba16(&f)?)?}encoder.finish()?;
     // Keep PCM audio intact in FFV1/MKV; AAC for MP4 HEVC.
     let mut pcm=crate::audio::mix_strict(p).map_err(|e|e.to_string())?;

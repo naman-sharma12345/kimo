@@ -1761,7 +1761,7 @@ fn export_alpha_at(p: &Project, path: &str, format: &str, t_in: f64, t_out: f64,
         _ => return Err("format must be prores4444, webm, png or png16".into()),
     }
     let frame_bytes = (p.width as usize).checked_mul(p.height as usize).and_then(|v| v.checked_mul(if high { 8 } else { 4 })).ok_or("frame overflow")?;
-    let mut encoder = crate::color::process::EncodeStream::new(&mut cmd, frame_bytes, crate::color::process::encode_deadline(n))?;
+    let mut encoder = crate::color::process::EncodeStream::new_rendered(&mut cmd, frame_bytes, n)?;
     let mut cache = Cache::new_export(); let buffers=frame_buffers(p); let has_static=has_static_sources(p);
     let nt = crate::guard::export_threads_n(p.width,p.height,export_cpu_cap(),buffers.saturating_add(if high{2}else{1})); let mut i=0;
     while i<n {
@@ -2163,7 +2163,7 @@ fn export_range_cmd_inner(p: &Project, path: &str, f0: usize, f1: usize, mut com
     let mut cache = Cache::new_export();
     let n = f1 - f0;
     let frame_bytes=(p.width as usize).checked_mul(p.height as usize).and_then(|v|v.checked_mul(4)).ok_or("legacy encoder frame overflow")?;
-    let encoder=crate::color::process::EncodeStream::new(&mut command,frame_bytes,crate::color::process::encode_deadline(n))?;
+    let encoder=crate::color::process::EncodeStream::new_rendered(&mut command,frame_bytes,n)?;
     // The initial plan has already reserved the encoder's working set. Do
     // not replace its admitted count with the larger heap-only estimate.
     let buffers = frame_buffers(p);

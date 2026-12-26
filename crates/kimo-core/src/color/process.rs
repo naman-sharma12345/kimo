@@ -73,19 +73,135 @@ impl Drop for DecodeStream{fn drop(&mut self){self.rx.take();self.child.stop();i
 }
 
 /// Joined encoder writer, one acknowledged frame in flight, bounded stderr tail.
-pub(crate) struct EncodeStream{child:OwnedChild,tx:Option<mpsc::SyncSender<Vec<u8>>>,ack:mpsc::Receiver<Result<(),String>>,writer:Option<thread::JoinHandle<()>>,errors:Option<thread::JoinHandle<()>>,stderr:std::sync::Arc<std::sync::Mutex<Vec<u8>>>,deadline:Instant,max_frame:usize}
-pub(crate) fn encode_deadline(frames:usize)->Duration{Duration::from_secs(30u64.saturating_add((frames as u64).saturating_mul(2)).min(crate::guard::limits().export_timeout_s))}
-impl EncodeStream{
- pub(crate) fn new(cmd:&mut Command,max_frame:usize,timeout:Duration)->Result<Self,String>{if max_frame==0||max_frame>256*1024*1024||timeout.is_zero(){return Err("invalid encoder bounds".into())}crate::guard::reserve(max_frame.checked_mul(2).ok_or("encoder buffer overflow")?);let deadline=Instant::now().checked_add(timeout).ok_or("encoder deadline overflow")?;
- let mut child=OwnedChild::spawn(cmd.stdin(Stdio::piped()).stderr(Stdio::piped())).map_err(|e|e.to_string())?;let mut input=child.take_stdin().ok_or("encoder stdin missing")?;let mut errors=child.take_stderr().ok_or("encoder stderr missing")?;
- let stderr=std::sync::Arc::new(std::sync::Mutex::new(Vec::with_capacity(8192)));let sink=stderr.clone();let error_thread=crate::guard::spawn_with_token(move||{let mut b=[0u8;1024];while let Ok(n)=errors.read(&mut b){if n==0{break}if let Ok(mut tail)=sink.lock(){let excess=tail.len().saturating_add(n).saturating_sub(8192);if excess>0{tail.drain(..excess);}tail.extend_from_slice(&b[..n]);}}});
- let(tx,rx)=mpsc::sync_channel::<Vec<u8>>(1);let(at,ack)=mpsc::channel();let writer=crate::guard::spawn_with_token(move||{while let Ok(frame)=rx.recv(){let result=input.write_all(&frame).map_err(|e|e.to_string());let failed=result.is_err();if at.send(result).is_err()||failed{break}}});
- Ok(Self{child,tx:Some(tx),ack,writer:Some(writer),errors:Some(error_thread),stderr,deadline,max_frame})}
- fn diagnostic(&self,error:String)->String{let tail=self.stderr.lock().ok().map(|v|String::from_utf8_lossy(&v).trim().to_string()).unwrap_or_default();if tail.is_empty(){error}else{format!("{error}; encoder stderr: {tail}")}}
- fn check_exit(&mut self)->Result<(),String>{if let Some(status)=self.child.try_wait().map_err(|e|e.to_string())?{if let Some(h)=self.errors.take(){let _=h.join();}return Err(self.diagnostic(format!("encoder exited before completion: {status}")))}Ok(())}
- pub(crate) fn write(&mut self,frame:Vec<u8>)->Result<(),String>{if frame.len()!=self.max_frame{return Err("encoder frame size mismatch".into())}crate::guard::check();self.check_exit()?;self.tx.as_ref().ok_or("encoder closed")?.try_send(frame).map_err(|e|format!("encoder queue unavailable: {e}"))?;
- loop{crate::guard::check();self.check_exit()?;let remaining=self.deadline.saturating_duration_since(Instant::now());if remaining.is_zero(){return Err(self.diagnostic("encoder write deadline exceeded".into()))}match self.ack.recv_timeout(remaining.min(Duration::from_millis(100))){Ok(Ok(()))=>return Ok(()),Ok(Err(e))=>return Err(self.diagnostic(format!("encoder write failed: {e}"))),Err(mpsc::RecvTimeoutError::Timeout)=>continue,Err(_)=>return Err(self.diagnostic("encoder writer disconnected".into()))}}}
- pub(crate) fn finish(&mut self)->Result<(),String>{self.tx.take();loop{crate::guard::check();if let Some(status)=self.child.try_wait().map_err(|e|e.to_string())?{if let Some(h)=self.errors.take(){let _=h.join();}return if status.success(){Ok(())}else{Err(self.diagnostic(format!("encoder failed: {status}")))}}let remaining=self.deadline.saturating_duration_since(Instant::now());if remaining.is_zero(){return Err(self.diagnostic("encoder exit deadline exceeded".into()))}thread::sleep(remaining.min(Duration::from_millis(20)));}}
+/// Timeline rendering and pipe backpressure are different clocks: a responsive
+/// child can be waiting for a legitimately expensive frame to be produced.
+pub(crate) struct EncodeStream {
+    child:OwnedChild,
+    tx:Option<mpsc::SyncSender<Vec<u8>>>,
+    ack:mpsc::Receiver<Result<(),String>>,
+    writer:Option<thread::JoinHandle<()>>,
+    errors:Option<thread::JoinHandle<()>>,
+    stderr:std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    deadline:Instant,
+    // None preserves the existing absolute command/image timeout behavior.
+    write_idle:Option<Duration>,
+    drain_idle:Option<Duration>,
+    max_frame:usize,
+}
+pub(crate) fn encode_deadline(frames:usize)->Duration {
+    Duration::from_secs(30u64.saturating_add((frames as u64).saturating_mul(2)).min(crate::guard::limits().export_timeout_s))
+}
+impl EncodeStream {
+    pub(crate) fn new(cmd:&mut Command,max_frame:usize,timeout:Duration)->Result<Self,String>{
+        Self::with_timing(cmd,max_frame,timeout,None,None)
+    }
+    /// A finite whole-export limit (also enforced by the tool's cancellation
+    /// token) includes producer time, unlike the individual pipe operation
+    /// limit. Allow up to 60 seconds for each submitted raw frame to be
+    /// acknowledged and a bounded 30..120s final encoder drain. Neither
+    /// clock extends the configured export deadline.
+    pub(crate) fn new_rendered(cmd:&mut Command,max_frame:usize,frames:usize)->Result<Self,String>{
+        let total=Duration::from_secs(crate::guard::limits().export_timeout_s);
+        let write_idle=Duration::from_secs(60).min(total);
+        let drain_idle=encode_deadline(frames).min(Duration::from_secs(120)).min(total);
+        Self::with_timing(cmd,max_frame,total,Some(write_idle),Some(drain_idle))
+    }
+    fn with_timing(cmd:&mut Command,max_frame:usize,timeout:Duration,write_idle:Option<Duration>,drain_idle:Option<Duration>)->Result<Self,String>{
+        if max_frame==0||max_frame>256*1024*1024||timeout.is_zero()||
+            write_idle.is_some_and(|v|v.is_zero())||drain_idle.is_some_and(|v|v.is_zero()){
+            return Err("invalid encoder bounds".into())
+        }
+        crate::guard::reserve(max_frame.checked_mul(2).ok_or("encoder buffer overflow")?);
+        let deadline=Instant::now().checked_add(timeout).ok_or("encoder deadline overflow")?;
+        let mut child=OwnedChild::spawn(cmd.stdin(Stdio::piped()).stderr(Stdio::piped())).map_err(|e|e.to_string())?;
+        let mut input=child.take_stdin().ok_or("encoder stdin missing")?;
+        let mut errors=child.take_stderr().ok_or("encoder stderr missing")?;
+        let stderr=std::sync::Arc::new(std::sync::Mutex::new(Vec::with_capacity(8192)));
+        let sink=stderr.clone();
+        let error_thread=crate::guard::spawn_with_token(move||{
+            let mut b=[0u8;1024];
+            while let Ok(n)=errors.read(&mut b){
+                if n==0{break}
+                if let Ok(mut tail)=sink.lock(){
+                    let excess=tail.len().saturating_add(n).saturating_sub(8192);
+                    if excess>0{let k=excess.min(tail.len());tail.drain(..k);}
+                    tail.extend_from_slice(&b[..n]);
+                }
+            }
+        });
+        let(tx,rx)=mpsc::sync_channel::<Vec<u8>>(1);let(at,ack)=mpsc::channel();
+        let writer=crate::guard::spawn_with_token(move||{
+            while let Ok(frame)=rx.recv(){
+                let result=input.write_all(&frame).map_err(|e|e.to_string());let failed=result.is_err();
+                if at.send(result).is_err()||failed{break}
+            }
+        });
+        Ok(Self{child,tx:Some(tx),ack,writer:Some(writer),errors:Some(error_thread),stderr,deadline,
+            write_idle,drain_idle,max_frame})
+    }
+    fn diagnostic(&self,error:String)->String{
+        let tail=self.stderr.lock().ok().map(|v|String::from_utf8_lossy(&v).trim().to_string()).unwrap_or_default();
+        if tail.is_empty(){error}else{format!("{error}; encoder stderr: {tail}")}
+    }
+    fn check_exit(&mut self)->Result<(),String>{
+        if let Some(status)=self.child.try_wait().map_err(|e|e.to_string())?{
+            if let Some(h)=self.errors.take(){let _=h.join();}
+            return Err(self.diagnostic(format!("encoder exited before completion: {status}")))
+        }
+        Ok(())
+    }
+    fn operation_deadline(&self,idle:Option<Duration>)->Instant{
+        idle.and_then(|t|Instant::now().checked_add(t)).map_or(self.deadline,|t|t.min(self.deadline))
+    }
+    fn deadline_error(&self,write:bool)->String{
+        let message=if self.write_idle.is_some()&&Instant::now()>=self.deadline{
+            "encoder total export deadline exceeded"
+        }else if write&&self.write_idle.is_some(){
+            "encoder frame write idle deadline exceeded (child pipe backpressure)"
+        }else if self.drain_idle.is_some(){
+            "encoder final drain deadline exceeded"
+        }else if write{"encoder write deadline exceeded"}else{"encoder exit deadline exceeded"};
+        self.diagnostic(message.into())
+    }
+    pub(crate) fn write(&mut self,frame:Vec<u8>)->Result<(),String>{
+        if frame.len()!=self.max_frame{return Err("encoder frame size mismatch".into())}
+        crate::guard::check();
+        self.check_exit()?;
+        let deadline=self.operation_deadline(self.write_idle);
+        if Instant::now()>=deadline{return Err(self.deadline_error(true))}
+        self.tx.as_ref().ok_or("encoder closed")?.try_send(frame).map_err(|e|format!("encoder queue unavailable: {e}"))?;
+        loop {
+            crate::guard::check();
+            let remaining=deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero(){return Err(self.deadline_error(true))}
+            match self.ack.recv_timeout(remaining.min(Duration::from_millis(100))){
+                Ok(Ok(()))=>return Ok(()),
+                Ok(Err(e))=>{
+                    self.check_exit()?;
+                    return Err(self.diagnostic(format!("encoder write failed: {e}")))
+                }
+                Err(mpsc::RecvTimeoutError::Timeout)=>self.check_exit()?,
+                Err(_)=>{
+                    self.check_exit()?;
+                    return Err(self.diagnostic("encoder writer disconnected".into()))
+                }
+            }
+        }
+    }
+    pub(crate) fn finish(&mut self)->Result<(),String>{
+        self.tx.take();
+        let deadline=self.operation_deadline(self.drain_idle);
+        loop{
+            crate::guard::check();
+            if let Some(status)=self.child.try_wait().map_err(|e|e.to_string())?{
+                if let Some(h)=self.errors.take(){let _=h.join();}
+                return if status.success(){Ok(())}else{Err(self.diagnostic(format!("encoder failed: {status}")))}
+            }
+            let remaining=deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero(){return Err(self.deadline_error(false))}
+            thread::sleep(remaining.min(Duration::from_millis(20)));
+        }
+    }
 }
 impl Drop for EncodeStream{fn drop(&mut self){self.tx.take();self.child.stop();if let Some(h)=self.writer.take(){let _=h.join();}if let Some(h)=self.errors.take(){let _=h.join();}}}
 #[cfg(test)]mod encoder_tests{use super::*;
@@ -96,6 +212,60 @@ impl Drop for EncodeStream{fn drop(&mut self){self.tx.take();self.child.stop();i
 }
 #[cfg(test)]mod encoder_unwind_test{use super::*;
 #[test]fn writer_reaped_and_joined_on_unwind(){let mut cmd=test_child::command("sleep");let mut id=0;let start=Instant::now();let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{let e=EncodeStream::new(&mut cmd,1024*1024,Duration::from_secs(2)).unwrap();id=e.child.id();e.tx.as_ref().unwrap().try_send(vec![1;1024*1024]).unwrap();thread::sleep(Duration::from_millis(20));panic!("intentional cancellation unwind");}));assert!(result.is_err());assert!(start.elapsed()<test_child::MAX_REAP);test_child::assert_reaped(id);}
+}
+#[cfg(test)]
+mod rendered_clock_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64,Ordering};
+    fn output()->std::path::PathBuf{
+        static NEXT:AtomicU64=AtomicU64::new(0);
+        std::env::temp_dir().join(format!("kimo-slow-producer-{}-{}.bin",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)))
+    }
+    #[test]
+    fn expensive_producer_pause_does_not_consume_next_pipe_idle_budget(){
+        let p=output();let idle=test_child::STALL_DEADLINE;
+        let mut child=test_child::command("copy");child.arg(&p);
+        let mut e=EncodeStream::with_timing(&mut child,4,Duration::from_secs(6),Some(idle),Some(Duration::from_secs(2))).unwrap();
+        e.write(b"abcd".to_vec()).unwrap();
+        // Simulate legitimate slow native frame preparation between writes,
+        // longer than the actual per-write wait.
+        thread::sleep(idle+Duration::from_millis(100));
+        e.write(b"EFGH".to_vec()).unwrap();
+        e.finish().unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(),b"abcdEFGH");
+        std::fs::remove_file(p).unwrap();
+    }
+    #[test]
+    fn rendered_stream_real_blocked_pipe_has_a_separate_idle_limit_and_reaps(){
+        let mut child=test_child::command("sleep");
+        let mut e=EncodeStream::with_timing(&mut child,1024*1024,Duration::from_secs(6),Some(test_child::STALL_DEADLINE),Some(Duration::from_secs(2))).unwrap();
+        let id=e.child.id();let start=Instant::now();
+        let error=e.write(vec![1;1024*1024]).unwrap_err();
+        assert!(error.contains("frame write idle deadline"),"{error}");
+        drop(e);assert!(start.elapsed()<test_child::MAX_REAP);
+        test_child::assert_reaped(id);
+    }
+    #[test]
+    fn rendered_stream_final_drain_is_bounded_and_reaps(){
+        let mut child=test_child::command("sleep");
+        let mut e=EncodeStream::with_timing(&mut child,4,Duration::from_secs(6),Some(Duration::from_secs(2)),Some(test_child::STALL_DEADLINE)).unwrap();
+        let id=e.child.id();let start=Instant::now();
+        let error=e.finish().unwrap_err();
+        assert!(error.contains("final drain deadline"),"{error}");
+        drop(e);assert!(start.elapsed()<test_child::MAX_REAP);
+        test_child::assert_reaped(id);
+    }
+    #[test]
+    fn producer_cannot_reset_finite_whole_export_deadline(){
+        let p=output();let mut child=test_child::command("copy");child.arg(&p);
+        let total=test_child::STALL_DEADLINE;
+        let mut e=EncodeStream::with_timing(&mut child,4,total,Some(Duration::from_secs(2)),Some(Duration::from_secs(2))).unwrap();
+        let id=e.child.id();
+        thread::sleep(total+Duration::from_millis(100));
+        let error=e.write(b"abcd".to_vec()).unwrap_err();
+        assert!(error.contains("total export deadline"),"{error}");
+        drop(e);test_child::assert_reaped(id);let _=std::fs::remove_file(p);
+    }
 }
 #[cfg(test)]mod encoder_tail_tests{use super::*;
 #[test]fn stderr_tail_keeps_last_bytes_and_is_bounded(){let mut e=EncodeStream::new(test_child::command("tail").arg("END-OF-ENCODER-ERROR"),4,Duration::from_secs(2)).unwrap();let error=e.finish().unwrap_err();assert!(error.ends_with("END-OF-ENCODER-ERROR"));assert!(e.stderr.lock().unwrap().len()<=8192);assert!(error.len()<8300);}

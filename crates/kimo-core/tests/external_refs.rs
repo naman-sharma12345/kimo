@@ -247,7 +247,7 @@ fn open_sites_are_classified() {
         ("color/ocio.rs", 1, "caller path (tool argument / output / temp file / test), not stored in the project"),
         ("color/ocio_config.rs", 3, "caller path (tool argument / output / temp file / test), not stored in the project"),
         ("color/pipeline.rs", 1, "caller path (tool argument / output / temp file / test), not stored in the project"),
-        ("color/process.rs", 5, "test-only generated FFmpeg inputs and reads of owned fixture outputs"),
+        ("color/process.rs", 6, "test-only generated FFmpeg inputs and reads of owned fixture outputs"),
         ("color/process/test_child.rs", 3, "test-only PID marker files created by the owned fixture processes"),
         ("color/process/fixture_child.rs", 1, "test-only owned child PID marker"),
         ("color/process/owned_child.rs", 1, "test-only Linux /proc PID state check for owned children"),
