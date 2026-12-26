@@ -109,3 +109,46 @@ proofs also passed, including an actual AV1 decode. A separate development
 MCP rebuild was interrupted by local memory pressure; the successful
 integration tests are the pre-push gate here. A fresh native Windows/Linux
 full CI run remains necessary.
+
+## Phase 5: exact editorial, sound-post and studio interchange
+
+This checkpoint advances six actual engine workflows:
+- Opt-in persistent picture/sound links use an integer rational tick lattice,
+  exact projected sample boundaries, coordinated trims, roll/slip/move and
+  scoped ripple, with atomic lock and source-handle failure. Retained PCM
+  remains sample-identical across fractional-frame edits and save/reload.
+- Strict audio-post AAF interchange carries local PCM source descriptors,
+  sample-grid J/L edits, overlapping lanes and gain, with explicit unsupported
+  processing and linked-state checks. It is not a general AAF/DAW certification.
+- Authored surround delivery measures the actual PCM24 output with weighted
+  absolute/relative loudness gates and flushed true-peak reconstruction;
+  uniform-gain normalization is verified before atomic master replacement.
+- Genuine ONE_LEVEL tiled deep OpenEXR, mixed multipart and explicit named
+  color/alpha routing, with shared registration and bounded raw chunk/strip
+  processing. MIP/RIP and unexplained channel semantics remain refused.
+- Signed camera-space surface normals from actual visible triangles plus a
+  geometry-facing matte; bitmap-only or unsupported stage requests fail
+  closed instead of fabricating a normal pass.
+- Actual animated rigid-joint USD UsdSkel export, with named reusable rigs,
+  LBS/DQ and key arcs, independent SDK deformation and continuous-time bounds.
+
+Full integrated Linux targeted validation completed: 15 test suites, **74
+passed, zero failed, zero ignored**, including actual FFV1/PCM linked edit and
+AAF tests, deep EXR (18 cases), auxiliary surface channels (11 cases), native
+UsdSkel SDK checks, legacy audio hashes, registry and all frame/project goldens.
+Only the actual tool registry was updated (622 tools, no frame/project baseline
+updates). The actual stdio engine built from this compiled core passed the
+surround delivery proof: 156,000 six-channel frames, normalized -22.999997
+LUFS vs independent FFmpeg -23.0 LUFS; -10.49296 dBTP vs independent -10.5
+dBTP; failure preserves the old master.
+
+A Windows-specific repository checkout blocker was corrected without changing
+auxiliary renderer code: the platform reserves the AUX filename even with
+a Rust extension. The file was moved byte-identically; the Windows runner
+then completed checkout successfully. The fresh full cross-platform CI must
+still finish; no native Windows/GPU efficiency or competitor parity claim.
+
+Original Kimo-only synthetic visual proof is reproducible using
+`tools/validation/studio_motion_evidence.py` (beauty, camera Z, object ID and
+30 distinct decoded H.264 motion-preview frames). See
+`tools/validation/native_normals_proof.py` for registered surface normals.
