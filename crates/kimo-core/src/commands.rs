@@ -201,6 +201,7 @@ fn dispatch_core(ss: &mut Session, name: &str, args: &Value) -> Result<Value, St
         let dropped: Vec<String> = unknown.iter().filter(|k| !m.split(|ch: char| !ch.is_alphanumeric() && ch != '_').any(|w| w == k.as_str())).map(|k| unknown_arg_text(name, k)).collect();
         if dropped.is_empty() { m } else { format!("{m}; ignored {}", dropped.join("; ")) } })?;
     if !unknown.is_empty() { if let Some(o) = r.as_object_mut() { let mut w: Vec<Value> = o.get("warnings").and_then(|v| v.as_array()).cloned().unwrap_or_default(); w.extend(unknown.iter().map(|k| json!(format!("ignored {}", unknown_arg_text(name, k))))); o.insert("warnings".into(), json!(w)); } }
+    crate::audio::delivery_notice::synchronous(ss.project.surround_mix.is_some(), name, args, &mut r);
     Ok(r)
 }
 

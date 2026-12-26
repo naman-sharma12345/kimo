@@ -4,6 +4,7 @@ use std::io::Read;
 use std::process::{Command, Stdio};
 
 pub(crate) mod crossfade;
+pub(crate) mod delivery_notice;
 pub(crate) mod wave_window;
 pub const SR: usize = 48000;
 

@@ -12,6 +12,7 @@ struct State {
     state: &'static str, frames_done: u64, frames_total: u64, started: std::time::Instant, current_range: Option<[u64; 2]>,
     chunks_done: u64, chunks_total: u64, chunks_reused: u64, warnings: Vec<Value>, rendered_secs: Vec<f64>, to_render: u64,
     completed: Vec<[u64; 2]>, error: Option<String>, result: Option<Value>, chunks_at: String, out: String, stage: String, frames_rendered: u64,
+    audio_path: Option<crate::audio::delivery_notice::LegacyPath>,
 }
 struct Job { st: Mutex<State>, cancel: crate::guard::Cancel }
 fn jobs() -> &'static Mutex<BTreeMap<String, Arc<Job>>> { static J: std::sync::OnceLock<Mutex<BTreeMap<String, Arc<Job>>>> = std::sync::OnceLock::new(); J.get_or_init(Default::default) }
@@ -113,9 +114,18 @@ fn mark_unfinished(dir: &std::path::Path, from: &std::path::Path, stem: &str, mu
 fn status_json(j: &Job) -> Value {
     let s = j.st.lock().unwrap_or_else(|e| e.into_inner()); let remaining = s.to_render.saturating_sub(s.rendered_secs.len() as u64);
     let fps_r = { let secs: f64 = s.rendered_secs.iter().sum(); let fr = s.frames_rendered; if secs > 0.0 && fr > 0 { Some((fr as f64 / secs * 10.0).round() / 10.0) } else { None } };
-    json!({"state": s.state, "frames_done": s.frames_done, "frames_total": s.frames_total, "elapsed_s": s.started.elapsed().as_secs_f64(), "current_range": s.current_range,
+    let mut result = json!({"state": s.state, "frames_done": s.frames_done, "frames_total": s.frames_total, "elapsed_s": s.started.elapsed().as_secs_f64(), "current_range": s.current_range,
         "chunks": {"done": s.chunks_done, "total": s.chunks_total, "reused": s.chunks_reused}, "stage": s.stage, "render_fps": fps_r, "warnings": s.warnings, "eta": if s.state == "running" { eta(&s.rendered_secs, remaining) } else { Value::Null },
-        "completed_ranges": s.completed, "dir": s.chunks_at, "path": s.out, "error": s.error, "result": s.result})
+        "completed_ranges": s.completed, "dir": s.chunks_at, "path": s.out, "error": s.error, "result": s.result});
+    if let Some(path) = s.audio_path {
+        crate::audio::delivery_notice::annotate(path, &mut result);
+        // The job may outlive changes to the live editor. Carry the
+        // disclosure from the immutable start snapshot into final results.
+        if let Some(value) = result.get_mut("result").filter(|v| v.is_object()) {
+            crate::audio::delivery_notice::annotate(path, value);
+        }
+    }
+    result
 }
 fn set<F: FnOnce(&mut State)>(j: &Job, f: F) { f(&mut j.st.lock().unwrap_or_else(|e| e.into_inner())); }
 
@@ -602,7 +612,13 @@ fn start(ss: &Session, a: &Value, resume: bool) -> Result<Value, String> {
     preflight(ss, &dir, fast.is_err())?;
     let lock = acquire(&dir)?;
     let id = format!("job{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-    let j = Arc::new(Job { st: Mutex::new(State { state: "queued", frames_done: 0, frames_total: 0, started: std::time::Instant::now(), current_range: None, chunks_done: 0, chunks_total: 0, chunks_reused: 0, warnings: vec![], rendered_secs: vec![], to_render: 0, completed: vec![], error: None, result: None, stage: "queued".into(), frames_rendered: 0, chunks_at: dir.to_string_lossy().into_owned(), out: out.clone() }), cancel: crate::guard::new_token() });
+    let audio_path = ss.project.surround_mix.as_ref().map(|_| match &fast {
+        Ok(pl) if pl.audio_copy => crate::audio::delivery_notice::LegacyPath::SourceCopy,
+        Ok(pl) if pl.audio.is_empty() => crate::audio::delivery_notice::LegacyPath::NoAudio,
+        Ok(_) => crate::audio::delivery_notice::LegacyPath::DirectMix,
+        Err(_) => crate::audio::delivery_notice::LegacyPath::Stereo,
+    });
+    let j = Arc::new(Job { st: Mutex::new(State { state: "queued", frames_done: 0, frames_total: 0, started: std::time::Instant::now(), current_range: None, chunks_done: 0, chunks_total: 0, chunks_reused: 0, warnings: vec![], rendered_secs: vec![], to_render: 0, completed: vec![], error: None, result: None, stage: "queued".into(), frames_rendered: 0, audio_path, chunks_at: dir.to_string_lossy().into_owned(), out: out.clone() }), cancel: crate::guard::new_token() });
     jobs().lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), j.clone());
     let (p, j2, tok) = (ss.project.clone(), j.clone(), j.cancel.clone());
     let fast_note = match &fast { Ok(pl) => super::export_fast::summary(pl), Err(why) => json!({"mode": "render", "why_not_fast": why}) };

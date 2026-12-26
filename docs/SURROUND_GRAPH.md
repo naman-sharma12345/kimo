@@ -7,6 +7,17 @@ graph. `inspect_surround_mix` exposes its topology and processing order.
 `set_surround_mix {graph: null}` removes it, restoring one-shot route delivery.
 A graph is round-tripped in project files and changes are undoable.
 
+The authored discrete print remains a separate delivery from the ordinary
+legacy stereo timeline audio. When a project has an authored graph,
+legacy audio-bearing movie/audio deliveries return an explicit
+`audio_mix: "legacy_stereo"` and `audio_losses` entry marking the graph
+omitted; an asynchronous fast job can instead disclose its direct FFmpeg
+mix, source audio copy or no-audio path, based on its start snapshot.
+This disclosure does not change their existing PCM or claim that an
+ordinary movie contains the discrete master. Picture-only exports and
+native surround master/stem exports are unaffected. Print the native
+5.1 master or stems separately for a discrete studio handoff.
+
 ```json
 {
   "routes": [

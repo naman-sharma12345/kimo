@@ -563,6 +563,7 @@ py surround_pinned_sources_stdio.py fast
 py surround_waveform_repair_stdio.py fast
 py surround_multiband_stdio.py fast
 py audio_crossfade_stdio.py fast
+py legacy_audio_delivery_notice_stdio.py fast
 py surround_delivery_stdio.py fast
 
 py gate_owned_process.py helper # scoped gate process launcher
