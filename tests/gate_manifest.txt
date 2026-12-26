@@ -251,6 +251,7 @@ rust sequence_revision_merge fast
 rust av_links fast
 rust aaf_audio_post fast
 rust conform_source_media fast
+rust native_shot_plate fast
 rust native_scene_detection fast
 rust verified_media_relink fast
 rust verified_project_package fast

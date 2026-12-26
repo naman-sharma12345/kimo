@@ -356,7 +356,7 @@ fn full_dep(asset: &crate::model::Asset, pin: &Pin) -> DepRecord {
         status: "ok".into(),
     }
 }
-fn destination(path: &str) -> Result<PathBuf, String> {
+pub(super) fn destination(path: &str) -> Result<PathBuf, String> {
     if path.len() > 4096 || path.contains('\0') {
         return Err("invalid verified package destination path".into());
     }
@@ -426,18 +426,18 @@ impl Drop for Stage {
     }
 }
 #[cfg(unix)]
-fn sync_dir(path: &Path) -> Result<(), String> {
+pub(super) fn sync_dir(path: &Path) -> Result<(), String> {
     File::open(path)
         .map_err(|e| e.to_string())?
         .sync_all()
         .map_err(|e| e.to_string())
 }
 #[cfg(not(unix))]
-fn sync_dir(_: &Path) -> Result<(), String> {
+pub(super) fn sync_dir(_: &Path) -> Result<(), String> {
     Ok(())
 }
 #[cfg(target_os = "linux")]
-fn publish(from: &Path, to: &Path) -> Result<(), String> {
+pub(super) fn publish(from: &Path, to: &Path) -> Result<(), String> {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
     let a = CString::new(from.as_os_str().as_bytes()).map_err(|_| "invalid staging path")?;
     let b = CString::new(to.as_os_str().as_bytes()).map_err(|_| "invalid destination path")?;
@@ -461,7 +461,7 @@ fn publish(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 #[cfg(windows)]
-fn publish(from: &Path, to: &Path) -> Result<(), String> {
+pub(super) fn publish(from: &Path, to: &Path) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "kernel32")]
     extern "system" {
@@ -488,7 +488,7 @@ fn publish(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 #[cfg(not(any(target_os = "linux", windows)))]
-fn publish(_: &Path, _: &Path) -> Result<(), String> {
+pub(super) fn publish(_: &Path, _: &Path) -> Result<(), String> {
     Err("atomic no-replace verified package directory publication currently supports Windows/Linux; no existing directory was changed".into())
 }
 fn collect(s: &mut Session, a: &Value) -> Result<Value, String> {

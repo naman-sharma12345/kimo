@@ -2,6 +2,8 @@
 //! MOV without changing the source or timeline. Every CFR output frame is
 //! matched to the native decoded presentation interval that contains it.
 use super::kit::*;
+#[path="conform_source_media/plate.rs"]
+mod plate;
 use serde::Serialize;
 use std::{
     path::{Path, PathBuf},
@@ -886,5 +888,5 @@ pub fn commands() -> Vec<Command> {
         ("fps_num",n("exact output rate numerator; omit both for exact project rate")),("fps_den",n("exact rate denominator")),
         ("audio_mode",json!({"type":"string","enum":["keep","omit"],"default":"keep"})),
         ("max_output_mib",json!({"type":"integer","minimum":16,"maximum":32768,"default":4096}))],
-        &["asset_id","output_dir"]),run}]
+        &["asset_id","output_dir"]),run},plate::command()]
 }
