@@ -87,3 +87,24 @@ fn public_fast_box_bridge_keeps_shadows_after_an_hdr_highlight() {
     assert!(f.d[0] > 1.0);
     for px in f.d[4*4..].chunks_exact(4) { assert_eq!(px, &[dark,-dark,0.0,1.0]); }
 }
+
+#[test]
+fn one_step_matches_a_dense_two_pixel_soft_coverage_model() {
+    // On a two-pixel strip with half-sample reflection and sigma=1, offsets +1,
+    // +/-2 and -3 from pixel zero land on pixel one. This gives the entire 2x2 H.
+    let taps = [1.0f64, (-0.5f64).exp(), (-2.0f64).exp(), (-4.5f64).exp()];
+    let off = (taps[1] + 2.0*taps[2] + taps[3]) / (taps[0] + 2.0*taps[1..].iter().sum::<f64>());
+    let h = [[1.0-off,off],[off,1.0-off]];
+    let (alpha,y) = ([0.25,1.0],[-3.0f64,5.0]);
+    let weighted_resid: [f64;2] = std::array::from_fn(|i| {
+        let d = h[i][0]*alpha[0] + h[i][1]*alpha[1];
+        alpha[i] * (y[i] - (h[i][0]*alpha[0]*y[0] + h[i][1]*alpha[1]*y[1])/d)
+    });
+    let mut f=Frame{w:2,h:1,d:vec![-3.,-3.,-3.,0.25,5.,5.,5.,1.]};
+    run(&mut f,&knobs(1.,0.,1.,0.2,0.6)).unwrap();
+    for i in 0..2 {
+        let want = (y[i] + 0.6*(h[i][0]*weighted_resid[0]+h[i][1]*weighted_resid[1])/1.2) as f32;
+        assert_eq!(&f.d[i*4..i*4+3], &[want;3]);
+        assert_eq!(f.d[i*4+3], alpha[i] as f32);
+    }
+}
