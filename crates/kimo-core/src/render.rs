@@ -2181,7 +2181,12 @@ fn export_range_cmd_inner(p: &Project, path: &str, f0: usize, f1: usize, mut com
     })();
     drop(frame_tx);
     let writer_result: Result<(), String> = writer.join().map_err(|_| "encoder writer thread panicked".to_string())?;
-    loop_result?;
+    // A closed producer channel is often just the secondary symptom of an
+    // encoder failure. Preserve both errors, including the joined writer's
+    // stderr (e.g. ENOSPC), for job classification and operator diagnostics.
+    if let Err(producer) = loop_result {
+        return Err(match writer_result { Err(encoder) => format!("{producer}; {encoder}"), Ok(()) => producer });
+    }
     writer_result?;
     // Chunked exports render many picture-only ranges, then mix the soundtrack
     // once at join. Don't decode audio or allocate a movie-length PCM buffer
