@@ -108,3 +108,46 @@ fn one_step_matches_a_dense_two_pixel_soft_coverage_model() {
         assert_eq!(f.d[i*4+3], alpha[i] as f32);
     }
 }
+
+#[test]
+fn discovery_and_vfx_graph_use_same_restoration_operator() {
+    let mut ss=Session::new();
+    let catalog=dispatch(&mut ss,"list_effects",&json!({})).unwrap();
+    assert_eq!(catalog.as_array().unwrap().iter().filter(|e| e["kind"]=="psf_deconvolve").count(),1);
+    let described=dispatch(&mut ss,"effect_describe",&json!({"kind":"psf_deconvolve"})).unwrap();
+    assert_eq!(described["params"].as_array().unwrap().len(),5);
+    assert!(described["formula"].as_str().unwrap().contains("linear light"));
+    let src=Frame{w:3,h:1,d:vec![1.,1.,1.,1., -2.,-2.,-2.,1., 4.,4.,4.,1.]};
+    let mut direct=Frame{w:src.w,h:src.h,d:src.d.clone()};
+    run(&mut direct,&knobs(1.,0.,2.,0.1,0.5)).unwrap();
+    let mut g=json!({"nodes":[{"id":"restore","type":"effect","inputs":{"source":"__frame__"},
+        "params":{"effect_kind":"psf_deconvolve","sigma_x":1.0,"sigma_y":0.0,"iterations":2,"regularization":0.1,"amount":0.5}}],"output":"restore"});
+    let via_graph=kimo_core::vfx_graph::run_graph(&g.to_string(),&src,None,0.,0).unwrap();
+    assert_eq!(direct.d,via_graph.d);
+    g["nodes"][0]["params"]["sigma_z"]=json!(1.0);
+    let Err(err)=kimo_core::vfx_graph::run_graph(&g.to_string(),&src,None,0.,0) else { panic!("unknown parameter accepted") };
+    assert!(err.contains("sigma_z"), "{err}");
+    g["nodes"][0]["params"].as_object_mut().unwrap().remove("sigma_z");
+    g["nodes"][0]["params"]["sigma_x"]=json!("wrong type");
+    let Err(err)=kimo_core::vfx_graph::run_graph(&g.to_string(),&src,None,0.,0) else { panic!("string parameter accepted") };
+    assert!(err.contains("sigma_x"), "{err}");
+}
+
+#[test]
+fn explicit_color_domain_wrapper_is_honored() {
+    let mut f=Frame{w:3,h:1,d:vec![0.05,0.1,0.15,1.,0.4,0.3,0.2,1.,0.95,0.75,0.5,1.]};
+    let p=knobs(1.,0.,2.,0.1,0.5);
+    let strings=std::collections::BTreeMap::from([
+        ("wrapper_working_gamut".into(),"0".into()),("wrapper_gamut".into(),"0".into()),
+        ("wrapper_transfer".into(),"1".into()),("wrapper_reference_white".into(),"100".into())
+    ]);
+    let mut direct=Frame{w:f.w,h:f.h,d:f.d.clone()};
+    run(&mut direct,&p).unwrap();
+    effects::apply("psf_deconvolve",&p,&strings,&mut f,0.,0).unwrap();
+    assert_ne!(direct.d,f.d,"the requested sRGB transfer must not be silently ignored");
+    let mut invalid=strings;
+    invalid.insert("wrapper_transfer".into(),"999".into());
+    let before=f.d.clone();
+    assert!(effects::apply("psf_deconvolve",&p,&invalid,&mut f,0.,0).unwrap_err().contains("wrapper_transfer"));
+    assert_eq!(before,f.d);
+}

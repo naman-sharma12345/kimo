@@ -20,3 +20,10 @@ Add the effect to a clip with the existing `add_effect` command:
 `cargo test --locked -p kimo-core --test psf_deconvolve` exercises the registered effect and real effect dispatcher. The deterministic fixture synthesizes blur from the analytic response of the Gaussian to a cosine, including negative and HDR channels, and compares restored pixels to the known sharp input. Additional cases check matte isolation, exact bypass, invalid parameters, memory refusal and the Fast Box Blur dispatch path.
 
 `cargo test --locked -p kimo-ec --test hdr_blur` checks the supporting box/Gaussian blur kernels against independent direct convolution under different boundary conditions. These are mathematical fixtures, not a comparison with After Effects or a real-footage evaluation.
+
+For layered/node workflows use the VFX graph's generic `type: "effect"` node with
+`params.effect_kind: "psf_deconvolve"` and the same numeric parameters. Its input must
+be in the intended working domain. The grade DAG's curated color subset does not
+include this restoration operator, and LUT baking cannot represent its spatial behavior.
+Explicit per-effect color wrappers are honored; avoid a nonlinear wrapper when matching
+an optical PSF.

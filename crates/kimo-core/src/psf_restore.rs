@@ -54,7 +54,21 @@ fn buffer(n: usize) -> Result<Vec<f64>, String> {
     Ok(v)
 }
 
-pub(crate) fn apply(params: &Params, f: &mut Frame, t: f64) -> Result<(), String> {
+pub(crate) fn apply(params: &Params, strings: &std::collections::BTreeMap<String,String>, f: &mut Frame, t: f64) -> Result<(), String> {
+    // Direct dispatch and generic VFX graph nodes can carry parameters not validated by add_effect.
+    // The application must never silently ignore a misspelling. Existing wrappers remove their
+    // active marker but retain the auxiliary strings when they call this method recursively.
+    for key in params.keys() {
+        if !["sigma_x","sigma_y","iterations","regularization","amount"].contains(&key.as_str()) {
+            return Err(format!("psf_deconvolve unknown parameter {key}"));
+        }
+    }
+    for key in strings.keys() {
+        if !["mask_layer","wrapper_gamut","wrapper_transfer","wrapper_reference_white",
+            "ocio_config","ocio_working_space","ocio_linear_space","ocio_display_space"].contains(&key.as_str()) {
+            return Err(format!("psf_deconvolve unknown string parameter {key}"));
+        }
+    }
     let param = |key: &str, def: f64, lo: f64, hi: f64| {
         let v = params.get(key).map_or(def, |p| p.at(t));
         if (lo..=hi).contains(&v) { Ok(v) } else { Err(format!("psf_deconvolve {key} must be finite in {lo}..{hi}")) }

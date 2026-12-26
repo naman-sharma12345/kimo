@@ -144,7 +144,6 @@ pub const CATALOG: &[(&str, &str, &[(&str, f64, &str)])] = &[
 pub fn apply(kind: &str, params: &Params, strings: &BTreeMap<String, String>, f: &mut Frame, t: f64, seed: u64) -> Result<(), String> {
     if let Some(r) = crate::effects_ec::apply(kind, params, strings, f, t, seed) { return r; }
     if let Some(r) = crate::ec_bridge::apply(kind, params, strings, f, t, seed) { return r; }
-    if kind == "psf_deconvolve" { return crate::psf_restore::apply(params, f, t); }
     if kind == "field_operator" { return crate::noise_fields::apply(params,strings,f,t); }
     if kind == "coherent_noise" { return crate::noise::apply(params,strings,f,t); }
     if ["displace","convolution","grade"].contains(&kind){return crate::shader_ops::apply(kind,params,strings,f,t);}
@@ -165,6 +164,7 @@ pub fn apply(kind: &str, params: &Params, strings: &BTreeMap<String, String>, f:
     if kind=="acescct_primaries" {if strings.contains_key("wrapper_working_gamut")||strings.contains_key("ocio_domain"){return Err("ACEScctprimaries owns its native domain sandwich; no extra wrapper".into())}return crate::color::cct_grade::apply(params,strings,f,t)}
     if strings.contains_key("ocio_domain") {return crate::color::effect_domain::apply(kind,params,strings,f,t,seed)}
     if strings.contains_key("wrapper_working_gamut") {return crate::color::wrapper::apply(kind,params,strings,f,t,seed)}
+    if kind == "psf_deconvolve" { return crate::psf_restore::apply(params, strings, f, t); }
     match kind {
         // v10: the colour effects work on light, as a camera or a grading suite does (crate::quality); legacy keeps the encoded-value maths
         "exposure" if crate::quality::v10() => { let g = 2f32.powf(p(params, "stops", 0.0, t)); px(f, move |c| c.map(|v| quality::to_srgb(quality::to_linear(v) * g))); }
