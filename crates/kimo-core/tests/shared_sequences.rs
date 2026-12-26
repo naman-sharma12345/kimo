@@ -177,6 +177,15 @@ fn canonical_edit_updates_both_distinctly_trimmed_picture_and_audio_instances() 
         json!({"path":saved,"with_history":true,"restore":true}),
     );
     assert_eq!(ids(&again.project, &second), second_ids);
+    // Run once to prime the same proof used for repeated frame/sample reads.
+    // A later direct media-pool edit cannot reuse that proof for a missing asset.
+    kimo_core::sequence::validate_snapshot(&again.project).unwrap();
+    let mut missing = again.project.clone();
+    missing.assets.remove(asset.as_str().unwrap());
+    assert!(kimo_core::sequence::validate_snapshot(&missing)
+        .unwrap_err()
+        .contains("missing media-pool asset"));
+
     assert_eq!(kimo_core::audio::mix_strict(&again.project).unwrap(), after);
     op(&mut again, "undo", json!({}));
     assert_eq!(pixel(&mut again, 0.25), vec![1., 0., 0., 1.]);
@@ -242,6 +251,20 @@ fn source_dag_rejects_cycles_stale_edits_locked_instances_and_forged_projections
         .unwrap_err()
         .contains("stale"));
     assert!(render::render_frame(&bad, 0.25, &s.cache).is_err());
+    // Deserialized/hand-constructed projects cannot mount the same linked
+    // owner twice, even if both views share the very same allocation.
+    let mut duplicate = s.project.clone();
+    let mount = duplicate
+        .tracks
+        .iter()
+        .flat_map(|t| &t.clips)
+        .find(|c| c.id == ainst)
+        .unwrap()
+        .clone();
+    duplicate.tracks[0].clips.push(mount);
+    assert!(kimo_core::sequence::validate_snapshot(&duplicate)
+        .unwrap_err()
+        .contains("duplicate"));
 }
 #[test]
 fn duplicate_split_and_detach_keep_independent_ids_and_rebind_local_matte() {

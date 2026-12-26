@@ -14,7 +14,19 @@ fn num(a: &Value, k: &str, default: f64) -> Result<f64, String> {
             .ok_or_else(|| format!("{k} must be finite")),
     }
 }
-fn capture(p: &Project, src: &[Track]) -> Result<Vec<Track>, String> {
+fn capture(
+    p: &Project,
+    src: &[Track],
+    depth: usize,
+    budget: &mut usize,
+) -> Result<Vec<Track>, String> {
+    if depth > crate::sequence::DEPTH {
+        return Err("embedded group exceeds linked sequence depth limit".into());
+    }
+    crate::sequence::charge(src.len(), budget)?;
+    for t in src {
+        crate::sequence::charge(t.clips.len(), budget)?;
+    }
     let mut out = src.to_vec();
     for t in &mut out {
         if p.track_mix
@@ -33,6 +45,14 @@ fn capture(p: &Project, src: &[Track]) -> Result<Vec<Track>, String> {
                     .iter()
                     .any(|g| g.clips.contains(&cl.id))
                 || p.occluders.contains_key(&cl.id)
+                || p.occluders.values().any(|spec| spec.src == cl.id)
+                || p.links
+                    .iter()
+                    .any(|l| l.clip_id == cl.id || l.driver_clip_id == cl.id)
+                || p.editorial
+                    .captions
+                    .values()
+                    .any(|g| g.clips.contains(&cl.id))
                 || p.editorial.cue_words.contains_key(&cl.id)
             {
                 return Err(format!("'{}' has project-local grade/tracker/caption bindings that cannot be re-scoped",cl.id));
@@ -46,7 +66,7 @@ fn capture(p: &Project, src: &[Track]) -> Result<Vec<Track>, String> {
                 if sequence_id.is_some() {
                     tracks.clear();
                 } else {
-                    *tracks = capture(p, tracks)?;
+                    *tracks = capture(p, tracks, depth + 1, budget)?;
                 }
             }
         }
@@ -67,7 +87,8 @@ fn publish(s: &mut Session, a: &Value) -> Result<Value, String> {
     else {
         return Err("publish requires an ordinary, unlinked embedded group".into());
     };
-    let tracks = capture(&s.project, tracks)?;
+    let mut budget = crate::sequence::MAX_NODES;
+    let tracks = capture(&s.project, tracks, 0, &mut budget)?;
     if tracks.iter().all(|t| t.clips.is_empty()) {
         return Err("cannot publish an empty sequence".into());
     }

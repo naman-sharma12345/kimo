@@ -17,8 +17,8 @@ pub struct Sequence {
 }
 type Bin = BTreeMap<String, Arc<Sequence>>;
 const NS: &str = "seqscope@";
-const DEPTH: usize = 12;
-const MAX_NODES: usize = 32768;
+pub(crate) const DEPTH: usize = 12;
+pub(crate) const MAX_NODES: usize = 32768;
 const MAX_ID: usize = 2048;
 
 pub fn link(c: &Clip) -> Option<&str> {
@@ -48,7 +48,7 @@ fn ident(owner: &str, kind: char, id: &str) -> Result<String, String> {
         Ok(s)
     }
 }
-fn charge(n: usize, available: &mut usize) -> Result<(), String> {
+pub(crate) fn charge(n: usize, available: &mut usize) -> Result<(), String> {
     *available = available
         .checked_sub(n)
         .ok_or("linked sequence expansion exceeds bounded node budget")?;
@@ -113,6 +113,10 @@ fn walk_def(
             }
         }
     }
+    let layer_ids: HashSet<&str> = ts
+        .iter()
+        .flat_map(|t| t.clips.iter().map(|c| c.id.as_str()))
+        .collect();
     for c in ts.iter().flat_map(|t| &t.clips) {
         let drivers = crate::model::clip_refs(c)
             .into_iter()
@@ -129,7 +133,7 @@ fn walk_def(
                     .cloned(),
             );
         for id in drivers {
-            if !ts.iter().any(|t| t.clips.iter().any(|x| x.id == id)) {
+            if !layer_ids.contains(id.as_str()) {
                 return Err(format!(
                     "sequence clip '{}' references '{}' outside its local tracks",
                     c.id, id
@@ -139,22 +143,26 @@ fn walk_def(
     }
     Ok(())
 }
-fn validate_bin(p: &Project) -> Result<(), String> {
-    fn media(p: &Project, tracks: &[Track]) -> Result<(), String> {
+fn validate_bin(p: &Project) -> Result<HashSet<String>, String> {
+    fn media(p: &Project, tracks: &[Track], used: &mut HashSet<String>) -> Result<(), String> {
         for c in tracks.iter().flat_map(|t| &t.clips) {
             match &c.source {
-                Source::Media { asset } if !p.assets.contains_key(asset) => {
-                    return Err(format!(
-                        "sequence clip '{}' refers to missing media-pool asset '{asset}'",
-                        c.id
-                    ))
+                Source::Media { asset } => {
+                    if !p.assets.contains_key(asset) {
+                        return Err(format!(
+                            "sequence clip '{}' refers to missing media-pool asset '{asset}'",
+                            c.id
+                        ));
+                    }
+                    used.insert(asset.clone());
                 }
-                Source::Precomp { tracks, .. } => media(p, tracks)?,
+                Source::Precomp { tracks, .. } => media(p, tracks, used)?,
                 _ => {}
             }
         }
         Ok(())
     }
+    let mut used_assets = HashSet::new();
     let bin = &p.editorial.sequences;
     if bin.len() > 256 {
         return Err("at most 256 reusable sequence sources".into());
@@ -169,7 +177,7 @@ fn validate_bin(p: &Project) -> Result<(), String> {
         }
         let mut refs = Vec::new();
         walk_def(&s.tracks, 0, &mut budget, &mut refs)?;
-        media(p, &s.tracks)?;
+        media(p, &s.tracks, &mut used_assets)?;
         edges.insert(id.as_str(), refs);
     }
     fn visit(
@@ -206,7 +214,7 @@ fn validate_bin(p: &Project) -> Result<(), String> {
     for id in edges.keys() {
         visit(id, &edges, &mut vec![], &mut memo)?;
     }
-    Ok(())
+    Ok(used_assets)
 }
 
 fn expand(
@@ -319,15 +327,15 @@ pub(crate) fn reconcile(before: &Project, p: &mut Project, tool: &str) -> Result
                 .is_some_and(|s| Arc::ptr_eq(s, v))
         });
     if changed
-        || p.assets.len() != before.assets.len()
+        || p.assets.keys().ne(before.assets.keys())
         || p.width != before.width
         || p.height != before.height
         || p.fps != before.fps
     {
         validate_bin(p)?;
     }
-    if !p.editorial.sequences.is_empty() && (changed || p.editorial.sequence_proof.is_none()) {
-        p.editorial.sequence_proof = Some(Default::default());
+    if changed {
+        p.editorial.sequence_proof = Default::default();
     }
     let mut old = HashMap::new();
     collect_roots(&before.tracks, &mut old);
@@ -374,8 +382,10 @@ pub(crate) fn reconcile(before: &Project, p: &mut Project, tool: &str) -> Result
                     if let Source::Precomp { tracks, .. } = &mut Arc::make_mut(h).source {
                         *tracks = new;
                     }
-                } else if let Source::Precomp { tracks, .. } = &mut Arc::make_mut(h).source {
-                    sync(tracks, bin, old, dirty, budget, depth + 1)?;
+                } else if has_links(tracks) {
+                    if let Source::Precomp { tracks, .. } = &mut Arc::make_mut(h).source {
+                        sync(tracks, bin, old, dirty, budget, depth + 1)?;
+                    }
                 }
             }
         }
@@ -389,6 +399,9 @@ pub(crate) fn reconcile(before: &Project, p: &mut Project, tool: &str) -> Result
         &mut budget,
         0,
     )?;
+    if changed {
+        p.prune_group_origins();
+    }
     // Include unchanged instances in the aggregate project admission too.
     fn unique(
         ts: &[Track],
@@ -435,6 +448,7 @@ pub(crate) struct Proof {
     sources: HashMap<String, std::sync::Weak<Sequence>>,
     layers: HashMap<String, std::sync::Weak<Clip>>,
     format: (u32, u32, u64),
+    used_assets: HashSet<String>,
 }
 fn bound_roots<'a>(
     ts: &'a [Track],
@@ -459,17 +473,17 @@ fn bound_roots<'a>(
     }
     Ok(())
 }
+fn has_links(ts: &[Track]) -> bool {
+    ts.iter().flat_map(|t| &t.clips).any(|c| match &c.source {
+        Source::Precomp {
+            sequence_id,
+            tracks,
+        } => sequence_id.is_some() || has_links(tracks),
+        _ => false,
+    })
+}
 pub fn has_sources(p: &Project) -> bool {
-    fn has(ts: &[Track]) -> bool {
-        ts.iter().flat_map(|t| &t.clips).any(|c| match &c.source {
-            Source::Precomp {
-                sequence_id,
-                tracks,
-            } => sequence_id.is_some() || has(tracks),
-            _ => false,
-        })
-    }
-    !p.editorial.sequences.is_empty() || has(&p.tracks)
+    !p.editorial.sequences.is_empty() || has_links(&p.tracks)
 }
 /// Verify materialized views **against their canonical definitions**. Called
 /// before save/load (including history) and picture/audio use. A tampered or
@@ -482,9 +496,18 @@ pub fn validate_snapshot(p: &Project) -> Result<(), String> {
     bound_roots(&p.tracks, &mut roots, 0)?;
     let bin = &p.editorial.sequences;
     let format = (p.width, p.height, p.fps.to_bits());
-    if let Some(proof) = &p.editorial.sequence_proof {
+    if p.track_mix.keys().any(|id| id.starts_with(NS)) {
+        return Err("unsupported mixer strip on projected sequence track".into());
+    }
+    let mut owners = HashSet::new();
+    if roots.iter().any(|c| !owners.insert(c.id.as_str())) {
+        return Err("duplicate linked sequence instance identity".into());
+    }
+    let proof = p.editorial.sequence_proof.get_or_init(Default::default);
+    {
         let seen = proof.read().unwrap_or_else(|e| e.into_inner());
         if format == seen.format
+            && seen.used_assets.iter().all(|id| p.assets.contains_key(id))
             && bin.len() == seen.sources.len()
             && bin.iter().all(|(id, s)| {
                 seen.sources
@@ -500,7 +523,7 @@ pub fn validate_snapshot(p: &Project) -> Result<(), String> {
             return Ok(());
         }
     }
-    validate_bin(p)?;
+    let used_assets = validate_bin(p)?;
     let mut available = MAX_NODES;
     for c in &roots {
         let Source::Precomp {
@@ -521,9 +544,10 @@ pub fn validate_snapshot(p: &Project) -> Result<(), String> {
             ));
         }
     }
-    if let Some(proof) = &p.editorial.sequence_proof {
+    {
         let mut verified = Proof {
             format,
+            used_assets,
             sources: bin
                 .iter()
                 .map(|(k, v)| (k.clone(), Arc::downgrade(v)))
