@@ -1,6 +1,6 @@
 //! Conservative three-way source revision merge. Logical DAG correspondence
 //! uses stable authored linked layer sites, not freshly materialized IDs.
-use crate::model::{Project, Source, Track};
+use crate::model::{Clip, Project, Source, Track};
 use crate::sequence::{
     self,
     controls::Definitions,
@@ -335,13 +335,17 @@ fn merge_value(
                     ["in_point", "duration"]
                         .iter()
                         .any(|k| x.get(*k) != bm.get(*k))
+                        || ["lead", "tail"].iter().any(|k| {
+                            x.get("audio").and_then(|v| v.get(*k))
+                                != bm.get("audio").and_then(|v| v.get(*k))
+                        })
                 };
                 if (retime_changed(om) && trim_changed(tm))
                     || (retime_changed(tm) && trim_changed(om))
                 {
                     c.add(
                         path,
-                        "source clock retime conflicts with independent trim",
+                        "source clock retime conflicts with independent trim or split edit",
                         b,
                         o,
                         t,
@@ -436,10 +440,35 @@ fn merge_value(
 fn overlap(a: (f64, f64), b: (f64, f64)) -> bool {
     a.0 < b.1 - 1e-9 && b.0 < a.1 - 1e-9
 }
-fn intervals(t: Option<&Track>) -> BTreeMap<&str, (f64, f64)> {
+fn potential_audio(p: &Project, c: &Clip) -> bool {
+    if c.audio.mute || c.duration <= 0. {
+        return false;
+    }
+    match &c.source {
+        Source::Media { asset } => p.assets.get(asset).is_some_and(|a| {
+            !crate::render::is_still_path(&a.path) && !a.path.ends_with(".kimopx")
+        }),
+        // A reusable source can contain audio even when its local picture
+        // layer is transparent. Treat its effective window conservatively.
+        Source::Precomp { .. } => true,
+        _ => false,
+    }
+}
+fn span(p: &Project, c: &Clip, audio: bool) -> Option<(f64, f64)> {
+    if audio {
+        if !potential_audio(p, c) {
+            return None;
+        }
+        let (v, _) = crate::audio::audio_view(c);
+        Some((v.start, v.start + v.duration))
+    } else {
+        Some((c.start, c.start + c.duration))
+    }
+}
+fn intervals<'a>(p: &Project, t: Option<&'a Track>, audio: bool) -> BTreeMap<&'a str, (f64, f64)> {
     t.into_iter()
         .flat_map(|t| &t.clips)
-        .map(|c| (c.id.as_str(), (c.start, c.start + c.duration)))
+        .filter_map(|c| span(p, c, audio).map(|v| (c.id.as_str(), v)))
         .collect()
 }
 fn prior_overlap(m: &BTreeMap<&str, (f64, f64)>, a: &str, b: &str) -> bool {
@@ -465,6 +494,7 @@ fn child_scope<'a>(ts: &'a [Track], id: &str) -> &'a [Track] {
         .unwrap_or(&[])
 }
 fn overlap_conflicts(
+    p: &Project,
     c: &mut Conflicts,
     path: &str,
     merged: &[Track],
@@ -473,34 +503,36 @@ fn overlap_conflicts(
     budget: &mut usize,
 ) -> Result<(), String> {
     for t in merged {
-        let o = intervals(ours.iter().find(|x| x.id == t.id));
-        let i = intervals(theirs.iter().find(|x| x.id == t.id));
-        let mut order = t
-            .clips
-            .iter()
-            .map(|c| (c.id.as_str(), (c.start, c.start + c.duration)))
-            .collect::<Vec<_>>();
-        order.sort_by(|a, b| a.1 .0.total_cmp(&b.1 .0).then(a.0.cmp(b.0)));
-        let mut active: Vec<(&str, (f64, f64))> = vec![];
-        for (id, span) in order {
-            active.retain(|(_, old)| old.1 > span.0 + 1e-9);
-            let previous = *budget;
-            *budget = budget
-                .checked_sub(active.len())
-                .ok_or("same-track overlap merge comparison exceeds bounded pair budget")?;
-            if previous / 8192 != *budget / 8192 {
-                crate::guard::check();
-            }
-
-            for (other, old) in &active {
-                if overlap(span, *old)
-                    && !prior_overlap(&o, id, other)
-                    && !prior_overlap(&i, id, other)
-                {
-                    c.simple(&part(path,&t.id),&format!("merged placement introduces same-track overlap between '{other}' and '{id}' absent in both variants"));
+        for audio in [false, true] {
+            let o = intervals(p, ours.iter().find(|x| x.id == t.id), audio);
+            let i = intervals(p, theirs.iter().find(|x| x.id == t.id), audio);
+            let mut order = intervals(p, Some(t), audio).into_iter().collect::<Vec<_>>();
+            order.sort_by(|a, b| a.1 .0.total_cmp(&b.1 .0).then(a.0.cmp(b.0)));
+            let mut active: Vec<(&str, (f64, f64))> = vec![];
+            for (id, span) in order {
+                active.retain(|(_, old)| old.1 > span.0 + 1e-9);
+                let previous = *budget;
+                *budget = budget
+                    .checked_sub(active.len())
+                    .ok_or("same-track overlap merge comparison exceeds bounded pair budget")?;
+                if previous / 8192 != *budget / 8192 {
+                    crate::guard::check();
                 }
+                for (other, old) in &active {
+                    if overlap(span, *old)
+                        && !prior_overlap(&o, id, other)
+                        && !prior_overlap(&i, id, other)
+                    {
+                        let kind = if audio {
+                            "potential same-track audible overlap"
+                        } else {
+                            "same-track overlap"
+                        };
+                        c.simple(&part(path,&t.id),&format!("merged placement introduces {kind} between '{other}' and '{id}' absent in both variants"));
+                    }
+                }
+                active.push((id, span));
             }
-            active.push((id, span));
         }
         for cl in &t.clips {
             if let Source::Precomp {
@@ -510,6 +542,7 @@ fn overlap_conflicts(
             } = &cl.source
             {
                 overlap_conflicts(
+                    p,
                     c,
                     &part(path, &cl.id),
                     tracks,
@@ -524,6 +557,15 @@ fn overlap_conflicts(
 }
 fn bounds_check(p: &Project, bin: &Bin, ts: &[Track]) -> Result<(), String> {
     for c in ts.iter().flat_map(|t| &t.clips) {
+        if potential_audio(p, c) {
+            let (_, lead) = crate::audio::audio_view(c);
+            if c.duration + lead + c.audio.tail <= 0. {
+                return Err(format!(
+                    "merged split edits would erase the audio interval of '{}'",
+                    c.id
+                ));
+            }
+        }
         match &c.source {
             Source::Precomp {
                 sequence_id: Some(id),
@@ -650,6 +692,7 @@ pub(crate) fn analyze(
             }
         };
         overlap_conflicts(
+            p,
             &mut conflicts,
             &path,
             &assembled.tracks,

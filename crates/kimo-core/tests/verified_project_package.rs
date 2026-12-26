@@ -329,12 +329,39 @@ fn verified_package_roundtrip_preserves_every_original_current_and_historical_fr
     assert!(!prohibited.exists());
     assert_eq!(direct.project.base_dir, direct_base);
     assert_eq!(saved(&direct.project), direct_snapshot);
+    // Direct package edits and undo remain relative to the same directory.
+    let working = moved.join("working.kimo");
+    op(
+        &mut direct,
+        "restore_sequence_revision",
+        json!({"sequence_id":root,"label":"Approved red"}),
+    );
+    op(
+        &mut direct,
+        "save_project",
+        json!({"path":working,"with_history":true}),
+    );
+    let mut recovered = Session::new();
+    op(
+        &mut recovered,
+        "load_project",
+        json!({"path":working,"with_history":true,"restore":true}),
+    );
+    assert_eq!(frames(&recovered.project), historical);
+    op(&mut recovered, "undo", json!({}));
+    assert_eq!(recovered.project.base_dir, direct_base);
+    assert_eq!(frames(&recovered.project), before);
+    assert_eq!(audio::mix_strict(&recovered.project).unwrap(), before_pcm);
     let mut q = Session::new();
     op(
         &mut q,
         "new_project",
         json!({"width":32,"height":32,"fps":24}),
     );
+    // Unpinned ordinary saves retain the existing behavior.
+    let ordinary = f.p("ordinary project.kimo");
+    op(&mut q, "save_project", json!({"path":ordinary}));
+    assert!(ordinary.is_file());
     let old = saved(&q.project);
     let h = q.undo.len();
     op(
@@ -360,6 +387,20 @@ fn verified_package_roundtrip_preserves_every_original_current_and_historical_fr
         .all(|a| Path::new(&a.path).is_absolute()));
     assert_eq!(frames(&q.project), before);
     assert_eq!(audio::mix_strict(&q.project).unwrap(), before_pcm);
+    let absolute_save = f.p("verified absolute project.kimo");
+    op(
+        &mut q,
+        "save_project",
+        json!({"path":absolute_save,"with_history":true}),
+    );
+    let mut reopened = Session::new();
+    op(
+        &mut reopened,
+        "load_project",
+        json!({"path":absolute_save,"with_history":true,"restore":true}),
+    );
+    assert_eq!(frames(&reopened.project), before);
+    assert_eq!(audio::mix_strict(&reopened.project).unwrap(), before_pcm);
     let opened = saved(&q.project);
     op(&mut q, "undo", json!({}));
     assert_eq!(saved(&q.project), old);
@@ -584,7 +625,19 @@ fn verified_replacement_does_not_clear_nested_refs_or_sync_unrelated_old_edit_st
     let mut old = Session::new();
     old.project = s.project.clone();
     old.project.name = "Unrelated edit with colliding layer IDs".into();
+    old.project.tracks[0].locked = true;
     let old_snapshot = saved(&old.project);
+    assert!(error(
+        &mut old,
+        "set_property",
+        json!({"clip_id":donor,"property":"opacity","value":0.9})
+    )
+    .contains("locked"));
+    assert_eq!(
+        saved(&old.project),
+        old_snapshot,
+        "ordinary locked-track edits still refused"
+    );
     let g = op(&mut s, "group_clips", json!({"clip_ids":[donor,driven]}))["clip_id"]
         .as_str()
         .unwrap()
@@ -759,6 +812,40 @@ fn exact_pinned_font_lut_package_rebases_live_and_historical_scopes_with_explici
     assert!(!denied.exists());
     let approval =
         json!([{"font_sha256":font_sha,"redistribution_authorized":true,"license_path":notice}]);
+    let pin_path = s
+        .project
+        .editorial
+        .pinned_sequence_inputs
+        .iter()
+        .find(|(_, pin)| pin.sha256 == cube_sha)
+        .unwrap()
+        .0
+        .clone();
+    let old_record = s.project.deps.as_ref().unwrap()[&pin_path].clone();
+    s.project
+        .deps
+        .as_mut()
+        .unwrap()
+        .get_mut(&pin_path)
+        .unwrap()
+        .sha256 = "0".repeat(64);
+    let contradictory = saved(&s.project);
+    let denied = f.p("contradictory full resource identity");
+    assert!(error(
+        &mut s,
+        "collect_verified_original_media",
+        json!({"dest_dir":denied,"font_licenses":approval})
+    )
+    .contains("recorded original resource identity"));
+    assert!(!denied.exists());
+    assert_eq!(saved(&s.project), contradictory);
+    assert_eq!(s.undo.len(), hist);
+    s.project
+        .deps
+        .as_mut()
+        .unwrap()
+        .insert(pin_path, old_record);
+    assert_eq!(saved(&s.project), before);
     let pack = f.p("portable pinned resources");
     let report = op(
         &mut s,
