@@ -58,9 +58,11 @@ fn uninterrupted(tag: &str) -> Vec<String> { let d = tmp(tag); let mut ss = scen
     let reference = uninterrupted("ref2"); let d = tmp("join"); let out = d.join("out.mp4"); let ch = d.join("out.mp4.chunks");
     let mut child = spawn_child(&d, &out, ".joining.tmp"); wait_for(&ch.join("chunk_00002.mp4")); wait_for(&ch.join("index.json")); std::thread::sleep(std::time::Duration::from_millis(1500)); // all chunks done, ffmpeg join is sleeping in the shim
     sigkill_group(&mut child); assert!(!out.exists(), "no final file after a kill during the join"); assert!(ch.join("job.lock").is_file());
-    let tmpf = d.join("out.mp4.joining.tmp"); std::fs::write(&tmpf, b"half a join").unwrap(); // orphaned temp (a kill after ffmpeg started would leave one)
+    // Modern joins use an isolated transaction, not these legacy output-neighbor names.
+    // A foreign file at one of those paths is not proof of a killed job's ownership.
+    let tmpf = d.join("out.mp4.joining.tmp"); std::fs::write(&tmpf, b"unrelated neighboring file").unwrap();
     let mut ss = scene(); let s = c(&mut ss, "export_job_start", args(&out))["status"].clone(); assert_eq!(s["state"], "done", "{s}"); assert_eq!(s["result"]["reverified"]["ok"], 3, "{s}"); assert_eq!(s["result"]["verified"], true);
-    assert!(!tmpf.exists() && !d.join("out.mp4.joining.wav").exists() && !d.join("out.mp4.joining.txt").exists(), "orphaned join temp files are gone"); assert_eq!(framemd5(&out), reference); std::fs::remove_dir_all(&d).ok();
+    assert_eq!(std::fs::read(tmpf).unwrap(), b"unrelated neighboring file"); assert!(!d.join("out.mp4.joining.wav").exists() && !d.join("out.mp4.joining.txt").exists()); assert_eq!(framemd5(&out), reference); std::fs::remove_dir_all(&d).ok();
 }
 #[test] fn cancel_then_resume_completes_with_the_finished_chunks_reused() {
     let d = tmp("cancel"); let out = d.join("out.mp4"); let ch = d.join("out.mp4.chunks"); let mut ss = scene();

@@ -298,6 +298,19 @@ fn stereo_track(
     Ok(())
 }
 const DESCRIPTION:&str="Export explicitly routed 48 kHz 5.1 audio to 24-bit WAV/RF64. Route stereo track mixes or plain native lossless 5.1 clips to named speakers or a surround panner. Speaker order FL FR FC LFE SL SR; unlike an upmix, native channels remain discrete.";
+fn potential_media(c: &model::Clip) -> bool {
+    if c.audio.mute {
+        return false;
+    }
+    match &c.source {
+        Source::Media { .. } => true,
+        Source::Precomp { tracks } => tracks
+            .iter()
+            .filter(|t| !model::effective_mute(tracks, t))
+            .any(|t| t.clips.iter().any(|clip| potential_media(clip))),
+        _ => false,
+    }
+}
 fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let p = &ss.project;
     let dst = str_arg(a, "path")?;
@@ -365,6 +378,13 @@ fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
             "stereo_mix" => false,
             _ => return Err("source must be native_5_1 or stereo_mix".into()),
         };
+        if !model::effective_mute(&p.tracks, t)
+            && t.clips
+                .iter()
+                .any(|c| matches!(c.source, Source::Precomp { .. }) && potential_media(c))
+        {
+            return Err(format!("track {id} has a nested composition with media; ungroup or print its audio before routing a discrete master"));
+        }
         routes.push((t, native, matrix(r, native)?));
     }
     let unrouted: Vec<&str> = p
@@ -373,9 +393,7 @@ fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
         .filter(|t| {
             !seen.contains(t.id.as_str())
                 && !model::effective_mute(&p.tracks, t)
-                && t.clips
-                    .iter()
-                    .any(|c| matches!(c.source, Source::Media { .. }) && !c.audio.mute)
+                && t.clips.iter().any(|c| potential_media(c))
         })
         .map(|t| t.id.as_str())
         .collect();

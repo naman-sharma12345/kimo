@@ -84,7 +84,8 @@ def clock_and_tail(k, d):
     tail=d/"tail.wav"
     source(tail,2,[(12000,1,167772)])
     aid=k.call("import_media",path=str(tail))["asset_id"]
-    t=k.call("add_audio_clip",asset_id=aid,start=0,duration=.2)["track_id"]
+    outgoing=k.call("add_audio_clip",asset_id=aid,start=0,duration=.2)
+    t=outgoing["track_id"]
     incoming=k.call("add_audio_clip",asset_id=aid,track_id=t,start=.2,duration=.3)["clip_id"]
     k.call("set_split_edit",clip_id=incoming,kind="l",seconds=.1)
     k.call("delete_clip",clip_id=incoming)
@@ -95,6 +96,11 @@ def clock_and_tail(k, d):
     k.call("export_surround_master",path=str(master),start_frame=5,end_frame=8,
            routes=[{"source":"stereo_mix","track_id":t,"map":["FL","SR"]}])
     check_media(master,pcm(5760,6,[(2400,5,83886)]),5760)
+    k.call("group_clips",clip_ids=[outgoing["clip_id"]],track_id=t)
+    before=master.read_bytes()
+    refused(lambda: k.call("export_surround_master",path=str(master),overwrite=True,
+                           routes=[{"source":"stereo_mix","track_id":t}]), "nested composition with media")
+    assert master.read_bytes()==before
 
 
 def main():
