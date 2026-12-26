@@ -1105,6 +1105,15 @@ fn direct_project_resource_pinning_is_atomic_idempotent_and_historical_aware() {
     );
     let expected_current = pix(&s.project, 0.4);
     assert_ne!(expected_historical, expected_current);
+    // A loaded older project may carry an unrelated stale blurfill tag. A
+    // resource path/hash binding is not permission to run edit-time cleanup
+    // over that authored picture state (ordinary edits still synchronize it).
+    let stale_fill_tag = format!("blur_fill:{g}");
+    s.project
+        .find_clip_mut(&g)
+        .unwrap()
+        .tags
+        .push(stale_fill_tag.clone());
     // A preexisting recorded LUT digest is an immutable expectation, not a
     // reason to re-record whatever same-name file currently happens to exist.
     s.project.deps.get_or_insert_with(Default::default).insert(
@@ -1150,6 +1159,14 @@ fn direct_project_resource_pinning_is_atomic_idempotent_and_historical_aware() {
         .pinned_sequence_inputs
         .keys()
         .all(|v| Path::new(v).is_absolute()));
+    assert!(
+        s.project
+            .find_clip(&g)
+            .unwrap()
+            .tags
+            .contains(&stale_fill_tag),
+        "resource-only pin must preserve unrelated loaded clip tags"
+    );
     assert_eq!(
         s.project.deps.as_ref().unwrap()["local-look.cube"].sha256,
         cube_sha
