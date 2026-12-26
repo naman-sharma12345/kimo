@@ -19,7 +19,7 @@ add_depth_parallax cc1c6063f0930b13
 add_detection_box e740cc0690940b44
 add_displacement_map be79622940cf29ef
 add_droste_zoom 6613207b378704f2
-add_effect 56b85693ee009a59
+add_effect 21a5923d0ccb0ebe
 add_emitter e83d9d11950d01a0
 add_glitch_confetti ea3c9845ccf22d20
 add_glow_text 11957bdb81e0bc57
@@ -343,7 +343,7 @@ place_at_track e69bc7f50736dc25
 place_broll 45fd6f96e1a0ffaa
 preview_material f0654be5429689e8
 preview_range 27365e61d374a963
-preview_stream a71f9407fdd6a489
+preview_stream eddb00e7c52a1c00
 preview_subject_match 8fbee66dc3095cb4
 project_diff 9156e2b0c03e1a9a
 project_merge 992b01703be15a3d
@@ -425,6 +425,7 @@ review_export 01faaf79df6bf84c
 ripple_delete af7455d513b9e3c9
 ripple_trim 5be54654d9c33c34
 roll_edit 6b0329ead4107025
+roll_synced_cut f0d34360eef5e5d7
 roto_propagate d82172bedca52a94
 roto_review 5cfc5f7dae4d1118
 roto_solve 0393d570768d8903
@@ -460,7 +461,7 @@ set_audio_pan_key 68c1e6eef9c55534
 set_audio_volume_key 93c0a5135d9ba013
 set_autosave 4b77244eb6eaea5d
 set_blend cdad51ace4f9fd7f
-set_camera d916f0fec16525a1
+set_camera d4aee078f5edb47d
 set_camera_keyframe 11674e720d5c77f9
 set_caption_style 7f737a7675810610
 set_clip_input_color 35d16a2902039e00
@@ -489,6 +490,7 @@ set_key_velocity a562bd1edbbec49d
 set_keyframe d367b31d80f6c144
 set_keyframe_bezier fb0399046835f763
 set_keyframes 8e8fdaa1741a54bf
+set_layer_dimension 16d67e48e750d4e6
 set_layer_style eabf63cdf536c6b4
 set_light 5b677c590887db11
 set_limits 0fb5b9a5542efe5a
@@ -503,6 +505,7 @@ set_mesh_pin 7096014f753fd1bb
 set_meta 5db27fa9975b8d4d
 set_motion_blur c8944c73b4082baa
 set_motion_path 144fc4c2b6370cdb
+set_motion_rail_3d 67c00499249d832f
 set_node_mask 19c5bb5789c89632
 set_node_param 20b86ed963a1e02c
 set_ocio_view_delivery f6f2f235a93c3d77
