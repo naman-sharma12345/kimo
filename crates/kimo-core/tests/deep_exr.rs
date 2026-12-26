@@ -276,3 +276,30 @@ fn disagreeing_standard_camera_or_color_identifiers_refuse_merge() {
         assert!(!dest.exists());
     }
 }
+
+#[test]
+fn deep_to_flat_to_kimo_plate_is_explicit_about_association() {
+    let d = Dir::new();
+    let input = d.path("associated.exr");
+    let kimo = d.path("kimo.exr");
+    let extract = || {
+        call(
+            "extract_exr_channels",
+            json!({"source_path":input,"path":kimo,"part_index":0,"channels":{"r":"R","g":"G","b":"B","a":"A"},"domain":"color","alpha_mode":"associated"}),
+        )
+    };
+    flat(&fixture("points.exr"), &input).unwrap();
+    let v = extract().unwrap();
+    assert_eq!(v["alpha"], "straight");
+    let frame = pixels(&kimo);
+    assert_eq!(&frame[64..], &[[0.; 4]; 64]);
+    let alpha = 1e-20f32;
+    for p in &frame[..64] {
+        assert_eq!(*p, [-3. / alpha, 4. / alpha, 6. / alpha, alpha]);
+    }
+    let prior = fs::read(&kimo).unwrap();
+    flat(&fixture("beauty.exr"), &input).unwrap();
+    let error = extract().unwrap_err();
+    assert!(error.contains("zero alpha"), "{error}");
+    assert_eq!(fs::read(&kimo).unwrap(), prior);
+}
