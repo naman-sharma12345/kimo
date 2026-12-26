@@ -136,3 +136,32 @@ fn adjustment_can_sample_a_donors_graph_without_its_layer_opacity() {
     set(&mut s,&adj,&fx,"blend_with_layer_stage",0);
     check(&render(&s,1.).unwrap(),8,[1.,0.,0.,1.]);
 }
+
+#[test]
+fn offset_layer_with_native_compressed_matte_uses_the_sampled_window() {
+    use std::process::Command;
+    let path = std::env::temp_dir().join(format!("kimo-ec-donor-matte-{}.mkv", std::process::id()));
+    struct Temp(std::path::PathBuf);
+    impl Drop for Temp { fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); } }
+    let _cleanup = Temp(path.clone());
+    // White through frame 23, then black. FFV1 ensures no ambiguity at the cut.
+    let r = Command::new("ffmpeg").args(["-nostdin","-v","error","-y","-f","lavfi","-i",
+        "nullsrc=s=16x16:r=24,geq=lum='if(lt(N,24),235,16)':cb=128:cr=128",
+        "-frames:v","96","-threads","1","-c:v","ffv1"]).arg(&path).output().unwrap();
+    assert!(r.status.success(),"{}",String::from_utf8_lossy(&r.stderr));
+    let mut s = scene();
+    let media = call(&mut s,"import_media",json!({"path":path}))["asset_id"].clone();
+    let tr = call(&mut s,"add_track",json!({}))["track_id"].clone();
+    let matte = call(&mut s,"add_clip",json!({"source_type":"media","asset_id":media,"track_id":tr,"start":0,"duration":4}))["clip_id"].as_str().unwrap().to_owned();
+    let donor = solid(&mut s,0.,4.,[1.,1.,1.,1.]);
+    call(&mut s,"set_matte",json!({"clip_id":donor,"matte_clip_id":matte,"channel":"red"}));
+    let receiver = solid(&mut s,0.,4.,[0.,0.,0.,1.]);
+    call(&mut s,"add_effect",json!({"clip_id":receiver,"kind":"time_difference",
+        "strings":{"target_layer":donor},"params":{"time_offset":-2.5,"target_layer_stage":2}}));
+    let mut cache = render::Cache::new();
+    render::prepare_at(&s.project,&mut cache,Some(3.)).unwrap();
+    assert!(!cache.frames_of(&matte).unwrap().covers(12,12),"fixture must force an out-of-window dependency");
+    let f = render::render_frame_opts(&s.project,3.,&cache,true).unwrap();
+    let i=(8*f.w+8)*4;
+    for v in &f.d[i..i+3] { assert!(*v>0.98,"expected white matte from frame 12, not black from frame 72; {:?}", &f.d[i..i+4]); }
+}

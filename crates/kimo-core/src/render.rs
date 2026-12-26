@@ -2382,6 +2382,16 @@ pub(crate) fn render_ec_layer_sample(p: &Project, c: &Clip, t: f64, stage: crate
     let mut lt = t - c.start;
     if c.posterize_fps > 0.0 { lt = ((lt * c.posterize_fps + 1e-6).floor() / c.posterize_fps).max(0.0); }
     let mut f = render_effect_prefix(p, c, lt, 0, cache)?;
+    // The donor can itself have native driven effects or a difference-mask reference.
+    // Their checkout path uses a project cache, not the EC sparse source callback.
+    // Admit exact auxiliary windows on the sampled composition clock, never reuse
+    // neighbouring frames clamped to the parent render's current-time cache.
+    let effects = if stage == LayerStage::EffectsMasks { c.effects.as_slice() } else { &[] };
+    let mask = if stage == LayerStage::Source { None } else { c.mask.as_ref() };
+    let scoped = if temporal_needs_scoped_cache(p, effects, mask) {
+        Some(temporal_scoped_cache(p, t, cache)?)
+    } else { None };
+    let cache = scoped.as_ref().unwrap_or(cache);
     if stage == LayerStage::EffectsMasks {
         if c.effects.iter().any(|e| crate::effects2::needs_backdrop(&e.kind) || crate::effects2::is_post(&e.kind)) {
             return Err("this layer stack needs the composition backdrop; precompose it before binding Effects & Masks".into());
