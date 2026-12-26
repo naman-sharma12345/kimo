@@ -16,16 +16,18 @@ pub fn input(p:&Project,c:&Clip,f:&mut Frame)->Result<(),String>{let q=&p.color_
     let is_media=matches!(c.source,crate::model::Source::Media{..});let (g,t)=if is_media {static_input(c)?;let g=c.props.get("input_gamut").map(|v|v.base).unwrap_or(q.input_gamut as f64);let t=c.props.get("input_transfer").map(|v|v.base).unwrap_or(q.input_transfer as f64);if g.fract()!=0.||t.fract()!=0.||!(0. ..=7.).contains(&g)||!(0. ..=8.).contains(&t){return Err("invalid clip input color".into())}(g as usize,t as usize)}else{(0,1)};
     transform(f,g,q.working_gamut,t,0,q.reference_white,false,false)
 }
-pub fn output(p:&Project,f:&mut Frame)->Result<(),String>{let q=&p.color_pipeline;if !q.enabled{return Ok(())}q.validate()?;transform(f,q.working_gamut,q.output_gamut,0,q.output_transfer,q.reference_white,q.tone_map,q.gamut_compress)}
+pub fn output(p:&Project,f:&mut Frame)->Result<(),String>{super::display_finish::reject_unsupported(p,"this legacy display path")?;output_unfinished(p,f)}
+pub(crate) fn output_unfinished(p:&Project,f:&mut Frame)->Result<(),String>{let q=&p.color_pipeline;if !q.enabled{return Ok(())}q.validate()?;transform(f,q.working_gamut,q.output_gamut,0,q.output_transfer,q.reference_white,q.tone_map,q.gamut_compress)}
 pub fn rgba16(f:&Frame)->Result<Vec<u8>,String>{super::frame::validate(f)?;if f.w==0||f.h==0||f.w.checked_mul(f.h).and_then(|v|v.checked_mul(4))!=Some(f.d.len()){return Err("invalid RGBA16 frame shape".into())}crate::guard::reserve(f.d.len().checked_mul(2).ok_or("RGBA16 size overflow")?);let mut b=Vec::with_capacity(f.d.len()*2);for(i,v) in f.d.iter().enumerate(){if i%262144==0{crate::guard::check()}if !v.is_finite(){return Err("nonfinite output".into())}b.extend_from_slice(&((v.clamp(0.,1.)*65535.+0.5) as u16).to_le_bytes())}Ok(b)}
 
 /// High-bit streaming export. PQ: Rec2020/PQ 10-bit HEVC tagged HDR10-compatible,
 /// but no dynamic metadata and no implied HDR mastering certification.
 pub fn export_high(p:&Project,path:&str,format:&str,crf:u32)->Result<f64,String>{
-    export_high_with(p,path,format,crf,&p.color_pipeline,|f|output(p,f))
+    let finish=super::display_finish::Prepared::for_project(p)?;
+    export_high_with(p,path,format,crf,&p.color_pipeline,|f,i|super::display_finish::output(p,f,i,finish.as_ref()))
 }
 /// Shared encoding mechanics; caller provides an explicit delivery declaration and transform.
-pub(crate) fn export_high_with(p:&Project,path:&str,format:&str,crf:u32,delivery_settings:&Pipeline,mut transform:impl FnMut(&mut Frame)->Result<(),String>)->Result<f64,String>{
+pub(crate) fn export_high_with(p:&Project,path:&str,format:&str,crf:u32,delivery_settings:&Pipeline,mut transform:impl FnMut(&mut Frame,u64)->Result<(),String>)->Result<f64,String>{
     use std::process::Command;
     let (codec,pix)=match format{"hevc10"=>("libx265","yuv420p10le"),"ffv1_16"=>("ffv1","gbrp16le"),_=>return Err("format must be hevc10 or ffv1_16".into())};
     if crf>51{return Err("crf 0..51 required".into())}p.color_pipeline.validate()?;
@@ -49,7 +51,7 @@ pub(crate) fn export_high_with(p:&Project,path:&str,format:&str,crf:u32,delivery
     cmd.args(["-color_range",delivery.range,"-color_primaries",delivery.primaries,"-color_trc",delivery.transfer_tag,"-colorspace",delivery.matrix]);
     let count=(p.duration()*p.fps).round() as usize;let frame_bytes=(p.width as usize).checked_mul(p.height as usize).and_then(|v|v.checked_mul(8)).ok_or("encoder frame overflow")?;
     let mut encoder=super::process::EncodeStream::new(cmd.arg(path),frame_bytes,super::process::encode_deadline(count))?;let mut cache=crate::render::Cache::new();
-    for i in 0..count{crate::guard::check();let t=i as f64/p.fps;crate::render::prepare_export_range(p,&mut cache,t,t)?;let mut f=crate::render::render_frame(p,t,&cache)?;transform(&mut f)?;encoder.write(rgba16(&f)?)?}encoder.finish()?;
+    for i in 0..count{crate::guard::check();let t=i as f64/p.fps;crate::render::prepare_export_range(p,&mut cache,t,t)?;let mut f=crate::render::render_frame(p,t,&cache)?;transform(&mut f,i as u64)?;encoder.write(rgba16(&f)?)?}encoder.finish()?;
     // Keep PCM audio intact in FFV1/MKV; AAC for MP4 HEVC.
     let pcm=crate::audio::mix_strict(p).map_err(|e|e.to_string())?;if pcm.iter().any(|v|v.abs()>1e-6){super::mux::audio(path,&pcm,format,count)?}
     Ok(count as f64/p.fps)

@@ -46,6 +46,21 @@ fn unique_picture<'a>(p: &Project, c: &'a Clip) -> Option<(&'a str, String)> {
     Some((asset, key))
 }
 
+/// The managed TIFF decoder always reads native float data before resizing,
+/// even when the ordinary project setting linear_resample is off.
+fn single_decode_request(
+    canvas: usize, managed: bool, linear_resample: bool, path: &str,
+    source_width: u32, source_height: u32,
+) -> usize {
+    let path = path.to_ascii_lowercase();
+    let native = managed && (linear_resample ||
+        [".exr", ".pfm", ".tif", ".tiff"].iter().any(|ext| path.ends_with(ext)));
+    let native_rgba = if native {
+        (source_width as usize).saturating_mul(source_height as usize).saturating_mul(4)
+    } else { 0 };
+    canvas.max(native_rgba).saturating_mul(if managed { 8 } else { 1 })
+}
+
 pub(super) fn active_budget(
     p: &Project, flat: &[Clip], active: &HashSet<String>, export: bool,
 ) -> (usize, usize) {
@@ -64,16 +79,11 @@ pub(super) fn active_budget(
         // accounts for this same five-byte reservation.
         let stored = canvas.saturating_mul(if managed || float_still { 5 } else { 1 });
         resident = resident.saturating_add(stored);
-        let native = managed && (p.color_pipeline.linear_resample
-            || a.path.to_ascii_lowercase().ends_with(".exr")
-            || a.path.to_ascii_lowercase().ends_with(".pfm"));
-        let native_rgba = if native {
-            (a.width as usize).saturating_mul(a.height as usize).saturating_mul(4)
-        } else { 0 };
-        // Same single-frame decode admission estimate as decode(), including
-        // native-fit inputs larger than the output. Decoder guard still checks
-        // its real transient allocations before starting.
-        let request = canvas.max(native_rgba).saturating_mul(if managed { 8 } else { 1 });
+        // Match the decoder's single-frame admission estimate, including
+        // native inputs larger than the output. The decoder independently
+        // checks its real transient allocations before reading pixels.
+        let request = single_decode_request(canvas, managed, p.color_pipeline.linear_resample,
+            &a.path, a.width, a.height);
         largest_request = largest_request.max(request);
     }
     let minimum = resident.max(largest_request);
@@ -83,6 +93,20 @@ pub(super) fn active_budget(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn managed_tiff_native_dimensions_are_required_without_linear_resample() {
+        let canvas = 1920 * 1080 * 4;
+        let dci = 4096 * 2160 * 32;
+        for path in ["plate.tiff", "plate.TIF"] {
+            assert_eq!(single_decode_request(canvas, true, false, path, 4096, 2160), dci);
+        }
+        assert_eq!(single_decode_request(canvas, false, false, "plate.TIF", 4096,2160), canvas);
+        assert_eq!(single_decode_request(canvas, true, false, "plate.png", 4096,2160), canvas * 8);
+        assert_eq!(single_decode_request(canvas, true, true, "plate.png", 4096,2160), dci);
+        assert!(dci > 256 * MIB);
+        assert_eq!(budget_for_need(256 * MIB, 4096 * MIB, true, dci), dci);
+    }
 
     #[test]
     fn uhd_managed_minimum_expands_but_overlapping_windows_stay_bounded() {

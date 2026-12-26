@@ -31,7 +31,7 @@ fn num(a: &Value, k: &str, d: f64, lo: f64, hi: f64) -> Result<f64, String> { ma
 fn preview(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let use_proxies = match a.get("use_proxies") { None => true, Some(v) => v.as_bool().ok_or("use_proxies must be boolean")? };
     let mut proxy_assets = std::collections::BTreeSet::new();
-    let t_all = std::time::Instant::now(); let p = &ss.project; let fps = if p.fps > 0.0 { p.fps } else { 30.0 };
+    let t_all = std::time::Instant::now(); let p = &ss.project; let finish=crate::color::display_finish::prepare_evidence(p)?;let finish=finish.as_ref();let fps = if p.fps > 0.0 { p.fps } else { 30.0 };
     let end_tl = super::export_manifest::project_end(p); if end_tl <= 0.0 { return Err("out_of_range: the timeline is empty".into()); }
     let total = (end_tl * fps).ceil() as usize; let max_s = num(a, "max_seconds", MAX_SECONDS, 0.1, MAX_SECONDS_HARD)?;
     let start = num(a, "start", 0.0, 0.0, f64::MAX)?; let end = num(a, "end", (start + max_s).min(end_tl), 0.0, f64::MAX)?;
@@ -56,7 +56,7 @@ fn preview(ss: &mut Session, a: &Value) -> Result<Value, String> {
         proxy_assets.extend(cache.proxy_assets());
         let next = std::sync::atomic::AtomicUsize::new(i); let slots: Vec<std::sync::Mutex<Option<Result<Vec<u8>, String>>>> = (i..end_i).map(|_| std::sync::Mutex::new(None)).collect();
         std::thread::scope(|sc| { for _ in 0..nt.min(end_i - i) { let (cache, next, slots, idxs) = (&cache, &next, &slots, &idxs); crate::guard::scope_spawn(sc, move || loop { let k = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst); if k >= end_i { break; }
-            let r = crate::render::export_frame_rgba8(p, idxs[k] as f64 / fps, cache).map(|f| box_downscale(&f, w, h, nw, nh)); *slots[k - i].lock().unwrap() = Some(r); }); } });
+            let r = crate::render::export_frame_rgba8_prepared(p, idxs[k] as f64 / fps, cache, finish).map(|f| box_downscale(&f, w, h, nw, nh)); *slots[k - i].lock().unwrap() = Some(r); }); } });
         if i == 0 { first_ms = t_all.elapsed().as_secs_f64() * 1000.0; }
         for s in slots { match s.into_inner().unwrap().unwrap() { Ok(f) => { if want_hashes && hashes.len() < 4000 { hashes.push(sha256_hex(&f)); } if werr.is_none() { if let Err(e) = stdin.write_all(&f) { werr = Some(e.to_string()); } } } Err(e) => { werr = Some(e); break; } } }
         i = end_i;
@@ -73,7 +73,7 @@ fn preview(ss: &mut Session, a: &Value) -> Result<Value, String> {
         if audible { crate::color::mux::legacy_audio(out.to_str().ok_or("invalid path")?, &pcm, n)?; }
         audio = json!({"included": audible, "samples": pcm.len() / 2, "pcm_sha256": sha256_hex(&bytes), "audible": audible});
     }
-    let mut r = json!({"path": out.to_str(), "frames": n, "width": nw, "height": nh, "fps": ofps, "scale": scale, "fps_divisor": div, "start": f0 as f64 / fps, "end": f1 as f64 / fps, "duration": n as f64 / ofps, "audio": audio,"proxy_assets":proxy_assets,"use_proxies":use_proxies,
+    let mut r = json!({"path": out.to_str(), "frames": n, "width": nw, "height": nh, "fps": ofps, "scale": scale, "fps_divisor": div, "start": f0 as f64 / fps, "end": f1 as f64 / fps, "duration": n as f64 / ofps, "audio": audio,"proxy_assets":proxy_assets,"use_proxies":use_proxies,"pixel_domain":crate::color::display_finish::evidence_domain(p),
         "timing_ms": {"first_frame": first_ms, "total": t_all.elapsed().as_secs_f64() * 1000.0}, "bytes": std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0), "note": "draft quality (x264 ultrafast crf 28); not a delivery encode"});
     if want_hashes { r["frame_hashes"] = json!(hashes); }
     Ok(r)

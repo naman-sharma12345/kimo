@@ -736,7 +736,7 @@ fn source_frame_h(p: &Project, c: &Clip, lt_in: f64, cache: &Cache) -> (Frame, O
                 let al = if a1 == a2 { a1 } else { a1*(1.0-k)+a2*k };
                 for j in 0..3 { f.d[i+j] = if al > 0.0 { ((c1[j]*a1*(1.0-k)+c2[j]*a2*k)/al) as f32 } else { (c1[j]*(1.0-k)+c2[j]*k) as f32 }; } f.d[i+3]=(al*fa) as f32; } } },
         Source::Adjustment => {}
-        Source::Precomp { tracks } => { let mut sub = Project { track_mix: Default::default(), links: vec![], proxies: p.proxies.clone(), grade_scopes: p.grade_scopes.subset(tracks), lights: p.lights.clone(), materials: p.materials.clone(), editorial: p.editorial.clone(), ocio_view_delivery: None, occluders: p.occluders.clone(), color_pipeline: p.color_pipeline.clone(), linear_blend: p.linear_blend, render_quality: p.render_quality, auto_motion_blur: p.auto_motion_blur, x264_preset: p.x264_preset.clone(), color_tag_sanity: p.color_tag_sanity, frame_blend_conform: p.frame_blend_conform, adaptive_denoise: p.adaptive_denoise, hdr_tonemap: p.hdr_tonemap, hooks: Default::default(), expr_scripts: Default::default(), tracks: tracks.clone(), assets: p.assets.clone(), bins: p.bins.clone(), subclips: p.subclips.clone(), camera: p.camera.clone(), comp3d: p.comp3d.clone(), markers: vec![], name: String::new(), width: p.width, height: p.height, fps: p.fps, next_id: 0, deps: None, templates: vec![], base_dir: p.base_dir.clone(), master_speech_level: 0.0, master_speech_level_scope_end: 0.0 }; sub.name = c.id.clone(); match render_frame_opts(&sub, lt, cache, true) {Ok(mut fr)=>{ if p.v10() { unpremultiply(&mut fr); } f=fr },Err(_)=>f.d.fill(f32::NAN)} }
+        Source::Precomp { tracks } => { let mut sub = Project { track_mix: Default::default(), links: vec![], proxies: p.proxies.clone(), grade_scopes: p.grade_scopes.subset(tracks), lights: p.lights.clone(), materials: p.materials.clone(), editorial: p.editorial.clone(), ocio_view_delivery: None, display_finish: None, occluders: p.occluders.clone(), color_pipeline: p.color_pipeline.clone(), linear_blend: p.linear_blend, render_quality: p.render_quality, auto_motion_blur: p.auto_motion_blur, x264_preset: p.x264_preset.clone(), color_tag_sanity: p.color_tag_sanity, frame_blend_conform: p.frame_blend_conform, adaptive_denoise: p.adaptive_denoise, hdr_tonemap: p.hdr_tonemap, hooks: Default::default(), expr_scripts: Default::default(), tracks: tracks.clone(), assets: p.assets.clone(), bins: p.bins.clone(), subclips: p.subclips.clone(), camera: p.camera.clone(), comp3d: p.comp3d.clone(), markers: vec![], name: String::new(), width: p.width, height: p.height, fps: p.fps, next_id: 0, deps: None, templates: vec![], base_dir: p.base_dir.clone(), master_speech_level: 0.0, master_speech_level_scope_end: 0.0 }; sub.name = c.id.clone(); match render_frame_opts(&sub, lt, cache, true) {Ok(mut fr)=>{ if p.v10() { unpremultiply(&mut fr); } f=fr },Err(_)=>f.d.fill(f32::NAN)} }
         Source::Shape { shape, width, height, fill, stroke_width, stroke_color, sides, corner_radius } => {
             let (cx, cy) = (w as f64 / 2.0, h as f64 / 2.0); let (hw, hh) = (width / 2.0, height / 2.0);
             // signed distance (negative inside), then shape modifiers (offset/repeater/merge) from shapemods.rs
@@ -1460,6 +1460,7 @@ pub fn render_frame_opts(p_in: &Project, t: f64, cache: &Cache, transparent: boo
 pub(crate) fn unpremultiply(f: &mut Frame) { for px in f.d.chunks_exact_mut(4) { let a = px[3]; if a > 0.0 && a < 1.0 { for j in 0..3 { px[j] /= a; } } } }
 /// One export-equivalent RGBA8 frame (opaque canvas): render_frame_opts, the colour pipeline output stage, then to_rgba8, exactly the steps of the export loop.
 pub fn export_frame_rgba8(p: &Project, t: f64, cache: &Cache) -> Result<Vec<u8>, String> { render_frame_opts(p, t, cache, false).and_then(|mut f| { crate::color::pipeline::output(p, &mut f)?; Ok(to_rgba8(&f)) }) }
+pub(crate) fn export_frame_rgba8_prepared(p:&Project,t:f64,cache:&Cache,finish:Option<&crate::color::display_finish::Prepared>)->Result<Vec<u8>,String>{render_frame_opts(p,t,cache,false).and_then(|mut f|{crate::color::display_finish::output(p,&mut f,(t*p.fps).round() as u64,finish)?;Ok(to_rgba8(&f))})}
 pub fn to_rgba8(f: &Frame) -> Vec<u8> { f.d.iter().map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8).collect() }
 
 /// Deterministic TPDF dither (sum of two uniforms, +/-1 LSB triangular PDF) applied in
@@ -1499,7 +1500,8 @@ pub fn render_png_with(p: &Project, t: f64, path: &str, cache: &mut Cache, fc: O
     if p.color_pipeline.enabled && [6,7].contains(&p.color_pipeline.output_transfer) {return Err("HDR output cannot be shown as an SDR PNG; select an SDR preview output or render_high_bit_still".into())}
     prepare_preview_range(p, cache, t, t)?;
     let mut f = match fc { Some(fc) => crate::framecache::render_cached(fc, p, t, cache)?, None => render_frame(p, t, cache)? };
-    crate::color::pipeline::output(p,&mut f)?;
+    let finish=crate::color::display_finish::Prepared::for_project(p)?;
+    crate::color::display_finish::output(p,&mut f,(t*p.fps).round() as u64,finish.as_ref())?;
     write_image(&f,path)
 }
 
@@ -1555,6 +1557,7 @@ pub(crate) fn legacy_encoder_command_opts(p:&Project,path:&str,crf:u32,low_memor
 /// Straight-alpha delivery. ProRes 4444 and PNG16 receive 16-bit RGBA
 /// straight from the float renderer. Managed output must target sRGB.
 pub fn export_alpha(p: &Project, path: &str, format: &str, t_in: f64, t_out: f64) -> Result<f64, String> {
+    crate::color::display_finish::reject_unsupported(p,"alpha export")?;
     if !t_in.is_finite() || !t_out.is_finite() || t_in < 0.0 || t_out <= t_in { return Err("range must satisfy 0 <= start < end".into()); }
     let pipeline = &p.color_pipeline;
     pipeline.validate()?;
@@ -1595,6 +1598,11 @@ pub fn export_alpha(p: &Project, path: &str, format: &str, t_in: f64, t_out: f64
 /// Join picture-only range exports (`export` with `audio:false`) in order with a stream copy, then mux ONE continuous audio stream for the same
 /// timeline span, so no AAC priming gap appears at the seams. `start` is the timeline time of the first part's first frame.
 pub fn join_export(p: &Project, parts: &[String], path: &str, start: f64) -> Result<f64, String> {
+    staged_output::publish_completed(path, |dst| join_export_at(p, parts, dst, start))
+}
+mod staged_output;
+mod sample_clock;
+fn join_export_at(p: &Project, parts: &[String], path: &str, start: f64) -> Result<f64, String> {
     if parts.is_empty() { return Err("parts must list at least one picture-only export".into()); }
     if !start.is_finite() || start < 0.0 { return Err("start must be >= 0".into()); }
     let mut total = 0.0; let mut fps0 = 0.0;
@@ -1605,10 +1613,8 @@ pub fn join_export(p: &Project, parts: &[String], path: &str, start: f64) -> Res
     let out = Command::new("ffmpeg").args(["-v", "error", "-y", "-f", "concat", "-safe", "0", "-i"]).arg(&list).args(["-c", "copy", "-an", path]).output().map_err(|e| format!("ffmpeg: {e}"))?;
     let _ = std::fs::remove_file(&list);
     if !out.status.success() { return Err(format!("join failed: {}", String::from_utf8_lossy(&out.stderr).trim())); }
-    let sr = crate::audio::SR as f64; let (s0, s1) = ((start * sr) as usize * 2, ((start + frames as f64 / fps0) * sr) as usize * 2);
-    crate::guard::reserve(s1.saturating_sub(s0) * 4);
-    let pcm_full = crate::audio::mix(p); let a = s0.min(pcm_full.len()); let b = s1.min(pcm_full.len()); let mut pcm = pcm_full[a..b].to_vec(); pcm.resize(s1 - s0, 0.0);
-    if pcm.iter().any(|v| v.abs() > 1e-6) { crate::color::mux::legacy_audio(path, &pcm, frames)?; }
+    let span = sample_clock::joined_span(p.fps, fps0, start, frames)?;
+    if let Some(pcm) = crate::audio::mix_for_mux(p, span)? { crate::color::mux::legacy_audio(path, &pcm, frames)?; }
     Ok(frames as f64 / fps0)
 }
 
@@ -1639,7 +1645,7 @@ pub fn frame_buffers(p: &Project) -> usize {
     }
     let safe = crate::guard::FRAME_BUFFERS_SAFE.saturating_add(bound_graph_pictures(&p.tracks));
     if !p.camera.is_empty() { return safe; }
-    let mut rich = false;
+    let mut rich = p.display_finish.is_some(); // Post-output film finish can hold full-frame scatter and grain scratch.
     for t in &p.tracks { for c in &t.clips {
         match &c.source { Source::Solid { .. } | Source::Gradient { .. } | Source::Shape { .. } => {}, Source::Adjustment | Source::ShardBurst(_) => rich = true, _ => return safe }
         if c.motion_blur != 0.0 || (p.shutter_for(c) > 0.0 && ["x", "y", "scale", "rotation"].iter().any(|k| c.props.get(*k).is_some_and(|pr| !pr.keys.is_empty() || !pr.expr.is_empty()))) || c.corners.is_some() || c.grade_graph.is_some() || c.echo.is_some() || c.motion_path.is_some() || c.transition_in.is_some() || c.text_fx.is_some() || c.time_remap.is_some() { return safe; }
@@ -1667,8 +1673,10 @@ pub fn export_range_opts(p: &Project, path: &str, crf: u32, t_in: f64, t_out: f6
     let f0 = (t_in * p.fps).round() as usize; let f1 = ((t_out * p.fps).round() as usize).max(f0 + 1);
     if p.color_pipeline.enabled && [6,7].contains(&p.color_pipeline.output_transfer) { return Err("HDR delivery requires export_high_bit; legacy export is 8-bit SDR".into()); }
     let (workers, low_memory) = crate::guard::export_plan_n(p.width, p.height, export_cpu_cap(), low_memory, frame_buffers(p))?;
-    let command=legacy_encoder_command_opts(p,path,crf,low_memory)?;
-    export_range_cmd_planned(p, path, f0, f1, command, false, with_audio, Some(workers))
+    staged_output::publish_completed(path, |dst| {
+        let command=legacy_encoder_command_opts(p,dst,crf,low_memory)?;
+        export_range_cmd_planned(p, dst, f0, f1, command, false, with_audio, Some(workers))
+    })
 }
 
 /// The exact encoder arguments a chunk rendered by `export_range_opts(.., low_memory: true, ..)` gets, minus its rawvideo
@@ -1784,6 +1792,8 @@ fn export_range_cmd_planned(p: &Project, path: &str, f0: usize, f1: usize, comma
     r
 }
 fn export_range_cmd_inner(p: &Project, path: &str, f0: usize, f1: usize, mut command: Command, transparent: bool, audio: bool, admitted_workers: Option<usize>) -> Result<f64, String> {
+    if transparent {crate::color::display_finish::reject_unsupported(p,"transparent export")?;}
+    let finish=crate::color::display_finish::Prepared::for_project(p)?;let finish=finish.as_ref();
     let mut cache = Cache::new_export();
     let n = f1 - f0;
     let frame_bytes=(p.width as usize).checked_mul(p.height as usize).and_then(|v|v.checked_mul(4)).ok_or("legacy encoder frame overflow")?;
@@ -1795,7 +1805,7 @@ fn export_range_cmd_inner(p: &Project, path: &str, f0: usize, f1: usize, mut com
         .min(admitted_workers.unwrap_or(usize::MAX)).max(1);
     let batch = nt * 4;
     // plain frames skip the compositor (plain_frame); KIMO_FAST_COMPOSE=off turns this off for comparisons
-    let plain_map = if !transparent && std::env::var("KIMO_FAST_COMPOSE").ok().as_deref() != Some("off") { crate::ext::export_hybrid::picture_map(p).ok() } else { None };
+    let plain_map = if finish.is_none() && !transparent && std::env::var("KIMO_FAST_COMPOSE").ok().as_deref() != Some("off") { crate::ext::export_hybrid::picture_map(p).ok() } else { None };
     let base_simple = plain_map.as_ref().map(|m| std::sync::Arc::new(m.simple.clone()));
     let plain_map = &plain_map; let base_simple = &base_simple;
 
@@ -1831,7 +1841,7 @@ fn export_range_cmd_inner(p: &Project, path: &str, f0: usize, f1: usize, mut com
                 let batch_workers = crate::guard::export_threads_n(p.width, p.height, nt, buffers);
                 std::thread::scope(|sc| { for _ in 0..batch_workers.min(end - i) { let (cache, next, slots) = (&cache, &next, &slots); crate::guard::scope_spawn(sc, move || { BASE_SIMPLE.with(|b| *b.borrow_mut() = base_simple.as_ref().map(|s| (p as *const Project as usize, s.clone()))); loop { let k = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst); if k >= end { break; }
                     if let Some(r) = plain_map.as_ref().and_then(|m| { let tq = std::time::Instant::now(); let r = plain_frame(p, m, (f0 + k) as u64, cache); if r.is_some() { prof("plain_frame", tq); } r }) { *slots[k - i].lock().unwrap() = Some(Ok(r)); continue; }
-                    let tf0 = std::time::Instant::now(); let res = render_frame_opts(p, (f0 + k) as f64 / p.fps, cache, transparent).and_then(|mut f| {if transparent { unpremultiply(&mut f); } prof("frame_total", tf0); stage(3, tf0); let tq = std::time::Instant::now(); crate::color::pipeline::output(p,&mut f)?; prof("pipe_out", tq); let tr = std::time::Instant::now(); let r = if p.v10() { to_rgba8_dither(&f, (f0 + k) as u64) } else if p.linear_blend { to_rgba8_tpdf(&f) } else { to_rgba8(&f) }; prof("to_rgba8", tr); stage(4, tq); crate::effects::recycle(std::mem::take(&mut f.d)); Ok(r)}); *slots[k - i].lock().unwrap() = Some(res); } }); } });
+                    let tf0 = std::time::Instant::now(); let res = render_frame_opts(p, (f0 + k) as f64 / p.fps, cache, transparent).and_then(|mut f| {if transparent { unpremultiply(&mut f); } prof("frame_total", tf0); stage(3, tf0); let tq = std::time::Instant::now(); crate::color::display_finish::output(p,&mut f,(f0+k) as u64,finish)?; prof("pipe_out", tq); let tr = std::time::Instant::now(); let r = if p.v10() { to_rgba8_dither(&f, (f0 + k) as u64) } else if p.linear_blend { to_rgba8_tpdf(&f) } else { to_rgba8(&f) }; prof("to_rgba8", tr); stage(4, tq); crate::effects::recycle(std::mem::take(&mut f.d)); Ok(r)}); *slots[k - i].lock().unwrap() = Some(res); } }); } });
                 stage(2, tc);
                 let frames: Vec<Result<Vec<u8>, String>> = slots.into_iter().map(|m| m.into_inner().unwrap().unwrap()).collect();
                 let ts = std::time::Instant::now();
@@ -1860,18 +1870,8 @@ fn export_range_cmd_inner(p: &Project, path: &str, f0: usize, f1: usize, mut com
     // for each picture-only chunk.
     if audio {
         let ta = std::time::Instant::now();
-        let mut pcm = crate::audio::mix(p);
-        let sample = |frame: usize| (frame as f64 / p.fps * crate::audio::SR as f64) as usize * 2;
-        let (s0, s1) = (sample(f0), sample(f1));
-        let span = &pcm[s0.min(pcm.len())..s1.min(pcm.len())];
-        if span.iter().any(|v| v.abs() > 1e-6) {
-            // Rounding the last frame can leave a fraction of a frame to pad.
-            // Otherwise mux a borrowed slice, not another whole PCM allocation.
-            if pcm.len() < s1 {
-                pcm.try_reserve_exact(s1 - pcm.len()).map_err(|e| format!("audio tail padding: {e}"))?;
-                pcm.resize(s1, 0.0);
-            }
-            crate::color::mux::legacy_audio(path, &pcm[s0..s1], n)?;
+        if let Some(pcm) = crate::audio::mix_for_mux(p, sample_clock::frame_span(f0, f1, p.fps))? {
+            crate::color::mux::legacy_audio(path, &pcm, n)?;
         }
         stage(8, ta);
     }
@@ -1926,7 +1926,7 @@ pub fn render_clip_alone_as(p: &Project, c: &Clip, t: f64, cache: &Cache) -> Opt
     }
     let mut graded=srcs.clone();
     graded.push(std::sync::Arc::new(c.clone()));
-    let sub = Project { track_mix: Default::default(), links: vec![], proxies: p.proxies.clone(), grade_scopes: p.grade_scopes.subset(&[crate::model::Track{id:"matte".into(),clips:graded,locked:false,muted:false,solo:false,name:String::new()}]), lights: p.lights.clone(), materials: p.materials.clone(), editorial: p.editorial.clone(), ocio_view_delivery: None, occluders: p.occluders.clone(), color_pipeline: p.color_pipeline.clone(), linear_blend: p.linear_blend, render_quality: p.render_quality, auto_motion_blur: p.auto_motion_blur, x264_preset: p.x264_preset.clone(), color_tag_sanity: p.color_tag_sanity, frame_blend_conform: p.frame_blend_conform, adaptive_denoise: p.adaptive_denoise, hdr_tonemap: p.hdr_tonemap, hooks: Default::default(), expr_scripts: Default::default(), tracks: std::iter::once(crate::model::Track { id: "matte".into(), clips: vec![std::sync::Arc::new(c)], locked: false, muted: false, solo: false, name: String::new() }).chain((!srcs.is_empty()).then(|| crate::model::Track { id: ALONE_SRC_TRACK.into(), clips: srcs, locked: false, muted: false, solo: false, name: String::new() })).collect(), assets: p.assets.clone(), bins: p.bins.clone(), subclips: p.subclips.clone(), camera: p.camera.clone(), comp3d: p.comp3d.clone(), markers: vec![], name: String::new(), width: p.width, height: p.height, fps: p.fps, next_id: 0, deps: None, templates: vec![], base_dir: p.base_dir.clone(), master_speech_level: 0.0, master_speech_level_scope_end: 0.0 };
+    let sub = Project { track_mix: Default::default(), links: vec![], proxies: p.proxies.clone(), grade_scopes: p.grade_scopes.subset(&[crate::model::Track{id:"matte".into(),clips:graded,locked:false,muted:false,solo:false,name:String::new()}]), lights: p.lights.clone(), materials: p.materials.clone(), editorial: p.editorial.clone(), ocio_view_delivery: None, display_finish: None, occluders: p.occluders.clone(), color_pipeline: p.color_pipeline.clone(), linear_blend: p.linear_blend, render_quality: p.render_quality, auto_motion_blur: p.auto_motion_blur, x264_preset: p.x264_preset.clone(), color_tag_sanity: p.color_tag_sanity, frame_blend_conform: p.frame_blend_conform, adaptive_denoise: p.adaptive_denoise, hdr_tonemap: p.hdr_tonemap, hooks: Default::default(), expr_scripts: Default::default(), tracks: std::iter::once(crate::model::Track { id: "matte".into(), clips: vec![std::sync::Arc::new(c)], locked: false, muted: false, solo: false, name: String::new() }).chain((!srcs.is_empty()).then(|| crate::model::Track { id: ALONE_SRC_TRACK.into(), clips: srcs, locked: false, muted: false, solo: false, name: String::new() })).collect(), assets: p.assets.clone(), bins: p.bins.clone(), subclips: p.subclips.clone(), camera: p.camera.clone(), comp3d: p.comp3d.clone(), markers: vec![], name: String::new(), width: p.width, height: p.height, fps: p.fps, next_id: 0, deps: None, templates: vec![], base_dir: p.base_dir.clone(), master_speech_level: 0.0, master_speech_level_scope_end: 0.0 };
     MATTE_DEPTH.with(|d| d.set(d.get() + 1)); let r = render_frame_opts(&sub, t, cache, true).ok(); MATTE_DEPTH.with(|d| d.set(d.get() - 1)); r
 }
 

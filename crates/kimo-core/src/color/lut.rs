@@ -38,6 +38,16 @@ pub fn apply(pr:&Params,strings:&BTreeMap<String,String>,f:&mut Frame,t:f64)->Re
         }
     };
     let amount=p(pr,"intensity",1.,t);if !amount.is_finite(){return Err("invalid LUT intensity".into())}let amount=amount.clamp(0.,1.);
+    apply_sampled(&l,f,amount)
+}
+
+/// Immutable, content-pinned LUT for a complete output operation. No stat-only cache or per-frame file lookup.
+pub(crate) struct PinnedLut(CubeTransform);
+impl PinnedLut {
+    pub(crate) fn read(path:&str)->Result<(Self,String),String>{let m=std::fs::metadata(path).map_err(|e|e.to_string())?;if !m.is_file()||m.len()>32*1024*1024{return Err("LUT requires regular file <=32MiB".into())}let text=read_bounded(path)?;let hash=crate::deps::sha256_hex(text.as_bytes());Ok((Self(CubeTransform::parse(&text)?),hash))}
+    pub(crate) fn apply(&self,f:&mut Frame,amount:f64)->Result<(),String>{super::frame::validate(f)?;apply_sampled(&self.0,f,amount as f32)}
+}
+fn apply_sampled(l:&CubeTransform,f:&mut Frame,amount:f32)->Result<(),String>{
     let failed=std::sync::atomic::AtomicBool::new(false);
     let ptr=crate::par::SyncPtr(f.d.as_mut_ptr());
     crate::par::ranges(f.w*f.h,32768,|a,b|{let ptr=ptr;for i in a..b{if i%65536==0{crate::guard::check()}let px=unsafe{std::slice::from_raw_parts_mut(ptr.0.add(i*4),4)};

@@ -58,8 +58,9 @@ fn region(p: &Project, v: &Value) -> Option<(f64, f64, f64, f64)> {
 }
 
 /// Mean luma of the frame at t (or a canvas-pixel region [x, y, w, h] of it), from a draft render.
-fn luma_at(ss: &mut Session, t: f64, reg: Option<&Value>) -> Result<f64, String> {
-    let (rgba, w, h) = { let Session { project, cache, .. } = &mut *ss; super::draft(project, cache, t, 480)? };
+fn luma_at(ss: &mut Session, t: f64, reg: Option<&Value>, prepared:Option<&Result<Option<crate::color::display_finish::Prepared>,String>>) -> Result<f64, String> {
+    let prepared=prepared.ok_or("display evidence was not prepared")?.as_ref().map_err(Clone::clone)?.as_ref();
+    let (rgba,w,h)={let Session{project,cache,..}=&mut *ss;super::draft_prepared(project,cache,t,480,prepared)?};
     let s = w as f64 / ss.project.width as f64;
     let (x0, y0, x1, y1) = match reg.and_then(|r| r.as_array()) {
         Some(a) if a.len() == 4 => { let f = |i: usize| a[i].as_f64().unwrap_or(0.0) * s; ((f(0)) as usize, (f(1)) as usize, (f(0) + f(2)) as usize, (f(1) + f(3)) as usize) }
@@ -103,6 +104,7 @@ fn invalid(e: &Value) -> Option<String> {
 pub fn check(ss: &mut Session, list: &Value) -> Vec<Value> {
     let mut fails = vec![];
     let items = list.as_array().cloned().unwrap_or_else(|| vec![list.clone()]);
+    let prepared=items.iter().any(|e|e.get("luma").is_some()||e.get("no_black_frames").is_some()).then(||crate::color::display_finish::prepare_evidence(&ss.project));
     for e in items {
         if let Some(reason) = invalid(&e) {
             fails.push(json!({"expect": e, "failed": [reason]}));
@@ -136,14 +138,14 @@ pub fn check(ss: &mut Session, list: &Value) -> Vec<Value> {
         }
         if let Some(rng) = e.get("luma").and_then(|v| v.as_array()) {
             let (lo, hi) = (rng.first().and_then(|v| v.as_f64()).unwrap_or(0.0), rng.get(1).and_then(|v| v.as_f64()).unwrap_or(1.0));
-            match at { None => why.push("luma needs at".into()), Some(t) => match luma_at(ss, t, e.get("region")) {
+            match at { None => why.push("luma needs at".into()), Some(t) => match luma_at(ss,t,e.get("region"),prepared.as_ref()) {
                 Ok(l) => if l < lo || l > hi { why.push(format!("brightness at {t:.2} s is {l:.3}, expected {lo}..{hi}")) },
                 Err(er) => why.push(format!("could not render {t:.2} s: {er}")),
             } }
         }
         if let Some(rng) = e.get("no_black_frames").and_then(|v| v.as_array()) {
             let (a, b) = (rng.first().and_then(|v| v.as_f64()).unwrap_or(0.0), rng.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0));
-            for i in 0..6 { let t = a + (b - a) * (i as f64 + 0.5) / 6.0; match luma_at(ss, t, None) { Ok(l) if l < 0.03 => { why.push(format!("black frame at {t:.2} s")); break; }, Err(er) => { why.push(format!("could not render {t:.2} s: {er}")); break; }, _ => {} } }
+            for i in 0..6 { let t = a + (b - a) * (i as f64 + 0.5) / 6.0; match luma_at(ss,t,None,prepared.as_ref()) { Ok(l) if l < 0.03 => { why.push(format!("black frame at {t:.2} s")); break; }, Err(er) => { why.push(format!("could not render {t:.2} s: {er}")); break; }, _ => {} } }
         }
         if !why.is_empty() { fails.push(json!({"expect": e, "failed": why})); }
     }

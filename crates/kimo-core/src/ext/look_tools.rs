@@ -86,10 +86,11 @@ fn save(ss: &mut Session, cv: &Canvas, path: Option<&str>, stem: &str) -> Result
 // ------------------------------------------------------------------------------------------------ rendering
 
 /// The composite at t, full canvas size, RGBA8 (transparent background when asked).
-fn render_rgba(ss: &mut Session, p: &Project, t: f64, transparent: bool, draft: bool) -> Result<(Vec<u8>, usize, usize), String> {
+fn render_rgba(ss: &mut Session, p: &Project, t: f64, transparent: bool, draft: bool,prepared:Option<&crate::color::display_finish::Prepared>) -> Result<(Vec<u8>, usize, usize), String> {
     let Session { cache, .. } = &mut *ss;
     if draft { crate::render::prepare_draft_at(p, cache, t)?; } else { crate::render::prepare_at(p, cache, Some(t))?; }
-    let f = crate::render::render_frame_opts(p, t, cache, transparent)?;
+    let mut f = crate::render::render_frame_opts(p, t, cache, transparent)?;
+    if !transparent{crate::color::display_finish::evidence_output(p,&mut f,t,prepared)?;}
     Ok((crate::render::to_rgba8(&f), f.w, f.h))
 }
 
@@ -137,7 +138,8 @@ fn look(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let ov: Vec<String> = a.get("overlays").and_then(|v| v.as_array()).map(|v| v.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_else(|| ["ids", "safe", "motion_paths"].map(String::from).to_vec());
     let has = |k: &str| ov.iter().any(|x| x == k);
     let alpha = has("alpha");
-    let (rgba, fw, fh) = render_rgba(ss, &p, t, alpha, false)?;
+    let prepared=if alpha{None}else{crate::color::display_finish::prepare_evidence(&p)?};
+    let (rgba, fw, fh) = render_rgba(ss,&p,t,alpha,false,prepared.as_ref())?;
     let (mut img, iw, ih) = down(&rgba, fw, fh, px);
     if alpha { for y in 0..ih { for x in 0..iw { let i = (y * iw + x) * 4; let chk = if (x / 12 + y / 12) % 2 == 0 { 200.0 } else { 140.0 }; let al = img[i + 3] as f32 / 255.0; for k in 0..3 { img[i + k] = (img[i + k] as f32 * al + chk * (1.0 - al)).round() as u8; } img[i + 3] = 255; } } }
     let scopes = has("scopes");
@@ -158,7 +160,7 @@ fn look(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let skip = vis.len().saturating_sub(limit);
     for (i, (z, track, c)) in vis.iter().enumerate().skip(skip) {
         let iso = super::view::view_of(&p, Some(&[c.id.clone()]), None);
-        let (ir, w2, h2) = render_rgba(ss, &iso, t, true, true)?;
+        let (ir, w2, h2) = render_rgba(ss,&iso,t,true,true,None)?;
         let bx = alpha_box(&ir, w2, h2);
         let xf = crate::render::resolve_xform(&p, c, t - c.start);
         let lt = t - c.start;
@@ -206,6 +208,7 @@ fn look(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let path = save(ss, &cv, a.get("path").and_then(|v| v.as_str()), "look")?;
     clips.reverse(); // top of the stack first
     Ok(json!({"time": crate::observe::r3(t), "image": path, "image_size": [cv.w, cv.h], "canvas": [p.width, p.height],
+        "pixel_domain":if alpha{"transparent_working_alpha_diagnostic"}else{crate::color::display_finish::evidence_domain(&p)},
         "safe": {"title": [r1(cw * 0.05), r1(ch * 0.05), r1(cw * 0.95), r1(ch * 0.95)], "action": [r1(cw * 0.035), r1(ch * 0.035), r1(cw * 0.965), r1(ch * 0.965)]},
         "clips": clips, "warnings": warnings, "overlays": ov, "ms": t0.elapsed().as_millis() as u64,
         "legend": "each clip outlined in its own colour with id (or @name), kind and z (stack order, 0 = bottom); boxes are exact (each clip rendered alone); dashed white = title safe, dashed grey = action safe; lines = motion paths, white dots = keyframes"}))
@@ -246,7 +249,8 @@ fn watch(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let px = opt_num(a, "px", 640.0).clamp(240.0, 1280.0) as usize;
     let times: Vec<f64> = (0..n).map(|i| start + (stop - start - fr) * i as f64 / (n - 1) as f64).collect();
     let mut frames = vec![]; let (mut w, mut h) = (1, 1);
-    for &t in &times { let (rgba, fw, fh) = render_rgba(ss, &p, t, false, true)?; let (d, dw, dh) = down(&rgba, fw, fh, px); w = dw; h = dh; frames.push(d); }
+    let prepared=crate::color::display_finish::prepare_evidence(&p)?;
+    for &t in &times { let (rgba, fw, fh) = render_rgba(ss,&p,t,false,true,prepared.as_ref())?; let (d, dw, dh) = down(&rgba, fw, fh, px); w = dw; h = dh; frames.push(d); }
     // onion skin: later frames weigh more, so the direction of travel reads at a glance
     let mut onion = vec![0f32; w * h * 3]; let mut wsum = 0f32;
     for (i, f) in frames.iter().enumerate() { let wt = 0.35 + 0.65 * i as f32 / (n - 1) as f32; wsum += wt; for k in 0..w * h { for c in 0..3 { onion[k * 3 + c] += f[k * 4 + c] as f32 * wt; } } }
@@ -297,7 +301,7 @@ fn watch(ss: &mut Session, a: &Value) -> Result<Value, String> {
     }
     let path = save(ss, &cv, a.get("path").and_then(|v| v.as_str()), "watch")?;
     Ok(json!({"range": [crate::observe::r3(start), crate::observe::r3(stop)], "frames": times.iter().map(|t| crate::observe::r3(*t)).collect::<Vec<_>>(), "image": path, "image_size": [cv.w, cv.h],
-        "elements": elems, "ms": t0.elapsed().as_millis() as u64,
+        "elements": elems, "ms": t0.elapsed().as_millis() as u64,"pixel_domain":crate::color::display_finish::evidence_domain(&p),
         "legend": "top: onion skin of the range (later frames stronger) with each keyed element's path, blue = slow, red = fast, white dot = start, red dot = end; bottom: the frames in order"}))
 }
 
@@ -331,14 +335,15 @@ fn compare_reference(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let k = opt_num(a, "samples", 6.0).clamp(2.0, 16.0) as usize;
     let fr = 1.0 / p.fps.max(1.0);
     let (mut ours, mut theirs, mut act_o, mut act_t) = (vec![], vec![], 0.0, 0.0);
+    let prepared=crate::color::display_finish::prepare_evidence(&p)?;
     for i in 0..k {
         let off = (s1 - s0 - fr) * (i as f64 + 0.5) / k as f64;
-        let (o, ow, oh) = render_rgba(ss, &p, s0 + off, false, true)?; let (o, _, _) = down(&o, ow, oh, 320);
-        let (o2, _, _) = { let (x, w2, h2) = render_rgba(ss, &p, (s0 + off + fr).min(end - fr), false, true)?; down(&x, w2, h2, 320) };
+        let (o, ow, oh) = render_rgba(ss,&p,s0+off,false,true,prepared.as_ref())?; let (o, _, _) = down(&o, ow, oh, 320);
+        let (o2, _, _) = { let (x, w2, h2) = render_rgba(ss,&p,(s0+off+fr).min(end-fr),false,true,prepared.as_ref())?; down(&x, w2, h2, 320) };
         act_o += o.iter().zip(o2.iter()).step_by(4).map(|(x, y)| x.abs_diff(*y) as f64).sum::<f64>() / (o.len() / 4) as f64;
         let (r, r2) = match &ref_path {
             Some(path) => (file_frame(path, ref_start + off)?, file_frame(path, ref_start + off + fr)?),
-            None => { let (x, w2, h2) = render_rgba(ss, &p, ref_start + off, false, true)?; let (x2, w3, h3) = render_rgba(ss, &p, ref_start + off + fr, false, true)?; (down(&x, w2, h2, 320).0, down(&x2, w3, h3, 320).0) }
+            None => { let (x, w2, h2) = render_rgba(ss,&p,ref_start+off,false,true,prepared.as_ref())?; let (x2, w3, h3) = render_rgba(ss,&p,ref_start+off+fr,false,true,prepared.as_ref())?; (down(&x, w2, h2, 320).0, down(&x2, w3, h3, 320).0) }
         };
         act_t += r.iter().zip(r2.iter()).step_by(4).map(|(x, y)| x.abs_diff(*y) as f64).sum::<f64>() / (r.len() / 4) as f64;
         ours.push(look_of(&o)); theirs.push(look_of(&r));
@@ -356,14 +361,17 @@ fn compare_reference(ss: &mut Session, a: &Value) -> Result<Value, String> {
     if at > 0.5 || ao > 0.5 { let ratio = (ao + 0.01) / (at + 0.01); if ratio > 1.6 { todo.push(format!("motion: yours moves {ratio:.1}x as much frame to frame: calmer moves or longer shots")); } else if ratio < 0.6 { todo.push(format!("motion: yours moves {:.1}x less frame to frame: more movement (punch-ins, camera moves) or faster cuts", 1.0 / ratio)); } }
     // full-reference SSIM/PSNR through compare_ranges (same frames, same time base)
     let b_src = match &ref_path { Some(path) => format!("file:{path}"), None => "composite".into() };
+    let quality=if p.color_pipeline.enabled {
+        json!({"skipped":"compare_ranges measures working/composite pixels; its SSIM/PSNR would not measure this configured display output"})
+    }else{
     let q = crate::commands::dispatch_nested(ss, "compare_ranges", &json!({"a": {"source": "composite", "start": s0}, "b": {"source": b_src, "start": ref_start}, "duration": crate::observe::r3((s1 - s0).min(60.0)), "max_points": 12, "quality": ["ssim", "psnr"]}));
-    let quality = match q {
+    match q {
         Ok(v) => json!({"ssim_mean": v.pointer("/ssim/mean").cloned().unwrap_or(Value::Null), "ssim_min": v.pointer("/ssim/min").cloned().unwrap_or(Value::Null), "psnr_mean_db": v.pointer("/psnr/mean").cloned().unwrap_or(Value::Null)}),
         Err(e) if e.contains("size_mismatch") => json!({"skipped": "SSIM/PSNR need the same frame size on both sides (they compare the same shot pixel by pixel); colour and motion above still compare", "detail": e}),
         Err(e) => json!({"error": e}),
-    };
+    }};
     let f3 = |x: Look| json!({"brightness": crate::observe::r3(x.luma), "contrast": crate::observe::r3(x.contrast), "saturation": crate::observe::r3(x.sat), "warmth": crate::observe::r3(x.warmth), "tint": crate::observe::r3(x.tint)});
-    Ok(json!({"yours": f3(o), "reference": f3(r), "motion_energy": {"yours": r1(ao), "reference": r1(at)}, "quality": quality,
+    Ok(json!({"yours": f3(o), "reference": f3(r), "pixel_domain":{"yours":crate::color::display_finish::evidence_domain(&p),"reference":if ref_path.is_some(){"file_decoded_rgba8_unmanaged"}else{crate::color::display_finish::evidence_domain(&p)}},"motion_energy": {"yours": r1(ao), "reference": r1(at)}, "quality": quality,
         "close": todo.is_empty(), "to_match": todo, "samples": k, "ms": t0.elapsed().as_millis() as u64,
         "note": "colour and motion are averages over the samples; SSIM/PSNR compare the same moments pixel by pixel (1 = identical) and only mean something for the same shot"}))
 }

@@ -11,6 +11,7 @@ mod studio;
 mod spatial;
 mod bloom;
 mod depth_merge;
+mod volume_scatter;
 mod inputs;
 mod finishing;
 mod atmosphere;
@@ -45,6 +46,7 @@ pub const NODE_CATALOG: &[(&str, &str, &[&str])] = &[
     ("affine", "Animated signed scale_x/scale_y, skew_x and rotation (degrees), normalized pivot_x/pivot_y, pixel x/y and edge transparent/clamp/repeat/mirror. Optional SVG path offsets in pixels with progress 0..1 by length, step_progress, wrap, auto_orient and normal_offset.", &["source"]),
     ("repeater", "Instance a layer with animated count 1..256, offset, delay in graph time per copy, step_x/step_y pixels, step_rotation degrees, step_scale ratio, opacity, decay, mode. Supports all affine controls. Delay samples placement and opacity, not the source.", &["source"]),
     ("depth_merge", "Composite two straight-RGBA passes by registered depth maps (raw data, same units). near dark/bright, positive bias favors B, softness is the full transition width. channel_a/channel_b red/green/blue/alpha/luma. output composite/order; hard ties choose B. Not a deep EXR reader.", &["a","b","depth_a","depth_b"]),
+    ("volume_scatter", "Depth-terminated single-scattering camera-ray medium: Beer-Lambert haze, optional exponential height density and bounded local light. Registered source/depth, optional density input. channel/density_channel red|green|blue|alpha|luma (red), missing_depth far|near|skip (far), near dark|bright, depth_units normalized|camera_z, z_near/z_far in camera units, fov_y degrees, density and height_falloff inverse units, fog_color linear RGB, light {position:[camera x,y,z],color,intensity,radius,range,anisotropy,samples:static integer 4..32}, output composite|fog|transmittance. Explicit numeric keyframes supported; expression ops not supported. Screen-space, no hidden geometry or volumetric shadows.", &["source","depth"]),
     ("bloom", "Linear multiscale highlight diffusion. threshold, knee, intensity, scatter, levels 1..10, tint RGB, output composite/glow. Preserves HDR and generates coverage outside the silhouette.", &["source"]),
     ("effect", "Wraps any existing Kimo effect kind by name: params.effect_kind plus that effect's own params/strings. The whole catalog is available this way (twirl, bulge, kaleidoscope, turbulent_displace, droste_zoom, portal_mirror, melt_drip, bloom, glow, halation, chromatic_aberration, hsl, color_wheels, grade, displace, convolution, pixel_expr, coherent_noise, field_operator, posterize, grain, wave, ripple, zoom_blur, light_rays, edge_glow, saber, light_sweep, tilt_shift, channel_blur, ...). Use list_effects/effect_describe for the full list and each one's own params.", &["source"]),
     ("solid", "Flat colour generator (no input). params.color [r,g,b,a] 0..1, each entry a number or a keyframe Prop.", &[]),
@@ -71,6 +73,13 @@ pub fn parse_graph(v: &Value) -> Result<Graph, String> {
         if id.is_empty() || id == SOURCE_FRAME || id == MASK_CLIP { return Err(format!("empty or reserved node id '{id}'")); }
         if !seen.insert(id.clone()) { return Err(format!("duplicate node id '{id}'")); }
         let kind = nv.get("type").and_then(|x| x.as_str()).ok_or_else(|| format!("node '{id}': needs a string 'type'"))?.to_string();
+        // Preserve older graph-node compatibility, but don't silently discard
+        // an authored field on the new strict volume node (e.g. "parameters").
+        if kind == "volume_scatter" {
+            if let Some(key) = nv.as_object().and_then(|o| o.keys().find(|k| !["id", "type", "inputs", "params"].contains(&k.as_str()))) {
+                return Err(format!("node '{id}': unknown volume_scatter field '{key}'"));
+            }
+        }
         let mut inputs = BTreeMap::new();
         if nv.get("inputs").is_some_and(|v| !v.is_object()) { return Err(format!("node '{id}': inputs must be an object")); }
         if let Some(obj) = nv.get("inputs").and_then(|x| x.as_object()) {
@@ -93,6 +102,7 @@ pub fn validate(g: &Graph) -> Result<Vec<String>, String> {
     for n in &g.nodes {
         studio::validate(n).and_then(|_|finishing::validate(n)).map_err(|e| format!("node '{}': {e}", n.id))?;
         if n.kind == "depth_merge" { depth_merge::validate(n).map_err(|e| format!("node '{}': {e}", n.id))?; }
+        if n.kind == "volume_scatter" { volume_scatter::validate(n).map_err(|e| format!("node '{}': {e}", n.id))?; }
         if n.kind == "atmosphere" {
             atmosphere::Settings::read(&n.params, 0.).map_err(|e| format!("node '{}': {e}", n.id))?;
         }
@@ -442,6 +452,7 @@ fn evaluate<'a>(plan: &'a [GNode], mut uses: HashMap<&'a str, usize>, output: &s
             "displace" => spatial::displace(get_input("source")?, get_input("map")?, &n.params, t)?,
             "affine" | "repeater" => spatial::instances(get_input("source")?, n, t)?,
             "depth_merge" => depth_merge::apply(get_input("a")?, get_input("b")?, get_input("depth_a")?, get_input("depth_b")?, &n.params, t)?,
+            "volume_scatter" => volume_scatter::apply(get_input("source")?, get_input("depth")?, if n.inputs.contains_key("density") { Some(get_input("density")?) } else { None }, &n.params, t)?,
             "bloom" => bloom::apply(get_input("source")?, &n.params, t)?,
             "transform" => {
                 let scale = num(&n.params, "scale", 1., t)?;
@@ -542,8 +553,8 @@ pub fn describe_catalog() -> String {
     for (name, desc, req) in NODE_CATALOG {
         s.push_str(&format!("{name} (inputs: {}): {desc}\n", if req.is_empty() { "none".to_string() } else { req.join(", ") }));
     }
-    s.push_str("\nEvery numeric node param accepts a literal number OR a full keyframe Prop object ({\"base\":n,\"keys\":[{\"t\":s,\"v\":n,\"ease\":\"...\"}],\"expr\":[...]})\n");
-    s.push_str("-- the same keyframe system every other Kimo effect param uses, including its expr ops (sin/wiggle/noise_impulse/spring/...) for non-keyframe-driven motion.\n");
+    s.push_str("\nUnless a node declares a stricter contract, numeric node params accept a literal number OR a full keyframe Prop object ({\"base\":n,\"keys\":[{\"t\":s,\"v\":n,\"ease\":\"...\"}],\"expr\":[...]})\n");
+    s.push_str("-- the same keyframe system every other Kimo effect param uses, including its expr ops (sin/wiggle/noise_impulse/spring/...) for non-keyframe-driven motion. volume_scatter accepts explicit keyframes but no expressions; light.samples must be a static integer.\n");
     s.push_str("Clip effects use local seconds. For add_transition kind vfx_graph, use __from__ and __to__ with eased graph time 0..1. Exposure duration stays in seconds. External frames stay fixed. Blend modes: ");
     s.push_str(&crate::render::BLEND_MODES.join(", "));
     s

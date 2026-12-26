@@ -2,6 +2,8 @@
 use super::SR;
 use std::collections::VecDeque;
 
+pub(super) const LOOKAHEAD: usize = SR * 5 / 1000;
+
 /// 5 ms lookahead, linked stereo peaks, 80 ms release. The smoothing and hard
 /// ceiling are unchanged; only the way we obtain each lookahead minimum differs.
 pub fn limit(pcm: &mut [f32], ceiling_db: f64) {
@@ -15,7 +17,7 @@ pub(super) fn limit_with(
     reserve: impl FnOnce(usize), mut check: impl FnMut(),
 ) {
     let ceil = 10f32.powf(ceiling_db as f32 / 20.0);
-    let lookahead = (SR as f32 * 0.005) as usize;
+    let lookahead = LOOKAHEAD;
     let release = (-1.0 / (SR as f32 * 0.08)).exp();
     let attack = 1.0 - (-3.0 / lookahead.max(1) as f32).exp();
     let frames = pcm.len() / 2;

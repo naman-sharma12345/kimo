@@ -132,15 +132,20 @@ pub fn probes(after: &Project, spans: &[[f64; 2]], global: bool, max: usize) -> 
 
 /// A draft render: decode through the analysis proxies, composite, box-downscale so the long side is `px`.
 pub fn draft(p: &Project, cache: &mut crate::render::Cache, t: f64, px: usize) -> Result<(Vec<u8>, usize, usize), String> {
-    draft_with_stamp(p, cache, t, px, project_stamp(p)?)
+    let prepared=crate::color::display_finish::prepare_evidence(p)?;
+    draft_prepared(p,cache,t,px,prepared.as_ref())
 }
 
-fn draft_with_stamp(p: &Project, cache: &mut crate::render::Cache, t: f64, px: usize, stamp: u64) -> Result<(Vec<u8>, usize, usize), String> {
+pub(crate) fn draft_prepared(p:&Project,cache:&mut crate::render::Cache,t:f64,px:usize,prepared:Option<&crate::color::display_finish::Prepared>)->Result<(Vec<u8>,usize,usize),String>{
+    draft_with_stamp(p,cache,t,px,project_stamp(p)?,prepared)
+}
+fn draft_with_stamp(p: &Project, cache: &mut crate::render::Cache, t: f64, px: usize, stamp: u64, prepared:Option<&crate::color::display_finish::Prepared>) -> Result<(Vec<u8>, usize, usize), String> {
     let key = (stamp, t.to_bits(), px);
     if let Some(hit) = DRAFTS.lock().unwrap_or_else(|e| e.into_inner()).get(&key) { return Ok(hit.clone()); }
     let _nb = crate::analysis_proxy::NonBlocking::new();
     crate::render::prepare_draft_at(p, cache, t)?;
-    let f = crate::render::render_frame(p, t, cache)?;
+    let mut f = crate::render::render_frame(p, t, cache)?;
+    crate::color::display_finish::evidence_output(p,&mut f,t,prepared)?;
     let (fw, fh) = (f.w, f.h);
     let rgba = crate::render::to_rgba8(&f);
     drop(f);
@@ -188,15 +193,19 @@ pub fn after_edit(ss: &mut Session, label: &str, mode: Mode) -> Value {
     let mut shots: Vec<Probe> = vec![];
     let mut skipped = 0usize;
     let mut render_err: Option<String> = None;
+    let mut comparison_err: Option<String> = None;
     if mode != Mode::Numbers {
         let px = mode.tile_px();
         let before_stamp = project_stamp(&before);
         let after_stamp = project_stamp(&ss.project);
+        let before_prepared=crate::color::display_finish::prepare_evidence(&before);
+        let after_prepared=crate::color::display_finish::prepare_evidence(&ss.project);
         for &t in &times {
             if t0.elapsed().as_millis() > budget { skipped += 1; continue; }
-            let after = { let Session { project, cache, .. } = &mut *ss; after_stamp.as_ref().map_err(Clone::clone).and_then(|stamp| draft_with_stamp(project, cache, t, px, *stamp)) };
+            let after = { let Session { project, cache, .. } = &mut *ss; after_stamp.as_ref().map_err(Clone::clone).and_then(|stamp|after_prepared.as_ref().map_err(Clone::clone).and_then(|prep|draft_with_stamp(project,cache,t,px,*stamp,prep.as_ref()))) };
             let (a_rgba, w, h) = match after { Ok(x) => x, Err(e) => { render_err.get_or_insert(e); continue; } };
-            let b = { let Session { cache, .. } = &mut *ss; before_stamp.as_ref().ok().and_then(|stamp| draft_with_stamp(&before, cache, t, px, *stamp).ok()) };
+            let b = { let Session { cache, .. } = &mut *ss; before_stamp.as_ref().map_err(Clone::clone).and_then(|stamp|before_prepared.as_ref().map_err(Clone::clone).and_then(|prep|draft_with_stamp(&before,cache,t,px,*stamp,prep.as_ref()))) };
+            let b=match b{Ok(x)=>Some(x),Err(e)=>{comparison_err.get_or_insert(e);None}};
             let a_st = picture::stats(&a_rgba);
             let b_pair = b.filter(|(_, bw, bh)| *bw == w && *bh == h).map(|(rgba, _, _)| { let st = picture::stats(&rgba); (rgba, st) });
             shots.push(Probe { t, before: b_pair, after: (a_rgba, a_st), w, h });
@@ -204,14 +213,15 @@ pub fn after_edit(ss: &mut Session, label: &str, mode: Mode) -> Value {
     }
     let mut out = json!({
         "mode": mode.name(), "edit": label, "touched": {"spans": sp, "clips": ids, "global": global},
+        "pixel_domain":{"before":crate::color::display_finish::evidence_domain(&before),"after":crate::color::display_finish::evidence_domain(&ss.project)},
     });
     if !shots.is_empty() {
         let mut probes_json = vec![]; let mut boxes = vec![];
         for s in &shots {
-            let (bx, share) = s.before.as_ref().map(|(b, _)| picture::changed_box(b, &s.after.0, s.w, s.h, 16)).unwrap_or((None, 0.0));
+            let (bx, share) = s.before.as_ref().map(|(b, _)| {let (bx,share)=picture::changed_box(b,&s.after.0,s.w,s.h,16);(bx,Some(r3(share)))}).unwrap_or((None,None));
             let scale = ss.project.width as f64 / s.w as f64;
             let canvas_box = bx.map(|b| [b[0] as f64 * scale, b[1] as f64 * scale, (b[2] + 1) as f64 * scale, (b[3] + 1) as f64 * scale].map(r3));
-            probes_json.push(json!({"t": s.t, "after": s.after.1, "before": s.before.as_ref().map(|x| x.1), "changed_share": r3(share), "changed_box": canvas_box}));
+            probes_json.push(json!({"t": s.t, "after": s.after.1, "before": s.before.as_ref().map(|x| x.1), "changed_share": share, "changed_box": canvas_box}));
             boxes.push(bx);
         }
         out["probes"] = json!(probes_json);
@@ -222,6 +232,7 @@ pub fn after_edit(ss: &mut Session, label: &str, mode: Mode) -> Value {
     }
     if skipped > 0 { out["note"] = json!(format!("{skipped} of {} probe(s) not rendered: over the {budget} ms observe budget (KIMO_OBSERVE_MS); call look or render_frame for those times", times.len())); out["unrendered"] = json!(times[times.len() - skipped..].to_vec()); }
     if let Some(e) = render_err { out["render_error"] = json!(e); }
+    if let Some(e)=comparison_err{out["comparison_error"]=json!(e);}
     out["ms"] = json!(t0.elapsed().as_millis() as u64);
     out
 }

@@ -63,7 +63,7 @@ add_title 9c0f885e596be675
 add_track d3d8f4adba79137a
 add_transition fc010ab45871f23c
 add_vertigo_zoom 19a177a511ee9471
-add_vfx_graph f94d2fca9325cabc
+add_vfx_graph 4e46e4eb6f3da583
 add_watermark b96ec8e068099019
 analyze_color 34563f36b4186ca4
 analyze_exposure 9ca9ecd0326382b4
@@ -82,6 +82,7 @@ audio_speech_intervals 5acb6faed09e4cb7
 audio_to_keyframes 4190ab7dd0c34307
 audio_transients fdd42015ab3821b9
 audit_color_output 58cf03598cf93fb6
+audit_display_finish b56d622d6465166a
 auto_captions 36d46b20ddb0125e
 auto_chapters fff8eaf584738d1c
 auto_color 86d35765cf0dcf74
@@ -251,6 +252,7 @@ inspect_asc_cdl 2cad335b491d5690
 inspect_color_delivery 319e512feadfa939
 inspect_color_frame_metadata 66aa04ee5e877637
 inspect_color_pipeline 1ef6d84fa59df53a
+inspect_display_finish 33555ba282e3fdd6
 inspect_export_preset 00b9058b59b4bf1e
 inspect_film_response 190cd73cf64579b9
 inspect_float_media a25c42e425351d98
@@ -465,6 +467,7 @@ set_color_curve 4c318bb9c8c28dff
 set_color_pipeline 24df4408488e6b0b
 set_color_wheels 087b7d365215bbc0
 set_corner_pin 07dc397461d52ca0
+set_display_finish 71c092198b549bf1
 set_echo 819a1a60ee6ac146
 set_effect_encoding a1a83363698fc747
 set_effect_mask 500c58e69ce9bb0c
@@ -586,6 +589,6 @@ validate_captions 2a670e9810531cd8
 validate_hdr_transfer_math 75436f55ab7f60e1
 validate_planar_track 3b16f4f833d08581
 validate_timeline 1c72f3a9cfcf888a
-vfx_graph_describe 84a378a55d8b4ae3
+vfx_graph_describe 440b2d558e66d955
 vfx_preview 9488241ca789a77e
 watch 5081a191b6874f4c

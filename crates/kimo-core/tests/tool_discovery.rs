@@ -190,3 +190,23 @@ const FLOOR_TOP3: f64 = 97.0;
 const FLOOR_TOP8: f64 = 99.0;
 // held out, old search: top-1 23%, top-3 47%, top-8 57%, MRR 0.362; tool_index: top-1 37%, top-3 67%, top-8 83%, MRR 0.546
 const FLOOR_HELD_TOP8: f64 = 80.0;
+
+/// A graph node is not a standalone effect. The native search must lead a model
+/// to the graph catalog or tool without guessing an add_effect kind.
+#[test]
+fn camera_depth_atmosphere_is_discoverable() {
+    let mut ss = Session::new();
+    let ef = dispatch(&mut ss, "list_effects", &json!({})).unwrap();
+    let tr = dispatch(&mut ss, "list_transitions", &json!({})).unwrap();
+    for query in ["volume_scatter", "volumetric fog using camera depth", "depth-terminated haze around a local light"] {
+        for group in [None, Some("effects")] {
+            let found = search_tools(query, 8, group, &ef, &tr);
+            let hits = found["matches"].as_array().unwrap();
+            assert!(hits.iter().take(5).any(|h| h["type"] == "tool" &&
+                ["add_vfx_graph", "vfx_graph_describe"].contains(&h["name"].as_str().unwrap_or(""))),
+                "{query}, group {group:?}: no graph entry in top five: {hits:?}");
+            assert!(!hits.iter().any(|h| h["type"] == "effect" && h["name"] == "volume_scatter"),
+                "volume_scatter is a node, not an add_effect kind");
+        }
+    }
+}

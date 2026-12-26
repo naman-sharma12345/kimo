@@ -11,7 +11,7 @@ pub(super) fn tools(eff_kinds: &[&str]) -> Vec<Command> {
             if !st.success() { return Err("whisper failed".into()); } let stem = std::path::Path::new(inp).file_stem().unwrap().to_string_lossy().to_string(); let produced = format!("{dir}/{stem}.srt"); if produced != out { std::fs::rename(&produced, out).map_err(|e| e.to_string())?; } Ok(json!({"srt":out})) } },
     Command { name: "export_gif", description: "Export a time range as an animated GIF.", mutates: false,
         schema: obj(vec![("path", s("output .gif")), ("start", n("s")), ("end", n("s")), ("fps", n("default 15"))], &["path"]),
-        run: |ss, a| { let tmp = format!("{}.tmp.mp4", str_arg(a, "path")?); render::export(&ss.project, &tmp, 20)?; let (st, en) = (opt_num(a, "start", 0.0), opt_num(a, "end", ss.project.duration()));
+        run: |ss, a| { crate::color::display_finish::reject_unsupported(&ss.project,"GIF delivery")?; let tmp = format!("{}.tmp.mp4", str_arg(a, "path")?); render::export(&ss.project, &tmp, 20)?; let (st, en) = (opt_num(a, "start", 0.0), opt_num(a, "end", ss.project.duration()));
             let ok = std::process::Command::new("ffmpeg").args(["-v","error","-y","-ss",&st.to_string(),"-t",&(en-st).to_string(),"-i",&tmp,"-vf",&format!("fps={},split[a][b];[a]palettegen[p];[b][p]paletteuse", opt_num(a, "fps", 15.0)),str_arg(a, "path")?]).status().map_err(|e| e.to_string())?.success();
             let _ = std::fs::remove_file(&tmp); if ok { Ok(json!({"path":str_arg(a, "path")?})) } else { Err("gif encode failed".into()) } } },
     Command { name: "add_adjustment_layer", description: "Add an adjustment layer: effects (grade, glow, glitch...) added to it apply to everything beneath it for its duration. Use add_effect on the returned clip_id.", mutates: true,

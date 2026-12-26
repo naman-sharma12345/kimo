@@ -837,3 +837,107 @@ after the full transform. Caps: 2..65,536 1D rows, 2..65 nodes per 3D axis,
 32 MiB per file. Supply the look's intended input encoding; this does not
 convert camera spaces automatically or apply inverse LUTs.
 `export_grade_lut` still writes standalone 3D cubes.
+
+## Pinned configured SDR display finishing
+
+For enabled scene-linear projects with configured Rec709/sRGB delivery
+(`output_gamut=0, output_transfer=1`), `set_display_finish` attaches an
+ordered, static finish **after** the configured output transform, before integer
+quantization. Do not put this in the working-linear grade graph or wrap it
+through a second output/OCIO conversion.
+
+```json
+{"steps":[
+  {"kind":"lut","path":"/project/show-print.cube","intensity":1.0},
+  {"kind":"film_finish","params":{"bloom":0.03,"halation":0.01,"grain":0.004,"vignette":0.02}}
+]}
+```
+
+Allowed steps are the native domain-aware 1D/3D/compound `lut` (at most two),
+static `cdl`, and existing display-sRGB `film_finish` (at most eight total).
+No arbitrary effect wrapper, third-party executable, inferred camera/stock
+profile, or automatic display color conversion is introduced. Each LUT's
+exact source bytes are hashed and parsed when the profile is set. At each
+supported render/export the stored path is resolved against the project,
+read and checked again (not by mtime), then used as immutable parsed samples
+for the entire operation. Replacing a LUT, changing the working gamut,
+output mapping, reference white, output gamut/transfer, or disabling the
+managed pipeline invalidates the binding. Clear explicitly with
+`set_display_finish {"clear":true}`, then rebind. Relative project collection
+and relink use the normal dependency walker; relinking to different bytes
+does not silently accept a different look.
+
+`render_frame`, `preview_range`, configured `render_high_bit_still`,
+ordinary `export` (including picture-only chunks), and `export_high_bit`
+apply the same configured transform exactly once followed by this stack. The
+grain uses absolute timeline frame index; range exports do not restart the
+seed. Direct picture/stream-copy shortcuts are disabled with a finish.
+The native OCIO view/ACES reference video, alpha/GIF/custom/preset and
+resumable job delivery APIs reject an active configured profile: those routes
+are not implicitly mapped to this SDR finish. Existing reference/working
+diagnostic methods deliberately have their own declared domains. Real-time
+preview stream/other legacy display tools may refuse a profile; use the
+bounded preview or explicit still/export paths. Float EXR/TIFF working
+interchange is unaltered. No profile is serialized by projects that haven't
+configured one; their output transform/quantization path is unchanged.
+
+Inspect with `inspect_display_finish`; `audit_display_finish` reports
+per-channel numeric ranges at the actual working, transformed display, and
+finished-display stages. These values are measurements, not aesthetic
+ratings. Integer encoding still clamps to 0..1; a display look cannot recover
+clipped source data. HDR PQ/HLG delivery looks, arbitrary native OCIO view
+finish bindings, camera calibration and display mastering are deliberately
+not claimed by this feature.
+
+Regression commands (native binary must be built with the candidate):
+```sh
+cargo test -p kimo-core display_finish --lib
+cargo test -p kimo-core --test external_refs
+python examples/display_finish_proof.py /path/to/new-kimo-mcp /tmp/display-finish-proof --baseline /path/to/pre-feature-kimo-mcp
+```
+The executable proof uses tiny independently generated float TIFF input,
+including negative/>1 RGB, a non-commuting compound look, independent
+analytical transfer/LUT oracle (and optional PyOpenColorIO), lossless-range
+chunk checks, 16-bit master comparison, original-working float parity,
+portable collected paths, same-size LUT replacement and unsupported-delivery
+rejection before encoder spawn. The optional baseline verifies pre-feature
+binary output for absent profiles. No test result is inferred from a compile
+check.
+
+### Display evidence and input-domain guard
+
+The legacy decoder HDR tone-map flag (`hdr_tonemap=true` from auto-edit) is
+incompatible with explicit managed finishing and display evidence. Disable it
+and declare the actual source gamut/transfer and managed output mapping before
+creating a display finish. This avoids applying the legacy source tone map
+then incorrectly decoding those already-converted values as camera HDR.
+
+Opaque `observe`/luma and no-black expectations, `look`, `watch`,
+`contact_sheet`, and `preview_range` now inspect configured Rec709 SDR output
+(sRGB with a finish, or configured sRGB/BT709 without one), labeled
+`pixel_domain`. This deliberately corrects the old opaque draft behavior on
+managed SDR projects that inspected working-linear numbers as display values.
+No newly applied or removed finishing profile is compared against an
+unencoded working draft. Both snapshots pin and validate their LUT bytes
+before looking up any cached image; a missing/changed profile yields an
+explicit rendering/comparison error, not a zero-change claim. If there is no
+comparable before image, `changed_share` is null. Alpha overlays/isolated
+geometry remain explicitly labeled working diagnostics; float interchange and
+working scopes are unchanged. For unsupported managed non-SDR opaque evidence
+use configured high-bit stills or working scopes. `compare_reference` reports
+the display domain and does not claim raw working-frame SSIM/PSNR represents
+managed display output.
+
+The live preview stream and other legacy display/diagnostic paths not listed
+as supported may reject an active finish. A collected project's pin readiness
+must still be verified with `inspect_display_finish`: collection is not
+permission to substitute different bytes for a stored look. Project-wide
+finishing settings are not copied by the intentionally clip-oriented
+project_merge/diff tools.
+
+Additional focused regression: `cargo test -p kimo-core --test agent_evidence configured_display_finish`.
+The tests check actual delivered gray luma, profile-only pixel changes and
+clear/rollback semantics; cached draft rejection after same-size LUT tampering;
+strict malformed argument rejection; and rejection of the incompatible legacy
+HDR tone map flag. The native proof script and original display_finish unit
+tests cover encoded pixel order, float preservation and chunk consistency.

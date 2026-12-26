@@ -159,6 +159,7 @@ pub fn audio_copy_ok(clips: &[(&Probe, f64, f64)], audio: &[Aud], fps: f64) -> b
 
 /// Is this project a cut-only timeline that ffmpeg can export in one process? Returns the plan, or why not.
 pub fn plan(p: &crate::model::Project) -> Result<Plan, String> {
+    crate::color::display_finish::reject_unsupported(p,"direct stream copy/fast export")?;
     let pj = serde_json::to_value(p).map_err(|e| e.to_string())?;
     if pj["color_pipeline"]["enabled"].as_bool().unwrap_or(false) { return Err("colour management is on".into()); }
     if !pristine(&pj["grade_scopes"]["timeline"]) || !pristine(&pj["grade_scopes"]["clip_bindings"]) { return Err("a grade is applied".into()); }

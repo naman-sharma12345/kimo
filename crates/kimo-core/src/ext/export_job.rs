@@ -406,6 +406,7 @@ fn run_fast(j: Arc<Job>, pl: super::export_fast::Plan, fps: f64, out: String, cr
 }
 
 fn start(ss: &Session, a: &Value, resume: bool) -> Result<Value, String> {
+    crate::color::display_finish::reject_unsupported(&ss.project,"background/resumable export job")?;
     let out = str_arg(a, "path")?.to_string(); let dir = std::path::PathBuf::from(a.get("dir").and_then(|v| v.as_str()).map(String::from).unwrap_or_else(|| format!("{out}.chunks")));
     let fps = if ss.project.fps > 0.0 { ss.project.fps } else { 30.0 }; let crf = opt_num(a, "crf", 18.0); if !(0.0..=51.0).contains(&crf) { return Err("crf must be 0..51".into()); }
     let mut cs = opt_num(a, "chunk_s", 4.0); let prev = read_json(&dir.join("manifest.json"));

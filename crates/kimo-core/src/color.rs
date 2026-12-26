@@ -33,6 +33,7 @@ pub mod exposure;
 pub mod output_audit;
 pub mod shoulder;
 pub mod finish;
+pub mod display_finish;
 pub mod film_response;
 pub mod node_graph;
 pub mod grade_scopes;

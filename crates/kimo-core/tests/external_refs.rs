@@ -34,6 +34,7 @@ fn fixture() -> Project {
     v["tracks"] = json!([{"id": "t1", "clips": [shape, text_file, text_family, precomp, shards, code]}]);
     v["occluders"] = json!({"occ1": {"src": "shape1", "src_start": 0.0, "path": "/refs/media/v1.mp4", "src_time": 0.0, "q0": [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], "soft": 0.0, "chroma": 0.0, "w": 4, "h": 4}});
     v["ocio_view_delivery"] = json!({"config_path": "/refs/ocio/delivery.ocio", "source": "a", "display": "b", "view": "c", "input_gamut": 0, "output_gamut": 0, "output_transfer": 0});
+    v["display_finish"] = json!({"binding":{"working_gamut":3,"output_gamut":0,"output_transfer":1,"reference_white":100.0,"tone_map":false,"gamut_compress":false},"steps":[{"kind":"lut","path":"/refs/luts/delivery.cube","sha256":"fixture","intensity":1.0}]});
     p = serde_json::from_value(v).unwrap_or_else(|e| panic!("fixture does not deserialize: {e}"));
     p
 }
@@ -45,6 +46,7 @@ fn table_is_exact() {
         ("Audio", "assets[a1].path", "/refs/audio/a1.wav"), ("Image", "assets[i1].path", "/refs/img/i1.png"), ("Image", "assets[i2].path", "refs_rel/i2.JPG"),
         ("Media", "assets[v1].path", "/refs/media/v1.mp4"), ("Media", "assets[v2].path", "/refs/media/sub dir/v2 \u{00e9}.mov"),
         ("Media", "occluders[occ1].path", "/refs/media/v1.mp4"), ("Other", "ocio_view_delivery.config_path", "/refs/ocio/delivery.ocio"),
+        ("Lut", "display_finish.steps[0].path", "/refs/luts/delivery.cube"),
         ("Lut", "clip[shape1].effects[0].strings.path", "/refs/luts/look.cube"), ("Other", "clip[shape1].effects[2].strings.config_path", "/refs/ocio/config.ocio"),
         ("Other", "clip[shape1].mask.layers[0].strings.dir", "/refs/matte/shot1"),
         ("Lut", "clip[shape1].grade_graph.nodes[n1].effect.strings.path", "/refs/luts/node.cube"), ("Other", "clip[shape1].grade_graph.nodes[n1].mask.strings.dir", "/refs/matte/node"),
@@ -100,6 +102,7 @@ fn unregistered_path_fields_fail() {
         ("model.rs", "path", "REF Asset.path and OccSpec.path"), ("model.rs", "font", "REF Source::Text.font"),
         ("shards.rs", "occlusion", "REF Plane.occlusion"), ("shards.rs", "texture", "REF Plane.texture"),
         ("color/view_video.rs", "config_path", "REF Project.ocio_view_delivery.config_path"),
+        ("color/display_finish.rs", "path", "REF Project.display_finish.steps[].path, or transient request step"),
         ("proxy.rs", "path", "REF Project.proxies.entries[].path; optional preview dependency"), ("deps.rs", "path", "OUTPUT: ExtRef.path / Resolved.path"), ("ext/auto_captions.rs", "path", "OUTPUT: Src.path, a clip's media path already resolved through deps, held for one call"), ("deps.rs", "rel_path", "OUTPUT: DepRecord.rel_path, informational"), ("text.rs", "font_file", "OUTPUT: TextMetrics.font_file, the font file a measurement resolved to, informational"), ("model.rs", "src", "NOT A FILE: OccSpec.src is a clip id"), ("codeclip.rs", "dir", "REF Source::Code dir (code clip project folder, a directory)"), ("planar.rs", "src", "NOT A FILE: Anchor.src is a clip id (runtime, not serialized in the project)"),
         ("color/bake.rs", "path", "NOT A PROJECT FIELD: bake step input, per call"), ("color/bake.rs", "config_path", "NOT A PROJECT FIELD: bake step input, per call"),
         ("color/mux.rs", "dir", "NOT A PROJECT FIELD: temp transaction dir"), ("audio.rs", "path", "NOT A PROJECT FIELD: temp wav"), ("commands.rs", "path", "OUTPUT: Media.path, an image a tool call produced (cleared every dispatch), not stored in the project"),
@@ -155,7 +158,10 @@ fn open_sites_are_classified() {
         ("color/effect_domain.rs", 1, "caller path (tool argument / output / temp file / test), not stored in the project"),
         ("color/film_fast_proof.rs", 1, "caller path (tool argument / output / temp file / test), not stored in the project"),
         ("color/interchange.rs", 4, "caller path (tool argument / output / temp file / test), not stored in the project"),
-        ("color/lut.rs", 2, "PROJECT-DERIVED, resolved through deps (resolve / resolve_str) at the call site"),
+        ("color/lut.rs", 3, "PROJECT-DERIVED: the bounded reader handles both effect LUTs resolved with deps::resolve_str and pinned delivery LUTs resolved against the project base by display_finish::lut_path"),
+        ("color/display_finish.rs", 1, "test-only read of its own temporary LUT to verify a same-size replacement invalidates the content pin"),
+        ("audio/range_mix.rs", 3, "one project-derived FFmpeg input resolved with Project::resolve before decoding; two lavfi inputs create synthetic unit-test fixtures"),
+        ("render/staged_output.rs", 7, "test-only reads and metadata of temporary outputs verifying cancellation, replacement permissions and recoverable files"),
         ("color/mux.rs", 9, "caller path (tool argument / output / temp file / test), not stored in the project"),
         ("color/ocio.rs", 1, "caller path (tool argument / output / temp file / test), not stored in the project"),
         ("color/ocio_config.rs", 3, "caller path (tool argument / output / temp file / test), not stored in the project"),

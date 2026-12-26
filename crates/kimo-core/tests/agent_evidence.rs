@@ -63,3 +63,55 @@ fn solo_changes_report_the_other_tracks_affected() {
     assert_eq!(r["observe"]["touched"]["clips"], json!([clip]));
     assert_eq!(r["observe"]["touched"]["spans"], json!([[0.0,3.0]]));
 }
+
+
+#[test]
+fn configured_display_finish_evidence_and_expectation_use_delivered_pixels() {
+    let mut ss=Session::new();
+    dispatch(&mut ss,"project_set",&json!({"width":64,"height":48,"fps":24})).unwrap();
+    let tr=dispatch(&mut ss,"add_track",&json!({})).unwrap()["track_id"].clone();
+    dispatch(&mut ss,"add_clip",&json!({"track_id":tr,"source_type":"solid","color":[0.5,0.5,0.5],"start":0,"duration":1})).unwrap();
+    dispatch(&mut ss,"set_color_pipeline",&json!({"settings":{"enabled":true,"working_gamut":0,"input_gamut":0,"input_transfer":1,"output_gamut":0,"output_transfer":1}})).unwrap();
+    let step=json!({"kind":"cdl","params":{"slope_r":0.5,"slope_g":0.5,"slope_b":0.5}});
+    let r=observe::wrap(&mut ss,&json!({"steps":[step],"observe":"full","expect":{"luma":[0.23,0.27],"at":0.25}}),
+        |ss,a|dispatch(ss,"set_display_finish",a)).unwrap();
+    assert_eq!(r["expect_passed"],1);
+    let obs=&r["observe"];
+    assert_eq!(obs["pixel_domain"]["before"],"configured_rec709_srgb");
+    assert_eq!(obs["pixel_domain"]["after"],"configured_rec709_srgb_finished");
+    assert_eq!(obs["touched"]["global"],true);
+    let probe=&obs["probes"][0];
+    assert_eq!(probe["changed_share"],1.0);
+    let before=probe["before"]["luma"].as_f64().unwrap();let after=probe["after"]["luma"].as_f64().unwrap();
+    assert!((before-0.5).abs()<0.01 && (after-0.25).abs()<0.01,"{probe}");
+    let old=dispatch(&mut ss,"inspect_display_finish",&json!({})).unwrap()["profile"].clone();
+    for invalid in [json!({"clear":"false","steps":[step]}),json!({"steps":[step],"junk":1}),json!({"clear":true,"steps":[step]})] {
+        assert!(dispatch(&mut ss,"set_display_finish",&invalid).is_err());
+        assert_eq!(dispatch(&mut ss,"inspect_display_finish",&json!({})).unwrap()["profile"],old);
+    }
+    let r=observe::wrap(&mut ss,&json!({"clear":true,"observe":"full","expect":{"luma":[0.48,0.52],"at":0.25}}),
+        |ss,a|dispatch(ss,"set_display_finish",a)).unwrap();
+    assert_eq!(r["expect_passed"],1);
+    assert_eq!(r["observe"]["probes"][0]["changed_share"],1.0);
+}
+
+#[test]
+fn configured_display_finish_draft_rechecks_pin_before_cache_hit() {
+    let mut ss=Session::new();
+    dispatch(&mut ss,"project_set",&json!({"width":32,"height":32,"fps":24})).unwrap();
+    let tr=dispatch(&mut ss,"add_track",&json!({})).unwrap()["track_id"].clone();
+    dispatch(&mut ss,"add_clip",&json!({"track_id":tr,"source_type":"solid","color":[0.5,0.5,0.5],"start":0,"duration":1})).unwrap();
+    dispatch(&mut ss,"set_color_pipeline",&json!({"settings":{"enabled":true,"working_gamut":0,"output_gamut":0,"output_transfer":1}})).unwrap();
+    let path=std::env::temp_dir().join(format!("kimo-draft-pin-{}.cube",std::process::id()));
+    let original="LUT_1D_SIZE 2\n0 0 0\n1.0 1 1\n";
+    std::fs::write(&path,original).unwrap();
+    dispatch(&mut ss,"set_display_finish",&json!({"steps":[{"kind":"lut","path":path}]})).unwrap();
+    let first=observe::draft(&ss.project,&mut ss.cache,0.25,32).unwrap();
+    assert_eq!(first,observe::draft(&ss.project,&mut ss.cache,0.25,32).unwrap());
+    // Identical project, timestamp and dimensions; cached draft must not bypass the pin check.
+    let tampered=original.replace("1.0 1 1","0.5 1 1");assert_eq!(tampered.len(),original.len());
+    std::fs::write(&path,tampered).unwrap();
+    let err=observe::draft(&ss.project,&mut ss.cache,0.25,32).unwrap_err();
+    assert!(err.contains("changed"),"{err}");
+    let _=std::fs::remove_file(path);
+}

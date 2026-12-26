@@ -62,9 +62,10 @@ pub fn commands() -> Vec<Command> { vec![
             crate::guard::reserve(sw * sh * 4 + sw * sh * 16 + tw * th * 4); // u8 sheet + the f32 frame handed to the PNG writer + one tile
             let mut sheet = vec![0u8; sw * sh * 4]; for px in sheet.chunks_mut(4) { px[0] = 24; px[1] = 24; px[2] = 24; px[3] = 255; }
             let mut tiles = vec![];
+            let prepared=crate::color::display_finish::prepare_evidence(&ss.project)?;
             for (i, (t, cid)) in times.iter().enumerate() {
                 crate::render::prepare_at(&ss.project, &mut ss.cache, Some(*t))?;
-                let mut f = crate::framecache::render_cached(&mut ss.fcache, &ss.project, *t, &ss.cache)?; crate::color::pipeline::output(&ss.project, &mut f)?;
+                let mut f = crate::framecache::render_cached(&mut ss.fcache, &ss.project, *t, &ss.cache)?; crate::color::display_finish::evidence_output(&ss.project,&mut f,*t,prepared.as_ref())?;
                 let (fw, fh) = (f.w, f.h); let u8s = crate::render::to_rgba8(&f); drop(f);
                 let tile = box_downscale(&u8s, fw, fh, tw, th); drop(u8s);
                 let (cx, cy) = (gap + (i % cols) * (tw + gap), gap + (i / cols) * (th + gap));
@@ -81,7 +82,7 @@ pub fn commands() -> Vec<Command> { vec![
             let mut fr = Frame::new(sw, sh); for (o, px) in fr.d.iter_mut().zip(sheet.iter()) { *o = *px as f32 / 255.0; } drop(sheet);
             crate::render::write_image(&fr, p)?;
             ss.media.push(Media { path: p.to_string(), w: sw as u32, h: sh as u32, mime: "image/png" });
-            let mut out = json!({"path": p, "width": sw, "height": sh, "cols": cols, "rows": rows, "tile": {"w": tw, "h": th}, "tiles": tiles, "tile_count": k});
+            let mut out = json!({"path": p, "width": sw, "height": sh, "cols": cols, "rows": rows, "tile": {"w": tw, "h": th}, "tiles": tiles, "tile_count": k,"pixel_domain":crate::color::display_finish::evidence_domain(&ss.project)});
             if total > k { out["omitted"] = json!(total - k); out["note"] = json!(format!("{total} distinct times, showing {k} picked evenly (first and last kept); all_times lists them all, page with times[]")); }
             if total > k || kf_candidates > 0 { out["all_times"] = json!(all_times); }
             if kf_candidates > 0 { out["keyframe_candidates"] = json!(kf_candidates); if kf_capped { out["keyframe_cap_applied"] = json!(cap); } }

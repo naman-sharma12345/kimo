@@ -178,6 +178,18 @@ pub(crate) fn with_track_mix<E: From<String>>(p: &Project, base: impl Fn(&Projec
     }
     Ok(out)
 }
+/// Shared accumulation rule for full and ranged legacy exports. Source-local
+/// sample and split-edit key clocks are independent of the output interval.
+#[inline]
+fn add_stereo(c: &Clip, key_offset: f64, frame: usize, src: [f32; 2], dst: &mut [f32]) {
+    let lt = frame as f64 / SR as f64;
+    let kt = if key_offset == 0.0 { lt } else { lt - key_offset };
+    let mut g = (crate::keyframe::clamp_prop("volume", c.audio.volume.at(kt)) * c.audio.duck_gain.at(kt)) as f32;
+    g *= c.audio.fade_gain(lt, c.duration);
+    let pv = crate::keyframe::clamp_prop("pan", c.audio.pan.at(kt));
+    dst[0] += src[0] * g * (1.0 - pv.max(0.0)) as f32;
+    dst[1] += src[1] * g * (1.0 + pv.min(0.0)) as f32;
+}
 fn mix_plain(p: &Project) -> Vec<f32> {
     let total = ((p.duration() * SR as f64).ceil() as usize) * 2; let mut out = vec![0f32; total];
     for t in &p.tracks { for c in &t.clips {
@@ -186,11 +198,7 @@ fn mix_plain(p: &Project) -> Vec<f32> {
         let (v, ko) = audio_view(c); let c = &*v;
         let s = decode_clip(&p.resolve(&a.path), c); let off = ((c.start * SR as f64) as usize) * 2; let n = ((c.duration * SR as f64) as usize * 2).min(s.len());
         for i in (0..n).step_by(2) {
-            let lt = (i / 2) as f64 / SR as f64; let kt = if ko == 0.0 { lt } else { lt - ko };
-            let mut g = (crate::keyframe::clamp_prop("volume", c.audio.volume.at(kt)) * c.audio.duck_gain.at(kt)) as f32;
-            g *= c.audio.fade_gain(lt, c.duration);
-            let pv = crate::keyframe::clamp_prop("pan", c.audio.pan.at(kt));
-            if off + i + 1 < out.len() { out[off + i] += s[i] * g * (1.0-pv.max(0.0)) as f32; out[off + i + 1] += s[i + 1] * g * (1.0+pv.min(0.0)) as f32; }
+            if off + i + 1 < out.len() { add_stereo(c, ko, i/2, [s[i],s[i+1]], &mut out[off+i..off+i+2]); }
         }
     }}
     out = apply_master_speech_level(p, out);
@@ -239,6 +247,8 @@ pub fn detect_beats(path: &str, min_gap: f64) -> Vec<f64> { analyze(path, min_ga
 
 // Bounded, sample-accurate lookahead for the shared master limiter.
 mod limiter;
+mod range_mix;
+pub(crate) use range_mix::mix_for_mux;
 pub use limiter::limit;
 #[cfg(test)]mod wav_tests{use super::*;
 fn prior(pcm:&[f32])->Vec<u8>{let data=(pcm.len()*2) as u32;let mut b=Vec::new();b.extend(b"RIFF");b.extend((36+data).to_le_bytes());b.extend(b"WAVEfmt ");b.extend(16u32.to_le_bytes());b.extend(1u16.to_le_bytes());b.extend(2u16.to_le_bytes());b.extend((SR as u32).to_le_bytes());b.extend((SR as u32*4).to_le_bytes());b.extend(4u16.to_le_bytes());b.extend(16u16.to_le_bytes());b.extend(b"data");b.extend(data.to_le_bytes());for v in pcm{b.extend(((v*32767.) as i16).to_le_bytes());}b}

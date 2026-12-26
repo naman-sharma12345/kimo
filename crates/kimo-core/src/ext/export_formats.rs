@@ -31,6 +31,7 @@ fn mux_audio(p: &crate::model::Project, video: &str, codec: &[&str], t0: f64, t1
 }
 
 fn export_format(ss: &mut Session, a: &Value) -> Result<Value, String> {
+    crate::color::display_finish::reject_unsupported(&ss.project,"custom format export")?;
     let p = &ss.project; let path = str_arg(a, "path")?.to_string(); let fmt = str_arg(a, "format")?.to_string();
     let (_, ext, _) = FORMATS.iter().find(|f| f.0 == fmt).ok_or_else(|| format!("unknown format '{fmt}'; formats: {}", FORMATS.iter().map(|f| f.0).collect::<Vec<_>>().join(", ")))?;
     if !path.to_lowercase().ends_with(ext) { return Err(format!("{fmt} needs a {ext} path")); }

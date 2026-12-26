@@ -29,6 +29,8 @@ const SPELL: &[(&str, &str)] = &[("colour", "color"), ("colours", "colors"), ("c
 
 /// Phrases first: they carry a meaning their words don't. Each is replaced by the words the tools use.
 const PHRASES: &[(&str, &str)] = &[
+    // The exact graph node name and depth-terminated wording should not be routed to audio volume.
+    ("volume scatter", "volume scatter vfx graph volumetric fog"), ("depth terminated", "depth terminated vfx graph"),
     ("slow motion", "slow speed"), ("slow-mo", "slow speed"), ("slo-mo", "slow speed"), ("speed up", "speed fast"), ("time lapse", "speed fast"),
     ("timelapse", "speed fast"), ("green screen", "chroma key"), ("blue screen", "chroma key"), ("greenscreen", "chroma key"),
     ("black and white", "monochrome grayscale saturation"), ("black & white", "monochrome grayscale saturation"), ("b&w", "monochrome grayscale saturation"),

@@ -13,7 +13,7 @@ impl Selection {
 }
 #[cfg(feature="native-ocio")]
 pub fn export(p:&crate::model::Project,path:&str,format:&str,crf:u32)->Result<serde_json::Value,String>{
- let s=p.ocio_view_delivery.as_ref().ok_or("set explicit OCIO view delivery first")?;let d=s.delivery(p)?;let processor=s.processor(p)?;let mut excursions=0usize;
- let duration=super::pipeline::export_high_with(p,path,format,crf,&d,|f|{processor.apply(f)?;excursions+=f.d.chunks_exact(4).filter(|v|v[..3].iter().any(|v|*v<0.||*v>1.)).count();Ok(())})?;
+ super::display_finish::reject_unsupported(p,"native OCIO view delivery")?;let s=p.ocio_view_delivery.as_ref().ok_or("set explicit OCIO view delivery first")?;let d=s.delivery(p)?;let processor=s.processor(p)?;let mut excursions=0usize;
+ let duration=super::pipeline::export_high_with(p,path,format,crf,&d,|f,_|{processor.apply(f)?;excursions+=f.d.chunks_exact(4).filter(|v|v[..3].iter().any(|v|*v<0.||*v>1.)).count();Ok(())})?;
  Ok(serde_json::json!({"path":path,"duration":duration,"selection":s,"delivery":super::encode_contract::high(&d,format)?,"ocio_version":super::ocio_config::version(),"configured_project_output_applied":false,"looks_bypassed":false,"out_of_range_pixels":excursions,"note":"Caller declares source gamut/white and actual view output encoding. Tags do not verify that declaration. Integer encoding clips0..1; no display/mastering certification. Stored view does not affect ordinary export. Existing project mastering metadata not inherited."}))
 }

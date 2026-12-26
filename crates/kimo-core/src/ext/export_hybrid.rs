@@ -43,6 +43,7 @@ const PLAIN_PROPS: &[&str] = &["opacity", "reveal", "rotation", "scale", "x", "y
 
 /// Mark every frame clean or dirty. `Err` = a project-wide reason, so every chunk renders.
 pub fn picture_map(p: &crate::model::Project) -> Result<PicMap, String> {
+    crate::color::display_finish::reject_unsupported(p,"direct picture bypass")?;
     if let Some(r) = global_reason(p) { return Err(r); }
     let pj = serde_json::to_value(p).map_err(|e| e.to_string())?;
     let fps = p.fps;

@@ -259,6 +259,7 @@ pub struct Project {
     #[serde(default)] pub materials: BTreeMap<String, crate::lighting::Material>,
     #[serde(default)] pub occluders: BTreeMap<String, OccSpec>,
     #[serde(default)] pub ocio_view_delivery: Option<crate::color::view_video::Selection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub display_finish: Option<crate::color::display_finish::Profile>,
     #[serde(default)] pub color_pipeline: crate::color::pipeline::Pipeline,
     /// V8.7.0: lightweight linear-light compositing option, independent of the full managed color_pipeline
     /// above (ACEScg working space, 16-bit decode, HDR) -- that path measured ~3.4x slower on a real
@@ -392,7 +393,7 @@ impl Project {
 
 impl Default for Project {
     fn default() -> Self {
-        Project { track_mix: Default::default(), links: vec![], proxies: Default::default(), grade_scopes: Default::default(), lights: BTreeMap::new(), materials: BTreeMap::new(), editorial: Default::default(), ocio_view_delivery: None, occluders: BTreeMap::new(), color_pipeline: Default::default(), linear_blend: false, render_quality: RenderQuality::Legacy, auto_motion_blur: 0.0, x264_preset: None, color_tag_sanity: false, frame_blend_conform: false, adaptive_denoise: false, hdr_tonemap: false, camera: BTreeMap::new(), comp3d: None, hooks: BTreeMap::new(), expr_scripts: vec![], name: "untitled".into(), width: 1280, height: 720, fps: 30.0, assets: BTreeMap::new(), bins: vec![], subclips: BTreeMap::new(), tracks: vec![], next_id: 1, markers: vec![], deps: None, templates: vec![], base_dir: None, master_speech_level: 0.0, master_speech_level_scope_end: 0.0 }
+        Project { track_mix: Default::default(), links: vec![], proxies: Default::default(), grade_scopes: Default::default(), lights: BTreeMap::new(), materials: BTreeMap::new(), editorial: Default::default(), ocio_view_delivery: None, display_finish: None, occluders: BTreeMap::new(), color_pipeline: Default::default(), linear_blend: false, render_quality: RenderQuality::Legacy, auto_motion_blur: 0.0, x264_preset: None, color_tag_sanity: false, frame_blend_conform: false, adaptive_denoise: false, hdr_tonemap: false, camera: BTreeMap::new(), comp3d: None, hooks: BTreeMap::new(), expr_scripts: vec![], name: "untitled".into(), width: 1280, height: 720, fps: 30.0, assets: BTreeMap::new(), bins: vec![], subclips: BTreeMap::new(), tracks: vec![], next_id: 1, markers: vec![], deps: None, templates: vec![], base_dir: None, master_speech_level: 0.0, master_speech_level_scope_end: 0.0 }
     }
 }
 

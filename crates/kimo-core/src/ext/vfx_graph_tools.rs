@@ -87,7 +87,7 @@ fn graph_clock(a: &Value, params: &mut crate::effects::Params) -> Result<(), Str
 }
 
 pub fn commands() -> Vec<Command> { vec![
-    Command { name: "add_vfx_graph", description: "KIMO 8.5 VFX graph: apply a node-graph effect (see vfx_graph_describe) to a clip, ramped in/out over a time window.", mutates: true,
+    Command { name: "add_vfx_graph", description: "Apply a VFX node graph to a clip: camera-depth volumetric fog, haze and light scattering (volume_scatter), depth compositing, particles and bloom. See vfx_graph_describe for node contracts. Registered authored depth proxies are not measured geometry. Ramped in/out over a clip-local window.", mutates: true,
         schema: obj(vec![
             ("clip_id", s("clip to apply it to")),
             ("graph", json!({"type":"object","description":"the node graph: {\"nodes\":[{\"id\":..,\"type\":..,\"inputs\":{..},\"params\":{..}}],\"output\":\"<node id>\"} -- see vfx_graph_describe for node types"})),
@@ -102,7 +102,7 @@ pub fn commands() -> Vec<Command> { vec![
             ("effect_id", s("the effect_id returned by an earlier add_vfx_graph call, to update that same graph instead of adding a new one")),
             ("remove", json!({"type":"boolean","description":"true removes the clip's vfx_graph (or the one named by effect_id)"}))], &["clip_id"]),
         run: |ss, a| attach(ss, a, false) },
-    Command { name: "vfx_graph_describe", description: "KIMO 8.5 VFX graph: the compact node catalog (types, inputs, params) a small model needs to build a vfx_graph.", mutates: false,
+    Command { name: "vfx_graph_describe", description: "Discover VFX node contracts, including volume_scatter depth-terminated volumetric fog, haze, camera-depth light scattering, depth compositing, particles and bloom. volume_scatter is a graph node, not a standalone effect; use add_vfx_graph or vfx_preview with registered depth data.", mutates: false,
         schema: obj(vec![], &[]),
         run: |_, _| Ok(json!({"catalog": vfx_graph::describe_catalog()})) },
     Command { name: "vfx_preview", description: "KIMO 8.5 VFX graph: render 1-6 frames of a graph to PNG without committing it, with cheap metrics, so a model can tweak before a full render.", mutates: false,

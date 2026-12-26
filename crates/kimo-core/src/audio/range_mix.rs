@@ -1,0 +1,496 @@
+//! Exact interval mixing for ordinary 48 kHz exports. All positions are absolute
+//! stereo frames; no time-shifted project, guessed preroll or independent-chunk
+//! limiter. Stateful/global processors still go through the reference mixer.
+use super::{audio_view, filter_chain, limiter, mix, source_info, AudioError, SR};
+use crate::model::{effective_mute, Clip, Project, Source};
+use std::{collections::HashSet, ops::Range, process::Command};
+
+fn bytes(frames: usize) -> Result<usize, String> {
+    frames
+        .checked_mul(2 * size_of::<f32>())
+        .ok_or_else(|| "audio range size overflow".into())
+}
+fn clock(seconds: f64, ceil: bool) -> Result<usize, String> {
+    let n = seconds * SR as f64;
+    if !n.is_finite() || n < 0.0 || n >= usize::MAX as f64 / 8.0 {
+        return Err("audio time outside addressable range".into());
+    }
+    Ok(if ceil { n.ceil() as usize } else { n as usize })
+}
+fn budget() -> usize {
+    let profile = crate::guard::MemProfile::host();
+    let session = crate::guard::effective_limits().memory_bytes as usize;
+    session
+        .min(profile.budget)
+        .saturating_sub(profile.live)
+        .min(profile.available.unwrap_or(usize::MAX))
+}
+fn audible<'a>(p: &'a Project) -> impl Iterator<Item = (&'a Clip, &'a str)> + 'a {
+    p.tracks
+        .iter()
+        .filter(|t| !effective_mute(&p.tracks, t))
+        .flat_map(|t| {
+            t.clips.iter().filter_map(|c| match &c.source {
+                Source::Media { asset } if !c.audio.mute => {
+                    p.assets.get(asset).map(|a| (&**c, a.path.as_str()))
+                }
+                _ => None,
+            })
+        })
+}
+fn ordinary(c: &Clip) -> bool {
+    c.speed == 1.0
+        && c.time_remap.is_none()
+        && c.audio.effects.is_empty()
+        && c.audio.echo == 0.0
+        && !c.audio.reverse
+        && c.audio.pitch == 0.0
+        && c.audio.highpass == 0.0
+        && c.audio.lowpass == 0.0
+        && c.audio.denoise == 0.0
+        && !c.audio.compress
+        && c.audio.speech_level == 0.0
+}
+// Same input seek, duration, processing and 48 kHz conversion as legacy
+// decode_clip. Do NOT substitute strict_decode's different seek policy here.
+fn decode(path: &str, c: &Clip, cap: usize) -> Result<Vec<u8>, String> {
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args([
+        "-v",
+        "error",
+        "-ss",
+        &c.in_point.to_string(),
+        "-t",
+        &c.duration.to_string(),
+        "-i",
+        path,
+        "-vn",
+        "-af",
+        &filter_chain(c),
+        "-f",
+        "f32le",
+        "-ac",
+        "2",
+        "-ar",
+        &SR.to_string(),
+        "-",
+    ]);
+    match crate::color::process::decode_capture(
+        &mut cmd,
+        cap,
+        crate::color::process::decode_deadline(c.duration.ceil() as usize * 24),
+    ) {
+        Ok(raw) if raw.len() % 8 == 0 => Ok(raw),
+        Ok(_) => Err("incomplete stereo PCM frame".into()),
+        Err(_) if matches!(source_info(path), Err(AudioError::NoAudioTrack)) => Ok(Vec::new()),
+        Err(e) => Err(format!("audio range decode failed for {path}: {e}")),
+    }
+}
+fn trim(mut pcm: Vec<f32>, origin: usize, wanted: Range<usize>) -> Vec<f32> {
+    pcm.truncate((wanted.end - origin).saturating_mul(2));
+    let skip = (wanted.start - origin).saturating_mul(2).min(pcm.len());
+    pcm.drain(..skip);
+    pcm.resize(wanted.len() * 2, 0.0);
+    pcm
+}
+/// Empty timelines and muted/picture-only edits do not need a zero-valued
+/// movie-length PCM allocation merely to decide that there is nothing to mux.
+pub(crate) fn mix_for_mux(p: &Project, range: Range<usize>) -> Result<Option<Vec<f32>>, String> {
+    crate::guard::check();
+    if p.track_mix.is_empty() && p.master_speech_level <= 0.0 && audible(p).next().is_none() {
+        return Ok(None);
+    }
+    Ok(Some(mix_export_range(p, range)?).filter(|pcm| pcm.iter().any(|v| v.abs() > 1e-6)))
+}
+/// For a program-wide processor do not approximate its state. Retain the
+/// reference path when the timeline/stems fit, otherwise fail before mixing.
+fn reference(
+    p: &Project,
+    total: usize,
+    wanted: Range<usize>,
+    available: usize,
+) -> Result<Vec<f32>, String> {
+    let copies = if p.master_speech_level > 0.0 {
+        8
+    } else if !p.track_mix.is_empty() {
+        3
+    } else {
+        1
+    };
+    let need = bytes(total.max(wanted.len()))?
+        .checked_mul(copies)
+        .ok_or("audio memory estimate overflow")?;
+    // The legacy decoder simultaneously owns raw bytes, stereo PCM and (for
+    // some processors) temporary planes. A small timeline with one long
+    // remapped source is not automatically a small reference decode.
+    let mut largest_source = 0;
+    for (clip, _) in audible(p) {
+        let (v, _) = audio_view(clip);
+        if !v.speed.is_finite() || v.speed <= 0.0 {
+            return Err("audio reference mix requires a positive finite clip speed".into());
+        }
+        let mut span = v.duration.max(if v.time_remap.is_some() {
+            v.remap_span(0.0, v.duration).1 + 0.05
+        } else {
+            0.0
+        });
+        // FFmpeg may produce an echo/delay tail even when we mix only c.duration.
+        span += v.audio.echo.max(0.0) + 1.0;
+        for effect in &v.audio.effects {
+            match effect {
+                crate::editorial::AudioEffect::Delay { delay_ms, .. } => {
+                    span += delay_ms.max(0.0) * 0.004
+                }
+                crate::editorial::AudioEffect::Chorus {
+                    delay_ms, depth_ms, ..
+                } => span += (delay_ms.abs() + depth_ms.abs()) * 0.004,
+                _ => {}
+            }
+        }
+        largest_source = largest_source.max(bytes(clock(span, true)?)?.saturating_mul(4));
+    }
+    let need = need.saturating_add(largest_source);
+    if need > available {
+        return Err(format!("audio range requires a continuous reference mix (~{} MiB of timeline buffers; {} MiB available); raise the memory limit or render picture only", need >> 20, available >> 20));
+    }
+    crate::guard::reserve(need);
+    Ok(trim(mix(p), 0, wanted))
+}
+pub(crate) fn mix_export_range(p: &Project, wanted: Range<usize>) -> Result<Vec<f32>, String> {
+    crate::guard::check();
+    if wanted.end < wanted.start {
+        return Err("reversed audio range".into());
+    }
+    let total = clock(p.duration(), true)?;
+    let available = budget();
+    let output_bytes = bytes(wanted.len())?;
+    if output_bytes > available {
+        return Err("requested audio range exceeds available memory".into());
+    }
+    crate::guard::reserve(output_bytes);
+    if wanted.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !p.track_mix.is_empty()
+        || p.master_speech_level > 0.0
+        || (wanted.start == 0 && wanted.end >= total)
+    {
+        return reference(p, total, wanted, available);
+    }
+    let look = limiter::LOOKAHEAD;
+    let end = wanted.end.saturating_add(look).min(total);
+    // First plan with metadata already in the project. Only when a full mix
+    // would otherwise be necessary, inspect relevant source streams once per
+    // path. An unmuted silent movie/held still does not feed the limiter and
+    // must not force a feature-length PCM allocation for a late audio cue.
+    let mut silent: HashSet<&str> = HashSet::new();
+    let mut probed = false;
+    let (origin, reserve) = loop {
+        let mut first = end;
+        let mut max_decode = 0;
+        let mut supported = true;
+        let mut intersects = false;
+        for (c, path) in audible(p) {
+            crate::guard::check();
+            if silent.contains(path) {
+                continue;
+            }
+            let (v, _) = audio_view(c);
+            let start = clock(v.start, false)?;
+            let count = clock(v.duration, false)?;
+            if count == 0 || start >= end {
+                continue;
+            }
+            let stop = start.saturating_add(count).min(total);
+            intersects |= stop > wanted.start && start < wanted.end;
+            first = first.min(start);
+            supported &= ordinary(&v);
+            max_decode = max_decode.max(bytes(count.saturating_add(SR))?);
+        }
+        if !intersects {
+            return Ok(vec![0.; wanted.len() * 2]);
+        }
+        let origin = first.saturating_sub(look).min(wanted.start);
+        let reserve = output_bytes
+            .max(bytes(end - origin)?)
+            .saturating_add(max_decode)
+            .saturating_add(65536);
+        if supported
+            && max_decode <= crate::color::process::decode_capture_cap()
+            && reserve <= available
+        {
+            break (origin, reserve);
+        }
+        if probed {
+            return reference(p, total, wanted, available);
+        }
+        probed = true;
+        let mut seen = HashSet::new();
+        for (c, path) in audible(p) {
+            crate::guard::check();
+            let (v, _) = audio_view(c);
+            if clock(v.start, false)? >= end || !seen.insert(path) {
+                continue;
+            }
+            // Retain unknown/failing probes: only a verified no-audio result
+            // permits us to omit an input. Never suppress an actual decode error.
+            if matches!(source_info(&p.resolve(path)), Err(AudioError::NoAudioTrack)) {
+                silent.insert(path);
+            }
+        }
+        if silent.is_empty() {
+            return reference(p, total, wanted, available);
+        }
+    };
+    crate::guard::reserve(reserve);
+    let mut out = vec![0f32; (end - origin) * 2];
+    for (clip, path) in audible(p) {
+        crate::guard::check();
+        if silent.contains(path) {
+            continue;
+        }
+        let (v, ko) = audio_view(clip);
+        let off = clock(v.start, false)?;
+        let count = clock(v.duration, false)?;
+        if off >= end || count == 0 || off.saturating_add(count) <= origin {
+            continue;
+        }
+        let raw = decode(&p.resolve(path), &v, bytes(count.saturating_add(SR))?)?;
+        for i in origin.saturating_sub(off)..count.min(raw.len() / 8).min(end - off) {
+            if i % 32768 == 0 {
+                crate::guard::check();
+            }
+            let f = &raw[i * 8..i * 8 + 8];
+            let src = [
+                f32::from_le_bytes(f[..4].try_into().unwrap()),
+                f32::from_le_bytes(f[4..].try_into().unwrap()),
+            ];
+            let at = (off + i - origin) * 2;
+            super::add_stereo(&v, ko, i, src, &mut out[at..at + 2]);
+        }
+    }
+    limiter::limit_with(&mut out, -1.5, crate::guard::reserve, crate::guard::check);
+    Ok(trim(out, origin, wanted))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        commands::{dispatch, Session},
+        keyframe::Ease,
+    };
+    use serde_json::json;
+    use std::path::PathBuf;
+
+    fn fixture(suffix: &str, start: f64) -> (Session, PathBuf) {
+        let path =
+            std::env::temp_dir().join(format!("kimo-range-{}-{suffix}.wav", std::process::id()));
+        assert!(Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "aevalsrc=0.8*sin(2*PI*237*t)|0.7*sin(2*PI*455*t):s=44100:d=0.65",
+                "-c:a",
+                "pcm_s16le"
+            ])
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success());
+        let mut s = Session::new();
+        let asset =
+            dispatch(&mut s, "import_media", &json!({"path":path})).unwrap()["asset_id"].clone();
+        for j in 0..2 {
+            let track = dispatch(&mut s, "add_track", &json!({})).unwrap()["track_id"].clone();
+            let id = dispatch(
+                &mut s,
+                "add_clip",
+                &json!({"track_id":track,"source_type":"media","asset_id":asset,
+                "start":start+0.125*j as f64,"in_point":0.09,"duration":0.45}),
+            )
+            .unwrap()["clip_id"]
+                .clone();
+            let c = s.project.find_clip_mut(id.as_str().unwrap()).unwrap();
+            c.audio.lead = 0.035;
+            c.audio.tail = 0.015;
+            c.audio.volume.set_key(0.0, 1.7, Ease::Linear);
+            c.audio.volume.set_key(0.31, 1.1, Ease::Linear);
+            c.audio.pan.set_key(0.0, -0.25, Ease::Linear);
+            c.audio.pan.set_key(0.37, 0.4, Ease::Linear);
+            c.audio.duck_gain.set_key(0.2, 0.91, Ease::Linear);
+            c.audio.fade_in = 0.06;
+            c.audio.fade_out = 0.04;
+            c.audio.fade_curve = "smooth".into();
+            c.audio.fade_out_offset = 0.004;
+        }
+        (s, path)
+    }
+    fn same(got: &[f32], want: &[f32]) {
+        assert_eq!(got.len(), want.len());
+        assert!(
+            got.iter()
+                .zip(want)
+                .all(|(a, b)| a.to_bits() == b.to_bits()),
+            "PCM changed at {:?}",
+            got.iter()
+                .zip(want)
+                .position(|(a, b)| a.to_bits() != b.to_bits())
+        );
+    }
+
+    #[test]
+    fn ordered_44100hz_mix_keeps_limiter_history_lookahead_keys_and_jl_seams() {
+        let (s, path) = fixture("seams", 0.209327);
+        let p = &s.project;
+        let full = mix(p);
+        let split = 18317;
+        for range in [
+            7311..split,
+            split..24119,
+            9134..23779,
+            0..8401,
+            full.len() / 2 - 211..full.len() / 2,
+        ] {
+            same(
+                &mix_export_range(p, range.clone()).unwrap(),
+                &full[range.start * 2..range.end * 2],
+            );
+        }
+        let range = 3949..(full.len() / 2 + 101);
+        let mut tail = full[range.start * 2..].to_vec();
+        tail.resize(range.len() * 2, 0.0);
+        same(&mix_export_range(p, range).unwrap(), &tail);
+        std::fs::remove_file(path).unwrap();
+    }
+    #[test]
+    fn future_peak_past_the_cut_affects_the_last_quiet_samples() {
+        let (mut s, path) = fixture("future-peak", 0.10);
+        let first = s.project.tracks[0].cm(0);
+        first.audio.lead = 0.;
+        first.audio.tail = 0.;
+        first.audio.fade_in = 0.;
+        first.audio.fade_out = 0.;
+        first.audio.volume = crate::keyframe::Prop::new(0.18);
+        let second = s.project.tracks[1].cm(0);
+        second.start = 0.30;
+        second.in_point = 0.;
+        second.audio.lead = 0.;
+        second.audio.tail = 0.;
+        second.audio.fade_in = 0.;
+        second.audio.fade_out = 0.;
+        second.audio.volume = crate::keyframe::Prop::new(5.0);
+        let end = clock(0.30, false).unwrap() - 24;
+        let range = end - 400..end;
+        let oracle = mix(&s.project);
+        let got = mix_export_range(&s.project, range.clone()).unwrap();
+        same(&got, &oracle[range.start * 2..range.end * 2]);
+        // The louder clip hasn't started in the requested interval. Removing it
+        // must nevertheless change these samples, proving this exercises lookahead.
+        s.project.tracks[1].muted = true;
+        let without = mix(&s.project);
+        assert!(got
+            .iter()
+            .zip(&without[range.start * 2..range.end * 2])
+            .any(|(a, b)| (a - b).abs() > 1e-5));
+        std::fs::remove_file(path).unwrap();
+    }
+    #[test]
+    fn sparse_two_hour_audio_cost_is_independent_of_leading_silence() {
+        let (s, path) = fixture("long", 7199.625);
+        let start = (7199.625 * SR as f64) as usize;
+        let got = mix_export_range(&s.project, start..start + 4800).unwrap();
+        assert_eq!(got.len(), 9600);
+        assert!(got.iter().any(|v| v.abs() > 0.1));
+        assert_eq!(
+            mix_export_range(&s.project, 3200 * SR..3200 * SR + 7).unwrap(),
+            vec![0.; 14]
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+    #[test]
+    fn silent_camera_media_at_the_start_is_not_two_hours_of_limiter_history() {
+        let (mut s, wav) = fixture("camera", 7199.625);
+        let path = wav.with_extension("mp4");
+        assert!(Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=size=64x36:rate=24",
+                "-frames:v",
+                "6",
+                "-an",
+                "-c:v",
+                "libx264"
+            ])
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success());
+        let mut l = crate::resource_limits::current();
+        l.memory_bytes = 360 * 1024 * 1024;
+        let _guard = crate::resource_limits::install(l);
+        let a =
+            dispatch(&mut s, "import_media", &json!({"path":path})).unwrap()["asset_id"].clone();
+        let t = dispatch(&mut s, "add_track", &json!({})).unwrap()["track_id"].clone();
+        let id = dispatch(
+            &mut s,
+            "add_clip",
+            &json!({"track_id":t,"source_type":"media","asset_id":a,"start":0.0,"duration":0.25}),
+        )
+        .unwrap()["clip_id"]
+            .clone();
+        let start = (7199.625 * SR as f64) as usize;
+        let observed = mix_export_range(&s.project, start..start + 4800).unwrap();
+        s.project
+            .find_clip_mut(id.as_str().unwrap())
+            .unwrap()
+            .audio
+            .mute = true;
+        let control = mix_export_range(&s.project, start..start + 4800).unwrap();
+        same(&observed, &control);
+        assert!(observed.iter().any(|v| v.abs() > 0.1));
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(wav).unwrap();
+    }
+    #[test]
+    fn stateful_processing_uses_full_reference_or_an_explicit_budget_error() {
+        let (mut s, path) = fixture("stateful", 0.125);
+        s.project.tracks[0].cm(0).audio.compress = true;
+        let want = 17371..19253;
+        let full = mix(&s.project);
+        same(
+            &mix_export_range(&s.project, want.clone()).unwrap(),
+            &full[want.start * 2..want.end * 2],
+        );
+        s.project.master_speech_level = 1.5;
+        let mut l = crate::resource_limits::current();
+        l.memory_bytes = 1024 * 1024;
+        let _g = crate::resource_limits::install(l);
+        let err = mix_export_range(&s.project, want).unwrap_err();
+        assert!(
+            err.contains("reference mix") || err.contains("available memory"),
+            "{err}"
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+    #[test]
+    fn cancelled_before_work_and_reversed_range_return_no_pcm() {
+        let p = Session::new().project;
+        assert!(mix_export_range(&p, Range { start: 2, end: 1 }).is_err());
+        let tok = crate::guard::new_token();
+        tok.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::guard::with_token(&tok, || mix_export_range(&p, 0..1))
+        }))
+        .is_err());
+    }
+}
