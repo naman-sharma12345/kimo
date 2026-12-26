@@ -172,3 +172,38 @@ LUT and changed notice are rejected, and an actual SFNT fsType restriction
 cannot be overridden by caller approval. These are regression specifications
 for the supported profile, not a claim that arbitrary project/plugin archives
 or all studio interchange scenarios are supported.
+
+### Pin existing ordinary project inputs without a sequence import
+
+`pin_project_font_lut_inputs {dry_run?:true}` walks the current timeline,
+embedded and materialized groups, all reusable source definitions, all saved
+historical revision DAGs and detached multicam angles. It recognises explicit
+`.ttf` / `.otf` `Source::Text.font` and `.cube` paths on direct clip effects or
+clip grade-graph LUT nodes. Inline cube text is not a file input. Font family
+names, ambiguous LUT path+inline settings, unsupported suffixes and unresolved
+relative paths without a project base fail closed; no font fallback or basename
+search is attempted.
+
+The tool verifies each exact canonical native file with the same full-hash and
+engine parsers used by sequence import and compares every existing full pin
+and stored/resolved/canonical full dependency record. It never refreshes an
+old pin to accept a changed original. A dry run reports all exact hashes,
+paths, byte lengths, reference counts and whether a project change is needed,
+without touching project or undo history. A successful apply rebinds only
+these resource fields in each actual scope, adds full pin/dependency records,
+keeps unrelated and historical prior records/pins, and records one ordinary
+undoable transaction; a repeat with already-exact bindings is a no-op. Track
+locks still protect edits. No external file is copied or altered by pinning.
+
+Direct local resource pinning is not font redistribution authorization. It is
+permissible to pin an installed, licensed-to-use font for exact local rendering
+without permission to redistribute the file; verified package collection
+still independently requires the explicit license/embedding profile above.
+This tool does not certify that the complete project is packageable, pin
+media (use `pin_original_media`), rewrite unrelated project-wide/display LUTs,
+or understand opaque external graphs. The acceptance regression checks a fresh
+project with real footage, explicit relative font and authored LUT paths,
+including a title reachable only through saved canonical history; dry-run,
+one-step undo/redo, unchanged repeat, existing full identity conflict and
+same-size replacement refusal, exact current and restored historical rendered
+images, and unresolvable-family refusal are covered.

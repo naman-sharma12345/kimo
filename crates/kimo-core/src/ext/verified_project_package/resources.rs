@@ -461,3 +461,274 @@ mod tests {
             .contains("embedding flags"));
     }
 }
+
+// Direct resource pinning for normal projects. Collection requires explicit
+// pins; importing a sequence solely to create those pins is unnecessary.
+type Inputs = BTreeMap<String, (Kind, usize)>;
+fn add_input(out: &mut Inputs, path: &str, kind: Kind, field: &str) -> Result<(), String> {
+    if kind == Kind::Font && !deps::font_is_path(path) {
+        return Err(format!("resource '{field}' is a font family, not an explicit font file path; choose the exact local font file before pinning (no fallback or family guessing)"));
+    }
+    let ext = Path::new(path)
+        .extension()
+        .and_then(|x| x.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !matches!(
+        (kind, ext.as_str()),
+        (Kind::Font, "ttf" | "otf") | (Kind::Lut, "cube")
+    ) {
+        return Err(format!(
+            "resource '{field}' requires an explicit .ttf/.otf or .cube file path in this profile"
+        ));
+    }
+    let v = out.entry(path.to_owned()).or_insert((kind, 0));
+    if v.0 != kind {
+        return Err(format!("conflicting resource kinds at '{field}'"));
+    }
+    v.1 =
+        v.1.checked_add(1)
+            .ok_or("resource reference count overflow")?;
+    if out.len() > MAX_PINS {
+        return Err("at most 128 distinct explicit font/LUT input paths".into());
+    }
+    Ok(())
+}
+fn discover_effect(e: &crate::model::Effect, out: &mut Inputs, owner: &str) -> Result<(), String> {
+    if e.kind == "lut" {
+        if let Some(path) = e.strings.get("path") {
+            if e.strings.contains_key("cube_text") {
+                return Err(format!(
+                    "ambiguous path and inline LUT at '{owner}/{}'",
+                    e.id
+                ));
+            }
+            add_input(out, path, Kind::Lut, &format!("{owner}/{}", e.id))?;
+        }
+    }
+    Ok(())
+}
+fn discover_clip(
+    c: &Clip,
+    out: &mut Inputs,
+    b: &mut usize,
+    depth: usize,
+    scope: &str,
+) -> Result<(), String> {
+    crate::guard::check();
+    node_budget(b, 1)?;
+    if depth > 32 {
+        return Err("resource pin traversal exceeds bounded source nesting".into());
+    }
+    let scope = format!("{scope}/{}", c.id);
+    match &c.source {
+        Source::Text { font, .. } => add_input(out, font, Kind::Font, &scope)?,
+        Source::Precomp { tracks, .. } => discover_tracks(tracks, out, b, depth + 1, &scope)?,
+        _ => {}
+    }
+    for e in &c.effects {
+        discover_effect(e, out, &scope)?;
+    }
+    if let Some(g) = &c.grade_graph {
+        for (id, n) in &g.nodes {
+            if let Some(e) = &n.effect {
+                discover_effect(e, out, &format!("{scope}/grade/{id}"))?;
+            }
+        }
+    }
+    Ok(())
+}
+fn discover_tracks(
+    ts: &[Track],
+    out: &mut Inputs,
+    b: &mut usize,
+    depth: usize,
+    scope: &str,
+) -> Result<(), String> {
+    node_budget(b, ts.len())?;
+    for c in ts.iter().flat_map(|t| &t.clips) {
+        discover_clip(c, out, b, depth, scope)?;
+    }
+    Ok(())
+}
+fn discover(p: &Project) -> Result<Inputs, String> {
+    let mut out = Inputs::new();
+    let mut b = MAX_NODES;
+    discover_tracks(&p.tracks, &mut out, &mut b, 0, "timeline")?;
+    for (id, q) in &p.editorial.sequences {
+        discover_tracks(&q.tracks, &mut out, &mut b, 0, &format!("source/{id}"))?;
+    }
+    for (root, labels) in &p.editorial.sequence_versions {
+        for (label, v) in labels {
+            for (id, q) in &v.sources {
+                discover_tracks(
+                    &q.tracks,
+                    &mut out,
+                    &mut b,
+                    0,
+                    &format!("revision/{root}/{label}/{id}"),
+                )?;
+            }
+        }
+    }
+    for (id, m) in &p.editorial.multicams {
+        for c in &m.angles {
+            discover_clip(c, &mut out, &mut b, 0, &format!("multicam/{id}"))?;
+        }
+    }
+    Ok(out)
+}
+pub(super) fn pin_project(s: &mut Session, a: &Value) -> Result<Value, String> {
+    let dry = match a.get("dry_run") {
+        None => false,
+        Some(v) => v.as_bool().ok_or("dry_run must be a boolean")?,
+    };
+    let p = &s.project;
+    pins::validate(p)?;
+    crate::sequence::revisions::validate_persisted(p)?;
+    crate::sequence::validate_snapshot(p)?;
+    let inputs = discover(p)?;
+    let mut map: BTreeMap<String, String> = p
+        .editorial
+        .pinned_sequence_inputs
+        .keys()
+        .map(|k| (k.clone(), k.clone()))
+        .collect();
+    let mut registry = p.editorial.pinned_sequence_inputs.clone();
+    let mut observed = BTreeMap::<String, InputPin>::new();
+    let mut report = Vec::new();
+    let mut changed = false;
+    for (stored, (kind, uses)) in inputs {
+        crate::guard::check();
+        if !Path::new(&stored).is_absolute() && p.base_dir.is_none() {
+            return Err(format!("relative resource '{stored}' requires its saved project base; save in its source directory or use an explicit absolute file path"));
+        }
+        let resolved = p.resolve(&stored);
+        let native = source_path(p, &stored)?;
+        let canonical = native
+            .to_str()
+            .ok_or("non-UTF8 resource file path")?
+            .to_owned();
+        // Check every current stored/resolved/canonical record. A pin is an
+        // identity commitment, never an implicit 'accept latest file' action.
+        let keys = BTreeSet::from([stored.clone(), resolved.clone(), canonical.clone()]);
+        let mut expected = None;
+        for key in &keys {
+            if let Some(pin) = p.editorial.pinned_sequence_inputs.get(key) {
+                if pin.kind != kind || expected.is_some_and(|x: &InputPin| x != pin) {
+                    return Err(format!("conflicting existing resource pins for '{stored}'"));
+                }
+                expected = Some(pin);
+            }
+        }
+        let pin = if let Some(old) = observed.get(&canonical) {
+            old.clone()
+        } else {
+            pins::observe(&canonical, kind, expected)?
+        };
+        if pin.kind != kind || expected.is_some_and(|old| old != &pin) {
+            return Err(format!(
+                "existing resource '{stored}' content identity mismatch"
+            ));
+        }
+        let mut recorded = expected.is_some();
+        for key in &keys {
+            if let Some(row) = p.deps.as_ref().and_then(|d| d.get(key)) {
+                if row.hash_mode == "full"
+                    && (!hash_ok(&row.sha256) || row.sha256 != pin.sha256 || row.size != pin.bytes)
+                {
+                    return Err(format!("resource '{stored}' no longer matches its recorded full dependency identity"));
+                }
+                recorded |= row.hash_mode == "full";
+            }
+        }
+        let matching_record = p
+            .deps
+            .as_ref()
+            .and_then(|d| d.get(&canonical))
+            .is_some_and(|d| {
+                d.hash_mode == "full"
+                    && d.sha256 == pin.sha256
+                    && d.size == pin.bytes
+                    && d.rel_path == canonical
+            });
+        if p.editorial.pinned_sequence_inputs.get(&canonical) != Some(&pin)
+            || stored != canonical
+            || !matching_record
+        {
+            changed = true;
+        }
+        for key in keys {
+            if registry.contains_key(&key) && key != canonical {
+                map.insert(key, canonical.clone());
+                changed = true;
+            }
+        }
+        map.insert(stored.clone(), canonical.clone());
+        map.insert(canonical.clone(), canonical.clone());
+        if registry
+            .insert(canonical.clone(), pin.clone())
+            .is_some_and(|old| old != pin)
+        {
+            return Err("conflicting exact resource pin identity".into());
+        }
+        observed.insert(canonical.clone(), pin.clone());
+        report.push(json!({"stored_path":stored,"path":canonical,"references":uses,"kind":pin.kind,"sha256":pin.sha256,"bytes":pin.bytes,"matches_prior_recorded_identity":recorded}));
+    }
+    // Check exact resulting bounded registry even in dry-run; unused pins
+    // retain their old identity/path, no file observation or new dep claim.
+    let mut final_registry = BTreeMap::new();
+    for (path, pin) in &registry {
+        let dest = map
+            .get(path)
+            .ok_or("resource pin plan has unmapped registry key")?;
+        if final_registry
+            .insert(dest.clone(), pin.clone())
+            .is_some_and(|old| old != *pin)
+        {
+            return Err("conflicting resulting resource pin registry".into());
+        }
+    }
+    let mut validation = p.clone();
+    validation.editorial.pinned_sequence_inputs = final_registry;
+    pins::validate(&validation)?;
+    let mut result = json!({"dry_run":dry,"resource_bindings":report,"distinct_verified_files":observed.len(),"would_change":changed,"project_changed":false,"note":"Explicit clip/font and .cube references only, including canonical and historical scopes. Full byte validation and binding do not confer font/LUT redistribution permission or package unsupported dependencies."});
+    if dry || !changed {
+        result["no_history"] = json!(true);
+        return Ok(result);
+    }
+    let mut candidate = p.clone();
+    candidate.editorial.pinned_sequence_inputs = registry;
+    let mut new_records = BTreeMap::new();
+    rebase(&mut candidate, &map, &mut new_records)?;
+    let records = candidate.deps.get_or_insert_with(BTreeMap::new);
+    for (path, record) in new_records {
+        if !observed.contains_key(&path) {
+            continue;
+        }
+
+        // Preserve existing full records for unrelated and prior resources;
+        // never replace a full digest with another identity or weaker stamp.
+        if let Some(prior) = records.get(&path).filter(|d| d.hash_mode == "full") {
+            if prior.sha256 != record.sha256 || prior.size != record.size {
+                return Err(format!(
+                    "existing full dependency record conflicts with pinned resource '{path}'"
+                ));
+            }
+            if prior.rel_path == path {
+                continue;
+            }
+        }
+        records.insert(path, record);
+    }
+    crate::buildinfo::validate_project_schema(
+        &candidate,
+        crate::buildinfo::project_schema_version(&candidate),
+    )?;
+    crate::guard::check_project(&candidate, crate::guard::limits())?;
+    s.project = candidate;
+    s.cache = crate::render::Cache::new();
+    s.fcache.clear();
+    result["project_changed"] = json!(true);
+    Ok(result)
+}

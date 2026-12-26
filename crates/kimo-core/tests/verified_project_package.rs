@@ -937,3 +937,158 @@ fn exact_pinned_font_lut_package_rebases_live_and_historical_scopes_with_explici
         report["manifest_sha256"]
     );
 }
+
+#[test]
+fn direct_project_resource_pinning_is_atomic_idempotent_and_historical_aware() {
+    let f = Fixture::new();
+    let font = f.p("real-title.ttf");
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fonts/Montserrat-Var.ttf"),
+        &font,
+    )
+    .unwrap();
+    let cube = f.p("local-look.cube");
+    let cube_bytes=b"LUT_3D_SIZE 2\n0.1 0.0 0.2\n0.8 0.0 0.2\n0.1 0.7 0.2\n0.8 0.7 0.2\n0.1 0.0 0.9\n0.8 0.0 0.9\n0.1 0.7 0.9\n0.8 0.7 0.9\n";
+    std::fs::write(&cube, cube_bytes).unwrap();
+    let cube_sha = kimo_core::deps::sha256_hex(cube_bytes);
+    let film = f.p("original.mov");
+    video(&film, "red");
+    let mut s = Session::new();
+    op(
+        &mut s,
+        "new_project",
+        json!({"width":128,"height":80,"fps":25}),
+    );
+    op(&mut s, "save_project", json!({"path":f.p("fresh.kimo")}));
+    let bottom = track(&mut s);
+    let top = track(&mut s);
+    let a = asset(&mut s, &film);
+    let plate = media(&mut s, &bottom, &a);
+    op(
+        &mut s,
+        "add_effect",
+        json!({"clip_id":plate,"kind":"lut","params":{"intensity":0.4},"strings":{"path":"local-look.cube"}}),
+    );
+    let title=op(&mut s,"add_text",json!({"track_id":top,"text":"PIN THIS","font":"real-title.ttf","size":28,"start":0.,"duration":0.8,"color":[1,1,1]}))["clip_id"].as_str().unwrap().to_owned();
+    let g = op(&mut s, "group_clips", json!({"clip_ids":[plate,title]}))["clip_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let seq = op(
+        &mut s,
+        "publish_sequence_source",
+        json!({"clip_id":g,"name":"Fresh authored source"}),
+    )["sequence_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let expected_historical = pix(&s.project, 0.4);
+    op(
+        &mut s,
+        "save_sequence_revision",
+        json!({"sequence_id":seq,"label":"Approved title"}),
+    );
+    let local_title = s.project.editorial.sequences[&seq]
+        .tracks
+        .iter()
+        .flat_map(|t| &t.clips)
+        .find(|c| matches!(c.source, kimo_core::model::Source::Text { .. }))
+        .unwrap()
+        .id
+        .clone();
+    op(
+        &mut s,
+        "edit_sequence_source",
+        json!({"sequence_id":seq,"edits":[{"tool":"delete_clip","args":{"clip_id":local_title}}]}),
+    );
+    let expected_current = pix(&s.project, 0.4);
+    assert_ne!(expected_historical, expected_current);
+    // A preexisting recorded LUT digest is an immutable expectation, not a
+    // reason to re-record whatever same-name file currently happens to exist.
+    s.project.deps.get_or_insert_with(Default::default).insert(
+        "local-look.cube".into(),
+        kimo_core::deps::DepRecord {
+            kind: "lut".into(),
+            rel_path: "local-look.cube".into(),
+            size: cube_bytes.len() as u64,
+            sha256: cube_sha.clone(),
+            hash_mode: "full".into(),
+            ..Default::default()
+        },
+    );
+    let old = saved(&s.project);
+    let h = s.undo.len();
+    let mut decoy = cube_bytes.to_vec();
+    let at = decoy.windows(3).position(|x| x == b"0.1").unwrap();
+    decoy[at + 2] = b'5';
+    std::fs::write(&cube, &decoy).unwrap();
+    assert!(error(&mut s, "pin_project_font_lut_inputs", json!({}))
+        .contains("recorded full dependency identity"));
+    assert_eq!(saved(&s.project), old);
+    assert_eq!(s.undo.len(), h);
+    std::fs::write(&cube, cube_bytes).unwrap();
+    let dry = op(
+        &mut s,
+        "pin_project_font_lut_inputs",
+        json!({"dry_run":true}),
+    );
+    assert_eq!(dry["distinct_verified_files"], 2);
+    assert_eq!(dry["would_change"], true);
+    assert_eq!(dry["project_changed"], false);
+    assert_eq!(saved(&s.project), old);
+    assert_eq!(s.undo.len(), h);
+    let pinned = op(&mut s, "pin_project_font_lut_inputs", json!({}));
+    assert_eq!(pinned["distinct_verified_files"], 2);
+    assert_eq!(pinned["project_changed"], true);
+    assert_eq!(s.undo.len(), h + 1);
+    assert_eq!(s.project.editorial.pinned_sequence_inputs.len(), 2);
+    assert!(s
+        .project
+        .editorial
+        .pinned_sequence_inputs
+        .keys()
+        .all(|v| Path::new(v).is_absolute()));
+    assert_eq!(
+        s.project.deps.as_ref().unwrap()["local-look.cube"].sha256,
+        cube_sha
+    );
+    assert_eq!(pix(&s.project, 0.4), expected_current);
+    let exact = saved(&s.project);
+    let retry = op(&mut s, "pin_project_font_lut_inputs", json!({}));
+    assert_eq!(retry["would_change"], false);
+    assert_eq!(saved(&s.project), exact);
+    assert_eq!(s.undo.len(), h + 1);
+    std::fs::write(&cube, &decoy).unwrap();
+    assert!(error(&mut s, "pin_project_font_lut_inputs", json!({}))
+        .contains("content identity mismatch"));
+    assert_eq!(saved(&s.project), exact);
+    assert_eq!(s.undo.len(), h + 1);
+    std::fs::write(&cube, cube_bytes).unwrap();
+    op(&mut s, "undo", json!({}));
+    assert_eq!(saved(&s.project), old);
+    op(&mut s, "redo", json!({}));
+    assert_eq!(saved(&s.project), exact);
+    op(
+        &mut s,
+        "restore_sequence_revision",
+        json!({"sequence_id":seq,"label":"Approved title"}),
+    );
+    assert_eq!(
+        pix(&s.project, 0.4),
+        expected_historical,
+        "historical-only explicit font retained exactly"
+    );
+    let mut family = Session::new();
+    let t = track(&mut family);
+    op(
+        &mut family,
+        "add_text",
+        json!({"track_id":t,"text":"Unresolved","font":"Not a known family","start":0.,"duration":1.,"size":20}),
+    );
+    let snapshot = saved(&family.project);
+    let hist = family.undo.len();
+    assert!(error(&mut family, "pin_project_font_lut_inputs", json!({}))
+        .contains("explicit font file path"));
+    assert_eq!(saved(&family.project), snapshot);
+    assert_eq!(family.undo.len(), hist);
+}
