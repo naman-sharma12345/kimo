@@ -511,7 +511,34 @@ fn count(f: &kimo_core::effects::Frame, pred: &dyn Fn(f32, f32, f32) -> bool) ->
     let mut ss = Session::new(); dispatch(&mut ss, "project_set", &json!({"width": 480, "height": 270, "fps": 30, "render_quality": "current"})).unwrap();
     let r = dispatch(&mut ss, "add_text3d", &json!({"text": "Hi", "start": 0.0, "duration": 2.0, "per_char": "flip"})).unwrap();
     assert_eq!(r["letters"], 2, "{r}"); assert!(r["triangles"].as_u64().unwrap() > 20);
-    let f = frame(&ss, 1.5); let lit = count(&f, &|r, g, b| r + g + b > 0.6); assert!(lit > 400, "the letters are visible: {lit} px");
+    // A fixed absolute pixel count assumes a particular bundled/fallback
+    // font. Compare the actual authored contours against independent raster
+    // coverage, and prove both letters are lit after their flip settles.
+    let size=270.0*0.16; let depth=size*0.22;
+    let mut fx=kimo_core::model::TextFx::default(); fx.weight=800.;
+    let glyphs=kimo_core::text::glyph_contours("Hi","Inter",size,0.,800.,"center",480.,270.,Some(&fx)).unwrap();
+    assert_eq!(glyphs.len(),2);
+    let focal=135./25f64.to_radians().tan();
+    let scale=focal/(focal-depth/2.);
+    let f=render::render_frame_opts(&ss.project,1.5,&render::Cache::new(),true).unwrap();
+    for (letter, contours) in glyphs {
+        let signed_area=|p:&Vec<[f64;2]>| p.iter().zip(p.iter().cycle().skip(1)).take(p.len()).map(|(a,b)|a[0]*b[1]-a[1]*b[0]).sum::<f64>()/2.;
+        let expected=contours.iter().map(signed_area).sum::<f64>().abs()*scale*scale;
+        assert!(expected>30.,"{letter}: fixture has a real outline");
+        let lo=contours.iter().flatten().map(|p|p[0]).fold(f64::MAX,f64::min);
+        let hi=contours.iter().flatten().map(|p|p[0]).fold(f64::MIN,f64::max);
+        // Front plane is nearest. The narrow extrusion walls can add small
+        // coverage as projected depth varies; allow a bounded envelope.
+        let x0=(240.+lo*scale).floor().max(0.) as usize;
+        let x1=(240.+hi*scale).ceil().min(f.w as f64) as usize;
+        let mut coverage=0f64;let mut lit=0usize;
+        for y in 0..f.h {for x in x0..x1 {let i=(y*f.w+x)*4;
+            coverage+=f64::from(f.d[i+3]);
+            if f.d[i+3]>0.5 && f.d[i..i+3].iter().sum::<f32>()>0.6 {lit+=1;}
+        }}
+        assert!((0.85*expected..=1.25*expected).contains(&coverage),"{letter}: projected outline {expected:.1} px², raster coverage {coverage:.1}");
+        assert!(lit as f64>0.6*expected,"{letter}: {lit} lit pixels versus expected outline {expected:.1}");
+    }
     let (mut s2, id) = text_scene("Bye"); let d = dispatch(&mut s2, "text_dissolve", &json!({"clip_id": id, "at": 0.5})).unwrap();
     assert!(d["track_id"].is_string(), "{d}"); assert!(s2.project.find_clip(&id).unwrap().props["opacity"].at(1.9) < 0.1, "the text fades out");
 }
@@ -859,6 +886,61 @@ fn centroid(f: &kimo_core::effects::Frame, pred: &dyn Fn(f32, f32, f32) -> bool)
 }
 
 // ---- batch 7: EffectCraft's effects through the bridge (crates/kimo-ec, src/ec_bridge.rs)
+// Native geometry channels must fail closed on a bitmap. A valid scene
+// independently provides two full-coverage plates at view Z=70 and Z=120.
+const AUX_EC: &[&str] = &["3d_channel_extract","cryptomatte","depth_matte","depth_of_field","extractor","fog_3d","id_matte","identifier"];
+fn prove_aux_effect(k:&str) {
+    let mut s=fresh(&[]);
+    call(&mut s,"project_set",json!({"render_quality":"current"}));
+    call(&mut s,"set_color_pipeline",json!({"settings":{"enabled":true,"working_gamut":0}}));
+    s.project.camera.insert("cam_fov".into(),kimo_core::keyframe::Prop::new(90.));
+    let track=call(&mut s,"add_track",json!({}))["track_id"].as_str().unwrap().to_owned();
+    let face=|id:u16,z:f64,x0:f64,x1:f64,color:[f64;3]| {
+        let scale=(90.+z)/90.;
+        let (l,r,t,b)=((x0-160.)*scale,(x1-160.)*scale,-90.*scale,90.*scale);
+        json!({"kind":"mesh","object_id":id,"color":color,"tris":[[l,t,z,r,t,z,r,b,z],[l,t,z,r,b,z,l,b,z]]})
+    };
+    let c=call(&mut s,"add_scene3d",json!({"track_id":track,"start":0,"duration":2,"config":{
+        "look":"studio","ssaa":1,"env":0,"ao":0,"shadows":false,"tonemap":"none","ambient":[0.8,0.8,0.8],"lights":[],
+        "objects":[face(11,-20.,0.,160.,[0.8,0.2,0.1]),face(22,30.,160.,320.,[0.1,0.8,0.2])]
+    }}))["clip_id"].as_str().unwrap().to_owned();
+    let render=|s:&Session| render::render_frame_opts(&s.project,1.0,&render::Cache::new(),true);
+    let before=render(&s).unwrap();
+    let px=|f:&kimo_core::effects::Frame,x:usize|->[f32;4]{f.d[(90*f.w+x)*4..(90*f.w+x+1)*4].try_into().unwrap()};
+    assert!(px(&before,100)[0]>px(&before,100)[1] && px(&before,220)[1]>px(&before,220)[0]);
+    assert_eq!((px(&before,100)[3],px(&before,220)[3]),(1.,1.));
+    let p=match k {
+        "3d_channel_extract"=>json!({"channel":0,"black_point":0,"white_point":140}),
+        "depth_matte"=>json!({"depth":100}),
+        "depth_of_field"=>json!({"focal_plane":70,"maximum_radius":60,"focal_plane_thickness":0}),
+        "fog_3d"=>json!({"fog_start_depth":70,"fog_end_depth":120,"fog_opacity":100}),
+        "id_matte"=>json!({"id_selection":22,"use_coverage":1}),
+        "identifier"=>json!({"display":1,"id":22}),
+        "cryptomatte"|"extractor"=>json!({}),
+        _=>unreachable!(),
+    };
+    call(&mut s,"add_effect",json!({"clip_id":c,"kind":k,"params":p}));
+    // No fake Cryptomatte or arbitrary EXR planes: their current native scene
+    // checkout is explicitly unsupported even on a Z/ID-enabled source.
+    if matches!(k,"cryptomatte"|"extractor") {
+        let err=render(&s).err().expect("unsupported channel type must error");
+        assert!(err.contains("not available"),"{k}: {err}");return;
+    }
+    let f=render(&s).unwrap_or_else(|err|panic!("{k}: native checkout failed: {err}"));
+    assert!(f.d.iter().all(|v|v.is_finite()),"{k}: non-finite");
+    assert_ne!(f.d,before.d,"{k}: native checkout did not affect the plate");
+    let near=|v:f32,e:f32|assert!((v-e).abs()<2e-4,"{k}: {v} != {e}");
+    let a=px(&f,100);let b=px(&f,220);
+    match k {
+        "3d_channel_extract"=>{for j in 0..3{near(a[j],70./140.);near(b[j],120./140.);}},
+        "depth_matte"|"id_matte"=>{near(a[3],0.);near(b[3],1.);assert_eq!(b,px(&before,220));},
+        "identifier"=>{near(a[0],0.);near(b[0],1.);},
+        "fog_3d"=>{for j in 0..3{near(a[j],px(&before,100)[j]);near(b[j],1.);}},
+        "depth_of_field"=>{assert_eq!(a,px(&before,100),"focused plane must stay exact");assert!(px(&f,160)[0]>px(&before,160)[0]+0.005,"far edge must acquire actual spatial blur");},
+        _=>unreachable!(),
+    }
+}
+
 #[test] fn every_effectcraft_effect_runs_through_add_effect() {
     let listed = dispatch(&mut Session::new(), "list_effects", &json!({})).unwrap();
     let kinds: Vec<(String, Vec<String>)> = listed.as_array().unwrap().iter().filter(|e| e["description"].as_str().unwrap_or("").contains("from EffectCraft"))
@@ -870,6 +952,12 @@ fn centroid(f: &kimo_core::effects::Frame, pred: &dyn Fn(f32, f32, f32) -> bool)
         let a = call(&mut ss, "add_shape", json!({"track_id": t, "shape": "ellipse", "width": 200, "height": 120, "fill": [0.9, 0.3, 0.1, 1], "stroke_width": 6, "stroke_color": [0.1, 0.8, 0.3, 1], "start": 0.0, "duration": 2.0}))["clip_id"].as_str().unwrap().to_string();
         let before = frame_bytes(&ss, 1.0);
         if let Err(e) = dispatch(&mut ss, "add_effect", &json!({"clip_id": a, "kind": k})) { failed.push(format!("{k}: add_effect: {e}")); continue; }
+        if AUX_EC.contains(&k.as_str()) {
+            let err=render::render_frame(&ss.project,1.0,&render::Cache::new()).err().expect("flat bitmap cannot supply registered auxiliary samples");
+            assert!(err.contains("requires a native Scene3D source"),"{k}: {err}");
+            prove_aux_effect(k);
+            continue;
+        }
         let t0 = std::time::Instant::now();
         match render::render_frame(&ss.project, 1.0, &render::Cache::new()) {
             Ok(f) => { if !f.d.iter().all(|v| v.is_finite()) { failed.push(format!("{k}: non-finite pixels")); } if f.d == before { unchanged.push(k.clone()); } }
