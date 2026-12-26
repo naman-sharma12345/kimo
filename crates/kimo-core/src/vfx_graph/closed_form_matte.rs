@@ -341,21 +341,46 @@ fn actual_graphs(c: &crate::model::Clip) -> impl Iterator<Item = (Value, Option<
                 .map(|v| (v, None)),
         )
 }
-pub(crate) fn project_has(p: &Project) -> bool {
-    fn tracks(t: &[Track]) -> bool {
-        t.iter().flat_map(|t| &t.clips).any(|c| {
-            actual_graphs(c).next().is_some()
-                || matches!(&c.source,Source::Precomp{tracks:n,..} if tracks(n))
-        })
+fn tracks_have_matte(t: &[Track]) -> bool {
+    t.iter().flat_map(|t| &t.clips).any(|c| {
+        actual_graphs(c).next().is_some()
+            || matches!(&c.source,Source::Precomp{tracks:n,..} if tracks_have_matte(n))
+    })
+}
+fn managed_project(p: &Project) -> bool {
+    p.v10() && p.color_pipeline.enabled && !p.color_pipeline.is_reference_display_master()
+}
+// Render and preview can be called with a directly constructed Project, not
+// only one that passed dispatch's mutation guard. An enabled pipeline may be
+// display-linear reference mastering, not the scene-linear domain. Avoid
+// repeatedly parsing every graph in valid contexts; runtime nodes also
+// check their quality scope and wrappers.
+pub(crate) fn validate_render_project(p: &Project) -> Result<(), String> {
+    if !managed_project(p)
+        && (tracks_have_matte(&p.tracks)
+            || p.editorial
+                .sequences
+                .values()
+                .any(|s| tracks_have_matte(&s.tracks)))
+    {
+        return Err(
+            "closed_form_matte requires current managed scene-linear working project".into(),
+        );
     }
-    tracks(&p.tracks)
-        || p.editorial.sequences.values().any(|s| tracks(&s.tracks))
+    Ok(())
+}
+pub(crate) fn project_has(p: &Project) -> bool {
+    tracks_have_matte(&p.tracks)
+        || p.editorial
+            .sequences
+            .values()
+            .any(|s| tracks_have_matte(&s.tracks))
         || p.editorial
             .sequence_versions
             .values()
             .flat_map(|v| v.values())
             .flat_map(|v| v.sources.values())
-            .any(|s| tracks(&s.tracks))
+            .any(|s| tracks_have_matte(&s.tracks))
         || p.templates.iter().any(|t| {
             t.ops.iter().any(declares)
                 || t.params
@@ -372,11 +397,7 @@ pub(crate) fn validate_project(p: &Project) -> Result<(), String> {
                 if let Some(e) = effect {
                     validate_wrapper(&e.strings)?;
                 }
-                if !historical
-                    && (!p.v10()
-                        || !p.color_pipeline.enabled
-                        || p.color_pipeline.is_reference_display_master())
-                {
+                if !historical && !managed_project(p) {
                     return Err(
                         "closed_form_matte requires current managed scene-linear working project"
                             .into(),

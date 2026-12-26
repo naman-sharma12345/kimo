@@ -14,7 +14,7 @@ mod depth_merge;
 mod alpha_composite;
 mod edge_extend;
 mod closed_form_matte;
-pub(crate) use closed_form_matte::{project_has as project_has_closed_form_matte, validate_project as validate_closed_form_matte_project};
+pub(crate) use closed_form_matte::{project_has as project_has_closed_form_matte, validate_project as validate_closed_form_matte_project, validate_render_project as validate_closed_form_matte_render_project};
 mod volume_scatter;
 mod inputs;
 mod finishing;
