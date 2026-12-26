@@ -105,6 +105,28 @@ impl Rig {
                     keyed.push((k.time, o.code(k.time)));
                 }
             }
+            // Near a half-turn, the native f64 shortest-arc choice is not
+            // reliably recoverable from two independently rounded USD quatf
+            // values. Insert one *native evaluated* midpoint on the intended
+            // arc, keeping both resulting quaternion arcs far from orthogonal.
+            // This also preserves negative-dot arcs and cropped key intervals.
+            for keys in j.keys.windows(2) {
+                let lo = keys[0].time.max(o.start_time);
+                let hi = keys[1].time.min(o.end_time);
+                if hi <= lo {
+                    continue;
+                }
+                let a = j.local_at(lo).rotation;
+                let b = j.local_at(hi).rotation;
+                let dot = a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+                if dot.abs() <= 1e-4 {
+                    let mid = lo + (hi - lo) * 0.5;
+                    if mid <= lo || mid >= hi {
+                        return Err("USD half-turn guard sample has unrepresentable time".into());
+                    }
+                    keyed.push((mid, o.code(mid)));
+                }
+            }
             sorted.push((path(i)?, i));
         }
         sorted.sort();

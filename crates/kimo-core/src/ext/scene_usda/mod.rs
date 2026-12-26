@@ -449,7 +449,12 @@ fn preflight(v: &Value, allow_skin: bool) -> Result<(), String> {
                     skin["joints"].as_array().is_some_and(|js|js.len()>256||js.iter().any(|j|j["keys"].as_array().is_some_and(|k|k.len()>4096))){
                     return Err("limit_exceeded: USD skin influence/key limits".into());
                 }
-                // Bound typed asset allocation before parsing arbitrary weight IDs.
+                // Bound typed asset allocation before cloning identifier strings.
+                let long_id = |v: &Value| v.as_str().is_some_and(|s| s.len() > 64);
+                if skin["joints"].as_array().is_some_and(|js| js.iter().any(|j| long_id(&j["id"]) || long_id(&j["parent"]))) ||
+                    skin["weights"].as_array().is_some_and(|rows| rows.iter().filter_map(Value::as_array).flatten().any(|w| long_id(&w["joint"]))) {
+                    return Err("invalid_argument: skin joint identifiers max 64 bytes".into());
+                }
                 let mut keys=0usize;
                 if let Some(js)=skin["joints"].as_array(){for j in js{keys=keys.saturating_add(j["keys"].as_array().map_or(0,Vec::len));}}
                 if keys>65536{return Err("limit_exceeded: max65536 skin keys per source".into());}

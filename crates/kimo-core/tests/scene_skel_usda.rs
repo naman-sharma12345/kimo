@@ -161,6 +161,21 @@ fn skeletal_export_refuses_unsupported_or_invalid_before_publication() {
             "texture",
         ),
         ("/ids/parents/A", json!("B"), "cycle"),
+        (
+            "/scene/sources/0/skin/joints/0/id",
+            json!("x".repeat(65)),
+            "identifiers max 64",
+        ),
+        (
+            "/scene/sources/0/skin/joints/0/parent",
+            json!("x".repeat(65)),
+            "identifiers max 64",
+        ),
+        (
+            "/scene/sources/0/skin/weights/0/0/joint",
+            json!("x".repeat(65)),
+            "identifiers max 64",
+        ),
     ] {
         let mut a = fixture(&path);
         if let Some(x) = a.pointer_mut(pointer) {
@@ -179,4 +194,78 @@ fn skeletal_export_refuses_unsupported_or_invalid_before_publication() {
         .unwrap_err()
         .contains("unsupported geometry"));
     assert_eq!(std::fs::read_dir(&d.0).unwrap().count(), 0);
+}
+
+// This pair has positive native f64 dot ~1.1e-10, but the authored quatf dot
+// is negative (~-1.55e-8). A two-key USD curve follows the opposite half-turn.
+const NEAR_PI_A: [f64; 4] = [
+    -0.14105854125978654,
+    -0.8494834031095981,
+    -0.508317646237661,
+    0.00967503500774695,
+];
+const NEAR_PI_B: [f64; 4] = [
+    -0.8313186380637572,
+    -0.17332669220153998,
+    0.5218843128152744,
+    0.08064703228031099,
+];
+fn half_turn(path: &Path, start: f64, end: f64) -> Value {
+    let mut a = fixture(path);
+    let sc = &mut a["scene"];
+    sc["sources"].as_array_mut().unwrap().truncate(1);
+    sc["nodes"].as_array_mut().unwrap().truncate(1);
+    sc["materials"].as_array_mut().unwrap().truncate(1);
+    let skin = &mut sc["sources"][0]["skin"];
+    skin["method"] = json!("linear_blend");
+    let j = skin["joints"].as_array_mut().unwrap();
+    j.remove(0);
+    j[0]["keys"] = json!([{"time":start,"local":pose([0.;3],NEAR_PI_A)},
+                           {"time":end,"local":pose([0.;3],NEAR_PI_B)}]);
+    for row in skin["weights"].as_array_mut().unwrap() {
+        *row = json!([{"joint":"shoulder","weight":1.}]);
+    }
+    a["ids"] = json!({"sources":["Arm"],"nodes":["A"],"materials":["Warm"],"lights":["Key"]});
+    a["animation"] =
+        json!({"start_time":start,"end_time":end,"time_codes_per_second":1.,"start_time_code":0.});
+    a
+}
+#[test]
+fn near_half_turn_preserves_native_interpolation_hemisphere() {
+    let d = Scratch::new();
+    let path = d.0.join("arc.usda");
+    let a = half_turn(&path, 0., 2.);
+    let mut ss = Session::new();
+    run(&mut ss, &a).unwrap();
+    let body = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        body.matches("1e0:").count(),
+        2,
+        "guard midpoint in both sampled tracks"
+    );
+    let no = d.0.join("collapsed.usda");
+    let e = run(&mut ss, &half_turn(&no, 1., 1. + f64::EPSILON)).unwrap_err();
+    assert!(e.contains("unrepresentable time"), "{e}");
+    assert!(!no.exists());
+    let Some(python) = std::env::var_os("KIMO_OPENUSD_PYTHON") else {
+        return;
+    };
+    let scene: Scene = serde_json::from_value(a["scene"].clone()).unwrap();
+    let mut refs = vec![];
+    for time in [0., 0.25, 0.5, 0.75, 1., 1.25, 1.5, 1.75, 2.] {
+        let sampled = animate::sample(&scene, &Animation::default(), time).unwrap();
+        let compiled = scene::compile(&sampled, &mut scene::Cache::new()).unwrap();
+        refs.push(json!({"code":time,"points":compiled.draws[0].stream.vertices.iter().map(|v|v.position).collect::<Vec<_>>()}));
+    }
+    let oracle = d.0.join("arc-oracle.json");
+    std::fs::write(&oracle, serde_json::to_vec(&refs).unwrap()).unwrap();
+    let script =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/scene_skel_arc_verify.py");
+    assert!(std::process::Command::new(python)
+        .arg(script)
+        .arg(path)
+        .arg(oracle)
+        .status()
+        .unwrap()
+        .success());
 }
