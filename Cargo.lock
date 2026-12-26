@@ -1142,6 +1142,7 @@ dependencies = [
  "isosurface",
  "kimo-ec",
  "kimo-fc-audio",
+ "libc",
  "mikktspace",
  "nalgebra",
  "opensubdiv-rs",
