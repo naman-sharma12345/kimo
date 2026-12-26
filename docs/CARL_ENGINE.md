@@ -49,3 +49,49 @@ Validation on Linux x86-64, Rust 1.99.1/CMake/FFmpeg above: default-feature engi
 Performance observations are component-level microbenchmarks on the available Linux host, not full application/competitor benchmarks: draft RGBA packing at 4K→1080p 56.6 ms→9.1 ms on identical output, dense insertion of 16,000 chronological animation keys ~280 ms→1.24 ms in an isolated equivalent-output benchmark. VFR fixture preserved all 25 original presentation timestamps (old route shifted eight). Reproduce on named hardware before claiming release throughput.
 
 See [editorial acceptance](EDITORIAL_ACCEPTANCE.md) and [feature-film VFX acceptance](VFX_ACCEPTANCE.md) for prioritized complete workflow tests and remaining tool coverage.
+
+## Phase 3–4: studio engine and delivery integrity
+
+The subsequent development waves deepen complete workflows rather than adding
+unconnected tool names:
+
+| Workflow | Implemented and tested scope | Remaining boundaries |
+|---|---|---|
+| Editorial | Nested picture and audio sequences retain source trims, rates, local clocks, paint order and alpha; canonical reusable sequence assets have independent trimmed instances, stable materialized IDs, cycle rejection and atomic updates. Dailies alignment uses bounded normalized FFT correlation and multiple regions; nondestructive timecode/audio sync and multicam segment recipes. | Broader linked edits, nonlinear retimes, media interchange and full VFR/proxy conform remain to qualify. |
+| Sound | True recursive nested stereo mix; exact PCM sample clock including final partial mux packet; typed discrete 5.1 submix DAG, per-speaker trim/automation, FIR latency compensation and one linked master limiter. | Higher-channel/immersive layouts, standards-qualified loudness/true peak, commercial plug-in hosting and full audio-post interchange. |
+| Effect host | Verified source, pre-effect and post-effect staging with real temporal media inputs, including bounded VFR/long-GOP/proxy alignment; managed low-alpha HDR. | More host-supplied parameters, audio-reactive and specialized temporal effects require independent qualification. |
+| Compositing | Native deep scanline OpenEXR read/write, multipart selected deep parts with flat siblings, registered union windows, NONE/RLE/ZIPS, sample merge/flatten and holdouts; real opaque Scene3D depth, label IDs and coverage drive mattes. | Deep tile/mipmap variants, additional channels, transparent/deep scene buffers and broader production interchange. |
+| CGI | Static OpenUSD export and strict optional SDK import with pixel-identical reference roundtrip; native weighted hierarchical linear and dual-quaternion skin geometry, joint poses and normals; static USD geometry bake. | Live animated skin interchange, constraints, simulation, 3D rendering scalability and full USD material/scene semantics. |
+
+The detailed support contracts are in the corresponding feature documentation.
+Reader schema 4 protects canonical shared sequences, authored surround graphs,
+and native Scene3D object-label/auxiliary-channel semantics; unsupported
+foreign live-rig descriptors are rejected at the older timeline geometry
+boundary rather than silently converted to empty geometry.
+
+Linux phase-3 integrated baseline: 27 targeted engine suites yielded 141
+passing tests, two declared ignores and one golden-registry test containing
+two known fingerprint differences. The nested-composition golden correction
+is grounded in a direct grouped-versus-ungrouped exact float and RGBA8 proof:
+the new group output equals the original ungrouped picture, and restoring the
+old representation reproduces the original darker alpha. The independently
+reproduced Linux Scene3D float hash noted above is now OS-qualified for the
+three affected rows; the Windows canonical and exact RGBA8 references remain
+unchanged. Five actual MCP stdio workflow proofs passed, including a nested
+15-frame lossless A/V export with 30,000 exact stereo samples and final-sample
+verification. The SDK OpenUSD and OpenEXR reference paths were exercised
+independently, not merely checked against the engine itself.
+
+Full GitHub CI of the preceding published checkpoint
+[`eb5c1f4`](https://github.com/naman-sharma12345/kimo/actions/runs/52001103060)
+failed the engine test gates on Linux and Windows, even though the app test
+gates passed. Subsequent corrections include session-aware bounded allocations,
+exact persisted floating-point clocks, actual Windows-native temp paths and
+process-tree cancellation, portable fixtures, runtime AV1 encoder selection
+with decoded-output proof, effective cached font face/variation handling,
+audited project path resolution, and strict registry/source contract checks.
+They are candidates for a fresh native Windows/Linux CI run; a local result
+is not evidence that a Windows runner or GPU passes. No failing test is
+excluded to declare success. File format support and professional superiority
+are separate claims; continue to measure the latter with representative
+licensed/synthetic projects, matched output settings and independent review.
