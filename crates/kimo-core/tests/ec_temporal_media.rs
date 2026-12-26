@@ -225,3 +225,38 @@ fn echo_of_native_driven_prefix_reads_the_donor_at_echo_time() {
         "native driven prefix",
     );
 }
+
+#[test]
+fn nested_temporal_preview_stays_on_selected_proxy_with_original_offline() {
+    let file = fixture();
+    let (mut s, c) = scene(&file.0);
+    let asset = match &s.project.find_clip(&c).unwrap().source {
+        kimo_core::model::Source::Media { asset } => asset.clone(),
+        _ => unreachable!(),
+    };
+    let proxy = File(file.0.with_extension("proxy.mp4"));
+    call(
+        &mut s,
+        "proxy_generate",
+        json!({"asset_id":asset,"max_side":64,"path":proxy.0}),
+    );
+    call(&mut s, "proxy_set_enabled", json!({"enabled":true}));
+    let oracle = reference(&proxy.0);
+    let nest = call(&mut s, "group_clips", json!({"clip_ids":[c]}))["clip_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    warp(&mut s, &nest, 2);
+    let mut cache = render::Cache::new();
+    cache.decode_budget = Some(BYTES * 4);
+    render::prepare_preview_range(&s.project, &mut cache, 5., 5.).unwrap();
+    assert_eq!(cache.proxy_assets(), vec![asset]);
+    let offline = File(file.0.with_extension("offline"));
+    std::fs::rename(&file.0, &offline.0).unwrap();
+    assert_frame(
+        &render::export_frame_rgba8(&s.project, 5., &cache).unwrap(),
+        &oracle,
+        2,
+        "nested proxy",
+    );
+}

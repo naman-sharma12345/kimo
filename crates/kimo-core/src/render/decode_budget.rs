@@ -20,7 +20,7 @@ pub(super) fn ordinary_budget() -> usize {
 /// expanded window may take at most one-sixth; combined expansion leaves
 /// at least two-thirds for source conversion/compositing/encoding scratch.
 /// The historical small-window limit is preserved when it already fits.
-fn budget_for_need(default: usize, heap: usize, export: bool, minimum: usize) -> usize {
+pub(super) fn budget_for_need(default: usize, heap: usize, export: bool, minimum: usize) -> usize {
     let ceiling = heap / if export { 6 } else { 3 };
     default.max(minimum.min(ceiling))
 }
@@ -48,7 +48,7 @@ fn unique_picture<'a>(p: &Project, c: &'a Clip) -> Option<(&'a str, String)> {
 
 /// The managed TIFF decoder always reads native float data before resizing,
 /// even when the ordinary project setting linear_resample is off.
-fn single_decode_request(
+pub(super) fn single_decode_request(
     canvas: usize, managed: bool, linear_resample: bool, path: &str,
     source_width: u32, source_height: u32,
 ) -> usize {

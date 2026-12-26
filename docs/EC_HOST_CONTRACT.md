@@ -55,10 +55,10 @@ artificial input EOF. EC's time batch retains original timestamps, not
 microsecond-rounded times that can fall onto a preceding picture.
 
 Windowed children of a temporal precomp and native multi-layer/mask drivers
-are prepared on the sampled sequence clock. Original-media mode is required
-for a compound dependency with an active proxy; Kimo will not mix original
-and proxy pixels in one such reference. A read past available media, missing
-code-frame slot, changed source or refused allocation is an error, not a
+are prepared on the sampled sequence clock. A compound dependency pins each
+prepared clip to its actual underlying file, including a validated preview
+proxy. It will not silently substitute an original if that pinned source fails. A read past available media, missing
+code-frame slot, unsupported particle-history dependency, changed source or refused allocation is an error, not a
 repeated edge frame. Individual sparse misses serialize admission per process.
 The retained sparse window is at most eight frames or 32 MiB and a quarter of
 the decode budget; minimum required frames may be transiently larger if

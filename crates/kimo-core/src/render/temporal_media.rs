@@ -8,7 +8,7 @@ use std::time::SystemTime;
 
 #[derive(Clone)]
 pub(super) struct Origin {
-    path: String,
+    pub(super) path: String,
     canonical_grid: bool,
     stamp: Option<(u64, SystemTime)>,
 }
@@ -19,6 +19,14 @@ fn stamp(path: &str) -> Option<(u64, SystemTime)> {
 }
 
 impl Origin {
+    pub(super) fn verify(&self, id: &str) -> Result<(), String> {
+        if self.stamp.is_some() && stamp(&self.path) != self.stamp {
+            return Err(format!(
+                "clip '{id}': temporal source changed since preparation"
+            ));
+        }
+        Ok(())
+    }
     pub(super) fn new(path: &str, canonical_grid: bool) -> Self {
         Self {
             path: path.to_owned(),
@@ -105,6 +113,38 @@ pub(crate) fn temporal_source_frame(
             return Ok(fr);
         }
     }
+    // Current-time layer sprites and silhouettes can be checked out at this
+    // exact comp time. Birth-time textures / following emitters need a *set*
+    // of historical donor windows, not just the current one. Refuse that
+    // combination explicitly instead of changing the particle simulation.
+    if matches!(&c.source, Source::Emitter(_) | Source::Particles3D(_))
+        && contains_windowed_source(&p.tracks)
+    {
+        let (driven, historical) = match &c.source {
+            Source::Emitter(e) => {
+                let layer = e.shape == "layer" && !e.emit_clip.is_empty();
+                let collider = e.colliders.iter().any(|d| d.kind == "layer");
+                (
+                    layer || collider,
+                    (layer && e.emit_follow)
+                        || e.colliders.iter().any(|d| d.kind == "layer" && d.follow),
+                )
+            }
+            Source::Particles3D(e) => {
+                let layer = e.sprite.kind == "layer" && !e.sprite.clip_id.is_empty();
+                (layer, layer && e.sprite.texture_time == "birth")
+            }
+            _ => (false, false),
+        };
+        if historical {
+            return Err("temporal particle-source history over windowed media is unsupported; pre-render the simulation first".into());
+        }
+        if driven {
+            let when = c.start + c.display_time_at_fps(lt, p.fps);
+            let scoped = temporal_scoped_cache(p, when, cache)?;
+            return Ok(source_frame(p, c, lt, &scoped));
+        }
+    }
     if let Source::Code(_) = &c.source {
         let i = crate::codeclip::slot_of(c.display_time_at_fps(lt, p.fps), p.fps)
             .min(crate::codeclip::slot_count(c, p.fps) - 1);
@@ -113,10 +153,18 @@ pub(crate) fn temporal_source_frame(
             .get(&c.id)
             .is_some_and(|(_, _, slots)| slots.contains_key(&i))
         {
-            return Err(format!(
-                "clip '{}': code frame {i} not prepared for temporal sampling",
-                c.id
-            ));
+            let windows = temporal_scoped_cache(p, c.start + lt, cache)?;
+            if !windows
+                .code
+                .get(&c.id)
+                .is_some_and(|(_, _, slots)| slots.contains_key(&i))
+            {
+                return Err(format!(
+                    "clip '{}': code frame {i} unavailable for temporal sampling",
+                    c.id
+                ));
+            }
+            return Ok(source_frame(p, c, lt, &windows));
         }
     }
     let Source::Media { asset } = &c.source else {
@@ -129,26 +177,25 @@ pub(crate) fn temporal_source_frame(
     if a.width == 0 || c.props.get("audio_only").is_some_and(|pr| pr.at(0.) >= 0.5) {
         return Ok(Frame::new(p.width as usize, p.height as usize));
     }
-    let (lo, hi, total) = request(c, lt, p.fps)?;
     let current = cache.frames.get(&c.id);
-    if let Some((_, f, origin)) = current {
-        if (f.still || origin.canonical_grid) && f.covers(lo, hi) {
+    let origin = current
+        .map(|(_, _, o)| o)
+        .or_else(|| cache.temporal_pins.get(&c.id));
+    let original = p.resolve(&a.path);
+    let path = origin.map(|o| o.path.as_str()).unwrap_or(&original);
+    let still = is_still_path(path) || path.ends_with(".kimopx");
+    let (lo, hi, total) = if still {
+        (0, 0, 1)
+    } else {
+        request(c, lt, p.fps)?
+    };
+    if let Some((_, f, o)) = current {
+        if (f.still || o.canonical_grid) && f.covers(lo, hi) {
             return Ok(source_frame_with_media(p, c, lt, cache, Some(f)).0);
         }
     }
-    let original = p.resolve(&a.path);
-    let path = current
-        .map(|(_, _, o)| o.path.as_str())
-        .unwrap_or(&original);
-    // The scoped side window is invalidated by prepare_window; never parse a
-    // path from a cache signature or use the new contents of a replaced file.
-    if let Some((_, _, o)) = current {
-        if o.stamp.is_some() && stamp(path) != o.stamp {
-            return Err(format!(
-                "clip '{}': temporal source changed since preparation",
-                c.id
-            ));
-        }
+    if let Some(o) = origin {
+        o.verify(&c.id)?;
     }
     let mut recent = cache.temporal.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((id, f)) = &recent.0 {
@@ -159,18 +206,37 @@ pub(crate) fn temporal_source_frame(
     recent.0 = None; // release the previous auxiliary buffer before allocating
     let _permit = DECODER.lock().unwrap_or_else(|e| e.into_inner());
     crate::guard::check();
-    let limit = cache
-        .decode_budget
-        .unwrap_or_else(decode_budget::ordinary_budget);
-    let keep_limit = (limit / 4).min(RECENT_BYTES);
     let canvas = (p.width as usize)
         .saturating_mul(p.height as usize)
         .saturating_mul(4);
     let per = canvas
         .saturating_mul(if p.color_pipeline.enabled { 5 } else { 1 })
         .max(1);
-    let still = is_still_path(path) || path.ends_with(".kimopx");
     let (start, need) = if still { (0, 1) } else { (lo, hi - lo + 1) };
+    // Match actual native-plane admission as well as Rust heap scratch. A
+    // four-frame HFR/managed lookup must not fail just because optional
+    // prefetch would be too large. Defaults may expand only to the same
+    // fraction of the heap allowed for ordinary/export picture windows.
+    let request_bytes = decode_budget::single_decode_request(
+        canvas,
+        p.color_pipeline.enabled,
+        p.color_pipeline.linear_resample,
+        path,
+        a.width,
+        a.height,
+    );
+    let minimum = request_bytes
+        .saturating_mul(need)
+        .max(decode_cost(p, a, path, need).heap);
+    let limit = cache.decode_budget.unwrap_or_else(|| {
+        decode_budget::budget_for_need(
+            decode_budget::ordinary_budget(),
+            decode_budget::effective_heap(),
+            cache.export_mode,
+            minimum,
+        )
+    });
+    let keep_limit = (limit / 4).min(RECENT_BYTES);
     let max_count = if still {
         1
     } else {
@@ -180,7 +246,7 @@ pub(crate) fn temporal_source_frame(
     let m = crate::guard::MemProfile::host();
     let allowed = |n| {
         let cost = decode_cost(p, a, path, n);
-        cost.heap <= limit
+        cost.heap.max(request_bytes.saturating_mul(n)) <= limit
             && memory_plan::decode_wave(
                 &[Some(cost)],
                 0,
@@ -203,6 +269,9 @@ pub(crate) fn temporal_source_frame(
     if !frames.covers(lo, hi) {
         return Err(format!("clip '{}': temporal frames {lo}..={hi} unavailable (decoded {} starting at {}); no edge-frame substitution",c.id,frames.len(),frames.first));
     }
+    if let Some(o) = origin {
+        o.verify(&c.id)?;
+    }
     let output = source_frame_with_media(p, c, lt, cache, Some(&frames)).0;
     if current.is_some() && per.saturating_mul(frames.len()) <= keep_limit {
         recent.0 = Some((c.id.clone(), frames));
@@ -221,29 +290,21 @@ pub(super) fn contains_windowed_source(tracks: &[Track]) -> bool {
         })
 }
 
-fn nested_uses_proxy(p: &Project, tracks: &[Track], cache: &Cache) -> bool {
-    tracks
-        .iter()
-        .flat_map(|t| &t.clips)
-        .any(|c| match &c.source {
-            Source::Media { asset } => p
-                .assets
-                .get(asset)
-                .zip(cache.frames.get(&c.id))
-                .is_some_and(|(a, (_, _, o))| o.path != p.resolve(&a.path)),
-            Source::Precomp { tracks } => nested_uses_proxy(p, tracks, cache),
-            _ => false,
-        })
-}
-
 /// A native driver/matte in a prefix may render another clip (including its
 /// own dependencies). Use the real sequence planner at the requested instant,
 /// rather than pretending the donor's present-time buffer applies there.
 pub(crate) fn temporal_scoped_cache(p: &Project, t: f64, cache: &Cache) -> Result<Cache, String> {
-    if nested_uses_proxy(p, &p.tracks, cache) {
-        return Err("temporal sequence dependencies need original-media preview or export; not mixing proxy and original pictures".into());
-    }
     let mut windows = Cache::new();
+    // Preserve the exact file selected in the caller, including a draft's
+    // validated proxy, or a proxy decode that already fell back to original.
+    // No asset substitution/fallback is allowed inside this checkout.
+    windows.temporal_pins = cache.temporal_pins.clone();
+    windows.temporal_pins.extend(
+        cache
+            .frames
+            .iter()
+            .map(|(id, (_, _, o))| (id.clone(), o.clone())),
+    );
     windows.decode_budget = cache.decode_budget;
     windows.temporal_scope = true;
     windows.export_mode = cache.export_mode;
@@ -258,7 +319,10 @@ pub(crate) fn temporal_needs_scoped_cache(
     mask: Option<&Mask>,
 ) -> bool {
     let driven = effs.iter().any(|e| {
-        crate::layerfx::driven(e) || keyer_aux_fx(e) || e.strings.contains_key("mask_layer")
+        crate::layerfx::driven(e)
+            || keyer_aux_fx(e)
+            || e.strings.contains_key("mask_layer")
+            || (e.kind == "lens_flare" && e.strings.contains_key("occluder"))
     });
     let mask_driver = mask.is_some_and(|m| {
         m.matte.is_some()

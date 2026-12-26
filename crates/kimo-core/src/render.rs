@@ -19,15 +19,15 @@ impl std::ops::Index<usize> for Frames { type Output = [u8]; fn index(&self, i: 
 pub struct Cache { frames: HashMap<String, (String, std::sync::Arc<Frames>, temporal_media::Origin)>, /// Code clip frames per clip id: (signature, last slot asked for, slot -> canvas-size RGBA8). See codeclip.rs.
     code: HashMap<String, CodeSlots>, pub size: (u32, u32, f64), /// Export-only static layer cache (project is immutable for the cache's lifetime).
     pub export_mode: bool, proxy_clips: std::collections::BTreeMap<String,String>, /// Decode cache byte budget for this cache (None = the default `decode_cache_limit`); the real-time preview raises it so playback decodes in full windows.
-    pub decode_budget: Option<usize>, temporal: std::sync::Mutex<temporal_media::Recent>, temporal_scope: bool, static_insert_enabled: bool, statics: std::sync::RwLock<HashMap<String, std::sync::Arc<StaticCrop>>> }
+    pub decode_budget: Option<usize>, temporal: std::sync::Mutex<temporal_media::Recent>, temporal_scope: bool, temporal_pins: HashMap<String,temporal_media::Origin>, static_insert_enabled: bool, statics: std::sync::RwLock<HashMap<String, std::sync::Arc<StaticCrop>>> }
 /// Rendered frames of one code clip: (signature, last slot prepared, slot -> canvas-size straight-alpha RGBA8).
 type CodeSlots = (String, usize, std::collections::BTreeMap<usize, std::sync::Arc<Vec<u8>>>);
 pub struct StaticCrop { x0: usize, y0: usize, x1: usize, y1: usize, d: Vec<f32> }
-impl Cache { pub fn new() -> Self { Cache { frames: HashMap::new(), code: HashMap::new(), size: (0, 0, 0.0), export_mode: false, proxy_clips: Default::default(), decode_budget: None, temporal: Default::default(), temporal_scope: false, static_insert_enabled: true, statics: std::sync::RwLock::new(HashMap::new()) } } pub fn new_export() -> Self { let mut c = Cache::new(); c.export_mode = true; c } pub fn frames_of(&self, id: &str) -> Option<&Frames> { self.frames.get(id).map(|x| x.1.as_ref()) }
+impl Cache { pub fn new() -> Self { Cache { frames: HashMap::new(), code: HashMap::new(), size: (0, 0, 0.0), export_mode: false, proxy_clips: Default::default(), decode_budget: None, temporal: Default::default(), temporal_scope: false, temporal_pins: Default::default(), static_insert_enabled: true, statics: std::sync::RwLock::new(HashMap::new()) } } pub fn new_export() -> Self { let mut c = Cache::new(); c.export_mode = true; c } pub fn frames_of(&self, id: &str) -> Option<&Frames> { self.frames.get(id).map(|x| x.1.as_ref()) }
     /// A cheap point-in-time copy for overlapping export: shares every decoded frame/code-slot buffer by
     /// Arc (no pixel data is duplicated), so a prefetch thread can decode the next window into its own
     /// `Cache` instance without aliasing the one the current batch's compose threads are reading.
-    pub fn snapshot(&self) -> Cache { Cache { frames: self.frames.clone(), code: self.code.clone(), size: self.size, export_mode: self.export_mode, proxy_clips: self.proxy_clips.clone(), decode_budget: self.decode_budget, temporal: Default::default(), temporal_scope: self.temporal_scope, static_insert_enabled:self.static_insert_enabled, statics: std::sync::RwLock::new(self.statics.read().map(|g| g.clone()).unwrap_or_default()) } }
+    pub fn snapshot(&self) -> Cache { Cache { frames: self.frames.clone(), code: self.code.clone(), size: self.size, export_mode: self.export_mode, proxy_clips: self.proxy_clips.clone(), decode_budget: self.decode_budget, temporal: Default::default(), temporal_scope: self.temporal_scope, temporal_pins: self.temporal_pins.clone(), static_insert_enabled:self.static_insert_enabled, statics: std::sync::RwLock::new(self.statics.read().map(|g| g.clone()).unwrap_or_default()) } }
 }
 
 /// Still-image extensions the decoder holds as one looped frame (ffmpeg `-loop 1`). One list, read by
@@ -659,19 +659,25 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
         if !all&&c.time_remap.is_none()&&matches!(c.time_mode,TimeMode::Normal)&&t0==t1{let flow=c.props.get("flow_blur").map(|v|v.at((t0-c.start).max(0.))>0.).unwrap_or(false)||c.ramp_pos((t0-c.start).max(0.),p.fps).is_some_and(|q|q.2>0.);ib=if flow{(ia+1).min(total-1)}else{ia};}
         // Vector flow blur also needs the previous frame.
         let mut ia=if !all&&c.props.get("flow_mode").map(|v|v.base.round()==1.).unwrap_or(false){ia.saturating_sub(1)}else{ia};
-        if let Some(lt)=temporal_instant { let (lo,hi,_)=temporal_media::request(c,lt,p.fps)?; ia=lo;ib=hi; }
+        if let Some(lt)=temporal_instant {
+            let still=p.assets.get(asset).is_some_and(|a|is_still_path(&a.path)||a.path.ends_with(".kimopx"));
+            if still {ia=0;ib=0;} else {let (lo,hi,_)=temporal_media::request(c,lt,p.fps)?;ia=lo;ib=hi;}
+        }
         // Stabilize, Synthesize Edges (stab_fill, see synth_edges) reads up to stab_fill frames before and after; other clips decode as before.
         if !all { let nf = c.props.get("stab_fill").map(|q| q.at(0.0)).unwrap_or(0.0); if nf >= 1.0 { let nf = nf.min(30.0) as usize; ia = ia.saturating_sub(nf); ib = (ib + nf).min(total - 1); } }
         let a = p.assets.get(asset).ok_or(format!("asset {asset} missing"))?;
         let original_path=p.resolve(&a.path);
-        let preview_path=if preview&&c.analytic_speed_curve.is_none() {crate::proxy::preview_path(p,asset)}else{None};
-        let analysis_eligible = analysis && preview_path.is_none() && !p.color_pipeline.enabled && c.speed==1.0 && !c.retimed();
+        let pin=cache.temporal_pins.get(&c.id);
+        if let Some(origin) = pin { origin.verify(&c.id)?; }
+        let preview_path=if let Some(origin)=pin { (origin.path!=original_path).then(||origin.path.clone()) }
+            else if preview&&c.analytic_speed_curve.is_none() {crate::proxy::preview_path(p,asset)}else{None};
+        let analysis_eligible = pin.is_none() && analysis && preview_path.is_none() && !p.color_pipeline.enabled && c.speed==1.0 && !c.retimed();
         let analysis_proxy = if analysis_eligible { crate::analysis_proxy::ensure(p, asset, &original_path) } else { None };
         let mut selected = preview_path.or_else(|| analysis_proxy.as_ref().map(|ap| ap.path.clone()));
         let mut apath=selected.clone().unwrap_or_else(||original_path.clone());
         let stat=match std::fs::metadata(&apath) {
             Ok(stat)=>stat,
-            Err(_) if selected.is_some()=>{selected=None;apath=original_path.clone();std::fs::metadata(&apath).map_err(|e|format!("media stat: {e}"))?},
+            Err(_) if pin.is_none() && selected.is_some()=>{selected=None;apath=original_path.clone();std::fs::metadata(&apath).map_err(|e|format!("media stat: {e}"))?},
             Err(e)=>return Err(format!("media stat: {e}")),
         };
         let using_preview_proxy = selected.is_some() && preview;
@@ -709,9 +715,9 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
     let strict_scope = cache.temporal_scope;
     let run = |j: &DecodeJob| -> Result<(Frames, String, bool), String> {
         match decode_grid(p, j.c, &j.apath, j.start, j.count, j.seek_base, j.via_file, limit, strict_scope) {
-            Ok(fr) if j.selected && !fr.covers(j.ia, j.ib) => Ok((decode(p, j.c, &j.orig, j.start, j.count, None, j.via_file, limit)?, format!("{}|original-fallback", j.sig), j.using_preview_proxy)),
+            Ok(fr) if j.selected && !strict_scope && !fr.covers(j.ia, j.ib) => Ok((decode(p, j.c, &j.orig, j.start, j.count, None, j.via_file, limit)?, format!("{}|original-fallback", j.sig), j.using_preview_proxy)),
             Ok(fr) => Ok((fr, j.sig.clone(), false)),
-            Err(_) if j.selected => Ok((decode(p, j.c, &j.orig, j.start, j.count, None, j.via_file, limit)?, format!("{}|original-fallback", j.sig), j.using_preview_proxy)),
+            Err(_) if j.selected && !strict_scope => Ok((decode(p, j.c, &j.orig, j.start, j.count, None, j.via_file, limit)?, format!("{}|original-fallback", j.sig), j.using_preview_proxy)),
             Err(e) => Err(e),
         }
     };
@@ -752,6 +758,7 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
                     }
                     results[k-first] = Some(run(j)); }
             let (fr, sig, dropped) = results[k-first].take().unwrap_or_else(|| Err("decode job lost".into()))?;
+            if let Some(pin)=cache.temporal_pins.get(&c.id){pin.verify(&c.id)?;}
             if dropped { cache.proxy_clips.remove(&c.id); }
             if strict_scope && !fr.covers(ia,ib) { return Err(format!("clip '{}': nested temporal frames {ia}..={ib} unavailable",c.id)); }
             if c.retimed()&&!fr.covers(ia,ib){return Err(format!("{} overrun for clip '{}': requested source frames {ia}..={ib}, decoded {} frame(s) starting at {}; shorten the ramp/clip or choose media with enough source duration",if c.time_remap.is_some(){"time remap"}else{"speed ramp"},c.id,fr.len(),fr.first))}
@@ -2254,9 +2261,9 @@ fn silhouette_alpha(p: &Project, id: &str, tt: f64, cache: &Cache) -> Option<(us
     use std::hash::{Hash, Hasher};
     let clip = p.tracks.iter().flat_map(|tr| tr.clips.iter()).find(|c| c.id == id)?; let mut hs = std::collections::hash_map::DefaultHasher::new(); serde_json::to_string(clip).ok()?.hash(&mut hs); serde_json::to_string(&(&p.grade_scopes, &p.editorial, &p.lights, &p.materials, &p.occluders, &p.color_pipeline, &p.camera, &p.assets, p.fps.to_bits())).ok()?.hash(&mut hs);
     let key = (hs.finish(), tt.to_bits(), p.width as usize, p.height as usize);
-    if let Some(hit) = SIL_CACHE.lock().ok().and_then(|c| c.iter().find(|(k, _)| *k == key).map(|(_, v)| v.clone())) { return Some((key.2, key.3, hit)); }
+    if !cache.temporal_scope { if let Some(hit) = SIL_CACHE.lock().ok().and_then(|c| c.iter().find(|(k, _)| *k == key).map(|(_, v)| v.clone())) { return Some((key.2, key.3, hit)); } }
     let fr = render_clip_alone(p, id, tt, cache)?; let a: Vec<f32> = (0..fr.w * fr.h).map(|i| fr.d[i * 4 + 3]).collect(); let rc = std::sync::Arc::new(a);
-    if let Ok(mut c) = SIL_CACHE.lock() { if c.len() >= 96 { c.pop_front(); } c.push_back((key, rc.clone())); } Some((fr.w, fr.h, rc))
+    if !cache.temporal_scope { if let Ok(mut c) = SIL_CACHE.lock() { if c.len() >= 96 { c.pop_front(); } c.push_back((key, rc.clone())); } } Some((fr.w, fr.h, rc))
 }
 pub fn render_clip_alone(p_in: &Project, id: &str, t: f64, cache: &Cache) -> Option<Frame> {
     let resolved_owner; let p: &Project = if p_in.links.is_empty() && p_in.expr_scripts.is_empty() { p_in } else { resolved_owner = crate::ext::expr_interp_v7::resolve_live(p_in); resolved_owner.as_ref() };
@@ -2436,9 +2443,15 @@ pub(crate) fn render_effect_prefix(p: &Project, c: &Clip, lt: f64, count: usize,
     } else {None};
     let cache=scoped.as_ref().unwrap_or(cache);
     if effs.is_empty() {return temporal_source_frame(p,c,lt,cache)}
-    crate::ec_bridge::with_host(p, c, t, cache, || {
+    // Resolve only the requested prefix, at its sampled time. Put resolved
+    // parameters on their owning clip so nested EC instance identity survives.
+    let resolved;
+    let target=if let Some(effects)=resolve_flares(p,effs,t,lt,cache)? {
+        resolved=Clip{effects,..c.clone()}; &resolved
+    } else {c};
+    crate::ec_bridge::with_host(p, target, t, cache, || {
         let mut f = temporal_source_frame(p, c, lt, cache)?;
-        apply_effect_stack(p, c, effs, &mut f, lt, seed, t, cache)?;
+        apply_effect_stack(p, target, &target.effects[..effs.len()], &mut f, lt, seed, t, cache)?;
         Ok(f)
     })
 }
