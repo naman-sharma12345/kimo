@@ -64,5 +64,20 @@ fn originals_mode_matches_export_at_vfr_cuts_and_survives_transport_edits() {
     assert_ne!(resized["gen"],half["gen"]); assert_eq!(resized["media_mode"],"originals");
     assert!(dispatch(&mut s,"preview_stream",&json!({"op":"start","dir":output,"media_mode":"bad"})).is_err());
     assert_eq!(call(&mut s,"preview_stream",json!({"op":"stop"}))["stopped"],true);
-    assert_eq!(std::fs::read_dir(output).unwrap().count(),0);
+    assert_eq!(std::fs::read_dir(&output).unwrap().count(),0);
+
+    // BMP has no even-dimension requirement: scale 1 preserves the odd
+    // project canvas, independently of subsampled source codec restrictions.
+    let mut odd = Session::new();
+    call(&mut odd,"project_set",json!({"width":17,"height":19,"fps":25}));
+    let tr = call(&mut odd,"add_track",json!({}))["track_id"].clone();
+    call(&mut odd,"add_clip",json!({"track_id":tr,"source_type":"solid","color":[0.2,0.6,0.1],"start":0,"duration":1}));
+    let r = call(&mut odd,"preview_stream",json!({"op":"start","dir":output,"scale":1,"media_mode":"originals"}));
+    assert_eq!((&r["width"],&r["height"]),(&json!(17),&json!(19)));
+    let f = call(&mut odd,"preview_stream",json!({"op":"frame","time":0.32}));
+    let bytes = std::fs::read(output.join(f["name"].as_str().unwrap())).unwrap();
+    assert_eq!(bytes.len(),54+17*19*4);
+    let mut cache = render::Cache::new_export();
+    render::prepare_export_range(&odd.project,&mut cache,0.32,0.32).unwrap();
+    assert_eq!(bytes,preview_stream::bmp(&render::export_frame_rgba8(&odd.project,0.32,&cache).unwrap(),17,19));
 }
