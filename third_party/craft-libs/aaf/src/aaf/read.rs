@@ -319,7 +319,9 @@ impl R<'_> {
                     return vec![CItem::Filler(len)];
                 };
                 let gain = if op == Some(def::MONO_AUDIO_GAIN) {
-                    self.gain(c, len, rate)
+                    let g = self.gain(c, len, rate);
+                    if g.is_none() { self.report.warn("malformed or unsupported audio gain was not imported"); }
+                    g
                 } else {
                     self.report.warn("effects other than audio gain are not imported (their first input is used)");
                     None
@@ -369,16 +371,21 @@ impl R<'_> {
     }
 
     fn gain(&mut self, og: &Obj, len: Tick, _rate: (i64, i64)) -> Option<Gain> {
-        let p = og
-            .objs(pid::PARAMETERS)
-            .iter()
-            .find(|p| p.auid(pid::PARAMETER_DEFINITION) == Some(def::PARAM_AMPLITUDE))
-            .or_else(|| og.objs(pid::PARAMETERS).first())?;
+        let params = og.objs(pid::PARAMETERS);
+        let amp = params.iter().find(|p| p.auid(pid::PARAMETER_DEFINITION) == Some(def::PARAM_AMPLITUDE));
+        if amp.is_none() || params.len() != 1 {
+            self.report.warn("audio gain with unknown or extra parameters was approximated");
+        }
+        let p = amp.or_else(|| params.first())?;
         if p.class == cls::CONSTANT_VALUE {
             return p.data(pid::CONSTANT_VALUE).and_then(indirect_f64).map(Gain::Constant);
         }
         if p.class == cls::VARYING_VALUE {
-            let linear = p.weak_key(pid::INTERPOLATION).and_then(|k| <Auid>::try_from(k).ok()) != Some(def::INTERP_CONSTANT);
+            let interp = p.weak_key(pid::INTERPOLATION).and_then(|k| <Auid>::try_from(k).ok());
+            if !matches!(interp, Some(k) if k == def::INTERP_CONSTANT || k == def::INTERP_LINEAR) {
+                self.report.warn("unsupported audio gain interpolation was approximated as linear");
+            }
+            let linear = interp != Some(def::INTERP_CONSTANT);
             let points: Vec<(Tick, f64)> = p
                 .objs(pid::POINT_LIST)
                 .iter()
@@ -388,6 +395,9 @@ impl R<'_> {
                     Some((Tick((len.0 as i128 * n as i128 / d as i128).clamp(-(1i128 << 56), 1i128 << 56) as i64), v))
                 })
                 .collect();
+            if points.len() != p.objs(pid::POINT_LIST).len() {
+                self.report.warn("malformed audio gain control points were omitted");
+            }
             return (!points.is_empty()).then_some(Gain::Varying { linear, points });
         }
         None
@@ -396,7 +406,10 @@ impl R<'_> {
     fn clip(&mut self, c: &Obj, rate: (i64, i64), kind: CKind, master_key: Option<String>) -> CItem {
         let len = units_to_ticks(len_of(c), rate.0, rate.1);
         let tagged_name = tagged_values(c, pid::COMPONENT_USER_COMMENTS).into_iter().find(|(k, _)| k == "Clip Name").map(|(_, v)| v);
-        let (Some(id), Some(slot)) = (c.mob_id(pid::SOURCE_ID), c.u32(pid::SOURCE_MOB_SLOT_ID)) else { return CItem::Filler(len) };
+        let (Some(id), Some(slot)) = (c.mob_id(pid::SOURCE_ID), c.u32(pid::SOURCE_MOB_SLOT_ID)) else {
+            self.report.warn("a source clip without a mob/slot reference was imported as a gap");
+            return CItem::Filler(len)
+        };
         let name = if self.options.infer_clip_name {
             tagged_name.or_else(|| self.mobs.get(&id).and_then(|mob| mob.string(pid::MOB_NAME)))
         } else {
@@ -419,7 +432,10 @@ impl R<'_> {
         let start = units_to_ticks(c.i64(pid::START_TIME).unwrap_or(0), source_rate.0, source_rate.1);
         match self.resolve(id, slot, start, kind, master_key, 0) {
             Some((source, t)) => CItem::Clip(CClip { len, source, start: t, gain: None, name }),
-            None => CItem::Filler(len),
+            None => {
+                self.report.warn("an unresolved source clip was imported as a gap");
+                CItem::Filler(len)
+            }
         }
     }
 

@@ -3,6 +3,7 @@
 //! gain, dissolves, markers; OMF is sound only) with the media referenced by path; import_aaf places a document's
 //! first composition on new kimo tracks.
 use super::kit::*;
+mod audio_post;
 use crate::model::Source as KSource;
 use craft_aaf::model::{CClip, CItem, CKind, CMarker, CTrack, CTransition, Composition, Document, Gain, Source};
 use craft_timeline::time::{FrameRate, Tick, TICKS_PER_SECOND};
@@ -66,6 +67,10 @@ fn to_doc(p: &crate::model::Project, out: &mut Vec<String>) -> Document {
 fn export_aaf(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let path = str_arg(a, "path")?.to_string(); let lower = path.to_lowercase();
     let fmt = a.get("format").and_then(|v| v.as_str()).map(String::from).unwrap_or_else(|| if lower.ends_with(".omf") { "omf".into() } else { "aaf".into() });
+    if let Some(v)=a.get("audio_post") { if v.as_bool().ok_or("audio_post must be a boolean")? {
+        if fmt!="aaf" {return Err("audio_post requires AAF, not OMF".into());}
+        return audio_post::export(ss,&path,a.get("overwrite").and_then(|v|v.as_bool()).unwrap_or(false));
+    }}
     if std::path::Path::new(&path).exists() && !a.get("overwrite").and_then(|v| v.as_bool()).unwrap_or(false) { return Err(format!("{path} exists; pass overwrite: true to replace it")); }
     let mut out = vec![]; let mut doc = to_doc(&ss.project, &mut out);
     if fmt == "omf" { let n = doc.compositions[0].tracks.len(); doc.compositions[0].tracks.retain(|t| t.kind == CKind::Sound); if doc.compositions[0].tracks.len() < n { out.push("OMF carries sound only: the picture tracks are not written".into()); } }
@@ -79,7 +84,9 @@ fn export_aaf(ss: &mut Session, a: &Value) -> Result<Value, String> {
 }
 
 fn import_aaf(ss: &mut Session, a: &Value) -> Result<Value, String> {
-    let path = str_arg(a, "path")?.to_string(); let bytes = std::fs::read(&path).map_err(|e| format!("could not read {path}: {e}"))?;
+    let path = str_arg(a, "path")?.to_string();
+    if let Some(v)=a.get("audio_post") {if v.as_bool().ok_or("audio_post must be a boolean")? {return audio_post::import(ss,&path,a);}}
+    let bytes = std::fs::read(&path).map_err(|e| format!("could not read {path}: {e}"))?;
     let mut rep = Report::default(); let omf = path.to_lowercase().ends_with(".omf") || bytes.starts_with(b"\xa4\x43\x4d\xa5") || !bytes.starts_with(&[0xd0, 0xcf, 0x11, 0xe0]);
     let doc = if omf { craft_aaf::omf::read(&bytes, &mut rep) } else { craft_aaf::aaf::read(&bytes, &mut rep) }.map_err(|e| format!("could not read the {} file: {e}", if omf { "OMF" } else { "AAF" }))?;
     let mut out = vec![]; notes(&rep, &mut out);
@@ -118,10 +125,10 @@ fn import_aaf(ss: &mut Session, a: &Value) -> Result<Value, String> {
 }
 
 pub fn commands() -> Vec<Command> { vec![
-    Command { name: "export_aaf", description: "Export the edit as AAF (Edit Protocol: Avid Media Composer, Pro Tools, Premiere, Resolve) or OMF 2.0 (sound only, for audio post). Media clips with in points, linked sound, clip gain, dissolves and markers; media referenced by path. Format from the extension (.aaf/.omf) unless given.", mutates: false,
-        schema: obj(vec![("path", s(".aaf or .omf file")), ("format", json!({"type":"string","enum":["aaf","omf"]})), ("overwrite", json!({"type":"boolean"}))], &["path"]),
+    Command { name: "export_aaf", description: "Export the edit as AAF (Edit Protocol: Avid Media Composer, Pro Tools, Premiere, Resolve) or OMF 2.0 (sound only, for audio post). Media clips with in points, linked sound, clip gain, dissolves and markers; media referenced by path. Format from the extension (.aaf/.omf) unless given. audio_post:true writes a strictly validated 48 kHz sound-only linked PCM WAV AAF with native rates, J/L spans, independent overlap lanes and linear/hold gain; refuses unsupported processing.", mutates: false,
+        schema: obj(vec![("path", s(".aaf or .omf file")), ("format", json!({"type":"string","enum":["aaf","omf"]})), ("overwrite", json!({"type":"boolean"})), ("audio_post", json!({"type":"boolean","description":"strict linked PCM WAV sound edit handoff, AAF only"}))], &["path"]),
         run: export_aaf },
-    Command { name: "import_aaf", description: "Import an AAF or OMF document's first composition onto new kimo tracks. Imports picture clips (with their linked sound), unlinked sound on audio tracks with clip gain, dissolves, markers. Media found by path (or next to the document); embedded media, nested sequences and effects are listed in notes.", mutates: true,
-        schema: obj(vec![("path", s(".aaf or .omf file")), ("start", n("timeline seconds to place it at, default 0"))], &["path"]),
+    Command { name: "import_aaf", description: "Import an AAF or OMF document's first composition onto new kimo tracks. Imports picture clips (with their linked sound), unlinked sound on audio tracks with clip gain, dissolves, markers. Media found by path (or next to the document); embedded media, nested sequences and effects are listed in notes. audio_post:true strictly restores linked PCM sound edits and gain automation without guessing picture/audio linkage.", mutates: true,
+        schema: obj(vec![("path", s(".aaf or .omf file")), ("start", n("timeline seconds to place it at, default 0")), ("audio_post", json!({"type":"boolean","description":"strict 48 kHz linked PCM sound AAF import; reject unsupported data"}))], &["path"]),
         run: import_aaf },
 ] }
