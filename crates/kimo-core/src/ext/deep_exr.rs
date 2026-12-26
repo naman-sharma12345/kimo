@@ -105,7 +105,47 @@ pub fn commands() -> Vec<Command> {
         ],
         &["inputs", "anchors", "path"],
     );
+    let density = obj(
+        vec![
+            (
+                "source_path",
+                s("Input deep EXR with physical base Z/ZBack"),
+            ),
+            ("source_part_index", json!({"type":"integer","minimum":0})),
+            ("path", s("Output native channel deep EXR")),
+            (
+                "opacity_channel",
+                s("Exact selected scalar effective opacity channel"),
+            ),
+            (
+                "color_passes",
+                json!({"type":"array","maxItems":8,"description":"Every declared associated scene-linear RGB triple sharing selected opacity; required for beauty","items":{"type":"object","properties":{"r":{"type":"string"},"g":{"type":"string"},"b":{"type":"string"}},"required":["r","g","b"],"additionalProperties":false}}),
+            ),
+            (
+                "role",
+                json!({"type":"string","enum":["beauty","holdout"],"description":"Beauty requires associated RGB passes; holdout remaps opacity alone"}),
+            ),
+            (
+                "scope",
+                json!({"type":"string","enum":["volumes_only","all_samples"],"description":"Default volumes_only; all_samples explicitly remaps effective point opacity too"}),
+            ),
+            (
+                "density_scale",
+                json!({"type":"number","minimum":0,"maximum":64,"description":"Optical density multiplier; zero removes selected extinction and radiance without deleting native sample IDs"}),
+            ),
+            (
+                "metadata_keys",
+                json!({"type":"array","maxItems":64,"uniqueItems":true,"items":{"type":"string"}}),
+            ),
+            (
+                "tile_size",
+                json!({"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1,"maximum":1024}}),
+            ),
+        ],
+        &["source_path", "path", "opacity_channel", "density_scale"],
+    );
     vec![
+        Command{name:"remap_deep_density",description:"Scale homogeneous deep optical density and associated radiance while retaining all original sample identities and unedited native AOV bits.",mutates:false,schema:density,run:|_,a|deep::remap_density(a)},
         Command{name:"join_deep_channels",description:"Reassemble native deep AOV channels by explicitly declared unique per-pixel sample keys; preserve exact bits and primary sample order.",mutates:false,schema:join,run:|_,a|deep::join_raw(a)},
         Command{name:"extract_deep_channels",description:"Losslessly select original native UINT/HALF/FLOAT deep channels and registered pixels, preserving per-sample bits, names and order.",mutates:false,schema:obj(raw,&["source_path","path"]),run:|_,a|deep::extract_raw(a)},
         Command{name:"convert_deep_color",description:"Convert original associated deep RGB between declared scene-linear gamuts with Bradford adaptation; preserve alpha, sample order and depth.",mutates:false,schema:obj(conversion,&["source_path","path","from_space","to_space"]),run:|_,a|deep::transform::run(a)},

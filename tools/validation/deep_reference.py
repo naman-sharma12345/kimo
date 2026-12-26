@@ -1,5 +1,5 @@
 """Generate tiny independent deep-EXR acceptance fixtures using ASWF's Python SDK.
-Pass --verify, --verify-multipart, --verify-tiled, --verify-routed, --verify-stack, --verify-subset, --verify-color, --verify-raw or --verify-join OUTPUT_DIR to decode Kimo output and check numeric results.
+Pass --verify, --verify-multipart, --verify-tiled, --verify-routed, --verify-stack, --verify-subset, --verify-color, --verify-raw, --verify-join or --verify-density OUTPUT_DIR to decode Kimo output and check numeric results.
 Requires OpenEXR>=3.3 and numpy; not required by the engine.
 """
 import argparse
@@ -623,6 +623,98 @@ def verify_join(source,base):
                             np.testing.assert_array_equal(a.view(word),b.view(word))
     print('SDK proved joined genuine reordered deep AOV plates, primary sample order and native bytes including coincident depths, UINT IDs and NaN payloads')
 
+# Density editing must retain raw native IDs and arbitrary nonfinite AOVs.
+# Two explicitly associated RGB passes share A; the scalar matte has HALF A.
+DENSITY_PASSES=[{'r':'R','g':'G','b':'B'},{'r':'lighting.R','g':'lighting.G','b':'lighting.B'}]
+DENSITY_META='studio.sampleDictionary'
+def density_arrays(matte=False):
+    grid=SUBSET if not matte else SUBSET_MATTE
+    h,w=len(grid),len(grid[0])
+    names=['A','Z','ZBack'] if matte else list(NAMES)+['lighting.R','lighting.G','lighting.B']
+    arrays={}
+    for n in names:
+        key=n.split('.')[-1]
+        index=NAMES.index(key);dtype=np.float16 if key=='G' or (matte and key=='A') else np.float32
+        p=np.empty((h,w),dtype=object)
+        for y,row in enumerate(grid):
+            for x,samples in enumerate(row):
+                p[y,x]=np.array([s[index]*(2 if n.startswith('lighting.') else 1) for s in samples],dtype=dtype) if samples else None
+        arrays[n]=p
+    for name,dtype,pattern in [
+        ('sample.ID',np.uint32,[0xffffffff,0x01000001,0xdeadbeef,0x01000002]),
+        ('utility.nan',np.float32,[0x7fc01234,0x80000000,0x7f800000,0x00000001]),
+        ('utility.half',np.float16,[0x7e11,0x8000,0x7c00,0x0001]),
+    ]:
+        p=np.empty((h,w),dtype=object)
+        for y,row in enumerate(grid):
+            for x,samples in enumerate(row):
+                word=np.uint16 if dtype==np.float16 else np.uint32
+                p[y,x]=np.array([pattern[(x+y+j)%4] for j in range(len(samples))],dtype=word).view(dtype) if samples else None
+        arrays[name]=p
+    return arrays
+def make_density(base):
+    parts=[]
+    for matte in [False,True]:
+        label='native matte' if matte else 'two associated passes'
+        h,w=2,4;hdr={'type':exr.deepscanline if matte else exr.deeptile,
+            'compression':exr.RLE_COMPRESSION if matte else exr.ZIPS_COMPRESSION,
+            'dataWindow':(np.array([-2,3],np.int32),np.array([1,4],np.int32)),
+            'displayWindow':(np.array([-4,0],np.int32),np.array([1,5],np.int32)),
+            'worldToCamera':np.eye(4,dtype=np.float32),'timeCode':shot_time(),
+            'colorInteropID':'data' if matte else 'lin_rec709_scene',
+            DENSITY_META:'original depth and sample IDs unchanged'}
+        if not matte:
+            td=exr.TileDescription();td.xSize,td.ySize=3,2;hdr['tiles']=td;hdr['chromaticities']=CHROMA
+        parts.append(exr.Part(hdr,{n:exr.Channel(n,p,1,1,n=='sample.ID') for n,p in density_arrays(matte).items()},label))
+    exr.File(parts).write(str(base/'density.exr'))
+def verify_density(source,base):
+    # Decode the source independently (including exact utility payload bits).
+    with exr.File(str(source),separate_channels=True) as f:
+        original=[{k:c.pixels for k,c in p.channels.items()} for p in f.parts]
+    for name,matte,d,all_samples,kind in [
+        ('volume',False,.5,False,exr.deepscanline),
+        ('zero',False,0.,True,exr.deeptile),
+        ('identity',False,1.,False,exr.deepscanline),
+        ('matte',True,2.,True,exr.deeptile),
+    ]:
+        source_arrays=original[int(matte)]
+        edited=['A'] if matte else ['A','R','G','B','lighting.R','lighting.G','lighting.B']
+        with exr.File(str(base/(name+'.exr')),separate_channels=True) as f:
+            hdr=f.header()
+            assert hdr['type']==kind
+            assert tuple(hdr['dataWindow'][0])==(-2,3) and tuple(hdr['displayWindow'][1])==(1,5)
+            assert hdr[DENSITY_META]=='original depth and sample IDs unchanged'
+            assert hdr['colorInteropID']==('data' if matte else 'lin_rec709_scene')
+            assert set(f.channels())==set(source_arrays)
+            for n,ar in source_arrays.items():
+                ch=f.channels()[n]
+                assert ch.pLinear==(n=='sample.ID')
+                for y in range(2):
+                    for x in range(4):
+                        src=ar[y,x];got=ch.pixels[y,x]
+                        if src is None:assert got is None;continue
+                        if n not in edited or d==1.:
+                            assert got.dtype==src.dtype
+                            word=np.uint16 if src.dtype==np.float16 else np.uint32
+                            np.testing.assert_array_equal(got.view(word),src.view(word))
+                        else:
+                            assert got.dtype==np.float32
+                            alpha=source_arrays['A'][y,x].astype(np.float64)
+                            z=source_arrays['Z'][y,x];back=source_arrays['ZBack'][y,x]
+                            expected=[]
+                            for j,a in enumerate(alpha):
+                                apply=all_samples or back[j]>z[j]
+                                if not apply:new_a=a;gain=1.
+                                elif d==0.:new_a=0.;gain=0.
+                                elif a==0.:new_a=0.;gain=d
+                                elif a==1.:new_a=1.;gain=1.
+                                else:new_a=-np.expm1(d*np.log1p(-a));gain=new_a/a
+                                expected.append(new_a if n=='A' else float(src[j])*gain)
+                            # Independent density formula and exact original
+                            # α-zero emission, including tiny finite opacity.
+                            np.testing.assert_allclose(got,np.array(expected,np.float32),atol=0,rtol=1e-6)
+    print('SDK verified both associated RGB passes, exact native depth and ID/AOV bits, volume/point density scope, opaque/tiny/zero emission and pure matte output')
+
 def verify_routed(base):
     verify(base)
     # Verify inherited standard attributes on the actual deep and flat outputs.
@@ -686,7 +778,7 @@ def verify(base):
 
 if __name__=='__main__':
     p=argparse.ArgumentParser(); g=p.add_mutually_exclusive_group(required=True)
-    g.add_argument('--generate',type=Path);g.add_argument('--verify',type=Path);g.add_argument('--verify-multipart',type=Path);g.add_argument('--verify-tiled',type=Path);g.add_argument('--verify-routed',type=Path);g.add_argument('--verify-stack',type=Path);g.add_argument('--verify-subset',type=Path);g.add_argument('--verify-color',type=Path);g.add_argument('--verify-raw',type=Path);g.add_argument('--verify-join',type=Path);p.add_argument('--raw-source',type=Path)
+    g.add_argument('--generate',type=Path);g.add_argument('--verify',type=Path);g.add_argument('--verify-multipart',type=Path);g.add_argument('--verify-tiled',type=Path);g.add_argument('--verify-routed',type=Path);g.add_argument('--verify-stack',type=Path);g.add_argument('--verify-subset',type=Path);g.add_argument('--verify-color',type=Path);g.add_argument('--verify-raw',type=Path);g.add_argument('--verify-join',type=Path);g.add_argument('--verify-density',type=Path);p.add_argument('--raw-source',type=Path)
     args=p.parse_args()
     if args.generate:
         make_multipart(args.generate/'multipart.exr')
@@ -697,6 +789,7 @@ if __name__=='__main__':
         make_color(args.generate)
         make_raw(args.generate)
         make_join(args.generate)
+        make_density(args.generate)
         make(args.generate/'beauty.exr',A,exr.NO_COMPRESSION)
         make(args.generate/'matte.exr',B,exr.ZIPS_COMPRESSION)
         exr.File([make_part(B,exr.NO_COMPRESSION,(16384,3))]).write(str(args.generate/'distant.exr'))
@@ -721,4 +814,7 @@ if __name__=='__main__':
     elif args.verify_join:
         if args.raw_source is None: p.error("--verify-join requires --raw-source")
         verify_join(args.raw_source,args.verify_join)
+    elif args.verify_density:
+        if args.raw_source is None: p.error("--verify-density requires --raw-source")
+        verify_density(args.raw_source,args.verify_density)
     else: verify(args.verify)

@@ -6,8 +6,13 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+#[path = "raw/density.rs"]
+mod density;
 #[path = "raw/join.rs"]
 mod join;
+pub fn remap_density(a: &Value) -> Result<Value, String> {
+    density::run(a)
+}
 pub fn join_channels(a: &Value) -> Result<Value, String> {
     join::run(a)
 }

@@ -2212,3 +2212,228 @@ fn deep_join_missing_duplicate_wrong_depth_and_native_types_fail_closed() {
     .is_err());
     assert_eq!(fs::read(src).unwrap(), before);
 }
+
+fn density_passes() -> Value {
+    json!([{"r":"R","g":"G","b":"B"},{"r":"lighting.R","g":"lighting.G","b":"lighting.B"}])
+}
+fn density_value(
+    ch: &[NativeChannel],
+    samples: &[Vec<Vec<u32>>],
+    pixel: usize,
+    j: usize,
+    name: &str,
+) -> f32 {
+    let i = ch.iter().position(|c| c.name == name).unwrap();
+    let v = samples[pixel][j][i];
+    if ch[i].kind == 1 {
+        exr::prelude::f16::from_bits(v as u16).to_f32()
+    } else {
+        assert_eq!(ch[i].kind, 2);
+        f32::from_bits(v)
+    }
+}
+fn assert_native_unedited(
+    before: &(Vec<NativeChannel>, Vec<Vec<Vec<u32>>>),
+    after: &(Vec<NativeChannel>, Vec<Vec<Vec<u32>>>),
+    edited: &[&str],
+) {
+    assert_eq!(before.0.len(), after.0.len());
+    assert_eq!(before.1.len(), after.1.len());
+    for (i, (a, b)) in before.0.iter().zip(&after.0).enumerate() {
+        assert_eq!(a.name, b.name);
+        assert_eq!(a.p_linear, b.p_linear);
+        if edited.contains(&a.name.as_str()) {
+            assert_eq!(b.kind, 2);
+        } else {
+            assert_eq!(a, b);
+        }
+        for (src, dst) in before.1.iter().zip(&after.1) {
+            assert_eq!(src.len(), dst.len());
+            if !edited.contains(&a.name.as_str()) {
+                for (s, d) in src.iter().zip(dst) {
+                    assert_eq!(s[i], d[i], "native AOV {} changed", a.name);
+                }
+            }
+        }
+    }
+}
+#[test]
+fn physical_deep_density_edit_preserves_all_native_aovs_and_associated_passes() {
+    let d = Dir::new();
+    let src = fixture("density.exr");
+    let original = d.path("original.exr");
+    let edited = d.path("volume.exr");
+    call("extract_deep_channels",json!({"source_path":src,"source_part_index":0,"path":original,"metadata_keys":["studio.sampleDictionary"]})).unwrap();
+    let before = native_scan(&original, 4, 2);
+    let r=call("remap_deep_density",json!({"source_path":src,"source_part_index":0,"path":edited,"opacity_channel":"A","color_passes":density_passes(),"density_scale":0.5,"metadata_keys":["studio.sampleDictionary"]})).unwrap();
+    assert_eq!(r["source_samples"], 12);
+    assert_eq!(r["output_deep_samples"], 12);
+    assert_eq!(r["volume_samples"], 5);
+    assert_eq!(r["point_samples"], 7);
+    assert_eq!(r["density_remapped_samples"], 5);
+    assert_eq!(r["promoted_half_channels"], json!(["G", "lighting.G"]));
+    let after = native_scan(&edited, 4, 2);
+    let semantic = ["A", "R", "G", "B", "lighting.R", "lighting.G", "lighting.B"];
+    assert_native_unedited(&before, &after, &semantic);
+    let get = |px, j, name| density_value(&after.0, &after.1, px, j, name);
+    // Alpha .75 volume is half as dense: T=sqrt(.25)=.5, opacity .5,
+    // constant source radiance gives associated RGB scaling 2/3.
+    assert_eq!(get(0, 0, "A"), 0.5);
+    assert_eq!(get(0, 0, "R"), 2.);
+    assert_eq!(get(0, 0, "G"), -1.);
+    assert!((get(0, 0, "B") - 4. / 3.).abs() < 1e-6);
+    assert_eq!(get(0, 0, "lighting.R"), 4.);
+    assert_eq!(get(0, 0, "lighting.G"), -2.);
+    // Zero-opacity volumetric emission scales by d, not zero or infinity.
+    assert_eq!(get(2, 0, "A"), 0.);
+    assert_eq!(get(2, 0, "R"), 4.);
+    assert_eq!(get(2, 0, "G"), -2.);
+    assert_eq!(get(2, 0, "lighting.R"), 8.);
+    // Exactly opaque original volume remains opaque for any positive d.
+    assert_eq!(get(3, 0, "A"), 1.);
+    assert_eq!(get(3, 0, "R"), 3.);
+    assert!((get(5, 0, "A") - 5e-21).abs() < 1e-27);
+    assert_eq!(get(5, 0, "R"), -1.5);
+    assert_eq!(get(5, 0, "lighting.R"), -3.);
+    for px in [1, 4] {
+        for j in 0..before.1[px].len() {
+            for name in semantic {
+                assert_eq!(
+                    get(px, j, name).to_bits(),
+                    density_value(&before.0, &before.1, px, j, name).to_bits()
+                );
+            }
+        }
+    }
+    // Actual optical flatten operations can consume explicitly selected
+    // edited passes, while preserving unselected native utility channels.
+    let flat = d.path("flat.exr");
+    for (route, want) in [
+        (
+            json!({"r":"R","g":"G","b":"B","a":"A"}),
+            [2., -1., 4. / 3., 0.5],
+        ),
+        (
+            json!({"r":"lighting.R","g":"lighting.G","b":"lighting.B","a":"A"}),
+            [4., -2., 8. / 3., 0.5],
+        ),
+    ] {
+        call(
+            "flatten_deep_exr",
+            json!({"source_path":edited,"source_channels":route,"path":flat}),
+        )
+        .unwrap();
+        approx(&[pixels(&flat)[0]], &[want]);
+    }
+    // Density editing did not alter identities/depths. Split selected passes
+    // and rejoin with the ORIGINAL unedited utility planes; exact bytes.
+    let color = d.path("color.exr");
+    let util = d.path("util.exr");
+    let joined = d.path("joined.exr");
+    call("extract_deep_channels",json!({"source_path":edited,"channels":["sample.ID","Z","ZBack","A","R","G","B","lighting.R","lighting.G","lighting.B"],"preserve_color_metadata":true,"metadata_keys":["studio.sampleDictionary"],"path":color})).unwrap();
+    call("extract_deep_channels",json!({"source_path":src,"source_part_index":0,"channels":["sample.ID","Z","ZBack","utility.nan","utility.half"],"preserve_color_metadata":true,"metadata_keys":["studio.sampleDictionary"],"path":util})).unwrap();
+    let r=call("join_deep_channels",json!({"inputs":[{"source_path":color},{"source_path":util}],"anchors":JOIN_ANCHORS,"metadata_keys":["studio.sampleDictionary"],"path":joined})).unwrap();
+    assert_eq!(r["reordered_pixels"], 0);
+    assert_eq!(fs::read(joined).unwrap(), fs::read(&edited).unwrap());
+}
+#[test]
+fn deep_density_zero_identity_and_half_matte_are_explicit_and_lossless_where_unedited() {
+    let d = Dir::new();
+    let src = fixture("density.exr");
+    let original = d.path("original.exr");
+    let output = d.path("output.exr");
+    let scan = d.path("scan.exr");
+    call("extract_deep_channels",json!({"source_path":src,"source_part_index":0,"path":original,"metadata_keys":["studio.sampleDictionary"]})).unwrap();
+    let before = native_scan(&original, 4, 2);
+    let r=call("remap_deep_density",json!({"source_path":src,"source_part_index":0,"path":output,"opacity_channel":"A","color_passes":density_passes(),"density_scale":1,"metadata_keys":["studio.sampleDictionary"]})).unwrap();
+    assert_eq!(r["identity"], true);
+    assert_eq!(r["density_remapped_samples"], 0);
+    assert_eq!(r["promoted_half_channels"], json!([]));
+    assert_eq!(fs::read(&original).unwrap(), fs::read(&output).unwrap());
+    let r=call("remap_deep_density",json!({"source_path":src,"source_part_index":0,"path":output,"opacity_channel":"A","color_passes":density_passes(),"density_scale":0,"scope":"all_samples","tile_size":[3,2],"metadata_keys":["studio.sampleDictionary"]})).unwrap();
+    assert_eq!(r["density_remapped_samples"], 12);
+    assert_eq!(r["output_deep_samples"], 12);
+    call(
+        "extract_deep_channels",
+        json!({"source_path":output,"path":scan,"metadata_keys":["studio.sampleDictionary"]}),
+    )
+    .unwrap();
+    let after = native_scan(&scan, 4, 2);
+    let semantic = ["A", "R", "G", "B", "lighting.R", "lighting.G", "lighting.B"];
+    assert_native_unedited(&before, &after, &semantic);
+    for (p, row) in after.1.iter().enumerate() {
+        for j in 0..row.len() {
+            for name in semantic {
+                assert_eq!(density_value(&after.0, &after.1, p, j, name), 0.);
+            }
+        }
+    }
+    call("extract_deep_channels",json!({"source_path":src,"source_part_index":1,"path":original,"metadata_keys":["studio.sampleDictionary"]})).unwrap();
+    let before = native_scan(&original, 4, 2);
+    let r=call("remap_deep_density",json!({"source_path":src,"source_part_index":1,"path":output,"role":"holdout","opacity_channel":"A","density_scale":2,"scope":"all_samples","tile_size":[3,2],"metadata_keys":["studio.sampleDictionary"]})).unwrap();
+    assert_eq!(r["promoted_half_channels"], json!(["A"]));
+    assert_eq!(r["output_deep_samples"], 3);
+    call(
+        "extract_deep_channels",
+        json!({"source_path":output,"path":scan,"metadata_keys":["studio.sampleDictionary"]}),
+    )
+    .unwrap();
+    let after = native_scan(&scan, 4, 2);
+    assert_native_unedited(&before, &after, &["A"]);
+    for (i, a) in [(0, 0.9375), (2, 0.75), (5, 1.)] {
+        assert_eq!(density_value(&after.0, &after.1, i, 0, "A"), a);
+    }
+}
+#[test]
+fn deep_density_selected_nonfinite_wrong_semantics_and_overflow_fail_closed() {
+    let d = Dir::new();
+    let src = fixture("density.exr");
+    let dst = d.path("master.exr");
+    fs::write(&dst, b"previous master").unwrap();
+    let base = json!({"source_path":src,"source_part_index":0,"path":dst,"opacity_channel":"A","color_passes":density_passes(),"density_scale":0.5});
+    for (key, value) in [
+        ("density_scale", json!(-1)),
+        ("density_scale", json!(65)),
+        ("scope", json!("bad")),
+        ("color_passes", json!([])),
+        ("color_passes", json!([{"r":"R","g":"G","b":"A"}])),
+        ("color_passes", json!([{"r":"Z","g":"G","b":"B"}])),
+        ("color_passes", json!([{"r":"R","g":"G","b":"sample.ID"}])),
+        ("color_passes", json!([{"r":"utility.nan","g":"G","b":"B"}])),
+        ("opacity_channel", json!("metadata.no_alpha")),
+        ("opacity_channel", json!("sample.ID")),
+        ("opacity_channel", json!("Z")),
+        ("opacity_channel", json!("lighting.R")),
+        ("tile_size", json!([0, 1])),
+        ("metadata_keys", json!(["missing"])),
+        ("path", json!(src)),
+    ] {
+        let mut q = base.clone();
+        q[key] = value;
+        assert!(call("remap_deep_density", q).is_err(), "{key}");
+        assert_eq!(fs::read(&dst).unwrap(), b"previous master");
+    }
+    let e=call("remap_deep_density",json!({"source_path":src,"source_part_index":0,"path":dst,"role":"holdout","opacity_channel":"A","density_scale":0.5})).unwrap_err();
+    assert!(e.contains("corresponding RGB"), "{e}");
+    assert_eq!(fs::read(&dst).unwrap(), b"previous master");
+    // A finite original emissive volume can overflow after amplification.
+    let bad = d.path("bad.exr");
+    let mut bytes = fs::read(fixture("beauty.exr")).unwrap();
+    let table = attr(&bytes, "").0;
+    let off = u64::from_le_bytes(bytes[table..table + 8].try_into().unwrap()) as usize;
+    bytes[off + 40..off + 44].copy_from_slice(&0f32.to_le_bytes());
+    bytes[off + 60..off + 64].copy_from_slice(&f32::MAX.to_le_bytes());
+    fs::write(&bad, &bytes).unwrap();
+    let e=call("remap_deep_density",json!({"source_path":bad,"path":dst,"opacity_channel":"A","color_passes":[{"r":"R","g":"G","b":"B"}],"density_scale":64})).unwrap_err();
+    assert!(e.contains("float32 range"), "{e}");
+    assert_eq!(fs::read(&dst).unwrap(), b"previous master");
+    // Identity mode still validates every selected optical value.
+    bytes[off + 40..off + 44].copy_from_slice(&f32::NAN.to_le_bytes());
+    fs::write(&bad, &bytes).unwrap();
+    assert!(call("remap_deep_density",json!({"source_path":bad,"path":dst,"opacity_channel":"A","color_passes":[{"r":"R","g":"G","b":"B"}],"density_scale":1})).is_err());
+    assert_eq!(fs::read(&dst).unwrap(), b"previous master");
+    let mut ss = Session::new();
+    ss.resource_limits.memory_bytes = 9 << 20;
+    assert!(dispatch(&mut ss, "remap_deep_density", &base).is_err());
+    assert_eq!(fs::read(&dst).unwrap(), b"previous master");
+}

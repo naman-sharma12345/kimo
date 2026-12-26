@@ -9,6 +9,9 @@ pub(crate) mod stack;
 pub(crate) mod subset;
 #[path = "deep/transform.rs"]
 pub(crate) mod transform;
+pub(crate) fn remap_density(a: &serde_json::Value) -> Result<serde_json::Value, String> {
+    io::raw::remap_density(a)
+}
 pub(crate) fn join_raw(a: &serde_json::Value) -> Result<serde_json::Value, String> {
     io::raw::join_channels(a)
 }
