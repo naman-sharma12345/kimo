@@ -510,3 +510,52 @@ fn analytic_ik_preserves_local_bind_offsets_and_solves_under_rotated_parent() {
     assert!(solved.clamped);
     assert!(solved.bend_degrees < 1e-6);
 }
+
+#[test]
+fn ik_actual_fk_handles_near_axial_poles_and_exact_tiny_or_folded_locks() {
+    let mut sc = rig();
+    sc.joints = vec![
+        joint("root", None, move_only([0.; 3]), None),
+        joint("middle", Some("root"), move_only([2., 0., 0.]), None),
+        joint("tip", Some("middle"), move_only([2.1, 0., 0.]), None),
+    ];
+    sc.weights = vec![vec![w("root", 1.)]; 3];
+    sc.method = Method::DualQuaternion;
+    let target = [1.2323412, 2.7467291, -0.8376183];
+    let n = |v: [f64; 3]| v[0].hypot(v[1]).hypot(v[2]);
+    let direction = target.map(|v| v / n(target));
+    let side = [direction[1], -direction[0], 0.];
+    let side = side.map(|v| v / n(side));
+    let pole = std::array::from_fn(|i| 5. * direction[i] + 5e-9 * side[i]);
+    let mut req = IkRequest {
+        root: "root".into(),
+        middle: "middle".into(),
+        tip: "tip".into(),
+        target,
+        pole,
+        bend_limits_degrees: [0., 180.],
+        unreachable: Reach::Reject,
+        preserve_tip_world_orientation: true,
+    };
+    let near = sc.clone().solve_two_bone_ik(&req).unwrap();
+    assert!(near.target_error < 1e-12);
+    req.target = [4.1, 0., 0.];
+    req.pole = [0., 1., 0.];
+    req.unreachable = Reach::Clamp;
+    for angle in [1e-8, 1e-6, 179.999999, 180.] {
+        req.bend_limits_degrees = [angle, angle];
+        let mut trial = sc.clone();
+        let actual = trial.solve_two_bone_ik(&req).unwrap();
+        assert!(
+            (actual.bend_degrees - angle).abs() < 1e-9,
+            "{angle}: {}",
+            actual.bend_degrees
+        );
+        assert!(trial.deform().is_ok());
+        if angle == 180. {
+            assert!(actual.middle_position[1].abs() < 1e-12);
+        } else {
+            assert!(actual.middle_position[1] > 0.);
+        }
+    }
+}

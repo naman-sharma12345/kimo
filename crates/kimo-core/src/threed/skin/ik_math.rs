@@ -130,11 +130,14 @@ pub(super) fn geometry(
     }
     let direction = unit(delta)?;
     let p = sub(pole, origin);
-    let perpendicular = sub(p, mul(direction, dot(p, direction)));
-    if len(perpendicular) <= len(p).max(1e-12) * 1e-10 {
+    // A nearly axial pole makes p - dot(p,d)*d susceptible to severe
+    // cancellation. Use its plane normal, then reconstruct an orthogonal
+    // side by a second cross product rather than normalizing that residual.
+    let pole_plane = cross(direction, p);
+    if len(pole_plane) <= len(p).max(1e-12) * 1e-10 {
         return Err("IK pole collinear with root-to-target axis".into());
     }
-    let side = unit(perpendicular)?;
+    let side = unit(cross(unit(pole_plane)?, direction))?;
     let normal = unit(cross(direction, side))?;
     let dist_at = |bend: f64| -> f64 {
         if bend == 0. {
@@ -149,7 +152,9 @@ pub(super) fn geometry(
     };
     let min = dist_at(limits[1]);
     let max = dist_at(limits[0]);
-    let tol = reach * 1e-10;
+    // Permit only natural binary64 coordinate/distance roundoff at a legal
+    // boundary, not a scale-dependent blanket reach tolerance.
+    let tol = (reach * 32. + coord * 8.) * f64::EPSILON;
     if !clamp && (wanted < min - tol || wanted > max + tol) {
         return Err("IK target unreachable under bone lengths and bend limits".into());
     }
@@ -157,22 +162,46 @@ pub(super) fn geometry(
     if d <= reach * 1e-12 {
         return Err("IK fully folded equal-length chain has no unique nonzero aim distance".into());
     }
-    // Numerically stable law of cosines. (l1-l2)*(l1+l2) avoids subtracting squares.
-    let cosine = (((l1 - l2) * reach + d * d) / (2. * l1 * d)).clamp(-1., 1.);
-    let sine = ((1. - cosine) * (1. + cosine)).max(0.).sqrt();
-    let middle = add(
-        origin,
-        add(mul(direction, l1 * cosine), mul(side, l1 * sine)),
-    );
+    // Use half-angle triangle identities instead of recovering a small bend
+    // from acos(1 - epsilon). At a specified bend limit retain that angle
+    // directly, even if its target distance rounds to straight/folded reach.
+    let half_pair = |bend: f64| match bend {
+        0. => (0., 1.),
+        180. => (1., 0.),
+        _ => (bend.to_radians() * 0.5).sin_cos(),
+    };
+    let (sh, ch) = if min == max || wanted >= max {
+        half_pair(limits[0])
+    } else if wanted <= min {
+        half_pair(limits[1])
+    } else {
+        let difference = (l1 - l2).abs();
+        let denominator = 2. * (l1 * l2).sqrt();
+        // Factored differences avoid catastrophic subtraction of squares.
+        let sh = ((reach - d) * (reach + d)).max(0.).sqrt() / denominator;
+        let ch = ((d - difference) * (d + difference)).max(0.).sqrt() / denominator;
+        let n = sh.hypot(ch);
+        (sh / n, ch / n)
+    };
+    // Triangle in the exact orthonormal pole plane. At a full fold ch=0
+    // produces zero transverse displacement, and at a nearly straight locked
+    // bend sh remains finite even if the longitudinal distance is unchanged.
+    let x = l1 * ((l1 - l2) + 2. * l2 * ch * ch) / d;
+    let y = 2. * l1 * l2 * sh * ch / d;
+    let middle = add(origin, add(mul(direction, x), mul(side, y)));
     let tip = add(origin, mul(direction, d));
     let a = sub(middle, origin);
     let b = sub(tip, middle);
-    if (len(a) - l1).abs() > reach * 1e-8 || (len(b) - l2).abs() > reach * 1e-8 {
+    let coordinate_error = coord.max(reach) * 64. * f64::EPSILON;
+    if (len(a) - l1).abs() > l1 * 1e-8 + coordinate_error
+        || (len(b) - l2).abs() > l2 * 1e-8 + coordinate_error
+    {
         return Err("IK target precision lost the declared bone length".into());
     }
     let (ua, ub) = (unit(a)?, unit(b)?);
     let bend = len(cross(ua, ub)).atan2(dot(ua, ub)).to_degrees();
-    if bend < limits[0] - 1e-5 || bend > limits[1] + 1e-5 {
+    let angle_tol = 1e-7 + (coordinate_error / l1.min(l2)).to_degrees();
+    if bend < limits[0] - angle_tol || bend > limits[1] + angle_tol {
         return Err("IK numerical bend escaped requested limit".into());
     }
     Ok(Geometry {
@@ -182,7 +211,7 @@ pub(super) fn geometry(
         requested_distance: wanted,
         solved_distance: d,
         bend_degrees: bend,
-        clamped: (wanted - d).abs() > tol,
+        clamped: wanted != d,
     })
 }
 
@@ -274,6 +303,50 @@ mod tests {
         )
         .unwrap_err()
         .contains("collinear"));
+    }
+    #[test]
+    fn near_axis_pole_and_tiny_or_folded_exact_bend_constraints() {
+        let target = [1.2323412, 2.7467291, -0.8376183];
+        let direction = unit(target).unwrap();
+        let side = unit(cross(direction, [0., 0., 1.])).unwrap();
+        // A valid pole just above the refusal threshold used to reject
+        // after projection cancellation corrupted the two bone lengths.
+        let pole = add(mul(direction, 5.), mul(side, 5e-9));
+        let g = geometry([0.; 3], target, pole, 2., 2., [0., 180.], false).unwrap();
+        close(g.tip, target, 1e-12);
+        assert!((len(g.middle) - 2.).abs() < 1e-12);
+        assert!((len(sub(g.tip, g.middle)) - 2.).abs() < 1e-12);
+        assert!(dot(g.middle, side) > 0.);
+        let ambiguous = add(mul(direction, 5.), mul(side, 5e-11));
+        assert!(
+            geometry([0.; 3], target, ambiguous, 2., 2., [0., 180.], false)
+                .unwrap_err()
+                .contains("collinear")
+        );
+        for angle in [0., 1e-8, 1e-6, 1e-5, 0.01, 179.99, 179.999999, 180.] {
+            let g = geometry(
+                [0.; 3],
+                [4.1, 0., 0.],
+                [0., 1., 0.],
+                2.,
+                2.1,
+                [angle, angle],
+                true,
+            )
+            .unwrap();
+            assert!(
+                (g.bend_degrees - angle).abs() < 1e-10,
+                "{angle}: {}",
+                g.bend_degrees
+            );
+            if angle == 0. || angle == 180. {
+                assert_eq!(g.middle[1], 0.);
+            } else {
+                assert!(g.middle[1] > 0.);
+            }
+            assert!((len(g.middle) - 2.).abs() < 1e-12);
+            assert!((len(sub(g.tip, g.middle)) - 2.1).abs() < 1e-12);
+        }
     }
     #[test]
     fn many_nonaxis_poses_and_swing_endpoint() {

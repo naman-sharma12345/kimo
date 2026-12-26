@@ -202,9 +202,39 @@ impl Skin {
         }
         let solved = worlds(self, &poses, &ids)?;
         let (pr, pm, pt) = (origin(&solved[r]), origin(&solved[m]), origin(&solved[t]));
-        let tol = (lengths[0] + lengths[1]) * 1e-8 + 1e-10;
+        let short = lengths[0].min(lengths[1]);
+        let coordinate_scale = pr
+            .iter()
+            .chain(&pm)
+            .chain(&pt)
+            .fold(lengths[0] + lengths[1], |a, x| a.max(x.abs()));
+        // Verify the short as well as the long bone. Allow binary64 chain
+        // accumulation (up to 256 joints), not a tolerance based solely on
+        // the largest segment that could conceal a tiny segment's loss.
+        let coordinate_error = coordinate_scale * 512. * f64::EPSILON;
+        let tol = short * 1e-8 + coordinate_error;
         if len(sub(pr, p)) > tol || len(sub(pm, g.middle)) > tol || len(sub(pt, g.tip)) > tol {
             return Err("IK native forward-kinematic residual exceeded tolerance".into());
+        }
+        let (a, b) = (sub(pm, pr), sub(pt, pm));
+        let (la, lb) = (len(a), len(b));
+        if (la - lengths[0]).abs() > lengths[0] * 1e-8 + coordinate_error
+            || (lb - lengths[1]).abs() > lengths[1] * 1e-8 + coordinate_error
+            || la == 0.
+            || lb == 0.
+        {
+            return Err("IK native forward kinematics lost a bone length".into());
+        }
+        let (ua, ub) = (mul(a, 1. / la), mul(b, 1. / lb));
+        let native_bend = len(cross(ua, ub)).atan2(dot(ua, ub)).to_degrees();
+        let native_distance = len(sub(pt, pr));
+        let angle_tol = 1e-7 + (tol / short).to_degrees();
+        if (native_bend - g.bend_degrees).abs() > angle_tol
+            || (native_distance - g.solved_distance).abs() > tol
+        {
+            return Err(
+                "IK native forward kinematics disagrees with solved bend or distance".into(),
+            );
         }
         if req.preserve_tip_world_orientation {
             let after = world_q(self, &poses, &ids, t)?;
@@ -226,9 +256,9 @@ impl Skin {
             tip_position: pt,
             bone_lengths: lengths,
             requested_distance: g.requested_distance,
-            solved_distance: g.solved_distance,
+            solved_distance: native_distance,
             target_error: len(sub(pt, req.target)),
-            bend_degrees: g.bend_degrees,
+            bend_degrees: native_bend,
             clamped: g.clamped,
             tip_world_orientation_preserved: req.preserve_tip_world_orientation,
         })
