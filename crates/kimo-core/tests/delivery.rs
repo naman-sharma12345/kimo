@@ -10,7 +10,18 @@ fn framemd5(p: &str) -> String { String::from_utf8(Command::new("ffmpeg").args([
 fn c(ss: &mut Session, n: &str, v: Value) -> Value { dispatch(ss, n, &v).unwrap_or_else(|e| panic!("{n}: {e}")) }
 fn err(ss: &mut Session, n: &str, v: Value) -> String { dispatch(ss, n, &v).err().unwrap_or_else(|| panic!("{n} should fail")) }
 fn tree(d: &Path) -> Vec<(String, String)> { let mut out = vec![]; let mut st = vec![d.to_path_buf()]; while let Some(x) = st.pop() { for e in std::fs::read_dir(&x).unwrap().flatten() { let p = e.path(); if p.is_dir() { st.push(p) } else { out.push((p.strip_prefix(d).unwrap().to_string_lossy().into_owned(), sha256_hex(&std::fs::read(&p).unwrap()))); } } } out.sort(); out }
-fn find_font() -> Option<PathBuf> { let mut st = vec![PathBuf::from("/usr/share/fonts")]; while let Some(x) = st.pop() { if let Ok(rd) = std::fs::read_dir(&x) { for e in rd.flatten() { let p = e.path(); if p.is_dir() { st.push(p) } else if p.extension().map_or(false, |x| x == "ttf") { return Some(p); } } } } None }
+// Repository-owned OFL font used by the render golden tests as well.
+fn fixture_font() -> PathBuf {
+    let p=Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fonts/Montserrat-Var.ttf");
+    assert!(p.is_file(),"missing bundled font fixture: {}",p.display());
+    p
+}
+// These tests change the process project base or CWD; serialize just this
+// fixture group, and always restore CWD before removing the owned directory.
+static PROJECT_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+struct CwdGuard(PathBuf);
+impl CwdGuard {fn new()->Self{Self(std::env::current_dir().unwrap())}}
+impl Drop for CwdGuard {fn drop(&mut self){let _=std::env::set_current_dir(&self.0);}}
 fn set_fstype(b: &mut Vec<u8>, v: u16) { let n = u16::from_be_bytes([b[4], b[5]]) as usize; for i in 0..n { let r = 12 + 16 * i; if &b[r..r + 4] == b"OS/2" { let off = u32::from_be_bytes([b[r + 8], b[r + 9], b[r + 10], b[r + 11]]) as usize; b[off + 8..off + 10].copy_from_slice(&v.to_be_bytes()); return; } } panic!("no OS/2"); }
 
 #[test]
@@ -23,6 +34,8 @@ fn sha256_vectors() {
 
 #[test]
 fn collect_and_relink() {
+    let _serial=PROJECT_ENV.lock().unwrap_or_else(|e|e.into_inner());
+    let cwd=CwdGuard::new();
     let root = std::env::temp_dir().join(format!("kimo_deliv_{}", std::process::id())); let _ = std::fs::remove_dir_all(&root);
     let src = root.join("src dir/ünï"); let other = root.join("other"); std::fs::create_dir_all(&src).unwrap(); std::fs::create_dir_all(&other).unwrap(); std::fs::create_dir_all(root.join("src dir/b")).unwrap();
     let p = |x: &Path| x.to_str().unwrap().to_string();
@@ -32,7 +45,7 @@ fn collect_and_relink() {
     std::fs::copy(&v1, &v1dup).unwrap(); // same content, different path and name
     let png = src.join("pic.png"); sh(&["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=red:s=64x64", "-frames:v", "1", &p(&png)]);
     let lut = src.join("look.cube"); std::fs::write(&lut, "LUT_3D_SIZE 2\n1 1 1\n0 1 1\n1 0 1\n0 0 1\n1 1 0\n0 1 0\n1 0 0\n0 0 0\n").unwrap();
-    let font = find_font().expect("a system ttf"); let fpath = src.join("my font.ttf"); std::fs::copy(&font, &fpath).unwrap();
+    let font = fixture_font(); let fpath = src.join("my font.ttf"); std::fs::copy(&font, &fpath).unwrap();
 
     let mut ss = Session::new();
     c(&mut ss, "project_set", json!({"width": 160, "height": 90, "fps": 25}));
@@ -94,14 +107,16 @@ fn collect_and_relink() {
     assert_eq!(c(&mut m, "list_dependencies", json!({}))["summary"]["missing"], 0);
     let (m_png, ) = (p(&root.join("m.png")), ); c(&mut m, "render_frame", json!({"time": 0.5, "path": m_png})); assert_eq!(std::fs::read(&ref_png).unwrap(), std::fs::read(&m_png).unwrap(), "relinked render differs");
     c(&mut m, "undo", json!({})); assert!(c(&mut m, "list_dependencies", json!({}))["summary"]["missing"].as_u64().unwrap() >= 3, "undo did not restore the old references");
+    drop(cwd);
     let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn restricted_font_not_copied() {
-    let lic = font_license(&std::fs::read(find_font().unwrap()).unwrap()).expect("sfnt"); let _ = lic;
+    let _serial=PROJECT_ENV.lock().unwrap_or_else(|e|e.into_inner());
+    let lic = font_license(&std::fs::read(fixture_font()).unwrap()).expect("sfnt"); let _ = lic;
     let root = std::env::temp_dir().join(format!("kimo_font_{}", std::process::id())); let _ = std::fs::remove_dir_all(&root); std::fs::create_dir_all(&root).unwrap();
-    let mut b = std::fs::read(find_font().unwrap()).unwrap(); set_fstype(&mut b, 2); let fp = root.join("restricted.ttf"); std::fs::write(&fp, &b).unwrap();
+    let mut b = std::fs::read(fixture_font()).unwrap(); set_fstype(&mut b, 2); let fp = root.join("restricted.ttf"); std::fs::write(&fp, &b).unwrap();
     assert!(!font_license(&b).unwrap().embeddable); set_fstype(&mut b, 8); assert!(font_license(&b).unwrap().embeddable);
     let mut ss = Session::new(); c(&mut ss, "project_set", json!({"width": 160, "height": 90, "fps": 25})); let t = c(&mut ss, "add_track", json!({}))["track_id"].as_str().unwrap().to_string();
     c(&mut ss, "add_text", json!({"track_id": t, "text": "Hi", "start": 0, "duration": 1, "size": 30, "font": fp.to_str().unwrap()}));
@@ -114,6 +129,7 @@ fn restricted_font_not_copied() {
 
 #[test]
 fn load_project_report_lists_missing_files() {
+    let _serial=PROJECT_ENV.lock().unwrap_or_else(|e|e.into_inner());
     let root = std::env::temp_dir().join(format!("kimo_report_{}", std::process::id())); let _ = std::fs::remove_dir_all(&root); std::fs::create_dir_all(&root).unwrap();
     let v = root.join("v.mp4"); sh(&["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=64x64:rate=25:duration=1", "-pix_fmt", "yuv420p", v.to_str().unwrap()]);
     let mut ss = Session::new(); c(&mut ss, "project_set", json!({"width": 64, "height": 64, "fps": 25})); c(&mut ss, "import_media", json!({"path": v.to_str().unwrap()}));

@@ -9,7 +9,11 @@ use std::process::Command;
 fn sh(args: &[&str]) { let o = Command::new(args[0]).args(&args[1..]).output().expect(args[0]); assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr)); }
 fn framemd5(p: &str) -> String { String::from_utf8(Command::new("ffmpeg").args(["-v", "error", "-i", p, "-map", "0:v", "-f", "framemd5", "-"]).output().unwrap().stdout).unwrap() }
 fn bytes(p: &str) -> Vec<u8> { std::fs::read(p).unwrap_or_else(|e| panic!("{p}: {e}")) }
-fn find_font() -> Option<String> { for d in ["/usr/share/fonts", "/usr/local/share/fonts", "/Library/Fonts", "/System/Library/Fonts"] { let mut st = vec![std::path::PathBuf::from(d)]; while let Some(x) = st.pop() { if let Ok(rd) = std::fs::read_dir(&x) { for e in rd.flatten() { let p = e.path(); if p.is_dir() { st.push(p) } else if p.extension().map_or(false, |e| e == "ttf") { return Some(p.to_string_lossy().into()); } } } } } None }
+fn find_font() -> Option<String> {
+    let p=Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fonts/Montserrat-Var.ttf");
+    assert!(p.is_file(),"missing bundled font fixture: {}",p.display());
+    Some(p.to_str().unwrap().to_string())
+}
 
 #[test]
 fn relative_paths_resolve_against_project_dir() {

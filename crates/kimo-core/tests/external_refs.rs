@@ -85,12 +85,42 @@ fn set_ref_round_trips_every_locator_and_rejects_unknown() {
 
 #[test]
 fn resolve_path_rules() {
-    let d = std::path::Path::new("/proj/dir");
-    let r = resolve_path(Some(d), "/abs/a.mp4"); assert_eq!((r.path.to_str().unwrap(), r.how), ("/abs/a.mp4", How::Abs));
-    let r = resolve_path(Some(d), "media/a.mp4"); assert_eq!((r.path.to_str().unwrap(), r.how), ("/proj/dir/media/a.mp4", How::Rel));
-    let r = resolve_path(Some(d), "../x/a.mp4"); assert_eq!(r.path.to_str().unwrap(), "/proj/dir/../x/a.mp4");
-    let r = resolve_path(None, "a.mp4"); assert_eq!((r.path.to_str().unwrap(), r.how), ("a.mp4", How::Rel));
-    for w in ["C:\\Users\\me\\a.mp4", "media\\a.mp4", "D:/x/a.mp4"] { let r = resolve_path(Some(d), w); assert_eq!((r.path.to_str().unwrap(), r.how), (w, How::WindowsStyle)); }
+    use std::path::Path;
+    #[cfg(windows)]
+    let (d,abs)=(Path::new(r"C:\proj\dir"),Path::new(r"D:\abs\a.mp4"));
+    #[cfg(not(windows))]
+    let (d,abs)=(Path::new("/proj/dir"),Path::new("/abs/a.mp4"));
+    let r=resolve_path(Some(d),abs.to_str().unwrap());
+    assert_eq!((r.path.as_path(),r.how),(abs,How::Abs));
+    for rel in ["media/a.mp4","../x/a.mp4"] {
+        let r=resolve_path(Some(d),rel);
+        assert_eq!((r.path,r.how),(d.join(rel),How::Rel));
+    }
+    let r=resolve_path(None,"a.mp4");
+    assert_eq!((r.path.as_path(),r.how),(Path::new("a.mp4"),How::Rel));
+    #[cfg(windows)]
+    {
+        // A Windows-authored relative path is project-relative, not a foreign
+        // literal. Absolute drive/UNC paths remain absolute. A rooted path
+        // without a drive uses the project's drive.
+        for rel in [r"media\a.mp4",r"..\x\a.mp4",r"\abs\a.mp4"] {
+            let r=resolve_path(Some(d),rel);
+            assert_eq!((r.path,r.how),(d.join(rel),How::Rel));
+        }
+        for abs in [r"C:\Users\me\a.mp4","D:/x/a.mp4",r"\\server\share\x.mov",r"\\?\D:\x\a.mp4"] {
+            let r=resolve_path(Some(d),abs);
+            assert_eq!((r.path.as_path(),r.how),(Path::new(abs),How::Abs));
+        }
+        let r=resolve_path(Some(d),r"D:x\a.mp4");
+        assert_eq!((r.path.as_path(),r.how),(Path::new(r"D:x\a.mp4"),How::WindowsStyle));
+        let r=resolve_path(None,r"\x\a.mp4");
+        assert_eq!((r.path.as_path(),r.how),(Path::new(r"\x\a.mp4"),How::WindowsStyle));
+    }
+    #[cfg(not(windows))]
+    for w in [r"C:\Users\me\a.mp4",r"media\a.mp4","D:/x/a.mp4",r"D:x\a.mp4",r"\\server\share\x.mov"] {
+        let r=resolve_path(Some(d),w);
+        assert_eq!((r.path.as_path(),r.how),(Path::new(w),How::WindowsStyle));
+    }
     assert_eq!(asset_kind("x.WAV"), RefKind::Audio); assert_eq!(asset_kind("x.exr"), RefKind::Image); assert_eq!(asset_kind("x.mkv"), RefKind::Media);
 }
 

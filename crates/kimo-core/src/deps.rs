@@ -161,14 +161,39 @@ pub enum How { Abs, Rel, EnvFont, WindowsStyle }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Resolved { pub path: PathBuf, pub how: How }
 
-/// THE path resolution rule: absolute stays; relative resolves against the project file's directory (`project_dir`, None = current directory).
-/// A Windows-style stored path (drive letter or backslashes) is never interpreted as a POSIX path: it is returned as-is with `How::WindowsStyle`,
-/// so a reader reports a missing file with a clear hint instead of guessing.
+/// THE path resolution rule: native absolute paths stay unchanged, native
+/// relative paths resolve against the project file directory (None = cwd).
+/// On POSIX, foreign Windows paths are returned unchanged as WindowsStyle,
+/// never rewritten into a POSIX project path. On Windows, backslash-relative
+/// paths are native relative paths. A rooted path without a drive resolves
+/// against the project's volume/share; a drive-relative path like D:clip.mov
+/// remains unresolved because it depends on an ambient drive working directory.
 pub fn resolve_path(project_dir: Option<&Path>, stored: &str) -> Resolved {
-    let b = stored.as_bytes();
-    if stored.contains('\\') || (b.len() > 2 && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')) { return Resolved { path: PathBuf::from(stored), how: How::WindowsStyle }; }
     let p = Path::new(stored);
-    if p.is_absolute() { Resolved { path: p.to_path_buf(), how: How::Abs } } else { Resolved { path: match project_dir { Some(d) => d.join(p), None => p.to_path_buf() }, how: How::Rel } }
+    #[cfg(not(windows))]
+    {
+        let b = stored.as_bytes();
+        if stored.contains('\\') || (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':') {
+            return Resolved { path: p.to_path_buf(), how: How::WindowsStyle };
+        }
+    }
+    if p.is_absolute() {
+        return Resolved { path: p.to_path_buf(), how: How::Abs };
+    }
+    #[cfg(windows)]
+    {
+        // Drive-relative paths, including verbatim disk prefixes without a
+        // root, have no project-relative interpretation. A root-only path
+        // without a project directory likewise has no known drive.
+        if matches!(p.components().next(), Some(std::path::Component::Prefix(_)))
+            || (p.has_root() && project_dir.is_none()) {
+            return Resolved { path: p.to_path_buf(), how: How::WindowsStyle };
+        }
+    }
+    Resolved {
+        path: match project_dir { Some(d) => d.join(p), None => p.to_path_buf() },
+        how: How::Rel,
+    }
 }
 
 /// Process-wide project directory, for readers deep in render/par worker threads that do not hold the project (a thread_local would be invisible to

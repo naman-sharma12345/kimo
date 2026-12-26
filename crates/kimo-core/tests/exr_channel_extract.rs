@@ -12,16 +12,21 @@ use std::path::{Path, PathBuf};
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
-        let p = std::env::temp_dir().join(format!(
-            "kimo-exr-pass-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir(&p).unwrap();
-        Self(p)
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        // Windows wall-clock timestamps are not unique for parallel tests.
+        // Create the directory exclusively, and never reuse stale files.
+        let stamp=std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        for _ in 0..64 {
+            let p=std::env::temp_dir().join(format!("kimo-exr-pass-{}-{stamp}-{}",std::process::id(),SEQUENCE.fetch_add(1,Ordering::Relaxed)));
+            match std::fs::create_dir(&p) {
+                Ok(())=>return Self(p),
+                Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>continue,
+                Err(e)=>panic!("create EXR fixture directory: {e}"),
+            }
+        }
+        panic!("cannot allocate unique EXR fixture directory")
     }
     fn file(&self, name: &str) -> PathBuf {
         self.0.join(name)
