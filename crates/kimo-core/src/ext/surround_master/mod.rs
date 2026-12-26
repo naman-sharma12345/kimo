@@ -208,6 +208,9 @@ fn native_track(
             .checked_add(local)
             .ok_or("native in-point overflow")?;
         let end = inp.checked_add(n).ok_or("native end overflow")?;
+        // The source is disk-streamed, but its fixed read and summing blocks
+        // must still fit the active session before decoding.
+        crate::audio::reserve_audio(256 * 1024).map_err(|e| e.to_string())?;
         let raw = dir.join("native-surround.f32le");
         let mut cmd = Process::new("ffmpeg");
         // Preserve relative stream origins (the first audio packet can be
@@ -232,6 +235,7 @@ fn native_track(
                 c.id
             ));
         }
+        crate::audio::reserve_audio(128 * 1024).map_err(|e| e.to_string())?;
         let mut f = BufReader::with_capacity(128 * 1024, f);
         bus.add(first - range.start, n, m, 6, |i| {
             let mut bytes = [0u8; 24];

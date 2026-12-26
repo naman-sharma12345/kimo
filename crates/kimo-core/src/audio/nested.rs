@@ -268,16 +268,18 @@ struct Kernel {
 }
 impl Kernel {
     const PHASES: usize = 512;
-    fn new(speed: f64, integral_unity: bool) -> Self {
+    fn new(speed: f64, integral_unity: bool) -> Result<Self> {
         if integral_unity {
-            return Self {
+            return Ok(Self {
                 radius: 0,
                 phases: vec![],
-            };
+            });
         }
         let width = speed.max(1.);
         let radius = (24. * width).ceil() as isize;
-        let mut phases = Vec::with_capacity(2 * radius as usize * Self::PHASES);
+        let count = 2 * radius as usize * Self::PHASES;
+        super::reserve_audio(count * size_of::<f64>())?;
+        let mut phases = Vec::with_capacity(count);
         for ph in 0..Self::PHASES {
             let start = phases.len();
             let u = ph as f64 / Self::PHASES as f64;
@@ -297,7 +299,7 @@ impl Kernel {
                 *v /= sum;
             }
         }
-        Self { radius, phases }
+        Ok(Self { radius, phases })
     }
     fn read(&self, pcm: &[f32], origin: usize, x: f64) -> [f32; 2] {
         let at = |frame: i64| -> [f32; 2] {
@@ -478,7 +480,7 @@ pub(super) fn tracks(
                             put(i, [s[k], s[k + 1]])?;
                         }
                     } else {
-                        let kernel = Kernel::new(1., false);
+                        let kernel = Kernel::new(1., false)?;
                         for i in begin..end {
                             put(
                                 i,
@@ -487,14 +489,16 @@ pub(super) fn tracks(
                         }
                     }
                 }
-                Source::Precomp { tracks: children, .. } => {
+                Source::Precomp {
+                    tracks: children, ..
+                } => {
                     let clock = group_clock(c)?;
                     let x = |i: usize| {
                         snap(clock.source_sample_at(i - off, SR as u32) - phase * c.speed)
                     };
                     let source0 = x(begin);
                     let unit = c.speed == 1. && (source0 - source0.round()).abs() < 1e-8;
-                    let kernel = Kernel::new(c.speed, unit);
+                    let kernel = Kernel::new(c.speed, unit)?;
                     let pad = kernel.radius as usize + 1;
                     // Convolution is zero-extended at the instance's actual
                     // source edit, not at a requested playback-window boundary.

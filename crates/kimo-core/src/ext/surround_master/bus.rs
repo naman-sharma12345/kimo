@@ -8,6 +8,9 @@ use std::{
     path::{Path, PathBuf},
 };
 const BLOCK: usize = 4096;
+fn reserve(bytes: usize) -> Result<(), String> {
+    crate::audio::reserve_audio(bytes).map_err(|e| e.to_string())
+}
 pub(super) const IDENTITY: [[f32; 6]; 6] = [
     [1., 0., 0., 0., 0., 0.],
     [0., 1., 0., 0., 0., 0.],
@@ -72,6 +75,7 @@ impl Bus {
         if start.checked_add(frames).is_none_or(|e| e > self.frames) {
             return Err("route extends beyond bus".into());
         }
+        reserve(BLOCK * 24)?;
         let mut b = vec![0u8; BLOCK * 24];
         let mut done = 0u64;
         while done < frames {
@@ -105,6 +109,7 @@ impl Bus {
         Ok(())
     }
     fn reader(&self) -> Result<BufReader<File>, String> {
+        reserve(BLOCK * 24)?;
         Ok(BufReader::with_capacity(
             BLOCK * 24,
             File::open(&self.path).map_err(|e| e.to_string())?,
@@ -128,7 +133,9 @@ impl Bus {
     fn fir(&mut self, coeffs: &[f64], speaker: Option<usize>, dir: &Path) -> Result<(), String> {
         let mut next = Self::new(dir, self.frames)?;
         let rad = coeffs.len() / 2;
-        let mut samples = VecDeque::from(vec![[0f32; 6]; rad]);
+        reserve(coeffs.len() * size_of::<[f32; 6]>())?;
+        let mut samples = VecDeque::with_capacity(coeffs.len());
+        samples.resize(rad, [0f32; 6]);
         let mut r = self.reader()?;
         let mut fetched = 0u64;
         let mut read = || -> Result<[f32; 6], String> {
@@ -142,6 +149,7 @@ impl Bus {
             samples.push_back(read()?);
         }
         {
+            reserve(BLOCK * 24)?;
             let mut w = BufWriter::with_capacity(BLOCK * 24, &mut next.f);
             for i in 0..self.frames {
                 if i % BLOCK as u64 == 0 {
@@ -189,6 +197,7 @@ impl Bus {
         let channels = stage.channel_gain_db.map(|db| 10f64.powf(db / 20.));
         let constant = stage.gain.keys.is_empty().then(|| stage.gain.at(0));
         self.f.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+        reserve(BLOCK * 24)?;
         let mut b = vec![0u8; BLOCK * 24];
         let mut done = 0u64;
         while done < self.frames {
@@ -232,6 +241,7 @@ impl Bus {
         }
         let mut input = self.reader()?;
         let mut ahead = self.reader()?;
+        reserve(BLOCK * 18 + 241 * size_of::<(u64, f64)>())?;
         let mut dst =
             BufWriter::with_capacity(BLOCK * 18, File::create(path).map_err(|e| e.to_string())?);
         let rf64 = header(&mut dst, range.end - range.start).map_err(|e| e.to_string())?;
@@ -289,8 +299,13 @@ impl Bus {
                 }
             }
             for ch in 0..6 {
-                let v = x[ch] as f64 * gain * linked;
-                if !v.is_finite() || v.abs() > 1.0 {
+                let mut v = x[ch] as f64 * gain * linked;
+                if let Some(ceil) = limit {
+                    if v.abs() <= ceil + 8. * f64::EPSILON {
+                        v = v.clamp(-ceil, ceil);
+                    }
+                }
+                if !v.is_finite() || v.abs() > limit.unwrap_or(1.) {
                     return Err(format!(
                         "surround master exceeds full scale on channel {}; lower output_gain_db",
                         ch + 1
@@ -385,6 +400,31 @@ mod graph_bus_proof {
             n[3] = 255;
         }
         i32::from_le_bytes(n) as f64 / 8388608.
+    }
+    #[test]
+    fn disk_bus_rejects_session_limit_before_block_allocation() {
+        let d =
+            std::env::temp_dir().join(format!("kimo-surround-tiny-budget-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let mut bus = Bus::new(&d, 32).unwrap();
+        let mut l = crate::resource_limits::current();
+        l.memory_bytes = 32 * 1024;
+        let scoped = crate::resource_limits::install(l);
+        let mut read = false;
+        let e = bus
+            .add(0, 32, &IDENTITY, 6, |_| {
+                read = true;
+                Ok([0.; 6])
+            })
+            .unwrap_err();
+        assert!(e.contains("audio resource limit"));
+        assert!(!read);
+        drop(scoped);
+        bus.add(0, 32, &IDENTITY, 6, |_| Ok([0.25; 6])).unwrap();
+        let path = d.join("master.wav");
+        bus.finish_range(&path, 1., 0..32, None).unwrap();
+        assert_eq!(value(&pcm(&path), 0, 0), 0.25);
+        std::fs::remove_dir_all(d).unwrap();
     }
     #[test]
     fn bus_graph_pre_master_cancellation_fir_ramp_and_range_state() {

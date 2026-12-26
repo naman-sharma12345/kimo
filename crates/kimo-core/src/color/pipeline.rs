@@ -200,8 +200,7 @@ fn encode_high_with(p:&Project,path:&str,format:&str,crf:u32,delivery_settings:&
         // decide the end of a sample-accurate PCM master. Explicit frame/sample
         // clock, then mux both full streams WITHOUT packet-based -shortest.
         let n=crate::render::sample_clock::frame_span(0,count,p.fps).end.checked_mul(2).ok_or("master PCM sample overflow")?;
-        crate::guard::reserve(n.saturating_sub(pcm.len()).saturating_mul(4));
-        pcm.resize(n,0.);
+        crate::audio::fit_master_pcm(&mut pcm,n).map_err(|e|e.to_string())?;
     }
     if pcm.iter().any(|v|v.abs()>1e-6){super::mux::audio(path,&pcm,format,count)?}
     Ok(count as f64/p.fps)

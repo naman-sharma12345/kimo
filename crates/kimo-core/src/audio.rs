@@ -286,12 +286,28 @@ fn strict_audio_cap()->usize{
 /// The individual PCM cap leaves headroom, but multiple concurrent buffers
 /// (source bytes + decoded samples, parent and child submix) must also fit
 /// the actual remaining memory. Return a typed error before allocating.
-fn reserve_audio(bytes:usize)->Result<(),AudioError>{
+pub(crate) fn reserve_audio(bytes:usize)->Result<(),AudioError>{
     let available=range_mix::budget();
     if bytes>available{
         return Err(AudioError::ResourceLimit(format!("audio requires {bytes} bytes, only {available} bytes currently available")));
     }
     crate::guard::reserve(bytes);
+    Ok(())
+}
+/// Fit a master to its exact picture-addressed stereo sample count. A
+/// fractional final picture frame may require padding beyond the initial mix;
+/// that reallocation is subject to the same audio/session ceiling.
+pub(crate) fn fit_master_pcm(pcm:&mut Vec<f32>,samples:usize)->Result<(),AudioError>{
+    if samples%2!=0{return Err(AudioError::InvalidInput("master PCM must contain complete stereo frames".into()))}
+    let bytes=samples.checked_mul(size_of::<f32>()).ok_or_else(||AudioError::ResourceLimit("master PCM byte count overflow".into()))?;
+    if bytes>strict_audio_cap(){return Err(AudioError::ResourceLimit(format!("master PCM needs {bytes} bytes, exceeds {} byte cap",strict_audio_cap())))}
+    if samples>pcm.capacity(){
+        // Conservatively charge the complete new allocation; realloc may
+        // temporarily retain both old and new buffers. Avoid geometric growth.
+        reserve_audio(bytes)?;
+        pcm.try_reserve_exact(samples-pcm.len()).map_err(|e|AudioError::ResourceLimit(format!("master PCM allocation: {e}")))?;
+    }
+    pcm.resize(samples,0.);
     Ok(())
 }
 fn strict_samples(seconds:f64)->Result<usize,AudioError>{
@@ -356,6 +372,13 @@ fn session(path:&std::path::Path)->crate::commands::Session{use crate::commands:
         .min(crate::guard::limits().mem_bytes))/4;
     assert_eq!(cap,expected);
     assert!(cap<=2*1024*1024);
+    let mut master=vec![0.25,-0.25];
+    fit_master_pcm(&mut master,4).unwrap();
+    assert_eq!(master,vec![0.25,-0.25,0.,0.]);
+    assert!(matches!(fit_master_pcm(&mut master,cap/8*2+2),Err(AudioError::ResourceLimit(_))));
+    assert_eq!(master,vec![0.25,-0.25,0.,0.]);
+    fit_master_pcm(&mut master,2).unwrap();
+    assert_eq!(master,vec![0.25,-0.25]);
     assert!(matches!(reserve_audio(8*1024*1024+1),Err(AudioError::ResourceLimit(_))));
     assert!(strict_samples(f64::INFINITY).is_err());
     assert!(strict_samples(-1.).is_err());
