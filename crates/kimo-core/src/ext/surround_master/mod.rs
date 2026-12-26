@@ -264,7 +264,7 @@ fn stereo_track(
     q.tracks = vec![t.clone()];
     q.tracks[0].solo = false;
     q.tracks[0].muted = false;
-    q.track_mix.retain(|id, _| id == &t.id);
+    // Keep uniquely keyed inner strip settings for nested sequence tracks.
     // duration() is defined by picture edges. Isolating a stem must not move
     // the program's end, or its final L-cut tail and processor state vanish.
     // The muted zero-duration marker is private to this rendering snapshot;
@@ -399,7 +399,7 @@ fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
             unrouted.join(", ")
         ));
     }
-    crate::audio::nested::reject_in(p, routes.iter().map(|(t, _, _)| *t))
+    crate::audio::nested::check_native(p, routes.iter().filter_map(|(t, native, _)| native.then_some(*t)))
         .map_err(|e| e.to_string())?;
     let n = range.end - range.start;
     let render = |draft: &str| {

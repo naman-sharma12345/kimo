@@ -255,6 +255,7 @@ py feature_length_range_proof.py full
 py join_sample_clock_stdio.py full
 py managed_uhd_cache_proof.py full
 py nested_audio_guard_stdio.py fast
+py nested_av_clock_stdio.py fast
 py ordinary_rate_parity.py helper # Comparative harness requiring a separately supplied pre-change baseline executable, candidate and existing fixture; no standalone oracle.
 py picture_audio_conform_stdio.py full
 py picture_only_export_proof.py full

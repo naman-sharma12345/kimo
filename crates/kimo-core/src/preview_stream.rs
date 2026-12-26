@@ -194,6 +194,24 @@ pub fn mix_window(p: &Project, t0: f64, t1: f64) -> Vec<f32> { mix_window_memo(p
 fn mix_window_memo(p: &Project, t0: f64, t1: f64, memo: &mut BTreeMap<String, Arc<Vec<f32>>>) -> Result<Vec<f32>, String> {
     let sr = crate::audio::SR as f64;
     let n = ((t1 - t0).max(0.0) * sr).round() as usize;
+    // A nest has its own source clock and may feed global processors.
+    // Never invent an independent chunk limiter or omit its dialogue here.
+    // Cache one continuous render only for this audio revision; on timelines
+    // without audible nests the sparse ordinary preview path is unchanged.
+    if p.tracks.iter().any(|t|!effective_mute(&p.tracks,t)&&t.clips.iter().any(|c|!c.audio.mute&&matches!(c.source,Source::Precomp{..}))) {
+        const KEY:&str="\0nested continuous mix";
+        if !memo.contains_key(KEY) {
+            let plan=crate::audio::validate_project_audio(p).map_err(|e|e.to_string())?;
+            let full=if plan.audible(){crate::audio::mix_validated(p,&plan,false).map_err(|e|e.to_string())?}else{Vec::new()};
+            memo.insert(KEY.into(),Arc::new(full));
+        }
+        let full=&memo[KEY];
+        if !full.is_empty(){
+            let off=(t0.max(0.)*sr).round() as usize;
+            let mut v=vec![0.;n*2]; let from=off.saturating_mul(2).min(full.len());
+            let len=v.len().min(full.len()-from);v[..len].copy_from_slice(&full[from..from+len]);return Ok(v);
+        }
+    }
     let mut out = vec![0f32; n * 2];
     for t in &p.tracks { for c in &t.clips {
         let Source::Media { asset } = &c.source else { continue };
@@ -402,6 +420,7 @@ impl Stream {
 
     fn audio_loop(self: Arc<Self>) {
         let mut memo = BTreeMap::new();
+        let mut memo_revision=None;
         while !self.stop.load(Ordering::Relaxed) {
             let (p, k, arev) = {
                 let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
@@ -413,6 +432,7 @@ impl Stream {
                     st = self.cv.wait_timeout(st, std::time::Duration::from_millis(250)).unwrap_or_else(|e| e.into_inner()).0;
                 }
             };
+            if memo_revision!=Some(arev){memo.clear();memo_revision=Some(arev);}
             let (c0, c1) = (k as f64 * AUDIO_CHUNK, ((k + 1) as f64 * AUDIO_CHUNK).min(self.end));
             let t = std::time::Instant::now();
             let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| mix_window_memo(&p, c0, c1, &mut memo)));

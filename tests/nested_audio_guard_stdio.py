@@ -1,4 +1,4 @@
-"""Fail-closed nested audio delivery, using real source video and PCM.
+"""Sample-verified nested audio delivery, using real source video and PCM.
 
 Run: python tests/nested_audio_guard_stdio.py KIMO_MCP_BINARY OUTPUT_DIR
 No downloaded media or copyrighted audio.
@@ -106,8 +106,18 @@ def proof(binary: Path, out: Path) -> None:
         assert len(original) == SR * 6 and any(original), "fixture must be audible"
         nest = c("group_clips", clip_ids=[pic, snd])["clip_id"]
 
-        # Audible nested PCM cannot be silently discarded. Fail before
-        # completed-output publication and retain the user's prior master.
+        grouped = out / "nested-dialogue.wav"
+        c("export_audio_as", path=str(grouped), overwrite=True)
+        assert decode_pcm(grouped) == original, "the grouped master differs from flat dialogue"
+        delivery = out / "nested-dialogue.mp4"
+        c("export", path=str(delivery), audio=True)
+        assert stream_types(delivery) == ["video", "audio"] and any(decode_pcm(delivery))
+        review = c("preview_range", path=str(out / "review.mp4"), audio=True)
+        assert review["audio"]["included"] and review["audio"]["samples"] == SR
+
+        # Unsupported parent inserts are never quietly discarded. They must
+        # fail before publishing any of the requested program outputs.
+        c("set_audio", clip_id=nest, pitch=3.0)
         sentinel = b"prior completed master -- must remain byte identical"
         cases = [
             ("export_audio_as", ".wav", {"overwrite": True}),
@@ -125,7 +135,7 @@ def proof(binary: Path, out: Path) -> None:
                     tool, str(err)
                 )
             else:
-                raise AssertionError(f"{tool} silently accepted audible nested media")
+                raise AssertionError(f"{tool} silently accepted an unsupported nested audio processor")
             assert path.read_bytes() == sentinel, (tool, "prior master changed")
 
         # Explicitly picture-only processing stays available as recovery.
@@ -133,21 +143,73 @@ def proof(binary: Path, out: Path) -> None:
         c("export", path=str(picture_only), audio=False)
         assert stream_types(picture_only) == ["video"]
 
-        # Ungroup preserves the original dialogue samples; this proves the
-        # rejection was a real missing nested-render path, not absent audio.
+        c("set_audio", clip_id=nest, pitch=0)
+        # An unchanged instance remains losslessly ungroupable.
         c("ungroup_clip", clip_id=nest)
         recovery = out / "ungrouped.wav"
         c("export_audio_as", path=str(recovery), overwrite=True)
         assert decode_pcm(recovery) == original, "ungroup changed reference PCM"
 
+        impulse_proof(c, out)
+
     result = {
+        "clocked_instance_pulses": [114000, 138000, 174000, 258000, 345000, 357000, 375000],
         "video_only_nested_export": "pass",
         "muted_media_nested_pcm": "pass",
-        "audible_nested_refusal_preserves_existing_masters": [c[0] for c in cases],
+        "nested_dialogue_equals_flat_pcm": True,
+        "nested_movie_and_preview_audio": True,
+        "unsupported_nested_processing_preserves_existing_masters": [c[0] for c in cases],
         "picture_only_recovery": "pass",
         "ungroup_pcm_restored": True,
     }
     print(json.dumps(result, indent=2))
+
+
+def impulse_proof(c, out: Path) -> None:
+    """Independent sample-position oracle with a trimmed child and three instances."""
+    impulses = out / "impulses.wav"
+    raw = array.array("h", [0, 0]) * (3 * SR)
+    for j in (24000, 48000, 84000):
+        raw[2 * j], raw[2 * j + 1] = 3277, -819
+    if sys.byteorder != "little":
+        raw.byteswap()
+    with wave.open(str(impulses), "wb") as f:
+        f.setparams((2, 2, SR, 0, "NONE", "not compressed"))
+        f.writeframes(raw.tobytes())
+    c("new_project", width=64, height=64, fps=24)
+    a = c("import_media", path=str(impulses))["asset_id"]
+    for start, src_in, dur, speed in [(2, 0, 2, 1), (5, .5, 1, 1), (7, 0, 1, 2)]:
+        t = c("add_track")["track_id"]
+        # Keep both media and solid on one neutral strip; explicit ordered
+        # track mixes are tested separately in the Rust differential gate.
+        pic = c("add_clip", source_type="solid", color=[0, 0, 0],
+                track_id=t, start=0, duration=2)["clip_id"]
+        snd = c("add_audio_clip", track_id=t, asset_id=a, start=.125,
+                duration=1.75, in_point=.25)["clip_id"]
+        group = c("group_clips", clip_ids=[pic, snd])["clip_id"]
+        c("move_clip", clip_id=group, start=start)
+        c("trim_clip", clip_id=group, in_point=src_in, duration=dur)
+        c("set_speed", clip_id=group, speed=speed)
+    wav = out / "instances.wav"
+    c("export_audio_as", path=str(wav), overwrite=True)
+    pcm = decode_pcm(wav)
+    assert len(pcm) == SR * 8 * 6
+    def sample(i, ch=0):
+        j = 6 * i + 3 * ch
+        return int.from_bytes(pcm[j:j+3], "little", signed=True) / (1 << 23)
+    heard = [i for i in range(SR * 8) if abs(sample(i)) > .02]
+    assert heard == [114000, 138000, 174000, 258000, 345000, 357000, 375000], heard
+    assert all(abs(sample(i, 1) / sample(i) + 819 / 3277) < 2e-5 for i in heard)
+    # Flat, explicitly positioned child audio is the independent sample oracle
+    # for BOTH unity-rate instances, including their silence and trim edges.
+    c("new_project", width=64, height=64, fps=24)
+    a = c("import_media", path=str(impulses))["asset_id"]
+    t = c("add_track")["track_id"]
+    c("add_audio_clip", track_id=t, asset_id=a, start=2.125, duration=1.75, in_point=.25)
+    c("add_audio_clip", track_id=t, asset_id=a, start=5, duration=1, in_point=.625)
+    manual = out / "instances-flat.wav"
+    c("export_audio_as", path=str(manual), overwrite=True)
+    assert decode_pcm(manual) == pcm[:6 * SR * 6]
 
 
 def main() -> None:

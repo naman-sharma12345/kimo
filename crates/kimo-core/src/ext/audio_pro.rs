@@ -89,10 +89,22 @@ fn export_audio_as(ss: &mut Session, a: &Value) -> Result<Value, String> {
     }
     let l: Vec<f32> = pcm.chunks_exact(2).map(|f| f[0]).collect(); let r: Vec<f32> = pcm.chunks_exact(2).map(|f| f[1]).collect();
     let planar = if ch == 6 { convert(&[&l, &r], Layout::Stereo, Layout::Surround51, Mixdown::FrontRear) } else { vec![l, r] };
-    let tmp = std::env::temp_dir().join(format!("kimo-audio-export-{}.wav", std::process::id())); write_wav_f32(&tmp, &planar)?;
-    let mut cmd = std::process::Command::new("ffmpeg"); cmd.args(["-v", "error", "-y", "-i"]).arg(&tmp).args(codec);
-    if ch == 6 { cmd.args(["-channel_layout", "5.1"]); } cmd.arg(&path);
-    let st = cmd.status().map_err(|e| format!("ffmpeg: {e}")); let _ = std::fs::remove_file(&tmp); if !st?.success() { return Err(format!("ffmpeg could not write {path}")); }
+    // Do not hand FFmpeg the final master: a late write/codec error must
+    // leave the previous file intact, and simultaneous exports cannot share a PCM temp.
+    let render = |dest: &str| -> Result<(),String> {
+        let dir=std::path::Path::new(dest).parent().ok_or("missing audio staging directory")?;
+        let tmp=dir.join("input").join("mix.wav");
+        std::fs::create_dir(tmp.parent().unwrap()).map_err(|e|format!("audio PCM staging: {e}"))?;
+        write_wav_f32(&tmp,&planar)?;
+        let mut cmd=std::process::Command::new("ffmpeg");
+        cmd.args(["-nostdin","-v","error","-y","-i"]).arg(tmp).args(codec);
+        if ch==6 {cmd.args(["-channel_layout","5.1"]);}
+        if !cmd.arg(dest).status().map_err(|e|format!("ffmpeg: {e}"))?.success(){return Err(format!("ffmpeg could not write {path}"));}
+        Ok(())
+    };
+    if a.get("overwrite").and_then(|x|x.as_bool()).unwrap_or(false){
+        crate::render::staged_output::publish_completed(&path,render)?;
+    }else{crate::render::staged_output::publish_new(&path,render)?;}
     let after = measure(&pcm);
     Ok(json!({"path": path, "channels": ch, "duration": (pcm.len() / 2) as f64 / SR as f64, "gain_db": r1(gain_db), "integrated_lufs": r1(after.integrated()), "true_peak_dbtp": r1(after.true_peak_dbtp())}))
 }

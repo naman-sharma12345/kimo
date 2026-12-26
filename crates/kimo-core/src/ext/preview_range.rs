@@ -60,15 +60,18 @@ fn preview(ss: &mut Session, a: &Value) -> Result<Value, String> {
             Err(e) => { let _ = std::fs::remove_file(&tmp); return Err(e.to_string()); }
         }
     } else { Vec::new() };
-    std::fs::rename(&tmp, &out).map_err(|e| e.to_string())?;
+    let audio=crate::render::staged_output::publish_completed(out.to_str().ok_or("invalid preview path")?, |stage| {
+    std::fs::rename(&tmp,stage).map_err(|e|e.to_string())?;
     let mut audio = json!({"included": false});
     if want_audio {
         let sr = crate::audio::SR as f64; let (s0, s1) = ((f0 as f64 / fps * sr) as usize * 2, (f1 as f64 / fps * sr) as usize * 2);
         let (x, y) = (s0.min(full.len()), s1.min(full.len())); let mut pcm = full[x..y].to_vec(); pcm.resize(s1 - s0, 0.0);
         let bytes: Vec<u8> = pcm.iter().flat_map(|v| v.to_le_bytes()).collect(); let audible = pcm.iter().any(|v| v.abs() > 1e-6);
-        if audible { crate::color::mux::legacy_audio(out.to_str().ok_or("invalid path")?, &pcm, n)?; }
+        if audible { crate::color::mux::legacy_audio(stage, &pcm, n)?; }
         audio = json!({"included": audible, "samples": pcm.len() / 2, "pcm_sha256": sha256_hex(&bytes), "audible": audible});
     }
+    Ok(audio)
+    })?;
     let mut r = json!({"path": out.to_str(), "frames": n, "width": nw, "height": nh, "fps": ofps, "scale": scale, "fps_divisor": div, "start": f0 as f64 / fps, "end": f1 as f64 / fps, "duration": n as f64 / ofps, "audio": audio,"proxy_assets":proxy_assets,"use_proxies":use_proxies,"pixel_domain":crate::color::display_finish::evidence_domain(p),
         "timing_ms": {"first_frame": first_ms, "total": t_all.elapsed().as_secs_f64() * 1000.0}, "bytes": std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0), "note": "draft quality (x264 ultrafast crf 28); not a delivery encode"});
     if want_hashes { r["frame_hashes"] = json!(hashes); }

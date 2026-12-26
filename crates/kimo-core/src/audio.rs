@@ -171,8 +171,8 @@ pub fn mix(p: &Project) -> Vec<f32> {
     mix_checked(p).unwrap_or_default()
 }
 /// Propagate errors from picture-linked reverse audio; normal legacy decoding is unchanged.
-pub(crate) fn validate_project_audio(p:&Project)->Result<(),AudioError>{
-    nested::reject_in(p,&p.tracks)?;
+pub(crate) fn validate_project_audio(p:&Project)->Result<nested::Plan,AudioError>{
+    let plan=nested::Plan::build(p,&p.tracks,false)?;
     for t in &p.tracks{for clip in &t.clips{
         if clip.analytic_speed_curve.is_none()||!conform::picture_conform(clip)||clip.audio.mute||effective_mute(&p.tracks,t){continue}
         let (v,_)=audio_view(clip);
@@ -181,38 +181,27 @@ pub(crate) fn validate_project_audio(p:&Project)->Result<(),AudioError>{
             let a=p.assets.get(asset).ok_or_else(||AudioError::InvalidInput("missing analytic_v2 audio asset".into()))?;
             match source_info(&p.resolve(&a.path)){Err(AudioError::NoAudioTrack)=>continue,Err(probe)=>return Err(probe),Ok(_)=>return Err(e)}
         }
-    }}Ok(())
+    }}Ok(plan)
 }
 pub(crate) fn mix_checked(p: &Project) -> Result<Vec<f32>,AudioError> {
-    validate_project_audio(p)?;
-    mix_validated(p)
+    let plan=validate_project_audio(p)?;
+    mix_validated(p,&plan,false)
 }
-fn mix_validated(p:&Project)->Result<Vec<f32>, AudioError>{
-    if !p.track_mix.is_empty() { let mut out = with_track_mix(p,mix_plain)?; limit(&mut out,-1.5); return Ok(out); }
-    mix_plain(p)
-}
-/// Mix track by track and run each through its mixer strip (Project::track_mix), then sum. `base` mixes one track.
-pub(crate) fn with_track_mix<E: From<String>>(p: &Project, base: impl Fn(&Project) -> Result<Vec<f32>, E>) -> Result<Vec<f32>, E> {
-    let total = ((p.duration() * SR as f64).ceil() as usize) * 2; let mut out = vec![0f32; total];
-    for t in &p.tracks {
-        if crate::model::effective_mute(&p.tracks, t) { continue; }
-        let mut q = p.clone(); q.track_mix.clear(); let mut one = t.clone(); one.solo = false; one.muted = false; q.tracks = vec![one];
-        let mut stem = base(&q)?; stem.resize(total, 0.0);
-        if let Some(m) = p.track_mix.get(&t.id) {
-            crate::editorial::process_pcm_checked(&mut stem, &m.effects).map_err(|e| E::from(format!("track {} mixer: {e}", t.id)))?;
-            let g = 10f64.powf(m.gain_db / 20.0) as f32; let pan = m.pan.clamp(-1.0, 1.0);
-            let (gl, gr) = (g * (1.0 - pan.max(0.0)) as f32, g * (1.0 + pan.min(0.0)) as f32);
-            for f in stem.chunks_exact_mut(2) { f[0] *= gl; f[1] *= gr; }
-        }
-        for (o, s) in out.iter_mut().zip(&stem) { *o += *s; }
-    }
+pub(crate) fn mix_validated(p:&Project,plan:&nested::Plan,strict:bool)->Result<Vec<f32>, AudioError>{
+    let frames=strict_samples(p.duration())?/2;
+    let out=nested::tracks(p,&p.tracks,0..frames,plan,strict,0)?;
+    let mut out=apply_master_speech_level(p,out);
+    strict_limit(&mut out,-1.5);
     Ok(out)
 }
 /// Shared accumulation rule for full and ranged legacy exports. Source-local
 /// sample and split-edit key clocks are independent of the output interval.
 #[inline]
 fn add_stereo(c: &Clip, key_offset: f64, frame: usize, src: [f32; 2], dst: &mut [f32]) {
-    let lt = frame as f64 / SR as f64;
+    add_stereo_at(c,key_offset,frame as f64/SR as f64,src,dst);
+}
+#[inline]
+fn add_stereo_at(c:&Clip,key_offset:f64,lt:f64,src:[f32;2],dst:&mut [f32]){
     let kt = if key_offset == 0.0 { lt } else { lt - key_offset };
     let mut g = (crate::keyframe::clamp_prop("volume", c.audio.volume.at(kt)) * c.audio.duck_gain.at(kt)) as f32;
     g *= c.audio.fade_gain(lt, c.duration);
@@ -220,22 +209,6 @@ fn add_stereo(c: &Clip, key_offset: f64, frame: usize, src: [f32; 2], dst: &mut 
     dst[0] += src[0] * g * (1.0 - pv.max(0.0)) as f32;
     dst[1] += src[1] * g * (1.0 + pv.min(0.0)) as f32;
 }
-fn mix_plain(p: &Project) -> Result<Vec<f32>,AudioError> {
-    let total = ((p.duration() * SR as f64).ceil() as usize) * 2; let mut out = vec![0f32; total];
-    for t in &p.tracks { for c in &t.clips {
-        let Source::Media { asset } = &c.source else { continue }; if crate::model::effective_mute(&p.tracks, t) || c.audio.mute { continue; }
-        let Some(a) = p.assets.get(asset) else { continue };
-        let (v, ko) = audio_view(c); let c = &*v;
-        let s = match decode_clip_checked(&p.resolve(&a.path),c) { Ok(v)=>v, Err(AudioError::NoAudioTrack)=>continue, Err(e)=>return Err(e) }; let off = ((c.start * SR as f64) as usize) * 2; let n = ((c.duration * SR as f64) as usize * 2).min(s.len());
-        for i in (0..n).step_by(2) {
-            if off + i + 1 < out.len() { add_stereo(c, ko, i/2, [s[i],s[i+1]], &mut out[off+i..off+i+2]); }
-        }
-    }}
-    out = apply_master_speech_level(p, out);
-    limit(&mut out, -1.5);
-    Ok(out)
-}
-
 struct WavTemp{path:std::path::PathBuf}
 impl Drop for WavTemp{fn drop(&mut self){let _=std::fs::remove_file(&self.path);}}
 fn wav_size(samples:usize)->Result<u32,String>{let bytes=samples.checked_mul(2).ok_or("WAV size overflow")?;if bytes>u32::MAX as usize-36{return Err("WAV exceeds RIFF32 size limit".into())}Ok(bytes as u32)}
@@ -296,7 +269,7 @@ impl std::fmt::Display for AudioError{fn fmt(&self,f:&mut std::fmt::Formatter<'_
 /// stopped ducking, loudness and lint on any real-length edit. Allocations still go through guard::reserve.
 fn strict_audio_cap()->usize{(crate::guard::limits().mem_bytes/4).max(64*1024*1024)}
 fn strict_samples(seconds:f64)->Result<usize,AudioError>{if !seconds.is_finite()||seconds<0.{return Err(AudioError::InvalidInput("finite nonnegative duration required".into()))}let samples=(seconds*SR as f64).ceil()*2.;if !samples.is_finite()||samples>usize::MAX as f64{return Err(AudioError::ResourceLimit("sample count overflow".into()))}Ok(samples as usize)}
-pub(crate) fn source_info(path:&str)->Result<serde_json::Value,AudioError>{let raw=crate::color::process::capture(Command::new("ffprobe").args(["-v","error","-select_streams","a:0","-show_entries","stream=sample_rate,channels","-of","json",path]),1024*1024,std::time::Duration::from_secs(30)).map_err(AudioError::DecodeFailed)?;let v:serde_json::Value=serde_json::from_slice(&raw).map_err(|e|AudioError::DecodeFailed(e.to_string()))?;let streams=v["streams"].as_array().ok_or_else(||AudioError::DecodeFailed("ffprobe returned no stream list".into()))?;let stream=streams.first().ok_or(AudioError::NoAudioTrack)?;Ok(serde_json::json!({"native_rate":stream["sample_rate"].as_str().and_then(|v|v.parse::<u32>().ok()),"native_channels":stream["channels"]}))}
+pub(crate) fn source_info(path:&str)->Result<serde_json::Value,AudioError>{let raw=crate::color::process::capture(Command::new("ffprobe").args(["-v","error","-select_streams","a:0","-show_entries","stream=sample_rate,channels,time_base","-of","json",path]),1024*1024,std::time::Duration::from_secs(30)).map_err(AudioError::DecodeFailed)?;let v:serde_json::Value=serde_json::from_slice(&raw).map_err(|e|AudioError::DecodeFailed(e.to_string()))?;let streams=v["streams"].as_array().ok_or_else(||AudioError::DecodeFailed("ffprobe returned no stream list".into()))?;let stream=streams.first().ok_or(AudioError::NoAudioTrack)?;Ok(serde_json::json!({"native_rate":stream["sample_rate"].as_str().and_then(|v|v.parse::<u32>().ok()),"native_channels":stream["channels"],"time_base":stream["time_base"]}))}
 pub(crate) fn strict_decode(path:&str,c:&Clip)->Result<Vec<f32>,AudioError>{
  if conform::picture_hold(c){return Ok(Vec::new())}if conform::picture_conform(c){return conform::ReversePcm::decode(path,c)?.collect()}
  if !c.speed.is_finite()||c.speed<=0.||!c.in_point.is_finite()||c.in_point<0.||!c.duration.is_finite()||c.duration<0.||[c.audio.pitch,c.audio.highpass,c.audio.lowpass,c.audio.denoise,c.audio.echo].iter().any(|v|!v.is_finite()){return Err(AudioError::InvalidInput("finite clip/audio controls required".into()))}
@@ -321,20 +294,10 @@ pub(crate) fn strict_decode(path:&str,c:&Clip)->Result<Vec<f32>,AudioError>{
 }
 /// New strict path for high-bit export only. The legacy mix/decode API is unchanged.
 pub fn mix_strict(p:&Project)->Result<Vec<f32>,AudioError>{
- validate_project_audio(p)?;
- if !p.track_mix.is_empty(){return with_track_mix(p,mix_strict_plain);}
- mix_strict_plain(p)
+ let plan=validate_project_audio(p)?;
+ mix_validated(p,&plan,true)
 }
 impl From<String> for AudioError{fn from(s:String)->Self{AudioError::InvalidInput(s)}}
-fn mix_strict_plain(p:&Project)->Result<Vec<f32>,AudioError>{
- let total=strict_samples(p.duration())?;let bytes=total.checked_mul(4).ok_or_else(||AudioError::ResourceLimit("mix bytes overflow".into()))?;if bytes>strict_audio_cap(){return Err(AudioError::ResourceLimit(format!("timeline PCM exceeds{}byte cap",strict_audio_cap())))}crate::guard::reserve(bytes);let mut out=vec![0f32;total];
- for track in &p.tracks{for c in &track.clips{crate::guard::check();let Source::Media{asset}=&c.source else{continue};if crate::model::effective_mute(&p.tracks, track) || c.audio.mute{continue}if !c.start.is_finite()||c.start<0.||!c.audio.fade_in.is_finite()||!c.audio.fade_out.is_finite(){return Err(AudioError::InvalidInput("invalid clip start/fades".into()))}let a=p.assets.get(asset).ok_or_else(||AudioError::InvalidInput("missing audio asset".into()))?;let(v,ko)=audio_view(c);let c=&*v;
- let s=match strict_decode(&p.resolve(&a.path),c){Ok(v)=>v,Err(AudioError::NoAudioTrack)=>continue,Err(e)=>return Err(e)};let off=((c.start*SR as f64) as usize).checked_mul(2).ok_or_else(||AudioError::ResourceLimit("audio offset overflow".into()))?;let n=((c.duration*SR as f64) as usize).checked_mul(2).ok_or_else(||AudioError::ResourceLimit("clip samples overflow".into()))?.min(s.len());
- for i in (0..n).step_by(2){if i%65536==0{crate::guard::check()}let lt=(i/2) as f64/SR as f64;let kt=if ko==0.{lt}else{lt-ko};let mut g=(crate::keyframe::clamp_prop("volume",c.audio.volume.at(kt))*c.audio.duck_gain.at(kt)) as f32;if !g.is_finite(){return Err(AudioError::InvalidInput("nonfinite volume".into()))}g*=c.audio.fade_gain(lt,c.duration);let pv=crate::keyframe::clamp_prop("pan",c.audio.pan.at(kt));if off.checked_add(i+1).filter(|j|*j<out.len()).is_some(){for j in 0..2{let v=out[off+i+j]+s[i+j]*g*if j==0{(1.-pv.max(0.)) as f32}else{(1.+pv.min(0.)) as f32};if !v.is_finite(){return Err(AudioError::InvalidInput("audio mix overflow".into()))}out[off+i+j]=v}}}
- }}
- out=apply_master_speech_level(p,out);
- strict_limit(&mut out,-1.5);Ok(out)
-}
 
 fn strict_limit(pcm: &mut [f32], ceiling_db: f64) {
     limiter::limit_with(pcm, ceiling_db, crate::guard::reserve, crate::guard::check);

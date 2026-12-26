@@ -104,12 +104,12 @@ pub(crate) fn mix_for_mux(p: &Project, range: Range<usize>) -> Result<Option<Vec
 /// Studio PCM masters retain quiet signals below the legacy mux's silence
 /// threshold. Only structurally silent timelines use an implicit zero track.
 pub(crate) fn mix_for_studio(p: &Project, range: Range<usize>) -> Result<Option<Vec<f32>>, String> {
-    validate_project_audio(p).map_err(|e|e.to_string())?;
+    let plan=validate_project_audio(p).map_err(|e|e.to_string())?;
     crate::guard::check();
-    if p.track_mix.is_empty() && p.master_speech_level <= 0.0 && audible(p).next().is_none() {
+    if !plan.audible() && p.track_mix.is_empty() && p.master_speech_level <= 0.0 && audible(p).next().is_none() {
         return Ok(None);
     }
-    Ok(Some(mix_range_validated(p, range)?))
+    Ok(Some(mix_range_validated(p, range,&plan)?))
 }
 /// For a program-wide processor do not approximate its state. Retain the
 /// reference path when the timeline/stems fit, otherwise fail before mixing.
@@ -118,6 +118,7 @@ fn reference(
     total: usize,
     wanted: Range<usize>,
     available: usize,
+    plan: &super::nested::Plan,
 ) -> Result<Vec<f32>, String> {
     let copies = if p.master_speech_level > 0.0 {
         8
@@ -170,14 +171,14 @@ fn reference(
         return Err(format!("audio range requires a continuous reference mix (~{} MiB of timeline buffers; {} MiB available); raise the memory limit or render picture only", need >> 20, available >> 20));
     }
     crate::guard::reserve(need);
-    Ok(trim(mix_validated(p).map_err(|e|e.to_string())?, 0, wanted))
+    Ok(trim(mix_validated(p,plan,false).map_err(|e|e.to_string())?, 0, wanted))
 }
 #[cfg(test)]
 fn mix_export_range(p: &Project, wanted: Range<usize>) -> Result<Vec<f32>, String> {
-    validate_project_audio(p).map_err(|e|e.to_string())?;
-    mix_range_validated(p,wanted)
+    let plan=validate_project_audio(p).map_err(|e|e.to_string())?;
+    mix_range_validated(p,wanted,&plan)
 }
-fn mix_range_validated(p: &Project, wanted: Range<usize>) -> Result<Vec<f32>, String> {
+fn mix_range_validated(p: &Project, wanted: Range<usize>,plan:&super::nested::Plan) -> Result<Vec<f32>, String> {
     crate::guard::check();
     if wanted.end < wanted.start {
         return Err("reversed audio range".into());
@@ -192,11 +193,11 @@ fn mix_range_validated(p: &Project, wanted: Range<usize>) -> Result<Vec<f32>, St
     if wanted.is_empty() {
         return Ok(Vec::new());
     }
-    if !p.track_mix.is_empty()
+    if plan.audible() || !p.track_mix.is_empty()
         || p.master_speech_level > 0.0
         || (wanted.start == 0 && wanted.end >= total)
     {
-        return reference(p, total, wanted, available);
+        return reference(p, total, wanted, available,plan);
     }
     let look = limiter::LOOKAHEAD;
     let end = wanted.end.saturating_add(look).min(total);
@@ -249,7 +250,7 @@ fn mix_range_validated(p: &Project, wanted: Range<usize>) -> Result<Vec<f32>, St
             break (origin, reserve);
         }
         if probed {
-            return reference(p, total, wanted, available);
+            return reference(p, total, wanted, available,plan);
         }
         probed = true;
         let mut seen = HashSet::new();
@@ -266,7 +267,7 @@ fn mix_range_validated(p: &Project, wanted: Range<usize>) -> Result<Vec<f32>, St
             }
         }
         if silent.is_empty() {
-            return reference(p, total, wanted, available);
+            return reference(p, total, wanted, available,plan);
         }
     };
     crate::guard::reserve(reserve);

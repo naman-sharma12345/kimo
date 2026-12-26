@@ -160,15 +160,14 @@ pub fn export_high(p:&Project,path:&str,format:&str,crf:u32)->Result<f64,String>
         super::encode_contract::high(&p.color_pipeline,format)?;
         if format=="hevc10"&&!path.to_ascii_lowercase().ends_with(".mp4"){return Err("HLG reference HEVC10 delivery requires .mp4".into())}
         if format=="ffv1_16"&&!path.to_ascii_lowercase().ends_with(".mkv"){return Err("HLG reference FFV1 delivery requires .mkv".into())}
-        // A strict excursion may first appear in a late frame. Never replace
-        // a valid prior master or expose a partially encoded new one.
-        return crate::render::staged_output::publish_completed(path,|dst|
-            export_high_with(p,dst,format,crf,&p.color_pipeline,|f,i|super::display_finish::output(p,f,i,finish.as_ref())));
     }
     export_high_with(p,path,format,crf,&p.color_pipeline,|f,i|super::display_finish::output(p,f,i,finish.as_ref()))
 }
 /// Shared encoding mechanics; caller provides an explicit delivery declaration and transform.
-pub(crate) fn export_high_with(p:&Project,path:&str,format:&str,crf:u32,delivery_settings:&Pipeline,mut transform:impl FnMut(&mut Frame,u64)->Result<(),String>)->Result<f64,String>{
+pub(crate) fn export_high_with(p:&Project,path:&str,format:&str,crf:u32,delivery_settings:&Pipeline,transform:impl FnMut(&mut Frame,u64)->Result<(),String>)->Result<f64,String>{
+    crate::render::staged_output::publish_completed(path,|dest|encode_high_with(p,dest,format,crf,delivery_settings,transform))
+}
+fn encode_high_with(p:&Project,path:&str,format:&str,crf:u32,delivery_settings:&Pipeline,mut transform:impl FnMut(&mut Frame,u64)->Result<(),String>)->Result<f64,String>{
     crate::audio::validate_project_audio(p).map_err(|e|e.to_string())?;
     use std::process::Command;
     let (codec,pix)=match format{"hevc10"=>("libx265","yuv420p10le"),"ffv1_16"=>("ffv1","gbrp16le"),_=>return Err("format must be hevc10 or ffv1_16".into())};
@@ -195,7 +194,16 @@ pub(crate) fn export_high_with(p:&Project,path:&str,format:&str,crf:u32,delivery
     let mut encoder=super::process::EncodeStream::new(cmd.arg(path),frame_bytes,super::process::encode_deadline(count))?;let mut cache=crate::render::Cache::new();
     for i in 0..count{crate::guard::check();let t=i as f64/p.fps;crate::render::prepare_export_range(p,&mut cache,t,t)?;let mut f=crate::render::render_frame(p,t,&cache)?;transform(&mut f,i as u64)?;encoder.write(rgba16(&f)?)?}encoder.finish()?;
     // Keep PCM audio intact in FFV1/MKV; AAC for MP4 HEVC.
-    let pcm=crate::audio::mix_strict(p).map_err(|e|e.to_string())?;if pcm.iter().any(|v|v.abs()>1e-6){super::mux::audio(path,&pcm,format,count)?}
+    let mut pcm=crate::audio::mix_strict(p).map_err(|e|e.to_string())?;
+    if format=="ffv1_16"{
+        // Copied video packet durations at MKV millisecond granularity cannot
+        // decide the end of a sample-accurate PCM master. Explicit frame/sample
+        // clock, then mux both full streams WITHOUT packet-based -shortest.
+        let n=crate::render::sample_clock::frame_span(0,count,p.fps).end.checked_mul(2).ok_or("master PCM sample overflow")?;
+        crate::guard::reserve(n.saturating_sub(pcm.len()).saturating_mul(4));
+        pcm.resize(n,0.);
+    }
+    if pcm.iter().any(|v|v.abs()>1e-6){super::mux::audio(path,&pcm,format,count)?}
     Ok(count as f64/p.fps)
 }
 /// Exact integer16 transfer lookup, scoped to one native decode window.
