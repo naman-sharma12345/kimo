@@ -41,10 +41,17 @@ fn template_define(ss: &mut Session, a: &Value) -> Result<Value, String> {
     Ok(json!({"ok": true, "name": n, "params": params, "op_count": k, "replaced": replaced}))
 }
 fn find<'a>(ss: &'a Session, name: &str) -> Result<&'a Template, String> { ss.project.templates.iter().find(|t| t.name == name).ok_or_else(|| { let names: Vec<String> = ss.project.templates.iter().map(|t| t.name.clone()).collect(); format!("unknown_template: no template '{name}' (defined: {})", if names.is_empty() { "none".into() } else { names.join(", ") }) }) }
+fn guard_pinned_template_export(p:&crate::model::Project,t:&Template)->Result<(),String>{
+    if p.editorial.pinned_media.is_empty(){return Ok(())}
+    fn contains(v:&Value,id:&str,stored:&str,resolved:&str)->bool{match v{Value::String(s)=>s==id||s==stored||s==resolved,Value::Array(a)=>a.iter().any(|v|contains(v,id,stored,resolved)),Value::Object(o)=>o.values().any(|v|contains(v,id,stored,resolved)),_=>false}}
+    let v=serde_json::to_value(t).map_err(|e|e.to_string())?;
+    for id in p.editorial.pinned_media.keys(){if let Some(a)=p.assets.get(id){if contains(&v,id,&a.path,&p.resolve(&a.path)){return Err(format!("template literal references pinned original {id}; use parameterized recipe inputs or verified sequence transfer instead of a media-free template package"))}}}
+    Ok(())
+}
 fn template_list(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let rows: Vec<Value> = ss.project.templates.iter().map(|t| json!({"name": t.name, "params": t.params.iter().map(|p| p.name.clone()).collect::<Vec<_>>(), "op_count": t.ops.len()})).collect();
     let mut out = json!({"templates": rows, "count": rows.len()});
-    if let Some(p) = a.get("export_path").and_then(|v| v.as_str()) { std::fs::write(p, serde_json::to_vec_pretty(&json!({"templates": ss.project.templates})).map_err(|e| e.to_string())?).map_err(|e| format!("cannot write export_path: {e}"))?; out["exported_to"] = json!(p); }
+    if let Some(p) = a.get("export_path").and_then(|v| v.as_str()) { for t in &ss.project.templates{guard_pinned_template_export(&ss.project,t)?;} std::fs::write(p, serde_json::to_vec_pretty(&json!({"templates": ss.project.templates})).map_err(|e| e.to_string())?).map_err(|e| format!("cannot write export_path: {e}"))?; out["exported_to"] = json!(p); }
     Ok(out)
 }
 fn template_describe(ss: &mut Session, a: &Value) -> Result<Value, String> { let t = find(ss, str_arg(a, "name")?)?; Ok(json!({"name": t.name, "params": t.params.iter().map(|p| json!({"name": p.name, "type": p.ty, "default": p.default, "required": p.default.is_none()})).collect::<Vec<_>>(), "ops": t.ops, "op_count": t.ops.len()})) }
@@ -86,6 +93,7 @@ const MAX_PACKAGE_BYTES: usize = 1_048_576;
 
 fn export_template_package(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let t = find(ss, str_arg(a, "name")?)?.clone();
+    guard_pinned_template_export(&ss.project,&t)?;
     let path = str_arg(a, "path")?;
     let explicit: Option<Vec<String>> = a.get("clip_ids").and_then(|v| v.as_array()).map(|arr| arr.iter().filter_map(|v| v.as_str().map(String::from)).collect());
     let mut essential = vec![];

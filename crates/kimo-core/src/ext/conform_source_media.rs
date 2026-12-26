@@ -619,6 +619,7 @@ fn requested_rate(p: &crate::model::Project, a: &Value) -> Result<Rat, String> {
 }
 fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let id = str_arg(a, "asset_id")?;
+    crate::media_pins::verify_asset(&ss.project,id)?;
     let asset = ss
         .project
         .assets

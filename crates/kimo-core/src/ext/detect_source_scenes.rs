@@ -229,6 +229,7 @@ fn event(e: &Event, scores: &[Score], clock: &Clock, first: usize) -> Value {
 }
 fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let id = str_arg(a, "asset_id")?;
+    crate::media_pins::verify_asset(&ss.project,id)?;
     let orig = ss
         .project
         .assets

@@ -27,6 +27,7 @@ pub struct PicMap { pub clean: Vec<PicClip>, pub dirty: Vec<(u64, u64)>,
 
 /// Project-wide settings that change every frame, so nothing can skip the renderer. None = no such setting.
 pub fn global_reason(p: &crate::model::Project) -> Option<String> {
+    if !p.editorial.pinned_media.is_empty(){return Some("content-pinned originals require verified native picture preparation".into());}
     let pj = serde_json::to_value(p).ok()?;
     if p.color_pipeline.enabled { return Some("colour management is on".into()); }
     if !super::export_fast::pristine(&pj["grade_scopes"]["timeline"]) || !super::export_fast::pristine(&pj["grade_scopes"]["clip_bindings"]) { return Some("a grade is applied".into()); }

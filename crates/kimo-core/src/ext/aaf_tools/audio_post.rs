@@ -433,6 +433,7 @@ fn plan(p: &Project) -> Result<Planned, String> {
                 }
                 continue;
             };
+            crate::media_pins::verify_asset(p,asset)?;
             let a = p.assets.get(asset).ok_or("missing original source asset")?;
             let source = p.resolve(&a.path);
             if crate::render::is_still_path(&source) || source.ends_with(".kimopx") {

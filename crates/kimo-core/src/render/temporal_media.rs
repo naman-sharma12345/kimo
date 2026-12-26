@@ -182,7 +182,9 @@ pub(crate) fn temporal_source_frame(
         .map(|(_, _, o)| o)
         .or_else(|| cache.temporal_pins.get(&c.id));
     let original = p.resolve(&a.path);
+    crate::media_pins::spare_or_prepared(p,asset,&cache.media_verified)?;
     let path = origin.map(|o| o.path.as_str()).unwrap_or(&original);
+    if p.editorial.pinned_media.contains_key(asset)&&path!=original{return Err("pinned original cannot use temporal proxy media".into());}
     let still = is_still_path(path) || path.ends_with(".kimopx");
     let (lo, hi, total) = if still {
         (0, 0, 1)
@@ -299,6 +301,7 @@ pub(crate) fn temporal_scoped_cache(p: &Project, t: f64, cache: &Cache) -> Resul
     // validated proxy, or a proxy decode that already fell back to original.
     // No asset substitution/fallback is allowed inside this checkout.
     windows.temporal_pins = cache.temporal_pins.clone();
+    windows.media_verified=cache.media_verified.clone();
     windows.temporal_pins.extend(
         cache
             .frames

@@ -346,6 +346,7 @@ impl Stream {
 
     fn video_loop(self: Arc<Self>) {
         let mut cache = crate::render::Cache::new();
+        let mut media_proof_generation=None;
         cache.decode_budget = Some(stream_decode_budget());
         let threads = std::thread::available_parallelism().map(|x| x.get()).unwrap_or(2).saturating_sub(1).clamp(1, 8);
         // frames per batch; halved whenever a batch's decode window does not fit the decode cache budget (several 1080p+ layers)
@@ -371,6 +372,7 @@ impl Stream {
                     st = self.cv.wait_timeout(st, std::time::Duration::from_millis(250)).unwrap_or_else(|e| e.into_inner()).0;
                 }
             };
+            if media_proof_generation!=Some(gen){cache.begin_media_preview_scope();media_proof_generation=Some(gen);}
             let (w, h, batch_t) = (self.w, self.h, std::time::Instant::now());
             let times: Vec<f64> = seqs.iter().map(|&s| run.frame(s) as f64 / self.fps()).collect();
             let (t0, t1) = (times.iter().cloned().fold(f64::MAX, f64::min), times.iter().cloned().fold(f64::MIN, f64::max));

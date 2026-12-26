@@ -110,6 +110,7 @@ pub mod castshadow;
 pub mod long_gap;
 
 pub mod editorial;
+pub mod media_pins;
 pub mod av_link;
 
 pub mod timecode;

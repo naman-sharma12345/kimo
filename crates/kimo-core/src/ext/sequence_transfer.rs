@@ -393,6 +393,7 @@ fn exact_media(
     path: &Path,
 ) -> Result<(crate::proxy::Fingerprint, bool), String> {
     let x = crate::proxy::fingerprint(path)?;
+    crate::media_pins::verify_fingerprint(p,&a.id,&x)?;
     let native = path.to_str().ok_or("media path is not valid UTF-8")?;
     if crate::render::probe(native)? != metadata(a) {
         return Err(format!(
@@ -419,7 +420,7 @@ fn exact_media(
             a.id
         ));
     }
-    Ok((x, dep.is_some() || proxy.is_some()))
+    Ok((x, dep.is_some() || proxy.is_some() || p.editorial.pinned_media.contains_key(&a.id)))
 }
 /// Generic graph effect parameters can contain hidden path/binding strings
 /// that the flat external_refs locator does not enumerate. Only explicitly
@@ -718,6 +719,9 @@ fn import_source(s: &mut Session, a: &Value) -> Result<Value, String> {
                 ..Default::default()
             },
         );
+        if let Some(pin)=source.editorial.pinned_media.get(&id){
+            if s.project.editorial.pinned_media.insert(new_id.clone(),pin.clone()).is_some(){return Err("imported original pin asset ID collision".into())}
+        }
         remap.insert(id, new_id.clone());
         s.project.assets.insert(new_id, b);
         checked.push((path, fp.stamp));

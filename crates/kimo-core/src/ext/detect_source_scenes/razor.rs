@@ -266,6 +266,7 @@ fn build(p: &Project, a: &Value) -> Result<Plan, String> {
         );
     }
     let fp = crate::proxy::fingerprint(&path)?;
+    crate::media_pins::verify_fingerprint(p,&asset_id,&fp)?;
     let deadline = Instant::now()
         .checked_add(Duration::from_secs(crate::guard::limits().export_timeout_s))
         .ok_or("scene razor deadline overflow")?;

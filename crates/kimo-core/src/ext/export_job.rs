@@ -266,6 +266,7 @@ fn check_packet_times(rows: &str, expected: u64) -> Result<(), String> {
 /// RV-20 join: contract check, then concat demuxer -c copy (audio rendered ONCE and muxed in the same ffmpeg step) into `<out>.joining.tmp`, fsync,
 /// verify, atomic rename. A failure leaves nothing at `out` (an earlier good output is not touched) and removes the temp file.
 pub fn join_verified(p: &crate::model::Project, parts: &[String], out: &str) -> Result<Value, String> {
+    crate::media_pins::verify_used(p)?;
     let result = crate::render::staged_output::publish_completed(out, |draft| join_verified_at(p, parts, draft))?;
     sync_dir(std::path::Path::new(out).parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new(".")));
     Ok(result)
@@ -580,6 +581,7 @@ fn run_fast(j: Arc<Job>, mut pl: super::export_fast::Plan, fps: f64, out: String
 }
 
 fn start(ss: &Session, a: &Value, resume: bool) -> Result<Value, String> {
+    crate::media_pins::verify_used(&ss.project)?;
     crate::audio::validate_project_audio(&ss.project).map_err(|e|e.to_string())?;
     crate::color::pipeline::reject_reference_route(&ss.project,"background/resumable export job")?;
     crate::color::display_finish::reject_unsupported(&ss.project,"background/resumable export job")?;

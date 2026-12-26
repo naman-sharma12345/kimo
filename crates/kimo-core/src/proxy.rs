@@ -121,7 +121,8 @@ pub fn status(p: &Project, id: &str, deep: bool) -> Value {
     let fingerprints_current = stamp(Path::new(&p.resolve(&a.path))).ok().as_ref()
         == Some(&q.source.stamp)
         && stamp(Path::new(&p.resolve(&q.path))).ok().as_ref() == Some(&q.proxy.stamp);
-    let eligible = fingerprints_current
+    let eligible = !p.editorial.pinned_media.contains_key(id)
+        && fingerprints_current
         && state == "ready"
         && !p.color_pipeline.enabled
         && a.width == q.source_width
@@ -135,6 +136,7 @@ pub fn status(p: &Project, id: &str, deep: bool) -> Value {
 /// Fast preview checks use stat fingerprints. Export and analysis never call this selector.
 /// An enabled, current, registered proxy wins; otherwise a ready automatic proxy (auto_proxy.rs) is used.
 pub fn preview_path(p: &Project, id: &str) -> Option<String> {
+    if p.editorial.pinned_media.contains_key(id){return None;}
     registered_preview_path(p, id).or_else(|| crate::auto_proxy::preview_path(p, id))
 }
 fn registered_preview_path(p: &Project, id: &str) -> Option<String> {
@@ -454,6 +456,7 @@ pub fn generate(
     max_side: u32,
     timeout: Duration,
 ) -> Result<Proxy, String> {
+    crate::media_pins::verify_asset(p,id)?;
     if !(64..=4096).contains(&max_side) {
         return Err("max_side must be an integer in 64..4096".into());
     }

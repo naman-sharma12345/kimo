@@ -38,6 +38,10 @@ fn apply_clip(ss: &mut Session, theirs: &Project, id: &str, created_tracks: &mut
 fn project_merge(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let base_rev = str_arg(a, "base")?; let theirs_rev = str_arg(a, "theirs")?;
     let base = resolve_rev(ss, base_rev)?; let theirs = resolve_rev(ss, theirs_rev)?;
+    crate::media_pins::validate(&base)?;crate::media_pins::validate(&theirs)?;
+    if base.editorial.pinned_media!=theirs.editorial.pinned_media || base.editorial.pinned_media!=ss.project.editorial.pinned_media{
+        return Err("clip-only project_merge cannot reconcile differing original-media pin identities; apply verified relink/pin operations first".into())
+    }
     crate::av_link::validate(&base)?;
     crate::av_link::validate(&theirs)?;
     // Clip-only diffs cannot transfer the authoritative link clock. Even

@@ -17,6 +17,9 @@ pub struct Editorial {
     #[serde(default,skip_serializing_if="BTreeMap::is_empty")]
     pub sequence_versions:crate::sequence::revisions::Registry,
     #[serde(skip)]pub(crate) sequence_versions_proof:std::sync::OnceLock<std::sync::Arc<std::sync::RwLock<crate::sequence::revisions::Proof>>>,
+    /// Explicit full original-file identities by stable media-pool asset ID.
+    #[serde(default,skip_serializing_if="BTreeMap::is_empty")]
+    pub pinned_media:crate::media_pins::Registry,
     #[serde(skip)] pub(crate) sequence_proof: std::sync::OnceLock<std::sync::Arc<std::sync::RwLock<crate::sequence::Proof>>>,
     /// Original track and next untouched layer for each grouped run. Optional
     /// project data, not a graphic property; old groups fall back to their

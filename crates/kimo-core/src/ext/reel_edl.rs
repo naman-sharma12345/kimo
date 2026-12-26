@@ -199,6 +199,7 @@ fn specs(
             .map(str::to_owned);
         let local = match (&asset, path) {
             (Some(id), None) => {
+                crate::media_pins::verify_asset(p,id)?;
                 if !ids.insert(id.clone()) {
                     return Err("one asset must not be assigned multiple reel IDs".into());
                 }

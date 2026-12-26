@@ -128,6 +128,7 @@ fn native_track(
         if c.audio.mute {
             continue;
         }
+        crate::media_pins::verify_asset(p,asset)?;
         let (view, key_offset) = crate::audio::audio_view(c);
         let c = &*view;
         let clip0 = samples(c.start)?;
