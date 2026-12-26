@@ -56,6 +56,47 @@ def refused(fn, phrase):
         raise AssertionError("expected failure containing: " + phrase)
 
 
+def clock_and_tail(k, d):
+    # A raw sample count is not a container presentation timestamp. Check a
+    # delayed MOV bed and a FLAC stream with a real internal timestamp hole.
+    src = d / "source-clock.wav"
+    marks = [(0,3,700001),(11700,1,-302468),(12000,2,-600001),(24000,4,345678)]
+    source(src, 6, marks)
+    delayed, gap = d/"delayed.mov", d/"gap.nut"
+    subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","color=black:s=32x32:r=25:d=2",
+                    "-itsoffset","0.5","-i",str(src),"-map","0:v","-map","1:a",
+                    "-c:v","mpeg4","-c:a","pcm_s24le",str(delayed)],check=True)
+    subprocess.run(["ffmpeg","-v","error","-i",str(src),"-af",
+                    "asetnsamples=n=1200,asetpts=PTS+gte(T\\,0.25)*12000","-c:a","flac",
+                    "-frame_size","1200",str(gap)],check=True)
+    for file, wanted in [(delayed,[(s+24000,c,a) for s,c,a in marks if s+24000<48000]),
+                         (gap,[(s+(12000 if s>=12000 else 0),c,a) for s,c,a in marks])]:
+        k.call("new_project",width=64,height=64,fps=25)
+        aid=k.call("import_media",path=str(file))["asset_id"]
+        track=k.call("add_audio_clip",asset_id=aid,start=0,duration=1)["track_id"]
+        master=d/(file.stem+"-print.wav")
+        k.call("export_surround_master",path=str(master),routes=[{"source":"native_5_1","track_id":track}])
+        check_media(master,pcm(48000,6,wanted),48000)
+
+    # Final picture on one stem ends at .2 s. Another track extends the global
+    # timeline. An L-cut to .3 s still owns its marker at sample 12,000.
+    k.call("new_project",width=64,height=64,fps=25)
+    tail=d/"tail.wav"
+    source(tail,2,[(12000,1,167772)])
+    aid=k.call("import_media",path=str(tail))["asset_id"]
+    t=k.call("add_audio_clip",asset_id=aid,start=0,duration=.2)["track_id"]
+    incoming=k.call("add_audio_clip",asset_id=aid,track_id=t,start=.2,duration=.3)["clip_id"]
+    k.call("set_split_edit",clip_id=incoming,kind="l",seconds=.1)
+    k.call("delete_clip",clip_id=incoming)
+    pic=k.call("add_track")["track_id"]
+    k.call("add_clip",track_id=pic,source_type="solid",start=0,duration=1,color=[1,0,0,1])
+    k.call("set_track_mix",track_id=t,gain_db=-6.020599913279624)
+    master=d/"tail-print.wav"
+    k.call("export_surround_master",path=str(master),start_frame=5,end_frame=8,
+           routes=[{"source":"stereo_mix","track_id":t,"map":["FL","SR"]}])
+    check_media(master,pcm(5760,6,[(2400,5,83886)]),5760)
+
+
 def main():
     exe = Path(os.environ.get("KIMO_BIN", ROOT / "target/release/kimo-mcp")).resolve()
     start, end = 1, 6
@@ -126,7 +167,8 @@ def main():
         k.call("export_audio_as", path=str(legacy))
         legacy_info = json.loads(subprocess.check_output(["ffprobe","-v","error","-show_streams","-of","json",str(legacy)]))
         assert legacy_info["streams"][0]["channels"] == 2
-    print(f"PASS: all {n} x 6 PCM24 samples correct for native/rerouted 5.1, two authored stereo routes, clipping protection and untouched legacy stereo.")
+        clock_and_tail(k, d)
+    print(f"PASS: all {n} x 6 PCM24 samples correct for native/rerouted 5.1, two authored stereo routes, delayed/gapped stream timing, terminal L-cut, clipping protection and legacy stereo.")
 
 if __name__ == "__main__":
     main()

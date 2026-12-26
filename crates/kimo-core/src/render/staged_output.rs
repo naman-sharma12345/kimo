@@ -23,10 +23,26 @@ pub(crate) fn publish_completed<T>(
     path: &str,
     render: impl FnOnce(&str) -> Result<T, String>,
 ) -> Result<T, String> {
+    publish(path, true, render)
+}
+
+/// Atomic create-if-absent: another exporter may win while this one renders.
+pub(crate) fn publish_new<T>(
+    path: &str,
+    render: impl FnOnce(&str) -> Result<T, String>,
+) -> Result<T, String> {
+    publish(path, false, render)
+}
+fn publish<T>(
+    path: &str,
+    overwrite: bool,
+    render: impl FnOnce(&str) -> Result<T, String>,
+) -> Result<T, String> {
     let target = Path::new(path);
     let previous = match std::fs::symlink_metadata(target) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(format!("inspect render destination: {e}")),
+        Ok(_) if !overwrite => return Err("output exists; refusing to replace it".into()),
         Ok(meta) if !meta.file_type().is_file() => {
             return Err("cannot replace a non-regular render destination".into())
         }
@@ -92,13 +108,36 @@ pub(crate) fn publish_completed<T>(
     }
     #[cfg(not(unix))]
     let _ = previous;
-    std::fs::rename(output, target).map_err(|e| format!("replace completed render: {e}"))?;
+    if overwrite {
+        std::fs::rename(output, target).map_err(|e| format!("replace completed render: {e}"))?;
+    } else {
+        // Stage and destination are on the same volume. Hard linking both
+        // publishes the finished file and refuses collisions in one operation.
+        // Unsupported filesystems fail closed rather than expose partial bytes.
+        std::fs::hard_link(output, target)
+            .map_err(|e| format!("publish new render without replacing an existing file: {e}"))?;
+    }
     Ok(result)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn no_clobber_if_another_writer_wins_while_rendering() {
+        let dir = std::env::temp_dir().join(format!("kimo-no-clobber-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dst = dir.join("master.wav");
+        let r = publish_new(dst.to_str().unwrap(), |draft| {
+            std::fs::write(draft, b"our completed render").unwrap();
+            std::fs::write(&dst, b"other writer").unwrap();
+            Ok(())
+        });
+        assert!(r.is_err());
+        assert_eq!(std::fs::read(&dst).unwrap(), b"other writer");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     #[cfg(unix)]
     #[test]
     fn replacing_a_private_master_does_not_widen_mode_or_expose_staging() {

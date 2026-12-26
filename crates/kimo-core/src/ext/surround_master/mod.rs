@@ -168,7 +168,7 @@ fn native_track(
                     "-select_streams",
                     "a:0",
                     "-show_entries",
-                    "stream=codec_name,channels,channel_layout,sample_rate",
+                    "stream=codec_name,channels,channel_layout,sample_rate,time_base",
                     "-of",
                     "json",
                 ])
@@ -178,7 +178,20 @@ fn native_track(
         )?;
         let info: Value = serde_json::from_slice(&hdr).map_err(|e| e.to_string())?;
         let s = &info["streams"][0];
-        if s["channels"] != 6
+        // Coarser containers cannot unambiguously place a discontinuity on
+        // this sample grid. Do not create artificial one-sample corrections
+        // from per-packet timestamp rounding.
+        let exact_clock = s["time_base"]
+            .as_str()
+            .and_then(|v| v.split_once('/'))
+            .and_then(|(n, d)| {
+                let n = n.parse::<u64>().ok()?.checked_mul(48000)?;
+                let d = d.parse::<u64>().ok()?;
+                Some(n > 0 && d >= n && d % n == 0)
+            })
+            .unwrap_or(false);
+        if !exact_clock
+            || s["channels"] != 6
             || s["sample_rate"] != "48000"
             || !matches!(s["channel_layout"].as_str(), Some("5.1" | "5.1(side)"))
             || !matches!(
@@ -186,7 +199,7 @@ fn native_track(
                 Some("pcm_s16le" | "pcm_s24le" | "pcm_s32le" | "pcm_f32le" | "flac")
             )
         {
-            return Err(format!("clip {}: native route needs declared 48 kHz 5.1/5.1(side) lossless PCM or FLAC; got {s}",c.id));
+            return Err(format!("clip {}: native route needs declared 48 kHz 5.1/5.1(side) lossless PCM or FLAC with a sample-accurate source timebase; got {s}",c.id));
         }
         let n = last - first;
         let local = first - clip0;
@@ -196,10 +209,13 @@ fn native_track(
         let end = inp.checked_add(n).ok_or("native end overflow")?;
         let raw = dir.join("native-surround.f32le");
         let mut cmd = Process::new("ffmpeg");
-        cmd.args(["-v", "error", "-nostdin", "-y", "-i"])
+        // Preserve relative stream origins (the first audio packet can be
+        // later than video). Hard-fill/drop timestamp discontinuities with
+        // silence/sample removal, never time-stretch or resample the stem.
+        cmd.args(["-v", "error", "-nostdin", "-y", "-copyts", "-start_at_zero", "-i"])
             .arg(&file)
             .args(["-map", "0:a:0", "-vn", "-af"])
-            .arg(format!("atrim=start_sample={inp}:end_sample={end}"))
+            .arg(format!("aresample=48000:async=1:min_hard_comp=0.00001:first_pts=0,atrim=start_sample={inp}:end_sample={end}"))
             .args(["-c:a", "pcm_f32le", "-f", "f32le"])
             .arg(&raw);
         crate::color::process::wait_command(
@@ -241,14 +257,27 @@ fn stereo_track(
     m: &Matrix,
     range: &std::ops::Range<u64>,
 ) -> Result<(), String> {
+    let Some(example) = t.clips.first() else {
+        return Ok(());
+    };
     let mut q = p.clone();
     q.tracks = vec![t.clone()];
     q.tracks[0].solo = false;
     q.tracks[0].muted = false;
     q.track_mix.retain(|id, _| id == &t.id);
-    // The isolated track may end early; zero-extend by leaving the bus alone
-    // rather than asking its mixer for time beyond that track's own project.
-    let last = range.end.min((q.duration() * 48000.).ceil() as u64);
+    // duration() is defined by picture edges. Isolating a stem must not move
+    // the program's end, or its final L-cut tail and processor state vanish.
+    // The muted zero-duration marker is private to this rendering snapshot;
+    // keeping it on the SAME track also survives per-strip mixer isolation.
+    let end = p.duration();
+    if q.duration() < end {
+        let mut anchor = (**example).clone();
+        anchor.start = end;
+        anchor.duration = 0.;
+        anchor.audio.mute = true;
+        q.tracks[0].clips.push(std::sync::Arc::new(anchor));
+    }
+    let last = range.end.min((end * 48000.).ceil() as u64);
     if last <= range.start {
         return Ok(());
     }
@@ -360,7 +389,7 @@ fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
         ));
     }
     let n = range.end - range.start;
-    let (peak, large) = crate::render::staged_output::publish_completed(dst, |draft| {
+    let render = |draft: &str| {
         let path = Path::new(draft);
         let dir = path.parent().ok_or("no output stage")?;
         let mut bus = bus::Bus::new(dir, n)?;
@@ -375,7 +404,12 @@ fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
             }
         }
         bus.finish(path, 10f64.powf(gain_db / 20.))
-    })?;
+    };
+    let (peak, large) = if overwrite {
+        crate::render::staged_output::publish_completed(dst, render)
+    } else {
+        crate::render::staged_output::publish_new(dst, render)
+    }?;
     Ok(
         json!({"path":dst,"layout":"5.1(side)","channel_order":NAMES,"rate":48000,"bits":24,"container":if large{"RF64"}else{"WAVE"},
         "start_frame":f0,"end_frame":f1,"start_sample":range.start,"sample_frames":n,"sample_peak_per_channel":peak,"unrouted_media_track_ids":unrouted}),
