@@ -56,12 +56,13 @@ pub(crate) fn checkout(
     params: &Params,
     scale: f64,
     frame_size: (usize, usize),
+    incoming: &Frame,
 ) -> Result<Option<Pass>, String> {
     if !kimo_ec::channel3d::reads_aux(effect) {
         return Ok(None);
     }
     let Source::Scene3D(sc) = &c.source else {
-        return Err("no registered auxiliary passes: this effect requires a native Scene3D source (flat EXR/deep auxiliary checkout is not implemented)".into());
+        return crate::ext::flat_exr_aux::checkout(p,c,index,effect,params,scale,incoming);
     };
     let (needs_id, needs_normals, needs_motion) = match effect {
         "ec.3d.depthmatte" | "ec.3d.fog3d" | "ec.3d.depthoffield" => (false,false,false),

@@ -373,12 +373,12 @@ pub fn apply(kind: &str, params: &Params, strings: &std::collections::BTreeMap<S
     let host = if let Some(ctx) = ctx_now {
         let (p,c) = unsafe { (&*ctx.p,&*ctx.c) };
         let before = effect_index(c, kind, params);
-        let aux = match crate::scene3d::aux::checkout(p,c,t,before,b.spec.id,&prm,s,(w,h)) {
+        let aux = match crate::scene3d::aux::checkout(p,c,t,before,b.spec.id,&prm,s,(w,h),f) {
             Ok(a) => a, Err(e) => return Some(Err(format!("effect {kind}: {e}"))),
         };
         Some(KHost { aux, ctx, layers: host_layers, before, scale: s, bridge: b, layer_size: layer, failure: std::sync::Mutex::new(None) })
     } else if kimo_ec::channel3d::reads_aux(b.spec.id) {
-        return Some(Err(format!("effect {kind}: auxiliary checkout requires a timeline Scene3D source")));
+        return Some(Err(format!("effect {kind}: auxiliary checkout requires a timeline Scene3D source or a registered flat EXR picture")));
     } else { None };
     let fps = ctx_now.map(|ctx| unsafe { (*ctx.p).fps }).unwrap_or(0.0); let effect_index = host.as_ref().and_then(|h| h.before).unwrap_or(0);
     // Actual working domain is a render scope, not the source/clip's declared encoding.

@@ -15,7 +15,7 @@ pub const SCHEMA_VERSION: u32 = 10;
 pub const BASE_SCHEMA_VERSION: u32 = 2;
 
 pub(crate) fn project_schema_version(project: &crate::model::Project) -> u32 {
-    if !project.editorial.sequence_versions.is_empty() { return 10; }
+    if !project.editorial.sequence_versions.is_empty() || crate::ext::flat_exr_aux::project_has_binding(project) { return 10; }
     if !project.editorial.pinned_sequence_inputs.is_empty() || project.surround_mix.as_ref().is_some_and(|g|g.uses_noise_restore()) { return 9; }
     if crate::ext::st_map::project_has_st_map(project) { return 8; }
     if crate::scene3d::physical_shutter::project_has_physical_shutter(project)
@@ -40,6 +40,7 @@ pub(crate) fn validate_project_schema(project: &crate::model::Project, declared:
     if let Some(g)=&project.surround_mix{g.validate(&project.tracks)?;}
     crate::scene3d::validate_holdout_project(project)?;
     crate::ext::st_map::validate_project(project)?;
+    crate::ext::flat_exr_aux::validate_project(project)?;
     project.validate_analytic_speed_clocks()?;
     crate::color::pipeline::validate_hlg_reference_input_project(project)?;
     crate::ext::camera_tracker::validate_calibrated_lens_project(project)?;
