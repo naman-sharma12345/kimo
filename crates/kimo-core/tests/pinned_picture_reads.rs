@@ -266,6 +266,15 @@ fn direct_trim_pixels_and_lottie_refuse_real_same_stat_pinned_picture_decoys() {
     let t = track(&mut s);
     media(&mut s, &t, &a);
     pin(&mut s, &a);
+    let linked = op(&mut s, "export_lottie", json!({"embed_images":false}));
+    assert!(linked["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|w| w.as_str().is_some_and(
+            |v| v.contains("external still reference does not carry a durable original-media pin")
+        )));
+    assert_eq!(linked["lottie"]["assets"][0]["e"], 0);
     let lottie = op(&mut s, "export_lottie", json!({"embed_images":true}));
     let embedded = lottie["lottie"]["assets"]
         .as_array()
@@ -285,6 +294,14 @@ fn direct_trim_pixels_and_lottie_refuse_real_same_stat_pinned_picture_decoys() {
         &mut s,
         "export_lottie",
         json!({"embed_images":true,"path":output}),
+        "content identity mismatch",
+    );
+    assert!(!output.exists());
+    let output = f.p("unverified-linked-lottie.json");
+    reject(
+        &mut s,
+        "export_lottie",
+        json!({"embed_images":false,"path":output}),
         "content identity mismatch",
     );
     assert!(!output.exists());

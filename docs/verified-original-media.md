@@ -73,7 +73,10 @@ per operation and 4096 pinned asset records.
   adjacent source is reported without a substituted picture); registered
   `.kimopx` pixel reads verify their exact asset identity; Lottie embedded
   stills verify the native original and the full actual bytes admitted to
-  the output, with its 12 MiB still limit. Lottie glyph outlining uses
+  the output, with its 12 MiB still limit. Selected external Lottie still
+  links also verify exact current bytes, with an explicit warning that
+  external paths carry no durable content identity in the downstream file.
+  Lottie glyph outlining uses
   immutable prepared bytes for its actually referenced pinned fonts rather
   than the host path/font cache. Unused bin resources are not probed.
   Clip-only import, differing-registry project merges and media-free literal

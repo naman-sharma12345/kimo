@@ -89,7 +89,7 @@ fn map_subs(subs: &[Sub], m: &Aff) -> Vec<Sub> { subs.iter().map(|s| Sub { v: s.
 
 const BLEND: &[(&str, u32)] = &[("normal", 0), ("multiply", 1), ("screen", 2), ("overlay", 3), ("darken", 4), ("lighten", 5), ("color_dodge", 6), ("color_burn", 7), ("hard_light", 8), ("soft_light", 9), ("difference", 10), ("exclusion", 11), ("hue", 12), ("saturation", 13), ("color", 14), ("luminosity", 15), ("add", 16)];
 
-struct Ex<'a> { p: &'a Project, fps: f64, warn: Vec<String>, assets: Vec<Value>, ind: i64, embed: bool, comps: usize, pin_error: Option<String> }
+struct Ex<'a> { p: &'a Project, fps: f64, warn: Vec<String>, assets: Vec<Value>, ind: i64, embed: bool, comps: usize, pin_error: Option<String>, verified_external_stills:std::collections::BTreeSet<String> }
 
 fn st(v: Value) -> Value { json!({"a": 0, "k": v}) }
 fn kv(v: f64, dims: usize) -> Value { if dims == 1 { json!([r3(v)]) } else { json!(vec![r3(v); dims]) } }
@@ -212,7 +212,13 @@ impl Ex<'_> {
                     }else{std::fs::read(&path).ok()?}; if bytes.len() > 12 << 20 { self.warn(format!("{nm}: image over 12 MB not embedded")); return None; }
                         let ext = std::path::Path::new(&path).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default(); let mime = match ext.as_str() { "jpg" | "jpeg" => "image/jpeg", "webp" => "image/webp", "gif" => "image/gif", _ => "image/png" };
                         json!({"id": id, "w": aw, "h": ah, "u": "", "p": format!("data:{mime};base64,{}", crate::perception::audio_raw::b64(&bytes)), "e": 1}) }
-                    else { let pp = std::path::Path::new(&path); json!({"id": id, "w": aw, "h": ah, "u": pp.parent().map(|d| format!("{}/", d.to_string_lossy())).unwrap_or_default(), "p": pp.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default(), "e": 0}) };
+                    else {
+                        if self.p.editorial.pinned_media.contains_key(asset) && !self.verified_external_stills.contains(asset){
+                            if let Err(e)=crate::media_pins::verify_asset(self.p,asset){self.pin_error=Some(e);return None;}
+                            self.verified_external_stills.insert(asset.clone());
+                            self.warn(format!("{nm}: external still reference does not carry a durable original-media pin; source bytes were verified now, not embedded, and later external readers can see a changed file"));
+                        }
+                        let pp = std::path::Path::new(&path); json!({"id": id, "w": aw, "h": ah, "u": pp.parent().map(|d| format!("{}/", d.to_string_lossy())).unwrap_or_default(), "p": pp.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default(), "e": 0}) };
                 self.assets.push(asset_json);
                 l["ty"] = json!(2); l["refId"] = json!(id); l["ks"] = self.transform(c, w, h, [aw / 2.0, ah / 2.0], [kx, ky]);
             }
@@ -305,7 +311,7 @@ fn export_doc_checked(p:&Project,embed:bool)->Result<(Value,Vec<String>),String>
         Some(crate::sequence::pins::enter(&fonts,&bytes)?)
     }else{None};
     let fps = if p.fps > 0.0 { p.fps } else { 30.0 }; let (w, h) = (p.width as f64, p.height as f64);
-    let mut ex = Ex { p, fps, warn: vec![], assets: vec![], ind: 0, embed, comps: 0, pin_error:None };
+    let mut ex = Ex { p, fps, warn: vec![], assets: vec![], ind: 0, embed, comps: 0, pin_error:None,verified_external_stills:Default::default() };
     let layers = ex.layers(&p.tracks, w, h);
     if let Some(e)=ex.pin_error{return Err(e);}
 
