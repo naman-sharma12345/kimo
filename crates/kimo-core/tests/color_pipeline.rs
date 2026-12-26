@@ -15,3 +15,99 @@ use kimo_core::{color::pipeline::{Pipeline,rgba16},effects::Frame,commands::{Ses
 #[test]fn animated_input_encoding_rejected(){use kimo_core::{model::Source,color::pipeline::{input,Input16},keyframe::Prop};let mut s=Session::new();s.project.color_pipeline.enabled=true;let tr=dispatch(&mut s,"add_track",&json!({})).unwrap()["track_id"].clone();let id=dispatch(&mut s,"add_clip",&json!({"track_id":tr,"source_type":"solid","start":0,"duration":1})).unwrap()["clip_id"].as_str().unwrap().to_string();let mut c=s.project.find_clip(&id).unwrap().clone();c.source=Source::Media{asset:"source".into()};let mut v=Prop::new(1.);v.keys=serde_json::from_value(json!([{"t":0,"v":1,"ease":"linear"}])).unwrap();c.props.insert("input_transfer".into(),v);let mut f=Frame{w:1,h:1,d:vec![0.2;4]};assert!(input(&s.project,&c,&mut f).is_err());assert!(Input16::new(&s.project,&c).is_err());}
 
 #[test]fn rgba16_requires_valid_alpha_and_clamps_rgb(){use kimo_core::{color::pipeline,effects::Frame};for alpha in [-0.1,1.01,f32::NAN,f32::INFINITY]{let f=Frame{w:1,h:1,d:vec![0.1,0.2,0.3,alpha]};assert!(pipeline::rgba16(&f).is_err());}let f=Frame{w:1,h:1,d:vec![-0.25,4.,0.5,0.25]};let b=pipeline::rgba16(&f).unwrap();let q:Vec<_>=b.chunks_exact(2).map(|v|u16::from_le_bytes([v[0],v[1]])).collect();assert_eq!(q,vec![0,65535,32768,16384]);}
+
+
+#[test]
+fn hlg_reference_display_inverse_and_nominal_domain() {
+    use kimo_core::color::{hdr_validation::HlgTarget,managed};
+    // Independent BT.2100-3 Table 5 reference expressions.
+    let a=0.17883277_f64;let b=1.-4.*a;let c=0.5-a*(4.*a).ln();
+    let decode=|v:f64|if v<=0.5{v*v/3.}else{(((v-c)/a).exp()+b)/12.};
+    for peak in [400.,1000.,2000.] {
+        let target=HlgTarget::new(peak).unwrap();
+        let gamma=1.2+0.42*(peak/1000_f64).log10();
+        for r in [0.,0.02,0.18,0.5,1.] {
+            for g in [0.,0.07,0.3,0.8,1.] {
+                for blue in [0.,0.11,0.6,1.] {
+                    let scene=[r,g,blue];let luma:f64=0.2627*r+0.6780*g+0.0593*blue;
+                    let display=scene.map(|x|if luma==0.{0.}else{peak*luma.powf(gamma-1.)*x});
+                    let inv=target.inverse_ootf(display).unwrap();
+                    for j in 0..3 {assert!((inv[j]-scene[j]).abs()<1e-12);}
+                    let mut frame=Frame{w:1,h:1,d:vec![(display[0]/203.) as f32,(display[1]/203.) as f32,(display[2]/203.) as f32,0.375]};
+                    target.encode_display_frame(&mut frame,1,203.).unwrap();
+                    assert_eq!(frame.d[3],0.375);
+                    let s=[decode(frame.d[0] as f64),decode(frame.d[1] as f64),decode(frame.d[2] as f64)];
+                    let y=0.2627*s[0]+0.6780*s[1]+0.0593*s[2];
+                    for j in 0..3 {
+                        let got=if y==0.{0.}else{peak*y.powf(gamma-1.)*s[j]};
+                        assert!((got-display[j]).abs()<0.002,"peak={peak} scene={scene:?}; got={got} expected={}",display[j]);
+                    }
+                }
+            }
+        }
+    }
+    let target=HlgTarget::new(1000.).unwrap();
+    let mut white=Frame{w:1,h:1,d:vec![1.,1.,1.,1.]};
+    target.encode_display_frame(&mut white,1,203.).unwrap();
+    assert!((white.d[0]-0.74987736).abs()<2e-7);
+    assert!((white.d[0] as f64-managed::encode(7,1.,203.)).abs()>0.24);
+    let color=[203.,101.5,50.75];let inv=target.inverse_ootf(color).unwrap();
+    let naive=color.map(|v|(v/1000_f64).powf(1./1.2));
+    assert!(inv.into_iter().zip(naive).any(|(a,b)|(a-b).abs()>0.02));
+    assert!(target.inverse_ootf([1000.,0.,0.]).is_err(),"saturated display pixel can exceed nominal HLG scene capacity");
+    assert!(target.inverse_ootf([-0.1,0.,0.]).is_err());
+    assert!(target.inverse_ootf([1001.,1001.,1001.]).is_err());
+    let mut bad=Frame{w:2,h:1,d:vec![0.25,0.25,0.25,1.,5.,0.,0.,1.]};let original=bad.d.clone();
+    assert!(target.encode_display_frame(&mut bad,1,203.).is_err());
+    assert_eq!(bad.d,original,"preflight preserves whole frame on invalid later pixel");
+}
+
+#[test]
+fn hlg_reference_pipeline_contract_and_legacy_unchanged() {
+    use kimo_core::color::{pipeline,encode_contract};
+    let mut p=Project::default();
+    p.color_pipeline=Pipeline{enabled:true,working_gamut:1,input_gamut:1,input_transfer:0,output_gamut:1,output_transfer:7,reference_white:203.,..Default::default()};
+    let original=serde_json::to_value(&p.color_pipeline).unwrap();
+    assert!(original.get("hlg_reference_peak_nits").is_none());
+    let mut legacy=Frame{w:1,h:1,d:vec![1.,1.,1.,1.]};
+    pipeline::output(&p,&mut legacy).unwrap();assert!((legacy.d[0]-1.).abs()<1e-6);
+    assert!(serde_json::to_value(encode_contract::high(&p.color_pipeline,"hevc10").unwrap()).unwrap().get("hlg_reference_display").is_none());
+    p.color_pipeline.hlg_reference_peak_nits=Some(1000.);
+    let q=serde_json::from_value::<Pipeline>(serde_json::to_value(&p.color_pipeline).unwrap()).unwrap();
+    assert_eq!(q.hlg_reference_peak_nits,Some(1000.));
+    let mut f=Frame{w:1,h:1,d:vec![1.,1.,1.,1.]};
+    pipeline::output(&p,&mut f).unwrap();assert!((f.d[0]-0.74987736).abs()<2e-7);
+    let contract=serde_json::to_value(encode_contract::high(&q,"hevc10").unwrap()).unwrap();
+    assert_eq!(contract["transfer_tag"],"arib-std-b67");
+    assert_eq!(contract["matrix"],"bt2020nc");
+    assert_eq!(contract["hlg_reference_display"]["system_gamma"],1.2);
+    assert_eq!(contract["hlg_reference_display"]["reference_white_nits"],203.);
+    for q in [Pipeline{hlg_reference_peak_nits:Some(399.),..q.clone()},Pipeline{output_transfer:6,..q.clone()},Pipeline{output_gamut:0,..q.clone()},Pipeline{tone_map:true,..q.clone()},Pipeline{gamut_compress:true,..q.clone()},Pipeline{reference_white:1001.,..q.clone()},Pipeline{input_transfer:7,..q.clone()},Pipeline{input_transfer:4,..q.clone()}] {
+        assert!(q.validate().is_err(),"{q:?}");
+    }
+    p.hdr_tonemap=true;assert!(pipeline::output(&p,&mut f).is_err());
+}
+
+#[test]
+fn hlg_reference_profile_rejects_scene_input_overrides_and_routes() {
+    let mut s=Session::new();
+    let tr=dispatch(&mut s,"add_track",&json!({})).unwrap()["track_id"].clone();
+    let c=dispatch(&mut s,"add_clip",&json!({"track_id":tr,"source_type":"solid","color":[1,1,1],"start":0,"duration":1})).unwrap()["clip_id"].as_str().unwrap().to_string();
+    s.project.find_clip_mut(&c).unwrap().source=kimo_core::model::Source::Media{asset:"unused".into()};
+    let settings=json!({"enabled":true,"working_gamut":1,"input_gamut":1,"input_transfer":6,"output_gamut":1,"output_transfer":7,"reference_white":203,"hlg_reference_peak_nits":1000});
+    dispatch(&mut s,"set_color_pipeline",&json!({"settings":settings})).unwrap();
+    assert!(dispatch(&mut s,"set_clip_input_color",&json!({"clip_id":c,"gamut":1,"transfer":7})).is_err());
+    dispatch(&mut s,"set_clip_input_color",&json!({"clip_id":c,"gamut":1,"transfer":6})).unwrap();
+    let snapshot=s.project.color_pipeline.clone();
+    s.project.hdr_tonemap=true;
+    assert!(dispatch(&mut s,"set_color_pipeline",&json!({"settings":settings})).is_err());
+    assert_eq!(s.project.color_pipeline,snapshot);
+    s.project.hdr_tonemap=false;
+    s.project.find_clip_mut(&c).unwrap().props.insert("input_transfer".into(),kimo_core::keyframe::Prop::new(7.));
+    assert!(dispatch(&mut s,"set_color_pipeline",&json!({"settings":settings})).is_err());
+    assert_eq!(s.project.color_pipeline,snapshot);
+    let mut f=Frame{w:1,h:1,d:vec![0.5,0.5,0.5,1.]};
+    let clip=s.project.find_clip(&c).unwrap();
+    assert!(kimo_core::color::pipeline::Input16::new(&s.project,clip).is_err());
+    assert!(kimo_core::color::pipeline::input(&s.project,clip,&mut f).is_err());
+}

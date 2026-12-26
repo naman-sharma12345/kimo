@@ -1,0 +1,322 @@
+//! Bind a reviewed fit to an unchanged media plate and bake editable pin keys.
+//! Residuals describe measured feature disagreement, not physical accuracy.
+use super::*;
+use crate::keyframe::{Ease, Prop};
+use crate::model::{Clip, Project, Source, TimeMode};
+use std::{io::Read, path::Path};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct SourceBinding {
+    state_sha: String, file_sha: String, path: String, stat: crate::deps::FileStat,
+}
+impl SourceBinding {
+    pub(super) fn capture(p: &Project, c: &Clip) -> Result<Self, String> {
+        let Source::Media { asset } = &c.source else { return Err("only a media clip can be bound".into()); };
+        let a=p.assets.get(asset).ok_or("tracking asset is missing")?;
+        let path=p.resolve(&a.path);
+        let state=serde_json::to_vec(&json!({"clip":c,"asset":a,"resolved_path":path,
+            "width":p.width,"height":p.height,"fps":p.fps,"render_quality":p.render_quality,
+            "linear_blend":p.linear_blend,"color_pipeline":p.color_pipeline,
+            "frame_blend_conform":p.frame_blend_conform,"hdr_tonemap":p.hdr_tonemap,"color_tag_sanity":p.color_tag_sanity}))
+            .map_err(|e|format!("cannot bind source state: {e}"))?;
+        let stat=crate::deps::stat(Path::new(&path)).ok_or("source is not an accessible regular file; sequence/remote media is not bindable")?;
+        // Uncached full-file hash, unlike a metadata-only freshness check.
+        let mut f=std::fs::File::open(&path).map_err(|e|format!("cannot bind media bytes: {e}"))?;
+        let mut sha=crate::deps::Sha256::new();crate::guard::reserve(1<<20);let mut b=vec![0u8;1<<20];
+        loop { crate::guard::check();let n=f.read(&mut b).map_err(|e|format!("cannot hash source media: {e}"))?;
+            if n==0{break;}sha.update(&b[..n]); }
+        if crate::deps::stat(Path::new(&path)).as_ref()!=Some(&stat){return Err("source changed while hashing; re-track the shot".into());}
+        Ok(Self{state_sha:crate::deps::sha256_hex(&state),file_sha:sha.finish_hex(),path,stat})
+    }
+    pub(super) fn stat_unchanged(&self)->Result<(),String>{
+        if crate::deps::stat(Path::new(&self.path)).as_ref()!=Some(&self.stat){return Err("tracked source file changed during analysis; re-run track_features".into());}Ok(())
+    }
+    pub(super) fn verify(&self,p:&Project,c:&Clip)->Result<(),String>{
+        self.stat_unchanged()?;
+        if self!=&Self::capture(p,c)?{return Err("track_source_drift: source clip, media bytes, project geometry or decode controls changed since tracking; re-run track_features".into());}Ok(())
+    }
+    pub(super) fn summary(binding:&Result<Self,String>)->Value{
+        match binding{Ok(b)=>json!({"status":"bound","file_sha256":b.file_sha,"clip_state_sha256":b.state_sha,"hash_mode":"full_uncached"}),
+            Err(reason)=>json!({"status":"unbound","reason":reason,"apply_available":false})}
+    }
+}
+const GEOMETRY:&[(&str,f64)]=&[("x",0.),("y",0.),("scale",1.),("rotation",0.),("rot_x",0.),("rot_y",0.),("pos_z",0.)];
+const PIN_PROPS:&[&str]=&["pin_on","pin_light","pin_gain","pin0x","pin0y","pin1x","pin1y","pin2x","pin2y","pin3x","pin3y"];
+fn static_property(c:&Clip,n:&str,v:f64)->bool{c.props.get(n).map_or(true,|p|p.base==v&&p.keys.is_empty()&&p.expr.is_empty())}
+fn existing_pin(c:&Clip)->bool{PIN_PROPS.iter().any(|n|c.props.contains_key(*n))}
+fn canvas_geometry(p:&Project,c:&Clip,role:&str)->Result<(),String>{
+    // The renderer applies these layer transforms AFTER pin_render.
+    for &(n,v) in GEOMETRY {if !static_property(c,n,v){return Err(format!("{role} clip has non-identity or animated {n}; put content transforms inside a canvas-aligned precomp"));}}
+    if c.parent.is_some()||c.motion_path.is_some()||c.transition_in.is_some()||c.echo.is_some()||c.posterize_fps!=0.
+        ||c.corners.is_some()||c.props.contains_key("mesh_nx")||c.props.contains_key("mesh_ny")
+        ||p.occluders.contains_key(&c.id)||crate::planar::anchor_src(&c.id).is_some(){
+        return Err(format!("{role} uses a parent, motion path, transition, echo, posterize, static corner/mesh pin or occluder; use an ordinary aligned layer"));
+    }
+    if p.links.iter().any(|l|l.clip_id==c.id&&l.effect_id.is_none()&&(GEOMETRY.iter().any(|(n,_)|*n==l.property.as_str())||PIN_PROPS.contains(&l.property.as_str()))){
+        return Err(format!("{role} has live geometry/pin links; remove those first"));
+    }Ok(())
+}
+fn source_geometry(p:&Project,c:&Clip)->Result<(),String>{
+    canvas_geometry(p,c,"source")?;
+    // Decoded fitted canvas is what track_features sees, before effects.
+    if existing_pin(c)||!c.effects.is_empty()||c.mask.is_some()||crate::reframe::active(c)
+        ||!static_property(c,"flow_blur",0.)||!matches!(c.time_mode,TimeMode::Normal)||c.retimed()||!c.speed.is_finite()||c.speed<=0.
+        ||p.links.iter().any(|l|l.clip_id==c.id)||c.props.get("fit").is_some_and(|p|!p.keys.is_empty()||!p.expr.is_empty()){
+        return Err("source must be an unwarped, unmasked, constant-speed decoded plate; bake geometric/temporal effects or track an isolated raw plate first".into());
+    }
+    let t=p.tracks.iter().find(|t|t.clips.iter().any(|cl|cl.id==c.id)).ok_or("source track missing")?;
+    if crate::model::effective_mute(&p.tracks,t){return Err("source clip is hidden; enable the plate first".into());}Ok(())
+}
+fn aligned_frame(seconds:f64,fps:f64,what:&str)->Result<usize,String>{
+    let n=seconds*fps;
+    if !n.is_finite()||n<0.||n>=(1u64<<52)as f64||n>usize::MAX as f64||(n-n.round()).abs()>1e-6{
+        return Err(format!("{what} must be on the project frame grid (got {seconds} s at {fps} fps)"));
+    }Ok(n.round()as usize)
+}
+fn cross(a:P,b:P,c:P)->f64{(b.0-a.0)*(c.1-b.1)-(b.1-a.1)*(c.0-b.0)}
+fn mix(a:P,b:P,t:f64)->P{(a.0+(b.0-a.0)*t,a.1+(b.1-a.1)*t)}
+fn winding_ok(q:&[P;4])->bool{q.iter().all(|(x,y)|x.is_finite()&&y.is_finite())
+    &&(0..4).all(|k|cross(q[k],q[(k+1)%4],q[(k+2)%4])>1e-4)&&convex_area(q).is_some_and(|a|a>=1.)}
+fn safe_quad(h:&H3,q:&[P;4],w:usize,height:usize)->Result<[P;4],&'static str>{
+    if !h.iter().flatten().all(|v|v.is_finite())||!winding_ok(q){return Err("invalid reference quad or homography (expected TL,TR,BR,BL)");}
+    let d=q.map(|p|h[2][0]*p.0+h[2][1]*p.1+h[2][2]);
+    if d.iter().any(|v|!v.is_finite()||v.abs()<1e-10||v.signum()!=d[0].signum()){return Err("homography crosses a projective pole inside the quad");}
+    let out=corners_at(h,q).ok_or("non-finite mapped corner")?;
+    if !winding_ok(&out){return Err("mapped quad folds, flips or degenerates");}
+    if out.iter().any(|(x,y)|*x< -4.*w as f64||*x>5.*w as f64||*y< -4.*height as f64||*y>5.*height as f64){return Err("mapped quad exceeds supported offscreen bounds");}
+    let dst=out.map(|(x,y)|[x,y]);let src=[[0.,0.],[w as f64,0.],[w as f64,height as f64],[0.,height as f64]];
+    if crate::planar::pin_inverse(&dst,&src).is_none(){return Err("native inverse mapping does not reproject its four corners");}Ok(out)
+}
+// Each cross product of linearly moving edges is quadratic. Inspect its
+// true minimum so endpoint quads cannot hide an in-between fold (including
+// shutter subsamples during pin motion blur).
+fn interpolation_ok(a:&[P;4],b:&[P;4])->bool{
+    (0..4).all(|i|{let j=(i+1)%4;let l=(i+2)%4;
+        let y0=cross(a[i],a[j],a[l]);let y1=cross(b[i],b[j],b[l]);
+        let ym=cross(mix(a[i],b[i],0.5),mix(a[j],b[j],0.5),mix(a[l],b[l],0.5));
+        let qa=2.*(y0+y1-2.*ym);let qb=y1-y0-qa;let mut min=y0.min(y1);
+        if qa>0.{let t=-qb/(2.*qa);if t>0.&&t<1.{min=min.min(qa*t*t+qb*t+y0);}}min.is_finite()&&min>1e-4})
+}
+fn boolean(a:&Value,k:&str,d:bool)->Result<bool,String>{match a.get(k){None=>Ok(d),Some(v)=>v.as_bool().ok_or_else(||format!("{k} must be a boolean"))}}
+fn finite_num(a:&Value,k:&str,d:f64,lo:f64,hi:f64)->Result<f64,String>{
+    if a.get(k).is_some_and(Value::is_null){return Err(format!("{k} must be a finite number"));}num(a,k,d,lo,hi)
+}
+fn required_id<'a>(a:&'a Value,k:&str)->Result<&'a str,String>{let id=str_arg(a,k)?;if id.trim().is_empty(){Err(format!("{k} must not be empty"))}else{Ok(id)}}
+
+pub(super) fn command()->Command{
+    let mut schema=obj(vec![
+        ("fit_id",s("explicit robust fit ID; no implicit newest")),("target_clip_id",s("canvas-aligned 2D layer; complete frame-aligned span must be inside fit")),
+        ("dry_run",json!({"type":"boolean","default":true,"description":"rehearse without changing project/history; false applies atomically"})),
+        ("expect_revision",s("required for dry_run:false; use revision from successful rehearsal")),
+        ("replace_existing",json!({"type":"boolean","default":false,"description":"replace ordinary planar-pin keys only; do not remove mesh, static corner pins, live links or occluders"})),
+        ("allow_carried",json!({"type":"boolean","default":false,"description":"explicitly permit carried fit frames only if the held-out gate passes"})),
+        ("min_heldout",json!({"type":"integer","minimum":1,"maximum":1000,"default":2,"description":"minimum held-out measurements per applied frame"})),
+        ("max_heldout_p95_px",json!({"type":"number","minimum":0.01,"maximum":1000,"default":3,"description":"maximum per-frame held-out p95 disagreement in project pixels, not truth or a rating"})),
+        ("include_rows",json!({"type":"boolean","default":false,"description":"include per-frame measurements and fitted destination quads; default compact summary and first failing rows"})),
+    ],&["fit_id","target_clip_id"]);schema["additionalProperties"]=json!(false);
+    Command{name:"apply_track_fit",description:"Bake a stored robust homography or ECC fit into editable planar corner-pin keyframes. Dry-run by default: exact half-open timeline frame span, held-out residuals, carried/invalid frames and revision. Apply with dry_run:false + expect_revision using a hash-bound unchanged decoded plate and canvas-aligned target; no extrapolation, silent partial bake or destructive replacement. Residuals are measurement disagreement, not ground-truth accuracy. Use track_features and fit_track_homography or ecc_refine_track, then review before applying.",mutates:true,schema,run}
+}
+fn run(ss:&mut Session,a:&Value)->Result<Value,String>{
+    keys(a,&["fit_id","target_clip_id","dry_run","expect_revision","replace_existing","allow_carried","min_heldout","max_heldout_p95_px","include_rows"])?;
+    let fid=required_id(a,"fit_id")?;let target_id=required_id(a,"target_clip_id")?;
+    let dry=boolean(a,"dry_run",true)?;let replace=boolean(a,"replace_existing",false)?;
+    let allow_carried=boolean(a,"allow_carried",false)?;let include_rows=boolean(a,"include_rows",false)?;
+    let minimum=finite_num(a,"min_heldout",2.,1.,1000.)?;
+    if minimum.fract()!=0.{return Err("min_heldout must be an integer".into());}let minimum=minimum as usize;
+    let max_p95=finite_num(a,"max_heldout_p95_px",3.,0.01,1000.)?;
+    let rev=crate::ext::batch::revision(ss);
+    let expected=match a.get("expect_revision"){Some(v)=>Some(v.as_str().ok_or("expect_revision must be a string")?),None=>None};
+    if !dry&&expected.is_none(){return Err("dry_run:false requires expect_revision from successful rehearsal".into());}
+    if expected.is_some_and(|r|r!=rev.as_str()){return Err("project_drift: changed since rehearsal; dry-run apply_track_fit again".into());}
+    let fm=lock_f();let f=fm.get(fid).ok_or("unknown fit_id; run fit_track_homography first")?;
+    let tm=lock_t();let ts=tm.get(&f.track_id).ok_or("fit's track set no longer exists")?;
+    if ts.clip_id==target_id{return Err("target must differ from tracked plate".into());}
+    let p=&ss.project;let fps=p.fps;
+    if !fps.is_finite()||fps<=0.||fps!=ts.fps||p.width as usize!=ts.w||p.height as usize!=ts.h{return Err("project size or fps changed since tracking; re-run track_features".into());}
+    let source=media_clip(ss,&ts.clip_id)?;source_geometry(p,&source)?;
+    let binding=ts.binding.as_ref().map_err(|why|format!("fit not bound to source media: {why}; re-run track_features with bind_for_apply:true"))?;
+    binding.verify(p,&source)?;
+    let target=p.find_clip(target_id).ok_or("target clip not found")?;
+    if matches!(target.source,Source::Adjustment){return Err("adjustment layers do not support a planar canvas pin".into());}
+    canvas_geometry(p,target,"target")?;
+    if existing_pin(target)&&!replace{return Err("target has existing planar-pin curves; rehearse with replace_existing:true to replace explicitly".into());}
+    let tt=p.tracks.iter().find(|t|t.clips.iter().any(|c|c.id==target_id)).ok_or("target track missing")?;
+    if tt.locked{return Err("target track is locked; unlock before applying".into());}
+    let target_hidden=crate::model::effective_mute(&p.tracks,tt);
+    let source_start=aligned_frame(source.start,fps,"source start")?;
+    let target_start=aligned_frame(target.start,fps,"target start")?;
+    let target_end=aligned_frame(target.start+target.duration,fps,"target end")?;
+    if f.h.is_empty()||f.h.len()!=ts.tr.len()||f.h.len()!=ts.alive.len(){return Err("stored fit incomplete; recompute it".into());}
+    let fit_start=source_start.checked_add(ts.first).ok_or("fit span overflow")?;
+    let fit_end=fit_start.checked_add(f.h.len()).ok_or("fit span overflow")?;
+    if target_start<fit_start||target_end>fit_end||target_end<=target_start{return Err(format!("target span [{target_start},{target_end}) is not entirely inside measured fit [{fit_start},{fit_end}); trim target or extend track, no extrapolation"));}
+    let n=target_end-target_start;let begin=target_start-fit_start;
+    let mut quads:Vec<Option<[P;4]>>=Vec::with_capacity(n);let mut rows=Vec::new();
+    let mut failures=Vec::new();let mut failed_ranges:Vec<[usize;2]>=Vec::new();let mut fail_count=0;let mut carried_frames=Vec::new();
+    let mut min_seen=usize::MAX;let mut max_seen:Option<f64>=None;
+    for i in 0..n{
+        crate::guard::check();let j=begin+i;let clip_frame=ts.first+j;let r=heldout_res(ts,&f.h[j],j);
+        min_seen=min_seen.min(r.n);if r.p95.is_finite(){max_seen=Some(max_seen.map_or(r.p95,|v|v.max(r.p95)));}
+        let mut reasons:Vec<&str>=Vec::new();let carried=f.carried.contains(&clip_frame);
+        if carried{carried_frames.push(clip_frame);if !allow_carried{reasons.push("fit frame carried from earlier measurements");}}
+        if r.n<minimum{reasons.push("insufficient held-out measurements");}
+        if !r.p95.is_finite(){reasons.push("no finite held-out residual");}
+        else if r.p95>max_p95{reasons.push("held-out p95 exceeds caller's pixel tolerance");}
+        let q=match safe_quad(&f.h[j],&f.corners0,ts.w,ts.h){
+            Ok(q)=>{if let Some(Some(prev))=quads.last(){if !interpolation_ok(prev,&q){reasons.push("interpolated pin folds/degenerates between adjacent frames");}}Some(q)},
+            Err(e)=>{reasons.push(e);None}};
+        if !reasons.is_empty()||include_rows{
+            let row=json!({"source_frame":clip_frame,"fit_rel_frame":j,"timeline_frame":target_start+i,"target_local_s":i as f64/fps,
+                "heldout":r.n,"heldout_p95_px":r.p95,"carried":carried,"quad_px":q.as_ref().map(qpx),"reasons":reasons});
+            if !reasons.is_empty(){fail_count+=1;let k=target_start+i;
+                if let Some(last)=failed_ranges.last_mut().filter(|last|last[1]==k){last[1]=k+1;}else{failed_ranges.push([k,k+1]);}
+                if include_rows||failures.len()<20{failures.push(row.clone());}}
+            if include_rows{rows.push(row);}
+        }quads.push(q);
+    }
+    let source_id=ts.clip_id.clone();let track_id=f.track_id.clone();let source_sha=binding.file_sha.clone();let kind=f.kind.clone();
+    drop(tm);drop(fm);
+    let ready=fail_count==0;
+    let mut report=json!({"ready":ready,"dry_run":dry,"applied":false,"fit_id":fid,"fit_kind":kind,"track_id":track_id,
+        "source_clip_id":source_id,"target_clip_id":target_id,"source_media_sha256":source_sha,"source_hash_mode":"full_uncached",
+        "revision":rev,"fps":fps,"timeline_frame_range":[target_start,target_end],"fit_relative_frame_range":[begin,begin+n],
+        "source_clip_frame_range":[target_start-source_start,target_end-source_start],"frames":n,"destination_canvas_px":[p.width,p.height],
+        "first_quad_px":quads.first().and_then(|q|q.as_ref()).map(qpx),"last_quad_px":quads.last().and_then(|q|q.as_ref()).map(qpx),
+        "min_heldout_seen":min_seen,"max_heldout_p95_px":max_seen,"thresholds":{"min_heldout":minimum,"max_heldout_p95_px":max_p95},
+        "carried_source_frames":carried_frames,"failed_frames":fail_count,"failed_timeline_ranges":failed_ranges,"failures":failures,
+        "failures_truncated":fail_count>20&&!include_rows,"replace_existing":replace,"target_track_hidden":target_hidden,"visibility_note":"A valid pin is not a visibility guarantee: higher layers, opacity and hidden matte/graph inputs may still occlude it.",
+        "caveats":[CAVEAT_HELDOUT,CAVEAT_FB,"Coordinates are the decoded media canvas. A pass does not certify point identity; inspect the plate and fit. Fit is session-only; baked keys persist. Source content checked at analysis and application, not locked against concurrent modification."]});
+    if include_rows{report["rows"]=json!(rows);}
+    if dry{report["no_history"]=json!(true);return Ok(report);}
+    if !ready{return Err(format!("track fit rejected: {fail_count} frame(s) failed; first failure {}. Use dry_run:true for all failed ranges; no keys were written.",report["failures"][0]));}
+    // Construct replacement before touching the project; no fallible edit
+    // remains after the single swap. Dispatcher records exactly one undo.
+    let mut props=target.props.clone();for name in PIN_PROPS{props.remove(*name);}props.insert("pin_on".into(),Prop::new(1.));
+    let q:Vec<[P;4]>=quads.into_iter().collect::<Option<Vec<_>>>().ok_or("incomplete pin plan")?;
+    for k in 0..4{for (axis,suffix)in[(0,"x"),(1,"y")]{
+        let coord=|p:P|if axis==0{p.0}else{p.1};let mut prop=Prop::new(coord(q[0][k]));
+        for(i,quad)in q.iter().enumerate(){prop.set_key(i as f64/fps,coord(quad[k]),Ease::Linear);}props.insert(format!("pin{k}{suffix}"),prop);
+    }}
+    ss.project.find_clip_mut(target_id).ok_or("target vanished")?.props=props;
+    report["applied"]=json!(true);report["keys_written"]=json!(n*8);report["history_label"]=json!(format!("apply_track_fit {fid} to {target_id}"));Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::dispatch;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize=AtomicUsize::new(0);
+    fn call(s:&mut Session,n:&str,a:Value)->Value{dispatch(s,n,&a).unwrap_or_else(|e|panic!("{n}: {e}"))}
+    struct TestFile(std::path::PathBuf,String,String);
+    impl Drop for TestFile{fn drop(&mut self){
+        lock_f().remove(&self.2);lock_t().remove(&self.1);
+        let _=std::fs::remove_file(&self.0);
+    }}
+    fn fixture()->(Session,String,String,String,TestFile){
+        let id=NEXT.fetch_add(1,Ordering::Relaxed);
+        let path=std::env::temp_dir().join(format!("kimo-track-fit-test-{}-{id}.bin",std::process::id()));
+        let tid=format!("_unit-tracks-{id}");let fid=format!("_unit-fit-{id}");
+        std::fs::write(&path,b"original media fingerprint").unwrap();let file=TestFile(path,tid.clone(),fid.clone());
+        let mut s=Session::new();let fps=24_000./1001.;
+        call(&mut s,"project_set",json!({"width":160,"height":100,"fps":fps}));
+        let asset:crate::model::Asset=serde_json::from_value(json!({"id":"asset-fixture","path":file.0,"width":160,"height":100,"duration":10.,"fps":fps})).unwrap();
+        s.project.assets.insert(asset.id.clone(),asset);
+        let t=call(&mut s,"add_track",json!({}))["track_id"].clone();
+        let cid=call(&mut s,"add_clip",json!({"track_id":t,"source_type":"media","asset_id":"asset-fixture","start":100./fps,"duration":20./fps,"in_point":0.25,"fit":"stretch"}))["clip_id"].as_str().unwrap().to_string();
+        let t=call(&mut s,"add_track",json!({}))["track_id"].clone();
+        let target=call(&mut s,"add_clip",json!({"track_id":t,"source_type":"solid","color":[1,0,0],"start":104./fps,"duration":3./fps}))["clip_id"].as_str().unwrap().to_string();
+        let source=s.project.find_clip(&cid).unwrap();
+        let binding=SourceBinding::capture(&s.project,source).unwrap();
+        let q=[(20.,20.),(100.,20.),(100.,75.),(20.,75.)];
+        let p0=vec![(25.,25.),(42.,35.),(55.,28.),(65.,48.),(90.,50.),(30.,70.),(80.,70.),(90.,28.)];
+        let hs:Vec<H3>=(0..5).map(|i|[[1.,0.,2.*i as f64],[0.,1.,i as f64],[0.,0.,1.]]).collect();
+        let tr=hs.iter().map(|h|p0.iter().map(|p|apply(h,*p).unwrap()).collect()).collect();
+        lock_t().insert(tid.clone(),TrackSet{binding:Ok(binding),clip_id:cid.clone(),first:3,fps,w:160,h:100,roi:q,
+            p0,tr,alive:vec![vec![true;8];5],hold_every:2,seconds:0.});
+        lock_f().insert(fid.clone(),Fit{track_id:tid,kind:"unit-known-translation".into(),parent:None,h:hs,corners0:q,
+            native_h:None,native_quads:None,lambda:0.,f_scale:0.6,carried:vec![],ecc:None});
+        (s,cid,target,fid,file)
+    }
+    fn bytes(s:&Session)->Vec<u8>{serde_json::to_vec(&s.project).unwrap()}
+    #[test]
+    fn refuses_projective_poles_reflection_and_between_key_collapse(){
+        let q=[(10.,10.),(80.,10.),(80.,60.),(10.,60.)];
+        assert!(safe_quad(&IDENT,&q,100,100).is_ok());
+        assert!(safe_quad(&IDENT,&[(50.,0.),(100.,0.),(100.,100.),(50.,50.)],128,128).is_ok());
+        assert!(safe_quad(&[[1.,0.,0.],[0.,1.,0.],[0.02,0.,-0.9]],&q,100,100).is_err());
+        assert!(safe_quad(&[[-1.,0.,100.],[0.,1.,0.],[0.,0.,1.]],&q,100,100).is_err());
+        let rotated=[q[2],q[3],q[0],q[1]];
+        assert!(winding_ok(&rotated));assert!(!interpolation_ok(&q,&rotated));
+        // Endpoints AND midpoint are all convex, but the true quadratic
+        // minimum is negative near t=.625.
+        let a=[(30.,30.),(90.,30.),(90.,90.),(30.,90.)];
+        let b=[(97.,83.),(84.,94.),(47.,113.),(84.,24.)];
+        let mid=std::array::from_fn(|i|mix(a[i],b[i],0.5));
+        assert!(winding_ok(&a)&&winding_ok(&b)&&winding_ok(&mid));
+        assert!(!interpolation_ok(&a,&b));
+        assert!(interpolation_ok(&q,&q.map(|(x,y)|(x+20.,y-3.))));
+        assert!(aligned_frame(100.5/24.,24.,"start").is_err());
+        assert_eq!(aligned_frame(1001.*100./24000.,24000./1001.,"start").unwrap(),100);
+    }
+    #[test]
+    fn fractional_rate_nonzero_start_atomic_undo_and_stale_guards(){
+        let (mut s,src,tar,fid,file)=fixture();
+        let before=bytes(&s);let undo=s.undo.len();let fps=s.project.fps;
+        let mut a=json!({"fit_id":fid,"target_clip_id":tar,"include_rows":true});
+        let plan=call(&mut s,"apply_track_fit",a.clone());
+        assert_eq!(plan["ready"],true);assert_eq!(plan["frames"],3);
+        assert_eq!(plan["timeline_frame_range"],json!([104,107]));assert_eq!(plan["fit_relative_frame_range"],json!([1,4]));
+        assert_eq!(plan["source_clip_frame_range"],json!([4,7]));assert_eq!(bytes(&s),before);assert_eq!(s.undo.len(),undo);
+        a["dry_run"]=json!(false);
+        assert!(dispatch(&mut s,"apply_track_fit",&a).unwrap_err().contains("expect_revision"));
+        a["expect_revision"]=json!("stale");assert!(dispatch(&mut s,"apply_track_fit",&a).unwrap_err().contains("project_drift"));
+        a["expect_revision"]=plan["revision"].clone();
+        let applied=call(&mut s,"apply_track_fit",a.clone());assert_eq!(applied["keys_written"],24);assert_eq!(s.undo.len(),undo+1);
+        let c=s.project.find_clip(&tar).unwrap();assert_eq!(c.props["pin0x"].keys.len(),3);
+        for i in 0..3{let q=crate::planar::pin_quad(c,i as f64/fps).unwrap();assert!((q[0][0]-(22.+2.*i as f64)).abs()<1e-9);assert!((q[0][1]-(21.+i as f64)).abs()<1e-9);}
+        // Curves survive project serialization even though the fit's registry is transient.
+        let round:Project=serde_json::from_slice(&bytes(&s)).unwrap();
+        assert_eq!(crate::planar::pin_quad(round.find_clip(&tar).unwrap(),2./fps),crate::planar::pin_quad(c,2./fps));
+        assert!(dispatch(&mut s,"apply_track_fit",&json!({"fit_id":fid,"target_clip_id":tar})).unwrap_err().contains("existing planar-pin"));
+        call(&mut s,"undo",json!({}));assert_eq!(bytes(&s),before);
+        // A project-level HD tag override changes decoded measurements even
+        // with identical media bytes and unchanged layer geometry.
+        s.project.color_tag_sanity=true;
+        let changed=bytes(&s);let history=s.undo.len();
+        assert!(dispatch(&mut s,"apply_track_fit",&json!({"fit_id":fid,"target_clip_id":tar})).unwrap_err().contains("track_source_drift"));
+        assert_eq!(bytes(&s),changed);assert_eq!(s.undo.len(),history);
+        s.project.color_tag_sanity=false;assert_eq!(bytes(&s),before);
+        let rev=crate::ext::batch::revision(&s);a["expect_revision"]=json!(rev);
+        let bad=json!({"fit_id":fid,"target_clip_id":tar,"dry_run":"false"});
+        assert!(dispatch(&mut s,"apply_track_fit",&bad).is_err());
+        // Same-size same-mtime byte corruption is caught by uncached content hash.
+        let mtime=std::fs::metadata(&file.0).unwrap().modified().unwrap();
+        let mut f=std::fs::OpenOptions::new().write(true).open(&file.0).unwrap();
+        use std::io::Write;f.write_all(b"X").unwrap();f.set_times(std::fs::FileTimes::new().set_modified(mtime)).unwrap();drop(f);
+        assert!(dispatch(&mut s,"apply_track_fit",&a).unwrap_err().contains("track_source_drift"));
+        assert_eq!(bytes(&s),before);
+        // Geometric clips cannot silently receive absolute-canvas coordinates.
+        s.project.find_clip_mut(&src).unwrap().props.insert("x".into(),Prop::new(1.));
+        assert!(dispatch(&mut s,"apply_track_fit",&json!({"fit_id":fid,"target_clip_id":tar})).unwrap_err().contains("non-identity"));
+    }
+    #[test]
+    fn carried_frame_failure_is_atomic_and_reports_exact_range(){
+        let (mut s,_src,tar,fid,_file)=fixture();
+        lock_f().get_mut(&fid).unwrap().carried.push(5);
+        let before=bytes(&s);let n=s.undo.len();
+        let a=json!({"fit_id":fid,"target_clip_id":tar});
+        let r=call(&mut s,"apply_track_fit",a.clone());
+        assert_eq!(r["ready"],false);assert_eq!(r["failed_frames"],1);
+        assert_eq!(r["failed_timeline_ranges"],json!([[105,106]]));assert_eq!(r["carried_source_frames"],json!([5]));
+        let mut a=a;a["dry_run"]=json!(false);a["expect_revision"]=r["revision"].clone();
+        assert!(dispatch(&mut s,"apply_track_fit",&a).unwrap_err().contains("no keys were written"));
+        assert_eq!(bytes(&s),before);assert_eq!(s.undo.len(),n);
+        // Explicit carry opt-in still needs nonzero held-out evidence.
+        let t=lock_f().get(&fid).unwrap().track_id.clone();
+        lock_t().get_mut(&t).unwrap().alive[2].fill(false);
+        a["dry_run"]=json!(true);a["allow_carried"]=json!(true);
+        let r=call(&mut s,"apply_track_fit",a);assert_eq!(r["ready"],false);assert_eq!(r["failed_frames"],1);
+        assert_eq!(bytes(&s),before);assert_eq!(s.undo.len(),n);
+    }
+}

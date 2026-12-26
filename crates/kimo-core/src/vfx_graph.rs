@@ -221,7 +221,7 @@ fn str_param<'a>(params_obj: &'a Value, key: &str, default: &'a str) -> &'a str 
 
 // ---------- tiny shared pixel helpers (kept local to this module; effects2.rs's own are private to it) ----------
 pub(crate) fn luma(c: &[f32]) -> f32 { 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2] }
-fn clone_frame(f: &Frame) -> Frame { f.clone_using_pool() }
+fn clone_frame(f:&Frame)->Frame { f.clone_using_pool() }
 fn blend_frame(mix: f64, orig: &Frame, out: &mut Frame) {
     let k = mix.clamp(0.0, 1.0) as f32;
     if crate::quality::v10() {

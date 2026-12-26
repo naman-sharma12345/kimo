@@ -19,7 +19,7 @@ impl Drop for Stage {
     }
 }
 
-pub(super) fn publish_completed<T>(
+pub(crate) fn publish_completed<T>(
     path: &str,
     render: impl FnOnce(&str) -> Result<T, String>,
 ) -> Result<T, String> {

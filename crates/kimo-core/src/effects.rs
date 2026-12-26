@@ -14,21 +14,20 @@ impl Frame {
         if let Some(mut d) = pool_take(n) { d.fill(0.0); return Ok(Frame { w, h, d }); }
         let mut d: Vec<f32> = Vec::new(); d.try_reserve_exact(n).map_err(|e| format!("cannot allocate a {w}x{h} frame ({} MB): {e}", b >> 20))?; d.resize(n, 0.0); Ok(Frame { w, h, d })
     }
-    /// Copy graph pixels into recycled storage where possible. Unlike
-    /// Vec::clone, consuming a dead graph buffer stops the recycle pool
-    /// growing for every reduction node. Do not clear pixels first: every
-    /// byte is overwritten by copy_from_slice, including signed HDR/alpha.
+    /// Copy directly into recycled graph storage. Vec::clone bypassed the
+    /// pool at every blend/reduction, even as dead children filled it.
+    /// Every pixel is overwritten, so no redundant zero-fill is needed.
     pub(crate) fn clone_using_pool(&self) -> Self {
         crate::guard::check();
         if let Some(mut d) = pool_take(self.d.len()) {
             d.copy_from_slice(&self.d);
-            return Self { w:self.w, h:self.h, d };
+            return Self { w:self.w,h:self.h,d };
         }
         crate::guard::reserve(self.d.len().saturating_mul(4));
         let mut d=Vec::new();
         d.try_reserve_exact(self.d.len()).unwrap_or_else(|e|panic!("cannot allocate graph frame copy: {e}"));
         d.extend_from_slice(&self.d);
-        Self { w:self.w, h:self.h, d }
+        Self { w:self.w,h:self.h,d }
     }
 
 }
@@ -39,19 +38,34 @@ impl Frame {
 /// POOL_BYTES so an idle process holds little, and emptied by `pool_clear` when an export ends.
 static FRAME_POOL: std::sync::Mutex<Vec<Vec<f32>>> = std::sync::Mutex::new(Vec::new());
 const POOL_BYTES: usize = 128 << 20;
-// The absolute byte cap alone allows ~100 full frames at small preview
-// sizes. Bound entry count too, so retained dead-node storage does not dwarf
-// a graph's live frontier. 1080p/4K already fit at most 4/1 by byte cap.
+// Byte-only retention allowed ~100 full preview frames to pile up. The
+// 8-entry cap leaves 1080p/4K reuse unchanged (byte cap already 4/1).
 const POOL_FRAMES: usize = 8;
-fn pool_room(count:usize, used:usize, next:usize, budget:usize)->bool {
-    count < POOL_FRAMES && used.saturating_add(next) <= budget
+fn pool_limit(budget:usize)->usize { POOL_BYTES.min(budget/12) }
+fn pool_used(p:&[Vec<f32>])->usize {
+    p.iter().fold(0usize,|n,v|n.saturating_add(v.capacity().saturating_mul(4)))
+}
+fn pool_room(count:usize,used:usize,next:usize,budget:usize)->bool {
+    count<POOL_FRAMES&&used.saturating_add(next)<=budget
+}
+/// Reserve at most the remaining possible shared pool growth, not its whole
+/// capacity per frame worker. Existing pool pixels already occupy LIVE.
+/// A byte cap is valid even when differently sized preview/effect buffers
+/// are recycled or the render resolution changes.
+pub(crate) fn pool_growth_remaining()->usize {
+    let cap=pool_limit(crate::guard::BUDGET.load(std::sync::atomic::Ordering::Relaxed));
+    let used=FRAME_POOL.lock().map(|p|pool_used(&p)).unwrap_or(0);
+    cap.saturating_sub(used)
 }
 
 fn pool_take(n: usize) -> Option<Vec<f32>> { let mut p = FRAME_POOL.lock().ok()?; let i = p.iter().position(|v| v.len() == n)?; Some(p.swap_remove(i)) }
 /// Hand a frame's pixels back for reuse (dropped instead when the pool is full).
 pub fn recycle(d: Vec<f32>) {
     if d.is_empty() { return; }
-    if let Ok(mut p) = FRAME_POOL.lock() { let used: usize = p.iter().map(|v| v.capacity() * 4).sum(); if pool_room(p.len(), used, d.capacity().saturating_mul(4), POOL_BYTES) { p.push(d); } }
+    if let Ok(mut p) = FRAME_POOL.lock() {
+        let cap=pool_limit(crate::guard::BUDGET.load(std::sync::atomic::Ordering::Relaxed));
+        if pool_room(p.len(),pool_used(&p),d.capacity().saturating_mul(4),cap){p.push(d);}
+    }
 }
 /// Free every pooled buffer (end of an export).
 pub fn pool_clear() { if let Ok(mut p) = FRAME_POOL.lock() { p.clear(); p.shrink_to_fit(); } }
@@ -514,20 +528,28 @@ mod frame_pool_tests {
 mod recycle_graph_tests {
     use super::*;
     #[test]
-    fn preview_sized_buffers_have_count_as_well_as_byte_cap() {
-        let frame=384*216*16;
-        assert!(pool_room(7,7*frame,frame,POOL_BYTES));
-        assert!(!pool_room(8,8*frame,frame,POOL_BYTES));
+    fn preview_sized_buffers_have_count_and_byte_caps() {
+        let f=384*216*16;
+        assert!(pool_room(7,7*f,f,POOL_BYTES));
+        assert!(!pool_room(8,8*f,f,POOL_BYTES));
         let hd=1920*1080*16;
         assert!(pool_room(3,3*hd,hd,POOL_BYTES));
         assert!(!pool_room(4,4*hd,hd,POOL_BYTES));
+        assert_eq!(pool_limit(usize::MAX),POOL_BYTES);
+        assert_eq!(pool_limit(96<<20),8<<20);
+        assert!(!pool_room(0,0,9<<20,pool_limit(96<<20)));
     }
     #[test]
-    fn graph_copy_preserves_every_float_bit() {
-        let f=Frame{w:2,h:1,d:vec![-0.25,1.5,2.75,0.5,-0.0,0.125,4.,0.]};
-        recycle(vec![9.;8]);
-        let cloned=f.clone_using_pool();
-        assert_eq!((f.w,f.h),(cloned.w,cloned.h));
-        assert!(f.d.iter().zip(&cloned.d).all(|(a,b)|a.to_bits()==b.to_bits()));
+    fn repeated_graph_copies_preserve_every_float_bit_with_different_sizes() {
+        for i in 0..24 {
+            let w=2+i%3;
+            let d=[-0.25_f32,1.5,2.75,0.5,-0.0,0.125,4.,0.].repeat(w)[..w*4].to_vec();
+            let f=Frame{w,h:1,d};
+            recycle(vec![9.;w*4]);
+            let cloned=f.clone_using_pool();
+            assert_eq!((f.w,f.h),(cloned.w,cloned.h));
+            assert!(f.d.iter().zip(&cloned.d).all(|(a,b)|a.to_bits()==b.to_bits()));
+            recycle(cloned.d);
+        }
     }
 }

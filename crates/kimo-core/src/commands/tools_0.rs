@@ -175,7 +175,7 @@ pub(super) fn tools(eff_kinds: &[&str]) -> Vec<Command> {
         run: |_, a| { let (b, bpm) = crate::audio::analyze(str_arg(a, "path")?, opt_num(a, "min_gap", 0.25)); Ok(json!({"beats":b,"bpm":bpm})) } },
     Command { name: "export_audio", description: "Mix all clip audio to a 16-bit 48k stereo WAV.", mutates: false,
         schema: obj(vec![("path", s("output .wav"))], &["path"]),
-        run: |ss, a| { let p = str_arg(a, "path")?; crate::audio::write_wav(p, &crate::audio::mix(&ss.project))?; Ok(json!({"path":p})) } },
+        run: |ss, a| { let p = str_arg(a, "path")?; crate::audio::write_wav(p, &crate::audio::mix_checked(&ss.project).map_err(|e|e.to_string())?)?; Ok(json!({"path":p})) } },
     Command { name: "set_speed_ramp", description: "Speed ramp: keyed playback speed over clip time ([[t,speed]]), eased. frame_blend off|frame_mix|optical_flow smooths slow motion. [] clears.", mutates: true,
         schema: obj(vec![("clip_id", s("clip")), ("keys", json!({"type":"array","items":{"type":"array","items":{"type":"number"},"description":"[time, speed]"}})), ("ease", json!({"type":"string","enum":crate::keyframe::EASE_NAMES})),
             ("frame_blend", json!({"type":"string","enum":["off","frame_mix","optical_flow"],"description":"Time Interpolation between source frames: off = nearest frame (default), frame_mix = cross-blend, optical_flow = motion-interpolated in-betweens"}))], &["clip_id","keys"]),

@@ -170,6 +170,7 @@ pub fn render(ss: &mut Session, r: &Request) -> Result<Image, String> {
         )?;
         p = tmp.project;
     }
+    crate::color::pipeline::reject_reference_route(&p,"SDR perception image")?;
     let cache = &mut ss.cache;
     crate::render::prepare_at(&p, cache, Some(t))?;
     let mut f = crate::render::render_frame(&p, t, cache)?;

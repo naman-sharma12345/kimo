@@ -18,7 +18,7 @@ const TAGS: [&str; 8] = ["-color_range", "tv", "-color_primaries", "bt709", "-co
 
 /// Mux the timeline's mix into a picture-only file with the given audio codec (MXF wants PCM, WebM Opus).
 fn mux_audio(p: &crate::model::Project, video: &str, codec: &[&str], t0: f64, t1: f64) -> Result<(), String> {
-    let pcm = crate::audio::mix(p); let sr = crate::audio::SR; let (i0, i1) = (((t0 * sr as f64) as usize * 2).min(pcm.len()), ((t1 * sr as f64) as usize * 2).min(pcm.len()));
+    let pcm = crate::audio::mix_checked(p).map_err(|e|e.to_string())?; let sr = crate::audio::SR; let (i0, i1) = (((t0 * sr as f64) as usize * 2).min(pcm.len()), ((t1 * sr as f64) as usize * 2).min(pcm.len()));
     let seg = &pcm[i0..i1.max(i0)]; if seg.iter().all(|v| *v == 0.0) { return Ok(()); }
     let wav = std::env::temp_dir().join(format!("kimo-fmt-mux-{}.wav", std::process::id())); let mut b = Vec::new(); let data = (seg.len() * 4) as u32;
     b.extend_from_slice(b"RIFF"); b.extend_from_slice(&(36 + data).to_le_bytes()); b.extend_from_slice(b"WAVEfmt "); b.extend_from_slice(&16u32.to_le_bytes()); b.extend_from_slice(&3u16.to_le_bytes()); b.extend_from_slice(&2u16.to_le_bytes());
@@ -31,6 +31,7 @@ fn mux_audio(p: &crate::model::Project, video: &str, codec: &[&str], t0: f64, t1
 }
 
 fn export_format(ss: &mut Session, a: &Value) -> Result<Value, String> {
+    crate::color::pipeline::reject_reference_route(&ss.project,"custom format export")?;
     crate::color::display_finish::reject_unsupported(&ss.project,"custom format export")?;
     let p = &ss.project; let path = str_arg(a, "path")?.to_string(); let fmt = str_arg(a, "format")?.to_string();
     let (_, ext, _) = FORMATS.iter().find(|f| f.0 == fmt).ok_or_else(|| format!("unknown format '{fmt}'; formats: {}", FORMATS.iter().map(|f| f.0).collect::<Vec<_>>().join(", ")))?;
@@ -60,9 +61,15 @@ fn export_format(ss: &mut Session, a: &Value) -> Result<Value, String> {
         _ => unreachable!(),
     }
     if seq { c.args(["-start_number", "0"]); }
-    c.arg(&path);
-    let d = crate::render::export_range_cmd(p, &path, f0, f1, c, alpha, audio).map_err(|e| if fmt.ends_with("nvenc") { format!("{e} (NVENC needs an NVIDIA GPU and driver)") } else { e })?;
-    if let Some(codec) = after { mux_audio(p, &path, codec, t0, t1)?; }
+    let render = |dst: &str| {
+        c.arg(dst);
+        let d = crate::render::export_range_cmd(p, dst, f0, f1, c, alpha, audio).map_err(|e| if fmt.ends_with("nvenc") { format!("{e} (NVENC needs an NVIDIA GPU and driver)") } else { e })?;
+        if let Some(codec) = after { mux_audio(p, dst, codec, t0, t1)?; }
+        Ok(d)
+    };
+    // Never publish picture-only output after a failed audio pass. Sequences
+    // have no muxed audio and keep their numbered paths.
+    let d = if seq { render(&path)? } else { crate::render::staged_output::publish_completed(&path, render)? };
     let files = if seq { (f1 - f0) as u64 } else { 1 };
     Ok(json!({"path": path, "format": fmt, "duration": d, "files": files, "alpha": alpha}))
 }

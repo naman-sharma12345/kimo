@@ -32,12 +32,13 @@ pub fn tiff_frame(path:&str,budget:usize)->Result<Frame,String>{
  let mut d=Vec::with_capacity(n*4);for v in values.chunks_exact(channels){d.extend_from_slice(&v[..3]);d.push(if channels==4{v[3]}else{1.})}Ok(Frame{w:w as usize,h:h as usize,d})
 }
 /// Scene-linear RGBA with standard chromaticities and caller-declared white luminance.
-pub fn write_exr(f:&Frame,path:&str,gamut:usize,white:f64)->Result<(),String>{
+pub fn write_exr(f:&Frame,path:&str,gamut:usize,white:f64)->Result<(),String>{write_exr_domain(f,path,gamut,white,false)}
+pub(crate) fn write_exr_domain(f:&Frame,path:&str,gamut:usize,white:f64,display_master:bool)->Result<(),String>{
  use exr::{meta::attribute::Chromaticities,prelude::*};
  if gamut>7||!white.is_finite()||!(1. ..=10000.).contains(&white){return Err("invalid EXR color metadata".into())}
  if f.w.checked_mul(f.h).and_then(|v|v.checked_mul(4))!=Some(f.d.len())||f.w==0||f.h==0||f.d.iter().any(|v|!v.is_finite())||f.d.chunks_exact(4).any(|v|!(0. ..=1.).contains(&v[3])){return Err("EXR needs finite RGB and alpha0..1".into())}
  let (c,w)=super::managed::chroma(gamut);let xy=|q:[f64;2]|Vec2(q[0] as f32,q[1] as f32);
- let mut attributes=LayerAttributes::named("scene-linear");attributes.white_luminance=Some(white as f32);attributes.adopted_neutral=Some(xy(w));attributes.comments=Some(Text::from("Scene-linear working RGB; whiteLuminance is caller-declared, not measured. No ACES output transform."));
+ let mut attributes=LayerAttributes::named(if display_master{"display-linear-master"}else{"scene-linear"});attributes.white_luminance=Some(white as f32);attributes.adopted_neutral=Some(xy(w));attributes.comments=Some(Text::from(if display_master{"Declared display-linear working master RGB; whiteLuminance is caller-declared, not measured. No HLG output transform."}else{"Scene-linear working RGB; whiteLuminance is caller-declared, not measured. No ACES output transform."}));
  let layer=Layer::new((f.w,f.h),attributes,Encoding::SMALL_FAST_LOSSLESS,SpecificChannels::rgba(|pos:Vec2<usize>|{let i=(pos.y()*f.w+pos.x())*4;(f.d[i],f.d[i+1],f.d[i+2],f.d[i+3])}));let mut image=Image::from_layer(layer);image.attributes.chromaticities=Some(Chromaticities{red:xy(c[0]),green:xy(c[1]),blue:xy(c[2]),white:xy(w)});image.write().to_file(path).map_err(|e|e.to_string())
 }
 /// Bounded header-only inspection, does not select an input transform.
@@ -59,13 +60,14 @@ pub fn tiff_info(path:&str)->Result<serde_json::Value,String>{
  Ok(json!({"format":"TIFF","size":[w,h],"color_type":color,"sample_format":sample,"extra_samples":extras,"orientation":orientation,"file_description":description,"white_point_xy":white,"primary_chromaticities_xy":primaries,"more_pages":d.more_images(),"note":"First-page header inspection only. Gamut/transfer not inferred, ICC not applied. Associated alpha and non-top-left orientation are rejected in managed decode."}))
 }
 /// Full-float working RGBA TIFF, straight alpha, explicit descriptive color metadata.
-pub fn write_tiff(f:&Frame,path:&str,gamut:usize,white:f64)->Result<(),String>{
+pub fn write_tiff(f:&Frame,path:&str,gamut:usize,white:f64)->Result<(),String>{write_tiff_domain(f,path,gamut,white,false)}
+pub(crate) fn write_tiff_domain(f:&Frame,path:&str,gamut:usize,white:f64,display_master:bool)->Result<(),String>{
  use tiff::{encoder::{TiffEncoder,colortype::RGBA32Float,Rational},tags::Tag};
  if gamut>7||!white.is_finite()||!(1. ..=10000.).contains(&white)||f.w==0||f.h==0||f.w>u32::MAX as usize||f.h>u32::MAX as usize{return Err("invalid TIFF color/dimensions".into())}
  if f.w.checked_mul(f.h).and_then(|n|n.checked_mul(4))!=Some(f.d.len())||f.d.iter().any(|v|!v.is_finite())||f.d.chunks_exact(4).any(|v|!(0. ..=1.).contains(&v[3])){return Err("TIFF needs finite RGB and alpha0..1".into())}
  let file=std::fs::File::create(path).map_err(|e|e.to_string())?;let mut enc=TiffEncoder::new(std::io::BufWriter::new(file)).map_err(|e|e.to_string())?;let mut image=enc.new_image::<RGBA32Float>(f.w as u32,f.h as u32).map_err(|e|e.to_string())?;
  image.encoder().write_tag(Tag::ExtraSamples,&[2u16][..]).map_err(|e|e.to_string())?;
- let description=format!("Kimo scene-linear working RGB; gamut_id={gamut}; declared_reference_white_nits={white}; no ICC profile applied; no output transform");image.encoder().write_tag(Tag::ImageDescription,description.as_str()).map_err(|e|e.to_string())?;
+ let domain=if display_master{"declared display-linear working master"}else{"scene-linear working"};let description=format!("Kimo {domain} RGB; gamut_id={gamut}; declared_reference_white_nits={white}; no ICC profile applied; no output transform");image.encoder().write_tag(Tag::ImageDescription,description.as_str()).map_err(|e|e.to_string())?;
  let(p,w)=super::managed::chroma(gamut);if p.iter().flatten().chain(w.iter()).all(|v|*v>=0.){let rat=|v:f64|Rational{n:(v*1000000.).round() as u32,d:1000000};image.encoder().write_tag(Tag::Unknown(318),&[rat(w[0]),rat(w[1])][..]).map_err(|e|e.to_string())?;image.encoder().write_tag(Tag::Unknown(319),&p.iter().flatten().map(|v|rat(*v)).collect::<Vec<_>>()[..]).map_err(|e|e.to_string())?;}
  image.write_data(&f.d).map_err(|e|e.to_string())
 }

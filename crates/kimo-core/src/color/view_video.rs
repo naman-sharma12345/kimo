@@ -5,7 +5,7 @@ use serde::{Serialize,Deserialize};
 pub struct Selection {pub config_path:String,pub source:String,pub display:String,pub view:String,pub input_gamut:usize,pub output_gamut:usize,pub output_transfer:usize}
 impl Selection {
  pub fn delivery(&self,p:&crate::model::Project)->Result<super::pipeline::Pipeline,String>{
- let q=&p.color_pipeline;q.validate()?;if !q.enabled||self.input_gamut!=q.working_gamut{return Err("view delivery requires enabled scene-linear project and input_gamut matching working_gamut; source space must represent that gamut/white".into())}
+ let q=&p.color_pipeline;q.validate()?;if q.hlg_reference_peak_nits.is_some(){return Err("clear HLG reference display delivery before using a separate native OCIO view; the view bypasses the configured inverse OOTF".into())}if !q.enabled||self.input_gamut!=q.working_gamut{return Err("view delivery requires enabled scene-linear project and input_gamut matching working_gamut; source space must represent that gamut/white".into())}
  let mut d=q.clone();d.output_gamut=self.output_gamut;d.output_transfer=self.output_transfer;d.mastering=None;d.validate()?;super::encode_contract::high(&d,"hevc10")?;Ok(d)
  }
  #[cfg(feature="native-ocio")]

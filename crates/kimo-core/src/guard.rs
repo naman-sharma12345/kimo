@@ -67,13 +67,46 @@ pub fn init() { let b = match std::env::var("KIMO_MEMORY_BUDGET_BYTES") { Ok(v)=
 /// Encoder child (ffmpeg/x264) RSS measured at 1920x1080, default settings: 479 MB; with the opt-in low_memory x264 params: 257 MB (see FEATURES.md, export memory). Scaled by pixel count.
 pub const ENCODER_RSS_1080P: usize = 479 << 20;
 pub const ENCODER_RSS_1080P_LOW: usize = 257 << 20;
-fn mem_available() -> Option<usize> { std::fs::read_to_string("/proc/meminfo").ok().and_then(|s| s.lines().find(|l| l.starts_with("MemAvailable")).and_then(|l| l.split_whitespace().nth(1).and_then(|v| v.parse::<usize>().ok()))).map(|k| k * 1024) }
+/// Host memory alone may substantially overstate the available memory when
+/// Kimo shares a cgroup with other processes. Use the smaller residual. An
+/// unavailable or unlimited cgroup counter leaves the host reading unchanged.
+fn mem_available_from(meminfo: Option<&str>, pairs: &[(Option<String>,Option<String>)]) -> Option<usize> {
+    let mut available = meminfo.and_then(|s| s.lines().find(|l| l.starts_with("MemAvailable"))
+        .and_then(|l| l.split_whitespace().nth(1)).and_then(|v| v.parse::<usize>().ok()))
+        .map(|k| k.saturating_mul(1024));
+    for (limit,current) in pairs {
+        if let (Some(limit), Some(current)) = (
+            limit.as_deref().and_then(|s| s.trim().parse::<usize>().ok()),
+            current.as_deref().and_then(|s| s.trim().parse::<usize>().ok())
+        ) {
+            let remaining = limit.saturating_sub(current);
+            available = Some(available.map_or(remaining, |a| a.min(remaining)));
+        }
+    }
+    available
+}
+fn mem_available() -> Option<usize> {
+    let meminfo = std::fs::read_to_string("/proc/meminfo").ok();
+    let pairs = [
+        ("/sys/fs/cgroup/memory.max","/sys/fs/cgroup/memory.current"),
+        ("/sys/fs/cgroup/memory/memory.limit_in_bytes","/sys/fs/cgroup/memory/memory.usage_in_bytes")
+    ].map(|(limit,current)| (std::fs::read_to_string(limit).ok(),std::fs::read_to_string(current).ok()));
+    mem_available_from(meminfo.as_deref(),&pairs)
+}
 /// Decide how an export can run before any frame is rendered: `(workers, low_memory)` or an explanatory error. The usable memory is the smaller of the
 /// remaining heap budget and the kernel's MemAvailable, minus the encoder child (which the counting allocator cannot see). `low_memory` is turned on
 /// automatically when only the lighter encoder fits. With no budget installed (library use) there is no limit.
 pub fn export_plan(w: u32, h: u32, cpus: usize, want_low: bool) -> Result<(usize, bool), String> { export_plan_n(w, h, cpus, want_low, FRAME_BUFFERS_SAFE) }
 /// `export_plan` with an explicit per-frame buffer count (see `render::frame_buffers`).
-pub fn export_plan_n(w: u32, h: u32, cpus: usize, want_low: bool, bufs: usize) -> Result<(usize, bool), String> { export_plan_with(&MemProfile::host(), w, h, cpus, want_low, bufs) }
+pub fn export_plan_n(w:u32,h:u32,cpus:usize,want_low:bool,bufs:usize)->Result<(usize,bool),String> {
+    let mut m=MemProfile::host();
+    // The counting allocator already sees existing recycled storage.
+    // Charge only its remaining possible growth, once per export.
+    let growth=crate::effects::pool_growth_remaining();
+    m.live=m.live.saturating_add(growth);
+    m.available=m.available.map(|a|a.saturating_sub(growth));
+    export_plan_with(&m,w,h,cpus,want_low,bufs)
+}
 /// The memory facts the export planner decides from: the installed heap budget (usize::MAX = none), the live heap bytes, and the kernel's
 /// MemAvailable. `host()` reads this process and machine; a test injects a fixed profile so the heuristic is checked independently of the box.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -82,20 +115,20 @@ impl MemProfile { pub fn host() -> Self { MemProfile { budget: BUDGET.load(Relax
 /// `export_plan_n` on an explicit memory profile (the same heuristic; `export_plan_n` passes `MemProfile::host()`).
 pub fn export_plan_with(m: &MemProfile, w: u32, h: u32, cpus: usize, want_low: bool, bufs: usize) -> Result<(usize, bool), String> {
     let b = m.budget; if b == usize::MAX { return Ok((cpus.max(1), want_low)); }
-    let px = (w as usize).saturating_mul(h as usize); let per = px.saturating_mul(16 * bufs.max(1)).max(1);
+    let px = (w as usize).saturating_mul(h as usize); let per = px.saturating_mul(16usize.saturating_mul(bufs.max(1))).max(1);
     let scale = |full: usize| ((full as u128 * px as u128) / (1920u128 * 1080)) as usize;
     let avail = b.saturating_sub(m.live).min(m.available.unwrap_or(usize::MAX));
-    let try_with = |low: bool| { let reserve = scale(if low { ENCODER_RSS_1080P_LOW } else { ENCODER_RSS_1080P }); if avail >= reserve + per { Some(((avail - reserve) / per).clamp(1, cpus.max(1))) } else { None } };
+    let try_with = |low: bool| { let reserve = scale(if low { ENCODER_RSS_1080P_LOW } else { ENCODER_RSS_1080P }); if avail >= reserve.saturating_add(per) { Some(((avail - reserve) / per).clamp(1, cpus.max(1))) } else { None } };
     if let Some(n) = try_with(want_low) { return Ok((n, want_low)); }
     if !want_low { if let Some(n) = try_with(true) { return Ok((n, true)); } }
-    let need = scale(ENCODER_RSS_1080P_LOW) + per;
+    let need = scale(ENCODER_RSS_1080P_LOW).saturating_add(per);
     Err(format!("export of {w}x{h} needs about {} MB (one frame worker plus the encoder, low_memory), but only {} MB is available (budget {} MB, KIMO_MEM_MB; kernel free memory counted); lower the resolution or raise KIMO_MEM_MB", need >> 20, avail >> 20, b >> 20))
 }
 /// Worker threads for a frame-parallel export: each in-flight frame needs about 12 full-frame f32 buffers (16 bytes per pixel each), so the count is limited by the free memory budget (at least 1).
 /// Full-frame f32 buffers one in-flight frame is assumed to hold when nothing better is known (kept for any scene that is not fully measured).
 pub const FRAME_BUFFERS_SAFE: usize = 12;
 pub fn export_threads(w: u32, h: u32, cpus: usize) -> usize { export_threads_n(w, h, cpus, FRAME_BUFFERS_SAFE) }
-pub fn export_threads_n(w: u32, h: u32, cpus: usize, bufs: usize) -> usize { let b = BUDGET.load(Relaxed); if b == usize::MAX { return cpus.max(1); } let per = (w as usize).saturating_mul(h as usize).saturating_mul(16 * bufs.max(1)).max(1); (b.saturating_sub(LIVE.load(Relaxed)) / per).clamp(1, cpus.max(1)) }
+pub fn export_threads_n(w: u32, h: u32, cpus: usize, bufs: usize) -> usize { let b = BUDGET.load(Relaxed); if b == usize::MAX { return cpus.max(1); } let per = (w as usize).saturating_mul(h as usize).saturating_mul(16usize.saturating_mul(bufs.max(1))).max(1); (b.saturating_sub(LIVE.load(Relaxed)).saturating_sub(crate::effects::pool_growth_remaining())/per).clamp(1,cpus.max(1)) }
 
 /// Panic (caught by `safe_dispatch`) when over the memory budget or cancelled. Cheap; call from loops that allocate or run long.
 #[inline] pub fn check() { if TOKEN.with(|t| t.borrow().as_ref().map_or(false, |c| c.load(Relaxed))) { panic!("cancelled: call exceeded its time limit"); } let b = BUDGET.load(Relaxed); if b != usize::MAX && LIVE.load(Relaxed) > b { panic!("memory budget exceeded: {} MB live of {} MB allowed (raise with KIMO_MEM_MB)", LIVE.load(Relaxed) >> 20, b >> 20); } }
@@ -154,6 +187,16 @@ pub use limits::effective_limits;
 #[cfg(test)]
 mod mem_detection_tests {
     use super::{default_budget, host_mem_sources, total_mem, total_mem_from};
+    #[test]
+    fn cgroup_usage_bounds_host_free_memory() {
+        let host=Some("MemAvailable: 5242880 kB\n");
+        let pair=|limit:&str,current:&str|(Some(limit.to_string()),Some(current.to_string()));
+        assert_eq!(super::mem_available_from(host,&[pair("2147483648","1610612736")]),Some(512<<20));
+        assert_eq!(super::mem_available_from(host,&[pair("max","1610612736")]),Some(5<<30));
+        assert_eq!(super::mem_available_from(host,&[pair("1073741824","2147483648")]),Some(0));
+        assert_eq!(super::mem_available_from(None,&[pair("1073741824","536870912")]),Some(512<<20));
+        assert_eq!(super::mem_available_from(None,&[]),None);
+    }
     const MI: &str = "MemTotal:        8131228 kB\nMemFree:  100 kB\nMemAvailable:    5000000 kB\n";
     #[test]
     fn meminfo_total_is_physical_ram_and_a_cgroup_limit_lowers_it() {

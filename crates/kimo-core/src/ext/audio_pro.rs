@@ -15,7 +15,7 @@ fn measure(pcm: &[f32]) -> LoudnessMeter { let mut m = LoudnessMeter::new(SR as 
 fn r1(v: f64) -> Value { if v.is_finite() { json!((v * 10.0).round() / 10.0) } else { Value::Null } }
 
 fn loudness_report(ss: &mut Session, a: &Value) -> Result<Value, String> {
-    let p = &ss.project; let mut pcm = crate::audio::mix(p);
+    let p = &ss.project; let mut pcm = crate::audio::mix_checked(p).map_err(|e|e.to_string())?;
     let (t0, t1) = (opt_num(a, "start", 0.0).max(0.0), opt_num(a, "end", p.duration()));
     let (i0, i1) = (((t0 * SR as f64) as usize * 2).min(pcm.len()), ((t1 * SR as f64) as usize * 2).min(pcm.len())); pcm = pcm[i0..i1.max(i0)].to_vec();
     if pcm.is_empty() { return Err("no audio in that range".into()); }
@@ -80,7 +80,7 @@ fn export_audio_as(ss: &mut Session, a: &Value) -> Result<Value, String> {
         o => return Err(format!("the extension must be .wav, .flac, .mp3, .m4a or .opus, got '.{o}'")) };
     let ch = a.get("channels").and_then(|v| v.as_u64()).unwrap_or(2); if ch != 2 && ch != 6 { return Err("channels must be 2 (stereo) or 6 (5.1)".into()); }
     if ch == 6 && ext == "mp3" { return Err("MP3 is stereo only; use .wav, .flac, .m4a or .opus for 5.1".into()); }
-    let mut pcm = crate::audio::mix(&ss.project); if pcm.is_empty() { return Err("the timeline has no audio".into()); }
+    let mut pcm = crate::audio::mix_checked(&ss.project).map_err(|e|e.to_string())?; if pcm.is_empty() { return Err("the timeline has no audio".into()); }
     let mut gain_db = 0.0;
     if let Some(target) = a.get("normalize_lufs").and_then(|v| v.as_f64()) {
         let i = measure(&pcm).integrated(); if !i.is_finite() { return Err("the mix is silent; nothing to normalize".into()); }

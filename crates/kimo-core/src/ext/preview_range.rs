@@ -64,11 +64,18 @@ fn preview(ss: &mut Session, a: &Value) -> Result<Value, String> {
     drop(stdin); let o = child.wait_with_output().map_err(|e| e.to_string())?;
     if let Some(e) = werr { let _ = std::fs::remove_file(&tmp); return Err(if o.status.success() { e } else { format!("encoder_failed: {} {}", e, String::from_utf8_lossy(&o.stderr).trim()) }); }
     if !o.status.success() { let _ = std::fs::remove_file(&tmp); return Err(format!("encoder_failed: {}", String::from_utf8_lossy(&o.stderr).trim())); }
+    // Resolve conform failures before replacing the requested preview file.
+    let full = if want_audio {
+        match crate::audio::mix_checked(&ss.project) {
+            Ok(pcm) => pcm,
+            Err(e) => { let _ = std::fs::remove_file(&tmp); return Err(e.to_string()); }
+        }
+    } else { Vec::new() };
     std::fs::rename(&tmp, &out).map_err(|e| e.to_string())?;
     let mut audio = json!({"included": false});
     if want_audio {
         let sr = crate::audio::SR as f64; let (s0, s1) = ((f0 as f64 / fps * sr) as usize * 2, (f1 as f64 / fps * sr) as usize * 2);
-        let full = crate::audio::mix(&ss.project); let (x, y) = (s0.min(full.len()), s1.min(full.len())); let mut pcm = full[x..y].to_vec(); pcm.resize(s1 - s0, 0.0);
+        let (x, y) = (s0.min(full.len()), s1.min(full.len())); let mut pcm = full[x..y].to_vec(); pcm.resize(s1 - s0, 0.0);
         let bytes: Vec<u8> = pcm.iter().flat_map(|v| v.to_le_bytes()).collect(); let audible = pcm.iter().any(|v| v.abs() > 1e-6);
         if audible { crate::color::mux::legacy_audio(out.to_str().ok_or("invalid path")?, &pcm, n)?; }
         audio = json!({"included": audible, "samples": pcm.len() / 2, "pcm_sha256": sha256_hex(&bytes), "audible": audible});

@@ -157,17 +157,24 @@ pub fn chunks_from(t: f64, ahead: usize, end: f64) -> Vec<u64> {
 /// Audio of one clip for its local time [lt0, lt1), decoded through the same per-clip filters as the full mix.
 /// Plain clips seek straight to the window (with a short pre-roll so filters settle before the window starts); reversed
 /// and time-remapped clips decode whole once (memoized in `memo`) and are sliced.
-fn decode_window(path: &str, c: &Clip, lt0: f64, lt1: f64, memo: &mut BTreeMap<String, Arc<Vec<f32>>>) -> Vec<f32> {
+fn decode_window(path: &str, c: &Clip, lt0: f64, lt1: f64, memo: &mut BTreeMap<String, Arc<Vec<f32>>>) -> Result<Vec<f32>, String> {
     let sr = crate::audio::SR as f64;
     let n = ((lt1 - lt0) * sr).round().max(0.0) as usize;
     let mut out = vec![0f32; n * 2];
-    if c.audio.reverse || c.time_remap.is_some() {
+    if c.time_remap.is_none() && matches!(c.time_mode, crate::model::TimeMode::Freeze { .. }) { return Ok(out); }
+    if c.audio.reverse || c.time_remap.is_some() || matches!(c.time_mode, crate::model::TimeMode::Reverse) {
         let key = format!("{path}|{}", serde_json::to_string(c).unwrap_or_default());
         if memo.len() > 8 && !memo.contains_key(&key) { memo.clear(); }
-        let full = memo.entry(key).or_insert_with(|| Arc::new(crate::audio::decode_clip(path, c))).clone();
+        let full = if let Some(full) = memo.get(&key) { full.clone() } else {
+            let pcm = match crate::audio::decode_clip_checked(path,c) {
+                Ok(v) => v, Err(crate::audio::AudioError::NoAudioTrack) => Vec::new(), Err(e) => return Err(e.to_string()),
+            };
+            let full = Arc::new(pcm);
+            memo.insert(key,full.clone());full
+        };
         let s0 = (lt0 * sr).round() as usize * 2;
         for (i, v) in out.iter_mut().enumerate() { if let Some(x) = full.get(s0 + i) { *v = *x; } }
-        return out;
+        return Ok(out);
     }
     let pre = (lt0 * c.speed).min(0.1).max(0.0) / c.speed.max(1e-6);
     let mut w = c.clone();
@@ -177,14 +184,14 @@ fn decode_window(path: &str, c: &Clip, lt0: f64, lt1: f64, memo: &mut BTreeMap<S
     let pcm = crate::audio::decode_clip(path, &w);
     let skip = (pre * sr).round() as usize * 2;
     for (i, v) in out.iter_mut().enumerate() { if let Some(x) = pcm.get(skip + i) { *v = *x; } }
-    out
+    Ok(out)
 }
 
 /// Mix the timeline's audio for [t0, t1) only: the same gains as `audio::mix` (volume and duck keyframes, fades, pan,
 /// track mute / solo, split-edit lead and tail), then the same limiter. Interleaved stereo at `audio::SR`.
 /// Not applied per window: the master speech leveler (a slow whole-timeline leveler; export still applies it).
-pub fn mix_window(p: &Project, t0: f64, t1: f64) -> Vec<f32> { mix_window_memo(p, t0, t1, &mut BTreeMap::new()) }
-fn mix_window_memo(p: &Project, t0: f64, t1: f64, memo: &mut BTreeMap<String, Arc<Vec<f32>>>) -> Vec<f32> {
+pub fn mix_window(p: &Project, t0: f64, t1: f64) -> Vec<f32> { mix_window_memo(p, t0, t1, &mut BTreeMap::new()).unwrap_or_default() }
+fn mix_window_memo(p: &Project, t0: f64, t1: f64, memo: &mut BTreeMap<String, Arc<Vec<f32>>>) -> Result<Vec<f32>, String> {
     let sr = crate::audio::SR as f64;
     let n = ((t1 - t0).max(0.0) * sr).round() as usize;
     let mut out = vec![0f32; n * 2];
@@ -196,7 +203,7 @@ fn mix_window_memo(p: &Project, t0: f64, t1: f64, memo: &mut BTreeMap<String, Ar
         let (a0, b0) = (t0.max(c.start), t1.min(c.start + c.duration));
         if b0 <= a0 + 0.5 / sr { continue; }
         let (lt0, lt1) = (a0 - c.start, b0 - c.start);
-        let s = decode_window(&p.resolve(&a.path), c, lt0, lt1, memo);
+        let s = decode_window(&p.resolve(&a.path), c, lt0, lt1, memo)?;
         let off = ((a0 - t0) * sr).round() as usize * 2;
         for i in (0..s.len()).step_by(2) {
             let lt = lt0 + (i / 2) as f64 / sr; let kt = if ko == 0.0 { lt } else { lt - ko };
@@ -207,7 +214,7 @@ fn mix_window_memo(p: &Project, t0: f64, t1: f64, memo: &mut BTreeMap<String, Ar
         }
     } }
     crate::audio::limit(&mut out, -1.5);
-    out
+    Ok(out)
 }
 
 // ------------------------------------------------------------------------------------------------------------------
@@ -389,7 +396,7 @@ impl Stream {
             };
             let (c0, c1) = (k as f64 * AUDIO_CHUNK, ((k + 1) as f64 * AUDIO_CHUNK).min(self.end));
             let t = std::time::Instant::now();
-            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { let pcm = mix_window_memo(&p, c0, c1, &mut memo); let audible = pcm.iter().any(|v| v.abs() > 1e-6); let name = chunk_name(arev, k); crate::audio::write_wav(self.dir.join(&name).to_str().unwrap_or(""), &pcm).map(|_| (name, audible)) }));
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { let pcm = mix_window_memo(&p, c0, c1, &mut memo)?; let audible = pcm.iter().any(|v| v.abs() > 1e-6); let name = chunk_name(arev, k); crate::audio::write_wav(self.dir.join(&name).to_str().unwrap_or(""), &pcm).map(|_| (name, audible)) }));
             let ms = t.elapsed().as_secs_f64() * 1000.0;
             let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
             st.audio_busy = None;
@@ -440,6 +447,7 @@ pub fn stop() -> bool {
 
 /// Start (or restart) the stream for `p` into `dir`, at `scale` (0.5 or 0.25), from timeline time `t`.
 pub fn start(p: &Project, dir: &Path, scale: f64, t: f64, rate: f64, playing: bool) -> Result<serde_json::Value, String> {
+    crate::color::pipeline::reject_reference_route(p,"SDR preview stream")?;
     let end = p.duration();
     if !(end > 0.0) { return Err("out_of_range: the timeline is empty".into()); }
     if !(scale > 0.0 && scale <= 1.0) { return Err("out_of_range: scale must be between 0 and 1 (0.5 half, 0.25 quarter)".into()); }
@@ -466,6 +474,7 @@ pub fn start(p: &Project, dir: &Path, scale: f64, t: f64, rate: f64, playing: bo
 /// Move the playhead / change speed or play state. A jump outside the buffered stretch, or another speed, starts a new
 /// run; `p` is checked against the stream's snapshot and an edit restarts everything.
 pub fn update(p: &Project, t: f64, rate: Option<f64>, playing: Option<bool>, seek: bool) -> Result<serde_json::Value, String> {
+    crate::color::pipeline::reject_reference_route(p,"SDR preview stream")?;
     let s = current().ok_or("no preview stream: start one first")?;
     let rev = project_rev(p);
     let mut st = s.st.lock().unwrap_or_else(|e| e.into_inner());
@@ -504,6 +513,7 @@ pub fn update(p: &Project, t: f64, rate: Option<f64>, playing: Option<bool>, see
 /// One frame for scrubbing, now: from the ring when it holds it, else rendered on the calling thread at the stream's
 /// draft size (draft decode window, proxies when they exist). Remembered per (project, frame) for repeat scrubs.
 pub fn frame(p: &Project, t: f64) -> Result<serde_json::Value, String> {
+    crate::color::pipeline::reject_reference_route(p,"SDR preview stream")?;
     let s = current().ok_or("no preview stream: start one first")?;
     let t0 = std::time::Instant::now();
     let rev = project_rev(p); let idx = s.index_at(t);

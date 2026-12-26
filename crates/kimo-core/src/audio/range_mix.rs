@@ -1,7 +1,9 @@
 //! Exact interval mixing for ordinary 48 kHz exports. All positions are absolute
 //! stereo frames; no time-shifted project, guessed preroll or independent-chunk
 //! limiter. Stateful/global processors still go through the reference mixer.
-use super::{audio_view, filter_chain, limiter, mix, source_info, AudioError, SR};
+use super::{audio_view, conform, filter_chain, limiter, mix_checked, source_info, AudioError, SR};
+#[cfg(test)]
+use super::mix;
 use crate::model::{effective_mute, Clip, Project, Source};
 use std::{collections::HashSet, ops::Range, process::Command};
 
@@ -31,7 +33,7 @@ fn audible<'a>(p: &'a Project) -> impl Iterator<Item = (&'a Clip, &'a str)> + 'a
         .filter(|t| !effective_mute(&p.tracks, t))
         .flat_map(|t| {
             t.clips.iter().filter_map(|c| match &c.source {
-                Source::Media { asset } if !c.audio.mute => {
+                Source::Media { asset } if !c.audio.mute && !conform::picture_hold(c) => {
                     p.assets.get(asset).map(|a| (&**c, a.path.as_str()))
                 }
                 _ => None,
@@ -39,6 +41,7 @@ fn audible<'a>(p: &'a Project) -> impl Iterator<Item = (&'a Clip, &'a str)> + 'a
         })
 }
 fn ordinary(c: &Clip) -> bool {
+    if conform::picture_reverse(c) { return conform::ReversePlan::new(c).is_ok(); }
     c.speed == 1.0
         && c.time_remap.is_none()
         && c.audio.effects.is_empty()
@@ -147,14 +150,21 @@ fn reference(
                 _ => {}
             }
         }
-        largest_source = largest_source.max(bytes(clock(span, true)?)?.saturating_mul(4));
+        let mut source_need = bytes(clock(span, true)?)?.saturating_mul(4);
+        if conform::picture_reverse(&v) {
+            if let Ok(plan) = conform::ReversePlan::new(&v) {
+                source_need = plan.decode_bytes().map_err(|e|e.to_string())?
+                    .checked_add(bytes(clock(v.duration,true)?)?).ok_or("reverse PCM estimate overflow")?;
+            }
+        }
+        largest_source = largest_source.max(source_need);
     }
     let need = need.saturating_add(largest_source);
     if need > available {
         return Err(format!("audio range requires a continuous reference mix (~{} MiB of timeline buffers; {} MiB available); raise the memory limit or render picture only", need >> 20, available >> 20));
     }
     crate::guard::reserve(need);
-    Ok(trim(mix(p), 0, wanted))
+    Ok(trim(mix_checked(p).map_err(|e|e.to_string())?, 0, wanted))
 }
 pub(crate) fn mix_export_range(p: &Project, wanted: Range<usize>) -> Result<Vec<f32>, String> {
     crate::guard::check();
@@ -205,7 +215,13 @@ pub(crate) fn mix_export_range(p: &Project, wanted: Range<usize>) -> Result<Vec<
             intersects |= stop > wanted.start && start < wanted.end;
             first = first.min(start);
             supported &= ordinary(&v);
-            max_decode = max_decode.max(bytes(count.saturating_add(SR))?);
+            let need = if conform::picture_reverse(&v) {
+                match conform::ReversePlan::new(&v) {
+                    Ok(plan) => plan.decode_bytes().map_err(|e|e.to_string())?,
+                    Err(_) => bytes(count.saturating_add(SR))?,
+                }
+            } else { bytes(count.saturating_add(SR))? };
+            max_decode = max_decode.max(need);
         }
         if !intersects {
             return Ok(vec![0.; wanted.len() * 2]);
@@ -253,6 +269,19 @@ pub(crate) fn mix_export_range(p: &Project, wanted: Range<usize>) -> Result<Vec<
         let off = clock(v.start, false)?;
         let count = clock(v.duration, false)?;
         if off >= end || count == 0 || off.saturating_add(count) <= origin {
+            continue;
+        }
+        if conform::picture_reverse(&v) {
+            let reversed = match conform::ReversePcm::decode(&p.resolve(path), &v) {
+                Ok(pcm) => pcm,
+                Err(AudioError::NoAudioTrack) => continue,
+                Err(e) => return Err(e.to_string()),
+            };
+            for i in origin.saturating_sub(off)..count.min(end-off) {
+                if i % 32768 == 0 { crate::guard::check(); }
+                let at = (off + i - origin) * 2;
+                super::add_stereo(&v,ko,i,reversed.sample(i),&mut out[at..at+2]);
+            }
             continue;
         }
         let raw = decode(&p.resolve(path), &v, bytes(count.saturating_add(SR))?)?;
@@ -492,5 +521,26 @@ mod tests {
             crate::guard::with_token(&tok, || mix_export_range(&p, 0..1))
         }))
         .is_err());
+    }
+}
+
+#[cfg(test)]mod picture_conform_range_tests {
+    use super::*;
+    use crate::{commands::{dispatch,Session},model::TimeMode};
+    use serde_json::json;
+    #[test]fn late_reverse_is_sparse_and_matches_short_reference(){
+        let path=std::env::temp_dir().join(format!("kimo-late-reverse-{}.wav",std::process::id()));
+        assert!(Command::new("ffmpeg").args(["-v","error","-y","-f","lavfi","-i","aevalsrc=0.4*sin(2*PI*211*t)|0.3*sin(2*PI*503*t):s=44100:d=0.8","-c:a","pcm_s16le"]).arg(&path).status().unwrap().success());
+        let mut s=Session::new();let a=dispatch(&mut s,"import_media",&json!({"path":path})).unwrap()["asset_id"].clone();
+        let t=dispatch(&mut s,"add_track",&json!({})).unwrap()["track_id"].clone();
+        let id=dispatch(&mut s,"add_clip",&json!({"track_id":t,"asset_id":a,"source_type":"media","start":0.125,"in_point":0.125,"duration":0.375,"speed":1.5})).unwrap()["clip_id"].as_str().unwrap().to_owned();
+        s.project.find_clip_mut(&id).unwrap().time_mode=TimeMode::Reverse;
+        let original=mix_checked(&s.project).unwrap();
+        let reference=original[SR/2..SR].to_vec();assert!(reference.iter().any(|v|v.abs()>0.1));
+        assert_eq!(mix_export_range(&s.project,SR/4..SR/2).unwrap(),reference);
+        s.project.find_clip_mut(&id).unwrap().start=7199.625;
+        let long=(7199.75*SR as f64)as usize;assert_eq!(mix_export_range(&s.project,long..7200*SR).unwrap(),reference);
+        s.project.find_clip_mut(&id).unwrap().time_mode=TimeMode::Freeze{at:0.1};
+        assert!(mix_for_mux(&s.project,long..7200*SR).unwrap().is_none());std::fs::remove_file(path).unwrap();
     }
 }

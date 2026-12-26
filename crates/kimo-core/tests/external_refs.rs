@@ -99,6 +99,7 @@ fn resolve_path_rules() {
 fn unregistered_path_fields_fail() {
     // (file, field) -> why
     let registered: &[(&str, &str, &str)] = &[
+        ("ext/track_diag/apply_fit.rs", "path", "runtime-only resolved SourceBinding path; never persisted in project or returned as external reference"),
         ("model.rs", "path", "REF Asset.path and OccSpec.path"), ("model.rs", "font", "REF Source::Text.font"),
         ("shards.rs", "occlusion", "REF Plane.occlusion"), ("shards.rs", "texture", "REF Plane.texture"),
         ("color/view_video.rs", "config_path", "REF Project.ocio_view_delivery.config_path"),
@@ -160,7 +161,9 @@ fn open_sites_are_classified() {
         ("color/interchange.rs", 4, "caller path (tool argument / output / temp file / test), not stored in the project"),
         ("color/lut.rs", 3, "PROJECT-DERIVED: the bounded reader handles both effect LUTs resolved with deps::resolve_str and pinned delivery LUTs resolved against the project base by display_finish::lut_path"),
         ("color/display_finish.rs", 1, "test-only read of its own temporary LUT to verify a same-size replacement invalidates the content pin"),
-        ("audio/range_mix.rs", 3, "one project-derived FFmpeg input resolved with Project::resolve before decoding; two lavfi inputs create synthetic unit-test fixtures"),
+        ("audio/range_mix.rs", 4, "one project-derived FFmpeg input resolved with Project::resolve before decoding; three lavfi inputs create synthetic unit-test fixtures"),
+        ("audio/conform.rs", 1, "project-derived audio source path already resolved by the caller before the bounded reverse PCM decoder"),
+        ("ext/track_diag/apply_fit.rs", 2, "source binding hashes a project media path already resolved via Project::resolve; test-only fixture metadata read"),
         ("render/staged_output.rs", 7, "test-only reads and metadata of temporary outputs verifying cancellation, replacement permissions and recoverable files"),
         ("color/mux.rs", 9, "caller path (tool argument / output / temp file / test), not stored in the project"),
         ("color/ocio.rs", 1, "caller path (tool argument / output / temp file / test), not stored in the project"),
@@ -201,7 +204,7 @@ fn open_sites_are_classified() {
         ("ext/audio_samples.rs", 3, "caller raw path resolved with project.resolve; engine-owned hash asset verification and output"),
         ("ext/pixel_tools.rs", 3, "caller input path or private hash-addressed asset verification"),
         ("framecache.rs", 1, "PROJECT-DERIVED, resolved through deps (resolve / resolve_str) at the call site"),
-        ("guard.rs", 3, "caller path (tool argument / output / temp file / test), not stored in the project"),
+        ("guard.rs", 5, "fixed /proc and cgroup memory sources; no project path"),
         ("matte.rs", 1, "PROJECT-DERIVED, resolved through deps (resolve / resolve_str) at the call site"),
         ("motion.rs", 1, "caller path (tool argument / output / temp file / test), not stored in the project"),
         ("planar.rs", 2, "PROJECT-DERIVED, resolved through deps (resolve / resolve_str) at the call site"),

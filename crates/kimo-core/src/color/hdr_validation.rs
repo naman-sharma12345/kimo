@@ -36,6 +36,55 @@ impl HlgTarget {
         let gain = self.peak_nits * y.powf(self.gamma() - 1.0);
         Ok(rgb.map(|v| v * gain))
     }
+    /// Invert the BT.2100-3 reference OOTF (Table 5, Note 5i), without
+    /// black lift or surround adjustment. Input is display-linear Rec.2020
+    /// RGB in absolute cd/m², NOT scene-relative RGB or encoded code values.
+    /// Reject nominal excursions, with a tiny tolerance for floating roundoff.
+    pub fn inverse_ootf(self, display_nits: [f64; 3]) -> Result<[f64; 3], String> {
+        const EPS: f64 = 1e-7;
+        let d = display_nits.map(|v| v / self.peak_nits);
+        if d.iter().any(|v| !v.is_finite() || *v < -EPS || *v > 1.0 + EPS) {
+            return Err("HLG reference delivery requires nominal nonnegative display-linear Rec2020 values within target peak; grade/map excursions explicitly".into());
+        }
+        let d = d.map(|v| v.clamp(0.0, 1.0));
+        let y = rec2020_luma(d);
+        if y == 0.0 { return Ok([0.0; 3]); }
+        let gain = y.powf((1.0 - self.gamma()) / self.gamma());
+        let scene = d.map(|v| v * gain);
+        // Saturated display RGB may exceed nominal scene capacity even when
+        // every display component is individually below the monitor peak.
+        if scene.iter().any(|v| !v.is_finite() || *v > 1.0 + EPS) {
+            return Err("HLG reference delivery inverse OOTF exceeds nominal scene RGB1; grade/map saturated highlights explicitly".into());
+        }
+        Ok(scene.map(|v| v.clamp(0.0, 1.0)))
+    }
+
+    /// Native output-only reference-display HLG transform. Preflight every
+    /// pixel before writing; alpha unchanged. Convert gamut before the
+    /// luminance-coupled inverse OOTF, then encode the HLG OETF once.
+    pub fn encode_display_frame(self, frame: &mut Frame, working_gamut: usize, reference_white: f64) -> Result<(), String> {
+        super::frame::validate(frame)?;
+        if working_gamut > 7 || !reference_white.is_finite() || !(1.0..=self.peak_nits).contains(&reference_white) {
+            return Err("HLG reference delivery requires valid working gamut and reference white 1..target peak nits".into());
+        }
+        let matrix = managed::conversion(working_gamut, 1);
+        let encode = |p: &[f32]| -> Result<[f32; 3], String> {
+            let d = managed::mv(matrix, [p[0] as f64, p[1] as f64, p[2] as f64])
+                .map(|v| v * reference_white);
+            Ok(self.inverse_ootf(d)?.map(|v| managed::encode(7, v, reference_white) as f32))
+        };
+        for (i, p) in frame.d.chunks_exact(4).enumerate() {
+            if i % 65536 == 0 { crate::guard::check(); }
+            encode(p).map_err(|e| format!("{e} (pixel {i})"))?;
+        }
+        for (i, p) in frame.d.chunks_exact_mut(4).enumerate() {
+            if i % 65536 == 0 { crate::guard::check(); }
+            let rgb = encode(p)?;
+            p[..3].copy_from_slice(&rgb);
+        }
+        Ok(())
+    }
+
     /// Atomic frame application: preflight every pixel before any writes.
     /// Alpha is unchanged. Callers must explicitly supply Rec.2020 scene RGB.
     pub fn apply(self, frame: &mut Frame) -> Result<(), String> {

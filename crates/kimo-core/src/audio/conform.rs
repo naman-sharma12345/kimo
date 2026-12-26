@@ -1,0 +1,125 @@
+//! Picture-linked audio for constant-rate footage. Start decoding at sample zero,
+//! trim after resampling inside FFmpeg, then reverse the retained sample clock.
+//! Large source in-points do not allocate a lead-in in the editor process.
+use super::{AudioError, SR};
+use crate::model::{Clip, TimeMode};
+use std::process::Command;
+
+pub(super) fn picture_hold(c: &Clip) -> bool {
+    c.time_remap.is_none() && matches!(c.time_mode, TimeMode::Freeze { .. })
+}
+pub(super) fn picture_reverse(c: &Clip) -> bool {
+    c.time_remap.is_none() && matches!(c.time_mode, TimeMode::Reverse)
+}
+
+#[derive(Debug)]
+pub(super) struct ReversePlan {
+    count: usize,
+    source_start: f64,
+    speed: f64,
+    first_sample: usize,
+    end_sample: usize,
+}
+fn sample_index(x: f64) -> Result<usize, AudioError> {
+    if !x.is_finite() || x < 0.0 || x >= usize::MAX as f64 / 8.0 {
+        return Err(AudioError::ResourceLimit("reverse source clock exceeds addressable samples".into()));
+    }
+    Ok(x as usize)
+}
+impl ReversePlan {
+    pub(super) fn new(c:&Clip)->Result<Self,AudioError>{
+        if !picture_reverse(c)||!c.speed.is_finite()||c.speed<=0.||!c.duration.is_finite()||c.duration<0.||!c.in_point.is_finite()||c.in_point<0. {
+            return Err(AudioError::InvalidInput("invalid picture reverse clock".into()))
+        }
+        // Don't claim a synced ramp, split-edit extension or filter's temporal
+        // processing when this deterministic tape clock cannot remap it.
+        let a=&c.audio;
+        if c.speed_curve.is_some()||a.lead!=0.||a.tail!=0.||!a.effects.is_empty()||a.pitch!=0.||a.echo!=0.
+            ||a.highpass!=0.||a.lowpass!=0.||a.denoise!=0.||a.compress||a.speech_level!=0.{
+            return Err(AudioError::InvalidInput("picture-linked reverse audio needs constant speed without split edits or temporal audio effects; bake or unlink/mute the audio first (gain, pan and fades remain editable)".into()))
+        }
+        let count=sample_index(c.duration*SR as f64)?;
+        let source_start=c.in_point*SR as f64;
+        let first_sample=sample_index(source_start)?;
+        let end_sample=if count==0{first_sample}else{
+            sample_index(source_start+(count-1)as f64*c.speed)?.checked_add(2).ok_or_else(||AudioError::ResourceLimit("reverse source clock overflow".into()))?
+        };
+        Ok(Self{count,source_start,speed:c.speed,first_sample,end_sample})
+    }
+    pub(super) fn decode_bytes(&self)->Result<usize,AudioError>{
+        (self.end_sample-self.first_sample).checked_mul(8).ok_or_else(||AudioError::ResourceLimit("reverse source buffer overflow".into()))
+    }
+    fn position(&self,frame:usize)->f64{self.source_start+(self.count-1-frame)as f64*self.speed}
+}
+pub(super) struct ReversePcm {plan:ReversePlan,bytes:Vec<u8>}
+impl ReversePcm{
+    pub(super) fn decode(path:&str,c:&Clip)->Result<Self,AudioError>{
+        // Silent source camera clips do not become audio errors.
+        // Anchor the resampler to media-relative PTS zero, including a delayed
+        // audio stream's leading silence. Sample trimming then uses the same clock.
+        super::source_info(path)?;
+        let plan=ReversePlan::new(c)?;
+        let cap=plan.decode_bytes()?;
+        if cap==0{return Ok(Self{plan,bytes:Vec::new()})}
+        if cap>super::strict_audio_cap(){return Err(AudioError::ResourceLimit(format!("reverse source PCM exceeds {} byte cap",super::strict_audio_cap())))}
+        crate::guard::reserve(cap);
+        let filter=format!("aresample={SR}:first_pts=0,aformat=sample_fmts=flt:channel_layouts=stereo,atrim=start_sample={}:end_sample={}",plan.first_sample,plan.end_sample);
+        let end=plan.end_sample as f64 / SR as f64+0.1;
+        let raw=crate::color::process::decode_capture(Command::new("ffmpeg").args(["-v","error","-nostdin","-t",&end.to_string(),"-i",path,"-vn","-af",&filter,
+            "-f","f32le","-ac","2","-ar",&SR.to_string(),"-"]),cap,crate::color::process::decode_deadline((end*24.).ceil()as usize)).map_err(AudioError::DecodeFailed)?;
+        if raw.len()%8!=0{return Err(AudioError::DecodeFailed("partial reverse PCM stereo frame".into()))}
+        for(i,b)in raw.chunks_exact(4).enumerate(){
+            if i%65536==0{crate::guard::check()}
+            if !f32::from_le_bytes(b.try_into().unwrap()).is_finite(){return Err(AudioError::DecodeFailed("nonfinite reverse PCM".into()))}
+        }
+        Ok(Self{plan,bytes:raw})
+    }
+    fn at(&self,source:usize,ch:usize)->f64{
+        let Some(index)=source.checked_sub(self.plan.first_sample)else{return 0.};
+        let i=index*8+ch*4;
+        self.bytes.get(i..i+4).map(|b|f32::from_le_bytes(b.try_into().unwrap())as f64).unwrap_or(0.)
+    }
+    pub(super) fn sample(&self,frame:usize)->[f32;2]{
+        if frame>=self.plan.count{return[0.,0.]}
+        let x=self.plan.position(frame);let i=x.floor()as usize;let u=x-i as f64;
+        [0,1].map(|ch|(self.at(i,ch)*(1.-u)+self.at(i+1,ch)*u)as f32)
+    }
+    pub(super) fn collect(&self)->Result<Vec<f32>,AudioError>{
+        let n=self.plan.count.checked_mul(2).ok_or_else(||AudioError::ResourceLimit("reverse output length overflow".into()))?;
+        let bytes=n.checked_mul(4).ok_or_else(||AudioError::ResourceLimit("reverse output bytes overflow".into()))?;
+        if bytes>super::strict_audio_cap(){return Err(AudioError::ResourceLimit("reverse output exceeds audio cap".into()))}
+        crate::guard::reserve(bytes);let mut out=Vec::with_capacity(n);
+        for i in 0..self.plan.count{if i%32768==0{crate::guard::check()}out.extend_from_slice(&self.sample(i))}
+        Ok(out)
+    }
+}
+#[cfg(test)]mod tests{
+    use super::*;
+    use crate::{commands::{dispatch,Session},model::{FrameBlend,TimeRemap}};
+    use serde_json::json;
+    fn clip()->Clip{
+        let mut s=Session::new();
+        let tr=dispatch(&mut s,"add_track",&json!({})).unwrap()["track_id"].clone();
+        let id=dispatch(&mut s,"add_clip",&json!({"track_id":tr,"source_type":"solid","color":[0,0,0],"start":0,"duration":1})).unwrap()["clip_id"].as_str().unwrap().to_owned();
+        s.project.find_clip(&id).unwrap().clone()
+    }
+    #[test]fn exact_stereo_reverse_and_fractional_tape_speed(){
+        let mut c=clip();c.time_mode=TimeMode::Reverse;c.in_point=10./SR as f64;c.duration=5./SR as f64;
+        let plan=ReversePlan::new(&c).unwrap();assert_eq!(plan.count,5);
+        let bytes=(10..16).flat_map(|v|[v as f32,-(v as f32)]).flat_map(f32::to_le_bytes).collect();
+        assert_eq!(ReversePcm{plan,bytes}.collect().unwrap(),vec![14.,-14.,13.,-13.,12.,-12.,11.,-11.,10.,-10.]);
+        c.in_point=0.5/SR as f64;c.duration=4./SR as f64;c.speed=1.5;
+        let plan=ReversePlan::new(&c).unwrap();
+        let bytes=(0..7).flat_map(|v|[v as f32,-(v as f32)]).flat_map(f32::to_le_bytes).collect();
+        assert_eq!(ReversePcm{plan,bytes}.collect().unwrap(),vec![5.,-5.,3.5,-3.5,2.,-2.,0.5,-0.5]);
+    }
+    #[test]fn bounded_source_prefix_and_explicit_refusals(){
+        let mut c=clip();c.time_mode=TimeMode::Reverse;c.in_point=7200.;c.duration=0.25;
+        let plan=ReversePlan::new(&c).unwrap();assert_eq!(plan.first_sample,7200*SR);assert_eq!(plan.decode_bytes().unwrap(),(SR/4+1)*8);
+        c.audio.lead=0.1;assert!(ReversePlan::new(&c).is_err());c.audio.lead=0.;
+        c.audio.compress=true;assert!(ReversePlan::new(&c).is_err());c.audio.compress=false;
+        c.speed_curve=Some(crate::keyframe::Prop::new(1.));assert!(ReversePlan::new(&c).is_err());c.speed_curve=None;
+        c.time_mode=TimeMode::Freeze{at:0.};assert!(picture_hold(&c));
+        c.time_remap=Some(TimeRemap{curve:crate::keyframe::Prop::new(0.),offset:0.,blend:FrameBlend::Off});assert!(!picture_hold(&c)&&!picture_reverse(&c));
+    }
+}

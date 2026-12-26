@@ -204,7 +204,7 @@ pub fn join_verified(p: &crate::model::Project, parts: &[String], out: &str) -> 
     let cleanup = |tmp: &std::path::Path| { let _ = std::fs::remove_file(tmp); let _ = std::fs::remove_file(&wav); let _ = std::fs::remove_file(&list); };
     cleanup(&tmp);
     let sr = crate::audio::SR as f64; let (s1, secs) = (((frames as f64 / fps) * sr) as usize * 2, frames as f64 / fps);
-    crate::guard::reserve(s1 * 4); let full = crate::audio::mix(p); let mut pcm = full[..s1.min(full.len())].to_vec(); pcm.resize(s1, 0.0); let audible = pcm.iter().any(|v| v.abs() > 1e-6);
+    crate::guard::reserve(s1 * 4); let full = crate::audio::mix_checked(p).map_err(|e|e.to_string())?; let mut pcm = full[..s1.min(full.len())].to_vec(); pcm.resize(s1, 0.0); let audible = pcm.iter().any(|v| v.abs() > 1e-6);
     std::fs::write(&list, parts.iter().map(|f| format!("file '{}'\n", f.replace('\'', "'\\''"))).collect::<String>()).map_err(|e| e.to_string())?;
     if audible { crate::audio::write_wav(wav.to_str().ok_or("invalid path")?, &pcm)?; }
     let fmt = match outp.extension().and_then(|e| e.to_str()).unwrap_or("mp4") { "mov" => "mov", "mkv" => "matroska", _ => "mp4" };
@@ -406,6 +406,7 @@ fn run_fast(j: Arc<Job>, pl: super::export_fast::Plan, fps: f64, out: String, cr
 }
 
 fn start(ss: &Session, a: &Value, resume: bool) -> Result<Value, String> {
+    crate::color::pipeline::reject_reference_route(&ss.project,"background/resumable export job")?;
     crate::color::display_finish::reject_unsupported(&ss.project,"background/resumable export job")?;
     let out = str_arg(a, "path")?.to_string(); let dir = std::path::PathBuf::from(a.get("dir").and_then(|v| v.as_str()).map(String::from).unwrap_or_else(|| format!("{out}.chunks")));
     let fps = if ss.project.fps > 0.0 { ss.project.fps } else { 30.0 }; let crf = opt_num(a, "crf", 18.0); if !(0.0..=51.0).contains(&crf) { return Err("crf must be 0..51".into()); }

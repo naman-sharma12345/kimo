@@ -194,11 +194,35 @@ pub fn pin_frame(src: &Frame, to: &Quad, gain: f32) -> Frame { let mut o = Frame
 
 /// Pin the source rectangle `rect` = [x0,y0,x1,y1] (pixels) onto quad `to`, compositing premultiplied over `o`.
 pub fn pin_rect(src: &Frame, rect: [f64; 4], to: &Quad, gain: f32, o: &mut Frame) { pin_rect_g(src, rect, to, gain, o, [0.0; 4], 0.0) }
+/// Inverse used by the pin compositor, with a local-origin fallback.
+/// A valid convex destination may have its inverse vanishing line through
+/// the *screen* origin, where the historical h33=1 solve is impossible.
+/// Rebase only if the ordinary solution cannot reproject its four pairs;
+/// this preserves existing ordinary finite-path arithmetic exactly.
+pub(crate) fn pin_inverse(to: &Quad, from: &Quad) -> Option<([f64;8],[f64;2])> {
+    let solve = |q:&Quad| -> Option<[f64;8]> {
+        let h=solve_h(q,from)?;
+        if !h.iter().all(|v|v.is_finite()){return None;}
+        let tol=from.iter().flatten().map(|v|v.abs()).fold(1.0,f64::max)*1e-6;
+        let denom=q.map(|[x,y]|h[6]*x+h[7]*y+1.);
+        if denom.iter().any(|d|!d.is_finite()||d.abs()<1e-12||d.signum()!=denom[0].signum()){return None;}
+        for i in 0..4 {
+            let (x,y)=ap(&h,q[i][0],q[i][1]);
+            if !x.is_finite()||!y.is_finite()||(x-from[i][0]).hypot(y-from[i][1])>tol{return None;}
+        }
+        Some(h)
+    };
+    if let Some(h)=solve(to){return Some((h,[0.,0.]));}
+    let origin=to[0];
+    let local=to.map(|[x,y]|[x-origin[0],y-origin[1]]);
+    Some((solve(&local)?,origin))
+}
 /// pin_rect with coverage grown past the cell: source samples up to ext[side] (source px; [left, top, right, bottom]) outside `rect` are
 /// kept, mapped by the same exact homography, and the destination bbox is grown by `grow` px. ext = 0, grow = 0 is pin_rect exactly.
 fn pin_rect_g(src: &Frame, rect: [f64; 4], to: &Quad, gain: f32, o: &mut Frame, ext: [f64; 4], grow: f64) {
     let (w, h) = (src.w, src.h); let from: Quad = [[rect[0], rect[1]], [rect[2], rect[1]], [rect[2], rect[3]], [rect[0], rect[3]]];
-    let Some(hm) = solve_h(to, &from) else { return };
+    let Some((hm, origin)) = pin_inverse(to, &from) else { return };
+    let sample = |x:f64,y:f64| if origin == [0.,0.] { ap(&hm,x,y) } else { ap(&hm,x-origin[0],y-origin[1]) };
     let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN); for p in to { x0 = x0.min(p[0]); y0 = y0.min(p[1]); x1 = x1.max(p[0]); y1 = y1.max(p[1]); }
     if x1 < 0.0 || y1 < 0.0 || x0 > w as f64 || y0 > h as f64 { return; }
     let (x0, y0, x1, y1) = (x0 - grow, y0 - grow, x1 + grow, y1 + grow);
@@ -207,9 +231,9 @@ fn pin_rect_g(src: &Frame, rect: [f64; 4], to: &Quad, gain: f32, o: &mut Frame, 
     let ratio = (area(&from) / area(to).max(1.0)).sqrt(); let ss_edge = (ratio.ceil() as usize + 1).clamp(3, 6); let ss_in = if ratio > 1.3 { (ratio.ceil() as usize).clamp(2, 5) } else { 1 };
     let (rw, rh) = (rect[2] - rect[0], rect[3] - rect[1]);
     for y in by0..=by1.min(h - 1) { for x in bx0..=bx1.min(w - 1) { let mut acc = [0f32; 4];
-        let (cu, cv) = ap(&hm, x as f64 + 0.5, y as f64 + 0.5); let mg = 2.5 * ratio.max(1.0) + 1.0; let interior = cu > rect[0] + mg && cv > rect[1] + mg && cu < rect[2] - mg && cv < rect[3] - mg; let ss = if interior { ss_in } else { ss_edge }; let inv = 1.0 / (ss * ss) as f32;
-        for sy in 0..ss { for sx in 0..ss { let (xf, yf) = (x as f64 + (sx as f64 + 0.5) / ss as f64, y as f64 + (sy as f64 + 0.5) / ss as f64); let (u, v) = ap(&hm, xf, yf);
-            if u < rect[0] - ext[0] || v < rect[1] - ext[1] || u > rect[2] + ext[2] || v > rect[3] + ext[3] { continue; } let (uu, vv) = ((u - 0.5).clamp(0.0, w as f64 - 1.001), (v - 0.5).clamp(0.0, h as f64 - 1.001)); let (ix, iy) = (uu as usize, vv as usize); let (fx, fy) = ((uu - ix as f64) as f32, (vv - iy as f64) as f32);
+        let (cu, cv) = sample(x as f64 + 0.5, y as f64 + 0.5); let mg = 2.5 * ratio.max(1.0) + 1.0; let interior = cu > rect[0] + mg && cv > rect[1] + mg && cu < rect[2] - mg && cv < rect[3] - mg; let ss = if interior { ss_in } else { ss_edge }; let inv = 1.0 / (ss * ss) as f32;
+        for sy in 0..ss { for sx in 0..ss { let (xf, yf) = (x as f64 + (sx as f64 + 0.5) / ss as f64, y as f64 + (sy as f64 + 0.5) / ss as f64); let (u, v) = sample(xf, yf);
+            if !u.is_finite() || !v.is_finite() || u < rect[0] - ext[0] || v < rect[1] - ext[1] || u > rect[2] + ext[2] || v > rect[3] + ext[3] { continue; } let (uu, vv) = ((u - 0.5).clamp(0.0, w as f64 - 1.001), (v - 0.5).clamp(0.0, h as f64 - 1.001)); let (ix, iy) = (uu as usize, vv as usize); let (fx, fy) = ((uu - ix as f64) as f32, (vv - iy as f64) as f32);
             let g = |xx: usize, yy: usize| -> [f32; 4] { let i = (yy * w + xx) * 4; let a = src.d[i + 3]; [src.d[i] * a, src.d[i + 1] * a, src.d[i + 2] * a, a] };
             let (a, b, c, d) = (g(ix, iy), g((ix + 1).min(w - 1), iy), g(ix, (iy + 1).min(h - 1)), g((ix + 1).min(w - 1), (iy + 1).min(h - 1)));
             for j in 0..4 { acc[j] += a[j] * (1.0 - fx) * (1.0 - fy) + b[j] * fx * (1.0 - fy) + c[j] * (1.0 - fx) * fy + d[j] * fx * fy; } } }
@@ -436,4 +460,68 @@ pub fn global_motion(p: &Project, clip_id: &str, f0: usize, f1: usize) -> Result
         if good.len() >= 2 || (per.len() == 1) { for k in 0..4 { vel[k] = if per.len() == 1 { incs[0][k] } else { good.iter().map(|d| d[k]).sum::<f64>() / good.len() as f64 }; } damp = 1.0; } else { damp *= 0.8; for k in 0..4 { vel[k] *= 0.8; } let _ = damp; }
         for k in 0..4 { out[i][k] = out[i - 1][k] + vel[k]; } }
     Ok(out)
+}
+
+
+#[cfg(test)]
+mod pin_inverse_regression {
+    use super::*;
+    // Exact historical sampler as an independent ordinary-path oracle.
+fn legacy_pin_rect_g(src: &Frame, rect: [f64; 4], to: &Quad, gain: f32, o: &mut Frame, ext: [f64; 4], grow: f64) {
+    let (w, h) = (src.w, src.h); let from: Quad = [[rect[0], rect[1]], [rect[2], rect[1]], [rect[2], rect[3]], [rect[0], rect[3]]];
+    let Some(hm) = solve_h(to, &from) else { return };
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN); for p in to { x0 = x0.min(p[0]); y0 = y0.min(p[1]); x1 = x1.max(p[0]); y1 = y1.max(p[1]); }
+    if x1 < 0.0 || y1 < 0.0 || x0 > w as f64 || y0 > h as f64 { return; }
+    let (x0, y0, x1, y1) = (x0 - grow, y0 - grow, x1 + grow, y1 + grow);
+    let (bx0, by0, bx1, by1) = ((x0.floor().max(0.0)) as usize, (y0.floor().max(0.0)) as usize, (x1.ceil().min(w as f64 - 1.0)) as usize, (y1.ceil().min(h as f64 - 1.0)) as usize);
+    let area = |q: &Quad| 0.5 * ((q[0][0] * q[1][1] - q[1][0] * q[0][1]) + (q[1][0] * q[2][1] - q[2][0] * q[1][1]) + (q[2][0] * q[3][1] - q[3][0] * q[2][1]) + (q[3][0] * q[0][1] - q[0][0] * q[3][1])).abs();
+    let ratio = (area(&from) / area(to).max(1.0)).sqrt(); let ss_edge = (ratio.ceil() as usize + 1).clamp(3, 6); let ss_in = if ratio > 1.3 { (ratio.ceil() as usize).clamp(2, 5) } else { 1 };
+    let (rw, rh) = (rect[2] - rect[0], rect[3] - rect[1]);
+    for y in by0..=by1.min(h - 1) { for x in bx0..=bx1.min(w - 1) { let mut acc = [0f32; 4];
+        let (cu, cv) = ap(&hm, x as f64 + 0.5, y as f64 + 0.5); let mg = 2.5 * ratio.max(1.0) + 1.0; let interior = cu > rect[0] + mg && cv > rect[1] + mg && cu < rect[2] - mg && cv < rect[3] - mg; let ss = if interior { ss_in } else { ss_edge }; let inv = 1.0 / (ss * ss) as f32;
+        for sy in 0..ss { for sx in 0..ss { let (xf, yf) = (x as f64 + (sx as f64 + 0.5) / ss as f64, y as f64 + (sy as f64 + 0.5) / ss as f64); let (u, v) = ap(&hm, xf, yf);
+            if u < rect[0] - ext[0] || v < rect[1] - ext[1] || u > rect[2] + ext[2] || v > rect[3] + ext[3] { continue; } let (uu, vv) = ((u - 0.5).clamp(0.0, w as f64 - 1.001), (v - 0.5).clamp(0.0, h as f64 - 1.001)); let (ix, iy) = (uu as usize, vv as usize); let (fx, fy) = ((uu - ix as f64) as f32, (vv - iy as f64) as f32);
+            let g = |xx: usize, yy: usize| -> [f32; 4] { let i = (yy * w + xx) * 4; let a = src.d[i + 3]; [src.d[i] * a, src.d[i + 1] * a, src.d[i + 2] * a, a] };
+            let (a, b, c, d) = (g(ix, iy), g((ix + 1).min(w - 1), iy), g(ix, (iy + 1).min(h - 1)), g((ix + 1).min(w - 1), (iy + 1).min(h - 1)));
+            for j in 0..4 { acc[j] += a[j] * (1.0 - fx) * (1.0 - fy) + b[j] * fx * (1.0 - fy) + c[j] * (1.0 - fx) * fy + d[j] * fx * fy; } } }
+        let a = acc[3] * inv; let i = (y * w + x) * 4; if a > 1e-6 { let (nr, ng, nb) = ((acc[0] * inv * gain).min(4.0 * a), (acc[1] * inv * gain).min(4.0 * a), (acc[2] * inv * gain).min(4.0 * a));
+            let (or, og, ob, oa) = (o.d[i] * o.d[i + 3], o.d[i + 1] * o.d[i + 3], o.d[i + 2] * o.d[i + 3], o.d[i + 3]); let na = a + oa * (1.0 - a); let k = 1.0 / na.max(1e-6);
+            o.d[i] = (nr + or * (1.0 - a)) * k; o.d[i + 1] = (ng + og * (1.0 - a)) * k; o.d[i + 2] = (nb + ob * (1.0 - a)) * k; o.d[i + 3] = na; } } }
+    let _ = (rw, rh);
+}
+
+    #[test]
+    fn normal_path_is_bit_identical_to_legacy_sampler() {
+        let mut src=Frame::new(128,128);
+        for (i,p) in src.d.chunks_exact_mut(4).enumerate(){
+            p.copy_from_slice(&[((i*3)%253) as f32/252.,((i*11)%251) as f32/250.,((i*19)%247) as f32/246.,(i%7) as f32/6.]);
+        }
+        let q=[[8.,10.],[112.,14.],[108.,115.],[14.,106.]];
+        let from=[[0.,0.],[128.,0.],[128.,128.],[0.,128.]];
+        let (h,o)=pin_inverse(&q,&from).unwrap();
+        assert_eq!(o,[0.,0.]);assert_eq!(h,solve_h(&q,&from).unwrap());
+        let mut old=Frame::new(128,128);
+        legacy_pin_rect_g(&src,[0.,0.,128.,128.],&q,1.,&mut old,[0.;4],0.);
+        assert_eq!(pin_frame(&src,&q,1.).d.iter().map(|v|v.to_bits()).collect::<Vec<_>>(),
+            old.d.iter().map(|v|v.to_bits()).collect::<Vec<_>>());
+    }
+    #[test]
+    fn valid_trapezoid_inverse_at_screen_origin_renders_actual_pixels() {
+        let mut src=Frame::new(128,128);for p in src.d.chunks_exact_mut(4){p.copy_from_slice(&[1.,0.,0.,1.]);}
+        // Projective inverse has denominator x and cannot be normalized to
+        // h33=1 at screen origin; actual quad is well-formed.
+        let q=[[50.,0.],[100.,0.],[100.,100.],[50.,50.]];
+        let from=[[0.,0.],[128.,0.],[128.,128.],[0.,128.]];
+        assert!(solve_h(&q,&from).is_none());
+        let (_,origin)=pin_inverse(&q,&from).unwrap();assert_eq!(origin,q[0]);
+        let mut old=Frame::new(128,128);legacy_pin_rect_g(&src,[0.,0.,128.,128.],&q,1.,&mut old,[0.;4],0.);
+        assert!(old.d.iter().all(|v|*v==0.));
+        let corrected=pin_frame(&src,&q,1.);let i=(30*128+75)*4;
+        assert!(corrected.d[i]>0.99&&corrected.d[i+3]>0.99);
+        assert!(corrected.d.chunks_exact(4).filter(|p|p[3]>0.99).count()>2500);
+        assert!(corrected.d.iter().all(|v|v.is_finite()));
+        let bad=[[0.,0.],[10.,0.],[20.,0.],[30.,0.]];
+        assert!(pin_inverse(&bad,&from).is_none());
+        assert!(pin_frame(&src,&bad,1.).d.iter().all(|v|*v==0.));
+    }
 }

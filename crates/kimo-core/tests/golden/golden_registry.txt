@@ -73,6 +73,7 @@ apply_asc_cdl 86d1717d70b3605b
 apply_camera_solve 01dc5fd029068bb6
 apply_motion_preset 7cfb92221fb1f5d8
 apply_responsive_time cf77602d5eaadee4
+apply_track_fit 74c6d9729218d521
 apply_vfx_preset d710ba04806b42c4
 audio_effect_describe 07a0a16b3052585b
 audio_filter_response 4cae8e36278fcc87
@@ -464,7 +465,7 @@ set_caption_style 7f737a7675810610
 set_clip_input_color 35d16a2902039e00
 set_code_clip_param 0d041b433f0c68ab
 set_color_curve 4c318bb9c8c28dff
-set_color_pipeline 24df4408488e6b0b
+set_color_pipeline 49acf2637d0984a7
 set_color_wheels 087b7d365215bbc0
 set_corner_pin 07dc397461d52ca0
 set_display_finish 71c092198b549bf1
@@ -555,7 +556,7 @@ timecode e25499c7b07f4f2a
 timeline_summary 67ed6cf479b42a5e
 track_beats 91bef51f0456917f
 track_feature_residuals c91589589f2b376d
-track_features 09ae722c451c4959
+track_features b974af641ca806b4
 track_jitter_metrics 2b1708fe8a243be9
 track_long_gap cf716014ba055a84
 track_mask ac9dfef40c7e5746

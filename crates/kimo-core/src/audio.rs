@@ -40,12 +40,22 @@ fn remap_pcm(c: &Clip, src: &[f32]) -> Vec<f32> {
     out
 }
 
-pub fn decode_clip(path: &str, c: &Clip) -> Vec<f32> {
+fn decode_clip_legacy(path: &str, c: &Clip) -> Vec<f32> {
     let remap = remap_decode(c); let t = match &remap { Some((_, span)) => format!("{span}"), None => format!("{}", c.duration * c.speed) };
     let mut ch = match Command::new("ffmpeg").args(["-v","error","-ss",&format!("{}", c.in_point),"-t",&t,"-i",path,"-vn","-af",&filter_chain(remap.as_ref().map_or(c, |(o, _)| o)),"-f","f32le","-ac","2","-ar",&SR.to_string(),"-"])
         .stdout(Stdio::piped()).stderr(Stdio::null()).spawn() { Ok(c) => c, Err(_) => return vec![] };
     let mut b = Vec::new(); ch.stdout.take().unwrap().read_to_end(&mut b).ok(); let _ = ch.wait();
     { let mut pcm = b.chunks_exact(4).map(|x| f32::from_le_bytes([x[0], x[1], x[2], x[3]])).collect::<Vec<f32>>(); crate::editorial::process_pcm(&mut pcm, &c.audio.effects); if remap.is_some() { return remap_pcm(c, &pcm); } pcm }
+}
+
+/// Decode picture-linked holds/reversals through the new source clock.
+pub(crate) fn decode_clip_checked(path: &str, c: &Clip) -> Result<Vec<f32>,AudioError> {
+    if conform::picture_hold(c) { return Ok(Vec::new()); }
+    if conform::picture_reverse(c) { return conform::ReversePcm::decode(path,c)?.collect(); }
+    Ok(decode_clip_legacy(path,c))
+}
+pub fn decode_clip(path: &str, c: &Clip) -> Vec<f32> {
+    decode_clip_checked(path,c).unwrap_or_default()
 }
 
 /// Split edit (J/L cut): the clip whose audio is decoded — its span is [start - lead, start + duration + tail] from source
@@ -158,7 +168,11 @@ impl crate::model::Audio {
 
 /// Mix every media clip's audio (and audio-only assets) into one interleaved stereo buffer.
 pub fn mix(p: &Project) -> Vec<f32> {
-    if !p.track_mix.is_empty() { let mut out = with_track_mix(p, |q| Ok::<_, String>(mix_plain(q))).unwrap_or_default(); limit(&mut out, -1.5); return out; }
+    mix_checked(p).unwrap_or_default()
+}
+/// Propagate errors from picture-linked reverse audio; normal legacy decoding is unchanged.
+pub(crate) fn mix_checked(p: &Project) -> Result<Vec<f32>,AudioError> {
+    if !p.track_mix.is_empty() { let mut out = with_track_mix(p,mix_plain)?; limit(&mut out,-1.5); return Ok(out); }
     mix_plain(p)
 }
 /// Mix track by track and run each through its mixer strip (Project::track_mix), then sum. `base` mixes one track.
@@ -190,20 +204,20 @@ fn add_stereo(c: &Clip, key_offset: f64, frame: usize, src: [f32; 2], dst: &mut 
     dst[0] += src[0] * g * (1.0 - pv.max(0.0)) as f32;
     dst[1] += src[1] * g * (1.0 + pv.min(0.0)) as f32;
 }
-fn mix_plain(p: &Project) -> Vec<f32> {
+fn mix_plain(p: &Project) -> Result<Vec<f32>,AudioError> {
     let total = ((p.duration() * SR as f64).ceil() as usize) * 2; let mut out = vec![0f32; total];
     for t in &p.tracks { for c in &t.clips {
         let Source::Media { asset } = &c.source else { continue }; if crate::model::effective_mute(&p.tracks, t) || c.audio.mute { continue; }
         let Some(a) = p.assets.get(asset) else { continue };
         let (v, ko) = audio_view(c); let c = &*v;
-        let s = decode_clip(&p.resolve(&a.path), c); let off = ((c.start * SR as f64) as usize) * 2; let n = ((c.duration * SR as f64) as usize * 2).min(s.len());
+        let s = match decode_clip_checked(&p.resolve(&a.path),c) { Ok(v)=>v, Err(AudioError::NoAudioTrack)=>continue, Err(e)=>return Err(e) }; let off = ((c.start * SR as f64) as usize) * 2; let n = ((c.duration * SR as f64) as usize * 2).min(s.len());
         for i in (0..n).step_by(2) {
             if off + i + 1 < out.len() { add_stereo(c, ko, i/2, [s[i],s[i+1]], &mut out[off+i..off+i+2]); }
         }
     }}
     out = apply_master_speech_level(p, out);
     limit(&mut out, -1.5);
-    out
+    Ok(out)
 }
 
 struct WavTemp{path:std::path::PathBuf}
@@ -247,6 +261,7 @@ pub fn detect_beats(path: &str, min_gap: f64) -> Vec<f64> { analyze(path, min_ga
 
 // Bounded, sample-accurate lookahead for the shared master limiter.
 mod limiter;
+mod conform;
 mod range_mix;
 pub(crate) use range_mix::mix_for_mux;
 pub use limiter::limit;
@@ -266,6 +281,7 @@ fn strict_audio_cap()->usize{(crate::guard::limits().mem_bytes/4).max(64*1024*10
 fn strict_samples(seconds:f64)->Result<usize,AudioError>{if !seconds.is_finite()||seconds<0.{return Err(AudioError::InvalidInput("finite nonnegative duration required".into()))}let samples=(seconds*SR as f64).ceil()*2.;if !samples.is_finite()||samples>usize::MAX as f64{return Err(AudioError::ResourceLimit("sample count overflow".into()))}Ok(samples as usize)}
 pub(crate) fn source_info(path:&str)->Result<serde_json::Value,AudioError>{let raw=crate::color::process::capture(Command::new("ffprobe").args(["-v","error","-select_streams","a:0","-show_entries","stream=sample_rate,channels","-of","json",path]),1024*1024,std::time::Duration::from_secs(30)).map_err(AudioError::DecodeFailed)?;let v:serde_json::Value=serde_json::from_slice(&raw).map_err(|e|AudioError::DecodeFailed(e.to_string()))?;let stream=v["streams"].as_array().and_then(|v|v.first()).ok_or(AudioError::NoAudioTrack)?;Ok(serde_json::json!({"native_rate":stream["sample_rate"].as_str().and_then(|v|v.parse::<u32>().ok()),"native_channels":stream["channels"]}))}
 pub(crate) fn strict_decode(path:&str,c:&Clip)->Result<Vec<f32>,AudioError>{
+ if conform::picture_hold(c){return Ok(Vec::new())}if conform::picture_reverse(c){return conform::ReversePcm::decode(path,c)?.collect()}
  if !c.speed.is_finite()||c.speed<=0.||!c.in_point.is_finite()||c.in_point<0.||!c.duration.is_finite()||c.duration<0.||[c.audio.pitch,c.audio.highpass,c.audio.lowpass,c.audio.denoise,c.audio.echo].iter().any(|v|!v.is_finite()){return Err(AudioError::InvalidInput("finite clip/audio controls required".into()))}
  let probe=crate::color::process::capture(Command::new("ffprobe").args(["-v","error","-select_streams","a:0","-show_entries","stream=index","-of","json",path]),1024*1024,std::time::Duration::from_secs(30)).map_err(AudioError::DecodeFailed)?;
  let header:serde_json::Value=serde_json::from_slice(&probe).map_err(|e|AudioError::DecodeFailed(e.to_string()))?;let streams=header["streams"].as_array().ok_or_else(||AudioError::DecodeFailed("invalid stream probe".into()))?;if streams.is_empty(){return Err(AudioError::NoAudioTrack)}

@@ -51,3 +51,71 @@ Visual inspection of encoded PNG confirms intended eight-block top ramp and eigh
 - Independent implementation documentation confirming maxRGB-based content-light levels and unknown-zero semantics: https://psychtoolbox.org/docs/ComputeHDRStaticMetadataType1ContentLightLevels
 
 Not proven: real calibrated display output, black lift/surround compensation, extended-range HLG gamma, all HDR delivery formats, static metadata consistency on every frame, dynamic HDR metadata, whole production-clip quality or full pipeline suite.
+
+## Opt-in reference-display HLG delivery
+
+The established transfer 7 remains the **scene-relative HLG OETF** unless
+`hlg_reference_peak_nits` is explicitly supplied in `set_color_pipeline.settings`.
+For a previously graded display-linear master, the new route interprets
+working value 1.0 as `reference_white` cd/m². Conversion to Rec.2020 is
+followed by the inverse BT.2100-3 luminance-coupled reference OOTF and the
+HLG OETF. It is not an automatic scene rendering transform, camera IDT,
+or a per-channel gamma adjustment.
+
+Example declaration for already display-referred mixed SDR/PQ material:
+
+```json
+{
+  "enabled": true,
+  "working_gamut": 1,
+  "input_gamut": 1,
+  "input_transfer": 6,
+  "output_gamut": 1,
+  "output_transfer": 7,
+  "reference_white": 203,
+  "hlg_reference_peak_nits": 1000
+}
+```
+
+Use `set_clip_input_color` for explicit per-clip declarations (linear display
+master 0, sRGB 1, display gamma 2.4 transfer 2, PQ 6). Scene/log/HLG OETF
+input cannot be substituted for display-linear mastering light in this
+route. Do not infer these declarations from metadata alone. For native HLG
+scene footage leave the new setting absent and use the existing scene
+pipeline. The target supports only nominal 400–2000 cd/m², zero black,
+reference surround. System gamma is 1.2 + 0.42 log10(peak/1000).
+A 203 cd/m² neutral maps to HLG 0.7498773646 at nominal 1000 cd/m² peak.
+Saturated display colors use Rec.2020 luminance weights, not independent
+channel gammas. A pixel may exceed nominal inverse-OOTF RGB capacity even
+when all display channels are below the monitor peak. The explicit route
+rejects such excursions; creative gamut/tone mapping must occur before
+delivery. The old generic SDR mapping flags, legacy decoder HDR tone map,
+SDR display finish, and separate OCIO delivery route are not combined
+with this one. A tiny 1e-7 display/scene-normalized tolerance accommodates
+float32 roundoff at nominal boundaries; it is not creative clipping.
+
+Deliver `export_high_bit` using `hevc10` to MP4 (10-bit 4:2:0,
+Rec2020 / arib-std-b67 / BT2020 nonconstant YUV matrix / limited range) or
+`ffv1_16` to MKV (16-bit lossless encoded RGB, full range, matching
+primaries/transfer). The latter preserves the high-precision RGB code
+values without YUV/chroma loss. Tags describe stream signal identity;
+they do not communicate an HLG display's actual target peak or calibrate
+the monitor. The reference target and gamma are reported in
+`inspect_color_pipeline.high_bit_output.delivery_contracts` and retained
+in the editable project. High-bit PNG is encoded sample evidence, not a
+tone-mapped SDR preview. Working float TIFF/EXR remain pre-output master
+values and are labeled declared display-linear master rather than scene-linear.
+Numerical sample bytes are preserved; descriptive file metadata intentionally differs. Any late domain error during opt-in high-bit delivery preserves an
+existing destination master, and does not publish an incomplete new file.
+No HLG dynamic metadata or calibrated monitor quality is claimed.
+
+Standards used:
+[ITU-R BT.2100-3 (2025), Table 5 and Notes 5f/5i](https://www.itu.int/rec/R-REC-BT.2100-3-202502-I/en)
+and [ITU-R BT.2408-8 (2024), §2.1](https://www.itu.int/dms_pub/itu-r/opb/rep/R-REP-BT.2408-8-2024-PDF-E.pdf).
+The compact regression `examples/hlg_reference_delivery_proof.py` generates
+an independent float fixture, direct PQ code fixture and verifies native
+MCP 16-bit samples, working values, decoded FFV1, HEVC tags, neutral
+limited-range code and transactional late rejection. Pass a phase-4
+baseline binary to verify scene-HLG compatibility. The proof is signal
+math and file evidence, not calibrated HDR appearance. Run separately
+from expensive render/build jobs.
