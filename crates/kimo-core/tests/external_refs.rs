@@ -206,6 +206,7 @@ fn open_sites_are_classified() {
         ("ext/captions_io.rs", 1, "explicit caller captions SRT/ASS/etc import file; cue data is copied, not a project input path"),
         ("ext/caption_engine.rs", 2, "both detector-frame and voice prescan FFmpeg reads use VisibleMedia whose path is resolved via Project::resolve"),
         ("ext/lottie.rs", 2, "PROJECT-DERIVED still embed uses self.p.resolve(asset.path); imported Lottie JSON file is explicit caller input; no external JSON ref is persisted"),
+        ("ext/conform_source_media.rs", 1, "PROJECT-DERIVED original asset resolved through Project::resolve; decoder/hash/encode all share that input helper, verification uses its own private staged MOV"),
         ("ext/trim_monitor.rs", 1, "PROJECT-DERIVED raw source monitor gets original asset path from Project::resolve and verifies stamps before and after decode"),
         ("ext/separate_stems.rs", 1, "PROJECT-DERIVED selected clip/asset path resolved via Project::resolve, or explicit caller path used unchanged"),
         ("ext/aaf_tools.rs", 1, "explicit caller AAF import document; imported source media becomes a normal registered Asset.path"),

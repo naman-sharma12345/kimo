@@ -233,6 +233,7 @@ rust nested_sequence_picture fast
 rust shared_sequences fast
 rust av_links fast
 rust aaf_audio_post fast
+rust conform_source_media fast
 rust title_creator_presets full
 rust tool_discovery full
 rust track_mask full
