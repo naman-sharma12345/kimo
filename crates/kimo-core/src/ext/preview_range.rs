@@ -10,6 +10,7 @@ pub const MAX_SECONDS: f64 = 30.0;
 const MAX_SECONDS_HARD: f64 = 300.0;
 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+#[path = "preview_range/pixels.rs"]
 pub(crate) mod pixels;
 pub use pixels::box_downscale;
 
