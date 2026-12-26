@@ -87,6 +87,42 @@ fn check_source(p: &Project, c: &Clip, historical: bool) -> Result<(), String> {
     {
         return Err("tracked temporal denoise requires normal source playback (no retime, posterize, reframe or flow blur); denoise the source before retiming".into());
     }
+    // These properties are part of a decoded source's fixed geometry or
+    // interpretation. Their native decoder reads a static base. Never
+    // advertise temporal reprojection across animated/ignored declarations.
+    for name in ["input_transfer", "input_gamut", "fit"] {
+        if c.props
+            .get(name)
+            .is_some_and(|v| !v.base.is_finite() || !v.keys.is_empty() || !v.expr.is_empty())
+        {
+            return Err(format!(
+                "tracked temporal denoise requires static source interpretation ({name})"
+            ));
+        }
+    }
+    let source_control = |name: &str| {
+        matches!(
+            name,
+            "input_transfer"
+                | "input_gamut"
+                | "fit"
+                | "flow_blur"
+                | "audio_only"
+                | "reframe_x"
+                | "reframe_y"
+        )
+    };
+    if !historical
+        && (p
+            .links
+            .iter()
+            .any(|l| l.clip_id == c.id && l.effect_id.is_none() && source_control(&l.property))
+            || p.expr_scripts
+                .iter()
+                .any(|l| l.clip_id == c.id && l.effect_id.is_none() && source_control(&l.property)))
+    {
+        return Err("tracked temporal denoise source interpretation and temporal geometry cannot be linked or expression-script driven".into());
+    }
     if !historical
         && (!p.v10()
             || !p.color_pipeline.enabled
