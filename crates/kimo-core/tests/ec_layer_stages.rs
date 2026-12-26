@@ -165,3 +165,21 @@ fn offset_layer_with_native_compressed_matte_uses_the_sampled_window() {
     let i=(8*f.w+8)*4;
     for v in &f.d[i..i+3] { assert!(*v>0.98,"expected white matte from frame 12, not black from frame 72; {:?}", &f.d[i..i+4]); }
 }
+
+#[test]
+fn tiny_positive_coverage_can_still_carry_visible_scene_linear_light() {
+    let mut s = scene();
+    let donor = solid(&mut s,0.,2.,[0.,0.,0.,1.]);
+    call(&mut s,"set_property",json!({"clip_id":donor,"property":"opacity","value":0}));
+    // 2^20 radiance at 2^-22 coverage contributes 1/4 in an associated buffer.
+    let a = 2f32.powi(-22);
+    call(&mut s,"add_vfx_graph",json!({"clip_id":donor,"fade":0,"graph":{
+        "nodes":[{"id":"plate","type":"solid","params":{"color":[1048576.,0.,0.,a]}}],
+        "output":"plate"
+    }}));
+    let receiver = solid(&mut s,0.,2.,[0.,0.,0.,1.]);
+    blend(&mut s,&receiver,&donor,2);
+    let f = render(&s,1.).unwrap();
+    check(&f,8,[0.25,0.,0.,a]);
+    assert_eq!(f.d[(8*f.w+8)*4+3],a);
+}

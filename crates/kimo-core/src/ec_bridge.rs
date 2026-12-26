@@ -337,7 +337,8 @@ pub fn apply(kind: &str, params: &Params, strings: &std::collections::BTreeMap<S
         }
     }
     let img = to_img(f);
-    let ctx = kimo_ec::EffectCtx { params: &prm, time: t, layer_size: layer, seed: (seed ^ (seed >> 32)) as u32, adjustment: false, env: kimo_ec::EffectEnv { host: host.as_ref().map(|h| h as &dyn kimo_ec::EffectHost), frame_rate: fps, effect_index, comp_time: ctx_now.map_or(t, |c| c.t), working_space, working_linear: gamut.is_some(), float_depth: gamut.is_some(), ..Default::default() } };
+    let adjustment = host.as_ref().and_then(KHost::here).is_some_and(|(_, c, _)| matches!(c.source, crate::model::Source::Adjustment));
+    let ctx = kimo_ec::EffectCtx { params: &prm, time: t, layer_size: layer, seed: (seed ^ (seed >> 32)) as u32, adjustment, env: kimo_ec::EffectEnv { host: host.as_ref().map(|h| h as &dyn kimo_ec::EffectHost), frame_rate: fps, effect_index, comp_time: ctx_now.map_or(t, |c| c.t), working_space, working_linear: gamut.is_some(), float_depth: gamut.is_some(), ..Default::default() } };
     let out = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| kimo_ec::apply(b.spec, &ctx, kimo_ec::Buf { img, offset: [0.0, 0.0], scale: s }))) { Ok(o) => o, Err(_) => return Some(Err(format!("effect {kind} failed on this frame"))) };
     if let Some(host) = &host {
         if let Ok(failure) = host.failure.lock() {
@@ -346,9 +347,12 @@ pub fn apply(kind: &str, params: &Params, strings: &std::collections::BTreeMap<S
     }
     // the effect may have grown its buffer (blur margins, displacement padding): read back the layer's own rectangle
     let (ox, oy) = (out.offset[0].round() as i64, out.offset[1].round() as i64); let k = out.scale / s;
+    // In scene-linear float, tiny nonzero coverage can still carry visible energy
+    // (e.g. fine emissive particles). The legacy display floor is not a zero-alpha test.
+    let alpha_floor = if gamut.is_some() { 0.0 } else { 1e-6 };
     for y in 0..h { for x in 0..w {
         let px = if (k - 1.0).abs() < 1e-9 { out.img.get(x as i64 + ox, y as i64 + oy) } else { out.img.sample_bilinear((x as f64 + 0.5) * k + out.offset[0], (y as f64 + 0.5) * k + out.offset[1]) };
-        let o = (y * w + x) * 4; let a = px[3]; if a > 1e-6 { for j in 0..3 { f.d[o + j] = px[j] / a; } } else { for j in 0..3 { f.d[o + j] = 0.0; } } f.d[o + 3] = a.clamp(0.0, 1.0); } }
+        let o = (y * w + x) * 4; let a = px[3]; if a > alpha_floor { for j in 0..3 { f.d[o + j] = px[j] / a; } } else { for j in 0..3 { f.d[o + j] = 0.0; } } f.d[o + 3] = a.clamp(0.0, 1.0); } }
     Some(Ok(()))
 }
 
