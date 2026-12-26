@@ -220,15 +220,7 @@ fn mix_window_memo(p: &Project, t0: f64, t1: f64, memo: &mut BTreeMap<String, Ar
 // ------------------------------------------------------------------------------------------------------------------
 // Frames on disk
 
-/// An uncompressed 32-bit top-down BMP of RGBA8 pixels (BGRA in the file, alpha kept). Every browser decodes it.
-pub fn bmp(rgba: &[u8], w: usize, h: usize) -> Vec<u8> {
-    let data = w * h * 4; let mut b = Vec::with_capacity(54 + data);
-    b.extend(b"BM"); b.extend(((54 + data) as u32).to_le_bytes()); b.extend(0u32.to_le_bytes()); b.extend(54u32.to_le_bytes());
-    b.extend(40u32.to_le_bytes()); b.extend((w as i32).to_le_bytes()); b.extend((-(h as i32)).to_le_bytes()); b.extend(1u16.to_le_bytes()); b.extend(32u16.to_le_bytes());
-    b.extend(0u32.to_le_bytes()); b.extend((data as u32).to_le_bytes()); b.extend(2835u32.to_le_bytes()); b.extend(2835u32.to_le_bytes()); b.extend(0u32.to_le_bytes()); b.extend(0u32.to_le_bytes());
-    for px in rgba[..data.min(rgba.len())].chunks_exact(4) { b.extend([px[2], px[1], px[0], px[3]]); }
-    b
-}
+pub use crate::ext::preview_range::pixels::bmp;
 
 /// Draft size for a scale (0.5 half, 0.25 quarter): even dimensions, at least 2.
 pub fn draft_size(w: u32, h: u32, scale: f64) -> (usize, usize) {
@@ -236,9 +228,9 @@ pub fn draft_size(w: u32, h: u32, scale: f64) -> (usize, usize) {
     ((((w as f64 * scale) / 2.0).round() as usize * 2).max(2), (((h as f64 * scale) / 2.0).round() as usize * 2).max(2))
 }
 
-fn render_draft(p: &Project, t: f64, cache: &crate::render::Cache, nw: usize, nh: usize) -> Result<Vec<u8>, String> {
+fn render_draft_bmp(p: &Project, t: f64, cache: &crate::render::Cache, nw: usize, nh: usize) -> Result<Vec<u8>, String> {
     let f = crate::render::export_frame_rgba8(p, t, cache)?;
-    Ok(crate::ext::preview_range::box_downscale(&f, p.width as usize, p.height as usize, nw, nh))
+    Ok(crate::ext::preview_range::pixels::draft_bmp(&f, p.width as usize, p.height as usize, nw, nh))
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -345,7 +337,7 @@ impl Stream {
                 std::thread::scope(|sc| { for _ in 0..threads.min(times.len()) { let (p, slots, next, times) = (&p, &slots, &next, &times); crate::guard::scope_spawn(sc, move || loop {
                     let k = next.fetch_add(1, Ordering::SeqCst); if k >= times.len() { break; }
                     let t = std::time::Instant::now();
-                    let r = render_draft(p, times[k], cache, w, h).map(|px| (bmp(&px, w, h), t.elapsed().as_secs_f64() * 1000.0));
+                    let r = render_draft_bmp(p, times[k], cache, w, h).map(|file| (file, t.elapsed().as_secs_f64() * 1000.0));
                     *slots[k].lock().unwrap() = Some(r);
                 }); } });
                 Ok(slots.into_iter().map(|s| s.into_inner().unwrap().unwrap_or_else(|| Err("not rendered".into()))).collect())
@@ -527,15 +519,15 @@ pub fn frame(p: &Project, t: f64) -> Result<serde_json::Value, String> {
         }
     }
     let at = idx as f64 / s.fps;
-    let px = {
+    let file = {
         let mut cache = s.scrub_cache.lock().unwrap_or_else(|e| e.into_inner());
         let _nb = crate::analysis_proxy::NonBlocking::new();
         crate::render::prepare_stream_frame(p, &mut cache, at)?;
-        render_draft(p, at, &cache, s.w, s.h)?
+        render_draft_bmp(p, at, &cache, s.w, s.h)?
     };
     let name = format!("{rev:016x}{:08x}.bmp", idx as u32);
     let path = s.dir.join(&name);
-    write_atomic(&path, &bmp(&px, s.w, s.h))?;
+    write_atomic(&path, &file)?;
     let mut st = s.st.lock().unwrap_or_else(|e| e.into_inner());
     st.scrub.push((rev, idx, path));
     while st.scrub.len() > 48 { let (_, _, f) = st.scrub.remove(0); let _ = std::fs::remove_file(f); }

@@ -10,21 +10,9 @@ pub const MAX_SECONDS: f64 = 30.0;
 const MAX_SECONDS_HARD: f64 = 300.0;
 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Integer box filter when the factor is exact (sum + n/2) / n, else area-weighted; RGBA8, rounding to nearest.
-pub fn box_downscale(src: &[u8], w: usize, h: usize, nw: usize, nh: usize) -> Vec<u8> {
-    if nw == w && nh == h { return src.to_vec(); }
-    let mut out = vec![0u8; nw * nh * 4];
-    if w % nw == 0 && h % nh == 0 {
-        let (fx, fy) = (w / nw, h / nh); let n = (fx * fy) as u32;
-        for y in 0..nh { for x in 0..nw { for ch in 0..4 { let mut sum = 0u32; for dy in 0..fy { for dx in 0..fx { sum += src[((y * fy + dy) * w + x * fx + dx) * 4 + ch] as u32; } } out[(y * nw + x) * 4 + ch] = ((sum + n / 2) / n) as u8; } } }
-        return out;
-    }
-    let (sx, sy) = (w as f64 / nw as f64, h as f64 / nh as f64);
-    for y in 0..nh { let (y0, y1) = (y as f64 * sy, (y + 1) as f64 * sy); for x in 0..nw { let (x0, x1) = (x as f64 * sx, (x + 1) as f64 * sx); let mut acc = [0f64; 4]; let mut wsum = 0f64;
-        for iy in (y0.floor() as usize)..((y1.ceil() as usize).min(h)) { let wy = (y1.min(iy as f64 + 1.0) - y0.max(iy as f64)).max(0.0); for ix in (x0.floor() as usize)..((x1.ceil() as usize).min(w)) { let wx = (x1.min(ix as f64 + 1.0) - x0.max(ix as f64)).max(0.0); let wt = wx * wy; for ch in 0..4 { acc[ch] += src[(iy * w + ix) * 4 + ch] as f64 * wt; } wsum += wt; } }
-        for ch in 0..4 { out[(y * nw + x) * 4 + ch] = if wsum > 0.0 { (acc[ch] / wsum + 0.5).floor().clamp(0.0, 255.0) as u8 } else { 0 }; } } }
-    out
-}
+pub(crate) mod pixels;
+pub use pixels::box_downscale;
+
 fn in_job_dir(p: &std::path::Path) -> bool { let mut d = p.parent(); while let Some(x) = d { if x.file_name().map_or(false, |n| n.to_string_lossy().ends_with(".chunks")) || x.join("job.lock").exists() || x.join("manifest.json").exists() && x.join("index.json").exists() { return true; } d = x.parent(); } false }
 fn num(a: &Value, k: &str, d: f64, lo: f64, hi: f64) -> Result<f64, String> { match a.get(k) { None | Some(Value::Null) => Ok(d), Some(v) => { let x = v.as_f64().filter(|x| x.is_finite()).ok_or(format!("out_of_range: {k} must be a number"))?; if x < lo || x > hi { return Err(format!("out_of_range: {k} must be between {lo} and {hi}")); } Ok(x) } } }
 
