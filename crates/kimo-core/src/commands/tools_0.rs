@@ -208,6 +208,7 @@ pub(super) fn tools(eff_kinds: &[&str]) -> Vec<Command> {
                 pairs
             }else{raw.iter().filter_map(|k|{let k=k.as_array()?;Some((k.get(0)?.as_f64()?,k.get(1)?.as_f64()?))}).collect()};
             if ks.is_empty() { c.speed_curve = None; c.analytic_speed_curve=None; c.speed_blend = FrameBlend::Off; return Ok(json!({"cleared":true})); }
+            if matches!(c.source, Source::Precomp{..}) {return Err(format!("nested composition {}: nonlinear speed ramp is unsupported; use set_speed",c.id));}
             let mut p = Prop::new(ks[0].1);
             if analytic {
                 if !matches!(c.source,Source::Media{..}){return Err("analytic_v2 currently requires a media clip".into())}

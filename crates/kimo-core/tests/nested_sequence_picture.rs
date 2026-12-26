@@ -173,6 +173,16 @@ fn reverse_and_freeze_sample_inside_half_open_window_and_ramp_fails_closed() {
         assert_eq!(px(&s.project, &s.cache, f), [0, 255, 0, 255]);
     }
     s.project.find_clip_mut(id).unwrap().time_mode = TimeMode::Normal;
+    let undo = s.undo.len();
+    let err = dispatch(
+        &mut s,
+        "set_speed_ramp",
+        &json!({"clip_id":id,"keys":[[0,1],[1,2]]}),
+    )
+    .unwrap_err();
+    assert!(err.contains("nonlinear"));
+    assert_eq!(undo, s.undo.len());
+    // Also verify an old persisted unsupported clock cannot silently render as 1x.
     s.project.find_clip_mut(id).unwrap().speed_curve = Some(kimo_core::keyframe::Prop::new(1.));
     let err = render::prepare_range(&s.project, &mut s.cache, 0., 0.).unwrap_err();
     assert!(err.contains(id) && err.contains("nonlinear"), "{err}");

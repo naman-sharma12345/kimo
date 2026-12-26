@@ -232,6 +232,9 @@ contributes its effective audible extent as well as its picture extent.
 Existing legacy groups without stored anchors can recover the original
 track ID when available, but not an unrecorded original sibling position.
 Use Undo to reverse an arbitrary edit transaction; ungroup is not a bake.
+An edit stores the child timings without sample rounding. Sample-aligned,
+unity-rate parity does not imply bit-identical flat-vs-nested PCM at arbitrary
+fractional-sample offsets: the legacy flat media path has different rounding.
 
 The focused `nested_sequence_picture` gate uses lossless 24 fps FFV1
 pictures with known ordinals, exact single-frame cold seeks, windowed
