@@ -118,6 +118,7 @@ pub enum Insert {
         speaker: Option<Speaker>,
     },
     Compressor(Compressor),
+    NoiseRestore(NoiseRestore),
 }
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -195,6 +196,116 @@ impl Compressor {
         Ok(())
     }
 }
+fn noise_fft() -> usize {
+    2048
+}
+fn noise_strength() -> f64 {
+    1.
+}
+fn noise_reduction() -> f64 {
+    18.
+}
+fn noise_oversubtract() -> f64 {
+    3.
+}
+fn noise_smoothing() -> f64 {
+    25.
+}
+fn noise_speakers() -> Vec<Speaker> {
+    vec![
+        Speaker::FL,
+        Speaker::FR,
+        Speaker::FC,
+        Speaker::SL,
+        Speaker::SR,
+    ]
+}
+fn read_clock_sample<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Sample {
+        Number(u64),
+        Decimal(String),
+    }
+    match Sample::deserialize(d)? {
+        Sample::Number(n) => Ok(n),
+        Sample::Decimal(s) => s.parse().map_err(serde::de::Error::custom),
+    }
+}
+fn write_clock_sample<S: serde::Serializer>(v: &u64, s: S) -> Result<S::Ok, S::Error> {
+    if *v > 100_000_000 {
+        s.serialize_str(&v.to_string())
+    } else {
+        s.serialize_u64(*v)
+    }
+}
+/// Explicit stationary noise print learned from a known noise-only interval
+/// in this insert's own input, not automatic recognition or source separation.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoiseRestore {
+    #[serde(
+        deserialize_with = "read_clock_sample",
+        serialize_with = "write_clock_sample"
+    )]
+    pub noise_start_sample: u64,
+    #[serde(
+        deserialize_with = "read_clock_sample",
+        serialize_with = "write_clock_sample"
+    )]
+    pub noise_end_sample: u64,
+    #[serde(default = "noise_fft")]
+    pub fft_size: usize,
+    #[serde(default = "noise_strength")]
+    pub strength: f64,
+    #[serde(default = "noise_reduction")]
+    pub max_reduction_db: f64,
+    #[serde(default = "noise_oversubtract")]
+    pub oversubtract_db: f64,
+    #[serde(default = "noise_smoothing")]
+    pub smoothing_ms: f64,
+    #[serde(default = "noise_speakers")]
+    pub profile_speakers: Vec<Speaker>,
+}
+impl NoiseRestore {
+    pub fn validate(&self) -> Result<(), String> {
+        if !matches!(self.fft_size, 512 | 1024 | 2048 | 4096 | 8192) {
+            return Err("noise_restore fft_size must be 512,1024,2048,4096 or 8192".into());
+        }
+        let span = self
+            .noise_end_sample
+            .checked_sub(self.noise_start_sample)
+            .unwrap_or(0);
+        let min = (self.fft_size + 7 * (self.fft_size / 4)) as u64;
+        if span < min || span > 48000 * 30 || self.noise_end_sample > 48000 * 86400 * 30 {
+            return Err(format!("noise_restore needs an explicit noise-only interval of at least {min} samples (8 complete FFT windows), at most 30 seconds"));
+        }
+        for (name, v, lo, hi) in [
+            ("strength", self.strength, 0., 1.),
+            ("max_reduction_db", self.max_reduction_db, 0., 36.),
+            ("oversubtract_db", self.oversubtract_db, -6., 12.),
+            ("smoothing_ms", self.smoothing_ms, 0., 500.),
+        ] {
+            if !v.is_finite() || !(lo..=hi).contains(&v) {
+                return Err(format!("noise_restore {name} must be finite in {lo}..{hi}"));
+            }
+        }
+        let mut unique = BTreeSet::new();
+        if self.profile_speakers.is_empty()
+            || self.profile_speakers.len() > 6
+            || self
+                .profile_speakers
+                .iter()
+                .any(|p| !unique.insert(*p as usize))
+        {
+            return Err("noise_restore requires 1..6 unique profile_speakers".into());
+        }
+        Ok(())
+    }
+    pub fn bypass(&self) -> bool {
+        self.strength == 0. || self.max_reduction_db == 0.
+    }
+}
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Stage {
@@ -209,6 +320,11 @@ impl Stage {
             Insert::Compressor(c) => c.key_bus.as_deref(),
             _ => None,
         })
+    }
+    pub fn has_noise_restore(&self) -> bool {
+        self.inserts
+            .iter()
+            .any(|i| matches!(i, Insert::NoiseRestore(_)))
     }
     pub fn has_dynamics(&self) -> bool {
         self.inserts
@@ -226,6 +342,7 @@ impl Stage {
         for insert in &self.inserts {
             match insert {
                 Insert::Compressor(c) => c.validate()?,
+                Insert::NoiseRestore(c) => c.validate()?,
                 Insert::Fir { coeffs, .. } => {
                     if coeffs.is_empty()
                         || coeffs.len() > 129
@@ -284,6 +401,11 @@ pub struct Graph {
     pub limiter_ceiling_db: Option<f64>,
 }
 impl Graph {
+    pub fn uses_noise_restore(&self) -> bool {
+        self.master.has_noise_restore()
+            || self.routes.iter().any(|r| r.stage.has_noise_restore())
+            || self.buses.iter().any(|b| b.stage.has_noise_restore())
+    }
     pub fn uses_dynamics(&self) -> bool {
         self.master.has_dynamics()
             || self.routes.iter().any(|r| r.stage.has_dynamics())
@@ -507,5 +629,42 @@ mod dynamics_graph_tests {
         assert!(serde_json::to_value(&old).unwrap()["buses"][0]
             .get("detector_only")
             .is_none());
+    }
+}
+
+#[cfg(test)]
+mod noise_graph_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn persisted_noise_profile_requires_exact_interval_and_large_clock_roundtrip() {
+        let t: Vec<Track> = serde_json::from_value(json!([{"id":"track","clips":[]}])).unwrap();
+        let g:Graph=serde_json::from_value(json!({
+            "routes":[{"track_id":"track","source":"stereo_mix","stage":{"inserts":[
+                {"kind":"noise_restore","noise_start_sample":"172800000","noise_end_sample":"172824000"}
+            ]}}]
+        })).unwrap();
+        assert!(g.uses_noise_restore());
+        assert!(!g.uses_dynamics());
+        g.validate(&t).unwrap();
+        let v = serde_json::to_value(&g).unwrap();
+        assert_eq!(
+            v["routes"][0]["stage"]["inserts"][0]["noise_start_sample"],
+            "172800000"
+        );
+        let back: Graph = serde_json::from_value(v).unwrap();
+        assert!(back.uses_noise_restore());
+        back.validate(&t).unwrap();
+        let missing: Result<Insert, _> =
+            serde_json::from_value(json!({"kind":"noise_restore","noise_start_sample":0}));
+        assert!(missing.is_err());
+        let mut bad = g.clone();
+        if let Insert::NoiseRestore(n) = &mut bad.routes[0].stage.inserts[0] {
+            n.noise_end_sample = n.noise_start_sample + 4;
+        }
+        assert!(bad
+            .validate(&t)
+            .unwrap_err()
+            .contains("8 complete FFT windows"));
     }
 }

@@ -1,8 +1,9 @@
 //! Disk-backed intermediate. RAM for the summing/quantizing loop is constant;
 //! stereo render stems may still require the existing mixer's memory budget.
 use super::dynamics::Dynamics;
+use super::noise_restore::Restorer;
 use crate::audio::delivery_meter::{gain_candidates, Contract, Measurements, Meter, Mode, Report};
-use crate::audio::surround_graph::{Compressor, Gain, Insert, Stage};
+use crate::audio::surround_graph::{Compressor, Gain, Insert, NoiseRestore, Stage};
 use std::collections::{BTreeMap, VecDeque};
 use std::{
     fs::{File, OpenOptions},
@@ -236,6 +237,48 @@ impl Bus {
         let old = std::mem::replace(self, next);
         old.release()
     }
+    fn noise_restore(&mut self, c: &NoiseRestore, origin: u64, dir: &Path) -> Result<(), String> {
+        c.validate()?;
+        if c.bypass() {
+            return Ok(());
+        }
+        let local_start = c
+            .noise_start_sample
+            .checked_sub(origin)
+            .ok_or("noise_restore profile begins before the programme span")?;
+        let local_end = c
+            .noise_end_sample
+            .checked_sub(origin)
+            .ok_or("noise_restore profile ends before the programme span")?;
+        if local_end > self.frames {
+            return Err("noise_restore profile extends outside the programme span".into());
+        }
+        let mut profile = self.reader()?;
+        profile
+            .seek(SeekFrom::Start(
+                local_start
+                    .checked_mul(24)
+                    .ok_or("noise profile offset overflow")?,
+            ))
+            .map_err(|e| e.to_string())?;
+        let mut restore = Restorer::learn(c, local_end - local_start, || read_frame(&mut profile))?;
+        drop(profile);
+        let mut input = self.reader()?;
+        let mut next = Self::new(dir, self.frames)?;
+        {
+            reserve(BLOCK * 24)?;
+            let mut out = BufWriter::with_capacity(BLOCK * 24, &mut next.f);
+            restore.process(
+                self.frames,
+                || read_frame(&mut input),
+                |x| write_frame(&mut out, x),
+            )?;
+            out.flush().map_err(|e| e.to_string())?;
+        }
+        drop(input);
+        let old = std::mem::replace(self, next);
+        old.release()
+    }
     pub fn process(
         &mut self,
         stage: &Stage,
@@ -252,6 +295,7 @@ impl Bus {
         }
         for insert in &stage.inserts {
             match insert {
+                Insert::NoiseRestore(c) => self.noise_restore(c, origin, dir)?,
                 Insert::Compressor(c) => {
                     let key = c
                         .key_bus
@@ -972,6 +1016,77 @@ mod sidechain_tests {
         for (_, b) in keys {
             b.release().unwrap();
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod noise_bus_tests {
+    use super::super::noise_restore::tests::{fixture, metrics};
+    use super::*;
+    fn floats(r: impl Read) -> Vec<[f32; 6]> {
+        let mut r = r;
+        let mut bytes = vec![];
+        r.read_to_end(&mut bytes).unwrap();
+        bytes
+            .chunks_exact(24)
+            .map(|b| {
+                std::array::from_fn(|ch| {
+                    f32::from_le_bytes(b[ch * 4..ch * 4 + 4].try_into().unwrap())
+                })
+            })
+            .collect()
+    }
+    #[test]
+    fn actual_disk_noise_restore_preserves_sample_extent_and_float_crop() {
+        let dir =
+            std::env::temp_dir().join(format!("kimo-noise-restore-spool-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (input, clean, c) = fixture();
+        let n = input.len() as u64;
+        let mut b = Bus::new(&dir, n).unwrap();
+        b.add(0, n, &IDENTITY, 6, |i| Ok(input[i as usize]))
+            .unwrap();
+        let stage = Stage {
+            inserts: vec![Insert::NoiseRestore(c.clone())],
+            ..Default::default()
+        };
+        b.process(&stage, 0, &dir, &BTreeMap::new()).unwrap();
+        let (len, r) = b.float_range(0..n).unwrap();
+        assert_eq!(len, n * 24);
+        let restored = floats(r);
+        assert_eq!(restored.len(), input.len());
+        let (noise, snr, tone) = metrics(&input, &restored, &clean);
+        assert!(noise > 10. && snr > 8. && tone.abs() < 0.5);
+        let (_, r) = b.float_range(38001..63003).unwrap();
+        assert_eq!(floats(r), restored[38001..63003]);
+        b.release().unwrap();
+        let mut dry = Bus::new(&dir, n).unwrap();
+        dry.add(0, n, &IDENTITY, 6, |i| Ok(input[i as usize]))
+            .unwrap();
+        let off = Stage {
+            inserts: vec![Insert::NoiseRestore(NoiseRestore {
+                strength: 0.,
+                ..c.clone()
+            })],
+            ..Default::default()
+        };
+        dry.process(&off, 0, &dir, &BTreeMap::new()).unwrap();
+        assert_eq!(floats(dry.float_range(0..n).unwrap().1), input);
+        let invalid = Stage {
+            inserts: vec![Insert::NoiseRestore(NoiseRestore {
+                noise_start_sample: n - 1,
+                noise_end_sample: n + 24000,
+                ..c
+            })],
+            ..Default::default()
+        };
+        assert!(dry
+            .process(&invalid, 0, &dir, &BTreeMap::new())
+            .unwrap_err()
+            .contains("outside"));
+        assert_eq!(floats(dry.float_range(0..n).unwrap().1), input);
+        dry.release().unwrap();
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

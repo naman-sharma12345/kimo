@@ -41,7 +41,8 @@ A graph is round-tripped in project files and changes are undoable.
   feedback, missing/ambiguous track references, duplicate destinations,
   and invalid automation before mutation. Deleting a referenced track or
   grouping routed tracks requires an explicit graph change.
-- A stage runs ordered FIR and [linked compressor/sidechain inserts](SURROUND_DYNAMICS.md), then sample-domain fader automation and
+- A stage runs ordered FIR and [linked compressor/sidechain inserts](SURROUND_DYNAMICS.md) and
+  [learned noise-print restoration](SURROUND_NOISE_RESTORE.md), then sample-domain fader automation and
   per-speaker gain. The stage's mute silences both primary and send outputs.
   Symmetric odd FIR (1–129 taps, all six or one named speaker) is evaluated
   centered, deliberately compensating its integer delay. No unsupported
@@ -56,7 +57,7 @@ A graph is round-tripped in project files and changes are undoable.
   instantaneous **common** attenuation preserves channel balance at the
   ceiling. With limiter omitted, over-range output is an explicit error;
   `output_gain_db` trims before master safety. Peak reports are per channel. Optional measured loudness, independently verified true-peak ceiling and uniform-gain normalization of the printed PCM are described in [Surround delivery](SURROUND_DELIVERY.md).
-- FIR, compressors and limiter renders compute continuous program state on disk; a frame
+- FIR, compressors, learned noise restoration and limiter renders compute continuous program state on disk; a frame
   crop is cut only after that state is established (including future
   lookahead). Static and envelope-only routes need only the requested range.
   Temporary 32-bit float buses, 24-bit WAVE/RF64, same-volume staged publish,
