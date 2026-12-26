@@ -71,7 +71,10 @@ fn ticks(t: f64, name: &str) -> Result<u64, String> {
     if !n.is_finite()
         || n < 0.
         || n > 48000. * 86400. * 30.
-        || (n - n.round()).abs() > 8. * f64::EPSILON * n.max(1.)
+        // The ordinary stereo mix floors genuine fractions after its
+        // own ULP snap. Admission must be precisely that same lattice,
+        // even though native discrete sampling has a looser tolerance.
+        || crate::audio::snap_sample(n) != n.round()
     {
         return Err(format!(
             "crossfade {name} must already be on the exact 48 kHz sample lattice"
@@ -439,4 +442,24 @@ pub fn commands() -> Vec<Command> {
         Command{name:"clear_audio_crossfade",description:"Clear one still-matching authored audio overlap and paired edge fades, leaving the original clip geometry unchanged. Refuses independent or mismatched edits.",mutates:true,
             schema:obj(vec![("left_clip_id",s("outgoing clip")),("right_clip_id",s("incoming clip"))],&["left_clip_id","right_clip_id"]),run:clear},
     ]
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::*;
+    #[test]
+    fn authored_edges_use_exactly_the_stereo_mixer_lattice() {
+        let sample = 48000.0f64;
+        let near_below = (sample - 6. * f64::EPSILON * sample) / SR;
+        let actual = near_below * SR;
+        // Accepted by an 8-epsilon authoring approximation, but the
+        // existing stereo mixer correctly preserves this as fractional.
+        assert!((actual - sample).abs() <= 8. * f64::EPSILON * sample);
+        assert_ne!(crate::audio::snap_sample(actual), sample);
+        assert!(ticks(near_below, "test").is_err());
+        assert_eq!(ticks(sample / SR, "test").unwrap(), sample as u64);
+        for i in [1u64, 19201, 48000, 172800003] {
+            assert_eq!(ticks(i as f64 / SR, "test").unwrap(), i);
+        }
+    }
 }
