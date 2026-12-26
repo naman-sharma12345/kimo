@@ -881,9 +881,10 @@ pub(crate) fn project_has_crypto(p: &Project) -> bool {
             Value::String(s) => {
                 s == CRYPTO_EFFECT
                     || s == "attach_flat_exr_cryptomatte"
-                    || serde_json::from_str::<Spec>(s)
-                        .ok()
-                        .is_some_and(|s| s.crypto_layer.is_some())
+                    || (s.contains("\"crypto_layer\"")
+                        && serde_json::from_str::<Spec>(s)
+                            .ok()
+                            .is_some_and(|s| s.crypto_layer.is_some()))
             }
             Value::Array(a) => a.iter().any(declared),
             Value::Object(m) => m.values().any(declared),

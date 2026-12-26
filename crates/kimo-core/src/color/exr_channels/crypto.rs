@@ -274,7 +274,11 @@ pub(crate) fn registered_crypto(
         // Explicit plate contract: ranks are absolute contributions to the
         // same beauty, not a normalized opaque ID map. Truncated ranks may
         // leave residual coverage. Do not derive RGB at mixed-ID samples.
-        if total > f64::from(pixel[3]) + 2e-5 || total > 1. + 2e-5 {
+        let alpha = f64::from(pixel[3]);
+        // Relative rounding tolerance only: zero-alpha samples cannot have
+        // positive ranked contribution, and tiny valid coverage is not
+        // silently discarded by a fixed opaque-scale epsilon.
+        if total > alpha * (1. + 2e-5) || total > 1. + 2e-5 {
             return Err(format!(
                 "Cryptomatte rank coverage exceeds actual registered beauty alpha at sample {i}"
             ));

@@ -137,6 +137,8 @@ fn unregistered_path_fields_fail() {
         ("ext/st_map.rs", "path", "transient raw map request/routing/cache identity; persisted map uses registered Effect.strings.aux_path and host Project::resolve"),
         ("color/exr_channels.rs", "source_path", "per-call EXR extraction input; request struct is never persisted in Project"),
         ("color/exr_channels.rs", "path", "per-call EXR extraction output; request struct is never persisted in Project"),
+        ("color/exr_channels/crypto.rs", "source_path", "empty transient shared decoder Request field (actual canonical pinned companion path passed explicitly)"),
+        ("color/exr_channels/crypto.rs", "path", "empty transient shared decoder Request field, no output file is opened"),
         ("ext/add_keyword_pops.rs", "font", "temporary TypeOpts from caller; resulting text clips use registered Source::Text.font"),
         ("ext/caption_engine.rs", "path", "VisibleMedia analysis record, already resolved with Project::resolve"),
         ("ext/caption_engine.rs", "font", "per-call caption Style; emitted text clips use registered Source::Text.font"),

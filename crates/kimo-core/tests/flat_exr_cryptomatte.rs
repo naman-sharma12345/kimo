@@ -157,12 +157,16 @@ fn crypto(path: &Path, origin: Vec2<i32>, manifest: &str, problem: &str, crop: b
             } else {
                 (0, 0., 0, 0., 0, 0.)
             };
-            let id0 = if problem == "unknown" && x == 1 {
+            let id0 = if problem == "transparent" && x == 52 {
+                HERO
+            } else if problem == "unknown" && x == 1 {
                 0x12345678
             } else {
                 id0
             };
-            let w0 = if problem == "coverage" && x == 1 {
+            let w0 = if problem == "transparent" && x == 52 {
+                1e-8
+            } else if problem == "coverage" && x == 1 {
                 0.75
             } else {
                 w0
@@ -259,6 +263,7 @@ fn malformed_metadata_rank_and_coverage_rejected_without_mutation() {
         (5, MANIFEST, "coverage", "coverage exceeds"),
         (6, MANIFEST, "negative", "coverage outside"),
         (7, MANIFEST, "sidecar", "unsupported custom metadata"),
+        (8, MANIFEST, "transparent", "coverage exceeds"),
     ] {
         let a = d.file(&format!("bad-{i}.exr"));
         crypto(&a, Vec2(0, 0), m, problem, false);
@@ -374,4 +379,67 @@ fn source_identity_dependency_schema11_roundtrip() {
     assert!(dispatch(&mut t, "load_project", &json!({"path":p}))
         .unwrap_err()
         .contains("schema_version 11"));
+}
+#[test]
+fn same_single_part_beauty_and_cryptomatte_file_is_a_real_plate() {
+    let d = Temp::new();
+    let b = d.file("combined.exr");
+    let mut attrs = LayerAttributes::named("combined");
+    for (field, value) in [
+        ("name", "CryptoObject"),
+        ("hash", "MurmurHash3_32"),
+        ("conversion", "uint32_to_float32"),
+        ("manifest", MANIFEST),
+    ] {
+        attrs.other.insert(
+            Text::new_or_panic(format!("cryptomatte/3ae39a5/{field}")),
+            AttributeValue::Text(Text::new_or_panic(value)),
+        );
+    }
+    let channels = SpecificChannels::build()
+        .with_channel("R")
+        .with_channel("G")
+        .with_channel("B")
+        .with_channel("A")
+        .with_channel("CryptoObject00.R")
+        .with_channel("CryptoObject00.G")
+        .with_channel("CryptoObject00.B")
+        .with_channel("CryptoObject00.A");
+    let layer = Layer::new(
+        (64, 36),
+        attrs,
+        Encoding::SMALL_FAST_LOSSLESS,
+        channels.with_pixel_fn(|_: Vec2<usize>| {
+            // Associated HDR red at total alpha .5 and two equally weighted
+            // IDs. Beauty and raw utility rank live in one genuine EXR part.
+            (
+                2f32,
+                -0.5f32,
+                1f32,
+                0.5f32,
+                f32::from_bits(HERO),
+                0.25f32,
+                f32::from_bits(EDGE),
+                0.25f32,
+            )
+        }),
+    );
+    Image::from_layer(layer)
+        .write()
+        .non_parallel()
+        .to_file(&b)
+        .unwrap();
+    let (mut s, c) = setup(&b);
+    call(
+        &mut s,
+        "attach_flat_exr_cryptomatte",
+        crypto_args(&c, &b, true),
+    );
+    call(
+        &mut s,
+        "add_effect",
+        select(&c, r#"["edge_298"]"#, "cutout"),
+    );
+    let f = frame(&mut s).unwrap();
+    near(pixel(&f, 30, 18), [1., -0.25, 0.5, 0.25]);
 }
