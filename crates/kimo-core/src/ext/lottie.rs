@@ -124,24 +124,33 @@ impl Ex<'_> {
         json!({"a": 1, "k": vals.iter().enumerate().map(|(i, v)| if i == n { json!({"t": i as f64, "s": kv(*v, dims)}) } else { lin_key(i as f64, *v, dims) }).collect::<Vec<_>>()})
     }
 
+    /// A resolved sampled scale may have a different image-fit multiplier per axis.
+    fn sampled_axis_scale(&mut self, scale: &dyn Fn(f64) -> f64, extra: [f64;2], dur:f64) -> Value {
+        if (extra[0]-extra[1]).abs()<1e-9 { return self.sampled(&|t|scale(t)*100.0*extra[0],2,dur); }
+        let n=(dur*self.fps).ceil().max(1.0) as usize;
+        let vals:Vec<[f64;2]>=(0..=n).map(|i|{let v=scale(i as f64/self.fps)*100.0;[v*extra[0],v*extra[1]]}).collect();
+        if vals.iter().all(|v|(v[0]-vals[0][0]).abs()<1e-9&&(v[1]-vals[0][1]).abs()<1e-9){return st(json!(vals[0].map(r3)));}
+        json!({"a":1,"k":vals.iter().enumerate().map(|(i,v)|if i==n{json!({"t":i,"s":v.map(r3)})}
+            else{json!({"t":i,"s":v.map(r3),"o":{"x":[0,0],"y":[0,0]},"i":{"x":[1,1],"y":[1,1]}})}).collect::<Vec<_>>()})
+    }
     /// The layer transform. `anchor` is where the layer's own content has its pivot (0,0 for centred vector content).
     fn transform(&mut self, c: &Clip, w: f64, h: f64, anchor: [f64; 2], extra_scale: [f64; 2]) -> Value {
         let (cx, cy, dur) = (w / 2.0, h / 2.0, c.duration);
         let fade = c.transition_in.as_ref().filter(|t| ["crossfade", "dissolve", "dip_black", "dip_white", "dip_color"].contains(&t.kind.as_str()) && t.duration > 0.0).cloned();
         if let Some(t) = c.transition_in.as_ref() { if fade.is_none() { self.warn(format!("transition '{}' is not exported (Lottie has no transitions); the clip cuts in", t.kind)); } }
         let a = st(json!([anchor[0], anchor[1], 0]));
-        if c.parent.is_some() { // kimo parenting composes x/y/scale/rotation/opacity; Lottie's does not carry opacity, so the world transform is sampled
-            let p = self.p; let s = |k: &'static str| move |t: f64| crate::render::xprop(p, c, k, t);
+        if c.parent.is_some() || c.posterize_fps > 0.0 { // sample inherited or frame-stepped resolved transforms
+            let p = self.p; let s = |k: &'static str| move |t: f64| crate::render::xprop(p, c, k, crate::render::clip_local_time(c, c.start+t));
             let (fx, fy, fs, fr) = (s("x"), s("y"), s("scale"), s("rotation"));
             let op = opacity_fn(p, c, fade.clone());
             return json!({"a": a, "p": {"s": true, "x": self.sampled(&|t| fx(t) + cx, 1, dur), "y": self.sampled(&|t| fy(t) + cy, 1, dur)},
-                "s": self.sampled(&|t| fs(t) * 100.0 * extra_scale[0], 2, dur), "r": self.sampled(&fr, 1, dur), "o": self.sampled(&|t| op(t) * 100.0, 1, dur)}); }
-        let x = self.anim(c.props.get("x"), 0.0, &|v| v + cx, 1, dur); let y = self.anim(c.props.get("y"), 0.0, &|v| v + cy, 1, dur);
-        let s = if (extra_scale[0] - extra_scale[1]).abs() < 1e-9 { self.anim(c.props.get("scale"), 1.0, &|v| v * 100.0 * extra_scale[0], 2, dur) }
-            else { let sp = c.props.get("scale").cloned(); let es = extra_scale; let g = move |t: f64| sp.as_ref().map_or(1.0, |p| p.at(t)); let n = (dur * self.fps).ceil().max(1.0) as usize;
-                json!({"a": 1, "k": (0..=n).map(|i| { let v = g(i as f64 / self.fps) * 100.0; json!({"t": i, "s": [v * es[0], v * es[1]], "o": {"x": [0, 0], "y": [0, 0]}, "i": {"x": [1, 1], "y": [1, 1]}}) }).collect::<Vec<_>>()}) };
-        let r = self.anim(c.props.get("rotation"), 0.0, &|v| v, 1, dur);
-        let o = if fade.is_some() { let op = opacity_fn(self.p, c, fade.clone()); self.sampled(&|t| op(t) * 100.0, 1, dur) } else { self.anim(c.props.get("opacity"), 1.0, &|v| v.clamp(0.0, 1.0) * 100.0, 1, dur) };
+                "s": self.sampled_axis_scale(&fs, extra_scale, dur), "r": self.sampled(&fr, 1, dur), "o": self.sampled(&|t| op(t) * 100.0, 1, dur)}); }
+        // Unparented local author curves: retain original easing / exact key times.
+        /* xform-lint: ok */ let x = self.anim(c.props.get("x"), 0.0, &|v| v + cx, 1, dur); let y = self.anim(c.props.get("y"), 0.0, &|v| v + cy, 1, dur);
+        /* xform-lint: ok */ let s = if (extra_scale[0] - extra_scale[1]).abs() < 1e-9 { self.anim(c.props.get("scale"), 1.0, &|v| v * 100.0 * extra_scale[0], 2, dur) }
+            else { /* xform-lint: ok */ let sp = c.props.get("scale").cloned(); self.sampled_axis_scale(&|t|sp.as_ref().map_or(1.0,|p|p.at(t)),extra_scale,dur) };
+        /* xform-lint: ok */ let r = self.anim(c.props.get("rotation"), 0.0, &|v| v, 1, dur);
+        /* xform-lint: ok */ let o = if fade.is_some() { let op = opacity_fn(self.p, c, fade.clone()); self.sampled(&|t| op(t) * 100.0, 1, dur) } else { self.anim(c.props.get("opacity"), 1.0, &|v| v.clamp(0.0, 1.0) * 100.0, 1, dur) };
         json!({"a": a, "p": {"s": true, "x": x, "y": y}, "s": s, "r": r, "o": o})
     }
     fn layers(&mut self, tracks: &[Track], w: f64, h: f64) -> Vec<Value> {
@@ -158,7 +167,7 @@ impl Ex<'_> {
         for e in &c.effects { if !e.kind.starts_with("shape_") { self.warn(format!("effect '{}' is not exported (Lottie players draw only a few effects)", e.kind)); } }
         if c.mask.is_some() { self.warn(format!("{nm}: masks are not exported")); }
         if c.motion_blur > 0.0 { self.warn("motion blur is not exported (Lottie players do not draw it)"); }
-        if c.echo.is_some() || c.posterize_fps > 0.0 || c.time_remap.is_some() || c.has_speed_ramp() { self.warn(format!("{nm}: time effects (echo, posterize time, time remap, speed ramps) are not exported")); }
+        if c.echo.is_some() || c.posterize_fps > 0.0 || c.time_remap.is_some() || c.has_speed_ramp() { self.warn(format!("{nm}: non-transform time effects (echo, source posterize, time remap, speed ramps) are not exported")); }
         let mut l = json!({"ddd": 0, "ind": ind, "nm": nm, "sr": 1, "ao": 0, "ip": r3(c.start * fps), "op": r3((c.start + c.duration) * fps), "st": r3(c.start * fps), "bm": bm});
         match &c.source {
             Source::Shape { shape, width, height, fill, stroke_width, stroke_color, sides, corner_radius } => {
@@ -260,8 +269,8 @@ impl Ex<'_> {
     }
 }
 fn opacity_fn<'b>(p: &'b Project, c: &'b Clip, fade: Option<crate::model::Transition>) -> impl Fn(f64) -> f64 + 'b {
-    move |t: f64| { let base = if c.parent.is_some() { crate::render::xprop(p, c, "opacity", t) } else { c.props.get("opacity").map_or(1.0, |q| q.at(t)) }.clamp(0.0, 1.0);
-        match &fade { Some(tr) => base * crate::transitions::ease(&tr.ease, (t / tr.duration).clamp(0.0, 1.0)), None => base } }
+    move |t: f64| { let lt=crate::render::clip_local_time(c,c.start+t);let base = crate::render::xprop(p, c, "opacity", lt).clamp(0.0, 1.0);
+        match &fade { Some(tr) => base * crate::transitions::ease(&tr.ease, (lt / tr.duration).clamp(0.0, 1.0)), None => base } }
 }
 fn tr_identity() -> Value { json!({"ty": "tr", "p": st(json!([0, 0])), "a": st(json!([0, 0])), "s": st(json!([100, 100])), "r": st(json!(0)), "o": st(json!(100))}) }
 fn hex(c: &[f64; 3]) -> String { format!("#{:02x}{:02x}{:02x}", (c[0].clamp(0.0, 1.0) * 255.0).round() as u8, (c[1].clamp(0.0, 1.0) * 255.0).round() as u8, (c[2].clamp(0.0, 1.0) * 255.0).round() as u8) }
@@ -516,11 +525,12 @@ impl Emit<'_, '_> {
                 let a0 = [eval1(&x.a, 0.0, 0, 0.0), eval1(&x.a, 0.0, 1, 0.0)]; let k = det(m).abs().sqrt().max(1e-9);
                 let inner = mul(&sc(k, k), &tr(-a0[0], -a0[1]));
                 let kids: Vec<Clip> = children.iter().flat_map(|ch| self.node(ch, &inner, 1.0, 0.0, dur, tmap, nm)).collect(); if kids.is_empty() { return vec![]; }
-                let mut c = if kids.len() == 1 && kids[0].props.get("x").map_or(true, |p| p.keys.is_empty() && p.base == 0.0) && kids[0].props.get("y").map_or(true, |p| p.keys.is_empty() && p.base == 0.0)
-                    && kids[0].props.get("scale").map_or(true, |p| p.keys.is_empty() && p.base == 1.0) && kids[0].props.get("rotation").map_or(true, |p| p.keys.is_empty() && p.base == 0.0) && kids[0].parent.is_none() {
+                // Inspect newly authored child-local curves, not a rendered world transform.
+                /* xform-lint: ok */ let mut c = if kids.len() == 1 && kids[0].props.get("x").map_or(true, |p| p.keys.is_empty() && p.base == 0.0) && kids[0].props.get("y").map_or(true, |p| p.keys.is_empty() && p.base == 0.0)
+                    /* xform-lint: ok */ && kids[0].props.get("scale").map_or(true, |p| p.keys.is_empty() && p.base == 1.0) && kids[0].props.get("rotation").map_or(true, |p| p.keys.is_empty() && p.base == 0.0) && kids[0].parent.is_none() && kids[0].props.get("opacity").map_or(true,|p|p.keys.is_empty()&&p.expr.is_empty()) {
                     let mut c = kids.into_iter().next().unwrap(); c.start = start; c } // one child: carry the transform on it, no extra group
                     else { let tracks: Vec<Track> = kids.into_iter().rev().map(|cl| new_track(self.ss, nm, vec![cl])).collect(); let mut c = new_clip(self.ss, Source::Precomp { tracks, sequence_id: None }, start, dur); c.name = Some(nm.to_string()); c };
-                let base_op = c.props.get("opacity").map_or(1.0, |p| p.base);
+                /* xform-lint: ok */ let base_op = c.props.get("opacity").map_or(1.0, |p| p.base);
                 if direct {
                     let (mk, b) = (m[0], [m[4], m[5]]); let set = |c: &mut Clip, k: &str, p: Prop| { c.props.insert(k.into(), p); };
                     if x.pxy.is_null() { set(&mut c, "x", to_prop(&x.px, 0, 0.0, &|v| mk * v + b[0], tmap)); set(&mut c, "y", to_prop(&x.py, 0, 0.0, &|v| mk * v + b[1], tmap)); }
@@ -642,4 +652,30 @@ mod tests {
         let m = x.mat(0.0); let p = apply(&m, [50.0, 50.0]); assert!((p[0] - 200.0).abs() < 1e-9 && (p[1] - 100.0).abs() < 1e-9, "anchor lands on position");
         let q = apply(&m, [60.0, 50.0]); assert!((q[0] - 200.0).abs() < 1e-9 && (q[1] - 120.0).abs() < 1e-9, "x axis turns to +y under 90 deg, doubled"); assert_eq!(x.op(0.0), 0.5); assert!(x.direct());
     }
+    #[test]
+    fn parented_image_fit_and_opacity_follow_resolved_posterized_pose() {
+        let mut ss=Session::new();
+        let call=|s:&mut Session,n:&str,a:Value|crate::commands::dispatch(s,n,&a).unwrap();
+        call(&mut ss,"project_set",json!({"width":320,"height":180,"fps":25}));
+        let track=call(&mut ss,"add_track",json!({}))["track_id"].clone();
+        let p=call(&mut ss,"add_null",json!({"track_id":track,"start":0,"duration":2}))["clip_id"].clone();
+        call(&mut ss,"set_keyframe",json!({"clip_id":p,"property":"scale","time":0,"value":2.0,"ease":"linear"}));
+        call(&mut ss,"set_keyframe",json!({"clip_id":p,"property":"scale","time":2,"value":4.0}));
+        call(&mut ss,"set_property",json!({"clip_id":p,"property":"opacity","value":0.5}));
+        let track2=call(&mut ss,"add_track",json!({}))["track_id"].clone();
+        let c=call(&mut ss,"add_shape",json!({"track_id":track2,"shape":"rect","width":20,"height":20,"start":0,"duration":2}))["clip_id"].clone();
+        call(&mut ss,"set_parent",json!({"clip_id":c,"parent_id":p,"mode":"keep_local"}));
+        call(&mut ss,"set_property",json!({"clip_id":c,"property":"scale","value":0.5}));
+        call(&mut ss,"set_property",json!({"clip_id":c,"property":"opacity","value":0.8}));
+        call(&mut ss,"set_posterize_time",json!({"clip_id":c,"fps":2.0}));
+        let clip=ss.project.find_clip(c.as_str().unwrap()).unwrap();
+        let mut ex=Ex{p:&ss.project,fps:25.0,warn:vec![],assets:vec![],ind:0,embed:false,comps:0};
+        let ks=ex.transform(clip,320.,180.,[20.,20.],[2.,3.]);
+        // 18/25 sec => child samples at .5, parent scale 2.5;
+        // separate X/Y image-fit factors, inherited opacity 0.5 * 0.8.
+        let x=eval1(&ks["s"],18.,0,0.);let y=eval1(&ks["s"],18.,1,0.);
+        assert!((x-250.).abs()<1e-6&&(y-375.).abs()<1e-6,"{x} {y}");
+        assert!((eval1(&ks["o"],18.,0,0.)-40.).abs()<1e-6);
+    }
+
 }

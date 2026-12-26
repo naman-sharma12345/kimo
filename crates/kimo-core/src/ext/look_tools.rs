@@ -26,6 +26,18 @@ impl Canvas {
     }
     fn fill(&mut self, x0: i64, y0: i64, x1: i64, y1: i64, c: [u8; 4]) { for y in y0.max(0)..y1.min(self.h as i64) { for x in x0.max(0)..x1.min(self.w as i64) { self.put(x, y, c, 1.0); } } }
     fn line(&mut self, x0: f64, y0: f64, x1: f64, y1: f64, c: [u8; 4], th: f64) {
+        // Clip to the visible canvas before choosing a number of steps:
+        // inherited transforms may position a pivot millions of pixels offscreen.
+        if ![x0,y0,x1,y1].iter().all(|v|v.is_finite()){return;}
+        let dx=x1-x0;let dy=y1-y0;
+        if !dx.is_finite()||!dy.is_finite(){return;}
+        let (mut lo,mut hi)=(0f64,1f64);
+        for (q,r) in [(-dx,x0+th),(dx,self.w as f64+th-x0),(-dy,y0+th),(dy,self.h as f64+th-y0)]{
+            if q==0. {if r<0.{return;}}else if q<0.{lo=lo.max(r/q);}else{hi=hi.min(r/q);}
+        }
+        if lo>hi{return;}
+        let clamp_x=|v:f64|v.clamp(-th,self.w as f64+th);let clamp_y=|v:f64|v.clamp(-th,self.h as f64+th);
+        let (x0,y0,x1,y1)=(clamp_x(x0+lo*dx),clamp_y(y0+lo*dy),clamp_x(x0+hi*dx),clamp_y(y0+hi*dy));
         let n = ((x1 - x0).abs().max((y1 - y0).abs()).ceil() as usize).max(1);
         let r = (th / 2.0).max(0.5);
         for i in 0..=n { let t = i as f64 / n as f64; let (x, y) = (x0 + (x1 - x0) * t, y0 + (y1 - y0) * t);
@@ -39,7 +51,7 @@ impl Canvas {
         };
         seg(self, l, t, r, t); seg(self, r, t, r, b); seg(self, r, b, l, b); seg(self, l, b, l, t);
     }
-    fn dot(&mut self, x: f64, y: f64, r: f64, c: [u8; 4]) { for dy in -(r.ceil() as i64)..=r.ceil() as i64 { for dx in -(r.ceil() as i64)..=r.ceil() as i64 { if ((dx * dx + dy * dy) as f64) <= r * r { self.put(x.round() as i64 + dx, y.round() as i64 + dy, c, 1.0); } } } }
+    fn dot(&mut self, x: f64, y: f64, r: f64, c: [u8; 4]) { if !x.is_finite()||!y.is_finite()||x < -r||y < -r||x > self.w as f64+r||y > self.h as f64+r{return;} for dy in -(r.ceil() as i64)..=r.ceil() as i64 { for dx in -(r.ceil() as i64)..=r.ceil() as i64 { if ((dx * dx + dy * dy) as f64) <= r * r { self.put(x.round() as i64 + dx, y.round() as i64 + dy, c, 1.0); } } } }
     /// A label: text on a solid background chip, kept inside the image.
     fn label(&mut self, x: f64, y: f64, text: &str, size: f32, fg: [u8; 4], bg: [u8; 4]) {
         let Some(f) = label_font() else { return };
@@ -120,7 +132,7 @@ fn title(c: &Clip) -> String {
 fn visible(p: &Project, t: f64) -> Vec<(usize, String, std::sync::Arc<Clip>)> {
     let mut v = vec![];
     for (z, tr) in p.tracks.iter().enumerate() { for c in &tr.clips {
-        if t >= c.start && t < c.start + c.duration && crate::render::resolve_xform(p, c, t - c.start).opacity > 0.01 { v.push((z, tr.id.clone(), c.clone())); }
+        if t >= c.start && t < c.start + c.duration && resolved_at(p,c,t).opacity > 0.01 { v.push((z, tr.id.clone(), c.clone())); }
     } }
     v
 }
@@ -129,6 +141,28 @@ fn r1(v: f64) -> f64 { (v * 10.0).round() / 10.0 }
 
 // ------------------------------------------------------------------------------------------------ look
 
+/// Raw key metadata is used only to choose which resolved paths to draw and
+/// where to put key markers. The path coordinates never read raw transforms.
+fn motion_key_times(p:&Project,c:&Clip)->(bool,Vec<f64>){
+    let mut times=Vec::new();let mut animated=false;let mut visited=std::collections::HashSet::new();let mut cur=Some(c);
+    for _ in 0..=64{
+        let Some(node)=cur else{break};if !visited.insert(node.id.as_str()){break;}
+        for name in ["x","y","scale","rotation"]{
+            if let Some(prop)=node.props.get(name){
+                animated|=!prop.keys.is_empty()||!prop.expr.is_empty();
+                for k in &prop.keys{
+                    let t=node.start+k.t;
+                    if t.is_finite()&&t>=c.start&&t<=c.start+c.duration&&times.len()<4096{times.push(t);}
+                }
+            }
+        }
+        cur=node.parent.as_deref().and_then(|id|p.find_clip(id));
+    }
+    times.sort_by(f64::total_cmp);times.dedup();(animated,times)
+}
+fn resolved_at(p:&Project,c:&Clip,t:f64)->crate::render::Xform{
+    crate::render::resolve_xform(p,c,crate::render::clip_local_time(c,t))
+}
 fn look(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let t0 = std::time::Instant::now();
     let p = ss.project.clone();
@@ -162,7 +196,7 @@ fn look(ss: &mut Session, a: &Value) -> Result<Value, String> {
         let iso = super::view::view_of(&p, Some(&[c.id.clone()]), None);
         let (ir, w2, h2) = render_rgba(ss,&iso,t,true,true,None)?;
         let bx = alpha_box(&ir, w2, h2);
-        let xf = crate::render::resolve_xform(&p, c, t - c.start);
+        let xf = resolved_at(&p,c,t);
         let lt = t - c.start;
         let keys: serde_json::Map<String, Value> = c.props.iter().filter(|(_, pr)| !pr.keys.is_empty()).map(|(n, pr)| (n.clone(), json!(pr.keys.iter().map(|k| crate::observe::r3(c.start + k.t)).collect::<Vec<_>>()))).collect();
         let mut e = json!({"id": c.id, "name": c.name, "kind": kind(c), "track": track, "z": z, "opacity": crate::observe::r3(xf.opacity),
@@ -188,16 +222,20 @@ fn look(ss: &mut Session, a: &Value) -> Result<Value, String> {
                 }
             }
         }
-        // motion path of a keyed move: where the clip's box centre travels over the clip
-        if has("motion_paths") && (c.props.get("x").map(|p| !p.keys.is_empty()).unwrap_or(false) || c.props.get("y").map(|p| !p.keys.is_empty()).unwrap_or(false)) {
-            if let Some(b) = e["box"].as_array().map(|v| v.iter().map(|x| x.as_f64().unwrap_or(0.0)).collect::<Vec<_>>()) {
-                let (bcx, bcy) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
-                let n = 80usize; let mut prev: Option<(f64, f64)> = None;
-                for j in 0..=n { let lt2 = c.duration * j as f64 / n as f64; let x2 = crate::render::resolve_xform(&p, c, lt2);
-                    let (x, y) = ((bcx + x2.x - xf.x) * s, (bcy + x2.y - xf.y) * s);
-                    if let Some((px0, py0)) = prev { cv.line(px0, py0, x, y, col, 1.5); } prev = Some((x, y)); }
-                for pr in ["x", "y"] { if let Some(pp) = c.props.get(pr) { for k in &pp.keys { let x2 = crate::render::resolve_xform(&p, c, k.t); cv.dot((bcx + x2.x - xf.x) * s, (bcy + x2.y - xf.y) * s, 3.5, [255, 255, 255, 255]); } } }
-                cv.dot(bcx * s, bcy * s, 5.0, col);
+        // Fixed layer pivot trajectory, not an approximate bounding-box centre
+        // under changing parent rotation/scale. Key markers include ancestors.
+        if has("motion_paths") {
+            let (animated,ticks)=motion_key_times(&p,c);
+            if animated {
+                let pivot=|tt|{let x=resolved_at(&p,c,tt);(cw/2.0+x.x,ch/2.0+x.y)};
+                let points:Vec<_>=(0..=80).map(|j|pivot(c.start+c.duration*j as f64/80.0)).collect();
+                if points.iter().all(|&(x,y)|x.is_finite()&&y.is_finite()){
+                    for pair in points.windows(2) { cv.line(pair[0].0*s,pair[0].1*s,pair[1].0*s,pair[1].1*s,col,1.5); }
+                    for &tt in &ticks{let (x,y)=pivot(tt);cv.dot(x*s,y*s,3.5,[255,255,255,255]);}
+                    let (x,y)=pivot(t);cv.dot(x*s,y*s,5.,col);
+                    e["motion_path"]=json!({"kind":"resolved_layer_pivot","from":[r1(points[0].0),r1(points[0].1)],
+                        "to":[r1(points[80].0),r1(points[80].1)],"key_times":ticks});
+                }
             }
         }
         clips.push(e);
@@ -211,7 +249,7 @@ fn look(ss: &mut Session, a: &Value) -> Result<Value, String> {
         "pixel_domain":if alpha{"transparent_working_alpha_diagnostic"}else{crate::color::display_finish::evidence_domain(&p)},
         "safe": {"title": [r1(cw * 0.05), r1(ch * 0.05), r1(cw * 0.95), r1(ch * 0.95)], "action": [r1(cw * 0.035), r1(ch * 0.035), r1(cw * 0.965), r1(ch * 0.965)]},
         "clips": clips, "warnings": warnings, "overlays": ov, "ms": t0.elapsed().as_millis() as u64,
-        "legend": "each clip outlined in its own colour with id (or @name), kind and z (stack order, 0 = bottom); boxes are exact (each clip rendered alone); dashed white = title safe, dashed grey = action safe; lines = motion paths, white dots = keyframes"}))
+        "legend": "each clip outlined in its own colour with id (or @name), kind and z (stack order, 0 = bottom); boxes are exact (each clip rendered alone); dashed white = title safe, dashed grey = action safe; lines = resolved layer-pivot motion paths, white dots = local or ancestor transform keyframes"}))
 }
 
 /// Waveform (top) and vectorscope (bottom) of the frame, in a panel at x0.
@@ -265,10 +303,10 @@ fn watch(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let fsize = ((h as f32) / 30.0).clamp(11.0, 20.0);
     for (ci, c) in p.tracks.iter().flat_map(|t| t.clips.iter()).enumerate() {
         if c.start >= stop || c.start + c.duration <= start { continue; }
-        if !["x", "y", "scale", "rotation"].iter().any(|k| c.props.get(*k).map(|pr| !pr.keys.is_empty()).unwrap_or(false)) { continue; }
+        if !motion_key_times(&p,c).0 { continue; }
         let (a0, a1) = (start.max(c.start), stop.min(c.start + c.duration));
         let m = (((a1 - a0) / fr).ceil() as usize).clamp(2, 600);
-        let pts: Vec<(f64, f64, f64)> = (0..=m).map(|j| { let tt = a0 + (a1 - a0) * j as f64 / m as f64; let x = crate::render::resolve_xform(&p, c, tt - c.start); (p.width as f64 / 2.0 + x.x, p.height as f64 / 2.0 + x.y, x.scale) }).collect();
+        let pts: Vec<(f64, f64, f64)> = (0..=m).map(|j| { let tt = a0 + (a1 - a0) * j as f64 / m as f64; let x = resolved_at(&p,c,tt); (p.width as f64 / 2.0 + x.x, p.height as f64 / 2.0 + x.y, x.scale) }).collect();
         let dt = (a1 - a0) / m as f64;
         let sp: Vec<f64> = pts.windows(2).map(|w2| ((w2[1].0 - w2[0].0).powi(2) + (w2[1].1 - w2[0].1).powi(2)).sqrt() / dt).collect();
         let acc: Vec<f64> = sp.windows(2).map(|w2| (w2[1] - w2[0]).abs() / dt).collect();
@@ -428,6 +466,28 @@ mod tests {
         assert!((e["path_px"].as_f64().unwrap() - 1200.0).abs() < 30.0, "{e}");
         assert_eq!(e["eased_in"], true); assert_eq!(e["eased_out"], true);
         assert!(e.get("verdict").is_none());
+    }
+    #[test]
+    fn inherited_motion_is_visible_in_watch_and_look_uses_posterized_pose() {
+        let mut ss=session();let t=track(&mut ss);
+        let p=call(&mut ss,"add_null",json!({"track_id":t,"start":0,"duration":2}))["clip_id"].as_str().unwrap().to_owned();
+        call(&mut ss,"set_keyframe",json!({"clip_id":p,"property":"x","time":0,"value":0,"ease":"linear"}));
+        call(&mut ss,"set_keyframe",json!({"clip_id":p,"property":"x","time":2,"value":200}));
+        let t2=track(&mut ss);let c=solid(&mut ss,&t2,0.,2.);
+        call(&mut ss,"set_property",json!({"clip_id":c,"property":"scale","value":0.2}));
+        call(&mut ss,"set_parent",json!({"clip_id":c,"parent_id":p,"mode":"keep_local"}));
+        call(&mut ss,"set_posterize_time",json!({"clip_id":c,"fps":2}));
+        let clip=ss.project.find_clip(&c).unwrap();assert_eq!(motion_key_times(&ss.project,clip),(true,vec![0.,2.]));
+        assert!((resolved_at(&ss.project,clip,0.75).x-50.).abs()<1e-6);
+        let dir=std::env::temp_dir().join(format!("kimo-inherited-motion-{}",std::process::id()));std::fs::create_dir_all(&dir).unwrap();
+        let out=look(&mut ss,&json!({"time":0.75,"overlays":["motion_paths"],"path":dir.join("look.png"),"px":320})).unwrap();
+        let layer=out["clips"].as_array().unwrap().iter().find(|x|x["id"]==c).unwrap();
+        assert_eq!(layer["transform"]["x"],50.);
+        assert_eq!(layer["motion_path"]["kind"],"resolved_layer_pivot");
+        let report=watch(&mut ss,&json!({"start":0,"end":2,"frames":3,"px":320,"path":dir.join("watch.png")})).unwrap();
+        let layer=report["elements"].as_array().unwrap().iter().find(|x|x["id"]==c).unwrap();
+        assert_eq!(layer["path_px"],200.);
+        std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn compare_two_stretches_of_the_timeline() {

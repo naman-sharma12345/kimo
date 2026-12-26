@@ -93,8 +93,8 @@ fn text_dissolve(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let at = opt_num(a, "at", (dur - 1.2).max(0.0)).clamp(0.0, dur); let len = opt_num(a, "duration", 1.0).clamp(0.2, 6.0);
     let dir = a.get("direction").and_then(|v| v.as_str()).unwrap_or("up");
     let angle = match dir { "up" => 270.0, "down" => 90.0, "left" => 180.0, "right" => 0.0, "out" => 270.0, _ => return Err("direction: up|down|left|right|out".into()) };
-    // fade the text out over the dissolve
-    { let c = ss.project.find_clip_mut(&cid).unwrap(); let mut o = c.props.get("opacity").cloned().unwrap_or_else(|| Prop::new(1.0)); o.set_key(at, 1.0, crate::keyframe::Ease::InOut); o.set_key((at + len * 0.8).min(dur), 0.0, crate::keyframe::Ease::Hold); c.props.insert("opacity".into(), o); }
+    // Author opacity keys on the existing local curve, preserving its other keys.
+    /* xform-lint: ok */ { let c = ss.project.find_clip_mut(&cid).unwrap(); let mut o = c.props.get("opacity").cloned().unwrap_or_else(|| Prop::new(1.0)); o.set_key(at, 1.0, crate::keyframe::Ease::InOut); o.set_key((at + len * 0.8).min(dur), 0.0, crate::keyframe::Ease::Hold); c.props.insert("opacity".into(), o); }
     let tid = ss.project.gen_id("track"); ss.project.tracks.insert(ti + 1, crate::model::Track { id: tid.clone(), clips: vec![], locked: false, muted: false, solo: false, name: "Text particles".into() });
     let pc = rgb(a.get("color")).unwrap_or(color);
     let cfg = json!({"shape": "layer", "emit_clip": cid, "emit_follow": true, "rate": opt_num(a, "amount", 2500.0), "life": 1.1, "life_var": 0.5, "speed": 140, "speed_var": 90, "angle": angle, "spread": if dir == "out" { 180 } else { 40 },
