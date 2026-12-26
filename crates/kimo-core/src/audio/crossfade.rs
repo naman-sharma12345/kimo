@@ -109,7 +109,13 @@ pub(crate) fn validate_project(p: &Project) -> Result<(), String> {
     for s in p.editorial.sequences.values() {
         validate_tracks(&s.tracks)?;
     }
-    for s in p.editorial.sequence_versions.values().flat_map(|v| v.values()).flat_map(|v| v.sources.values()) {
+    for s in p
+        .editorial
+        .sequence_versions
+        .values()
+        .flat_map(|v| v.values())
+        .flat_map(|v| v.sources.values())
+    {
         validate_tracks(&s.tracks)?;
     }
     for m in p.editorial.multicams.values() {
@@ -118,6 +124,41 @@ pub(crate) fn validate_project(p: &Project) -> Result<(), String> {
         }
     }
     Ok(())
+}
+/// Legacy editorial interchange models carry simple gain and cuts, not
+/// this native paired waveform overlap/law or authored surround routing.
+/// Refuse active typed transitions before writing any destination bytes;
+/// for a plain cut interchange, make the separate mix loss machine-readable.
+pub(crate) fn legacy_interchange_audio_losses(
+    p: &Project,
+    notes: &mut Vec<String>,
+) -> Result<serde_json::Value, String> {
+    fn active(ts: &[Track]) -> Option<&str> {
+        for c in ts.iter().flat_map(|t| &t.clips) {
+            let a = &c.audio;
+            if (a.fade_in_law.is_some() && (a.fade_in > 0. || a.lead != 0.))
+                || (a.fade_out_law.is_some() && (a.fade_out > 0. || a.tail != 0.))
+            {
+                return Some(&c.id);
+            }
+            if let Source::Precomp { tracks, .. } = &c.source {
+                if let Some(id) = active(tracks) {
+                    return Some(id);
+                }
+            }
+        }
+        None
+    }
+    if let Some(id) = active(&p.tracks) {
+        return Err(format!("legacy timeline interchange cannot carry active typed audio crossfade on clip '{id}'; print/bake the audio or clear the transition before interchange"));
+    }
+    if p.surround_mix.is_some() {
+        let note = "Authored discrete surround routing and processing are omitted from this edit interchange; export the native master or stems separately.";
+        notes.push(note.into());
+        Ok(serde_json::json!([{"kind":"authored_surround_mix","omitted":true,"reason":note}]))
+    } else {
+        Ok(serde_json::json!([]))
+    }
 }
 fn corr(x: f64, y: f64, dot: f64) -> Option<f64> {
     (x > 0. && y > 0.).then(|| (dot / (x.sqrt() * y.sqrt())).clamp(-1., 1.))

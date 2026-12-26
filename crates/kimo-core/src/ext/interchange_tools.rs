@@ -95,14 +95,16 @@ fn export_timeline(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let fmt = a.get("format").and_then(|v| v.as_str()).map(String::from).unwrap_or_else(|| { let l = path.to_lowercase(); if l.ends_with(".fcpxml") { "fcpxml".into() } else if l.ends_with(".otio") { "otio".into() } else { "fcp7".into() } });
     if std::path::Path::new(&path).exists() && !a.get("overwrite").and_then(|v| v.as_bool()).unwrap_or(false) { return Err(format!("{path} exists; pass overwrite: true to replace it")); }
     if ss.project.tracks.iter().all(|t| t.clips.is_empty()) { return Err("the timeline is empty".into()); }
-    let mut out = vec![]; let (m, sid) = to_model(&ss.project, &mut out); let mut rep = Report::default();
+    let mut out = vec![];
+    let audio_losses = crate::audio::crossfade::legacy_interchange_audio_losses(&ss.project, &mut out)?;
+    let (m, sid) = to_model(&ss.project, &mut out); let mut rep = Report::default();
     let rel = std::path::Path::new(&path).parent().map(|d| d.to_string_lossy().to_string()); let relative = a.get("relative_paths").and_then(|v| v.as_bool()).unwrap_or(false);
     let opts = ExportOptions { relative_to: if relative { rel.as_deref() } else { None }, name: None, catalog: &Standard, namespace: NS, xmeml_version: 4, fcpxml_version: Default::default() };
     let text = match fmt.as_str() { "fcp7" | "xml" | "premiere" => fcp7::export(&m, sid, &opts, &mut rep), "fcpxml" => fcpxml::export(&m, sid, &opts, &mut rep), "otio" => otio::export(&m, sid, &opts, &mut rep),
         o => return Err(format!("format must be fcp7 (Premiere Pro XML), fcpxml or otio, got '{o}' (CMX 3600 EDL: export_edl)")) }.map_err(|e| format!("export failed: {e}"))?;
     notes(&rep, &mut out);
     std::fs::write(&path, &text).map_err(|e| format!("could not write {path}: {e}"))?;
-    Ok(json!({"path": path, "format": fmt, "bytes": text.len(), "notes": out}))
+    Ok(json!({"path": path, "format": fmt, "bytes": text.len(), "notes": out, "audio_losses": audio_losses}))
 }
 
 fn import_timeline(ss: &mut Session, a: &Value) -> Result<Value, String> {

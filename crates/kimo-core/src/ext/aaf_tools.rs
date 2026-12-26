@@ -73,7 +73,9 @@ fn export_aaf(ss: &mut Session, a: &Value) -> Result<Value, String> {
         return audio_post::export(ss,&path,a.get("overwrite").and_then(|v|v.as_bool()).unwrap_or(false));
     }}
     if std::path::Path::new(&path).exists() && !a.get("overwrite").and_then(|v| v.as_bool()).unwrap_or(false) { return Err(format!("{path} exists; pass overwrite: true to replace it")); }
-    let mut out = vec![]; let mut doc = to_doc(&ss.project, &mut out);
+    let mut out = vec![];
+    let audio_losses = crate::audio::crossfade::legacy_interchange_audio_losses(&ss.project, &mut out)?;
+    let mut doc = to_doc(&ss.project, &mut out);
     if fmt == "omf" { let n = doc.compositions[0].tracks.len(); doc.compositions[0].tracks.retain(|t| t.kind == CKind::Sound); if doc.compositions[0].tracks.len() < n { out.push("OMF carries sound only: the picture tracks are not written".into()); } }
     if doc.compositions[0].tracks.is_empty() { return Err("no media clips to export".into()); }
     let mut rep = Report::default();
@@ -81,7 +83,7 @@ fn export_aaf(ss: &mut Session, a: &Value) -> Result<Value, String> {
     notes(&rep, &mut out);
     std::fs::write(&path, &bytes).map_err(|e| format!("could not write {path}: {e}"))?;
     let c = &doc.compositions[0];
-    Ok(json!({"path": path, "format": fmt, "bytes": bytes.len(), "picture_tracks": c.tracks.iter().filter(|t| t.kind == CKind::Picture).count(), "sound_tracks": c.tracks.iter().filter(|t| t.kind == CKind::Sound).count(), "sources": doc.sources.len(), "notes": out}))
+    Ok(json!({"path": path, "format": fmt, "bytes": bytes.len(), "picture_tracks": c.tracks.iter().filter(|t| t.kind == CKind::Picture).count(), "sound_tracks": c.tracks.iter().filter(|t| t.kind == CKind::Sound).count(), "sources": doc.sources.len(), "notes": out, "audio_losses": audio_losses}))
 }
 
 fn import_aaf(ss: &mut Session, a: &Value) -> Result<Value, String> {

@@ -58,6 +58,14 @@ def proof(k,d):
     la=authored[l["clip_id"]]["audio"];ra=authored[r["clip_id"]]["audio"]
     assert round(la["tail"]*RATE)==AFTER and round(ra["lead"]*RATE)==BEFORE
     assert round(la["fade_out"]*RATE)==BEFORE+AFTER and la["fade_out_law"]==ra["fade_in_law"]
+    # Legacy interchange cannot silently flatten typed overlap/law into
+    # raw cuts. Refuse before overwriting any prior document.
+    for tool,ext in [("export_timeline",".otio"),("export_timeline",".fcpxml"),
+                     ("export_timeline",".xml"),("export_aaf",".aaf"),("export_aaf",".omf")]:
+        existing=d/("prior-interchange"+ext)
+        before=b"previous authored interchange";existing.write_bytes(before)
+        refused(lambda:c(tool,path=str(existing),overwrite=True),"active typed audio crossfade")
+        assert existing.read_bytes()==before
     full=tap("crossfade")
     error=max(abs(a-b) for a,b in zip(floats(base),floats(full)))
     assert error<1.2e-7,error
@@ -84,6 +92,13 @@ def proof(k,d):
     assert tap("reload")==full
     c("clear_audio_crossfade",left_clip_id=l["clip_id"],right_clip_id=r["clip_id"])
     assert clips()==original and tap("cleared")==base
+    # Plain cut documents can be exported after clearing the transition,
+    # but the native mix has no interchange representation. Report it
+    # explicitly in both human notes and machine-readable losses.
+    for tool,ext in [("export_timeline",".otio"),("export_aaf",".aaf")]:
+        res=c(tool,path=str(d/("plain-cut"+ext)))
+        assert any(x["kind"]=="authored_surround_mix" and x["omitted"] for x in res["audio_losses"])
+        assert any("surround routing" in note for note in res["notes"])
 
     # Strong negative correlation is inspectable, but automatic authoring
     # refuses it. Explicit gain-law choice is possible, never silent boost.

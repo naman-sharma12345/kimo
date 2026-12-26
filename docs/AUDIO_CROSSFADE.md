@@ -108,6 +108,14 @@ refused.
   evaluate the same absolute clip-local curve. A requested range
   does not restart the envelope. Stream-copy/fast paths refuse
   nonneutral authored audio settings rather than omit the law.
+- Legacy FCP7/FCPXML/OTIO and default AAF/OMF edit interchange
+  cannot represent the typed overlap and refuses an active
+  transition before writing. Explicitly print/bake the audio or
+  clear the transition before interchange. An authored surround
+  graph is outside those plain cut document models; successful
+  exports explicitly report its omission in notes and
+  `audio_losses`. Strict sound-post AAF retains its existing
+  validation, and picture-only CMX EDL explicitly carries no audio.
 - Saved projects using the new typed edge law require reader
   schema 14 or later. Undo/redo, nested snapshots, template and
   hook references retain this compatibility boundary.
