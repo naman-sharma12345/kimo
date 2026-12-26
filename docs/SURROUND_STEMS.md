@@ -85,3 +85,6 @@ unclipped float, detector-only key, linked compression, compensated FIR,
 sends and master PCM equality and exact cropped bytes. A late failed
 master delivery and clipping do not replace a previous package.
 The RF64 header/size path also has fixed-size independent unit tests.
+
+To bring a package back into a Kimo timeline with actual sample-reference
+alignment, see [strict stem package reimport](SURROUND_STEM_IMPORT.md).

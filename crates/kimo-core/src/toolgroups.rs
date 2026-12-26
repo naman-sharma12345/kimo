@@ -51,7 +51,7 @@ pub fn group_of(n: &str) -> &'static str {
         "publish_sequence_source" | "place_sequence_instance" | "edit_sequence_source" |
         "inspect_sequence_sources" | "detach_sequence_instance" | "create_sequence_source" | "clone_sequence_source" |
         "import_sequence_source" | "delete_sequence_source" | "replace_sequence_instance" => return "timeline",
-        "set_surround_mix" | "inspect_surround_mix" => return "audio",
+        "set_surround_mix" | "inspect_surround_mix" | "inspect_surround_stems" | "import_surround_stems" => return "audio",
         "extract_exr_channels" | "extract_deep_channels" | "join_deep_channels" | "convert_deep_color" => return "color_science",
         "merge_deep_exr" | "flatten_deep_exr" | "holdout_deep_exr" | "merge_deep_stack" | "flatten_deep_stack" | "subset_deep_exr" => return "effects",
         "set_track_mix" | "remix_music" | "loudness_report" | "export_audio_as" | "export_surround_master" | "export_surround_stems" | "music_structure" | "separate_stems" | "add_sfx" | "add_sfx_on" => return "audio",

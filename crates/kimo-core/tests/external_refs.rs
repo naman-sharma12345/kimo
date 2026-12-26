@@ -260,6 +260,7 @@ fn open_sites_are_classified() {
         ("editorial/dailies.rs", 1, "project-derived original media input already resolved by editorial_tools::source_path / Project::resolve"),
         ("ext/surround_master/bus.rs", 6, "two private engine-generated PCM spool reads (bus processing and exact float tap) plus four test-only emitted WAVE inspections"),
         ("ext/surround_master/stems.rs", 4, "private staged PCM24 master read before packaging; three test-only reads/stats of generated TAR/WAV fixtures"),
+        ("ext/surround_master/stem_import.rs", 2, "explicit caller Kimo stem TAR regular-file stat before bounded open; one test-only inspection of the private extracted WAV fixture"),
         ("editorial.rs", 1, "caller path (tool argument / output / temp file / test), not stored in the project"),
         ("ext/auto_captions.rs", 3, "2 PROJECT-DERIVED: a clip's media for its audio and sample frames, resolved through deps (Project::resolve); 1 temp: the recognizer's JSON output"),
         ("ext/add_keyword_pops.rs", 1, "no project path: synth_pop_sfx's own fixed temp WAV path for the synthesized pop sound (same bytes every call, reused, never stored in the project -- media is never committed, and this is not read from a file that was)"),

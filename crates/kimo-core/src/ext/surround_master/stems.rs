@@ -129,7 +129,7 @@ fn tar_member_size(bytes: u64) -> Result<u64, String> {
 /// Current free bytes available to this caller, not total volume capacity.
 /// A failure to query is not a false "disk full"; writes still fail closed.
 #[cfg(unix)]
-fn available_bytes(dir: &Path) -> Option<u64> {
+pub(super) fn available_bytes(dir: &Path) -> Option<u64> {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
     let path = CString::new(dir.as_os_str().as_bytes()).ok()?;
     let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
@@ -146,7 +146,7 @@ fn available_bytes(dir: &Path) -> Option<u64> {
     Some((stat.f_bavail as u64).saturating_mul(unit as u64))
 }
 #[cfg(windows)]
-fn available_bytes(dir: &Path) -> Option<u64> {
+pub(super) fn available_bytes(dir: &Path) -> Option<u64> {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -178,7 +178,7 @@ fn available_bytes(dir: &Path) -> Option<u64> {
     (ok != 0).then_some(available)
 }
 #[cfg(not(any(unix, windows)))]
-fn available_bytes(_: &Path) -> Option<u64> {
+pub(super) fn available_bytes(_: &Path) -> Option<u64> {
     None
 }
 

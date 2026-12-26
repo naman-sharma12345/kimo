@@ -17,6 +17,7 @@ mod bus;
 mod dynamics;
 mod native_src;
 mod noise_restore;
+mod stem_import;
 mod stems;
 const NAMES: [&str; 6] = ["FL", "FR", "FC", "LFE", "SL", "SR"];
 type Matrix = [[f32; 6]; 6];
@@ -710,6 +711,26 @@ pub fn commands() -> Vec<Command> {
             ("overwrite",json!({"type":"boolean"})),
         ],&["path"]),
         run:run_stems
+    },
+    Command{
+        name:"inspect_surround_stems",
+        description:"Inspect an authored Kimo surround stem TAR and validate its actual WAVE/BWF headers. Reports sample-reference alignment and every named tap; no files imported, and PCM payloads are checked only upon selected import.",
+        mutates:false,
+        schema:obj(vec![("path",s("existing Kimo stem .tar file"))],&["path"]),
+        run:stem_import::inspect
+    },
+    Command{
+        name:"import_surround_stems",
+        description:"Import selected Kimo stem files with exact BWF time-reference alignment. Safely stream native float32 or PCM24 into durable assets; by default place sample-aligned audio clips on separate muted tracks, never automatically summing taps or changing the surround graph. Select explicit filenames from inspect_surround_stems. Undo is one project edit; asset files remain for redo.",
+        mutates:true,
+        schema:obj(vec![
+            ("path",s("existing Kimo stem .tar file")),
+            ("members",json!({"type":"array","items":{"type":"string"},"minItems":1,"maxItems":18,"uniqueItems":true})),
+            ("place_tracks",json!({"type":"boolean","default":true,"description":"false imports assets only; true creates exact sample-aligned muted tracks"})),
+            ("project_origin_samples",json!({"oneOf":[{"type":"integer","minimum":0,"maximum":4147199999u64},{"type":"string","pattern":"^[0-9]{1,10}$"}],"description":"destination programme time-reference origin; default original package origin, decimal string for larger samples"})),
+            ("max_import_bytes",json!({"oneOf":[{"type":"integer","minimum":1},{"type":"string","pattern":"^[0-9]{1,20}$"}],"description":"optional selected extracted WAV byte limit"})),
+        ],&["path","members"]),
+        run:stem_import::import
     },
     Command{
         name:"set_surround_mix",description:"Atomically author or clear a persisted discrete 5.1 print graph. Typed stereo/native ingress, named submixes, post-fader sends, absolute-sample dB gain keys, per-speaker trims, compensated FIR, linked compressor/sidechain and learned noise-print restoration inserts, one optional linked limiter. Reject feedback and invalid track/bus references. Omit routes at export_surround_master to print it. Legacy stereo routes are independent.",
