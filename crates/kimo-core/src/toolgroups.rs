@@ -97,7 +97,7 @@ pub const COMMON: &[(&str, &[&str])] = &[
     ("vfx3d", &["add_particles", "add_scene3d", "add_code_clip", "light_rig"]),
     ("tracking", &["stabilize", "track_point", "track_planar", "auto_reframe"]),
     ("color_grade", &["auto_grade", "match_shots", "set_color_wheels", "pick_white_balance"]),
-    ("color_science", &["set_color_pipeline", "inspect_color_pipeline", "set_hdr_mastering", "set_display_finish", "inspect_display_finish"]),
+    ("color_science", &["extract_exr_channels", "inspect_float_media", "set_color_pipeline", "inspect_color_pipeline", "set_hdr_mastering", "set_display_finish", "inspect_display_finish"]),
     ("scopes", &["get_scopes", "render_scope", "measure_loudness", "analyze_exposure"]),
     ("audio", &["set_audio", "finish_audio", "auto_duck", "normalize_loudness"]),
     ("output", &["export", "render_frame", "validate_timeline", "look", "export_preset"]),

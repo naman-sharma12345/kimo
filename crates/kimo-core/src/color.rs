@@ -29,6 +29,7 @@ pub mod delivery;
 pub(crate) mod process;
 pub(crate) mod mux;
 pub mod interchange;
+pub(crate) mod exr_channels;
 pub mod exposure;
 pub mod output_audit;
 pub mod shoulder;
