@@ -239,7 +239,7 @@ fn frame(n: f64) -> Result<usize> {
 }
 // Remove only floating roundoff introduced by converting seconds to samples,
 // not a genuine sub-sample edit (e.g. at 30000/1001 fps).
-fn snap(x: f64) -> f64 {
+pub(crate) fn snap(x: f64) -> f64 {
     if (x - x.round()).abs() <= 4. * f64::EPSILON * x.abs().max(1.) {
         x.round()
     } else {
@@ -394,12 +394,11 @@ pub(super) fn tracks(
             }
             let (v, ko) = audio_view(original);
             let c = &*v;
-            let exact = is_group || depth > 0;
-            let start = if exact {
-                snap(c.start * SR as f64)
-            } else {
-                c.start * SR as f64
-            };
+            let linked_sound = depth == 0 && crate::av_link::sound_member(p,&c.id);
+            let exact = is_group || depth > 0 || linked_sound;
+            // Preserve the legacy floor for genuinely fractional times, but
+            // not an erroneous sample-1 at an exactly authored sample edge.
+            let start = snap(c.start * SR as f64);
             let off = frame(start)?;
             let phase = if exact { start - off as f64 } else { 0. };
             let (first, last) = if exact {
@@ -408,7 +407,7 @@ pub(super) fn tracks(
                     frame(snap(start + c.duration * SR as f64).ceil())?,
                 )
             } else {
-                (off, off + frame(c.duration * SR as f64)?)
+                (off, off + frame(snap(c.duration * SR as f64))?)
             };
             let begin = whole.start.max(first);
             let end = whole.end.min(last);
@@ -459,7 +458,7 @@ pub(super) fn tracks(
                                 ))
                             })?;
                         decode_child(&path, c, timebase)
-                    } else if strict {
+                    } else if strict || linked_sound {
                         super::strict_decode(&path, c)
                     } else {
                         super::decode_clip_checked(&path, c)

@@ -13,7 +13,7 @@ fn bytes(frames: usize) -> Result<usize, String> {
         .ok_or_else(|| "audio range size overflow".into())
 }
 fn clock(seconds: f64, ceil: bool) -> Result<usize, String> {
-    let n = seconds * SR as f64;
+    let n = super::snap_sample(seconds * SR as f64);
     if !n.is_finite() || n < 0.0 || n >= usize::MAX as f64 / 8.0 {
         return Err("audio time outside addressable range".into());
     }
@@ -157,6 +157,7 @@ fn reference(
                 _ => {}
             }
         }
+        if crate::av_link::sound_member(p,&clip.id) { span += v.in_point+2.; }
         let mut source_need = bytes(clock(span, true)?)?.saturating_mul(4);
         if conform::picture_conform(&v) {
             if let Ok(plan) = conform::ReversePlan::new(&v) {
@@ -232,6 +233,10 @@ fn mix_range_validated(p: &Project, wanted: Range<usize>,plan:&super::nested::Pl
                     Ok(plan) => plan.decode_bytes().map_err(|e|e.to_string())?,
                     Err(_) => bytes(count.saturating_add(SR))?,
                 }
+            } else if crate::av_link::sound_member(p,&c.id) {
+                // Exact linked audio decodes from source origin to retain
+                // sample phase even in the sparse range mixer.
+                bytes(clock(v.in_point+v.duration+2.,true)?)?.saturating_mul(4)
             } else { bytes(count.saturating_add(SR))? };
             max_decode = max_decode.max(need);
         }
@@ -293,6 +298,17 @@ fn mix_range_validated(p: &Project, wanted: Range<usize>,plan:&super::nested::Pl
                 if i % 32768 == 0 { crate::guard::check(); }
                 let at = (off + i - origin) * 2;
                 super::add_stereo(&v,ko,i,reversed.sample(i),&mut out[at..at+2]);
+            }
+            continue;
+        }
+        if crate::av_link::sound_member(p,&clip.id) {
+            let decoded=match super::strict_decode(&p.resolve(path),&v){
+                Ok(pcm)=>pcm, Err(AudioError::NoAudioTrack)=>continue, Err(e)=>return Err(e.to_string())
+            };
+            for i in origin.saturating_sub(off)..count.min(decoded.len()/2).min(end-off){
+                if i%32768==0 {crate::guard::check();}
+                let at=(off+i-origin)*2;
+                super::add_stereo(&v,ko,i,[decoded[2*i],decoded[2*i+1]],&mut out[at..at+2]);
             }
             continue;
         }

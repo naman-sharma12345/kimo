@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Editorial {
+    #[serde(default, skip_serializing_if="BTreeMap::is_empty")]
+    pub av_links:BTreeMap<String,crate::av_link::Group>,
     #[serde(default,skip_serializing_if="BTreeMap::is_empty")]
     pub sequences:BTreeMap<String,std::sync::Arc<crate::sequence::Sequence>>,
     #[serde(skip)] pub(crate) sequence_proof: std::sync::OnceLock<std::sync::Arc<std::sync::RwLock<crate::sequence::Proof>>>,

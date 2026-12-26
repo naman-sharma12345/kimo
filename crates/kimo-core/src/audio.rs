@@ -260,6 +260,7 @@ mod limiter;
 mod conform;
 pub mod surround_graph;
 pub(crate) mod nested;
+pub(crate) use nested::snap as snap_sample;
 mod range_mix;
 pub(crate) use range_mix::{mix_for_mux, mix_for_studio};
 pub use limiter::limit;
