@@ -3510,3 +3510,62 @@ fn id_mask_protects_ambiguous_rgb_utility_and_separate_alpha_native_words() {
     let a = after.0.iter().position(|c| c.name == "aux.A").unwrap();
     assert_eq!(after.1[0][0][a], 0.25f32.to_bits());
 }
+
+#[test]
+fn id_mask_sibling_alpha_cannot_infer_independence_if_repurposed_as_identity_or_radiance() {
+    let d = Dir::new();
+    let src = fixture("id_mask_independent.exr");
+    let original = d.path("original.exr");
+    let output = d.path("output.exr");
+    call(
+        "extract_deep_channels",
+        json!({"source_path":src,"path":original}),
+    )
+    .unwrap();
+    let before = native_scan(&original, 4, 2);
+    let mut q = id_mask_args(
+        &src,
+        &output,
+        "remove",
+        "float32_bits",
+        json!(["0x3e800000"]),
+    );
+    q["id_channel"] = json!("aux.A");
+    q["independent_color_channels"] = json!(["normal.R", "normal.G", "normal.B"]);
+    fs::write(&output, b"previous master").unwrap();
+    // SDK source aux.A is precisely FLOAT 0x3e800000 on every original
+    // sample. Explicitly declaring those bits a categorical ID means it can
+    // no longer infer independent opacity for the RGB-looking aux channels.
+    let error = call("mask_deep_ids", q.clone()).unwrap_err();
+    assert!(error.contains("undeclared RGB pass"), "{error}");
+    assert_eq!(fs::read(&output).unwrap(), b"previous master");
+    // Explicit acknowledgement of the unrelated RGB-looking utility words
+    // makes the same exact bit-domain selection unambiguous; each original
+    // sample is muted but all aux and normal words remain untouched.
+    q["independent_color_channels"] =
+        json!(["normal.R", "normal.G", "normal.B", "aux.R", "aux.G", "aux.B"]);
+    let r = call("mask_deep_ids", q).unwrap();
+    assert_eq!(r["matched_ID_samples"], 17);
+    let after = native_scan(&output, 4, 2);
+    assert_eq!(
+        assert_exact_id_mask(
+            &before,
+            &after,
+            "aux.A",
+            &[0x3e800000],
+            "remove",
+            &["A", "R", "G", "B", "lighting.R", "lighting.G", "lighting.B"]
+        ),
+        (17, 17)
+    );
+    // Repurposing aux.A as a selected associated RGB component likewise
+    // means it is no longer distinct unedited opacity. One of its original
+    // RGB-looking siblings is still unedited and ambiguous, so fail closed.
+    let mut q = id_mask_args(&src, &output, "remove", "uint32", json!(["0xffffffff"]));
+    q["independent_color_channels"] = json!(["normal.R", "normal.G", "normal.B"]);
+    q["color_passes"] = json!([{"r":"R","g":"G","b":"B"},{"r":"lighting.R","g":"lighting.G","b":"lighting.B"},{"r":"aux.R","g":"aux.G","b":"aux.A"}]);
+    let good = fs::read(&output).unwrap();
+    let e = call("mask_deep_ids", q).unwrap_err();
+    assert!(e.contains("undeclared RGB pass"), "{e}");
+    assert_eq!(fs::read(&output).unwrap(), good);
+}

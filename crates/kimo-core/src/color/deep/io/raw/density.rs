@@ -171,9 +171,19 @@ impl MaskSpec {
             if alpha == opacity.as_bytes() {
                 return err("existing corresponding associated RGB cannot be left unmuted");
             }
-            let own_alpha = ch
-                .iter()
-                .any(|c| c.name == alpha && matches!(c.kind, 1 | 2));
+            // A conventional sibling name is not enough if the caller has
+            // explicitly declared that very channel to contain opaque ID bits
+            // or designated it an edited associated RGB component. It cannot
+            // simultaneously prove that the remaining RGB is an independent
+            // optical pass with its own unaffected alpha.
+            let own_alpha = ch.iter().enumerate().any(|(j, c)| {
+                c.name == alpha
+                    && matches!(c.kind, 1 | 2)
+                    && j != slot
+                    && j != edit.z
+                    && edit.back != Some(j)
+                    && !edit.indices.contains(&j)
+            });
             if !own_alpha && !independent_slots.contains(&i) {
                 return err("undeclared RGB pass may share selected opacity; declare the complete associated triple or explicit independent_color_channels");
             }
