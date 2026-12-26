@@ -272,11 +272,35 @@ fn prior(pcm:&[f32])->Vec<u8>{let data=(pcm.len()*2) as u32;let mut b=Vec::new()
 /// Strict audio errors preserve track absence separately from failed decode.
 #[derive(Debug,PartialEq)]pub enum AudioError{NoAudioTrack,DecodeFailed(String),InvalidInput(String),ResourceLimit(String)}
 impl std::fmt::Display for AudioError{fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{match self{Self::NoAudioTrack=>write!(f,"no audio track"),Self::DecodeFailed(e)=>write!(f,"audio decode failed: {e}"),Self::InvalidInput(e)=>write!(f,"invalid audio input: {e}"),Self::ResourceLimit(e)=>write!(f,"audio resource limit: {e}")}}}
-/// Whole-timeline float PCM may use up to a quarter of the engine's memory budget (KIMO_MEM_MB, default 55% of RAM):
-/// on a 16 GB machine that is about 5.5 hours of 48 kHz stereo. It used to be a fixed 64 MB (about 3 minutes), which
-/// stopped ducking, loudness and lint on any real-length edit. Allocations still go through guard::reserve.
-fn strict_audio_cap()->usize{(crate::guard::limits().mem_bytes/4).max(64*1024*1024)}
-fn strict_samples(seconds:f64)->Result<usize,AudioError>{if !seconds.is_finite()||seconds<0.{return Err(AudioError::InvalidInput("finite nonnegative duration required".into()))}let samples=(seconds*SR as f64).ceil()*2.;if !samples.is_finite()||samples>usize::MAX as f64{return Err(AudioError::ResourceLimit("sample count overflow".into()))}Ok(samples as usize)}
+/// One continuous PCM buffer may use up to a quarter of the active memory
+/// ceiling. A legacy fixed 64 MiB maximum prevented normal long-form editing;
+/// a fixed MINIMUM would conversely defeat small per-session budgets. Respect
+/// all three ceilings: the configured fallback (including cgroup detection),
+/// the process budget, and any lower session limit.
+fn strict_audio_cap()->usize{
+    let active=crate::guard::effective_limits().memory_bytes;
+    let ceiling=usize::try_from(active).unwrap_or(usize::MAX)
+        .min(crate::guard::limits().mem_bytes);
+    ceiling/4
+}
+/// The individual PCM cap leaves headroom, but multiple concurrent buffers
+/// (source bytes + decoded samples, parent and child submix) must also fit
+/// the actual remaining memory. Return a typed error before allocating.
+fn reserve_audio(bytes:usize)->Result<(),AudioError>{
+    let available=range_mix::budget();
+    if bytes>available{
+        return Err(AudioError::ResourceLimit(format!("audio requires {bytes} bytes, only {available} bytes currently available")));
+    }
+    crate::guard::reserve(bytes);
+    Ok(())
+}
+fn strict_samples(seconds:f64)->Result<usize,AudioError>{
+    if !seconds.is_finite()||seconds<0.{return Err(AudioError::InvalidInput("finite nonnegative duration required".into()))}
+    let frames=(seconds*SR as f64).ceil();
+    // Reject before a saturating float cast, and guarantee stereo alignment.
+    if !frames.is_finite()||frames>=usize::MAX as f64/2.{return Err(AudioError::ResourceLimit("sample count overflow".into()))}
+    (frames as usize).checked_mul(2).ok_or_else(||AudioError::ResourceLimit("sample count overflow".into()))
+}
 pub(crate) fn source_info(path:&str)->Result<serde_json::Value,AudioError>{let raw=crate::color::process::capture(Command::new("ffprobe").args(["-v","error","-select_streams","a:0","-show_entries","stream=sample_rate,channels,time_base","-of","json",path]),1024*1024,std::time::Duration::from_secs(30)).map_err(AudioError::DecodeFailed)?;let v:serde_json::Value=serde_json::from_slice(&raw).map_err(|e|AudioError::DecodeFailed(e.to_string()))?;let streams=v["streams"].as_array().ok_or_else(||AudioError::DecodeFailed("ffprobe returned no stream list".into()))?;let stream=streams.first().ok_or(AudioError::NoAudioTrack)?;Ok(serde_json::json!({"native_rate":stream["sample_rate"].as_str().and_then(|v|v.parse::<u32>().ok()),"native_channels":stream["channels"],"time_base":stream["time_base"]}))}
 pub(crate) fn strict_decode(path:&str,c:&Clip)->Result<Vec<f32>,AudioError>{
  if conform::picture_hold(c){return Ok(Vec::new())}if conform::picture_conform(c){return conform::ReversePcm::decode(path,c)?.collect()}
@@ -293,7 +317,7 @@ pub(crate) fn strict_decode(path:&str,c:&Clip)->Result<Vec<f32>,AudioError>{
  // each other and with an unedited decode of the same material.
  let span=remap.as_ref().map_or(c.duration*c.speed,|(_,s)|*s);
  let total=c.in_point+span;
- let samples=strict_samples(remap.as_ref().map_or(c.duration,|(_,s)|c.duration.max(*s))+c.in_point+c.audio.echo.max(0.)+2.)?;let bytes=samples.checked_mul(4).ok_or_else(||AudioError::ResourceLimit("decode bytes overflow".into()))?;if bytes>strict_audio_cap(){return Err(AudioError::ResourceLimit(format!("audio decode exceeds{}byte cap",strict_audio_cap())))}crate::guard::reserve(bytes.checked_mul(2).ok_or_else(||AudioError::ResourceLimit("audio allocation overflow".into()))?);
+ let samples=strict_samples(remap.as_ref().map_or(c.duration,|(_,s)|c.duration.max(*s))+c.in_point+c.audio.echo.max(0.)+2.)?;let bytes=samples.checked_mul(4).ok_or_else(||AudioError::ResourceLimit("decode bytes overflow".into()))?;if bytes>strict_audio_cap(){return Err(AudioError::ResourceLimit(format!("audio decode exceeds{}byte cap",strict_audio_cap())))}reserve_audio(bytes.checked_mul(2).ok_or_else(||AudioError::ResourceLimit("audio allocation overflow".into()))?)?;
  let raw=crate::color::process::decode_capture(Command::new("ffmpeg").args(["-v","error","-ss","0","-t",&total.to_string(),"-i",path,"-vn","-af",&filter_chain(remap.as_ref().map_or(c,|(o,_)|o)),"-f","f32le","-ac","2","-ar",&SR.to_string(),"-"]),bytes,crate::color::process::encode_deadline((total*25.).ceil() as usize)).map_err(AudioError::DecodeFailed)?;
  if raw.len()%8!=0{return Err(AudioError::DecodeFailed("partial stereo float sample".into()))}let mut out=Vec::with_capacity(raw.len()/4);for(i,b)in raw.chunks_exact(4).enumerate(){if i%32768==0{crate::guard::check()}let v=f32::from_le_bytes(b.try_into().unwrap());if !v.is_finite(){return Err(AudioError::DecodeFailed("nonfinite decoded sample".into()))}out.push(v)}
  let skip=((c.in_point*SR as f64).round() as usize).saturating_mul(2);
@@ -314,5 +338,40 @@ fn strict_limit(pcm: &mut [f32], ceiling_db: f64) {
 fn session(path:&std::path::Path)->crate::commands::Session{use crate::commands::{dispatch,Session};use serde_json::json;let mut s=Session::new();let a=dispatch(&mut s,"import_media",&json!({"path":path})).unwrap()["asset_id"].clone();let tr=dispatch(&mut s,"add_track",&json!({})).unwrap()["track_id"].clone();dispatch(&mut s,"add_clip",&json!({"track_id":tr,"source_type":"media","asset_id":a,"start":0.00001,"duration":0.2})).unwrap();s}
 #[test]fn strict_mix_matches_legacy_pcm_and_limiter(){let path=std::env::temp_dir().join(format!("kimo-strict-audio-{}.wav",std::process::id()));assert!(Command::new("ffmpeg").args(["-v","error","-y","-f","lavfi","-i","sine=frequency=440:sample_rate=48000:duration=0.3","-ac","2",path.to_str().unwrap()]).status().unwrap().success());let s=session(&path);assert_eq!(mix_strict(&s.project).unwrap(),mix(&s.project));let mut a:Vec<f32>=(0..20000).map(|i|(i as f32/30.).sin()*2.).collect();let mut b=a.clone();limit(&mut a,-1.5);strict_limit(&mut b,-1.5);assert_eq!(a,b);std::fs::remove_file(path).unwrap();}
 #[test]fn absent_audio_and_decode_failure_are_typed(){let path=std::env::temp_dir().join(format!("kimo-strict-video-{}.mp4",std::process::id()));assert!(Command::new("ffmpeg").args(["-v","error","-y","-f","lavfi","-i","color=s=16x16:r=25:d=0.2","-c:v","libx264",path.to_str().unwrap()]).status().unwrap().success());let s=session(&path);let c=&s.project.tracks[0].clips[0];assert_eq!(strict_decode(path.to_str().unwrap(),c).unwrap_err(),AudioError::NoAudioTrack);assert!(mix_strict(&s.project).unwrap().iter().all(|v|*v==0.));std::fs::remove_file(&path).unwrap();assert!(matches!(strict_decode(path.to_str().unwrap(),c),Err(AudioError::DecodeFailed(_))));let mut c=(**c).clone();c.speed=0.;assert!(matches!(strict_decode("unused",&c),Err(AudioError::InvalidInput(_))));}
-#[test]fn oversized_timeline_rejected_before_allocation(){assert!(strict_audio_cap()<=64*1024*1024);assert!(strict_audio_cap()<=crate::guard::limits().mem_bytes/16);assert!(strict_samples(f64::INFINITY).is_err());assert!(strict_samples(-1.).is_err());}
+#[test]fn oversized_timeline_rejected_before_allocation(){
+    use crate::commands::{Session,dispatch};
+    use serde_json::json;
+    // The limit belongs to this call, not a global process environment or
+    // the RAM installed on a particular CI runner.
+    let normal=usize::try_from(crate::guard::effective_limits().memory_bytes).unwrap_or(usize::MAX)
+        .min(crate::guard::limits().mem_bytes)/4;
+    // Under a large-budget session this guards against reintroducing the old
+    // 64 MiB maximum (long-form PCM is a supported workflow).
+    assert_eq!(strict_audio_cap(),normal);
+    let mut l=crate::resource_limits::current();
+    l.memory_bytes=8*1024*1024;
+    let _session_limit=crate::resource_limits::install(l);
+    let cap=strict_audio_cap();
+    let expected=(usize::try_from(crate::guard::effective_limits().memory_bytes).unwrap_or(usize::MAX)
+        .min(crate::guard::limits().mem_bytes))/4;
+    assert_eq!(cap,expected);
+    assert!(cap<=2*1024*1024);
+    assert!(matches!(reserve_audio(8*1024*1024+1),Err(AudioError::ResourceLimit(_))));
+    assert!(strict_samples(f64::INFINITY).is_err());
+    assert!(strict_samples(-1.).is_err());
+    assert!(strict_samples(usize::MAX as f64/SR as f64).is_err());
+
+    let mut s=Session::new();
+    let tr=dispatch(&mut s,"add_track",&json!({})).unwrap()["track_id"].clone();
+    let cid=dispatch(&mut s,"add_clip",&json!({"track_id":tr,"source_type":"solid","color":[0,0,0],"start":0.,"duration":0.01})).unwrap()["clip_id"].as_str().unwrap().to_owned();
+    // Positive control: genuine finite, small timeline receives precisely
+    // 480 stereo frames, not a blanket failure in the checked mixer.
+    let small=mix_strict(&s.project).unwrap();
+    assert_eq!(small,vec![0.;960]);drop(small);
+    // Only the clip geometry changes. There is no FFmpeg input and no large
+    // allocation needed to prove that the oversized timeline is rejected.
+    s.project.find_clip_mut(&cid).unwrap().duration=(cap/8+1+1024) as f64 / SR as f64;
+    assert!(matches!(mix_strict(&s.project),Err(AudioError::ResourceLimit(_))));
+}
+
 }

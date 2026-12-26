@@ -250,12 +250,11 @@ fn zeros(frames: usize) -> Result<Vec<f32>> {
     let bytes = frames
         .checked_mul(8)
         .ok_or_else(|| AudioError::ResourceLimit("stereo submix size overflow".into()))?;
-    if bytes > super::strict_audio_cap()
-        || (bytes >= 1024 * 1024 && bytes > super::range_mix::budget())
-    {
-        return Err(AudioError::ResourceLimit(format!("continuous stereo submix exceeds {} byte budget; shorten the interval or raise KIMO_MEM_MB",super::strict_audio_cap())));
+    let cap = super::strict_audio_cap();
+    if bytes > cap {
+        return Err(AudioError::ResourceLimit(format!("continuous stereo submix needs {bytes} bytes, exceeds {cap} byte cap; shorten the interval or raise the memory budget")));
     }
-    crate::guard::reserve(bytes);
+    super::reserve_audio(bytes)?;
     Ok(vec![0.; bytes / 4])
 }
 
@@ -565,7 +564,11 @@ fn decode_child(path: &str, c: &Clip, pts_tolerance: f64) -> Result<Vec<f32>> {
             "nested source exceeds PCM budget".into(),
         ));
     }
-    crate::guard::reserve(bytes.saturating_mul(2));
+    super::reserve_audio(
+        bytes
+            .checked_mul(2)
+            .ok_or_else(|| AudioError::ResourceLimit("nested decode memory overflow".into()))?,
+    )?;
     let af=format!("aresample={SR}:async=1:first_pts=0:min_comp={pts_tolerance}:min_hard_comp={pts_tolerance},atrim=start_sample={start}:end_sample={end},asetpts=PTS-STARTPTS,{},atrim=end_sample={n}",super::filter_chain(c));
     let raw = crate::color::process::decode_capture(
         std::process::Command::new("ffmpeg").args([

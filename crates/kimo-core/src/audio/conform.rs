@@ -85,7 +85,7 @@ impl ReversePcm{
         let cap=plan.decode_bytes()?;
         if cap==0{return Ok(Self{plan,bytes:Vec::new()})}
         if cap>super::strict_audio_cap(){return Err(AudioError::ResourceLimit(format!("reverse source PCM exceeds {} byte cap",super::strict_audio_cap())))}
-        crate::guard::reserve(cap);
+        super::reserve_audio(cap)?;
         let filter=format!("aresample={SR}:first_pts=0,aformat=sample_fmts=flt:channel_layouts=stereo,atrim=start_sample={}:end_sample={}",plan.first_sample,plan.end_sample);
         let end=plan.end_sample as f64 / SR as f64+0.1;
         let raw=crate::color::process::decode_capture(Command::new("ffmpeg").args(["-v","error","-nostdin","-t",&end.to_string(),"-i",path,"-vn","-af",&filter,
@@ -111,7 +111,7 @@ impl ReversePcm{
         let n=self.plan.count.checked_mul(2).ok_or_else(||AudioError::ResourceLimit("reverse output length overflow".into()))?;
         let bytes=n.checked_mul(4).ok_or_else(||AudioError::ResourceLimit("reverse output bytes overflow".into()))?;
         if bytes>super::strict_audio_cap(){return Err(AudioError::ResourceLimit("reverse output exceeds audio cap".into()))}
-        crate::guard::reserve(bytes);let mut out=Vec::with_capacity(n);
+        super::reserve_audio(bytes)?;let mut out=Vec::with_capacity(n);
         for i in 0..self.plan.count{if i%32768==0{crate::guard::check()}out.extend_from_slice(&self.sample(i))}
         Ok(out)
     }
