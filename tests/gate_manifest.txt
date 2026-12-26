@@ -204,6 +204,7 @@ rust scene3d_worker_admission full
 rust scene_split full
 rust scene_usda fast
 rust scene_skel_usda fast
+rust scene_shadow_catcher fast
 rust scene_motion_vectors fast
 rust st_map fast
 rust scene_physical_shutter fast
