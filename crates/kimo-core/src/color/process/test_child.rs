@@ -62,12 +62,33 @@ pub(crate) fn assert_marker_reaped(path: &Path) {
 fn capture_tree_timeout_kills_real_descendant_holding_pipe() {
     let parent = std::env::temp_dir().join(format!("kimo-tree-parent-{}", std::process::id()));
     let child = parent.with_extension("child");
+    // An unrelated live process must remain alive throughout the cancellation;
+    // its own test guard terminates/reaps it even if an assertion unwinds.
+    struct Unrelated(std::process::Child);
+    impl Drop for Unrelated {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let mut unrelated = Unrelated(
+        command("sleep")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
     let mut cmd = command("tree");
     cmd.arg(&parent).arg(&child);
     let now = Instant::now();
     let error = super::capture(&mut cmd, 1024, STALL_DEADLINE).unwrap_err();
     assert!(error.contains("deadline"), "{error}");
     assert!(now.elapsed() < MAX_REAP);
+    assert!(
+        unrelated.0.try_wait().unwrap().is_none(),
+        "cancellation killed an unrelated child"
+    );
     assert_marker_reaped(&parent);
     let pid = std::fs::read_to_string(&child)
         .unwrap()
