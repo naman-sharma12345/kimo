@@ -1,0 +1,285 @@
+{
+  "scene": {
+    "sources": [
+      {
+        "kind": "stream",
+        "stream": {
+          "vertices": [
+            {
+              "position": [
+                0,
+                0,
+                0
+              ],
+              "normal": [
+                0,
+                -0.6,
+                0.8
+              ],
+              "uv": [
+                0,
+                0
+              ],
+              "tangent": [
+                1,
+                0,
+                0,
+                -1
+              ]
+            },
+            {
+              "position": [
+                2,
+                0,
+                0
+              ],
+              "normal": [
+                0,
+                -0.6,
+                0.8
+              ],
+              "uv": [
+                1,
+                0
+              ],
+              "tangent": [
+                1,
+                0,
+                0,
+                -1
+              ]
+            },
+            {
+              "position": [
+                0,
+                4,
+                3
+              ],
+              "normal": [
+                0,
+                -0.6,
+                0.8
+              ],
+              "uv": [
+                0,
+                1
+              ],
+              "tangent": [
+                1,
+                0,
+                0,
+                -1
+              ]
+            }
+          ],
+          "indices": [
+            [
+              0,
+              1,
+              2
+            ]
+          ]
+        }
+      },
+      {
+        "kind": "primitive",
+        "primitive": {
+          "kind": "cube",
+          "size": [
+            2,
+            3,
+            4
+          ],
+          "subdivisions": 1
+        }
+      }
+    ],
+    "nodes": [
+      {
+        "source": 0,
+        "world": [
+          [
+            0,
+            -2,
+            0.3,
+            3
+          ],
+          [
+            1.5,
+            0,
+            0.2,
+            2
+          ],
+          [
+            0,
+            0,
+            0.7,
+            7
+          ],
+          [
+            0,
+            0,
+            0,
+            1
+          ]
+        ],
+        "material": 0
+      },
+      {
+        "source": 0,
+        "world": [
+          [
+            -0.8,
+            0,
+            0.1,
+            -2
+          ],
+          [
+            0.15,
+            1.25,
+            0,
+            1
+          ],
+          [
+            0,
+            0.25,
+            1.1,
+            8
+          ],
+          [
+            0,
+            0,
+            0,
+            1
+          ]
+        ],
+        "material": 1
+      },
+      {
+        "source": 1,
+        "world": [
+          [
+            1,
+            0.3,
+            0,
+            1
+          ],
+          [
+            0,
+            2,
+            0,
+            -2
+          ],
+          [
+            0,
+            0,
+            1,
+            12
+          ],
+          [
+            0,
+            0,
+            0,
+            1
+          ]
+        ],
+        "material": 2
+      }
+    ],
+    "materials": [
+      {
+        "albedo": [
+          0.25,
+          0.5,
+          0.75
+        ],
+        "roughness": 0.42,
+        "metallic": 0.3,
+        "ao_strength": 1,
+        "normal_scale": 1,
+        "double_sided": false
+      },
+      {
+        "albedo": [
+          0.7,
+          0.05,
+          0.4
+        ],
+        "roughness": 0.67,
+        "metallic": 0.05,
+        "ao_strength": 1,
+        "normal_scale": 1,
+        "double_sided": false
+      },
+      {
+        "albedo": [
+          1,
+          0.7,
+          0.1
+        ],
+        "roughness": 0.3,
+        "metallic": 1,
+        "ao_strength": 1,
+        "normal_scale": 1,
+        "double_sided": true
+      }
+    ],
+    "lights": [
+      {
+        "kind": "directional",
+        "travel_direction": [
+          1,
+          2,
+          -3
+        ],
+        "radiance": [
+          8,
+          4,
+          2
+        ]
+      }
+    ],
+    "camera": {
+      "eye": [
+        1,
+        2,
+        -15
+      ],
+      "pan": 9,
+      "tilt": -7,
+      "roll": 13,
+      "sensor_height": 25,
+      "focal_length": 30,
+      "near": 0.15
+    }
+  },
+  "ids": {
+    "sources": [
+      "PlateGeo",
+      "CrateGeo"
+    ],
+    "nodes": [
+      "Boom",
+      "Hero",
+      "Crate"
+    ],
+    "materials": [
+      "Cyan",
+      "Magenta",
+      "Metal"
+    ],
+    "lights": [
+      "Key"
+    ],
+    "parents": {
+      "Hero": "Boom",
+      "Crate": "Hero"
+    }
+  },
+  "path": "shot.usda",
+  "meters_per_scene_unit": 0.025,
+  "meters_per_unit": 0.01,
+  "width": 2048,
+  "height": 858,
+  "far": 200
+}

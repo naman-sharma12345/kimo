@@ -208,13 +208,13 @@ fn stage(p: &Project, o: &Options) -> Result<(String, usize), String> {
 
 /// No-clobber publication; not a check-then-rename race. A failed render or
 /// cancellation leaves no incomplete USD at the intended path.
-fn publish(path: &Path, body: &str) -> Result<(), String> {
+pub(super) fn publish(path: &Path, body: &str) -> Result<(), String> {
     if path
         .extension()
         .and_then(|v| v.to_str())
         .is_none_or(|v| !v.eq_ignore_ascii_case("usda"))
     {
-        return Err("camera handoff requires a .usda path".into());
+        return Err("USD handoff requires a .usda path".into());
     }
     let dir = path
         .parent()
@@ -253,7 +253,7 @@ fn publish(path: &Path, body: &str) -> Result<(), String> {
     drop(f);
     crate::guard::check();
     std::fs::hard_link(&temp.0, path)
-        .map_err(|e| format!("camera handoff publication failed (no overwrite): {e}"))
+        .map_err(|e| format!("USD handoff publication failed (no overwrite): {e}"))
 }
 
 fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
