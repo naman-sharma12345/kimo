@@ -461,7 +461,8 @@ fn historical_crypto_revision_keeps_reader_gate_and_validates_offline_structure(
         "add_effect",
         select(&c, r#"["ship,hero"]"#, "cutout"),
     );
-    let expected = frame(&mut s).unwrap();
+    let before = frame(&mut s).unwrap();
+    near(pixel(&before, 8, 18), [1., 0., 0., 0.25]);
     let group = call(&mut s, "group_clips", json!({"clip_ids":[c]}))["clip_id"].clone();
     let seq = call(
         &mut s,
@@ -469,19 +470,31 @@ fn historical_crypto_revision_keeps_reader_gate_and_validates_offline_structure(
         json!({"clip_id":group,"name":"Crypto revision"}),
     )["sequence_id"]
         .clone();
-    call(
-        &mut s,
-        "save_sequence_revision",
-        json!({"sequence_id":seq,"label":"Named matte"}),
-    );
-    let track = s.project.editorial.sequences[seq.as_str().unwrap()].tracks[0]
-        .id
-        .clone();
+    let definition = &s.project.editorial.sequences[seq.as_str().unwrap()];
+    let track = definition.tracks[0].id.clone();
+    let local_clip = definition.tracks[0].clips[0].id.clone();
+    // A supported canonical edit must inherit the real color pipeline,
+    // rather than defaulting to a legacy local staging Project.
     call(
         &mut s,
         "edit_sequence_source",
         json!({"sequence_id":seq,"expected_revision":1,"edits":[
-            {"tool":"delete_clip","args":{"clip_id":c}},
+            {"tool":"set_property","args":{"clip_id":local_clip,"property":"x","value":5}}
+        ]}),
+    );
+    let expected = frame(&mut s).unwrap();
+    near(pixel(&expected, 13, 18), pixel(&before, 8, 18));
+    near(pixel(&expected, 29, 18), pixel(&before, 24, 18));
+    call(
+        &mut s,
+        "save_sequence_revision",
+        json!({"sequence_id":seq,"label":"Named matte","expected_revision":2}),
+    );
+    call(
+        &mut s,
+        "edit_sequence_source",
+        json!({"sequence_id":seq,"expected_revision":2,"edits":[
+            {"tool":"delete_clip","args":{"clip_id":local_clip}},
             {"tool":"add_clip","args":{"track_id":track,"source_type":"solid","start":0,"duration":1,"color":[0,1,0]}}
         ]}),
     );
@@ -524,9 +537,9 @@ fn historical_crypto_revision_keeps_reader_gate_and_validates_offline_structure(
     call(
         &mut loaded,
         "restore_sequence_revision",
-        json!({"sequence_id":seq,"label":"Named matte","expected_revision":2}),
+        json!({"sequence_id":seq,"label":"Named matte","expected_revision":3}),
     );
     let restored = frame(&mut loaded).unwrap();
-    near(pixel(&restored, 8, 18), pixel(&expected, 8, 18));
-    near(pixel(&restored, 24, 18), pixel(&expected, 24, 18));
+    near(pixel(&restored, 13, 18), pixel(&expected, 13, 18));
+    near(pixel(&restored, 29, 18), pixel(&expected, 29, 18));
 }
