@@ -199,6 +199,30 @@ fn routes(h: &exr::meta::header::Header, layer: &str) -> Result<Vec<[String; 4]>
         .collect()
 }
 
+// The command can return exact manifest names without retaining a decoded
+// rank raster while nested add_effect validates the actual pinned source.
+fn crypto_header(src: &Path) -> Result<MetaData, String> {
+    if !std::fs::metadata(src).map_err(|e| e.to_string())?.is_file() {
+        return Err("Cryptomatte source must be regular EXR".into());
+    }
+    let f = File::open(src).map_err(|e| e.to_string())?;
+    let meta = MetaData::read_from_unbuffered(f.take(1 << 20), true)
+        .map_err(|e| format!("Cryptomatte EXR header: {e}"))?;
+    Ok(meta)
+}
+pub(crate) fn crypto_manifest_names(
+    src: &Path,
+    part: usize,
+    layer: &str,
+) -> Result<Vec<String>, String> {
+    let meta = crypto_header(src)?;
+    let h = meta
+        .headers
+        .get(part)
+        .ok_or("Cryptomatte part out of range")?;
+    routes(h, layer)?;
+    Ok(manifest(h, layer)?.into_keys().collect())
+}
 pub(crate) fn registered_crypto(
     src: &Path,
     part: usize,
@@ -206,12 +230,7 @@ pub(crate) fn registered_crypto(
     dims: (usize, usize),
     beauty: &crate::effects::Frame,
 ) -> Result<(CryptoLayer, Registration), String> {
-    if !std::fs::metadata(src).map_err(|e| e.to_string())?.is_file() {
-        return Err("Cryptomatte source must be regular EXR".into());
-    }
-    let f = File::open(src).map_err(|e| e.to_string())?;
-    let meta = MetaData::read_from_unbuffered(f.take(1 << 20), true)
-        .map_err(|e| format!("Cryptomatte EXR header: {e}"))?;
+    let meta = crypto_header(src)?;
     let h = meta
         .headers
         .get(part)

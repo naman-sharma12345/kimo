@@ -1006,8 +1006,25 @@ fn attach_crypto(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let r: CryptoRequest = serde_json::from_value(a.clone())
         .map_err(|e| format!("attach_flat_exr_cryptomatte: {e}"))?;
     let c = ss.project.find_clip(&r.clip_id).ok_or("no picture clip")?;
+    if !c.effects.is_empty() {
+        return Err("attach_flat_exr_cryptomatte must precede all source effects".into());
+    }
+    if r.part_index.unwrap_or(0) > 255
+        || r.layer.is_empty()
+        || r.layer.len() > 200
+        || !r.layer.bytes().all(|v| v.is_ascii_graphic())
+    {
+        return Err(
+            "Cryptomatte requires exact nonempty ASCII layer prefix and part_index 0..255".into(),
+        );
+    }
     let (beauty, bs) = canonical_file(&source_path(&ss.project, c)?)?;
     let (aux, as_) = canonical_file(Path::new(&ss.project.resolve(&r.path)))?;
+    let names = crate::color::exr_channels::crypto_manifest_names(
+        &aux,
+        r.part_index.unwrap_or(0),
+        &r.layer,
+    )?;
     let s = Spec {
         part_index: r.part_index.unwrap_or(0),
         depth: String::new(),
@@ -1025,15 +1042,8 @@ fn attach_crypto(ss: &mut Session, a: &Value) -> Result<Value, String> {
     };
     s.check()?;
     let profile = serde_json::to_string(&s).map_err(|e| e.to_string())?;
-    let pair = load_pair(Key::new(&ss.project, c, s, &r.path)?)?;
-    let names = pair
-        .crypto
-        .as_ref()
-        .ok_or("Cryptomatte planes absent")?
-        .manifest
-        .keys()
-        .cloned()
-        .collect::<Vec<_>>();
+    // Nested add_effect validates the complete exact registered pair once,
+    // with normal rollback and memory admission. No retained first raster.
     let mut reply = crate::commands::dispatch_nested(
         ss,
         "add_effect",

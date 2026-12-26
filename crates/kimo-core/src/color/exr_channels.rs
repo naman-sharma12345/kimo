@@ -13,7 +13,7 @@ use std::{
 };
 
 mod crypto;
-pub(crate) use crypto::{registered_crypto, CryptoLayer};
+pub(crate) use crypto::{crypto_manifest_names, registered_crypto, CryptoLayer};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
