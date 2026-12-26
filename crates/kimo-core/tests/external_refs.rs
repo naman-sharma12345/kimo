@@ -131,6 +131,9 @@ fn resolve_path_rules() {
 fn unregistered_path_fields_fail() {
     // (file, field) -> why
     let registered: &[(&str, &str, &str)] = &[
+        ("ext/verified_project_package/resources.rs", "path", "verified package manifest relative license notice member; validated within package, never persisted in Project"),
+        ("ext/verified_project_package/resources.rs", "license_path", "transient caller-supplied redistribution notice path bound to exact font SHA; not a project field"),
+        ("sequence/merge.rs", "path", "merge conflict logical JSON property locator, never a filesystem path"),
         ("ext/scene_usda/mod.rs", "path", "caller scene USDA output in transient Args; embedded scene/geometry not a project path"),
         ("ext/surround_master/stem_import.rs", "file", "transient bounded TAR manifest member name, mapped to verified internal archive entry; never a persisted project path"),
         ("ext/flat_exr_aux/motion.rs", "path", "transient raw motion AOV attachment request; persisted project companion is existing Effect.strings.aux_path, original beauty Asset.path"),
