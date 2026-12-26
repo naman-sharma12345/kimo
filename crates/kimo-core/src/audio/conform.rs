@@ -11,12 +11,17 @@ pub(super) fn picture_hold(c: &Clip) -> bool {
 pub(super) fn picture_reverse(c: &Clip) -> bool {
     c.time_remap.is_none() && matches!(c.time_mode, TimeMode::Reverse)
 }
+pub(super) fn picture_conform(c:&Clip)->bool{
+    picture_reverse(c)||(c.time_remap.is_none()&&!picture_hold(c)&&c.analytic_speed_curve.is_some())
+}
 
 #[derive(Debug)]
 pub(super) struct ReversePlan {
     count: usize,
     source_start: f64,
     speed: f64,
+    analytic: Option<crate::analytic_speed::AnalyticSpeedCurve>,
+    reverse: bool,
     first_sample: usize,
     end_sample: usize,
 }
@@ -28,7 +33,7 @@ fn sample_index(x: f64) -> Result<usize, AudioError> {
 }
 impl ReversePlan {
     pub(super) fn new(c:&Clip)->Result<Self,AudioError>{
-        if !picture_reverse(c)||!c.speed.is_finite()||c.speed<=0.||!c.duration.is_finite()||c.duration<0.||!c.in_point.is_finite()||c.in_point<0. {
+        if !picture_conform(c)||!c.speed.is_finite()||c.speed<=0.||!c.duration.is_finite()||c.duration<0.||!c.in_point.is_finite()||c.in_point<0. {
             return Err(AudioError::InvalidInput("invalid picture reverse clock".into()))
         }
         // Don't claim a synced ramp, split-edit extension or filter's temporal
@@ -36,20 +41,38 @@ impl ReversePlan {
         let a=&c.audio;
         if c.speed_curve.is_some()||a.lead!=0.||a.tail!=0.||!a.effects.is_empty()||a.pitch!=0.||a.echo!=0.
             ||a.highpass!=0.||a.lowpass!=0.||a.denoise!=0.||a.compress||a.speech_level!=0.{
-            return Err(AudioError::InvalidInput("picture-linked reverse audio needs constant speed without split edits or temporal audio effects; bake or unlink/mute the audio first (gain, pan and fades remain editable)".into()))
+            return Err(AudioError::InvalidInput("picture-linked reverse / analytic_v2 audio needs a supported clock without split edits or temporal audio effects; bake or unlink/mute the audio first (gain, pan and fades remain editable)".into()))
+        }
+        let analytic=c.analytic_speed_curve.clone();
+        if let Some(clock)=&analytic{
+            clock.validate().map_err(AudioError::InvalidInput)?;
+            if clock.max_rate()>1.{return Err(AudioError::InvalidInput("analytic_v2 audio supports rates 0..1x only (faster variable-rate anti-aliasing is not implemented); mute or unlink this clip audio".into()))}
+            // Existing mixer is clip-local floor based. A fractional boundary
+            // needs an absolute-global sample lattice, not a silently shifted
+            // sample at a cut. Admit only exactly aligned (or safely rounded
+            // above) boundaries to this first shared-clock implementation.
+            let aligned=|x:f64|{let n=x*SR as f64;n.is_finite()&&n>=0.&&(n-n.round()).abs()<1e-5&&n.floor()==n.round()};
+            if !aligned(c.start)||!aligned(c.duration){return Err(AudioError::InvalidInput("analytic_v2 audible clips require sample-aligned start and duration; fractional-sample edit seams are not implemented (mute/unlink the clip or align at 48 kHz)".into()))}
+
         }
         let count=sample_index(c.duration*SR as f64)?;
         let source_start=c.in_point*SR as f64;
         let first_sample=sample_index(source_start)?;
         let end_sample=if count==0{first_sample}else{
-            sample_index(source_start+(count-1)as f64*c.speed)?.checked_add(2).ok_or_else(||AudioError::ResourceLimit("reverse source clock overflow".into()))?
+            let relative=if let Some(clock)=&analytic{clock.source_time((count-1)as f64/SR as f64)*SR as f64}else{(count-1)as f64*c.speed};
+            sample_index(source_start+relative)?.checked_add(if analytic.is_some(){3}else{2}).ok_or_else(||AudioError::ResourceLimit("reverse source clock overflow".into()))?
         };
-        Ok(Self{count,source_start,speed:c.speed,first_sample,end_sample})
+        Ok(Self{count,source_start,speed:c.speed,analytic,reverse:picture_reverse(c),first_sample,end_sample})
     }
     pub(super) fn decode_bytes(&self)->Result<usize,AudioError>{
         (self.end_sample-self.first_sample).checked_mul(8).ok_or_else(||AudioError::ResourceLimit("reverse source buffer overflow".into()))
     }
-    fn position(&self,frame:usize)->f64{self.source_start+(self.count-1-frame)as f64*self.speed}
+    fn local_frame(&self,frame:usize)->usize{if self.reverse{self.count-1-frame}else{frame}}
+    fn position(&self,frame:usize)->f64{
+        let j=self.local_frame(frame);
+        self.source_start+if let Some(clock)=&self.analytic{clock.source_time(j as f64/SR as f64)*SR as f64}else{j as f64*self.speed}
+    }
+    fn silent_hold(&self,frame:usize)->bool{self.analytic.as_ref().is_some_and(|clock|clock.rate_at(self.local_frame(frame)as f64/SR as f64)==0.)}
 }
 pub(super) struct ReversePcm {plan:ReversePlan,bytes:Vec<u8>}
 impl ReversePcm{
@@ -80,7 +103,7 @@ impl ReversePcm{
         self.bytes.get(i..i+4).map(|b|f32::from_le_bytes(b.try_into().unwrap())as f64).unwrap_or(0.)
     }
     pub(super) fn sample(&self,frame:usize)->[f32;2]{
-        if frame>=self.plan.count{return[0.,0.]}
+        if frame>=self.plan.count||self.plan.silent_hold(frame){return[0.,0.]}
         let x=self.plan.position(frame);let i=x.floor()as usize;let u=x-i as f64;
         [0,1].map(|ch|(self.at(i,ch)*(1.-u)+self.at(i+1,ch)*u)as f32)
     }

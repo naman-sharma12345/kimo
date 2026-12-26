@@ -79,7 +79,7 @@ fn validate_clip(c: &Clip) -> Result<(), String> {
             | Source::Text { .. }
     ) || !matches!(c.time_mode, TimeMode::Normal)
         || c.speed != 1.0
-        || c.speed_curve.is_some()
+        || c.has_speed_ramp()
         || c.time_remap.is_some()
         || c.audio.reverse
         || c.audio.lead != 0.0

@@ -392,7 +392,7 @@ fn decode(p: &Project, c: &Clip, path: &str, a: usize, n: usize, seek_base: Opti
       let d=crate::color::interchange::fit(&src,w as usize,h as usize,fit)?;
       return Ok(Frames{still:true,working_linear:true,quantized:Default::default(),linear_buf:Some(d),buf:vec![],fs:w as usize*h as usize*4,first:0})
     } let is_img0 = is_still_path(path); let (a, n) = if is_img0 { (0, 1) } else { (a, n) };
-    let (in_pt, speed, span, a_rel) = if let Some((st, fbase)) = seek_base { let rel = (a as i64 - fbase).max(0) as usize; (st, 1.0, (rel+n) as f64 / p.fps, rel) } else if c.retimed() { (c.in_point, 1.0, (a+n) as f64 / p.fps, a) } else { (c.in_point, c.speed, (a+n) as f64 / p.fps * c.speed, a) };
+    let (in_pt, speed, span, a_rel) = if let Some((st, fbase)) = seek_base { let rel = (a as i64 - fbase).max(0) as usize; (st, 1.0, (rel+n) as f64 / p.fps, rel) } else if c.retimed() { (c.picture_decode_in(p.fps), 1.0, (a+n) as f64 / p.fps, a) } else { (c.in_point, c.speed, (a+n) as f64 / p.fps * c.speed, a) };
     let fit = c.props.get("fit").map(|q| q.at(0.0)).unwrap_or(0.0);
     let fitf = if crate::reframe::active(c) { crate::reframe::ffmpeg_fit(c, w, h, p.fps, a, n) } else { clip_fit_filter(w, h, fit, p.linear()) };
     // V8.6.1/8.6.2: in-process libav decode, opt-in via KIMO_DECODER=libav AND the "libav" cargo feature
@@ -516,8 +516,18 @@ fn decode(p: &Project, c: &Clip, path: &str, a: usize, n: usize, seek_base: Opti
     Ok(Frames { still:is_img,working_linear:native_fit,quantized:Default::default(),linear_buf, buf, fs, first: a })
 }
 
-pub(crate) fn media_index(c:&Clip,lt:f64,fps:f64)->usize{if let Some((a,_,_))=c.remap_pos(lt.max(0.),fps){return a}if c.speed_curve.is_some(){return c.source_index(lt,fps)}(lt.max(0.)*fps+1e-6).floor() as usize}
-fn media_total(c:&Clip,fps:f64)->usize{let span=if c.time_remap.is_some(){c.remap_span(0.,c.duration).1+1./fps}else if c.speed_curve.is_some(){c.source_time(c.duration)}else{c.duration};((span*fps).ceil() as usize).max(1)}
+pub(crate) fn media_index(c:&Clip,lt:f64,fps:f64)->usize{if let Some((a,_,_))=c.remap_pos(lt.max(0.),fps){return a}if c.has_speed_ramp(){return c.source_index(lt,fps)}(lt.max(0.)*fps+1e-6).floor() as usize}
+fn media_total(c:&Clip,fps:f64)->usize{
+    if c.time_remap.is_none(){if let Some(clock)=&c.analytic_speed_curve{
+        let (local,held)=match c.time_mode{TimeMode::Freeze{at}=>(at.max(0.),true),_=>(c.duration,clock.rate_at((c.duration-1e-9).max(0.))==0.)};
+        let x=(c.source_time(local)+c.picture_source_phase(fps))*fps;
+        let x=if (x-x.round()).abs()<1e-6{x.round()}else{x};
+        // Non-held pictures obey the existing half-open out-point. A true
+        // plateau/freeze can display an exact endpoint frame after slicing.
+        return (if held{(x.floor() as usize).saturating_add(1)}else{x.ceil() as usize}).max(1);
+    }}
+    let span=if c.time_remap.is_some(){c.remap_span(0.,c.duration).1+1./fps}else if c.has_speed_ramp(){c.source_time(c.duration)}else{c.duration};((span*fps).ceil() as usize).max(1)
+}
 mod decode_budget;
 mod memory_plan;
 
@@ -571,6 +581,7 @@ impl Cache {
 /// One clip's decode window, collected by `prepare_window` and decoded after its loop (`alias`: same window as an earlier job).
 struct DecodeJob<'a> { c: &'a Clip, apath: String, orig: String, start: usize, count: usize, seek_base: Option<(f64, i64)>, sig: String, ia: usize, ib: usize, selected: bool, using_preview_proxy: bool, alias: Option<usize>, via_file: bool }
 fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize, preview:bool, analysis:bool) -> Result<(), String> {
+    crate::color::pipeline::validate_hlg_reference_input_project(p)?;
     cache.proxy_clips.clear();
     if !t0.is_finite()||!t1.is_finite()||t1<t0{return Err("decode range requires finite ordered times".into())}
     if cache.size != (p.width, p.height, p.fps) {
@@ -605,11 +616,15 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
         let c = pw_ext.get(&c.id).unwrap_or(c);
         let Source::Media { asset } = &c.source else { continue };
         if !active.contains(&c.id) || c.props.get("audio_only").map(|q| q.at(0.0)).unwrap_or(0.0) >= 0.5 { continue; }
+        c.validate_analytic_picture_span(p.fps)?;
         let total = media_total(c,p.fps);
         let (t0, t1) = match morph_t.get(&c.id) { Some(tm) => (*tm, *tm), None => (t0, t1) };
-        let (ta, tb) = match c.time_mode { _ if c.time_remap.is_some() => (t0, t1), TimeMode::Normal => (t0, t1), TimeMode::Reverse => (c.start + c.duration - (t1 - c.start), c.start + c.duration - (t0 - c.start)), TimeMode::Freeze { at } => (c.start + at, c.start + at) };
+        let (ta, tb) = match c.time_mode { _ if c.time_remap.is_some() => (t0, t1), TimeMode::Normal => (t0, t1), TimeMode::Reverse if c.analytic_speed_curve.is_some() => (c.start+c.display_time_at_fps(t1-c.start,p.fps),c.start+c.display_time_at_fps(t0-c.start,p.fps)), TimeMode::Reverse => (c.start + c.duration - (t1 - c.start), c.start + c.duration - (t0 - c.start)), TimeMode::Freeze { at } => (c.start + at, c.start + at) };
         let (t0, t1) = (ta, tb);
-        let (ia, mut ib) = if all { (0, total - 1) } else if let Some(r)=&c.time_remap{let (lo,hi)=c.remap_span((t0-c.start).clamp(0.,c.duration),(t1-c.start).clamp(0.,c.duration));(((lo*p.fps).floor() as usize).min(total-1),((hi*p.fps).ceil() as usize+usize::from(r.blend!=crate::model::FrameBlend::Off)).min(total-1))} else if c.speed_curve.is_some(){(media_index(c,(t0-c.start).min(c.duration),p.fps).min(total-1),(media_index(c,(t1-c.start).min(c.duration),p.fps)+usize::from(!c.speed_blend.is_off())).min(total-1))}else { ((((t0 - c.start).max(0.0) * p.fps).floor() as usize).min(total - 1), (((t1 - c.start).max(0.0) * p.fps).ceil() as usize).min(total - 1)) };
+        let (ia, mut ib) = if all {
+            let first=if c.analytic_speed_curve.is_some()&&c.time_remap.is_none(){let local=if let TimeMode::Freeze{at}=c.time_mode{at.max(0.)}else{0.};c.source_index(local,p.fps).min(total-1)}else{0};
+            (first,total-1)
+        } else if let Some(r)=&c.time_remap{let (lo,hi)=c.remap_span((t0-c.start).clamp(0.,c.duration),(t1-c.start).clamp(0.,c.duration));(((lo*p.fps).floor() as usize).min(total-1),((hi*p.fps).ceil() as usize+usize::from(r.blend!=crate::model::FrameBlend::Off)).min(total-1))} else if c.has_speed_ramp(){let clock_end=if c.analytic_speed_curve.is_some(){match c.time_mode{TimeMode::Freeze{at}=>c.duration.max(at),_=>c.duration}}else{c.duration};(media_index(c,(t0-c.start).min(clock_end),p.fps).min(total-1),(media_index(c,(t1-c.start).min(clock_end),p.fps)+usize::from(!c.speed_blend.is_off())).min(total-1))}else { ((((t0 - c.start).max(0.0) * p.fps).floor() as usize).min(total - 1), (((t1 - c.start).max(0.0) * p.fps).ceil() as usize).min(total - 1)) };
         // Instant normal playback samples floor(index), except flow needs the next frame.
         if !all&&c.time_remap.is_none()&&matches!(c.time_mode,TimeMode::Normal)&&t0==t1{let flow=c.props.get("flow_blur").map(|v|v.at((t0-c.start).max(0.))>0.).unwrap_or(false)||c.ramp_pos((t0-c.start).max(0.),p.fps).is_some_and(|q|q.2>0.);ib=if flow{(ia+1).min(total-1)}else{ia};}
         // Vector flow blur also needs the previous frame.
@@ -618,7 +633,7 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
         if !all { let nf = c.props.get("stab_fill").map(|q| q.at(0.0)).unwrap_or(0.0); if nf >= 1.0 { let nf = nf.min(30.0) as usize; ia = ia.saturating_sub(nf); ib = (ib + nf).min(total - 1); } }
         let a = p.assets.get(asset).ok_or(format!("asset {asset} missing"))?;
         let original_path=p.resolve(&a.path);
-        let preview_path=if preview {crate::proxy::preview_path(p,asset)}else{None};
+        let preview_path=if preview&&c.analytic_speed_curve.is_none() {crate::proxy::preview_path(p,asset)}else{None};
         let analysis_eligible = analysis && preview_path.is_none() && !p.color_pipeline.enabled && c.speed==1.0 && !c.retimed();
         let analysis_proxy = if analysis_eligible { crate::analysis_proxy::ensure(p, asset, &original_path) } else { None };
         let mut selected = preview_path.or_else(|| analysis_proxy.as_ref().map(|ap| ap.path.clone()));
@@ -632,8 +647,10 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
         let using_analysis_proxy = selected.is_some() && !using_preview_proxy;
         if using_preview_proxy{cache.proxy_clips.insert(c.id.clone(),asset.clone());}
         let sig = format!("{asset}|{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{}|{:?}", c.in_point, c.duration, c.speed, c.speed_curve.as_ref().map(|p| serde_json::to_string(p).unwrap_or_default()), p.color_pipeline,c.props.get("input_gamut"),c.props.get("input_transfer"),c.props.get("fit"),apath,stat.len(),stat.modified().ok());
+        let sig = if let Some(clock)=&c.analytic_speed_curve{format!("{sig}|analytic_v2|{}",clock.signature())}else{sig};
         let sig = if crate::reframe::active(c) { format!("{sig}|reframe|{}", crate::reframe::sig(c)) } else { sig };
         let sig = match &c.time_remap { Some(r) => format!("{sig}|remap|{}|{}", serde_json::to_string(&r.curve).unwrap_or_default(), r.offset), None => sig };
+        if a.width>0 && p.color_pipeline.hlg_input_reference_peak_nits.is_some() && !cache.frames.values().any(|(s,_)|*s==sig) { p.color_pipeline.validate_hlg_reference_media(p,c,&apath)?; }
         if let Some((s, fr)) = cache.frames.get(&c.id) { if *s == sig && fr.covers(ia, ib) { continue; } }
         let shared=cache.frames.values().find(|(s,fr)|*s==sig&&fr.covers(ia,ib)).map(|(_,fr)|fr.clone());
         if let Some(fr)=shared{cache.frames.insert(c.id.clone(),(sig,fr));continue}
@@ -642,7 +659,7 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
         // Still images are decoded once regardless of the requested timeline
         // span; do not reject a multi-frame range against a video-window cap.
         let still = is_still_path(&apath) || apath.ends_with(".kimopx");
-        let (start, count) = if still { (0, 1) } else if all { (0, total) } else { (ia, (ib - ia + 1).max(window).min(total - ia)) };
+        let (start, count) = if still { (0, 1) } else if all { (ia, ib-ia+1) } else { (ia, (ib - ia + 1).max(window).min(total - ia)) };
         let mut count=count;
         if !all && !still{let native=p.color_pipeline.enabled&&p.color_pipeline.linear_resample;let pixels=if native{let(dw,dh,_,_)=probe(&apath)?;(dw as usize*dh as usize).max(p.width as usize*p.height as usize)}else{p.width as usize*p.height as usize};let per=pixels*4*if p.color_pipeline.enabled{8}else{1};count=count.min((limit/media_count/per.max(1)).max(1));if count<ib-ia+1{return Err("active decode range exceeds cache budget".into())}}
         cache.frames.remove(&c.id);
@@ -774,7 +791,7 @@ pub(crate) fn source_frame_pub(p: &Project, c: &Clip, lt: f64, cache: &Cache) ->
 pub(crate) fn apply_effects_pub(effs: &[crate::model::Effect], f: &mut Frame, lt: f64, seed: u64) -> Result<(), String> { apply_effects_local(effs, f, lt, seed) }
 /// also returns the pixel region (x0,y0,x1,y1 exclusive) outside which the frame is exactly zero, when the source knows it (bounded plain rect)
 fn source_frame_h(p: &Project, c: &Clip, lt_in: f64, cache: &Cache) -> (Frame, Option<(usize, usize, usize, usize)>) {
-    let lt = c.display_time(lt_in); let mut hint: Option<(usize, usize, usize, usize)> = None;
+    let lt = c.display_time_at_fps(lt_in,p.fps); let mut hint: Option<(usize, usize, usize, usize)> = None;
     let (w, h) = (p.width as usize, p.height as usize);
     let mut f = Frame::new(w, h);
     let mut source_linear=false;
@@ -1094,7 +1111,7 @@ fn synth_edges(p: &Project, c: &Clip, f: &mut Frame, lt: f64, a_t: (f64, f64, f6
     for j in 0..2 * n { let k = if j % 2 == 0 { j / 2 + 1 } else { -(j / 2 + 1) };
         let u = lt + k as f64 / p.fps; if u < 0.0 || u >= c.duration { continue; }
         // only frames inside the decoded window: Frames::get clamps, which would composite the wrong frame
-        let idx = media_index(c, c.display_time(u), p.fps); if !fr.is_some_and(|fr| fr.covers(idx, idx)) { continue; }
+        let idx = media_index(c, c.display_time_at_fps(u,p.fps), p.fps); if !fr.is_some_and(|fr| fr.covers(idx, idx)) { continue; }
         let wk = mul(pre, mul(inv(s_at(u)), b_at(u)));
         let (sc, rot) = (wk[0].hypot(wk[1]), wk[1].atan2(wk[0]).to_degrees()); let (dx, dy) = (wk[0] * cx - wk[1] * cy + wk[2] - cx, wk[1] * cx + wk[0] * cy + wk[3] - cy);
         let src = source_frame(p, c, u, cache); let nb = transform_bb(&src, alpha_bbox(&src), sc, rot, dx, dy);
@@ -1331,6 +1348,7 @@ pub fn render_frame_opts(p_in: &Project, t: f64, cache: &Cache, transparent: boo
     let _quality = crate::quality::enter_frame(p.v10(), p.height as usize, p.color_pipeline.enabled,p.color_pipeline.working_gamut);
     let _memo = MemoScope::enter();
     p.color_pipeline.validate()?;p.grade_scopes.validate(p)?;
+    crate::scene3d::validate_holdout_project(p)?;
     for c in flat_clips(&p.tracks,0.) {if let Some(g)=&c.grade_graph{g.validate_project(p)?;}for e in c.effects {if let Some(w)=e.strings.get("bound_linear_gamut"){let g=w.parse::<usize>().map_err(|_|"bad bound linear gamut")?;if !p.color_pipeline.enabled||g!=p.color_pipeline.working_gamut||e.params.get("gamut").map(|v|(v.base,v.keys.is_empty(),v.expr.is_empty()))!=Some((g as f64,true,true)){return Err("managed linear effect no longer matches working gamut; re-add it".into())}}if let Some(white)=e.strings.get("wrapper_reference_white"){if white.parse::<f64>().ok()!=Some(p.color_pipeline.reference_white){return Err("effect wrapper reference white changed; reconfigure wrapper".into())}}if let Some(w)=e.strings.get("wrapper_working_gamut"){if !p.color_pipeline.enabled||w.parse::<usize>().ok()!=Some(p.color_pipeline.working_gamut){return Err("effect encoding wrapper no longer matches project working gamut; reconfigure or clear it".into())}}}}
     let (w, h) = (p.width as usize, p.height as usize);
     let mut out = Frame::new(w, h);
@@ -1687,20 +1705,29 @@ fn join_export_at(p: &Project, parts: &[String], path: &str, start: f64) -> Resu
 /// Full-frame f32 buffers one in-flight frame needs, for sizing export workers. Measured on 1080p (tests/frame_live_peak.rs): plain generators 2.0,
 /// glass shards + glow/blur/bloom adjustment stacks up to 5.5, precomp depth 3 = 8, motion blur 4.25, 3D 3.0. Only scenes fully inside the measured
 /// set get a lower figure (ceil(1.5 x measured), floor 4): 4 for bare generators, 9 for the measured effect/mask/shard/adjustment set.
-/// Anything else (media, precomps, motion blur, 3D, other effects, grade graphs, echo, transitions) keeps the safe 12.
+/// Anything else (media, precomps, motion blur, 3D, other effects, grade graphs, echo, transitions) keeps the safe 12,
+/// plus the reachable graph frontier or Scene3D-specific scratch (supersampling, geometry and shadow maps).
 pub fn frame_buffers(p: &Project) -> usize {
     use crate::model::Source;
     // Count distinct bound images plus the live output frontier of the
     // actual compiled graph. Nested input rendering retains some already
     // acquired ancestor pictures while its child compositor runs.
-    fn clip_graph_workspace(scope:&[Track], clip:&Clip, depth:usize,
+    fn clip_graph_workspace(scope:&[Track], clip:&Clip, depth:usize, w:usize,h:usize,
         memo: &mut HashMap<(String, usize), usize>) -> usize {
         let key = (clip.id.clone(), depth);
         if let Some(&known) = memo.get(&key) { return known; }
         // Mark in progress to guard malformed loaded project cycles; valid
         // graph wiring rejects them. Render-alone limits nesting to 3.
         memo.insert(key.clone(), 0);
-        let mut peak = 0usize;
+        // Scene3D uses supersampled depth and float colour planes, geometry,
+        // shadow maps and optionally shutter/postprocess accumulators. The
+        // default 12-frame estimate alone cannot cover SSAA4. Charge the
+        // exact shared scene scratch estimator, rounded up to a full frame;
+        // keep the base allowance for the surrounding clip/compositor.
+        let mut peak = if let Source::Scene3D(sc)=&clip.source {
+            let fb=w.saturating_mul(h).saturating_mul(16).max(1);
+            crate::scene3d::workspace_bytes(sc,w,h).div_ceil(fb)
+        } else {0};
         for e in clip.effects.iter().filter(|e| e.kind == "vfx_graph") {
             let parsed = e.strings.get("graph")
                 .and_then(|json| crate::vfx_graph::graph_workspace(json, false).ok());
@@ -1719,7 +1746,7 @@ pub fn frame_buffers(p: &Project) -> usize {
             if depth < 3 {
                 for id in &ids {
                     if let Some(child) = scope.iter().flat_map(|t|t.clips.iter()).find(|c|c.id.as_str()==*id) {
-                        let nested = clip_graph_workspace(scope,child,depth+1,memo);
+                        let nested = clip_graph_workspace(scope,child,depth+1,w,h,memo);
                         if nested > 0 {
                             peak = peak.max(ids.len().saturating_add(4).saturating_add(nested));
                         }
@@ -1746,7 +1773,7 @@ pub fn frame_buffers(p: &Project) -> usize {
             }
             for id in refs {
                 if let Some(child)=scope.iter().flat_map(|t|t.clips.iter()).find(|c|c.id==id) {
-                    let nested=clip_graph_workspace(scope,child,depth+1,memo);
+                    let nested=clip_graph_workspace(scope,child,depth+1,w,h,memo);
                     if nested>0 {peak=peak.max(nested.saturating_add(4));}
                 }
             }
@@ -1762,7 +1789,7 @@ pub fn frame_buffers(p: &Project) -> usize {
             // sibling cannot be found in the outer project's top-level map.
             let mut inner_memo=HashMap::new();
             for inner in tracks.iter().flat_map(|tr| tr.clips.iter()) {
-                let nested=clip_graph_workspace(tracks,inner,depth,&mut inner_memo);
+                let nested=clip_graph_workspace(tracks,inner,depth,w,h,&mut inner_memo);
                 if nested > 0 { peak = peak.max(nested.saturating_add(2)); }
             }
         }
@@ -1771,7 +1798,7 @@ pub fn frame_buffers(p: &Project) -> usize {
     }
     let mut memo = HashMap::new();
     let graph = p.tracks.iter().flat_map(|t| t.clips.iter())
-        .map(|c| clip_graph_workspace(&p.tracks,c,0,&mut memo)).max().unwrap_or(0);
+        .map(|c| clip_graph_workspace(&p.tracks,c,0,p.width as usize,p.height as usize,&mut memo)).max().unwrap_or(0);
     let safe = crate::guard::FRAME_BUFFERS_SAFE.saturating_add(graph);
     if !p.camera.is_empty() { return safe; }
     let mut rich = p.display_finish.is_some(); // Post-output film finish can hold full-frame scatter and grain scratch.
@@ -1929,7 +1956,7 @@ fn base_bytes<'a>(p_in: &Project, p: &Project, c: &Clip, lt: f64, cache: &'a Cac
     if !matches!(c.source, Source::Media { .. }) { return None; }
     let fr = cache.frames_of(&c.id)?;
     if fr.linear_buf.is_some() { return None; }
-    let b = fr.get(media_index(c, c.display_time(lt), p.fps))?;
+    let b = fr.get(media_index(c, c.display_time_at_fps(lt,p.fps), p.fps))?;
     (b.len() == p.width as usize * p.height as usize * 4).then_some(b)
 }
 /// Draw a plain clip's bytes onto the canvas with blend_region's own arithmetic (normal mode, no mask, the clip's
@@ -1956,7 +1983,7 @@ fn plain_frame(p: &Project, m: &crate::ext::export_hybrid::PicMap, frame: u64, c
     let c = p.tracks.iter().flat_map(|tr| tr.clips.iter()).find(|c| c.id == pc.id)?;
     let fr = cache.frames_of(&c.id)?;
     if fr.linear_buf.is_some() { return None; }
-    let lt = c.display_time(frame as f64 / p.fps - c.start);
+    let lt = c.display_time_at_fps(frame as f64 / p.fps - c.start,p.fps);
     let b = fr.get(media_index(c, lt, p.fps))?;
     if b.len() != p.width as usize * p.height as usize * 4 { return None; }
     let mut out = b.to_vec();
@@ -1987,6 +2014,7 @@ fn export_range_cmd_planned(p: &Project, path: &str, f0: usize, f1: usize, comma
     r
 }
 fn export_range_cmd_inner(p: &Project, path: &str, f0: usize, f1: usize, mut command: Command, transparent: bool, audio: bool, admitted_workers: Option<usize>) -> Result<f64, String> {
+    if audio{crate::audio::validate_analytic_audio(p).map_err(|e|e.to_string())?;}
     if transparent {crate::color::display_finish::reject_unsupported(p,"transparent export")?;}
     let finish=crate::color::display_finish::Prepared::for_project(p)?;let finish=finish.as_ref();
     let mut cache = Cache::new_export();
@@ -2373,7 +2401,7 @@ pub fn render_flow_png(p: &Project, clip_id: &str, t: f64, path: &str, cache: &m
 pub fn render_flow_field(p: &Project, clip_id: &str, t: f64, path: &str, cache: &mut Cache) -> Result<(f64, Vec<f32>, Vec<f32>, usize, usize), String> {
     let c = p.tracks.iter().flat_map(|tr| tr.clips.iter()).find(|c| c.id == clip_id).ok_or("no such clip")?; let (w, h) = (p.width as usize, p.height as usize);
     if !t.is_finite()||t<c.start||t>=c.start+c.duration{return Err("flow time must be within clip".into())}
-    let lt0=t-c.start;let last=media_total(c,p.fps).saturating_sub(1);let fidx=|lt:f64|->usize{let d=c.display_time(lt.max(0.));media_index(c,d,p.fps).min(last)};
+    let lt0=t-c.start;let last=media_total(c,p.fps).saturating_sub(1);let fidx=|lt:f64|->usize{let d=c.display_time_at_fps(lt.max(0.),p.fps);media_index(c,d,p.fps).min(last)};
     let(i0,mut i1)=(fidx(lt0),fidx(lt0+1./p.fps));let mut lt1=lt0+1./p.fps;let mut swapped=false;
     if i1==i0{lt1=lt0-1./p.fps;i1=fidx(lt1);swapped=i1!=i0;}
     if i1==i0{return Err("no motion between displayed frames here (freeze or window end)".into())}
@@ -2658,5 +2686,20 @@ mod plain_frame_tests {
         let full = to_rgba8(&out);
         let mut fast = src8.clone(); for px in fast.chunks_exact_mut(4) { if px[3] == 0 { px[0] = 0; px[1] = 0; px[2] = 0; } px[3] = 255; }
         assert_eq!(full, fast);
+    }
+}
+
+#[cfg(test)]
+mod analytic_held_index_guard_tests{
+    #[test]fn analytic_held_count_saturates_defensively(){
+        use crate::{commands::{dispatch,Session},keyframe::Prop,model::TimeMode};
+        use serde_json::json;
+        let mut s=Session::new();
+        let t=dispatch(&mut s,"add_track",&json!({})).unwrap()["track_id"].clone();
+        let id=dispatch(&mut s,"add_clip",&json!({"track_id":t,"source_type":"solid","color":[0,0,0],"start":0,"duration":1})).unwrap()["clip_id"].as_str().unwrap().to_string();
+        let c=s.project.find_clip_mut(&id).unwrap();
+        c.analytic_speed_curve=Some(crate::analytic_speed::AnalyticSpeedCurve::new(Prop::new(1.)).unwrap());
+        c.in_point=1e308;c.time_mode=TimeMode::Freeze{at:1.};
+        assert_eq!(super::media_total(c,24.),usize::MAX);
     }
 }

@@ -9,16 +9,17 @@ use serde::Serialize;
 #[derive(Clone, Copy, Debug)]
 pub struct HlgTarget {
     peak_nits: f64,
+    system_gamma: f64,
 }
 impl HlgTarget {
     pub fn new(peak_nits: f64) -> Result<Self, String> {
         if !peak_nits.is_finite() || !(400.0..=2000.0).contains(&peak_nits) {
             return Err("HLG reference target peak requires 400..2000 nits; extended-range/surround model unsupported".into());
         }
-        Ok(Self { peak_nits })
+        Ok(Self { peak_nits, system_gamma: 1.2 + 0.42 * (peak_nits / 1000.0).log10() })
     }
     pub fn gamma(self) -> f64 {
-        1.2 + 0.42 * (self.peak_nits / 1000.0).log10()
+        self.system_gamma
     }
     /// Apply OOTF to nominal scene RGB. Reject excursions rather than silently
     /// clip production headroom. Results are display-linear RGB in cd/m^2.
@@ -36,6 +37,43 @@ impl HlgTarget {
         let gain = self.peak_nits * y.powf(self.gamma() - 1.0);
         Ok(rgb.map(|v| v * gain))
     }
+    /// Nominal BT.2100 HLG code -> normalized scene component, preserving
+    /// the existing transfer-7 curve. Reject encoded excursions, allowing
+    /// only the rounded inverse-OETF constants' endpoint arithmetic tolerance.
+    pub fn decode_scene_signal(code:f64)->Result<f64,String> {
+        if !code.is_finite() || !(0.0..=1.0).contains(&code) {
+            return Err("HLG reference input requires nominal finite encoded RGB0..1".into());
+        }
+        let scene=managed::decode(7,code,100.);
+        if !scene.is_finite() || scene<0. || scene>1.+1e-7 {
+            return Err("HLG inverse OETF outside nominal scene domain".into());
+        }
+        Ok(scene.clamp(0.,1.))
+    }
+    /// Normalize reference-display light into the declared working-linear
+    /// master. OOTF is applied in Rec2020 *before* the working-gamut matrix.
+    /// This is shared by native integer16 lookup and float input decoding.
+    pub fn scene_to_working(self,scene:[f64;3],matrix:managed::Mat,white:f64)->Result<[f32;3],String>{
+        if !white.is_finite()||!(1.0..=self.peak_nits).contains(&white){return Err("HLG reference input requires reference white 1..source peak nits".into())}
+        let display=self.ootf(scene)?.map(|n|n/white);
+        let v=managed::mv(matrix,display);
+        if v.iter().any(|x|!x.is_finite()||x.abs()>f32::MAX as f64){return Err("HLG reference input working gamut conversion overflow".into())}
+        Ok(v.map(|x|x as f32))
+    }
+    /// Explicit encoded HLG Rec2020 frame input. No output transform, no
+    /// implicit SDR normalization, and no repeated alpha association.
+    pub fn decode_signal_frame(self,frame:&mut Frame,working_gamut:usize,white:f64)->Result<(),String>{
+        super::frame::validate(frame)?;
+        if working_gamut>7||!white.is_finite()||!(1.0..=self.peak_nits).contains(&white){return Err("invalid HLG reference input gamut or white".into())}
+        let matrix=managed::conversion(1,working_gamut);
+        let decode=|p:&[f32]|->Result<[f32;3],String>{
+            self.scene_to_working([Self::decode_scene_signal(p[0] as f64)?,Self::decode_scene_signal(p[1] as f64)?,Self::decode_scene_signal(p[2] as f64)?],matrix,white)
+        };
+        for(i,p)in frame.d.chunks_exact(4).enumerate(){if i%65536==0{crate::guard::check()}decode(p).map_err(|e|format!("{e} (pixel {i})"))?;}
+        for(i,p)in frame.d.chunks_exact_mut(4).enumerate(){if i%65536==0{crate::guard::check()}let rgb=decode(p)?;p[..3].copy_from_slice(&rgb);}
+        Ok(())
+    }
+
     /// Invert the BT.2100-3 reference OOTF (Table 5, Note 5i), without
     /// black lift or surround adjustment. Input is display-linear Rec.2020
     /// RGB in absolute cd/m², NOT scene-relative RGB or encoded code values.
@@ -106,6 +144,22 @@ impl HlgTarget {
         }
         Ok(())
     }
+}
+/// Output-only strict PQ encoding for the explicit HLG-input display
+/// master. The absolute PQ domain is 0..10000 cd/m²; do not silently
+/// clip negative/out-of-range creative grading or gamut excursions.
+pub fn encode_reference_pq_frame(frame:&mut Frame,working_gamut:usize,white:f64)->Result<(),String>{
+    super::frame::validate(frame)?;
+    if working_gamut>7||!white.is_finite()||!(1.0..=10000.0).contains(&white){return Err("invalid reference PQ output gamut or white".into())}
+    let matrix=managed::conversion(working_gamut,1);
+    let encode=|p:&[f32]|->Result<[f32;3],String>{
+        let n=managed::mv(matrix,[p[0] as f64,p[1] as f64,p[2] as f64]).map(|v|v*white/10000.);
+        if n.iter().any(|v|!v.is_finite()||*v < -1e-7 || *v > 1.+1e-7){return Err("reference PQ delivery requires nominal Rec2020 display components 0..10000 nits; grade/map excursions explicitly".into())}
+        Ok(n.map(|v|managed::encode(6,v.clamp(0.,1.)*10000./white,white) as f32))
+    };
+    for(i,p)in frame.d.chunks_exact(4).enumerate(){if i%65536==0{crate::guard::check()}encode(p).map_err(|e|format!("{e} (pixel {i})"))?;}
+    for(i,p)in frame.d.chunks_exact_mut(4).enumerate(){if i%65536==0{crate::guard::check()}let rgb=encode(p)?;p[..3].copy_from_slice(&rgb);}
+    Ok(())
 }
 fn rec2020_luma(rgb: [f64; 3]) -> f64 {
     0.2627 * rgb[0] + 0.6780 * rgb[1] + 0.0593 * rgb[2]

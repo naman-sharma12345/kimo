@@ -51,7 +51,7 @@ fn decode_clip_legacy(path: &str, c: &Clip) -> Vec<f32> {
 /// Decode picture-linked holds/reversals through the new source clock.
 pub(crate) fn decode_clip_checked(path: &str, c: &Clip) -> Result<Vec<f32>,AudioError> {
     if conform::picture_hold(c) { return Ok(Vec::new()); }
-    if conform::picture_reverse(c) { return conform::ReversePcm::decode(path,c)?.collect(); }
+    if conform::picture_conform(c) { return conform::ReversePcm::decode(path,c)?.collect(); }
     Ok(decode_clip_legacy(path,c))
 }
 pub fn decode_clip(path: &str, c: &Clip) -> Vec<f32> {
@@ -171,7 +171,19 @@ pub fn mix(p: &Project) -> Vec<f32> {
     mix_checked(p).unwrap_or_default()
 }
 /// Propagate errors from picture-linked reverse audio; normal legacy decoding is unchanged.
+pub(crate) fn validate_analytic_audio(p:&Project)->Result<(),AudioError>{
+    for t in &p.tracks{for clip in &t.clips{
+        if clip.analytic_speed_curve.is_none()||!conform::picture_conform(clip)||clip.audio.mute||effective_mute(&p.tracks,t){continue}
+        let (v,_)=audio_view(clip);
+        if let Err(e)=conform::ReversePlan::new(&v){
+            let Source::Media{asset}=&clip.source else{return Err(e)};
+            let a=p.assets.get(asset).ok_or_else(||AudioError::InvalidInput("missing analytic_v2 audio asset".into()))?;
+            match source_info(&p.resolve(&a.path)){Err(AudioError::NoAudioTrack)=>continue,Err(probe)=>return Err(probe),Ok(_)=>return Err(e)}
+        }
+    }}Ok(())
+}
 pub(crate) fn mix_checked(p: &Project) -> Result<Vec<f32>,AudioError> {
+    validate_analytic_audio(p)?;
     if !p.track_mix.is_empty() { let mut out = with_track_mix(p,mix_plain)?; limit(&mut out,-1.5); return Ok(out); }
     mix_plain(p)
 }
@@ -281,7 +293,7 @@ fn strict_audio_cap()->usize{(crate::guard::limits().mem_bytes/4).max(64*1024*10
 fn strict_samples(seconds:f64)->Result<usize,AudioError>{if !seconds.is_finite()||seconds<0.{return Err(AudioError::InvalidInput("finite nonnegative duration required".into()))}let samples=(seconds*SR as f64).ceil()*2.;if !samples.is_finite()||samples>usize::MAX as f64{return Err(AudioError::ResourceLimit("sample count overflow".into()))}Ok(samples as usize)}
 pub(crate) fn source_info(path:&str)->Result<serde_json::Value,AudioError>{let raw=crate::color::process::capture(Command::new("ffprobe").args(["-v","error","-select_streams","a:0","-show_entries","stream=sample_rate,channels","-of","json",path]),1024*1024,std::time::Duration::from_secs(30)).map_err(AudioError::DecodeFailed)?;let v:serde_json::Value=serde_json::from_slice(&raw).map_err(|e|AudioError::DecodeFailed(e.to_string()))?;let stream=v["streams"].as_array().and_then(|v|v.first()).ok_or(AudioError::NoAudioTrack)?;Ok(serde_json::json!({"native_rate":stream["sample_rate"].as_str().and_then(|v|v.parse::<u32>().ok()),"native_channels":stream["channels"]}))}
 pub(crate) fn strict_decode(path:&str,c:&Clip)->Result<Vec<f32>,AudioError>{
- if conform::picture_hold(c){return Ok(Vec::new())}if conform::picture_reverse(c){return conform::ReversePcm::decode(path,c)?.collect()}
+ if conform::picture_hold(c){return Ok(Vec::new())}if conform::picture_conform(c){return conform::ReversePcm::decode(path,c)?.collect()}
  if !c.speed.is_finite()||c.speed<=0.||!c.in_point.is_finite()||c.in_point<0.||!c.duration.is_finite()||c.duration<0.||[c.audio.pitch,c.audio.highpass,c.audio.lowpass,c.audio.denoise,c.audio.echo].iter().any(|v|!v.is_finite()){return Err(AudioError::InvalidInput("finite clip/audio controls required".into()))}
  let probe=crate::color::process::capture(Command::new("ffprobe").args(["-v","error","-select_streams","a:0","-show_entries","stream=index","-of","json",path]),1024*1024,std::time::Duration::from_secs(30)).map_err(AudioError::DecodeFailed)?;
  let header:serde_json::Value=serde_json::from_slice(&probe).map_err(|e|AudioError::DecodeFailed(e.to_string()))?;let streams=header["streams"].as_array().ok_or_else(||AudioError::DecodeFailed("invalid stream probe".into()))?;if streams.is_empty(){return Err(AudioError::NoAudioTrack)}
@@ -304,6 +316,7 @@ pub(crate) fn strict_decode(path:&str,c:&Clip)->Result<Vec<f32>,AudioError>{
 }
 /// New strict path for high-bit export only. The legacy mix/decode API is unchanged.
 pub fn mix_strict(p:&Project)->Result<Vec<f32>,AudioError>{
+ validate_analytic_audio(p)?;
  if !p.track_mix.is_empty(){return with_track_mix(p,mix_strict_plain);}
  mix_strict_plain(p)
 }

@@ -62,7 +62,7 @@ fn eligible_clips(ss: &Session, ti: usize, skipped: &mut Vec<Value>) -> Vec<(Str
         let Some(c) = ss.project.find_clip(&id) else { continue };
         if !matches!(c.source, Source::Media { .. }) { skipped.push(json!({"clip_id": id, "reason": "not a media clip"})); continue; }
         if !matches!(c.time_mode, TimeMode::Normal) { skipped.push(json!({"clip_id": id, "reason": "time_mode is not normal (freeze/reverse)"})); continue; }
-        if c.time_remap.is_some() || c.speed_curve.is_some() { skipped.push(json!({"clip_id": id, "reason": "time remap or speed ramp"})); continue; }
+        if c.time_remap.is_some() || c.has_speed_ramp() { skipped.push(json!({"clip_id": id, "reason": "time remap or speed ramp"})); continue; }
         if !(speed.is_finite() && speed > 0.0) { skipped.push(json!({"clip_id": id, "reason": "non-finite or non-positive speed"})); continue; }
         out.push((id, duration, speed));
     }

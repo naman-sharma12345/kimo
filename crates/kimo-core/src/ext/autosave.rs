@@ -28,7 +28,15 @@ pub fn after(ss: &Session, tool: &str) { STATE.with(|cell| { let mut st = cell.b
     if !crate::commands::registry_ref().iter().any(|c| c.name == tool && c.mutates) { return; }
     if st.last.map_or(false, |t| t.elapsed().as_secs_f64() < st.interval) { return; }
     let dir = dir_of(&st); if std::fs::create_dir_all(&dir).is_err() { return; }
-    let Ok(json) = serde_json::to_vec(&ss.project) else { return };
+    let version = crate::buildinfo::project_schema_version(&ss.project);
+    let encoded = if version > crate::buildinfo::BASE_SCHEMA_VERSION {
+        #[derive(serde::Serialize)]
+        struct Saved<'a> { kimo: Value, #[serde(flatten)] project: &'a crate::model::Project }
+        let mut created = ss.created_with.clone();
+        let kimo = crate::buildinfo::saved_block_version(&mut created, version).expect("required schema header");
+        serde_json::to_vec(&Saved { kimo, project: &ss.project })
+    } else { serde_json::to_vec(&ss.project) };
+    let Ok(json) = encoded else { return };
     let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
     let path = dir.join(format!("{}-{ms}.kimo", safe(&ss.project.name)));
     // write then rename, so a crash mid-write never leaves a torn file as the newest one

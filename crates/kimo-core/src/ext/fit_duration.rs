@@ -215,7 +215,7 @@ fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
     if !matches!(c.time_mode, TimeMode::Normal) {
         return Err("fit_clip_duration needs time_mode normal (no freeze/reverse)".into());
     }
-    if c.time_remap.is_some() || c.speed_curve.is_some() {
+    if c.time_remap.is_some() || c.has_speed_ramp() {
         return Err("fit_clip_duration needs a clip with a plain speed (no time remap or speed ramp)".into());
     }
     if !(c.speed.is_finite() && c.speed > 0.0) {

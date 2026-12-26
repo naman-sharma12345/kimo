@@ -35,8 +35,8 @@ fn unique_picture<'a>(p: &Project, c: &'a Clip) -> Option<(&'a str, String)> {
     // buffer, even if it appears in several tracks or at different times.
     // Video windows can differ by time, so conservatively keep those separate.
     let key = if super::is_still_path(&path) || path.ends_with(".kimopx") {
-        format!("still|{asset}|{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{}",
-            c.in_point, c.duration, c.speed, c.speed_curve, c.props.get("fit"),
+        format!("still|{asset}|{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{}",
+            c.in_point, c.duration, c.speed, c.speed_curve, c.analytic_speed_curve.as_ref().map(|a|a.signature()), c.props.get("fit"),
             c.props.get("input_gamut"), c.props.get("input_transfer"),
             c.time_remap.as_ref().map(|r| (&r.curve, r.offset)),
             crate::reframe::sig(c))

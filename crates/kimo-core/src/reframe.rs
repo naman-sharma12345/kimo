@@ -26,7 +26,7 @@ pub fn source_time(c: &Clip, m: f64) -> f64 { c.in_point + m * if c.retimed() { 
 
 /// Window position (each 0..1 of the overflow) for decoded media frame `j`.
 pub fn pos(c: &Clip, j: usize, fps: f64) -> (f64, f64) {
-    let t = source_time(c, j as f64 / fps.max(1e-9));
+    let t = c.picture_decode_in(fps)+j as f64/fps.max(1e-9)*if c.retimed(){1.}else{c.speed};
     let g = |k: &str| c.props.get(k).map(|p| p.at(t)).filter(|v| v.is_finite()).unwrap_or(0.5).clamp(0.0, 1.0);
     (g("reframe_x"), g("reframe_y"))
 }
@@ -128,7 +128,7 @@ pub fn rdp(p: &[(f64, f64)], tol: f64) -> Vec<(f64, f64)> {
 pub struct Plan { pub axis_x: bool, pub keys: Vec<(f64, f64)>, pub report: Value }
 
 /// The media clock span of a clip in seconds (frames the renderer decodes / fps).
-fn media_span(c: &Clip, fps: f64) -> f64 { let span = if c.time_remap.is_some() { c.remap_span(0., c.duration).1 + 1. / fps } else if c.speed_curve.is_some() { c.source_time(c.duration) } else { c.duration }; span.max(1.0 / fps) }
+fn media_span(c: &Clip, fps: f64) -> f64 { let span = if c.time_remap.is_some() { c.remap_span(0., c.duration).1 + 1. / fps } else if c.has_speed_ramp() { let t=if c.analytic_speed_curve.is_some(){if let crate::model::TimeMode::Freeze{at}=c.time_mode{at.max(0.)}else{c.duration}}else{c.duration}; c.source_time(t)+c.picture_source_phase(fps) } else { c.duration }; span.max(1.0 / fps) }
 
 /// Analyse a media clip and plan its reframe window path (does not change the project).
 pub fn analyze(p: &Project, clip_id: &str, motion: &str) -> Result<Plan, String> {
@@ -147,7 +147,7 @@ pub fn analyze(p: &Project, clip_id: &str, motion: &str) -> Result<Plan, String>
     let speed = if c.retimed() { 1.0 } else { c.speed.max(0.01) };
     let vf = format!("setpts=PTS/{speed},fps={af},scale={aw}:{ah}:flags=area,format=rgb24");
     let mut cmd = std::process::Command::new("ffmpeg"); cmd.args(["-v", "error"]); if still { cmd.args(["-loop", "1"]); }
-    cmd.args(["-ss", &format!("{}", c.in_point), "-t", &format!("{}", if still { 1.0 } else { span * speed + 1.0 / af }), "-i", &path, "-vf", &vf, "-frames:v", &nf.to_string(), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
+    cmd.args(["-ss", &format!("{}", c.picture_decode_in(p.fps)), "-t", &format!("{}", if still { 1.0 } else { span * speed + 1.0 / af }), "-i", &path, "-vf", &vf, "-frames:v", &nf.to_string(), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
     let fsz = aw * ah * 3; let buf = crate::color::process::capture(&mut cmd, fsz * nf + 16, std::time::Duration::from_secs(120 + nf as u64 / 10))?;
     let frames: Vec<Vec<u8>> = buf.chunks_exact(fsz).map(|c| c.to_vec()).collect();
     if frames.is_empty() { return Err(format!("could not decode any frame of clip '{clip_id}' for analysis")); }
@@ -179,8 +179,8 @@ pub fn analyze(p: &Project, clip_id: &str, motion: &str) -> Result<Plan, String>
     let mean_kept = smooth.iter().zip(&profiles).map(|(r, p)| kept(*r, p)).sum::<f64>() / n;
     let centre_kept = profiles.iter().map(|p| kept(0.5, p)).sum::<f64>() / n;
     let worst = smooth.iter().zip(&profiles).map(|(r, p)| kept(*r, p)).fold(1.0, f64::min);
-    let pts: Vec<(f64, f64)> = smooth.iter().enumerate().map(|(i, v)| (source_time(c, i as f64 / af), *v)).collect();
-    let keys = if motion == "static" || still { vec![(source_time(c, 0.0), smooth[0])] } else { rdp(&pts, 0.002) };
+    let pts: Vec<(f64, f64)> = smooth.iter().enumerate().map(|(i, v)| (source_time(c, i as f64 / af)-c.picture_source_phase(p.fps), *v)).collect();
+    let keys = if motion == "static" || still { vec![(c.picture_decode_in(p.fps), smooth[0])] } else { rdp(&pts, 0.002) };
     let (lo, hi) = smooth.iter().fold((1f64, 0f64), |(a, b), v| (a.min(*v), b.max(*v)));
     let src_win = if axis_x { [(sh as f64 * ca).round(), sh as f64] } else { [sw as f64, (sw as f64 / ca).round()] };
     let report = json!({"clip_id": clip_id, "axis": if axis_x { "x" } else { "y" }, "motion": motion, "source": [sw, sh], "window_px": src_win,

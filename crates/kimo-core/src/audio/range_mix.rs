@@ -41,7 +41,7 @@ fn audible<'a>(p: &'a Project) -> impl Iterator<Item = (&'a Clip, &'a str)> + 'a
         })
 }
 fn ordinary(c: &Clip) -> bool {
-    if conform::picture_reverse(c) { return conform::ReversePlan::new(c).is_ok(); }
+    if conform::picture_conform(c) { return conform::ReversePlan::new(c).is_ok(); }
     c.speed == 1.0
         && c.time_remap.is_none()
         && c.audio.effects.is_empty()
@@ -151,7 +151,7 @@ fn reference(
             }
         }
         let mut source_need = bytes(clock(span, true)?)?.saturating_mul(4);
-        if conform::picture_reverse(&v) {
+        if conform::picture_conform(&v) {
             if let Ok(plan) = conform::ReversePlan::new(&v) {
                 source_need = plan.decode_bytes().map_err(|e|e.to_string())?
                     .checked_add(bytes(clock(v.duration,true)?)?).ok_or("reverse PCM estimate overflow")?;
@@ -215,7 +215,7 @@ pub(crate) fn mix_export_range(p: &Project, wanted: Range<usize>) -> Result<Vec<
             intersects |= stop > wanted.start && start < wanted.end;
             first = first.min(start);
             supported &= ordinary(&v);
-            let need = if conform::picture_reverse(&v) {
+            let need = if conform::picture_conform(&v) {
                 match conform::ReversePlan::new(&v) {
                     Ok(plan) => plan.decode_bytes().map_err(|e|e.to_string())?,
                     Err(_) => bytes(count.saturating_add(SR))?,
@@ -271,7 +271,7 @@ pub(crate) fn mix_export_range(p: &Project, wanted: Range<usize>) -> Result<Vec<
         if off >= end || count == 0 || off.saturating_add(count) <= origin {
             continue;
         }
-        if conform::picture_reverse(&v) {
+        if conform::picture_conform(&v) {
             let reversed = match conform::ReversePcm::decode(&p.resolve(path), &v) {
                 Ok(pcm) => pcm,
                 Err(AudioError::NoAudioTrack) => continue,

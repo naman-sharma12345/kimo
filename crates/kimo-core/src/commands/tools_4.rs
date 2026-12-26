@@ -106,13 +106,24 @@ pub(super) fn tools(eff_kinds: &[&str]) -> Vec<Command> {
         schema: obj(vec![("path", s("file path")), ("with_history", json!({"type":"boolean","description":"also write <path>.history with the undo steps and named checkpoints, so they survive a restart (load_project with_history restores them). Can be large: every step is a whole project."})), ("history_steps", n("with_history: newest undo steps to persist, default 20 (checkpoints are always all kept)"))], &["path"]),
         run: |ss, a| { let p = str_arg(a, "path")?;
             // project: streamed through a hashing writer into <p>.tmp then renamed, so a crash or full disk never leaves a truncated project and the history header can bind to the exact bytes
-            let kimo_block = crate::buildinfo::saved_block(&mut ss.created_with); ss.project.base_dir = crate::deps::dir_of(p); crate::deps::set_base_dir(ss.project.base_dir.clone()); let tmp = format!("{p}.tmp"); let sha = { let f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?; let mut w = FnvWriter { inner: std::io::BufWriter::new(f), h: 0xcbf29ce484222325 };
+            let with_history = a.get("with_history").and_then(|v| v.as_bool()).unwrap_or(false);
+            let keep = (opt_num(a, "history_steps", 20.0).max(0.0) as usize).min(ss.undo.len());
+            let mut schema_version = crate::buildinfo::project_schema_version(&ss.project);
+            crate::buildinfo::validate_project_schema(&ss.project, schema_version)?;
+            if with_history {
+                for project in ss.undo[ss.undo.len() - keep..].iter().chain(ss.checkpoints.iter().map(|c| &c.1)) {
+                    let required = crate::buildinfo::project_schema_version(project);
+                    crate::buildinfo::validate_project_schema(project, required)?;
+                    schema_version = schema_version.max(required);
+                }
+            }
+            let kimo_block = crate::buildinfo::saved_block_version(&mut ss.created_with, schema_version); ss.project.base_dir = crate::deps::dir_of(p); crate::deps::set_base_dir(ss.project.base_dir.clone()); let tmp = format!("{p}.tmp"); let sha = { let f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?; let mut w = FnvWriter { inner: std::io::BufWriter::new(f), h: 0xcbf29ce484222325 };
                 ({ #[derive(serde::Serialize)] struct Saved<'a> { #[serde(skip_serializing_if = "Option::is_none")] kimo: Option<Value>, #[serde(flatten)] project: &'a Project } serde_json::to_writer_pretty(&mut w, &Saved { kimo: kimo_block, project: &ss.project }) }).map_err(|e| { let _ = std::fs::remove_file(&tmp); e.to_string() })?; std::io::Write::flush(&mut w).map_err(|e| { let _ = std::fs::remove_file(&tmp); e.to_string() })?; w.inner.get_ref().sync_all().map_err(|e| e.to_string())?; w.h };
             let had_old = std::fs::remove_file(format!("{p}.history")).is_ok(); // never leave an old history beside the new project, whatever happens next
             std::fs::rename(&tmp, p).map_err(|e| { let _ = std::fs::remove_file(&tmp); e.to_string() })?;
-            if a.get("with_history").and_then(|v| v.as_bool()).unwrap_or(false) { // streamed straight to the file from references (no intermediate JSON Value tree: that tree was several times the size of the history and ran the engine out of memory on large projects); only the newest history_steps undo steps are written (default 20)
+            if with_history { // streamed straight to the file from references (no intermediate JSON Value tree: that tree was several times the size of the history and ran the engine out of memory on large projects); only the newest history_steps undo steps are written (default 20)
                 #[derive(serde::Serialize)] struct Hist<'a> { version: u32, project_sha: String, undo_len: usize, undo: &'a [Project], undo_labels: &'a [String], checkpoints: &'a [(String, Project, usize)] }
-                let keep = (opt_num(a, "history_steps", 20.0).max(0.0) as usize).min(ss.undo.len()); let (us, ls) = (ss.undo.len() - keep, ss.undo_labels.len().saturating_sub(keep));
+                let (us, ls) = (ss.undo.len() - keep, ss.undo_labels.len().saturating_sub(keep));
                 let htmp = format!("{p}.history.tmp"); let f = std::fs::File::create(&htmp).map_err(|e| e.to_string())?; let mut bw = std::io::BufWriter::new(f);
                 serde_json::to_writer(&mut bw, &Hist { version: 1, project_sha: format!("{sha:016x}"), undo_len: keep, undo: &ss.undo[us..], undo_labels: &ss.undo_labels[ls..], checkpoints: &ss.checkpoints }).map_err(|e| { let _ = std::fs::remove_file(&htmp); e.to_string() })?; std::io::Write::flush(&mut bw).map_err(|e| e.to_string())?; bw.get_ref().sync_all().map_err(|e| e.to_string())?;
                 std::fs::rename(&htmp, format!("{p}.history")).map_err(|e| e.to_string())?;
@@ -134,13 +145,18 @@ pub(super) fn tools(eff_kinds: &[&str]) -> Vec<Command> {
             // already at (or past, refused above) the current version runs zero migrations and is untouched.
             crate::migrations::migrate(&mut raw, file_schema_version);
             let proj: Project = serde_json::from_value(raw).map_err(|e| e.to_string())?;
+            crate::buildinfo::validate_project_schema(&proj, file_schema_version)?;
             for (id, asset) in &proj.assets { if std::path::Path::new(&asset.path).is_file() || crate::deps::seq_frame(&asset.path, 0).is_some() { render::check_importable(&asset.path).map_err(|e| format!("asset {id}: {e}"))?; } }
-            ss.created_with = Some(kimo_header.and_then(|k| k.get("created_with").cloned()).unwrap_or_else(|| json!({"version": "unknown", "note": "saved before build identity existed"})));
             let mut ignored: Option<String> = None; let hist = if a.get("with_history").and_then(|v| v.as_bool()).unwrap_or(false) { match std::fs::read(format!("{pth}.history")) { Err(e) => { ignored = Some(format!("missing ({e})")); None } Ok(ht) => { let h: Value = serde_json::from_slice(&ht).map_err(|e| e.to_string())?;
                 let want = h.get("project_sha").and_then(|v| v.as_str()).unwrap_or(""); let have = format!("{:016x}", fnv64(t.as_bytes()));
                 if want != have { ignored = Some(if want.is_empty() { "history file has no project_sha (older format)".to_string() } else { format!("history belongs to a different project save (history sha {want}, project sha {have})") }); None } else {
                 let u: Vec<Project> = serde_json::from_value(h["undo"].clone()).map_err(|e| e.to_string())?; let ul: Vec<String> = serde_json::from_value(h["undo_labels"].clone()).map_err(|e| e.to_string())?; let cp: Vec<(String, Project, usize)> = serde_json::from_value(h["checkpoints"].clone()).map_err(|e| e.to_string())?;
-                if u.len() != ul.len() { return Err("history file is inconsistent (undo and labels differ in length)".into()); } Some((u, ul, cp)) } } } } else { None };
+                if u.len() != ul.len() { return Err("history file is inconsistent (undo and labels differ in length)".into()); }
+                for snapshot in u.iter().chain(cp.iter().map(|c| &c.1)) {
+                    crate::buildinfo::validate_project_schema(snapshot, file_schema_version).map_err(|e| format!("history snapshot: {e}"))?;
+                }
+                Some((u, ul, cp)) } } } } else { None };
+            ss.created_with = Some(kimo_header.and_then(|k| k.get("created_with").cloned()).unwrap_or_else(|| json!({"version": "unknown", "note": "saved before build identity existed"})));
             let restored = hist.is_some(); ss.project = proj; ss.project.base_dir = crate::deps::dir_of(&pth); crate::deps::set_base_dir(ss.project.base_dir.clone()); crate::auto_proxy::on_project_loaded(&ss.project); if let Some((u, ul, cp)) = hist { ss.undo = u; ss.undo_labels = ul; ss.checkpoints = cp; ss.redo.clear(); ss.redo_labels.clear(); }
             { let others: Vec<&Project> = ss.undo.iter().chain(ss.redo.iter()).chain(ss.checkpoints.iter().map(|c| &c.1)).collect(); ss.project.continue_ids_after_load(&others); } let mut out = json!({"tracks":ss.project.tracks.len(),"next_id":ss.project.next_id,"undo_steps":ss.undo.len(),"checkpoints":ss.checkpoints.len(),"history_ignored":ignored});
             if restored && a.get("restore").and_then(|v| v.as_bool()).unwrap_or(false) { out["no_history"] = json!(true); } // crash restore: the saved history is the whole history (no load step on top)

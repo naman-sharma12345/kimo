@@ -8,8 +8,32 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const CODENAME: &str = "Altair";
 /// Short git commit the binary was built from, "-dirty" when the work tree had uncommitted changes, "unknown" outside a git checkout.
 pub const COMMIT: &str = env!("KIMO_GIT_COMMIT");
-/// Version of the saved project file layout. Bump when old binaries could misread a new file; load_project refuses files with a newer schema.
-pub const SCHEMA_VERSION: u32 = 2;
+/// Highest supported saved project schema. Old engines must refuse files
+/// containing new features they would otherwise silently misrender.
+pub const SCHEMA_VERSION: u32 = 3;
+/// Ordinary files remain v2-compatible. Only feature-bearing saves need v3.
+pub const BASE_SCHEMA_VERSION: u32 = 2;
+
+pub(crate) fn project_schema_version(project: &crate::model::Project) -> u32 {
+    if crate::scene3d::project_has_holdouts(project)
+        || project.uses_analytic_speed_clock()
+        || crate::ext::camera_tracker::project_uses_calibrated_lens(project)
+        || crate::color::pipeline::project_uses_hlg_reference_input(project)
+    { SCHEMA_VERSION } else { BASE_SCHEMA_VERSION }
+}
+
+/// Check an actual saved project or persisted history against its declared
+/// minimum reader schema. Hand-editing away a required header is rejected.
+pub(crate) fn validate_project_schema(project: &crate::model::Project, declared: u32) -> Result<(), String> {
+    crate::scene3d::validate_holdout_project(project)?;
+    project.validate_analytic_speed_clocks()?;
+    crate::color::pipeline::validate_hlg_reference_input_project(project)?;
+    crate::ext::camera_tracker::validate_calibrated_lens_project(project)?;
+    if project_schema_version(project) > BASE_SCHEMA_VERSION && declared < project_schema_version(project) {
+        return Err(format!("project contains features requiring schema_version {}, but declares {declared}", project_schema_version(project)));
+    }
+    Ok(())
+}
 
 fn tool_version(bin: &str) -> Value {
     match std::process::Command::new(bin).arg("-version").output() {
@@ -36,10 +60,15 @@ pub fn info() -> Value {
 pub fn stamp(mut v: Value) -> Value { if let Some(o) = v.as_object_mut() { o.insert("kimo".into(), identity()); } v }
 
 /// The "kimo" block written into saved projects: schema_version, created_with (kept from the loaded file) and last_saved_with. None when KIMO_NO_IDENTITY=1
-/// (byte-for-byte compatible with files written before build identity existed).
+/// (byte-for-byte compatible with files written before build identity existed)
+/// unless a compatibility-critical feature requires a reader version guard.
 pub fn saved_block(created_with: &mut Option<Value>) -> Option<Value> {
-    if std::env::var("KIMO_NO_IDENTITY").map_or(false, |v| v == "1") { return None; }
+    saved_block_version(created_with, BASE_SCHEMA_VERSION)
+}
+
+pub(crate) fn saved_block_version(created_with: &mut Option<Value>, schema_version: u32) -> Option<Value> {
+    if schema_version <= BASE_SCHEMA_VERSION && std::env::var("KIMO_NO_IDENTITY").map_or(false, |v| v == "1") { return None; }
     let me = json!({"version": VERSION, "commit": COMMIT});
     let created = created_with.get_or_insert_with(|| me.clone()).clone();
-    Some(json!({"schema_version": SCHEMA_VERSION, "created_with": created, "last_saved_with": me}))
+    Some(json!({"schema_version": schema_version, "created_with": created, "last_saved_with": me}))
 }

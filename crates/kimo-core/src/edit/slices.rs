@@ -11,9 +11,10 @@ pub(super) fn head(c: &mut Clip, delta: f64) {
     if let Some(map) = &mut c.time_remap {
         map.offset += delta;
     } else if matches!(c.time_mode, TimeMode::Normal) {
-        let advance = if delta < 0. && c.speed_curve.is_some() {
+        let advance = if delta < 0. && c.has_speed_ramp() {
             let mut earlier = c.clone();
             earlier.speed_curve = c.speed_curve.as_ref().map(|p| p.shifted(delta));
+            earlier.analytic_speed_curve = c.analytic_speed_curve.as_ref().map(|p| p.shifted(delta));
             -earlier.source_time(-delta)
         } else {
             c.source_time(delta)
@@ -24,9 +25,12 @@ pub(super) fn head(c: &mut Clip, delta: f64) {
     // a reverse cut already counts down from its new, shorter duration.
     let preserve = c.time_remap.is_none() && !matches!(c.time_mode, TimeMode::Normal);
     let curve = preserve.then(|| c.speed_curve.clone());
+    let analytic = preserve.then(|| c.analytic_speed_curve.clone());
     crate::keyframe::shift_clip_clock(c, delta);
     if let Some(original) = curve {
         c.speed_curve = original;
+    }
+    if let Some(original) = analytic { c.analytic_speed_curve = original;
     }
 }
 
@@ -34,6 +38,7 @@ fn tail(c: &mut Clip, removed: f64) {
     if c.time_remap.is_none() && matches!(c.time_mode, TimeMode::Reverse) {
         c.in_point += c.source_time(removed);
         c.speed_curve = c.speed_curve.as_ref().map(|p| p.shifted(removed));
+        c.analytic_speed_curve = c.analytic_speed_curve.as_ref().map(|p| p.shifted(removed));
     }
     if c.audio.fade_out > 0. {
         c.audio.fade_out_offset += removed + c.audio.tail;

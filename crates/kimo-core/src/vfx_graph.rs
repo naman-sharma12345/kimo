@@ -286,14 +286,13 @@ fn gen_shape(w: usize, h: usize, params: &Value, t: f64) -> Result<Frame, String
 }
 
 // ---------- composite ----------
-fn blend(a: &Frame, b: &Frame, params: &Value, t: f64) -> Result<Frame, String> {
-    if a.w != b.w || a.h != b.h { return Err(format!("blend: size mismatch {}x{} vs {}x{}", a.w, a.h, b.w, b.h)); }
+fn blend(mut out: Frame, b: &Frame, params: &Value, t: f64) -> Result<Frame, String> {
+    if out.w != b.w || out.h != b.h { return Err(format!("blend: size mismatch {}x{} vs {}x{}", out.w, out.h, b.w, b.h)); }
     let mode = str_param(params, "mode", "normal").to_string();
     let opacity = num(params, "opacity", 1.0, t)?.clamp(0.0, 1.0) as f32;
     if crate::quality::v10() {
         let encoded = crate::quality::encoded() && str_param(params, "space", "linear") == "linear";
         let m = composite::mode_id(&mode);
-        let mut out = clone_frame(a);
         for (d, s) in out.d.chunks_exact_mut(4).zip(b.d.chunks_exact(4)) {
             for j in 0..3 { d[j] *= d[3]; }
             composite::over(d, s, s[3] * opacity, m, encoded);
@@ -309,8 +308,7 @@ fn blend(a: &Frame, b: &Frame, params: &Value, t: f64) -> Result<Frame, String> 
         "difference" => (x - y).abs(),
         _ => y,
     } };
-    let mut out = clone_frame(a);
-    for i in 0..a.w * a.h {
+    for i in 0..out.w * out.h {
         let bo = b.d[i * 4 + 3];
         for j in 0..3 {
             let composed = f(out.d[i * 4 + j], b.d[i * 4 + j]);
@@ -320,15 +318,14 @@ fn blend(a: &Frame, b: &Frame, params: &Value, t: f64) -> Result<Frame, String> 
     }
     Ok(out)
 }
-fn mask_apply(source: &Frame, mask: &Frame, params: &Value, t: f64) -> Result<Frame, String> {
-    if source.w != mask.w || source.h != mask.h { return Err(format!("mask_apply: size mismatch {}x{} vs {}x{}", source.w, source.h, mask.w, mask.h)); }
+fn mask_apply(mut out: Frame, mask: &Frame, params: &Value, t: f64) -> Result<Frame, String> {
+    if out.w != mask.w || out.h != mask.h { return Err(format!("mask_apply: size mismatch {}x{} vs {}x{}", out.w, out.h, mask.w, mask.h)); }
     let invert = num(params, "invert", 0., t)? > 0.5;
     let channel = str_param(params, "channel", "auto");
     let current = crate::quality::v10();
     let alpha_only = channel == "auto" && current
         && mask.d.chunks_exact(4).all(|p| p[3] == 0. || p[..3] == [0.; 3]);
-    let mut out = clone_frame(source);
-    for i in 0..source.w * source.h {
+    for i in 0..out.w * out.h {
         let m3 = [mask.d[i * 4], mask.d[i * 4 + 1], mask.d[i * 4 + 2]];
         let m = mask.d[i * 4 + 3] * match channel {
             "alpha" => 1., "red" => m3[0], "green" => m3[1], "blue" => m3[2],
@@ -405,7 +402,7 @@ fn render_plan(g: &program::Program, source: &Frame, mask_clip: Option<&Frame>, 
     let t = clock.at(time)?;
     if mask_clip.is_some_and(|m| (m.w, m.h) != (source.w,source.h)) { return Err("mask clip size mismatch".into()); }
     let external = match &clock { program::Clock::Bound(_, frames) => Some(*frames), _ => None };
-    let evaluate = |time| evaluate(&g.plan, g.uses.iter().map(|(k,v)| (k.as_str(), *v)).collect(), &g.output, source, mask_clip, external, time, seed);
+    let evaluate = |time| evaluate(&g.plan, g.uses.iter().map(|(k,v)| (k.as_str(), *v)).collect(), &g.output, source, mask_clip, external, time, seed, true);
     let Some(last) = g.plan.last().filter(|n| n.kind == "exposure") else { return evaluate(t); };
     let samples = exposure(&last.params, t)?;
     let encoded = crate::quality::encoded();
@@ -428,7 +425,7 @@ fn render_plan(g: &program::Program, source: &Frame, mask_clip: Option<&Frame>, 
 }
 
 fn evaluate<'a>(plan: &'a [GNode], mut uses: HashMap<&'a str, usize>, output: &str,
-    source: &Frame, mask_clip: Option<&Frame>, external: Option<&inputs::Pictures>, t: f64, seed: u64) -> Result<Frame, String> {
+    source: &Frame, mask_clip: Option<&Frame>, external: Option<&inputs::Pictures>, t: f64, seed: u64, reuse_last_use: bool) -> Result<Frame, String> {
     let mut bufs: HashMap<&str, Frame> = HashMap::new();
     for n in plan {
         crate::guard::check();
@@ -439,6 +436,16 @@ fn evaluate<'a>(plan: &'a [GNode], mut uses: HashMap<&'a str, usize>, output: &s
         }
         let target = |key: &str| n.inputs.get(key).map(String::as_str)
             .ok_or_else(|| format!("node '{}': missing input '{key}'", n.id));
+        // Only a graph-owned picture with exactly one remaining edge may
+        // become the next output. External pictures are borrowed, and an
+        // input used by both ports (or a later fan-out) has >1 edges.
+        let reusable = match n.kind.as_str() {
+            "blend" => Some("a"),
+            "mask_apply" => Some("source"),
+            _ => None,
+        }.filter(|_| reuse_last_use).and_then(|port| target(port).ok())
+            .filter(|id| uses.get(*id) == Some(&1))
+            .and_then(|id| bufs.remove(id));
         let get_input = |key: &str| -> Result<&Frame, String> {
             let id = target(key)?;
             match id {
@@ -483,8 +490,16 @@ fn evaluate<'a>(plan: &'a [GNode], mut uses: HashMap<&'a str, usize>, output: &s
             "solid" => gen_solid(source.w, source.h, &n.params, t)?,
             "gradient" => gen_gradient(source.w, source.h, &n.params, t)?,
             "shape" => gen_shape(source.w, source.h, &n.params, t)?,
-            "blend" => { let a = get_input("a")?; let b = get_input("b")?; blend(a, b, &n.params, t)? }
-            "mask_apply" => { let s = get_input("source")?; let m = get_input("mask")?; mask_apply(s, m, &n.params, t)? }
+            "blend" => {
+                let b = get_input("b")?;
+                let a = match reusable { Some(frame) => frame, None => clone_frame(get_input("a")?) };
+                blend(a, b, &n.params, t)?
+            }
+            "mask_apply" => {
+                let m = get_input("mask")?;
+                let s = match reusable { Some(frame) => frame, None => clone_frame(get_input("source")?) };
+                mask_apply(s, m, &n.params, t)?
+            }
             "mask_clip" => mask_clip.map(clone_frame).ok_or_else(|| format!("node '{}' (mask_clip): no strings.mask_clip_id set on this add_vfx_graph call", n.id))?,
             "particles" => {
                 let emitter = particles_emitter(&n.params, t).map_err(|e| format!("node '{}': {e}", n.id))?;
@@ -563,4 +578,65 @@ pub fn describe_catalog() -> String {
     s.push_str("Clip effects use local seconds. For add_transition kind vfx_graph, use __from__ and __to__ with eased graph time 0..1. Exposure duration stays in seconds. External frames stay fixed. Blend modes: ");
     s.push_str(&crate::render::BLEND_MODES.join(", "));
     s
+}
+
+
+#[cfg(test)]
+mod last_use_tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    fn pattern(seed:u32)->Frame {
+        let mut state=seed;
+        let mut f=Frame::new(31,17);
+        for (i,p) in f.d.chunks_exact_mut(4).enumerate() {
+            for j in 0..4 {
+                state=state.wrapping_mul(1664525).wrapping_add(1013904223);
+                let r=(state>>8) as f32/(1u32<<24) as f32;
+                p[j]=if j==3 {match i%11 {0=>0.,1=>1.,_=>r}} else {r*1.8-0.2};
+            }
+        }
+        f
+    }
+    fn bits(f:&Frame)->Vec<u32> {f.d.iter().map(|x|x.to_bits()).collect()}
+
+    #[test]
+    fn owned_graph_blend_and_matte_match_copy_oracle_through_aliases() {
+        let source=pattern(1);let mask=pattern(2);let external=Arc::new(pattern(3));
+        let pictures=inputs::Pictures::from([("x".into(),external.clone()),("y".into(),external.clone())]);
+        let source_bits=bits(&source);let mask_bits=bits(&mask);let external_bits=bits(&external);
+        for (current,managed) in [(false,false),(true,false),(true,true)] {
+            let _scope=crate::quality::enter_frame(current,source.h,managed,0);
+            for mode in crate::render::BLEND_MODES {
+                for channel in ["auto","alpha","red","green","blue","luma"] {
+                    let g=parse_graph(&json!({"nodes":[
+                        {"id":"x","type":"input"},
+                        {"id":"y","type":"input"},
+                        {"id":"a","type":"solid","params":{"color":[0.6,0.3,0.1,0.7]}},
+                        // Both ports of this blend refer to the same internal frame.
+                        {"id":"same","type":"blend","inputs":{"a":"a","b":"a"},"params":{"mode":mode,"opacity":0.83}},
+                        // same also fans out: the first branch must copy it.
+                        {"id":"m1","type":"mask_apply","inputs":{"source":"same","mask":"__mask_clip__"},"params":{"channel":channel}},
+                        {"id":"m2","type":"mask_apply","inputs":{"source":"same","mask":"x"},"params":{"channel":channel,"invert":1}},
+                        // m1 is uniquely owned: now it may be updated in place.
+                        {"id":"join","type":"blend","inputs":{"a":"m1","b":"m2"},"params":{"mode":mode,"opacity":0.67}},
+                        {"id":"e1","type":"blend","inputs":{"a":"x","b":"y"},"params":{"mode":mode}},
+                        {"id":"s","type":"blend","inputs":{"a":"__frame__","b":"e1"},"params":{"mode":mode,"opacity":0.3}},
+                        {"id":"b","type":"blend","inputs":{"a":"join","b":"s"},"params":{"mode":mode}},
+                        {"id":"out","type":"mask_apply","inputs":{"source":"b","mask":"y"},"params":{"channel":channel}}
+                    ],"output":"out"})).unwrap();
+                    // Bound named inputs are normally validated by add_vfx_graph;
+                    // the compiled plan below is the actual evaluator topology.
+                    let order=validate(&g).unwrap();
+                    let plan=program::Program::compile(&g,&order).unwrap();
+                    let run=|reuse|evaluate(&plan.plan,plan.uses.iter().map(|(k,v)|(k.as_str(),*v)).collect(),&plan.output,
+                        &source,Some(&mask),Some(&pictures),0.,3,reuse).unwrap();
+                    let old=run(false);let new=run(true);
+                    assert_eq!(bits(&old),bits(&new),"mode {mode}, channel {channel}, current={current}, managed={managed}");
+                    assert_eq!(source_bits,bits(&source));assert_eq!(mask_bits,bits(&mask));assert_eq!(external_bits,bits(&external));
+                }
+            }
+        }
+    }
 }

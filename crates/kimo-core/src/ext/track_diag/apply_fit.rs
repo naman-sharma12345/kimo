@@ -6,11 +6,11 @@ use crate::model::{Clip, Project, Source, TimeMode};
 use std::{io::Read, path::Path};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct SourceBinding {
+pub(in crate::ext) struct SourceBinding {
     state_sha: String, file_sha: String, path: String, stat: crate::deps::FileStat,
 }
 impl SourceBinding {
-    pub(super) fn capture(p: &Project, c: &Clip) -> Result<Self, String> {
+    pub(in crate::ext) fn capture(p: &Project, c: &Clip) -> Result<Self, String> {
         let Source::Media { asset } = &c.source else { return Err("only a media clip can be bound".into()); };
         let a=p.assets.get(asset).ok_or("tracking asset is missing")?;
         let path=p.resolve(&a.path);
@@ -31,11 +31,11 @@ impl SourceBinding {
     pub(super) fn stat_unchanged(&self)->Result<(),String>{
         if crate::deps::stat(Path::new(&self.path)).as_ref()!=Some(&self.stat){return Err("tracked source file changed during analysis; re-run track_features".into());}Ok(())
     }
-    pub(super) fn verify(&self,p:&Project,c:&Clip)->Result<(),String>{
+    pub(in crate::ext) fn verify(&self,p:&Project,c:&Clip)->Result<(),String>{
         self.stat_unchanged()?;
         if self!=&Self::capture(p,c)?{return Err("track_source_drift: source clip, media bytes, project geometry or decode controls changed since tracking; re-run track_features".into());}Ok(())
     }
-    pub(super) fn summary(binding:&Result<Self,String>)->Value{
+    pub(in crate::ext) fn summary(binding:&Result<Self,String>)->Value{
         match binding{Ok(b)=>json!({"status":"bound","file_sha256":b.file_sha,"clip_state_sha256":b.state_sha,"hash_mode":"full_uncached"}),
             Err(reason)=>json!({"status":"unbound","reason":reason,"apply_available":false})}
     }
@@ -56,7 +56,7 @@ fn canvas_geometry(p:&Project,c:&Clip,role:&str)->Result<(),String>{
         return Err(format!("{role} has live geometry/pin links; remove those first"));
     }Ok(())
 }
-fn source_geometry(p:&Project,c:&Clip)->Result<(),String>{
+pub(in crate::ext) fn source_geometry(p:&Project,c:&Clip)->Result<(),String>{
     canvas_geometry(p,c,"source")?;
     // Decoded fitted canvas is what track_features sees, before effects.
     if existing_pin(c)||!c.effects.is_empty()||c.mask.is_some()||crate::reframe::active(c)

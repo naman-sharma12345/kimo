@@ -119,3 +119,24 @@ limited-range code and transactional late rejection. Pass a phase-4
 baseline binary to verify scene-HLG compatibility. The proof is signal
 math and file evidence, not calibrated HDR appearance. Run separately
 from expensive render/build jobs.
+
+## Explicit BT.2100 HLG source-reference bridge
+
+`set_color_pipeline` now supports the **optional** `hlg_input_reference_peak_nits` setting (400..2000 cd/m²). This is a caller-declared, zero-black reference-display target, not a camera IDT or a measurement. Absent retains old scene-relative HLG input and output paths; no change to legacy pixels. New source-reference projects require schema 3 so an older reader cannot silently misinterpret the light. Example HLG -> PQ:
+
+```json
+{"enabled":true,"linear_resample":true,"working_gamut":1,"input_gamut":1,
+ "input_transfer":7,"output_gamut":1,"output_transfer":6,"reference_white":203,
+ "hlg_input_reference_peak_nits":1000}
+```
+
+The input declaration (transfer7, gamut1) accepts explicitly declared RGB(A)16 PNG, RGB(A) float32 TIFF code samples, or >=10-bit supported RGB full-range / BT.2020 nonconstant-luminance YUV with explicit range and matching BT.2020 HLG video header tags. It never chooses the input encoding automatically. Header tags are not per-frame signal measurement or camera calibration. FFmpeg supplies decoded normalized RGB code samples; integer sources cannot represent extended-range RGB beyond the decoder's output domain. Float source values outside nominal finite 0..1 fail rather than silently clamp. Native fit is required: decode HLG inverse OETF, then apply shared luminance-coupled reference OOTF in Rec2020, then normalize display light by reference_white and convert to working gamut, **before** image resampling or compositing. Legacy decoder tone mapping, retagging and encoded-domain FPS blending are forbidden in this mode. Other media may explicitly declare RGB display-linear0/sRGB1/gamma2.4(2)/PQ6; log/scene curves must be mapped to display light outside this bridge. The declaration is project-wide for HLG inputs, not per-camera color temperature/surround calibration.
+
+Delivery requires Rec2020 PQ (transfer6) or HLG (transfer7 **and** explicit `hlg_reference_peak_nits` target). Output gamut conversion precedes strict absolute PQ encoding or inverse HLG reference OOTF. Creative out-of-range values fail atomically rather than clipping; no implicit tone map/gamut compression. Use `render_high_bit_still` and `export_high_bit` (FFV1 RGB16 MKV or HEVC10 MP4). Plain 8-bit preview, ordinary export, custom, join, legacy and ACES reference delivery routes cannot faithfully express this signal and fail closed. Float TIFF/EXR interchange labels the working domain as declared display-linear, not HLG code; no output transform is applied. PNG stores numerical samples without promising display metadata playback. Transparent compositing is internal; FFV1 gbrp16le and HEVC420 delivery are opaque, as in the existing high-bit route.
+
+```
+cargo test -p kimo-core --test hlg_reference_input
+python3 examples/hlg_reference_input_proof.py /path/to/kimo-mcp /tmp/kimo-hlg-input-proof --baseline /path/to/previous-kimo-mcp
+```
+
+Proof checks independent BT.2100 inverse OETF/OOTF + rational ST2084 code values, integer lookup parity, alpha preservation, actual tagged two-frame RGB16 HLG -> PQ16 and reference HLG16 delivery, limited-range HEVC10 HLG input and PQ output, native PNG/still/master agreement, working float nits, schema3 rejection by old reader, legacy scene-HLG unchanged, mismatched tags and late invalid float preserving previous destination bytes. This is numerical evidence, not calibrated HDR viewing or certification. Reference: ITU-R BT.2100-3 Tables 4/5 (https://www.itu.int/rec/R-REC-BT.2100-3-202502-I/en), ITU-R BT.2408-8 (https://www.itu.int/dms_pub/itu-r/opb/rep/R-REP-BT.2408-8-2024-PDF-E.pdf).

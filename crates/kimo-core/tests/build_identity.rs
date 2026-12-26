@@ -17,7 +17,7 @@ fn semver_ok(v: &str) -> bool { let (core, pre) = v.split_once('-').map(|(a, b)|
     let mut s = Session::new(); c(&mut s, "project_set", json!({"width": 320, "height": 180, "fps": 24}));
     let p = std::env::temp_dir().join(format!("kimo_id_{}.kimo", std::process::id())); let ps = p.to_str().unwrap();
     c(&mut s, "save_project", json!({"path": ps})); let v: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
-    assert_eq!(v["kimo"]["schema_version"], buildinfo::SCHEMA_VERSION); let me = json!({"version": buildinfo::VERSION, "commit": buildinfo::COMMIT}); assert_eq!(v["kimo"]["created_with"], me); assert_eq!(v["kimo"]["last_saved_with"], me, "saved file must carry the same version/commit as kimo_info"); assert_eq!(v["width"], 320, "project fields stay at the top level");
+    assert_eq!(v["kimo"]["schema_version"], buildinfo::BASE_SCHEMA_VERSION); let me = json!({"version": buildinfo::VERSION, "commit": buildinfo::COMMIT}); assert_eq!(v["kimo"]["created_with"], me); assert_eq!(v["kimo"]["last_saved_with"], me, "saved file must carry the same version/commit as kimo_info"); assert_eq!(v["width"], 320, "project fields stay at the top level");
     let mut t = Session::new(); c(&mut t, "load_project", json!({"path": ps})); assert_eq!(t.project.width, 320);
     // a file from a future schema is refused with a clear message, and the session is untouched
     let mut fut = v.clone(); fut["kimo"]["schema_version"] = json!(buildinfo::SCHEMA_VERSION + 1); fut["kimo"]["last_saved_with"]["version"] = json!("9.9.9"); std::fs::write(&p, fut.to_string()).unwrap();

@@ -35,7 +35,7 @@ pub fn commands() -> Vec<Command> { vec![
             for x in arr { let id = x.as_str().ok_or("clip_ids must be clip ids (strings)")?; let c = ss.project.find_clip(id).ok_or_else(|| format!("no such clip {id}"))?;
                 if srcs.iter().any(|s| s.id == id) { return Err(format!("clip {id} is listed twice in clip_ids")); }
                 if c.props.get("audio_only").is_some_and(|q| q.base >= 0.5) { return Err(format!("clip {id} is audio only; beat_cut cuts picture clips")); }
-                if c.time_remap.is_some() || c.speed_curve.is_some() { return Err(format!("clip {id} has a time remap / speed ramp; beat_cut needs a constant speed clip")); }
+                if c.time_remap.is_some() || c.has_speed_ramp() { return Err(format!("clip {id} has a time remap / speed ramp; beat_cut needs a constant speed clip")); }
                 srcs.push(c.clone()); }
             let every = num(a, "every", 1.0, 64.0)?.unwrap_or(1.0); if every.fract() != 0.0 { return Err(format!("every must be a whole number 1..64, got {every}")); } let every = every as usize;
             let bump = num(a, "bump", 0.0, 1.0)?.unwrap_or(0.0); let bump_decay = num(a, "bump_decay", 0.02, 4.0)?;

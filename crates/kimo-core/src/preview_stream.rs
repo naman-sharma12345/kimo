@@ -162,7 +162,7 @@ fn decode_window(path: &str, c: &Clip, lt0: f64, lt1: f64, memo: &mut BTreeMap<S
     let n = ((lt1 - lt0) * sr).round().max(0.0) as usize;
     let mut out = vec![0f32; n * 2];
     if c.time_remap.is_none() && matches!(c.time_mode, crate::model::TimeMode::Freeze { .. }) { return Ok(out); }
-    if c.audio.reverse || c.time_remap.is_some() || matches!(c.time_mode, crate::model::TimeMode::Reverse) {
+    if c.audio.reverse || c.time_remap.is_some() || c.analytic_speed_curve.is_some() || matches!(c.time_mode, crate::model::TimeMode::Reverse) {
         let key = format!("{path}|{}", serde_json::to_string(c).unwrap_or_default());
         if memo.len() > 8 && !memo.contains_key(&key) { memo.clear(); }
         let full = if let Some(full) = memo.get(&key) { full.clone() } else {

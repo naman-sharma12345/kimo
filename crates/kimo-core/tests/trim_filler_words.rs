@@ -260,7 +260,7 @@ fn text_clip(ss: &mut Session, start: f64, dur: f64, text: &str) -> Clip {
         duration: dur,
         in_point: 0.0,
         speed: 1.0,
-        speed_curve: None,
+        speed_curve: None, analytic_speed_curve: None,
         time_remap: None,
         speed_blend: Default::default(),
         props: kimo_core::model::default_props(),

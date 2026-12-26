@@ -40,7 +40,7 @@ fn preview(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let div = num(a, "fps_divisor", 1.0, 1.0, 30.0)?; if div.fract() != 0.0 { return Err("out_of_range: fps_divisor must be a whole number".into()); } let div = div as usize;
     let scale = num(a, "scale", 0.5, 0.1, 1.0)?; let (w, h) = (p.width as usize, p.height as usize);
     let (nw, nh) = if scale >= 1.0 { (w, h) } else { ((((w as f64 * scale) / 2.0).round() as usize * 2).max(2), (((h as f64 * scale) / 2.0).round() as usize * 2).max(2)) };
-    let want_audio = a.get("audio").and_then(|v| v.as_bool()).unwrap_or(false); let want_hashes = a.get("hashes").and_then(|v| v.as_bool()).unwrap_or(false);
+    let want_audio = a.get("audio").and_then(|v| v.as_bool()).unwrap_or(false); if want_audio{crate::audio::validate_analytic_audio(p).map_err(|e|e.to_string())?;} let want_hashes = a.get("hashes").and_then(|v| v.as_bool()).unwrap_or(false);
     let out = match a.get("path").and_then(|v| v.as_str()) { Some(x) => std::path::PathBuf::from(x), None => std::env::temp_dir().join("kimo-preview").join(format!("preview-{}-{}.mp4", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))) };
     if in_job_dir(&out) { return Err("out_of_range: a preview must not be written into an export job's chunk directory (path is inside one)".into()); }
     if let Some(d) = out.parent().filter(|d| !d.as_os_str().is_empty()) { std::fs::create_dir_all(d).map_err(|e| format!("cannot create {}: {e}", d.display()))?; }

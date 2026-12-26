@@ -68,6 +68,9 @@ pub struct Clip {
     /// Optional speed ramp (multiplier over clip-local time); overrides `speed` for video.
     #[serde(default)]
     pub speed_curve: Option<Prop>,
+    /// Explicit opt-in analytic clock. Mutually exclusive with legacy speed_curve.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub analytic_speed_curve: Option<crate::analytic_speed::AnalyticSpeedCurve>,
     /// Optional time remap (source time vs clip time); overrides speed, speed ramp, reverse and freeze for video and audio.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub time_remap: Option<TimeRemap>,
     /// Premiere Time Interpolation for a speed ramp: how source times between frames are shown (off = nearest frame). Unused without speed_curve.
@@ -400,13 +403,47 @@ impl Default for Project {
 impl Clip {
     /// Map clip-local time to the local time whose frame should be shown (reverse/freeze).
     pub fn display_time(&self, lt: f64) -> f64 { if self.time_remap.is_some() { return lt; } match self.time_mode { TimeMode::Normal => lt, TimeMode::Reverse => (self.duration - lt).max(0.0), TimeMode::Freeze { at } => at } }
+    /// V2 reverse traverses the half-open OUTPUT frame lattice, not duration-t.
+    /// The guard admits frame-aligned start/duration for v2 reverse.
+    pub fn display_time_at_fps(&self,lt:f64,fps:f64)->f64{
+        if self.analytic_speed_curve.is_some()&&self.time_remap.is_none()&&matches!(self.time_mode,TimeMode::Reverse)&&fps>0.{
+            ((self.duration*fps).round().max(1.)/fps-1./fps-lt).max(0.)
+        }else{self.display_time(lt)}
+    }
     /// Source-media time consumed after `lt` seconds of clip time.
     /// Source frame index shown at clip time `lt`; the 1e-6 frame epsilon absorbs quadrature rounding (0.36*25 -> 8.9999999) so boundaries pick the intended frame.
-    pub fn source_index(&self, lt: f64, fps: f64) -> usize { if let Some((a, _, _)) = self.remap_pos(lt.max(0.0), fps) { return a; } ((self.source_time(lt.max(0.0)) * fps) + 1e-6).floor() as usize }
+    /// V2 picture samples share ONE fixed media-relative decode origin.
+    /// Seeking again at an aligned project-frame time can discard the preceding
+    /// native frame (e.g. 10fps source conformed to 24fps), changing fps-filter
+    /// phase after a split. Use source zero and absolute conformed frame indices.
+    pub fn picture_decode_in(&self,_fps:f64)->f64{
+        if self.analytic_speed_curve.is_some()&&self.time_remap.is_none(){0.}else{self.in_point}
+    }
+    pub fn picture_source_phase(&self,fps:f64)->f64{(self.in_point-self.picture_decode_in(fps)).max(0.)}
+    /// Reject unrepresentable source coordinates before casts/decode allocation.
+    /// Signed 32-bit frame bound (over 51 days at 480 fps) leaves headroom for
+    /// neighboring frames; PCM must also fit the platform's addressable samples.
+    pub(crate) fn validate_analytic_picture_span(&self,fps:f64)->Result<(),String>{
+        let Some(clock)=&self.analytic_speed_curve else{return Ok(())};
+        let local=match self.time_mode{
+            TimeMode::Freeze{at} if !at.is_finite()||at<0.||at>100_000_000.=>return Err(format!("clip {}: analytic_v2 freeze time must be finite, nonnegative and <=100000000 seconds",self.id)),
+            TimeMode::Freeze{at}=>self.duration.max(at),
+            _=>self.duration,
+        };
+        let seconds=self.in_point+clock.source_time(local);
+        let frame=seconds*fps;let sample=seconds*crate::audio::SR as f64;
+        if !fps.is_finite()||fps<=0.||!frame.is_finite()||frame<0.||frame>(i32::MAX-65536)as f64||
+            !sample.is_finite()||sample<0.||sample>=(usize::MAX/8)as f64-4096.{
+            return Err(format!("clip {}: analytic_v2 source frame coordinate or PCM sample coordinate outside supported range",self.id));
+        }
+        Ok(())
+    }
+    pub fn source_index(&self, lt: f64, fps: f64) -> usize { if let Some((a, _, _)) = self.remap_pos(lt.max(0.0), fps) { return a; } (((self.source_time(lt.max(0.0))+self.picture_source_phase(fps)) * fps) + 1e-6).floor() as usize }
     /// Remapped source seconds (after in_point) at clip time `lt`, when the clip has a time remap.
     pub fn remap_source(&self, lt: f64) -> Option<f64> { self.time_remap.as_ref().map(|r| r.curve.at(lt + r.offset).max(0.0)) }
     /// True when video is indexed by source frame (speed ramp or time remap) rather than by constant speed.
-    pub fn retimed(&self) -> bool { self.speed_curve.is_some() || self.time_remap.is_some() }
+    pub fn has_speed_ramp(&self) -> bool { self.speed_curve.is_some() || self.analytic_speed_curve.is_some() }
+    pub fn retimed(&self) -> bool { self.has_speed_ramp() || self.time_remap.is_some() }
     /// Remapped source position at clip time `lt`: (frame a, frame b, weight of b). Positions within 1e-6 frame of a whole frame snap to it (0.7*10 -> 6.9999999).
     pub fn remap_pos(&self, lt: f64, fps: f64) -> Option<(usize, usize, f64)> {
         let x = self.remap_source(lt)? * fps; let r = x.round();
@@ -416,8 +453,8 @@ impl Clip {
     /// Speed-ramp source position at clip time `lt` when the ramp blends frames (speed_curve + speed_blend, no time remap): (frame a, frame b, weight of b),
     /// with frame a = source_index (same 1e-6 snap), so frame sampling and blending agree on the frame shown.
     pub fn ramp_pos(&self, lt: f64, fps: f64) -> Option<(usize, usize, f64)> {
-        if self.time_remap.is_some() || self.speed_curve.is_none() || self.speed_blend.is_off() { return None; }
-        let x = self.source_time(lt.max(0.0)) * fps; let a = (x + 1e-6).floor(); let w = x - a;
+        if self.time_remap.is_some() || !self.has_speed_ramp() || self.speed_blend.is_off() { return None; }
+        let x = (self.source_time(lt.max(0.0))+self.picture_source_phase(fps)) * fps; let a = (x + 1e-6).floor(); let w = x - a;
         if w < 1e-6 { return Some((a as usize, a as usize, 0.0)); } Some((a as usize, a as usize + 1, w))
     }
     /// Min/max remapped source seconds over clip time [lt0, lt1] (curves may reverse or overshoot): both ends, every key inside and a <= 1/240 s grid (<= 4096 steps).
@@ -429,11 +466,43 @@ impl Clip {
         (lo, hi)
     }
     pub fn source_time(&self, lt: f64) -> f64 {
+        if let Some(clock)=&self.analytic_speed_curve{return clock.source_time(lt)}
         match &self.speed_curve { None => lt * self.speed, Some(p) => { let n = (lt * 240.0).ceil().max(1.0) as usize; let dt = lt / n as f64; (0..n).map(|i| p.at((i as f64 + 0.5) * dt).max(0.0) * dt).sum() } }
     }
 }
 
 impl Project {
+    pub fn uses_analytic_speed_clock(&self)->bool{
+        fn has(tracks:&[Track])->bool{tracks.iter().flat_map(|t|t.clips.iter()).any(|c|c.analytic_speed_curve.is_some()||matches!(&c.source,Source::Precomp{tracks} if has(tracks)))}
+        fn contains(v:&serde_json::Value)->bool{
+            match v{
+                serde_json::Value::Object(o)=>o.get("analytic_speed_curve").is_some_and(|x|!x.is_null())||
+                    (o.get("tool").and_then(|v|v.as_str())==Some("set_speed_ramp")&&o.get("args").and_then(|v|v.get("clock")).is_some_and(|v|!v.is_null()&&v.as_str()!=Some("legacy_midpoint_v1")))||
+                    o.values().any(contains),
+                serde_json::Value::Array(a)=>a.iter().any(contains),
+                serde_json::Value::String(v)=>v=="analytic_v2",
+                _=>false,
+            }
+        }
+        has(&self.tracks)||self.templates.iter().any(|t|t.ops.iter().any(contains)||t.params.iter().filter_map(|p|p.default.as_ref()).any(contains))||
+            self.hooks.values().flatten().any(|h|contains(&h.args))
+    }
+    pub fn validate_analytic_speed_clocks(&self)->Result<(),String>{
+        fn validate(tracks:&[Track],nested:bool,fps:f64)->Result<(),String>{
+            for c in tracks.iter().flat_map(|t|t.clips.iter()){
+                if let Some(a)=&c.analytic_speed_curve{
+                    if nested||c.time_remap.is_some()||c.speed_curve.is_some()||!matches!(c.source,Source::Media{..})||!c.start.is_finite()||c.start<0.||!c.in_point.is_finite()||c.in_point<0.||!c.duration.is_finite()||c.duration<=0.{return Err(format!("clip {}: analytic_v2 requires a top-level media clip with finite clocks and no legacy speed curve or explicit time remap",c.id))}
+                    a.validate()?;
+                    if c.time_remap.is_none()&&matches!(c.time_mode,TimeMode::Reverse){
+                        let aligned=|x:f64|{let y=x*fps;y.is_finite()&&(y-y.round()).abs()<1e-6};
+                        if !aligned(c.start)||!aligned(c.duration){return Err(format!("clip {}: reverse analytic_v2 requires project-frame-aligned start and duration",c.id))}
+                    }
+                    c.validate_analytic_picture_span(fps)?;
+                }
+                if let Source::Precomp{tracks}=&c.source{validate(tracks,true,fps)?}
+            }Ok(())
+        }validate(&self.tracks,false,self.fps)
+    }
     /// Resolves a stored path against this project's directory (see deps::resolve_path). Absolute paths resolve to themselves.
     pub fn resolve(&self, stored: &str) -> String { crate::deps::resolve_path(self.base_dir.as_deref(), stored).path.to_string_lossy().into_owned() }
     /// Largest trailing number in any id-like string (keys and string values) of this project; 0 when there is none.

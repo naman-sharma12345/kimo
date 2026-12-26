@@ -7,6 +7,7 @@
 use super::kit::*;
 #[path = "track_diag/apply_fit.rs"]
 mod apply_fit;
+pub(super) use apply_fit::{SourceBinding,source_geometry};
 use crate::sfm;
 use crate::trackmath::*;
 use std::collections::BTreeMap;

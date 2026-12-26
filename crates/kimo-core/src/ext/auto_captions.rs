@@ -139,7 +139,7 @@ pub(crate) fn sources(ss: &Session, a: &Value, warnings: &mut Vec<String>) -> Re
         let Source::Media { asset } = &c.source else { if want.is_some() { return Err(format!("clip '{}' is not a media clip with sound", c.id)); } continue };
         let Some(ast) = p.assets.get(asset) else { continue };
         if ast.kind.as_deref().map_or(false, |k| k == "image") { if want.is_some() { return Err(format!("clip '{}' is a still image, it has no speech", c.id)); } continue; }
-        if c.time_remap.is_some() || c.speed_curve.is_some() || !(c.speed.is_finite() && c.speed > 0.0) { warnings.push(format!("clip {} skipped: time remap or speed ramp (caption it before retiming)", c.id)); continue; }
+        if c.time_remap.is_some() || c.has_speed_ramp() || !(c.speed.is_finite() && c.speed > 0.0) { warnings.push(format!("clip {} skipped: time remap or speed ramp (caption it before retiming)", c.id)); continue; }
         out.push(Src { clip_id: c.id.clone(), asset_id: asset.clone(), path: p.resolve(&ast.path), in_point: c.in_point, dur_src: c.duration * c.speed, start: c.start, speed: c.speed });
     } }
     if out.is_empty() { return Err("no clip with speech to caption: add the talking clips first, or pass clip_ids, or words:[{text,start,end}]".into()); }
@@ -293,7 +293,7 @@ fn build(ss: &mut Session, a: &Value, l: &Look, takes: Vec<(Take, Vec<sw::TimedW
         if !op.keys.is_empty() { props.insert("opacity".into(), op); } if !sc.keys.is_empty() { props.insert("scale".into(), sc); }
         let id = ss.project.gen_id("clip");
         let src = Source::Text { text, font: font.clone(), size, color, letter_spacing: 0.0, stroke_width: (l.stroke * size).round(), stroke_color: BLACK, shadow: if l.shadow > 0.0 { (size * 0.035).round() } else { 0.0 }, align: "center".into() };
-        let c = Clip { id: id.clone(), source: src, start: pg.start, duration: dur, in_point: 0.0, speed: 1.0, speed_curve: None, speed_blend: Default::default(), time_remap: None, props, grade_graph: None, effects: vec![], blend: "normal".into(), mask: None, time_mode: TimeMode::Normal, corners: None, audio: Audio::default(), motion_blur: 0.0, echo: None, motion_path: None, posterize_fps: 0.0, text_fx: Some(fx), parent: None, inherit: Default::default(), name: Some(format!("caption {}", pi + 1)), role: None, tags: vec!["auto_captions".into()], transition_in: None };
+        let c = Clip { id: id.clone(), source: src, start: pg.start, duration: dur, in_point: 0.0, speed: 1.0, speed_curve: None, analytic_speed_curve: None, speed_blend: Default::default(), time_remap: None, props, grade_graph: None, effects: vec![], blend: "normal".into(), mask: None, time_mode: TimeMode::Normal, corners: None, audio: Audio::default(), motion_blur: 0.0, echo: None, motion_path: None, posterize_fps: 0.0, text_fx: Some(fx), parent: None, inherit: Default::default(), name: Some(format!("caption {}", pi + 1)), role: None, tags: vec!["auto_captions".into()], transition_in: None };
         ss.project.tracks.last_mut().unwrap().clips.push(std::sync::Arc::new(c));
         ss.project.editorial.cue_words.insert(id.clone(), CueBinding { word_ids: idx.iter().map(|&i| tr.words[i].id.clone()).collect(), breaks_after: pg.breaks_after.clone() });
         clip_ids.push(id); prev_end = pg.end;

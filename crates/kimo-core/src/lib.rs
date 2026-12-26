@@ -55,6 +55,7 @@ pub mod three_d;
 pub mod comp3d;
 pub mod glass;
 pub mod model;
+pub mod analytic_speed;
 pub mod commands;
 pub mod render;
 pub mod framecache;

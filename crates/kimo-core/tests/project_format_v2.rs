@@ -76,7 +76,7 @@ fn a_file_newer_than_this_build_is_refused_not_migrated() {
 }
 
 #[test]
-fn saving_a_migrated_project_writes_the_current_schema_version_so_it_never_re_migrates() {
+fn saving_a_migrated_project_preserves_the_ordinary_base_schema_so_it_never_re_migrates() {
     let path = std::env::temp_dir().join(format!("kimo_mig_resave_{}.kimo", std::process::id()));
     write_v1_fixture(&path, &[""]);
     let mut ss = Session::new();
@@ -84,7 +84,7 @@ fn saving_a_migrated_project_writes_the_current_schema_version_so_it_never_re_mi
     call(&mut ss, "save_project", json!({"path": path.to_str().unwrap()}));
     let saved = std::fs::read_to_string(&path).unwrap();
     let v: serde_json::Value = serde_json::from_str(&saved).unwrap();
-    assert_eq!(v["kimo"]["schema_version"].as_u64().unwrap(), kimo_core::buildinfo::SCHEMA_VERSION as u64);
+    assert_eq!(v["kimo"]["schema_version"].as_u64().unwrap(), kimo_core::buildinfo::BASE_SCHEMA_VERSION as u64);
     assert_eq!(v["tracks"][0]["name"], "Track 1", "the migrated name round-trips through a save");
     std::fs::remove_file(&path).ok();
     std::fs::remove_file(format!("{}.history", path.to_str().unwrap())).ok();

@@ -60,7 +60,7 @@ fn burn_in_timecode(ss: &mut Session, a: &Value) -> Result<Value, String> {
     if bg_opacity > 0.0 {
         let mut plate = Clip {
             id: ss.project.gen_id("clip"), source: Source::Shape { shape: "rect".into(), width: plate_w, height: plate_h, fill: [0.0, 0.0, 0.0], stroke_width: 0.0, stroke_color: [0.0, 0.0, 0.0], sides: 4, corner_radius: 4.0 },
-            start, duration, in_point: 0.0, speed: 1.0, speed_curve: None, time_remap: None, speed_blend: Default::default(), props: default_props(), grade_graph: None, effects: vec![], blend: "normal".into(), mask: None, time_mode: TimeMode::Normal, corners: None, audio: Audio::default(), motion_blur: 0.0, echo: None, motion_path: None, posterize_fps: 0.0, text_fx: None, parent: None, inherit: Default::default(), name: None, role: None, tags: vec![], transition_in: None,
+            start, duration, in_point: 0.0, speed: 1.0, speed_curve: None, analytic_speed_curve: None, time_remap: None, speed_blend: Default::default(), props: default_props(), grade_graph: None, effects: vec![], blend: "normal".into(), mask: None, time_mode: TimeMode::Normal, corners: None, audio: Audio::default(), motion_blur: 0.0, echo: None, motion_path: None, posterize_fps: 0.0, text_fx: None, parent: None, inherit: Default::default(), name: None, role: None, tags: vec![], transition_in: None,
         };
         plate.props.get_mut("x").unwrap().base = px; plate.props.get_mut("y").unwrap().base = py; plate.props.get_mut("opacity").unwrap().base = bg_opacity;
         clips.push(plate);
@@ -71,7 +71,7 @@ fn burn_in_timecode(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let token = if drop { format!("{{tcd:{offset}}}") } else { format!("{{tc:{offset}}}") };
     let mut clock = Clip {
         id: ss.project.gen_id("clip"), source: Source::Text { text: token, font, size, color, letter_spacing: 0.0, stroke_width: 0.0, stroke_color: [0.0; 3], shadow: 0.0, align: "center".into() },
-        start, duration, in_point: 0.0, speed: 1.0, speed_curve: None, time_remap: None, speed_blend: Default::default(), props: default_props(), grade_graph: None, effects: vec![], blend: "normal".into(), mask: None, time_mode: TimeMode::Normal, corners: None, audio: Audio::default(), motion_blur: 0.0, echo: None, motion_path: None, posterize_fps: 0.0, text_fx: None, parent: None, inherit: Default::default(), name: None, role: None, tags: vec![], transition_in: None,
+        start, duration, in_point: 0.0, speed: 1.0, speed_curve: None, analytic_speed_curve: None, time_remap: None, speed_blend: Default::default(), props: default_props(), grade_graph: None, effects: vec![], blend: "normal".into(), mask: None, time_mode: TimeMode::Normal, corners: None, audio: Audio::default(), motion_blur: 0.0, echo: None, motion_path: None, posterize_fps: 0.0, text_fx: None, parent: None, inherit: Default::default(), name: None, role: None, tags: vec![], transition_in: None,
     };
     clock.props.get_mut("x").unwrap().base = px; clock.props.get_mut("y").unwrap().base = py;
     clips.push(clock);

@@ -158,7 +158,7 @@ impl Ex<'_> {
         for e in &c.effects { if !e.kind.starts_with("shape_") { self.warn(format!("effect '{}' is not exported (Lottie players draw only a few effects)", e.kind)); } }
         if c.mask.is_some() { self.warn(format!("{nm}: masks are not exported")); }
         if c.motion_blur > 0.0 { self.warn("motion blur is not exported (Lottie players do not draw it)"); }
-        if c.echo.is_some() || c.posterize_fps > 0.0 || c.time_remap.is_some() || c.speed_curve.is_some() { self.warn(format!("{nm}: time effects (echo, posterize time, time remap, speed ramps) are not exported")); }
+        if c.echo.is_some() || c.posterize_fps > 0.0 || c.time_remap.is_some() || c.has_speed_ramp() { self.warn(format!("{nm}: time effects (echo, posterize time, time remap, speed ramps) are not exported")); }
         let mut l = json!({"ddd": 0, "ind": ind, "nm": nm, "sr": 1, "ao": 0, "ip": r3(c.start * fps), "op": r3((c.start + c.duration) * fps), "st": r3(c.start * fps), "bm": bm});
         match &c.source {
             Source::Shape { shape, width, height, fill, stroke_width, stroke_color, sides, corner_radius } => {

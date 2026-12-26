@@ -220,12 +220,14 @@ pub fn shift_clip_clock(c: &mut crate::model::Clip, d: f64) {
                 for v in a.iter_mut() { walk(v, d); } }
             _ => {} }
     }
+    let analytic=c.analytic_speed_curve.as_ref().map(|p|p.shifted(d));
     let Ok(mut v) = serde_json::to_value(&*c) else { return };
-    if let Some(o) = v.as_object_mut() { for (k, x) in o.iter_mut() { match k.as_str() {
+    if let Some(o) = v.as_object_mut() { o.remove("analytic_speed_curve"); for (k, x) in o.iter_mut() { match k.as_str() {
         "source" | "time_remap" | "id" | "transition_in" => {}
         "props" => { if let Some(po) = x.as_object_mut() { for (pk, pv) in po.iter_mut() { if !crate::reframe::source_keyed(pk) { walk(pv, d); } } } }
         _ => walk(x, d) } } }
-    if let Ok(n) = serde_json::from_value(v) {
+    if let Ok(mut n) = serde_json::from_value::<crate::model::Clip>(v) {
+        n.analytic_speed_curve=analytic;
         *c = n;
         if let Some(mask) = &mut c.mask {
             for l in &mut mask.layers { for sample in &mut l.solve { sample.t -= d; } }

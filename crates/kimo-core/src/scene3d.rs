@@ -5,6 +5,9 @@ use crate::effects::Frame;
 use crate::three_d::{rot_matrix, CamView, Camera};
 use serde::{Deserialize, Serialize};
 
+mod holdout;
+pub(crate) use holdout::{project_has_holdouts, validate_project as validate_holdout_project};
+
 fn d3() -> [f64; 3] { [0.0; 3] } fn d1() -> [f64; 3] { [1.0; 3] } fn dsz() -> [f64; 3] { [100.0, 100.0, 100.0] } fn dcol() -> [f64; 3] { [0.8, 0.8, 0.8] } fn dr() -> f64 { 0.5 } fn dop() -> f64 { 1.0 } fn dkind() -> String { "box".into() }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Key { pub t: f64, #[serde(default)] pub pos: Option<[f64; 3]>, #[serde(default)] pub rot: Option<[f64; 3]>, #[serde(default)] pub scale: Option<[f64; 3]> }
@@ -22,6 +25,8 @@ pub struct Obj {
     /// Shadow catcher (studio look): the surface itself is invisible and only the shadows that fall on it are drawn, as
     /// see-through black, so 3D objects cast shadows onto the footage or background underneath the layer.
     #[serde(default, skip_serializing_if = "is_false")] pub catcher: bool,
+    /// Opaque geometric depth holdout. Writes nearest depth only, never RGBA or shadows.
+    #[serde(default, skip_serializing_if = "is_false")] pub holdout: bool,
 }
 fn is_false(b: &bool) -> bool { !*b } fn is_zero(v: &f64) -> bool { *v == 0.0 } fn is_empty(s: &String) -> bool { s.is_empty() }
 fn dlk() -> String { "directional".into() } fn dli() -> f64 { 1.0 }
@@ -105,7 +110,7 @@ impl Shadow {
         let n = 1536usize; let (su, sv) = ((n as f64 - 1.0) / (u1 - u0).max(1e-6), (n as f64 - 1.0) / (v1 - v0).max(1e-6)); let mut d = vec![f32::MIN; n * n];
         for t in tris { let q = [0, 1, 2].map(|k| ((dotv(t.p[k], u) - u0) * su, (dotv(t.p[k], v) - v0) * sv, dotv(t.p[k], l))); let area = (q[1].0 - q[0].0) * (q[2].1 - q[0].1) - (q[2].0 - q[0].0) * (q[1].1 - q[0].1); if area.abs() < 1e-9 { continue; }
             let (xa, xb) = (q[0].0.min(q[1].0).min(q[2].0).floor().max(0.0) as usize, q[0].0.max(q[1].0).max(q[2].0).ceil().min(n as f64 - 1.0) as usize); let (ya, yb) = (q[0].1.min(q[1].1).min(q[2].1).floor().max(0.0) as usize, q[0].1.max(q[1].1).max(q[2].1).ceil().min(n as f64 - 1.0) as usize);
-            for y in ya..=yb { for x in xa..=xb { let (px, py) = (x as f64 + 0.5, y as f64 + 0.5); let w0 = ((q[1].0 - px) * (q[2].1 - py) - (q[2].0 - px) * (q[1].1 - py)) / area; let w1 = ((q[2].0 - px) * (q[0].1 - py) - (q[0].0 - px) * (q[2].1 - py)) / area; let w2 = 1.0 - w0 - w1; if w0 < -1e-6 || w1 < -1e-6 || w2 < -1e-6 { continue; }
+            for y in ya..=yb { crate::guard::check(); for x in xa..=xb { let (px, py) = (x as f64 + 0.5, y as f64 + 0.5); let w0 = ((q[1].0 - px) * (q[2].1 - py) - (q[2].0 - px) * (q[1].1 - py)) / area; let w1 = ((q[2].0 - px) * (q[0].1 - py) - (q[0].0 - px) * (q[2].1 - py)) / area; let w2 = 1.0 - w0 - w1; if w0 < -1e-6 || w1 < -1e-6 || w2 < -1e-6 { continue; }
                 let z = (w0 * q[0].2 + w1 * q[1].2 + w2 * q[2].2) as f32; let i = y * n + x; if z > d[i] { d[i] = z; } } } }
         Shadow { l, u, v, u0, v0, su, sv, n, d }
     }
@@ -127,7 +132,7 @@ pub fn prepare_config(cfg: serde_json::Value) -> Result<(serde_json::Value, Vec<
     const TOP: &[(&str, &str)] = &[("objects", "list"), ("lights", "list"), ("ambient", "rgb"), ("dof", "num"), ("focus", "num"), ("ssaa", "num"), ("shadows", "bool"), ("ao", "num"), ("env", "num"),
         ("shutter_deg", "num"), ("blur_samples", "num"), ("look", "str"), ("tonemap", "str"), ("exposure", "num"), ("shadow_soft", "num")];
     const OBJ: &[(&str, &str)] = &[("kind", "str"), ("size", "vec3"), ("round", "num"), ("pos", "vec3"), ("rot", "vec3"), ("scale", "vec3"), ("parent", "num"), ("keys", "list"), ("color", "rgb"),
-        ("rough", "num"), ("metal", "num"), ("emissive", "rgb"), ("opacity", "num"), ("flat", "bool"), ("tris", "list"), ("catcher", "bool")];
+        ("rough", "num"), ("metal", "num"), ("emissive", "rgb"), ("opacity", "num"), ("flat", "bool"), ("tris", "list"), ("catcher", "bool"), ("holdout", "bool")];
     const LIGHT: &[(&str, &str)] = &[("kind", "str"), ("dir", "vec3"), ("pos", "vec3"), ("color", "rgb"), ("intensity", "num")];
     const KEY: &[(&str, &str)] = &[("t", "num"), ("pos", "vec3"), ("rot", "vec3"), ("scale", "vec3")];
     const ALIAS: &[(&str, &str)] = &[("roughness", "rough"), ("metalness", "metal"), ("metallic", "metal"), ("position", "pos"), ("rotation", "rot"), ("type", "kind"), ("colour", "color"),
@@ -161,18 +166,24 @@ pub fn prepare_config(cfg: serde_json::Value) -> Result<(serde_json::Value, Vec<
         if let Some(k) = m.get("kind").and_then(|v| v.as_str()) { if k != "directional" && k != "point" { return Err(format!("{at}kind '{k}' must be directional or point")); } } } }
     if let Some(t) = top.get("tonemap").and_then(|v| v.as_str()) { if !["neutral", "aces", "none"].contains(&t) { return Err(format!("tonemap '{t}' must be neutral, aces or none")); } }
     match top.get("look").and_then(|v| v.as_str()) { None => { top.insert("look".into(), json!("studio")); } Some("studio") | Some("basic") | Some("") => {} Some(o) => return Err(format!("look '{o}' must be studio or basic")) }
+    let has_holdout = top.get("objects").and_then(Value::as_array).is_some_and(|os| os.iter().any(|o| o.get("holdout").and_then(Value::as_bool) == Some(true)));
     if top.get("look").and_then(|v| v.as_str()) == Some("studio") {
-        for (k, v) in [("env", json!(1.0)), ("shadows", json!(true)), ("ao", json!(0.4)), ("ambient", json!([0.0, 0.0, 0.0])), ("tonemap", json!("neutral"))] { top.entry(k).or_insert(v); }
+        for (k, v) in [("env", json!(1.0)), ("shadows", json!(true)), ("ao", json!(if has_holdout { 0.0 } else { 0.4 })), ("ambient", json!([0.0, 0.0, 0.0])), ("tonemap", json!("neutral"))] { top.entry(k).or_insert(v); }
         top.entry("lights").or_insert(json!([{"kind": "directional", "dir": [0.45, 0.8, 0.55], "color": [1.0, 0.97, 0.92], "intensity": 1.6}]));
     }
-    Ok((Value::Object(top), warn))
+    let normalized = Value::Object(top);
+    if has_holdout {
+        let sc: Scene3D = serde_json::from_value(normalized.clone()).map_err(|e| format!("bad holdout scene config: {e}"))?;
+        holdout::validate(&sc)?;
+    }
+    Ok((normalized, warn))
 }
 
 /// Problems a person would see at once but an agent cannot: every object drawn too small to see or outside the frame at
 /// the clip's first frame (usually three.js-style sizes like 1.5 in a scene whose units are pixels).
 pub fn framing_warnings(sc: &Scene3D, cam: &Camera, w: usize, h: usize) -> Vec<String> {
     let cv = CamView::new(w, h, cam); let (mut any, mut seen, mut tiny) = (false, false, true);
-    for (i, o) in sc.objects.iter().enumerate() { if o.kind == "null" || o.catcher { continue; } any = true; let (_, wp, ws) = world(&sc.objects, i, 0.0, 0);
+    for (i, o) in sc.objects.iter().enumerate() { if o.kind == "null" || o.catcher || o.holdout { continue; } any = true; let (_, wp, ws) = world(&sc.objects, i, 0.0, 0);
         let ext = o.size.iter().zip(ws.iter()).map(|(s, k)| (s * k).abs()).fold(0.0, f64::max) * if o.kind == "sphere" { 2.0 } else { 1.0 };
         let Some((x, y, z)) = cv.project(wp) else { continue }; let r = 0.5 * ext * cv.focal() / z; if r >= 2.0 { tiny = false; }
         if r >= 2.0 && x + r > 0.0 && x - r < w as f64 && y + r > 0.0 && y - r < h as f64 { seen = true; } }
@@ -278,9 +289,11 @@ fn render_studio(sc: &Scene3D, f: &mut Frame, t: f64, cam: &Camera) {
         let tn = |n: V3| norm(mv(rm, [n[0] / ws[0].abs().max(1e-6), n[1] / ws[1].abs().max(1e-6), n[2] / ws[2].abs().max(1e-6)]));
         let all: Vec<Tri> = mesh(o).iter().map(|q| Tri { p: [tr(q.p[0]), tr(q.p[1]), tr(q.p[2])], n: [tn(q.n[0]), tn(q.n[1]), tn(q.n[2])] }).collect();
         let tris = clip_near(all.iter().map(|q| Tri { p: q.p, n: q.n }).collect(), &cv); draws.push(Draw { tris, all, oi: i, zc: wp[2] - eye[2] }); }
-    let solid = |o: &Obj| o.opacity >= 0.999 && !o.catcher;
-    // solid first (any order works with the z-buffer), then see-through ones and catchers back to front
-    draws.sort_by(|a, b| { let (ao, bo) = (solid(&sc.objects[a.oi]), solid(&sc.objects[b.oi])); bo.cmp(&ao).then(b.zc.partial_cmp(&a.zc).unwrap_or(std::cmp::Ordering::Equal)) });
+    let solid = |o: &Obj| o.opacity >= 0.999 && !o.catcher && !o.holdout;
+    // Depth-only proxies first; then opaque and see-through/catcher groups
+    // retain their previous ordering. Equal z favors the already-written proxy.
+    let priority = |o: &Obj| if o.holdout { 2 } else if solid(o) { 1 } else { 0 };
+    draws.sort_by(|a, b| { priority(&sc.objects[b.oi]).cmp(&priority(&sc.objects[a.oi])).then(b.zc.partial_cmp(&a.zc).unwrap_or(std::cmp::Ordering::Equal)) });
     let lights: Vec<(V3, V3, f64, bool)> = sc.lights.iter().map(|l| (if l.kind == "point" { l.pos } else { norm([-l.dir[0], -l.dir[1], -l.dir[2]]) }, lin3(l.color), l.intensity, l.kind == "point")).collect();
     // shadow casters: solid objects, not ground planes (a huge floor would spread the shadow map's texels thin), whole (not near-clipped)
     let casters: Vec<&Tri> = draws.iter().filter(|d| { let o = &sc.objects[d.oi]; solid(o) && o.kind != "plane" }).flat_map(|d| d.all.iter()).collect();
@@ -293,9 +306,10 @@ fn render_studio(sc: &Scene3D, f: &mut Frame, t: f64, cam: &Camera) {
             if sp[0].0.max(sp[1].0).max(sp[2].0) < 0.0 || sp[0].1.max(sp[1].1).max(sp[2].1) < 0.0 { continue; }
             let (x0, x1) = (sp[0].0.min(sp[1].0).min(sp[2].0).floor().max(0.0) as usize, (sp[0].0.max(sp[1].0).max(sp[2].0).ceil().min(sw as f64 - 1.0)).max(0.0) as usize); let (y0, y1) = (sp[0].1.min(sp[1].1).min(sp[2].1).floor().max(0.0) as usize, (sp[0].1.max(sp[1].1).max(sp[2].1).ceil().min(sh as f64 - 1.0)).max(0.0) as usize);
             let iz = [1.0 / sp[0].2, 1.0 / sp[1].2, 1.0 / sp[2].2];
-            for y in y0..=y1 { for x in x0..=x1 { let (px, py) = (x as f64 + 0.5, y as f64 + 0.5);
+            for y in y0..=y1 { crate::guard::check(); for x in x0..=x1 { let (px, py) = (x as f64 + 0.5, y as f64 + 0.5);
                 let w0 = ((sp[1].0 - px) * (sp[2].1 - py) - (sp[2].0 - px) * (sp[1].1 - py)) / area; let w1 = ((sp[2].0 - px) * (sp[0].1 - py) - (sp[0].0 - px) * (sp[2].1 - py)) / area; let w2 = 1.0 - w0 - w1;
                 if w0 < -1e-9 || w1 < -1e-9 || w2 < -1e-9 { continue; } let z = 1.0 / (w0 * iz[0] + w1 * iz[1] + w2 * iz[2]); let o_ = y * sw + x; if (z as f32) >= zb[o_] { continue; }
+                if o.holdout { zb[o_] = z as f32; continue; }
                 let (b0, b1, b2) = (w0 * iz[0] * z, w1 * iz[1] * z, w2 * iz[2] * z); let pw = [0, 1, 2].map(|a| b0 * tri.p[0][a] + b1 * tri.p[1][a] + b2 * tri.p[2][a]); let mut n = norm([0, 1, 2].map(|a| b0 * tri.n[0][a] + b1 * tri.n[1][a] + b2 * tri.n[2][a]));
                 if o.flat { n = norm(cross(sub(tri.p[1], tri.p[0]), sub(tri.p[2], tri.p[0]))); }
                 let vdir = norm(sub(eye, pw)); if dotv(n, vdir) < 0.0 { n = [-n[0], -n[1], -n[2]]; } let nv = dotv(n, vdir).max(1e-4); let i4 = o_ * 4;
@@ -319,11 +333,20 @@ fn render_studio(sc: &Scene3D, f: &mut Frame, t: f64, cam: &Camera) {
     post(sc, f, &cb, &zb, ss, &cv, fl, true);
 }
 
+/// Extra peak workspace excluding the caller's existing destination Frame.
+/// For shutter blur the single sample and accumulator coexist with raw SSAA.
+pub(crate) fn workspace_bytes(sc: &Scene3D, w: usize, h: usize) -> usize {
+    holdout::sample_workspace_bytes(sc, w, h).saturating_add(if sc.shutter_deg > 0. {
+        w.saturating_mul(h).saturating_mul(32)
+    } else { 0 })
+}
+
 /// Motion blur for a 3D scene: renders `blur_samples` (0 = 8) instants spread over a shutter of `shutter_deg`/360 of a frame centred on `t` and averages the
 /// premultiplied results. Object animation and camera moves (via `cam_at`, which gets the offset in seconds) both blur, because each sample re-poses the whole scene.
 /// shutter_deg = 0 renders once, identical to `render`.
 pub fn render_blur(sc: &Scene3D, f: &mut Frame, t: f64, fps: f64, cam_at: &dyn Fn(f64) -> Camera) {
     if sc.shutter_deg <= 0.0 { render(sc, f, t, &cam_at(0.0)); return; }
+    crate::guard::reserve(workspace_bytes(sc, f.w, f.h));
     let n = if sc.blur_samples == 0 { 8 } else { sc.blur_samples.clamp(2, 32) as usize }; let sh = sc.shutter_deg.clamp(0.0, 720.0) / 360.0 / fps.max(1.0);
     let mut acc = vec![0f32; f.w * f.h * 4];
     for k in 0..n { let off = sh * ((k as f64 + 0.5) / n as f64 - 0.5); let mut g = Frame::new(f.w, f.h); render(sc, &mut g, t + off, &cam_at(off));
@@ -332,6 +355,10 @@ pub fn render_blur(sc: &Scene3D, f: &mut Frame, t: f64, fps: f64, cam_at: &dyn F
 }
 
 pub fn render(sc: &Scene3D, f: &mut Frame, t: f64, cam: &Camera) {
+    if let Err(e) = holdout::validate_sample(sc, t, cam) { panic!("{e}"); }
+    crate::guard::reserve(holdout::sample_workspace_bytes(sc, f.w, f.h));
+    // The source is a fresh transparent image, including fully held-out pixels.
+    if holdout::has(sc) { f.d.fill(0.0); }
     if sc.look == "studio" { return render_studio(sc, f, t, cam); }
     let (w, h) = (f.w, f.h); let ss = if sc.ssaa == 0 { 2 } else { sc.ssaa.min(4) as usize }; let (sw, sh) = (w * ss, h * ss); let cv = if crate::quality::v10() { CamView::new_ss(sw, sh, cam, ss) } else { CamView::new(sw, sh, cam) }; /* legacy projects keep their half-size look */ let eye = cv.eye(); let fl = cv.focal() / ss as f64;
     let mut zb = vec![f32::INFINITY; sw * sh]; let mut cb = vec![0f32; sw * sh * 4]; // premultiplied color + coverage
@@ -344,19 +371,21 @@ pub fn render(sc: &Scene3D, f: &mut Frame, t: f64, cam: &Camera) {
         let wt: Vec<Tri> = tris.iter().map(|q| Tri { p: [tr(q.p[0]), tr(q.p[1]), tr(q.p[2])], n: [tn(q.n[0]), tn(q.n[1]), tn(q.n[2])] }).collect();
         let wt = if crate::quality::v10() { clip_near(wt, &cv) } else { wt }; /* legacy projects keep dropping triangles that cross the near plane */
         draws.push(Draw { tris: wt, oi: i, zc: wp[2] - eye[2] }); }
-    draws.sort_by(|a, b| { let (ao, bo) = (sc.objects[a.oi].opacity >= 0.999, sc.objects[b.oi].opacity >= 0.999); bo.cmp(&ao).then(b.zc.partial_cmp(&a.zc).unwrap_or(std::cmp::Ordering::Equal)).then(std::cmp::Ordering::Equal) });
+    let priority = |o: &Obj| if o.holdout { 2 } else if o.opacity >= 0.999 { 1 } else { 0 };
+    draws.sort_by(|a, b| { priority(&sc.objects[b.oi]).cmp(&priority(&sc.objects[a.oi])).then(b.zc.partial_cmp(&a.zc).unwrap_or(std::cmp::Ordering::Equal)) });
     // opaque (true) first: cmp(bo,ao) puts opaque first; within group farther first (fine for z-buffer)
     let lights: Vec<(V3, V3, f64, bool)> = sc.lights.iter().map(|l| (if l.kind == "point" { l.pos } else { norm([-l.dir[0], -l.dir[1], -l.dir[2]]) }, l.color, l.intensity, l.kind == "point")).collect();
-    let shadows: Vec<Option<Shadow>> = if sc.shadows { let all: Vec<&Tri> = draws.iter().filter(|d| sc.objects[d.oi].opacity >= 0.999).flat_map(|d| d.tris.iter()).collect(); lights.iter().map(|l| if l.3 { None } else { Some(Shadow::build(l.0, &all)) }).collect() } else { lights.iter().map(|_| None).collect() };
+    let shadows: Vec<Option<Shadow>> = if sc.shadows { let all: Vec<&Tri> = draws.iter().filter(|d| { let o = &sc.objects[d.oi]; o.opacity >= 0.999 && !o.holdout }).flat_map(|d| d.tris.iter()).collect(); lights.iter().map(|l| if l.3 || (holdout::has(sc) && all.is_empty()) { None } else { Some(Shadow::build(l.0, &all)) }).collect() } else { lights.iter().map(|_| None).collect() };
     for d in &draws { let o = &sc.objects[d.oi]; let opaque = o.opacity >= 0.999; let rough = o.rough.clamp(0.04, 1.0); let shin = (2.0 / (rough * rough) - 2.0).clamp(2.0, 2000.0); let f0 = |c: f64| 0.04 * (1.0 - o.metal) + c * o.metal;
         for tri in &d.tris { let mut sp = [(0.0, 0.0, 0.0); 3]; let mut ok = true; for k in 0..3 { match cv.project(tri.p[k]) { Some(q) => sp[k] = q, None => ok = false } } if !ok { continue; }
             let area = (sp[1].0 - sp[0].0) * (sp[2].1 - sp[0].1) - (sp[2].0 - sp[0].0) * (sp[1].1 - sp[0].1); if area.abs() < 1e-9 { continue; }
             let (x0, x1) = (sp[0].0.min(sp[1].0).min(sp[2].0).floor().max(0.0) as usize, (sp[0].0.max(sp[1].0).max(sp[2].0).ceil().min(sw as f64 - 1.0)).max(0.0) as usize); let (y0, y1) = (sp[0].1.min(sp[1].1).min(sp[2].1).floor().max(0.0) as usize, (sp[0].1.max(sp[1].1).max(sp[2].1).ceil().min(sh as f64 - 1.0)).max(0.0) as usize);
             if sp[0].0.max(sp[1].0).max(sp[2].0) < 0.0 || sp[0].1.max(sp[1].1).max(sp[2].1) < 0.0 { continue; }
             let iz = [1.0 / sp[0].2, 1.0 / sp[1].2, 1.0 / sp[2].2];
-            for y in y0..=y1 { for x in x0..=x1 { let (px, py) = (x as f64 + 0.5, y as f64 + 0.5);
+            for y in y0..=y1 { crate::guard::check(); for x in x0..=x1 { let (px, py) = (x as f64 + 0.5, y as f64 + 0.5);
                 let w0 = ((sp[1].0 - px) * (sp[2].1 - py) - (sp[2].0 - px) * (sp[1].1 - py)) / area; let w1 = ((sp[2].0 - px) * (sp[0].1 - py) - (sp[0].0 - px) * (sp[2].1 - py)) / area; let w2 = 1.0 - w0 - w1;
                 if w0 < -1e-9 || w1 < -1e-9 || w2 < -1e-9 { continue; } let izp = w0 * iz[0] + w1 * iz[1] + w2 * iz[2]; let z = 1.0 / izp; let o_ = y * sw + x; if (z as f32) >= zb[o_] { continue; }
+                if o.holdout { zb[o_] = z as f32; continue; }
                 let (b0, b1, b2) = (w0 * iz[0] * z, w1 * iz[1] * z, w2 * iz[2] * z); let pw = [0, 1, 2].map(|a| b0 * tri.p[0][a] + b1 * tri.p[1][a] + b2 * tri.p[2][a]); let mut n = norm([0, 1, 2].map(|a| b0 * tri.n[0][a] + b1 * tri.n[1][a] + b2 * tri.n[2][a]));
                 if o.flat { n = norm(cross(sub(tri.p[1], tri.p[0]), sub(tri.p[2], tri.p[0]))); }
                 let vdir = norm(sub(eye, pw)); if dotv(n, vdir) < 0.0 { n = [-n[0], -n[1], -n[2]]; }

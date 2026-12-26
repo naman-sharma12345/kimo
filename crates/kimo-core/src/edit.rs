@@ -108,7 +108,7 @@ pub fn commands() -> Vec<Command> { vec![
     Command { name: "ripple_trim", description: "Ripple trim: change the clip's head or tail by `delta` seconds (negative shortens). Later clips on the track shift to follow. edge: tail | head.", mutates: true,
         schema: obj(vec![("clip_id", s("clip")), ("edge", json!({"type":"string","enum":["head","tail"]})), ("delta", delta_schema("seconds, +grow / -shrink"))], &["clip_id","edge","delta"]),
         run: |ss, a| { let id = sa(a, "clip_id")?; let fps = ss.project.fps; let d = delta_arg(a, "delta", fps)?; let (ti, ci) = loc(&ss.project, id)?; unlocked(&ss.project, ti)?;
-            let c = ss.project.tracks[ti].cm(ci); let old_end = c.start + c.duration;
+            let c = ss.project.tracks[ti].cm(ci); if c.analytic_speed_curve.is_some()&&matches!(c.time_mode,TimeMode::Reverse){return Err("reverse analytic_v2 ripple trim is not yet supported; use split_clip then ripple_delete".into())} let old_end = c.start + c.duration;
             if !at_least_frame(c.duration + d, fps) { return Err("clip would be shorter than 1 frame".into()); }
             match sa(a, "edge")? { "tail" => { c.duration += d; } "head" => { slices::head(c,-d); c.duration += d; } o => return Err(format!("bad edge {o}")) }
             shift_after(&mut ss.project.tracks[ti], old_end, d, id); Ok(json!({"duration": ss.project.tracks[ti].clips[ci].duration})) } },
@@ -129,7 +129,7 @@ pub fn commands() -> Vec<Command> { vec![
             let tr = &ss.project.tracks[ti]; let b: &Clip = &tr.clips[bi];
             let ai = tr.clips.iter().position(|c| c.id != b.id && (c.start + c.duration - b.start).abs() < EPS);
             let forward = |c: &Clip| -> Result<(), String> { if !matches!(c.source, Source::Media { .. }) { return Err(format!("clip {} is not a media clip", c.id)); }
-                if c.audio.reverse || !matches!(c.time_mode, TimeMode::Normal) { return Err(format!("clip {}: split edits need forward-playing clips", c.id)); } Ok(()) };
+                if kind!="none"&&c.analytic_speed_curve.is_some(){return Err("analytic_v2 does not support J/L audio handles; clear analytic ramp or use kind none".into())} if c.audio.reverse || !matches!(c.time_mode, TimeMode::Normal) { return Err(format!("clip {}: split edits need forward-playing clips", c.id)); } Ok(()) };
             forward(b)?; if let Some(i) = ai { forward(&*tr.clips[i])?; }
             match kind.as_str() {
                 "j" => { if b.in_point - d * b.speed < -1e-9 { return Err(format!("not enough handle: clip {} has {:.3} s of source before its in-point, J needs {d}", b.id, (b.in_point / b.speed).max(0.0))); }
@@ -190,7 +190,7 @@ pub fn commands() -> Vec<Command> { vec![
             let ed = ee - es; tr.cm(l).start = es; tr.cm(e).start = es + ld + gap; let _ = ed; Ok(json!({"first": tr.clips[l].id.clone(), "second": tr.clips[e].id.clone()})) } },
     Command { name: "rate_stretch", description: "Rate stretch: make a clip fit `duration` seconds by changing its speed (source range preserved).", mutates: true,
         schema: obj(vec![("clip_id", s("clip")), ("duration", n("new timeline duration"))], &["clip_id","duration"]),
-        run: |ss, a| { let d = na(a, "duration")?; if !at_least_frame(d, ss.project.fps) { return Err("duration too short".into()); } let (ti, ci) = loc(&ss.project, sa(a, "clip_id")?)?; let c = ss.project.tracks[ti].cm(ci); let sp = c.speed * c.duration / d; if !(0.1..=100.0).contains(&sp) { return Err(format!("resulting speed {sp:.2} out of 0.1..100")); } c.speed = sp; c.duration = d; Ok(json!({"speed":sp})) } },
+        run: |ss, a| { let d = na(a, "duration")?; if !at_least_frame(d, ss.project.fps) { return Err("duration too short".into()); } let (ti, ci) = loc(&ss.project, sa(a, "clip_id")?)?; let c = ss.project.tracks[ti].cm(ci); if c.analytic_speed_curve.is_some(){return Err("rate_stretch requires constant speed; clear analytic_v2 ramp first".into())} let sp = c.speed * c.duration / d; if !(0.1..=100.0).contains(&sp) { return Err(format!("resulting speed {sp:.2} out of 0.1..100")); } c.speed = sp; c.duration = d; Ok(json!({"speed":sp})) } },
     Command { name: "add_marker", description: "Add a timeline marker (cut points, beats, notes). Returns marker id.", mutates: true,
         schema: obj(vec![("time", n("seconds")), ("name", s("label")), ("duration", n("range length, 0 = point")), ("color", s("color name"))], &["time"]),
         run: |ss, a| { let id = new_marker_id(&mut ss.project); ss.project.markers.push(Marker { id: id.clone(), time: na(a, "time")?, duration: on(a, "duration", 0.0), name: a.get("name").and_then(|v| v.as_str()).unwrap_or("").into(), color: a.get("color").and_then(|v| v.as_str()).unwrap_or("blue").into() }); ss.project.markers.sort_by(|x, y| x.time.partial_cmp(&y.time).unwrap()); Ok(json!({"marker_id":id})) } },
