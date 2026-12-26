@@ -161,13 +161,26 @@ fn labeled_nested_source_and_aux_effect_force_schema4_and_old_headers_fail() {
         &t,
         json!({"objects":[{"kind":"box","object_id":65535}]}),
     );
-    call(&mut s, "group_clips", json!({"clip_ids":[id]}));
+    let group = call(&mut s, "group_clips", json!({"clip_ids":[id]}))["clip_id"].clone();
     let p = d.0.join("nested-labeled.kimo");
     let raw = schema(&mut s, &p, false);
     assert_eq!(raw["kimo"]["schema_version"], 4);
     let mut r = Session::new();
     call(&mut r, "load_project", json!({"path":p}));
-    let Source::Scene3D(sc) = &r.project.find_clip(id.as_str().unwrap()).unwrap().source else {
+    // Top-level find_clip intentionally does not address nested group members.
+    let parent = r
+        .project
+        .find_clip(group.as_str().unwrap())
+        .expect("restored group");
+    let Source::Precomp { tracks, .. } = &parent.source else {
+        panic!("group not restored")
+    };
+    let child = tracks
+        .iter()
+        .flat_map(|t| &t.clips)
+        .find(|c| c.id == id.as_str().unwrap())
+        .expect("restored nested clip");
+    let Source::Scene3D(sc) = &child.source else {
         panic!("nested scene not restored")
     };
     assert_eq!(sc.objects[0].object_id, Some(65535));
