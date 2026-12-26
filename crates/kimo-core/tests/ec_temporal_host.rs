@@ -59,3 +59,17 @@ fn animated_timewarp_integrates_speed_and_keeps_prior_motion_continuous() {
     // red at source time 1 = 0.1+0.4/2 = .3. Former current-rate product jumps to .5.
     assert!((red(&s,2.0)-0.3).abs()<1e-6,"use the integral of speed, not t × current speed");
 }
+
+#[test]
+fn nested_prefix_failure_is_not_treated_as_a_missing_echo_frame() {
+    let mut s=scene();
+    let id=solid(&mut s,0.0,3.0,0.125);
+    let psf=call(&mut s,"add_effect",json!({"clip_id":id,"kind":"psf_deconvolve","params":{"sigma_x":0.0,"sigma_y":0.0}}))["effect_id"].clone();
+    for (t,sigma) in [(0.5,9.0),(1.5,0.0)] {
+        call(&mut s,"set_keyframe",json!({"clip_id":id,"effect_id":psf,"property":"sigma_x","time":t,"value":sigma,"ease":"linear"}));
+    }
+    assert!((red(&s,1.5)-0.125).abs()<1e-6);
+    call(&mut s,"add_effect",json!({"clip_id":id,"kind":"echo","params":{"echo_time":-1.0,"number_of_echoes":1.0}}));
+    let Err(e)=render::render_frame(&s.project,1.5,&render::Cache::new()) else { panic!("invalid sampled effect silently omitted") };
+    assert!(e.contains("sigma_x") && e.contains("sample at clip-local"), "{e}");
+}

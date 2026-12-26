@@ -104,7 +104,7 @@ fn effect_index(c: &crate::model::Clip, kind: &str, params: &Params) -> Option<u
 
 /// EffectCraft's host services on kimo's renderer. Only the rendering thread may use it (the renderer's caches are not
 /// shared across threads): calls from an effect's worker threads get None, as with no host.
-struct KHost { ctx: HostCtx, layers: Vec<String>, before: Option<usize>, scale: f64, bridge: &'static Bridged, layer_size: [f64;2] }
+struct KHost { ctx: HostCtx, layers: Vec<String>, before: Option<usize>, scale: f64, bridge: &'static Bridged, layer_size: [f64;2], failure: std::sync::Mutex<Option<String>> }
 // SAFETY: every method checks it runs on the thread that created the context, inside the renderer's scope (HostGuard).
 unsafe impl Sync for KHost {}
 impl KHost {
@@ -112,6 +112,12 @@ impl KHost {
         if std::thread::current().id() != self.ctx.thread { return None; }
         // SAFETY: the pointers come from references the renderer holds for the whole HostGuard scope, which outlives the effect call.
         unsafe { Some((&*self.ctx.p, &*self.ctx.c, &*self.ctx.cache)) }
+    }
+    fn fail(&self, message: String) {
+        // EffectHost's sampling API uses Option and cannot distinguish absence from errors.
+        // Retain actual render failures and propagate them after the vendor call, not as
+        // a transparent missing sample.
+        if let Ok(mut e) = self.failure.lock() { if e.is_none() { *e = Some(message); } }
     }
     fn buf(&self, f: &Frame) -> kimo_ec::Buf { kimo_ec::Buf { img: to_img(f), offset: [0.0, 0.0], scale: self.scale } }
     fn pixels(&self, f: &Frame) -> kimo_ec::LayerPixels { kimo_ec::LayerPixels { buf: self.buf(f), size: [f.w as f64 / self.scale, f.h as f64 / self.scale] } }
@@ -169,11 +175,21 @@ impl kimo_ec::EffectHost for KHost {
         let (p, c, cache) = self.here()?;
         // Nested temporal effects strictly decrease the prefix length, but sample branching can
         // still explode; bound recursive host reads and honor the renderer cancellation token.
-        if self.ctx.depth >= 8 || !(0.0..c.duration).contains(&layer_time) { return None; }
+        if !(0.0..c.duration).contains(&layer_time) { return None; }
+        if self.ctx.depth >= 8 {
+            self.fail("nested temporal host sampling exceeds the depth limit of 8".into());
+            return None;
+        }
         crate::guard::check();
-        let n = effects.min(self.before?);
-        let f = crate::render::render_effect_prefix(p, c, layer_time, n, cache).ok()?;
-        Some(self.buf(&f))
+        let Some(before) = self.before else {
+            self.fail("temporal host sampling requires an actual timeline effect instance".into());
+            return None;
+        };
+        let n = effects.min(before);
+        match crate::render::render_effect_prefix(p, c, layer_time, n, cache) {
+            Ok(f) => Some(self.buf(&f)),
+            Err(e) => { self.fail(format!("sample at clip-local {layer_time} seconds: {e}")); None }
+        }
     }
 }
 fn to_img(f: &Frame) -> kimo_ec::Image { kimo_ec::Image { width: f.w as u32, height: f.h as u32, data: f.d.chunks_exact(4).map(|c| { let a = c[3].clamp(0.0, 1.0); [c[0] * a, c[1] * a, c[2] * a, a] }).collect() } }
@@ -215,12 +231,17 @@ fn evaluate_params(b: &Bridged, params: &Params, strings: &std::collections::BTr
 pub fn apply(kind: &str, params: &Params, strings: &std::collections::BTreeMap<String, String>, f: &mut Frame, t: f64, seed: u64) -> Option<Result<(), String>> {
     let _ = crate::color::catalog3(); // builds the table with kimo's own kinds excluded
     let (_, map) = table(&BTreeSet::new()); let b = map.get(kind)?;
+    // The bridge runs before the generic native color wrappers in effects::apply. Its host
+    // samples also need a consistent declared domain, so don't pretend these wrappers work.
+    if strings.contains_key("wrapper_working_gamut") || strings.contains_key("ocio_domain") {
+        return Some(Err(format!("effect {kind}: additional color-domain wrappers are not supported for bridged EffectCraft effects; use explicit color_managed stages in the effect stack")));
+    }
     let (w, h) = (f.w, f.h); if w == 0 || h == 0 { return Some(Ok(())); }
     let s = crate::quality::px(1.0) as f64; let s = if s > 0.0 && s.is_finite() { s } else { 1.0 };
     let layer = [w as f64 / s, h as f64 / s];
     let (prm, host_layers) = evaluate_params(b, params, strings, layer, t);
     let ctx_now = HOST.with(|h| h.get()).filter(|h| h.thread == std::thread::current().id());
-    let host = ctx_now.map(|ctx| { let c = unsafe { &*ctx.c }; let before = effect_index(c, kind, params); KHost { ctx, layers: host_layers, before, scale: s, bridge: b, layer_size: layer } });
+    let host = ctx_now.map(|ctx| { let c = unsafe { &*ctx.c }; let before = effect_index(c, kind, params); KHost { ctx, layers: host_layers, before, scale: s, bridge: b, layer_size: layer, failure: std::sync::Mutex::new(None) } });
     let fps = ctx_now.map(|ctx| unsafe { (*ctx.p).fps }).unwrap_or(0.0); let effect_index = host.as_ref().and_then(|h| h.before).unwrap_or(0);
     // Actual working domain is a render scope, not the source/clip's declared encoding.
     // Managed projects preserve signed, scene-linear 32-bit float through EC effects. Legacy
@@ -228,9 +249,6 @@ pub fn apply(kind: &str, params: &Params, strings: &std::collections::BTreeMap<S
     let gamut = crate::quality::managed_gamut();
     let working_space = gamut.and_then(ec_working_space);
     if b.spec.id == "ec.utility.colorprofileconverter" {
-        if strings.contains_key("wrapper_working_gamut") || strings.contains_key("ocio_domain") {
-            return Some(Err("Color Profile Converter owns its explicit input/output profiles; no additional color-domain wrapper".into()));
-        }
         if gamut.is_some() && working_space.is_none() && (prm.e("inputProfile") == 0 || prm.e("outputProfile") == 0) {
             return Some(Err("Color Profile Converter cannot represent this project camera gamut; use color_managed with explicit gamut/transfer IDs".into()));
         }
@@ -238,6 +256,11 @@ pub fn apply(kind: &str, params: &Params, strings: &std::collections::BTreeMap<S
     let img = to_img(f);
     let ctx = kimo_ec::EffectCtx { params: &prm, time: t, layer_size: layer, seed: (seed ^ (seed >> 32)) as u32, adjustment: false, env: kimo_ec::EffectEnv { host: host.as_ref().map(|h| h as &dyn kimo_ec::EffectHost), frame_rate: fps, effect_index, comp_time: ctx_now.map_or(t, |c| c.t), working_space, working_linear: gamut.is_some(), float_depth: gamut.is_some(), ..Default::default() } };
     let out = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| kimo_ec::apply(b.spec, &ctx, kimo_ec::Buf { img, offset: [0.0, 0.0], scale: s }))) { Ok(o) => o, Err(_) => return Some(Err(format!("effect {kind} failed on this frame"))) };
+    if let Some(host) = &host {
+        if let Ok(failure) = host.failure.lock() {
+            if let Some(e) = &*failure { return Some(Err(format!("effect {kind}: {e}"))); }
+        }
+    }
     // the effect may have grown its buffer (blur margins, displacement padding): read back the layer's own rectangle
     let (ox, oy) = (out.offset[0].round() as i64, out.offset[1].round() as i64); let k = out.scale / s;
     for y in 0..h { for x in 0..w {

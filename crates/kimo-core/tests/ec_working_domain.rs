@@ -51,3 +51,14 @@ fn camera_gamut_must_not_be_mislabeled_as_srgb_by_profile_converter() {
     let Err(err)=render::render_frame(&s.project,0.5,&render::Cache::new()) else { panic!("unsupported current working profile accepted") };
     assert!(err.contains("camera gamut"), "{err}");
 }
+
+#[test]
+fn bridged_extra_color_wrapper_fails_instead_of_silently_being_ignored() {
+    let (mut s,id)=scene(0);
+    let fx=call(&mut s,"add_effect",json!({"clip_id":id,"kind":"levels_individual_controls"}))["effect_id"].clone();
+    call(&mut s,"set_effect_encoding",json!({"clip_id":id,"effect_id":fx,"gamut":0,"transfer":1}));
+    let Err(e)=render::render_frame(&s.project,0.5,&render::Cache::new()) else { panic!("unsupported explicit color wrapper silently ignored") };
+    assert!(e.contains("wrappers are not supported"),"{e}");
+    call(&mut s,"set_effect_encoding",json!({"clip_id":id,"effect_id":fx,"clear":true}));
+    assert!(render::render_frame(&s.project,0.5,&render::Cache::new()).is_ok());
+}

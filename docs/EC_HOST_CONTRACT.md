@@ -19,7 +19,8 @@ No branding or proprietary Adobe implementation is used.
   sampled composition time, without double-applying the later grade stack.
   Clip-level masks continue to follow the stack, as in Kimo's main renderer.
 - Nested temporal reads have a bounded host depth of eight, use clip-local
-  time, and observe the render cancellation token.
+  time, and observe the render cancellation token. Real prefix render errors and
+  exceeded recursion limits fail the render rather than quietly losing samples.
 - Host parameter queries map evaluated keyframes and expressions into the
   same EffectCraft parameter IDs and units used for the current frame.
   Timewarp integrates animated speed through the upstream midpoint algorithm;
@@ -51,7 +52,7 @@ must plan/retrieve those source frames under the memory budget, diagnose
 unavailable frames explicitly and compare seek/render/export results.
 Other host services (auxiliary EXR/depth/ID channels, source vs mask vs
 effects layer selectors, host audio, actual composition cameras/shutter,
-general color-domain wrappers) remain separate projects. A bridged effect
+general color-domain wrappers) remain separate projects; explicit bridged-effect wrappers now fail rather than silently being ignored. A bridged effect
 name in the catalog is not evidence that these inputs work.
 
 The vendoring script replaces `crates/kimo-ec/src`; retain and reapply Kimo's
