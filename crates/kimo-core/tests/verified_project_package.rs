@@ -802,6 +802,21 @@ fn exact_pinned_font_lut_package_rebases_live_and_historical_scopes_with_explici
     );
     assert_eq!(pix(&opened.project, 0.4), expected_title);
     let snapshot = saved(&opened.project);
+    let manifest_path = relocated.join("verified_manifest.json");
+    let authentic = std::fs::read_to_string(&manifest_path).unwrap();
+    let forged = authentic.replace(
+        "\"redistribution_attested\": true",
+        "\"redistribution_attested\": false",
+    );
+    assert_ne!(authentic, forged);
+    std::fs::write(&manifest_path, &forged).unwrap();
+    assert!(error(
+        &mut opened,
+        "inspect_verified_project_package",
+        json!({"directory":relocated})
+    )
+    .contains("font license notice manifest"));
+    std::fs::write(&manifest_path, &authentic).unwrap();
     // A valid same-byte-count LUT decoy changes real output but cannot pass
     // manifest verification or a new exact resource prepare.
     let mut decoy = cube_bytes.to_vec();

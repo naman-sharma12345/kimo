@@ -406,7 +406,7 @@ pub(super) fn verify(
         check_bytes(&bytes, &actual, pin)?;
         match (&row.notice,pin.kind){
             (Some(notice),Kind::Font)=>{
-                if !hash_ok(&notice.sha256) || notice.bytes==0 || notice.bytes>MAX_NOTICE as u64 || notice.path!=format!("licenses/{}.txt",notice.sha256){return Err("font license notice manifest is malformed or noncanonical".into());}
+                if !notice.redistribution_attested || !hash_ok(&notice.sha256) || notice.bytes==0 || notice.bytes>MAX_NOTICE as u64 || notice.path!=format!("licenses/{}.txt",notice.sha256){return Err("font license notice manifest is malformed or noncanonical".into());}
                 let path=canonical_member(root,"licenses",&notice.path)?;let (bytes,actual)=read_bounded(&path,MAX_NOTICE)?;notice_text(&bytes)?;
                 if actual.sha256!=notice.sha256 || actual.bytes!=notice.bytes{return Err("font license notice content identity mismatch".into());}
             },(None,Kind::Lut)=>{},_=>return Err("portable font requires complete caller-supplied license notice; LUT has no font notice".into())
