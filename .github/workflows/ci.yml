@@ -34,6 +34,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # Exact supported Python release; official GitHub-hosted Linux/Windows
+      # x64 artifacts verified in actions/python-versions' release manifest.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14.11'
+          architecture: 'x64'
+
       - name: System packages (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -48,7 +55,11 @@ jobs:
 
       - name: Verify FFmpeg recording and high-bit codec capabilities
         shell: bash
-        run: python3 tools/ci/check_ffmpeg.py
+        run: python tools/ci/check_ffmpeg.py
+
+      - name: Install and verify actual CodeClip Canvas/WebGL sidecar
+        shell: bash
+        run: python tools/ci/setup_codeclip.py --root "$RUNNER_TEMP/kimo-codeclip"
 
       - name: Rust toolchain
         shell: bash
@@ -102,8 +113,8 @@ jobs:
         if: ${{ !cancelled() }}
         shell: bash
         run: |
-          python3 tools/ci/test_compare_failures.py
-          python3 tools/ci/compare_failures.py engine-tests.log "tests/known_failures/${{ runner.os }}.txt" failures-now.txt engine-cargo-exit.txt engine-test-targets.txt
+          python tools/ci/test_compare_failures.py
+          python tools/ci/compare_failures.py engine-tests.log "tests/known_failures/${{ runner.os }}.txt" failures-now.txt engine-cargo-exit.txt engine-test-targets.txt
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
