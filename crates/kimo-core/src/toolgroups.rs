@@ -140,8 +140,6 @@ pub const DIRECTOR: &[(&str, &str)] = &[
     ("finish_audio", "Final mix in one call: clean dialogue, b-roll sound off, music under speech, -14 LUFS. Call before export."),
     ("remove_transition", "Take a transition off a clip: {clip_id}. lint_edit names it when a dissolve fades in from black."),
     ("look", "Look closely at one frame: every visible clip outlined at its exact box with its id, safe areas, motion paths; optional alpha and scopes."),
-    ("watch", "See motion in one picture: onion skin with each element's path shaded by speed, plus speed/ease/jitter numbers."),
-    ("compare_reference", "Compare part of your edit with a reference video or another part of the timeline: colour, motion energy, SSIM, and what to change."),
     ("lint_edit", "Check the edit before export. Lists each problem with the exact call that fixes it. Fix, then run it again."),
     ("timeline_summary", "The edit at a glance: tracks bottom to top, each clip's id, source, start and end."),
     ("add_track", "New track on top (higher tracks draw over lower ones). Returns track_id."),
@@ -155,6 +153,8 @@ pub const DIRECTOR: &[(&str, &str)] = &[
     ("review_export", "Look at any video file, your export or a source clip: a grid of its frames, duration, size, loudness."),
     ("save_project", "Save the project JSON to path."),
     ("undo", "Undo the last change. A recipe call (auto_*, place_broll, finish_audio) is one step."),
+    ("add_smart_punch", "Automatic subject-follow punch-in: a continuous zoom that centres on wherever the saliency map says the eye goes. {clip_id, zoom}."),
+    ("add_glow_text", "A title clip with a pulsing neon glow pre-applied: one call for the caption/hook look. {track_id, text, start, duration}."),
     ("auto_reframe", "Crop a clip to the canvas aspect (e.g. 16:9 into 9:16), following its subject. The fix lint_edit names for aspect_mismatch."),
     ("add_punch_ins", "Jump-cut punch-ins: alternate a track's clips between wide and zoomed around a focus point (talking-head style)."),
 ];
