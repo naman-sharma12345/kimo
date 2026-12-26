@@ -136,7 +136,7 @@ fn invalid_scenes_do_not_publish_or_stage_partial_output() {
         ),
         ("/scene/nodes/1/skeleton", json!({}), "unknown field"),
         ("/meters_per_unit", json!(0), "physical scales"),
-        ("/meters_per_scene_unit", json!(1e100), "representable"),
+        ("/meters_per_scene_unit", json!(1e100), "outside the allowed range"),
         ("/far", json!(0.15), "near/far"),
         ("/width", json!(0), "raster"),
     ] {
@@ -149,13 +149,14 @@ fn invalid_scenes_do_not_publish_or_stage_partial_output() {
         }
         let err = run(&mut ss, &a).unwrap_err();
         assert!(err.contains(needle), "{pointer}: {err}");
-        assert!(
-            matches!(
-                kimo_core::errors::classify(&err).0,
-                "invalid_source" | "invalid_value" | "limit_exceeded"
-            ),
-            "{pointer}: {err}"
-        );
+        let code = kimo_core::errors::classify(&err).0;
+        if pointer == "/meters_per_scene_unit" {
+            // The public dispatcher intentionally rejects this numeric range
+            // before the scene exporter runs; that is also atomic rejection.
+            assert_eq!(code, "sandbox_rejected", "{pointer}: {err}");
+        } else {
+            assert!(matches!(code, "invalid_source" | "invalid_value" | "limit_exceeded"), "{pointer}: {err}");
+        }
         assert!(!path.exists());
     }
     assert_eq!(std::fs::read_dir(&d.0).unwrap().count(), 0);
