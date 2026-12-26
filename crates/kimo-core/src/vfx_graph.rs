@@ -107,6 +107,7 @@ fn check_ec_graph_wires(n: &GNode) -> Result<(), String> {
     let Some(kind) = n.params.get("effect_kind").and_then(Value::as_str) else { return Ok(()); };
     if kind=="flat_exr_aux" {return Err(format!("node '{}' requires an explicitly registered flat EXR picture before its consumer, not a hidden graph binding",n.id));}
     if kind=="st_map" {return Err(format!("node '{}': STMap requires a registered independent layer effect and external map dependency; use attach_st_map",n.id));}
+    if kind==crate::tracked_temporal_denoise::KIND {return Err(format!("node '{}': tracked temporal denoise requires a real timeline video source and exact ordered prefix",n.id));}
     if crate::ec_bridge::reads_aux(kind) {
         return Err(format!("node '{}' ({kind}): requires a registered native Scene3D timeline effect, not a generic graph effect node",n.id));
     }

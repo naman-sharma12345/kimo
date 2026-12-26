@@ -364,6 +364,20 @@ pub(crate) fn apply_crypto(params:&Params,strings:&std::collections::BTreeMap<St
     crate::ext::flat_exr_aux::apply_crypto(p,c,i,params,strings,f)
 }
 
+/// Direct tracked temporal denoise must sample adjacent ordered source
+/// prefixes in the same scoped timeline host, never a generic RGB frame.
+pub(crate) fn apply_tracked_denoise(params:&Params,strings:&std::collections::BTreeMap<String,String>,f:&mut Frame,lt:f64)->Result<(),String>{
+    let ctx=HOST.with(|h|h.get()).filter(|h|h.thread==std::thread::current().id())
+        .ok_or("tracked temporal denoise requires exact timeline host")?;
+    if ctx.depth>=8{return Err("tracked temporal denoise nested source checkout exceeds depth limit".into());}
+    // Scoped pointers live until with_host's HostGuard drops, same as the
+    // EffectCraft host's self_at callback. No reference escapes this call.
+    let (p,c,cache)=unsafe{(&*ctx.p,&*ctx.c,&*ctx.cache)};
+    let i=effect_index(c,crate::tracked_temporal_denoise::KIND,params)
+        .ok_or("tracked temporal denoise requires actual ordered clip effect")?;
+    crate::tracked_temporal_denoise::apply(p,c,i,params,strings,lt,cache,f)
+}
+
 /// Run `kind` when it is a bridged effect.
 pub fn apply(kind: &str, params: &Params, strings: &std::collections::BTreeMap<String, String>, f: &mut Frame, t: f64, seed: u64) -> Option<Result<(), String>> {
     let _ = crate::color::catalog3(); // builds the table with kimo's own kinds excluded
