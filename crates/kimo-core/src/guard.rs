@@ -152,6 +152,7 @@ pub fn check_project(p: &crate::model::Project, l: &Limits) -> Result<(), String
     if let Some(g)=&p.surround_mix{g.validate(&p.tracks)?;}
     p.grade_scopes.validate(p)?;
     crate::scene3d::validate_holdout_project(p)?;
+    crate::ext::st_map::validate_project(p)?;
     p.validate_analytic_speed_clocks()?;
     crate::color::pipeline::validate_hlg_reference_input_project(p)?;
     crate::ext::camera_tracker::validate_calibrated_lens_project(p)?;

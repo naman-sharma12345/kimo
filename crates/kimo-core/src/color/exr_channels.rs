@@ -85,32 +85,18 @@ fn checked_pixels(w: usize, h: usize) -> Result<usize, String> {
     Ok(n)
 }
 
-pub(crate) fn extract(args: &Value) -> Result<Value, String> {
-    let r: Request =
-        serde_json::from_value(args.clone()).map_err(|e| format!("extract_exr_channels: {e}"))?;
-    let (source, dest) = (Path::new(&r.source_path), Path::new(&r.path));
-    let is_exr = |p: &Path| {
-        p.extension()
-            .and_then(|x| x.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("exr"))
-    };
-    if !is_exr(source) || !is_exr(dest) {
-        return Err("extract_exr_channels requires .exr source and destination".into());
-    }
-    let src = source
-        .canonicalize()
-        .map_err(|e| format!("EXR source: {e}"))?;
-    if dest.canonicalize().ok().as_ref() == Some(&src) {
-        return Err("EXR extraction must not overwrite its input".into());
-    }
-    if (r.channels.a.is_some() && r.alpha_mode.is_none())
-        || (r.channels.a.is_none() && r.alpha_mode == Some(Alpha::Associated))
-    {
-        return Err("choose alpha_mode straight or associated when mapping an alpha channel; associated requires alpha".into());
-    }
-    if r.domain == Domain::Data && r.alpha_mode == Some(Alpha::Associated) {
-        return Err("data channels must not be divided by alpha; use straight".into());
-    }
+struct Loaded {
+    pixels: Vec<[f32; 4]>,
+    part: exr::meta::header::Header,
+    mapped: usize,
+    decoded_blocks: usize,
+}
+fn load_registered(
+    r: &Request,
+    src: &Path,
+    st_dims: Option<(usize, usize)>,
+) -> Result<Loaded, String> {
+    let st_map = st_dims.is_some();
     // Check before open as well as after: opening a named pipe can block.
     if !std::fs::metadata(&src)
         .map_err(|e| e.to_string())?
@@ -173,8 +159,19 @@ pub(crate) fn extract(args: &Value) -> Result<Value, String> {
         return Err("EXR extraction requires square pixels".into());
     }
     let display = part.shared_attributes.display_window;
+    if st_map {
+        validate_st_header(part, &r.channels)?;
+    }
     let data_window = part.data_window();
     let (w, h) = (display.size.width(), display.size.height());
+    if let Some(expected) = st_dims {
+        if expected != (w, h) {
+            return Err(format!(
+                "STMap display window {w}x{h} must match source canvas {}x{}",
+                expected.0, expected.1
+            ));
+        }
+    }
     let n = checked_pixels(w, h)?;
     // Output and coverage bits, plus bounded block decompression/work tables.
     let bytes = n
@@ -244,13 +241,18 @@ pub(crate) fn extract(args: &Value) -> Result<Value, String> {
                     continue;
                 }
                 let y = dy + line.location.position.y() as i64;
-                if y < 0 || y >= h as i64 {
+                if !st_map && (y < 0 || y >= h as i64) {
                     continue;
                 }
                 let x0 = dx + line.location.position.x() as i64;
                 let mut insert = |i: usize, v: f32| -> exr::error::UnitResult {
                     let x = x0 + i as i64;
-                    if x < 0 || x >= w as i64 {
+                    if st_map && (!v.is_finite() || (mask & 8 != 0 && !(0. ..=1.).contains(&v))) {
+                        return Err(invalid(
+                            "STMap has nonfinite coordinates or invalid validity",
+                        ));
+                    }
+                    if y < 0 || y >= h as i64 || x < 0 || x >= w as i64 {
                         return Ok(());
                     }
                     if !v.is_finite() {
@@ -353,13 +355,166 @@ pub(crate) fn extract(args: &Value) -> Result<Value, String> {
             }
         }
     }
-    if mapped == 0 {
+    if mapped == 0 && !st_map {
         return Err("selected EXR part does not intersect the display window".into());
     }
     let now = file.metadata().map_err(|e| e.to_string())?;
     if stamp.len() != now.len() || stamp.modified().ok() != now.modified().ok() {
         return Err("EXR source changed during extraction".into());
     }
+    Ok(Loaded {
+        pixels,
+        part: part.clone(),
+        mapped,
+        decoded_blocks,
+    })
+}
+
+/// Raw ST maps intentionally do not accept a color encoding or ambiguous
+/// projection/view/timing metadata. Non-semantic standard text fields are
+/// fine; unknown custom attributes must be normalized explicitly upstream.
+fn validate_st_header(part: &exr::meta::header::Header, c: &Channels) -> Result<(), String> {
+    if let exr::meta::BlockDescription::Tiles(t) = part.blocks {
+        if t.level_mode != exr::meta::attribute::LevelMode::Singular {
+            return Err("STMap does not accept mip/rip levels".into());
+        }
+    }
+    let h = &part.shared_attributes;
+    let a = &part.own_attributes;
+    if h.pixel_aspect != 1.
+        || a.screen_window_center != Vec2(0., 0.)
+        || a.screen_window_width != 1.
+        || h.chromaticities.is_some()
+        || h.time_code.is_some()
+        || !h.other.is_empty()
+        || a.white_luminance.is_some()
+        || a.adopted_neutral.is_some()
+        || a.rendering_transform_name.is_some()
+        || a.look_modification_transform_name.is_some()
+        || a.multi_view_names.is_some()
+        || a.view_name.is_some()
+        || a.environment_map.is_some()
+        || a.frames_per_second.is_some()
+        || a.world_to_camera.is_some()
+        || a.world_to_normalized_device.is_some()
+        || a.original_data_window.is_some()
+        || a.wrap_mode_name.is_some()
+        || !a.other.is_empty()
+    {
+        return Err("STMap requires a static square-pixel raw map with no color, view, timing, projection, wrap or unknown custom metadata".into());
+    }
+    if !matches!(
+        part.compression,
+        Compression::Uncompressed
+            | Compression::RLE
+            | Compression::ZIP1
+            | Compression::ZIP16
+            | Compression::PIZ
+    ) {
+        return Err("STMap requires lossless EXR compression".into());
+    }
+    for name in [Some(c.r.as_str()), Some(c.g.as_str()), c.a.as_deref()]
+        .into_iter()
+        .flatten()
+    {
+        if !part
+            .channels
+            .list
+            .iter()
+            .any(|ch| ch.name.eq(name) && ch.sample_type == SampleType::F32)
+        {
+            return Err(format!(
+                "STMap requires explicitly routed float32 channel '{name}'"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Decode a registered raw STMap without writing a temporary file or going
+/// through any image/color transfer. Missing data pixels have validity 0;
+/// explicit optional validity is independent of the raw coordinate values.
+pub(crate) fn load_st_map(
+    src: &Path,
+    part_index: usize,
+    s: &str,
+    t: &str,
+    valid: Option<&str>,
+    expected: (usize, usize),
+) -> Result<(usize, usize, Vec<[f32; 4]>), String> {
+    if !src
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("exr"))
+    {
+        return Err("STMap requires a float32 .exr source".into());
+    }
+    if s.is_empty()
+        || t.is_empty()
+        || s == t
+        || valid.is_some_and(|v| v.is_empty() || v == s || v == t)
+    {
+        return Err("STMap requires distinct nonempty S/T/optional validity channel names".into());
+    }
+    let r = Request {
+        source_path: src.to_string_lossy().into_owned(),
+        path: String::new(),
+        part_index,
+        channels: Channels {
+            r: s.into(),
+            g: t.into(),
+            b: s.into(),
+            a: valid.map(str::to_string),
+        },
+        domain: Domain::Data,
+        alpha_mode: valid.map(|_| Alpha::Straight),
+    };
+    let loaded = load_registered(&r, src, Some(expected))?;
+    let display = loaded.part.shared_attributes.display_window;
+    Ok((display.size.width(), display.size.height(), loaded.pixels))
+}
+
+pub(crate) fn extract(args: &Value) -> Result<Value, String> {
+    let r: Request =
+        serde_json::from_value(args.clone()).map_err(|e| format!("extract_exr_channels: {e}"))?;
+    let (source, dest) = (Path::new(&r.source_path), Path::new(&r.path));
+    let is_exr = |p: &Path| {
+        p.extension()
+            .and_then(|x| x.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("exr"))
+    };
+    if !is_exr(source) || !is_exr(dest) {
+        return Err("extract_exr_channels requires .exr source and destination".into());
+    }
+    let src = source
+        .canonicalize()
+        .map_err(|e| format!("EXR source: {e}"))?;
+    if dest.canonicalize().ok().as_ref() == Some(&src) {
+        return Err("EXR extraction must not overwrite its input".into());
+    }
+    if (r.channels.a.is_some() && r.alpha_mode.is_none())
+        || (r.channels.a.is_none() && r.alpha_mode == Some(Alpha::Associated))
+    {
+        return Err("choose alpha_mode straight or associated when mapping an alpha channel; associated requires alpha".into());
+    }
+    if r.domain == Domain::Data && r.alpha_mode == Some(Alpha::Associated) {
+        return Err("data channels must not be divided by alpha; use straight".into());
+    }
+    let Loaded {
+        pixels,
+        part,
+        mapped,
+        decoded_blocks,
+    } = load_registered(&r, &src, None)?;
+    let display = part.shared_attributes.display_window;
+    let data_window = part.data_window();
+    let (w, h) = (display.size.width(), display.size.height());
+    let names = [
+        Some(r.channels.r.as_str()),
+        Some(r.channels.g.as_str()),
+        Some(r.channels.b.as_str()),
+        r.channels.a.as_deref(),
+    ];
     // Kimo expects one zero-origin flat RGBA layer. No color transformation
     // has been performed; declare domain explicitly and preserve only color
     // metadata appropriate to the selected channel interpretation.

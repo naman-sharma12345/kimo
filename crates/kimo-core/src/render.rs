@@ -1425,6 +1425,7 @@ pub fn render_frame_opts(p_in: &Project, t: f64, cache: &Cache, transparent: boo
     p.color_pipeline.validate()?;p.grade_scopes.validate(p)?;
     crate::sequence::validate_snapshot(p)?;
     crate::scene3d::validate_holdout_project(p)?;
+    crate::ext::st_map::validate_project(p)?;
     for c in flat_clips(&p.tracks,0.) {if let Some(g)=&c.grade_graph{g.validate_project(p)?;}for e in c.effects {if let Some(w)=e.strings.get("bound_linear_gamut"){let g=w.parse::<usize>().map_err(|_|"bad bound linear gamut")?;if !p.color_pipeline.enabled||g!=p.color_pipeline.working_gamut||e.params.get("gamut").map(|v|(v.base,v.keys.is_empty(),v.expr.is_empty()))!=Some((g as f64,true,true)){return Err("managed linear effect no longer matches working gamut; re-add it".into())}}if let Some(white)=e.strings.get("wrapper_reference_white"){if white.parse::<f64>().ok()!=Some(p.color_pipeline.reference_white){return Err("effect wrapper reference white changed; reconfigure wrapper".into())}}if let Some(w)=e.strings.get("wrapper_working_gamut"){if !p.color_pipeline.enabled||w.parse::<usize>().ok()!=Some(p.color_pipeline.working_gamut){return Err("effect encoding wrapper no longer matches project working gamut; reconfigure or clear it".into())}}}}
     let (w, h) = (p.width as usize, p.height as usize);
     let mut out = Frame::new(w, h);
@@ -1839,6 +1840,7 @@ pub fn frame_buffers(p: &Project) -> usize {
             } else { crate::scene3d::workspace_bytes(sc,w,h) };
             workspace.div_ceil(fb)
         } else {0};
+        if clip.effects.iter().any(|e|e.kind=="st_map"){peak=peak.max(4);}
         for e in clip.effects.iter().filter(|e| e.kind == "vfx_graph") {
             let parsed = e.strings.get("graph")
                 .and_then(|json| crate::vfx_graph::graph_workspace(json, false).ok());
@@ -2491,11 +2493,16 @@ pub(crate) fn render_effect_prefix(p: &Project, c: &Clip, lt: f64, count: usize,
     })
 }
 fn apply_effect_stack(p: &Project, c: &Clip, effs: &[crate::model::Effect], f: &mut Frame, lt: f64, seed: u64, t: f64, cache: &Cache) -> Result<(), String> {
-    let special = |e: &crate::model::Effect| e.strings.contains_key("mask_layer") || keyer_aux_fx(e) || crate::layerfx::driven(e) || e.kind == "set_channels";
+    let special = |e: &crate::model::Effect| e.strings.contains_key("mask_layer") || keyer_aux_fx(e) || crate::layerfx::driven(e) || e.kind == "set_channels" || e.kind=="st_map";
     if !effs.iter().any(special) { return apply_effects_local(effs, f, lt, seed); }
     let mut i = 0;
     while i < effs.len() {
         let e = &effs[i];
+        if e.kind=="st_map" {
+            crate::ext::st_map::apply_project(p,&e.params,&e.strings,f)?;
+            i+=1;
+            continue;
+        }
         if special(e) {
             let before = Frame { w: f.w, h: f.h, d: f.d.clone() };
             let refs = |id: &str| render_clip_alone(p, id, t, cache); let ctx = crate::masks::Ctx { refs: &refs, fps: p.fps };

@@ -281,7 +281,15 @@ fn export_st_map(ss: &mut Session, a: &Value) -> Result<Value, String> {
         (k,format!("{cid}:{eid}"))
     }else{lens_from_args(a,w,h)?};
     let bytes=w.checked_mul(h).and_then(|n|n.checked_mul(56)).ok_or("ST map allocation overflow")?;crate::guard::reserve(bytes);
-    let (st, outside) = st_map(&k, w, h, dir == "undistort"); let q = |v: f64| (v.clamp(0.0, 1.0) * 65535.0).round() as u16;
+    let (st, outside) = st_map(&k, w, h, dir == "undistort");
+    let exr=std::path::Path::new(&path).extension().is_some_and(|v|v.eq_ignore_ascii_case("exr"));
+    if exr {
+        crate::ext::st_map::write_exr(&path,w,h,&st)?;
+        return Ok(json!({"path":path,"width":w,"height":h,"direction":dir,"lens":{"focal_px":k.f,"cx":k.cx,"cy":k.cy,"k1":k.k1,"k2":k.k2,"p1":k.p1,"p2":k.p2,"from":from},
+            "convention":"float32 raw EXR R=S=src_x/width, G=T=1-src_y/height (pixel centers), B=0 A=1. Out-of-range signed coordinates preserved; use attach_st_map.",
+            "clamped_pixels":0,"outside_coordinates":outside,"saved_calibration":provenance}));
+    }
+    let q = |v: f64| (v.clamp(0.0, 1.0) * 65535.0).round() as u16;
     let px: Vec<[u16; 3]> = st.iter().map(|p| [q(p[0]), q(p[1]), 0]).collect();
     std::fs::write(&path, png16_rgb(w, h, &px)).map_err(|e| format!("write {path}: {e}"))?;
     Ok(json!({"path": path, "width": w, "height": h, "direction": dir, "lens": {"focal_px": k.f, "cx": k.cx, "cy": k.cy, "k1": k.k1, "k2": k.k2, "p1": k.p1, "p2": k.p2, "from": from},
@@ -363,7 +371,7 @@ pub fn commands() -> Vec<Command> { vec![
     Command { name: "place_at_track", description: "Add a 3D layer (null, solid or text) at a solved point of a camera solve, in the cam_* key world mapping, so it sits on the track.", mutates: true,
         schema: obj(vec![("solve_id", s("default: latest")), ("track_id", json!({"type":"integer","description":"point index of the solve"})), ("kind", json!({"type":"string","enum":["null","solid","text"],"description":"default null (invisible)"})), ("size", n("on-screen px at the first solved frame (layer scaled by depth/focal); solid default 40, text 48")),
             ("text", s("text for kind text, default +")), ("color", json!({"type":["array","string"],"description":"[r,g,b] 0..1 or hex"})), ("scale_px", n("default: the applied scale, else 1000")), ("layer_track", s("timeline track; default a new track"))], &["track_id"]), run: place_at_track },
-    Command { name: "export_st_map", description: "Write a 16-bit PNG ST map (Nuke STMap: R=s, G=t) of a solved, explicit or saved Brown-Conrady lens, undistort or redistort. Select clip_id and effect_id for the persistent lens from attach_camera_lens after reopening the project.", mutates: false,
+    Command { name: "export_st_map", description: "Write a 16-bit PNG ST map or unclamped full-float raw EXR (extension .exr; Nuke STMap R=s,G=t) of a solved, explicit or saved Brown-Conrady lens, undistort or redistort. Select clip_id and effect_id for the persistent lens from attach_camera_lens after reopening the project.", mutates: false,
         schema: obj(vec![("clip_id",s("saved calibration clip; requires effect_id")),("effect_id",s("saved calibrated lens effect; requires clip_id; mutually exclusive with explicit coefficients or solve_id")),("solve_id", s("lens from this solve (default latest)")), ("k1", n("radial k1")), ("k2", n("radial k2")), ("p1", n("tangential p1")), ("p2", n("tangential p2")), ("focal_px", n("focal px, needed with explicit k/p")), ("cx", n("principal point x, fraction of width, default 0.5")), ("cy", n("principal point y, fraction, default 0.5")),
             ("width", n("px, default project width")), ("height", n("px, default project height")), ("direction", json!({"type":"string","enum":["undistort","redistort"],"description":"default undistort"})), ("path", s("output .png path"))], &["path"]), run: export_st_map },
 ] }
