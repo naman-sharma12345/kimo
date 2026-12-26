@@ -244,6 +244,7 @@ rust sequence_input_pins fast
 rust sequence_revisions fast
 rust sequence_controls fast
 rust sequence_conform fast
+rust sequence_revision_merge fast
 rust av_links fast
 rust aaf_audio_post fast
 rust conform_source_media fast
@@ -556,6 +557,7 @@ py surround_stem_import_stdio.py fast
 py surround_native_src_stdio.py fast
 py surround_noise_restore_stdio.py fast
 py surround_convolution_stdio.py fast
+py surround_pinned_sources_stdio.py fast
 py surround_waveform_repair_stdio.py fast
 py surround_multiband_stdio.py fast
 py audio_crossfade_stdio.py fast

@@ -457,3 +457,49 @@ rejection, discarded binding rejection, historical revision isolation,
 simultaneous non-cascading swap, save/load and undo/redo. The binding scanner
 unit checks exact IDs versus prefix/suffix matches, JSON escapes and write
 chunk boundaries.
+
+### Three-way canonical source revision merge
+
+`plan_sequence_revision_merge` compares a named explicit common base, the
+current live root and a named incoming revision. Matching uses stable authored
+layer/track IDs, including one-to-one historical descendant forks that retained
+their canonical track identities. Logical linked reference sites must match
+across the three DAGs; ambiguous correspondence, added/deleted linked topology,
+or unrelated rekeyed source graphs are refused rather than inferred (perform
+an explicit conform first). The tool merges independently changed fields,
+typed properties and stable-ID ordered clip/track/effect/mask collections
+when their order and edits are compatible. Both branches changing the same
+scalar, unkeyed keyframe/curve/list, collection order, structural variant, or
+deleting an independently changed item is a conflict. Independently replacing
+media and editing its source time/framing is also a conflict, even though the
+fields are distinct. A newly introduced same-track picture overlap absent from
+both branch timelines is refused. Existing intentional overlap is retained.
+Combined normal dated-media intervals and ordinary forward linked
+picture/audio handles must remain in bounds; no automatic media retime or
+timeline conflict repair is guessed.
+
+Conflict paths identify authored source/track/clip/property IDs, with size-
+bounded base/current/incoming summaries and total count. A valid candidate
+preserves the existing live root ID, publishes a new monotonic revision, and
+uses the same isolated descendant-fork, track lock, source bounds, template
+override and external binding guards as version restore. It never rewrites
+unrelated users of a shared descendant. `apply_sequence_revision_merge`
+requires the exact deterministic whole-project/request plan SHA-256; stale or
+conflicted plans do not modify IDs, project state or history. Success is one
+undo entry; an already merged graph is an exact no-op. Named base/incoming
+records remain immutable. Merge does not introduce new serialized schema
+fields or claim network collaboration/automatic branch inference.
+
+Limits: 16 MiB per encoded source payload, 64 MiB aggregate input payload,
+64 nested merge-value depth, 1,000,000 same-track overlap comparisons and 128
+reported conflict rows (with uncapped count under those admission bounds).
+Normal media replacement and authored numeric effect edits are now permitted
+in the scoped canonical in-memory edit allowlist, with the ordinary guard.
+
+Native `sequence_revision_merge` verifies disjoint picture and audio
+department edits merging across an actual historical shared-child fork, exact
+rendered f32 frames, every strict PCM sample, preserved projected IDs,
+unrelated live child instances, stale digest, no-op remerge, save/load and
+undo/redo. Negative tests cover same property edits, a new same-track overlap,
+concurrent collection order changes, actual media replacement versus trim,
+and changed linked-source topology.

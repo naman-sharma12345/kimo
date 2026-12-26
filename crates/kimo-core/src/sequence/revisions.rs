@@ -255,7 +255,10 @@ fn check_live_refs(ts: &[Track], root: &str, end: f64) -> Result<(), String> {
 }
 /// Rebind canonical sequence references only. Every local track/clip identity
 /// remains exactly as authored, including local mask/effect/parent drivers.
-fn remap_refs(ts: &[Track], ids: &BTreeMap<String, String>) -> Result<Vec<Track>, String> {
+pub(crate) fn remap_refs(
+    ts: &[Track],
+    ids: &BTreeMap<String, String>,
+) -> Result<Vec<Track>, String> {
     fn rec(ts: &[Track], ids: &BTreeMap<String, String>) -> Result<(Vec<Track>, bool), String> {
         let mut out = ts.to_vec();
         let mut changed = false;
@@ -550,15 +553,29 @@ fn visit(
     Ok(())
 }
 pub(crate) fn restore(p: &Project, root: &str, label: &str) -> Result<(Project, Restore), String> {
-    super::validate_snapshot(p)?;
-    validate(p)?;
-    let now = p.editorial.sequences.get(root).ok_or("no such sequence")?;
     let saved = p
         .editorial
         .sequence_versions
         .get(root)
         .and_then(|v| v.get(label))
         .ok_or("no such saved sequence revision")?;
+    publish_snapshot(p, root, saved)
+}
+/// Publish a previously saved or independently validated candidate source DAG
+/// with exactly the same isolation, locks, source bounds and projected binding
+/// checks. No history record is inserted here: the caller owns the transaction.
+pub(crate) fn publish_snapshot(
+    p: &Project,
+    root: &str,
+    saved: &SavedRevision,
+) -> Result<(Project, Restore), String> {
+    super::validate_snapshot(p)?;
+    validate(p)?;
+    super::validate_definitions(p, &saved.sources)?;
+    if reachable(&saved.sources, root)?.len() != saved.sources.len() {
+        return Err("candidate source revision is not a complete exact dependency closure".into());
+    }
+    let now = p.editorial.sequences.get(root).ok_or("no such sequence")?;
     let old = saved.sources.get(root).ok_or("saved root missing")?;
     let end = source_duration(&old.tracks);
     check_live_refs(&p.tracks, root, end)?;

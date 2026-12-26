@@ -608,3 +608,249 @@ fn verified_replacement_does_not_clear_nested_refs_or_sync_unrelated_old_edit_st
     op(&mut old, "undo", json!({}));
     assert_eq!(saved(&old.project), old_snapshot);
 }
+
+#[test]
+fn exact_pinned_font_lut_package_rebases_live_and_historical_scopes_with_explicit_notice() {
+    let f = Fixture::new();
+    let originals = f.p("resource library");
+    std::fs::create_dir(&originals).unwrap();
+    let film = originals.join("plate.mov");
+    video(&film, "blue");
+    let font = originals.join("title.ttf");
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fonts/Montserrat-Var.ttf"),
+        &font,
+    )
+    .unwrap();
+    let font_bytes = std::fs::read(&font).unwrap();
+    let font_sha = kimo_core::deps::sha256_hex(&font_bytes);
+    let cube = originals.join("look.cube");
+    let cube_bytes=b"TITLE \"Pinned look\"\nLUT_3D_SIZE 2\n0.1 0.0 0.2\n0.8 0.0 0.2\n0.1 0.7 0.2\n0.8 0.7 0.2\n0.1 0.0 0.9\n0.8 0.0 0.9\n0.1 0.7 0.9\n0.8 0.7 0.9\n";
+    std::fs::write(&cube, cube_bytes).unwrap();
+    let cube_sha = kimo_core::deps::sha256_hex(cube_bytes);
+    // The repo-owned test font embeds this exact copyright and OFL 1.1
+    // metadata. Include the unmodified generic OFL license body provided in
+    // the same checkout, not a fabricated permission claim or another font's
+    // copyright. The runtime package records the builder-supplied notice bytes.
+    let ofl = include_str!("../../kimo-gui/ui/fonts/OFL.txt");
+    let body = &ofl[ofl.find("SIL OPEN FONT LICENSE Version 1.1").unwrap()..];
+    let notice_text=format!("Copyright 2011 The Montserrat Project Authors (https://github.com/JulietaUla/Montserrat)\n\n{body}");
+    let notice = originals.join("OFL-Montserrat.txt");
+    std::fs::write(&notice, &notice_text).unwrap();
+    let license_sha = kimo_core::deps::sha256_hex(notice_text.as_bytes());
+    let mut library = Session::new();
+    op(
+        &mut library,
+        "new_project",
+        json!({"width":128,"height":80,"fps":25}),
+    );
+    let bottom = track(&mut library);
+    let top = track(&mut library);
+    let a = asset(&mut library, &film);
+    let plate = media(&mut library, &bottom, &a);
+    op(
+        &mut library,
+        "add_effect",
+        json!({"clip_id":plate,"kind":"lut","params":{"intensity":0.6},"strings":{"path":cube}}),
+    );
+    let title=op(&mut library,"add_text",json!({"track_id":top,"text":"MONTAGE","font":font,"start":0.,"duration":0.8,"size":28,"color":[1.,1.,1.]}))["clip_id"].as_str().unwrap().to_owned();
+    let g = op(
+        &mut library,
+        "group_clips",
+        json!({"clip_ids":[plate,title]}),
+    )["clip_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let seq = op(
+        &mut library,
+        "publish_sequence_source",
+        json!({"clip_id":g,"name":"Titles and look"}),
+    )["sequence_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    op(&mut library, "pin_original_media", json!({"asset_ids":[a]}));
+    let source_file = originals.join("library.kimo");
+    op(&mut library, "save_project", json!({"path":source_file}));
+    let expected_title = pix(&library.project, 0.4);
+    assert!(
+        expected_title
+            .chunks_exact(4)
+            .any(|v| v[..3].iter().all(|x| *x > 0.9)),
+        "licensed actual font glyphs render"
+    );
+    let mut s = Session::new();
+    op(
+        &mut s,
+        "new_project",
+        json!({"width":128,"height":80,"fps":25}),
+    );
+    let imported = op(
+        &mut s,
+        "import_sequence_source",
+        json!({"path":source_file,"sequence_id":seq}),
+    )["sequence_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(s.project.editorial.pinned_sequence_inputs.len(), 2);
+    assert_eq!(s.project.editorial.pinned_media.len(), 1);
+    let t = track(&mut s);
+    op(
+        &mut s,
+        "place_sequence_instance",
+        json!({"sequence_id":imported,"track_id":t,"start":0.,"duration":0.8}),
+    );
+    assert_eq!(pix(&s.project, 0.4), expected_title);
+    op(
+        &mut s,
+        "save_sequence_revision",
+        json!({"sequence_id":imported,"label":"With approved title"}),
+    );
+    let local_title = s.project.editorial.sequences[&imported]
+        .tracks
+        .iter()
+        .flat_map(|t| &t.clips)
+        .find(|c| matches!(&c.source, kimo_core::model::Source::Text { .. }))
+        .unwrap()
+        .id
+        .clone();
+    op(
+        &mut s,
+        "edit_sequence_source",
+        json!({"sequence_id":imported,"edits":[{"tool":"delete_clip","args":{"clip_id":local_title}}]}),
+    );
+    let expected_no_title = pix(&s.project, 0.4);
+    assert_ne!(expected_no_title, expected_title);
+    let before = saved(&s.project);
+    let hist = s.undo.len();
+    let denied = f.p("license required");
+    assert!(error(
+        &mut s,
+        "collect_verified_original_media",
+        json!({"dest_dir":denied})
+    )
+    .contains("explicit authorization"));
+    assert!(!denied.exists());
+    let approval =
+        json!([{"font_sha256":font_sha,"redistribution_authorized":true,"license_path":notice}]);
+    let pack = f.p("portable pinned resources");
+    let report = op(
+        &mut s,
+        "collect_verified_original_media",
+        json!({"dest_dir":pack,"font_licenses":approval}),
+    );
+    assert_eq!(report["verified_pinned_resources"], 2);
+    assert_eq!(saved(&s.project), before);
+    assert_eq!(s.undo.len(), hist);
+    let m = manifest(&pack);
+    assert_eq!(m["format"], "kimo.verified_original_media_package.2");
+    assert_eq!(m["reader_schema"], 13);
+    let font_rel = format!("resources/{font_sha}.ttf");
+    let lut_rel = format!("resources/{cube_sha}.cube");
+    let notice_rel = format!("licenses/{license_sha}.txt");
+    assert_eq!(m["resources"][&font_rel]["notice"]["path"], notice_rel);
+    assert_eq!(std::fs::read(pack.join(&font_rel)).unwrap(), font_bytes);
+    assert_eq!(
+        std::fs::read(pack.join(&lut_rel)).unwrap().as_slice(),
+        &cube_bytes[..]
+    );
+    assert_eq!(
+        std::fs::read_to_string(pack.join(&notice_rel)).unwrap(),
+        notice_text
+    );
+    let bytes = std::fs::read_to_string(pack.join("project.kimo")).unwrap();
+    assert!(bytes.contains(&font_rel) && bytes.contains(&lut_rel));
+    assert!(
+        !bytes.contains("resource library"),
+        "original host resource paths not retained"
+    );
+    std::fs::rename(&originals, f.p("offline library")).unwrap();
+    let relocated = f.p("moved resource package");
+    std::fs::rename(&pack, &relocated).unwrap();
+    let mut direct = Session::new();
+    op(
+        &mut direct,
+        "load_project",
+        json!({"path":relocated.join("project.kimo")}),
+    );
+    assert_eq!(pix(&direct.project, 0.4), expected_no_title);
+    op(
+        &mut direct,
+        "restore_sequence_revision",
+        json!({"sequence_id":imported,"label":"With approved title"}),
+    );
+    assert_eq!(pix(&direct.project, 0.4), expected_title);
+    let mut opened = Session::new();
+    op(
+        &mut opened,
+        "open_verified_project_package",
+        json!({"directory":relocated,"manifest_sha256":report["manifest_sha256"]}),
+    );
+    assert!(opened
+        .project
+        .editorial
+        .pinned_sequence_inputs
+        .keys()
+        .all(|path| Path::new(path).is_absolute()));
+    assert_eq!(pix(&opened.project, 0.4), expected_no_title);
+    op(
+        &mut opened,
+        "restore_sequence_revision",
+        json!({"sequence_id":imported,"label":"With approved title"}),
+    );
+    assert_eq!(pix(&opened.project, 0.4), expected_title);
+    let snapshot = saved(&opened.project);
+    let manifest_path = relocated.join("verified_manifest.json");
+    let authentic = std::fs::read_to_string(&manifest_path).unwrap();
+    let forged = authentic.replace(
+        "\"redistribution_attested\": true",
+        "\"redistribution_attested\": false",
+    );
+    assert_ne!(authentic, forged);
+    std::fs::write(&manifest_path, &forged).unwrap();
+    assert!(error(
+        &mut opened,
+        "inspect_verified_project_package",
+        json!({"directory":relocated})
+    )
+    .contains("font license notice manifest"));
+    std::fs::write(&manifest_path, &authentic).unwrap();
+    // A valid same-byte-count LUT decoy changes real output but cannot pass
+    // manifest verification or a new exact resource prepare.
+    let mut decoy = cube_bytes.to_vec();
+    let at = decoy.windows(3).position(|x| x == b"0.1").unwrap();
+    decoy[at + 2] = b'5';
+    std::fs::write(relocated.join(&lut_rel), &decoy).unwrap();
+    assert!(error(
+        &mut opened,
+        "inspect_verified_project_package",
+        json!({"directory":relocated})
+    )
+    .contains("content identity mismatch"));
+    let mut cache = render::Cache::new_export();
+    assert!(
+        render::prepare_export_range(&opened.project, &mut cache, 0.4, 0.4)
+            .unwrap_err()
+            .contains("content identity mismatch")
+    );
+    assert_eq!(saved(&opened.project), snapshot);
+    std::fs::write(relocated.join(&lut_rel), cube_bytes).unwrap();
+    std::fs::write(relocated.join(&notice_rel), "altered notice").unwrap();
+    assert!(error(
+        &mut opened,
+        "inspect_verified_project_package",
+        json!({"directory":relocated})
+    )
+    .contains("license notice content identity mismatch"));
+    std::fs::write(relocated.join(&notice_rel), &notice_text).unwrap();
+    assert_eq!(
+        op(
+            &mut opened,
+            "inspect_verified_project_package",
+            json!({"directory":relocated})
+        )["manifest_sha256"],
+        report["manifest_sha256"]
+    );
+}

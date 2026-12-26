@@ -221,6 +221,10 @@ fn load(path: &Path) -> Result<Impulse, String> {
     decode(&bytes, hash.finish_hex())
 }
 fn asset_ir(p: &Project, id: &str) -> Result<Impulse, String> {
+    // The insert's authored SHA pin and the optional project original-media
+    // pin are independent. A user must explicitly unpin the original before
+    // inspecting/re-authoring against changed IR bytes.
+    crate::media_pins::verify_asset(p, id)?;
     let a = p
         .assets
         .get(id)

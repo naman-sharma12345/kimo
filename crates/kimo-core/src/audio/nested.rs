@@ -146,6 +146,13 @@ impl Plan {
                     Ok(heard)
                 }
                 Source::Media { asset } if depth > 0 => {
+                    // Native discrete preflight runs outside the ordinary
+                    // stereo verify_used_audio path. A changed pinned child
+                    // might now have no audio; verify before classifying it
+                    // as silence, never silently omit its original sound.
+                    if native {
+                        crate::media_pins::verify_asset(p, asset)?;
+                    }
                     let a = p.assets.get(asset).ok_or_else(|| {
                         AudioError::InvalidInput(format!(
                             "nested audio clip {} has missing asset {asset}",

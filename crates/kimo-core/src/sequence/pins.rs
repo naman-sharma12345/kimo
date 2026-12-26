@@ -22,6 +22,32 @@ pub struct Pin {
 }
 pub type Registry = BTreeMap<String, Pin>;
 
+/// Portable package pins use only a fixed content-addressed relative name;
+/// arbitrary relative keys are still refused. Existing absolute pins retain
+/// their original behavior.
+pub(crate) fn portable_name(pin: &Pin, extension: &str) -> Result<String, String> {
+    if !matches!(
+        (pin.kind, extension),
+        (Kind::Font, "ttf" | "otf") | (Kind::Lut, "cube")
+    ) {
+        return Err("unsupported portable pinned font/LUT suffix".into());
+    }
+    Ok(format!("resources/{}.{}", pin.sha256, extension))
+}
+pub(crate) fn is_portable(path: &str, pin: &Pin) -> bool {
+    Path::new(path)
+        .extension()
+        .and_then(|v| v.to_str())
+        .and_then(|ext| portable_name(pin, ext).ok())
+        .is_some_and(|want| want == path)
+}
+pub(crate) fn has_portable(p: &Project) -> bool {
+    p.editorial
+        .pinned_sequence_inputs
+        .iter()
+        .any(|(path, pin)| is_portable(path, pin))
+}
+
 pub(crate) fn validate(p: &Project) -> Result<(), String> {
     let pins = &p.editorial.pinned_sequence_inputs;
     if pins.len() > MAX_PINS {
@@ -37,7 +63,8 @@ pub(crate) fn validate(p: &Project) -> Result<(), String> {
                 && b[0].is_ascii_alphabetic()
                 && b[1] == b':'
                 && (b[2] == b'/' || b[2] == b'\\'));
-        if !absolute
+        let portable = is_portable(path, pin);
+        if (!absolute && !portable)
             || path.len() > 4096
             || pin.bytes == 0
             || pin.bytes > MAX_FILE
@@ -48,6 +75,20 @@ pub(crate) fn validate(p: &Project) -> Result<(), String> {
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         {
             return Err(format!("invalid pinned sequence dependency '{path}'"));
+        }
+        if portable
+            && !p
+                .deps
+                .as_ref()
+                .and_then(|rows| rows.get(path))
+                .is_some_and(|row| {
+                    row.hash_mode == "full"
+                        && row.sha256 == pin.sha256
+                        && row.size == pin.bytes
+                        && row.rel_path == *path
+                })
+        {
+            return Err(format!("portable pinned sequence dependency '{path}' lacks matching full dependency record"));
         }
         total = total
             .checked_add(pin.bytes)
@@ -72,6 +113,7 @@ struct Loaded {
 #[derive(Clone, Default)]
 pub(crate) struct Prepared {
     files: BTreeMap<String, Loaded>,
+    aliases: BTreeMap<String, String>,
 }
 
 fn read(path: &str, kind: Kind, expected: Option<&Pin>) -> Result<Loaded, String> {
@@ -120,10 +162,12 @@ pub(crate) fn observe(path: &str, kind: Kind, expected: Option<&Pin>) -> Result<
 }
 /// Only actual timeline/materialized instance dependencies are prepared.
 /// Unplaced bin sources can remain offline without disrupting other pictures.
-fn required(p: &Project) -> Result<BTreeMap<String, Pin>, String> {
+type Required = (BTreeMap<String, Pin>, BTreeMap<String, String>);
+fn required(p: &Project) -> Result<Required, String> {
     validate(p)?;
     let pins = &p.editorial.pinned_sequence_inputs;
     let mut out = BTreeMap::new();
+    let mut aliases = BTreeMap::new();
     if !pins.is_empty() {
         for r in p.external_refs() {
             let kind = match r.kind {
@@ -138,22 +182,32 @@ fn required(p: &Project) -> Result<BTreeMap<String, Pin>, String> {
                 continue;
             }
             let resolved = p.resolve(&r.path);
-            if let Some(pin) = pins.get(&resolved).or_else(|| pins.get(&r.path)) {
+            let direct = pins.get(&r.path);
+            let native = pins.get(&resolved);
+            if direct.zip(native).is_some_and(|(a, b)| a != b) {
+                return Err(format!(
+                    "conflicting pinned dependency aliases at '{}'",
+                    r.field
+                ));
+            }
+            if let Some(pin) = direct.or(native) {
                 if pin.kind != kind {
                     return Err(format!("pinned dependency kind differs at '{}'", r.field));
                 }
-                out.insert(
-                    if pins.contains_key(&resolved) {
-                        resolved
-                    } else {
-                        r.path
-                    },
-                    pin.clone(),
-                );
+                if is_portable(&r.path, pin) && p.base_dir.is_none() {
+                    return Err(
+                        "portable pinned sequence dependency requires a project base directory"
+                            .into(),
+                    );
+                }
+                // The font/LUT renderer looks up by the resolved native path,
+                // never the package-relative key or its old host path.
+                aliases.insert(r.path, resolved.clone());
+                out.insert(resolved, pin.clone());
             }
         }
     }
-    Ok(out)
+    Ok((out, aliases))
 }
 pub(crate) fn prepare(
     p: &Project,
@@ -161,7 +215,8 @@ pub(crate) fn prepare(
     retain: bool,
 ) -> Result<Arc<Prepared>, String> {
     let mut files = BTreeMap::new();
-    for (path, pin) in required(p)? {
+    let (want, aliases) = required(p)?;
+    for (path, pin) in want {
         let loaded = if retain {
             prior
                 .files
@@ -175,7 +230,7 @@ pub(crate) fn prepare(
         };
         files.insert(path, loaded);
     }
-    Ok(Arc::new(Prepared { files }))
+    Ok(Arc::new(Prepared { files, aliases }))
 }
 thread_local! {
     static CURRENT:RefCell<Option<Arc<Prepared>>>=const{RefCell::new(None)};
@@ -199,8 +254,9 @@ pub(crate) fn enter(p: &Project, prepared: &Arc<Prepared>) -> Result<Scope, Stri
             owns: false,
         });
     }
-    let want = required(p)?;
-    let ready = prepared.files.len() == want.len()
+    let (want, aliases) = required(p)?;
+    let ready = prepared.aliases == aliases
+        && prepared.files.len() == want.len()
         && want
             .iter()
             .all(|(path, pin)| prepared.files.get(path).is_some_and(|x| x.pin == *pin));
@@ -213,7 +269,14 @@ pub(crate) fn enter(p: &Project, prepared: &Arc<Prepared>) -> Result<Scope, Stri
     Ok(Scope { prior, owns: true })
 }
 fn current(path: &str) -> Option<Loaded> {
-    CURRENT.with(|v| v.borrow().as_ref()?.files.get(path).cloned())
+    CURRENT.with(|v| {
+        let slot = v.borrow();
+        let p = slot.as_ref()?;
+        p.files
+            .get(path)
+            .or_else(|| p.aliases.get(path).and_then(|native| p.files.get(native)))
+            .cloned()
+    })
 }
 pub(crate) fn font(path: &str) -> Option<(String, Arc<Vec<u8>>)> {
     let x = current(path)?;
