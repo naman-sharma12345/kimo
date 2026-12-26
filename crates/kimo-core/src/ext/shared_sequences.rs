@@ -261,6 +261,23 @@ fn edit(s: &mut Session, a: &Value) -> Result<Value, String> {
         assets: s.project.assets.clone(),
         next_id: s.project.next_id,
         base_dir: s.project.base_dir.clone(),
+        // Canonical edit staging must use precisely the inherited picture
+        // context of nested_project. Otherwise a valid managed EXR/scene-linear
+        // binding is spuriously rejected by the local guard on an ordinary edit.
+        // Do not import unrelated tracks, buses, hooks, history, live links,
+        // final delivery transforms or project-local clip bindings.
+        color_pipeline: s.project.color_pipeline.clone(),
+        render_quality: s.project.render_quality,
+        linear_blend: s.project.linear_blend,
+        auto_motion_blur: s.project.auto_motion_blur,
+        color_tag_sanity: s.project.color_tag_sanity,
+        frame_blend_conform: s.project.frame_blend_conform,
+        adaptive_denoise: s.project.adaptive_denoise,
+        hdr_tonemap: s.project.hdr_tonemap,
+        camera: s.project.camera.clone(),
+        lights: s.project.lights.clone(),
+        materials: s.project.materials.clone(),
+        comp3d: s.project.comp3d.clone(),
         ..Default::default()
     };
     let mut results = vec![];
