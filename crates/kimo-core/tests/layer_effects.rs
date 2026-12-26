@@ -191,3 +191,13 @@ fn legacy_vendor_specific_driver_keeps_its_distinct_algorithm() {
     s.project.find_clip_mut(&a).unwrap().effects.iter_mut().find(|e|e.id==fx).unwrap().kind="displacement_map".into();
     assert_eq!(vendor.d,frame(&s,0.5).d);
 }
+
+#[test]
+fn deleting_subject_clone_matte_keeps_the_underlying_source() {
+    let (mut s,a,t)=scene();
+    let before=frame(&s,0.5);
+    let m=solid(&mut s,&t,[1.,1.,1.]);
+    c(&mut s,"add_subject_clone",json!({"clip_id":a,"mask_clip_id":m}));
+    c(&mut s,"delete_clip",json!({"clip_id":m}));
+    assert_eq!(frame(&s,0.5).d,before.d);
+}
