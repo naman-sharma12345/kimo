@@ -159,3 +159,39 @@ readback of 191,555 covered vectors at 768×432, with maximum unit-length error
 An FFmpeg PIZ decoder returned success despite reporting a partial block
 failure; the proof now refuses such partial fallback decodes and prefers
 the independent SDK. Original signed normal and coverage EXRs are preserved.
+
+## Phase 6: durable editing and advanced studio operations
+
+Implemented:
+- Explicit crash-resilient autosave journals with immutable checksummed
+  generations, bounded retention, original media bases and exact undo/redo.
+  Real process termination, corrupt-newest fallback, storage failure/flush,
+  tentative MCP expectation rollback, and fresh-session recovery are covered.
+- Lossless intra-frame H.264/MOV source conform for explicitly supported
+  original YUV media, using exact native presentation intervals, rational CFR
+  ticks, independently decoded byte equality and retained supported color tags.
+  Continuous aligned audio can be verified at 48 kHz PCM; discontinuities and
+  unsupported source/color clocks refuse rather than silently shifting.
+- True six-channel linked peak/RMS dynamics with hard/soft knee, attack,
+  release, compensated lookahead, post-fader sidechain keys, and exact crop
+  state. No invented key route or multichannel upmix.
+- Verified actual native geometry motion vectors from the currently visible
+  surface to the selected temporal target with continuous projected visibility,
+  camera and object clocks, identity/holdout occlusion, separate validity,
+  and a motion speed matte. Unsupported temporal or graph contexts fail closed.
+- Simultaneous deep stacks through one bounded optical sweep, up to 16
+  registered originals, including multiple deep holdouts and actual tiles.
+  Source multiplicity matters and cannot be reconstructed from flattened
+  or pairwise-merged intermediates.
+- Native animated sparse blendshapes combined with LBS/DQ skin deformation,
+  evaluated native geometry and standard editable OpenUSD BlendShape output.
+  Actual SDK checks compare the original placed rigs at multiple times;
+  no general DCC import, arbitrary topology changes, or drivers are implied.
+
+The real MCP process verifies accepted/rejected expectation durability,
+exact journal history recovery, and authored six-channel sidechain graph
+against an independent sample-domain oracle (including exact crop/reload and
+invalid dependency rejection). The integrated engine's lossless conform
+proofs compare 8-bit and 10-bit native decoded pictures against the independent
+presentation-interval reference; the SDK checks actual blendshape animation
+points and normals and existing frame/project golden appearance stays exact.
