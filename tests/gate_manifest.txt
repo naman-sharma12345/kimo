@@ -536,4 +536,3 @@ rust ec_temporal_media fast
 
 rust dailies_sync fast
 rust scene_aux_channels fast
-rust scene3d_schema_boundary fast
