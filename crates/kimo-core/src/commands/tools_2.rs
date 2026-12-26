@@ -47,10 +47,8 @@ shutter_deg (motion blur shutter angle, default 0 = off; animated objects/camera
               if c.time_remap.is_some() { return Err("hold_from_here: clip has a time remap; add a hold key instead".into()); }
               if !matches!(c.time_mode, TimeMode::Normal) { return Err("hold_from_here needs a clip with normal time mode".into()); }
               if at <= c.start + 1e-9 || at >= c.start + c.duration - 1e-9 { return Err("hold_from_here: `at` must be strictly inside the clip".into()); } }
-            let id = str_arg(a, "clip_id")?.to_string(); let nid = ss.project.gen_id("clip");
-            let tr = ss.project.tracks.iter_mut().find(|t| t.clips.iter().any(|c| c.id == id)).ok_or("no such clip")?;
-            let c = tr.clips.iter_mut().find(|c| c.id == id).map(|c| std::sync::Arc::make_mut(c)).unwrap();
-            let mut r = crate::edit::cut(c, at, nid.clone()); r.time_mode = TimeMode::Freeze { at: 0.0 }; tr.clips.push(std::sync::Arc::new(r)); ss.project.grade_scopes.copy_binding(&id, &nid); Ok(json!({"ok":true,"right_clip_id":nid})) } },
+            let nid = crate::edit::split_one(&mut ss.project, str_arg(a, "clip_id")?, at, true)?;
+            Ok(json!({"ok":true,"right_clip_id":nid})) } },
     Command { name: "set_corner_pin", description: "Perspective corner pin: pixel offsets of the 4 corners [[dx,dy] x4: top-left, top-right, bottom-right, bottom-left] from their normal positions. Pass null/empty to clear.", mutates: true,
         schema: obj(vec![("clip_id", s("clip")), ("corners", json!({"type":"array","items":{"type":"array","items":{"type":"number"}}}))], &["clip_id"]),
         run: |ss, a| { let cs = a.get("corners").and_then(|v| v.as_array()); let c = clip(&mut ss.project, a)?; match cs { Some(v) if v.len() == 4 => { let mut o = [[0.0; 2]; 4]; for (i, p) in v.iter().enumerate() { let p = p.as_array().ok_or("corner must be [dx,dy]")?; o[i] = [p.get(0).and_then(|x| x.as_f64()).unwrap_or(0.0), p.get(1).and_then(|x| x.as_f64()).unwrap_or(0.0)]; } c.corners = Some(o); } _ => c.corners = None } Ok(json!({"ok":true})) } },
@@ -98,11 +96,9 @@ shutter_deg (motion blur shutter angle, default 0 = off; animated objects/camera
             Ok(out) } },
     Command { name: "split_clip", description: "Split a clip at a timeline time into two clips. Returns the new right-hand clip id.", mutates: true,
         schema: obj(vec![("clip_id", s("clip")), ("at", n("timeline seconds"))], &["clip_id","at"]),
-        run: |ss, a| { let at = num_arg(a, "at")?; let id = str_arg(a, "clip_id")?.to_string(); let nid = ss.project.gen_id("clip");
-            let tr = ss.project.tracks.iter_mut().find(|t| t.clips.iter().any(|c| c.id == id)).ok_or("no such clip")?;
-            let c = tr.clips.iter_mut().find(|c| c.id == id).map(|c| std::sync::Arc::make_mut(c)).unwrap();
-            if at <= c.start || at >= c.start + c.duration { return Err("split point outside clip".into()); }
-            let r = crate::edit::cut(c, at, nid.clone()); tr.clips.push(std::sync::Arc::new(r)); ss.project.grade_scopes.copy_binding(&id,&nid); Ok(json!({"right_clip_id":nid})) } },
+        run: |ss, a| { let at = num_arg(a, "at")?;
+            let nid = crate::edit::split_one(&mut ss.project, str_arg(a, "clip_id")?, at, false)?;
+            Ok(json!({"right_clip_id":nid})) } },
     Command { name: "delete_clip", description: "Delete a clip.", mutates: true,
         schema: obj(vec![("clip_id", s("clip"))], &["clip_id"]),
         run: |ss, a| { let id = str_arg(a, "clip_id")?; let mut found = false; for t in ss.project.tracks.iter_mut() { let l = t.clips.len(); t.clips.retain(|c| c.id != id); found |= t.clips.len() != l; } if found { Ok(json!({"ok":true})) } else { Err("no such clip".into()) } } },

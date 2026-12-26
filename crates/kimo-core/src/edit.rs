@@ -2,7 +2,7 @@
 mod slices;
 mod silence;
 mod sections;
-pub(crate) use slices::cut;
+pub(crate) use slices::split_one;
 use crate::commands::Command;
 use crate::model::*;
 use serde_json::{json, Value};

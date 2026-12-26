@@ -270,7 +270,12 @@ fn run_core(ss: &mut Session, name: &str, args: &Value) -> Result<(Value, Option
     let before = if c.mutates { ss.project.clone() } else { Project::default() };
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (c.run)(ss, args)));
     let mut rec: Option<Project> = None;
-    let mut r = match r { Ok(r) => r, Err(e) => { if c.mutates { ss.project = before; } let m = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_else(|| "internal error".into()); return Err(format!("tool '{name}' failed safely (project rolled back): {m}")); } };
+    let mut r = match r {
+        // A rejected edit must not leave unrecorded project changes (including
+        // consumed IDs). This also isolates each op inside non-atomic batches:
+        // successful siblings remain committed, but a failed op contributes nothing.
+        Ok(Err(e)) if c.mutates => { ss.project = before; return Err(e); }
+        Ok(r) => r, Err(e) => { if c.mutates { ss.project = before; } let m = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_else(|| "internal error".into()); return Err(format!("tool '{name}' failed safely (project rolled back): {m}")); } };
     // a mutating tool whose result carries "no_history": true changed nothing (a dry run); it pushes no undo snapshot and keeps the redo stack
     let no_history = r.as_ref().ok().and_then(|v| v.get("no_history")).and_then(|b| b.as_bool()).unwrap_or(false);
     if c.mutates && r.is_ok() && !no_history { if !matches!(name, "undo" | "redo" | "restore" | "load_project" | "checkpoint") && !name.starts_with("history_") { crate::ext::blurfill_tools::sync_fills(&mut ss.project); } // linked blur fills follow their clips

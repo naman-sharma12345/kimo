@@ -14,7 +14,8 @@ pub(super) fn head(c: &mut Clip, delta: f64) {
         let advance = if delta < 0. && c.has_speed_ramp() {
             let mut earlier = c.clone();
             earlier.speed_curve = c.speed_curve.as_ref().map(|p| p.shifted(delta));
-            earlier.analytic_speed_curve = c.analytic_speed_curve.as_ref().map(|p| p.shifted(delta));
+            earlier.analytic_speed_curve =
+                c.analytic_speed_curve.as_ref().map(|p| p.shifted(delta));
             -earlier.source_time(-delta)
         } else {
             c.source_time(delta)
@@ -30,7 +31,8 @@ pub(super) fn head(c: &mut Clip, delta: f64) {
     if let Some(original) = curve {
         c.speed_curve = original;
     }
-    if let Some(original) = analytic { c.analytic_speed_curve = original;
+    if let Some(original) = analytic {
+        c.analytic_speed_curve = original;
     }
 }
 
@@ -129,28 +131,88 @@ fn rebind(c: &mut Clip, ids: &HashMap<String, String>) {
     }
 }
 
+/// A track's clip list also defines paint order for overlapping footage.
+/// Keep both pieces at the original layer, including when the right piece freezes.
+pub(crate) fn split_one(
+    p: &mut Project,
+    id: &str,
+    at: f64,
+    freeze_right: bool,
+) -> Result<String, String> {
+    let (ti, ci) = loc(p, id)?;
+    unlocked(p, ti)?;
+    let c = &p.tracks[ti].clips[ci];
+    if !at.is_finite() || at <= c.start || at >= c.start + c.duration {
+        return Err("split point outside clip".into());
+    }
+    let nid = p.gen_id("clip");
+    let tr = &mut p.tracks[ti];
+    let mut right = cut(tr.cm(ci), at, nid.clone());
+    if freeze_right {
+        right.time_mode = TimeMode::Freeze { at: 0. };
+    }
+    tr.clips.insert(ci + 1, Arc::new(right));
+    p.grade_scopes.copy_binding(id, &nid);
+    Ok(nid)
+}
+
+/// Only detach a shared clip from its undo snapshot if one of its bindings
+/// really changes. The ordinary media/solid clip without references costs
+/// no heap allocation. clip_refs covers the known model bindings; parent and
+/// generic effect ref_clip are also rewritten by the slicing code above.
+fn rebind_shared(c: &mut Arc<Clip>, ids: &HashMap<String, String>) {
+    if ids.is_empty() {
+        return;
+    }
+    if let Some(owned) = Arc::get_mut(c) {
+        rebind(owned, ids);
+        return;
+    }
+    let changes = c.parent.as_ref().is_some_and(|r| ids.contains_key(r))
+        || c.effects.iter().any(|e| {
+            e.strings
+                .get("ref_clip")
+                .is_some_and(|r| ids.contains_key(r))
+        })
+        || crate::model::clip_refs(c)
+            .iter()
+            .any(|(_, r)| ids.contains_key(r));
+    if changes {
+        rebind(Arc::make_mut(c), ids);
+    }
+}
+
 pub(super) fn razor(p: &mut Project, tracks: &[usize], at: f64) -> usize {
     let mut ids = HashMap::new();
     for &ti in tracks {
-        let len = p.tracks[ti].clips.len();
-        for ci in 0..len {
-            let c = &p.tracks[ti].clips[ci];
-            if c.start >= at - EPS || c.start + c.duration <= at + EPS {
-                continue;
-            }
-            let original = c.id.clone();
-            let id = p.gen_id("clip");
-            let right = cut(p.tracks[ti].cm(ci), at, id.clone());
-            p.tracks[ti].clips.push(Arc::new(right));
-            p.grade_scopes.copy_binding(&original, &id);
-            ids.insert(original, id);
+        let crosses = |c: &Arc<Clip>| c.start < at - EPS && c.start + c.duration > at + EPS;
+        let count = p.tracks[ti].clips.iter().filter(|c| crosses(c)).count();
+        if count == 0 {
+            continue;
         }
+        let original = std::mem::take(&mut p.tracks[ti].clips);
+        let mut out = Vec::with_capacity(original.len() + count);
+        // Rebuild once in paint order, not one suffix shift per crossing.
+        for mut c in original {
+            if crosses(&c) {
+                let original_id = c.id.clone();
+                let id = p.gen_id("clip");
+                let right = cut(Arc::make_mut(&mut c), at, id.clone());
+                p.grade_scopes.copy_binding(&original_id, &id);
+                ids.insert(original_id, id);
+                out.push(c);
+                out.push(Arc::new(right));
+            } else {
+                out.push(c);
+            }
+        }
+        p.tracks[ti].clips = out;
     }
     if !ids.is_empty() {
         for &ti in tracks {
             for c in &mut p.tracks[ti].clips {
                 if c.start >= at - EPS {
-                    rebind(Arc::make_mut(c), &ids);
+                    rebind_shared(c, &ids);
                 }
             }
         }
@@ -200,12 +262,10 @@ pub(super) fn lift(p: &mut Project, tracks: &[usize], start: f64, end: f64, extr
     for &ti in tracks {
         for c in &mut p.tracks[ti].clips {
             if c.start >= end - EPS {
-                let c = Arc::make_mut(c);
-                if !ids.is_empty() {
-                    rebind(c, &ids);
-                }
+                rebind_shared(c, &ids);
                 if extract {
-                    c.start = (c.start - (end - start)).max(0.);
+                    let start_after_cut = (c.start - (end - start)).max(0.);
+                    Arc::make_mut(c).start = start_after_cut;
                 }
             }
         }
