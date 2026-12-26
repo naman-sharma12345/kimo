@@ -396,6 +396,8 @@ pub fn render(sc: &Scene3D, f: &mut Frame, t: f64, cam: &Camera) {
     raster(sc, f, t, cam, None);
 }
 
+// Windows reserves the AUX device basename even with a .rs suffix.
+#[path = "scene3d/aux_channels.rs"]
 pub(crate) mod aux;
 fn raster(sc: &Scene3D, f: &mut Frame, t: f64, cam: &Camera, mut pass: Option<&mut aux::Raster>) {
     if let Err(e) = holdout::validate_sample(sc, t, cam) { panic!("{e}"); }
