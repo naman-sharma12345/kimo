@@ -50,7 +50,7 @@ pub const NODE_CATALOG: &[(&str, &str, &[&str])] = &[
     ("displace", "Distort source through a map. kind vector (RG), height (surface gradients) or uv (absolute RG). x/y pixel amplitudes, dispersion, mix, edge transparent/clamp/repeat/mirror.", &["source","map"]),
     ("affine", "Animated signed scale_x/scale_y, skew_x and rotation (degrees), normalized pivot_x/pivot_y, pixel x/y and edge transparent/clamp/repeat/mirror. Optional SVG path offsets in pixels with progress 0..1 by length, step_progress, wrap, auto_orient and normal_offset.", &["source"]),
     ("repeater", "Instance a layer with animated count 1..256, offset, delay in graph time per copy, step_x/step_y pixels, step_rotation degrees, step_scale ratio, opacity, decay, mode. Supports all affine controls. Delay samples placement and opacity, not the source.", &["source"]),
-    ("closed_form_matte", "Global closed-form RGB matting from an opaque scene-linear source and explicit registered trimap. Hard foreground/background constraints, matrix-free regularized local color-line Laplacian solved by preconditioned CG; refuses nonconvergence, then clips the unconstrained alpha to physical [0,1]. trimap_channel alpha|red, background_max 0..0.25 (0.01), foreground_min 0.75..1 (0.99), epsilon 1e-8..1 (1e-6), guide_scale 1e-6..1e6 (1), tolerance 1e-8..0.01 (1e-6), iterations 1..1024 (512). output matte or cutout (observed RGB not unmixed), or clean_plate_cutout with exact opaque background input and algebraic foreground recovery. No ML, no guarantee in indistinguishable FG/BG; finite bounded unknown band.", &["source","trimap"]),
+    ("closed_form_matte", "Global closed-form RGB matting from an opaque scene-linear source and explicit registered trimap. Hard foreground/background constraints, matrix-free regularized local color-line Laplacian solved by preconditioned CG; refuses nonconvergence, then clips the unconstrained alpha to physical [0,1]. trimap_channel alpha|red (red reads actual working RGB; use alpha for color-independent labels), background_max 0..0.25 (0.01), foreground_min 0.75..1 (0.99), epsilon 1e-8..1 (1e-6), guide_scale 1e-6..1e6 (1), tolerance 1e-8..0.01 (1e-6), iterations 1..1024 (512). output matte or cutout (observed RGB not unmixed), or clean_plate_cutout with exact opaque background input and algebraic foreground recovery. No ML, no guarantee in indistinguishable FG/BG; finite bounded unknown band.", &["source","trimap"]),
     ("edge_extend", "Repair cutout edge RGB from the nearest trusted foreground pixel within radius 0..4096 in rendered pixels (8), core_alpha 0.000001..1 (0.95), strength 0..1 (1), target fringe (visible only) or fringe_and_padding (also writes hidden straight RGB). Alpha is never changed. Static controls, exact Euclidean distance, ties pick lowest x then y; signed/HDR in linear light.", &["source"]),
     ("alpha_composite", "Porter-Duff coverage operators on straight RGBA. Inputs source and backdrop. op: clear, source, destination, source_over (default), destination_over, source_in, destination_in, source_out, destination_out, source_atop, destination_atop or xor. Keyframed source_opacity 0..1, space linear (default) or native. For holdouts, stencils and overlap-aware compositing; signed/HDR RGB retained.", &["source","backdrop"]),
     ("depth_merge", "Composite two straight-RGBA passes by registered depth maps (raw data, same units). near dark/bright, positive bias favors B, softness is the full transition width. channel_a/channel_b red/green/blue/alpha/luma. output composite/order; hard ties choose B. Not a deep EXR reader.", &["a","b","depth_a","depth_b"]),
@@ -109,6 +109,7 @@ fn check_ec_graph_wires(n: &GNode) -> Result<(), String> {
     if n.kind != "effect" { return Ok(()); }
     let Some(kind) = n.params.get("effect_kind").and_then(Value::as_str) else { return Ok(()); };
     if kind=="flat_exr_aux" {return Err(format!("node '{}' requires an explicitly registered flat EXR picture before its consumer, not a hidden graph binding",n.id));}
+    if closed_form_matte::nested_matte(n) {return Err(format!("node '{}': closed_form_matte must be an explicit graph node, not a nested generic vfx_graph effect",n.id));}
     if kind=="st_map" {return Err(format!("node '{}': STMap requires a registered independent layer effect and external map dependency; use attach_st_map",n.id));}
     if kind==crate::tracked_temporal_denoise::KIND {return Err(format!("node '{}': tracked temporal denoise requires a real timeline video source and exact ordered prefix",n.id));}
     if crate::ec_bridge::reads_aux(kind) {
@@ -570,6 +571,7 @@ pub fn run_graph(graph_json: &str, source: &Frame, mask_clip: Option<&Frame>, t:
 
 /// The `vfx_graph` effect kind's normal (non-driven, no mask_clip) entry point -- called from effects::apply.
 pub fn apply_effect(params: &Params, strings: &BTreeMap<String, String>, f: &mut Frame, t: f64, seed: u64) -> Result<(), String> {
+    closed_form_matte::validate_wrapper(strings)?;
     let graph_json = strings.get("graph").ok_or("vfx_graph: strings.graph (the node graph JSON) is required")?;
     let mix = params.get("mix").map(|p| p.at(t)).unwrap_or(1.0);
     if mix <= 0.0 { return Ok(()); }
@@ -581,6 +583,7 @@ pub fn apply_effect(params: &Params, strings: &BTreeMap<String, String>, f: &mut
 
 /// The render pipeline provides an associated clip. Graph nodes consume straight RGBA.
 pub(crate) fn try_apply_driven(e: &crate::model::Effect, f: &mut Frame, mask_src: &Frame, t: f64, seed: u64) -> Result<(),String> {
+    closed_form_matte::validate_wrapper(&e.strings)?;
     let graph_json = e.strings.get("graph").ok_or("vfx_graph needs strings.graph")?;
     let mix = e.params.get("mix").map(|p| p.at(t)).unwrap_or(1.0);
     if mix <= 0.0 { return Ok(()); }

@@ -226,3 +226,46 @@ fn managed_schema14_and_registered_input_roundtrip() {
         .unwrap_err()
         .contains("schema_version 14"));
 }
+
+#[test]
+fn enclosing_domain_wrappers_and_hidden_nested_nodes_are_rejected_atomically() {
+    let d = Temp::new();
+    let (mut s, ids) = setup(&d, false);
+    let fx = attach(&mut s, &ids, graph("clean_plate_cutout"), true).unwrap()["effect_id"].clone();
+    let before = serde_json::to_vec(&s.project).unwrap();
+    let err = dispatch(
+        &mut s,
+        "set_effect_encoding",
+        &json!({"clip_id":ids[0],"effect_id":fx,"gamut":0,"transfer":1}),
+    )
+    .unwrap_err();
+    assert!(
+        err.contains("closed_form_matte") && err.contains("color-domain wrapper"),
+        "{err}"
+    );
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
+    let err = dispatch(&mut s, "project_set", &json!({"render_quality":"legacy"})).unwrap_err();
+    assert!(err.contains("closed_form_matte"), "{err}");
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
+    let inner = json!({
+        "nodes":[{"id":"trimap","type":"solid","params":{"color":[0.5,0.5,0.5,0.5]}},
+                 {"id":"m","type":"closed_form_matte","inputs":{"source":SOURCE_FRAME,"trimap":"trimap"}}],
+        "output":"m"
+    });
+    let outer = json!({
+        "nodes":[{"id":"hidden","type":"effect","inputs":{"source":SOURCE_FRAME},
+                  "params":{"effect_kind":"vfx_graph","graph":inner.to_string()}}],
+        "output":"hidden"
+    });
+    let err = dispatch(
+        &mut s,
+        "add_vfx_graph",
+        &json!({"clip_id":ids[0],"graph":outer}),
+    )
+    .unwrap_err();
+    assert!(
+        err.contains("explicit graph node") && err.contains("closed_form_matte"),
+        "{err}"
+    );
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
+}

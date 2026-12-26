@@ -4,7 +4,8 @@
 //! foreground/background. Optional *known* opaque clean plate algebra
 //! recovers foreground color under the estimated alpha; no guessed plate.
 use super::{Frame, GNode, Value};
-use crate::model::{Project, Source, Track};
+use crate::model::{Effect, Project, Source, Track};
+use std::collections::BTreeMap;
 mod solver;
 pub(super) const KIND: &str = "closed_form_matte";
 
@@ -64,7 +65,7 @@ fn settings(p: &Value) -> Result<Settings, String> {
     let alpha_channel = match o.get("trimap_channel").map(Value::as_str) {
         None | Some(Some("alpha")) => true,
         Some(Some("red")) => false,
-        _ => return Err("trimap_channel must be alpha or opaque red data".into()),
+        _ => return Err("trimap_channel must be alpha or opaque working-space red data".into()),
     };
     let mode = match o.get("output").map(Value::as_str) {
         None | Some(Some("matte")) => Mode::Matte,
@@ -189,7 +190,7 @@ pub(super) fn apply(
     background: Option<&Frame>,
     params: &Value,
 ) -> Result<Frame, String> {
-    if crate::quality::managed_gamut().is_none() {
+    if !crate::quality::v10() || crate::quality::managed_gamut().is_none() {
         return Err("closed_form_matte requires a current managed scene-linear working frame, not display-coded RGB".into());
     }
     let s = settings(params)?;
@@ -212,6 +213,14 @@ pub(super) fn apply(
     // unconstrained linear system is returned; final physical alpha clips
     // possible numerical/model overshoots to [0,1].
     let _diagnostic = (solution.iterations, solution.residual_rms, solution.clipped);
+    // The hard-label vector and solved unknowns remain live while the
+    // output allocates. Respect the session as well as global allocator.
+    crate::resource_limits::reserve(
+        src.d
+            .len()
+            .checked_mul(4)
+            .ok_or("closed-form matte output allocation overflow")?,
+    )?;
     let mut out = Frame::try_new(src.w, src.h)?;
     for (i, (q, &label)) in out.d.chunks_exact_mut(4).zip(&labels).enumerate() {
         if i % 65536 == 0 {
@@ -272,16 +281,45 @@ fn declares(v: &Value) -> bool {
         _ => false,
     }
 }
+// The generic graph effect wrapper cannot express a nested typed node's
+// binding or reader contract. Catch even encoded graph JSON in its params.
+pub(super) fn nested_matte(n: &GNode) -> bool {
+    n.kind == "effect"
+        && n.params.get("effect_kind").and_then(Value::as_str) == Some("vfx_graph")
+        && n.params.get("graph").is_some_and(declares)
+}
 fn graph_has(v: &Value) -> bool {
     v.get("nodes")
         .and_then(Value::as_array)
         .is_some_and(|nodes| {
-            nodes
-                .iter()
-                .any(|n| n.get("type").and_then(Value::as_str) == Some(KIND))
+            nodes.iter().any(|n| {
+                n.get("type").and_then(Value::as_str) == Some(KIND)
+                    || (n.get("type").and_then(Value::as_str) == Some("effect")
+                        && n.pointer("/params/effect_kind").and_then(Value::as_str)
+                            == Some("vfx_graph")
+                        && n.pointer("/params/graph").is_some_and(declares))
+            })
         })
 }
-fn actual_graphs(c: &crate::model::Clip) -> impl Iterator<Item = (Value, bool)> + '_ {
+// The graph's math must see its actual working-linear channels. The host
+// cannot apply a color-domain wrapper coherently to source, trimap and clean
+// plate; older graph paths even bypass such wrapper flags. Reject the
+// configuration before mutation AND before a direct-library invocation.
+pub(super) fn validate_wrapper(strings: &BTreeMap<String, String>) -> Result<(), String> {
+    if !strings.contains_key("wrapper_working_gamut") && !strings.contains_key("ocio_domain") {
+        return Ok(());
+    }
+    let Some(text) = strings.get("graph").filter(|t| t.contains(KIND)) else {
+        return Ok(());
+    };
+    let graph: Value =
+        serde_json::from_str(text).map_err(|e| format!("invalid graph JSON: {e}"))?;
+    if graph_has(&graph) {
+        return Err("closed_form_matte requires working-linear graph inputs and cannot use a color-domain wrapper".into());
+    }
+    Ok(())
+}
+fn actual_graphs(c: &crate::model::Clip) -> impl Iterator<Item = (Value, Option<&Effect>)> + '_ {
     c.effects
         .iter()
         .filter(|e| e.kind == "vfx_graph")
@@ -290,9 +328,9 @@ fn actual_graphs(c: &crate::model::Clip) -> impl Iterator<Item = (Value, bool)> 
                 .get("graph")
                 .filter(|s| s.contains(KIND))
                 .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                .filter(graph_has)
+                .map(|g| (g, Some(e)))
         })
-        .filter(graph_has)
-        .map(|v| (v, false))
         .chain(
             c.transition_in
                 .as_ref()
@@ -300,7 +338,7 @@ fn actual_graphs(c: &crate::model::Clip) -> impl Iterator<Item = (Value, bool)> 
                 .and_then(|s| s.graph.as_ref())
                 .filter(|v| graph_has(v))
                 .cloned()
-                .map(|v| (v, true)),
+                .map(|v| (v, None)),
         )
 }
 pub(crate) fn project_has(p: &Project) -> bool {
@@ -330,7 +368,10 @@ pub(crate) fn project_has(p: &Project) -> bool {
 pub(crate) fn validate_project(p: &Project) -> Result<(), String> {
     fn tracks(p: &Project, t: &[Track], historical: bool) -> Result<(), String> {
         for c in t.iter().flat_map(|t| &t.clips) {
-            for (v, transition) in actual_graphs(c) {
+            for (v, effect) in actual_graphs(c) {
+                if let Some(e) = effect {
+                    validate_wrapper(&e.strings)?;
+                }
                 if !historical
                     && (!p.v10()
                         || !p.color_pipeline.enabled
@@ -341,7 +382,7 @@ pub(crate) fn validate_project(p: &Project) -> Result<(), String> {
                             .into(),
                     );
                 }
-                super::program::cached(&v.to_string(), transition)?;
+                super::program::cached(&v.to_string(), effect.is_none())?;
             }
             if let Source::Precomp { tracks: n, .. } = &c.source {
                 tracks(p, n, historical)?;
