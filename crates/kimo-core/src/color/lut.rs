@@ -22,6 +22,14 @@ impl Lut{
 }
 pub fn apply(pr:&Params,strings:&BTreeMap<String,String>,f:&mut Frame,t:f64)->Result<(),String>{
     super::frame::validate(f)?;
+    if let Some(path)=strings.get("path"){
+        if let Some(l)=crate::sequence::pins::lut(&crate::deps::resolve_str(path)){
+            if strings.contains_key("cube_text"){return Err("LUT requires path OR cube_text, not both".into())}
+            let amount=p(pr,"intensity",1.,t);
+            if !amount.is_finite(){return Err("invalid LUT intensity".into())}
+            return l.apply(f,amount.clamp(0.,1.) as f64)
+        }
+    }
     use std::sync::{Mutex,OnceLock,Arc};static CACHE:OnceLock<Mutex<BTreeMap<String,Arc<CubeTransform>>>>=OnceLock::new();
     let l=if let Some(text)=strings.get("cube_text"){
         if strings.contains_key("path"){return Err("LUT requires path OR cube_text, not both".into())}
@@ -44,6 +52,10 @@ pub fn apply(pr:&Params,strings:&BTreeMap<String,String>,f:&mut Frame,t:f64)->Re
 /// Immutable, content-pinned LUT for a complete output operation. No stat-only cache or per-frame file lookup.
 pub(crate) struct PinnedLut(CubeTransform);
 impl PinnedLut {
+    pub(crate) fn from_bytes(bytes:&[u8])->Result<Self,String>{
+        let text=std::str::from_utf8(bytes).map_err(|e|e.to_string())?;
+        Ok(Self(CubeTransform::parse(text)?))
+    }
     pub(crate) fn read(path:&str)->Result<(Self,String),String>{let m=std::fs::metadata(path).map_err(|e|e.to_string())?;if !m.is_file()||m.len()>32*1024*1024{return Err("LUT requires regular file <=32MiB".into())}let text=read_bounded(path)?;let hash=crate::deps::sha256_hex(text.as_bytes());Ok((Self(CubeTransform::parse(&text)?),hash))}
     pub(crate) fn apply(&self,f:&mut Frame,amount:f64)->Result<(),String>{super::frame::validate(f)?;apply_sampled(&self.0,f,amount as f32)}
 }

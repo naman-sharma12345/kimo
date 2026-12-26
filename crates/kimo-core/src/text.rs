@@ -80,13 +80,18 @@ fn font(name: &str, weight: f64) -> Result<std::sync::Arc<FontVec>, String> { fo
 fn font_ax(name: &str, weight: f64, axes: &[([u8; 4], f32)]) -> Result<std::sync::Arc<FontVec>, String> {
     // A relative font file is keyed by its resolved path, not the stored text,
     // so another loaded project cannot re-use the first project's font.
-    let identity = if crate::deps::font_is_path(name) {
+    let pinned=if crate::deps::font_is_path(name) {
+        crate::sequence::pins::font(&crate::deps::resolve_str(name))
+    }else{None};
+    let identity = if let Some((sha,_))=&pinned {format!("pinned-font@{sha}")} else if crate::deps::font_is_path(name) {
         let path = crate::deps::resolve_str(name);
         std::fs::canonicalize(&path).ok().map(|p| p.to_string_lossy().into_owned()).unwrap_or(path)
     } else { name.to_owned() };
     let key = format!("{identity}@{weight}{}", axes.iter().map(|(t, v)| format!(";{}={v}", String::from_utf8_lossy(t))).collect::<String>()); let m = FONTS.get_or_init(|| Mutex::new(HashMap::new())); let mut g = m.lock().unwrap();
     if let Some(f) = g.get(&key) { return Ok(f.clone()); }
-    let path = resolve_font(name); let data = std::fs::read(&path).map_err(|e| format!("font {path}: {e}"))?;
+    let (path,data)=if let Some((_,bytes))=pinned {(name.to_owned(),(*bytes).clone())}else{
+        let path=resolve_font(name);let data=std::fs::read(&path).map_err(|e|format!("font {path}: {e}"))?;(path,data)
+    };
     let mut f = FontVec::try_from_vec(data).map_err(|e| format!("font parse {path}: {e}"))?;
     { use ab_glyph::VariableFont; f.set_variation(b"wght", if weight > 0.0 { weight as f32 } else { 700.0 }); for (tag, v) in axes { f.set_variation(tag, *v); } }
     let f = std::sync::Arc::new(f); g.insert(key, f.clone()); Ok(f)

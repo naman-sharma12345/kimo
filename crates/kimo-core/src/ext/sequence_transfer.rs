@@ -409,10 +409,10 @@ fn exact_media(
 /// scoped graph inputs and self-contained effect nodes may cross projects.
 fn strict_effects(c: &Clip) -> Result<(), String> {
     for e in &c.effects {
-        if e.strings
-            .keys()
-            .any(|k| matches!(k.as_str(), "path" | "config_path" | "aux_path" | "dir"))
-        {
+        if e.strings.keys().any(|k| {
+            matches!(k.as_str(), "path" | "config_path" | "aux_path" | "dir")
+                && !(e.kind == "lut" && k == "path")
+        }) {
             return Err(format!(
                 "clip '{}' has an unsupported external effect dependency",
                 c.id
@@ -453,6 +453,172 @@ fn strict_effects(c: &Clip) -> Result<(), String> {
     }
     Ok(())
 }
+/// Rebind explicit file inputs in their authored scopes, not by globally
+/// searching for clip IDs (the same local ID can exist in different sources).
+struct Inputs<'a> {
+    source: &'a Project,
+    dest: &'a mut Project,
+    observed: BTreeMap<String, crate::sequence::pins::Pin>,
+    proof: Vec<Value>,
+}
+impl Inputs<'_> {
+    fn bind(
+        &mut self,
+        stored: &mut String,
+        kind: crate::sequence::pins::Kind,
+        field: &str,
+    ) -> Result<(), String> {
+        use crate::sequence::pins::{self, Kind};
+        if kind == Kind::Font && !crate::deps::font_is_path(stored) {
+            return Err(format!("external dependency '{field}' is a font family; save an explicit resolved font file before transfer"));
+        }
+        let path = crate::deps::resolve_path(self.source.base_dir.as_deref(), stored);
+        if path.how == crate::deps::How::WindowsStyle || crate::deps::seq_frame(stored, 0).is_some()
+        {
+            return Err(format!(
+                "external dependency '{field}' requires an available native file"
+            ));
+        }
+        let path = path
+            .path
+            .canonicalize()
+            .map_err(|e| format!("external dependency '{field}' original '{stored}': {e}"))?;
+        let absolute = path
+            .to_str()
+            .ok_or("dependency path is not valid UTF-8")?
+            .to_owned();
+        let ext = path
+            .extension()
+            .and_then(|v| v.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !(match kind {
+            Kind::Font => matches!(ext.as_str(), "ttf" | "otf" | "ttc"),
+            Kind::Lut => ext == "cube",
+        }) {
+            return Err(format!(
+                "external dependency '{field}' has unsupported font/LUT file extension"
+            ));
+        }
+        let historical = self
+            .source
+            .editorial
+            .pinned_sequence_inputs
+            .get(stored)
+            .or_else(|| self.source.editorial.pinned_sequence_inputs.get(&absolute));
+        let record = self
+            .source
+            .deps
+            .as_ref()
+            .and_then(|t| t.get(stored).or_else(|| t.get(&absolute)))
+            .filter(|r| r.hash_mode == "full" && !r.sha256.is_empty());
+        let pin = if let Some(p) = self.observed.get(&absolute) {
+            p.clone()
+        } else {
+            pins::observe(&absolute, kind, historical)?
+        };
+        if pin.kind != kind
+            || historical.is_some_and(|x| x != &pin)
+            || record.is_some_and(|r| r.size != pin.bytes || r.sha256 != pin.sha256)
+        {
+            return Err(format!(
+                "external dependency '{field}' no longer matches its recorded content identity"
+            ));
+        }
+        if self
+            .dest
+            .editorial
+            .pinned_sequence_inputs
+            .get(&absolute)
+            .is_some_and(|x| x != &pin)
+        {
+            return Err(format!(
+                "destination already pins different content at '{absolute}'"
+            ));
+        }
+        let deps = self.dest.deps.get_or_insert_with(BTreeMap::new);
+        if deps.get(&absolute).is_some_and(|d| {
+            d.hash_mode == "full"
+                && !d.sha256.is_empty()
+                && (d.sha256 != pin.sha256 || d.size != pin.bytes)
+        }) {
+            return Err(format!(
+                "destination already records different content at '{absolute}'"
+            ));
+        }
+        deps.insert(
+            absolute.clone(),
+            crate::deps::DepRecord {
+                kind: match kind {
+                    Kind::Font => "font",
+                    Kind::Lut => "lut",
+                }
+                .into(),
+                rel_path: absolute.clone(),
+                abs_hint: absolute.clone(),
+                size: pin.bytes,
+                sha256: pin.sha256.clone(),
+                hash_mode: "full".into(),
+                status: "ok".into(),
+                ..Default::default()
+            },
+        );
+        self.dest
+            .editorial
+            .pinned_sequence_inputs
+            .insert(absolute.clone(), pin.clone());
+        pins::validate(self.dest)?;
+        self.proof.push(json!({"field":field,"kind":kind,"source_path":stored,"path":absolute,"sha256":pin.sha256,"bytes":pin.bytes,"matches_recorded_identity":historical.is_some()||record.is_some(),"font_face_index":if kind==Kind::Font{Some(0)}else{None}}));
+        self.observed.insert(absolute.clone(), pin);
+        *stored = absolute;
+        Ok(())
+    }
+    fn effect(&mut self, e: &mut crate::model::Effect, field: &str) -> Result<(), String> {
+        if e.kind == "lut" {
+            if e.strings.contains_key("cube_text") && e.strings.contains_key("path") {
+                return Err(format!("'{field}' has both path and inline cube_text"));
+            }
+            if let Some(path) = e.strings.get_mut("path") {
+                self.bind(path, crate::sequence::pins::Kind::Lut, field)?;
+            }
+        }
+        Ok(())
+    }
+    fn tracks(&mut self, ts: &mut [Track], scope: &str) -> Result<(), String> {
+        for t in ts {
+            for c in &mut t.clips {
+                let c = Arc::make_mut(c);
+                let owner = format!("{scope}/{}", c.id);
+                if let Source::Text { font, .. } = &mut c.source {
+                    self.bind(
+                        font,
+                        crate::sequence::pins::Kind::Font,
+                        &format!("{owner}/font"),
+                    )?;
+                }
+                for e in &mut c.effects {
+                    let field = format!("{owner}/effect/{}", e.id);
+                    self.effect(e, &field)?;
+                }
+                if let Some(g) = &mut c.grade_graph {
+                    for (id, n) in &mut g.nodes {
+                        if let Some(e) = &mut n.effect {
+                            self.effect(e, &format!("{owner}/grade_node/{id}"))?;
+                        }
+                    }
+                }
+                if let Source::Precomp {
+                    sequence_id: None,
+                    tracks,
+                } = &mut c.source
+                {
+                    self.tracks(tracks, &owner)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
 fn import_source(s: &mut Session, a: &Value) -> Result<Value, String> {
     let root = str_arg(a, "sequence_id")?;
     let source = read_source(str_arg(a, "path")?)?;
@@ -465,17 +631,35 @@ fn import_source(s: &mut Session, a: &Value) -> Result<Value, String> {
     checked_revision(a, q)?;
     let title = name(a, &q.name)?;
     let (found, assets) = closure(&source, root)?;
-    for id in &found {
-        let q = &source.editorial.sequences[id];
-        let local = Project {
-            tracks: q.tracks.clone(),
-            ..Default::default()
+    let mut copied_source = source.clone();
+    let external_proof = {
+        let mut inputs = Inputs {
+            source: &source,
+            dest: &mut s.project,
+            observed: BTreeMap::new(),
+            proof: vec![],
         };
-        walk(&q.tracks, &mut strict_effects)?;
-        if let Some(r) = local.external_refs().first() {
-            return Err(format!("source '{id}' requires external dependency '{}' that this strict transfer profile cannot rebind",r.field));
+        for id in &found {
+            let q = &source.editorial.sequences[id];
+            let local = Project {
+                tracks: q.tracks.clone(),
+                ..Default::default()
+            };
+            walk(&q.tracks, &mut strict_effects)?;
+            if let Some(r) = local.external_refs().into_iter().find(|r| {
+                r.family
+                    || !matches!(
+                        r.kind,
+                        crate::deps::RefKind::Font | crate::deps::RefKind::Lut
+                    )
+            }) {
+                return Err(format!("source '{id}' requires external dependency '{}' that this strict transfer profile cannot rebind",r.field));
+            }
+            let q = Arc::make_mut(copied_source.editorial.sequences.get_mut(id).unwrap());
+            inputs.tracks(&mut q.tracks, id)?;
         }
-    }
+        inputs.proof
+    };
     // Different project counters can happen to agree numerically. Allocate
     // above both namespaces, not merely above the destination's current IDs.
     s.project.next_id = s.project.next_id.max(source.max_id_suffix() + 1);
@@ -530,8 +714,9 @@ fn import_source(s: &mut Session, a: &Value) -> Result<Value, String> {
             ));
         }
     }
-    let mut result = fork_tree(&mut s.project, &source, root, title, found, &remap)?;
+    let mut result = fork_tree(&mut s.project, &copied_source, root, title, found, &remap)?;
     result["media"] = json!(proof);
+    result["pinned_inputs"] = json!(external_proof);
     Ok(result)
 }
 fn delete(s: &mut Session, a: &Value) -> Result<Value, String> {
@@ -652,7 +837,7 @@ pub fn commands() -> Vec<Command> {
     vec![
         Command{name:"create_sequence_source",description:"Create an empty reusable same-format source in the sequence bin, ready for source-local editing.",mutates:true,schema:obj(vec![("name",s("source bin name")),("track_count",json!({"type":"integer","minimum":1,"maximum":32}))],&["name"]),run:create},
         Command{name:"clone_sequence_source",description:"Fork a source and its reachable nested-source DAG with new canonical identities. Local media stays shared; future source edits are independent.",mutates:true,schema:obj(vec![("sequence_id",s("source")),("name",s("optional new name")),("expected_revision",rev())],&["sequence_id"]),run:clone_source},
-        Command{name:"import_sequence_source",description:"Import one canonical source DAG from another same-format project with remapped identities and verified original media. Strict profile rejects external effect/font dependencies and differing inherited render settings; instance overrides and proxies are not imported.",mutates:true,schema:obj(vec![("path",s("source .kimo project path")),("sequence_id",s("canonical source ID in that project")),("name",s("optional new name")),("expected_revision",rev())],&["path","sequence_id"]),run:import_source},
+        Command{name:"import_sequence_source",description:"Import one canonical source DAG from another same-format project with remapped identities and verified original media. Explicit font files and .cube LUTs are content-pinned; unresolved families, other external dependencies and differing inherited render settings fail closed. Instance overrides and proxies are not imported.",mutates:true,schema:obj(vec![("path",s("source .kimo project path")),("sequence_id",s("canonical source ID in that project")),("name",s("optional new name")),("expected_revision",rev())],&["path","sequence_id"]),run:import_source},
         Command{name:"delete_sequence_source",description:"Delete an unused canonical sequence without deleting its media or dependency sources. Refuses sources still referenced by a timeline or another source.",mutates:true,schema:obj(vec![("sequence_id",s("source")),("expected_revision",rev())],&["sequence_id"]),run:delete},
         Command{name:"replace_sequence_instance",description:"Replace a linked timeline instance's source while keeping its edit geometry, effects and identity. Requires sufficient source bounds and no discarded inner-layer bindings.",mutates:true,schema:obj(vec![("clip_id",s("top-level linked instance")),("sequence_id",s("replacement source")),("expected_revision",rev())],&["clip_id","sequence_id"]),run:replace},
     ]

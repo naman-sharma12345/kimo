@@ -234,6 +234,7 @@ rust timeline_splice_integrity fast
 rust nested_sequence_picture fast
 rust shared_sequences fast
 rust sequence_transfer fast
+rust sequence_input_pins fast
 rust av_links fast
 rust aaf_audio_post fast
 rust conform_source_media fast

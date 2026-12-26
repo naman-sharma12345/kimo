@@ -19,11 +19,11 @@ impl std::ops::Index<usize> for Frames { type Output = [u8]; fn index(&self, i: 
 pub struct Cache { frames: HashMap<String, (String, std::sync::Arc<Frames>, temporal_media::Origin)>, /// Code clip frames per clip id: (signature, last slot asked for, slot -> canvas-size RGBA8). See codeclip.rs.
     code: HashMap<String, CodeSlots>, pub size: (u32, u32, f64), /// Export-only static layer cache (project is immutable for the cache's lifetime).
     pub export_mode: bool, proxy_clips: std::collections::BTreeMap<String,String>, /// Decode cache byte budget for this cache (None = the default `decode_cache_limit`); the real-time preview raises it so playback decodes in full windows.
-    pub decode_budget: Option<usize>, decode_window_misses:u64, temporal: std::sync::Mutex<temporal_media::Recent>, temporal_scope: bool, temporal_pins: HashMap<String,temporal_media::Origin>, static_insert_enabled: bool, statics: std::sync::RwLock<HashMap<String, std::sync::Arc<StaticCrop>>> }
+    pub decode_budget: Option<usize>, decode_window_misses:u64, temporal: std::sync::Mutex<temporal_media::Recent>, temporal_scope: bool, temporal_pins: HashMap<String,temporal_media::Origin>, static_insert_enabled: bool, sequence_inputs: std::sync::Arc<crate::sequence::pins::Prepared>, statics: std::sync::RwLock<HashMap<String, std::sync::Arc<StaticCrop>>> }
 /// Rendered frames of one code clip: (signature, last slot prepared, slot -> canvas-size straight-alpha RGBA8).
 type CodeSlots = (String, usize, std::collections::BTreeMap<usize, std::sync::Arc<Vec<u8>>>);
 pub struct StaticCrop { x0: usize, y0: usize, x1: usize, y1: usize, d: Vec<f32> }
-impl Cache { pub fn new() -> Self { Cache { frames: HashMap::new(), code: HashMap::new(), size: (0, 0, 0.0), export_mode: false, proxy_clips: Default::default(), decode_budget: None, decode_window_misses:0, temporal: Default::default(), temporal_scope: false, temporal_pins: Default::default(), static_insert_enabled: true, statics: std::sync::RwLock::new(HashMap::new()) } } pub fn new_export() -> Self { let mut c = Cache::new(); c.export_mode = true; c } pub fn frames_of(&self, id: &str) -> Option<&Frames> { self.frames.get(id).map(|x| x.1.as_ref()) }
+impl Cache { pub fn new() -> Self { Cache { frames: HashMap::new(), code: HashMap::new(), size: (0, 0, 0.0), export_mode: false, proxy_clips: Default::default(), decode_budget: None, decode_window_misses:0, temporal: Default::default(), temporal_scope: false, temporal_pins: Default::default(), static_insert_enabled: true, sequence_inputs: Default::default(), statics: std::sync::RwLock::new(HashMap::new()) } } pub fn new_export() -> Self { let mut c = Cache::new(); c.export_mode = true; c } pub fn frames_of(&self, id: &str) -> Option<&Frames> { self.frames.get(id).map(|x| x.1.as_ref()) }
     /// Real uncached decode-window jobs admitted by this Cache. Alias reuse
     /// is free; each actual alias fallback is counted. Unlike elapsed time,
     /// this exposes a scan's algorithmic decode work under concurrent CI load.
@@ -31,7 +31,7 @@ impl Cache { pub fn new() -> Self { Cache { frames: HashMap::new(), code: HashMa
     /// A cheap point-in-time copy for overlapping export: shares every decoded frame/code-slot buffer by
     /// Arc (no pixel data is duplicated), so a prefetch thread can decode the next window into its own
     /// `Cache` instance without aliasing the one the current batch's compose threads are reading.
-    pub fn snapshot(&self) -> Cache { Cache { frames: self.frames.clone(), code: self.code.clone(), size: self.size, export_mode: self.export_mode, proxy_clips: self.proxy_clips.clone(), decode_budget: self.decode_budget, decode_window_misses:self.decode_window_misses, temporal: Default::default(), temporal_scope: self.temporal_scope, temporal_pins: self.temporal_pins.clone(), static_insert_enabled:self.static_insert_enabled, statics: std::sync::RwLock::new(self.statics.read().map(|g| g.clone()).unwrap_or_default()) } }
+    pub fn snapshot(&self) -> Cache { Cache { frames: self.frames.clone(), code: self.code.clone(), size: self.size, export_mode: self.export_mode, proxy_clips: self.proxy_clips.clone(), decode_budget: self.decode_budget, decode_window_misses:self.decode_window_misses, temporal: Default::default(), temporal_scope: self.temporal_scope, temporal_pins: self.temporal_pins.clone(), static_insert_enabled:self.static_insert_enabled, sequence_inputs:self.sequence_inputs.clone(), statics: std::sync::RwLock::new(self.statics.read().map(|g| g.clone()).unwrap_or_default()) } }
 }
 
 /// Still-image extensions the decoder holds as one looped frame (ffmpeg `-loop 1`). One list, read by
@@ -630,6 +630,7 @@ fn decode_cost(p:&Project, a:&Asset, path:&str, count:usize)->memory_plan::Decod
 struct DecodeJob<'a> { c: &'a Clip, apath: String, orig: String, start: usize, count: usize, seek_base: Option<(f64, i64)>, sig: String, ia: usize, ib: usize, selected: bool, using_preview_proxy: bool, alias: Option<usize>, via_file: bool }
 fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize, preview:bool, analysis:bool) -> Result<(), String> {
     crate::sequence::validate_snapshot(p)?;
+    cache.sequence_inputs=crate::sequence::pins::prepare(p,&cache.sequence_inputs,cache.export_mode)?;
     crate::color::pipeline::validate_hlg_reference_input_project(p)?;
     cache.proxy_clips.clear();
     *cache.temporal.get_mut().unwrap_or_else(|e| e.into_inner()) = Default::default();
@@ -935,7 +936,8 @@ fn source_frame_with_media(p: &Project, c: &Clip, lt_in: f64, cache: &Cache, med
         }
         Source::Text { text, font, size, color, letter_spacing, stroke_width, stroke_color, shadow, align } => {
             let text = &dyn_text(text_at(c, text, lt), c.start + lt, p.fps);
-            let _ = crate::text::render_text(&mut f, text, font, *size, *color, *letter_spacing, *stroke_width, *stroke_color, *shadow, align, prop(c, "reveal", lt), c.text_fx.as_ref(), lt);
+            let rendered=crate::text::render_text(&mut f, text, font, *size, *color, *letter_spacing, *stroke_width, *stroke_color, *shadow, align, prop(c, "reveal", lt), c.text_fx.as_ref(), lt);
+            if rendered.is_err() && crate::sequence::pins::font(&p.resolve(font)).is_some(){f.d.fill(f32::NAN);}
         }
         Source::Code(_) => if let Some((_, _, m)) = cache.code.get(&c.id) { // straight-alpha sRGB RGBA8 at canvas size, like decoded media
             let k = crate::codeclip::slot_of(lt, p.fps).min(crate::codeclip::slot_count(c, p.fps) - 1);
@@ -1422,6 +1424,7 @@ pub fn render_frame_opts(p_in: &Project, t: f64, cache: &Cache, transparent: boo
     if !t.is_finite(){return Err("render time must be finite".into())}
     let _quality = crate::quality::enter_frame(p.v10(), p.height as usize, p.color_pipeline.enabled,p.color_pipeline.working_gamut);
     let _memo = MemoScope::enter();
+    let _pinned_inputs=crate::sequence::pins::enter(p,&cache.sequence_inputs)?;
     p.color_pipeline.validate()?;p.grade_scopes.validate(p)?;
     crate::sequence::validate_snapshot(p)?;
     crate::scene3d::validate_holdout_project(p)?;

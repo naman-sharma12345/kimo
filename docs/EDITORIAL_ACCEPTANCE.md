@@ -267,11 +267,12 @@ full identity exists the result explicitly distinguishes the observed current
 bytes from a historically verified original. The full observed identity is
 recorded in destination dependencies. No proxy, media bin, source timeline
 routing, instance overrides, unrelated project state or media copies are imported.
-Fonts, external effect assets, opaque graph bindings, unsupported media
-containers and mismatched inherited project render settings fail closed. This
-initial strict profile does not claim portable relink after the original moves,
-cross-canvas conform, external font/LUT packaging or network/media-manifest
-dependency discovery.
+The initial schema-4 profile rejected fonts and other external effect files;
+schema 9 extends this to content-pinned explicit font/LUT originals below.
+Opaque graph bindings, unsupported containers and mismatched inherited render
+settings still fail closed. This profile does not claim portable relink after
+an original moves, cross-canvas conform, external font/LUT packaging or
+network/media-manifest dependency discovery.
 
 `sequence_transfer` acceptance uses ordinary public commands, same-named and
 equal-sized original/decoy WAVs, a canonical dependency DAG and local matte
@@ -280,3 +281,40 @@ pixels and strict PCM, independent fork revision and relink, undo/redo, source
 file nonmutation, pinned-content mismatch, missing original, lock/trim/revision
 rejection and unplaced font dependency rejection. Failure leaves project IDs,
 state and history unchanged.
+
+#### Content-pinned reusable title and color templates (reader schema 9)
+
+Strict sequence import now accepts explicit source-project-relative or absolute
+font files (.ttf/.otf/.ttc, engine face 0) and direct/grade-node .cube LUT files.
+It reads and verifies the complete original bytes, validates the native first
+font-face / cube parser, checks any recorded full identity, rewrites only the
+corresponding authored font/LUT path to the canonical available original, and
+records its SHA-256, length and kind in the destination's schema-9 pin registry
+and full dependency table. The result exposes source and destination paths,
+scope/field, digest, length, historical-identity match status and font face.
+Other text properties, variable-font controls, LUT interpolation/domain and
+keyframed intensity are unchanged. Font families without an explicit face,
+generic graph file parameters, non-cube LUTs and other external inputs are
+still refused. No font binaries or .cube files are copied/distributed.
+
+Before picture preparation, every referenced pin is validated by a fresh bounded
+byte read; a missing, invalid or mismatched input cannot become a fallback
+font, stale/stat-matched LUT, or silent pixel change. A prepared render window
+and its export snapshots share immutable verified font bytes and parsed cube
+transforms, including if an external writer changes the file after preparation.
+Export can reuse those exact bytes across its windows; a fresh preview prepare
+revalidates. Path-independent content keys isolate pinned font axes from the
+ordinary font cache. Unplaced definitions remain editable when originals are
+offline; their actual placement/render requires verification. Pins also protect
+detached instances that still use those file paths. Existing non-pinned projects
+preserve historical behavior. Maximum 128 pins, 32 MiB per input and 128 MiB
+aggregate encoded input bytes. Legacy collect/relink apply cannot atomically
+rewrite canonical sources and pin identities, and therefore fails closed on a
+pinned project rather than silently downgrade its byte guarantees.
+
+The native `sequence_input_pins` gate renders a real system font and file-backed
+cube, with two differently located same-named decoys, checks exact floating
+picture equality after transfer and after save/load, preserves text geometry
+and animated LUT intensity, rejects lowered schema, recorded-content mismatch
+and missing original, proves immutable prepared bytes despite a same-size LUT
+mutation, and verifies detach cannot silently remove the content pin.

@@ -1,6 +1,7 @@
 //! The bin owns the source graph. Embedded tracks on an instance are a
 //! materialized compatibility view for the existing audio/picture engines.
 //! IDs in that view are derived from the instance, not from draw order.
+pub mod pins;
 use crate::model::{Clip, Project, Source, Track};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};

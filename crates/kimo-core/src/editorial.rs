@@ -9,6 +9,10 @@ pub struct Editorial {
     pub av_links:BTreeMap<String,crate::av_link::Group>,
     #[serde(default,skip_serializing_if="BTreeMap::is_empty")]
     pub sequences:BTreeMap<String,std::sync::Arc<crate::sequence::Sequence>>,
+    /// Source-transfer original font faces and .cube transforms. Absence is
+    /// the historical path-resolved behavior; schema 9 readers enforce bytes.
+    #[serde(default,skip_serializing_if="BTreeMap::is_empty")]
+    pub pinned_sequence_inputs:crate::sequence::pins::Registry,
     #[serde(skip)] pub(crate) sequence_proof: std::sync::OnceLock<std::sync::Arc<std::sync::RwLock<crate::sequence::Proof>>>,
     /// Original track and next untouched layer for each grouped run. Optional
     /// project data, not a graphic property; old groups fall back to their
