@@ -111,7 +111,7 @@ pub fn analyze(path: &str, t0: f64, dur: f64, beats_per_bar: usize) -> Result<Va
 }
 
 fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
-    let path = if let Some(id) = a.get("asset_id").and_then(|v| v.as_str()) { ss.project.assets.get(id).map(|x| x.path.clone()).ok_or_else(|| format!("no asset '{id}'"))? }
+    let path = if let Some(id) = a.get("asset_id").and_then(|v| v.as_str()) { ss.project.assets.get(id).map(|x| ss.project.resolve(&x.path)).ok_or_else(|| format!("no asset '{id}'"))? }
         else if let Some(p) = a.get("path").and_then(|v| v.as_str()) { p.to_string() } else { return Err("give asset_id or path".into()) };
     let t0 = a.get("start").and_then(|v| v.as_f64()).unwrap_or(0.0).max(0.0);
     let dur = a.get("duration").and_then(|v| v.as_f64()).unwrap_or(600.0).clamp(4.0, 1800.0);
@@ -136,5 +136,35 @@ mod tests {
     }
     #[test] fn a_steady_track_has_no_sections_to_invent() {
         let bars: Vec<Bar> = (0..16).map(|_| bar(0.6)).collect(); assert!(boundaries(&bars).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod resolved_input_tests {
+    use super::*;
+    #[test]
+    fn analysis_of_project_relative_asset_matches_explicit_file() {
+        let dir = std::env::temp_dir().join(format!("kimo-beat-path-{}",std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path=dir.join("clock_fixture.wav");
+        // Synthetic 2 Hz test impulses, not a recording or music clip.
+        let sr=44_100u32;
+        let n=sr*10;
+        let mut wav=Vec::new();
+        wav.extend_from_slice(b"RIFF");wav.extend_from_slice(&(36+n*2).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&sr.to_le_bytes());wav.extend_from_slice(&(sr*2).to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");wav.extend_from_slice(&(n*2).to_le_bytes());
+        for i in 0..n {let sample=if i%(sr/2)<sr/50{if i%32<16{20_000i16}else{-20_000i16}}else{0};wav.extend_from_slice(&sample.to_le_bytes());}
+        std::fs::write(&path,wav).unwrap();
+        let mut session=Session::new();
+        session.project.base_dir=Some(dir.clone());
+        session.project.assets.insert("clock".into(),serde_json::from_value(json!({"id":"clock","path":"clock_fixture.wav","width":0,"height":0,"duration":10,"fps":0})).unwrap());
+        let expected=run(&mut session,&json!({"path":path,"duration":10})).unwrap();
+        let actual=run(&mut session,&json!({"asset_id":"clock","duration":10})).unwrap();
+        assert_eq!(actual,expected);
+        let _=std::fs::remove_dir_all(dir);
     }
 }

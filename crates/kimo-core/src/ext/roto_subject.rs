@@ -76,7 +76,7 @@ fn simplify(p: &[[f64; 2]], max: usize) -> Vec<[f64; 2]> {
 /// The first camera cut in the clip between clip-local times t0 and t1 (ffmpeg scene change score over 0.3), clip-local.
 fn next_cut(ss: &Session, cid: &str, t0: f64, t1: f64) -> Option<f64> {
     let c = ss.project.find_clip(cid)?; let crate::model::Source::Media { asset } = &c.source else { return None };
-    let path = ss.project.assets.get(asset)?.path.clone(); let sp = c.speed.abs().max(1e-6);
+    let path = ss.project.resolve(&ss.project.assets.get(asset)?.path); let sp = c.speed.abs().max(1e-6);
     let (s0, dur) = (c.in_point + t0 * sp, (t1 - t0) * sp); if dur <= 0.05 { return None; }
     let mut cmd = std::process::Command::new("ffmpeg");
     cmd.args(["-hide_banner", "-ss", &format!("{s0}"), "-t", &format!("{dur}"), "-i", &path, "-vf", "scale=320:-2,select='gt(scene,0.3)',showinfo", "-an", "-f", "null", "-"]);

@@ -22,9 +22,10 @@ fn fixture() -> Project {
         {"id": "e1", "kind": "lut", "params": {}, "strings": {"path": "/refs/luts/look.cube"}},
         {"id": "e2", "kind": "lut", "params": {}, "strings": {"cube_text": "TITLE x"}},
         {"id": "e3", "kind": "ocio_transform", "params": {}, "strings": {"config_path": "/refs/ocio/config.ocio"}},
-        {"id": "e4", "kind": "blur", "params": {}, "strings": {"path": "/not/a/ref/because/not/lut"}}]);
+        {"id": "e4", "kind": "blur", "params": {}, "strings": {"path": "/not/a/ref/because/not/lut"}},
+        {"id": "e5", "kind": "displace", "params": {}, "strings": {"aux_path": "/refs/img/displacement.kimopx"}}]);
     shape["mask"] = json!({"shape": "stack", "props": {}, "invert": false, "layers": [{"id": "m1", "kind": "matte", "strings": {"dir": "/refs/matte/shot1"}}]});
-    shape["grade_graph"] = json!({"nodes": {"n1": {"id": "n1", "kind": "effect", "effect": {"id": "ge", "kind": "lut", "params": {}, "strings": {"path": "/refs/luts/node.cube"}}, "mask": {"id": "nm", "kind": "matte", "strings": {"dir": "/refs/matte/node"}}}}, "output": "n1"});
+    shape["grade_graph"] = json!({"nodes": {"n1": {"id": "n1", "kind": "effect", "effect": {"id": "ge", "kind": "lut", "params": {}, "strings": {"path": "/refs/luts/node.cube"}}, "mask": {"id": "nm", "kind": "matte", "strings": {"dir": "/refs/matte/node"}}}, "n2": {"id": "n2", "kind": "effect", "effect": {"id": "ge2", "kind": "displace", "params": {}, "strings": {"aux_path": "/refs/img/node_input.kimopx"}}}}, "output": "n1"});
     let text_file = clip("text1", json!({"type": "text", "text": "hi", "font": "/refs/fonts/Custom.ttf", "size": 40.0, "color": [1.0, 1.0, 1.0], "letter_spacing": 0.0, "stroke_width": 0.0, "stroke_color": [0.0, 0.0, 0.0], "shadow": 0.0, "align": "center"}));
     let text_family = clip("text2", json!({"type": "text", "text": "hi", "font": "Inter", "size": 40.0, "color": [1.0, 1.0, 1.0], "letter_spacing": 0.0, "stroke_width": 0.0, "stroke_color": [0.0, 0.0, 0.0], "shadow": 0.0, "align": "center"}));
     let nested_text = clip("text3", json!({"type": "text", "text": "in", "font": "/refs/fonts/Nested.otf", "size": 40.0, "color": [1.0, 1.0, 1.0], "letter_spacing": 0.0, "stroke_width": 0.0, "stroke_color": [0.0, 0.0, 0.0], "shadow": 0.0, "align": "center"}));
@@ -48,8 +49,9 @@ fn table_is_exact() {
         ("Media", "occluders[occ1].path", "/refs/media/v1.mp4"), ("Other", "ocio_view_delivery.config_path", "/refs/ocio/delivery.ocio"),
         ("Lut", "display_finish.steps[0].path", "/refs/luts/delivery.cube"),
         ("Lut", "clip[shape1].effects[0].strings.path", "/refs/luts/look.cube"), ("Other", "clip[shape1].effects[2].strings.config_path", "/refs/ocio/config.ocio"),
+        ("Image", "clip[shape1].effects[4].strings.aux_path", "/refs/img/displacement.kimopx"),
         ("Other", "clip[shape1].mask.layers[0].strings.dir", "/refs/matte/shot1"),
-        ("Lut", "clip[shape1].grade_graph.nodes[n1].effect.strings.path", "/refs/luts/node.cube"), ("Other", "clip[shape1].grade_graph.nodes[n1].mask.strings.dir", "/refs/matte/node"),
+        ("Lut", "clip[shape1].grade_graph.nodes[n1].effect.strings.path", "/refs/luts/node.cube"), ("Other", "clip[shape1].grade_graph.nodes[n1].mask.strings.dir", "/refs/matte/node"), ("Image", "clip[shape1].grade_graph.nodes[n2].effect.strings.aux_path", "/refs/img/node_input.kimopx"),
         ("Font", "clip[text1].source.font", "/refs/fonts/Custom.ttf"), ("Font", "clip[text2].source.font", "Inter"), ("Font", "clip[text3].source.font", "/refs/fonts/Nested.otf"),
         ("Occlusion", "clip[shards1].source.plane.occlusion", "/refs/occ/occ_%04d.png"), ("Image", "clip[shards1].source.plane.texture", "/refs/img/tex.png"),
         ("Other", "clip[code1].source.dir", "/refs/code/orbit")];
@@ -99,6 +101,18 @@ fn resolve_path_rules() {
 fn unregistered_path_fields_fail() {
     // (file, field) -> why
     let registered: &[(&str, &str, &str)] = &[
+        ("ext/scene_usda/mod.rs", "path", "caller scene USDA output in transient Args; embedded scene/geometry not a project path"),
+        ("color/exr_channels.rs", "source_path", "per-call EXR extraction input; request struct is never persisted in Project"),
+        ("color/exr_channels.rs", "path", "per-call EXR extraction output; request struct is never persisted in Project"),
+        ("ext/add_keyword_pops.rs", "font", "temporary TypeOpts from caller; resulting text clips use registered Source::Text.font"),
+        ("ext/caption_engine.rs", "path", "VisibleMedia analysis record, already resolved with Project::resolve"),
+        ("ext/caption_engine.rs", "font", "per-call caption Style; emitted text clips use registered Source::Text.font"),
+        ("ext/chart_tools.rs", "font", "per-call chart Style; font choice copied to registered Source::Text.font or used in immediate layout"),
+        ("ext/export_fast.rs", "path", "Seg/Aud transient export plan; original asset paths resolved with Project::resolve while building it"),
+        ("ext/export_hybrid.rs", "path", "PicClip transient export plan; original asset path resolved with Project::resolve while building it"),
+        ("ext/lottie.rs", "font", "temporary imported Lottie text node; stored text clip uses registered Source::Text.font"),
+        ("render/temporal_media.rs", "path", "runtime Origin for resolved media/proxy checkout; not serialized in Project"),
+        ("vision/models.rs", "file", "fixed pinned model registry filename under model cache, or error diagnostic; not project input"),
         ("ext/track_diag/apply_fit.rs", "path", "runtime-only resolved SourceBinding path; never persisted in project or returned as external reference"),
         ("model.rs", "path", "REF Asset.path and OccSpec.path"), ("model.rs", "font", "REF Source::Text.font"),
         ("shards.rs", "occlusion", "REF Plane.occlusion"), ("shards.rs", "texture", "REF Plane.texture"),
@@ -145,7 +159,34 @@ fn unregistered_path_fields_fail() {
 #[test]
 fn open_sites_are_classified() {
     const SITES: &[(&str, usize, &str)] = &[
-        ("proxy.rs", 3, "PROJECT-DERIVED: original and proxy paths resolved by Project::resolve before fingerprint/probe/transcode; output path resolved against project base"),
+        ("hw.rs", 3, "two fixed synthetic lavfi capability probes and one decode of the temporary fixture its probe just encoded; no project paths"),
+        ("vision/tests.rs", 3, "test-only generated cache payload read, annotated fixture PNG stat and installed pinned model stat"),
+        ("vision/models.rs", 1, "hash verification of downloaded/cached pinned model filename under configured model directory; no project path"),
+        ("render/alpha_audio.rs", 2, "encoder inputs: generated raw mixed-PCM spool and a fixed lavfi silent stereo source"),
+        ("render/temporal_media.rs", 1, "PROJECT-DERIVED Origin stamps the same resolved media/proxy path provided by renderer preparation"),
+        ("audio/nested.rs", 1, "PROJECT-DERIVED decode_child receives path from Project::resolve before nested PCM preflight and decode"),
+        ("color/exr_channels.rs", 2, "caller-supplied EXR source_path canonicalized, checked regular, then opened; no persisted project path; destination is a staged caller output"),
+        ("color/deep/io.rs", 1, "deep EXR reader receives explicit caller source, other or holdout path; checked regular and parsed with bounded row/offset tables (multipart selects a part, not another path); no persisted project path"),
+        ("ext/roto_subject.rs", 1, "PROJECT-DERIVED scene-cut detector resolves selected clip asset via Project::resolve before FFmpeg"),
+        ("ext/look_tools.rs", 2, "font helper reads resolve_font families or fixed system font fallback paths; file_frame reads explicit ref_path argument rather than persistent project media"),
+        ("ext/sfx.rs", 1, "synthesis uses a built-in lavfi recipe selected from known kinds, not a file input; generated WAV becomes a normal registered Asset.path when imported"),
+        ("ext/surround_master/mod.rs", 2, "PROJECT-DERIVED multichannel source resolved via Project::resolve, then a read of its own private decoded native-surround PCM"),
+        ("ext/interchange_tools.rs", 1, "explicit caller interchange XML/OTIO import file; any imported media becomes normal registered Asset.path"),
+        ("ext/captions_io.rs", 1, "explicit caller captions SRT/ASS/etc import file; cue data is copied, not a project input path"),
+        ("ext/caption_engine.rs", 2, "both detector-frame and voice prescan FFmpeg reads use VisibleMedia whose path is resolved via Project::resolve"),
+        ("ext/lottie.rs", 2, "PROJECT-DERIVED still embed uses self.p.resolve(asset.path); imported Lottie JSON file is explicit caller input; no external JSON ref is persisted"),
+        ("ext/trim_monitor.rs", 1, "PROJECT-DERIVED raw source monitor gets original asset path from Project::resolve and verifies stamps before and after decode"),
+        ("ext/separate_stems.rs", 1, "PROJECT-DERIVED selected clip/asset path resolved via Project::resolve, or explicit caller path used unchanged"),
+        ("ext/aaf_tools.rs", 1, "explicit caller AAF import document; imported source media becomes a normal registered Asset.path"),
+        ("ext/export_fast.rs", 2, "resolved Pic/Aud paths in temporary plan assembled through Project::resolve (or generated concat list); second site is test-only argv inspection literal"),
+        ("ext/chart_tools.rs", 1, "explicit caller CSV input path; chart data and generated text/shape clips are copied into project"),
+        ("ext/export_formats.rs", 3, "raw frame stdin input, then completed picture file and generated WAV of the timeline mix for mux; no unresolved project path"),
+        ("ext/music_structure.rs", 1, "PROJECT-DERIVED asset resolved through Project::resolve, or explicit caller input path stays caller-relative"),
+        ("ext/camera_tracker.rs", 5, "five fixture-only reads/stats for same-mtime source mutation, saved JSON and map preservation during camera tracker tests"),
+        ("ext/audio_pro.rs", 1, "generated temporary audio intermediate encoded to requested output; not raw persisted media"),
+        ("ext/svg_tools.rs", 2, "metadata size check and read of explicit caller SVG file; stored vector geometry is inline, not a file path"),
+        ("ext/export_hybrid.rs", 1, "PROJECT-DERIVED original paths resolved with Project::resolve when building the temporary PicMap"),
+        ("proxy.rs", 4, "PROJECT-DERIVED: stamp metadata and fingerprint open receive resolved original/proxy paths from Project::resolve; hardware and software FFmpeg attempts both receive the resolved source"),
         ("auto_proxy.rs", 3, "PROJECT-DERIVED: the source asset path resolved by Project::resolve at enqueue time, then ffmpeg -i for the edit proxy encode; 2 read_to_string: the cache-local edit proxy sidecar (never stored in the project) and the encoder's own stderr pipe (not a file)"),
         ("analysis_proxy.rs", 3, "PROJECT-DERIVED: the source asset path resolved by Project::resolve before ffprobe keyframe-gap check / ffmpeg transcode / cache-sidecar read; output proxy path is cache-local, never stored in the project"),
         ("audio.rs", 9, "7 PROJECT-DERIVED, resolved through deps (resolve / resolve_str) at the call site; 2 temp: level_master's own round-trip of the mixed PCM through ffmpeg speechnorm (temp in/out wav, not stored in the project)"),
@@ -164,7 +205,7 @@ fn open_sites_are_classified() {
         ("audio/range_mix.rs", 4, "one project-derived FFmpeg input resolved with Project::resolve before decoding; three lavfi inputs create synthetic unit-test fixtures"),
         ("audio/conform.rs", 1, "project-derived audio source path already resolved by the caller before the bounded reverse PCM decoder"),
         ("ext/track_diag/apply_fit.rs", 2, "source binding hashes a project media path already resolved via Project::resolve; test-only fixture metadata read"),
-        ("render/staged_output.rs", 7, "test-only reads and metadata of temporary outputs verifying cancellation, replacement permissions and recoverable files"),
+        ("render/staged_output.rs", 8, "eight test-only reads/metadata of the temporary draft, original master and recovery file; cancellation, mode and no-clobber tests"),
         ("color/mux.rs", 9, "caller path (tool argument / output / temp file / test), not stored in the project"),
         ("color/ocio.rs", 1, "caller path (tool argument / output / temp file / test), not stored in the project"),
         ("color/ocio_config.rs", 3, "caller path (tool argument / output / temp file / test), not stored in the project"),
@@ -186,7 +227,7 @@ fn open_sites_are_classified() {
         ("ext/check_environment.rs", 1, "no project path: the size of the whisper binary / model files check_environment reports (KIMO_WHISPER_BIN, KIMO_WHISPER_MODEL or the models dir); nothing is stored in the project"),
         ("ext/director_tools.rs", 5, "2 PROJECT-DERIVED (asset paths: the shot look of auto_rough_cut, the frame auto_grade measures), resolved through deps::resolve_str at the call site; 2 caller path (review_export's path argument: frame sheet and loudness), not stored in the project; 1 no project path (V7.9Q): synth_whoosh_sfx's own fixed temp WAV path for the synthesized whoosh (same bytes every call, reused, never stored in the project -- media is never committed, same pattern as add_keyword_pops.rs's synth_pop_sfx)"),
         ("ext/editorial_tools.rs", 3, "PROJECT-DERIVED, resolved through deps (resolve / resolve_str) at the call site"),
-        ("ext/export_job.rs", 9, "caller path under the job directory or fixed OS probes, nothing stored in the project: 2 fsync opens (sync_dir, sync_file of files this module just wrote), 2 /proc reads for the job.lock owner check (hostname, pid start ticks), 1 read_json of index.json / manifest.json / job.lock in the job dir, 2 metadata calls on chunk files (reuse_check size verify, index entry bytes), 2 ffmpeg -i inputs of the join (concat list + optional audio wav, both inside the job dir)"),
+        ("ext/export_job.rs", 11, "one sync_dir open of the generated job directory; two fixed /proc lock-owner probes; one job JSON read; three generated chunk size checks; two FFmpeg inputs are its private concat list and rendered WAV; one stderr pipe read and one test lavfi literal"),
         ("ext/export_presets.rs", 11, "caller path (tool argument / output / temp file / test), not stored in the project: each preset's own rawvideo stdin pipe (-i -), plus remux_faststart's stream-copy remux (-i <output path>)"),
         ("ext/ocio_tools.rs", 2, "caller path (tool argument / output / temp file / test), not stored in the project"),
         ("ext/ocio_view.rs", 2, "caller path (tool argument / output / temp file / test), not stored in the project"),
@@ -209,9 +250,9 @@ fn open_sites_are_classified() {
         ("motion.rs", 1, "caller path (tool argument / output / temp file / test), not stored in the project"),
         ("planar.rs", 2, "PROJECT-DERIVED, resolved through deps (resolve / resolve_str) at the call site"),
         ("reframe.rs", 1, "PROJECT-DERIVED, resolved through deps (Project::resolve -> deps::resolve_path) at the call site: the clip's media decoded by auto_reframe's subject analysis"),
-        ("render.rs", 21, "PROJECT-DERIVED, resolved through deps (resolve / resolve_str) at the call site; 1 caller path: check_still_path reads the first bytes of a still's output path so a still never overwrites a video; V8.8.0: +1 is not a real open site, it's the literal \"-i\" inside x264_preset_none_is_byte_identical_to_before's own expected-argv test fixture; preview stream (2026-11): +2 caller path, not a project path: decode_via_file reads back the size and bytes of the temp file its own ffmpeg just wrote (the real-time preview's decode transport); the count was already 19 at 8126ebd, one more than classified"),
+        ("render.rs", 24, "five PROJECT-DERIVED sites (poster decode, two FFmpeg decode branches, two media stamps) receive resolved original/proxy paths; two generated decode-temp reads; one caller output header check; three raw-frame stdin pipes; one generated concat list input; one argv inspection literal, five test expected-argv literals and six test-only reads/decodes of files those tests create"),
         ("shards.rs", 3, "PROJECT-DERIVED, resolved through deps (resolve / resolve_str) at the call site"),
-        ("text.rs", 1, "PROJECT-DERIVED, resolved through deps (resolve / resolve_str) at the call site"),
+        ("text.rs", 3, "PROJECT-DERIVED or caller font: font_ax, outline shaping and text metrics all use resolve_font, which resolves file-valued names through deps before reading; family choices use bundled/environment/OS font search"),
         ("threed/csm.rs", 1, "no project path: an ffmpeg stdin pipe (-i -) fed with raw RGBA frames inside a #[cfg(test)] #[ignore] frame-dump harness; output goes to a test-supplied directory (KIMO_*_FRAMES env), nothing is read from or stored in the project (here: KIMO_CSM_FRAMES)"),
         ("threed/ingest.rs", 1, "no project path: an ffmpeg stdin pipe (-i -) fed with raw RGBA frames inside a #[cfg(test)] #[ignore] frame-dump harness; output goes to a test-supplied directory (KIMO_*_FRAMES env), nothing is read from or stored in the project (here: KIMO_PBR_FRAMES)"),
         ("threed/lit_raster.rs", 6, "no project path: an ffmpeg stdin pipe (-i -) fed with raw RGBA frames inside a #[cfg(test)] #[ignore] frame-dump harness; output goes to a test-supplied directory (KIMO_*_FRAMES env), nothing is read from or stored in the project (here: KIMO_PBR_FRAMES)"),

@@ -39,11 +39,21 @@ pub fn asset_kind(path: &str) -> RefKind { let e = ext(path); if IMAGE_EXT.conta
 /// A font value is a file path when it has a directory separator or a font-file extension; otherwise it is a family name.
 pub fn font_is_path(f: &str) -> bool { f.contains('/') || f.contains('\\') || FONT_EXT.contains(&ext(f).as_str()) }
 
-/// Effect string keys that hold files: (key, kind). `path` is a file only on `lut` effects (`cube_text` is inline).
+/// Shared by enumeration and the setter, so a listed dependency can always
+/// be relocated by collect_project and relink_media.
+fn effect_key_kind(effect_kind: &str, key: &str) -> Option<RefKind> {
+    match key {
+        "path" if effect_kind == "lut" => Some(RefKind::Lut),
+        "config_path" => Some(RefKind::Other),
+        "aux_path" => Some(RefKind::Image),
+        _ => None,
+    }
+}
 fn effect_refs(e: &Effect, base: &str, owner: &Owner, out: &mut Vec<ExtRef>) {
-    for (key, kind) in [("path", RefKind::Lut), ("config_path", RefKind::Other), ("aux_path", RefKind::Image)] {
-        if key == "path" && e.kind != "lut" { continue; }
-        if let Some(v) = e.strings.get(key) { out.push(ExtRef { kind, owner: owner.clone(), field: format!("{base}.strings.{key}"), path: v.clone(), family: false }); }
+    for key in ["path", "config_path", "aux_path"] {
+        if let (Some(kind), Some(v)) = (effect_key_kind(&e.kind, key), e.strings.get(key)) {
+            out.push(ExtRef { kind, owner: owner.clone(), field: format!("{base}.strings.{key}"), path: v.clone(), family: false });
+        }
     }
 }
 fn mask_layer_refs(l: &MaskLayer, base: &str, owner: &Owner, out: &mut Vec<ExtRef>) {
@@ -116,7 +126,7 @@ fn clip_deep<'a>(tracks: &'a mut [Track], id: &str) -> Option<&'a mut Clip> {
 }
 fn str_key<'a>(m: &'a mut std::collections::BTreeMap<String, String>, k: &str) -> Option<&'a mut String> { m.get_mut(k) }
 fn effect_slot<'a>(e: &'a mut Effect, t: &[Tok]) -> Option<&'a mut String> {
-    let lut = e.kind == "lut"; match t { [(s, None), (k, None)] if s == "strings" && ((k == "path" && lut) || k == "config_path") => str_key(&mut e.strings, k), _ => None }
+    match t { [(s, None), (k, None)] if s == "strings" && effect_key_kind(&e.kind, k).is_some() => str_key(&mut e.strings, k), _ => None }
 }
 fn mask_slot<'a>(l: &'a mut MaskLayer, t: &[Tok]) -> Option<&'a mut String> {
     match t { [(s, None), (k, None)] if s == "strings" && k == "dir" => str_key(&mut l.strings, k), _ => None }

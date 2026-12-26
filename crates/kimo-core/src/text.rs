@@ -57,7 +57,7 @@ fn scan(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>, depth: usize) 
 pub fn all_fonts() -> Vec<(String, std::path::PathBuf)> { let mut files = vec![]; for d in font_dirs() { scan(&d, &mut files, 0); } let mut seen = std::collections::HashSet::new(); let mut v = vec![];
     for p in files { let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string(); let n = norm(&stem); if seen.insert(n.clone()) { v.push((stem, p)); } } v.sort_by(|a, b| a.0.cmp(&b.0)); v }
 /// (path, substituted): substituted = the requested family was not found and a fallback was used.
-pub fn resolve_font_info(name: &str) -> (String, bool) { if std::path::Path::new(name).is_file() { return (name.into(), false); } if crate::deps::font_is_path(name) { let r = crate::deps::resolve_str(name); if std::path::Path::new(&r).is_file() { return (r, false); } } let want = norm(name); let fonts = all_fonts();
+pub fn resolve_font_info(name: &str) -> (String, bool) { if crate::deps::font_is_path(name) { let r = crate::deps::resolve_str(name); if std::path::Path::new(&r).is_file() { return (r, false); } } else if std::path::Path::new(name).is_file() { return (name.into(), false); } let want = norm(name); let fonts = all_fonts();
     if let Some((_, p)) = fonts.iter().find(|(s, _)| norm(s) == want) { return (p.to_string_lossy().into(), false); }
     if let Some((_, p)) = fonts.iter().find(|(s, _)| norm(s).starts_with(&want)) { return (p.to_string_lossy().into(), false); }
     // a family name longer than its file name: "Nirmala UI" is Nirmala.ttc on Windows (its first face is the regular one)
@@ -78,7 +78,13 @@ fn axes_at(fx: Option<&TextFx>, t: f64) -> Vec<([u8; 4], f32)> {
 }
 fn font(name: &str, weight: f64) -> Result<std::sync::Arc<FontVec>, String> { font_ax(name, weight, &[]) }
 fn font_ax(name: &str, weight: f64, axes: &[([u8; 4], f32)]) -> Result<std::sync::Arc<FontVec>, String> {
-    let key = format!("{name}@{weight}{}", axes.iter().map(|(t, v)| format!(";{}={v}", String::from_utf8_lossy(t))).collect::<String>()); let m = FONTS.get_or_init(|| Mutex::new(HashMap::new())); let mut g = m.lock().unwrap();
+    // A relative font file is keyed by its resolved path, not the stored text,
+    // so another loaded project cannot re-use the first project's font.
+    let identity = if crate::deps::font_is_path(name) {
+        let path = crate::deps::resolve_str(name);
+        std::fs::canonicalize(&path).ok().map(|p| p.to_string_lossy().into_owned()).unwrap_or(path)
+    } else { name.to_owned() };
+    let key = format!("{identity}@{weight}{}", axes.iter().map(|(t, v)| format!(";{}={v}", String::from_utf8_lossy(t))).collect::<String>()); let m = FONTS.get_or_init(|| Mutex::new(HashMap::new())); let mut g = m.lock().unwrap();
     if let Some(f) = g.get(&key) { return Ok(f.clone()); }
     let path = resolve_font(name); let data = std::fs::read(&path).map_err(|e| format!("font {path}: {e}"))?;
     let mut f = FontVec::try_from_vec(data).map_err(|e| format!("font parse {path}: {e}"))?;

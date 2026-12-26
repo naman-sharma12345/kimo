@@ -40,12 +40,23 @@ fn relative_paths_resolve_against_project_dir() {
     let proj = ab("p.kimo"); c(&mut ss, "save_project", json!({"path": proj}));
 
     // failing row on the old behaviour: a project without a base dir reads relative paths from the CWD (here: elsewhere) and cannot render
+    // Same relative font path exists in the process CWD, but is deliberately
+    // not a valid font. The project directory has precedence.
+    if font.is_some() {
+        std::fs::create_dir_all(other.join("fonts")).unwrap();
+        std::fs::write(other.join("fonts/f.ttf"), b"wrong cwd font").unwrap();
+    }
+    let original_cwd=std::env::current_dir().unwrap();
     std::env::set_current_dir(&other).unwrap();
     { let mut raw = Session::new(); raw.project = serde_json::from_str(&std::fs::read_to_string(&proj).unwrap()).unwrap(); kimo_core::deps::set_base_dir(None);
       assert!(dispatch(&mut raw, "render_frame", &json!({"time": 0.5, "path": "no_base.png"})).is_err(), "relative media must not resolve without a base dir"); }
 
     // fresh session, CWD elsewhere, absolute project path: must match the absolute-path reference bit for bit
     let mut b = Session::new(); c(&mut b, "load_project", json!({"path": proj}));
+    if font.is_some() {
+        let resolved=kimo_core::text::resolve_font("fonts/f.ttf");
+        assert_eq!(std::fs::canonicalize(resolved).unwrap(),std::fs::canonicalize(a.join("fonts/f.ttf")).unwrap());
+    }
     let (b_png, b_mp4) = (root.join("b.png").to_str().unwrap().to_string(), root.join("b.mp4").to_str().unwrap().to_string());
     c(&mut b, "render_frame", json!({"time": 0.5, "path": b_png})); c(&mut b, "export", json!({"path": b_mp4}));
     assert_eq!(bytes(&ref_png), bytes(&b_png), "frame differs when paths are relative");
@@ -55,5 +66,6 @@ fn relative_paths_resolve_against_project_dir() {
     // the LUT really took effect (inverted vs the source): frame is not the plain media frame
     sh(&["ffmpeg", "-v", "error", "-ss", "0.5", "-i", a.join("media/v.mp4").to_str().unwrap(), "-frames:v", "1", root.join("plain.png").to_str().unwrap()]);
     assert_ne!(bytes(&b_png), bytes(root.join("plain.png").to_str().unwrap()));
+    std::env::set_current_dir(original_cwd).unwrap();
     let _ = std::fs::remove_dir_all(&root);
 }

@@ -16,17 +16,25 @@ fn write_wav_f32(path: &std::path::Path, stereo: &[f32], sr: u32) -> Result<(), 
 }
 
 #[cfg(feature = "vision")]
-fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
+type InputSpan=(String,f64,f64,Option<(f64,f64)>);
+#[cfg(feature = "vision")]
+fn resolve_input(ss:&Session,a:&Value)->Result<InputSpan,String>{
     let clip = a.get("clip_id").and_then(|v| v.as_str()).map(String::from);
-    let (path, in0, dur, place) = if let Some(cid) = &clip {
+    Ok(if let Some(cid) = &clip {
         let c = ss.project.find_clip(cid).ok_or_else(|| format!("no clip '{cid}'"))?.clone();
         let crate::model::Source::Media { asset } = &c.source else { return Err(format!("{cid} is not a media clip")) };
-        let p = ss.project.assets.get(asset).map(|x| x.path.clone()).ok_or("the clip's asset is missing")?;
+        let p = ss.project.assets.get(asset).map(|x| ss.project.resolve(&x.path)).ok_or("the clip's asset is missing")?;
         (p, c.in_point, c.duration * c.speed.abs().max(1e-6), Some((c.start, c.duration)))
     } else {
-        let p = if let Some(id) = a.get("asset_id").and_then(|v| v.as_str()) { ss.project.assets.get(id).map(|x| x.path.clone()).ok_or_else(|| format!("no asset '{id}'"))? } else { str_arg(a, "path").map_err(|_| "give clip_id, asset_id or path".to_string())?.to_string() };
+        let p = if let Some(id) = a.get("asset_id").and_then(|v| v.as_str()) { ss.project.assets.get(id).map(|x| ss.project.resolve(&x.path)).ok_or_else(|| format!("no asset '{id}'"))? } else { str_arg(a, "path").map_err(|_| "give clip_id, asset_id or path".to_string())?.to_string() };
         (p, opt_num(a, "start", 0.0).max(0.0), opt_num(a, "duration", 600.0), None)
-    };
+    })
+}
+
+#[cfg(feature = "vision")]
+fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
+    let (path,in0,dur,place)=resolve_input(ss,a)?;
+    let clip=a.get("clip_id").and_then(Value::as_str);
     let dur = dur.clamp(1.0, 900.0);
     let sr = crate::vision::stems::SR;
     let mut cmd = std::process::Command::new("ffmpeg");
@@ -66,4 +74,25 @@ pub fn commands() -> Vec<Command> {
         schema: obj(vec![("clip_id", s("clip whose audio to split")), ("asset_id", s("or an asset")), ("path", s("or a file")), ("start", n("seconds into the asset/file, default 0")), ("duration", n("seconds, default the whole clip / 600; max 900")),
             ("add_to_timeline", json!({"type":"boolean","description":"with clip_id: place both stems in sync (default true)"})), ("mute_original", json!({"type":"boolean","description":"mute the clip's own audio after placing the stems (default true)"})), ("dir", s("folder for the WAVs (default: temp)"))], &[]),
         run }]
+}
+
+
+#[cfg(all(test,feature="vision"))]
+mod path_tests {
+    use super::*;
+    #[test]
+    fn relative_clip_and_asset_paths_use_project_base_not_cwd(){
+        let mut ss=Session::new();
+        let base=std::env::temp_dir().join("kimo-stem-project");
+        ss.project.base_dir=Some(base.clone());
+        ss.project.assets.insert("stem".into(),serde_json::from_value(json!({"id":"stem","path":"media/stem.wav","width":0,"height":0,"duration":10,"fps":0})).unwrap());
+        let path=resolve_input(&ss,&json!({"asset_id":"stem"})).unwrap().0;
+        assert_eq!(std::path::PathBuf::from(path),base.join("media/stem.wav"));
+        ss.project.tracks=serde_json::from_value(json!([{"id":"track","clips":[{"id":"clip","source":{"type":"media","asset":"stem"},"start":3.0,"duration":2.5,"in_point":1.0,"speed":1.0,"props":{},"effects":[],"blend":"normal"}]}])).unwrap();
+        let (path,inp,dur,place)=resolve_input(&ss,&json!({"clip_id":"clip"})).unwrap();
+        assert_eq!(std::path::PathBuf::from(path),base.join("media/stem.wav"));
+        assert_eq!((inp,dur,place),(1.,2.5,Some((3.,2.5))));
+        let literal=resolve_input(&ss,&json!({"path":"media/stem.wav"})).unwrap().0;
+        assert_eq!(literal,"media/stem.wav");
+    }
 }
