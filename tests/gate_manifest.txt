@@ -257,3 +257,4 @@ py noise_1080p.py full
 py noise_fields_1080p.py full
 
 rust proxy_workflow full
+py surround_master_stdio.py fast
