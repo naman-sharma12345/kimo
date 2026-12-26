@@ -14,6 +14,23 @@ impl Frame {
         if let Some(mut d) = pool_take(n) { d.fill(0.0); return Ok(Frame { w, h, d }); }
         let mut d: Vec<f32> = Vec::new(); d.try_reserve_exact(n).map_err(|e| format!("cannot allocate a {w}x{h} frame ({} MB): {e}", b >> 20))?; d.resize(n, 0.0); Ok(Frame { w, h, d })
     }
+    /// Copy graph pixels into recycled storage where possible. Unlike
+    /// Vec::clone, consuming a dead graph buffer stops the recycle pool
+    /// growing for every reduction node. Do not clear pixels first: every
+    /// byte is overwritten by copy_from_slice, including signed HDR/alpha.
+    pub(crate) fn clone_using_pool(&self) -> Self {
+        crate::guard::check();
+        if let Some(mut d) = pool_take(self.d.len()) {
+            d.copy_from_slice(&self.d);
+            return Self { w:self.w, h:self.h, d };
+        }
+        crate::guard::reserve(self.d.len().saturating_mul(4));
+        let mut d=Vec::new();
+        d.try_reserve_exact(self.d.len()).unwrap_or_else(|e|panic!("cannot allocate graph frame copy: {e}"));
+        d.extend_from_slice(&self.d);
+        Self { w:self.w, h:self.h, d }
+    }
+
 }
 
 /// Recycled frame buffers. A fresh frame-sized allocation (14.7 MB at 720p) comes from the OS as untouched pages, and
@@ -22,11 +39,19 @@ impl Frame {
 /// POOL_BYTES so an idle process holds little, and emptied by `pool_clear` when an export ends.
 static FRAME_POOL: std::sync::Mutex<Vec<Vec<f32>>> = std::sync::Mutex::new(Vec::new());
 const POOL_BYTES: usize = 128 << 20;
+// The absolute byte cap alone allows ~100 full frames at small preview
+// sizes. Bound entry count too, so retained dead-node storage does not dwarf
+// a graph's live frontier. 1080p/4K already fit at most 4/1 by byte cap.
+const POOL_FRAMES: usize = 8;
+fn pool_room(count:usize, used:usize, next:usize, budget:usize)->bool {
+    count < POOL_FRAMES && used.saturating_add(next) <= budget
+}
+
 fn pool_take(n: usize) -> Option<Vec<f32>> { let mut p = FRAME_POOL.lock().ok()?; let i = p.iter().position(|v| v.len() == n)?; Some(p.swap_remove(i)) }
 /// Hand a frame's pixels back for reuse (dropped instead when the pool is full).
 pub fn recycle(d: Vec<f32>) {
     if d.is_empty() { return; }
-    if let Ok(mut p) = FRAME_POOL.lock() { let used: usize = p.iter().map(|v| v.capacity() * 4).sum(); if used + d.capacity() * 4 <= POOL_BYTES { p.push(d); } }
+    if let Ok(mut p) = FRAME_POOL.lock() { let used: usize = p.iter().map(|v| v.capacity() * 4).sum(); if pool_room(p.len(), used, d.capacity().saturating_mul(4), POOL_BYTES) { p.push(d); } }
 }
 /// Free every pooled buffer (end of an export).
 pub fn pool_clear() { if let Ok(mut p) = FRAME_POOL.lock() { p.clear(); p.shrink_to_fit(); } }
@@ -482,5 +507,27 @@ mod frame_pool_tests {
         let mut f = Frame::new(7, 3); f.d.fill(0.5); recycle(f.d);
         let g = Frame::new(7, 3); assert!(g.d.iter().all(|v| *v == 0.0), "Frame::new always starts transparent black");
         assert_eq!(g.d.len(), 7 * 3 * 4); pool_clear();
+    }
+}
+
+#[cfg(test)]
+mod recycle_graph_tests {
+    use super::*;
+    #[test]
+    fn preview_sized_buffers_have_count_as_well_as_byte_cap() {
+        let frame=384*216*16;
+        assert!(pool_room(7,7*frame,frame,POOL_BYTES));
+        assert!(!pool_room(8,8*frame,frame,POOL_BYTES));
+        let hd=1920*1080*16;
+        assert!(pool_room(3,3*hd,hd,POOL_BYTES));
+        assert!(!pool_room(4,4*hd,hd,POOL_BYTES));
+    }
+    #[test]
+    fn graph_copy_preserves_every_float_bit() {
+        let f=Frame{w:2,h:1,d:vec![-0.25,1.5,2.75,0.5,-0.0,0.125,4.,0.]};
+        recycle(vec![9.;8]);
+        let cloned=f.clone_using_pool();
+        assert_eq!((f.w,f.h),(cloned.w,cloned.h));
+        assert!(f.d.iter().zip(&cloned.d).all(|(a,b)|a.to_bits()==b.to_bits()));
     }
 }

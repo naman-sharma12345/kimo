@@ -139,11 +139,28 @@ pub fn draft(p: &Project, cache: &mut crate::render::Cache, t: f64, px: usize) -
 pub(crate) fn draft_prepared(p:&Project,cache:&mut crate::render::Cache,t:f64,px:usize,prepared:Option<&crate::color::display_finish::Prepared>)->Result<(Vec<u8>,usize,usize),String>{
     draft_with_stamp(p,cache,t,px,project_stamp(p)?,prepared)
 }
+// Evidence images are downscaled *after* compositing. Admit the actual
+// canvas working set, not the little contact-sheet tile we will return.
+fn admit_draft(p: &Project) -> Result<(), String> {
+    let m = crate::guard::MemProfile::host();
+    if m.budget == usize::MAX { return Ok(()); }
+    let frame = (p.width as usize).saturating_mul(p.height as usize).saturating_mul(16);
+    let need = frame.saturating_mul(crate::render::frame_buffers(p));
+    let available = m.budget.saturating_sub(m.live).min(m.available.unwrap_or(usize::MAX));
+    if need > available {
+        return Err(format!("draft evidence needs about {} MiB of frame workspace; {} MiB available within memory budget", need >> 20, available >> 20));
+    }
+    Ok(())
+}
+
 fn draft_with_stamp(p: &Project, cache: &mut crate::render::Cache, t: f64, px: usize, stamp: u64, prepared:Option<&crate::color::display_finish::Prepared>) -> Result<(Vec<u8>, usize, usize), String> {
     let key = (stamp, t.to_bits(), px);
     if let Some(hit) = DRAFTS.lock().unwrap_or_else(|e| e.into_inner()).get(&key) { return Ok(hit.clone()); }
+    admit_draft(p)?;
     let _nb = crate::analysis_proxy::NonBlocking::new();
     crate::render::prepare_draft_at(p, cache, t)?;
+    // Decoded media is now resident; re-check before allocating frame scratch.
+    admit_draft(p)?;
     let mut f = crate::render::render_frame(p, t, cache)?;
     crate::color::display_finish::evidence_output(p,&mut f,t,prepared)?;
     let (fw, fh) = (f.w, f.h);
@@ -290,9 +307,34 @@ pub fn finish(ss: &mut Session, edits_before: u32, meta: &Meta, mut v: Value) ->
     if ss.snap_n == edits_before || ss.undo.is_empty() { return Ok(v); }
     let label = ss.undo_labels.last().cloned().unwrap_or_default();
     let media_before = ss.media.len();
-    let obs = after_edit(ss, &label, meta.mode);
+    // MCP's post-tool observation runs outside the guarded edit worker.
+    // A resource panic here must never kill the session or turn a successful
+    // edit into an ambiguous transport failure. Drop preview/cache scratch.
+    let panic_text = |e: Box<dyn std::any::Any + Send>| {
+        e.downcast_ref::<String>().cloned()
+            .or_else(|| e.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+            .unwrap_or_else(|| "unknown evidence panic".into())
+    };
+    let obs = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| after_edit(ss, &label, meta.mode))) {
+        Ok(v) => v,
+        Err(e) => {
+            ss.media.truncate(media_before);
+            ss.cache = crate::render::Cache::new();
+            json!({"mode":meta.mode.name(),"edit":label,"render_error":format!("observation aborted: {}",panic_text(e)),
+                "note":"The edit completed; optional evidence is unavailable. Use observe:numbers or inspect a lower-cost range."})
+        }
+    };
     if let Some(ex) = &meta.expect {
-        let fails = expect::check(ss, ex);
+        // A failed or aborted evidence read cannot certify an expectation.
+        // Use the existing explicit keep/rollback behavior.
+        let fails = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| expect::check(ss, ex))) {
+            Ok(v) => v,
+            Err(e) => {
+                ss.media.truncate(media_before);
+                ss.cache = crate::render::Cache::new();
+                vec![json!({"expect":ex,"failed":[format!("expectation evidence aborted: {}",panic_text(e))]})]
+            }
+        };
         if !fails.is_empty() {
             if meta.keep_on_fail {
                 if let Some(o) = v.as_object_mut() { o.insert("expect_failed".into(), json!(fails)); o.insert("observe".into(), obs); }

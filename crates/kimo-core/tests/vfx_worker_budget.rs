@@ -26,7 +26,8 @@ fn named_graph_inputs_count_unique_bound_pictures_not_fanout() {
         "hide_inputs":true
     })).unwrap();
     let buffers = render::frame_buffers(&s.project);
-    assert_eq!(buffers, guard::FRAME_BUFFERS_SAFE + 2);
+    // Two unique bound pictures plus two live internal graph outputs.
+    assert_eq!(buffers, guard::FRAME_BUFFERS_SAFE + 2 + 2);
     let profile = guard::MemProfile {
         budget:4500 << 20, live:512 << 20, available:Some(4500 << 20)
     };

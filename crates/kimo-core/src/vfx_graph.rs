@@ -11,12 +11,14 @@ mod studio;
 mod spatial;
 mod bloom;
 mod depth_merge;
+mod edge_extend;
 mod volume_scatter;
 mod inputs;
 mod finishing;
 mod atmosphere;
 pub(crate) use inputs::{bind, apply_timeline};
 pub(crate) use program::{transition, validate_transition};
+pub(crate) use program::graph_workspace;
 
 pub const SOURCE_FRAME: &str = "__frame__";
 pub const MASK_CLIP: &str = "__mask_clip__";
@@ -45,6 +47,7 @@ pub const NODE_CATALOG: &[(&str, &str, &[&str])] = &[
     ("displace", "Distort source through a map. kind vector (RG), height (surface gradients) or uv (absolute RG). x/y pixel amplitudes, dispersion, mix, edge transparent/clamp/repeat/mirror.", &["source","map"]),
     ("affine", "Animated signed scale_x/scale_y, skew_x and rotation (degrees), normalized pivot_x/pivot_y, pixel x/y and edge transparent/clamp/repeat/mirror. Optional SVG path offsets in pixels with progress 0..1 by length, step_progress, wrap, auto_orient and normal_offset.", &["source"]),
     ("repeater", "Instance a layer with animated count 1..256, offset, delay in graph time per copy, step_x/step_y pixels, step_rotation degrees, step_scale ratio, opacity, decay, mode. Supports all affine controls. Delay samples placement and opacity, not the source.", &["source"]),
+    ("edge_extend", "Repair cutout edge RGB from the nearest trusted foreground pixel within radius 0..4096 in rendered pixels (8), core_alpha 0.000001..1 (0.95), strength 0..1 (1), target fringe (visible only) or fringe_and_padding (also writes hidden straight RGB). Alpha is never changed. Static controls, exact Euclidean distance, ties pick lowest x then y; signed/HDR in linear light.", &["source"]),
     ("depth_merge", "Composite two straight-RGBA passes by registered depth maps (raw data, same units). near dark/bright, positive bias favors B, softness is the full transition width. channel_a/channel_b red/green/blue/alpha/luma. output composite/order; hard ties choose B. Not a deep EXR reader.", &["a","b","depth_a","depth_b"]),
     ("volume_scatter", "Depth-terminated single-scattering camera-ray medium: Beer-Lambert haze, optional exponential height density and bounded local light. Registered source/depth, optional density input. channel/density_channel red|green|blue|alpha|luma (red), missing_depth far|near|skip (far), near dark|bright, depth_units normalized|camera_z, z_near/z_far in camera units, fov_y degrees, density and height_falloff inverse units, fog_color linear RGB, light {position:[camera x,y,z],color,intensity,radius,range,anisotropy,samples:static integer 4..32}, output composite|fog|transmittance. Explicit numeric keyframes supported; expression ops not supported. Screen-space, no hidden geometry or volumetric shadows.", &["source","depth"]),
     ("bloom", "Linear multiscale highlight diffusion. threshold, knee, intensity, scatter, levels 1..10, tint RGB, output composite/glow. Preserves HDR and generates coverage outside the silhouette.", &["source"]),
@@ -74,10 +77,10 @@ pub fn parse_graph(v: &Value) -> Result<Graph, String> {
         if !seen.insert(id.clone()) { return Err(format!("duplicate node id '{id}'")); }
         let kind = nv.get("type").and_then(|x| x.as_str()).ok_or_else(|| format!("node '{id}': needs a string 'type'"))?.to_string();
         // Preserve older graph-node compatibility, but don't silently discard
-        // an authored field on the new strict volume node (e.g. "parameters").
-        if kind == "volume_scatter" {
+        // an authored field on strict nodes (e.g. "parameters").
+        if matches!(kind.as_str(), "volume_scatter" | "edge_extend") {
             if let Some(key) = nv.as_object().and_then(|o| o.keys().find(|k| !["id", "type", "inputs", "params"].contains(&k.as_str()))) {
-                return Err(format!("node '{id}': unknown volume_scatter field '{key}'"));
+                return Err(format!("node '{id}': unknown {kind} field '{key}'"));
             }
         }
         let mut inputs = BTreeMap::new();
@@ -101,6 +104,7 @@ pub fn validate(g: &Graph) -> Result<Vec<String>, String> {
     let all_kinds: Vec<&str> = NODE_CATALOG.iter().map(|(k, _, _)| *k).collect();
     for n in &g.nodes {
         studio::validate(n).and_then(|_|finishing::validate(n)).map_err(|e| format!("node '{}': {e}", n.id))?;
+        if n.kind == "edge_extend" { edge_extend::validate(n).map_err(|e| format!("node '{}': {e}", n.id))?; }
         if n.kind == "depth_merge" { depth_merge::validate(n).map_err(|e| format!("node '{}': {e}", n.id))?; }
         if n.kind == "volume_scatter" { volume_scatter::validate(n).map_err(|e| format!("node '{}': {e}", n.id))?; }
         if n.kind == "atmosphere" {
@@ -217,7 +221,7 @@ fn str_param<'a>(params_obj: &'a Value, key: &str, default: &'a str) -> &'a str 
 
 // ---------- tiny shared pixel helpers (kept local to this module; effects2.rs's own are private to it) ----------
 pub(crate) fn luma(c: &[f32]) -> f32 { 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2] }
-fn clone_frame(f: &Frame) -> Frame { Frame { w: f.w, h: f.h, d: f.d.clone() } }
+fn clone_frame(f: &Frame) -> Frame { f.clone_using_pool() }
 fn blend_frame(mix: f64, orig: &Frame, out: &mut Frame) {
     let k = mix.clamp(0.0, 1.0) as f32;
     if crate::quality::v10() {
@@ -451,6 +455,7 @@ fn evaluate<'a>(plan: &'a [GNode], mut uses: HashMap<&'a str, usize>, output: &s
             "field" => studio::field(source.w, source.h, &n.params, t)?,
             "displace" => spatial::displace(get_input("source")?, get_input("map")?, &n.params, t)?,
             "affine" | "repeater" => spatial::instances(get_input("source")?, n, t)?,
+            "edge_extend" => edge_extend::apply(get_input("source")?, &n.params)?,
             "depth_merge" => depth_merge::apply(get_input("a")?, get_input("b")?, get_input("depth_a")?, get_input("depth_b")?, &n.params, t)?,
             "volume_scatter" => volume_scatter::apply(get_input("source")?, get_input("depth")?, if n.inputs.contains_key("density") { Some(get_input("density")?) } else { None }, &n.params, t)?,
             "bloom" => bloom::apply(get_input("source")?, &n.params, t)?,

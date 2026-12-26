@@ -519,6 +519,7 @@ fn decode(p: &Project, c: &Clip, path: &str, a: usize, n: usize, seek_base: Opti
 pub(crate) fn media_index(c:&Clip,lt:f64,fps:f64)->usize{if let Some((a,_,_))=c.remap_pos(lt.max(0.),fps){return a}if c.speed_curve.is_some(){return c.source_index(lt,fps)}(lt.max(0.)*fps+1e-6).floor() as usize}
 fn media_total(c:&Clip,fps:f64)->usize{let span=if c.time_remap.is_some(){c.remap_span(0.,c.duration).1+1./fps}else if c.speed_curve.is_some(){c.source_time(c.duration)}else{c.duration};((span*fps).ceil() as usize).max(1)}
 mod decode_budget;
+mod memory_plan;
 
 pub fn prepare(p: &Project, cache: &mut Cache) -> Result<(), String> { prepare_at(p, cache, None) }
 
@@ -658,24 +659,73 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
             Err(e) => Err(e),
         }
     };
-    let own = jobs.iter().filter(|j| j.alias.is_none()).count();
-    let mut results: Vec<Option<Result<(Frames, String, bool), String>>> = if own < 2 {
-        jobs.iter().map(|j| if j.alias.is_some() { None } else { Some(run(j)) }).collect()
-    } else {
-        let slots: Vec<std::sync::Mutex<Option<Result<(Frames, String, bool), String>>>> = jobs.iter().map(|_| std::sync::Mutex::new(None)).collect();
-        std::thread::scope(|sc| { for (j, slot) in jobs.iter().zip(&slots) { if j.alias.is_some() { continue; } let run = &run; crate::guard::scope_spawn(sc, move || { let r = run(j); *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(r); }); } });
-        slots.into_iter().map(|s| s.into_inner().unwrap_or_else(|e| e.into_inner())).collect()
+    // Bound independent decoders even when many clips start simultaneously.
+    // Each real decode may transiently hold a native-size image plus converted
+    // data; FFmpeg's process RSS is not counted by the Rust allocator.
+    // Commit results in source order per wave, instead of launching every clip
+    // before discovering the aggregate cache cannot hold them.
+    let estimate = |j: &DecodeJob<'_>| {
+        let Source::Media { asset } = &j.c.source else { unreachable!() };
+        let a = &p.assets[asset];
+        let canvas = (p.width as usize).saturating_mul(p.height as usize).saturating_mul(4);
+        let source = (a.width as usize).saturating_mul(a.height as usize).saturating_mul(4).max(canvas);
+        let lower = j.apath.to_ascii_lowercase();
+        let native_tiff = p.color_pipeline.enabled && [".tif", ".tiff"].iter().any(|ext| lower.ends_with(ext));
+        let pixels = lower.ends_with(".kimopx");
+        let float_source = p.color_pipeline.enabled && [".exr", ".pfm"].iter().any(|ext| lower.ends_with(ext));
+        let native = float_source || p.color_pipeline.enabled && p.color_pipeline.linear_resample;
+        let count = j.count.max(1);
+        let heap = if native_tiff { source.saturating_mul(8).saturating_add(canvas.saturating_mul(4)) }
+            else if pixels { source.saturating_mul(4).saturating_add(canvas.saturating_mul(4)) }
+            else if native {
+                // Same streaming bound as decode(), using original source
+                // metadata (at least the canvas) for selected proxies too.
+                source.saturating_mul(if float_source { 12 } else { 8 })
+                    .saturating_add(canvas.saturating_mul(4).saturating_mul(count.saturating_add(1)))
+            } else { canvas.saturating_mul(count).saturating_mul(if p.color_pipeline.enabled { 8 } else { 1 }) };
+        let child = if native_tiff || pixels { 0 } else {
+            // Conservative process/codec/filter-frame estimate, not a hard
+            // upper bound on every possible external decoder's allocation.
+            (64usize << 20).saturating_add(source.saturating_mul(12))
+        };
+        memory_plan::DecodeCost { heap, child }
     };
-    for k in 0..jobs.len() {
-        let j = &jobs[k]; let (c, ia, ib) = (j.c, j.ia, j.ib);
-        if let Some(a) = j.alias { if let Some(x) = cache.frames.get(&jobs[a].c.id).cloned() { if x.1.covers(ia, ib) { cache.frames.insert(c.id.clone(), x); continue; } } results[k] = Some(run(j)); }
-        let (fr, sig, dropped) = results[k].take().unwrap_or_else(|| Err("decode job lost".into()))?;
-        if dropped { cache.proxy_clips.remove(&c.id); }
-        if c.retimed()&&!fr.covers(ia,ib){return Err(format!("{} overrun for clip '{}': requested source frames {ia}..={ib}, decoded {} frame(s) starting at {}; shorten the ramp/clip or choose media with enough source duration",if c.time_remap.is_some(){"time remap"}else{"speed ramp"},c.id,fr.len(),fr.first))}
-        let bytes=|fr:&Frames|fr.buf.len()+fr.linear_buf.as_ref().map(|b|b.len()*5).unwrap_or(0);
-        let mut seen=std::collections::HashSet::new();
-        if cache.frames.values().filter(|(_,f)|seen.insert(std::sync::Arc::as_ptr(f))).map(|(_,f)|bytes(f)).sum::<usize>().saturating_add(bytes(&fr))>limit{return Err("active media cache exceeds memory cap; reduce resolution or active clips".into())}
-        cache.frames.insert(c.id.clone(), (sig, std::sync::Arc::new(fr)));
+    let costs: Vec<_> = jobs.iter().map(|j| j.alias.is_none().then(|| estimate(j))).collect();
+    let mut first = 0;
+    while first < jobs.len() {
+        crate::guard::check();
+        let m = crate::guard::MemProfile::host();
+        let end = memory_plan::decode_wave(&costs, first, export_cpu_cap(),
+            m.budget.saturating_sub(m.live), m.available.unwrap_or(usize::MAX));
+        if end == first {
+            return Err("decode working set exceeds bounded cache admission; reduce resolution or memory pressure".into());
+        }
+        let wave = &jobs[first..end];
+        let own = wave.iter().filter(|j| j.alias.is_none()).count();
+        let mut results: Vec<Option<Result<(Frames, String, bool), String>>> = if own < 2 {
+            wave.iter().map(|j| if j.alias.is_some() { None } else { Some(run(j)) }).collect()
+        } else {
+            let slots: Vec<std::sync::Mutex<Option<Result<(Frames, String, bool), String>>>> = wave.iter().map(|_| std::sync::Mutex::new(None)).collect();
+            std::thread::scope(|sc| { for (j, slot) in wave.iter().zip(&slots) { if j.alias.is_some() { continue; } let run = &run; crate::guard::scope_spawn(sc, move || { let r = run(j); *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(r); }); } });
+            slots.into_iter().map(|s| s.into_inner().unwrap_or_else(|e| e.into_inner())).collect()
+        };
+        for k in first..end {
+            let j = &jobs[k]; let (c, ia, ib) = (j.c, j.ia, j.ib);
+            if let Some(a) = j.alias { if let Some(x) = cache.frames.get(&jobs[a].c.id).cloned() { if x.1.covers(ia, ib) { cache.frames.insert(c.id.clone(), x); continue; } } let m = crate::guard::MemProfile::host();
+                    if memory_plan::decode_wave(&[Some(estimate(j))], 0, 1,
+                      m.budget.saturating_sub(m.live), m.available.unwrap_or(usize::MAX)) == 0 {
+                        return Err("alias decode working set exceeds bounded cache admission".into());
+                    }
+                    results[k-first] = Some(run(j)); }
+            let (fr, sig, dropped) = results[k-first].take().unwrap_or_else(|| Err("decode job lost".into()))?;
+            if dropped { cache.proxy_clips.remove(&c.id); }
+            if c.retimed()&&!fr.covers(ia,ib){return Err(format!("{} overrun for clip '{}': requested source frames {ia}..={ib}, decoded {} frame(s) starting at {}; shorten the ramp/clip or choose media with enough source duration",if c.time_remap.is_some(){"time remap"}else{"speed ramp"},c.id,fr.len(),fr.first))}
+            let bytes=|fr:&Frames|fr.buf.len()+fr.linear_buf.as_ref().map(|b|b.len()*5).unwrap_or(0);
+            let mut seen=std::collections::HashSet::new();
+            if cache.frames.values().filter(|(_,f)|seen.insert(std::sync::Arc::as_ptr(f))).map(|(_,f)|bytes(f)).sum::<usize>().saturating_add(bytes(&fr))>limit{return Err("active media cache exceeds memory cap; reduce resolution or active clips".into())}
+            cache.frames.insert(c.id.clone(), (sig, std::sync::Arc::new(fr)));
+        }
+        first = end;
     }
     // Code clips (codeclip.rs): the frame slots this range shows come from RAM, the disk cache or ONE headless-browser batch.
     // Sequential access (playback, export, frame loops) renders ahead in play order; random access renders exactly what is asked.
@@ -1624,26 +1674,62 @@ fn join_export_at(p: &Project, parts: &[String], path: &str, start: f64) -> Resu
 /// Anything else (media, precomps, motion blur, 3D, other effects, grade graphs, echo, transitions) keeps the safe 12.
 pub fn frame_buffers(p: &Project) -> usize {
     use crate::model::Source;
-    // The VFX graph holds these independently rendered full-float pictures
-    // simultaneously across every node/exposure sample. They do not belong to
-    // the decoded media cache; count unique clip bindings, not fan-out edges.
-    fn bound_graph_pictures(tracks: &[Track]) -> usize {
-        let mut maximum = 0;
-        for track in tracks {
-            for clip in &track.clips {
-                for effect in clip.effects.iter().filter(|e| e.kind == "vfx_graph") {
-                    let mut inputs: std::collections::HashSet<_> = crate::layerfx::named_inputs(effect).collect();
-                    if let Some(mask) = effect.strings.get("mask_clip_id") { inputs.insert(mask.as_str()); }
-                    maximum = maximum.max(inputs.len());
-                }
-                if let Source::Precomp { tracks: inner } = &clip.source {
-                    maximum = maximum.max(bound_graph_pictures(inner));
+    // Count distinct bound images plus the live output frontier of the
+    // actual compiled graph. Nested input rendering retains some already
+    // acquired ancestor pictures while its child compositor runs.
+    fn clip_graph_workspace(p: &Project, clip: &Clip, depth: usize,
+        memo: &mut HashMap<(String, usize), usize>) -> usize {
+        let key = (clip.id.clone(), depth);
+        if let Some(&known) = memo.get(&key) { return known; }
+        // Mark in progress to guard malformed loaded project cycles; valid
+        // graph wiring rejects them. Render-alone limits nesting to 3.
+        memo.insert(key.clone(), 0);
+        let mut peak = 0usize;
+        for e in clip.effects.iter().filter(|e| e.kind == "vfx_graph") {
+            let parsed = e.strings.get("graph")
+                .and_then(|json| crate::vfx_graph::graph_workspace(json, false).ok());
+            let (frontier, ids) = if let Some((frontier, names)) = parsed {
+                let ids: std::collections::HashSet<_> = names.iter()
+                    .filter_map(|name| e.strings.get(&format!("input:{name}")))
+                    .chain(e.strings.get("mask_clip_id")).map(String::as_str).collect();
+                (frontier, ids)
+            } else {
+                let mut ids: std::collections::HashSet<_> = crate::layerfx::named_inputs(e).collect();
+                if let Some(mask) = e.strings.get("mask_clip_id") { ids.insert(mask.as_str()); }
+                (crate::guard::FRAME_BUFFERS_SAFE, ids)
+            };
+            let own = ids.len().saturating_add(frontier);
+            peak = peak.max(own);
+            if depth < 3 {
+                for id in &ids {
+                    if let Some(child) = p.find_clip(id) {
+                        let nested = clip_graph_workspace(p, child, depth+1, memo);
+                        if nested > 0 {
+                            peak = peak.max(ids.len().saturating_add(4).saturating_add(nested));
+                        }
+                    }
                 }
             }
         }
-        maximum
+        if let Some(graph) = clip.transition_in.as_ref().filter(|t| t.kind == "vfx_graph")
+            .and_then(|t| t.spec.as_ref()).and_then(|s| s.graph.as_ref()) {
+            let frontier = crate::vfx_graph::graph_workspace(&graph.to_string(), true)
+                .map(|(n, _)| n).unwrap_or(crate::guard::FRAME_BUFFERS_SAFE);
+            peak = peak.max(frontier.saturating_add(2));
+        }
+        if let Source::Precomp { tracks } = &clip.source {
+            for inner in tracks.iter().flat_map(|tr| tr.clips.iter()) {
+                let nested = clip_graph_workspace(p, inner, depth, memo);
+                if nested > 0 { peak = peak.max(nested.saturating_add(2)); }
+            }
+        }
+        memo.insert(key, peak);
+        peak
     }
-    let safe = crate::guard::FRAME_BUFFERS_SAFE.saturating_add(bound_graph_pictures(&p.tracks));
+    let mut memo = HashMap::new();
+    let graph = p.tracks.iter().flat_map(|t| t.clips.iter())
+        .map(|c| clip_graph_workspace(p, c, 0, &mut memo)).max().unwrap_or(0);
+    let safe = crate::guard::FRAME_BUFFERS_SAFE.saturating_add(graph);
     if !p.camera.is_empty() { return safe; }
     let mut rich = p.display_finish.is_some(); // Post-output film finish can hold full-frame scatter and grain scratch.
     for t in &p.tracks { for c in &t.clips {

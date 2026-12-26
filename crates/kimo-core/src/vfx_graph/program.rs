@@ -62,6 +62,32 @@ impl Program {
         })
     }
 
+    /// Conservative full-frame intermediate frontier of evaluate()'s
+    /// pruned order and edge counts. Results allocate before last-use
+    /// release. Arc-borrowed inputs are counted separately; do not take
+    /// credit for last-use in-place effect optimization.
+    fn live_frames(&self) -> usize {
+        let mut uses = self.uses.clone();
+        let mut live = super::HashSet::new();
+        let exposure = usize::from(self.plan.last().is_some_and(|n| n.kind == "exposure"));
+        let mut peak = exposure;
+        for n in &self.plan {
+            if n.kind == "input" {
+                if n.id == self.output { peak = peak.max(exposure + 1); }
+                continue;
+            }
+            peak = peak.max(live.len().saturating_add(1).saturating_add(exposure));
+            for dep in n.inputs.values() {
+                if let Some(remaining) = uses.get_mut(dep) {
+                    *remaining = remaining.saturating_sub(1);
+                    if *remaining == 0 { live.remove(dep.as_str()); }
+                }
+            }
+            live.insert(n.id.as_str());
+        }
+        peak
+    }
+
     pub(super) fn render(
         &self,
         source: &Frame,
@@ -131,6 +157,12 @@ pub(super) fn cached(json: &str, transition: bool) -> Result<Arc<Program>, Strin
     Ok(program)
 }
 
+/// Same compiled graph as the renderer, without allocating image data.
+pub(crate) fn graph_workspace(json: &str, transition: bool) -> Result<(usize, Vec<String>), String> {
+    let p = cached(json, transition)?;
+    Ok((p.live_frames(), p.plan.iter().filter(|n| n.kind == "input").map(|n| n.id.clone()).collect()))
+}
+
 pub(crate) fn validate_transition(v: &Value) -> Result<(), String> {
     cached(&v.to_string(), true).map(|_| ())
 }
@@ -165,4 +197,37 @@ pub(crate) fn transition(
         p[3] = if transparent { alpha } else { 1. };
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod memory_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn frontier_tracks_actual_lifetime_and_prunes_dead_nodes() {
+        let g = json!({"nodes":[
+            {"id":"a","type":"solid"}, {"id":"b","type":"solid"},
+            {"id":"c","type":"solid"}, {"id":"d","type":"solid"},
+            {"id":"dead","type":"solid"},
+            {"id":"l","type":"blend","inputs":{"a":"a","b":"b"}},
+            {"id":"r","type":"blend","inputs":{"a":"c","b":"d"}},
+            {"id":"m","type":"blend","inputs":{"a":"l","b":"r"}},
+            {"id":"output","type":"exposure","inputs":{"source":"m"}}
+        ],"output":"output"});
+        let (peak,inputs)=graph_workspace(&g.to_string(),false).unwrap();
+        assert_eq!(peak, 6);
+        assert!(inputs.is_empty());
+    }
+    #[test]
+    fn named_inputs_are_borrowed_and_fanout_does_not_duplicate_storage() {
+        let g = json!({"nodes":[
+            {"id":"input_a","type":"input"},
+            {"id":"unused","type":"input"},
+            {"id":"middle","type":"blend","inputs":{"a":"input_a","b":"input_a"}},
+            {"id":"output","type":"blend","inputs":{"a":"middle","b":"middle"}}
+        ],"output":"output"});
+        let (peak,inputs)=graph_workspace(&g.to_string(),false).unwrap();
+        assert_eq!(peak,2);
+        assert_eq!(inputs, vec!["input_a"]);
+    }
 }
