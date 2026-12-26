@@ -6,8 +6,9 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::result::Result;
 use std::{
+    cell::Cell,
     fs::File,
-    io::{BufReader, Read, Seek, SeekFrom},
+    io::{self, BufReader, Read, Seek, SeekFrom},
     path::Path,
 };
 
@@ -48,6 +49,29 @@ enum Alpha {
 fn invalid(message: &'static str) -> Error {
     Error::Invalid(message.into())
 }
+// The block reader parses its own header. Apply the same physical read cap
+// during that second parse, then allow bounded pixel chunks and offset tables.
+struct HeaderRead<'a> {
+    file: &'a mut File,
+    remaining: &'a Cell<Option<usize>>,
+}
+impl Read for HeaderRead<'_> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if let Some(left) = self.remaining.get() {
+            let n = out.len().min(left);
+            let got = self.file.read(&mut out[..n])?;
+            self.remaining.set(Some(left - got));
+            Ok(got)
+        } else {
+            self.file.read(out)
+        }
+    }
+}
+impl Seek for HeaderRead<'_> {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        self.file.seek(position)
+    }
+}
 fn checked_pixels(w: usize, h: usize) -> Result<usize, String> {
     let n = w.checked_mul(h).ok_or("EXR pixel count overflow")?;
     if w == 0
@@ -87,6 +111,13 @@ pub(crate) fn extract(args: &Value) -> Result<Value, String> {
     if r.domain == Domain::Data && r.alpha_mode == Some(Alpha::Associated) {
         return Err("data channels must not be divided by alpha; use straight".into());
     }
+    // Check before open as well as after: opening a named pipe can block.
+    if !std::fs::metadata(&src)
+        .map_err(|e| e.to_string())?
+        .is_file()
+    {
+        return Err("EXR source must be a regular file".into());
+    }
     let mut file = File::open(&src).map_err(|e| format!("EXR source: {e}"))?;
     let stamp = file.metadata().map_err(|e| e.to_string())?;
     if !stamp.is_file() {
@@ -101,8 +132,31 @@ pub(crate) fn extract(args: &Value) -> Result<Value, String> {
         return Err("EXR needs 1..256 parts".into());
     }
     let mut chunks = 0usize;
+    let mut raw = 0usize;
+    // A corrupt offset table can point into a different part, whose chunk
+    // header is read before the selected part index is available to us.
+    // Bound EVERY part before any chunk is loaded, not just the chosen one.
     for h in &meta.headers {
         checked_pixels(h.layer_size.width(), h.layer_size.height())?;
+        if h.deep {
+            return Err("deep EXR extraction is not supported; flatten deep samples in a deep-aware compositor first".into());
+        }
+        if h.channels.list.is_empty()
+            || h.channels.list.len() > 256
+            || h.channels.list.iter().any(|c| c.sampling != Vec2(1, 1))
+        {
+            return Err("EXR parts must contain 1..256 unit-sampled channels".into());
+        }
+        let block_pixels = h.max_block_pixel_size();
+        let bytes = block_pixels
+            .width()
+            .checked_mul(block_pixels.height())
+            .and_then(|n| n.checked_mul(h.channels.bytes_per_pixel))
+            .ok_or("EXR block size overflow")?;
+        if bytes > 128 * 1024 * 1024 || bytes == 0 {
+            return Err("EXR block exceeds 128 MiB decode limit or is empty".into());
+        }
+        raw = raw.max(bytes);
         chunks = chunks
             .checked_add(h.chunk_count)
             .ok_or("EXR chunk count overflow")?;
@@ -110,19 +164,11 @@ pub(crate) fn extract(args: &Value) -> Result<Value, String> {
     if chunks > 1_000_000 {
         return Err("EXR offset table exceeds 1000000 chunks".into());
     }
+    MetaData::validate(&meta.headers, true).map_err(|e| format!("EXR metadata: {e}"))?;
     let part = meta
         .headers
         .get(r.part_index)
         .ok_or("EXR part_index is out of range")?;
-    if part.deep {
-        return Err("deep EXR extraction is not supported; flatten deep samples in a deep-aware compositor first".into());
-    }
-    if part.channels.list.is_empty()
-        || part.channels.list.len() > 256
-        || part.channels.list.iter().any(|c| c.sampling != Vec2(1, 1))
-    {
-        return Err("selected EXR part must contain 1..256 unit-sampled channels".into());
-    }
     if part.shared_attributes.pixel_aspect != 1.0 {
         return Err("EXR extraction requires square pixels".into());
     }
@@ -130,15 +176,6 @@ pub(crate) fn extract(args: &Value) -> Result<Value, String> {
     let data_window = part.data_window();
     let (w, h) = (display.size.width(), display.size.height());
     let n = checked_pixels(w, h)?;
-    let block_pixels = part.max_block_pixel_size();
-    let raw = block_pixels
-        .width()
-        .checked_mul(block_pixels.height())
-        .and_then(|n| n.checked_mul(part.channels.bytes_per_pixel))
-        .ok_or("EXR block size overflow")?;
-    if raw > 128 * 1024 * 1024 {
-        return Err("EXR block exceeds 128 MiB decode limit".into());
-    }
     // Output and coverage bits, plus bounded block decompression/work tables.
     let bytes = n
         .checked_mul(32)
@@ -167,11 +204,24 @@ pub(crate) fn extract(args: &Value) -> Result<Value, String> {
         required |= 1 << component;
     }
 
+    let now = file.metadata().map_err(|e| e.to_string())?;
+    if stamp.len() != now.len() || stamp.modified().ok() != now.modified().ok() {
+        return Err("EXR source changed before extraction".into());
+    }
     file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
-    let reader = exr::block::read(BufReader::new(&mut file), true).map_err(|e| e.to_string())?;
+    let header_limit = Cell::new(Some(1 << 20));
+    let reader = exr::block::read(
+        BufReader::new(HeaderRead {
+            file: &mut file,
+            remaining: &header_limit,
+        }),
+        true,
+    )
+    .map_err(|e| e.to_string())?;
     if reader.headers() != meta.headers.as_slice() {
         return Err("EXR headers changed during extraction".into());
     }
+    header_limit.set(None);
     let mut pixels = Vec::<[f32; 4]>::new();
     let mut seen = Vec::<u8>::new();
     pixels.try_reserve_exact(n).map_err(|e| e.to_string())?;
@@ -181,12 +231,8 @@ pub(crate) fn extract(args: &Value) -> Result<Value, String> {
     let dx = i64::from(data_window.position.x()) - i64::from(display.position.x());
     let dy = i64::from(data_window.position.y()) - i64::from(display.position.y());
     let mut decoded_blocks = 0usize;
-    reader
-        .filter_chunks(true, |_, tile, block| {
-            block.layer == r.part_index && tile.is_largest_resolution_level()
-        })
-        .map_err(|e| e.to_string())?
-        .decompress_sequential(true, |metadata, block| {
+    let mut consume =
+        |metadata: &MetaData, block: exr::block::UncompressedBlock| -> exr::error::UnitResult {
             crate::guard::check();
             if block.index.layer != r.part_index || block.index.level != Vec2(0, 0) {
                 return Err(invalid("unexpected EXR part/level block"));
@@ -248,8 +294,25 @@ pub(crate) fn extract(args: &Value) -> Result<Value, String> {
                 }
             }
             Ok(())
+        };
+    let mut filtered = reader
+        .filter_chunks(true, |_, tile, block| {
+            block.layer == r.part_index && tile.is_largest_resolution_level()
         })
-        .map_err(|e| format!("EXR decode: {e}"))?;
+        .map_err(|e| e.to_string())?;
+    while let Some(chunk) = filtered.next() {
+        crate::guard::check();
+        let chunk = chunk.map_err(|e| e.to_string())?;
+        if chunk.layer_index != r.part_index {
+            return Err("EXR selected chunk points to a different part".into());
+        }
+        let block =
+            exr::block::UncompressedBlock::decompress_chunk(chunk, filtered.meta_data(), true)
+                .map_err(|e| format!("EXR decompress: {e}"))?;
+        consume(filtered.meta_data(), block).map_err(|e| format!("EXR decode: {e}"))?;
+    }
+    drop(filtered); // release file borrow before the final source stamp check
+
     let mut mapped = 0usize;
     for (i, p) in pixels.iter_mut().enumerate() {
         if i % 65536 == 0 {
