@@ -249,3 +249,43 @@ The native Windows/Linux complete gate remains distinct from these local
 targeted tests. Media/FX features have intentionally explicit limits,
 and user-facing superiority requires matched vendor workflows and output
 quality comparisons, not simply more tools.
+
+## Phase 9: raw maps, immutable assets and audio restoration
+
+Static raw float EXR ST maps can now be explicitly registered to original
+source and canvas coordinates, including separate validity, signed display/
+data windows and bounded content-stamped reads. The warp uses
+alpha-associated scene-linear samples, exact integer identity/translation
+and explicit transparent border behavior; no color transform is applied to
+the coordinate map.
+
+Deep utility extraction preserves the exact native UINT/HALF/FLOAT channel
+bits, including nonfinite utility payloads and signed zero, without
+interpreting an arbitrary ID/position pass as color or opacity. Cross-project
+sequence transfer can pin explicitly resolved font-face and cube inputs by
+full content identity; missing or substituted originals refuse instead of
+selecting fallback text or a stale LUT.
+
+The authored six-channel noise-print restoration uses explicit selected noise
+interval, shared spectral attenuation and phase-preserving weighted
+overlap-add on the exact sample clock. Actual integrated stdio proof on a
+deterministic stationary-noise fixture measured 23.206 dB noise reduction,
+17.728 dB residual SNR improvement and -0.00203 dB test-tone gain, with
+exact impulse placement, crop/reload and prior archive preservation. These
+are that fixture's measured signal results, not a general speech-quality claim.
+
+Real-footage validation exposed a slow-production encoder deadline: a single
+short fixed encoder timer included expensive upstream frame generation.
+The correction separates the finite session export deadline from bounded
+per-pipe and drain operations; it does not make a dead or blocked encoder
+wait indefinitely. Actual child-process tests verify timely failure/reaping
+and a responsive encoder with a slow producer. Real direct export is
+being independently re-exercised on the same saved stock project.
+
+Initial integrated Phase 9 targeted suites yielded 69 passes and a
+single tool-description first-sentence length failure, corrected without
+dropping its raw-coordinate contract. The new STMap (7), pinned media
+input (1), deep native channels (35), encode contract (5), external reference,
+registry and full legacy frame/project golden checks all passed. Registry
+has 644 tools; refresh the one description hash in the next actual build,
+without rewriting image or project fingerprints.
