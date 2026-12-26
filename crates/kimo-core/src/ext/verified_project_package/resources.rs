@@ -578,6 +578,19 @@ fn discover(p: &Project) -> Result<Inputs, String> {
     }
     Ok(out)
 }
+// Recheck the exact observed bytes at the transaction boundary, not only
+// metadata stamps. This can detect a same-size/same-mtime replacement that
+// occurs after parsing one file while another dependency is being examined.
+fn verify_observed(observed: &BTreeMap<String, InputPin>) -> Result<(), String> {
+    for (path, pin) in observed {
+        crate::guard::check();
+        let actual = crate::proxy::fingerprint(Path::new(path))?;
+        if actual.sha256 != pin.sha256 || actual.stamp.bytes != pin.bytes {
+            return Err(format!("resource '{path}' changed before exact pin transaction; no project changes committed"));
+        }
+    }
+    Ok(())
+}
 pub(super) fn pin_project(s: &mut Session, a: &Value) -> Result<Value, String> {
     let dry = match a.get("dry_run") {
         None => false,
@@ -694,6 +707,7 @@ pub(super) fn pin_project(s: &mut Session, a: &Value) -> Result<Value, String> {
     pins::validate(&validation)?;
     let mut result = json!({"dry_run":dry,"resource_bindings":report,"distinct_verified_files":observed.len(),"would_change":changed,"project_changed":false,"note":"Explicit clip/font and .cube references only, including canonical and historical scopes. Full byte validation and binding do not confer font/LUT redistribution permission or package unsupported dependencies."});
     if dry || !changed {
+        verify_observed(&observed)?;
         result["no_history"] = json!(true);
         return Ok(result);
     }
@@ -726,6 +740,7 @@ pub(super) fn pin_project(s: &mut Session, a: &Value) -> Result<Value, String> {
         crate::buildinfo::project_schema_version(&candidate),
     )?;
     crate::guard::check_project(&candidate, crate::guard::limits())?;
+    verify_observed(&observed)?;
     s.project = candidate;
     s.cache = crate::render::Cache::new();
     s.fcache.clear();
