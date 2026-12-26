@@ -70,6 +70,16 @@ Use `vfx_graph_describe` for the catalog. Pass the graph object to `add_vfx_grap
 - **Exposure** must be the output. Duration is in seconds, independent of project FPS. For shutter angle A at rate F, use A / (360 × F). Phase is the opening offset in multiples of the duration and defaults to −0.5. The graph evaluates 2–64 subframes with box, triangle, gaussian or custom shutter weights. Source footage and external mask clips stay at the requested frame. Use timeline retiming for interpolation between decoded frames. Cost grows with the sample count.
 - **Preview** takes clip-local seconds. It renders an isolated clip with the candidate graph at full strength, in place of its first existing graph. It omits the committed mix ramp and other timeline layers.
 
+### Holdouts and stencil coverage
+
+Use the **alpha_composite** graph node when you want to choose which silhouette survives, not merely change the color in the overlap. For example, cut the connected matte out of the picture and retain the original picture's edge color:
+
+```json
+{"id":"holdout","type":"alpha_composite","inputs":{"source":"__mask_clip__","backdrop":"__frame__"},"params":{"op":"destination_out"}}
+```
+
+The mask's **alpha** controls the hole. An opaque grayscale mask must be converted to alpha first. Swap to `destination_in` to keep the backdrop only inside the source; use `source_atop` to paint the source onto the backdrop without changing the backdrop's coverage. `xor` keeps only the two non-overlapping regions. The node supports all twelve classic Porter–Duff operators, using fractional independent coverage (not geometric/deep samples). Optional `source_opacity` scales source coverage **before** the operation; it is not a dissolve with the finished result. Colors are straight on input/output; linear-light mixing is the default, and `space:"native"` requests stored-value mixing.
+
 ## Delivery
 
 `export_alpha` writes straight alpha; existing calls remain picture-only. Pass `audio: true` for an embedded 48 kHz stereo mix: uncompressed 24-bit PCM in ProRes 4444 MOV or Opus at 192 kb/s in VP9 WebM. Audio is trimmed at the selected picture-frame sample boundaries. An explicitly requested empty mix becomes a stereo silence track. The mix uses the existing timeline mixer and its memory limits; audible material uses temporary float PCM scratch beside the output. Movie outputs publish only after encoding succeeds; PNG sequences cannot embed audio and retain their existing per-file semantics. For 16-bit PNG sequences use an output pattern such as `frames/shot_%05d.png` and format `png16`. Create the directory first. The existing `png` option writes 8-bit RGBA. ProRes 4444 receives 16-bit RGBA from Kimo before FFmpeg converts to 10-bit YUVA. A managed project must target sRGB output (gamut 0, transfer 1) for alpha delivery.

@@ -11,6 +11,7 @@ mod studio;
 mod spatial;
 mod bloom;
 mod depth_merge;
+mod alpha_composite;
 mod edge_extend;
 mod volume_scatter;
 mod inputs;
@@ -48,6 +49,7 @@ pub const NODE_CATALOG: &[(&str, &str, &[&str])] = &[
     ("affine", "Animated signed scale_x/scale_y, skew_x and rotation (degrees), normalized pivot_x/pivot_y, pixel x/y and edge transparent/clamp/repeat/mirror. Optional SVG path offsets in pixels with progress 0..1 by length, step_progress, wrap, auto_orient and normal_offset.", &["source"]),
     ("repeater", "Instance a layer with animated count 1..256, offset, delay in graph time per copy, step_x/step_y pixels, step_rotation degrees, step_scale ratio, opacity, decay, mode. Supports all affine controls. Delay samples placement and opacity, not the source.", &["source"]),
     ("edge_extend", "Repair cutout edge RGB from the nearest trusted foreground pixel within radius 0..4096 in rendered pixels (8), core_alpha 0.000001..1 (0.95), strength 0..1 (1), target fringe (visible only) or fringe_and_padding (also writes hidden straight RGB). Alpha is never changed. Static controls, exact Euclidean distance, ties pick lowest x then y; signed/HDR in linear light.", &["source"]),
+    ("alpha_composite", "Porter-Duff coverage operators on straight RGBA. Inputs source and backdrop. op: clear, source, destination, source_over (default), destination_over, source_in, destination_in, source_out, destination_out, source_atop, destination_atop or xor. Keyframed source_opacity 0..1, space linear (default) or native. For holdouts, stencils and overlap-aware compositing; signed/HDR RGB retained.", &["source","backdrop"]),
     ("depth_merge", "Composite two straight-RGBA passes by registered depth maps (raw data, same units). near dark/bright, positive bias favors B, softness is the full transition width. channel_a/channel_b red/green/blue/alpha/luma. output composite/order; hard ties choose B. Not a deep EXR reader.", &["a","b","depth_a","depth_b"]),
     ("volume_scatter", "Depth-terminated single-scattering camera-ray medium: Beer-Lambert haze, optional exponential height density and bounded local light. Registered source/depth, optional density input. channel/density_channel red|green|blue|alpha|luma (red), missing_depth far|near|skip (far), near dark|bright, depth_units normalized|camera_z, z_near/z_far in camera units, fov_y degrees, density and height_falloff inverse units, fog_color linear RGB, light {position:[camera x,y,z],color,intensity,radius,range,anisotropy,samples:static integer 4..32}, output composite|fog|transmittance. Explicit numeric keyframes supported; expression ops not supported. Screen-space, no hidden geometry or volumetric shadows.", &["source","depth"]),
     ("bloom", "Linear multiscale highlight diffusion. threshold, knee, intensity, scatter, levels 1..10, tint RGB, output composite/glow. Preserves HDR and generates coverage outside the silhouette.", &["source"]),
@@ -78,7 +80,7 @@ pub fn parse_graph(v: &Value) -> Result<Graph, String> {
         let kind = nv.get("type").and_then(|x| x.as_str()).ok_or_else(|| format!("node '{id}': needs a string 'type'"))?.to_string();
         // Preserve older graph-node compatibility, but don't silently discard
         // an authored field on strict nodes (e.g. "parameters").
-        if matches!(kind.as_str(), "volume_scatter" | "edge_extend") {
+        if matches!(kind.as_str(), "volume_scatter" | "edge_extend" | "alpha_composite") {
             if let Some(key) = nv.as_object().and_then(|o| o.keys().find(|k| !["id", "type", "inputs", "params"].contains(&k.as_str()))) {
                 return Err(format!("node '{id}': unknown {kind} field '{key}'"));
             }
@@ -105,6 +107,7 @@ pub fn validate(g: &Graph) -> Result<Vec<String>, String> {
     for n in &g.nodes {
         studio::validate(n).and_then(|_|finishing::validate(n)).map_err(|e| format!("node '{}': {e}", n.id))?;
         if n.kind == "edge_extend" { edge_extend::validate(n).map_err(|e| format!("node '{}': {e}", n.id))?; }
+        if n.kind == "alpha_composite" { alpha_composite::validate(n).map_err(|e| format!("node '{}': {e}", n.id))?; }
         if n.kind == "depth_merge" { depth_merge::validate(n).map_err(|e| format!("node '{}': {e}", n.id))?; }
         if n.kind == "volume_scatter" { volume_scatter::validate(n).map_err(|e| format!("node '{}': {e}", n.id))?; }
         if n.kind == "atmosphere" {
@@ -441,6 +444,7 @@ fn evaluate<'a>(plan: &'a [GNode], mut uses: HashMap<&'a str, usize>, output: &s
         // input used by both ports (or a later fan-out) has >1 edges.
         let reusable = match n.kind.as_str() {
             "blend" => Some("a"),
+            "alpha_composite" => Some("backdrop"),
             "mask_apply" => Some("source"),
             _ => None,
         }.filter(|_| reuse_last_use).and_then(|port| target(port).ok())
@@ -494,6 +498,11 @@ fn evaluate<'a>(plan: &'a [GNode], mut uses: HashMap<&'a str, usize>, output: &s
                 let b = get_input("b")?;
                 let a = match reusable { Some(frame) => frame, None => clone_frame(get_input("a")?) };
                 blend(a, b, &n.params, t)?
+            }
+            "alpha_composite" => {
+                let src = get_input("source")?;
+                let dst = match reusable { Some(frame) => frame, None => clone_frame(get_input("backdrop")?) };
+                alpha_composite::apply(dst, src, &n.params, t)?
             }
             "mask_apply" => {
                 let m = get_input("mask")?;
