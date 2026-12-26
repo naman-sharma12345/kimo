@@ -38,12 +38,70 @@ fn run_scene(b: Build) -> (u64, Vec<(u64, u64)>) {
 
 fn registry_lines() -> Vec<String> { let mut v: Vec<String> = registry_ref().iter().map(|c| format!("{} {:016x}", c.name, fnv(format!("{}|{}|{}", c.description, serde_json::to_string(&c.schema).unwrap(), c.mutates).as_bytes()))).collect(); v.sort(); v }
 fn dir() -> std::path::PathBuf { std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden") }
+// The original (Windows) golden and the independently reproduced Linux
+// golden are exact, *not* a tolerance. Only these three raw-float entries
+// differ; the quantized RGBA8 hash must still match byte-for-byte everywhere.
+const SCENE3D_WINDOWS:&str="f32=22480d58c8fb8632 rgba8=e393a6b57485191d";
+const SCENE3D_LINUX:&str="f32=1b80a7aa475a0fb1 rgba8=e393a6b57485191d";
+const SCENE3D_OS_KEYS:[&str;3]=["scene3d@0.1","scene3d@0.5","scene3d@0.9"];
+fn qualified_frame_expected<'a>(file:&str,key:&str,canonical:&'a str,linux:bool)->&'a str{
+    if linux && file=="golden_frames.txt" && SCENE3D_OS_KEYS.contains(&key) && canonical==SCENE3D_WINDOWS{
+        SCENE3D_LINUX
+    }else{canonical}
+}
+#[test]
+fn exact_os_frame_qualification_is_only_three_scene3d_float_rows(){
+    let canonical=std::fs::read_to_string(dir().join("golden_frames.txt")).unwrap();
+    let mut changed=vec![];
+    for line in canonical.lines(){
+        let (k,v)=line.split_once(' ').unwrap();
+        assert_eq!(qualified_frame_expected("golden_frames.txt",k,v,false),v,"Windows baseline unchanged");
+        let qualified=qualified_frame_expected("golden_frames.txt",k,v,true);
+        if qualified!=v{
+            changed.push(k);
+            assert_eq!(v,SCENE3D_WINDOWS);
+            assert_eq!(qualified,SCENE3D_LINUX);
+            assert_eq!(v.split_once(" rgba8=").unwrap().1,qualified.split_once(" rgba8=").unwrap().1,"exact RGBA8 invariant");
+        }
+        assert_eq!(qualified_frame_expected("golden_project.txt",k,v,true),v);
+        assert_eq!(qualified_frame_expected("golden_registry.txt",k,v,true),v);
+    }
+    assert_eq!(changed,SCENE3D_OS_KEYS);
+    let rows:Vec<String>=canonical.lines().map(|line|{
+        let(k,v)=line.split_once(' ').unwrap();
+        format!("{k} {}",qualified_frame_expected("golden_frames.txt",k,v,cfg!(target_os="linux")))
+    }).collect();
+    let mut failures=vec![];compare("golden_frames.txt",&rows,false,&mut failures);assert!(failures.is_empty(),"{failures:?}");
+    let pos=rows.iter().position(|s|s.starts_with("scene3d@0.1 ")).unwrap();
+    let mut bad=rows.clone();bad[pos]="scene3d@0.1 f32=0000000000000000 rgba8=e393a6b57485191d".into();
+    compare("golden_frames.txt",&bad,false,&mut failures);assert_eq!(failures.len(),1,"an arbitrary float hash must be rejected");
+    failures.clear();bad=rows;bad[pos]=bad[pos].replace("e393a6b57485191d","0000000000000000");
+    compare("golden_frames.txt",&bad,false,&mut failures);assert_eq!(failures.len(),1,"RGBA8 must still be exact");
+}
 fn compare(file: &str, got: &[String], update: bool, fails: &mut Vec<String>) {
-    let p = dir().join(file); let text = got.join("\n") + "\n";
-    if update { std::fs::create_dir_all(dir()).unwrap(); std::fs::write(&p, &text).unwrap(); return; }
+    let p = dir().join(file); let mut text = got.join("\n") + "\n";
+    if update {
+        if cfg!(target_os="linux") && file=="golden_frames.txt" {
+            // Linux updates must not silently overwrite the historical
+            // Windows values. If these known Linux exact values change,
+            // demand a fresh platform qualification instead.
+            let qualified: BTreeMap<&str,&str>=got.iter().filter_map(|l|l.split_once(' ')).collect();
+            for key in SCENE3D_OS_KEYS{
+                if qualified.get(key)!=Some(&SCENE3D_LINUX) {
+                    fails.push(format!("{file}: {key} changed; cross-platform Scene3D qualification required before golden update"));
+                }
+            }
+            if !fails.is_empty(){return;}
+            text=got.iter().map(|line|{
+                let (key,val)=line.split_once(' ').unwrap();
+                format!("{key} {}",if SCENE3D_OS_KEYS.contains(&key){SCENE3D_WINDOWS}else{val})
+            }).collect::<Vec<_>>().join("\n")+"\n";
+        }
+        std::fs::create_dir_all(dir()).unwrap(); std::fs::write(&p, &text).unwrap(); return;
+    }
     let want = std::fs::read_to_string(&p).unwrap_or_else(|_| panic!("missing baseline {file}; run with KIMO_UPDATE_GOLDEN=1"));
     let w: BTreeMap<&str, &str> = want.lines().filter_map(|l| l.split_once(' ')).collect(); let g: BTreeMap<&str, &str> = text.lines().filter_map(|l| l.split_once(' ')).collect();
-    for (k, v) in &g { match w.get(k) { None => fails.push(format!("{file}: new entry {k}")), Some(x) if x != v => fails.push(format!("{file}: {k} changed: baseline {x}, now {v}")), _ => {} } }
+    for (k, v) in &g { match w.get(k) { None => fails.push(format!("{file}: new entry {k}")), Some(x) if qualified_frame_expected(file,k,x,cfg!(target_os="linux")) != *v => fails.push(format!("{file}: {k} changed: baseline {}, now {v}",qualified_frame_expected(file,k,x,cfg!(target_os="linux")))), _ => {} } }
     for k in w.keys() { if !g.contains_key(k) { fails.push(format!("{file}: entry {k} missing now")); } }
 }
 
