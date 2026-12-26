@@ -1,0 +1,203 @@
+# Editorial engine acceptance matrix (next phase)
+
+Scope: source review of `lisa/engine-production` and the integrated/queued
+`carl/engine` phase 1–2 changes. Presence means an executable tool/data path
+exists, not exhaustive parity or comparative performance. Nine phase-1 edit
+regressions ran successfully; phase-2 integrated verification is separate.
+FilmCraft is a reference for workflows and independently validated fixtures,
+not proof of quality by feature count.
+
+## What exists today
+
+| Workflow | Concrete implementation and evidence | Boundary |
+|---|---|---|
+| Edit/trim | `edit.rs`, `edit/slices.rs`, `ext/edit_pro.rs`: ripple, roll, slip, slide, insert/lift/extract, three/four-point, J/L, marker edits, sync all. New coherent cross-track splice, frame-addressed roll & group slip, dry-run revision, single undo. `timeline_splice_integrity` phase 1: 9/9 including rendered overlap and PCM cut. | Timeline stores f64 seconds; sync selection per call, no persistent A/V links, sync-lock distinct from hard lock or complete edit algebra. Imported asset durations are metadata, not decoded A/V proof. |
+| Source review/conform | `ext/trim_monitor.rs` is four native picture references with VFR PTS, source bounds, no-mutation preview (new); `ext/proxy_tools.rs` auto proxy, content/hash/timestamp checks, byte-identical proxy relink. `proxy.rs`/original review proofs. | Monitor intentionally limited to local, zero-start, 1x forward frame-aligned media, visual handles only; not a dynamic playback/trim transaction or audio validation. `Asset` lacks a durable per-stream source-timecode/channel schema. |
+| Multicamera | `ext/editorial_tools.rs` has sync_clips, add_multicam, list/switch/flatten; sync_clips supports supplied SMPTE and bounded audio RMS correlation. `Editorial::Multicam` stores angles, switches and fixed audio angle. | 5 ms correlation steps; 2–16 angles, common intersection only, fixed audio; rebuild replaces entire output track with new IDs, manual modifications can disappear. |
+| Nesting | `Source::Precomp{tracks}`; group/ungroup via `commands/tools_1.rs`, recursive picture rendering via `render.rs`. | Embedded copies, not shared editable source sequences. All strict/range audio paths enumerate only top-level Media, so grouped media audio is omitted (confirmed by export peer review). |
+| Post/audio | `TrackMix` gain/pan/effects, clip DSP and audio keyframes, production stereo mixer, new explicit discrete 5.1 24-bit WAV/RF64 master with routes. | Track automation/bus DAG absent; 5.1 offline stem deliverable, not persistent mixer topology or general native-multichannel audiovisual sequence/master. |
+| Handoff/project | `ext/interchange_tools.rs`, AAF/OMF, EDL, FCP7/FCPXML/OTIO, ALE, captions, `collect_project`, hash/relink, history/autosave, clip-level project_diff/project_merge. | Adapters project to one interchange sequence and report unsupported constructs; project_merge is clip-level only; no demonstrated shared master asset/sequence ownership and revision-safe concurrent multi-project writer semantics. |
+
+## Five must-pass workflows (ranked)
+
+1. **One authoritative edit clock and linked/sync-lock transaction.** Extend the
+   existing splice engine, not a second timeline. Persist stable A/V group IDs,
+   target/sync-lock membership independently of hard locks, exact rational
+   picture frame and audio sample coordinates, and a common plan/apply edit
+   transaction. Preserve legacy load and offline editing; validate extended
+   retime/transition/caption/marker bindings or reject precisely. Fixture: two
+   1-hour projects at 24000/1001 and 30000/1001 (integer oracle for frame and
+   48 kHz sample boundaries), 6 tracks containing linked dialog, B-roll,
+   captions and locked music. Execute a seeded 1,000-step edit/inverse
+   sequence mixing ripple/roll/slip/slide/insert/extract and one forced
+   failure. Every frame boundary and sample offset must match the independent
+   integer oracle, no cumulative displacement, locks unchanged, IDs and
+   bindings sound, failed plan leaves content/history untouched; redo
+   restores rendered sample/pixel hashes at probe times. Exact undo of
+   serialized content allows the documented transient allocator reseed.
+   [Premiere sync/track locks and linked edits](https://helpx.adobe.com/ph_fil/premiere-pro/how-to/trim-video-clips.html);
+   [FilmCraft editing and subframe-sync design](https://github.com/storytold/filmcraft/blob/main/docs/architecture.md).
+
+2. **Reusable nested A/V sequences, not merely picture groups.** First fix
+   existing group's silent audio omission, then introduce stable
+   sequence IDs, independent clocks/canvases, media/reference resolution,
+   source-change propagation, cycle rejection and render-cache dependency
+   invalidation. Fixture: a 2-second nested sequence of synthetic colored
+   frame ordinals and 48 kHz impulse/tone channels. Embed twice with different
+   source trims and starts (same rate initially, then a rational-rate
+   conversion). Unnested/manual equivalent must have identical reference
+   frame IDs and PCM samples for the equal-rate, unprocessed case, exact output
+   sample length and documented rate-conversion tolerance; group/ungroup
+   must not erase audio. Edit nested source once and observe both instances
+   update, without changing either instance's explicitly trimmed interval.
+   Reject recursive cycle before mutation; undo/redo and reload equivalent.
+   [Premiere nested sequence contract](https://helpx.adobe.com/africa/premiere/desktop/edit-projects/edit-nested-sequences/about-nested-sequences.html).
+
+3. **Robust multicamera dailies sync and nondestructive switching.** Replace
+   5 ms envelope precision with a validated sample-accurate correlation
+   stage (FilmCraft documents GCC-PHAT); consume recorded timecode/markers
+   when available, return confidence and reject ambiguous low-information
+   recordings. Retain original coverage outside common angle overlap;
+   support a separately recorded fixed audio master, optional audio follows
+   video, stable per-cut identity and an explicit angle-switch pass
+   transaction. Fixture: 4 generated camera recordings with recoverable
+   distinct audio transients, per-camera timecodes, differing in-points,
+   offsets +1003 and -4725 samples; one noisy/repeating/silent decoy. On
+   unambiguous no-drift fixtures recover within one 48 kHz sample and
+   preserve frame-grid video; for a clock-drift fixture state support or
+   refuse rather than assert perfect sync. Randomly switch 100 times;
+   unchanged cut IDs/effects remain, output video ordinals match selected
+   angle, fixed-master PCM uninterrupted; flatten yields identical output
+   and undo restores editable group. Compare dry-run rejection and real
+   output, not correlation score alone.
+   [Premiere multicamera source sequences](https://helpx.adobe.com/premiere/desktop/edit-projects/set-up-multi-camera-sequences-for-editing/create-a-multi-camera-source-sequence.html);
+   [FilmCraft architecture](https://github.com/storytold/filmcraft/blob/main/docs/architecture.md).
+
+4. **Persistent multichannel mixer, buses and sample automation.** Evolve
+   TrackMix into a validated typed graph (stereo/mono/discrete 5.1,
+   track/submix/aux/master, ordered inserts, sends, latency compensation and
+   persisted sample-domain envelopes). Share one evaluator across preview,
+   audio-only export and movie delivery. Reject feedback/cross-channel loss
+   unless explicitly routed; preserve legacy mix semantics. Fixture: six
+   impulses in isolated channels, dialog/music/effects tracks routed
+   through two buses, one latency-producing insert, time-stamped gain/pan
+   changes and side-send. Assert channel assignment, exact sample count,
+   known gain values/cancellation, latency-aligned impulse, whole-vs-ranged
+   PCM equality within 1e-6 for deterministic algorithms, muted routes and
+   unchanged channels; compare actual decoded 24-bit PCM and audiovisual
+   mux metadata. Enforce sample peak and report true-peak/loudness
+   separately (no claim from sample peaks alone).
+   [Premiere audio mixer and automation](https://helpx.adobe.com/premiere/desktop/add-audio-effects/advanced-audio-techniques/about-audio-track-mixer.html);
+   [Premiere submixes](https://helpx.adobe.com/ie/premiere/desktop/add-audio-effects/advanced-audio-techniques/create-a-submix.html).
+
+5. **Production-safe long-form assembly and turnover.** Stable source-media
+   and sequence identities shared across reel/project boundaries, explicit
+   ownership and optimistic revision/lock protocol, fail-closed
+   relink/conform and loss-accounted interchange. Build on collect/relink,
+   proxy stamps, project_diff/merge and existing adapters rather than
+   replacing them. Fixture: two editors handle different reels sharing a
+   media pool; two sources have the same filename/size but different digest
+   and timecode. Rename/cache-move originals and proxies across Windows path
+   roots; a conform must use the exact original, flag ambiguity, preserve
+   source-frame identities, and never silently substitute. Simulate stale
+   writer vs new revision and process termination during save; old or
+   completed new project only, explicit conflict/no overwrites. Assemble
+   reels, round-trip their supported edit ranges via FCPXML/OTIO and linked
+   audio through AAF; every clip/range/timecode/media identity survives,
+   unsupported constructions have a per-item report, no silent loss.
+   [Premiere Productions project locking/shared assets](https://helpx.adobe.com/premiere/desktop/collaborate-with-others/collaborate-using-productions/about-productions.html);
+   [Premiere proxy linking](https://helpx.adobe.com/in/premiere/desktop/organize-media/ingest-proxy-workflow/attach-proxies-to-full-resolution-media.html);
+   [FilmCraft interchange](https://github.com/storytold/filmcraft/blob/main/docs/architecture.md).
+
+## Priority fixture: nested dialogue and picture agreement
+
+A real media fixture, not mock clip metadata. Generate a 64×64 CFR 24fps
+two-second video with uniquely colored or ordinal-labeled frames, and
+three-second stereo 48kHz PCM containing deterministic speech-like bursts
+(tapered noise, no borrowed recording) with isolated short reference pulses at
+source sample indices 24000, 48000 and 84000. The inner sequence places video at
+0 and dialogue at local 0.125s with source in 0.25s and duration 1.75s. This
+gives reference audio events at nest-local times 0.375, 0.875, 1.625s. Keep
+levels low (e.g. pulse amplitude 0.1) to avoid a limiter obscuring the oracle.
+
+| Parent instance | Expected PCM event times (sample indices) |
+|---|---|
+| start 2, source in 0, duration 2, rate 1 | 2.375, 2.875, 3.625s (114000, 138000, 174000) |
+| start 5, source in .5, duration 1, rate 1 | only 5.375s (258000); other two clipped |
+| start 7, source in 0, duration 1, rate 2 | 7.1875, 7.4375, 7.8125s (345000, 357000, 375000), under exact resampling mode |
+
+At unity speed, compare the full PCM buffer against an explicitly placed
+unnested reference at sample precision (no additional limiter pass inside a
+nest), and actual video frame ordinals at every project frame. The parent
+picture and audio must use the **same** sequence clock: for constant forward
+play, inner t = source_in + (outer t - instance start) * rate; include only
+the half-open displayed parent range. Existing picture precomp renderer does
+not implement this source_offset/speed mapping, so both clocks need correction.
+For retime modes with a preserve-pitch processor, separately verify pitch,
+declared latency and compensated transient alignment; reverse, freeze and
+nonlinear remap either use documented shared conform rules (e.g. freeze is
+silent, consistent with current media behavior) or reject until implemented.
+Do not silently treat an unsupported group retime as 1x.
+
+Track semantics: inner tracks own their local strips and mute/solo, applied
+before the nest's output. Parent group audio mute/volume/fade act once on
+nested output on the parent clip-local clock; its destination track's bus
+then receives it. E.g. an inner dialogue strip -6.020599913dB and group clip
+gain 0.5 must yield ~0.025 from a 0.1 pulse before any outer gain. A muted
+child or parent must not leak PCM; solo is scoped to its sequence. A limiter
+belongs once at the declared program master, not implicitly at every nest.
+Grouping a *subset* of clips upstream of an original shared nonlinear
+processor can change its response; either preserve original bus routing or
+reject unsupported grouping explicitly, rather than claim transparent
+round-trip. Preserve nest source and per-instance strip state on save/load,
+one undo for source edit, reject recursive sequence references.
+Compare full/range export after crop and adjacent chunk joins.
+
+### Temporary safety gate (proposal only)
+
+Full nested audio rendering is not a small change. Before production audio
+delivery takes a structural-silence shortcut, a common checked validator can
+look recursively through potentially audible nested media on active tracks.
+Skip visual-only sources, known stills, muted/freeze-silent branches, actual
+no-audio streams (existing FFprobe source_info returns NoAudioTrack), and
+deduplicate resolved source-path checks. If an audio stream is found, fail
+with its nested clip ID and instruction to ungroup/print an audio stem; if
+probe fails, cannot certify no audio so report the failure. Restrict to
+audible/relevant branches when the parent mapping is known, otherwise
+conservatively reject unknown retime rather than silently lose audio. The
+critical entrypoint is mix_for_studio *before* its no-top-level-media
+predicate, plus checked/strict and direct range audio producers (avoid double
+validation via internal helpers). Picture-only outputs remain allowed.
+Unit/integration proof: visual-only and real video-only media precomps export;
+muted nested WAV is intentionally silent; audible nested generated WAV returns
+a typed failure before replacing an existing master; ungroup preserves prior
+PCM. A project referencing unknown media reports the missing/failed probe,
+not a false "no audio."
+
+## Cross-cutting native-media conform gate (playback peer review)
+
+Persist a bounded, validated native presentation index shared across import,
+actual picture/audio sampling, source review, edit and proxy. Current
+render.rs decode (FFmpeg fps/in-point path) and prepare_window draft seek can
+make different decisions; native trim_monitor validates original pictures,
+not all those paths. Fixture: VFR 25-tagged media with reordered frames and
+191/90000 timestamp jitter, non-grid source in, at 24000/1001 and 30000/1001
+output. Include delayed/discontinuous audio PTS with exact synthetic marker.
+Independently decode original frame IDs and audio marker times; prove that
+full export, cold/warm random seeks, original/proxy preview, split/slip and
+reloaded projects, and concatenated chunk renders select the same identity
+and consistent media-relative origin under declared conform settings. Any
+intentionally different draft policy must be visible, never mistaken for the
+exact preview. Explicitly report unsupported clocks, no fabricated frames.
+
+## Gate for superiority
+
+These fixtures establish deterministic engineering correctness, not that Kimo
+has already exceeded another product. Run the same supported scenarios on a
+Windows laptop and high-end GPU with real codec fixtures; report render/sample
+differences, decode errors, project round-trip losses, cancelability, peak
+memory and preview latency. Keep clear distinctions: verified behavior,
+implemented but untested, intentionally unsupported, and absent. FilmCraft's
+published roadmap is a planning source, not independent benchmark data.
+Recommended next implementation: nested audio parity and unified timeline
+clock/linked group plan first, then multicam and persistent audio graph.

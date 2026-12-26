@@ -1,0 +1,51 @@
+# Carl engine quality-first milestone
+
+Base: `lisa/engine-production` at `9784dd8`. Scope: engine only; desktop UI unchanged. Windows is the deployment priority; Linux is the available validation host. Preserve correctness on ordinary CPU laptops and support scalable GPU paths; neither Windows nor discrete-GPU runtime performance is claimed here.
+
+## What this milestone actually adds
+
+- Editing: transactional command failure handling, stable overlap paint order, synchronized insert and frame-addressed roll edits across tracks with source-handle checks.
+- Source review: exact original-media SDR preview mode; proxy verification uses per-frame VFR presentation timestamps and checks HDR declarations; generation-scoped transport and fused byte-exact draft packing.
+- Deliverables: verify staged jobs before replacing an existing master, route authored audio track changes through the mixer, optionally attach synchronized PCM/Opus to transparent ProRes/VP9 movies.
+- Compositing: true projected-pixel overlap for full-quality rotated reductions, alpha-aware signed/extended-range math, twelve Porter–Duff graph operators.
+- Finishing: signed-HDR blur precision and buffer reuse; bounded known-Gaussian PSF restoration, with explicit color encoding and alpha confidence.
+- Motion: correct backward offset loops, linear-time dense key merges, editable XYZ rails for layers/cameras, persistent 3D membership across zero depth.
+
+## Reference projects / upstream scope
+
+Inspected the repository's existing Craft parity backlog and source paths; also resolved upstream public `main` revisions on 2026-12-26: [EffectCraft 4d57c38](https://github.com/storytold/effectcraft/tree/4d57c38aa7eb10e184dc8c2d9525de24b168fdca), [FilmCraft 4ef95a7](https://github.com/storytold/filmcraft/tree/4ef95a732e822f78ff1aef9b28add26af7b1e263). Both upstream workspace manifests and NOTICE files offer MIT OR Apache-2.0; brand assets have distinct restrictions. No upstream source, assets, dependencies, or trademark material were newly imported in this milestone. Preserve existing vendored notices and source provenance when porting new modules. The upstream gap documents themselves state that they have no established head-to-head fidelity comparison against Adobe. This is inspiration, not proof of parity.
+
+## Next quality gates (prioritized)
+
+1. Full layer-dependent effect host: scoped safe host context, exact effect-instance identity, source-versus-effect/mask semantics, correctly provided temporal properties, camera/light/shutter, auxiliary depth/object IDs, file/mask/path/gradient parameters. Explicitly distinguish signed scene-linear support from display-range effects, testing HDR and soft mattes per effect. Do not advertise unavailable host inputs.
+2. Preserve truly discrete studio multichannel audio. FilmCraft-derived `channels.rs` already provides native routing and panning; Kimo's current six-channel output route first mixes to stereo. Add explicit six-channel bus plus track panning and output layout; six isolated sample-aligned impulses are the acceptance fixture.
+3. Frame-accurate four-reference trim/slip proof and source handle availability, including true VFR and A/V-linked tracks. Extend coordinated splices to timeline command paths still operating independently.
+4. Real project workflow corpus: creative editorial, VFX compositing, HDR delivery, animated 3D scenes, surround film sound, media relink, recovery, and reproducible export. Use licensed/synthetic media, matched formats/settings, independent output verification, and blind output review. Record quality before throughput/latency, memory and GPU utilization. Test on Windows ordinary laptop and discrete GPU, plus Linux reference host.
+
+These gates are incremental; the milestone is not a claim that Kimo exceeds Premiere Pro or After Effects in all workflows.
+
+## Expanded feature-film target (owner direction)
+
+DNEG publicly describes a production pipeline combining commercial software with in-house and open-source tools ([DNEG VFX](https://www.dneg.com/vfx)); this is the class of workflows we target, not a claim to have replicated its private pipeline. Treat the following official product capabilities as distinct benchmarks:
+
+- [Foundry Nuke](https://www.foundry.com/products/nuke-family/nuke): scalable node-based image processing, multichannel and deep compositing, OpenEXR, projections and USD interchange. Kimo needs losslessly handled named render passes, explicit depth samples, robust color/alpha, holdouts, tracking and repeatable shot graphs.
+- [SideFX Houdini FX](https://www.sidefx.com/products/houdini/fx-features/) and [Solaris](https://www.sidefx.com/products/houdini/solaris/): procedural geometry, physical dynamic simulations, USD scene assembly, look development, lighting and distributed work. Kimo needs separately validated particles, volume/fluid, rigid/soft-body and cloth solvers, procedural assets, scene interchange, render passes, and controlled CPU/GPU parity.
+- [Autodesk Maya](https://www.autodesk.com/products/maya/overview.htm) and [rigging overview](https://www.autodesk.com/solutions/media-entertainment/character-rigging-software): rigged character and creature animation, skinning, IK/FK, animation layers, assets, materials and renderer-independent interchange. Kimo needs skeletons/skin weights, animation curves, camera and lens exchange, editable 3D scenes and robust interchange, not only 2.5D layers.
+
+Use permissively licensed upstream projects and established standards wherever actual integration improves outcome; verify the license of the specific version/module (including transitive dependencies), retain attribution, and distinguish standalone tool integration from linked code. Allocate acceptance by complete workflow, not by checkbox count. Track unsupported capabilities plainly. The first phase-2 candidates are genuine named AOV compositing, VFX effect host safety/color context, OpenUSD camera interchange, discrete surround delivery, source trim/slip evidence, and coherent multi-track editorial changes.
+
+## Local golden comparison provenance
+
+The pre-change branch and phase-1 integrated branch were independently built in separate worktrees on the Linux host, with Rust 1.99.1, CMake 3.31.10, FFmpeg 7.1.6 and the same unoptimized test profile (`CARGO_PROFILE_TEST_DEBUG=0`, `CARGO_INCREMENTAL=0`). Both generated exactly the same float hash `1b80a7aa475a0fb1` for `scene3d` at 0.1/0.5/0.9 versus the checked-in `22480d58c8fb8632`; the byte RGBA8 hash remained exactly `e393a6b57485191d`. No image golden was re-pinned. This confirms the local-profile discrepancy was already present in the input branch, not an observed new change from these commits; a release/gate-profile and Windows reproduction remains a separate check.
+
+Phase 1 caught and corrected the test expectation about undo/redo reseeding the transient ID allocator at a floor of 1000; the corrected regression independently checks serialized project content plus the actual allocator contract and passed all nine timeline cases. Existing export cancellation race and lost encoder stderr were also identified by combined legacy tests. The phase-2 corrections preserve the original error and in-flight chunk visibility rather than weakening the tests.
+
+## Phase 2 implementation and validation
+
+Second-wave engine paths: named flat multipart OpenEXR extraction with registered windows and bounded per-part reads; safe/scoped EffectCraft host and exact effect-instance temporal sampling; correct managed float/gamut context; animated OpenUSD camera export plus validated baked-pose import bridge; native and explicitly routed stereo stems in a discrete 5.1 PCM24 master, including sample-clock/gap and no-clobber checks; four-picture VFR trim monitor and coordinated multi-clip source slip; export worker/encoder cleanup and cancellation/diagnostic fixes; explicit rejection of audible/unknown nested compositions before publishing audio rather than delivering silence. Full recursive nested audio, full scene/deep EXR interoperability, and long compressed-source temporal dependency windows remain open. The new tools' individual docs describe exact contracts.
+
+Validation on Linux x86-64, Rust 1.99.1/CMake/FFmpeg above: default-feature engine and actual MCP process compiled; 26 targeted integration suites ran, **130 passed, four ignored by test declarations, one existing golden-profile mismatch** as independently reproduced above. Three targeted native unit tests (hybrid worker ownership, actual encoder reap and effect-host nested unwind) passed; six HDR-blur raster tests passed. Both earlier export test failures (in-flight cancellation and encoder diagnostic retention) pass in the final build; five export SIGKILL/recovery tests pass. Four actual MCP stdio proofs pass: `alpha_movie_audio_stdio.py`, `export_job_publish_stdio.py`, `surround_master_stdio.py`, `nested_audio_guard_stdio.py`. Camera export test used independently installed OpenUSD 26.11 and observed max projection error 0.000036869 pixels. Native HDR/EXR tests include independent signed/alpha numeric checks and malformed-file cases. `tests/gate_check.py` passes 509 entries (100 fast, 396 full, 13 helper; no explicit skip entries). The full gate and Windows/GPU hardware runtime are not run; test manifest completeness is not full test execution. One concurrent unit+integration build was terminated for resource limits; serial/partitioned builds succeeded. No image hash repinning, UI modifications, new mandatory library dependencies, or claim of Adobe/feature-film software superiority.
+
+Performance observations are component-level microbenchmarks on the available Linux host, not full application/competitor benchmarks: draft RGBA packing at 4K→1080p 56.6 ms→9.1 ms on identical output, dense insertion of 16,000 chronological animation keys ~280 ms→1.24 ms in an isolated equivalent-output benchmark. VFR fixture preserved all 25 original presentation timestamps (old route shifted eight). Reproduce on named hardware before claiming release throughput.
+
+See [editorial acceptance](EDITORIAL_ACCEPTANCE.md) and [feature-film VFX acceptance](VFX_ACCEPTANCE.md) for prioritized complete workflow tests and remaining tool coverage.
