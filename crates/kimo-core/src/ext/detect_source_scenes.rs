@@ -9,6 +9,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "detect_source_scenes/razor.rs"]
+mod razor;
+
 const MAX_NATIVE: usize = 216_000;
 const MAX_ANALYSED: usize = 20_000;
 const MAX_CAPTURE: usize = 32 << 20;
@@ -45,6 +48,8 @@ struct Clock {
     w: usize,
     h: usize,
     transfer: Option<String>,
+    has_audio: bool,
+    zero_origin: bool,
 }
 impl Clock {
     fn time(&self, pts: i64) -> f64 {
@@ -54,7 +59,7 @@ impl Clock {
         json!({"source_ordinal":i,"source_pts":self.pts[i],"source_seconds":self.time(self.pts[i])})
     }
     fn index(path: &Path, deadline: Instant) -> Result<Self, String> {
-        let v = probe(path, &["-show_streams"], 1 << 20, deadline)?;
+        let v = probe(path, &["-show_streams", "-show_format"], 1 << 20, deadline)?;
         let videos: Vec<_> = v["streams"]
             .as_array()
             .ok_or("source stream list missing")?
@@ -164,6 +169,17 @@ impl Clock {
             w,
             h,
             transfer: s["color_transfer"].as_str().map(str::to_owned),
+            has_audio: v["streams"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["codec_type"] == "audio"),
+            zero_origin: first == 0
+                && int(&s["start_pts"]) == Some(0)
+                && v["format"]["start_time"]
+                    .as_str()
+                    .and_then(|x| x.parse::<f64>().ok())
+                    == Some(0.0),
         })
     }
 }
@@ -227,6 +243,17 @@ fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
         .checked_add(Duration::from_secs(crate::guard::limits().export_timeout_s))
         .ok_or("scene analysis deadline overflow")?;
     let clock = Clock::index(&path, deadline)?;
+    analyse(id, &path, &stamp, &clock, a, deadline)
+}
+
+fn analyse(
+    id: &str,
+    path: &Path,
+    stamp: &crate::proxy::Stamp,
+    clock: &Clock,
+    a: &Value,
+    deadline: Instant,
+) -> Result<Value, String> {
     let first = integer(a, "first_ordinal", 0, 0, (clock.pts.len() - 1) as i64)? as usize;
     let out = integer(
         a,
@@ -289,7 +316,7 @@ fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
         "2",
         "-i",
     ])
-    .arg(&path)
+    .arg(path)
     .args([
         "-map",
         "0:v:0",
@@ -340,7 +367,7 @@ fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
         return Err("native decoded stream supplied unexpected extra picture".into());
     }
     stream.finish()?;
-    if crate::proxy::stamp(&path)? != stamp {
+    if &crate::proxy::stamp(path)? != stamp {
         return Err("original media changed during native scene analysis".into());
     }
     let events = native_shots::classify(
@@ -359,7 +386,7 @@ fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
     }
     let found = events
         .iter()
-        .map(|e| event(e, &scores, &clock, first))
+        .map(|e| event(e, &scores, clock, first))
         .collect::<Vec<_>>();
     let hard = events.iter().filter(|e| e.kind == "hard_cut").count();
     let gradual = events
@@ -390,10 +417,12 @@ fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
     Ok(r)
 }
 pub fn commands() -> Vec<Command> {
-    vec![Command{name:"detect_source_scenes",mutates:false,
+    let mut tools = vec![Command{name:"detect_source_scenes",mutates:false,
     description:"Detect source-native hard cuts, short exposure-return flashes and dissolve/fade candidates with exact decoded picture PTS. Streams every selected original frame; compares spatial RGB/edges after bounded global translation, uses adjacent scene context and actual endpoint blending. Advisory, deterministic, not a project-rate seek or automatic split. Scores are evidence, not probabilities.",
     schema:obj(vec![("asset_id",s("original timed media asset")),("first_ordinal",json!({"type":"integer","minimum":0})),("out_ordinal",json!({"type":"integer","minimum":1,"description":"exclusive native picture ordinal"})),
     ("analysis_side",json!({"type":"integer","minimum":32,"maximum":96,"default":80})),("translation_radius",json!({"type":"integer","minimum":0,"maximum":12,"default":6})),
     ("sensitivity",n("0..1, threshold defaults to 0.30 - 0.20*sensitivity")),("threshold",n("normalized compensated cut threshold 0.08..0.5")),
-    ("max_flash_s",n("short exposure return bound, 0.03..0.5 seconds")),("max_gradual_s",n("convex transition search duration, 0.1..4s")),("return_scores",json!({"type":"boolean"}))],&["asset_id"]),run}]
+    ("max_flash_s",n("short exposure return bound, 0.03..0.5 seconds")),("max_gradual_s",n("convex transition search duration, 0.1..4s")),("return_scores",json!({"type":"boolean"}))],&["asset_id"]),run}];
+    tools.extend(razor::commands());
+    tools
 }
