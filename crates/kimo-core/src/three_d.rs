@@ -5,6 +5,22 @@ use crate::effects::Frame;
 use std::collections::BTreeMap;
 use crate::keyframe::Prop;
 
+/// Explicit layer membership is independent of its instantaneous pose.
+/// Absent property preserves the old automatic promotion for saved projects.
+pub(crate) const DIMENSION: &str = "layer_dimension";
+
+pub(crate) fn uses_camera(c: &crate::model::Clip, rx: f64, ry: f64, z: f64) -> bool {
+    match c.props.get(DIMENSION).map(|p| p.base) {
+        Some(v) if v > 0.0 => true,
+        Some(v) if v < 0.0 => false,
+        _ => rx != 0.0 || ry != 0.0 || z != 0.0,
+    }
+}
+
+pub(crate) fn force_3d(c: &mut crate::model::Clip) {
+    c.props.insert(DIMENSION.into(), Prop::new(1.0));
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Camera { pub pos: [f64; 3], pub pan: f64, pub tilt: f64, pub roll: f64, pub fov: f64 }
 impl Default for Camera { fn default() -> Self { Camera { pos: [0.0; 3], pan: 0.0, tilt: 0.0, roll: 0.0, fov: 50.0 } } }

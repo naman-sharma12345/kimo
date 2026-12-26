@@ -48,7 +48,7 @@ pub fn group_of(n: &str) -> &'static str {
     // batches 5-12: tools whose names the keyword rules below would misplace or miss
     match n {
         "set_track_mix" | "remix_music" | "loudness_report" | "export_audio_as" | "music_structure" | "separate_stems" | "add_sfx" | "add_sfx_on" => return "audio",
-        "copy_ease" | "key_graph" | "set_key_velocity" | "set_motion_rail_3d" => return "animate",
+        "copy_ease" | "key_graph" | "set_key_velocity" | "set_motion_rail_3d" | "set_layer_dimension" => return "animate",
         "set_animator_selectors" => return "text",
         "insert_edit" | "overwrite_edit" | "timecode" | "import_timeline" | "import_aaf" | "export_timeline" | "export_aaf" | "export_ale" | "export_markers" => return "timeline",
         "set_autosave" | "list_autosaves" | "recover_autosave" => return "project",

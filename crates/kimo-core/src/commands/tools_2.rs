@@ -4,7 +4,7 @@ use super::*;
 
 pub(super) fn tools(eff_kinds: &[&str]) -> Vec<Command> {
     vec![
-    Command { name: "set_camera", description: "Virtual 3D camera used by every layer that has rot_x/rot_y/pos_z. cam_x/cam_y/cam_z move the camera (cam_z>0 dollies in; pixels), cam_pan/cam_tilt/cam_roll rotate it (degrees), cam_fov is vertical field of view (default 50). Values are base values; keyframe with set_camera_keyframe. Default camera makes a z=0 layer map 1:1 to 2D.", mutates: true,
+    Command { name: "set_camera", description: "Virtual 3D camera used by explicitly 3D layers (set_layer_dimension) or legacy layers with nonzero rot_x/rot_y/pos_z. cam_x/cam_y/cam_z move the camera (cam_z>0 dollies in; pixels), cam_pan/cam_tilt/cam_roll rotate it (degrees), cam_fov is vertical field of view (default 50). Values are base values; keyframe with set_camera_keyframe. Default camera makes a z=0 layer map 1:1 to 2D.", mutates: true,
         schema: obj(vec![("cam_x", n("px")), ("cam_y", n("px")), ("cam_z", n("px, + = toward scene")), ("cam_pan", n("deg")), ("cam_tilt", n("deg")), ("cam_roll", n("deg")), ("cam_fov", n("deg 5..170"))], &[]),
         run: |ss, a| { for k in ["cam_x","cam_y","cam_z","cam_pan","cam_tilt","cam_roll","cam_fov"] { if a.get(k).map_or(false, |v| !v.is_null()) { num_arg(a, k)?; } if let Some(v) = a.get(k).and_then(|v| v.as_f64()) { if !v.is_finite() { return Err(format!("{k} must be finite")); } if k == "cam_fov" && !(5.0..=170.0).contains(&v) { return Err("cam_fov must be 5..170".into()); } ss.project.camera.entry(k.into()).or_insert(Prop::new(0.0)).base = v; } }
             Ok(json!(ss.project.camera.iter().map(|(k, p)| (k.clone(), p.base)).collect::<std::collections::BTreeMap<_,_>>())) } },

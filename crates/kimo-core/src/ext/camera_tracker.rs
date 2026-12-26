@@ -322,9 +322,9 @@ fn set_ground_plane(ss: &mut Session, a: &Value) -> Result<Value, String> {
     Ok(out)
 }
 fn set_pos(c: &mut crate::model::Clip, p: [f64; 3]) {
-    // pos_z exactly 0 would make the renderer treat the layer as 2D (render.rs checks rot_x/rot_y/pos_z != 0): nudge it off zero
-    let pz = if p[2] == 0.0 { 1e-9 } else { p[2] };
-    for (k, v) in [("x", p[0]), ("y", p[1]), ("pos_z", pz)] { c.props.entry(k.to_string()).or_insert(crate::keyframe::Prop::new(0.0)).base = v; }
+    // A camera-tracked point remains a 3D layer even on the world z=0 plane.
+    crate::three_d::force_3d(c);
+    for (k, v) in [("x", p[0]), ("y", p[1]), ("pos_z", p[2])] { c.props.entry(k.to_string()).or_insert(crate::keyframe::Prop::new(0.0)).base = v; }
 }
 
 // ---------- place_at_track ----------

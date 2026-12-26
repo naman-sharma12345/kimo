@@ -5,7 +5,7 @@
 //! c = (cam_x, cam_y, cam_z - f) with f = (H / 2) / tan(cam_fov / 2) px, so a layer at pos_z = 0 lies at camera depth z = f.
 //! The eye ray of screen pixel (x, y) is d = Rc (x - W/2, y - H/2, f); it hits a layer plane at c + t d, camera depth z = t f.
 //!
-//! Groups: consecutive 3D layers in the stack (a clip with rot_x, rot_y or pos_z non-zero, the test render.rs uses) form one
+//! Groups: consecutive 3D layers in the stack (explicit layer dimension or legacy nonzero rot_x/rot_y/pos_z) form one
 //! group; any 2D layer, adjustment layer, transition dip, backdrop-reading effect or a 3D layer the compositor cannot take
 //! (post effects such as frosted_glass, transition overlays) ends the group first, so 2D layers keep their stack order.
 //! Each member is rasterised exactly as before (three_d::render_layer, 2x2 supersampled coverage in alpha) and keeps its

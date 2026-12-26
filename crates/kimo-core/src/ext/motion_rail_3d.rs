@@ -193,6 +193,9 @@ fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
     for (f, curve) in fields.into_iter().zip(curves) {
         props.insert(f.to_string(), curve);
     }
+    if let Some(id) = clip {
+        crate::three_d::force_3d(ss.project.find_clip_mut(id).expect("validated clip"));
+    }
     Ok(
         json!({"clip_id":clip, "camera":camera, "properties":fields, "waypoints":points.len(),
         "interpolation":mode, "stop_ends":stop, "range":[points[0].0, points[points.len()-1].0]}),

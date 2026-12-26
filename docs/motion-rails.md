@@ -1,6 +1,6 @@
 # Motion rails for layers and cameras
 
-`set_motion_rail_3d` writes an editable position key at each waypoint on three existing engine properties. A clip uses `x`, `y`, `pos_z` and clip-local seconds; passing `camera: true` instead of `clip_id` writes `cam_x`, `cam_y`, `cam_z` in timeline seconds. Units are canvas pixels; the default camera looks toward positive Z. This is a translation rail. It does not aim a camera or rotate a layer, and waypoint timing is not an arc-length or constant-speed guarantee.
+`set_motion_rail_3d` writes an editable position key at each waypoint on three existing engine properties. A clip uses `x`, `y`, `pos_z` and clip-local seconds; passing `camera: true` instead of `clip_id` writes `cam_x`, `cam_y`, `cam_z` in timeline seconds. Units are canvas pixels; the default camera looks toward positive Z. A clip rail also enables persistent 3D layer projection, so the camera remains active at zero depth and tilt. This is a translation rail. It does not aim a camera or rotate a layer, and waypoint timing is not an arc-length or constant-speed guarantee.
 
 Example engine arguments for a camera push that passes a waypoint at exactly 1.25 seconds and stops at 4 seconds:
 
@@ -24,3 +24,13 @@ Example engine arguments for a camera push that passes a waypoint at exactly 1.2
 - Scope: the camera rail drives the project camera on render paths that consume that camera. It does not transform ordinary 2D-only content. The clip rail positions a composited layer, not an independent mesh inside a user-authored 3D scene.
 
 Tests: `cargo test --locked -p kimo-core --test motion_rail_3d` checks knot values, overshoot, velocity continuity, real projected pixels, matching camera movement, project round-trip, undo and atomic validation.
+
+## Persistent camera-projected layers
+
+`set_layer_dimension` takes `clip_id` and `mode`:
+
+- `3d`: the layer always participates in perspective projection, including at zero tilt/depth. A moving camera now affects a flat card at exactly Z=0, and a depth curve that crosses zero does not pop out of perspective.
+- `2d`: ignores tilt/depth for the layer projection while retaining all their animation for later use.
+- `auto`: restore the previous instantaneous non-zero tilt or depth behavior; this remains the default for existing clips/files.
+
+This classification is used in the main render and adaptive screen-occluder matte path. Camera tracking placements and authored layer rails select explicit 3D so that the placed card stays camera-relative. Classification does not change coordinate inheritance, camera rendering inside a true 3D scene source, or guarantee temporal motion blur on depth-composited layers. The regression includes the real renderer's previously discontinuous Z=0 sample.
