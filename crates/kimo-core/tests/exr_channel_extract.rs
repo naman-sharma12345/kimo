@@ -1,6 +1,6 @@
 //! Real multipart OpenEXR fixture, using both tiled and scanline encodings.
 //! Verify exported native float samples and the managed engine's actual
-//! FFmpeg-backed ingest path; no screenshots or simulated tool responses.
+//! bounded native EXR ingest path; no screenshots or simulated tool responses.
 use exr::prelude::*;
 use kimo_core::{
     commands::{dispatch, Session},
