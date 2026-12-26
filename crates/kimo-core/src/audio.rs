@@ -3,6 +3,8 @@ use crate::model::*;
 use std::io::Read;
 use std::process::{Command, Stdio};
 
+pub(crate) mod crossfade;
+pub(crate) mod wave_window;
 pub const SR: usize = 48000;
 
 pub fn filter_chain(c: &Clip) -> String {
@@ -149,8 +151,9 @@ impl crate::model::Audio {
     /// The same sample envelope for playback, offline mixes and strict export.
     #[inline]
     pub fn fade_gain(&self, local: f64, duration: f64) -> f32 {
-        let shape = |x: f64| {
+        let shape = |x: f64, law: Option<&crate::model::FadeLaw>| {
             let u = x.clamp(0., 1.);
+            if let Some(law) = law { return crossfade::gain(law,u) as f32; }
             match self.fade_curve.as_str() {
                 "equal_power" => (u * std::f64::consts::FRAC_PI_2).sin() as f32,
                 "smooth" => (u * u * (3. - 2. * u)) as f32,
@@ -160,8 +163,8 @@ impl crate::model::Audio {
         let mut gain = 1.;
         let elapsed = local + self.fade_in_offset;
         let remaining = duration - local + self.fade_out_offset;
-        if self.fade_in > 0. && elapsed < self.fade_in { gain *= shape(elapsed / self.fade_in); }
-        if self.fade_out > 0. && remaining < self.fade_out { gain *= shape(remaining / self.fade_out); }
+        if self.fade_in > 0. && elapsed < self.fade_in { gain *= shape(elapsed / self.fade_in,self.fade_in_law.as_ref()); }
+        if self.fade_out > 0. && remaining < self.fade_out { gain *= shape(remaining / self.fade_out,self.fade_out_law.as_ref()); }
         gain
     }
 }

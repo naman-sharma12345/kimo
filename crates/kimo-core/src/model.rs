@@ -136,9 +136,19 @@ impl FrameBlend { pub fn is_off(&self) -> bool { *self == FrameBlend::Off } }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TimeRemap { pub curve: Prop, #[serde(default)] pub offset: f64, #[serde(default)] pub blend: FrameBlend }
 
+/// An explicit per-edge fade law; legacy fade_curve still applies when absent.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FadeLaw {
+    Linear,
+    EqualPower,
+    CorrelationPower { correlation: f64 },
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Audio {
     #[serde(default, skip_serializing_if = "String::is_empty")] pub fade_curve: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub fade_in_law: Option<FadeLaw>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub fade_out_law: Option<FadeLaw>,
     /// Portion of a fade already played before this slice, or remaining after it.
     #[serde(default, skip_serializing_if = "is_zero_f64")] pub fade_in_offset: f64,
     #[serde(default, skip_serializing_if = "is_zero_f64")] pub fade_out_offset: f64,
@@ -201,7 +211,7 @@ impl RenderQuality {
     pub fn name(&self) -> &'static str { match self { RenderQuality::Legacy => "legacy", RenderQuality::Current => "current" } }
     pub fn parse(s: &str) -> Option<Self> { match s { "legacy" => Some(RenderQuality::Legacy), "current" | "v10" => Some(RenderQuality::Current), _ => None } }
 }
-impl Default for Audio { fn default() -> Self { Audio { fade_curve: String::new(), fade_in_offset: 0., fade_out_offset: 0., lead: 0.0, tail: 0.0, effects: vec![], pan: Prop::new(0.0), duck_gain: Prop::new(1.0), mute: false, volume: Prop::new(1.0), fade_in: 0.0, fade_out: 0.0, pitch: 0.0, highpass: 0.0, lowpass: 0.0, denoise: 0.0, compress: false, echo: 0.0, reverse: false, speech_level: 0.0, compress_amount: 1.0 } } }
+impl Default for Audio { fn default() -> Self { Audio { fade_curve: String::new(), fade_in_law: None, fade_out_law: None, fade_in_offset: 0., fade_out_offset: 0., lead: 0.0, tail: 0.0, effects: vec![], pan: Prop::new(0.0), duck_gain: Prop::new(1.0), mute: false, volume: Prop::new(1.0), fade_in: 0.0, fade_out: 0.0, pitch: 0.0, highpass: 0.0, lowpass: 0.0, denoise: 0.0, compress: false, echo: 0.0, reverse: false, speech_level: 0.0, compress_amount: 1.0 } } }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Transition { pub kind: String, pub duration: f64,

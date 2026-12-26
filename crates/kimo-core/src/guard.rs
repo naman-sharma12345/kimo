@@ -152,6 +152,7 @@ pub fn check_project(p: &crate::model::Project, l: &Limits) -> Result<(), String
     crate::sequence::pins::validate(p)?;
     crate::media_pins::validate(p)?;
     crate::av_link::validate(p)?;
+    crate::audio::crossfade::validate_project(p)?;
     if let Some(g)=&p.surround_mix{g.validate(&p.tracks)?;g.validate_assets(&p.assets)?;}
     p.grade_scopes.validate(p)?;
     crate::scene3d::validate_holdout_project(p)?;

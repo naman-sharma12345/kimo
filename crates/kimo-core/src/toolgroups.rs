@@ -54,7 +54,7 @@ pub fn group_of(n: &str) -> &'static str {
         "save_sequence_revision" | "list_sequence_revisions" | "restore_sequence_revision" | "delete_sequence_revision" |
         "define_sequence_control" | "set_sequence_control_default" | "set_sequence_instance_controls" |
         "inspect_sequence_controls" | "remove_sequence_control" | "plan_sequence_conform" | "apply_sequence_conform" => return "timeline",
-        "set_surround_mix" | "inspect_surround_mix" | "inspect_surround_stems" | "import_surround_stems" | "inspect_surround_ir" => return "audio",
+        "set_surround_mix" | "inspect_surround_mix" | "inspect_surround_stems" | "import_surround_stems" | "inspect_surround_ir" | "inspect_audio_crossfade" | "apply_audio_crossfade" | "clear_audio_crossfade" => return "audio",
         "extract_exr_channels" | "extract_deep_channels" | "join_deep_channels" | "convert_deep_color" => return "color_science",
         "merge_deep_exr" | "flatten_deep_exr" | "holdout_deep_exr" | "merge_deep_stack" | "flatten_deep_stack" | "subset_deep_exr" | "remap_deep_density" | "annotate_deep_visibility" | "render_deep_id_mattes" => return "effects",
         "set_track_mix" | "remix_music" | "loudness_report" | "export_audio_as" | "export_surround_master" | "export_surround_stems" | "music_structure" | "separate_stems" | "add_sfx" | "add_sfx_on" => return "audio",

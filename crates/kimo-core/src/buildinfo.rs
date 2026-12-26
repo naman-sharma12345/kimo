@@ -10,11 +10,12 @@ pub const CODENAME: &str = "Altair";
 pub const COMMIT: &str = env!("KIMO_GIT_COMMIT");
 /// Highest supported saved project schema. Old engines must refuse files
 /// containing new features they would otherwise silently misrender.
-pub const SCHEMA_VERSION: u32 = 13;
+pub const SCHEMA_VERSION: u32 = 14;
 /// Ordinary files remain v2-compatible. Opt-in features use explicit reader gates.
 pub const BASE_SCHEMA_VERSION: u32 = 2;
 
 pub(crate) fn project_schema_version(project: &crate::model::Project) -> u32 {
+    if crate::audio::crossfade::project_has_edge_laws(project) { return 14; }
     if project.surround_mix.as_ref().is_some_and(|g|g.uses_multiband()) { return 13; }
     if project.surround_mix.as_ref().is_some_and(|g|g.uses_waveform_repair()) || crate::ext::flat_exr_aux::project_has_motion(project) { return 12; }
     if !project.editorial.pinned_media.is_empty() || project.surround_mix.as_ref().is_some_and(|g|g.uses_convolution()) || crate::ext::flat_exr_aux::project_has_crypto(project) || crate::sequence::controls::has_controls(project) { return 11; }
@@ -41,6 +42,7 @@ pub(crate) fn validate_project_schema(project: &crate::model::Project, declared:
     crate::sequence::pins::validate(project)?;
     crate::sequence::validate_snapshot(project)?;
     crate::av_link::validate(project)?;
+    crate::audio::crossfade::validate_project(project)?;
     if let Some(g)=&project.surround_mix{g.validate(&project.tracks)?;g.validate_assets(&project.assets)?;}
     crate::scene3d::validate_holdout_project(project)?;
     crate::ext::st_map::validate_project(project)?;

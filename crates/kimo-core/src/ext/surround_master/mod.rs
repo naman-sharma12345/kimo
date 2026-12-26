@@ -153,6 +153,8 @@ fn native_track(
                 "fade_in",
                 "fade_out",
                 "fade_curve",
+                "fade_in_law",
+                "fade_out_law",
                 "fade_in_offset",
                 "fade_out_offset",
                 "lead",
