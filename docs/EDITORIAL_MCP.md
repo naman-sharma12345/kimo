@@ -61,30 +61,60 @@ edits. Muted tracks are excluded from audio mix in both paths.
 
 ## Multicam
 
-`sync_clips(clip_ids, by="audio")` uses unprocessed source-in-point RMS envelopes
-at 5 ms hops with bounded lag correlation. It rejects silence, weak correlations,
-and ambiguous repeating envelopes before changing starts. Defaults: first 30 s,
-max_offset 5 s, min_correlation .75. This is an incremental CPU sync algorithm,
-not sample-accurate phase alignment or a speech-aware matcher.
+`sync_clips(clip_ids, by="audio")` decodes unprocessed source-relative 48 kHz
+PCM and estimates constant offsets using zero-padded waveform correlation,
+overlap-local mean/energy normalization, and independent checks in at least
+two separated regions. An inverted microphone polarity can match; the
+result reports polarity, measured sample lag, peak/competing peak, overlap
+and region lags rather than a fabricated probability. Stereo channels can
+be explicitly selected (0=L, 1=R), or the highest-energy channel is used.
+Silence, weak or ambiguous repeats and incompatible local lags refuse the
+entire edit. Defaults: first 30 s, max_offset 5 s, min_correlation .75.
+No time stretching or acoustic propagation correction is performed.
 
-`by="timecode"` takes explicit source-in-point `timecodes` matching clip order,
-SMPTE `HH:MM:SS:FF`, integer fps by default. `drop_frame=true` uses
-`HH:MM:SS;FF` at 30000/1001 or 60000/1001 fps, including rounded 29.97/59.94
-within .001 fps. It counts frame labels rather than pretending nominal 30/60
-is the actual rate. Skipped frame labels at non-tenth-minute boundaries are
-rejected. Embedded metadata extraction and midnight wrap are not implemented. Normal 1x clips only for either sync mode.
+`by="timecode"` takes source-in-point SMPTE labels; `timecode_rates` can
+override the rate for each source. Integer, supported NTSC fractional
+non-drop, and 29.97/59.94 drop-frame labels are accepted; a semicolon denotes
+drop-frame unless explicit `drop_frame` is supplied. Skipped labels and
+ambiguous midnight rollover are refused. `by="recorded_timecode"` reads the
+embedded camera timecode and each source's own CFR header rate using FFprobe,
+adds the exact clip in-point and rejects missing/conflicting labels and
+unproven origins/rates. It does not infer jam-sync from an arbitrary clock.
 
-`add_multicam(angles, audio_angle=0)` moves the source clips into a persistent group
-and creates a dedicated track covering their common synchronized interval.
-Original angle recipes are retained in project metadata. First video angle is 0.
-A continuous fixed audio angle is copied to an invisible clip; generated video
-segments are audio-muted to prevent doubling. Edges outside common overlap are
-not silently guessed or filled.
+All modes align normal 1x takes at the 48 kHz timeline lattice; source
+in-points are not rewritten. The output lists each proposed start in sample
+and second coordinates plus its nearest picture frame and residual.
+`dry_run=true` reports the full plan without moving clips. Audio comparison
+uses first audio stream, mono/stereo, zero media-relative audio start,
+and overlap of at least half the smaller analyzed recording. Codec delay,
+clock drift, disjoint takes and mixed-rate source normalization beyond this
+contract are not solved. Shorten the analysis window if memory admission
+refuses it.
 
-`switch_angle(multicam_id, t, angle)` uses absolute timeline seconds and zero-based
-angle indexes. Video cuts rebuild that group's generated track. Audio remains
-continuous from the chosen fixed angle. Manual edits on the generated track will
-be replaced by later switches. `list_multicam` exposes recipes and switch lists.
+`add_multicam(angles, audio_angle=0)` moves clean takes into a persistent
+group with original IDs/recipes and a dedicated track covering the common
+whole-picture-frame interval. The first actual picture angle is displayed;
+an audio-only external recorder may supply the fixed master but cannot be
+selected as picture in a mixed camera group. Camera slices are muted and
+the fixed audio is one continuous sound-only clip. Edges outside common
+overlap are not filled. Per-source audio automation and clip-local keys
+retain their source-relative phase when sliced.
+
+`switch_angle(multicam_id, t, angle)` snaps to the true project frame grid,
+retains unchanged segment identities and never regenerates fixed audio
+with a new identity. A manually edited generated track or an external binding
+that would be invalidated is refused. Flatten the cut before manual changes.
+Previously saved groups without new grid metadata retain legacy free-time
+switch semantics. `list_multicam` exposes recipes and switches. This is a
+common-overlap fixed-master workflow, not a claim of all studio multicam
+features or measured Premiere parity.
+
+Verification: `cargo test --locked -p kimo-core --test dailies_sync` runs real
+48/24 kHz PCM, positive and negative offsets, polarity inversion, repeated
+and independent-noise rejection, embedded camera timecode, frame-grid
+camera selection, fixed PCM and stable IDs. Unit tests additionally check
+clock mismatch rejection and waveform normalization.
+
 
 New mutating tools restore the project on ordinary errors, in addition to the
 existing sandbox panic rollback. Undo creates one snapshot per operation, not

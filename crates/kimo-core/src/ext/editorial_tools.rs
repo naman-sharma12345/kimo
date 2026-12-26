@@ -657,290 +657,241 @@ fn duck_windows(ss: &mut Session, track: &str, mut windows: Vec<(f64, f64)>, amo
         }
         return Ok(json!({"clips":tr.clips.len(),"speech_windows":windows.len(),"windows_used":windows.iter().map(|(x,y)|json!([x,y])).collect::<Vec<_>>(),"merged_count":merged_count,"windows_clamped":windows_clamped,"under_ignored":under_ignored,"threshold_ignored":true,"envelope_cleared":windows.is_empty(),"keyframes_created":keyframes_created,"amount_db":amount,"separate_from_volume":true,"mode":"explicit_windows","attack":"linear pre-roll","release":"linear post-roll"}))
 }
+fn source_path(p:&Project,c:&Clip)->Result<String,String>{
+    let Source::Media{asset}=&c.source else{return Err("sync requires media".into())};
+    Ok(p.resolve(&p.assets.get(asset).ok_or("missing sync asset")?.path))
+}
+
+fn standalone_dailies(p:&Project,names:&[String])->Result<Vec<Clip>,String>{
+    let mut out=vec![];
+    for id in names {
+        let (track,c)=p.tracks.iter().find_map(|t|t.clips.iter().find(|c|&c.id==id).map(|c|(t,c)))
+            .ok_or("dailies requires top-level media clips")?;
+        if track.locked || p.editorial.multicams.values().any(|m|m.track_id==track.id) {
+            return Err("dailies clip is locked or managed by another multicam".into());
+        }
+        if !matches!(c.source,Source::Media{..}) || c.speed!=1. || c.retimed()
+            || !matches!(c.time_mode,TimeMode::Normal) || c.posterize_fps>0.
+            || !c.start.is_finite() || c.start<0. || !c.in_point.is_finite() || c.in_point<0.
+            || !c.duration.is_finite() || c.duration<=0. {
+            return Err("dailies requires finite normal 1x media without posterize".into());
+        }
+        if c.transition_in.is_some() || c.audio.lead!=0. || c.audio.tail!=0. {
+            return Err("dailies requires unlinked takes without transitions or split-edit extensions".into());
+        }
+        out.push((**c).clone());
+    }
+    Ok(out)
+}
+
 fn sync_clips_inner(ss: &mut Session, a: &Value) -> Result<Value, String> {
-    let names = ids(a, "clip_ids")?;
-    if names.len() < 2 || names.len() > 16 {
-        return Err("sync requires 2..16 clips".into());
-    }
-    let clips: Vec<Clip> = names
-        .iter()
-        .map(|id| {
-            ss.project
-                .find_clip(id)
-                .cloned()
-                .ok_or("missing sync clip".into())
-        })
-        .collect::<Result<_, String>>()?;
-    for c in &clips {
-        if !matches!(c.source, Source::Media { .. })
-            || ss
-                .project
-                .tracks
-                .iter()
-                .any(|t| t.locked && t.clips.iter().any(|x| x.id == c.id))
-        {
-            return Err("sync needs unlocked media clips".into());
+    let names=ids(a,"clip_ids")?;
+    if !(2..=16).contains(&names.len()){return Err("sync requires 2..16 clips".into());}
+    let clips=standalone_dailies(&ss.project,&names)?;
+    let by=str_arg(a,"by")?;
+    let mut offsets=vec![0.];let mut scores=vec![1.];
+    let mut evidence=vec![];
+    if by=="audio" {
+        let window=finite(a,"window",30.,1.,60.)?;
+        let lag=(finite(a,"max_offset",5.,0.05,10.)?*crate::audio::SR as f64).round()as i64;
+        let threshold=finite(a,"min_correlation",0.75,0.1,1.)?;
+        let channels=if let Some(v)=a.get("channels"){
+            let v=v.as_array().filter(|v|v.len()==clips.len()).ok_or("channels needs one null (auto), 0=L or 1=R per clip")?;
+            v.iter().map(|q|if q.is_null(){Ok(None)}else{q.as_u64().filter(|n|*n<=1).map(|q|Some(q as usize)).ok_or("invalid PCM channel index")}).collect::<Result<Vec<_>,_>>()?
+        }else{vec![None;clips.len()]};
+        let (base,bc)=dailies::read_pcm(&source_path(&ss.project,&clips[0])?,clips[0].in_point,clips[0].duration.min(window),channels[0])?;
+        evidence.push(json!({"clip_id":names[0],"channel":bc,"reference":true,"measured_samples":base.len()}));
+        for (idx,c) in clips.iter().enumerate().skip(1){
+            let (pcm,ch)=dailies::read_pcm(&source_path(&ss.project,c)?,c.in_point,c.duration.min(window),channels[idx])?;
+            let m=dailies::correlate(&base,&pcm,lag,threshold)
+                .map_err(|e|format!("sync '{}' against '{}': {e}",c.id,clips[0].id))?;
+            offsets.push(m.offset as f64/crate::audio::SR as f64);scores.push(m.score);
+            evidence.push(json!({"clip_id":c.id,"channel":ch,"offset_samples":m.offset,
+                "peak":m.score,"competing_peak":m.second,"overlap_samples":m.overlap,
+                "polarity":m.polarity,"local_offsets_samples":m.anchors}));
         }
-        if c.speed != 1. || c.has_speed_ramp() || c.time_remap.is_some() || !matches!(c.time_mode, TimeMode::Normal) {
-            return Err("sync requires normal 1x clips".into());
-        }
-    }
-    let by = str_arg(a, "by")?;
-    let mut offsets = vec![0.];
-    let mut scores = vec![1.];
-    if by == "timecode" {
-        let values = a["timecodes"]
-            .as_array()
-            .ok_or("timecodes array required: source in-point SMPTE HH:MM:SS:FF, non-drop only")?;
-        if values.len() != clips.len() {
-            return Err("one timecode per clip required".into());
-        }
-        let fps = finite(a, "fps", ss.project.fps, 1., 120.)?;
-        let drop = match a.get("drop_frame") {
-            Some(v) => v.as_bool().ok_or("drop_frame boolean required")?,
-            None => false,
-        };
-        let read = |v: &Value| {
-            crate::timecode::seconds(v.as_str().ok_or("timecode string required")?, fps, drop)
-        };
-        let reference = read(&values[0])?;
-        for v in &values[1..] {
-            offsets.push(read(v)? - reference);
-            scores.push(1.);
-        }
-    } else if by == "audio" {
-        let window = finite(a, "window", 30., 1., 60.)?;
-        let lag = finite(a, "max_offset", 5., 0.05, 10.)?;
-        let min_score = finite(a, "min_correlation", 0.75, 0.1, 1.)?;
-        let env = |c: &Clip| -> Result<Vec<f64>, String> {
-            let Source::Media { asset } = &c.source else {
-                return Err("audio sync requires media".into());
-            };
-            let path = &ss.project.resolve(&ss.project.assets.get(asset).ok_or("missing sync asset")?.path);
-            let mut clean = c.clone();
-            clean.duration = c.duration.min(window);
-            clean.audio = Audio::default();
-            let pcm = crate::audio::strict_decode(path, &clean).map_err(|e| e.to_string())?;
-            let e: Vec<f64> = pcm
-                .chunks_exact(480)
-                .map(|b| (b.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / 480.).sqrt())
-                .collect();
-            if e.len() < 100 {
-                return Err("audio sync needs at least 0.5s".into());
+    }else if by=="timecode" || by=="recorded_timecode"{
+        let mut starts=vec![];
+        if by=="recorded_timecode"{
+            if ["timecodes","fps","drop_frame","timecode_rates"].iter().any(|k|a.get(k).is_some()){
+                return Err("recorded_timecode reads the source's rate and label; omit explicit timecode parameters".into());
             }
-            Ok(e)
-        };
-        let base = env(&clips[0])?;
-        for c in &clips[1..] {
-            let other = env(c)?;
-            let (offset, score) = correlate(&base, &other, (lag * 200.) as i32)?;
-            if score < min_score {
-                return Err(format!(
-                    "audio correlation {score:.3} below {min_score}; no sync applied"
-                ));
+            for c in &clips{
+                let tc=dailies::recorded_clock(&source_path(&ss.project,c)?)?;
+                let time=dailies::seconds(&tc.label,tc.fps,tc.drop)?+c.in_point;
+                starts.push(time);
+                evidence.push(json!({"clip_id":c.id,"label":tc.label,"rate":tc.fps,"drop_frame":tc.drop,"basis":"recorded asset start plus in_point","source_in_point":c.in_point}));
             }
-            offsets.push(offset as f64 / 200.);
-            scores.push(score);
+        }else{
+            let labels=a["timecodes"].as_array().filter(|v|v.len()==clips.len()).ok_or("one source in-point SMPTE timecode per clip required")?;
+            let fps=finite(a,"fps",ss.project.fps,1.,120.)?;
+            let rates=if let Some(v)=a.get("timecode_rates"){
+                v.as_array().filter(|q|q.len()==clips.len()).ok_or("one rate per timecode required")?
+                    .iter().map(|v|v.as_f64().filter(|x|x.is_finite()&&*x>=1.&&*x<=120.).ok_or("invalid timecode rate")).collect::<Result<Vec<_>,_>>()?
+            }else{vec![fps;clips.len()]};
+            let drop=a.get("drop_frame").map(|v|v.as_bool().ok_or("drop_frame boolean required")).transpose()?;
+            for (i,label) in labels.iter().enumerate(){
+                let label=label.as_str().ok_or("timecode string required")?;
+                let drop=drop.unwrap_or(label.contains(';'));
+                starts.push(dailies::seconds(label,rates[i],drop)?);
+                evidence.push(json!({"clip_id":names[i],"label":label,"rate":rates[i],"drop_frame":drop,"basis":"explicit source in-point"}));
+            }
         }
-    } else {
-        return Err("by must be audio|timecode".into());
+        if starts.iter().copied().fold(f64::NEG_INFINITY,f64::max)-starts.iter().copied().fold(f64::INFINITY,f64::min)>12.*3600.{
+            return Err("timecodes span >12 hours: ambiguous day rollover; supply explicit relative in-point labels".into());
+        }
+        for t in starts.iter().skip(1){offsets.push(t-starts[0]);scores.push(1.);}
+    }else{return Err("by must be audio, timecode or recorded_timecode".into());}
+    let min=offsets.iter().copied().fold(0.,f64::min);
+    let origin=clips[0].start;let sr=crate::audio::SR as f64;
+    let anchor=(origin*sr).round();
+    let starts:Vec<f64>=offsets.iter().map(|off|(anchor+((off-min)*sr).round())/sr).collect();
+    if starts.iter().zip(&clips).any(|(t,c)|!t.is_finite()||*t<0.||t+c.duration>crate::guard::limits().max_duration_s){
+        return Err("sync would exceed timeline duration limits".into());
     }
-    let min = offsets.iter().copied().fold(0., f64::min);
-    let origin = clips[0].start;
-    for (id, off) in names.iter().zip(&offsets) {
-        ss.project.find_clip_mut(id).unwrap().start = origin + off - min;
-    }
-    Ok(
-        json!({"clip_ids":names,"offsets_seconds":offsets,"correlations":scores,"origin_shift":-min,"method":by,"audio_resolution_seconds":0.005,"timecode_mode":"explicit source in-point SMPTE, drop_frame optional; no midnight wrap"}),
-    )
+    let dry=a.get("dry_run").map(|v|v.as_bool().ok_or("dry_run boolean required")).transpose()?.unwrap_or(false);
+    let positions:Vec<_>=starts.iter().zip(&clips).map(|(t,c)|{
+        let picture=(t*ss.project.fps).round() as i64;
+        json!({"clip_id":c.id,"start_seconds":t,"start_samples":(t*sr).round()as i64,
+            "nearest_picture_frame":picture,"picture_grid_residual_seconds":t-picture as f64/ss.project.fps,
+            "source_in_samples":(c.in_point*sr).round()as i64,"source_in_residual_seconds":c.in_point-(c.in_point*sr).round()/sr})
+    }).collect();
+    if !dry{for (id,start) in names.iter().zip(starts){ss.project.find_clip_mut(id).unwrap().start=start;}}
+    Ok(json!({"clip_ids":names,"offsets_seconds":offsets,"correlations":scores,"origin_shift":-min,"method":by,
+        "audio_resolution_seconds":1./sr,"audio_sample_rate":crate::audio::SR,"dry_run":dry,"positions":positions,
+        "evidence":evidence,"timecode_mode":"explicit source in-point or embedded source-start SMPTE; per-source rates; no midnight wrap",
+        "clock_model":"constant offset; does not correct drift or infer acoustic propagation delay"}))
 }
-/// Offset means other's sample zero occurs at this many hops after reference zero.
-fn correlate(a: &[f64], b: &[f64], lag: i32) -> Result<(i32, f64), String> {
-    let mut best = (0, -1.);
-    let mut candidates = vec![];
-    for off in -lag..=lag {
-        crate::guard::check();
-        let ia = off.max(0) as usize;
-        let ib = (-off).max(0) as usize;
-        let n = a.len().saturating_sub(ia).min(b.len().saturating_sub(ib));
-        if n < 100 || n < a.len().min(b.len()) / 2 {
-            continue;
-        }
-        let a = &a[ia..ia + n];
-        let b = &b[ib..ib + n];
-        let ma = a.iter().sum::<f64>() / n as f64;
-        let mb = b.iter().sum::<f64>() / n as f64;
-        let (mut aa, mut bb, mut ab) = (0., 0., 0.);
-        for (x, y) in a.iter().zip(b) {
-            let x = x - ma;
-            let y = y - mb;
-            aa += x * x;
-            bb += y * y;
-            ab += x * y;
-        }
-        if aa < 1e-12 || bb < 1e-12 {
-            continue;
-        }
-        let score = ab / (aa * bb).sqrt();
-        if score > best.1 {
-            best = (off, score)
-        }
-        candidates.push((off, score));
-    }
-    if best.1 < 0. {
-        return Err("silent/constant audio cannot sync".into());
-    }
-    let second = candidates
-        .iter()
-        .filter(|(o, _)| (o - best.0).abs() > 10)
-        .map(|(_, s)| *s)
-        .fold(-1., f64::max);
-    if best.1 - second < 0.03 {
-        return Err("ambiguous audio sync: repeating envelope; no sync applied".into());
-    }
-    Ok(best)
+
+fn slice_angle(source:&Clip,start:f64,end:f64)->Result<Clip,String>{
+    let d=start-source.start;let tail=source.start+source.duration-end;
+    if d< -1e-8 || tail< -1e-8 || end<=start {return Err("multicam slice exceeds its original take".into());}
+    let mut c=source.clone();c.start=start;c.duration=end-start;
+    c.in_point+=d.max(0.);
+    crate::keyframe::shift_clip_clock(&mut c,d.max(0.));
+    if c.audio.fade_in>0.{c.audio.fade_in_offset+=d.max(0.);}
+    if c.audio.fade_out>0.{c.audio.fade_out_offset+=tail.max(0.);}
+    c.name=None; // the original unique handle remains on the persistent angle recipe
+    Ok(c)
 }
-fn rebuild(ss: &mut Session, id: &str) -> Result<(), String> {
-    let g = ss
-        .project
-        .editorial
-        .multicams
-        .get(id)
-        .ok_or("no multicam")?
-        .clone();
-    let mut made = vec![];
-    for (i, (t, angle)) in g.switches.iter().enumerate() {
-        let end = g.switches.get(i + 1).map(|v| v.0).unwrap_or(g.duration);
-        let mut c = g.angles[*angle].clone();
-        c.id = ss.project.gen_id("clip");
-        c.start = g.start + t;
-        c.duration = end - t;
-        c.in_point += g.start + t - g.angles[*angle].start;
-        c.audio.mute = true;
-        made.push(c);
+
+fn multicam_digest(clips:&[std::sync::Arc<Clip>])->Result<String,String>{
+    let mut h=crate::deps::Sha256::new();
+    h.update(&serde_json::to_vec(clips).map_err(|e|e.to_string())?);
+    Ok(h.finish_hex())
+}
+fn generated_key(t:f64,angle:usize)->String{format!("{:016x}:{angle}",t.to_bits())}
+fn angle_has_picture(p:&Project,c:&Clip)->bool{
+    if c.props.get("audio_only").is_some_and(|v|v.at(0.)>=0.5){return false}
+    let Source::Media{asset}=&c.source else{return false};
+    p.assets.get(asset).is_some_and(|a|a.width>0&&a.height>0)
+}
+
+fn check_unbound(p:&Project,names:&[String])->Result<(),String>{
+    // Consuming IDs would leave links, masks, grades, caption/take bindings
+    // or an occlusion recipe pointing at no live clip.
+    if p.links.iter().any(|l|names.contains(&l.clip_id)||names.contains(&l.driver_clip_id))
+        || p.expr_scripts.iter().any(|e|names.contains(&e.clip_id)||names.iter().any(|id|e.script.contains(id)))
+        || p.editorial.transcripts.values().any(|t|t.takes.iter().any(|k|k.source.clip_id.as_ref().is_some_and(|id|names.contains(id))))
+        || p.editorial.cue_words.keys().any(|id|names.contains(id))
+        || p.editorial.captions.values().any(|g|g.clips.iter().any(|id|names.contains(id)))
+        || names.iter().any(|id|p.grade_scopes.clip_bindings.contains_key(id)||p.grade_scopes.groups.iter().any(|g|g.clips.contains(id)))
+        || p.occluders.iter().any(|(id,o)|names.contains(id)||names.contains(&o.src)) {
+        return Err("linked or externally graded takes must be baked/unlinked before multicam grouping or regeneration".into());
     }
-    let mut audio = g.angles[g.audio_angle].clone();
-    audio.id = ss.project.gen_id("clip");
-    audio.in_point += g.start - audio.start;
-    audio.start = g.start;
-    audio.duration = g.duration;
-    audio.props.insert("opacity".into(), Prop::new(0.));
-    made.push(audio);
-    ss.project
-        .tracks
-        .iter_mut()
-        .find(|t| t.id == g.track_id)
-        .ok_or("multicam track deleted")?
-        .clips = made.into_iter().map(std::sync::Arc::new).collect();
+    for c in crate::render::flat_clips(&p.tracks,0.) {
+        if c.parent.as_ref().is_some_and(|id|names.contains(id)||names.contains(&c.id))
+            || crate::model::clip_refs(&c).iter().any(|(_,id)|names.contains(id)||names.contains(&c.id)) {
+            return Err("multicam would break a clip dependency; precompose or bake the referenced layer first".into());
+        }
+    }
     Ok(())
 }
-fn add_multicam_inner(ss: &mut Session, a: &Value) -> Result<Value, String> {
-    let names = ids(a, "angles")?;
-    if names.len() < 2 || names.len() > 16 {
-        return Err("2..16 angles required".into());
+fn rebuild(ss:&mut Session,id:&str)->Result<(),String>{
+    let mut g=ss.project.editorial.multicams.get(id).ok_or("no multicam")?.clone();
+    let mut made=vec![];let mut ids=std::collections::BTreeMap::new();
+    for (i,(t,angle)) in g.switches.iter().enumerate(){
+        let end=g.switches.get(i+1).map(|v|v.0).unwrap_or(g.duration);
+        let mut c=slice_angle(g.angles.get(*angle).ok_or("invalid multicam angle recipe")?,g.start+t,g.start+end)?;
+        let key=generated_key(*t,*angle);
+        c.id=g.generated_ids.get(&key).cloned().unwrap_or_else(||ss.project.gen_id("clip"));
+        ids.insert(key,c.id.clone());c.audio.mute=true;made.push(std::sync::Arc::new(c));
     }
-    let angles: Vec<Clip> = names
-        .iter()
-        .map(|id| {
-            ss.project
-                .find_clip(id)
-                .cloned()
-                .ok_or("missing angle".into())
-        })
-        .collect::<Result<_, String>>()?;
-    for c in &angles {
-        if !matches!(c.source, Source::Media { .. })
-            || c.speed != 1.
-            || c.has_speed_ramp()
-            || c.time_remap.is_some()
-            || !matches!(c.time_mode, TimeMode::Normal)
-        {
-            return Err("angles need normal 1x media clips; synchronize first".into());
-        }
-        if ss
-            .project
-            .tracks
-            .iter()
-            .any(|t| t.locked && t.clips.iter().any(|x| x.id == c.id))
-        {
-            return Err("angle on locked track".into());
-        }
-    }
-    let start = angles.iter().map(|c| c.start).fold(0., f64::max);
-    let end = angles
-        .iter()
-        .map(|c| c.start + c.duration)
-        .fold(f64::INFINITY, f64::min);
-    if end <= start {
-        return Err("angles have no common synchronized interval".into());
-    }
-    let audio_angle = match a.get("audio_angle") {
-        Some(v) => v
-            .as_u64()
-            .ok_or("audio_angle must be a nonnegative integer")?,
-        None => 0,
-    } as usize;
-    if audio_angle >= angles.len() {
-        return Err("audio_angle out of range".into());
-    }
-    let id = ss.project.gen_id("multicam");
-    let tid = ss.project.gen_id("track");
-    ss.project.editorial.multicams.insert(
-        id.clone(),
-        Multicam {
-            track_id: tid.clone(),
-            angles,
-            switches: vec![(0., 0)],
-            audio_angle,
-            start,
-            duration: end - start,
-        },
-    );
-    for t in &mut ss.project.tracks {
-        t.clips.retain(|c| !names.contains(&c.id))
-    }
-    ss.project.tracks.push(Track {
-        id: tid.clone(),
-        clips: vec![],
-        locked: false,
-        muted: false,
-        solo: false,
-        name: id.clone(),
-    });
-    rebuild(ss, &id)?;
-    Ok(
-        json!({"multicam_id":id,"track_id":tid,"start":start,"duration":end-start,"source_clips_moved":true,"audio_angle":audio_angle}),
-    )
+    let mut audio=slice_angle(g.angles.get(g.audio_angle).ok_or("invalid fixed audio angle")?,g.start,g.start+g.duration)?;
+    audio.id=g.generated_ids.get("audio").cloned().unwrap_or_else(||ss.project.gen_id("clip"));
+    ids.insert("audio".into(),audio.id.clone());
+    audio.props.insert("opacity".into(),Prop::new(0.));
+    audio.props.insert("audio_only".into(),Prop::new(1.));
+    // This strip is genuinely sound-only; its camera picture cannot run
+    // effects, masks or grades that the user did not choose to view.
+    audio.effects.clear();audio.mask=None;audio.grade_graph=None;
+    made.push(std::sync::Arc::new(audio));
+    g.generated_digest=Some(multicam_digest(&made)?);g.generated_ids=ids;
+    ss.project.tracks.iter_mut().find(|t|t.id==g.track_id).ok_or("multicam track deleted")?.clips=made;
+    ss.project.editorial.multicams.insert(id.to_owned(),g);
+    Ok(())
 }
-fn switch_angle_inner(ss: &mut Session, a: &Value) -> Result<Value, String> {
-    let id = str_arg(a, "multicam_id")?;
-    let t = num_arg(a, "t")?;
-    let angle = a["angle"]
-        .as_u64()
-        .ok_or("zero-based angle integer required")? as usize;
-    let g = ss
-        .project
-        .editorial
-        .multicams
-        .get_mut(id)
-        .ok_or("no multicam")?;
-    if angle >= g.angles.len() || t < g.start || t >= g.start + g.duration || !t.is_finite() {
+fn add_multicam_inner(ss:&mut Session,a:&Value)->Result<Value,String>{
+    let names=ids(a,"angles")?;
+    if !(2..=16).contains(&names.len()){return Err("2..16 angles required".into());}
+    let angles=standalone_dailies(&ss.project,&names)?;
+    check_unbound(&ss.project,&names)?;
+    if ss.project.tracks.iter().any(|t|t.clips.iter().any(|c|names.contains(&c.id))&&(t.muted||t.solo||ss.project.track_mix.contains_key(&t.id))) {
+        return Err("multicam grouping would change track routing; flatten track mix or choose clean dailies tracks".into());
+    }
+    let fps=ss.project.fps;
+    if !fps.is_finite()||fps<=0. {return Err("invalid project picture clock".into());}
+    let overlap_start=angles.iter().map(|c|c.start).fold(0.,f64::max);
+    let overlap_end=angles.iter().map(|c|c.start+c.duration).fold(f64::INFINITY,f64::min);
+    // Keep every retained picture wholly inside the common half-open span.
+    let first_frame=(overlap_start*fps-1e-7).ceil();
+    let out_frame=(overlap_end*fps+1e-7).floor();
+    let start=first_frame/fps;let end=out_frame/fps;
+    if end<=start {return Err("angles have no whole-frame common synchronized interval".into());}
+    let audio_angle=match a.get("audio_angle"){Some(v)=>v.as_u64().ok_or("audio_angle must be an integer")? as usize,None=>0};
+    if audio_angle>=angles.len(){return Err("audio_angle out of range".into());}
+    let initial=angles.iter().position(|c|angle_has_picture(&ss.project,c)).unwrap_or(0);
+    let id=ss.project.gen_id("multicam");let tid=ss.project.gen_id("track");
+    ss.project.editorial.multicams.insert(id.clone(),Multicam{
+        track_id:tid.clone(),angles,switches:vec![(0.,initial)],audio_angle,start,duration:end-start,
+        grid_fps:Some(fps),generated_ids:Default::default(),generated_digest:None,
+    });
+    for t in &mut ss.project.tracks {t.clips.retain(|c|!names.contains(&c.id));}
+    ss.project.tracks.push(Track{id:tid.clone(),clips:vec![],locked:false,muted:false,solo:false,name:id.clone()});
+    rebuild(ss,&id)?;
+    Ok(json!({"multicam_id":id,"track_id":tid,"start":start,"duration":end-start,
+        "source_clips_moved":true,"audio_angle":audio_angle,"initial_video_angle":initial,
+        "angle_ids":names,"first_picture_frame":first_frame as i64,"out_picture_frame":out_frame as i64,
+        "head_trim_seconds":start-overlap_start,"tail_trim_seconds":overlap_end-end,"frame_grid_fps":fps}))
+}
+fn switch_angle_inner(ss:&mut Session,a:&Value)->Result<Value,String>{
+    let id=str_arg(a,"multicam_id")?;
+    let requested=num_arg(a,"t")?;
+    let angle=a["angle"].as_u64().ok_or("zero-based integer angle required")? as usize;
+    let mut g=ss.project.editorial.multicams.get(id).ok_or("no multicam")?.clone();
+    let track=ss.project.tracks.iter().find(|t|t.id==g.track_id).ok_or("multicam track deleted")?;
+    if track.locked{return Err("multicam track is locked".into());}
+    if let Some(digest)=&g.generated_digest{
+        if multicam_digest(&track.clips)?!=*digest{return Err("multicam generated track was manually edited; flatten it instead of replacing those edits".into());}
+    }
+    check_unbound(&ss.project,&track.clips.iter().map(|c|c.id.clone()).collect::<Vec<_>>())?;
+    if !requested.is_finite()||angle>=g.angles.len()||requested<g.start||requested>=g.start+g.duration {
         return Err("angle or timeline time out of range".into());
     }
-    if ss
-        .project
-        .tracks
-        .iter()
-        .any(|track| track.id == g.track_id && track.locked)
-    {
-        return Err("multicam track is locked".into());
+    if g.angles.iter().any(|c|angle_has_picture(&ss.project,c))&&!angle_has_picture(&ss.project,&g.angles[angle]){
+        return Err("audio-only recorder cannot be switched onto the picture track".into());
     }
-    let lt = t - g.start;
-    g.switches.retain(|v| (v.0 - lt).abs() > 1e-8);
-    g.switches.push((lt, angle));
-    g.switches.sort_by(|a, b| a.0.total_cmp(&b.0));
-    rebuild(ss, id)?;
-    Ok(json!({"ok":true,"audio":"continuous fixed audio angle"}))
+    let (t,frame)=if let Some(fps)=g.grid_fps{
+        if fps!=ss.project.fps{return Err("multicam picture clock changed; flatten this cut first".into());}
+        let f=(requested*fps).round()as i64;
+        (f as f64/fps,Some(f))
+    }else{(requested,None)};
+    if t<g.start||t>=g.start+g.duration-1e-10{return Err("snapped switch is outside the common interval".into());}
+    let lt=t-g.start;
+    g.switches.retain(|v|(v.0-lt).abs()>1e-8);g.switches.push((lt,angle));
+    g.switches.sort_by(|a,b|a.0.total_cmp(&b.0));g.switches.dedup_by(|a,b|a.1==b.1);
+    ss.project.editorial.multicams.insert(id.to_owned(),g);rebuild(ss,id)?;
+    Ok(json!({"ok":true,"audio":"continuous fixed audio angle","actual_t":t,"picture_frame":frame,"requested_t":requested}))
 }
 fn list_multicam(ss: &mut Session, _: &Value) -> Result<Value, String> {
     Ok(json!(ss.project.editorial.multicams))
@@ -990,9 +941,9 @@ pub fn commands() -> Vec<Command> {
  Command{name:"measure_loudness",description:"EBU R128 integrated stereo LUFS and sample peak, plus optional momentary/short-term LUFS curve, loudness range and clipped-sample count. Optional clip_id measures decoded post filters/pre gain; absent measures final timeline mix. Silence or <400ms LUFS returns null. true_peak=true adds 4x sinc reconstruction peak estimate (not certified): BS.1770-4 Annex 2 style 4x oversampling with a 64-tap-per-phase Blackman-windowed sinc, dBTP. curve=momentary|short_term|both adds loudness_curve: ungated EBU Tech 3341 momentary (400 ms) and/or short-term (3 s) LUFS readings every hop_s (0.1..3 s, default 0.1) with each series' max_lufs; payload is about 10 readings per second per series at the default (a 5-min clip is about 3000 per series, ~60 KB), so pass a larger hop_s or max_points (raises hop_s so each series holds at most that many readings) to keep it small. lra=true adds loudness_range per EBU Tech 3342: 3 s readings every lra_hop_s (default 0.1), gates -70 LUFS absolute and -20 LU relative, lra_lu = 95th minus 10th percentile, plus low_lufs/high_lufs. clip_threshold_dbfs (-60..0) adds clipping: channel samples and stereo frames at or above that level. Raw numbers only, no compliance verdict; reference values, not applied: EBU R128 -23 LUFS, streaming about -14 LUFS, -1 dBTP ceiling. Without these arguments the output is unchanged from v5.",mutates:false,schema:obj(vec![("clip_id",s("optional clip")),("true_peak",json!({"type":"boolean","default":false})),("curve",json!({"type":"string","enum":["momentary","short_term","both"],"description":"adds loudness_curve: EBU Tech 3341 momentary (400 ms) / short-term (3 s) LUFS series"})),("hop_s",json!({"type":"number","minimum":0.1,"maximum":3,"description":"curve reading spacing seconds, 0.01 s steps, default 0.1"})),("max_points",json!({"type":"integer","minimum":10,"maximum":100000,"description":"cap readings per curve series; raises hop_s to fit"})),("lra",json!({"type":"boolean","default":false,"description":"adds loudness_range (EBU Tech 3342)"})),("lra_hop_s",json!({"type":"number","minimum":0.1,"maximum":3,"description":"short-term reading spacing for LRA seconds, default 0.1"})),("clip_threshold_dbfs",json!({"type":"number","minimum":-60,"maximum":0,"description":"adds clipping: samples and frames with |x| at or above this level"}))],&[]),run:measure_loudness},
  Command{name:"normalize_loudness",description:"Replace clip volume with measured loudness gain. Rejects sample peaks over -1dBFS; target -36..-5 LUFS. Remeasure final timeline after mix.",mutates:true,schema:obj(vec![("clip_id",s("clip")),("target_lufs",n("default -14"))],&["clip_id"]),run:normalize_loudness},
  Command{name:"auto_duck",description:"Duck a music track under dialogue: detect rms or speech (VAD) on the under track, or explicit speech_windows; amount_db, attack/release/hold s.",mutates:true,schema:obj(vec![("track",s("target music track")),("under",s("dialogue track for RMS detection; omit with speech_windows")),("speech_windows",json!({"type":"array","items":{"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2},"description":"Optional 0..1000 ABSOLUTE timeline-second [start,end] speech windows; sorted/merged, clamped to TARGET clip extents. under and threshold_db are ignored if supplied. Empty list removes the previous duck envelope (unity), never RMS fallback. No RMS decode; exact relative gain during windows, linear attack pre-roll/release post-roll, preserves volume"})),("amount_db",n("-60..0 default -12")),("threshold_db",n("default -35")),("attack",n("seconds default .1")),("release",n("seconds default .3")),("detect",json!({"type":"string","enum":["rms","speech"],"description":"under-track detection; speech = VAD, ignores room tone/hiss; default rms"})),("hold",n("seconds 0..5 the duck stays down after the voice stops; default 0")),("curve",json!({"type":"string","enum":["linear","smooth"],"description":"ramp shape: linear (default) or smooth (eased S curve, no audible corner)"}))],&["track"]),run:auto_duck},
- Command{name:"sync_clips",description:"Align media clips by audio correlation, or by explicit source timecodes. Align 1x media clips by bounded RMS audio correlation (5ms resolution; rejects silence and ambiguous repeats), or explicit source in-point SMPTE timecodes, optional drop_frame at 29.97/59.94. Shifts starts, preserves source in-points.",mutates:true,schema:obj(vec![("clip_ids",json!({"type":"array","items":{"type":"string"},"minItems":2,"maxItems":16})),("by",json!({"type":"string","enum":["audio","timecode"]})),("timecodes",json!({"type":"array","items":{"type":"string"}})),("fps",n("integer non-drop or 30000/1001,60000/1001 drop")),("drop_frame",json!({"type":"boolean","default":false})),("window",n("1..60s default30")),("max_offset",n(".05..10s default5")),("min_correlation",n("default .75"))],&["clip_ids","by"]),run:sync_clips},
- Command{name:"add_multicam",description:"Move 2..16 synchronized media clips into persistent multicam group; common interval, angle zero video, fixed audio angle. Generates normal timeline clips for all exports.",mutates:true,schema:obj(vec![("angles",json!({"type":"array","items":{"type":"string"}})),("audio_angle",json!({"type":"integer","minimum":0}))],&["angles"]),run:add_multicam},
- Command{name:"switch_angle",description:"Switch multicam video at absolute timeline seconds t, zero-based angle; continuous audio remains fixed. Rebuilds group track, replacing manual edits there.",mutates:true,schema:obj(vec![("multicam_id",s("group")),("t",n("absolute timeline seconds")),("angle",json!({"type":"integer","minimum":0}))],&["multicam_id","t","angle"]),run:switch_angle},
+ Command{name:"sync_clips",description:"Align 1x media by bounded sample-rate waveform correlation with competing-peak and clock consistency checks, explicit in-point SMPTE with per-source rates, or recorded source timecode. Shifts starts on the 48 kHz lattice; preserves source in-points; reports measured evidence and picture-grid residual. dry_run does not edit.",mutates:true,schema:obj(vec![("clip_ids",json!({"type":"array","items":{"type":"string"},"minItems":2,"maxItems":16})),("by",json!({"type":"string","enum":["audio","timecode","recorded_timecode"]})),("timecodes",json!({"type":"array","items":{"type":"string"}})),("fps",n("explicit default label rate; integer or supported NTSC fractional")),("timecode_rates",json!({"type":"array","items":{"type":"number"}})),("drop_frame",json!({"type":"boolean"})),("channels",json!({"type":"array","items":{"type":["integer","null"],"minimum":0,"maximum":1},"description":"Per clip: null auto-selects dominant mono/stereo channel; 0=L,1=R"})),("window",n("1..60s default30")),("max_offset",n(".05..10s default5")),("min_correlation",n("default .75")),("dry_run",json!({"type":"boolean","default":false}))],&["clip_ids","by"]),run:sync_clips},
+ Command{name:"add_multicam",description:"Move 2..16 synchronized media clips into persistent multicam group; whole-frame common interval, first picture angle, fixed audio angle; original angle recipes retained. Generates normal timeline clips for all exports.",mutates:true,schema:obj(vec![("angles",json!({"type":"array","items":{"type":"string"}})),("audio_angle",json!({"type":"integer","minimum":0}))],&["angles"]),run:add_multicam},
+ Command{name:"switch_angle",description:"Switch multicam video at the nearest project picture frame to absolute t; continuous audio remains fixed, stable unchanged segment IDs. Refuses to overwrite hand-edited generated clips.",mutates:true,schema:obj(vec![("multicam_id",s("group")),("t",n("absolute timeline seconds")),("angle",json!({"type":"integer","minimum":0}))],&["multicam_id","t","angle"]),run:switch_angle},
  Command{name:"list_multicam",description:"Read multicam groups, angle recipes and switches.",mutates:false,schema:obj(vec![],&[]),run:list_multicam},
  Command{name:"flatten_multicam",description:"Bake a multicam group's current cut into plain timeline clips and discard the group. switch_angle can no longer rebuild/replace them afterwards.",mutates:true,schema:obj(vec![("multicam_id",s("group")),("track_name",s("optional: rename the now-plain track"))],&["multicam_id"]),run:flatten_multicam},
 ]
@@ -1369,19 +1320,6 @@ mod tests {
         let p: Project = serde_json::from_str(&serde_json::to_string(&s.project).unwrap()).unwrap();
         assert_eq!(p.editorial.multicams[id].switches, g.switches);
         std::fs::remove_file(path).unwrap();
-    }
-    #[test]
-    fn correlation_sign_and_ambiguous_rejection() {
-        let a: Vec<f64> = (0..1000)
-            .map(|i| ((i as f64 * 12.9898).sin() * 43758.5453).fract().abs())
-            .collect();
-        let b = a[67..].to_vec();
-        let (offset, score) = correlate(&a, &b, 100).unwrap();
-        assert_eq!(offset, 67);
-        assert!(score > 0.999);
-        assert!(correlate(&vec![1.; 1000], &vec![1.; 1000], 100).is_err());
-        let periodic: Vec<f64> = (0..1000).map(|i| (i % 20) as f64).collect();
-        assert!(correlate(&periodic, &periodic, 100).is_err());
     }
     #[test]
     fn ducking_separate_envelope_reduces_music() {

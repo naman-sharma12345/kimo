@@ -1,4 +1,5 @@
 //! Persistent editorial metadata and parameterized audio processing.
+pub(crate) mod dailies;
 use crate::model::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -41,6 +42,16 @@ pub struct CaptionGroup {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Multicam {
+    /// New dailies groups cut only on this project picture lattice. Legacy
+    /// groups without the field retain their previous free-time behavior.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub grid_fps: Option<f64>,
+    /// Stable identity for unchanged generated spans and the fixed audio strip.
+    #[serde(default,skip_serializing_if="BTreeMap::is_empty")]
+    pub generated_ids: BTreeMap<String,String>,
+    /// Refuse to overwrite hand-edited generated clips until flattening.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub generated_digest: Option<String>,
     pub track_id: String,
     pub angles: Vec<Clip>,
     pub switches: Vec<(f64, usize)>,
