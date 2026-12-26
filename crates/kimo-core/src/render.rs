@@ -1668,7 +1668,7 @@ fn export_alpha_at(p: &Project, path: &str, format: &str, t_in: f64, t_out: f64,
     let f0 = (t_in * p.fps).round() as usize; let f1 = ((t_out * p.fps).round() as usize).max(f0 + 1); let n = f1 - f0;
     let mut cmd = Command::new("ffmpeg"); cmd.args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", input, "-s", &format!("{}x{}", p.width, p.height), "-r", &p.fps.to_string(), "-i", "-"]);
     if audio {
-        crate::audio::validate_analytic_audio(p).map_err(|e| e.to_string())?;
+        crate::audio::validate_project_audio(p).map_err(|e| e.to_string())?;
         alpha_audio::attach(&mut cmd, p, path, format, sample_clock::frame_span(f0, f1, p.fps))?;
     }
     match format {
@@ -2068,7 +2068,7 @@ fn export_range_cmd_planned(p: &Project, path: &str, f0: usize, f1: usize, comma
     r
 }
 fn export_range_cmd_inner(p: &Project, path: &str, f0: usize, f1: usize, mut command: Command, transparent: bool, audio: bool, admitted_workers: Option<usize>) -> Result<f64, String> {
-    if audio{crate::audio::validate_analytic_audio(p).map_err(|e|e.to_string())?;}
+    if audio{crate::audio::validate_project_audio(p).map_err(|e|e.to_string())?;}
     if transparent {crate::color::display_finish::reject_unsupported(p,"transparent export")?;}
     let finish=crate::color::display_finish::Prepared::for_project(p)?;let finish=finish.as_ref();
     let mut cache = Cache::new_export();

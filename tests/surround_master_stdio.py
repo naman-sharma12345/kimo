@@ -99,7 +99,7 @@ def clock_and_tail(k, d):
     k.call("group_clips",clip_ids=[outgoing["clip_id"]],track_id=t)
     before=master.read_bytes()
     refused(lambda: k.call("export_surround_master",path=str(master),overwrite=True,
-                           routes=[{"source":"stereo_mix","track_id":t}]), "nested composition with media")
+                           routes=[{"source":"stereo_mix","track_id":t}]), "contains audio in clip")
     assert master.read_bytes()==before
 
 

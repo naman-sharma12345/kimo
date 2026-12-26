@@ -378,13 +378,6 @@ fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
             "stereo_mix" => false,
             _ => return Err("source must be native_5_1 or stereo_mix".into()),
         };
-        if !model::effective_mute(&p.tracks, t)
-            && t.clips
-                .iter()
-                .any(|c| matches!(c.source, Source::Precomp { .. }) && potential_media(c))
-        {
-            return Err(format!("track {id} has a nested composition with media; ungroup or print its audio before routing a discrete master"));
-        }
         routes.push((t, native, matrix(r, native)?));
     }
     let unrouted: Vec<&str> = p
@@ -406,6 +399,8 @@ fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
             unrouted.join(", ")
         ));
     }
+    crate::audio::nested::reject_in(p, routes.iter().map(|(t, _, _)| *t))
+        .map_err(|e| e.to_string())?;
     let n = range.end - range.start;
     let render = |draft: &str| {
         let path = Path::new(draft);

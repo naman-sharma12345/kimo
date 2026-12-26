@@ -60,7 +60,7 @@ fn export_format(ss: &mut Session, a: &Value) -> Result<Value, String> {
         "png16_sequence" => { c.args(["-c:v", "png", "-pix_fmt", "rgba64be"]); alpha = true; audio = false; }
         _ => unreachable!(),
     }
-    if audio||after.is_some(){crate::audio::validate_analytic_audio(p).map_err(|e|e.to_string())?;}
+    if audio||after.is_some(){crate::audio::validate_project_audio(p).map_err(|e|e.to_string())?;}
     if seq { c.args(["-start_number", "0"]); }
     let render = |dst: &str| {
         c.arg(dst);

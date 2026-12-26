@@ -169,7 +169,7 @@ pub fn export_high(p:&Project,path:&str,format:&str,crf:u32)->Result<f64,String>
 }
 /// Shared encoding mechanics; caller provides an explicit delivery declaration and transform.
 pub(crate) fn export_high_with(p:&Project,path:&str,format:&str,crf:u32,delivery_settings:&Pipeline,mut transform:impl FnMut(&mut Frame,u64)->Result<(),String>)->Result<f64,String>{
-    crate::audio::validate_analytic_audio(p).map_err(|e|e.to_string())?;
+    crate::audio::validate_project_audio(p).map_err(|e|e.to_string())?;
     use std::process::Command;
     let (codec,pix)=match format{"hevc10"=>("libx265","yuv420p10le"),"ffv1_16"=>("ffv1","gbrp16le"),_=>return Err("format must be hevc10 or ffv1_16".into())};
     if crf>51{return Err("crf 0..51 required".into())}p.color_pipeline.validate()?;

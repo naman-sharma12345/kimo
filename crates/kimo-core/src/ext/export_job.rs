@@ -580,7 +580,7 @@ fn run_fast(j: Arc<Job>, mut pl: super::export_fast::Plan, fps: f64, out: String
 }
 
 fn start(ss: &Session, a: &Value, resume: bool) -> Result<Value, String> {
-    crate::audio::validate_analytic_audio(&ss.project).map_err(|e|e.to_string())?;
+    crate::audio::validate_project_audio(&ss.project).map_err(|e|e.to_string())?;
     crate::color::pipeline::reject_reference_route(&ss.project,"background/resumable export job")?;
     crate::color::display_finish::reject_unsupported(&ss.project,"background/resumable export job")?;
     let out = str_arg(a, "path")?.to_string(); let dir = std::path::PathBuf::from(a.get("dir").and_then(|v| v.as_str()).map(String::from).unwrap_or_else(|| format!("{out}.chunks")));
