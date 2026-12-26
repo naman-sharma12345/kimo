@@ -426,8 +426,16 @@ impl Stream {
                     let name = chunk_name(arev, k);
                     // Publish only under the same state lock stop() uses to drain
                     // files. Mixing/decoding is outside it; a WAV is at most 1 second.
-                    if let Err(e) = crate::audio::write_wav(self.dir.join(&name).to_str().unwrap_or(""), &pcm) {
-                        rm(&self.dir, &name); st.audio_on = false; st.audio_error = Some(e); continue;
+                    let published = std::panic::catch_unwind(std::panic::AssertUnwindSafe(||
+                        crate::audio::write_wav(self.dir.join(&name).to_str().unwrap_or(""), &pcm)));
+                    let error = match published {
+                        Ok(Ok(())) => None,
+                        Ok(Err(e)) => Some(e),
+                        Err(_) => Some("the audio writer stopped (cancelled or out of memory)".into()),
+                    };
+                    if let Some(e) = error {
+                        rm(&self.dir, &name); st.audio_on = false; st.audio_error = Some(e);
+                        self.cv.notify_all(); continue;
                     }
                     let ms = t.elapsed().as_secs_f64() * 1000.0;
                     st.audio.insert(k, ChunkOut { chunk: k, start: c0, end: c1, name, audible, ms });
