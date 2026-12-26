@@ -4,7 +4,7 @@
 //! transform.
 use super::kit::*;
 
-#[path = "text3d_tess.rs"]
+#[path = "text3d/tess.rs"]
 mod tess;
 use tess::{tessellate, P};
 const MAX_TEXT_TRIANGLES: usize = 262_144;
