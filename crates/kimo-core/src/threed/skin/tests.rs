@@ -399,3 +399,114 @@ fn invalid_morph_topology_weights_keys_and_degenerate_pose_rejected() {
         .unwrap_err()
         .contains("degenerate blendshape frame"));
 }
+
+#[test]
+fn analytic_ik_preserves_local_bind_offsets_and_solves_under_rotated_parent() {
+    let mut sc = rig();
+    sc.joints = vec![
+        joint("tip", Some("middle"), move_only([0., 0., 3.]), None),
+        joint(
+            "carrier",
+            None,
+            move_only([3., -1., 2.]),
+            Some(tr([3., -1., 2.], q_z(90.), [1.; 3])),
+        ),
+        joint(
+            "middle",
+            Some("root"),
+            move_only([0., 2., 0.]),
+            Some(tr([0., 2., 0.], q_x(31.), [1.; 3])),
+        ),
+        joint(
+            "root",
+            Some("carrier"),
+            move_only([1., 0., 0.]),
+            Some(tr([1., 0., 0.], q_x(23.), [1.; 3])),
+        ),
+    ];
+    sc.weights = vec![vec![w("middle", 1.)]; 3];
+    sc.method = Method::DualQuaternion;
+    let req = IkRequest {
+        root: "root".into(),
+        middle: "middle".into(),
+        tip: "tip".into(),
+        target: [6., 0., 2.],
+        pole: [3., 4., 2.],
+        bend_limits_degrees: [0., 180.],
+        unreachable: Reach::Reject,
+        preserve_tip_world_orientation: true,
+    };
+    let old = sc.clone();
+    let solved = sc.solve_two_bone_ik(&req).unwrap();
+    let n = |a: [f64; 3], b: [f64; 3]| {
+        assert!(
+            a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-9),
+            "{a:?} != {b:?}"
+        )
+    };
+    n(solved.root_position, [3., 0., 2.]);
+    n(
+        solved.middle_position,
+        [3. + 2. / 3., 32_f64.sqrt() / 3., 2.],
+    );
+    n(solved.tip_position, req.target);
+    assert!(solved.target_error < 1e-9);
+    assert_eq!(solved.bone_lengths, [2., 3.]);
+    assert!(solved.tip_world_orientation_preserved);
+    let matrices = |skin: &Skin| {
+        let ids = skin.ids().unwrap();
+        let nodes: Vec<_> = skin
+            .joints
+            .iter()
+            .map(|j| Node {
+                parent: j.parent.as_deref().map(|p| ids[p]),
+                local: j.pose_local.unwrap_or(j.bind_local).matrix().unwrap(),
+                mesh: None,
+            })
+            .collect();
+        world_matrices(&nodes, 0).unwrap()
+    };
+    let (a, b) = (matrices(&old), matrices(&sc)); // same tip world orientation (tip array index 0)
+    for i in 0..3 {
+        for j in 0..3 {
+            assert!((a[0][i][j] - b[0][i][j]).abs() < 1e-9);
+        }
+    }
+    for (x, y) in old.joints.iter().zip(&sc.joints) {
+        assert_eq!(
+            serde_json::to_vec(&x.bind_local).unwrap(),
+            serde_json::to_vec(&y.bind_local).unwrap()
+        );
+        assert_eq!(
+            x.pose_local.unwrap_or(x.bind_local).translation,
+            y.pose_local.unwrap_or(y.bind_local).translation
+        );
+    }
+    assert_eq!(
+        serde_json::to_vec(&old.joints[1]).unwrap(),
+        serde_json::to_vec(&sc.joints[1]).unwrap()
+    );
+    assert_eq!(
+        serde_json::to_vec(&old.stream).unwrap(),
+        serde_json::to_vec(&sc.stream).unwrap()
+    );
+    assert_eq!(
+        serde_json::to_vec(&old.weights).unwrap(),
+        serde_json::to_vec(&sc.weights).unwrap()
+    );
+    sc.deform().unwrap();
+    let before = serde_json::to_vec(&sc).unwrap();
+    let mut bad = req.clone();
+    bad.target = [9., 0., 2.];
+    assert!(sc
+        .solve_two_bone_ik(&bad)
+        .unwrap_err()
+        .contains("unreachable"));
+    assert_eq!(serde_json::to_vec(&sc).unwrap(), before);
+    bad.unreachable = Reach::Clamp;
+    bad.preserve_tip_world_orientation = false;
+    let solved = sc.solve_two_bone_ik(&bad).unwrap();
+    n(solved.tip_position, [8., 0., 2.]);
+    assert!(solved.clamped);
+    assert!(solved.bend_degrees < 1e-6);
+}

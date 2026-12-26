@@ -235,3 +235,83 @@ fn morph_weights_sample_and_bake_through_real_descriptor_commands() {
     assert!(!no.exists());
     assert_eq!(serde_json::to_vec(&ss.project).unwrap(), before);
 }
+
+#[test]
+fn descriptor_two_bone_ik_solves_shared_rig_renders_and_usd_handoff() {
+    let d = Scratch::new();
+    let mut a = fixture();
+    a["sources"][0]["skin"]["joints"].as_array_mut().unwrap().push(json!({"id":"tip","parent":"elbow","bind_local":{"translation":[2.,0.,0.],"rotation":[1.,0.,0.,0.],"scale":[1.,1.,1.]},"pose_local":null}));
+    let ik = json!({"root":"shoulder","middle":"elbow","tip":"tip","target":[2.4,1.2,0.5],"pole":[0.,-4.,0.]});
+    let mut ss = Session::new();
+    let before = serde_json::to_vec(&ss.project).unwrap();
+    let args = json!({"scene":a,"source":0,"ik":ik,"time":1.});
+    let mut bad = args.clone();
+    bad.as_object_mut().unwrap().remove("time");
+    assert!(call(&mut ss, "solve_scene3d_two_bone_ik", bad)
+        .unwrap_err()
+        .contains("static pose"));
+    let mut bad = args.clone();
+    bad["ik"]["pole"] = json!([4.8, 2.4, 1.]);
+    assert!(call(&mut ss, "solve_scene3d_two_bone_ik", bad)
+        .unwrap_err()
+        .contains("collinear"));
+    let mut bad = args.clone();
+    bad["ik"]["tip"] = json!("shoulder");
+    assert!(call(&mut ss, "solve_scene3d_two_bone_ik", bad)
+        .unwrap_err()
+        .contains("distinct"));
+    let solved = call(&mut ss, "solve_scene3d_two_bone_ik", args).unwrap();
+    let result = &solved["solution"];
+    assert!(result["target_error"].as_f64().unwrap() < 1e-8);
+    assert_eq!(result["bone_lengths"], json!([2., 2.]));
+    let posed = compile(&solved["scene"]);
+    let orig = call(
+        &mut ss,
+        "sample_scene3d_animation",
+        json!({"scene":a,"animation":{},"time":1.}),
+    )
+    .unwrap();
+    let original = scene::render_cpu(&compile(&orig["scene"]), 320, 180).unwrap();
+    let edited = scene::render_cpu(&posed, 320, 180).unwrap();
+    assert!(edited.covered > 100 && edited.frame.d != original.frame.d);
+    assert_eq!(
+        serde_json::to_vec(&posed.draws[0].stream).unwrap(),
+        serde_json::to_vec(&posed.draws[1].stream).unwrap()
+    );
+    let baked = call(
+        &mut ss,
+        "bake_scene3d_skins",
+        json!({"scene":solved["scene"]}),
+    )
+    .unwrap();
+    assert_eq!(
+        edited.frame.d,
+        scene::render_cpu(&compile(&baked["scene"]), 320, 180)
+            .unwrap()
+            .frame
+            .d
+    );
+    let stage = d.0.join("ik.usda");
+    call(&mut ss,"export_scene3d_skel_usda",json!({"scene":solved["scene"],"path":stage,"meters_per_scene_unit":0.025,"meters_per_unit":0.01,"width":320,"height":180,"far":100,"ids":{"sources":["Arm"],"nodes":["A","B"],"materials":["Mat"],"lights":["Key"]},"animation":{"start_time":0.,"end_time":0.,"time_codes_per_second":24.,"start_time_code":1001.}})).unwrap();
+    if let Some(python) = std::env::var_os("KIMO_OPENUSD_PYTHON") {
+        let script = r#"from pxr import Usd,UsdSkel,Gf
+import sys,json
+s=Usd.Stage.Open(sys.argv[1]); root=UsdSkel.Root(s.GetPrimAtPath('/World/Objects/n_A/Asset')); c=UsdSkel.Cache(); assert c.Populate(root,Usd.PrimDefaultPredicate)
+q=c.GetSkelQuery(UsdSkel.Skeleton(root.GetPrim().GetChild('Skeleton'))); assert list(q.GetJointOrder())==['shoulder','shoulder/elbow','shoulder/elbow/tip']
+xfs=q.ComputeJointSkelTransforms(1001.); data=json.loads(sys.argv[2]); err=0.
+for x,name in zip(xfs,['root_position','middle_position','tip_position']):
+ p=data[name]; v=Gf.Vec3d(p[0],-p[1],-p[2])*2.5; err=max(err,(x.ExtractTranslation()-v).GetLength())
+assert err<3e-6,err
+print('OpenUSD actual solved native IK joint origin error',err)
+"#;
+        assert!(std::process::Command::new(python)
+            .arg("-c")
+            .arg(script)
+            .arg(stage)
+            .arg(result.to_string())
+            .status()
+            .unwrap()
+            .success());
+    }
+    assert_eq!(serde_json::to_vec(&ss.project).unwrap(), before);
+}

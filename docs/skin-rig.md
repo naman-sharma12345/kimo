@@ -57,3 +57,30 @@ A skin source optionally carries `morphs`, each a named sparse bind-space shape.
 Deltas refer to the original bind stream's vertex IDs, in strictly increasing unique order. Split seam vertices must each have the appropriate authored offsets. `position`, `normal`, `tangent` are explicit additive 3-vectors. Zero vectors are allowed individually; all-zero entries, invalid vertex IDs, nonfinite/bounded-invalid offsets, duplicate IDs, invalid keys/weights, and degenerate evaluated normal/tangent frames or zero-area meshes are rejected. Positions sum in f64; normals are normalized and tangents orthogonalized after accumulating deltas, preserving original UVs, triangle indices and tangent handedness. We do not infer smooth normals or tangent-space edits from shape geometry: provide offsets derived from the target asset. Morph ordering is deterministic by ID; zero weights give an exact original bind stream. Maximum 64 shapes, 1M sparse deltas total and 65,536 keys per skin (4,096 per target), plus session limits.
 
 Native mixed morph and skeletal deformation is used by the existing compiler, sampling, CPU/GPU render and explicit bake paths. The USD skeletal exporter publishes editable standard BlendShape targets and weights (not sampled meshes); tangent deltas remain a Kimo custom channel. Neither in-between targets, topology-changing morphs, negative/overshoot weights, realtime correctives driven by arbitrary rig graphs, nor timeline persistence are implied. Artists must validate pose combinations that deliberately fold geometry or produce degenerate normals. See [animated UsdSkel handoff](scene-usd-skel.md).
+
+## Analytic two-bone inverse kinematics (IK)
+
+`solve_scene3d_two_bone_ik` solves a selected native `skin` source into an editable pose descriptor. It is a genuine two-segment geometric solve, followed by native forward-kinematic and skin-palette verification, not a transform guess or numerical iteration. For example, add a `tip` child joint to the arm example (`parent:"elbow"`, bind translation `[2,0,0]`, unit rotation/scale) and submit:
+
+```json
+{
+  "source": 0,
+  "time": 1,
+  "ik": {
+    "root": "shoulder",
+    "middle": "elbow",
+    "tip": "tip",
+    "target": [2.4, 1.2, 0.5],
+    "pole": [0, -4, 0],
+    "bend_limits_degrees": [15, 165],
+    "unreachable": "reject",
+    "preserve_tip_world_orientation": true
+  }
+}
+```
+
+Include the full native `scene` descriptor alongside these arguments. The selected three IDs must be a direct parent chain (arbitrary joint array order is supported). `target` and `pole` are **source-local position points**, not camera/project coordinates; transform a placed instance's target back into source coordinates before solving. The same source can have independent placements, but its solved pose is shared. Ancestor translation/rotation is honored. An explicit `time` samples and strips the selected source's joint and morph tracks; omit it only for a static selected source. Original scene, bind matrices, weights, stream, UVs, morphs and node transforms remain intact; the returned descriptor contains changed `pose_local` rotations. Other joints/sources are untouched (descendants follow solved ancestor transforms normally).
+
+The pole is projected onto the plane perpendicular to the root→target axis and determines which side the middle joint bends. The exact law of cosines solves both declared current local bone lengths. Bend angle is 0° straight/180° fully folded; optional limits restrict legal reach, with no stretch. `unreachable:"reject"` refuses a target outside this range; `"clamp"` chooses the nearest allowed distance along the requested aim direction and reports target residual. Ambiguous root-coincident target, collinear pole, collapsed chain, invalid limits and insufficient coordinate precision are refused, not silently assigned arbitrary directions. Root uses a minimal quaternion swing, middle inherits that swing then uses a second minimal swing, preserving a coherent twist convention; exact half-turn swing uses the pole plane. Default tip-world orientation preservation is in source coordinates; set `preserve_tip_world_orientation:false` to inherit the solved chain motion with unchanged tip-local rotation.
+
+Return `solution` provides actual source-local FK joint positions, bone lengths, requested/solved distances, target error, clamped status and bend. Pass `scene` to `render_scene3d_cpu`, `bake_scene3d_skins`, or `export_scene3d_skel_usda` (a one-time pose is valid). Native render/bake and optional Pixar SDK skeletal transform readback verify the solved pose. The rigid unit-scale bind/pose profile deliberately does not claim arbitrary affine IK, realtime persistent constraints, multichain iterative solving, twist-distribution controls, foot locking, soft IK, collisions or IK/FK retargeting; those remain separate studio workflow requirements.

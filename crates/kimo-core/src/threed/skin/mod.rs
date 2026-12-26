@@ -7,9 +7,12 @@ use super::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+mod ik;
+mod ik_math;
 #[path = "math.rs"]
 mod math;
 mod morph;
+pub use ik::{IkRequest, IkSolution, Reach};
 use math::{frame, inverse, mul, transform, trs, DualQuat};
 pub use morph::{MorphDelta, MorphKey, MorphTarget};
 const MAX_JOINTS: usize = 256;
