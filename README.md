@@ -328,7 +328,7 @@ Ids (`track1`, `asset2`) are what the previous call returned, so read them from 
 
 ## ✦ Connect your AI
 
-622 registered tools are callable by name. The default grouped list keeps discovery compact; search for an action or expand a group.
+626 registered tools are callable by name. The default grouped list keeps discovery compact; search for an action or expand a group.
 
 kimo is a standard MCP stdio server. Your client launches `kimo-mcp` itself; you only give it the path.
 
