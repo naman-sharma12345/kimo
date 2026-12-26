@@ -92,3 +92,26 @@ fn vfr_four_up_trim_monitor_selects_decoded_picture_ordinals_without_editing(){
     call(&mut s,"set_speed",json!({"clip_id":c,"speed":2}));
     assert!(dispatch(&mut s,"trim_monitor",&json!({"clip_id":c})).unwrap_err().contains("unsupported"));
 }
+
+#[test]
+fn monitor_preserves_anamorphic_display_geometry(){
+    let d=std::env::temp_dir().join(format!("kimo-trim-sar-{}",std::process::id()));
+    std::fs::create_dir(&d).unwrap(); let _temp=Temp(d.clone());
+    let src=d.join("anamorphic.mp4");
+    ff(&["-f","lavfi","-i","color=white:s=64x64:r=10:d=1","-vf","setsar=2/1",
+         "-c:v","libx264","-pix_fmt","yuv420p","-threads","1",src.to_str().unwrap()]);
+    let mut s=Session::new();
+    call(&mut s,"project_set",json!({"width":64,"height":64,"fps":10}));
+    let a=call(&mut s,"import_media",json!({"path":src}))["asset_id"].clone();
+    let tr=call(&mut s,"add_track",json!({}))["track_id"].clone();
+    let id=clip(&mut s,&tr,&a,0.,0.2,0.);
+    let image=d.join("sheet.png");
+    call(&mut s,"trim_monitor",json!({"clip_id":id,"path":image,"tile_px":64}));
+    let px=source_pixels(&image);
+    let luma=|x,y| px[(y*256+x)*4] as u8;
+    // 64x64 coded frame is 2:1 displayed: 64x32 content with 16px bars
+    // above and below. A forced square raster would fill the entire cell.
+    assert_eq!(luma(96usize,8usize),0);
+    assert!(luma(96,32)>240);
+    assert_eq!(luma(96,56),0);
+}

@@ -11,7 +11,7 @@ Call `trim_monitor` with a top-level clip ID. The optional signed
 `slip_frames` shifts the selected source interval by whole *project* frames,
 not nominal source-frame indices. No edit is applied, no undo step is added.
 Omit `path` to request metadata alone. The optional four-up PNG is a
-letterboxed raw original-picture contact sheet in this left-to-right order:
+letterboxed raw original-picture contact sheet with display aspect ratio and input rotation in this left-to-right order:
 
 1. Previous abutting clip's last project-frame sample.
 2. Selected clip's first sample.
@@ -39,7 +39,7 @@ have enough audio handle; it does not certify that slip.
 
 Scope: frame-aligned top-level timed media, constant normal 1x forward playback,
 zero-origin video/container timestamps, strictly increasing native PTS and a
-known last-frame end. Unsupported clocks (incl. reverse, freeze and retimes)
+known last-frame end. Extremes exceeding 1/1024 tick of conservative floating-point conversion uncertainty are rejected. Unsupported clocks (incl. reverse, freeze and retimes)
 fail explicitly or mark neighboring panels unavailable. Source scan is
 bounded (216,000 pictures, 32 MiB ffprobe output, 90 s total monitor deadline
 before PNG encoding); long/unsupported sources need an indexed cache in a

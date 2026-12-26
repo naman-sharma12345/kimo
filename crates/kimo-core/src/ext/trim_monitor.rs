@@ -7,6 +7,12 @@ use std::{collections::{BTreeMap, BTreeSet}, path::{Path, PathBuf}, process::Com
 
 const MAX_FRAMES: usize = 216_000;
 const FRAME_EPS: f64 = 1e-6;
+const MAX_TICK_UNCERTAINTY: f64 = 1. / 1024.;
+
+fn tick_uncertainty(ticks: f64) -> f64 {
+    8. * f64::EPSILON * ticks.abs().max(1.)
+}
+
 
 #[derive(Debug)]
 struct PictureClock {
@@ -54,7 +60,7 @@ impl PictureClock {
             (Some(a), None) | (None, Some(a)) => a,
             _ => return Err("unknown last frame end: cannot measure right handle".into()),
         };
-        if end <= last || end > (1i64 << 52) {
+        if end <= last || tick_uncertainty(end as f64) > MAX_TICK_UNCERTAINTY {
             return Err("unsupported source clock extent".into());
         }
         Ok(Self { ticks, end, num, den })
@@ -65,7 +71,7 @@ impl PictureClock {
         // Absorb unavoidable sub-tick floating conversion noise, never round
         // a genuine fractional tick to a neighboring media frame.
         let nearest = q.round();
-        if (q-nearest).abs() < 1e-7 { nearest } else { q }
+        if (q-nearest).abs() <= tick_uncertainty(q).min(MAX_TICK_UNCERTAINTY) { nearest } else { q }
     }
     fn duration(&self) -> f64 { self.seconds(self.end) }
     fn at(&self, seconds: f64) -> Option<usize> {
@@ -220,9 +226,12 @@ fn sheet(slots:&mut [Slot], clocks:&BTreeMap<PathBuf,Result<SourceEvidence,Strin
         // select before resize or RGB conversion, never timestamp-seek to
         // an adjacent keyframe and call it the requested native picture.
         let select=indices.iter().map(|i|format!("eq(n\\,{i})")).collect::<Vec<_>>().join("+");
-        let vf=format!("select={select},scale={tile}:{tile}:force_original_aspect_ratio=decrease,setsar=1,pad={tile}:{tile}:(ow-iw)/2:(oh-ih)/2,format=rgba");
+        // Fit the display aspect ratio (including SAR), not the
+        // encoded width/height. FFmpeg's input autorotation is retained.
+        // This is still an unmanaged raw-source thumbnail, not a grade.
+        let vf=format!("select={select},scale=w='if(gte(dar,1),{tile},max(1,round({tile}*dar)))':h='if(gte(dar,1),max(1,round({tile}/dar)),{tile})',setsar=1,pad={tile}:{tile}:(ow-iw)/2:(oh-ih)/2,format=rgba");
         let mut cmd=Process::new("ffmpeg");
-        cmd.args(["-v","error","-nostdin","-threads","2","-noautorotate","-i"]).arg(&p)
+        cmd.args(["-v","error","-nostdin","-threads","2","-i"]).arg(&p)
             .args(["-map","0:v:0","-an","-sn","-dn","-filter_threads","1","-vf",&vf,
                    "-frames:v",&indices.len().to_string(),"-fps_mode","passthrough",
                    "-c:v","rawvideo","-threads","1","-f","rawvideo","-"]);
@@ -340,3 +349,21 @@ pub fn commands()->Vec<Command>{vec![Command{
         ("path",s("optional new PNG path for the source picture sheet")),("tile_px",json!({"type":"integer","minimum":64,"maximum":320}))],&["clip_id"]),
     run,
 }]}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn long_camera_clocks_snap_only_tick_roundoff() {
+        let exact=737_352_000;
+        let clock=PictureClock{ticks:vec![0,exact-3600,exact,exact+3600],end:exact+7200,num:1,den:90000};
+        let t=204820./25.;
+        // 8192.8 s in binary floating arithmetic times 90000
+        // misses the mathematically integral native tick by > 1e-7.
+        assert_eq!(clock.at(t),Some(2));
+        assert_eq!(clock.at(t-0.01/90000.),Some(1),"do not snap a genuine fractional tick");
+        assert_eq!(clock.at(t+0.01/90000.),Some(2));
+        assert_eq!(clock.at(clock.duration()),None);
+        assert!(tick_uncertainty(1e12)>MAX_TICK_UNCERTAINTY);
+    }
+}
