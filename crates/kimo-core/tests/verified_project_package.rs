@@ -523,3 +523,88 @@ fn package_refuses_historical_fonts_and_wrong_original_without_partial_directory
     assert_eq!(saved(&s.project), before);
     assert_eq!(s.undo.len(), hist);
 }
+
+#[test]
+fn verified_replacement_does_not_clear_nested_refs_or_sync_unrelated_old_edit_state() {
+    let f = Fixture::new();
+    let original = f.p("pooled original.mov");
+    video(&original, "blue");
+    let mut s = Session::new();
+    op(
+        &mut s,
+        "new_project",
+        json!({"width":96,"height":64,"fps":25}),
+    );
+    let a = asset(&mut s, &original);
+    let bottom = track(&mut s);
+    let top = track(&mut s);
+    let donor=op(&mut s,"add_clip",json!({"track_id":bottom,"source_type":"solid","color":[1.,1.,1.],"start":0.,"duration":0.8}))["clip_id"].as_str().unwrap().to_owned();
+    let driven = op(
+        &mut s,
+        "add_clip",
+        json!({"track_id":top,"source_type":"solid","color":[0.,1.,0.],"start":0.,"duration":0.8}),
+    )["clip_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    op(
+        &mut s,
+        "set_property",
+        json!({"clip_id":donor,"property":"opacity","value":0.25}),
+    );
+    op(
+        &mut s,
+        "set_track_matte",
+        json!({"clip_id":driven,"matte_clip_id":donor,"mode":"alpha"}),
+    );
+    op(&mut s, "pin_original_media", json!({"asset_ids":[a]}));
+    let mut old = Session::new();
+    old.project = s.project.clone();
+    old.project.name = "Unrelated edit with colliding layer IDs".into();
+    let old_snapshot = saved(&old.project);
+    let g = op(&mut s, "group_clips", json!({"clip_ids":[donor,driven]}))["clip_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // A same-ID tag can survive an older / locked-track saved snapshot. A
+    // reviewed package open is not an edit of the previous session: do not
+    // run the ordinary post-edit blurfill synchronizer over these bytes.
+    s.project
+        .find_clip_mut(&g)
+        .unwrap()
+        .tags
+        .push(format!("blur_fill:{g}"));
+    let before = saved(&s.project);
+    let expected_tracks = serde_json::to_value(&s.project.tracks).unwrap();
+    let expected_editorial = serde_json::to_value(&s.project.editorial).unwrap();
+    let expected_picture = pix(&s.project, 0.);
+    assert!(s.project.dangling_refs().is_empty());
+    let pack = f.p("snapshot package");
+    let report = op(
+        &mut s,
+        "collect_verified_original_media",
+        json!({"dest_dir":pack}),
+    );
+    assert_eq!(saved(&s.project), before);
+    let r = op(
+        &mut old,
+        "open_verified_project_package",
+        json!({"directory":pack,"manifest_sha256":report["manifest_sha256"]}),
+    );
+    assert!(
+        r.get("cleared_refs").is_none(),
+        "independent loaded IDs must not be treated as deletions from the old session"
+    );
+    assert_eq!(
+        serde_json::to_value(&old.project.tracks).unwrap(),
+        expected_tracks
+    );
+    assert_eq!(
+        serde_json::to_value(&old.project.editorial).unwrap(),
+        expected_editorial
+    );
+    assert_eq!(pix(&old.project, 0.), expected_picture);
+    assert!(old.project.dangling_refs().is_empty());
+    op(&mut old, "undo", json!({}));
+    assert_eq!(saved(&old.project), old_snapshot);
+}

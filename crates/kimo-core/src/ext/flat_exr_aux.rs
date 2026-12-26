@@ -14,6 +14,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
+#[path = "flat_exr_aux/motion.rs"]
 mod motion;
 
 pub(crate) const KIND: &str = "flat_exr_aux";
