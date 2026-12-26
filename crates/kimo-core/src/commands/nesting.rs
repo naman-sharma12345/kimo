@@ -1,7 +1,7 @@
 //! Structural group edits. They must not silently change channel-strip
 //! processing, lose live bindings, duplicate track IDs, or flatten a retime.
 use super::{json, str_arg, Session, Value};
-use crate::model::{clip_refs, effective_mute, Clip, Project, Source, Track};
+use crate::model::{clip_refs, effective_mute, Clip, Project, Source};
 use std::{collections::HashSet, sync::Arc};
 
 fn active_strip(p: &Project, id: &str) -> bool {
@@ -12,6 +12,73 @@ fn active_strip(p: &Project, id: &str) -> bool {
 
 fn intersects(a: f64, b: f64, c: f64, d: f64) -> bool {
     a < d - 1e-9 && c < b - 1e-9
+}
+
+/// Preserve sound before the first image or after the last image. Evaluate
+/// J/L geometry *before* subtracting the group's origin, so lead clipping
+/// against project/source zero is the same as on the ungrouped timeline.
+fn extent(c: &Clip, muted: bool) -> (f64, f64) {
+    let (mut lo, mut hi) = (c.start, c.start + c.duration);
+    if !muted
+        && !c.audio.mute
+        && matches!(c.source, Source::Media { .. } | Source::Precomp { .. })
+        && (c.audio.lead != 0. || c.audio.tail != 0.)
+    {
+        let (v, _) = crate::audio::audio_view(c);
+        lo = lo.min(v.start);
+        hi = hi.max(v.start + v.duration);
+    }
+    (lo, hi)
+}
+
+/// Track order and the position *within* a track are paint order, even if
+/// two clips start at the same time. Refuse to move a layer through an
+/// untouched overlapping foreground or isolate a live external backdrop.
+fn check_order(
+    p: &Project,
+    c: &Clip,
+    ignore: &HashSet<&str>,
+    from: (usize, usize),
+    to: (usize, usize),
+    start: f64,
+) -> Result<(), String> {
+    let backdrop = matches!(c.source, Source::Adjustment)
+        || c.blend != "normal"
+        || c.transition_in.is_some()
+        || c.effects
+            .iter()
+            .any(|e| crate::effects2::needs_backdrop(&e.kind));
+    for (i, t) in p.tracks.iter().enumerate() {
+        if !backdrop && (i < from.0.min(to.0) || i > from.0.max(to.0)) {
+            continue;
+        }
+        for (j, other) in t.clips.iter().enumerate() {
+            if ignore.contains(other.id.as_str())
+                || !intersects(
+                    start,
+                    start + c.duration,
+                    other.start,
+                    other.start + other.duration,
+                )
+            {
+                continue;
+            }
+            let rank = (i, j);
+            if (from > rank) != (to > rank) {
+                return Err(format!(
+                    "group edit would change paint order between '{}' and '{}'",
+                    c.id, other.id
+                ));
+            }
+            if backdrop && (from > rank || to > rank) {
+                return Err(format!(
+                    "group edit would change the backdrop used by '{}'",
+                    c.id
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn check_bindings(p: &Project, sel: &HashSet<&str>) -> Result<(), String> {
@@ -65,6 +132,7 @@ pub(super) fn group(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let mut lo = f64::INFINITY;
     let mut hi = f64::NEG_INFINITY;
     for (i, t) in p.tracks.iter().enumerate() {
+        let mute = effective_mute(&p.tracks, t);
         for c in t.clips.iter().filter(|c| ids.contains(c.id.as_str())) {
             if t.locked
                 || active_strip(p, &t.id)
@@ -81,8 +149,9 @@ pub(super) fn group(ss: &mut Session, a: &Value) -> Result<Value, String> {
             }
             found += 1;
             top = i;
-            lo = lo.min(c.start);
-            hi = hi.max(c.start + c.duration);
+            let (a, b) = extent(c, mute);
+            lo = lo.min(a);
+            hi = hi.max(b);
         }
     }
     if found != ids.len() {
@@ -140,6 +209,16 @@ pub(super) fn group(ss: &mut Session, a: &Value) -> Result<Value, String> {
                 "group selection intersects an unselected layer on track '{}'",
                 t.id
             ));
+        }
+    }
+    for (i, t) in p.tracks.iter().enumerate() {
+        for (j, c) in t
+            .clips
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| ids.contains(c.id.as_str()))
+        {
+            check_order(p, c, &ids, (i, j), (dest, usize::MAX), c.start)?;
         }
     }
     let mut g = crate::ext::svg_tools::new_clip(ss, Source::Adjustment, lo, hi - lo);
@@ -217,8 +296,12 @@ pub(super) fn ungroup(ss: &mut Session, a: &Value) -> Result<Value, String> {
     };
     let extent = tracks
         .iter()
-        .flat_map(|t| t.clips.iter())
-        .map(|c| c.start + c.duration)
+        .map(|t| {
+            t.clips
+                .iter()
+                .map(|c| extent(c, effective_mute(tracks, t)).1)
+                .fold(0., f64::max)
+        })
         .fold(0., f64::max);
     check_instance(g, extent)?;
     check_bindings(p, &HashSet::from([id]))?;
@@ -236,6 +319,7 @@ pub(super) fn ungroup(ss: &mut Session, a: &Value) -> Result<Value, String> {
         );
     }
     let parent_muted = effective_mute(&p.tracks, &p.tracks[ti]);
+    let ignored = HashSet::from([id]);
     let mut rest = Vec::new();
     let mut seen: HashSet<&str> = p
         .tracks
@@ -280,6 +364,14 @@ pub(super) fn ungroup(ss: &mut Session, a: &Value) -> Result<Value, String> {
             }
             let c = Arc::make_mut(c);
             c.start += g.start;
+            check_order(
+                p,
+                c,
+                &ignored,
+                (ti, ci),
+                (dest.unwrap_or(p.tracks.len()), usize::MAX),
+                c.start,
+            )?;
             n += 1;
             if let Some(i) = dest {
                 if p.tracks[i].clips.iter().any(|x| {

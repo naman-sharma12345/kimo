@@ -229,3 +229,77 @@ fn restores_original_tracks_and_refuses_lossy_flatten_atomically() {
         .contains("routing"));
     assert_eq!(serde_json::to_value(&s.project).unwrap(), before);
 }
+
+#[test]
+fn rejects_cross_track_restack_and_preserves_matte_between_selected_clips() {
+    let mut s = session();
+    let tracks = (0..3)
+        .map(|_| call(&mut s, "add_track", json!({}))["track_id"].clone())
+        .collect::<Vec<_>>();
+    let red = solid(&mut s, &tracks[0], 0., json!([1., 0., 0.]));
+    let blue = solid(&mut s, &tracks[1], 0., json!([0., 0., 1.]));
+    let green = solid(&mut s, &tracks[2], 0., json!([0., 1., 0.]));
+    call(
+        &mut s,
+        "set_property",
+        json!({"clip_id":green,"property":"opacity","value":0.25}),
+    );
+    let before = serde_json::to_vec(&s.project).unwrap();
+    let before_pixel = px(&s.project, &s.cache, 12);
+    assert!(before_pixel[2] > before_pixel[0]);
+    assert!(
+        dispatch(&mut s, "group_clips", &json!({"clip_ids":[red,green]}))
+            .unwrap_err()
+            .contains("paint order")
+    );
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
+    assert_eq!(px(&s.project, &s.cache, 12), before_pixel);
+    // The driver and driven layer travel together: no false "clip removed"
+    // cleanup may strip the reference while they live inside the group.
+    let params = json!({"clip_id":green,"matte_clip_id":blue,"mode":"alpha"});
+    call(&mut s, "set_track_matte", params);
+    let expected = px(&s.project, &s.cache, 12);
+    let g = call(&mut s, "group_clips", json!({"clip_ids":[blue,green]}))["clip_id"].clone();
+    let Source::Precomp { tracks } = &s.project.find_clip(g.as_str().unwrap()).unwrap().source
+    else {
+        panic!()
+    };
+    let reference = tracks
+        .iter()
+        .flat_map(|t| &t.clips)
+        .find(|c| c.id == green.as_str().unwrap())
+        .unwrap()
+        .mask
+        .as_ref()
+        .unwrap()
+        .matte
+        .as_ref()
+        .unwrap();
+    assert_eq!(reference.source, blue.as_str().unwrap());
+    assert_eq!(px(&s.project, &s.cache, 12), expected);
+}
+#[test]
+fn preserves_split_edit_extent_across_group_and_ungroup_without_source_access() {
+    let mut s = session();
+    let t = call(&mut s, "add_track", json!({}))["track_id"].clone();
+    let id = solid(&mut s, &t, 4., json!([1., 1., 1.]));
+    let c = s.project.find_clip_mut(id.as_str().unwrap()).unwrap();
+    c.source = Source::Media {
+        asset: "offline-sound".into(),
+    };
+    c.in_point = 0.5;
+    c.audio.lead = 0.75;
+    c.audio.tail = 0.25;
+    let before = serde_json::to_vec(&s.project.tracks).unwrap();
+    let result = call(&mut s, "group_clips", json!({"clip_ids":[id]}));
+    assert_eq!(result["start"], 3.5);
+    assert_eq!(result["duration"], 1.75);
+    let g = result["clip_id"].clone();
+    let Source::Precomp { tracks } = &s.project.find_clip(g.as_str().unwrap()).unwrap().source
+    else {
+        panic!()
+    };
+    assert_eq!(tracks[0].clips[0].start, 0.5);
+    call(&mut s, "ungroup_clip", json!({"clip_id":g}));
+    assert_eq!(serde_json::to_vec(&s.project.tracks).unwrap(), before);
+}
