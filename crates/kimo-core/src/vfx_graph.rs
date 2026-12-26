@@ -13,6 +13,8 @@ mod bloom;
 mod depth_merge;
 mod alpha_composite;
 mod edge_extend;
+mod closed_form_matte;
+pub(crate) use closed_form_matte::{project_has as project_has_closed_form_matte, validate_project as validate_closed_form_matte_project};
 mod volume_scatter;
 mod inputs;
 mod finishing;
@@ -48,6 +50,7 @@ pub const NODE_CATALOG: &[(&str, &str, &[&str])] = &[
     ("displace", "Distort source through a map. kind vector (RG), height (surface gradients) or uv (absolute RG). x/y pixel amplitudes, dispersion, mix, edge transparent/clamp/repeat/mirror.", &["source","map"]),
     ("affine", "Animated signed scale_x/scale_y, skew_x and rotation (degrees), normalized pivot_x/pivot_y, pixel x/y and edge transparent/clamp/repeat/mirror. Optional SVG path offsets in pixels with progress 0..1 by length, step_progress, wrap, auto_orient and normal_offset.", &["source"]),
     ("repeater", "Instance a layer with animated count 1..256, offset, delay in graph time per copy, step_x/step_y pixels, step_rotation degrees, step_scale ratio, opacity, decay, mode. Supports all affine controls. Delay samples placement and opacity, not the source.", &["source"]),
+    ("closed_form_matte", "Global closed-form RGB matting from an opaque scene-linear source and explicit registered trimap. Hard foreground/background constraints, matrix-free regularized local color-line Laplacian solved by preconditioned CG; refuses nonconvergence, then clips the unconstrained alpha to physical [0,1]. trimap_channel alpha|red, background_max 0..0.25 (0.01), foreground_min 0.75..1 (0.99), epsilon 1e-8..1 (1e-6), guide_scale 1e-6..1e6 (1), tolerance 1e-8..0.01 (1e-6), iterations 1..1024 (512). output matte or cutout (observed RGB not unmixed), or clean_plate_cutout with exact opaque background input and algebraic foreground recovery. No ML, no guarantee in indistinguishable FG/BG; finite bounded unknown band.", &["source","trimap"]),
     ("edge_extend", "Repair cutout edge RGB from the nearest trusted foreground pixel within radius 0..4096 in rendered pixels (8), core_alpha 0.000001..1 (0.95), strength 0..1 (1), target fringe (visible only) or fringe_and_padding (also writes hidden straight RGB). Alpha is never changed. Static controls, exact Euclidean distance, ties pick lowest x then y; signed/HDR in linear light.", &["source"]),
     ("alpha_composite", "Porter-Duff coverage operators on straight RGBA. Inputs source and backdrop. op: clear, source, destination, source_over (default), destination_over, source_in, destination_in, source_out, destination_out, source_atop, destination_atop or xor. Keyframed source_opacity 0..1, space linear (default) or native. For holdouts, stencils and overlap-aware compositing; signed/HDR RGB retained.", &["source","backdrop"]),
     ("depth_merge", "Composite two straight-RGBA passes by registered depth maps (raw data, same units). near dark/bright, positive bias favors B, softness is the full transition width. channel_a/channel_b red/green/blue/alpha/luma. output composite/order; hard ties choose B. Not a deep EXR reader.", &["a","b","depth_a","depth_b"]),
@@ -80,7 +83,7 @@ pub fn parse_graph(v: &Value) -> Result<Graph, String> {
         let kind = nv.get("type").and_then(|x| x.as_str()).ok_or_else(|| format!("node '{id}': needs a string 'type'"))?.to_string();
         // Preserve older graph-node compatibility, but don't silently discard
         // an authored field on strict nodes (e.g. "parameters").
-        if matches!(kind.as_str(), "volume_scatter" | "edge_extend" | "alpha_composite") {
+        if matches!(kind.as_str(), "volume_scatter" | "edge_extend" | "alpha_composite" | "closed_form_matte") {
             if let Some(key) = nv.as_object().and_then(|o| o.keys().find(|k| !["id", "type", "inputs", "params"].contains(&k.as_str()))) {
                 return Err(format!("node '{id}': unknown {kind} field '{key}'"));
             }
@@ -126,6 +129,7 @@ pub fn validate(g: &Graph) -> Result<Vec<String>, String> {
     for n in &g.nodes {
         check_ec_graph_wires(n)?;
         studio::validate(n).and_then(|_|finishing::validate(n)).map_err(|e| format!("node '{}': {e}", n.id))?;
+        if n.kind == "closed_form_matte" { closed_form_matte::validate(n).map_err(|e|format!("node '{}': {e}",n.id))?; }
         if n.kind == "edge_extend" { edge_extend::validate(n).map_err(|e| format!("node '{}': {e}", n.id))?; }
         if n.kind == "alpha_composite" { alpha_composite::validate(n).map_err(|e| format!("node '{}': {e}", n.id))?; }
         if n.kind == "depth_merge" { depth_merge::validate(n).map_err(|e| format!("node '{}': {e}", n.id))?; }
@@ -486,6 +490,7 @@ fn evaluate<'a>(plan: &'a [GNode], mut uses: HashMap<&'a str, usize>, output: &s
             "field" => studio::field(source.w, source.h, &n.params, t)?,
             "displace" => spatial::displace(get_input("source")?, get_input("map")?, &n.params, t)?,
             "affine" | "repeater" => spatial::instances(get_input("source")?, n, t)?,
+            "closed_form_matte" => closed_form_matte::apply(get_input("source")?,get_input("trimap")?,n.inputs.contains_key("background").then(||get_input("background")).transpose()?,&n.params)?,
             "edge_extend" => edge_extend::apply(get_input("source")?, &n.params)?,
             "depth_merge" => depth_merge::apply(get_input("a")?, get_input("b")?, get_input("depth_a")?, get_input("depth_b")?, &n.params, t)?,
             "volume_scatter" => volume_scatter::apply(get_input("source")?, get_input("depth")?, if n.inputs.contains_key("density") { Some(get_input("density")?) } else { None }, &n.params, t)?,

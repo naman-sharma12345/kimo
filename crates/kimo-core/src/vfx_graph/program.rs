@@ -78,7 +78,10 @@ impl Program {
                 if n.id == self.output { peak = peak.max(exposure + 1); }
                 continue;
             }
-            peak = peak.max(live.len().saturating_add(1).saturating_add(exposure));
+            // Closed-form matte retains active window covariance records,
+            // constraint labels, and f64 PCG vectors in addition to images.
+            let scratch=if n.kind=="closed_form_matte"{16}else{0};
+            peak = peak.max(live.len().saturating_add(1).saturating_add(exposure).saturating_add(scratch));
             for dep in n.inputs.values() {
                 if let Some(remaining) = uses.get_mut(dep) {
                     *remaining = remaining.saturating_sub(1);
