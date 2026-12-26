@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import wave
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "examples"))
@@ -34,12 +35,7 @@ def stream_types(path: Path) -> list[str]:
     return [s["codec_type"] for s in json.loads(probe)["streams"]]
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("binary", type=Path)
-    parser.add_argument("output", type=Path)
-    args = parser.parse_args()
-    out = args.output.resolve()
+def proof(binary: Path, out: Path) -> None:
     out.mkdir(exist_ok=True, parents=True)
     os.environ["KIMO_INLINE_IMAGES"] = "0"
     os.environ["KIMO_OBSERVE"] = "off"
@@ -65,7 +61,7 @@ def main() -> None:
         dest.setparams((2, 2, SR, SR, "NONE", "not compressed"))
         dest.writeframes(raw.tobytes())
 
-    with Kimo(exe=str(args.binary.resolve()), timeout=120) as k:
+    with Kimo(exe=str(binary.resolve()), timeout=120) as k:
         c = k.call
 
         def scene(mute_child: bool | None) -> tuple[str, str | None]:
@@ -152,6 +148,24 @@ def main() -> None:
         "ungroup_pcm_restored": True,
     }
     print(json.dumps(result, indent=2))
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    default_binary = Path(__file__).resolve().parents[1] / "target" / "release" / (
+        "kimo-mcp.exe" if os.name == "nt" else "kimo-mcp"
+    )
+    parser.add_argument(
+        "binary", nargs="?", type=Path,
+        default=Path(os.environ.get("KIMO_BIN", str(default_binary))),
+    )
+    parser.add_argument("output", nargs="?", type=Path)
+    args = parser.parse_args()
+    if args.output is not None:
+        proof(args.binary, args.output.resolve())
+    else:
+        with tempfile.TemporaryDirectory(prefix="kimo-nested-audio-guard-") as temp:
+            proof(args.binary, Path(temp))
 
 
 if __name__ == "__main__":

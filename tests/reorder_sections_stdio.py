@@ -1,14 +1,14 @@
 """Native MCP verification of a section permutation, including H.264 source-frame
-identity and lossless PCM (not merely timeline metadata). Requires ffmpeg + NumPy."""
+identity and lossless PCM (not merely timeline metadata). Requires ffmpeg; PCM oracle uses only the Python standard library."""
 import argparse
+import array
 import json
 import os
+import random
 from pathlib import Path
 import subprocess
 import sys
 import wave
-
-import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "examples"))
 from mcp_client import Kimo
@@ -30,11 +30,13 @@ subprocess.run(ff+["-f","lavfi","-i","testsrc2=size=640x360:rate=24:duration=8",
 # Independent audio source: seeded technical noise, not a soundtrack/music.
 sound = out / "clock.wav"
 sr = 48000
-rng = np.random.default_rng(134)
+rng = random.Random(134)
 with wave.open(str(sound),"wb") as wav:
-    pcm = rng.integers(-5000,5000,(sr*8,2),dtype=np.int16)
-    wav.setparams((2,2,sr,len(pcm),"NONE","not compressed"))
-    wav.writeframes(pcm.astype("<i2").tobytes())
+    pcm = array.array("h", (rng.randrange(-5000, 5000) for _ in range(sr * 8 * 2)))
+    if sys.byteorder != "little":
+        pcm.byteswap()
+    wav.setparams((2,2,sr,len(pcm)//2,"NONE","not compressed"))
+    wav.writeframes(pcm.tobytes())
 order = [[96,144],[0,48],[144,192],[48,96]]
 with Kimo(exe=str(Path(args.binary).resolve())) as k:
     c = k.call
@@ -71,14 +73,26 @@ expected=[i for a,b in order for i in range(a,b)]
 assert ids==expected,{"actual":ids[:20],"expected":expected[:20],"count":len(ids)}
 def samples(path):
     decoded=subprocess.check_output(ff+["-i",str(path),"-f","s32le","-ac","2","-ar",str(sr),"pipe:1"])
-    return np.frombuffer(decoded,dtype="<i4").reshape(-1,2)
+    result = array.array("i")
+    assert result.itemsize == 4, "32-bit PCM needs 32-bit signed integer storage"
+    result.frombytes(decoded)
+    if sys.byteorder != "little":
+        result.byteswap()
+    return result
 before=samples(out/"before.wav")
 after=samples(out/"after.wav")
-expected_audio=np.concatenate([before[a*sr//24:b*sr//24] for a,b in order])
-assert after.shape == expected_audio.shape == (8*sr,2),(after.shape,expected_audio.shape)
-delta=np.abs(after.astype(np.int64)-expected_audio.astype(np.int64))
+expected_audio=array.array("i")
+for a,b in order:
+    expected_audio.extend(before[2*(a*sr//24):2*(b*sr//24)])
+assert len(after) == len(expected_audio) == 8*sr*2, (len(after),len(expected_audio))
+max_error = 0
+wrong_samples = 0
+for observed, expected in zip(after, expected_audio):
+    delta = abs(observed - expected)
+    max_error = max(max_error, delta)
+    wrong_samples += delta > 512
 # 24-bit mixer quantization allowance = two 24-bit LSBs (512 in decoded S32).
-assert delta.max()<=512,{"max_pcm_error_32bit":int(delta.max()),"wrong_samples":int((delta>512).sum())}
-print(json.dumps({"project_frames_verified":len(ids),"pcm_frames_verified":len(after),"channels":2,
-    "max_pcm_error_24bit_lsb":float(delta.max()/256),"every_marker_moved":True,"one_undo_redo":True,
+assert max_error <= 512, {"max_pcm_error_32bit":max_error,"wrong_samples":wrong_samples}
+print(json.dumps({"project_frames_verified":len(ids),"pcm_frames_verified":len(after)//2,"channels":2,
+    "max_pcm_error_24bit_lsb":float(max_error/256),"every_marker_moved":True,"one_undo_redo":True,
     "ranges":result["sections"],"native_save_reload":True},indent=2))
