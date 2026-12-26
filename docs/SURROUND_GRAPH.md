@@ -53,7 +53,7 @@ A graph is round-tripped in project files and changes are undoable.
   release. Its ceiling is sample-peak, not a certified true-peak meter. A final
   instantaneous **common** attenuation preserves channel balance at the
   ceiling. With limiter omitted, over-range output is an explicit error;
-  `output_gain_db` trims before master safety. Peak reports are per channel.
+  `output_gain_db` trims before master safety. Peak reports are per channel. Optional measured loudness, independently verified true-peak ceiling and uniform-gain normalization of the printed PCM are described in [Surround delivery](SURROUND_DELIVERY.md).
 - FIR and limiter renders compute continuous program state on disk; a frame
   crop is cut only after that state is established (including future
   lookahead). Static and envelope-only routes need only the requested range.

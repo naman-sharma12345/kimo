@@ -1,5 +1,6 @@
 //! Disk-backed intermediate. RAM for the summing/quantizing loop is constant;
 //! stereo render stems may still require the existing mixer's memory budget.
+use crate::audio::delivery_meter::{Contract, Measurements, Meter, Mode, Report};
 use crate::audio::surround_graph::{Gain, Insert, Stage};
 use std::collections::VecDeque;
 use std::{
@@ -229,23 +230,22 @@ impl Bus {
     /// detector. Replay all preceding samples; read future lookahead even
     /// across the requested output cut. Never limit a route in isolation.
     /// For a clip-resistant print without a limiter, fail rather than clip.
-    pub fn finish_range(
-        self,
-        path: &Path,
+    /// Replay the exact existing programme-master limiter at its absolute
+    /// time, then visit only the exported range. No per-chunk reset. This
+    /// isolates the common mastering stream from the delivery gain/quantizer.
+    fn visit_final(
+        &self,
         gain: f64,
         range: std::ops::Range<u64>,
         ceiling: Option<f64>,
-    ) -> Result<([f64; 6], bool), String> {
+        mut visit: impl FnMut([f64; 6]) -> Result<(), String>,
+    ) -> Result<(), String> {
         if range.end > self.frames || range.end <= range.start {
             return Err("invalid master crop".into());
         }
         let mut input = self.reader()?;
         let mut ahead = self.reader()?;
-        reserve(BLOCK * 18 + 241 * size_of::<(u64, f64)>())?;
-        let mut dst =
-            BufWriter::with_capacity(BLOCK * 18, File::create(path).map_err(|e| e.to_string())?);
-        let rf64 = header(&mut dst, range.end - range.start).map_err(|e| e.to_string())?;
-        let mut peaks = [0f64; 6];
+        reserve(241 * size_of::<(u64, f64)>())?;
         let mut target = VecDeque::<(u64, f64)>::with_capacity(241);
         let limit = ceiling.map(|db| 10f64.powf(db / 20.));
         let mut next = 0u64;
@@ -287,7 +287,6 @@ impl Bus {
             if i < range.start {
                 continue;
             }
-            let mut frame = [0u8; 18];
             let mut linked = applied;
             if let Some(ceil) = limit {
                 let hi = x
@@ -298,32 +297,203 @@ impl Bus {
                     linked *= ceil / hi;
                 }
             }
-            for ch in 0..6 {
-                let mut v = x[ch] as f64 * gain * linked;
+            let mut frame = x.map(|v| v as f64 * gain * linked);
+            for (ch, v) in frame.iter_mut().enumerate() {
                 if let Some(ceil) = limit {
                     if v.abs() <= ceil + 8. * f64::EPSILON {
-                        v = v.clamp(-ceil, ceil);
+                        *v = v.clamp(-ceil, ceil);
                     }
                 }
-                if !v.is_finite() || v.abs() > limit.unwrap_or(1.) {
+                // An explicit normalize_gain contract may attenuate a finite
+                // over-range RAW programme. No overflow can reach the writer.
+                if !v.is_finite() || limit.is_some_and(|l| v.abs() > l) {
                     return Err(format!(
                         "surround master exceeds full scale on channel {}; lower output_gain_db",
                         ch + 1
                     ));
                 }
-                peaks[ch] = peaks[ch].max(v.abs());
-                let q = (v * 8388608.).round().clamp(-8388608., 8388607.) as i32;
+            }
+            visit(frame)?;
+        }
+        Ok(())
+    }
+    fn measure_raw(
+        &self,
+        gain: f64,
+        range: std::ops::Range<u64>,
+        ceiling: Option<f64>,
+    ) -> Result<Measurements, String> {
+        let mut meter = Meter::new(range.end - range.start)?;
+        self.visit_final(gain, range, ceiling, |f| meter.push(f))?;
+        meter.finish()
+    }
+    fn write_quantized(
+        &self,
+        path: &Path,
+        gain: f64,
+        range: std::ops::Range<u64>,
+        ceiling: Option<f64>,
+        delivery_gain: f64,
+        measure: bool,
+    ) -> Result<([f64; 6], bool, Option<Measurements>), String> {
+        let frames = range.end - range.start;
+        let mut meter = if measure {
+            Some(Meter::new(frames)?)
+        } else {
+            None
+        };
+        reserve(BLOCK * 18)?;
+        let mut dst =
+            BufWriter::with_capacity(BLOCK * 18, File::create(path).map_err(|e| e.to_string())?);
+        let rf64 = header(&mut dst, frames).map_err(|e| e.to_string())?;
+        let mut peaks = [0f64; 6];
+        self.visit_final(gain, range, ceiling, |v| {
+            let mut frame = [0u8; 18];
+            let mut actual = [0f64; 6];
+            for ch in 0..6 {
+                let sample = v[ch] * delivery_gain;
+                if !sample.is_finite() || sample.abs() > 1. {
+                    return Err(format!(
+                        "surround master exceeds full scale on channel {}; lower output_gain_db",
+                        ch + 1
+                    ));
+                }
+                peaks[ch] = peaks[ch].max(sample.abs());
+                let q = (sample * 8388608.).round().clamp(-8388608., 8388607.) as i32;
                 frame[ch * 3..ch * 3 + 3].copy_from_slice(&q.to_le_bytes()[..3]);
+                // These are EXACTLY the integer PCM values on disk, not
+                // pre-quantizer values or a guessed metadata report.
+                actual[ch] = q as f64 / 8388608.;
+            }
+            if let Some(m) = &mut meter {
+                m.push(actual)?;
             }
             dst.write_all(&frame)
-                .map_err(|e| format!("write surround master: {e}"))?;
-        }
+                .map_err(|e| format!("write surround master: {e}"))
+        })?;
         dst.flush().map_err(|e| e.to_string())?;
         dst.get_ref().sync_all().map_err(|e| e.to_string())?;
-        drop(input);
-        drop(ahead);
-        self.release()?;
-        Ok((peaks, rf64))
+        let report = meter.map(Meter::finish).transpose()?;
+        Ok((peaks, rf64, report))
+    }
+    /// Unchanged compatibility path for prints with no delivery contract.
+    #[cfg(test)]
+    pub fn finish_range(
+        self,
+        path: &Path,
+        gain: f64,
+        range: std::ops::Range<u64>,
+        ceiling: Option<f64>,
+    ) -> Result<([f64; 6], bool), String> {
+        let (peak, rf64, _) = self.finish_delivery(path, gain, range, ceiling, None)?;
+        Ok((peak, rf64))
+    }
+    pub fn finish_delivery(
+        self,
+        path: &Path,
+        gain: f64,
+        range: std::ops::Range<u64>,
+        ceiling: Option<f64>,
+        contract: Option<Contract>,
+    ) -> Result<([f64; 6], bool, Option<Report>), String> {
+        if range.end > self.frames || range.end <= range.start {
+            return Err("invalid master crop".into());
+        }
+        let Some(contract) = contract else {
+            let (peak, rf64, _) = self.write_quantized(path, gain, range, ceiling, 1., false)?;
+            self.release()?;
+            return Ok((peak, rf64, None));
+        };
+        if contract.mode != Mode::NormalizeGain {
+            let (peak, rf64, m) = self.write_quantized(path, gain, range, ceiling, 1., true)?;
+            let measurements = m.ok_or("missing final PCM measurements")?;
+            let target_met = contract.meets(&measurements);
+            if contract.mode == Mode::Verify && target_met != Some(true) {
+                return Err(contract.refusal(&measurements));
+            }
+            self.release()?;
+            return Ok((
+                peak,
+                rf64,
+                Some(Report {
+                    contract,
+                    gain_db: 0.,
+                    target_met,
+                    before_normalization: None,
+                    measurements,
+                }),
+            ));
+        }
+        // One common scalar AFTER the authored master signal processing. In
+        // particular, do not re-drive inserts or the limiter to chase a level.
+        // The actual 24-bit output is independently remeasured, because a
+        // uniform gain can change membership of the absolute loudness gate.
+        let before = self.measure_raw(gain, range.clone(), ceiling)?;
+        let target = contract
+            .target_lufs
+            .ok_or("normalize_gain target missing")?;
+        let maximum = contract
+            .max_true_peak_dbtp
+            .ok_or("normalize_gain ceiling missing")?;
+        let measured = before
+            .integrated_lufs
+            .ok_or("normalize_gain requires at least one gated 400 ms programme block")?;
+        let tp = before
+            .true_peak_dbtp
+            .ok_or("cannot normalize a silent surround programme")?;
+        // Leave a tiny positive quantizer margin; final PCM measurement gates
+        // actual conformance. +24/-96 dB are explicit bounded delivery trims.
+        let upper = (maximum - tp - 0.001).min(24.);
+        if upper < -96. {
+            return Err(
+                "normalization requires more than 96 dB attenuation; reduce the authored mix level"
+                    .into(),
+            );
+        }
+        let mut db = (target - measured).clamp(-96., upper);
+        for attempt in 0..4 {
+            let (peak, rf64, m) = self.write_quantized(
+                path,
+                gain,
+                range.clone(),
+                ceiling,
+                10f64.powf(db / 20.),
+                true,
+            )?;
+            let measurements = m.ok_or("missing normalized PCM measurements")?;
+            if contract.meets(&measurements) == Some(true) {
+                self.release()?;
+                return Ok((
+                    peak,
+                    rf64,
+                    Some(Report {
+                        contract,
+                        gain_db: db,
+                        target_met: Some(true),
+                        before_normalization: Some(before),
+                        measurements,
+                    }),
+                ));
+            }
+            let Some(actual) = measurements.integrated_lufs else {
+                return Err(contract.refusal(&measurements));
+            };
+            let mut delta = target - actual;
+            if let Some(peak) = measurements.true_peak_dbtp {
+                if peak > maximum {
+                    delta = delta.min(maximum - peak - 0.001);
+                }
+            }
+            let next = (db + delta).clamp(-96., upper);
+            if attempt == 3 || (next - db).abs() < 1e-7 {
+                return Err(format!(
+                    "cannot meet both delivery limits with a single common gain: {}",
+                    contract.refusal(&measurements)
+                ));
+            }
+            db = next;
+        }
+        unreachable!()
     }
 }
 /// 24-bit WAVE_FORMAT_EXTENSIBLE; switch to RF64 before RIFF's 4 GiB ceiling.
@@ -525,5 +695,73 @@ mod graph_bus_proof {
         render(6000..7300, &a);
         assert_eq!(pcm(&a), b[6000 * 18..7300 * 18]);
         std::fs::remove_dir_all(d).unwrap();
+    }
+}
+#[cfg(test)]
+mod delivery_tests {
+    use super::*;
+    fn fixture(dir: &Path, transient: bool) -> Bus {
+        let n = 48000;
+        let mut b = Bus::new(dir, n).unwrap();
+        b.add(0, n, &IDENTITY, 6, |i| {
+            let tone = (std::f64::consts::TAU * 1000. * i as f64 / 48000.).sin() as f32;
+            Ok([
+                tone * 0.025,
+                0.,
+                0.,
+                if transient && i == n - 1 {
+                    0.99
+                } else {
+                    tone * 0.12
+                },
+                0.,
+                tone * 0.01,
+            ])
+        })
+        .unwrap();
+        b
+    }
+    #[test]
+    fn normalization_is_remeasured_from_actual_quantized_pcm_and_infeasible_peak_is_refused() {
+        let dir =
+            std::env::temp_dir().join(format!("kimo-wave-delivery-bus-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("normalized.wav");
+        let rule = Contract {
+            mode: Mode::NormalizeGain,
+            target_lufs: Some(-23.),
+            max_true_peak_dbtp: Some(-1.),
+            tolerance_lu: 0.05,
+        };
+        let (_, _, report) = fixture(&dir, false)
+            .finish_delivery(&file, 1., 0..48000, None, Some(rule.clone()))
+            .unwrap();
+        let report = report.unwrap();
+        assert_eq!(report.target_met, Some(true));
+        assert!(report.gain_db > 0.);
+        let bytes = std::fs::read(&file).unwrap();
+        assert_eq!(bytes.len(), 68 + 48000 * 18);
+        let mut m = Meter::new(48000).unwrap();
+        // Read back WAVE PCM24 with a completely separate integer decoder.
+        for f in bytes[68..].chunks_exact(18) {
+            let v = std::array::from_fn(|ch| {
+                let s = &f[ch * 3..ch * 3 + 3];
+                let high = if s[2] & 0x80 != 0 { 0xff } else { 0 };
+                i32::from_le_bytes([s[0], s[1], s[2], high]) as f64 / 8388608.
+            });
+            m.push(v).unwrap();
+        }
+        let actual = m.finish().unwrap();
+        assert_eq!(actual.integrated_lufs, report.measurements.integrated_lufs);
+        assert_eq!(
+            actual.true_peak_dbtp_per_channel,
+            report.measurements.true_peak_dbtp_per_channel
+        );
+        let impossible = dir.join("infeasible.wav");
+        let e = fixture(&dir, true)
+            .finish_delivery(&impossible, 1., 0..48000, None, Some(rule))
+            .unwrap_err();
+        assert!(e.contains("cannot meet both delivery limits"), "{e}");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

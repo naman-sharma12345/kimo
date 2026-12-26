@@ -80,10 +80,18 @@ fn export_audio_as(ss: &mut Session, a: &Value) -> Result<Value, String> {
         o => return Err(format!("the extension must be .wav, .flac, .mp3, .m4a or .opus, got '.{o}'")) };
     let ch = a.get("channels").and_then(|v| v.as_u64()).unwrap_or(2); if ch != 2 && ch != 6 { return Err("channels must be 2 (stereo) or 6 (5.1)".into()); }
     if ch==6&&ss.project.surround_mix.is_some(){
-        if ext!="wav"||a.get("normalize_lufs").is_some()||a.get("true_peak").is_some(){
-            return Err("authored 5.1 prints require WAV/RF64; set shared master automation/limiter in set_surround_mix instead of stereo normalization".into());
+        if ext!="wav"{return Err("authored 5.1 prints require WAV/RF64".into());}
+        let mut args=json!({"path":path,"overwrite":a.get("overwrite").and_then(Value::as_bool).unwrap_or(false)});
+        // Preserve the legacy stereo export path. On an authored surround
+        // print, these options use its actual six-channel measured contract,
+        // never normalize a stereo proxy or silently limit individual stems.
+        if let Some(target)=a.get("normalize_lufs"){
+            let ceiling=a.get("true_peak").cloned().unwrap_or(json!(-1.));
+            args["delivery"]=json!({"mode":"normalize_gain","target_lufs":target,"max_true_peak_dbtp":ceiling});
+        }else if let Some(ceiling)=a.get("true_peak"){
+            args["delivery"]=json!({"mode":"verify","max_true_peak_dbtp":ceiling});
         }
-        return crate::ext::surround_master::run(ss,&json!({"path":path,"overwrite":a.get("overwrite").and_then(Value::as_bool).unwrap_or(false)}));
+        return crate::ext::surround_master::run(ss,&args);
     }
     if ch == 6 && ext == "mp3" { return Err("MP3 is stereo only; use .wav, .flac, .m4a or .opus for 5.1".into()); }
     let mut pcm = crate::audio::mix_checked(&ss.project).map_err(|e|e.to_string())?; if pcm.is_empty() { return Err("the timeline has no audio".into()); }

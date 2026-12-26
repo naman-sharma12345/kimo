@@ -259,6 +259,7 @@ pub fn detect_beats(path: &str, min_gap: f64) -> Vec<f64> { analyze(path, min_ga
 mod limiter;
 mod conform;
 pub mod surround_graph;
+pub(crate) mod delivery_meter;
 pub(crate) mod nested;
 pub(crate) use nested::snap as snap_sample;
 mod range_mix;

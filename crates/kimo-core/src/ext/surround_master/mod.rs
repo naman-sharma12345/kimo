@@ -1,6 +1,7 @@
 //! Authored offline 5.1 PCM delivery, distinct from export_audio_as' legacy
 //! post-stereo upmix. Never reinterpret two mixed channels as six originals.
 use super::kit::*;
+use crate::audio::delivery_meter::Contract;
 use crate::audio::surround_graph::{Gain, Graph, Input, Stage, MASTER};
 use crate::model::{self, Project, Source, Track};
 use kimo_fc_audio::channels::{pan51_matrix, Layout, Pan51};
@@ -356,6 +357,14 @@ pub(crate) fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
     }
     let samples = crate::render::sample_clock::frame_span(f0, f1, p.fps);
     let range = samples.start as u64..samples.end as u64;
+    let delivery = a
+        .get("delivery")
+        .map(|v| {
+            serde_json::from_value::<Contract>(v.clone())
+                .map_err(|e| format!("invalid surround delivery contract: {e}"))
+                .and_then(Contract::validate)
+        })
+        .transpose()?;
     let gain_db = finite(a.get("output_gain_db"), 0., -96., 0., "output_gain_db")?;
     // Omitting routes selects the saved graph. Passing routes is the older
     // one-shot form, not an implicit way to discard someone's saved submixes.
@@ -504,22 +513,25 @@ pub(crate) fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
         }
         let mut master = buses.remove(MASTER).ok_or("master disappeared")?;
         master.process(&graph.master, span.start, dir)?;
-        master.finish_range(
+        master.finish_delivery(
             path,
             10f64.powf(gain_db / 20.),
             (range.start - span.start)..(range.end - span.start),
             graph.limiter_ceiling_db,
+            delivery.clone(),
         )
     };
-    let (peak, large) = if overwrite {
+    let (peak, large, report) = if overwrite {
         crate::render::staged_output::publish_completed(dst, render)
     } else {
         crate::render::staged_output::publish_new(dst, render)
     }?;
-    Ok(
-        json!({"path":dst,"layout":"5.1(side)","channel_order":NAMES,"rate":48000,"bits":24,"container":if large{"RF64"}else{"WAVE"},
-        "start_frame":f0,"end_frame":f1,"start_sample":range.start,"sample_frames":n,"sample_peak_per_channel":peak,"unrouted_media_track_ids":unrouted,"authored_graph":authored,"limiter_ceiling_db":graph.limiter_ceiling_db}),
-    )
+    let mut result = json!({"path":dst,"layout":"5.1(side)","channel_order":NAMES,"rate":48000,"bits":24,"container":if large{"RF64"}else{"WAVE"},
+        "start_frame":f0,"end_frame":f1,"start_sample":range.start,"sample_frames":n,"sample_peak_per_channel":peak,"unrouted_media_track_ids":unrouted,"authored_graph":authored,"limiter_ceiling_db":graph.limiter_ceiling_db});
+    if let Some(report) = report {
+        result["delivery"] = json!(report);
+    }
+    Ok(result)
 }
 fn set_mix(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let graph = a.get("graph").ok_or("provide graph or null to clear")?;
@@ -569,6 +581,16 @@ pub fn commands() -> Vec<Command> {
                 ),
                 ("allow_unrouted", json!({"type":"boolean"})),
                 ("overwrite", json!({"type":"boolean"})),
+                ("delivery",json!({
+                    "type":"object","additionalProperties":false,
+                    "description":"Optional actual PCM24 loudness and true-peak delivery contract. Analyze reports, verify refuses unmet targets, normalize_gain uses one verified post-master gain.",
+                    "properties":{
+                        "mode":{"enum":["analyze","verify","normalize_gain"]},
+                        "target_lufs":{"type":"number","minimum":-69.9,"maximum":0},
+                        "max_true_peak_dbtp":{"type":"number","minimum":-24,"maximum":0},
+                        "tolerance_lu":{"type":"number","minimum":0.02,"maximum":2}
+                    }
+                })),
             ],
             &["path"],
         ),

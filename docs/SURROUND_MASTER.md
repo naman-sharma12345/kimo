@@ -29,3 +29,5 @@ Example MCP arguments:
 Run the end-to-end proof with FFmpeg and ffprobe on PATH:
 `KIMO_BIN=target/debug/kimo-mcp python3 tests/surround_master_stdio.py`.
 It compares every decoded 24-bit sample for native channels, permutations and panning, and checks range timing, a routed stereo strip, rejection without replacing an old master, the existing stereo output, a positive final L-cut tail, and delayed/gapped container streams. Large-file RF64 lengths are unit-tested at the header boundary; this is not an hour-scale I/O benchmark.
+
+Optional [surround delivery targets](SURROUND_DELIVERY.md) provide measured post-quantization programme loudness, per-speaker true-peak estimates and strict verification/normalization without a hidden stereo downmix.
