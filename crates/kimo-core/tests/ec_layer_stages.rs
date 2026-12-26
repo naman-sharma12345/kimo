@@ -183,3 +183,21 @@ fn tiny_positive_coverage_can_still_carry_visible_scene_linear_light() {
     check(&f,8,[0.25,0.,0.,a]);
     assert_eq!(f.d[(8*f.w+8)*4+3],a);
 }
+
+#[test]
+fn graph_cannot_hide_a_timeline_layer_id_in_effect_parameters() {
+    use kimo_core::vfx_graph::{interpret, parse_graph};
+    let mut s = scene();
+    let donor = solid(&mut s,0.,2.,[0.,1.,0.,1.]);
+    let receiver = solid(&mut s,0.,2.,[1.,0.,0.,1.]);
+    let mut graph = json!({"nodes":[{"id":"mix","type":"effect","inputs":{"source":"__frame__"},
+        "params":{"effect_kind":"blend","blend_with_layer":donor,"blend_with_layer_stage":2}}],"output":"mix"});
+    let err = dispatch(&mut s,"add_vfx_graph",&json!({"clip_id":receiver,"graph":graph})).unwrap_err();
+    assert!(err.contains("timeline layer binding"),"{err}");
+    // A library client can bypass the command validator by supplying a precomputed order.
+    let g = parse_graph(&graph).unwrap();
+    let err = interpret(&g,&["mix".into()],&Frame::new(1,1),None,0.,0).err().unwrap();
+    assert!(err.contains("timeline layer binding"),"{err}");
+    graph["nodes"][0]["params"].as_object_mut().unwrap().remove("blend_with_layer");
+    call(&mut s,"add_vfx_graph",json!({"clip_id":receiver,"graph":graph}));
+}

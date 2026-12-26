@@ -100,11 +100,25 @@ pub fn parse_graph(v: &Value) -> Result<Graph, String> {
     Ok(Graph { nodes, output })
 }
 
+// Nodes are embedded JSON, not timeline effects: an opaque clip ID here cannot
+// participate in dependency closure, cleanup on deletion, or sequence grouping.
+fn check_ec_graph_wires(n: &GNode) -> Result<(), String> {
+    if n.kind != "effect" { return Ok(()); }
+    let Some(kind) = n.params.get("effect_kind").and_then(Value::as_str) else { return Ok(()); };
+    for port in crate::ec_bridge::string_keys(kind) {
+        if n.params.get(&port).is_some_and(|v| v.as_str() != Some("")) {
+            return Err(format!("node '{}' ({kind}): '{port}' is a timeline layer binding, not a graph parameter; attach the effect to a clip, or use a named graph input with clip_inputs and a graph operator", n.id));
+        }
+    }
+    Ok(())
+}
+
 /// Strict validation with small-model-fixable errors. Returns a topological node order on success.
 pub fn validate(g: &Graph) -> Result<Vec<String>, String> {
     let by_id: HashMap<&str, &GNode> = g.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
     let all_kinds: Vec<&str> = NODE_CATALOG.iter().map(|(k, _, _)| *k).collect();
     for n in &g.nodes {
+        check_ec_graph_wires(n)?;
         studio::validate(n).and_then(|_|finishing::validate(n)).map_err(|e| format!("node '{}': {e}", n.id))?;
         if n.kind == "edge_extend" { edge_extend::validate(n).map_err(|e| format!("node '{}': {e}", n.id))?; }
         if n.kind == "alpha_composite" { alpha_composite::validate(n).map_err(|e| format!("node '{}': {e}", n.id))?; }

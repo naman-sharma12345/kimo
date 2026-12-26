@@ -114,6 +114,10 @@ a dependency actually needs the backdrop. Adjustment-layer effects can use
 ordinary named source layers, but cannot retime the backdrop. Unbound
 parameters retain the effect's documented fallback. Layer-space buffers are
 currently fitted to Kimo's canvas, not cropped to native footage bounds.
+A generic VFX graph `effect` node may run an unbound EC effect, but cannot
+embed a clip ID in its JSON parameters. Put a bound EC effect on the clip's
+timeline effect stack, or connect explicit `clip_inputs` to a graph operator.
+This keeps clip dependencies visible to grouping, deletion and frame checkout.
 Audio and EXR/3D auxiliary channels are not supplied by this adapter.
 
 Run `cargo test --locked -p kimo-core --test ec_layer_stages` for render-path

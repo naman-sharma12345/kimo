@@ -49,6 +49,8 @@ impl Program {
             let node = *nodes
                 .get(id.as_str())
                 .ok_or_else(|| format!("node '{id}' missing"))?;
+            // Library callers can supply a precomputed order directly.
+            super::check_ec_graph_wires(node)?;
             for dep in node.inputs.values() {
                 *uses.entry(dep.clone()).or_default() += 1;
             }
