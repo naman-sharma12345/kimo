@@ -115,7 +115,11 @@ its project directory and rendering uses verified immutable resource bytes
 rather than host font lookup or stat-only LUT cache lookup. The verified
 opener instead rebases all resource paths in the live snapshot to their
 actual absolute local package paths, keeping the original package unchanged.
-Use the verified opener before Save As to a different directory; ordinary
+Same-directory edits and saved undo/checkpoints retain their pinned input base.
+Save As to another directory is rejected before publication if the live project
+or any included history snapshot still has relative pinned inputs. Use the
+verified opener to convert package-local references to verified absolute paths
+first. Ordinary
 relative-path projects intentionally stay relative to the containing folder.
 The font license notice remains part of the verified package, not a font
 installed on the host. Any subsequent re-collection of an opened project

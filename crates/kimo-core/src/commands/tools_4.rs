@@ -108,16 +108,19 @@ pub(super) fn tools(eff_kinds: &[&str]) -> Vec<Command> {
             // project: streamed through a hashing writer into <p>.tmp then renamed, so a crash or full disk never leaves a truncated project and the history header can bind to the exact bytes
             let with_history = a.get("with_history").and_then(|v| v.as_bool()).unwrap_or(false);
             let keep = (opt_num(a, "history_steps", 20.0).max(0.0) as usize).min(ss.undo.len());
+            let destination_base = crate::deps::dir_of(p);
+            crate::deps::check_pinned_save_base(&ss.project, destination_base.as_deref())?;
             let mut schema_version = crate::buildinfo::project_schema_version(&ss.project);
             crate::buildinfo::validate_project_schema(&ss.project, schema_version)?;
             if with_history {
                 for project in ss.undo[ss.undo.len() - keep..].iter().chain(ss.checkpoints.iter().map(|c| &c.1)) {
+                    crate::deps::check_pinned_save_base(project, destination_base.as_deref()).map_err(|e| format!("history snapshot: {e}; save without history if these undo/checkpoint entries should not be exported"))?;
                     let required = crate::buildinfo::project_schema_version(project);
                     crate::buildinfo::validate_project_schema(project, required)?;
                     schema_version = schema_version.max(required);
                 }
             }
-            let kimo_block = crate::buildinfo::saved_block_version(&mut ss.created_with, schema_version); ss.project.base_dir = crate::deps::dir_of(p); crate::deps::set_base_dir(ss.project.base_dir.clone()); let tmp = format!("{p}.tmp"); let sha = { let f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?; let mut w = FnvWriter { inner: std::io::BufWriter::new(f), h: 0xcbf29ce484222325 };
+            let kimo_block = crate::buildinfo::saved_block_version(&mut ss.created_with, schema_version); ss.project.base_dir = destination_base; crate::deps::set_base_dir(ss.project.base_dir.clone()); let tmp = format!("{p}.tmp"); let sha = { let f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?; let mut w = FnvWriter { inner: std::io::BufWriter::new(f), h: 0xcbf29ce484222325 };
                 ({ #[derive(serde::Serialize)] struct Saved<'a> { #[serde(skip_serializing_if = "Option::is_none")] kimo: Option<Value>, #[serde(flatten)] project: &'a Project } serde_json::to_writer_pretty(&mut w, &Saved { kimo: kimo_block, project: &ss.project }) }).map_err(|e| { let _ = std::fs::remove_file(&tmp); e.to_string() })?; std::io::Write::flush(&mut w).map_err(|e| { let _ = std::fs::remove_file(&tmp); e.to_string() })?; w.inner.get_ref().sync_all().map_err(|e| e.to_string())?; w.h };
             let had_old = std::fs::remove_file(format!("{p}.history")).is_ok(); // never leave an old history beside the new project, whatever happens next
             std::fs::rename(&tmp, p).map_err(|e| { let _ = std::fs::remove_file(&tmp); e.to_string() })?;
@@ -153,9 +156,13 @@ pub(super) fn tools(eff_kinds: &[&str]) -> Vec<Command> {
             let mut ignored: Option<String> = None; let hist = if a.get("with_history").and_then(|v| v.as_bool()).unwrap_or(false) { match std::fs::read(format!("{pth}.history")) { Err(e) => { ignored = Some(format!("missing ({e})")); None } Ok(ht) => { let h: Value = serde_json::from_slice(&ht).map_err(|e| e.to_string())?;
                 let want = h.get("project_sha").and_then(|v| v.as_str()).unwrap_or(""); let have = format!("{:016x}", fnv64(t.as_bytes()));
                 if want != have { ignored = Some(if want.is_empty() { "history file has no project_sha (older format)".to_string() } else { format!("history belongs to a different project save (history sha {want}, project sha {have})") }); None } else {
-                let u: Vec<Project> = serde_json::from_value(h["undo"].clone()).map_err(|e| e.to_string())?; let ul: Vec<String> = serde_json::from_value(h["undo_labels"].clone()).map_err(|e| e.to_string())?; let cp: Vec<(String, Project, usize)> = serde_json::from_value(h["checkpoints"].clone()).map_err(|e| e.to_string())?;
+                let mut u: Vec<Project> = serde_json::from_value(h["undo"].clone()).map_err(|e| e.to_string())?; let ul: Vec<String> = serde_json::from_value(h["undo_labels"].clone()).map_err(|e| e.to_string())?; let mut cp: Vec<(String, Project, usize)> = serde_json::from_value(h["checkpoints"].clone()).map_err(|e| e.to_string())?;
                 if u.len() != ul.len() { return Err("history file is inconsistent (undo and labels differ in length)".into()); }
-                for snapshot in u.iter().chain(cp.iter().map(|c| &c.1)) {
+                let history_base = crate::deps::dir_of(&pth);
+                for snapshot in u.iter_mut().chain(cp.iter_mut().map(|c| &mut c.1)) {
+                    if crate::deps::has_relative_pinned_inputs(snapshot) {
+                        snapshot.base_dir = Some(history_base.clone().ok_or("history relative pins require the saved project directory")?);
+                    }
                     crate::buildinfo::validate_project_schema(snapshot, file_schema_version).map_err(|e| format!("history snapshot: {e}"))?;
                     crate::guard::check_project(snapshot, crate::guard::limits()).map_err(|e| format!("history snapshot: {e}"))?;
                 }

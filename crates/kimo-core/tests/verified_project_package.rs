@@ -308,6 +308,16 @@ fn verified_package_roundtrip_preserves_every_original_current_and_historical_fr
     );
     assert_eq!(frames(&direct.project), before);
     assert_eq!(audio::mix_strict(&direct.project).unwrap(), before_pcm);
+    let prohibited = f.p("stranded originals.kimo");
+    let direct_base = direct.project.base_dir.clone();
+    let direct_snapshot = saved(&direct.project);
+    assert!(
+        error(&mut direct, "save_project", json!({"path":prohibited}))
+            .contains("relative pinned inputs")
+    );
+    assert!(!prohibited.exists());
+    assert_eq!(direct.project.base_dir, direct_base);
+    assert_eq!(saved(&direct.project), direct_snapshot);
     let mut q = Session::new();
     op(
         &mut q,
@@ -782,6 +792,66 @@ fn exact_pinned_font_lut_package_rebases_live_and_historical_scopes_with_explici
         json!({"sequence_id":imported,"label":"With approved title"}),
     );
     assert_eq!(pix(&direct.project, 0.4), expected_title);
+    let direct_base = direct.project.base_dir.clone();
+    let direct_snapshot = saved(&direct.project);
+    let direct_history = direct.undo.len();
+    let prohibited = f.p("stranded approved resources.kimo");
+    assert!(error(
+        &mut direct,
+        "save_project",
+        json!({"path":prohibited,"with_history":true})
+    )
+    .contains("relative pinned inputs"));
+    assert!(!prohibited.exists());
+    assert!(!PathBuf::from(format!("{}.tmp", prohibited.display())).exists());
+    assert_eq!(saved(&direct.project), direct_snapshot);
+    assert_eq!(direct.project.base_dir, direct_base);
+    assert_eq!(direct.undo.len(), direct_history);
+    // Same-directory edits remain portable, including undo and a named
+    // checkpoint whose relative paths must resolve to the restored base.
+    op(&mut direct, "checkpoint", json!({"name":"Approved title"}));
+    let working = relocated.join("working.kimo");
+    op(
+        &mut direct,
+        "save_project",
+        json!({"path":working,"with_history":true}),
+    );
+    let mut recovered = Session::new();
+    op(
+        &mut recovered,
+        "load_project",
+        json!({"path":working,"with_history":true,"restore":true}),
+    );
+    assert_eq!(pix(&recovered.project, 0.4), expected_title);
+    op(&mut recovered, "undo", json!({}));
+    assert_eq!(recovered.project.base_dir, direct_base);
+    assert_eq!(pix(&recovered.project, 0.4), expected_no_title);
+    op(&mut recovered, "redo", json!({}));
+    assert_eq!(pix(&recovered.project, 0.4), expected_title);
+    op(&mut recovered, "restore", json!({"name":"Approved title"}));
+    assert_eq!(recovered.project.base_dir, direct_base);
+    assert_eq!(pix(&recovered.project, 0.4), expected_title);
+    // Current absolute paths alone are not sufficient if its exported undo
+    // history would still contain an unrelated relative base.
+    op(
+        &mut recovered,
+        "open_verified_project_package",
+        json!({"directory":relocated,"manifest_sha256":report["manifest_sha256"]}),
+    );
+    let history_forbidden = f.p("relative undo stranded.kimo");
+    assert!(error(
+        &mut recovered,
+        "save_project",
+        json!({"path":history_forbidden,"with_history":true})
+    )
+    .contains("history snapshot"));
+    assert!(!history_forbidden.exists());
+    op(
+        &mut recovered,
+        "save_project",
+        json!({"path":history_forbidden}),
+    );
+    assert!(history_forbidden.is_file());
     let mut opened = Session::new();
     op(
         &mut opened,
@@ -801,6 +871,19 @@ fn exact_pinned_font_lut_package_rebases_live_and_historical_scopes_with_explici
         json!({"sequence_id":imported,"label":"With approved title"}),
     );
     assert_eq!(pix(&opened.project, 0.4), expected_title);
+    let absolute_save = f.p("verified absolute edit.kimo");
+    op(
+        &mut opened,
+        "save_project",
+        json!({"path":absolute_save,"with_history":true}),
+    );
+    let mut separate = Session::new();
+    op(
+        &mut separate,
+        "load_project",
+        json!({"path":absolute_save,"with_history":true,"restore":true}),
+    );
+    assert_eq!(pix(&separate.project, 0.4), expected_title);
     let snapshot = saved(&opened.project);
     let manifest_path = relocated.join("verified_manifest.json");
     let authentic = std::fs::read_to_string(&manifest_path).unwrap();
