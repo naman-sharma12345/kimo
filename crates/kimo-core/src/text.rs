@@ -228,14 +228,24 @@ impl rustybuzz::ttf_parser::OutlineBuilder for PathOut {
     fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) { let (a1, b1) = self.p(x1, y1); let (a2, b2) = self.p(x2, y2); let (a, b) = self.p(x, y); self.d += &format!("C{a1:.2} {b1:.2} {a2:.2} {b2:.2} {a:.2} {b:.2}"); }
     fn close(&mut self) { self.d += "Z"; }
 }
+/// Raster layout and vector extraction must read the same cached font bytes
+/// and variation instance. Reopening a family/path can yield a different face
+/// after a fallback, relink or replacement; glyph IDs are local to a face.
+fn outline_face<'a>(f:&'a FontVec, weight:f64, axes:&[([u8;4],f32)]) -> Result<rustybuzz::ttf_parser::Face<'a>,String> {
+    use rustybuzz::ttf_parser::{Face,Tag};
+    let mut face=Face::parse(f.as_slice(),0).map_err(|e|format!("loaded font outline parse: {e}"))?;
+    if face.is_variable(){
+        let _=face.set_variation(Tag::from_bytes(b"wght"),if weight>0.0 { weight as f32 } else {700.0});
+        for (tag,value) in axes { let _=face.set_variation(Tag::from_bytes(tag),*value); }
+    }
+    Ok(face)
+}
 /// The outlines of every visible glyph of `text` as it would render on a `cw` x `ch` canvas.
 pub fn glyph_paths(text: &str, font_name: &str, size: f64, spacing: f64, weight: f64, align: &str, cw: f64, ch: f64, fx: Option<&TextFx>) -> Result<Vec<GlyphPath>, String> {
-    let f = font_ax(font_name, weight, &axes_at(fx, 0.0))?; let upper; let text = if fx.map(|x| x.uppercase).unwrap_or(false) { upper = text.to_uppercase(); upper.as_str() } else { text };
+    let axes=axes_at(fx,0.0); let f = font_ax(font_name, weight, &axes)?; let upper; let text = if fx.map(|x| x.uppercase).unwrap_or(false) { upper = text.to_uppercase(); upper.as_str() } else { text };
     let (glyphs, bw, bh, _, _, _) = layout(text, &f, size as f32, spacing as f32, align, cw as f32, fx);
     let (bx, by) = block_origin(cw as f32, ch as f32, bw, bh);
-    let path = resolve_font(font_name); let data = std::fs::read(&path).map_err(|e| format!("font {path}: {e}"))?;
-    let mut face = rustybuzz::ttf_parser::Face::parse(&data, 0).map_err(|e| format!("font parse {path}: {e}"))?;
-    if face.is_variable() { let _ = face.set_variation(rustybuzz::ttf_parser::Tag::from_bytes(b"wght"), if weight > 0.0 { weight as f32 } else { 700.0 }); }
+    let face=outline_face(&f,weight,&axes)?;
     let sc = f.as_scaled(PxScale::from(size as f32)).scale_factor();
     let mut out = vec![];
     for g in &glyphs {
@@ -259,12 +269,10 @@ pub fn glyph_contours(text: &str, font_name: &str, size: f64, spacing: f64, weig
         fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) { let (a, b, c, d) = (self.last, self.p(x1, y1), self.p(x2, y2), self.p(x, y)); for i in 1..=self.seg { let t = i as f64 / self.seg as f64; let u = 1.0 - t; let k = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t]; self.cur.push([k[0] * a[0] + k[1] * b[0] + k[2] * c[0] + k[3] * d[0], k[0] * a[1] + k[1] * b[1] + k[2] * c[1] + k[3] * d[1]]); } self.last = d; }
         fn close(&mut self) { if let (Some(f), Some(l)) = (self.cur.first().copied(), self.cur.last().copied()) { if (f[0] - l[0]).abs() < 1e-6 && (f[1] - l[1]).abs() < 1e-6 { self.cur.pop(); } } self.end(); }
     }
-    let f = font_ax(font_name, weight, &axes_at(fx, 0.0))?; let upper; let text = if fx.map(|x| x.uppercase).unwrap_or(false) { upper = text.to_uppercase(); upper.as_str() } else { text };
+    let axes=axes_at(fx,0.0); let f = font_ax(font_name, weight, &axes)?; let upper; let text = if fx.map(|x| x.uppercase).unwrap_or(false) { upper = text.to_uppercase(); upper.as_str() } else { text };
     let (glyphs, bw, bh, _, _, _) = layout(text, &f, size as f32, spacing as f32, align, cw as f32, fx);
     let (bx, by) = block_origin(cw as f32, ch as f32, bw, bh);
-    let path = resolve_font(font_name); let data = std::fs::read(&path).map_err(|e| format!("font {path}: {e}"))?;
-    let mut face = rustybuzz::ttf_parser::Face::parse(&data, 0).map_err(|e| format!("font parse {path}: {e}"))?;
-    if face.is_variable() { let _ = face.set_variation(rustybuzz::ttf_parser::Tag::from_bytes(b"wght"), if weight > 0.0 { weight as f32 } else { 700.0 }); }
+    let face=outline_face(&f,weight,&axes)?;
     let sc = f.as_scaled(PxScale::from(size as f32)).scale_factor(); let seg = if size > 200.0 { 12 } else { 8 };
     let mut out = vec![];
     for g in &glyphs {

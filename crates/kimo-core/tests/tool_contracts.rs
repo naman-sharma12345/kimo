@@ -395,8 +395,17 @@ fn scoped_setup() -> (Vec<Step<'static>>, String) {
 #[test] fn text_to_shapes_makes_one_path_per_letter_where_the_text_was() {
     let mut ss = Session::new(); dispatch(&mut ss, "project_set", &json!({"width": 640, "height": 360, "fps": 30})).unwrap();
     let t = dispatch(&mut ss, "add_track", &json!({})).unwrap()["track_id"].as_str().unwrap().to_string();
-    let id = dispatch(&mut ss, "add_text", &json!({"track_id": t, "text": "Hi o", "start": 0.0, "duration": 2.0, "font": "Inter", "size": 80})).unwrap()["clip_id"].as_str().unwrap().to_string();
+    // A test-owned copy of the production font: no host fonts, alias races
+    // or CWD dependencies. Replacing the backing file after the raster is
+    // drawn must not make the vectorizer mix old glyph IDs with a new face.
+    struct FontFile(std::path::PathBuf);
+    impl Drop for FontFile { fn drop(&mut self){let _=std::fs::remove_file(&self.0);} }
+    let font=FontFile(std::env::temp_dir().join(format!("kimo-glyph-oracle-{}-{}.ttf",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos())));
+    std::fs::copy(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fonts/Montserrat-Var.ttf"),&font.0).unwrap();
+    assert!(!kimo_core::text::resolve_font_info(font.0.to_str().unwrap()).1);
+    let id = dispatch(&mut ss, "add_text", &json!({"track_id": t, "text": "Hi o", "start": 0.0, "duration": 2.0, "font": font.0, "size": 80})).unwrap()["clip_id"].as_str().unwrap().to_string();
     let before = render::render_frame(&ss.project, 1.0, &render::Cache::new()).unwrap();
+    std::fs::write(&font.0,b"replacement font not yet available").unwrap();
     let r = dispatch(&mut ss, "text_to_shapes", &json!({"clip_id": id})).unwrap();
     assert_eq!(r["glyphs"], 3, "H, i, o (the space has no outline): {r}");
     assert!(ss.project.find_clip(&id).is_none(), "the text clip is replaced");
