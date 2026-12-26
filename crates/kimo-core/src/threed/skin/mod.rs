@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 #[path = "math.rs"]
 mod math;
+mod morph;
 use math::{frame, inverse, mul, transform, trs, DualQuat};
+pub use morph::{MorphDelta, MorphKey, MorphTarget};
 const MAX_JOINTS: usize = 256;
 const MAX_WEIGHTS: usize = 8;
 const MAX_KEYS: usize = 4096;
@@ -112,6 +114,9 @@ pub struct Skin {
     /// One row per vertex in the bind stream, 1..8 distinct joint IDs.
     pub weights: Vec<Vec<Influence>>,
     pub method: Method,
+    /// Sparse additive bind-space blendshapes, evaluated before skeletal skinning.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub morphs: Vec<MorphTarget>,
 }
 fn valid_id(s: &str) -> bool {
     let mut b = s.bytes();
@@ -239,6 +244,7 @@ impl Skin {
             return Err("skin: exactly one weight row per bind vertex required".into());
         }
         self.stream.validate()?;
+        morph::validate(&self.morphs, self.stream.vertices.len())?;
         if self.weights.len() as u64 > crate::resource_limits::current().max_samples {
             return Err("limit_exceeded: skin vertex sample limit".into());
         }
@@ -279,6 +285,7 @@ impl Skin {
                 .saturating_add(512)
                 .saturating_add(j.keys.len().saturating_mul(128));
         }
+        n = n.saturating_add(morph::clone_bytes(&self.morphs));
         if n > 512 * 1024 * 1024 {
             return Err("limit_exceeded: skin source clone budget (512 MiB)".into());
         }
@@ -312,6 +319,10 @@ impl Skin {
             j.pose_local = p;
             j.keys.clear();
         }
+        for m in &mut self.morphs {
+            m.weight = m.at(t);
+            m.keys.clear();
+        }
         Ok(())
     }
     /// Apply inverse bind and pose matrices with normalized fixed influence
@@ -336,6 +347,7 @@ impl Skin {
             None
         };
         let mut out = self.stream.clone();
+        morph::apply(&mut out, &self.morphs)?;
         let mut row = Vec::with_capacity(MAX_WEIGHTS);
         for (i, v) in out.vertices.iter_mut().enumerate() {
             if i % 2048 == 0 {

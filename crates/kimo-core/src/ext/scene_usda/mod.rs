@@ -458,7 +458,13 @@ fn preflight(v: &Value, allow_skin: bool) -> Result<(), String> {
                 let mut keys=0usize;
                 if let Some(js)=skin["joints"].as_array(){for j in js{keys=keys.saturating_add(j["keys"].as_array().map_or(0,Vec::len));}}
                 if keys>65536{return Err("limit_exceeded: max65536 skin keys per source".into());}
-                skin_input_bytes=skin_input_bytes.saturating_add(n.saturating_mul(1024)).saturating_add(keys.saturating_mul(128)).saturating_add(t.saturating_mul(12));
+                let (mut morph_keys,mut morph_deltas)=(0usize,0usize);
+                if let Some(ms)=skin["morphs"].as_array(){
+                    if ms.len()>64||ms.iter().any(|m|long_id(&m["id"])||m["keys"].as_array().is_some_and(|ks|ks.len()>4096)){return Err("limit_exceeded: USD blendshape count/ID/key limits".into());}
+                    for m in ms{morph_keys=morph_keys.saturating_add(m["keys"].as_array().map_or(0,Vec::len));morph_deltas=morph_deltas.saturating_add(m["deltas"].as_array().map_or(0,Vec::len));}
+                    if morph_keys>65536||morph_deltas>1_000_000||morph_deltas as u64>crate::resource_limits::current().max_samples{return Err("limit_exceeded: USD blendshape deltas/keys budget".into());}
+                }
+                skin_input_bytes=skin_input_bytes.saturating_add(n.saturating_mul(1024)).saturating_add(keys.saturating_mul(128)).saturating_add(t.saturating_mul(12)).saturating_add(morph_deltas.saturating_mul(96)).saturating_add(morph_keys.saturating_mul(32));
             }
             Some(_)=>return Err("invalid_source: unsupported geometry source; only primitive and stream are supported by the static exporter (use skeletal export for skin)".into()),
             None=>return Err("invalid_source: expected a geometry source kind".into()),
@@ -556,13 +562,13 @@ pub fn commands() -> Vec<Command> {
         ],
     );
     let mut skeletal_schema = schema.clone();
-    skeletal_schema["properties"]["scene"] = json!({"type":"object","description":"Native scene descriptor with at least one skin source (unit joint scales), optional primitive/stream, scalar materials, directional lights and camera-v2."});
+    skeletal_schema["properties"]["scene"] = json!({"type":"object","description":"Native scene descriptor with at least one skin source (unit joint scales, optional sparse blendshapes), optional primitive/stream, scalar materials, directional lights and camera-v2."});
     skeletal_schema["properties"]["animation"] = json!({"type":"object","required":["start_time","end_time","time_codes_per_second","start_time_code"],"additionalProperties":false,
         "properties":{"start_time":{"type":"number","minimum":0},"end_time":{"type":"number","minimum":0},"time_codes_per_second":{"type":"number","minimum":0.001,"maximum":480},"start_time_code":{"type":"number"}}});
     skeletal_schema["required"]
         .as_array_mut()
         .unwrap()
         .push(json!("animation"));
-    vec![Command{name:"export_scene3d_skel_usda",description:"Export native Kimo skin rigs as animated OpenUSD UsdSkel assets. Rigid joint TRS, original joint-key times, bind/rest matrices, stable IDs and weight bindings; scalar materials, explicit physical units and static node/camera/light poses. Rejects nonunit joint scales, unsupported sources, texture graphs and overwrite. No timeline mutation, general UsdSkel import or constraints.",mutates:false,schema:skeletal_schema,run:run_skel},
+    vec![Command{name:"export_scene3d_skel_usda",description:"Export native Kimo skin rigs as animated OpenUSD UsdSkel assets. Rigid joint TRS, joint and blendshape key times, bind/rest matrices, stable IDs and weight bindings; scalar materials, explicit physical units and static node/camera/light poses. Rejects nonunit joint scales, unsupported sources, texture graphs and overwrite. No timeline mutation, general UsdSkel import or constraints.",mutates:false,schema:skeletal_schema,run:run_skel},
     Command{name:"export_scene3d_usda",description:"Export a static Kimo scene descriptor as editable OpenUSD ASCII. Includes parent transforms, reusable native mesh instances (points, normals, triangle indices, UV and tangent), bound scalar UsdPreviewSurface materials, directional Lux lights, explicit camera and RenderSettings. Y-up with physical units. Rejects unsupported inputs, no overwrite, no project mutation; not a renderer, general USD import, rig or simulation export.",mutates:false,schema,run}]
 }

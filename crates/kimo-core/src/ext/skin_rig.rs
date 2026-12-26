@@ -14,7 +14,7 @@ struct Args {
 pub fn commands() -> Vec<Command> {
     vec![Command{
         name:"bake_scene3d_skins",
-        description:"Bake native indexed-mesh skin sources to ordinary posed streams for interchange/export. Optional finite time evaluates embedded joint keys; if omitted uses each joint's current local pose (bind local when absent). Preserves source indices, node worlds, materials and shared instance assignments. Original scene/rig is not mutated. Does not export live skeletons, constraints or motion samples.",
+        description:"Bake native skeletal and blendshape rigs to ordinary posed streams for interchange/export. Optional finite time evaluates embedded joint and morph keys; if omitted uses current local joint poses (bind local when absent) and morph weights. Preserves source indices, node worlds, materials and shared instance assignments. Original scene/rig is not mutated. Does not export live skeletons, constraints or motion samples.",
         mutates:false,
         schema:obj(vec![("scene",json!({"type":"object","description":"Native scene with one or more sources of kind skin"})),("time",n("optional animation sample time in seconds"))],&["scene"]),
         run:|_,v|{

@@ -72,6 +72,7 @@ fn rig() -> Skin {
         ],
         weights: vec![vec![w("root", 0.25), w("child", 0.75)]; 3],
         method: Method::LinearBlend,
+        morphs: vec![],
     }
 }
 #[test]
@@ -284,4 +285,117 @@ fn opposing_quaternion_hemispheres_do_not_collapse_a_near_half_turn() {
         serde_json::to_vec(&out).unwrap(),
         serde_json::to_vec(&sc.deform().unwrap()).unwrap()
     );
+}
+
+#[test]
+fn sparse_additive_morphs_apply_before_skin_normalize_frames_and_reorder_exactly() {
+    let mut sc = rig();
+    sc.joints = vec![joint(
+        "root",
+        None,
+        move_only([0.; 3]),
+        Some(tr([0.; 3], q_z(90.), [1.; 3])),
+    )];
+    sc.weights = vec![vec![w("root", 1.)]; 3];
+    sc.morphs = vec![
+        MorphTarget {
+            id: "ZSmile".into(),
+            weight: 0.,
+            keys: vec![
+                MorphKey {
+                    time: 0.,
+                    weight: 0.,
+                },
+                MorphKey {
+                    time: 2.,
+                    weight: 1.,
+                },
+            ],
+            deltas: vec![MorphDelta {
+                vertex: 1,
+                position: [0., 2., 0.],
+                normal: [0., 0.6, 0.2],
+                tangent: [0., 0., 0.4],
+            }],
+        },
+        MorphTarget {
+            id: "ACorrective".into(),
+            weight: 0.25,
+            keys: vec![],
+            deltas: vec![MorphDelta {
+                vertex: 1,
+                position: [1., 0., 0.],
+                normal: [0.; 3],
+                tangent: [0.; 3],
+            }],
+        },
+    ];
+    let mut posed = sc.clone();
+    posed.sample(1.).unwrap();
+    assert_eq!(posed.morphs[0].weight, 0.5);
+    assert!(posed.morphs[0].keys.is_empty() && !sc.morphs[0].keys.is_empty());
+    let out = posed.deform().unwrap();
+    // Base [2,0,0] + [0,1,0] + [0.25,0,0], then rotate +90 Z.
+    near(out.vertices[1].position, [-1., 2.25, 0.], 1e-6);
+    let norm = (0.3_f64 * 0.3 + 0.9 * 0.9).sqrt();
+    near(out.vertices[1].normal, [0.3 / norm, 0., 0.9 / norm], 1e-6);
+    assert_eq!(out.vertices[1].tangent[3], -1.);
+    assert_eq!(out.indices, sc.stream.indices);
+    assert_eq!(out.vertices[1].uv, sc.stream.vertices[1].uv);
+    posed.morphs.reverse();
+    assert_eq!(
+        serde_json::to_vec(&out).unwrap(),
+        serde_json::to_vec(&posed.deform().unwrap()).unwrap()
+    );
+    // Zero-weight no-op also preserves the exact bind stream, not a rounded morph.
+    posed.joints[0].pose_local = None;
+    posed.morphs.iter_mut().for_each(|m| m.weight = 0.);
+    assert_eq!(
+        serde_json::to_vec(&sc.stream).unwrap(),
+        serde_json::to_vec(&posed.deform().unwrap()).unwrap()
+    );
+}
+
+#[test]
+fn invalid_morph_topology_weights_keys_and_degenerate_pose_rejected() {
+    let mut sc = rig();
+    sc.joints.iter_mut().for_each(|j| j.pose_local = None);
+    let shape = MorphTarget {
+        id: "Shape".into(),
+        weight: 1.,
+        keys: vec![],
+        deltas: vec![MorphDelta {
+            vertex: 1,
+            position: [0., 1., 0.],
+            normal: [0.; 3],
+            tangent: [0.; 3],
+        }],
+    };
+    sc.morphs = vec![shape.clone()];
+    sc.morphs[0].weight = 1.1;
+    assert!(sc.validate().unwrap_err().contains("0..1"));
+    sc.morphs[0] = shape.clone();
+    sc.morphs[0].deltas.push(shape.deltas[0].clone());
+    assert!(sc.validate().unwrap_err().contains("indices"));
+    sc.morphs[0] = shape.clone();
+    sc.morphs[0].keys = vec![
+        MorphKey {
+            time: 1.,
+            weight: 0.,
+        },
+        MorphKey {
+            time: 1.,
+            weight: 1.,
+        },
+    ];
+    assert!(sc.validate().unwrap_err().contains("increasing"));
+    sc.morphs[0] = shape.clone();
+    sc.morphs[0].deltas[0].position = [-2., 0., 0.];
+    assert!(sc.deform().unwrap_err().contains("zero-area"));
+    sc.morphs[0] = shape;
+    sc.morphs[0].deltas[0].normal = sc.stream.vertices[1].normal.map(|v| -f64::from(v));
+    assert!(sc
+        .deform()
+        .unwrap_err()
+        .contains("degenerate blendshape frame"));
 }

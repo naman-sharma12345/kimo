@@ -269,3 +269,72 @@ fn near_half_turn_preserves_native_interpolation_hemisphere() {
         .unwrap()
         .success());
 }
+
+#[test]
+fn live_sparse_blendshapes_compose_with_joint_motion_render_and_sdk() {
+    let d = Scratch::new();
+    let path = d.0.join("morph.usda");
+    let mut a = fixture(&path);
+    let targets = json!([
+      {"id":"ZLift","weight":0.,"keys":[{"time":0.,"weight":0.},{"time":0.4,"weight":1.},{"time":1.8,"weight":0.7}],"deltas":(272..289).map(|i|json!({"vertex":i,"position":[0.2,0.,0.9],"normal":[0.06,0.,0.],"tangent":[0.,0.08,0.]})).collect::<Vec<_>>()},
+      {"id":"ABulge","weight":0.2,"keys":[{"time":0.1,"weight":0.1},{"time":1.2,"weight":0.8}],"deltas":(264..289).map(|i|json!({"vertex":i,"position":[0.,0.12,0.],"normal":[0.0,0.05,0.0],"tangent":[0.0,0.0,0.03]})).collect::<Vec<_>>()}
+    ]);
+    for source in a["scene"]["sources"].as_array_mut().unwrap() {
+        source["skin"]["morphs"] = targets.clone();
+    }
+    let sc: Scene = serde_json::from_value(a["scene"].clone()).unwrap();
+    let sampled = animate::sample(&sc, &Animation::default(), 1.05).unwrap();
+    let posed = scene::compile(&sampled, &mut scene::Cache::new()).unwrap();
+    let mut nomorph = sampled.clone();
+    for s in &mut nomorph.sources {
+        if let scene::Source::Skin { skin } = s {
+            skin.morphs.clear();
+        }
+    }
+    let original = scene::compile(&nomorph, &mut scene::Cache::new()).unwrap();
+    let x = scene::render_cpu(&posed, 320, 180).unwrap();
+    let y = scene::render_cpu(&original, 320, 180).unwrap();
+    assert!(x.covered > 0 && y.covered > 0 && x.frame.d != y.frame.d);
+    let mut ss = Session::new();
+    let old = serde_json::to_vec(&ss.project).unwrap();
+    run(&mut ss, &a).unwrap();
+    assert_eq!(serde_json::to_vec(&ss.project).unwrap(), old);
+    let bytes = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        bytes.contains("def BlendShape")
+            && bytes.contains("blendShapeWeights.timeSamples")
+            && bytes.contains("skel:blendShapeTargets")
+    );
+    let no = d.0.join("invalid.usda");
+    let mut invalid = a.clone();
+    invalid["path"] = json!(no);
+    invalid["scene"]["sources"][0]["skin"]["morphs"][0]["deltas"][0]["vertex"] = json!(99999);
+    assert!(run(&mut ss, &invalid)
+        .unwrap_err()
+        .contains("vertex indices"));
+    assert!(!no.exists());
+    let Some(python) = std::env::var_os("KIMO_OPENUSD_PYTHON") else {
+        return;
+    };
+    let mut refs = vec![];
+    for time in [0.125, 0.31, 0.4, 0.75, 1.05, 1.2, 1.375, 1.62, 1.8, 1.875] {
+        let sampled = animate::sample(&sc, &Animation::default(), time).unwrap();
+        let compiled = scene::compile(&sampled, &mut scene::Cache::new()).unwrap();
+        let mut draws = vec![];
+        for d in &compiled.draws {
+            draws.push(json!({"local":d.stream.vertices.iter().map(|v|v.position).collect::<Vec<_>>(),"normal":d.stream.vertices.iter().map(|v|v.normal).collect::<Vec<_>>() }));
+        }
+        refs.push(json!({"code":1001.+(time-0.125)*24000./1001.,"draws":draws}));
+    }
+    let oracle = d.0.join("morph-oracle.json");
+    std::fs::write(&oracle, serde_json::to_vec(&refs).unwrap()).unwrap();
+    let script =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/scene_skel_morph_verify.py");
+    assert!(std::process::Command::new(python)
+        .arg(script)
+        .arg(path)
+        .arg(oracle)
+        .status()
+        .unwrap()
+        .success());
+}

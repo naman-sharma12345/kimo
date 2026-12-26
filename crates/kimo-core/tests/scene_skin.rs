@@ -181,3 +181,57 @@ fn invalid_rig_source_fails_before_render_and_original_descriptor_unchanged() {
     .unwrap_err()
     .contains("requires rigid"));
 }
+
+#[test]
+fn morph_weights_sample_and_bake_through_real_descriptor_commands() {
+    let d = Scratch::new();
+    let mut a = fixture();
+    a["sources"][0]["skin"]["morphs"] = json!([{"id":"Lift","weight":0.,"keys":[{"time":0.,"weight":0.},{"time":2.,"weight":1.}],"deltas":(272..289).map(|i|json!({"vertex":i,"position":[0.,0.,1.],"normal":[0.1,0.,0.],"tangent":[0.,0.1,0.]})).collect::<Vec<_>>()}]);
+    let mut ss = Session::new();
+    let before = serde_json::to_vec(&ss.project).unwrap();
+    let sampled = call(
+        &mut ss,
+        "sample_scene3d_animation",
+        json!({"scene":a,"animation":{},"time":1.}),
+    )
+    .unwrap()["scene"]
+        .clone();
+    assert_eq!(sampled["sources"][0]["skin"]["morphs"][0]["weight"], 0.5);
+    assert!(sampled["sources"][0]["skin"]["morphs"][0]
+        .get("keys")
+        .is_none());
+    let posed = compile(&sampled);
+    let v = posed.draws[0].stream.vertices[272];
+    // Elbow rotates in XY, so the authored +Z half-strength delta survives exactly.
+    assert!((v.position[2] - 0.5).abs() < 1e-6);
+    let baked = call(&mut ss, "bake_scene3d_skins", json!({"scene":a,"time":1.})).unwrap();
+    assert_eq!(baked["scene"]["sources"][0]["kind"], "stream");
+    assert_eq!(
+        serde_json::to_vec(&posed.draws[0].stream).unwrap(),
+        serde_json::to_vec(&compile(&baked["scene"]).draws[0].stream).unwrap()
+    );
+    let live = scene::render_cpu(&posed, 320, 180).unwrap();
+    let frozen = scene::render_cpu(&compile(&baked["scene"]), 320, 180).unwrap();
+    assert!(live.covered > 100);
+    assert_eq!(live.frame.d, frozen.frame.d);
+    let p = d.0.join("morph.png");
+    call(
+        &mut ss,
+        "render_scene3d_cpu",
+        json!({"scene":sampled,"width":320,"height":180,"path":p}),
+    )
+    .unwrap();
+    assert!(std::fs::metadata(&p).unwrap().len() > 1000);
+    let mut invalid = a.clone();
+    invalid["sources"][0]["skin"]["morphs"][0]["weight"] = json!(-0.1);
+    let no = d.0.join("invalid.png");
+    assert!(call(
+        &mut ss,
+        "render_scene3d_cpu",
+        json!({"scene":invalid,"width":160,"height":90,"path":no})
+    )
+    .unwrap_err()
+    .contains("0..1"));
+    assert!(!no.exists());
+    assert_eq!(serde_json::to_vec(&ss.project).unwrap(), before);
+}

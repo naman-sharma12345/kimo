@@ -58,6 +58,7 @@ struct Rig {
     names: Vec<String>,
     times: Vec<f64>,
     width: usize,
+    morph_order: Vec<usize>,
 }
 fn rigid(t: &Trs) -> Result<(), String> {
     if t.scale != [1.; 3] {
@@ -129,12 +130,21 @@ impl Rig {
             }
             sorted.push((path(i)?, i));
         }
+        let mut morph_order: Vec<_> = (0..skin.morphs.len()).collect();
+        morph_order.sort_unstable_by(|&a, &b| skin.morphs[a].id.cmp(&skin.morphs[b].id));
+        for m in &skin.morphs {
+            for k in &m.keys {
+                if k.time > o.start_time && k.time < o.end_time {
+                    keyed.push((k.time, o.code(k.time)));
+                }
+            }
+        }
         sorted.sort();
         let (names, order) = sorted.into_iter().unzip();
         keyed.sort_by(|a, b| a.0.total_cmp(&b.0));
         keyed.dedup_by(|a, b| a.0 == b.0);
         if keyed.windows(2).any(|x| x[1].1 <= x[0].1) {
-            return Err("distinct joint key times collapse at USD timecode precision".into());
+            return Err("distinct rig key times collapse at USD timecode precision".into());
         }
         let times = keyed.into_iter().map(|x| x.0).collect::<Vec<_>>();
         let width = skin
@@ -148,24 +158,33 @@ impl Rig {
             names,
             times,
             width,
+            morph_order,
         })
     }
-    fn size(&self, n: usize) -> Result<usize, String> {
+    fn size(&self, skin: &Skin) -> Result<usize, String> {
         let keys = self
             .times
             .len()
-            .checked_mul(self.order.len())
+            .checked_mul(self.order.len() + self.morph_order.len())
             .ok_or("USD skin animation sample overflow")?;
         if keys > 1_000_000 || keys as u64 > crate::resource_limits::current().max_samples {
-            return Err("limit_exceeded: USD skeleton animation sample budget".into());
+            return Err("limit_exceeded: USD rig animation sample budget".into());
         }
         let names = self.names.iter().map(String::len).sum::<usize>();
         // Fixed decimal/scientific strings per transform/joint, authored once per source.
-        Ok(n * self.width * 32 + keys * 256 + self.order.len() * 1024 + names * 3 + 2048)
+        let n = skin.stream.vertices.len();
+        let morph_deltas: usize = skin.morphs.iter().map(|m| m.deltas.len()).sum();
+        Ok(n * self.width * 32
+            + keys * 256
+            + self.order.len() * 1024
+            + names * 3
+            + morph_deltas * 256
+            + self.morph_order.len() * 2048
+            + 2048)
     }
 }
 pub(super) fn estimate(skin: &Skin, o: &Options) -> Result<usize, String> {
-    Rig::new(skin, o)?.size(skin.stream.vertices.len())
+    Rig::new(skin, o)?.size(skin)
 }
 fn matrix(out: &mut String, m: &Matrix) {
     out.push('(');
@@ -333,8 +352,77 @@ fn extent_radius(
     // Apply the same positive scale as the mesh. The precision headroom
     // above covers quantization and accumulation through a <=64-deep chain.
     // A tiny positive normal fallback protects outward rounding of subnormals.
-    f32_checked((radius * scale).max(4. * f64::from(f32::MIN_POSITIVE)))
+    // Additive pre-skin morph displacement: norm of the sum is <= the sum
+    // of each shape's largest displacement times its maximal interval weight.
+    // LBS transports by a convex sum of rotations; DQ by a unit rotation.
+    let morph_radius: f64 = skin
+        .morphs
+        .iter()
+        .map(|m| {
+            m.max_weight(o.start_time, o.end_time)
+                * m.deltas.iter().map(|d| norm(d.position)).fold(0., f64::max)
+        })
+        .sum();
+    f32_checked(((radius + morph_radius * 1.0001) * scale).max(4. * f64::from(f32::MIN_POSITIVE)))
         .map_err(|e| format!("USD animated skeleton extent: {e}"))
+}
+
+fn morph_weights(out: &mut String, skin: &Skin, rig: &Rig, t: f64) -> Result<(), String> {
+    out.push('[');
+    for &i in &rig.morph_order {
+        write!(out, "{:e},", f32_checked(skin.morphs[i].at(t))?).unwrap();
+    }
+    out.push(']');
+    Ok(())
+}
+fn write_morph_targets(out: &mut String, skin: &Skin, rig: &Rig, scale: f64) -> Result<(), String> {
+    if rig.morph_order.is_empty() {
+        return Ok(());
+    }
+    out.push_str("def Scope \"BlendShapes\" {\n");
+    for &i in &rig.morph_order {
+        let m = &skin.morphs[i];
+        writeln!(
+            out,
+            "def BlendShape \"{}\" {{\nuniform int[] pointIndices = [",
+            m.id
+        )
+        .unwrap();
+        for d in &m.deltas {
+            write!(out, "{},", d.vertex).unwrap();
+        }
+        out.push_str("]\n");
+        for (name, component, unit) in [
+            ("uniform vector3f[] offsets", 0, scale),
+            ("uniform vector3f[] normalOffsets", 1, 1.),
+            ("custom uniform vector3f[] kimo:tangentOffsets", 2, 1.),
+        ] {
+            write!(out, "{name} = [").unwrap();
+            for (j, d) in m.deltas.iter().enumerate() {
+                if j % 4096 == 0 {
+                    crate::guard::check();
+                }
+                let v = basis(match component {
+                    0 => d.position,
+                    1 => d.normal,
+                    _ => d.tangent,
+                })
+                .map(|x| x * unit);
+                write!(
+                    out,
+                    "({:e},{:e},{:e}),",
+                    f32_checked(v[0])?,
+                    f32_checked(v[1])?,
+                    f32_checked(v[2])?
+                )
+                .unwrap();
+            }
+            out.push_str("]\n");
+        }
+        out.push_str("}\n");
+    }
+    out.push_str("}\n");
+    Ok(())
 }
 
 pub(super) fn write_rig(
@@ -418,7 +506,25 @@ pub(super) fn write_rig(
     for _ in &rig.order {
         out.push_str("(1,1,1),");
     }
-    out.push_str("]\n}\n");
+    out.push_str("]\n");
+    if !rig.morph_order.is_empty() {
+        tokens(
+            out,
+            "blendShapes",
+            rig.morph_order.iter().map(|&i| &skin.morphs[i].id),
+        );
+        out.push_str("float[] blendShapeWeights = ");
+        morph_weights(out, skin, &rig, rig.times[0])?;
+        out.push_str("\nfloat[] blendShapeWeights.timeSamples = {\n");
+        for &t in &rig.times {
+            write!(out, "{:e}: ", o.code(t)).unwrap();
+            morph_weights(out, skin, &rig, t)?;
+            out.push_str(",\n");
+        }
+        out.push_str("}\n");
+    }
+    out.push_str("}\n");
+    write_morph_targets(out, skin, &rig, scale)?;
     write!(out,"def Mesh \"Mesh\" (\n prepend references = </_Library/Meshes/{id}>\n prepend apiSchemas = [\"SkelBindingAPI\"]\n) {{\n rel skel:skeleton = <../Skeleton>\n matrix4d primvars:skel:geomBindTransform = ").unwrap();
     matrix(out, &IDENTITY);
     out.push('\n');
@@ -472,6 +578,18 @@ pub(super) fn write_rig(
             rig.width
         )
         .unwrap();
+    }
+    if !rig.morph_order.is_empty() {
+        tokens(
+            out,
+            "skel:blendShapes",
+            rig.morph_order.iter().map(|&i| &skin.morphs[i].id),
+        );
+        out.push_str("rel skel:blendShapeTargets = [");
+        for &i in &rig.morph_order {
+            write!(out, "<../BlendShapes/{}>,", skin.morphs[i].id).unwrap();
+        }
+        out.push_str("]\n");
     }
     out.push_str("}\n}\n");
     Ok(())
