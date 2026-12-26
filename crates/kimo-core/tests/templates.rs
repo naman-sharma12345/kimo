@@ -1,4 +1,6 @@
 //! U2.4: user-authored templates.
+#[path="support/fixture_temp.rs"] mod fixture_temp;
+use fixture_temp::FixtureDir;
 use kimo_core::commands::{dispatch, Session};
 use serde_json::{json, Value};
 fn c(ss: &mut Session, n: &str, v: Value) -> Value { dispatch(ss, n, &v).unwrap_or_else(|e| panic!("{n}: {e}")) }
@@ -36,6 +38,6 @@ fn define(ss: &mut Session) { c(ss, "template_define", json!({"name": "captions"
     assert!(e(&mut ss, "batch", json!({"ops": [{"tool": "template_apply", "args": {"name": "captions"}}]})).contains("forbidden"));
 }
 #[test] fn library_export_and_import_round_trip() {
-    let (mut a, _) = fresh(); define(&mut a); let path = "/tmp/u24_library.json"; c(&mut a, "template_list", json!({"export_path": path}));
-    let (mut b, _) = fresh(); assert_eq!(c(&mut b, "template_define", json!({"library_path": path}))["imported"], json!(["captions"])); assert_eq!(c(&mut b, "template_describe", json!({"name": "captions"})), c(&mut a, "template_describe", json!({"name": "captions"})));
+    let (mut a, _) = fresh(); define(&mut a); let tmp=FixtureDir::new("templates-library"); let path=tmp.file("library.json"); c(&mut a, "template_list", json!({"export_path": &path}));
+    let (mut b, _) = fresh(); assert_eq!(c(&mut b, "template_define", json!({"library_path": &path}))["imported"], json!(["captions"])); assert_eq!(c(&mut b, "template_describe", json!({"name": "captions"})), c(&mut a, "template_describe", json!({"name": "captions"})));
 }

@@ -1,4 +1,6 @@
 //! N1.2: project_diff.
+#[path="support/fixture_temp.rs"] mod fixture_temp;
+use fixture_temp::FixtureDir;
 use kimo_core::commands::{dispatch, Session};
 use serde_json::{json, Value};
 fn c(ss: &mut Session, n: &str, v: Value) -> Value { dispatch(ss, n, &v).unwrap_or_else(|e| panic!("{n}: {e}")) }
@@ -19,14 +21,15 @@ fn scene() -> (Session, String, String, String) { let mut ss = Session::new(); c
     assert_eq!(pj(&ss), h); assert_eq!(ss.undo.len(), u, "read-only"); let same = c(&mut ss, "project_diff", json!({"a": "current", "b": "current"})); assert_eq!(same["identical"], true); assert_eq!(same["counts"], json!({"added": 0, "removed": 0, "changed": 0}));
     // undo:n and file:
     let r2 = c(&mut ss, "project_diff", json!({"a": "undo:1", "b": "current"})); assert_eq!(r2["changed"][0]["id"], a.as_str()); assert_eq!(r2["counts"]["added"], 0);
-    let path = "/tmp/pd_v1.kimo"; std::fs::write(path, &v1).unwrap(); let r3 = c(&mut ss, "project_diff", json!({"a": format!("file:{path}"), "b": "current"})); assert_eq!(r3["counts"], r["counts"]);
+    let tmp=FixtureDir::new("project-diff-revision");let path=tmp.file("revision.kimo"); std::fs::write(&path, &v1).unwrap(); let r3 = c(&mut ss, "project_diff", json!({"a": format!("file:{path}"), "b": "current"})); assert_eq!(r3["counts"], r["counts"]);
 }
 #[test] fn moves_renames_tracks_canvas_caps_and_errors() {
     let (mut ss, t, a, _b) = scene(); c(&mut ss, "checkpoint", json!({"name": "v1"})); let t2 = c(&mut ss, "add_track", json!({}))["track_id"].as_str().unwrap().to_string();
     c(&mut ss, "set_meta", json!({"id": a, "name": "hero"})); c(&mut ss, "set_meta", json!({"target": "track", "id": t, "name": "main"})); c(&mut ss, "project_set", json!({"width": 320, "height": 180}));
     let r = c(&mut ss, "project_diff", json!({"a": "checkpoint:v1", "b": "current"})); assert_eq!(r["tracks"]["added"][0]["id"], t2.as_str()); assert_eq!(r["tracks"]["renamed"][0]["after"], "main"); assert_eq!(r["canvas"]["after"][0], 320); assert!(r["changed"][0]["changes"].as_array().unwrap().iter().any(|x| x["field"] == "name" && x["after"] == "hero"));
     let r = c(&mut ss, "project_diff", json!({"a": "checkpoint:v1", "b": "current", "limit": 1})); assert_eq!(r["changed"].as_array().unwrap().len(), 1); assert_eq!(r["truncated"], false);
-    for (args, want) in [(json!({"a": "undo:0", "b": "current"}), "n >= 1"), (json!({"a": "undo:99", "b": "current"}), "out of range"), (json!({"a": "checkpoint:zzz", "b": "current"}), "no checkpoint"), (json!({"a": "nope", "b": "current"}), "Valid:"), (json!({"a": "file:/tmp/does_not_exist.kimo", "b": "current"}), "cannot read"), (json!({"a": "current"}), "revision string"), (json!({"a": "current", "b": "current", "limit": 0}), "limit")] { let m = e(&mut ss, "project_diff", args); assert!(m.contains(want), "{m}"); }
+    let tmp=FixtureDir::new("project-diff-errors");
+    for (args, want) in [(json!({"a": "undo:0", "b": "current"}), "n >= 1"), (json!({"a": "undo:99", "b": "current"}), "out of range"), (json!({"a": "checkpoint:zzz", "b": "current"}), "no checkpoint"), (json!({"a": "nope", "b": "current"}), "Valid:"), (json!({"a": format!("file:{}",tmp.file("does_not_exist.kimo")), "b": "current"}), "cannot read"), (json!({"a": "current"}), "revision string"), (json!({"a": "current", "b": "current", "limit": 0}), "limit")] { let m = e(&mut ss, "project_diff", args); assert!(m.contains(want), "{m}"); }
 }
 
 #[test] fn reordering_clips_in_a_track_is_reported_and_untouched_projects_are_identical() {
