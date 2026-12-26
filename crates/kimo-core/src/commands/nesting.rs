@@ -5,7 +5,7 @@ use crate::model::{clip_refs, effective_mute, Clip, Project, Source};
 use std::{collections::HashSet, sync::Arc};
 
 fn active_strip(p: &Project, id: &str) -> bool {
-    p.track_mix
+    p.surround_mix.as_ref().is_some_and(|g|g.routed_track(id)) || p.track_mix
         .get(id)
         .is_some_and(|m| m.gain_db != 0. || m.pan != 0. || !m.effects.is_empty())
 }

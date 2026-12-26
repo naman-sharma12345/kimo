@@ -1,28 +1,65 @@
 //! Disk-backed intermediate. RAM for the summing/quantizing loop is constant;
 //! stereo render stems may still require the existing mixer's memory budget.
+use crate::audio::surround_graph::{Gain, Insert, Stage};
+use std::collections::VecDeque;
 use std::{
     fs::{File, OpenOptions},
-    io::{self, Read, Seek, SeekFrom, Write},
-    path::Path,
+    io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
 };
 const BLOCK: usize = 4096;
+pub(super) const IDENTITY: [[f32; 6]; 6] = [
+    [1., 0., 0., 0., 0., 0.],
+    [0., 1., 0., 0., 0., 0.],
+    [0., 0., 1., 0., 0., 0.],
+    [0., 0., 0., 1., 0., 0.],
+    [0., 0., 0., 0., 1., 0.],
+    [0., 0., 0., 0., 0., 1.],
+];
+fn read_frame(r: &mut impl Read) -> Result<[f32; 6], String> {
+    let mut b = [0u8; 24];
+    r.read_exact(&mut b)
+        .map_err(|e| format!("read 5.1 PCM: {e}"))?;
+    let a = std::array::from_fn(|c| f32::from_le_bytes(b[c * 4..c * 4 + 4].try_into().unwrap()));
+    if a.iter().any(|x| !x.is_finite()) {
+        return Err("nonfinite 5.1 PCM".into());
+    }
+    Ok(a)
+}
+fn write_frame(w: &mut impl Write, frame: [f32; 6]) -> Result<(), String> {
+    let mut b = [0u8; 24];
+    for (i, value) in frame.iter().enumerate() {
+        if !value.is_finite() {
+            return Err("surround processing produced non-finite PCM".into());
+        }
+        b[4 * i..4 * i + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    w.write_all(&b).map_err(|e| format!("write 5.1 PCM: {e}"))
+}
+
 const CHANNEL_MASK: u32 = 0x60f; // FL, FR, FC, LFE, SL, SR, in WAVE bit order.
 
 pub(super) struct Bus {
     f: File,
     frames: u64,
+    path: PathBuf,
 }
 impl Bus {
     pub fn new(dir: &Path, frames: u64) -> Result<Self, String> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let path = dir.join(format!(
+            "surround-bus-{}.f32le",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
         let f = OpenOptions::new()
             .create_new(true)
             .read(true)
             .write(true)
-            .open(dir.join("surround-bus.f32le"))
+            .open(&path)
             .map_err(|e| e.to_string())?;
         f.set_len(frames.checked_mul(24).ok_or("5.1 bus size overflow")?)
             .map_err(|e| e.to_string())?;
-        Ok(Self { f, frames })
+        Ok(Self { f, frames, path })
     }
     pub fn add(
         &mut self,
@@ -67,39 +104,211 @@ impl Bus {
         }
         Ok(())
     }
-    pub fn finish(mut self, path: &Path, gain: f64) -> Result<([f64; 6], bool), String> {
+    fn reader(&self) -> Result<BufReader<File>, String> {
+        Ok(BufReader::with_capacity(
+            BLOCK * 24,
+            File::open(&self.path).map_err(|e| e.to_string())?,
+        ))
+    }
+    pub fn release(self) -> Result<(), String> {
+        drop(self.f);
+        std::fs::remove_file(self.path).map_err(|e| e.to_string())
+    }
+    pub fn send(&self, to: &mut Bus, gain: &Gain, origin: u64) -> Result<(), String> {
+        let mut r = self.reader()?;
+        let constant = gain.keys.is_empty().then(|| gain.at(0) as f32);
+        to.add(0, self.frames, &IDENTITY, 6, |i| {
+            let x = read_frame(&mut r)?;
+            let g = constant.unwrap_or_else(|| gain.at(origin + i) as f32);
+            Ok(x.map(|x| x * g))
+        })
+    }
+    /// Ordered continuous, latency-compensated FIRs (odd symmetric kernels).
+    /// Zero padding belongs at the PROGRAM extent, not at a requested range.
+    fn fir(&mut self, coeffs: &[f64], speaker: Option<usize>, dir: &Path) -> Result<(), String> {
+        let mut next = Self::new(dir, self.frames)?;
+        let rad = coeffs.len() / 2;
+        let mut samples = VecDeque::from(vec![[0f32; 6]; rad]);
+        let mut r = self.reader()?;
+        let mut fetched = 0u64;
+        let mut read = || -> Result<[f32; 6], String> {
+            if fetched >= self.frames {
+                return Ok([0.; 6]);
+            }
+            fetched += 1;
+            read_frame(&mut r)
+        };
+        for _ in 0..=rad {
+            samples.push_back(read()?);
+        }
+        {
+            let mut w = BufWriter::with_capacity(BLOCK * 24, &mut next.f);
+            for i in 0..self.frames {
+                if i % BLOCK as u64 == 0 {
+                    crate::guard::check();
+                }
+                let mut v = samples[rad];
+                for ch in 0..6 {
+                    if speaker.is_none_or(|k| k == ch) {
+                        v[ch] = samples
+                            .iter()
+                            .zip(coeffs)
+                            .map(|(v, &c)| v[ch] as f64 * c)
+                            .sum::<f64>() as f32;
+                    }
+                }
+                write_frame(&mut w, v)?;
+                samples.pop_front();
+                samples.push_back(read()?);
+            }
+            w.flush().map_err(|e| e.to_string())?;
+        }
+        drop(read);
+        drop(r);
+        let old = std::mem::replace(self, next);
+        old.release()
+    }
+    pub fn process(&mut self, stage: &Stage, origin: u64, dir: &Path) -> Result<(), String> {
+        if stage.mute {
+            self.f
+                .set_len(0)
+                .and_then(|_| self.f.set_len(self.frames * 24))
+                .map_err(|e| e.to_string())?;
+            return Ok(());
+        }
+        for insert in &stage.inserts {
+            match insert {
+                Insert::Fir { coeffs, speaker } => {
+                    self.fir(coeffs, speaker.map(|s| s as usize), dir)?
+                }
+            }
+        }
+        if stage.gain.unity() && stage.channel_gain_db == [0.; 6] {
+            return Ok(());
+        }
+        let channels = stage.channel_gain_db.map(|db| 10f64.powf(db / 20.));
+        let constant = stage.gain.keys.is_empty().then(|| stage.gain.at(0));
         self.f.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
-        let mut dst = File::create(path).map_err(|e| e.to_string())?;
-        let rf64 = header(&mut dst, self.frames).map_err(|e| e.to_string())?;
-        let mut peak = [0f64; 6];
         let mut b = vec![0u8; BLOCK * 24];
-        let mut out = Vec::with_capacity(BLOCK * 18);
-        let mut remaining = self.frames;
-        while remaining > 0 {
+        let mut done = 0u64;
+        while done < self.frames {
             crate::guard::check();
-            let n = remaining.min(BLOCK as u64) as usize;
+            let n = (self.frames - done).min(BLOCK as u64) as usize;
             let block = &mut b[..n * 24];
+            let pos = done * 24;
             self.f.read_exact(block).map_err(|e| e.to_string())?;
-            out.clear();
-            for (i, ch) in block.chunks_exact(4).enumerate() {
-                let x = f64::from(f32::from_le_bytes(ch.try_into().unwrap())) * gain;
-                if !x.is_finite() || x.abs() > 1.0 {
+            for (i, frame) in block.chunks_exact_mut(24).enumerate() {
+                let g = constant.unwrap_or_else(|| stage.gain.at(origin + done + i as u64));
+                for (ch, word) in frame.chunks_exact_mut(4).enumerate() {
+                    let x = f32::from_le_bytes(word.try_into().unwrap()) as f64 * g * channels[ch];
+                    let x = x as f32;
+                    if !x.is_finite() {
+                        return Err("surround stage produced nonfinite PCM".into());
+                    }
+                    word.copy_from_slice(&x.to_le_bytes());
+                }
+            }
+            self.f
+                .seek(SeekFrom::Start(pos))
+                .and_then(|_| self.f.write_all(block))
+                .map_err(|e| e.to_string())?;
+            done += n as u64;
+        }
+        Ok(())
+    }
+    /// The final six-channel limiter has one gain history and linked peak
+    /// detector. Replay all preceding samples; read future lookahead even
+    /// across the requested output cut. Never limit a route in isolation.
+    /// For a clip-resistant print without a limiter, fail rather than clip.
+    pub fn finish_range(
+        self,
+        path: &Path,
+        gain: f64,
+        range: std::ops::Range<u64>,
+        ceiling: Option<f64>,
+    ) -> Result<([f64; 6], bool), String> {
+        if range.end > self.frames || range.end <= range.start {
+            return Err("invalid master crop".into());
+        }
+        let mut input = self.reader()?;
+        let mut ahead = self.reader()?;
+        let mut dst =
+            BufWriter::with_capacity(BLOCK * 18, File::create(path).map_err(|e| e.to_string())?);
+        let rf64 = header(&mut dst, range.end - range.start).map_err(|e| e.to_string())?;
+        let mut peaks = [0f64; 6];
+        let mut target = VecDeque::<(u64, f64)>::with_capacity(241);
+        let limit = ceiling.map(|db| 10f64.powf(db / 20.));
+        let mut next = 0u64;
+        let mut applied = 1f64;
+        let attack = 1. - (-3f64 / 240.).exp();
+        let release = (-1f64 / (48000. * 0.08)).exp();
+        let begin = if limit.is_some() { 0 } else { range.start };
+        input
+            .seek(SeekFrom::Start(begin * 24))
+            .map_err(|e| e.to_string())?;
+        for i in begin..range.end {
+            if i % BLOCK as u64 == 0 {
+                crate::guard::check();
+            }
+            let x = read_frame(&mut input)?;
+            if let Some(ceil) = limit {
+                if target.front().is_some_and(|(j, _)| *j < i) {
+                    target.pop_front();
+                }
+                while next < (i + 241).min(self.frames) {
+                    let hi = read_frame(&mut ahead)?
+                        .iter()
+                        .map(|v| v.abs() as f64 * gain)
+                        .fold(0., f64::max);
+                    let want = if hi > ceil { ceil / hi } else { 1. };
+                    while target.back().is_some_and(|(_, v)| *v >= want) {
+                        target.pop_back();
+                    }
+                    target.push_back((next, want));
+                    next += 1;
+                }
+                let wanted = target.front().ok_or("surround limiter lookahead lost")?.1;
+                applied = if wanted < applied {
+                    applied + (wanted - applied) * attack
+                } else {
+                    wanted + (applied - wanted) * release
+                };
+            }
+            if i < range.start {
+                continue;
+            }
+            let mut frame = [0u8; 18];
+            let mut linked = applied;
+            if let Some(ceil) = limit {
+                let hi = x
+                    .iter()
+                    .map(|v| v.abs() as f64 * gain * linked)
+                    .fold(0., f64::max);
+                if hi > ceil {
+                    linked *= ceil / hi;
+                }
+            }
+            for ch in 0..6 {
+                let v = x[ch] as f64 * gain * linked;
+                if !v.is_finite() || v.abs() > 1.0 {
                     return Err(format!(
                         "surround master exceeds full scale on channel {}; lower output_gain_db",
-                        i % 6 + 1
+                        ch + 1
                     ));
                 }
-                peak[i % 6] = peak[i % 6].max(x.abs());
-                let q = (x * 8388608.).round().clamp(-8388608., 8388607.) as i32;
-                out.extend_from_slice(&q.to_le_bytes()[..3]);
+                peaks[ch] = peaks[ch].max(v.abs());
+                let q = (v * 8388608.).round().clamp(-8388608., 8388607.) as i32;
+                frame[ch * 3..ch * 3 + 3].copy_from_slice(&q.to_le_bytes()[..3]);
             }
-            dst.write_all(&out)
-                .map_err(|e| format!("write 5.1 master: {e}"))?;
-            remaining -= n as u64;
+            dst.write_all(&frame)
+                .map_err(|e| format!("write surround master: {e}"))?;
         }
-        dst.sync_all()
-            .map_err(|e| format!("sync 5.1 master: {e}"))?;
-        Ok((peak, rf64))
+        dst.flush().map_err(|e| e.to_string())?;
+        dst.get_ref().sync_all().map_err(|e| e.to_string())?;
+        drop(input);
+        drop(ahead);
+        self.release()?;
+        Ok((peaks, rf64))
     }
 }
 /// 24-bit WAVE_FORMAT_EXTENSIBLE; switch to RF64 before RIFF's 4 GiB ceiling.
@@ -156,5 +365,125 @@ mod tests {
         assert_eq!(&b[20..28], &(n * 18 + 96).to_le_bytes());
         assert_eq!(&b[28..36], &(n * 18).to_le_bytes());
         assert_eq!(&b[36..44], &n.to_le_bytes());
+    }
+}
+
+#[cfg(test)]
+mod graph_bus_proof {
+    use super::*;
+    use crate::audio::surround_graph::{GainKey, Speaker};
+    fn pcm(path: &Path) -> Vec<u8> {
+        let b = std::fs::read(path).unwrap();
+        assert_eq!(&b[..4], b"RIFF");
+        b[68..].to_vec()
+    }
+    fn value(b: &[u8], i: usize, ch: usize) -> f64 {
+        let p = (i * 6 + ch) * 3;
+        let mut n = [0; 4];
+        n[..3].copy_from_slice(&b[p..p + 3]);
+        if n[2] & 128 != 0 {
+            n[3] = 255;
+        }
+        i32::from_le_bytes(n) as f64 / 8388608.
+    }
+    #[test]
+    fn bus_graph_pre_master_cancellation_fir_ramp_and_range_state() {
+        let d =
+            std::env::temp_dir().join(format!("kimo-real-surround-graph-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let render = |range: std::ops::Range<u64>, file: &Path| {
+            let mut above = Bus::new(&d, 9000).unwrap();
+            let mut other = Bus::new(&d, 9000).unwrap();
+            let mut master = Bus::new(&d, 9000).unwrap();
+            above
+                .add(0, 9000, &IDENTITY, 6, |i| {
+                    let mut f = [0.; 6];
+                    if i == 4096 {
+                        f[0] = 1.5;
+                    }
+                    if i == 6010 {
+                        f[0] = 1.5;
+                        f[1] = 0.5;
+                    }
+                    Ok(f)
+                })
+                .unwrap();
+            other
+                .add(0, 9000, &IDENTITY, 6, |i| {
+                    let mut f = [0.; 6];
+                    if i == 4096 {
+                        f[0] = -1.;
+                    }
+                    if i == 2000 || i == 4000 {
+                        f[5] = 0.5;
+                    }
+                    Ok(f)
+                })
+                .unwrap();
+            // This test uses the production disk accumulator including two buses.
+            // Delay-compensated symmetric insert is applied after summation.
+            other
+                .process(
+                    &Stage {
+                        gain: Gain {
+                            db: 0.,
+                            keys: vec![
+                                GainKey {
+                                    sample: 2000,
+                                    db: 0.,
+                                },
+                                GainKey {
+                                    sample: 4000,
+                                    db: 20. * 0.5f64.log10(),
+                                },
+                            ],
+                        },
+                        ..Default::default()
+                    },
+                    0,
+                    &d,
+                )
+                .unwrap();
+            // other[4096, FL] is now -.5. above 1.5 -> 1.0 before FIR.
+            other.send(&mut above, &Gain::default(), 0).unwrap();
+            above
+                .process(
+                    &Stage {
+                        inserts: vec![Insert::Fir {
+                            coeffs: vec![0.25, 0.5, 0.25],
+                            speaker: Some(Speaker::FL),
+                        }],
+                        ..Default::default()
+                    },
+                    0,
+                    &d,
+                )
+                .unwrap();
+            above.send(&mut master, &Gain::default(), 0).unwrap();
+            above.release().unwrap();
+            other.release().unwrap();
+            master
+                .finish_range(file, 1., range, Some(20. * 0.5f64.log10()))
+                .unwrap();
+        };
+        let whole = d.join("full.wav");
+        render(0..9000, &whole);
+        let b = pcm(&whole);
+        assert_eq!(b.len(), 9000 * 18);
+        // Previous .5 peak is untouched, center and group delay compensated.
+        for (i, want) in [(4095, 0.25), (4096, 0.5), (4097, 0.25)] {
+            assert!((value(&b, i, 0) - want).abs() < 2. / 8388608.);
+        }
+        assert!((value(&b, 2000, 5) - 0.5).abs() < 2. / 8388608.);
+        assert!((value(&b, 4000, 5) - 0.25).abs() < 2. / 8388608.);
+        assert!((value(&b, 6010, 0) - 0.5).abs() < 2. / 8388608.);
+        assert!((value(&b, 6010, 1) - 1. / 3.).abs() < 2. / 8388608.);
+        let a = d.join("crop.wav");
+        render(3981..6000, &a);
+        assert_eq!(pcm(&a), b[3981 * 18..6000 * 18]);
+        let a = d.join("tail.wav");
+        render(6000..7300, &a);
+        assert_eq!(pcm(&a), b[6000 * 18..7300 * 18]);
+        std::fs::remove_dir_all(d).unwrap();
     }
 }

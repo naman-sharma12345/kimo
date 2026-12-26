@@ -354,6 +354,9 @@ pub struct Project {
     /// Track mixer settings by track id (set_track_mix): gain, pan and audio effects applied to the track's summed sound.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub track_mix: BTreeMap<String, TrackMix>,
+    /// Explicitly authored offline multichannel print; absent preserves old projects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surround_mix: Option<crate::audio::surround_graph::Graph>,
     /// Dependency records (size, sha256, ...) written by collect_project; absent in files that never recorded them (old files stay byte-stable).
     #[serde(default, skip_serializing_if = "Option::is_none")] pub deps: Option<crate::deps::DepTable>,
     /// U2.4: user-authored batch templates (none ship with Kimo); absent when empty so old files stay byte-stable.
@@ -399,7 +402,7 @@ impl Project {
 
 impl Default for Project {
     fn default() -> Self {
-        Project { track_mix: Default::default(), links: vec![], proxies: Default::default(), grade_scopes: Default::default(), lights: BTreeMap::new(), materials: BTreeMap::new(), editorial: Default::default(), ocio_view_delivery: None, display_finish: None, occluders: BTreeMap::new(), color_pipeline: Default::default(), linear_blend: false, render_quality: RenderQuality::Legacy, auto_motion_blur: 0.0, x264_preset: None, color_tag_sanity: false, frame_blend_conform: false, adaptive_denoise: false, hdr_tonemap: false, camera: BTreeMap::new(), comp3d: None, hooks: BTreeMap::new(), expr_scripts: vec![], name: "untitled".into(), width: 1280, height: 720, fps: 30.0, assets: BTreeMap::new(), bins: vec![], subclips: BTreeMap::new(), tracks: vec![], next_id: 1, markers: vec![], deps: None, templates: vec![], base_dir: None, master_speech_level: 0.0, master_speech_level_scope_end: 0.0 }
+        Project { surround_mix:None, track_mix: Default::default(), links: vec![], proxies: Default::default(), grade_scopes: Default::default(), lights: BTreeMap::new(), materials: BTreeMap::new(), editorial: Default::default(), ocio_view_delivery: None, display_finish: None, occluders: BTreeMap::new(), color_pipeline: Default::default(), linear_blend: false, render_quality: RenderQuality::Legacy, auto_motion_blur: 0.0, x264_preset: None, color_tag_sanity: false, frame_blend_conform: false, adaptive_denoise: false, hdr_tonemap: false, camera: BTreeMap::new(), comp3d: None, hooks: BTreeMap::new(), expr_scripts: vec![], name: "untitled".into(), width: 1280, height: 720, fps: 30.0, assets: BTreeMap::new(), bins: vec![], subclips: BTreeMap::new(), tracks: vec![], next_id: 1, markers: vec![], deps: None, templates: vec![], base_dir: None, master_speech_level: 0.0, master_speech_level_scope_end: 0.0 }
     }
 }
 

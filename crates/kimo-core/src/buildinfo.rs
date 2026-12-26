@@ -11,11 +11,11 @@ pub const COMMIT: &str = env!("KIMO_GIT_COMMIT");
 /// Highest supported saved project schema. Old engines must refuse files
 /// containing new features they would otherwise silently misrender.
 pub const SCHEMA_VERSION: u32 = 4;
-/// Ordinary files remain v2-compatible. Only feature-bearing saves need v3.
+/// Ordinary files remain v2-compatible. Opt-in features use explicit reader gates.
 pub const BASE_SCHEMA_VERSION: u32 = 2;
 
 pub(crate) fn project_schema_version(project: &crate::model::Project) -> u32 {
-    if crate::sequence::has_sources(project){return 4;}
+    if crate::sequence::has_sources(project) || project.surround_mix.is_some() { return 4; }
     if crate::scene3d::project_has_holdouts(project)
         || project.uses_analytic_speed_clock()
         || crate::ext::camera_tracker::project_uses_calibrated_lens(project)
@@ -27,6 +27,7 @@ pub(crate) fn project_schema_version(project: &crate::model::Project) -> u32 {
 /// minimum reader schema. Hand-editing away a required header is rejected.
 pub(crate) fn validate_project_schema(project: &crate::model::Project, declared: u32) -> Result<(), String> {
     crate::sequence::validate_snapshot(project)?;
+    if let Some(g)=&project.surround_mix{g.validate(&project.tracks)?;}
     crate::scene3d::validate_holdout_project(project)?;
     project.validate_analytic_speed_clocks()?;
     crate::color::pipeline::validate_hlg_reference_input_project(project)?;

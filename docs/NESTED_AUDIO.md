@@ -38,8 +38,8 @@ strict/high-bit export, stereo surround stem routes, and preview all read it.
   This intentionally corrects older flat mixes with strips that implicitly
   ran master processing on individual stems. Such mixes can sound different,
   especially when large signals cancel after summing. Discrete surround
-  `stereo_mix` routes still use the separately mastered stereo track contract:
-  the surround bus is not a single stereo master. Native 5.1 routes never
+  `stereo_mix` routes use the pre-master stereo track signal and sum into
+  the independent six-channel print master (see SURROUND_GRAPH.md). Native 5.1 routes never
   downmix an audible nest; explicitly choose a stereo route or supply native
   lossless multichannel media.
 - Checked nested source decoding starts at the file origin, preserves a delayed

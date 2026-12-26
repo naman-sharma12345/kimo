@@ -194,6 +194,13 @@ pub(crate) fn mix_validated(p:&Project,plan:&nested::Plan,strict:bool)->Result<V
     strict_limit(&mut out,-1.5);
     Ok(out)
 }
+/// Raw pre-master track/submix rendering for authored surround routing.
+pub(crate) fn mix_unmastered(p:&Project,range:std::ops::Range<usize>)->Result<Vec<f32>, AudioError>{
+    let plan=validate_project_audio(p)?;
+    // Unlike the legacy stereo mix, a route must not quietly ignore failed
+    // top-level sources. The strict PCM path shares nested track accumulation.
+    nested::tracks(p,&p.tracks,range,&plan,true,0)
+}
 /// Shared accumulation rule for full and ranged legacy exports. Source-local
 /// sample and split-edit key clocks are independent of the output interval.
 #[inline]
@@ -251,6 +258,7 @@ pub fn detect_beats(path: &str, min_gap: f64) -> Vec<f64> { analyze(path, min_ga
 // Bounded, sample-accurate lookahead for the shared master limiter.
 mod limiter;
 mod conform;
+pub mod surround_graph;
 pub(crate) mod nested;
 mod range_mix;
 pub(crate) use range_mix::{mix_for_mux, mix_for_studio};

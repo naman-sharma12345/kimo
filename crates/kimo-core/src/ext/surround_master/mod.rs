@@ -1,10 +1,11 @@
 //! Authored offline 5.1 PCM delivery, distinct from export_audio_as' legacy
 //! post-stereo upmix. Never reinterpret two mixed channels as six originals.
 use super::kit::*;
+use crate::audio::surround_graph::{Gain, Graph, Input, Stage, MASTER};
 use crate::model::{self, Project, Source, Track};
 use kimo_fc_audio::channels::{pan51_matrix, Layout, Pan51};
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     fs::File,
     io::{BufReader, Read},
     path::Path,
@@ -282,7 +283,9 @@ fn stereo_track(
         return Ok(());
     }
     let n = last - range.start;
-    if let Some(stem) = crate::audio::mix_for_studio(&q, range.start as usize..last as usize)? {
+    {
+        let stem = crate::audio::mix_unmastered(&q, range.start as usize..last as usize)
+            .map_err(|e| e.to_string())?;
         if stem.len()
             != (n as usize)
                 .checked_mul(2)
@@ -297,7 +300,7 @@ fn stereo_track(
     }
     Ok(())
 }
-const DESCRIPTION:&str="Export explicitly routed 48 kHz 5.1 audio to 24-bit WAV/RF64. Route stereo track mixes or plain native lossless 5.1 clips to named speakers or a surround panner. Speaker order FL FR FC LFE SL SR; unlike an upmix, native channels remain discrete.";
+const DESCRIPTION:&str="Export authored or explicitly routed 48 kHz 5.1 audio to 24-bit WAV/RF64. Omit routes to print the saved surround graph. Map stereo track signals or native lossless 5.1 to named speakers; sum before shared master processing. Speaker order FL FR FC LFE SL SR.";
 fn potential_media(c: &model::Clip) -> bool {
     if c.audio.mute {
         return false;
@@ -311,7 +314,7 @@ fn potential_media(c: &model::Clip) -> bool {
         _ => false,
     }
 }
-fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
+pub(crate) fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let p = &ss.project;
     let dst = str_arg(a, "path")?;
     if !Path::new(dst)
@@ -350,35 +353,36 @@ fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let samples = crate::render::sample_clock::frame_span(f0, f1, p.fps);
     let range = samples.start as u64..samples.end as u64;
     let gain_db = finite(a.get("output_gain_db"), 0., -96., 0., "output_gain_db")?;
-    let list = a["routes"]
-        .as_array()
-        .filter(|v| !v.is_empty() && v.len() <= 128)
-        .ok_or("routes must contain 1..128 track routes")?;
+    // Omitting routes selects the saved graph. Passing routes is the older
+    // one-shot form, not an implicit way to discard someone's saved submixes.
+    let authored = a.get("routes").is_none();
+    let graph: Graph = if authored {
+        p.surround_mix
+            .clone()
+            .ok_or("provide routes or author a surround_mix first")?
+    } else {
+        if p.surround_mix.is_some() {
+            return Err(
+                "a surround graph is authored; omit routes to use it or clear it explicitly first"
+                    .into(),
+            );
+        }
+        serde_json::from_value(json!({"routes":a["routes"]}))
+            .map_err(|e| format!("invalid surround routes: {e}"))?
+    };
+    let order = graph.validate(&p.tracks)?;
     let mut seen = HashSet::new();
-    let mut routes = vec![];
-    for r in list {
-        let keys = r.as_object().ok_or("route must be an object")?.keys();
-        if keys
-            .into_iter()
-            .any(|k| !matches!(k.as_str(), "track_id" | "source" | "map" | "pan"))
-        {
-            return Err("unknown surround route field".into());
-        }
-        let id = str_arg(r, "track_id")?;
-        if !seen.insert(id) {
-            return Err(format!("duplicate track route {id}"));
-        }
+    let mut routes = Vec::new();
+    for r in &graph.routes {
+        seen.insert(r.track_id.as_str());
         let t = p
             .tracks
             .iter()
-            .find(|t| t.id == id)
-            .ok_or_else(|| format!("no such track: {id}"))?;
-        let native = match str_arg(r, "source")? {
-            "native_5_1" => true,
-            "stereo_mix" => false,
-            _ => return Err("source must be native_5_1 or stereo_mix".into()),
-        };
-        routes.push((t, native, matrix(r, native)?));
+            .find(|t| t.id == r.track_id)
+            .ok_or("missing routed track")?;
+        let native = r.source == Input::Native5_1;
+        let m = matrix(&serde_json::to_value(r).map_err(|e| e.to_string())?, native)?;
+        routes.push((r, t, native, m));
     }
     let unrouted: Vec<&str> = p
         .tracks
@@ -399,24 +403,109 @@ fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
             unrouted.join(", ")
         ));
     }
-    crate::audio::nested::check_native(p, routes.iter().filter_map(|(t, native, _)| native.then_some(*t)))
-        .map_err(|e| e.to_string())?;
+    crate::audio::nested::check_native(
+        p,
+        routes
+            .iter()
+            .filter_map(|(r, t, native, _)| (*native && !r.stage.mute).then_some(*t)),
+    )
+    .map_err(|e| e.to_string())?;
     let n = range.end - range.start;
+    // Range rendering with FIR support and limiter history must include the
+    // actual program boundary. Static sums and dB key ramps are local.
+    let has_memory = |s: &Stage| !s.inserts.is_empty() && !s.mute;
+    let continuous = graph.limiter_ceiling_db.is_some()
+        || has_memory(&graph.master)
+        || graph.buses.iter().any(|b| has_memory(&b.stage))
+        || graph.routes.iter().any(|r| has_memory(&r.stage));
+    let span = if continuous {
+        0..crate::render::sample_clock::frame_span(0, total, p.fps).end as u64
+    } else {
+        range.clone()
+    };
     let render = |draft: &str| {
         let path = Path::new(draft);
         let dir = path.parent().ok_or("no output stage")?;
-        let mut bus = bus::Bus::new(dir, n)?;
-        for (t, native, m) in &routes {
-            if model::effective_mute(&p.tracks, t) {
+        let frames = span.end - span.start;
+        let mut buses = BTreeMap::new();
+        for id in graph
+            .buses
+            .iter()
+            .map(|b| b.id.as_str())
+            .chain(std::iter::once(MASTER))
+        {
+            buses.insert(id.to_owned(), bus::Bus::new(dir, frames)?);
+        }
+        let deliver = |src: &bus::Bus,
+                       dest: &str,
+                       sends: &[crate::audio::surround_graph::Send],
+                       buses: &mut BTreeMap<String, bus::Bus>|
+         -> Result<(), String> {
+            src.send(
+                buses
+                    .get_mut(dest)
+                    .ok_or("routing destination disappeared")?,
+                &Gain::default(),
+                span.start,
+            )?;
+            for send in sends {
+                src.send(
+                    buses
+                        .get_mut(&send.bus)
+                        .ok_or("send destination disappeared")?,
+                    &send.gain,
+                    span.start,
+                )?;
+            }
+            Ok(())
+        };
+        for (r, t, native, m) in &routes {
+            if model::effective_mute(&p.tracks, t) || r.stage.mute {
                 continue;
             }
-            if *native {
-                native_track(p, t, &mut bus, m, &range, dir)?
+            // Fast neutral direct routes skip a redundant disk stem. A
+            // nonneutral stage gets one six-channel pre-master per track.
+            if r.bus == MASTER
+                && r.sends.is_empty()
+                && r.stage.inserts.is_empty()
+                && r.stage.gain.unity()
+                && r.stage.channel_gain_db == [0.; 6]
+            {
+                let dest = buses.get_mut(MASTER).unwrap();
+                if *native {
+                    native_track(p, t, dest, m, &span, dir)?;
+                } else {
+                    stereo_track(p, t, dest, m, &span)?;
+                }
             } else {
-                stereo_track(p, t, &mut bus, m, &range)?
+                let mut stem = bus::Bus::new(dir, frames)?;
+                if *native {
+                    native_track(p, t, &mut stem, m, &span, dir)?;
+                } else {
+                    stereo_track(p, t, &mut stem, m, &span)?;
+                }
+                stem.process(&r.stage, span.start, dir)?;
+                deliver(&stem, &r.bus, &r.sends, &mut buses)?;
+                stem.release()?;
             }
         }
-        bus.finish(path, 10f64.powf(gain_db / 20.))
+        for &i in &order {
+            let b = &graph.buses[i];
+            let mut sub = buses.remove(&b.id).ok_or("submix disappeared")?;
+            sub.process(&b.stage, span.start, dir)?;
+            if !b.stage.mute {
+                deliver(&sub, &b.bus, &b.sends, &mut buses)?;
+            }
+            sub.release()?;
+        }
+        let mut master = buses.remove(MASTER).ok_or("master disappeared")?;
+        master.process(&graph.master, span.start, dir)?;
+        master.finish_range(
+            path,
+            10f64.powf(gain_db / 20.),
+            (range.start - span.start)..(range.end - span.start),
+            graph.limiter_ceiling_db,
+        )
     };
     let (peak, large) = if overwrite {
         crate::render::staged_output::publish_completed(dst, render)
@@ -425,7 +514,34 @@ fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
     }?;
     Ok(
         json!({"path":dst,"layout":"5.1(side)","channel_order":NAMES,"rate":48000,"bits":24,"container":if large{"RF64"}else{"WAVE"},
-        "start_frame":f0,"end_frame":f1,"start_sample":range.start,"sample_frames":n,"sample_peak_per_channel":peak,"unrouted_media_track_ids":unrouted}),
+        "start_frame":f0,"end_frame":f1,"start_sample":range.start,"sample_frames":n,"sample_peak_per_channel":peak,"unrouted_media_track_ids":unrouted,"authored_graph":authored,"limiter_ceiling_db":graph.limiter_ceiling_db}),
+    )
+}
+fn set_mix(ss: &mut Session, a: &Value) -> Result<Value, String> {
+    let graph = a.get("graph").ok_or("provide graph or null to clear")?;
+    let g = if graph.is_null() {
+        None
+    } else {
+        let g: Graph = serde_json::from_value(graph.clone())
+            .map_err(|e| format!("invalid surround graph: {e}"))?;
+        g.validate(&ss.project.tracks)?;
+        Some(g)
+    };
+    ss.project.surround_mix = g;
+    Ok(json!({"graph":ss.project.surround_mix}))
+}
+fn inspect_mix(ss: &mut Session, _: &Value) -> Result<Value, String> {
+    let p = &ss.project;
+    let ids = if let Some(g) = &p.surround_mix {
+        g.validate(&p.tracks)?
+            .iter()
+            .map(|&i| g.buses[i].id.clone())
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    Ok(
+        json!({"graph":p.surround_mix,"processing_order":ids,"layout":"5.1(side)","channel_order":NAMES,"sample_rate":48000}),
     )
 }
 pub fn commands() -> Vec<Command> {
@@ -437,7 +553,7 @@ pub fn commands() -> Vec<Command> {
             vec![
                 ("path", s("24-bit PCM .wav output")),
                 (
-                    "routes",
+                        "routes",
                     serde_json::from_str(include_str!("routes.schema.json"))
                         .expect("built-in surround routes schema"),
                 ),
@@ -450,8 +566,18 @@ pub fn commands() -> Vec<Command> {
                 ("allow_unrouted", json!({"type":"boolean"})),
                 ("overwrite", json!({"type":"boolean"})),
             ],
-            &["path", "routes"],
+            &["path"],
         ),
         run,
+    },
+    Command{
+        name:"set_surround_mix",description:"Atomically author or clear a persisted discrete 5.1 print graph. Typed stereo/native ingress, named submixes, post-fader sends, absolute-sample dB gain keys, per-speaker trims, compensated symmetric FIR inserts, one optional linked limiter. Reject feedback and invalid track/bus references. Omit routes at export_surround_master to print it. Legacy stereo routes are independent.",
+        mutates:true,
+        schema:obj(vec![("graph",serde_json::from_str(include_str!("graph.schema.json")).expect("built-in surround graph schema"))],&["graph"]),
+        run:set_mix
+    },
+    Command{
+        name:"inspect_surround_mix",description:"Inspect persisted discrete surround graph and validated submix processing order.",
+        mutates:false,schema:obj(vec![],&[]),run:inspect_mix
     }]
 }

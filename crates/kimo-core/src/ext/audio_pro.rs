@@ -79,6 +79,12 @@ fn export_audio_as(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let codec: &[&str] = match ext.as_str() { "wav" => &["-c:a", "pcm_s24le"], "flac" => &["-c:a", "flac"], "mp3" => &["-c:a", "libmp3lame", "-b:a", "320k"], "m4a" | "aac" => &["-c:a", "aac", "-b:a", "256k"], "opus" | "ogg" => &["-c:a", "libopus", "-b:a", "192k"],
         o => return Err(format!("the extension must be .wav, .flac, .mp3, .m4a or .opus, got '.{o}'")) };
     let ch = a.get("channels").and_then(|v| v.as_u64()).unwrap_or(2); if ch != 2 && ch != 6 { return Err("channels must be 2 (stereo) or 6 (5.1)".into()); }
+    if ch==6&&ss.project.surround_mix.is_some(){
+        if ext!="wav"||a.get("normalize_lufs").is_some()||a.get("true_peak").is_some(){
+            return Err("authored 5.1 prints require WAV/RF64; set shared master automation/limiter in set_surround_mix instead of stereo normalization".into());
+        }
+        return crate::ext::surround_master::run(ss,&json!({"path":path,"overwrite":a.get("overwrite").and_then(Value::as_bool).unwrap_or(false)}));
+    }
     if ch == 6 && ext == "mp3" { return Err("MP3 is stereo only; use .wav, .flac, .m4a or .opus for 5.1".into()); }
     let mut pcm = crate::audio::mix_checked(&ss.project).map_err(|e|e.to_string())?; if pcm.is_empty() { return Err("the timeline has no audio".into()); }
     let mut gain_db = 0.0;
