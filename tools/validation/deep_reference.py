@@ -1,5 +1,5 @@
 """Generate tiny independent deep-EXR acceptance fixtures using ASWF's Python SDK.
-Pass --verify, --verify-multipart, --verify-tiled, --verify-routed, --verify-stack, --verify-subset, --verify-color, --verify-raw, --verify-join, --verify-density, --verify-visibility, --verify-id-mattes, --verify-contributions or --verify-contribution-cancel OUTPUT_DIR to decode Kimo output and check numeric results.
+Pass --verify, --verify-multipart, --verify-tiled, --verify-routed, --verify-stack, --verify-subset, --verify-color, --verify-raw, --verify-join, --verify-density, --verify-visibility, --verify-id-mattes, --verify-contributions, --verify-contribution-cancel or --verify-id-mask OUTPUT_DIR to decode Kimo output and check numeric results.
 Requires OpenEXR>=3.3 and numpy; not required by the engine.
 """
 import argparse
@@ -1002,6 +1002,70 @@ def verify_contribution_cancel(source,base):
         assert ch['ray.T'].pixels[0,0]==1.
     print('SDK verified native root total retains exact signed HDR cancellation residual despite separate FLOAT AOV rounding')
 
+# Conventional RGB-named utility components (signed normal vector) without
+# their own alpha are not associated radiance. A separate auxiliary beauty
+# pass has an independent corresponding alpha. Explicitly acknowledge the
+# former instead of muting data or silently leaving actual radiance behind.
+def make_id_mask_independent(base):
+    with exr.File(str(base/'id_mattes.exr'),separate_channels=True) as f:
+        p=f.parts[0];hdr=dict(p.header);hdr.pop('name',None)
+        channels={n:exr.Channel(n,c.pixels,1,1,c.pLinear) for n,c in p.channels.items()}
+        ids=p.channels['object.ID'].pixels
+        specs=[('normal.R',np.float32,-.75,True),('normal.G',np.float16,-0.,True),('normal.B',np.float32,.5,True),('aux.R',np.float32,.125,False),('aux.G',np.float16,.25,False),('aux.B',np.float32,.375,False),('aux.A',np.float32,.25,False)]
+        for name,dtype,value,linear in specs:
+            a=np.empty(ids.shape,dtype=object)
+            for y,row in enumerate(ids):
+                for x,pix in enumerate(row):a[y,x]=np.full(len(pix),value,dtype=dtype) if pix is not None else None
+            channels[name]=exr.Channel(name,a,1,1,linear)
+        exr.File(hdr,channels).write(str(base/'id_mask_independent.exr'))
+
+def verify_id_mask(source,matte_source,base):
+    # Independently compare EVERY native word from actual SDK-authored input
+    # samples, replacing only requested corresponding optical values by the
+    # native all-zero word. FLOAT IDs are categorical raw words, not values.
+    import json
+    cases=[('keep_uint',source,0,'object.ID','uint32',[0xffffffff],'keep',exr.deeptile),
+           ('remove_float',source,0,'object.floatBits','float32_bits',[0x80000000,0x7fc01234],'remove',exr.deepscanline),
+           ('absent_remove',source,0,'object.ID','uint32',[0x12345678],'remove',exr.deepscanline),
+           ('absent_keep',source,0,'object.ID','uint32',[0x12345678],'keep',exr.deeptile),
+           ('holdout_half',matte_source,1,'sample.ID','uint32',[0xdeadbeef],'remove',exr.deeptile),
+           ('independent_kept',source.parent/'id_mask_independent.exr',0,'object.ID','uint32',[0xffffffff],'remove',exr.deepscanline)]
+    for filename,original,part,id_name,domain,ids,mode,storage in cases:
+        semantic={'A'} if filename=='holdout_half' else {'A','R','G','B','lighting.R','lighting.G','lighting.B'}
+        with exr.File(str(original),separate_channels=True) as inp,exr.File(str(base/(filename+'.exr')),separate_channels=True) as out:
+            p=inp.parts[part];src=p.channels;dst=out.channels();hdr=out.header()
+            assert hdr['type']==storage and tuple(hdr['dataWindow'][0])==tuple(p.header['dataWindow'][0]) and tuple(hdr['dataWindow'][1])==tuple(p.header['dataWindow'][1])
+            assert set(src)==set(dst) and hdr['studio.sampleDictionary']==p.header['studio.sampleDictionary']
+            manifest=json.loads(hdr['kimoDeepIdMask']);assert manifest['source_part_index']==part and manifest['id_domain']==domain and manifest['id_channel']==id_name and manifest['mode']==mode
+            assert {int(n,16) for n in manifest['ids']}==set(ids)
+            id_pixels=src[id_name].pixels;matches=muted=0
+            for y,row in enumerate(id_pixels):
+                for x,labels in enumerate(row):
+                    if labels is None:
+                        assert all(c.pixels[y,x] is None for c in dst.values());continue
+                    w=labels.view(np.uint32);hit=np.isin(w,np.array(ids,np.uint32));mute=~hit if mode=='keep' else hit
+                    matches+=int(hit.sum());muted+=int(mute.sum())
+                    for n,c in src.items():
+                        a=c.pixels[y,x];b=dst[n].pixels[y,x]
+                        assert a.dtype==b.dtype and c.pLinear==dst[n].pLinear and len(a)==len(b)
+                        word=np.uint16 if a.dtype==np.float16 else np.uint32
+                        expected=a.view(word).copy()
+                        if n in semantic:expected[mute]=0
+                        np.testing.assert_array_equal(b.view(word),expected)
+            if filename=='holdout_half':assert matches==muted==2 and dst['A'].pixels[0,0].dtype==np.float16
+            if filename=='absent_keep':assert matches==0 and muted==17
+            if filename=='absent_remove':assert matches==0 and muted==0
+    # Kimo's actual optical flatten of the edited samples reveals only
+    # ORIGINAL retained ones (the alpha-zero emitter behind a removed opaque
+    # point). These are not inferred/reconstructed missing geometry.
+    for filename,wants in [('keep_flat',{(0,1):[0,6,0,1],(0,2):[3,-1,1,1],(1,2):[4,5,6,0]}),('keep_lighting_flat',{(1,2):[8,10,12,0]}),('remove_flat',{(0,1):[0,6,0,1]})]:
+        with exr.File(str(base/(filename+'.exr')),separate_channels=True) as f:
+            a=np.stack([f.channels()[c].pixels for c in 'RGBA'],-1)
+            for (y,x),want in wants.items():np.testing.assert_array_equal(a[y,x],want)
+    with exr.File(str(base/'absent_keep_flat.exr'),separate_channels=True) as f:
+        assert all(np.all(f.channels()[n].pixels==0.) for n in 'RGBA')
+    print('SDK verified every original native ID/depth/utility/untouched RGB word and HALF opacity type, exact muted +0, original sample order, and actual optical visibility of previously occluded original samples')
+
 def verify_routed(base):
     verify(base)
     # Verify inherited standard attributes on the actual deep and flat outputs.
@@ -1065,7 +1129,7 @@ def verify(base):
 
 if __name__=='__main__':
     p=argparse.ArgumentParser(); g=p.add_mutually_exclusive_group(required=True)
-    g.add_argument('--generate',type=Path);g.add_argument('--verify',type=Path);g.add_argument('--verify-multipart',type=Path);g.add_argument('--verify-tiled',type=Path);g.add_argument('--verify-routed',type=Path);g.add_argument('--verify-stack',type=Path);g.add_argument('--verify-subset',type=Path);g.add_argument('--verify-color',type=Path);g.add_argument('--verify-raw',type=Path);g.add_argument('--verify-join',type=Path);g.add_argument('--verify-density',type=Path);g.add_argument('--verify-visibility',type=Path);g.add_argument('--verify-id-mattes',type=Path);g.add_argument('--verify-contributions',type=Path);g.add_argument('--verify-contribution-cancel',type=Path);p.add_argument('--raw-source',type=Path)
+    g.add_argument('--generate',type=Path);g.add_argument('--verify',type=Path);g.add_argument('--verify-multipart',type=Path);g.add_argument('--verify-tiled',type=Path);g.add_argument('--verify-routed',type=Path);g.add_argument('--verify-stack',type=Path);g.add_argument('--verify-subset',type=Path);g.add_argument('--verify-color',type=Path);g.add_argument('--verify-raw',type=Path);g.add_argument('--verify-join',type=Path);g.add_argument('--verify-density',type=Path);g.add_argument('--verify-visibility',type=Path);g.add_argument('--verify-id-mattes',type=Path);g.add_argument('--verify-contributions',type=Path);g.add_argument('--verify-contribution-cancel',type=Path);g.add_argument('--verify-id-mask',type=Path);p.add_argument('--raw-source',type=Path);p.add_argument('--matte-source',type=Path)
     args=p.parse_args()
     if args.generate:
         make_multipart(args.generate/'multipart.exr')
@@ -1079,6 +1143,7 @@ if __name__=='__main__':
         make_density(args.generate)
         make_visibility(args.generate)
         make_id_mattes(args.generate)
+        make_id_mask_independent(args.generate)
         make_contributions(args.generate)
         make_contribution_cancel(args.generate)
         make_contribution_color_contract(args.generate)
@@ -1121,4 +1186,7 @@ if __name__=='__main__':
     elif args.verify_contribution_cancel:
         if args.raw_source is None: p.error("--verify-contribution-cancel requires --raw-source")
         verify_contribution_cancel(args.raw_source,args.verify_contribution_cancel)
+    elif args.verify_id_mask:
+        if args.raw_source is None or args.matte_source is None:p.error("--verify-id-mask requires --raw-source and --matte-source")
+        verify_id_mask(args.raw_source,args.matte_source,args.verify_id_mask)
     else: verify(args.verify)

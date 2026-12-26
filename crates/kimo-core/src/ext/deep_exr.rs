@@ -189,7 +189,23 @@ pub fn commands() -> Vec<Command> {
         ],
         &["plates", "path"],
     );
+    let id_edit = obj(vec![
+        ("source_path",s("Original deep EXR with explicitly assigned categorical native IDs, effective opacity and physical base depths")),
+        ("source_part_index",json!({"type":"integer","minimum":0})),
+        ("path",s("Distinct destination native deep EXR; input is not modified")),
+        ("id_channel",s("Exact native object/instance ID channel, not selected opacity/radiance or physical depth")),
+        ("id_domain",json!({"type":"string","enum":["uint32","float32_bits"]})),
+        ("ids",json!({"type":"array","minItems":1,"maxItems":4096,"uniqueItems":true,"description":"Exact opaque 32-bit ID words, not numerical float labels","items":{"type":"string","pattern":"^0x[0-9a-fA-F]{8}$"}})),
+        ("mode",json!({"type":"string","enum":["keep","remove"],"description":"Keep matching and mute others, or remove matching optical contributions. Every original sample/identity remains."})),
+        ("opacity_channel",s("Exact scalar effective opacity to mute")),
+        ("role",json!({"type":"string","enum":["beauty","holdout"],"description":"Beauty requires explicitly declared associated RGB passes; alpha-only holdout must have no corresponding RGB pass"})),
+        ("color_passes",json!({"type":"array","maxItems":8,"description":"All declared associated scene-linear RGB triples sharing the selected opacity (required for beauty)","items":{"type":"object","properties":{"r":{"type":"string"},"g":{"type":"string"},"b":{"type":"string"}},"required":["r","g","b"],"additionalProperties":false}})),
+        ("independent_color_channels",json!({"type":"array","maxItems":256,"uniqueItems":true,"description":"Explicit conventional RGB-looking channels known independent of the selected opacity; required for ambiguous unedited RGB passes without a distinct matching alpha","items":{"type":"string"}})),
+        ("metadata_keys",json!({"type":"array","maxItems":64,"uniqueItems":true,"items":{"type":"string"}})),
+        ("tile_size",json!({"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1,"maximum":1024}})),
+    ], &["source_path","path","id_channel","id_domain","ids","mode","opacity_channel"]);
     vec![
+        Command{name:"mask_deep_ids",description:"Selectively isolate or remove exact native deep sample IDs by muting chosen associated radiance and opacity to native zero, retaining every original identity, depth, sample list, and unmuted native bit. Recompute optical occlusion from retained original samples, not an image-space mask.",mutates:false,schema:id_edit,run:|_,a|deep::mask_ids(a)},
         Command{name:"render_deep_stack_contributions",description:"Jointly composite registered deep plates and holdouts in one optical sweep. Emit each plate's visible associated RGB/alpha or holdout absorption as named flat FLOAT AOVs and remaining optical transmittance.",mutates:false,schema:contributions,run:|_,a|deep::stack::contributions(a)},
         Command{name:"render_deep_id_mattes",description:"Render exact object contribution mattes from native deep UINT or FLOAT-bit IDs. Sum visible opacity across overlapping depths and optional holdout into named flat FLOAT data channels, not averaged IDs.",mutates:false,schema:id_mattes,run:|_,a|deep::render_id_mattes(a)},
         Command{name:"annotate_deep_visibility",description:"Annotate original deep samples with optical visibility weights and keep native channels and sample identities. Uses optional deep holdout for associated radiance/AOV or identity matte contribution.",mutates:false,schema:visibility,run:|_,a|deep::annotate_visibility(a)},

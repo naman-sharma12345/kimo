@@ -3172,3 +3172,341 @@ fn deep_contribution_color_alias_contract_is_explicit_and_legacy_unchanged() {
     )
     .unwrap();
 }
+
+fn id_mask_args(src: &Path, dst: &Path, mode: &str, domain: &str, ids: Value) -> Value {
+    json!({"source_path":src,"source_part_index":0,"path":dst,"id_channel":if domain=="uint32"{"object.ID"}else{"object.floatBits"},"id_domain":domain,"mode":mode,"ids":ids,"opacity_channel":"A","color_passes":density_passes(),"metadata_keys":["studio.sampleDictionary"]})
+}
+fn mask_native_args(src: &Path, dst: &Path, metadata: bool) -> Value {
+    let mut q = json!({"source_path":src,"path":dst});
+    if metadata {
+        q["metadata_keys"] = json!(["studio.sampleDictionary", "kimoDeepIdMask"]);
+    }
+    q
+}
+fn assert_exact_id_mask(
+    original: &(Vec<NativeChannel>, Vec<Vec<Vec<u32>>>),
+    edited: &(Vec<NativeChannel>, Vec<Vec<Vec<u32>>>),
+    identity: &str,
+    ids: &[u32],
+    mode: &str,
+    channels: &[&str],
+) -> (usize, usize) {
+    assert_eq!(
+        original.0, edited.0,
+        "all original native type/name/pLinear declarations must remain exact"
+    );
+    assert_eq!(original.1.len(), edited.1.len());
+    let slot = original.0.iter().position(|c| c.name == identity).unwrap();
+    let (mut selected, mut muted) = (0usize, 0usize);
+    for (src, dst) in original.1.iter().zip(&edited.1) {
+        assert_eq!(src.len(), dst.len());
+        for (a, b) in src.iter().zip(dst) {
+            let matched = ids.contains(&a[slot]);
+            let mute = if mode == "keep" { !matched } else { matched };
+            selected += usize::from(matched);
+            muted += usize::from(mute);
+            for (i, c) in original.0.iter().enumerate() {
+                let expected = if mute && channels.contains(&c.name.as_str()) {
+                    0
+                } else {
+                    a[i]
+                };
+                assert_eq!(
+                    b[i], expected,
+                    "{} changed unexpectedly for ID {:08x}",
+                    c.name, a[slot]
+                );
+            }
+        }
+    }
+    (selected, muted)
+}
+#[test]
+fn exact_deep_id_optical_keep_remove_preserves_mixed_native_bits_and_reveals_original_samples() {
+    let d = Dir::new();
+    let src = fixture("id_mattes.exr");
+    let source_bytes = fs::read(&src).unwrap();
+    let original = d.path("original.exr");
+    call("extract_deep_channels",json!({"source_path":src,"source_part_index":0,"path":original,"metadata_keys":["studio.sampleDictionary"]})).unwrap();
+    let before = native_scan(&original, 4, 2);
+    let output = d.path("mask.exr");
+    let scan = d.path("scan.exr");
+    let flat = d.path("flat.exr");
+    let semantic = ["A", "R", "G", "B", "lighting.R", "lighting.G", "lighting.B"];
+    let mut cases = vec![
+        ("keep", "uint32", vec![0xffffffff], true),
+        (
+            "remove",
+            "float32_bits",
+            vec![0x80000000, 0x7fc01234],
+            false,
+        ),
+        ("remove", "uint32", vec![0x12345678], false),
+        ("keep", "uint32", vec![0x12345678], true),
+    ];
+    for (mode, domain, ids, tiled) in cases.drain(..) {
+        let mut q = id_mask_args(
+            &src,
+            &output,
+            mode,
+            domain,
+            json!(ids.iter().map(|v| format!("0x{v:08x}")).collect::<Vec<_>>()),
+        );
+        if tiled {
+            q["tile_size"] = json!([3, 2]);
+        }
+        let r = call("mask_deep_ids", q.clone()).unwrap();
+        assert_eq!(r["source_samples"], 17);
+        assert_eq!(r["output_deep_samples"], 17);
+        assert_eq!(r["all_original_channel_types_preserved"], true);
+        assert_eq!(r["all_unmuted_native_bits_preserved"], true);
+        assert_eq!(r["native_depth_ID_and_auxiliary_bits_preserved"], true);
+        assert_eq!(r["sample_order_preserved"], true);
+        assert_eq!(r["data_window"], json!([-2, 3, 1, 4]));
+        assert_eq!(r["display_window"], json!([-4, 0, 1, 5]));
+        let raw = fs::read(&output).unwrap();
+        let (i, n) = attr(&raw, "kimoDeepIdMask");
+        let manifest: Value = serde_json::from_slice(&raw[i..i + n]).unwrap();
+        assert_eq!(manifest["mode"], mode);
+        assert_eq!(manifest["id_domain"], domain);
+        assert_eq!(manifest["source_part_index"], 0);
+        call(
+            "extract_deep_channels",
+            mask_native_args(&output, &scan, true),
+        )
+        .unwrap();
+        let after = native_scan(&scan, 4, 2);
+        let (matched, muted) = assert_exact_id_mask(
+            &before,
+            &after,
+            q["id_channel"].as_str().unwrap(),
+            &ids,
+            mode,
+            &semantic,
+        );
+        assert_eq!(r["matched_ID_samples"], matched);
+        assert_eq!(r["muted_samples"], muted);
+        assert_eq!(r["unmuted_samples"], 17 - muted);
+        // Kimo's real native flatten explicitly routes the associated RGB
+        // pass. This is optical isolation, not the previously visible ID
+        // coverage mask: removing other extinction may reveal original data.
+        call("flatten_deep_exr",json!({"source_path":output,"path":flat,"source_channels":{"r":"R","g":"G","b":"B","a":"A"}})).unwrap();
+        let rgba = pixels(&flat);
+        if mode == "keep" && ids[0] == 0xffffffff {
+            assert_eq!(rgba[1], [0., 6., 0., 1.]); // formerly coincident opaque tie, now isolated hero
+            assert_eq!(rgba[2], [3., -1., 1., 1.]); // formerly behind a partly opaque point
+            assert_eq!(rgba[6], [4., 5., 6., 0.]); // existing hidden additive sample now visible
+            let orig_flat = d.path("original_flat.exr");
+            call("flatten_deep_exr",json!({"source_path":src,"source_part_index":0,"path":orig_flat,"source_channels":{"r":"R","g":"G","b":"B","a":"A"}})).unwrap();
+            assert_eq!(pixels(&orig_flat)[6], [1., 2., 3., 1.]); // original opaque front sample occluded the retained emission
+                                                                 // The second explicitly associated lighting pass is also muted
+                                                                 // by the same native zero edit, not left inconsistent with A.
+            call("flatten_deep_exr",json!({"source_path":output,"path":flat,"source_channels":{"r":"lighting.R","g":"lighting.G","b":"lighting.B","a":"A"}})).unwrap();
+            assert_eq!(pixels(&flat)[6], [8., 10., 12., 0.]);
+        } else if domain == "float32_bits" {
+            // -0 and one NaN word selected by exact bits, +0 is a different
+            // categorical ID at the same opaque depth and remains intact.
+            assert_eq!(rgba[1], [0., 6., 0., 1.]);
+        } else if mode == "keep" {
+            assert!(rgba.iter().all(|p| *p == [0.; 4]));
+            assert_eq!(matched, 0);
+            assert_eq!(muted, 17);
+        } else {
+            assert_eq!(matched, 0);
+            assert_eq!(muted, 0);
+        }
+    }
+    assert_eq!(fs::read(&src).unwrap(), source_bytes);
+}
+#[test]
+fn id_mask_half_opacity_only_preserves_native_type_and_depth_holdout() {
+    let d = Dir::new();
+    let src = fixture("density.exr");
+    let original = d.path("original.exr");
+    let output = d.path("matte.exr");
+    let scan = d.path("scan.exr");
+    call("extract_deep_channels",json!({"source_path":src,"source_part_index":1,"path":original,"metadata_keys":["studio.sampleDictionary"]})).unwrap();
+    let before = native_scan(&original, 4, 2);
+    assert_eq!(before.0.iter().find(|c| c.name == "A").unwrap().kind, 1);
+    let r=call("mask_deep_ids",json!({"source_path":src,"source_part_index":1,"path":output,"opacity_channel":"A","role":"holdout","id_channel":"sample.ID","id_domain":"uint32","ids":["0xdeadbeef"],"mode":"remove","tile_size":[3,2],"metadata_keys":["studio.sampleDictionary"]})).unwrap();
+    assert_eq!(r["source_samples"], 3);
+    assert_eq!(r["matched_ID_samples"], 2);
+    assert_eq!(r["muted_samples"], 2);
+    call(
+        "extract_deep_channels",
+        mask_native_args(&output, &scan, true),
+    )
+    .unwrap();
+    let after = native_scan(&scan, 4, 2);
+    assert_eq!(
+        assert_exact_id_mask(
+            &before,
+            &after,
+            "sample.ID",
+            &[0xdeadbeef],
+            "remove",
+            &["A"]
+        ),
+        (2, 2)
+    );
+    assert_eq!(after.0.iter().find(|c| c.name == "A").unwrap().kind, 1);
+    assert_eq!(density_value(&after.0, &after.1, 0, 0, "A"), 0.75);
+    assert_eq!(density_value(&after.0, &after.1, 2, 0, "A"), 0.);
+    assert_eq!(density_value(&after.0, &after.1, 5, 0, "A"), 0.);
+}
+fn corrupt_first_native_word(
+    path: &Path,
+    channel: &str,
+    word: &[u8],
+    w: usize,
+    h: usize,
+) -> Vec<u8> {
+    let (ch, _) = native_scan(path, w, h);
+    let mut b = fs::read(path).unwrap();
+    let table = attr(&b, "").0;
+    let chunk = u64::from_le_bytes(b[table..table + 8].try_into().unwrap()) as usize;
+    let total = u32::from_le_bytes(
+        b[chunk + 28 + (w - 1) * 4..chunk + 28 + w * 4]
+            .try_into()
+            .unwrap(),
+    ) as usize;
+    let mut at = chunk + 28 + w * 4;
+    for c in ch {
+        if c.name == channel {
+            assert_eq!(word.len(), c.size);
+            b[at..at + word.len()].copy_from_slice(word);
+            return b;
+        }
+        at += total * c.size;
+    }
+    panic!("missing native channel {channel}");
+}
+#[test]
+fn deep_id_mask_malformed_associated_values_and_invalid_selection_fail_atomically() {
+    let d = Dir::new();
+    let src = fixture("id_mattes.exr");
+    let output = d.path("master.exr");
+    let q = id_mask_args(&src, &output, "remove", "uint32", json!(["0xffffffff"]));
+    call("mask_deep_ids", q.clone()).unwrap();
+    let good = fs::read(&output).unwrap();
+    for (key, value) in [
+        ("id_domain", json!("float32_bits")),
+        ("id_channel", json!("A")),
+        ("id_channel", json!("Z")),
+        ("id_channel", json!("utility.half")),
+        ("ids", json!([])),
+        ("ids", json!([42])),
+        ("ids", json!(["0x1"])),
+        ("ids", json!(["0xffffffff", "0xFFFFFFFF"])),
+        ("mode", json!("guess")),
+        ("color_passes", json!([])),
+        (
+            "color_passes",
+            json!([{"r":"lighting.R","g":"lighting.G","b":"lighting.B"}]),
+        ), // silently leaving obvious associated base pass forbidden
+        ("color_passes", json!([{"r":"R","g":"G","b":"A"}])),
+        ("color_passes", json!([{"r":"R","g":"G","b":"Z"}])),
+        ("color_passes", json!([{"r":"R","g":"G","b":"B"}])), // ambiguous unlisted lighting pass has no distinct alpha
+        ("independent_color_channels", json!(["R"])),
+        ("independent_color_channels", json!(["utility.nan"])),
+        (
+            "independent_color_channels",
+            json!(["lighting.R", "lighting.R"]),
+        ),
+        ("role", json!("holdout")),
+        ("tile_size", json!([0, 2])),
+        ("metadata_keys", json!(["missing"])),
+        ("path", json!(src)),
+    ] {
+        let mut malformed = q.clone();
+        malformed[key] = value;
+        assert!(call("mask_deep_ids", malformed).is_err(), "{key}");
+        assert_eq!(fs::read(&output).unwrap(), good);
+    }
+    let mut alias = id_mask_args(
+        &src,
+        &output,
+        "remove",
+        "float32_bits",
+        json!(["0x7fc01234"]),
+    );
+    alias["color_passes"] = json!([{"r":"R","g":"G","b":"B"},{"r":"object.floatBits","g":"lighting.G","b":"lighting.B"}]);
+    let e = call("mask_deep_ids", alias).unwrap_err();
+    assert!(e.contains("identity"), "{e}");
+    assert_eq!(fs::read(&output).unwrap(), good);
+    // The FIRST original sample is selected for removal. Invalid selected
+    // RGB, opacity or depth must still fail closed, not be erased to evade
+    // validation. Unselected native utility NaN/Inf bit patterns are valid.
+    let original = d.path("original.exr");
+    call("extract_deep_channels",json!({"source_path":src,"source_part_index":0,"path":original,"metadata_keys":["studio.sampleDictionary"]})).unwrap();
+    let bad = d.path("invalid.exr");
+    for (channel, word) in [
+        ("R", f32::NAN.to_le_bytes().to_vec()),
+        ("lighting.G", 0x7e11u16.to_le_bytes().to_vec()),
+        ("A", 1.5f32.to_le_bytes().to_vec()),
+        ("Z", (-1f32).to_le_bytes().to_vec()),
+    ] {
+        fs::write(
+            &bad,
+            corrupt_first_native_word(&original, channel, &word, 4, 2),
+        )
+        .unwrap();
+        let mut a = q.clone();
+        a["source_path"] = json!(bad);
+        a["source_part_index"] = json!(0);
+        assert!(call("mask_deep_ids", a).is_err(), "{channel}");
+        assert_eq!(fs::read(&output).unwrap(), good);
+    }
+    let mut ss = Session::new();
+    ss.resource_limits.max_samples = 16;
+    assert!(dispatch(&mut ss, "mask_deep_ids", &q).is_err());
+    assert_eq!(fs::read(&output).unwrap(), good);
+    let mut ss = Session::new();
+    ss.resource_limits.memory_bytes = 8 << 20;
+    assert!(dispatch(&mut ss, "mask_deep_ids", &q).is_err());
+    assert_eq!(fs::read(&output).unwrap(), good);
+}
+
+#[test]
+fn id_mask_protects_ambiguous_rgb_utility_and_separate_alpha_native_words() {
+    let d = Dir::new();
+    let src = fixture("id_mask_independent.exr");
+    let output = d.path("independent.exr");
+    let original = d.path("original.exr");
+    call(
+        "extract_deep_channels",
+        json!({"source_path":src,"path":original,"metadata_keys":["studio.sampleDictionary"]}),
+    )
+    .unwrap();
+    let before = native_scan(&original, 4, 2);
+    std::fs::write(&output, b"previous master").unwrap();
+    let mut q = id_mask_args(&src, &output, "remove", "uint32", json!(["0xffffffff"]));
+    let e = call("mask_deep_ids", q.clone()).unwrap_err();
+    assert!(e.contains("undeclared RGB pass"), "{e}");
+    assert_eq!(fs::read(&output).unwrap(), b"previous master");
+    q["independent_color_channels"] = json!(["normal.R", "normal.G", "normal.B"]);
+    let r = call("mask_deep_ids", q.clone()).unwrap();
+    assert_eq!(
+        r["independent_color_channels"],
+        json!(["normal.B", "normal.G", "normal.R"])
+    );
+    let after = native_scan(&output, 4, 2);
+    let (matched, muted) = assert_exact_id_mask(
+        &before,
+        &after,
+        "object.ID",
+        &[0xffffffff],
+        "remove",
+        &["A", "R", "G", "B", "lighting.R", "lighting.G", "lighting.B"],
+    );
+    assert_eq!(r["matched_ID_samples"], matched);
+    assert_eq!(r["muted_samples"], muted);
+    assert!(muted > 0);
+    // All auxiliary radiance/alpha have their own associated source; normal
+    // signed vectors are declared independent, both kept exactly including
+    // original HALF negative-zero bits, even where the primary is muted.
+    let n = after.0.iter().position(|c| c.name == "normal.G").unwrap();
+    assert_eq!(after.1[0][0][n], 0x8000);
+    let a = after.0.iter().position(|c| c.name == "aux.A").unwrap();
+    assert_eq!(after.1[0][0][a], 0.25f32.to_bits());
+}

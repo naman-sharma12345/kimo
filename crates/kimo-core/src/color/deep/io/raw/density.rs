@@ -1,6 +1,7 @@
 //! Physically defined density/radiance remap of explicitly associated passes.
 //! Keep native per-sample depth, identity and all unedited utility bits.
 //! No unpremultiplication, point coverage inference or opaque-sample removal.
+use super::id_words::{parse_id, Domain};
 use super::*;
 #[derive(Default, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -41,6 +42,148 @@ struct Request {
     metadata_keys: Vec<String>,
     tile_size: Option<[usize; 2]>,
 }
+#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum MaskMode {
+    Keep,
+    Remove,
+}
+impl MaskMode {
+    fn label(self) -> &'static str {
+        if self == Self::Keep {
+            "keep"
+        } else {
+            "remove"
+        }
+    }
+    fn mute(self, matched: bool) -> bool {
+        if self == Self::Keep {
+            !matched
+        } else {
+            matched
+        }
+    }
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MaskRequest {
+    source_path: PathBuf,
+    source_part_index: Option<usize>,
+    path: PathBuf,
+    id_channel: String,
+    id_domain: Domain,
+    ids: Vec<String>,
+    mode: MaskMode,
+    opacity_channel: String,
+    #[serde(default)]
+    color_passes: Vec<Pass>,
+    #[serde(default)]
+    independent_color_channels: Vec<String>,
+    #[serde(default)]
+    role: Role,
+    #[serde(default)]
+    metadata_keys: Vec<String>,
+    tile_size: Option<[usize; 2]>,
+}
+struct MaskSpec {
+    channel: String,
+    domain: Domain,
+    ids: BTreeSet<u32>,
+    independent: BTreeSet<String>,
+    mode: MaskMode,
+}
+// Conventional RGB channel names can imply a corresponding alpha, but an
+// arbitrary separate-pass relationship cannot be safely guessed.
+fn companion_alpha(name: &[u8]) -> Option<Vec<u8>> {
+    if matches!(name, b"R" | b"G" | b"B") {
+        return Some(b"A".to_vec());
+    }
+    if name.ends_with(b".R") || name.ends_with(b".G") || name.ends_with(b".B") {
+        let mut a = name[..name.len() - 1].to_vec();
+        a.push(b'A');
+        Some(a)
+    } else {
+        None
+    }
+}
+impl MaskSpec {
+    fn new(
+        channel: String,
+        domain: Domain,
+        ids: &[String],
+        mode: MaskMode,
+        independent: Vec<String>,
+    ) -> Res<Self> {
+        if !(1..=4096).contains(&ids.len()) {
+            return err("deep ID mask requires 1..4096 explicit native ID words");
+        }
+        let words: BTreeSet<_> = ids.iter().map(|s| parse_id(s)).collect::<Res<_>>()?;
+        if words.len() != ids.len() {
+            return err("duplicate exact ID in deep mask selection");
+        }
+        if independent.len() > 256 {
+            return err("too many independent color-channel declarations");
+        }
+        let n = independent.len();
+        let independent: BTreeSet<_> = independent.into_iter().collect();
+        if independent.len() != n {
+            return err("duplicate independent color-channel declaration");
+        }
+        Ok(Self {
+            channel,
+            domain,
+            ids: words,
+            independent,
+            mode,
+        })
+    }
+    fn bind(&self, ch: &[Channel], edit: &Edit, opacity: &str) -> Res<usize> {
+        let slot = find(ch, &self.channel)?;
+        if slot == edit.z || edit.back == Some(slot) || edit.indices.contains(&slot) {
+            return err("deep mask identity channel cannot be selected opacity, associated radiance or physical depth");
+        }
+        if ch[slot].kind != self.domain.kind() || ch[slot].size != 4 {
+            return err("native EXR identity channel type does not match explicit ID domain");
+        }
+        let mut independent_slots = BTreeSet::new();
+        for name in &self.independent {
+            let i = find(ch, name)?;
+            let alpha = companion_alpha(&ch[i].name).ok_or(
+                "independent_color_channels must name a conventional unedited RGB component",
+            )?;
+            if i == slot
+                || i == edit.z
+                || edit.back == Some(i)
+                || edit.indices.contains(&i)
+                || alpha == opacity.as_bytes()
+            {
+                return err("independent color declaration conflicts with selected identity, depth, associated RGB or corresponding opacity");
+            }
+            independent_slots.insert(i);
+        }
+        for (i, c) in ch.iter().enumerate() {
+            if i == slot || edit.indices.contains(&i) {
+                continue;
+            }
+            let Some(alpha) = companion_alpha(&c.name) else {
+                continue;
+            };
+            if alpha == opacity.as_bytes() {
+                return err("existing corresponding associated RGB cannot be left unmuted");
+            }
+            let own_alpha = ch
+                .iter()
+                .any(|c| c.name == alpha && matches!(c.kind, 1 | 2));
+            if !own_alpha && !independent_slots.contains(&i) {
+                return err("undeclared RGB pass may share selected opacity; declare the complete associated triple or explicit independent_color_channels");
+            }
+        }
+        Ok(slot)
+    }
+    fn words(&self) -> Vec<String> {
+        self.ids.iter().map(|v| format!("0x{v:08x}")).collect()
+    }
+}
 struct Edit {
     alpha: usize,
     z: usize,
@@ -62,7 +205,7 @@ fn float_channel(ch: &[Channel], i: usize) -> Res<()> {
         err("deep density opacity, associated RGB and depth must be HALF or FLOAT")
     }
 }
-fn edit_spec(r: &Request, reader: &RawReader) -> Res<Edit> {
+fn edit_spec(r: &Request, reader: &RawReader, native_mask: bool) -> Res<Edit> {
     let ch = &reader.output_channels;
     let alpha = find(ch, &r.opacity_channel)?;
     let z = find(ch, "Z")?;
@@ -77,7 +220,14 @@ fn edit_spec(r: &Request, reader: &RawReader) -> Res<Edit> {
         if !(1..=8).contains(&r.color_passes.len()) {
             return err("beauty density remap requires 1..8 declared associated RGB triples");
         }
-        if let Some((_, tag)) = reader.source.lay.meta.get(b"colorInteropID".as_slice()) {
+        if native_mask {
+            // Strict new-profile color declaration checks; legacy global
+            // density remap retains its existing caller-facing semantics.
+            super::super::super::transform::verify_contribution_linear(
+                &reader.source.lay,
+                reader.source.aces_container,
+            )?;
+        } else if let Some((_, tag)) = reader.source.lay.meta.get(b"colorInteropID".as_slice()) {
             if !tag.starts_with(b"lin_") || !tag.ends_with(b"_scene") {
                 return err("beauty density remap requires declared scene-linear color, not a data/display/nonlinear Color Interop ID");
             }
@@ -120,9 +270,33 @@ fn edit_spec(r: &Request, reader: &RawReader) -> Res<Edit> {
             indices.push(i);
         }
     }
+    if native_mask && r.role == Role::Beauty {
+        // A named corresponding RGB pass cannot silently be left associated
+        // with the muted alpha. Other arbitrary passes cannot be inferred;
+        // callers must explicitly declare every pass sharing this opacity.
+        let prefix = if r.opacity_channel == "A" {
+            Some("")
+        } else {
+            r.opacity_channel
+                .strip_suffix(".A")
+                .map(|s| &r.opacity_channel[..s.len() + 1])
+        };
+        if let Some(prefix) = prefix {
+            for c in ["R", "G", "B"] {
+                if let Some(j) = ch
+                    .iter()
+                    .position(|v| v.name == format!("{prefix}{c}").as_bytes())
+                {
+                    if !distinct.contains(&j) {
+                        return err("deep ID mask must declare all existing corresponding associated RGB channels before muting opacity");
+                    }
+                }
+            }
+        }
+    }
     let mut output = ch.clone();
     let mut promoted = Vec::new();
-    if r.density_scale != 1. {
+    if r.density_scale != 1. && !native_mask {
         for &i in &indices {
             if output[i].kind == 1 {
                 promoted.push(String::from_utf8_lossy(&output[i].name).into_owned());
@@ -176,6 +350,7 @@ struct Stats {
     volumes: usize,
     points: usize,
     affected: usize,
+    matched: usize,
 }
 fn edit_row(
     mut row: RawRow,
@@ -249,6 +424,67 @@ fn edit_row(
     }
     Ok(row)
 }
+fn mask_row(
+    mut row: RawRow,
+    ch: &[Channel],
+    edit: &Edit,
+    spec: &MaskSpec,
+    slot: usize,
+    stats: &mut Stats,
+    work: &mut usize,
+) -> Res<RawRow> {
+    for j in 0..row.n() {
+        if j % 4096 == 0 {
+            crate::guard::check();
+        }
+        // Read UINT/FLOAT identity as an opaque original 32-bit word; do
+        // not numerically interpret a NaN payload or either signed zero.
+        let id = u32::from_le_bytes(row.planes[slot][j * 4..(j + 1) * 4].try_into()?);
+        let matched = spec.ids.contains(&id);
+        let mute = spec.mode.mute(matched);
+        *work = work
+            .checked_sub(3 + edit.indices.len() + if mute { edit.indices.len() } else { 0 })
+            .ok_or("deep ID mask selection/validation work limit exceeded")?;
+        let z = read_float(&row, ch, edit.z, j)?;
+        let back = edit
+            .back
+            .map(|i| read_float(&row, ch, i, j))
+            .transpose()?
+            .unwrap_or(z);
+        if z < 0. || back < 0. {
+            return err("negative selected deep mask depth");
+        }
+        let a = read_float(&row, ch, edit.alpha, j)?;
+        if !(0. ..=1.).contains(&a) {
+            return err("deep mask opacity outside [0,1]");
+        }
+        // Even if this sample will be muted, validate every associated
+        // selected RGB word. Zero-alpha additive radiance is legal; NaN or
+        // infinity is not. Unselected utility words are never coerced.
+        for &i in &edit.indices[1..] {
+            let _ = read_float(&row, ch, i, j)?;
+        }
+        if back > z {
+            stats.volumes += 1;
+        } else {
+            stats.points += 1;
+        }
+        if matched {
+            stats.matched += 1;
+        }
+        if mute {
+            stats.affected += 1;
+            for &i in &edit.indices {
+                let size = ch[i].size;
+                // +0 is exactly representable in both FLOAT and HALF. Fill
+                // only this original sample's selected bytes, never promote
+                // a channel or round any unmuted native word.
+                row.planes[i][j * size..(j + 1) * size].fill(0);
+            }
+        }
+    }
+    Ok(row)
+}
 fn path_ok(p: &Path) -> Res<()> {
     if p.extension().is_some_and(|v| v.eq_ignore_ascii_case("exr")) {
         Ok(())
@@ -260,7 +496,35 @@ pub fn run(a: &Value) -> Result<Value, String> {
     inner(a).map_err(|e| format!("deep density: {e}"))
 }
 fn inner(a: &Value) -> Res<Value> {
-    let r: Request = serde_json::from_value(a.clone())?;
+    process(serde_json::from_value(a.clone())?, None)
+}
+pub fn mask_ids(a: &Value) -> Result<Value, String> {
+    mask_inner(a).map_err(|e| format!("deep ID mask: {e}"))
+}
+fn mask_inner(a: &Value) -> Res<Value> {
+    let r: MaskRequest = serde_json::from_value(a.clone())?;
+    let spec = MaskSpec::new(
+        r.id_channel,
+        r.id_domain,
+        &r.ids,
+        r.mode,
+        r.independent_color_channels,
+    )?;
+    let base = Request {
+        source_path: r.source_path,
+        source_part_index: r.source_part_index,
+        path: r.path,
+        opacity_channel: r.opacity_channel,
+        color_passes: r.color_passes,
+        role: r.role,
+        scope: Scope::AllSamples,
+        density_scale: 0.,
+        metadata_keys: r.metadata_keys,
+        tile_size: r.tile_size,
+    };
+    process(base, Some(spec))
+}
+fn process(r: Request, mask: Option<MaskSpec>) -> Res<Value> {
     path_ok(&r.source_path)?;
     path_ok(&r.path)?;
     if Some(r.source_path.canonicalize()?) == r.path.canonicalize().ok() {
@@ -298,7 +562,11 @@ fn inner(a: &Value) -> Res<Value> {
         true,
     )?;
     let mut reader = RawReader::new(source, None)?;
-    let edit = edit_spec(&r, &reader)?;
+    let edit = edit_spec(&r, &reader, mask.is_some())?;
+    let mask_slot = mask
+        .as_ref()
+        .map(|s| s.bind(&reader.output_channels, &edit, &r.opacity_channel))
+        .transpose()?;
     if reader
         .source
         .declared_samples()
@@ -307,11 +575,24 @@ fn inner(a: &Value) -> Res<Value> {
     {
         return err("promoted deep density output exceeds decoded-byte limit");
     }
-    let attrs = metadata(&reader, true, &r.metadata_keys)?;
+    let mut attrs = metadata(&reader, true, &r.metadata_keys)?;
+    if let Some(spec) = &mask {
+        let manifest = json!({"model":"kimo-native-ID-optical-mute-v1","source_part_index":reader.source.part_index,"source_part_name":reader.source.part_name,"id_channel":spec.channel,"id_domain":spec.domain.label(),"ids":spec.words(),"mode":spec.mode.label(),"independent_color_channels":spec.independent,"opacity_channel":r.opacity_channel,"role":if r.role==Role::Beauty{"beauty"}else{"holdout"},"color_passes":r.color_passes.iter().map(|p|json!({"r":p.r,"g":p.g,"b":p.b})).collect::<Vec<_>>()});
+        if attrs
+            .insert(
+                b"kimoDeepIdMask".to_vec(),
+                (b"string".to_vec(), serde_json::to_vec(&manifest)?),
+            )
+            .is_some()
+        {
+            return err("custom metadata conflicts with generated deep ID mask manifest");
+        }
+    }
     let layout = reader.source.lay.clone();
     let dst = r.path.to_str().ok_or("invalid deep density output path")?;
     let mut stats = Stats::default();
     let mut emitted = 0usize;
+    let mut work = 256_000_000usize;
     crate::render::staged_output::publish_completed(dst, |stage| {
         let process = || -> Res<()> {
             let mut writer = RawWriter::create(
@@ -332,7 +613,7 @@ fn inner(a: &Value) -> Res<Value> {
                     return err("deep density input/output strips exceed memory budget");
                 }
                 let row = reader.row(y)?;
-                let scratch = if r.density_scale == 1. {
+                let scratch = if r.density_scale == 1. || mask.is_some() {
                     0
                 } else {
                     (1u64 << 20) + row.n() as u64 * edit.indices.len() as u64 * 8
@@ -341,7 +622,19 @@ fn inner(a: &Value) -> Res<Value> {
                     return err("deep density transformed row exceeds memory budget");
                 }
                 crate::resource_limits::reserve(usize::try_from(scratch)?)?;
-                let row = edit_row(row, &reader.output_channels, &edit, &r, &mut stats)?;
+                let row = if let Some(spec) = &mask {
+                    mask_row(
+                        row,
+                        &reader.output_channels,
+                        &edit,
+                        spec,
+                        mask_slot.ok_or("missing bound mask ID")?,
+                        &mut stats,
+                        &mut work,
+                    )?
+                } else {
+                    edit_row(row, &reader.output_channels, &edit, &r, &mut stats)?
+                };
                 emitted = emitted
                     .checked_add(row.n())
                     .ok_or("deep density sample overflow")?;
@@ -365,6 +658,15 @@ fn inner(a: &Value) -> Res<Value> {
         .iter()
         .map(|&i| String::from_utf8_lossy(&edit.output[i].name).into_owned())
         .collect();
+    if let Some(spec) = mask {
+        return Ok(
+            json!({"path":dst,"format":if r.tile_size.is_some(){"deeptile"}else{"deepscanline"},"tile_size":r.tile_size,"source_part_index":reader.source.part_index,"source_part_name":reader.source.part_name,
+            "source_samples":reader.source.samples,"output_deep_samples":emitted,"volume_samples":stats.volumes,"point_samples":stats.points,"matched_ID_samples":stats.matched,"muted_samples":stats.affected,"unmuted_samples":emitted-stats.affected,
+            "id_channel":spec.channel,"id_domain":spec.domain.label(),"ids":spec.words(),"mode":spec.mode.label(),"independent_color_channels":spec.independent,"opacity_channel":r.opacity_channel,"role":if r.role==Role::Beauty{"beauty"}else{"holdout"},"edited_pass_channels":selected,
+            "source_channel_count":reader.output_channels.len(),"native_unedited_channels":reader.output_channels.len()-edit.indices.len(),"sample_order_preserved":true,"native_depth_ID_and_auxiliary_bits_preserved":true,"all_original_channel_types_preserved":true,"all_unmuted_native_bits_preserved":true,"muted_optical_channels_native_positive_zero":true,"unselected_derived_aovs_not_recomputed":true,
+            "data_window":layout.data,"display_window":layout.display,"copied_custom_metadata":r.metadata_keys,"charged_work_units":256_000_000usize-work,"model":"exact_native_ID_selective_optical_mute_preserving_original_sample_topology"}),
+        );
+    }
     Ok(
         json!({"path":dst,"format":if r.tile_size.is_some(){"deeptile"}else{"deepscanline"},"tile_size":r.tile_size,
         "source_part_index":reader.source.part_index,"source_part_name":reader.source.part_name,

@@ -8,6 +8,8 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 #[path = "raw/id_matte.rs"]
 mod id_matte;
+#[path = "raw/id_words.rs"]
+mod id_words;
 pub fn render_id_mattes(a: &Value) -> Result<Value, String> {
     id_matte::run(a)
 }
@@ -20,6 +22,9 @@ pub fn annotate_visibility(a: &Value) -> Result<Value, String> {
 mod density;
 #[path = "raw/join.rs"]
 mod join;
+pub fn mask_ids(a: &Value) -> Result<Value, String> {
+    density::mask_ids(a)
+}
 pub fn remap_density(a: &Value) -> Result<Value, String> {
     density::run(a)
 }

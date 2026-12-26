@@ -4,32 +4,13 @@
 //! cannot be based on stale previously annotated contribution values.
 use super::super::super::math;
 use super::super::flat_aov::{FlatAovChannel, FlatAovWriter};
+use super::id_words::{parse_id, Domain};
 use super::visibility::{matte_pixel, Matte, MatteRow, OpticalStream, StreamSpec};
 use super::*;
 
 const MAX_GROUPS: usize = 32;
 const MAX_IDS_PER_GROUP: usize = 256;
 const MAX_ID_MEMBERSHIPS: usize = 4096;
-#[derive(Clone, Copy, Deserialize, PartialEq)]
-#[serde(rename_all = "snake_case")]
-enum Domain {
-    Uint32,
-    Float32Bits,
-}
-impl Domain {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Uint32 => "uint32",
-            Self::Float32Bits => "float32_bits",
-        }
-    }
-    fn kind(self) -> i32 {
-        match self {
-            Self::Uint32 => 0,
-            Self::Float32Bits => 2,
-        }
-    }
-}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Group {
@@ -55,13 +36,6 @@ struct Selection {
     /// output matte. Each matching sample contributes once to each group.
     groups: Vec<(String, Vec<u32>)>,
     masks: BTreeMap<u32, u32>,
-}
-fn parse_id(s: &str) -> Res<u32> {
-    let b = s.as_bytes();
-    if b.len() != 10 || &b[..2] != b"0x" || !b[2..].iter().all(u8::is_ascii_hexdigit) {
-        return err("deep ID must be exact 0xXXXXXXXX 32-bit hexadecimal string");
-    }
-    Ok(u32::from_str_radix(&s[2..], 16)?)
 }
 fn valid_name(s: &str) -> bool {
     !s.is_empty()
