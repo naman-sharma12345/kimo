@@ -4,10 +4,12 @@ use super::{
     mesh::Mesh,
     pbr::{self, Material},
     scene::Scene,
+    scene_texture::{Footprint, TextureSet},
     shadow_catcher::{
         self, bounded_vec, cross, dot, sub, Beam, CameraRays, Sun, MAX_RAYS, MAX_TRAVERSAL, V3,
     },
     spatial::{Hit, Occluders, Ray},
+    texture_material::Surface,
     vertex_stream::unit,
 };
 use serde::{Deserialize, Serialize};
@@ -33,6 +35,7 @@ pub struct Stats {
     pub blocked_rays: u64,
     pub traversal_work: u64,
     pub triangles: usize,
+    pub textured_subsamples: u64,
 }
 /// Intentionally NOT a straight-alpha Frame: RGB is already associated
 /// with per-pixel geometric coverage and must be composited exactly once.
@@ -42,10 +45,6 @@ pub struct Output {
     pub associated_rgba: Vec<f32>,
     pub stats: Stats,
 }
-struct Surface {
-    pbr: Material,
-    double_sided: bool,
-}
 struct Triangle {
     indices: [u32; 3],
     geometric: V3,
@@ -54,43 +53,51 @@ struct Triangle {
 struct Geometry {
     index: Occluders,
     normals: Vec<V3>,
+    uvs: Vec<[f64; 2]>,
+    tangents: Vec<[f64; 4]>,
     triangles: Vec<Triangle>,
     surfaces: Vec<Surface>,
 }
 impl Geometry {
-    fn compile(scene: &Scene) -> Result<Option<Self>, String> {
-        let compiled = shadow_catcher::opaque_geometry(scene)?;
+    fn compile(scene: &Scene, textures: &TextureSet) -> Result<Option<Self>, String> {
+        for node in &scene.nodes {
+            textures.validate_surface(&scene.materials[node.material])?;
+        }
+        let compiled = shadow_catcher::opaque_geometry(scene, !textures.is_empty())?;
         if compiled.draws.is_empty() {
             return Ok(None);
         }
         let (v, t) = (compiled.stats.vertices, compiled.stats.triangles);
-        crate::resource_limits::reserve(v * 160 + t * 480)?;
+        crate::resource_limits::reserve(v * 224 + t * 480)?;
         let mut mesh = Mesh {
             positions: Vec::with_capacity(v),
             indices: Vec::with_capacity(t),
         };
         let mut normals = Vec::with_capacity(v);
+        let mut uvs = Vec::with_capacity(v);
+        let mut tangents = Vec::with_capacity(v);
         let mut triangles = Vec::with_capacity(t);
         let mut surfaces = Vec::with_capacity(compiled.draws.len());
         for draw in &compiled.draws {
             crate::guard::check();
-            draw.surface.validate(&[])?;
             let surf = surfaces.len();
-            surfaces.push(Surface {
-                pbr: Material {
-                    albedo: draw.surface.albedo,
-                    metallic: draw.surface.metallic,
-                    roughness: draw.surface.roughness.max(0.001),
-                },
-                double_sided: draw.surface.double_sided,
-            });
+            surfaces.push(draw.surface.clone());
             let st = super::node_ingest::transform(&draw.stream, draw.world)?;
             let base = mesh.positions.len() as u32;
             mesh.positions
                 .extend(st.vertices.iter().map(|v| v.position.map(f64::from)));
             normals.extend(st.vertices.iter().map(|v| v.normal.map(f64::from)));
+            uvs.extend(st.vertices.iter().map(|v| v.uv.map(f64::from)));
+            tangents.extend(st.vertices.iter().map(|v| v.tangent.map(f64::from)));
             for face in st.indices {
                 let indices = face.map(|i| i + base);
+                if draw.surface.normal.is_some()
+                    && indices
+                        .iter()
+                        .any(|i| tangents[*i as usize][3] != tangents[indices[0] as usize][3])
+                {
+                    return Err("invalid_normal_map: split mirrored UV tangent seams before rendering; one handedness per triangle required".into());
+                }
                 let [a, b, c] = indices.map(|i| mesh.positions[i as usize]);
                 let geometric = unit(cross(sub(b, a), sub(c, a)))?;
                 triangles.push(Triangle {
@@ -104,6 +111,8 @@ impl Geometry {
         Ok(Some(Self {
             index: Occluders::build(mesh)?,
             normals,
+            uvs,
+            tangents,
             triangles,
             surfaces,
         }))
@@ -114,7 +123,14 @@ impl Geometry {
             self.surfaces[t.surface].double_sided || dot(t.geometric, ray.direction) < 0.
         })
     }
-    fn surface(&self, hit: &Hit, ray: &Ray) -> Result<ShadingPoint<'_>, String> {
+    fn surface(
+        &self,
+        hit: &Hit,
+        ray: &Ray,
+        differential: [V3; 2],
+        grid: usize,
+        textures: &TextureSet,
+    ) -> Result<ShadingPoint, String> {
         let face = &self.triangles[hit.triangle];
         let surface = &self.surfaces[face.surface];
         let positions = self.index.triangle_points(hit.triangle);
@@ -134,7 +150,8 @@ impl Geometry {
                 .sum()
         }))
         .map_err(|_| "invalid_shading_normal: interpolated normal cancels")?;
-        if dot(g, ray.direction) > 0. {
+        let back = dot(g, ray.direction) > 0.;
+        if back {
             g = g.map(|v| -v);
             n = n.map(|v| -v);
         }
@@ -143,6 +160,43 @@ impl Geometry {
         if dot(g, n) <= 0. {
             return Err("invalid_shading_normal: normal must face its geometric hemisphere".into());
         }
+        let textured = [
+            &surface.base,
+            &surface.metal_rough,
+            &surface.occlusion,
+            &surface.normal,
+        ]
+        .iter()
+        .any(|s| s.is_some());
+        let (material, n, ao) = if textured {
+            let uv = face.indices.map(|i| self.uvs[i as usize]);
+            let footprint = uv_footprint(positions, uv, b, ray, hit.t, differential, grid);
+            let mut t: [f64; 4] = std::array::from_fn(|j| {
+                (0..3)
+                    .map(|k| self.tangents[face.indices[k] as usize][j] * b[k])
+                    .sum()
+            });
+            // Match native textured CPU convention: on visible backside reverse
+            // N and handedness, preserving UV tangent/bitangent directions.
+            t[3] = self.tangents[face.indices[0] as usize][3] * if back { -1. } else { 1. };
+            let (m, mapped, ao) = textures.evaluate(surface, footprint, n, t)?;
+            if dot(g, mapped) <= 0. {
+                return Err(
+                    "invalid_normal_map: perturbed normal crosses geometric hemisphere".into(),
+                );
+            }
+            (m, mapped, ao)
+        } else {
+            (
+                Material {
+                    albedo: surface.albedo,
+                    metallic: surface.metallic,
+                    roughness: surface.roughness.max(0.001),
+                },
+                n,
+                1.,
+            )
+        };
         let view = unit(ray.direction.map(|v| -v))?;
         // Numerical origin offset from the actual barycentric reconstruction
         // scale, not a fixed world bias. Seven rounded f64 operations, plus
@@ -169,23 +223,27 @@ impl Geometry {
             g,
             n,
             view,
-            material: &surface.pbr,
+            material,
+            ao,
+            textured,
             triangle: hit.triangle,
         })
     }
 }
-struct ShadingPoint<'a> {
+struct ShadingPoint {
     p: V3,
     origin: V3,
     g: V3,
     n: V3,
     view: V3,
-    material: &'a Material,
+    material: Material,
+    ao: f64,
+    textured: bool,
     triangle: usize,
 }
 
 fn shade(
-    p: &ShadingPoint<'_>,
+    p: &ShadingPoint,
     geometry: &Geometry,
     beams: &[Beam],
     ambient: V3,
@@ -194,7 +252,7 @@ fn shade(
 ) -> Result<V3, String> {
     // Explicit unoccluded Lambertian fill; no environment reflection or GI.
     let mut rgb = std::array::from_fn(|j| {
-        ambient[j] * p.material.albedo[j] * (1. - p.material.metallic) / std::f64::consts::PI
+        ambient[j] * p.material.albedo[j] * (1. - p.material.metallic) * p.ao / std::f64::consts::PI
     });
     if dot(p.n, p.view) <= 0. {
         return Ok(rgb);
@@ -252,7 +310,7 @@ fn shade(
             stats.blocked_rays += 1;
             continue;
         }
-        let f = pbr::sample(p.material, p.n, dir, p.view)?;
+        let f = pbr::sample(&p.material, p.n, dir, p.view)?;
         for j in 0..3 {
             rgb[j] += (f.diffuse[j] + f.specular[j]) * incident[j] * nl;
         }
@@ -266,7 +324,54 @@ fn shade(
     Ok(rgb)
 }
 
+/// Differential of the exact camera ray/triangle-plane intersection.
+/// Compute the UV derivatives in its dominant-coordinate plane so neither
+/// normalized edge length nor orientation is guessed. At numerical silhouette
+/// tangency select conservative highest-mip via an infinite footprint.
+fn uv_footprint(
+    pos: [V3; 3],
+    uv: [[f64; 2]; 3],
+    b: [f64; 3],
+    ray: &Ray,
+    t: f64,
+    differential: [V3; 2],
+    grid: usize,
+) -> Footprint {
+    let here = std::array::from_fn(|j| (0..3).map(|k| uv[k][j] * b[k]).sum());
+    let e1 = sub(pos[1], pos[0]);
+    let e2 = sub(pos[2], pos[0]);
+    let g = cross(e1, e2);
+    let axis = (0..3)
+        .max_by(|&a, &b| g[a].abs().total_cmp(&g[b].abs()))
+        .unwrap();
+    let (a, c) = ((axis + 1) % 3, (axis + 2) % 3);
+    let det = e1[a] * e2[c] - e1[c] * e2[a];
+    let den = dot(g, ray.direction);
+    let deriv = |dd: V3| {
+        if det == 0. || den == 0. || !det.is_finite() || !den.is_finite() {
+            return [f64::INFINITY; 2];
+        }
+        let dp = sub(dd, ray.direction.map(|v| v * dot(g, dd) / den)).map(|v| v * t / grid as f64);
+        let db1 = (dp[a] * e2[c] - dp[c] * e2[a]) / det;
+        let db2 = (e1[a] * dp[c] - e1[c] * dp[a]) / det;
+        std::array::from_fn(|j| db1 * (uv[1][j] - uv[0][j]) + db2 * (uv[2][j] - uv[0][j]))
+    };
+    Footprint {
+        uv: here,
+        dx: deriv(differential[0]),
+        dy: deriv(differential[1]),
+    }
+}
 pub fn render(scene: &Scene, w: usize, h: usize, opts: &Options) -> Result<Output, String> {
+    render_textured(scene, w, h, opts, &TextureSet::prepare(&[], 0)?)
+}
+pub fn render_textured(
+    scene: &Scene,
+    w: usize,
+    h: usize,
+    opts: &Options,
+    textures: &TextureSet,
+) -> Result<Output, String> {
     super::scene::validate(scene)?;
     let limit = crate::resource_limits::current();
     let pixels = w
@@ -295,7 +400,8 @@ pub fn render(scene: &Scene, w: usize, h: usize, opts: &Options) -> Result<Outpu
     if planned > MAX_RAYS.min(limit.max_samples) {
         return Err("limit_exceeded: native scene beauty planned camera/light rays exceed 48000000 or session max_samples".into());
     }
-    let geometry = Geometry::compile(scene)?;
+    let geometry = Geometry::compile(scene, textures)?;
+    let differential = camera.differential();
     crate::resource_limits::reserve(pixels * 16)?;
     let mut d = Vec::new();
     d.try_reserve_exact(pixels * 4)
@@ -324,7 +430,16 @@ pub fn render(scene: &Scene, w: usize, h: usize, opts: &Options) -> Result<Outpu
                             };
                             stats.primary_rays += 1;
                             if let Some(hit) = geometry.closest(&ray, &mut work)? {
-                                let p = geometry.surface(&hit, &ray)?;
+                                let p = geometry.surface(
+                                    &hit,
+                                    &ray,
+                                    differential,
+                                    opts.pixel_grid,
+                                    textures,
+                                )?;
+                                if p.textured {
+                                    stats.textured_subsamples += 1;
+                                }
                                 let lin = shade(
                                     &p,
                                     &geometry,
@@ -360,4 +475,64 @@ pub fn render(scene: &Scene, w: usize, h: usize, opts: &Options) -> Result<Outpu
         associated_rgba: d,
         stats,
     })
+}
+
+#[cfg(test)]
+mod texture_ray_tests {
+    use super::*;
+    #[test]
+    fn analytic_uv_differential_agrees_with_independent_nearby_camera_ray_plane_intersections() {
+        let c = crate::camera_projection::Camera {
+            eye: [1.2, -0.5, -3.],
+            pan: 7.,
+            tilt: -11.,
+            roll: 3.,
+            sensor_height: 24.,
+            focal_length: 35.,
+            near: 0.1,
+        };
+        let cam = CameraRays::new(&c, 641, 359).unwrap();
+        let pos = [[-2., -2., 4.], [3., -1., 5.], [-1., 4., 6.]];
+        let uv = [[0.2, -0.3], [2.7, 0.4], [-0.1, 1.9]];
+        let e1 = sub(pos[1], pos[0]);
+        let e2 = sub(pos[2], pos[0]);
+        let g = cross(e1, e2);
+        // Independent Gram solve for the UV at a neighboring ray/plane intersection.
+        let direct = |x: f64, y: f64| {
+            let dir = cam.direction(x, y);
+            let t = dot(g, sub(pos[0], c.eye)) / dot(g, dir);
+            let p: V3 = std::array::from_fn(|j| c.eye[j] + t * dir[j]);
+            let d = sub(p, pos[0]);
+            let (a, b, z) = (dot(e1, e1), dot(e1, e2), dot(e2, e2));
+            let den = a * z - b * b;
+            let (u, v) = (
+                (dot(d, e1) * z - dot(d, e2) * b) / den,
+                (dot(d, e2) * a - dot(d, e1) * b) / den,
+            );
+            let weights = [1. - u - v, u, v];
+            let q = std::array::from_fn::<_, 2, _>(|j| {
+                (0..3).map(|k| weights[k] * uv[k][j]).sum::<f64>()
+            });
+            (q, weights, t, dir)
+        };
+        let (x, y) = (325.25, 177.75);
+        let (q, b, t, dir) = direct(x, y);
+        let r = Ray {
+            origin: c.eye,
+            direction: dir,
+            t_min: 0.1,
+            t_max: 100.,
+        };
+        let f = uv_footprint(pos, uv, b, &r, t, cam.differential(), 2);
+        for j in 0..2 {
+            assert!((f.uv[j] - q[j]).abs() < 1e-12);
+        }
+        let h = 1e-3;
+        let dx = (direct(x + h, y).0, direct(x - h, y).0);
+        let dy = (direct(x, y + h).0, direct(x, y - h).0);
+        for j in 0..2 {
+            assert!((f.dx[j] - (dx.0[j] - dx.1[j]) / (4. * h)).abs() < 1e-10);
+            assert!((f.dy[j] - (dy.0[j] - dy.1[j]) / (4. * h)).abs() < 1e-10);
+        }
+    }
 }

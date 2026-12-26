@@ -193,6 +193,14 @@ impl CameraRays {
             half: [w as f64 / 2., h as f64 / 2.],
         })
     }
+    /// World ray-direction derivative per full output pixel, shared with
+    /// the primary-ray UV footprint.
+    pub(super) fn differential(&self) -> [V3; 2] {
+        [
+            self.right.map(|v| v / self.focal),
+            self.down.map(|v| v / self.focal),
+        ]
+    }
     pub(super) fn direction(&self, x: f64, y: f64) -> V3 {
         let (u, v) = (
             (x - self.half[0]) / self.focal,
@@ -318,14 +326,19 @@ pub(super) fn beams(
     Ok(out)
 }
 
-pub(super) fn opaque_geometry(scene: &Scene) -> Result<scene::Compiled, String> {
-    // This profile is *explicitly opaque*. Any texture slots would be discarded by
-    // a geometry-only caster, so reject instead of assuming a masked/translucent mesh.
+pub(super) fn opaque_geometry(
+    scene: &Scene,
+    allow_textures: bool,
+) -> Result<scene::Compiled, String> {
+    // The catcher is a geometry-only opaque profile: don't silently drop material
+    // slots. The beauty path may admit textures only after independent exact
+    // opaque source and color/data binding validation.
     for node in &scene.nodes {
         let m = &scene.materials[node.material];
-        if [&m.base, &m.metal_rough, &m.occlusion, &m.normal]
-            .iter()
-            .any(|s| s.is_some())
+        if !allow_textures
+            && [&m.base, &m.metal_rough, &m.occlusion, &m.normal]
+                .iter()
+                .any(|s| s.is_some())
         {
             return Err("unsupported_material: shadow catcher supports explicitly opaque untextured caster geometry".into());
         }
@@ -371,7 +384,7 @@ pub(super) fn opaque_geometry(scene: &Scene) -> Result<scene::Compiled, String> 
 }
 
 fn caster_geometry(scene: &Scene) -> Result<Option<Occluders>, String> {
-    let compiled = opaque_geometry(scene)?;
+    let compiled = opaque_geometry(scene, false)?;
     let verts = compiled.stats.vertices;
     let tris = compiled.stats.triangles;
     if compiled.draws.is_empty() {
