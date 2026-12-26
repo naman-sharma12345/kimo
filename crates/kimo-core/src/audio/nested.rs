@@ -104,6 +104,7 @@ impl Plan {
         selected: impl IntoIterator<Item = &'a Track>,
         native: bool,
     ) -> Result<Self> {
+        crate::sequence::validate_snapshot(p).map_err(AudioError::InvalidInput)?;
         fn visit(
             plan: &mut Plan,
             p: &Project,

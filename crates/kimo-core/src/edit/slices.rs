@@ -75,7 +75,7 @@ pub(crate) fn cut(c: &mut Clip, at: f64, id: String) -> Clip {
 }
 
 // References within a sliced stack must stay on the matching side of the cut.
-fn rebind(c: &mut Clip, ids: &HashMap<String, String>) {
+pub(crate) fn rebind(c: &mut Clip, ids: &HashMap<String, String>) {
     let replace = |s: &mut String| {
         if let Some(id) = ids.get(s) {
             *s = id.clone();

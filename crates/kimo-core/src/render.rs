@@ -617,6 +617,7 @@ fn decode_cost(p:&Project, a:&Asset, path:&str, count:usize)->memory_plan::Decod
 /// One clip's decode window, collected by `prepare_window` and decoded after its loop (`alias`: same window as an earlier job).
 struct DecodeJob<'a> { c: &'a Clip, apath: String, orig: String, start: usize, count: usize, seek_base: Option<(f64, i64)>, sig: String, ia: usize, ib: usize, selected: bool, using_preview_proxy: bool, alias: Option<usize>, via_file: bool }
 fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize, preview:bool, analysis:bool) -> Result<(), String> {
+    crate::sequence::validate_snapshot(p)?;
     crate::color::pipeline::validate_hlg_reference_input_project(p)?;
     cache.proxy_clips.clear();
     *cache.temporal.get_mut().unwrap_or_else(|e| e.into_inner()) = Default::default();
@@ -813,7 +814,7 @@ pub fn flat_clips(tracks: &[Track], off: f64) -> Vec<Clip> { let mut v = vec![];
 /// source slot. Preserve the historical legacy look for old embedded groups
 /// that predate authored origin metadata.
 pub(crate) fn nested_is_premultiplied(p: &Project, tracks: &[Track]) -> bool {
-    p.v10() || tracks.iter().any(|t| p.editorial.group_origins.contains_key(&t.id))
+    p.v10() || tracks.iter().any(|t| p.editorial.group_origins.contains_key(&t.id) || t.id.starts_with("seqscope@"))
 }
 
 pub(crate) fn nested_project(p: &Project,c:&Clip,tracks:&[Track]) -> Project {
@@ -1401,6 +1402,7 @@ pub fn render_frame_opts(p_in: &Project, t: f64, cache: &Cache, transparent: boo
     let _quality = crate::quality::enter_frame(p.v10(), p.height as usize, p.color_pipeline.enabled,p.color_pipeline.working_gamut);
     let _memo = MemoScope::enter();
     p.color_pipeline.validate()?;p.grade_scopes.validate(p)?;
+    crate::sequence::validate_snapshot(p)?;
     crate::scene3d::validate_holdout_project(p)?;
     for c in flat_clips(&p.tracks,0.) {if let Some(g)=&c.grade_graph{g.validate_project(p)?;}for e in c.effects {if let Some(w)=e.strings.get("bound_linear_gamut"){let g=w.parse::<usize>().map_err(|_|"bad bound linear gamut")?;if !p.color_pipeline.enabled||g!=p.color_pipeline.working_gamut||e.params.get("gamut").map(|v|(v.base,v.keys.is_empty(),v.expr.is_empty()))!=Some((g as f64,true,true)){return Err("managed linear effect no longer matches working gamut; re-add it".into())}}if let Some(white)=e.strings.get("wrapper_reference_white"){if white.parse::<f64>().ok()!=Some(p.color_pipeline.reference_white){return Err("effect wrapper reference white changed; reconfigure wrapper".into())}}if let Some(w)=e.strings.get("wrapper_working_gamut"){if !p.color_pipeline.enabled||w.parse::<usize>().ok()!=Some(p.color_pipeline.working_gamut){return Err("effect encoding wrapper no longer matches project working gamut; reconfigure or clear it".into())}}}}
     let (w, h) = (p.width as usize, p.height as usize);

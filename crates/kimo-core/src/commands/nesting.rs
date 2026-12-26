@@ -320,6 +320,7 @@ pub(super) fn ungroup(ss: &mut Session, a: &Value) -> Result<Value, String> {
         .find_map(|(i, t)| t.clips.iter().position(|c| c.id == id).map(|j| (i, j)))
         .ok_or("not a group clip")?;
     let g = &p.tracks[ti].clips[ci];
+    if crate::sequence::link(g).is_some(){return Err("linked source instance: detach_sequence_instance before ungrouping".into());}
     let Source::Precomp { tracks, .. } = &g.source else {
         return Err("not a group clip".into());
     };

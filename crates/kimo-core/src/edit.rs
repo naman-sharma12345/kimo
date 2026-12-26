@@ -4,7 +4,7 @@ mod sync_roll;
 mod sync_slip;
 mod silence;
 mod sections;
-pub(crate) use slices::split_one;
+pub(crate) use slices::{split_one,rebind};
 use crate::commands::Command;
 use crate::model::*;
 use serde_json::{json, Value};

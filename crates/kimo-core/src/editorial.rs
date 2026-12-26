@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Editorial {
+    #[serde(default,skip_serializing_if="BTreeMap::is_empty")]
+    pub sequences:BTreeMap<String,std::sync::Arc<crate::sequence::Sequence>>,
+    #[serde(skip)] pub(crate) sequence_proof: Option<std::sync::Arc<std::sync::RwLock<crate::sequence::Proof>>>,
     /// Original track and next untouched layer for each grouped run. Optional
     /// project data, not a graphic property; old groups fall back to their
     /// original track ID and the legacy append position.

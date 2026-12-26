@@ -1,0 +1,551 @@
+//! The bin owns the source graph. Embedded tracks on an instance are a
+//! materialized compatibility view for the existing audio/picture engines.
+//! IDs in that view are derived from the instance, not from draw order.
+use crate::model::{Clip, Project, Source, Track};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Sequence {
+    pub name: String,
+    pub revision: u64,
+    pub width: u32,
+    pub height: u32,
+    pub fps: f64,
+    pub tracks: Vec<Track>,
+}
+type Bin = BTreeMap<String, Arc<Sequence>>;
+const NS: &str = "seqscope@";
+const DEPTH: usize = 12;
+const MAX_NODES: usize = 32768;
+const MAX_ID: usize = 2048;
+
+pub fn link(c: &Clip) -> Option<&str> {
+    match &c.source {
+        Source::Precomp { sequence_id, .. } => sequence_id.as_deref(),
+        _ => None,
+    }
+}
+pub fn source_duration(tracks: &[Track]) -> f64 {
+    tracks
+        .iter()
+        .flat_map(|t| t.clips.iter())
+        .map(|c| {
+            let (a, _) = crate::audio::audio_view(c);
+            (c.start + c.duration).max(a.start + a.duration)
+        })
+        .fold(0., f64::max)
+}
+fn ident(owner: &str, kind: char, id: &str) -> Result<String, String> {
+    if id.is_empty() {
+        return Err("sequence layer/track IDs cannot be empty".into());
+    }
+    let s = format!("{NS}{}:{owner}/{kind}{}:{id}", owner.len(), id.len());
+    if s.len() > MAX_ID {
+        Err("nested sequence identity exceeds supported depth/length".into())
+    } else {
+        Ok(s)
+    }
+}
+fn charge(n: usize, available: &mut usize) -> Result<(), String> {
+    *available = available
+        .checked_sub(n)
+        .ok_or("linked sequence expansion exceeds bounded node budget")?;
+    Ok(())
+}
+fn walk_def(
+    ts: &[Track],
+    depth: usize,
+    budget: &mut usize,
+    refs: &mut Vec<String>,
+) -> Result<(), String> {
+    if depth > DEPTH {
+        return Err("sequence nesting exceeds depth limit".into());
+    }
+    let mut ids = HashSet::new();
+    charge(ts.len(), budget)?;
+    for t in ts {
+        if t.id.is_empty() || !ids.insert(t.id.as_str()) {
+            return Err("ambiguous canonical track ID".into());
+        }
+        charge(t.clips.len(), budget)?;
+        for c in &t.clips {
+            if c.id.is_empty() || !ids.insert(c.id.as_str()) {
+                return Err(format!("ambiguous canonical clip ID '{}'", c.id));
+            }
+            if !c.start.is_finite()
+                || c.start < 0.
+                || !c.duration.is_finite()
+                || c.duration <= 0.
+                || !(c.start + c.duration).is_finite()
+            {
+                return Err(format!("invalid sequence clip interval '{}'", c.id));
+            }
+            match &c.source {
+                Source::Precomp {
+                    sequence_id: Some(id),
+                    tracks,
+                } => {
+                    if !tracks.is_empty() {
+                        return Err(
+                            "canonical sequence reference must not own projected tracks".into()
+                        );
+                    }
+                    refs.push(id.clone());
+                }
+                Source::Precomp {
+                    sequence_id: None,
+                    tracks,
+                } => walk_def(tracks, depth + 1, budget, refs)?,
+                Source::Media { .. }
+                | Source::Solid { .. }
+                | Source::Gradient { .. }
+                | Source::Text { .. }
+                | Source::Shape { .. }
+                | Source::Adjustment => {}
+                _ => {
+                    return Err(format!(
+                        "source family on '{}' is not supported by linked editorial sequences",
+                        c.id
+                    ))
+                }
+            }
+        }
+    }
+    for c in ts.iter().flat_map(|t| &t.clips) {
+        let drivers = crate::model::clip_refs(c)
+            .into_iter()
+            .map(|(_, id)| id)
+            .chain(c.parent.iter().cloned())
+            .chain(
+                c.effects
+                    .iter()
+                    .filter_map(|e| match e.kind.as_str() {
+                        "keyer" => e.strings.get("ref_clip"),
+                        "lens_flare" => e.strings.get("occluder"),
+                        _ => None,
+                    })
+                    .cloned(),
+            );
+        for id in drivers {
+            if !ts.iter().any(|t| t.clips.iter().any(|x| x.id == id)) {
+                return Err(format!(
+                    "sequence clip '{}' references '{}' outside its local tracks",
+                    c.id, id
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+fn validate_bin(p: &Project) -> Result<(), String> {
+    fn media(p: &Project, tracks: &[Track]) -> Result<(), String> {
+        for c in tracks.iter().flat_map(|t| &t.clips) {
+            match &c.source {
+                Source::Media { asset } if !p.assets.contains_key(asset) => {
+                    return Err(format!(
+                        "sequence clip '{}' refers to missing media-pool asset '{asset}'",
+                        c.id
+                    ))
+                }
+                Source::Precomp { tracks, .. } => media(p, tracks)?,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+    let bin = &p.editorial.sequences;
+    if bin.len() > 256 {
+        return Err("at most 256 reusable sequence sources".into());
+    }
+    let mut edges = HashMap::new();
+    let mut budget = MAX_NODES;
+    for (id, s) in bin {
+        if id.is_empty() || s.width != p.width || s.height != p.height || s.fps != p.fps {
+            return Err(format!(
+                "sequence '{id}' requires its authored project canvas and frame rate"
+            ));
+        }
+        let mut refs = Vec::new();
+        walk_def(&s.tracks, 0, &mut budget, &mut refs)?;
+        media(p, &s.tracks)?;
+        edges.insert(id.as_str(), refs);
+    }
+    fn visit(
+        id: &str,
+        edges: &HashMap<&str, Vec<String>>,
+        stack: &mut Vec<String>,
+        memo: &mut HashMap<String, usize>,
+    ) -> Result<usize, String> {
+        if stack.len() >= DEPTH {
+            return Err("sequence reference depth exceeds limit".into());
+        }
+        if let Some(n) = memo.get(id) {
+            return Ok(*n);
+        }
+        if stack.iter().any(|x| x == id) {
+            return Err(format!("sequence cycle: {} -> {id}", stack.join(" -> ")));
+        }
+        let refs = edges
+            .get(id)
+            .ok_or_else(|| format!("missing canonical sequence source '{id}'"))?;
+        stack.push(id.to_string());
+        let mut height = 1;
+        for r in refs {
+            height = height.max(1 + visit(r, edges, stack, memo)?);
+        }
+        stack.pop();
+        if height > DEPTH {
+            return Err("sequence reference depth exceeds limit".into());
+        }
+        memo.insert(id.to_string(), height);
+        Ok(height)
+    }
+    let mut memo = HashMap::new();
+    for id in edges.keys() {
+        visit(id, &edges, &mut vec![], &mut memo)?;
+    }
+    Ok(())
+}
+
+fn expand(
+    ts: &[Track],
+    owner: &str,
+    bin: &Bin,
+    depth: usize,
+    budget: &mut usize,
+) -> Result<Vec<Track>, String> {
+    if depth > DEPTH {
+        return Err("expanded sequence depth exceeds limit".into());
+    }
+    charge(ts.len(), budget)?;
+    let mut ids = HashMap::new();
+    for t in ts {
+        charge(t.clips.len(), budget)?;
+        for c in &t.clips {
+            ids.insert(c.id.clone(), ident(owner, 'c', &c.id)?);
+        }
+    }
+    let mut out = Vec::with_capacity(ts.len());
+    for t in ts {
+        let mut tr = t.clone();
+        tr.id = ident(owner, 't', &t.id)?;
+        tr.clips = Vec::with_capacity(t.clips.len());
+        for orig in &t.clips {
+            let mut c = (**orig).clone();
+            c.id = ids[&orig.id].clone();
+            crate::edit::rebind(&mut c, &ids);
+            for e in &mut c.effects {
+                let checked = crate::ec_bridge::bound_inputs(e)
+                    .map(|(k, _)| k.to_owned())
+                    .collect::<Vec<_>>();
+                for k in checked
+                    .into_iter()
+                    .chain(("lens_flare" == e.kind).then(|| "occluder".into()))
+                {
+                    if let Some(val) = e.strings.get_mut(&k) {
+                        if let Some(new) = ids.get(val) {
+                            val.clone_from(new);
+                        }
+                    }
+                }
+            }
+            if let Source::Precomp {
+                tracks,
+                sequence_id,
+            } = &mut c.source
+            {
+                let nested = if let Some(id) = sequence_id {
+                    &bin.get(id)
+                        .ok_or_else(|| format!("missing canonical sequence '{id}'"))?
+                        .tracks
+                } else {
+                    &*tracks
+                };
+                *tracks = expand(nested, &c.id, bin, depth + 1, budget)?;
+            }
+            tr.clips.push(Arc::new(c));
+        }
+        out.push(tr);
+    }
+    Ok(out)
+}
+
+fn same_tracks(a: &[Track], b: &[Track]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(x, y)| {
+            x.id == y.id
+                && x.name == y.name
+                && x.solo == y.solo
+                && x.muted == y.muted
+                && x.locked == y.locked
+                && x.clips.len() == y.clips.len()
+                && x.clips.iter().zip(&y.clips).all(|(a, b)| {
+                    Arc::ptr_eq(a, b) || serde_json::to_vec(a).ok() == serde_json::to_vec(b).ok()
+                })
+        })
+}
+fn collect_roots<'a>(tracks: &'a [Track], m: &mut HashMap<&'a str, (&'a str, &'a [Track])>) {
+    for c in tracks.iter().flat_map(|t| &t.clips) {
+        if let Source::Precomp {
+            tracks,
+            sequence_id,
+        } = &c.source
+        {
+            if let Some(id) = sequence_id {
+                m.insert(&c.id, (id, tracks));
+            } else {
+                collect_roots(tracks, m)
+            }
+        }
+    }
+}
+/// Reconcile within the ordinary command's rollback/lock/undo transaction.
+/// A moved/truncated instance keeps its outer clip geometry. A copied or
+/// split instance gets its own namespace even when its source didn't change.
+pub(crate) fn reconcile(before: &Project, p: &mut Project, tool: &str) -> Result<(), String> {
+    let force = matches!(tool, "load_project" | "restore" | "sequence_refresh");
+    if p.editorial.sequences.is_empty() && before.editorial.sequences.is_empty() && !force {
+        return Ok(());
+    }
+    let changed = force
+        || before.editorial.sequences.len() != p.editorial.sequences.len()
+        || p.editorial.sequences.iter().any(|(k, v)| {
+            !before
+                .editorial
+                .sequences
+                .get(k)
+                .is_some_and(|s| Arc::ptr_eq(s, v))
+        });
+    if changed
+        || p.assets.len() != before.assets.len()
+        || p.width != before.width
+        || p.height != before.height
+        || p.fps != before.fps
+    {
+        validate_bin(p)?;
+    }
+    if !p.editorial.sequences.is_empty() && (changed || p.editorial.sequence_proof.is_none()) {
+        p.editorial.sequence_proof = Some(Default::default());
+    }
+    let mut old = HashMap::new();
+    collect_roots(&before.tracks, &mut old);
+    // In this profile strips belong to parent tracks, not to generated inner
+    // track IDs. A write to an inner strip cannot silently diverge per copy.
+    if p.track_mix.keys().any(|id| id.starts_with(NS)) {
+        return Err("linked inner mixer strips are not supported; mix the source clip or its destination track".into());
+    }
+    let mut budget = MAX_NODES;
+    fn sync(
+        ts: &mut [Track],
+        bin: &Bin,
+        old: &HashMap<&str, (&str, &[Track])>,
+        dirty: bool,
+        budget: &mut usize,
+        depth: usize,
+    ) -> Result<(), String> {
+        if depth > DEPTH {
+            return Err("sequence nesting exceeds depth limit".into());
+        }
+        for t in ts {
+            for h in &mut t.clips {
+                let Source::Precomp {
+                    tracks,
+                    sequence_id,
+                } = &h.source
+                else {
+                    continue;
+                };
+                if let Some(id) = sequence_id {
+                    let source = bin.get(id).ok_or_else(|| {
+                        format!("missing canonical sequence '{id}' for instance '{}'", h.id)
+                    })?;
+                    if let Some((_, prior)) = old
+                        .get(h.id.as_str())
+                        .filter(|(prior, _)| !dirty && *prior == id)
+                    {
+                        if !same_tracks(tracks, prior) {
+                            return Err(format!("instance '{}' is linked; edit sequence source '{}' instead of its projected tracks",h.id,id));
+                        }
+                        continue;
+                    }
+                    let new = expand(&source.tracks, &h.id, bin, 0, budget)?;
+                    if let Source::Precomp { tracks, .. } = &mut Arc::make_mut(h).source {
+                        *tracks = new;
+                    }
+                } else if let Source::Precomp { tracks, .. } = &mut Arc::make_mut(h).source {
+                    sync(tracks, bin, old, dirty, budget, depth + 1)?;
+                }
+            }
+        }
+        Ok(())
+    }
+    sync(
+        &mut p.tracks,
+        &p.editorial.sequences,
+        &old,
+        changed,
+        &mut budget,
+        0,
+    )?;
+    // Include unchanged instances in the aggregate project admission too.
+    fn unique(
+        ts: &[Track],
+        set: &mut HashSet<String>,
+        budget: &mut usize,
+        depth: usize,
+    ) -> Result<(), String> {
+        if depth > DEPTH {
+            return Err("project nested depth exceeds sequence budget".into());
+        }
+        for t in ts {
+            if t.id.starts_with(NS) {
+                charge(1, budget)?;
+                if !set.insert(t.id.clone()) {
+                    return Err(format!("duplicate projected track '{}'", t.id));
+                }
+            }
+            for c in &t.clips {
+                if c.id.starts_with(NS) {
+                    charge(1, budget)?;
+                    if !set.insert(c.id.clone()) {
+                        return Err(format!("duplicate projected clip '{}'", c.id));
+                    }
+                }
+                if let Source::Precomp { tracks, .. } = &c.source {
+                    unique(tracks, set, budget, depth + 1)?;
+                }
+            }
+        }
+        Ok(())
+    }
+    if !p.editorial.sequences.is_empty() {
+        let mut total = MAX_NODES;
+        unique(&p.tracks, &mut HashSet::new(), &mut total, 0)?;
+    }
+    Ok(())
+}
+
+/// A proof holds only weak references: live edits using Arc::make_mut cannot
+/// reuse a previously validated allocation (even when it had just one strong
+/// owner). No media pixels, filenames or per-frame result hashes live here.
+#[derive(Debug, Default)]
+pub(crate) struct Proof {
+    sources: HashMap<String, std::sync::Weak<Sequence>>,
+    layers: HashMap<String, std::sync::Weak<Clip>>,
+    format: (u32, u32, u64),
+}
+fn bound_roots<'a>(
+    ts: &'a [Track],
+    out: &mut Vec<&'a Arc<Clip>>,
+    depth: usize,
+) -> Result<(), String> {
+    if depth > DEPTH {
+        return Err("linked sequence exceeds depth limit".into());
+    }
+    for c in ts.iter().flat_map(|t| &t.clips) {
+        if let Source::Precomp {
+            tracks,
+            sequence_id,
+        } = &c.source
+        {
+            if sequence_id.is_some() {
+                out.push(c)
+            } else {
+                bound_roots(tracks, out, depth + 1)?;
+            }
+        }
+    }
+    Ok(())
+}
+pub fn has_sources(p: &Project) -> bool {
+    fn has(ts: &[Track]) -> bool {
+        ts.iter().flat_map(|t| &t.clips).any(|c| match &c.source {
+            Source::Precomp {
+                sequence_id,
+                tracks,
+            } => sequence_id.is_some() || has(tracks),
+            _ => false,
+        })
+    }
+    !p.editorial.sequences.is_empty() || has(&p.tracks)
+}
+/// Verify materialized views **against their canonical definitions**. Called
+/// before save/load (including history) and picture/audio use. A tampered or
+/// stale fallback must never be displayed or published as the current source.
+pub fn validate_snapshot(p: &Project) -> Result<(), String> {
+    if !has_sources(p) {
+        return Ok(());
+    }
+    let mut roots = vec![];
+    bound_roots(&p.tracks, &mut roots, 0)?;
+    let bin = &p.editorial.sequences;
+    let format = (p.width, p.height, p.fps.to_bits());
+    if let Some(proof) = &p.editorial.sequence_proof {
+        let seen = proof.read().unwrap_or_else(|e| e.into_inner());
+        if format == seen.format
+            && bin.len() == seen.sources.len()
+            && bin.iter().all(|(id, s)| {
+                seen.sources
+                    .get(id)
+                    .is_some_and(|v| v.ptr_eq(&Arc::downgrade(s)))
+            })
+            && roots.iter().all(|c| {
+                seen.layers
+                    .get(&c.id)
+                    .is_some_and(|prior| prior.ptr_eq(&Arc::downgrade(c)))
+            })
+        {
+            return Ok(());
+        }
+    }
+    validate_bin(p)?;
+    let mut available = MAX_NODES;
+    for c in &roots {
+        let Source::Precomp {
+            tracks,
+            sequence_id: Some(id),
+        } = &c.source
+        else {
+            unreachable!()
+        };
+        let def = bin
+            .get(id)
+            .ok_or_else(|| format!("instance '{}' refers to missing sequence '{id}'", c.id))?;
+        let expected = expand(&def.tracks, &c.id, bin, 0, &mut available)?;
+        if !same_tracks(tracks, &expected) {
+            return Err(format!(
+                "stale materialized sequence instance '{}' for canonical source '{id}'",
+                c.id
+            ));
+        }
+    }
+    if let Some(proof) = &p.editorial.sequence_proof {
+        let mut verified = Proof {
+            format,
+            sources: bin
+                .iter()
+                .map(|(k, v)| (k.clone(), Arc::downgrade(v)))
+                .collect(),
+            ..Default::default()
+        };
+        fn mark(ts: &[Track], m: &mut HashMap<String, std::sync::Weak<Clip>>) {
+            for c in ts.iter().flat_map(|t| &t.clips) {
+                if let Source::Precomp {
+                    sequence_id,
+                    tracks,
+                } = &c.source
+                {
+                    if sequence_id.is_some() {
+                        m.insert(c.id.clone(), Arc::downgrade(c));
+                    }
+                    mark(tracks, m);
+                }
+            }
+        }
+        mark(&p.tracks, &mut verified.layers);
+        *proof.write().unwrap_or_else(|e| e.into_inner()) = verified;
+    }
+    Ok(())
+}

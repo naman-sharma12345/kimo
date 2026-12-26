@@ -10,21 +10,23 @@ pub const CODENAME: &str = "Altair";
 pub const COMMIT: &str = env!("KIMO_GIT_COMMIT");
 /// Highest supported saved project schema. Old engines must refuse files
 /// containing new features they would otherwise silently misrender.
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 /// Ordinary files remain v2-compatible. Only feature-bearing saves need v3.
 pub const BASE_SCHEMA_VERSION: u32 = 2;
 
 pub(crate) fn project_schema_version(project: &crate::model::Project) -> u32 {
+    if crate::sequence::has_sources(project){return 4;}
     if crate::scene3d::project_has_holdouts(project)
         || project.uses_analytic_speed_clock()
         || crate::ext::camera_tracker::project_uses_calibrated_lens(project)
         || crate::color::pipeline::project_uses_hlg_reference_input(project)
-    { SCHEMA_VERSION } else { BASE_SCHEMA_VERSION }
+    { 3 } else { BASE_SCHEMA_VERSION }
 }
 
 /// Check an actual saved project or persisted history against its declared
 /// minimum reader schema. Hand-editing away a required header is rejected.
 pub(crate) fn validate_project_schema(project: &crate::model::Project, declared: u32) -> Result<(), String> {
+    crate::sequence::validate_snapshot(project)?;
     crate::scene3d::validate_holdout_project(project)?;
     project.validate_analytic_speed_clocks()?;
     crate::color::pipeline::validate_hlg_reference_input_project(project)?;
