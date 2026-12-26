@@ -94,15 +94,26 @@ impl Member {
             ))
         }
     }
-    fn change(&mut self, kind: &str, d: i64) -> Result<(), String> {
+    fn change(&mut self, kind: &str, d: i64, k: Clock) -> Result<(), String> {
         match kind {
             "move" => {
                 self.start = Clock::add(self.start, d)?;
                 self.end = Clock::add(self.end, d)?;
             }
             "trim_head" => {
+                let old_start = self.start;
                 self.start = Clock::add(self.start, d)?;
-                self.source_in = Clock::add(self.source_in, d)?;
+                // Once sound has been moved by a fractional picture frame,
+                // rounding source and record changes independently can slip
+                // the still-visible samples by one. A head trim consumes
+                // exactly the projected record sample delta; the residual
+                // from prior source slips remains unchanged.
+                let advance = if self.picture {
+                    d
+                } else {
+                    (k.nearest_sample(self.start) - k.nearest_sample(old_start)) * k.sample
+                };
+                self.source_in = Clock::add(self.source_in, advance)?;
             }
             "trim_tail" => self.end = Clock::add(self.end, d)?,
             "slip" => self.source_in = Clock::add(self.source_in, d)?,
@@ -371,7 +382,7 @@ fn same_tracks(a: &Group, b: &Group) -> bool {
                 .any(|n| m.picture == n.picture && m.track_id == n.track_id)
         })
 }
-fn roll(left: &mut Group, right: &mut Group, d: i64) -> Result<(), String> {
+fn roll(left: &mut Group, right: &mut Group, d: i64, k: Clock) -> Result<(), String> {
     if !same_tracks(left, right)
         || left.members.iter().any(|m| {
             right
@@ -386,10 +397,10 @@ fn roll(left: &mut Group, right: &mut Group, d: i64) -> Result<(), String> {
         );
     }
     for m in &mut left.members {
-        m.change("trim_tail", d)?;
+        m.change("trim_tail", d, k)?;
     }
     for m in &mut right.members {
-        m.change("trim_head", d)?;
+        m.change("trim_head", d, k)?;
     }
     Ok(())
 }
@@ -427,7 +438,7 @@ fn edit(s: &mut Session, a: &Value) -> Result<Value, String> {
                 return Err("linked roll requires two distinct groups".into());
             }
             let mut right = original.get(r).ok_or("no such right linked group")?.clone();
-            roll(plan.get_mut(id).unwrap(), &mut right, d)?;
+            roll(plan.get_mut(id).unwrap(), &mut right, d, k)?;
             plan.insert(r.into(), right);
         }
         "ripple_tail" => {
@@ -468,7 +479,7 @@ fn edit(s: &mut Session, a: &Value) -> Result<Value, String> {
                     }
                     let mut next = g.clone();
                     for m in &mut next.members {
-                        m.change("move", d)?
+                        m.change("move", d, k)?
                     }
                     plan.insert(other.clone(), next);
                 } else if first.members.iter().any(|m| {
@@ -491,12 +502,12 @@ fn edit(s: &mut Session, a: &Value) -> Result<Value, String> {
                 }
             }
             for m in &mut plan.get_mut(id).unwrap().members {
-                m.change("trim_tail", d)?
+                m.change("trim_tail", d, k)?
             }
         }
         _ => {
             for m in &mut plan.get_mut(id).unwrap().members {
-                m.change(kind, d)?
+                m.change(kind, d, k)?
             }
         }
     }

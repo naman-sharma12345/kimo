@@ -273,7 +273,24 @@ fn exact_linked_sound_and_picture_survive_move_slip_undo_and_reload() {
     };
     let pic = frame(&mut s, 10);
     let init = sound(&mut s, &g);
-    for _ in 0..5 {
+    edit(&mut s, &g, "move", 1, "");
+    let moved = sound(&mut s, &g);
+    let before_trim = kimo_core::audio::mix_strict(&s.project).unwrap();
+    edit(&mut s, &g, "trim_head", 1, "");
+    let trimmed = sound(&mut s, &g);
+    assert_eq!(trimmed.0 - moved.0, 1601);
+    assert_eq!(
+        trimmed.2 - moved.2,
+        1601,
+        "a fractional move must not slip retained source PCM when trimming its head"
+    );
+    assert_eq!(
+        kimo_core::audio::mix_strict(&s.project).unwrap(),
+        before_trim
+    );
+    edit(&mut s, &g, "trim_head", -1, "");
+    assert_eq!(sound(&mut s, &g), moved);
+    for _ in 1..5 {
         edit(&mut s, &g, "move", 1, "")
     }
     let now = sound(&mut s, &g);

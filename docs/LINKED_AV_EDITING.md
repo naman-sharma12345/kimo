@@ -32,8 +32,10 @@ Exact arithmetic uses an integer common clock, the LCM of the rational
 picture rate numerator and 48,000. A 30000/1001 project uses 240,000 ticks/s:
 a frame is 8,008 ticks, a sample 5. A frame-length sound move therefore
 accumulates **ticks**, never repeatedly rounded samples. Only projection
-into a clip's existing seconds fields rounds sound boundaries to nearest
-sample (half-up); independent original offsets remain intact. Head trimming
+into a clip's existing seconds fields rounds record and slip boundaries to nearest
+sample (half-up). Sound head trims (including the right side of a roll)
+advance source ticks by the actual projected record-sample delta: this
+preserves retained PCM even after a fractional-frame move. Head trimming
 moves clip-local keys and active fade phase; tail adjusting keeps active
 fade-out phase. On sound, the actual audio mixer uses sample-snapped
 placement and the exact origin-decoded source path (also in ranged mixes).
