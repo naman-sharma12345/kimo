@@ -375,10 +375,6 @@ fn normal_readbacks_do_not_invent_a_plane_for_bitmap_or_warped_sources() {
         .unwrap()
         .to_owned();
     effect(&mut s, &c, "normal_direction_matte", json!({}));
-    assert!(
-        frame(&s, 1.)
-            .err()
-            .unwrap()
-            .contains("auxiliary checkout requires a timeline Scene3D source or a registered flat EXR picture")
-    );
+    let error = frame(&s, 1.).err().expect("unregistered solid must not invent an auxiliary plane");
+    assert!(error.contains("no registered auxiliary passes: use native Scene3D or attach_flat_exr_aux on an exact registered EXR picture"), "unexpected auxiliary source diagnostic: {error}");
 }
