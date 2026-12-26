@@ -1811,7 +1811,10 @@ pub fn frame_buffers(p: &Project) -> usize {
         // keep the base allowance for the surrounding clip/compositor.
         let mut peak = if let Source::Scene3D(sc)=&clip.source {
             let fb=w.saturating_mul(h).saturating_mul(16).max(1);
-            crate::scene3d::workspace_bytes(sc,w,h).div_ceil(fb)
+            let workspace=if clip.effects.iter().any(|e| crate::ec_bridge::reads_aux(&e.kind)) {
+                crate::scene3d::aux::workspace_bytes(sc,w,h,true)
+            } else { crate::scene3d::workspace_bytes(sc,w,h) };
+            workspace.div_ceil(fb)
         } else {0};
         for e in clip.effects.iter().filter(|e| e.kind == "vfx_graph") {
             let parsed = e.strings.get("graph")

@@ -90,6 +90,22 @@ pub(crate) fn checkout(
     Ok(Some(pass))
 }
 
+/// One worker's conservative checkout admission, including the temporary
+/// integer labels, retained float visibility planes and the geometry workspace.
+/// Use worst-case object IDs in parallel worker planning (selectors can animate).
+pub(crate) fn workspace_bytes(sc: &Scene3D, w: usize, h: usize, ids: bool) -> usize {
+    let ss = if sc.ssaa == 0 {
+        2
+    } else {
+        sc.ssaa.min(4) as usize
+    };
+    super::workspace_bytes(sc, w, h).saturating_add(
+        w.saturating_mul(h)
+            .saturating_mul(ss * ss)
+            .saturating_mul(if ids { 14 } else { 10 }),
+    )
+}
+
 fn rasterize(
     sc: &Scene3D,
     t: f64,
@@ -117,14 +133,7 @@ fn rasterize(
                 .into(),
         );
     }
-    let out_bytes = count
-        .checked_mul(if ids { 14 } else { 10 })
-        .ok_or("aux plane size overflow")?;
-    crate::resource_limits::reserve(
-        out_bytes
-            .checked_add(super::workspace_bytes(sc, w, h))
-            .ok_or("scene auxiliary budget overflow")?,
-    )?;
+    crate::resource_limits::reserve(workspace_bytes(sc, w, h, ids))?;
     let mut raw = Raster {
         z: vec![],
         ids: vec![0; count],

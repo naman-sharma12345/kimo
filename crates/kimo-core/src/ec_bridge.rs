@@ -85,6 +85,12 @@ fn table(existing: &BTreeSet<String>) -> &'static (Vec<Entry>, HashMap<&'static 
 /// The `strings` keys bridged effect `kind` reads: its layer inputs (clip ids).
 pub fn string_keys(kind: &str) -> Vec<String> { let _ = crate::color::catalog3(); table(&BTreeSet::new()).1.get(kind).map(|b| b.layers.iter().map(|l| l.0.clone()).collect()).unwrap_or_default() }
 
+/// Whether a timeline effect requests native auxiliary visibility planes.
+pub(crate) fn reads_aux(kind: &str) -> bool {
+    let _ = crate::color::catalog3();
+    table(&BTreeSet::new()).1.get(kind).is_some_and(|b| kimo_ec::channel3d::reads_aux(b.spec.id))
+}
+
 /// Named layer dependencies of a built-in EC effect. Other string parameters (LUT paths,
 /// source labels, etc.) are never treated as clip IDs, even if their values look like one.
 pub(crate) fn bound_inputs(e: &crate::model::Effect) -> impl Iterator<Item=(&str, &str)> {

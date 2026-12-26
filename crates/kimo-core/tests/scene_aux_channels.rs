@@ -174,3 +174,14 @@ fn moving_geometry_and_frozen_picture_use_the_identical_source_clock() {
     );
     near(sample(&frame(&s, 3.).unwrap(), 12)[3], 1.);
 }
+
+#[test]
+fn multiworker_export_accounts_for_the_scene_auxiliary_samples() {
+    let (mut s, c) = scene();
+    let base = render::frame_buffers(&s.project);
+    effect(&mut s, &c, "id_matte", json!({"id_selection":19}));
+    assert!(
+        render::frame_buffers(&s.project) > base,
+        "auxiliary sample planes need a larger worker envelope"
+    );
+}
