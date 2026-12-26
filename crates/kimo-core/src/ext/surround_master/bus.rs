@@ -3,7 +3,7 @@
 use super::dynamics::Dynamics;
 use super::noise_restore::Restorer;
 use crate::audio::delivery_meter::{gain_candidates, Contract, Measurements, Meter, Mode, Report};
-use crate::audio::surround_graph::{Compressor, Gain, Insert, NoiseRestore, Stage};
+use crate::audio::surround_graph::{Compressor, Convolution, Gain, Insert, NoiseRestore, Stage};
 use std::collections::{BTreeMap, VecDeque};
 use std::{
     fs::{File, OpenOptions},
@@ -279,12 +279,50 @@ impl Bus {
         let old = std::mem::replace(self, next);
         old.release()
     }
+    fn convolution(
+        &mut self,
+        p: &crate::model::Project,
+        c: &Convolution,
+        dir: &Path,
+    ) -> Result<(), String> {
+        let mut input = self.reader()?;
+        let mut dry = self.reader()?;
+        let mut next = Self::new(dir, self.frames)?;
+        {
+            reserve(BLOCK * 24)?;
+            let mut out = BufWriter::with_capacity(BLOCK * 24, &mut next.f);
+            super::convolution::process(
+                p,
+                c,
+                self.frames,
+                || read_frame(&mut input),
+                || read_frame(&mut dry),
+                |x| write_frame(&mut out, x),
+            )?;
+            out.flush().map_err(|e| e.to_string())?;
+        }
+        drop(input);
+        drop(dry);
+        let old = std::mem::replace(self, next);
+        old.release()
+    }
+    #[cfg(test)]
     pub fn process(
         &mut self,
         stage: &Stage,
         origin: u64,
         dir: &Path,
         keys: &BTreeMap<String, Bus>,
+    ) -> Result<(), String> {
+        self.process_project(stage, origin, dir, keys, None)
+    }
+    pub fn process_project(
+        &mut self,
+        stage: &Stage,
+        origin: u64,
+        dir: &Path,
+        keys: &BTreeMap<String, Bus>,
+        project: Option<&crate::model::Project>,
     ) -> Result<(), String> {
         if stage.mute {
             self.f
@@ -296,6 +334,11 @@ impl Bus {
         for insert in &stage.inserts {
             match insert {
                 Insert::NoiseRestore(c) => self.noise_restore(c, origin, dir)?,
+                Insert::Convolution(c) => self.convolution(
+                    project.ok_or("convolution requires the authored project")?,
+                    c,
+                    dir,
+                )?,
                 Insert::Compressor(c) => {
                     let key = c
                         .key_bus

@@ -1,13 +1,15 @@
 //! Persisted, explicitly authored 5.1 print graph. No guessed conversion
 //! from a stereo project. Each strip is typed by its input and the graph
 //! processes only FL FR FC LFE SL SR once converted at the ingress.
-use crate::model::Track;
+use crate::model::{Asset, Track};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const MASTER: &str = "master";
 pub const MAX_BUSES: usize = 16;
 pub const MAX_KEYS: usize = 4096;
+/// A bounded room or speaker impulse response, on the native 48 kHz lattice.
+pub const MAX_IR_FRAMES: usize = 8 * 48000;
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Speaker {
     FL,
@@ -119,6 +121,7 @@ pub enum Insert {
     },
     Compressor(Compressor),
     NoiseRestore(NoiseRestore),
+    Convolution(Convolution),
 }
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -306,6 +309,48 @@ impl NoiseRestore {
         self.strength == 0. || self.max_reduction_db == 0.
     }
 }
+fn default_wet() -> f64 {
+    1.
+}
+/// A pinned, causal room / speaker impulse response. Native mono applies the
+/// same kernel independently to all six speakers; a declared 5.1(side) IR
+/// supplies a separate diagonal kernel for each. No normalization or onset
+/// guessing. The optional anchor is an explicit measured alignment offset.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Convolution {
+    pub asset_id: String,
+    pub sha256: String,
+    #[serde(default = "default_wet")]
+    pub wet: f64,
+    #[serde(default)]
+    pub wet_gain_db: f64,
+    #[serde(default)]
+    pub anchor_sample: usize,
+}
+impl Convolution {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.asset_id.is_empty()
+            || self.asset_id.len() > 80
+            || self.sha256.len() != 64
+            || !self
+                .sha256
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err("convolution requires an asset_id and pinned lowercase SHA256".into());
+        }
+        if !self.wet.is_finite()
+            || !(0. ..=1.).contains(&self.wet)
+            || !self.wet_gain_db.is_finite()
+            || !(-96. ..=24.).contains(&self.wet_gain_db)
+            || self.anchor_sample >= MAX_IR_FRAMES
+        {
+            return Err("convolution wet must be 0..1, wet_gain_db -96..24 and anchor_sample within 8 seconds".into());
+        }
+        Ok(())
+    }
+}
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Stage {
@@ -343,6 +388,7 @@ impl Stage {
             match insert {
                 Insert::Compressor(c) => c.validate()?,
                 Insert::NoiseRestore(c) => c.validate()?,
+                Insert::Convolution(c) => c.validate()?,
                 Insert::Fir { coeffs, .. } => {
                     if coeffs.is_empty()
                         || coeffs.len() > 129
@@ -401,6 +447,30 @@ pub struct Graph {
     pub limiter_ceiling_db: Option<f64>,
 }
 impl Graph {
+    pub fn convolutions(&self) -> impl Iterator<Item = &Convolution> {
+        std::iter::once(&self.master)
+            .chain(self.routes.iter().map(|r| &r.stage))
+            .chain(self.buses.iter().map(|b| &b.stage))
+            .flat_map(|s| s.inserts.iter())
+            .filter_map(|i| {
+                if let Insert::Convolution(c) = i {
+                    Some(c)
+                } else {
+                    None
+                }
+            })
+    }
+    pub fn uses_convolution(&self) -> bool {
+        self.convolutions().next().is_some()
+    }
+    pub fn validate_assets(&self, assets: &BTreeMap<String, Asset>) -> Result<(), String> {
+        for c in self.convolutions() {
+            if !assets.contains_key(&c.asset_id) {
+                return Err(format!("missing convolution IR asset '{}'", c.asset_id));
+            }
+        }
+        Ok(())
+    }
     pub fn uses_noise_restore(&self) -> bool {
         self.master.has_noise_restore()
             || self.routes.iter().any(|r| r.stage.has_noise_restore())
@@ -428,6 +498,9 @@ impl Graph {
     /// and no accidental repeated destinations masquerading as a send.
     pub fn validate(&self, tracks: &[Track]) -> Result<Vec<usize>, String> {
         self.master.validate()?;
+        if self.convolutions().count() > 16 {
+            return Err("surround graph supports at most sixteen convolution inserts".into());
+        }
         if self
             .limiter_ceiling_db
             .is_some_and(|d| !d.is_finite() || !(-24.0..=0.).contains(&d))

@@ -10,11 +10,12 @@ pub const CODENAME: &str = "Altair";
 pub const COMMIT: &str = env!("KIMO_GIT_COMMIT");
 /// Highest supported saved project schema. Old engines must refuse files
 /// containing new features they would otherwise silently misrender.
-pub const SCHEMA_VERSION: u32 = 9;
+pub const SCHEMA_VERSION: u32 = 11;
 /// Ordinary files remain v2-compatible. Opt-in features use explicit reader gates.
 pub const BASE_SCHEMA_VERSION: u32 = 2;
 
 pub(crate) fn project_schema_version(project: &crate::model::Project) -> u32 {
+    if project.surround_mix.as_ref().is_some_and(|g|g.uses_convolution()) { return 11; }
     if !project.editorial.pinned_sequence_inputs.is_empty() || project.surround_mix.as_ref().is_some_and(|g|g.uses_noise_restore()) { return 9; }
     if crate::ext::st_map::project_has_st_map(project) { return 8; }
     if crate::scene3d::physical_shutter::project_has_physical_shutter(project)
@@ -35,7 +36,7 @@ pub(crate) fn validate_project_schema(project: &crate::model::Project, declared:
     crate::sequence::pins::validate(project)?;
     crate::sequence::validate_snapshot(project)?;
     crate::av_link::validate(project)?;
-    if let Some(g)=&project.surround_mix{g.validate(&project.tracks)?;}
+    if let Some(g)=&project.surround_mix{g.validate(&project.tracks)?;g.validate_assets(&project.assets)?;}
     crate::scene3d::validate_holdout_project(project)?;
     crate::ext::st_map::validate_project(project)?;
     project.validate_analytic_speed_clocks()?;

@@ -150,7 +150,7 @@ pub fn sanitize(v: &Value, l: &Limits, depth: usize) -> Result<(), String> {
 pub fn check_project(p: &crate::model::Project, l: &Limits) -> Result<(), String> {
     crate::sequence::pins::validate(p)?;
     crate::av_link::validate(p)?;
-    if let Some(g)=&p.surround_mix{g.validate(&p.tracks)?;}
+    if let Some(g)=&p.surround_mix{g.validate(&p.tracks)?;g.validate_assets(&p.assets)?;}
     p.grade_scopes.validate(p)?;
     crate::scene3d::validate_holdout_project(p)?;
     crate::ext::st_map::validate_project(p)?;

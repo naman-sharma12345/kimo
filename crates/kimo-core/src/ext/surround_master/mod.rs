@@ -14,6 +14,7 @@ use std::{
     time::Duration,
 };
 mod bus;
+mod convolution;
 mod dynamics;
 mod native_src;
 mod noise_restore;
@@ -417,6 +418,7 @@ fn run_print(ss: &mut Session, a: &Value, stem_package: bool) -> Result<Value, S
             .map_err(|e| format!("invalid surround routes: {e}"))?
     };
     let order = graph.validate(&p.tracks)?;
+    graph.validate_assets(&p.assets)?;
     let request = if stem_package {
         Some(stems::Request::parse(a, &graph, range.start)?)
     } else {
@@ -544,7 +546,7 @@ fn run_print(ss: &mut Session, a: &Value, stem_package: bool) -> Result<Value, S
                 } else {
                     stereo_track(p, t, &mut stem, m, &span)?;
                 }
-                stem.process(&r.stage, span.start, dir, &keys)?;
+                stem.process_project(&r.stage, span.start, dir, &keys, Some(p))?;
                 deliver(&stem, &r.bus, &r.sends, &mut buses)?;
                 stem.release()?;
             }
@@ -552,7 +554,7 @@ fn run_print(ss: &mut Session, a: &Value, stem_package: bool) -> Result<Value, S
         for &i in &order {
             let b = &graph.buses[i];
             let mut sub = buses.remove(&b.id).ok_or("submix disappeared")?;
-            sub.process(&b.stage, span.start, dir, &keys)?;
+            sub.process_project(&b.stage, span.start, dir, &keys, Some(p))?;
             if let Some(pkg) = &mut package {
                 pkg.submix(b, &sub)?;
             }
@@ -572,7 +574,7 @@ fn run_print(ss: &mut Session, a: &Value, stem_package: bool) -> Result<Value, S
         }
         let reference = dir.join("reference-master.wav");
         let final_report = if include_master {
-            master.process(&graph.master, span.start, dir, &keys)?;
+            master.process_project(&graph.master, span.start, dir, &keys, Some(p))?;
             for (_, key) in keys {
                 key.release()?;
             }
@@ -634,6 +636,7 @@ fn set_mix(ss: &mut Session, a: &Value) -> Result<Value, String> {
         let g: Graph = serde_json::from_value(graph.clone())
             .map_err(|e| format!("invalid surround graph: {e}"))?;
         g.validate(&ss.project.tracks)?;
+        convolution::validate_graph(&ss.project, &g)?;
         Some(g)
     };
     ss.project.surround_mix = g;
@@ -642,6 +645,7 @@ fn set_mix(ss: &mut Session, a: &Value) -> Result<Value, String> {
 fn inspect_mix(ss: &mut Session, _: &Value) -> Result<Value, String> {
     let p = &ss.project;
     let ids = if let Some(g) = &p.surround_mix {
+        g.validate_assets(&p.assets)?;
         g.validate(&p.tracks)?
             .iter()
             .map(|&i| g.buses[i].id.clone())
@@ -652,6 +656,9 @@ fn inspect_mix(ss: &mut Session, _: &Value) -> Result<Value, String> {
     Ok(
         json!({"graph":p.surround_mix,"processing_order":ids,"layout":"5.1(side)","channel_order":NAMES,"sample_rate":48000}),
     )
+}
+fn inspect_ir(ss: &mut Session, a: &Value) -> Result<Value, String> {
+    convolution::inspect(&ss.project, str_arg(a,"asset_id")?)
 }
 fn delivery_schema() -> Value {
     json!({
@@ -733,7 +740,14 @@ pub fn commands() -> Vec<Command> {
         run:stem_import::import
     },
     Command{
-        name:"set_surround_mix",description:"Atomically author or clear a persisted discrete 5.1 print graph. Typed stereo/native ingress, named submixes, post-fader sends, absolute-sample dB gain keys, per-speaker trims, compensated FIR, linked compressor/sidechain and learned noise-print restoration inserts, one optional linked limiter. Reject feedback and invalid track/bus references. Omit routes at export_surround_master to print it. Legacy stereo routes are independent.",
+        name:"inspect_surround_ir",
+        description:"Inspect a registered native room impulse-response WAVE and return an exact SHA256-pinned convolution insert. Accepts mono or declared 5.1(side) PCM16/24/32 or float32 at 48 kHz, up to eight seconds. No normalization, resampling or onset inference.",
+        mutates:false,
+        schema:obj(vec![("asset_id",s("registered impulse-response WAVE asset ID"))],&["asset_id"]),
+        run:inspect_ir
+    },
+    Command{
+        name:"set_surround_mix",description:"Atomically author or clear a persisted discrete 5.1 print graph. Typed stereo/native ingress, named submixes, post-fader sends, absolute-sample dB gain keys, per-speaker trims, compensated FIR, linked compressor/sidechain, learned noise-print restoration and pinned IR convolution inserts, one optional linked limiter. Reject feedback and invalid track/bus references. Omit routes at export_surround_master to print it. Legacy stereo routes are independent.",
         mutates:true,
         schema:obj(vec![("graph",serde_json::from_str(include_str!("graph.schema.json")).expect("built-in surround graph schema"))],&["graph"]),
         run:set_mix
