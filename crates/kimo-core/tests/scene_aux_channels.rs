@@ -146,3 +146,31 @@ fn unsupported_or_unregistered_passes_do_not_silently_render_beauty() {
         );
     }
 }
+
+#[test]
+fn moving_geometry_and_frozen_picture_use_the_identical_source_clock() {
+    let (mut s, c) = scene();
+    let clip = s.project.find_clip_mut(&c).unwrap();
+    let kimo_core::model::Source::Scene3D(sc) = &mut clip.source else {
+        unreachable!()
+    };
+    sc.objects[0].keys = serde_json::from_value(json!([
+        {"t":0,"pos":[0,0,0]},{"t":1,"pos":[24,0,0]}
+    ]))
+    .unwrap();
+    effect(
+        &mut s,
+        &c,
+        "id_matte",
+        json!({"id_selection":65000,"use_coverage":1}),
+    );
+    // Clip starts at 2s; the near surface leaves screen x=12 by local time 1.
+    near(sample(&frame(&s, 2.).unwrap(), 12)[3], 1.);
+    near(sample(&frame(&s, 3.).unwrap(), 12)[3], 0.);
+    call(
+        &mut s,
+        "set_time_mode",
+        json!({"clip_id":c,"mode":"freeze","at":0}),
+    );
+    near(sample(&frame(&s, 3.).unwrap(), 12)[3], 1.);
+}

@@ -72,6 +72,9 @@ pub(crate) fn checkout(
     {
         return Err("a flat visibility pass cannot represent scene shutter blur, depth of field, translucent objects or shadow catchers; render separate opaque passes".into());
     }
+    if sc.objects.iter().any(|o| o.object_id == Some(0)) {
+        return Err("object_id 0 is reserved for background; use labels in 1..65535".into());
+    }
     if needs_id
         && sc
             .objects
@@ -107,6 +110,13 @@ fn rasterize(
         h.checked_mul(ss).ok_or("aux height overflow")?,
     );
     let count = sw.checked_mul(sh).ok_or("aux grid overflow")?;
+    if u64::try_from(count).is_err() || count as u64 > crate::resource_limits::current().max_pixels
+    {
+        return Err(
+            "native auxiliary supersample grid exceeds max_pixels; reduce SSAA or resolution"
+                .into(),
+        );
+    }
     let out_bytes = count
         .checked_mul(if ids { 14 } else { 10 })
         .ok_or("aux plane size overflow")?;
