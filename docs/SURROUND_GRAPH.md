@@ -30,7 +30,9 @@ A graph is round-tripped in project files and changes are undoable.
 ```
 
 - Speaker order **FL FR FC LFE SL SR**. Input is typed: stereo mix (explicit
-  stereo conversion) or declared lossless 48 kHz native 5.1. Ingress maps
+  stereo conversion) or declared lossless native 5.1. The bus clock is 48 kHz;
+  [high-quality source-rate conform](SURROUND_NATIVE_SRC.md) also accepts
+  common native sound-post rates with precise source timestamps. Ingress maps
   channels by speaker or the existing surround panner. Thereafter every
   named bus is six independent channels. No hidden upmix.
 - Each route has a primary destination and up to eight post-fader sends to

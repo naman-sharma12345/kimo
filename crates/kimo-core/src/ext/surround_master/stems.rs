@@ -438,6 +438,7 @@ impl<'a> Package<'a> {
         end_frame: usize,
         start_sample: u64,
         unrouted: &[&str],
+        native_conform: Option<Value>,
     ) -> Result<(Value, u64), String> {
         let expected = self.req.buses.len()
             + self.req.master_input as usize
@@ -449,11 +450,14 @@ impl<'a> Package<'a> {
         // buses plus sends and keys reconstructs the master.
         self.members
             .sort_by(|a, b| a["file"].as_str().cmp(&b["file"].as_str()));
-        let manifest = json!({"format":"kimo_surround_stems_v1","sample_rate":48000,
+        let mut manifest = json!({"format":"kimo_surround_stems_v1","sample_rate":48000,
             "channel_order":ORDER,"start_frame":start_frame,"end_frame":end_frame,
             "start_sample":start_sample,"sample_frames":self.frames,"time_reference_samples":self.req.time_reference,
             "unrouted_media_track_ids":unrouted,"members":std::mem::take(&mut self.members),
             "semantics":"post-fader taps may overlap via routing/sends; detector-only keys are not audible; taps are before master processing/normalization and are not necessarily additive"});
+        if let Some(report) = native_conform {
+            manifest["native_rate_conform"] = report;
+        }
         let bytes = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
         self.append("manifest.json", bytes.len() as u64, Cursor::new(bytes))?;
         let mut writer = self
@@ -519,7 +523,7 @@ mod tests {
         let master = d.join("actual-master.wav");
         let (_, large) = b.finish_range(&master, 0.5, 5..9, None).unwrap();
         out.master(&master, large, json!({"test":true})).unwrap();
-        let (m, len) = out.finish(0, 1, 5, &[]).unwrap();
+        let (m, len) = out.finish(0, 1, 5, &[], None).unwrap();
         assert_eq!(len, std::fs::metadata(&package).unwrap().len());
         assert_eq!(m["time_reference_samples"], 172800005);
         let mut archive = tar::Archive::new(File::open(&package).unwrap());
@@ -607,7 +611,7 @@ mod tests {
         p.submix(&b0, &b).unwrap();
         p.submix(&graph.buses[1], &b).unwrap();
         p.master_input(&b).unwrap();
-        let e = p.finish(0, 1, 0, &[]).unwrap_err();
+        let e = p.finish(0, 1, 0, &[], None).unwrap_err();
         assert!(e.contains("max_archive_bytes"), "{e}");
         req.max_archive_bytes = None;
         let path = d.join("all.tar");
@@ -615,7 +619,7 @@ mod tests {
         p.submix(&b0, &b).unwrap();
         p.submix(&graph.buses[1], &b).unwrap();
         p.master_input(&b).unwrap();
-        let (m, bytes) = p.finish(0, 1, 0, &[]).unwrap();
+        let (m, bytes) = p.finish(0, 1, 0, &[], None).unwrap();
         let item = m["members"]
             .as_array()
             .unwrap()

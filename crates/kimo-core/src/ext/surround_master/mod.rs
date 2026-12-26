@@ -6,7 +6,7 @@ use crate::audio::surround_graph::{Gain, Graph, Input, Stage, MASTER};
 use crate::model::{self, Project, Source, Track};
 use kimo_fc_audio::channels::{pan51_matrix, Layout, Pan51};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fs::File,
     io::{BufReader, Read},
     path::Path,
@@ -15,6 +15,7 @@ use std::{
 };
 mod bus;
 mod dynamics;
+mod native_src;
 mod stems;
 const NAMES: [&str; 6] = ["FL", "FR", "FC", "LFE", "SL", "SR"];
 type Matrix = [[f32; 6]; 6];
@@ -110,6 +111,7 @@ fn native_track(
     m: &Matrix,
     range: &std::ops::Range<u64>,
     dir: &Path,
+    conformed_rates: &mut BTreeSet<u32>,
 ) -> Result<(), String> {
     let strip = p.track_mix.get(&t.id);
     if strip.is_some_and(|s| s.pan != 0. || !s.effects.is_empty()) {
@@ -182,29 +184,25 @@ fn native_track(
         )?;
         let info: Value = serde_json::from_slice(&hdr).map_err(|e| e.to_string())?;
         let s = &info["streams"][0];
-        // Coarser containers cannot unambiguously place a discontinuity on
-        // this sample grid. Do not create artificial one-sample corrections
-        // from per-packet timestamp rounding.
-        let exact_clock = s["time_base"]
+        // A discontinuity must be located on the NATIVE sample lattice,
+        // before converting to the programme clock.
+        let rate = s["sample_rate"]
             .as_str()
-            .and_then(|v| v.split_once('/'))
-            .and_then(|(n, d)| {
-                let n = n.parse::<u64>().ok()?.checked_mul(48000)?;
-                let d = d.parse::<u64>().ok()?;
-                Some(n > 0 && d >= n && d % n == 0)
-            })
-            .unwrap_or(false);
+            .and_then(|s| s.parse::<u32>().ok());
+        let exact_clock = rate
+            .zip(s["time_base"].as_str())
+            .is_some_and(|(rate, tb)| native_src::source_clock(rate, tb));
         if !exact_clock
             || s["channels"] != 6
-            || s["sample_rate"] != "48000"
             || !matches!(s["channel_layout"].as_str(), Some("5.1" | "5.1(side)"))
             || !matches!(
                 s["codec_name"].as_str(),
                 Some("pcm_s16le" | "pcm_s24le" | "pcm_s32le" | "pcm_f32le" | "flac")
             )
         {
-            return Err(format!("clip {}: native route needs declared 48 kHz 5.1/5.1(side) lossless PCM or FLAC with a sample-accurate source timebase; got {s}",c.id));
+            return Err(format!("clip {}: native route needs declared 5.1/5.1(side) lossless PCM or FLAC at a supported native sample rate with a sample-accurate native source timebase; got {s}",c.id));
         }
+        let rate = rate.ok_or("missing native sample rate")?;
         let n = last - first;
         let local = first - clip0;
         let inp = samples(c.in_point)?
@@ -218,16 +216,27 @@ fn native_track(
         let mut cmd = Process::new("ffmpeg");
         // Preserve relative stream origins (the first audio packet can be
         // later than video). Hard-fill/drop timestamp discontinuities with
-        // silence/sample removal, never time-stretch or resample the stem.
-        cmd.args(["-v", "error", "-nostdin", "-y", "-copyts", "-start_at_zero", "-i"])
-            .arg(&file)
-            .args(["-map", "0:a:0", "-vn", "-af"])
-            .arg(format!("aresample=48000:async=1:min_comp=0.00001:min_hard_comp=0.00001:first_pts=0,atrim=start_sample={inp}:end_sample={end}"))
-            .args(["-c:a", "pcm_f32le", "-f", "f32le"])
-            .arg(&raw);
+        // silence/sample removal, never time-stretch. Only non-48k sources
+        // receive the high-quality rational SRC AFTER native-clock alignment.
+        cmd.args([
+            "-v",
+            "error",
+            "-nostdin",
+            "-y",
+            "-copyts",
+            "-start_at_zero",
+            "-i",
+        ])
+        .arg(&file)
+        .args(["-map", "0:a:0", "-vn", "-af"])
+        .arg(native_src::filter(rate, inp, end)?)
+        .args(["-c:a", "pcm_f32le", "-f", "f32le"])
+        .arg(&raw);
         crate::color::process::wait_command(
             &mut cmd,
-            crate::color::process::encode_deadline((n / 1600 + 1) as usize),
+            crate::color::process::encode_deadline(
+                usize::try_from(end / 1600 + 1).map_err(|_| "native origin pass clock overflow")?,
+            ),
         )?;
         let f = File::open(&raw).map_err(|e| e.to_string())?;
         if f.metadata().map_err(|e| e.to_string())?.len()
@@ -255,6 +264,9 @@ fn native_track(
         })?;
         drop(f);
         std::fs::remove_file(raw).map_err(|e| e.to_string())?;
+        if rate != 48000 {
+            conformed_rates.insert(rate);
+        }
     }
     Ok(())
 }
@@ -309,7 +321,7 @@ fn stereo_track(
     }
     Ok(())
 }
-const DESCRIPTION:&str="Export authored or explicitly routed 48 kHz 5.1 audio to 24-bit WAV/RF64. Omit routes to print the saved surround graph. Map stereo track signals or native lossless 5.1 to named speakers; sum before shared master processing. Speaker order FL FR FC LFE SL SR.";
+const DESCRIPTION:&str="Export authored or explicitly routed 48 kHz 5.1 audio to 24-bit WAV/RF64. Omit routes to print the saved surround graph. Map stereo track signals or native lossless 5.1 (48 kHz or supported source rates conformed at high quality) to named speakers; sum before shared master processing. Speaker order FL FR FC LFE SL SR.";
 fn potential_media(c: &model::Clip) -> bool {
     if c.audio.mute {
         return false;
@@ -504,6 +516,7 @@ fn run_print(ss: &mut Session, a: &Value, stem_package: bool) -> Result<Value, S
         };
         let key_buses = graph.key_buses();
         let mut keys = BTreeMap::new();
+        let mut conformed_rates = BTreeSet::new();
         for (r, t, native, m) in &routes {
             if model::effective_mute(&p.tracks, t) || r.stage.mute {
                 continue;
@@ -518,14 +531,14 @@ fn run_print(ss: &mut Session, a: &Value, stem_package: bool) -> Result<Value, S
             {
                 let dest = buses.get_mut(MASTER).unwrap();
                 if *native {
-                    native_track(p, t, dest, m, &span, dir)?;
+                    native_track(p, t, dest, m, &span, dir, &mut conformed_rates)?;
                 } else {
                     stereo_track(p, t, dest, m, &span)?;
                 }
             } else {
                 let mut stem = bus::Bus::new(dir, frames)?;
                 if *native {
-                    native_track(p, t, &mut stem, m, &span, dir)?;
+                    native_track(p, t, &mut stem, m, &span, dir, &mut conformed_rates)?;
                 } else {
                     stereo_track(p, t, &mut stem, m, &span)?;
                 }
@@ -550,6 +563,7 @@ fn run_print(ss: &mut Session, a: &Value, stem_package: bool) -> Result<Value, S
                 sub.release()?;
             }
         }
+        let native_conform = native_src::report(&conformed_rates);
         let mut master = buses.remove(MASTER).ok_or("master disappeared")?;
         if let Some(pkg) = &mut package {
             pkg.master_input(&master)?;
@@ -573,6 +587,9 @@ fn run_print(ss: &mut Session, a: &Value, stem_package: bool) -> Result<Value, S
             if let Some(report) = report {
                 result["delivery"] = json!(report);
             }
+            if let Some(conform) = &native_conform {
+                result["native_rate_conform"] = conform.clone();
+            }
             if let Some(pkg) = &mut package {
                 // The archive member has its own name and BWF-compatible
                 // header. Report DSP/PCM measurements, not a fake file path.
@@ -591,7 +608,8 @@ fn run_print(ss: &mut Session, a: &Value, stem_package: bool) -> Result<Value, S
             None
         };
         if let Some(pkg) = package {
-            let (manifest, archive_bytes) = pkg.finish(f0, f1, range.start, &unrouted)?;
+            let (manifest, archive_bytes) =
+                pkg.finish(f0, f1, range.start, &unrouted, native_conform)?;
             Ok(
                 json!({"path":dst,"archive":"tar","archive_bytes":archive_bytes,"manifest":manifest}),
             )

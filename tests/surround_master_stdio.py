@@ -155,7 +155,7 @@ def main():
         before = master.read_bytes()
         refused(lambda: deliver([nr], overwrite=True), "unrouted media tracks")
         refused(lambda: deliver([nr,{**sr,"source":"native_5_1","map":NAMES}], overwrite=True),
-                "needs declared 48 kHz")
+                "native route needs declared")
         assert master.read_bytes() == before
 
         deliver([{**nr,"pan":{"x":0,"y":1,"center":1,"lfe":1}}, sr], overwrite=True)
