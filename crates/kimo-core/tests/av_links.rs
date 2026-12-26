@@ -462,3 +462,33 @@ fn partial_edits_and_revision_copy_fail_closed_and_history_keeps_reader_gate() {
     .contains("requiring schema_version 5"));
     assert_eq!(sound(&mut loaded, &g), initial);
 }
+
+#[test]
+fn complete_mix_does_not_invent_terminal_sample_at_an_exact_endpoint() {
+    let mut s = Session::new();
+    let t = track(&mut s);
+    let end = (2. / 48000. + 1602. / 48000.) * 48000.;
+    assert!(
+        end > 1604.0,
+        "regression needs the actual binary64 upward-rounding witness"
+    );
+    let clip = op(
+        &mut s,
+        "add_clip",
+        json!({"track_id":t,"source_type":"solid","start":2./48000.,"duration":1602./48000.}),
+    )["clip_id"]
+        .clone();
+    assert_eq!(
+        kimo_core::audio::mix_strict(&s.project).unwrap().len(),
+        2 * 1604
+    );
+    op(
+        &mut s,
+        "trim_clip",
+        json!({"clip_id":clip,"duration":1602.25/48000.}),
+    );
+    assert_eq!(
+        kimo_core::audio::mix_strict(&s.project).unwrap().len(),
+        2 * 1605
+    );
+}

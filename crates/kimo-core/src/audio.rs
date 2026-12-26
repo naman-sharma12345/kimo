@@ -314,7 +314,9 @@ pub(crate) fn fit_master_pcm(pcm:&mut Vec<f32>,samples:usize)->Result<(),AudioEr
 }
 fn strict_samples(seconds:f64)->Result<usize,AudioError>{
     if !seconds.is_finite()||seconds<0.{return Err(AudioError::InvalidInput("finite nonnegative duration required".into()))}
-    let frames=(seconds*SR as f64).ceil();
+    // Do not manufacture a terminal sample from a one-ULP representation
+    // error at an exact 48-kHz endpoint. Genuine fractions still ceil.
+    let frames=snap_sample(seconds*SR as f64).ceil();
     // Reject before a saturating float cast, and guarantee stereo alignment.
     if !frames.is_finite()||frames>=usize::MAX as f64/2.{return Err(AudioError::ResourceLimit("sample count overflow".into()))}
     (frames as usize).checked_mul(2).ok_or_else(||AudioError::ResourceLimit("sample count overflow".into()))
