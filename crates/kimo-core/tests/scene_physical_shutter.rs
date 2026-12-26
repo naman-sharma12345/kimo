@@ -236,14 +236,20 @@ fn physical_config_rejects_unimplemented_overlap_and_ambiguous_exposure() {
         &tr,
         cfg(json!({"output":"radiance"}), exposure_pair(false)),
     );
+    let error = dispatch(
+        &mut s,
+        "add_effect",
+        &json!({"clip_id":c,"kind":"3d_channel_extract","params":{"channel":0}}),
+    )
+    .unwrap_err();
+    assert!(error.contains("single-time native auxiliary channels cannot label physical shutter-integrated geometry"),"{error}");
     assert!(
-        dispatch(
-            &mut s,
-            "add_effect",
-            &json!({"clip_id":c,"kind":"3d_channel_extract","params":{"channel":0}})
-        )
-        .is_err(),
-        "single instant Z cannot label integrated geometry"
+        s.project
+            .find_clip(c.as_str().unwrap())
+            .unwrap()
+            .effects
+            .is_empty(),
+        "rejected auxiliary consumer must roll back"
     );
     assert!(
         dispatch(

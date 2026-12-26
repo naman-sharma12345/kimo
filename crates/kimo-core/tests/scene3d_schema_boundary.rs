@@ -319,7 +319,17 @@ fn unused_canonical_sequence_normal_consumer_still_requires_schema7() {
         "set_color_pipeline",
         json!({"settings":{"enabled":true,"working_gamut":0}}),
     );
-    let id = add(&mut s, &t, json!({"objects":[{"kind":"box"}],"ao":0}));
+    // Linked editorial sequences currently refuse the procedural Scene3D
+    // source family. A canonical solid with a serialized auxiliary request
+    // is admitted structurally (materializing/rendering that request would
+    // explicitly fail because a solid has no registered 3D pass). An unused
+    // source owning the newer effect still needs the new reader gate.
+    let id = call(
+        &mut s,
+        "add_clip",
+        json!({"track_id":t,"start":0,"duration":1,"source_type":"solid","color":[0.2,0.4,0.6]}),
+    )["clip_id"]
+        .clone();
     call(
         &mut s,
         "add_effect",

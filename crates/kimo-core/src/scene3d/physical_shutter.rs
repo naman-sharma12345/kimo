@@ -219,6 +219,12 @@ pub(crate) fn validate_project(p: &Project) -> Result<(), String> {
             match &c.source {
                 Source::Scene3D(sc) if sc.physical_shutter.is_some() => {
                     validate_scene(sc).map_err(|e| format!("clip {}: {e}", c.id))?;
+                    if c.effects
+                        .iter()
+                        .any(|e| crate::ec_bridge::reads_aux(&e.kind))
+                    {
+                        return Err(format!("clip {}: single-time native auxiliary channels cannot label physical shutter-integrated geometry; render separate sharp passes",c.id));
+                    }
                     let sh = sc.physical_shutter.as_ref().unwrap();
                     sh.taps(sc.shutter_deg, sample_count(sc), p.fps)?;
                     if sh.output == Output::Radiance
