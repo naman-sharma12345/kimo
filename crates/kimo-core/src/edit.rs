@@ -66,19 +66,34 @@ fn unlocked(p: &Project, ti: usize) -> Result<(), String> { if p.tracks[ti].lock
 /// Shift every clip on the track that starts at/after `t` by `d`.
 fn shift_after(tr: &mut Track, t: f64, d: f64, skip: &str) { for c in tr.clips.iter_mut() { if c.id != skip && c.start >= t - EPS { let ns = (c.start + d).max(0.0); if ns != c.start { std::sync::Arc::make_mut(c).start = ns; } } } }
 
-/// Shared core of `insert_gap`, reused directly (no re-dispatch / no second undo entry) by `add_clip`'s
-/// mode:"insert" (FEATURES.md "insert vs overwrite... three/four-point edit"). Same validation and behaviour.
-pub(crate) fn do_insert_gap(ss: &mut crate::commands::Session, track_id: &str, at: f64, duration: f64) -> Result<(), String> {
-    if !at.is_finite() || at < 0.0 { return Err("at must be a finite time >= 0".into()); }
-    if !duration.is_finite() || duration <= 0.0 || duration > 1.0e6 { return Err("duration must be > 0 and at most 1000000 seconds".into()); }
-    let ti = ss.project.tracks.iter().position(|t| t.id == track_id).ok_or("no such track")?;
-    unlocked(&ss.project,ti)?;
-    slices::razor(&mut ss.project,&[ti],at);
-    let tr=&mut ss.project.tracks[ti];
-    shift_after(tr, at, duration, "");
+/// Plan all participating tracks before mutation. One razor pass constructs the
+/// complete old-to-new ID map, so parent/matte/graph inputs on a different
+/// selected track follow the corresponding right-hand piece.
+pub(crate) fn insert_gaps<'a>(
+    ss: &mut crate::commands::Session,
+    track_ids: impl IntoIterator<Item = &'a str>,
+    at: f64,
+    duration: f64,
+) -> Result<(), String> {
+    if !at.is_finite() || at < 0.0 {
+        return Err("at must be a finite time >= 0".into());
+    }
+    if !duration.is_finite() || duration <= 0.0 || duration > 1.0e6 {
+        return Err("duration must be > 0 and at most 1000000 seconds".into());
+    }
+    let mut selected = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for id in track_ids {
+        if !seen.insert(id) { continue; }
+        let ti = ss.project.tracks.iter().position(|t| t.id == id).ok_or("no such track")?;
+        unlocked(&ss.project, ti)?;
+        selected.push(ti);
+    }
+    slices::razor(&mut ss.project, &selected, at);
+    for ti in selected { shift_after(&mut ss.project.tracks[ti], at, duration, ""); }
     Ok(())
 }
-/// Shared core of `lift_range`, reused directly by `add_clip`'s mode:"overwrite" (same reasoning as `do_insert_gap`).
+/// Shared core of `lift_range`, reused directly by `add_clip`'s mode:"overwrite" (same reasoning as `insert_gaps`).
 pub(crate) fn do_lift_range(ss: &mut crate::commands::Session, track_id: &str, start: f64, end: f64, extract: bool) -> Result<(), String> {
     if end <= start { return Err("end must be > start".into()); }
     let ti=ss.project.tracks.iter().position(|tr|tr.id==track_id).ok_or("no such track")?;
@@ -160,7 +175,7 @@ pub fn commands() -> Vec<Command> { vec![
             tr.cm(ci).start += d; Ok(json!({"ok":true})) } },
     Command { name: "insert_gap", description: "Insert empty time on a track at `at`: clips starting at/after it shift later by `duration` (a clip spanning `at` is split).", mutates: true,
         schema: obj(vec![("track_id", s("track")), ("at", n("seconds")), ("duration", n("seconds"))], &["track_id","at","duration"]),
-        run: |ss, a| { let (at, d) = (na(a, "at")?, na(a, "duration")?); let tid = sa(a, "track_id")?.to_string(); do_insert_gap(ss, &tid, at, d)?; Ok(json!({"ok":true})) } },
+        run: |ss, a| { let (at, d) = (na(a, "at")?, na(a, "duration")?); let tid = sa(a, "track_id")?.to_string(); insert_gaps(ss, [tid.as_str()], at, d)?; Ok(json!({"ok":true})) } },
     Command { name: "lift_range", description: "Lift: remove all material between `start` and `end` on a track, leaving a gap (clips are cut/trimmed as needed). extract=true closes the gap (ripple).", mutates: true,
         schema: obj(vec![("track_id", s("track")), ("start", n("s")), ("end", n("s")), ("extract", json!({"type":"boolean"}))], &["track_id","start","end"]),
         run: |ss, a| { let (st, en) = (na(a, "start")?, na(a, "end")?); let ex = a.get("extract").and_then(|v| v.as_bool()).unwrap_or(false); let tid = sa(a, "track_id")?.to_string(); do_lift_range(ss, &tid, st, en, ex)?; Ok(json!({"ok":true})) } },

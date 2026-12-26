@@ -174,3 +174,45 @@ fn razor_and_lift_detach_only_changed_future_clips() {
         );
     }
 }
+
+#[test]
+fn synchronized_insert_rebinds_parent_across_tracks_and_shifts_each_track_once() {
+    let mut s = Session::new();
+    let picture = run(&mut s, "add_track", json!({}))["track_id"].clone();
+    let overlay = run(&mut s, "add_track", json!({}))["track_id"].clone();
+    let p = solid(&mut s, &picture, 0., 4., "#ff0000");
+    let child = solid(&mut s, &overlay, 0., 4., "#0000ff");
+    run(
+        &mut s,
+        "set_parent",
+        json!({"clip_id":child,"parent_id":p,"mode":"keep_local"}),
+    );
+    let unrelated = run(&mut s, "add_track", json!({}))["track_id"].clone();
+    let unselected = solid(&mut s, &unrelated, 0., 4., "#00ff00");
+    let before = serde_json::to_vec(&s.project).unwrap();
+    let history = s.undo.len();
+    run(
+        &mut s,
+        "add_clip",
+        json!({"track_id":picture,"start":1,"duration":0.5,"mode":"insert",
+        "source_type":"solid","color":"#ffffff","ripple_tracks":[overlay,picture,overlay]}),
+    );
+    assert_eq!(s.undo.len(), history + 1);
+    let left = s.project.find_clip(&child).unwrap();
+    assert_eq!(
+        (left.start, left.duration, left.parent.as_deref()),
+        (0., 1., Some(p.as_str()))
+    );
+    let right = &s.project.tracks[1].clips[1];
+    let right_parent = &s.project.tracks[0].clips[1];
+    assert_eq!((right.start, right.duration), (1.5, 3.));
+    assert_eq!((right_parent.start, right_parent.duration), (1.5, 3.));
+    assert_eq!(right.parent.as_deref(), Some(right_parent.id.as_str()));
+    assert_eq!(s.project.tracks[2].clips.len(), 1);
+    assert_eq!(s.project.find_clip(&unselected).unwrap().duration, 4.);
+    let after = serde_json::to_vec(&s.project).unwrap();
+    run(&mut s, "undo", json!({}));
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
+    run(&mut s, "redo", json!({}));
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(), after);
+}

@@ -24,13 +24,13 @@ fn add_clip_place(ss: &mut Session, a: &Value, mode: Option<&str>, ripple_tracks
     else if a.get("angle").is_some_and(|v| !v.is_null()) || a.get("gradient").is_some_and(|v| !v.is_null()) { return Err("angle and gradient apply to source_type gradient only".into()); }
     if matches!(c.source, Source::Gradient { .. }) { for k in ["color", "color2"] { let al = color_alpha(a, k); if al < 1.0 { c.props.insert(format!("{k}_alpha"), Prop::new(al)); } } }
     match a.get("fit").and_then(|v| v.as_str()) { Some("cover") => { c.props.insert("fit".into(), Prop::new(1.0)); } Some("stretch") => { c.props.insert("fit".into(), Prop::new(2.0)); } Some("contain") | None => {} Some(o) => return Err(format!("bad fit {o}; use contain, cover or stretch")) }
-    // Everything above is pure validation/construction (no project mutation); the ripple/lift below is the one and
-    // only mutation before the final push, so an error at this point (track_id/ripple_tracks missing, locked, bad
-    // duration) still leaves the project untouched for the mode:none case, and is caught by the caller's
-    // clone+restore for the mode:Some case (do_insert_gap on a *later* ripple_tracks entry can fail after an
-    // earlier one already mutated -- that's exactly what the outer wrapper undoes).
+    // All synchronized slices must see one ID map. Repeated track IDs (including
+    // the main destination) are one selection, not repeated applications.
     match mode {
-        Some("insert") => { let (st, d) = (num_arg(a, "start")?, num_arg(a, "duration")?); crate::edit::do_insert_gap(ss, &tid, st, d)?; for rt in ripple_tracks { crate::edit::do_insert_gap(ss, rt, st, d)?; } }
+        Some("insert") => {
+            let tracks = std::iter::once(tid.as_str()).chain(ripple_tracks.iter().map(String::as_str));
+            crate::edit::insert_gaps(ss, tracks, c.start, c.duration)?;
+        }
         Some("overwrite") => { let (st, d) = (num_arg(a, "start")?, num_arg(a, "duration")?); crate::edit::do_lift_range(ss, &tid, st, st + d, false)?; }
         _ => {}
     }

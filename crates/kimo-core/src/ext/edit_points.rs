@@ -1,5 +1,5 @@
 //! Insert vs overwrite on `add_clip` lives on `add_clip` itself (see commands/tools_0.rs's `mode` param,
-//! built on `crate::edit::do_insert_gap` / `do_lift_range`). This file is its two remaining pieces
+//! built on `crate::edit::insert_gaps` / `do_lift_range`). This file is its two remaining pieces
 //! (FEATURES.md "...three/four-point edit, source in/out marks"):
 //!
 //! - Source in/out marks: `mark_source` / `clear_source_marks` / `get_source_marks` manage an ephemeral,
