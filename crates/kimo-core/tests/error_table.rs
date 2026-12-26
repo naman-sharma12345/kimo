@@ -3,6 +3,51 @@
 use kimo_core::commands::{dispatch, dispatch_ex, Session};
 use serde_json::{json, Value};
 
+/// Each run owns its filesystem. Golden rows name fixture slots, never an OS
+/// temp path. Missing-file diagnostics must still contain the host's *exact*
+/// error for that path, not just a generic message that happens to classify.
+struct Files(std::path::PathBuf);
+impl Files {
+    fn new() -> Self {
+        static SEQ:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);
+        let dir=std::env::temp_dir().join(format!("kimo-errors-{}-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),SEQ.fetch_add(1,std::sync::atomic::Ordering::Relaxed)));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("occupied"),b"do not overwrite").unwrap();
+        Self(dir)
+    }
+    fn path(&self,slot:&str)->Option<std::path::PathBuf> {
+        match slot {
+            "<missing-project>"=>Some(self.0.join("missing.kimo")),
+            "<missing-transcript>"=>Some(self.0.join("missing.srt")),
+            "<occupied-dir>"=>Some(self.0.clone()),
+            "<new-dir>"=>Some(self.0.join("new")),
+            _=>None
+        }
+    }
+    fn resolve(&self,value:&Value)->Value {
+        match value {
+            Value::String(s)=>self.path(s).map_or_else(||value.clone(),|p|json!(p)),
+            Value::Array(a)=>Value::Array(a.iter().map(|v|self.resolve(v)).collect()),
+            Value::Object(a)=>Value::Object(a.iter().map(|(k,v)|(k.clone(),self.resolve(v))).collect()),
+            _=>value.clone()
+        }
+    }
+    fn normalize(&self,logical:&Value,actual:&Value,error:&str)->String {
+        if logical["path"].as_str().and_then(|v|self.path(v)).is_some() {
+            let path=actual["path"].as_str().unwrap();
+            let native=std::fs::read(path).unwrap_err();
+            assert_eq!(native.kind(),std::io::ErrorKind::NotFound);
+            assert_eq!(error,format!("cannot read '{path}': {native}"));
+            return format!("cannot read '{}': <host file-not-found diagnostic>",logical["path"].as_str().unwrap());
+        }
+        if logical["dest_dir"]=="<occupied-dir>" {
+            return error.replace(actual["dest_dir"].as_str().unwrap(),"<occupied-dir>");
+        }
+        error.to_owned()
+    }
+}
+impl Drop for Files {fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+
 fn setup() -> (Session, String, String, String) {
     let mut ss = Session::new(); let c = |ss: &mut Session, n: &str, a: Value| dispatch(ss, n, &a).unwrap();
     c(&mut ss, "project_set", json!({"width": 320, "height": 180, "fps": 25}));
@@ -28,10 +73,10 @@ fn calls(t1: &str, c: &str) -> Vec<(&'static str, Value)> {
         ("set_track", json!({"track_id": "nope", "locked": true})), ("remove_silence_cuts", json!({"track_id": "nope", "ranges": [[1.0, 2.0]]})),
         ("loop_clip", json!({"clip_id": c, "times": 0})), ("loop_clip", json!({"clip_id": c, "times": 1, "gap": -1.0})), ("swap_clips", json!({"clip_a": c, "clip_b": c})),
         ("distribute_clips", json!({"track_id": t1, "gap": -1.0})), ("get_scopes", json!({})), ("render_frame", json!({"time": "x"})),
-        ("bind_shared_grade_graphs", json!({"clip_id": c, "graphs": ["missing"]})), ("save_project", json!({})), ("load_project", json!({"path": "/nonexistent/x.kimo"})), ("set_property", json!({"clip_id": c, "property": "x", "value": 1.0, "time": 0.0})), ("delete_clip", json!({"clipid": "x"})),
+        ("bind_shared_grade_graphs", json!({"clip_id": c, "graphs": ["missing"]})), ("save_project", json!({})), ("load_project", json!({"path": "<missing-project>"})), ("set_property", json!({"clip_id": c, "property": "x", "value": 1.0, "time": 0.0})), ("delete_clip", json!({"clipid": "x"})),
         ("cache_set_budget", json!({})), ("cache_set_budget", json!({"megabytes": -1.0})),
-        ("collect_project", json!({})), ("collect_project", json!({"dest_dir": "/tmp"})), ("collect_project", json!({"dest_dir": "/tmp/kimo_err_row", "copy": "zip"})), ("relink_media", json!({"search_dirs": ["/tmp"], "match": "fuzzy"})),
-        ("transcript_import", json!({})), ("transcript_import", json!({"path": "/nonexistent/x.srt"})), ("transcript_get", json!({"transcript_id": "nope"})), ("transcript_coverage", json!({})), ("transcript_to_captions", json!({"track_id": "nope"})), ("validate_captions", json!({})), ("transcript_edit_preview", json!({"edits": [{"op": "wipe", "from_index": 0}]})),
+        ("collect_project", json!({})), ("collect_project", json!({"dest_dir": "<occupied-dir>"})), ("collect_project", json!({"dest_dir": "<new-dir>", "copy": "zip"})), ("relink_media", json!({"search_dirs": ["<occupied-dir>"], "match": "fuzzy"})),
+        ("transcript_import", json!({})), ("transcript_import", json!({"path": "<missing-transcript>"})), ("transcript_get", json!({"transcript_id": "nope"})), ("transcript_coverage", json!({})), ("transcript_to_captions", json!({"track_id": "nope"})), ("validate_captions", json!({})), ("transcript_edit_preview", json!({"edits": [{"op": "wipe", "from_index": 0}]})),
         ("batch", json!({"ops": [{"tool": "undo"}]})), ("batch", json!({"ops": [{"tool": "add_track", "args": {"name": "$zz.x"}}]})), ("batch", json!({"ops": [{"tool": "delete_clip", "args": {"clip_id": c}}, {"tool": "delete_clip", "args": {"clip_id": c}}]})), ("batch", json!({"ops": [{"tool": "add_track"}], "expect_revision": "deadbeef"})),
         ("audio_speech_intervals", json!({"mode":"bogus"})), ("audio_speech_intervals", json!({"aggressiveness":4})), ("audio_speech_intervals", json!({"target":{"clip_id":"missing"}})),
         ("set_keyframes", json!({"clip_id": c, "property": "opacity", "keys": [{"t": 0.0}]})), ("set_keyframes", json!({"clip_id": c, "property": "opacity", "keys": []})), ("set_keyframes", json!({"clip_id": c, "property": "nope", "keys": [{"t": 0.0, "v": 1.0}]})),
@@ -47,10 +92,11 @@ fn calls(t1: &str, c: &str) -> Vec<(&'static str, Value)> {
 }
 #[test] fn error_texts_are_byte_identical_to_the_baseline() {
     let (probe, t1, _t2, c) = setup(); drop(probe);
+    let paths=Files::new();
     let calls = calls(&t1, &c);
     let mut lines = vec![];
     for (i, (tool, args)) in calls.iter().enumerate() {
-        let (mut ss, _, _, _) = setup(); let line = match dispatch(&mut ss, tool, args) { Ok(_) => "OK (no error)".to_string(), Err(e) => e.replace('\n', "\\n") };
+        let (mut ss, _, _, _) = setup(); let actual=paths.resolve(args); let line = match dispatch(&mut ss, tool, &actual) { Ok(_) => "OK (no error)".to_string(), Err(e) => paths.normalize(args,&actual,&e).replace('\n', "\\n") };
         lines.push(format!("{i:02} {tool} {}\t{line}", serde_json::to_string(args).unwrap()));
     }
     let text = lines.join("\n") + "\n"; let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/error_texts.txt");
@@ -59,11 +105,12 @@ fn calls(t1: &str, c: &str) -> Vec<(&'static str, Value)> {
 }
 
 #[test] fn every_baseline_row_has_the_expected_code_param_and_hint() {
-    let (probe, t1, _t2, c) = setup(); drop(probe); let mut lines = vec![]; let mut other = 0; let mut n = 0;
+    let (probe, t1, _t2, c) = setup(); drop(probe); let paths=Files::new(); let mut lines = vec![]; let mut other = 0; let mut n = 0;
     for (i, (tool, args)) in calls(&t1, &c).iter().enumerate() {
         let (mut ss, _, _, _) = setup(); let (mut ss2, _, _, _) = setup();
-        match dispatch_ex(&mut ss, tool, args) { Ok(_) => lines.push(format!("{i:02} {tool}\tOK")), Err(e) => { n += 1; if e.code == "other" { other += 1; }
-            assert_eq!(Some(e.message.clone()), dispatch(&mut ss2, tool, args).err(), "dispatch_ex text must equal dispatch text");
+        let actual=paths.resolve(args);
+        match dispatch_ex(&mut ss, tool, &actual) { Ok(_) => lines.push(format!("{i:02} {tool}\tOK")), Err(e) => { n += 1; if e.code == "other" { other += 1; }
+            assert_eq!(Some(e.message.clone()), dispatch(&mut ss2, tool, &actual).err(), "dispatch_ex text must equal dispatch text");
             // the nearest-tools list depends on the whole registry, so every new tool would move this row: pin its shape (prefix and 3 names), not the names
             let hint = if e.code == "unknown_tool" { let h = e.hint.clone().unwrap_or_default(); let names = h.strip_prefix("nearest tools: ").expect("hint starts with 'nearest tools: '"); assert_eq!(names.split(", ").count(), 3, "{h}"); "nearest tools: <3 registry-dependent names>".to_string() } else if e.code=="invalid_value" && e.param.as_deref()==Some("kind") && *tool=="add_effect" {
                 // The catalog grows; pin the public grammar, actual suggestions, and advertised count.
