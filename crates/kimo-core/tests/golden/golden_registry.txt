@@ -590,7 +590,7 @@ set_shape_size f706b2947f49454d
 set_speed 0e5aa672ac57bbd2
 set_speed_ramp 7a38d97338abef9f
 set_split_edit af640587669e23fa
-set_surround_mix d7271999e806db27
+set_surround_mix b53239eaace13c0a
 set_text bf73cb4b26840f22
 set_text_keyframes dda757a560a914da
 set_text_layers 7d9ae8e42beeff8c
