@@ -1,6 +1,6 @@
 //! Disk-backed intermediate. RAM for the summing/quantizing loop is constant;
 //! stereo render stems may still require the existing mixer's memory budget.
-use crate::audio::delivery_meter::{Contract, Measurements, Meter, Mode, Report};
+use crate::audio::delivery_meter::{gain_candidates, Contract, Measurements, Meter, Mode, Report};
 use crate::audio::surround_graph::{Gain, Insert, Stage};
 use std::collections::VecDeque;
 use std::{
@@ -322,10 +322,10 @@ impl Bus {
         gain: f64,
         range: std::ops::Range<u64>,
         ceiling: Option<f64>,
-    ) -> Result<Measurements, String> {
+    ) -> Result<(Measurements, Vec<f64>), String> {
         let mut meter = Meter::new(range.end - range.start)?;
         self.visit_final(gain, range, ceiling, |f| meter.push(f))?;
-        meter.finish()
+        meter.finish_with_blocks()
     }
     fn write_quantized(
         &self,
@@ -428,16 +428,13 @@ impl Bus {
         // particular, do not re-drive inserts or the limiter to chase a level.
         // The actual 24-bit output is independently remeasured, because a
         // uniform gain can change membership of the absolute loudness gate.
-        let before = self.measure_raw(gain, range.clone(), ceiling)?;
+        let (before, blocks) = self.measure_raw(gain, range.clone(), ceiling)?;
         let target = contract
             .target_lufs
             .ok_or("normalize_gain target missing")?;
         let maximum = contract
             .max_true_peak_dbtp
             .ok_or("normalize_gain ceiling missing")?;
-        let measured = before
-            .integrated_lufs
-            .ok_or("normalize_gain requires at least one gated 400 ms programme block")?;
         let tp = before
             .true_peak_dbtp
             .ok_or("cannot normalize a silent surround programme")?;
@@ -450,8 +447,13 @@ impl Bus {
                     .into(),
             );
         }
-        let mut db = (target - measured).clamp(-96., upper);
+        let mut candidates = gain_candidates(blocks, target, -96., upper).into_iter();
+        let mut db = candidates.next().ok_or(
+            "normalize_gain requires a gated 400 ms programme block within the permitted common gain range"
+        )?;
+        let mut tried = [f64::NAN; 4];
         for attempt in 0..4 {
+            tried[attempt] = db;
             let (peak, rf64, m) = self.write_quantized(
                 path,
                 gain,
@@ -475,23 +477,30 @@ impl Bus {
                     }),
                 ));
             }
-            let Some(actual) = measurements.integrated_lufs else {
-                return Err(contract.refusal(&measurements));
-            };
-            let mut delta = target - actual;
-            if let Some(peak) = measurements.true_peak_dbtp {
-                if peak > maximum {
-                    delta = delta.min(maximum - peak - 0.001);
+            let corrected = measurements.integrated_lufs.map(|actual| {
+                let mut delta = target - actual;
+                if let Some(peak) = measurements.true_peak_dbtp {
+                    if peak > maximum {
+                        delta = delta.min(maximum - peak - 0.001);
+                    }
                 }
-            }
-            let next = (db + delta).clamp(-96., upper);
-            if attempt == 3 || (next - db).abs() < 1e-7 {
+                (db + delta).clamp(-96., upper)
+            });
+            let untried = |v: &f64| tried[..=attempt].iter().all(|p| (p - v).abs() >= 1e-7);
+            // Prefer the local PCM-quantization correction on small errors;
+            // otherwise try the next predicted raw interval. This cannot
+            // accidentally cycle around an absolute-gate jump.
+            let next = corrected
+                .filter(|v| (v - db).abs() <= 0.02 && untried(v))
+                .or_else(|| candidates.find(untried))
+                .or_else(|| corrected.filter(untried));
+            if attempt == 3 || next.is_none() {
                 return Err(format!(
                     "cannot meet both delivery limits with a single common gain: {}",
                     contract.refusal(&measurements)
                 ));
             }
-            db = next;
+            db = next.unwrap();
         }
         unreachable!()
     }
@@ -720,6 +729,46 @@ mod delivery_tests {
         })
         .unwrap();
         b
+    }
+    #[test]
+    fn normalization_lifts_subgate_programme_to_measurable_delivery() {
+        let dir =
+            std::env::temp_dir().join(format!("kimo-subgate-delivery-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("quiet-programme.wav");
+        let n = 48000;
+        let mut b = Bus::new(&dir, n).unwrap();
+        b.add(0, n, &IDENTITY, 6, |i| {
+            // Originally below -70 LUFS; within +24 dB it can legitimately
+            // become an audible, conforming PCM programme at -54 LUFS.
+            let tone = (std::f64::consts::TAU * 1000. * i as f64 / 48000.).sin() as f32;
+            Ok([tone * 0.00025, 0., 0., 0., 0., 0.])
+        })
+        .unwrap();
+        let (_, _, report) = b
+            .finish_delivery(
+                &path,
+                1.,
+                0..n,
+                None,
+                Some(Contract {
+                    mode: Mode::NormalizeGain,
+                    target_lufs: Some(-54.),
+                    max_true_peak_dbtp: Some(-1.),
+                    tolerance_lu: 0.02,
+                }),
+            )
+            .unwrap();
+        let report = report.unwrap();
+        assert_eq!(report.target_met, Some(true));
+        assert!(report
+            .before_normalization
+            .unwrap()
+            .integrated_lufs
+            .is_none());
+        assert!((report.measurements.integrated_lufs.unwrap() + 54.).abs() <= 0.02);
+        assert!(report.gain_db > 18. && report.gain_db < 24.);
+        std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn normalization_is_remeasured_from_actual_quantized_pcm_and_infeasible_peak_is_refused() {

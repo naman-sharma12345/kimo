@@ -189,9 +189,9 @@ impl Meter {
             if self.blocks_seen >= 4 {
                 let m = recent(4);
                 self.max_m = self.max_m.max(m);
-                if m > absolute_gate() {
-                    self.integrated.push(m);
-                }
+                // Keep even the currently sub-gate blocks: a common gain
+                // changes membership of the absolute gate, not just level.
+                self.integrated.push(m);
             }
             if self.blocks_seen >= 30 {
                 let st = recent(30);
@@ -205,7 +205,10 @@ impl Meter {
         }
         Ok(())
     }
-    pub(crate) fn finish(mut self) -> Result<Measurements, String> {
+    pub(crate) fn finish(self) -> Result<Measurements, String> {
+        self.finish_with_blocks().map(|(m, _)| m)
+    }
+    pub(crate) fn finish_with_blocks(mut self) -> Result<(Measurements, Vec<f64>), String> {
         if self.frames != self.expected {
             return Err(format!(
                 "surround meter received {} of {} sample frames",
@@ -218,14 +221,19 @@ impl Meter {
         for _ in 0..11 {
             self.peak_frame([0.; 6]);
         }
-        let count = self.integrated.len();
+        let absolute = absolute_gate();
+        let (absolute_sum, count) = self
+            .integrated
+            .iter()
+            .filter(|e| **e > absolute)
+            .fold((0., 0u64), |(s, n), e| (s + e, n + 1));
         let mean = |v: &[f64]| (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64);
-        let threshold = mean(&self.integrated).map(|e| e / 10.);
+        let threshold = (count > 0).then(|| absolute_sum / count as f64 / 10.);
         let (gated_sum, gated_count) = match threshold {
             Some(t) => self
                 .integrated
                 .iter()
-                .filter(|e| **e > t)
+                .filter(|e| **e > absolute && **e > t)
                 .fold((0., 0u64), |(s, n), e| (s + e, n + 1)),
             None => (0., 0),
         };
@@ -248,22 +256,109 @@ impl Meter {
         } else {
             None
         };
-        Ok(Measurements {
-            sample_frames: self.frames,
-            integrated_lufs: loudness,
-            relative_gate_lufs: threshold.map(lufs),
-            absolute_gated_blocks: count as u64,
-            relative_gated_blocks: gated_count,
-            max_momentary_lufs: finite(lufs(self.max_m)),
-            max_short_term_lufs: finite(lufs(self.max_s)),
-            loudness_range_lu: range,
-            loudness_range_recommended: self.frames >= 60 * SR && range.is_some(),
-            sample_peak_dbfs: db_peak(self.sample_peak.iter().copied().fold(0., f64::max)),
-            true_peak_dbtp: db_peak(self.true_peak.iter().copied().fold(0., f64::max)),
-            sample_peak_dbfs_per_channel: self.sample_peak.map(db_peak),
-            true_peak_dbtp_per_channel: self.true_peak.map(db_peak),
-        })
+        Ok((
+            Measurements {
+                sample_frames: self.frames,
+                integrated_lufs: loudness,
+                relative_gate_lufs: threshold.map(lufs),
+                absolute_gated_blocks: count,
+                relative_gated_blocks: gated_count,
+                max_momentary_lufs: finite(lufs(self.max_m)),
+                max_short_term_lufs: finite(lufs(self.max_s)),
+                loudness_range_lu: range,
+                loudness_range_recommended: self.frames >= 60 * SR && range.is_some(),
+                sample_peak_dbfs: db_peak(self.sample_peak.iter().copied().fold(0., f64::max)),
+                true_peak_dbtp: db_peak(self.true_peak.iter().copied().fold(0., f64::max)),
+                sample_peak_dbfs_per_channel: self.sample_peak.map(db_peak),
+                true_peak_dbtp_per_channel: self.true_peak.map(db_peak),
+            },
+            self.integrated,
+        ))
     }
+}
+
+/// Solve the exact *unquantized* gated-energy gain intervals. With uniform
+/// gain, all window energies scale by 10^(dB/10). As gain increases, the
+/// absolute-gated set grows; its mean (in the original energy domain) falls,
+/// so the relative gate's retained set grows monotonically too. Between
+/// absolute-gate crossings the loudness is base + gain dB. This avoids a
+/// naive iterative target correction skipping discontinuous gate changes.
+/// The finite candidate list is only a guide: actual PCM24 remeasurement
+/// remains the conformance decision.
+pub(crate) fn gain_candidates(
+    mut blocks: Vec<f64>,
+    target: f64,
+    lower: f64,
+    upper: f64,
+) -> Vec<f64> {
+    crate::guard::check();
+    // Any block strictly below the attainable absolute gate has no effect on
+    // the raw solution. Retain exact nonzero top intervals without a copy.
+    blocks.retain(|e| *e > 0. && lufs(*e) + upper >= -70.);
+    blocks.sort_unstable_by(|a, b| b.total_cmp(a));
+    crate::guard::check();
+    let mut best: Vec<(f64, f64)> = Vec::with_capacity(4);
+    let mut n = 0usize;
+    let mut sum = 0.;
+    let mut retained = 0usize;
+    let mut retained_sum = 0.;
+    while n < blocks.len() {
+        if n % 4096 == 0 {
+            crate::guard::check();
+        }
+        // Equal-energy blocks enter the absolute gate together. Never
+        // evaluate a nonexistent partially admitted tie group.
+        let edge = blocks[n];
+        while n < blocks.len() && blocks[n] == edge {
+            sum += blocks[n];
+            n += 1;
+            if n % 4096 == 0 {
+                crate::guard::check();
+            }
+        }
+        let rel = sum / n as f64 / 10.;
+        while retained < n && blocks[retained] > rel {
+            retained_sum += blocks[retained];
+            retained += 1;
+            if retained % 4096 == 0 {
+                crate::guard::check();
+            }
+        }
+        if retained == 0 {
+            continue;
+        }
+        let gate_lo = -70. - lufs(edge);
+        let gate_hi = blocks.get(n).map_or(f64::INFINITY, |e| -70. - lufs(*e));
+        let lo = lower.max(gate_lo);
+        let hi = upper.min(gate_hi);
+        if lo > hi {
+            continue;
+        }
+        let base = lufs(retained_sum / retained as f64);
+        // Stay off the discontinuity when possible: a few PCM24 LSBs can
+        // move a near-threshold block across it. The actual remeasure below
+        // checks even a tiny or degenerate feasible gain interval.
+        let margin = ((hi - lo) * 0.5).min(0.001);
+        let inside_lo = if lo == gate_lo { lo + margin } else { lo };
+        let inside_hi = (if hi == gate_hi { hi - margin } else { hi }).max(inside_lo);
+        let db = (target - base).clamp(inside_lo, inside_hi);
+        let score = (base + db - target).abs();
+        if best
+            .iter()
+            .any(|(_, previous)| (db - previous).abs() < 1e-7)
+        {
+            continue;
+        }
+        let idx =
+            best.partition_point(|(err, previous)| (*err, previous.abs()) < (score, db.abs()));
+        if idx < 4 {
+            if best.len() == 4 {
+                best.pop();
+            }
+            best.insert(idx, (score, db));
+        }
+    }
+    best.into_iter().map(|(_, db)| db).collect()
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -387,6 +482,67 @@ mod tests {
         let short = tone(0, a, 1000., STEP * 3 + STEP - 1);
         assert!(short.integrated_lufs.is_none() && short.max_momentary_lufs.is_none());
         assert!(short.true_peak_dbtp.is_some());
+    }
+    #[test]
+    fn gain_candidates_bound_sampled_oracle_across_absolute_gate_jumps() {
+        // Independent brute force: scale each window's energy, re-evaluate
+        // both gates for EVERY gain. The continuous interval solver should
+        // never do worse than a feasible sampled point by more than its
+        // deliberate 0.001 dB boundary margin.
+        let eval = |energies: &[f64], gain: f64| -> Option<f64> {
+            let scaled = energies
+                .iter()
+                .map(|e| *e * 10f64.powf(gain / 10.))
+                .filter(|e| lufs(*e) > -70.)
+                .collect::<Vec<_>>();
+            if scaled.is_empty() {
+                return None;
+            }
+            let relative = lufs(scaled.iter().sum::<f64>() / scaled.len() as f64) - 10.;
+            let final_blocks = scaled
+                .iter()
+                .filter(|e| lufs(**e) > relative)
+                .collect::<Vec<_>>();
+            Some(lufs(
+                final_blocks.iter().copied().sum::<f64>() / final_blocks.len() as f64,
+            ))
+        };
+        let mut rng = 13241u64;
+        for i in 0..150 {
+            let mut energies = vec![0.; 3];
+            for _ in 0..(5 + i % 45) {
+                rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);
+                // Many exact ties, many currently sub-gate blocks, and both
+                // very large and very small gates across the gain interval.
+                let level = -95. + ((rng >> 32) % 17) as f64 * 3.;
+                energies.push(10f64.powf((level + 0.691) / 10.));
+            }
+            let target = -69.5 + (i % 40) as f64;
+            let lower = -24.;
+            let upper = 24. - (i % 7) as f64;
+            let mut brute = f64::INFINITY;
+            for j in 0..=((upper - lower) * 4.) as u64 {
+                let gain = lower + j as f64 / 4.;
+                if let Some(level) = eval(&energies, gain) {
+                    brute = brute.min((level - target).abs());
+                }
+            }
+            if brute.is_finite() {
+                let candidates = gain_candidates(energies.clone(), target, lower, upper);
+                let best = candidates
+                    .iter()
+                    .filter_map(|g| eval(&energies, *g))
+                    .map(|v| (v - target).abs())
+                    .fold(f64::INFINITY, f64::min);
+                assert!(
+                    best <= brute + 0.0011,
+                    "fixture {i}: candidate error {best}, sampled oracle {brute}"
+                );
+                assert!(
+                    candidates.len() <= 4 && candidates.iter().all(|g| (lower..=upper).contains(g))
+                );
+            }
+        }
     }
     #[test]
     fn final_two_samples_require_reconstruction_tail_and_lfe_still_peaks() {

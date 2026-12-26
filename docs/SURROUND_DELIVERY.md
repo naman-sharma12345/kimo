@@ -29,8 +29,10 @@ Modes:
   master stays intact.
 - **normalize_gain**: require a target LUFS, with max true peak default −1 dBTP
   if not supplied. Apply one common scalar (−96…+24 dB) *after* the authored
-  master processors/limiter. Re-measure the actual PCM24 and adjust the scalar
-  in at most four bounded passes if the absolute loudness gate changes.
+  master processors/limiter. Solve candidate gain intervals using the
+  original 400 ms energies, including blocks below the absolute gate which
+  may become measurable with gain. Re-measure the actual PCM24 and refine or
+  try alternative candidates in at most four bounded print passes.
   If both limits cannot be achieved with one gain, refuse: no hidden
   compressor, independent channel scaling, per-stem limiter, or falsely
   compliant file. Edit the authored master dynamics and retry if necessary.

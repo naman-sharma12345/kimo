@@ -3,7 +3,7 @@ All inputs are original deterministic test tones, no borrowed recordings.
 """
 import json,math,os,re,struct,subprocess,sys,tempfile
 from pathlib import Path
-from surround_master_stdio import Kimo,refused
+from surround_master_stdio import Kimo,refused,source as marker_source,pcm as marker_pcm,TICK
 
 RATE=48000
 BASE=1<<23
@@ -111,6 +111,20 @@ def proof(k,d):
     refused(lambda:c("export_surround_master",path=str(checked),overwrite=True,delivery={"mode":"normalize_gain","target_lufs":-23}),"gated")
     assert checked.read_bytes()==prior
 
+    # A valid common gain can lift an originally sub-absolute-gate programme.
+    # The former initial-loudness requirement erroneously refused this print.
+    quiet=d/"quiet.wav"
+    source(quiet,RATE,lambda i:[.00025*math.sin(math.tau*1000*i/RATE),0.,0.,0.,0.,0.])
+    program(quiet,RATE)
+    raised=d/"raised.wav"
+    quiet_report=c("export_surround_master",path=str(raised),delivery={
+        "mode":"normalize_gain","target_lufs":-54,"tolerance_lu":.02,"max_true_peak_dbtp":-1
+    })["delivery"]
+    assert quiet_report["before_normalization"]["integrated_lufs"] is None
+    assert quiet_report["target_met"] and 18 < quiet_report["gain_db"] < 24
+    close(quiet_report["measurements"]["integrated_lufs"],-54,.02)
+    close(ffmpeg_meter(raised)[0],-54,.10)
+
     # A bright final transient/LFE peak and very quiet dialogue cannot hit a
     # loudness target with one uniform gain while preserving the peak ceiling.
     hard=d/"infeasible.wav"
@@ -118,6 +132,50 @@ def proof(k,d):
     program(hard,RATE)
     refused(lambda:c("export_surround_master",path=str(checked),overwrite=True,delivery={"mode":"normalize_gain","target_lufs":-23,"max_true_peak_dbtp":-1}),"cannot meet both")
     assert checked.read_bytes()==prior
+    # Crossing the editorial + sound-print lanes: persistent dual-system
+    # link moves by 5 NTSC frames (8008 samples), including a start value
+    # authored as n/48000 that rounds back to *less* than n in binary64.
+    # Both the isolated stereo ingress and range meters must preserve the
+    # original exact source-origin PCM, not silently floor to sample n-1.
+    fps=30000/1001
+    c("new_project",width=64,height=64,fps=fps)
+    picture=d/"link-picture.mkv"
+    subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i",
+                    "color=black:s=64x64:r=30000/1001:d=2","-c:v","ffv1",str(picture)],check=True)
+    pic_asset=c("import_media",path=str(picture))["asset_id"]
+    pic_track=c("add_track")["track_id"]
+    pic=c("add_clip",track_id=pic_track,source_type="media",asset_id=pic_asset,
+          start=30/fps,duration=15/fps)["clip_id"]
+    c("set_audio",clip_id=pic,mute=True)
+    stereo=d/"linked-stereo.wav"
+    marks=[(5003,0,1234567),(12000,1,-765432)]
+    marker_source(stereo,2,marks)
+    sound_asset=c("import_media",path=str(stereo))["asset_id"]
+    initial=next(i for i in range(48000,49000) if i/RATE*RATE<i)
+    sound=c("add_audio_clip",asset_id=sound_asset,start=initial/RATE,duration=24024/RATE,
+            in_point=37/RATE)
+    group=c("link_av_clips",picture_clip_id=pic,audio_clip_ids=[sound["clip_id"]])["group_id"]
+    for _ in range(5):
+        c("edit_linked_av",group_id=group,kind="move",delta_frames=1)
+    c("set_surround_mix",graph={"routes":[{"track_id":sound["track_id"],"source":"stereo_mix","map":["FL","SR"]}]})
+    left,right=35,50
+    start,end=TICK(left),TICK(right)
+    expected=[(initial+8008+i-37,0 if ch==0 else 5,v) for i,ch,v in marks]
+    # The fixture's picture end is later than the sound interval, so the
+    # complete 50-frame PCM print has a stable known extent.
+    full=d/"linked-full.wav"
+    crop=d/"linked-crop.wav"
+    full_meta=c("export_surround_master",path=str(full),delivery={"mode":"analyze"})
+    assert full_meta["sample_frames"]==end
+    assert decode(full)==marker_pcm(end,6,expected)
+    crop_meta=c("export_surround_master",path=str(crop),start_frame=left,end_frame=right,
+                delivery={"mode":"analyze"})
+    cropped=decode(crop)
+    assert cropped==marker_pcm(end-start,6,[(i-start,ch,v) for i,ch,v in expected])
+    close(crop_meta["delivery"]["measurements"]["sample_peak_dbfs_per_channel"][0],
+          20*math.log10(1234567/BASE),1e-10)
+    close(crop_meta["delivery"]["measurements"]["sample_peak_dbfs_per_channel"][5],
+          20*math.log10(765432/BASE),1e-10)
     print(json.dumps({"frames":N,"analysis_lufs":m["integrated_lufs"],"ffmpeg_lufs":fi,
                       "normalized_lufs":measured["integrated_lufs"],"ffmpeg_normalized_lufs":fi2,
                       "normalized_true_peak_dbtp":measured["true_peak_dbtp"],
