@@ -15,7 +15,7 @@ pub const SCHEMA_VERSION: u32 = 11;
 pub const BASE_SCHEMA_VERSION: u32 = 2;
 
 pub(crate) fn project_schema_version(project: &crate::model::Project) -> u32 {
-    if project.surround_mix.as_ref().is_some_and(|g|g.uses_convolution()) || crate::ext::flat_exr_aux::project_has_crypto(project) { return 11; }
+    if project.surround_mix.as_ref().is_some_and(|g|g.uses_convolution()) || crate::ext::flat_exr_aux::project_has_crypto(project) || crate::sequence::controls::has_controls(project) { return 11; }
     if !project.editorial.sequence_versions.is_empty() || crate::ext::flat_exr_aux::project_has_binding(project) { return 10; }
     if !project.editorial.pinned_sequence_inputs.is_empty() || project.surround_mix.as_ref().is_some_and(|g|g.uses_noise_restore()) { return 9; }
     if crate::ext::st_map::project_has_st_map(project) { return 8; }

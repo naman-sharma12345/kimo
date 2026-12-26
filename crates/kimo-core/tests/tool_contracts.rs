@@ -290,7 +290,7 @@ fn frame_bytes(ss: &Session, t: f64) -> Vec<f32> { render::render_frame(&ss.proj
     let (s, c, m) = matte_setup(); let mut ss = fresh(&s);
     // move the matted clip into a precomp that sits on the same track; its matte source stays at the top level
     let mut g = ss.project.find_clip(&c).unwrap().clone(); g.id = "clip9000".into(); let inner = ss.project.tracks[0].clone();
-    let mut it = inner.clone(); it.clips = vec![std::sync::Arc::new(ss.project.find_clip(&c).unwrap().clone())]; g.mask = None; g.source = kimo_core::model::Source::Precomp { sequence_id: None, tracks: vec![it] };
+    let mut it = inner.clone(); it.clips = vec![std::sync::Arc::new(ss.project.find_clip(&c).unwrap().clone())]; g.mask = None; g.source = kimo_core::model::Source::Precomp { sequence_id: None, tracks: vec![it], overrides: Default::default() };
     ss.project.tracks[0].clips.retain(|x| x.id != c); ss.project.tracks[0].clips.push(std::sync::Arc::new(g));
     assert!(ss.project.dangling_refs().is_empty(), "nested ref to a live top-level clip is fine");
     let res = call(&mut ss, "delete_clip", json!({"clip_id": m})); assert_eq!(res["cleared_refs"].as_array().unwrap().len(), 1, "{res}"); assert!(ss.project.dangling_refs().is_empty());
@@ -317,7 +317,7 @@ fn scoped_setup() -> (Vec<Step<'static>>, String) {
     // PINNED CURRENT BEHAVIOUR (a finding): lookups by id used by tools see only top-level clips; render and Scopes::validate see nested ones too.
     let (s, c, _m) = matte_setup(); let mut ss = fresh(&s);
     let mut g = ss.project.find_clip(&c).unwrap().clone(); g.id = "clip9000".into(); let mut it = ss.project.tracks[0].clone(); it.clips = vec![std::sync::Arc::new(ss.project.find_clip(&c).unwrap().clone())];
-    g.source = kimo_core::model::Source::Precomp { sequence_id: None, tracks: vec![it] }; ss.project.tracks[0].clips.retain(|x| x.id != c); ss.project.tracks[0].clips.push(std::sync::Arc::new(g));
+    g.source = kimo_core::model::Source::Precomp { sequence_id: None, tracks: vec![it], overrides: Default::default() }; ss.project.tracks[0].clips.retain(|x| x.id != c); ss.project.tracks[0].clips.push(std::sync::Arc::new(g));
     assert!(ss.project.find_clip(&c).is_none() && ss.project.find_clip_mut(&c).is_none(), "tool lookups do not reach nested clips");
     assert!(render::flat_clips(&ss.project.tracks, 0.0).iter().any(|x| x.id == c), "render/validation do see them");
 }

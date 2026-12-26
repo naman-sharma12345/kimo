@@ -273,7 +273,7 @@ pub(super) fn group(ss: &mut Session, a: &Value) -> Result<Value, String> {
             tracks.push(inner);
         }
     }
-    g.source = Source::Precomp { tracks, sequence_id: None };
+    g.source = Source::Precomp { tracks, sequence_id: None, overrides: Default::default() };
     let result = json!({"clip_id":g.id,"start":g.start,"duration":g.duration});
     ss.project.tracks[dest].clips.push(Arc::new(g));
     Ok(result)

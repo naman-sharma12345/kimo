@@ -57,6 +57,7 @@ fn create(s: &mut Session, a: &Value) -> Result<Value, String> {
         height: p.height,
         fps: p.fps,
         tracks,
+        controls: Default::default(),
     };
     let result = json!({"sequence_id":id,"revision":1,"track_ids":q.tracks.iter().map(|t|&t.id).collect::<Vec<_>>()});
     p.editorial.sequences.insert(id, Arc::new(q));
@@ -71,6 +72,7 @@ fn walk(ts: &[Track], f: &mut impl FnMut(&Clip) -> Result<(), String>) -> Result
         if let Source::Precomp {
             sequence_id: None,
             tracks,
+            ..
         } = &c.source
         {
             walk(tracks, f)?;
@@ -177,6 +179,7 @@ fn rekey(
                 Source::Precomp {
                     sequence_id: Some(id),
                     tracks,
+                    ..
                 } => {
                     *id = sources
                         .get(id)
@@ -187,6 +190,7 @@ fn rekey(
                 Source::Precomp {
                     sequence_id: None,
                     tracks,
+                    ..
                 } => *tracks = rekey(p, tracks, sources, assets)?,
                 Source::Media { asset } => {
                     *asset = assets.get(asset).ok_or("incomplete media closure")?.clone()
@@ -217,6 +221,18 @@ fn fork_tree(
     for id in found {
         let def = &source.editorial.sequences[&id];
         let tracks = rekey(p, &def.tracks, &sources, media)?;
+        let ids = def
+            .tracks
+            .iter()
+            .zip(&tracks)
+            .flat_map(|(a, b)| a.clips.iter().zip(&b.clips))
+            .map(|(a, b)| (a.id.clone(), b.id.clone()))
+            .collect();
+        let mut controls = def.controls.clone();
+        for control in controls.values_mut() {
+            control.target.remap(&ids)?;
+        }
+
         p.editorial.sequences.insert(
             sources[&id].clone(),
             Arc::new(Sequence {
@@ -230,6 +246,7 @@ fn fork_tree(
                 height: def.height,
                 fps: def.fps,
                 tracks,
+                controls,
             }),
         );
     }
@@ -610,6 +627,7 @@ impl Inputs<'_> {
                 if let Source::Precomp {
                     sequence_id: None,
                     tracks,
+                    ..
                 } = &mut c.source
                 {
                     self.tracks(tracks, &owner)?;
@@ -728,8 +746,16 @@ fn delete(s: &mut Session, a: &Value) -> Result<Value, String> {
         .get(id)
         .ok_or("no such sequence")?;
     checked_revision(a, q)?;
-    if s.project.editorial.sequence_versions.get(id).is_some_and(|v|!v.is_empty()){
-        return Err("sequence has named saved revisions; delete them explicitly before deleting the source".into())
+    if s.project
+        .editorial
+        .sequence_versions
+        .get(id)
+        .is_some_and(|v| !v.is_empty())
+    {
+        return Err(
+            "sequence has named saved revisions; delete them explicitly before deleting the source"
+                .into(),
+        );
     }
     let mut reject = |c: &Clip| {
         if sequence::link(c) == Some(id) {
@@ -791,6 +817,7 @@ fn replace(s: &mut Session, a: &Value) -> Result<Value, String> {
     let Source::Precomp {
         sequence_id: Some(old),
         tracks,
+        ..
     } = &c.source
     else {
         return Err("replacement requires a linked instance".into());
@@ -814,6 +841,7 @@ fn replace(s: &mut Session, a: &Value) -> Result<Value, String> {
     if let Source::Precomp {
         sequence_id,
         tracks,
+        ..
     } = &mut s.project.find_clip_mut(id).unwrap().source
     {
         *sequence_id = Some(root.into());

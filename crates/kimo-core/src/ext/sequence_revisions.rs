@@ -68,7 +68,9 @@ fn list(s: &mut Session, a: &Value) -> Result<Value, String> {
             .iter()
             .filter_map(|(k, v)| {
                 (!s.project.editorial.sequences.get(k).is_some_and(|now| {
-                    now.name == v.name && sequence::same_tracks(&now.tracks, &v.tracks)
+                    now.name == v.name
+                        && now.controls == v.controls
+                        && sequence::same_tracks(&now.tracks, &v.tracks)
                 }))
                 .then_some(k)
             })

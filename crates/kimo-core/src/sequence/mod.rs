@@ -1,6 +1,7 @@
 //! The bin owns the source graph. Embedded tracks on an instance are a
 //! materialized compatibility view for the existing audio/picture engines.
 //! IDs in that view are derived from the instance, not from draw order.
+pub mod controls;
 pub mod pins;
 pub mod revisions;
 use crate::model::{Clip, Project, Source, Track};
@@ -16,6 +17,8 @@ pub struct Sequence {
     pub height: u32,
     pub fps: f64,
     pub tracks: Vec<Track>,
+    #[serde(default, skip_serializing_if = "controls::Definitions::is_empty")]
+    pub controls: controls::Definitions,
 }
 pub type Bin = BTreeMap<String, Arc<Sequence>>;
 const NS: &str = "seqscope@";
@@ -88,7 +91,11 @@ fn walk_def(
                 Source::Precomp {
                     sequence_id: Some(id),
                     tracks,
+                    overrides,
                 } => {
+                    if !overrides.is_empty() {
+                        return Err("canonical linked children cannot own template overrides in the top-level instance profile; detach or reset first".into());
+                    }
                     if !tracks.is_empty() {
                         return Err(
                             "canonical sequence reference must not own projected tracks".into()
@@ -99,7 +106,15 @@ fn walk_def(
                 Source::Precomp {
                     sequence_id: None,
                     tracks,
-                } => walk_def(tracks, depth + 1, budget, refs)?,
+                    overrides,
+                } => {
+                    if !overrides.is_empty() {
+                        return Err(
+                            "ordinary embedded groups cannot carry template overrides".into()
+                        );
+                    }
+                    walk_def(tracks, depth + 1, budget, refs)?
+                }
                 Source::Media { .. }
                 | Source::Solid { .. }
                 | Source::Gradient { .. }
@@ -179,6 +194,7 @@ pub(crate) fn validate_definitions(p: &Project, bin: &Bin) -> Result<HashSet<Str
                 "sequence '{id}' requires its authored project canvas and frame rate"
             ));
         }
+        controls::validate_definitions(s)?;
         let mut refs = Vec::new();
         walk_def(&s.tracks, 0, &mut budget, &mut refs)?;
         media(p, &s.tracks, &mut used_assets)?;
@@ -247,6 +263,7 @@ fn expand(
     bin: &Bin,
     depth: usize,
     budget: &mut usize,
+    template: Option<(&controls::Definitions, &controls::Overrides)>,
 ) -> Result<Vec<Track>, String> {
     if depth > DEPTH {
         return Err("expanded sequence depth exceeds limit".into());
@@ -259,6 +276,18 @@ fn expand(
             ids.insert(c.id.clone(), ident(owner, 'c', &c.id)?);
         }
     }
+    let mut applied: HashMap<&str, Vec<(&controls::Definition, &controls::Value)>> = HashMap::new();
+    if let Some((defs, values)) = template {
+        for (id, value) in values {
+            let def = defs
+                .get(id)
+                .ok_or("template control missing during materialization")?;
+            applied
+                .entry(def.target.clip_id())
+                .or_default()
+                .push((def, value));
+        }
+    }
     let mut out = Vec::with_capacity(ts.len());
     for t in ts {
         let mut tr = t.clone();
@@ -266,11 +295,17 @@ fn expand(
         tr.clips = Vec::with_capacity(t.clips.len());
         for orig in &t.clips {
             let mut c = (**orig).clone();
+            if let Some(values) = applied.get(orig.id.as_str()) {
+                for (def, val) in values {
+                    controls::apply(&mut c, def, val)?;
+                }
+            }
             c.id = ids[&orig.id].clone();
             rebind_local(&mut c, &ids);
             if let Source::Precomp {
                 tracks,
                 sequence_id,
+                ..
             } = &mut c.source
             {
                 let nested = if let Some(id) = sequence_id {
@@ -280,7 +315,7 @@ fn expand(
                 } else {
                     &*tracks
                 };
-                *tracks = expand(nested, &c.id, bin, depth + 1, budget)?;
+                *tracks = expand(nested, &c.id, bin, depth + 1, budget, None)?;
             }
             tr.clips.push(Arc::new(c));
         }
@@ -303,15 +338,17 @@ pub(crate) fn same_tracks(a: &[Track], b: &[Track]) -> bool {
                 })
         })
 }
-fn collect_roots<'a>(tracks: &'a [Track], m: &mut HashMap<&'a str, (&'a str, &'a [Track])>) {
+type RootSnapshot<'a> = (&'a str, &'a [Track], &'a controls::Overrides);
+fn collect_roots<'a>(tracks: &'a [Track], m: &mut HashMap<&'a str, RootSnapshot<'a>>) {
     for c in tracks.iter().flat_map(|t| &t.clips) {
         if let Source::Precomp {
             tracks,
             sequence_id,
+            overrides,
         } = &c.source
         {
             if let Some(id) = sequence_id {
-                m.insert(&c.id, (id, tracks));
+                m.insert(&c.id, (id, tracks, overrides));
             } else {
                 collect_roots(tracks, m)
             }
@@ -323,7 +360,12 @@ fn collect_roots<'a>(tracks: &'a [Track], m: &mut HashMap<&'a str, (&'a str, &'a
 /// split instance gets its own namespace even when its source didn't change.
 pub(crate) fn reconcile(before: &Project, p: &mut Project, tool: &str) -> Result<(), String> {
     let force = matches!(tool, "load_project" | "restore" | "sequence_refresh");
-    if p.editorial.sequences.is_empty() && before.editorial.sequences.is_empty() && !force {
+    if p.editorial.sequences.is_empty()
+        && before.editorial.sequences.is_empty()
+        && !force
+        && !has_links(&p.tracks)
+        && !has_links(&before.tracks)
+    {
         return Ok(());
     }
     let changed = force
@@ -347,7 +389,12 @@ pub(crate) fn reconcile(before: &Project, p: &mut Project, tool: &str) -> Result
         p.editorial.sequence_proof = Default::default();
     }
     let mut old = HashMap::new();
-    collect_roots(&before.tracks, &mut old);
+    // Loading another file or the session's own checkpoint is not a source
+    // replacement: IDs across two projects can agree accidentally, but the
+    // loaded snapshot was independently validated against its own controls.
+    if !matches!(tool, "load_project" | "restore") {
+        collect_roots(&before.tracks, &mut old);
+    }
     // In this profile strips belong to parent tracks, not to generated inner
     // track IDs. A write to an inner strip cannot silently diverge per copy.
     if p.track_mix.keys().any(|id| id.starts_with(NS)) {
@@ -357,9 +404,11 @@ pub(crate) fn reconcile(before: &Project, p: &mut Project, tool: &str) -> Result
     fn sync(
         ts: &mut [Track],
         bin: &Bin,
-        old: &HashMap<&str, (&str, &[Track])>,
+        old: &HashMap<&str, RootSnapshot<'_>>,
+        old_bin: &Bin,
         dirty: bool,
         budget: &mut usize,
+        template_bytes: &mut usize,
         depth: usize,
     ) -> Result<(), String> {
         if depth > DEPTH {
@@ -370,6 +419,7 @@ pub(crate) fn reconcile(before: &Project, p: &mut Project, tool: &str) -> Result
                 let Source::Precomp {
                     tracks,
                     sequence_id,
+                    overrides,
                 } = &h.source
                 else {
                     continue;
@@ -378,34 +428,65 @@ pub(crate) fn reconcile(before: &Project, p: &mut Project, tool: &str) -> Result
                     let source = bin.get(id).ok_or_else(|| {
                         format!("missing canonical sequence '{id}' for instance '{}'", h.id)
                     })?;
-                    if let Some((_, prior)) = old
-                        .get(h.id.as_str())
-                        .filter(|(prior, _)| !dirty && *prior == id)
+                    controls::validate_overrides(source, overrides)?;
+                    controls::charge(overrides, template_bytes)?;
+                    if let Some((prior_id, _, prior_values)) = old.get(h.id.as_str()) {
+                        if let Some(prior_def) = old_bin.get(*prior_id) {
+                            for key in overrides.keys().filter(|k| prior_values.contains_key(*k)) {
+                                controls::compatible(prior_def, source, key, *prior_id == id)?;
+                            }
+                        }
+                    }
+                    if let Some((_, prior, _)) =
+                        old.get(h.id.as_str()).filter(|(prior, _, prior_values)| {
+                            !dirty && *prior == id && *prior_values == overrides
+                        })
                     {
                         if !same_tracks(tracks, prior) {
                             return Err(format!("instance '{}' is linked; edit sequence source '{}' instead of its projected tracks",h.id,id));
                         }
                         continue;
                     }
-                    let new = expand(&source.tracks, &h.id, bin, 0, budget)?;
+                    let new = expand(
+                        &source.tracks,
+                        &h.id,
+                        bin,
+                        0,
+                        budget,
+                        Some((&source.controls, overrides)),
+                    )?;
                     if let Source::Precomp { tracks, .. } = &mut Arc::make_mut(h).source {
                         *tracks = new;
                     }
+                } else if !overrides.is_empty() {
+                    return Err("ordinary embedded groups cannot carry template overrides".into());
                 } else if has_links(tracks) {
                     if let Source::Precomp { tracks, .. } = &mut Arc::make_mut(h).source {
-                        sync(tracks, bin, old, dirty, budget, depth + 1)?;
+                        sync(
+                            tracks,
+                            bin,
+                            old,
+                            old_bin,
+                            dirty,
+                            budget,
+                            template_bytes,
+                            depth + 1,
+                        )?;
                     }
                 }
             }
         }
         Ok(())
     }
+    let mut template_bytes = controls::MAX_PROJECT_OVERRIDE_TEXT;
     sync(
         &mut p.tracks,
         &p.editorial.sequences,
         &old,
+        &before.editorial.sequences,
         changed,
         &mut budget,
+        &mut template_bytes,
         0,
     )?;
     if changed {
@@ -471,10 +552,13 @@ fn bound_roots<'a>(
         if let Source::Precomp {
             tracks,
             sequence_id,
+            overrides,
         } = &c.source
         {
             if sequence_id.is_some() {
                 out.push(c)
+            } else if !overrides.is_empty() {
+                return Err("ordinary embedded group has template overrides".into());
             } else {
                 bound_roots(tracks, out, depth + 1)?;
             }
@@ -487,7 +571,8 @@ fn has_links(ts: &[Track]) -> bool {
         Source::Precomp {
             sequence_id,
             tracks,
-        } => sequence_id.is_some() || has_links(tracks),
+            overrides,
+        } => sequence_id.is_some() || !overrides.is_empty() || has_links(tracks),
         _ => false,
     })
 }
@@ -534,10 +619,12 @@ pub fn validate_snapshot(p: &Project) -> Result<(), String> {
     }
     let used_assets = validate_bin(p)?;
     let mut available = MAX_NODES;
+    let mut template_bytes = controls::MAX_PROJECT_OVERRIDE_TEXT;
     for c in &roots {
         let Source::Precomp {
             tracks,
             sequence_id: Some(id),
+            overrides,
         } = &c.source
         else {
             unreachable!()
@@ -545,7 +632,16 @@ pub fn validate_snapshot(p: &Project) -> Result<(), String> {
         let def = bin
             .get(id)
             .ok_or_else(|| format!("instance '{}' refers to missing sequence '{id}'", c.id))?;
-        let expected = expand(&def.tracks, &c.id, bin, 0, &mut available)?;
+        controls::validate_overrides(def, overrides)?;
+        controls::charge(overrides, &mut template_bytes)?;
+        let expected = expand(
+            &def.tracks,
+            &c.id,
+            bin,
+            0,
+            &mut available,
+            Some((&def.controls, overrides)),
+        )?;
         if !same_tracks(tracks, &expected) {
             return Err(format!(
                 "stale materialized sequence instance '{}' for canonical source '{id}'",
@@ -568,6 +664,7 @@ pub fn validate_snapshot(p: &Project) -> Result<(), String> {
                 if let Source::Precomp {
                     sequence_id,
                     tracks,
+                    ..
                 } = &c.source
                 {
                     if sequence_id.is_some() {

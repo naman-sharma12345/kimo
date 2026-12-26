@@ -363,3 +363,57 @@ Negative coverage includes stale revisions, canonical and destination locks,
 too-short source restoration, duplicate labels, historical-only missing media,
 forged extraneous dependency definitions, downgraded schema, no-op repeated
 restore, and source deletion admission.
+
+### Reusable typed template controls (reader schema 11)
+
+A source author can expose a direct canonical layer via
+`define_sequence_control`: text (without source-text keys/indexed style spans),
+a source-local color slot, a finite static supported transform/fill property,
+or an authored static non-structural effect scalar from the native effect
+catalog. Numeric controls have explicit validated minimum/maximum; colors are
+RGB triples in [0,1]. No arbitrary field paths, projected layer IDs, animation
+curves/expressions, hidden effect provenance or external-file bindings are
+override targets. The existing source properties are the source defaults, not
+an independent copy.
+
+`set_sequence_control_default` changes the canonical value and advances the
+source revision. `place_sequence_instance` accepts optional typed initial
+overrides, and `set_sequence_instance_controls` atomically merges independent
+instance values (null resets to the live default; replace=true resets
+unspecified values). An explicit override equal to the current default remains
+an override after later default edits. `inspect_sequence_controls` returns
+the stable symbolic key, authored target/default, explicit/effective value
+and override status. `remove_sequence_control` rejects still-overridden
+controls rather than silently discarding their values. Locked layers/instance
+tracks, stale source revisions, unknown controls, conflicting targets and
+incompatible source contract changes fail atomically.
+
+The source owns its definitions; a linked precomposition stores only its
+independent value map. The existing canonical materialization applies those
+values before generating isolated projected IDs. Move, duplicate and split
+preserve the values automatically, while a detach keeps the exact baked
+materialization and removes linkage/value metadata. Editing source defaults
+updates unoverridden instances only. Source clone/import rekeys canonical
+control targets while preserving symbolic IDs; a named revision restores
+its control definitions with the historical authored properties. A version
+or source replacement incompatible with a live override's target contract
+must reset that value explicitly first. Scope: direct canonical targets and
+alpha-correct top-level linked instances. Wrapping such an instance in an
+ordinary group retains its values; publishing that containing group with live
+overrides or setting overrides on a canonical child instance is refused
+until detached/reset. No nested forwarded controls, expressions or arbitrary
+graph/string mutation are claimed.
+
+Admission: 64 controls per source or instance, text 4096 bytes per value,
+16 KiB per-instance override text, 8 MiB aggregate live instance override text.
+Schema 11 is required even for unplaced control definitions or historical
+source versions containing controls; old sources without controls/overrides
+serialize as before.
+
+Native `sequence_controls` compares actual floating-point rendered text,
+color, static transform and effect values to **separately authored flat
+reference pictures**, at distinct instance trims. It verifies independent
+source/default revisions, explicit-old-default overrides, scope isolation,
+duplicate/split/detach, source version restore, undo/redo, clone, exact
+cross-project pinned-font template transfer, reload and lowered schema,
+with lock/stale/type/range/duplicate-target refusal and atomic history/ID checks.

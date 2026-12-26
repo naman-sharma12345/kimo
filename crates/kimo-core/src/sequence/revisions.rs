@@ -44,6 +44,7 @@ fn refs(ts: &[Track], out: &mut BTreeSet<String>) {
             Source::Precomp {
                 sequence_id: None,
                 tracks,
+                ..
             } => refs(tracks, out),
             _ => {}
         }
@@ -89,6 +90,7 @@ fn charge_tracks(ts: &[Track], budget: &mut usize, depth: usize) -> Result<(), S
             if let Source::Precomp {
                 sequence_id: None,
                 tracks,
+                ..
             } = &c.source
             {
                 charge_tracks(tracks, budget, depth + 1)?;
@@ -243,6 +245,7 @@ fn check_live_refs(ts: &[Track], root: &str, end: f64) -> Result<(), String> {
         if let Source::Precomp {
             sequence_id: None,
             tracks,
+            ..
         } = &c.source
         {
             check_live_refs(tracks, root, end)?;
@@ -277,6 +280,7 @@ fn remap_refs(ts: &[Track], ids: &BTreeMap<String, String>) -> Result<Vec<Track>
                 Source::Precomp {
                     sequence_id: None,
                     tracks,
+                    ..
                 } => {
                     let (nested, dirty) = rec(tracks, ids)?;
                     if dirty {
@@ -348,10 +352,12 @@ fn corresponding_tracks(saved: &[Track], now: &[Track], pairs: &mut Vec<(String,
                 Source::Precomp {
                     sequence_id: None,
                     tracks: a,
+                    ..
                 },
                 Source::Precomp {
                     sequence_id: None,
                     tracks: b,
+                    ..
                 },
             ) => corresponding_tracks(a, b, pairs),
             _ => {}
@@ -419,10 +425,11 @@ fn visit(
                 .flat_map(|set| set.iter().map(String::as_str)),
         )
         .find(|k| {
-            p.editorial
-                .sequences
-                .get(*k)
-                .is_some_and(|now| now.name == q.name && same_tracks(&now.tracks, &tracks))
+            p.editorial.sequences.get(*k).is_some_and(|now| {
+                now.name == q.name
+                    && now.controls == q.controls
+                    && same_tracks(&now.tracks, &tracks)
+            })
         })
     {
         ids.insert(id.into(), reuse.into());
@@ -437,6 +444,7 @@ fn visit(
                 height: q.height,
                 fps: q.fps,
                 tracks,
+                controls: q.controls.clone(),
             }),
         );
         ids.insert(id.into(), new.clone());
@@ -483,7 +491,11 @@ pub(crate) fn restore(p: &Project, root: &str, label: &str) -> Result<(Project, 
             return Err(format!("canonical track '{}' is locked", track.id));
         }
     }
-    if now.name == old.name && same_tracks(&now.tracks, &tracks) && forked.is_empty() {
+    if now.name == old.name
+        && now.controls == old.controls
+        && same_tracks(&now.tracks, &tracks)
+        && forked.is_empty()
+    {
         return Ok((
             next,
             Restore {
@@ -507,6 +519,7 @@ pub(crate) fn restore(p: &Project, root: &str, label: &str) -> Result<(Project, 
             height: old.height,
             fps: old.fps,
             tracks,
+            controls: old.controls.clone(),
         }),
     );
     super::reconcile(p, &mut next, "sequence_refresh")?;

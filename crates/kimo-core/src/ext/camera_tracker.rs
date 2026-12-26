@@ -490,7 +490,7 @@ mod persistent_calibration_tests {
         // grid aspect invalid; the outer clip itself has no lens effect.
         let inner=s.project.tracks.clone();
         let outer_clip=std::sync::Arc::make_mut(&mut outer[0].clips[0]);
-        outer_clip.id="precomp-fixture".into();outer_clip.effects.clear();outer_clip.source=crate::model::Source::Precomp{tracks:inner, sequence_id: None};
+        outer_clip.id="precomp-fixture".into();outer_clip.effects.clear();outer_clip.source=crate::model::Source::Precomp{tracks:inner, sequence_id: None, overrides: Default::default()};
         s.project.tracks=outer;
         assert!(project_uses_calibrated_lens(&s.project));validate_calibrated_lens_project(&s.project).unwrap();
         s.project.height=63;

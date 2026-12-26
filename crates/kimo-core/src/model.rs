@@ -30,7 +30,9 @@ pub enum Source {
     Precomp { tracks: Vec<Track>,
         /// Absent on ordinary embedded groups. A linked instance's tracks
         /// are the compatibility projection of its canonical sequence asset.
-        #[serde(default,skip_serializing_if="Option::is_none")] sequence_id: Option<String> },
+        #[serde(default,skip_serializing_if="Option::is_none")] sequence_id: Option<String>,
+        #[serde(default,skip_serializing_if="crate::sequence::controls::Overrides::is_empty")]
+        overrides:crate::sequence::controls::Overrides },
     /// Vector shape: rect | ellipse | polygon (sides) | line. Sizes in pixels, centered on canvas (offset with x/y props).
     Shape { shape: String, width: f64, height: f64, fill: [f64; 3], stroke_width: f64, stroke_color: [f64; 3], sides: u32, corner_radius: f64 },
     Text { text: String, font: String, size: f64, color: [f64; 3], letter_spacing: f64, stroke_width: f64, stroke_color: [f64; 3], shadow: f64, align: String },

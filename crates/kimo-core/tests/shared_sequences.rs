@@ -289,6 +289,7 @@ fn duplicate_split_and_detach_keep_independent_ids_and_rebind_local_matte() {
         let Source::Precomp {
             tracks,
             sequence_id,
+            ..
         } = &cl.source
         else {
             panic!()

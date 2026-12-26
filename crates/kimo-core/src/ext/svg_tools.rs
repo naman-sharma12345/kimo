@@ -19,7 +19,7 @@ pub fn set_prop(c: &mut Clip, p: &str, v: f64) { c.props.entry(p.to_string()).or
 pub fn key(c: &mut Clip, p: &str, t: f64, v: f64, e: Ease) { c.props.entry(p.to_string()).or_insert_with(|| Prop::new(v)).set_key(t, v, e); }
 pub fn new_track(ss: &mut Session, name: &str, clips: Vec<Clip>) -> Track { Track { id: ss.project.gen_id("track"), clips: clips.into_iter().map(std::sync::Arc::new).collect(), locked: false, muted: false, solo: false, name: name.to_string() } }
 /// A precomp ("group") clip holding `tracks` on its own clock from 0.
-pub fn precomp(ss: &mut Session, tracks: Vec<Track>, start: f64, dur: f64, name: &str) -> Clip { let mut c = new_clip(ss, Source::Precomp { tracks, sequence_id: None }, start, dur); c.name = Some(name.to_string()); c }
+pub fn precomp(ss: &mut Session, tracks: Vec<Track>, start: f64, dur: f64, name: &str) -> Clip { let mut c = new_clip(ss, Source::Precomp { tracks, sequence_id: None, overrides: Default::default() }, start, dur); c.name = Some(name.to_string()); c }
 /// A path-shape clip for `d` (pixels, relative to the canvas centre). `fill` None = no fill.
 pub fn path_clip(ss: &mut Session, d: &str, evenodd: bool, size: [f64; 2], fill: Option<[f64; 3]>, stroke_width: f64, stroke: [f64; 3], start: f64, dur: f64) -> Clip {
     let mut c = new_clip(ss, Source::Shape { shape: "path".into(), width: size[0].max(1.0), height: size[1].max(1.0), fill: fill.unwrap_or([-1.0, 0.0, 0.0]), stroke_width, stroke_color: stroke, sides: 4, corner_radius: 0.0 }, start, dur);

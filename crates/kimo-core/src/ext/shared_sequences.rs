@@ -61,9 +61,13 @@ fn capture(
             if let Source::Precomp {
                 tracks,
                 sequence_id,
+                overrides,
             } = &mut c.source
             {
                 if sequence_id.is_some() {
+                    if !overrides.is_empty() {
+                        return Err("detach or reset template overrides before publishing a containing source".into());
+                    }
                     tracks.clear();
                 } else {
                     *tracks = capture(p, tracks, depth + 1, budget)?;
@@ -83,6 +87,7 @@ fn publish(s: &mut Session, a: &Value) -> Result<Value, String> {
     let Source::Precomp {
         tracks,
         sequence_id: None,
+        ..
     } = &g.source
     else {
         return Err("publish requires an ordinary, unlinked embedded group".into());
@@ -100,6 +105,7 @@ fn publish(s: &mut Session, a: &Value) -> Result<Value, String> {
         height: s.project.height,
         fps: s.project.fps,
         tracks,
+        controls: Default::default(),
     };
     let duration = source_duration(&seq.tracks);
     s.project
@@ -119,6 +125,15 @@ fn place(s: &mut Session, a: &Value) -> Result<Value, String> {
         .sequences
         .get(seq)
         .ok_or("no such source sequence")?;
+    let overrides: crate::sequence::controls::Overrides = match a.get("overrides") {
+        None => Default::default(),
+        Some(v) => serde_json::from_value(v.clone())
+            .map_err(|e| format!("invalid template overrides: {e}"))?,
+    };
+    crate::sequence::controls::validate_overrides(src, &overrides)?;
+    if !overrides.is_empty() && a.get("parent_sequence_id").is_some() {
+        return Err("template overrides are supported on top-level instances only".into());
+    }
     let end = source_duration(&src.tracks);
     let speed = num(a, "speed", 1.)?;
     let start = num(a, "start", 0.)?;
@@ -139,6 +154,7 @@ fn place(s: &mut Session, a: &Value) -> Result<Value, String> {
         Source::Precomp {
             tracks: vec![],
             sequence_id: Some(seq.into()),
+            overrides,
         },
         start,
         duration,
@@ -295,20 +311,24 @@ fn detach(s: &mut Session, a: &Value) -> Result<Value, String> {
     let Source::Precomp {
         sequence_id,
         tracks,
+        overrides,
     } = &mut c.source
     else {
         return Err("not a linked instance".into());
     };
     let source = sequence_id.take().ok_or("not a linked instance")?;
+    overrides.clear();
     // A detach is a true snapshot, including source-to-source descendants.
     fn clear(ts: &mut [Track]) {
         for h in ts.iter_mut().flat_map(|t| &mut t.clips) {
             if let Source::Precomp {
                 tracks,
                 sequence_id,
+                overrides,
             } = &mut Arc::make_mut(h).source
             {
                 *sequence_id = None;
+                overrides.clear();
                 clear(tracks);
             }
         }
@@ -320,7 +340,7 @@ pub fn commands() -> Vec<Command> {
     let rev = || json!({"type":"integer","minimum":1});
     vec![
         Command{name:"publish_sequence_source",description:"Promote a top-level embedded group to a reusable same-format source sequence and link the existing instance. The source owns its tracks; instance times and appearance remain independent.",mutates:true,schema:obj(vec![("clip_id",s("unlinked group")),("name",s("source bin name"))],&["clip_id","name"]),run:publish},
-        Command{name:"place_sequence_instance",description:"Place a trimmed instance of a reusable source on the main timeline or into another canonical source. Source references are cycle-checked and each instance gets distinct layer identities.",mutates:true,schema:obj(vec![("sequence_id",s("source")),("track_id",s("destination track in project or parent source")),("start",n("destination seconds")),("source_in",n("source seconds")),("duration",n("displayed seconds")),("speed",n("positive instance rate")),("parent_sequence_id",s("optional canonical parent source")),("expected_revision",rev())],&["sequence_id","track_id","start"]),run:place},
+        Command{name:"place_sequence_instance",description:"Place a trimmed instance of a reusable source on the main timeline or into another canonical source. Source references are cycle-checked and each instance gets distinct layer identities.",mutates:true,schema:obj(vec![("sequence_id",s("source")),("track_id",s("destination track in project or parent source")),("start",n("destination seconds")),("source_in",n("source seconds")),("duration",n("displayed seconds")),("speed",n("positive instance rate")),("parent_sequence_id",s("optional canonical parent source")),("overrides",json!({"type":"object","description":"optional authored top-level template control values"})),("expected_revision",rev())],&["sequence_id","track_id","start"]),run:place},
         Command{name:"edit_sequence_source",description:"Edit a reusable sequence and update every dependent instance atomically. Accepts up to 128 supported in-memory edits; instance trims stay unchanged. inspect_sequence_sources returns source-local track and clip IDs.",mutates:true,schema:obj(vec![("sequence_id",s("source")),("expected_revision",rev()),("edits",json!({"type":"array","items":{"type":"object","properties":{"tool":{"type":"string"},"args":{"type":"object"}},"required":["tool","args"]}}))],&["sequence_id","edits"]),run:edit},
         Command{name:"inspect_sequence_sources",description:"List reusable canonical source sequences or inspect one source's local tracks, IDs and revision.",mutates:false,schema:obj(vec![("sequence_id",s("optional source"))],&[]),run:inspect},
         Command{name:"detach_sequence_instance",description:"Turn a linked top-level instance into an independent embedded snapshot; later source changes no longer affect it.",mutates:true,schema:obj(vec![("clip_id",s("instance"))],&["clip_id"]),run:detach},
