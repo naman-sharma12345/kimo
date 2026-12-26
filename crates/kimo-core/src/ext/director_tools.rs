@@ -1220,20 +1220,53 @@ fn cut_to_speech(ss: &mut Session, a: &Value) -> Result<Value, String> {
 }
 
 // ---------------------------------------------------------------- timeline_summary
-fn timeline_summary(ss: &mut Session, _a: &Value) -> Result<Value, String> {
-    let p = &ss.project; let mut end: f64 = 0.0;
-    let tracks: Vec<Value> = p.tracks.iter().map(|t| {
-        let clips: Vec<Value> = t.clips.iter().map(|c| {
-            end = end.max(c.start + c.duration);
+fn timeline_summary(ss: &mut Session, a: &Value) -> Result<Value, String> {
+    super::names::reject_unknown_query("timeline_summary", a)?;
+    let scoped = !a.as_object().unwrap().is_empty();
+    let track = super::names::query_track(ss, a)?;
+    let range = super::names::TimeWindow::parse(a, true)?;
+    // Keep the historical no-argument response intact, including empty tracks.
+    // Any scope or page argument opts in to bounded results with revision metadata.
+    let page = if scoped { Some(super::names::QueryPage::parse(ss, a)?) } else { None };
+    let p = &ss.project;
+    let (mut total, mut count) = (0usize, 0usize);
+    let mut tracks = Vec::new();
+    for t in &p.tracks {
+        if track.as_ref().is_some_and(|id| id != &t.id) { continue; }
+        let mut clips = Vec::new();
+        for c in &t.clips {
+            if range.as_ref().is_some_and(|r| !r.overlaps(c.start, c.duration)) { continue; }
+            let index = total; total += 1;
+            if page.as_ref().is_some_and(|r| !r.includes(index)) { continue; }
             let src = match &c.source { Source::Media { asset } => p.assets.get(asset).map(|x| std::path::Path::new(&x.path).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default()).unwrap_or_else(|| asset.clone()),
                 Source::Text { text, .. } => format!("text: {}", text.replace('\n', " ").chars().take(40).collect::<String>()), _ => "generated".to_string() };
             let mut o = json!({"id": c.id, "src": src, "start": r3(c.start), "end": r3(c.start + c.duration)});
             if matches!(c.source, Source::Media { .. }) { o["in"] = json!(r3(c.in_point)); if c.audio.mute { o["muted"] = json!(true); } else if (c.audio.volume.base - 1.0).abs() > 1e-6 { o["vol"] = json!(r3(c.audio.volume.base)); } }
             if !c.effects.is_empty() { o["fx"] = json!(c.effects.iter().map(|e| e.kind.clone()).collect::<Vec<_>>()); }
             if c.props.get("x").map(|p| !p.keys.is_empty()).unwrap_or(false) { o["keyed"] = json!(true); } // xform-lint: ok (asks only whether x has keys; no transform value is read)
-            o }).collect();
-        json!({"track_id": t.id, "clips": clips}) }).collect();
-    Ok(json!({"width": p.width, "height": p.height, "fps": p.fps, "duration": r3(end), "tracks_bottom_to_top": tracks}))
+            if scoped {
+                if let Some(n) = &c.name { o["name"] = json!(n); }
+                if let Some(r) = &c.role { o["role"] = json!(r); }
+                // Legacy summary has rounded milliseconds, useful for readability but
+                // not exact for e.g. 23.976 fps. Scoped data keeps the actual seconds.
+                o["start"] = json!(c.start);
+                o["end"] = json!(c.start + c.duration);
+                if matches!(c.source, Source::Media { .. }) { o["in"] = json!(c.in_point); }
+            }
+            clips.push(o); count += 1;
+        }
+        if !scoped || !clips.is_empty() {
+            let mut row = json!({"track_id": t.id, "clips": clips});
+            if scoped && !t.name.is_empty() { row["name"] = json!(t.name); }
+            tracks.push(row);
+        }
+    }
+    let mut result = json!({"width":p.width,"height":p.height,"fps":p.fps,"duration":r3(p.duration()),"tracks_bottom_to_top":tracks});
+    if let Some(page) = page {
+        result["duration"] = json!(p.duration());
+        page.append(&mut result, total, count);
+    }
+    Ok(result)
 }
 
 // ---------------------------------------------------------------- lint_edit
@@ -1660,8 +1693,8 @@ pub fn commands() -> Vec<Command> {
                 ("start", n("timeline seconds, default 0")), ("in_points", json!({"type": "object", "description": "optional {asset_id: source seconds}"}))], &["dialogue_asset_id", "asset_ids"]), run: |ss, a| atomic(ss, a, cut_to_speech) },
         Command { name: "lint_edit", description: "Pre-export check: concrete problems (dark frames, text under the UI, b-roll over silence, loudness, captions, fonts), each with its fix call.", mutates: false,
             schema: obj(vec![("platform", s("tiktok (default)|reels|shorts|none")), ("target_lufs", n("default -14")), ("duration", json!({"type": "array", "items": {"type": "number"}, "description": "[min, max] seconds"})), ("dialogue_track", s("default: the lowest track with speech"))], &[]), run: lint_edit },
-        Command { name: "timeline_summary", description: "Compact view of the edit: tracks bottom to top with each clip's id, source, start/end and text. Small; use instead of get_project.", mutates: false,
-            schema: obj(vec![], &[]), run: timeline_summary },
+        Command { name: "timeline_summary", description: "Compact timeline: pass track, time_range and limit for a shot window; use next_offset with expect_revision. No args returns the legacy full edit.", mutates: false,
+            schema: obj(vec![("track", s("track id or @name")), ("time_range", json!({"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2,"description":"timeline seconds [start,end]"})), ("range_mode", json!({"type":"string","enum":["half_open","inclusive"],"description":"half_open excludes touching cuts (default)"})), ("limit", json!({"type":"integer","minimum":1,"maximum":500,"description":"page clip limit, default 100 when scoped"})), ("offset", json!({"type":"integer","minimum":0})), ("expect_revision", s("revision from the previous query; required for nonzero offset"))], &[]), run: timeline_summary },
         Command { name: "remove_transition", description: "Remove the transition into a clip (a straight cut again).", mutates: true,
             schema: obj(vec![("clip_id", s("the clip whose incoming transition goes"))], &["clip_id"]), run: remove_transition },
         Command { name: "review_export", description: "Look at a video file (your export or a source clip): a contact sheet of its frames (inline image) plus duration, size, codecs, LUFS, peak.", mutates: false,

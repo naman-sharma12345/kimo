@@ -969,6 +969,10 @@ fn transform_sample(src: &Frame, bb: Option<(usize, usize, usize, usize)>, scale
     let yt: Vec<f64> = if axis_aligned { (0..h * ns).map(|k| { let (y, sy_) = (k / ns, k % ns); let py = y as f64 + (sy_ as f64 + 0.5) / nsf - 0.5 - cy - dy; (-0.0 * s + py * co) * inv + cy }).collect() } else { vec![] };
     let yy_row = |y: usize, _r0: usize| y;
     let tpl = std::time::Instant::now();
+    if area && axis_aligned && resample::axis_area(src, &mut o, (rx0, ry0, rx1, ry1), &xt, &yt, inv.max(1.0), encoded) {
+        prof("tb_loop", tpl);
+        return o;
+    }
     crate::par::rows_mut(&mut o.d[ry0 * w * 4..(ry1 + 1) * w * 4], w * 4, |yy, orow| { let y = ry0 + yy; for x in rx0..=rx1 {
         let mut acc = [0f32; 4];
         let mut edge = 1.0;

@@ -92,7 +92,7 @@ auto_reframe 62c25d0e6fc84dd1
 auto_rough_cut 3c2a492a08be57b8
 av_offset 2c347a7d11d33adf
 bake_property 389f09faed23fecf
-batch ef0c6c2068bb9798
+batch 27d424f370a7b05f
 batch_normalize_loudness 8c5cd436d72936a9
 batch_set_meta 38d808f5d0a73034
 beat_cut 0c1be4637c253146
@@ -204,7 +204,7 @@ export_vertex_stream_obj e4ee4a2a4c9506e2
 export_with_subtitles 824e8be7e0dd374e
 ext_list 83a5db4765dba269
 extract_frames 7e4aa51f022cf6cd
-find b315b9c2a9e7af33
+find 25655c56c2dc356f
 find_assets d031054230ef3853
 find_by_loudness 8d53a4d617dbd31f
 finish_audio 9c00a6d0e8e6b8a9
@@ -413,6 +413,7 @@ render_textured_bvh ff1f91fde6db4cfa
 render_vertex_stream_pbr ac9d8af9a0820e8c
 render_wgpu_pbr 2be19c04be4cef5f
 reorder_mask b182a28a665330c4
+reorder_timeline_sections d5363ed682e209e2
 replace_clip_media 5b0c47bea309e749
 restore dab5b50df493b4be
 resume_job ddf7317d0c4d5591
@@ -548,7 +549,7 @@ text_dissolve aed8630e843188ff
 text_to_shapes 9dec39b1a1dd044d
 tighten_pauses 79c006e7fca0b005
 timecode e25499c7b07f4f2a
-timeline_summary 9fdf3526f8d0c28b
+timeline_summary 67ed6cf479b42a5e
 track_beats 91bef51f0456917f
 track_feature_residuals c91589589f2b376d
 track_features 09ae722c451c4959

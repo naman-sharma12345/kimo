@@ -101,3 +101,27 @@ inside the repo; with the target elsewhere, set `KIMO_FONTS=<repo>/fonts` in the
 The dry run's own clock (one 4-CPU box, Claude Code Opus as the director, 720x1280 30 fps, 5 clips, 11.5 s short):
 9 min 25 s wall for the whole edit including the model's thinking, 87 tool calls, 9 errors (all recovered),
 export of the 11.5 s short 33 s each time (the slowest call), stabilize 5 to 8 s on a 6 s clip (under 2 s on a 1.3 s one), contact sheets 3-4 s. Of the 9 min 25 s, about 2 min was spent inside tools; the rest was the model reading and deciding.
+
+### Reorder scenes across the entire program
+
+Use `reorder_timeline_sections` to revise a multi-track cut without individually
+moving the picture, dialogue, sound effects or markers. The argument `ranges` is
+a complete permutation of the original timeline's half-open **frame** ranges:
+for a six-second 24fps timeline, `[[48,96],[0,48],[96,144]]` exchanges the
+first two scenes and leaves the third. No range may overlap or leave a gap.
+Use `dry_run:true` first; the response reports the old/new frame spans, moved
+clip count, additional split pieces, marker splits and a revision. Apply with
+the same ranges and `expect_revision` to reject intervening edits.
+
+The engine keeps synchronized tracks, preserves the IDs of unsplit clips,
+splits supported continuous media with source/keyframe clocks intact, moves
+point markers and splits range markers into their retained portions, and uses
+one undo. Sections that stay adjacent are not needlessly sliced. It rejects
+locked changes, unsupported split types (e.g. temporal effects or precomps),
+cross-section live dependencies and split-audio boundaries, unresolved
+multicam/transcript timing, and global animation clocks it cannot safely
+remap. Resolve those constraints into self-contained scene clips before moving
+them. The command does not render or flatten media; the source assets remain
+editable. End markers beyond the program remain absolute.
+
+Native picture/PCM proof: `python tests/reorder_sections_stdio.py /path/to/kimo-mcp OUTPUT_DIR`.

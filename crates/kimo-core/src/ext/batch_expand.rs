@@ -45,17 +45,38 @@ fn source(ss: &mut Session, src: &Value, env: &[(String, Value)], max: usize) ->
             if st == 0.0 { return Err(bad("range step must not be 0".into())); }
             let n = ((b - a) / st).ceil(); let n = if n.is_finite() && n > 0.0 { n as usize } else { 0 }; if n > max { return Err(bad(format!("range yields {n} items, max is {max}"))); }
             Ok((0..n).map(|k| { let x = a + st * k as f64; if x.fract() == 0.0 && x.abs() < 1e15 { json!(x as i64) } else { json!(x) } }).collect()) }
-        Value::Object(o) if o.len() == 1 && o.contains_key("find") => { let r = crate::commands::dispatch_nested(ss, "find", &o["find"])?; Ok(r["matches"].as_array().map(|m| m.iter().filter_map(|x| x.get("id").cloned()).collect()).unwrap_or_default()) }
+        Value::Object(o) if o.len() == 1 && o.contains_key("find") => {
+            let mut q = o["find"].clone();
+            super::names::reject_unknown_query("find", &q)?;
+            // A selector means ALL matching ids, never an implicit page. The read-only
+            // find defaults to 100 for context size, but a batch must not omit the rest.
+            if q.get("offset").is_some_and(|v| !v.is_null() && v.as_u64() != Some(0)) {
+                return Err(bad("find source must not use a nonzero offset; query a page first and hand its explicit ids to foreach if you intend a subset".into()));
+            }
+            if q.get("limit").map_or(true, Value::is_null) {
+                q["limit"] = json!(max.min(super::names::MAX_FIND));
+            }
+            let r = crate::commands::dispatch_nested(ss, "find", &q)?;
+            let matches = r["matches"].as_array().ok_or(bad("find did not return matches".into()))?;
+            let total = r["total"].as_u64().ok_or(bad("find did not return total".into()))?;
+            if total != matches.len() as u64 {
+                return Err(bad(format!("find matched {total} items, but only {} fit the selector limit; no ops ran. Narrow your filters or use a reviewed explicit list of ids (batch cap {} ops)", matches.len(), super::batch::MAX_OPS)));
+            }
+            matches.iter().map(|x| x.get("id").filter(|v| v.is_string()).cloned().ok_or(bad("find returned a match without an id".into()))).collect()
+        }
         _ => Err(bad("in must be an array, {\"range\":[a,b,step?]} or {\"find\":{...}}".into())),
     }
 }
 fn expand(ss: &mut Session, ops: &[Value], env: &[(String, Value)], depth: usize, prefix: &str, cap: usize, out: &mut Vec<Value>) -> Result<(), String> {
     for o in ops {
         if let Some(fe) = o.get("foreach") {
+            let fields = fe.as_object().ok_or(bad("foreach must be an object".into()))?;
+            if let Some(k) = fields.keys().find(|k| !["var", "in", "max"].contains(&k.as_str())) { return Err(bad(format!("unknown foreach argument '{k}'"))); }
+            if let Some(k) = o.as_object().and_then(|m| m.keys().find(|k| !["foreach","ops"].contains(&k.as_str()))) { return Err(bad(format!("unknown foreach entry field '{k}'"))); }
             if depth >= MAX_DEPTH { return Err(bad(format!("foreach nests at most {MAX_DEPTH} deep"))); }
             let var = fe.get("var").and_then(|v| v.as_str()).filter(|v| !v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).ok_or(bad("foreach.var must be a name of letters, digits and _".into()))?;
             if var == "i" || var == "n" { return Err(bad("foreach.var must not be i or n (they are the index and count)".into())); }
-            let max = match fe.get("max") { None | Some(Value::Null) => DEFAULT_MAX, Some(v) => v.as_u64().filter(|m| *m >= 1).ok_or(bad("foreach.max must be a whole number >= 1".into()))? as usize };
+            let max = match fe.get("max") { None | Some(Value::Null) => DEFAULT_MAX, Some(v) => v.as_u64().and_then(|v| usize::try_from(v).ok()).filter(|m| *m >= 1).ok_or(bad("foreach.max must be a whole number >= 1".into()))? };
             let body = o.get("ops").and_then(|v| v.as_array()).filter(|b| !b.is_empty()).ok_or(bad("a foreach needs a non-empty ops array".into()))?;
             let items = source(ss, fe.get("in").ok_or(bad("foreach.in is required".into()))?, env, max)?; if items.len() > max { return Err(bad(format!("source has {} items, max is {max}", items.len()))); }
             let defined = defined_ids(body); let n = items.len();

@@ -54,29 +54,147 @@ fn set_meta(ss: &mut Session, a: &Value) -> Result<Value, String> {
 fn glob(pat: &str, s: &str) -> bool { let (p, t): (Vec<char>, Vec<char>) = (pat.chars().collect(), s.chars().collect()); let (mut pi, mut ti, mut star, mut mark) = (0, 0, usize::MAX, 0);
     while ti < t.len() { if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) { pi += 1; ti += 1; } else if pi < p.len() && p[pi] == '*' { star = pi; mark = ti; pi += 1; } else if star != usize::MAX { pi = star + 1; mark += 1; ti = mark; } else { return false; } }
     while pi < p.len() && p[pi] == '*' { pi += 1; } pi == p.len() }
+/// Both query entrypoints use the same ordering, revision checks and pagination.
+/// No partial selector is ever submitted to a batch (see batch_expand).
+pub(crate) struct QueryPage {
+    pub offset: usize,
+    pub limit: usize,
+    revision: String,
+}
+pub(crate) fn reject_unknown_query(tool: &str, a: &Value) -> Result<(), String> {
+    if !a.is_object() { return Err(format!("invalid_filter: {tool} arguments must be an object")); }
+    let unknown = crate::commands::unknown_args(tool, a);
+    if let Some(k) = unknown.first() { return Err(format!("invalid_filter: unknown argument '{k}' for {tool}")); }
+    Ok(())
+}
+pub(crate) fn optional_string(a: &Value, k: &str) -> Result<Option<String>, String> {
+    match a.get(k) { None | Some(Value::Null) => Ok(None), Some(Value::String(s)) => Ok(Some(s.clone())), _ => Err(format!("{k} must be a string")) }
+}
+pub(crate) fn query_track(ss: &Session, a: &Value) -> Result<Option<String>, String> {
+    let Some(r) = optional_string(a, "track")? else { return Ok(None); };
+    let id = resolve_ref(&ss.project, "track", &r)?;
+    if !ss.project.tracks.iter().any(|t| t.id == id) { return Err(format!("no such track '{id}'")); }
+    Ok(Some(id))
+}
+impl QueryPage {
+    pub(crate) fn parse(ss: &Session, a: &Value) -> Result<Self, String> {
+        let limit = match a.get("limit") {
+            None | Some(Value::Null) => 100,
+            Some(v) => v.as_u64().filter(|n| (1..=MAX_FIND as u64).contains(n)).ok_or_else(|| format!("limit must be an integer 1..{MAX_FIND}"))? as usize,
+        };
+        let offset = match a.get("offset") {
+            None | Some(Value::Null) => 0,
+            Some(v) => v.as_u64().and_then(|v| usize::try_from(v).ok()).ok_or("offset must be a nonnegative integer")?,
+        };
+        let expected = optional_string(a, "expect_revision")?;
+        if offset > 0 && expected.is_none() { return Err("project_drift: nonzero offset needs expect_revision from the previous query, to avoid skipping clips on a changed timeline".into()); }
+        let revision = super::batch::revision(ss);
+        if let Some(want) = expected {
+            if want != revision { return Err(format!("project_drift: query revision no longer matches live revision {revision}; restart the query at offset 0")); }
+        }
+        Ok(Self { offset, limit, revision })
+    }
+    pub(crate) fn includes(&self, index: usize) -> bool {
+        index >= self.offset && index - self.offset < self.limit
+    }
+    pub(crate) fn append(&self, out: &mut Value, total: usize, count: usize) {
+        let next = self.offset.saturating_add(count);
+        out["offset"] = json!(self.offset);
+        out["count"] = json!(count);
+        out["total"] = json!(total);
+        out["truncated"] = json!(next < total);
+        out["next_offset"] = if next < total { json!(next) } else { Value::Null };
+        out["revision"] = json!(self.revision);
+    }
+}
+/// Legacy find uses touching/closed boundaries; the new mode uses [start,end)
+/// for editorial scopes. Absorb only arithmetic dust in seconds at exact cuts;
+/// the tolerance is far below one frame at every supported frame rate.
+pub(crate) struct TimeWindow { lo: f64, hi: f64, half_open: bool }
+impl TimeWindow {
+    pub(crate) fn parse(a: &Value, default_half_open: bool) -> Result<Option<Self>, String> {
+        let mode = optional_string(a, "range_mode")?;
+        let half_open = match mode.as_deref() {
+            None => default_half_open, Some("half_open") => true, Some("inclusive") => false,
+            _ => return Err("range_mode must be inclusive or half_open".into()),
+        };
+        match a.get("time_range") {
+            None | Some(Value::Null) => if mode.is_some() { Err("range_mode requires time_range".into()) } else { Ok(None) },
+            Some(v) => {
+                let (lo, hi) = v.as_array().filter(|x| x.len() == 2).and_then(|x| Some((x[0].as_f64()?, x[1].as_f64()?))).filter(|(lo, hi)| lo.is_finite() && hi.is_finite() && lo <= hi).ok_or("time_range must be [start, end] seconds with start <= end")?;
+                Ok(Some(Self { lo, hi, half_open }))
+            }
+        }
+    }
+    pub(crate) fn overlaps(&self, start: f64, duration: f64) -> bool {
+        let end = start + duration;
+        if self.half_open {
+            // Strictly positive overlap, including for an empty interval or a zero-duration clip.
+            // The tiny tolerance prevents 0.1+0.2 > 0.3 from selecting a touching neighbor.
+            let lo = start.max(self.lo);
+            let hi = end.min(self.hi);
+            hi - lo > 1e-9
+        } else { end >= self.lo && start <= self.hi }
+    }
+}
 fn find(ss: &mut Session, a: &Value) -> Result<Value, String> {
-    let kind = a.get("kind").and_then(|v| v.as_str()).unwrap_or("clip"); if !["clip", "track"].contains(&kind) { return Err("kind is not allowed. Valid: clip, track".into()); }
-    let limit = match a.get("limit") { None | Some(Value::Null) => 100, Some(v) => v.as_u64().filter(|n| (1..=MAX_FIND as u64).contains(n)).ok_or_else(|| format!("limit must be an integer 1..{MAX_FIND}"))? as usize };
-    let opt = |k: &str| -> Result<Option<String>, String> { match a.get(k) { None | Some(Value::Null) => Ok(None), Some(Value::String(s)) => Ok(Some(s.clone())), _ => Err(format!("{k} must be a string")) } };
-    let (name, name_glob, role, tag, track, source_kind, text, color, has_effect) = (opt("name")?, opt("name_glob")?, opt("role")?, opt("tag")?, opt("track")?, opt("source_kind")?, opt("text_contains")?, opt("color")?, opt("has_effect")?);
-    if let Some(c) = &color { if !COLOR_LABELS.contains(&c.as_str()) { return Err(format!("invalid_value: color '{c}' not recognised. Valid: {}", COLOR_LABELS.join(", "))); } }
-    let range = match a.get("time_range") { None | Some(Value::Null) => None, Some(v) => { let r = v.as_array().filter(|x| x.len() == 2).and_then(|x| Some((x[0].as_f64()?, x[1].as_f64()?))).filter(|(lo, hi)| lo.is_finite() && hi.is_finite() && lo <= hi).ok_or("time_range must be [start, end] seconds with start <= end")?; Some(r) } };
-    let track = match track { Some(t) => Some(resolve_ref(&ss.project, "track", &t)?), None => None };
-    if has_effect.is_some() && kind == "track" { return Err("has_effect only applies to clips, not tracks".into()); }
-    let mut out = vec![]; let mut total = 0usize;
-    if kind == "track" { for t in &ss.project.tracks { if name.as_ref().is_some_and(|n| *n != t.name) || name_glob.as_ref().is_some_and(|g| !glob(g, &t.name)) { continue; } total += 1; if out.len() < limit { out.push(json!({"kind": "track", "id": t.id, "name": t.name, "clips": t.clips.len()})); } } }
-    else { for t in &ss.project.tracks { if track.as_ref().is_some_and(|x| *x != t.id) { continue; } for c in &t.clips {
-        let cn = c.name.clone().unwrap_or_default(); let sk = serde_json::to_value(&c.source).ok().and_then(|v| v.get("type").and_then(|x| x.as_str().map(String::from))).unwrap_or_default();
-        let cc = clip_color(&c.tags); let kinds: Vec<&str> = c.effects.iter().map(|e| e.kind.as_str()).collect();
-        if name.as_ref().is_some_and(|n| *n != cn) || name_glob.as_ref().is_some_and(|g| !glob(g, &cn)) || role.as_ref().is_some_and(|r| c.role.as_ref() != Some(r)) || tag.as_ref().is_some_and(|x| !c.tags.contains(x)) || source_kind.as_ref().is_some_and(|k| *k != sk) || color.as_ref().is_some_and(|w| cc.as_ref() != Some(w)) || has_effect.as_ref().is_some_and(|k| !kinds.contains(&k.as_str())) { continue; }
-        if let Some((lo, hi)) = range { if c.start + c.duration < lo || c.start > hi { continue; } }
-        if let Some(x) = &text { let has = match &c.source { crate::model::Source::Text { text, .. } => text.to_lowercase().contains(&x.to_lowercase()), _ => false }; if !has { continue; } }
-        total += 1; if out.len() < limit { out.push(json!({"kind": "clip", "id": c.id, "name": c.name, "role": c.role, "tags": c.tags, "color": cc, "track": t.id, "start": c.start, "end": c.start + c.duration, "source_type": sk, "effects": kinds})); } } } }
-    Ok(json!({"matches": out, "count": out.len(), "total": total, "truncated": total > out.len()}))
+    reject_unknown_query("find", a)?;
+    let kind = optional_string(a, "kind")?.unwrap_or_else(|| "clip".into());
+    if !["clip", "track"].contains(&kind.as_str()) { return Err("kind is not allowed. Valid: clip, track".into()); }
+    let opt = |key: &str| optional_string(a, key);
+    let (name, name_glob, role, tag, source_kind, text, color, has_effect) = (opt("name")?, opt("name_glob")?, opt("role")?, opt("tag")?, opt("source_kind")?, opt("text_contains")?, opt("color")?, opt("has_effect")?);
+    if let Some(c) = &color { check_color(c)?; }
+    if kind == "track" {
+        for k in ["role", "tag", "track", "source_kind", "text_contains", "color", "has_effect", "time_range", "range_mode"] {
+            if a.get(k).is_some_and(|v| !v.is_null()) { return Err(format!("{k} only applies to clips, not tracks")); }
+        }
+    }
+    let range = TimeWindow::parse(a, false)?;
+    let track = query_track(ss, a)?;
+    let page = QueryPage::parse(ss, a)?;
+    let (mut out, mut total) = (Vec::new(), 0usize);
+    let named = |n: &str| !name.as_ref().is_some_and(|x| x != n) && !name_glob.as_ref().is_some_and(|g| !glob(g, n));
+    if kind == "track" {
+        for t in &ss.project.tracks {
+            if !named(&t.name) { continue; }
+            if page.includes(total) { out.push(json!({"kind":"track","id":t.id,"name":t.name,"clips":t.clips.len()})); }
+            total += 1;
+        }
+    } else {
+        let lowercase_text = text.as_ref().map(|x| x.to_lowercase());
+        let source_type = |src: &crate::model::Source| serde_json::to_value(src).ok().and_then(|v| v.get("type").and_then(|x| x.as_str().map(String::from))).unwrap_or_default();
+        for t in &ss.project.tracks {
+            if track.as_ref().is_some_and(|x| x != &t.id) { continue; }
+            for c in &t.clips {
+                if !named(c.name.as_deref().unwrap_or_default())
+                    || role.as_ref().is_some_and(|r| c.role.as_ref() != Some(r))
+                    || tag.as_ref().is_some_and(|x| !c.tags.contains(x))
+                    || range.as_ref().is_some_and(|r| !r.overlaps(c.start, c.duration))
+                    || has_effect.as_ref().is_some_and(|k| !c.effects.iter().any(|e| e.kind == *k)) { continue; }
+                let cc = c.tags.iter().find_map(|t| t.strip_prefix("color:"));
+                if color.as_deref().is_some_and(|w| cc != Some(w)) { continue; }
+                if let Some(x) = &lowercase_text {
+                    if !matches!(&c.source, crate::model::Source::Text { text, .. } if text.to_lowercase().contains(x)) { continue; }
+                }
+                // Avoid serializing all skipped sources (a precomp can itself contain a large nested timeline).
+                let sk = source_kind.as_ref().map(|_| source_type(&c.source));
+                if source_kind.as_ref().is_some_and(|k| sk.as_ref() != Some(k)) { continue; }
+                if page.includes(total) {
+                    let kinds: Vec<&str> = c.effects.iter().map(|e| e.kind.as_str()).collect();
+                    out.push(json!({"kind":"clip","id":c.id,"name":c.name,"role":c.role,"tags":c.tags,"color":cc,"track":t.id,"start":c.start,"end":c.start+c.duration,"source_type":sk.unwrap_or_else(|| source_type(&c.source)),"effects":kinds}));
+                }
+                total += 1;
+            }
+        }
+    }
+    let count = out.len();
+    let mut response = json!({"matches":out});
+    page.append(&mut response, total, count);
+    Ok(response)
 }
 pub fn commands() -> Vec<Command> { vec![
     Command { name: "set_meta", description: "Give a clip or track a name, and a clip a role, a colour label and tags, so later calls can say \"@name\" instead of an id. target clip (default) or track; id may be an id or @name. name: 1..64 characters of A-Z a-z 0-9 _ . - and unique among clips (or tracks); null clears. role: same characters, free label. color: a bin colour label (red, orange, yellow, green, cyan, blue, purple, pink, gray; null clears) -- stored as a reserved tag, shows up in find's output and color filter. tags replaces the tag list; add_tags / remove_tags edit it (tags may also contain : and =, e.g. lint:allow_bleed; a color:* tag is managed by `color`, not tags). Errors: name_taken, invalid_name, invalid_value, name_not_found, ambiguous_name. Tracks carry only a name. Nothing is required: ids keep working everywhere.", mutates: true,
         schema: obj(vec![("target", json!({"type":"string","enum":["clip","track"]})), ("id", s("clip or track id, or @name")), ("name", json!({"type":["string","null"]})), ("role", json!({"type":["string","null"]})), ("color", json!({"type":["string","null"],"enum":["red","orange","yellow","green","cyan","blue","purple","pink","gray",null],"description":"bin colour label; null clears"})), ("tags", json!({"type":"array","items":{"type":"string"}})), ("add_tags", json!({"type":"array","items":{"type":"string"}})), ("remove_tags", json!({"type":"array","items":{"type":"string"}}))], &["id"]), run: set_meta },
-    Command { name: "find", description: "Read-only search for clips (default) or tracks, by name/name_glob, role, color, tag, track, source_kind, has_effect, time_range or text_contains. name_glob takes * and ?; color is the bin colour label (set_meta); source_kind is the source type, for example text, solid or media; has_effect is an effect kind the clip must carry (clips only, see list_effects for kinds); track is an id or @name; time_range is [start,end] seconds (overlap); text_contains is case-insensitive, text clips only. Returns up to limit matches (default 100, max 500) with id, name, role, color, tags, track, start, end, effects (the clip's effect kinds in order); total and truncated say whether more matched. Nothing is changed.", mutates: false,
-        schema: obj(vec![("kind", json!({"type":"string","enum":["clip","track"]})), ("name", s("exact name")), ("name_glob", s("name pattern with * and ?")), ("role", s("exact role")), ("color", s("bin colour label: red, orange, yellow, green, cyan, blue, purple, pink, gray")), ("tag", s("tag the clip carries")), ("track", s("track id or @name")), ("source_kind", s("source type")), ("has_effect", s("effect kind the clip must carry, e.g. 'glow' (clips only)")), ("time_range", json!({"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2})), ("text_contains", s("substring of a text clip's text")), ("limit", json!({"type":"integer","minimum":1,"maximum":500}))], &[]), run: find },
+    Command { name: "find", description: "Read-only clip/track search with stable pagination. Clip filters include name, role, tag, track, source kind, effect, text and time. name_glob accepts * and ?. time_range defaults to inclusive (legacy); range_mode half_open excludes touching cuts. Track search accepts name filters only. limit defaults to 100 (max 500). Read all matches with next_offset and the returned revision as expect_revision; nonzero offset requires it. Same filters and revision yield the same order. Unknown filters fail rather than broadening the selection.", mutates: false,
+        schema: obj(vec![("kind", json!({"type":"string","enum":["clip","track"]})), ("name", s("exact name")), ("name_glob", s("name pattern with * and ?")), ("role", s("exact role")), ("color", s("bin colour label: red, orange, yellow, green, cyan, blue, purple, pink, gray")), ("tag", s("tag the clip carries")), ("track", s("track id or @name")), ("source_kind", s("source type")), ("has_effect", s("effect kind the clip must carry, e.g. 'glow' (clips only)")), ("time_range", json!({"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2})), ("text_contains", s("substring of a text clip's text")), ("range_mode", json!({"type":"string","enum":["inclusive","half_open"]})), ("limit", json!({"type":"integer","minimum":1,"maximum":500})), ("offset", json!({"type":"integer","minimum":0})), ("expect_revision", s("revision from the previous query; required for nonzero offset"))], &[]), run: find },
 ] }
