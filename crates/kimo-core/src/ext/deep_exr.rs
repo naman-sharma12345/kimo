@@ -28,7 +28,39 @@ pub fn commands() -> Vec<Command> {
     ));
     mask.push(("holdout_part_index",json!({"type":"integer","minimum":0,"description":"File-order part index; required for multipart"})));
     mask.push(("holdout_channels",json!({"type":"object","description":"Explicit matte opacity channel name; ignores other colors/utility channels; base Z/ZBack preserved.","properties":{"a":{"type":"string"}},"required":["a"],"additionalProperties":false})));
+    let input_schema = |matte: bool| {
+        json!({"type":"object","properties":{
+        "source_path":{"type":"string","description":"Input deep EXR"},
+        "part_index":{"type":"integer","minimum":0,"description":"Required for multipart"},
+        "channels":if matte{json!({"type":"object","properties":{"a":{"type":"string"}},"required":["a"],"additionalProperties":false})}else{color_route()}
+    },"required":["source_path"],"additionalProperties":false})
+    };
+    let plates = |min: usize| json!({"type":"array","minItems":min,"maxItems":16,"items":input_schema(false)});
+    let stack_merge = obj(
+        vec![
+            ("plates", plates(2)),
+            ("path", s("Single tidy deep output EXR")),
+            (
+                "tile_size",
+                json!({"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1,"maximum":1024}}),
+            ),
+        ],
+        &["plates", "path"],
+    );
+    let stack_flat = obj(
+        vec![
+            ("plates", plates(1)),
+            (
+                "holdouts",
+                json!({"type":"array","maxItems":15,"items":input_schema(true)}),
+            ),
+            ("path", s("Single associated flat RGBA output EXR")),
+        ],
+        &["plates", "path"],
+    );
     vec![
+        Command{name:"merge_deep_stack",description:"Merge up to 16 original deep plates in one optical-depth sweep, preserving coincident opaque multiplicity before one tidy EXR write.",mutates:false,schema:stack_merge,run:|_,a|deep::stack::run(true,a)},
+        Command{name:"flatten_deep_stack",description:"Composite original deep beauty and optional holdout plates together in depth, without intermediate deep-write rounding, to associated RGBA.",mutates:false,schema:stack_flat,run:|_,a|deep::stack::run(false,a)},
         Command{name:"merge_deep_exr",description:"Combine deep RGBA,Z[,ZBack] EXRs in optical depth, split overlapping volumes and write a tidy float32 deep scanline or one-level tiled EXR. No flat-layer approximation.",mutates:false,schema:obj(two,&["source_path","other_path","path"]),run:|_,a|deep::run(Op::Merge,a)},
         Command{name:"flatten_deep_exr",description:"Tidy and composite the depth samples of a deep EXR to an associated float32 RGBA scanline EXR. Retains signed HDR and zero-alpha emission.",mutates:false,schema:obj(one(),&["source_path","path"]),run:|_,a|deep::run(Op::Flatten,a)},
         Command{name:"holdout_deep_exr",description:"Composite a deep beauty through a deep holdout. Matte contributes extinction, not emitted light or beauty alpha; output is flat associated float32 RGBA EXR.",mutates:false,schema:obj(mask,&["source_path","holdout_path","path"]),run:|_,a|deep::run(Op::Holdout,a)},

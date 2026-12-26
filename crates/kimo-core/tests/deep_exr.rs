@@ -874,3 +874,219 @@ fn malformed_routes_and_raw_byte_budget_refuse_before_publication() {
     assert!(e.contains("decoded-byte limit"), "{e}");
     assert_eq!(fs::read(&dst).unwrap(), b"published master");
 }
+
+fn stack_input(src: &Path, part: usize) -> Value {
+    json!({"source_path":src,"part_index":part})
+}
+fn stack_flat_expected() -> [[f32; 4]; 6] {
+    [
+        [1., 2., 3., 1.],
+        [3., 1., 2., 0.],
+        [3., -1.5, 2., 1.],
+        [0.; 4],
+        [7. / 12., 7. / 6., 7. / 4., 0.875],
+        [0.; 4],
+    ]
+}
+#[test]
+fn original_multiplate_stack_preserves_opaque_multiplicity_and_signed_emission() {
+    let d = Dir::new();
+    let src = fixture("stack.exr");
+    let direct = d.path("direct.exr");
+    let merged = d.path("merged.exr");
+    let from_merged = d.path("from_merged.exr");
+    let plates: Vec<_> = (0..3).map(|i| stack_input(&src, i)).collect();
+    let r = call("flatten_deep_stack", json!({"plates":plates,"path":direct})).unwrap();
+    assert_eq!(r["input_samples"], 11);
+    assert_eq!(r["intermediate_deep_writes"], 0);
+    assert_eq!(r["beauty_count"], 3);
+    assert_eq!(r["holdout_count"], 0);
+    assert_eq!(r["inputs"][0]["storage"], "deeptile");
+    assert_eq!(r["inputs"][1]["storage"], "deepscanline");
+    assert_eq!(r["data_window"], json!([-2, 3, 0, 4]));
+    approx(&pixels(&direct), &stack_flat_expected());
+    let r = call(
+        "merge_deep_stack",
+        json!({"plates":plates,"path":merged,"tile_size":[2,1]}),
+    )
+    .unwrap();
+    assert_eq!(r["format"], "deeptile");
+    assert_eq!(r["output_deep_samples"], 7);
+    flat(&merged, &from_merged).unwrap();
+    approx(&pixels(&from_merged), &stack_flat_expected());
+    let reverse = d.path("reverse.exr");
+    let reversed: Vec<_> = plates.iter().rev().cloned().collect();
+    call(
+        "merge_deep_stack",
+        json!({"plates":reversed,"path":reverse,"tile_size":[2,1]}),
+    )
+    .unwrap();
+    assert_eq!(fs::read(&reverse).unwrap(), fs::read(&merged).unwrap());
+
+    // Pairwise deep writes lose the count of the original perfectly opaque
+    // coincident samples. This is the historic mathematical limitation, not
+    // a new failure: direct stack composition solves it before the write.
+    let pair = d.path("pair.exr");
+    let pair2 = d.path("pair2.exr");
+    call("merge_deep_exr",json!({"source_path":src,"source_part_index":0,"other_path":src,"other_part_index":1,"path":pair})).unwrap();
+    call(
+        "merge_deep_exr",
+        json!({"source_path":pair,"other_path":src,"other_part_index":2,"path":pair2}),
+    )
+    .unwrap();
+    flat(&pair2, &from_merged).unwrap();
+    assert_eq!(pixels(&from_merged)[0], [0.75, 1.5, 4.5, 1.]);
+}
+#[test]
+fn two_holdouts_integrate_through_original_stack_not_sequential_flat_masks() {
+    let d = Dir::new();
+    let src = fixture("stack.exr");
+    let dst = d.path("held.exr");
+    let plates: Vec<_> = (0..3).map(|i| stack_input(&src, i)).collect();
+    let holdouts: Vec<_> = (3..5).map(|i| stack_input(&src, i)).collect();
+    let r = call(
+        "flatten_deep_stack",
+        json!({"plates":plates,"holdouts":holdouts,"path":dst}),
+    )
+    .unwrap();
+    assert_eq!(r["input_samples"], 15);
+    assert_eq!(r["holdout_count"], 2);
+    assert_eq!(r["inputs"][3]["role"], "holdout");
+    let mut expected = stack_flat_expected();
+    expected[1] = [3.5, -0.875, 1., 0.];
+    // Beauty volume first half emits [2,-1,0,.5]; the first
+    // occluder hides half of its back half; the second occluder
+    // additionally attenuates the opaque blue point behind it.
+    expected[2] = [2.5, -1.25, 0.75, 0.71875];
+    approx(&pixels(&dst), &expected);
+    let rev_plates: Vec<_> = plates.into_iter().rev().collect();
+    let rev_holds: Vec<_> = holdouts.into_iter().rev().collect();
+    call(
+        "flatten_deep_stack",
+        json!({"plates":rev_plates,"holdouts":rev_holds,"path":dst}),
+    )
+    .unwrap();
+    approx(&pixels(&dst), &expected);
+}
+#[test]
+fn stack_explicit_routes_and_registered_union() {
+    let d = Dir::new();
+    let src = fixture("layered_deep_tiles.exr");
+    let dst = d.path("held.exr");
+    let r = call(
+        "flatten_deep_stack",
+        json!({
+            "plates":[{"source_path":src,"part_index":1,"channels":routed("beauty")}],
+            "holdouts":[{"source_path":src,"part_index":3,"channels":{"a":"coverage.A"}}],
+            "path":dst
+        }),
+    )
+    .unwrap();
+    assert_eq!(r["inputs"][0]["ignored_channels"], 30);
+    assert_eq!(r["inputs"][1]["ignored_channels"], 26);
+    assert_eq!(r["inputs"][0]["channels"]["r"], "beauty.R");
+    let old = d.path("old.exr");
+    call("holdout_deep_exr",json!({"source_path":src,"source_part_index":1,"source_channels":routed("beauty"),"holdout_path":src,"holdout_part_index":3,"holdout_channels":{"a":"coverage.A"},"path":old})).unwrap();
+    assert_eq!(fs::read(&old).unwrap(), fs::read(&dst).unwrap());
+    // No implicit movement or interpolation across different data windows.
+    let multi = fixture("multipart.exr");
+    call(
+        "flatten_deep_stack",
+        json!({"plates":[stack_input(&multi,1),stack_input(&multi,2)],"path":dst}),
+    )
+    .unwrap();
+    let merged = d.path("merged.exr");
+    call("merge_deep_exr",json!({"source_path":multi,"source_part_index":1,"other_path":multi,"other_part_index":2,"path":merged})).unwrap();
+    flat(&merged, &old).unwrap();
+    approx(&pixels(&dst), &pixels(&old));
+}
+#[test]
+fn stack_invalid_request_and_aggregate_admission_preserve_prior_master() {
+    let d = Dir::new();
+    let src = fixture("stack.exr");
+    let dst = d.path("master.exr");
+    fs::write(&dst, b"prior master").unwrap();
+    let plates: Vec<_> = (0..3).map(|i| stack_input(&src, i)).collect();
+    let many = vec![stack_input(&src, 0); 17];
+    for (op, query) in [
+        ("merge_deep_stack", json!({"plates":[],"path":dst})),
+        ("flatten_deep_stack", json!({"plates":many,"path":dst})),
+        (
+            "merge_deep_stack",
+            json!({"plates":plates,"holdouts":[stack_input(&src,3)],"path":dst}),
+        ),
+        (
+            "flatten_deep_stack",
+            json!({"plates":plates,"tile_size":[2,1],"path":dst}),
+        ),
+        (
+            "flatten_deep_stack",
+            json!({"plates":[{"source_path":src}],"path":dst}),
+        ),
+        (
+            "flatten_deep_stack",
+            json!({"plates":[{"source_path":src,"part_index":5}],"path":dst}),
+        ),
+        (
+            "flatten_deep_stack",
+            json!({"plates":[{"source_path":src,"part_index":0,"unexpected":1}],"path":dst}),
+        ),
+    ] {
+        assert!(call(op, query).is_err());
+        assert_eq!(fs::read(&dst).unwrap(), b"prior master");
+    }
+    let original = fs::read(&src).unwrap();
+    assert!(call("flatten_deep_stack", json!({"plates":plates,"path":src})).is_err());
+    assert_eq!(fs::read(&src).unwrap(), original);
+    // Each selected part has <=4 samples, and every sibling also fits.
+    // Total 11 original samples, however, cannot fit the 5-sample cap.
+    let mut ss = Session::new();
+    ss.resource_limits.max_samples = 5;
+    let query = json!({"plates":plates,"path":dst});
+    let e = dispatch(&mut ss, "flatten_deep_stack", &query).unwrap_err();
+    assert!(e.contains("aggregate deep stack samples"), "{e}");
+    assert_eq!(fs::read(&dst).unwrap(), b"prior master");
+    // Each small input separately fits the same memory ceiling. Their
+    // combined row/strip plans require more heap than this operation owns.
+    ss.resource_limits.max_samples = 100;
+    ss.resource_limits.memory_bytes = 16 << 20;
+    let e = dispatch(&mut ss, "flatten_deep_stack", &query).unwrap_err();
+    assert!(e.contains("memory"), "{e}");
+    assert_eq!(fs::read(&dst).unwrap(), b"prior master");
+}
+
+#[test]
+fn stack_frame_labels_cannot_conflict_when_first_beauty_is_untagged() {
+    let d = Dir::new();
+    let untagged = fixture("stack.exr");
+    let tagged = fixture("stack_tagged.exr");
+    let different = d.path("different.exr");
+    let dst = d.path("master.exr");
+    let mut bytes = fs::read(&tagged).unwrap();
+    // Alter every shared timeCode consistently within this multipart, so
+    // each file alone is valid. A pair of labels disagrees across files.
+    for i in 0..5 {
+        let off = header_attr_in_part(&bytes, i, "timeCode");
+        bytes[off] ^= 1;
+    }
+    fs::write(&different, bytes).unwrap();
+    let plates = [stack_input(&untagged, 0), stack_input(&tagged, 1)];
+    call("flatten_deep_stack", json!({"plates":plates,"path":dst})).unwrap();
+    let prior = fs::read(&dst).unwrap();
+    let e = call(
+        "flatten_deep_stack",
+        json!({"plates":[plates[0],plates[1],stack_input(&different,2)],"path":dst}),
+    )
+    .unwrap_err();
+    assert!(e.contains("timeCode"), "{e}");
+    assert_eq!(fs::read(&dst).unwrap(), prior);
+    // Same rule applies even when the conflicting label came only from an
+    // alpha/depth holdout, not a selected beauty color pass.
+    let e = call(
+        "flatten_deep_stack",
+        json!({"plates":plates,"holdouts":[stack_input(&different,3)],"path":dst}),
+    )
+    .unwrap_err();
+    assert!(e.contains("timeCode"), "{e}");
+    assert_eq!(fs::read(&dst).unwrap(), prior);
+}

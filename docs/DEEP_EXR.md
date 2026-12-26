@@ -7,6 +7,8 @@ A beauty pass plus a single flat Z channel cannot describe a surface inside fog.
 | `merge_deep_exr` | `source_path`, `other_path`, `path`, optional `tile_size` | Tidy **deep** EXR containing both sources, not a flattened stack; default scanlines, or true one-level tiles. |
 | `flatten_deep_exr` | `source_path`, `path` | Flat associated (premultiplied) RGBA EXR. |
 | `holdout_deep_exr` | `source_path` (beauty), `holdout_path` (occluder), `path` | Flat associated RGBA EXR of **only the visible beauty**. No matte color is written. |
+| `merge_deep_stack` | `plates` (2–16), `path`, optional `tile_size` | All original inputs in a single simultaneous deep sweep; one tidy scanline or tiled deep EXR. |
+| `flatten_deep_stack` | `plates` (at least one), optional `holdouts`, `path` | One flat associated RGBA integration of all original beauty and matte samples, at most 16 combined input plates. |
 
 Example: merge a deep fog element and a deep CG character, then optionally mask them with a deep set reconstruction:
 
@@ -44,6 +46,26 @@ For an alpha-only occluder with a named opacity layer, use e.g. `holdout_channel
 
 The flat output is **not** a straight-alpha Kimo timeline asset. For Kimo workflows that need straight RGBA and a zero-origin display window, use [explicit channel extraction](EXR_AOV_WORKFLOW.md) with `domain=color`, `alpha_mode=associated`. A flat pixel may legally emit color at zero alpha; that cannot be represented as ordinary straight RGBA. The deep compositor preserves it and extraction refuses that lossy conversion.
 
+## Composite a whole shot stack in one operation
+
+For multiple CG passes and set mattes, avoid making a chain of temporary pairwise deep renders. Supply the **original** plates together:
+
+```json
+{"plates":[{"source_path":"actor.exr"},{"source_path":"snow.exr"},{"source_path":"fog.exr"}],"holdouts":[{"source_path":"set.exr"},{"source_path":"foreground.exr"}],"path":"shot_visible.exr"}
+```
+
+Use `flatten_deep_stack` for this example. Use `merge_deep_stack` when the result must stay deep; omit holdouts and, if desired, supply `"tile_size":[64,64]`. Each entry supports `part_index` and explicit `channels` with the same color route (r/g/b/a) or matte route (a only) described above:
+
+```json
+{"plates":[{"source_path":"shot.exr","part_index":1,"channels":{"r":"beauty.R","g":"beauty.G","b":"beauty.B","a":"beauty.A"}},{"source_path":"shot.exr","part_index":2}],"path":"shot_comp.exr"}
+```
+
+One combined optical sweep considers all original intervals and coincident points at once, and directly integrates in float64 or writes one float32 tidy deep plate. For three perfectly coincident opaque points of associated RGB (3,0,0), (0,6,0), (0,0,9), the simultaneous result is (1,2,3). Merging the first two into a tidy sample and subsequently merging the third would instead produce (0.75,1.5,4.5), because the first intermediate lost original multiplicity. Direct flatten also avoids intermediate alpha rounding. The final tidy deep output is still subject to the documented opacity and multiplicity loss if used in a future merge, so retain the original plates. Multiple mattes extinguish beauty inside the same physical depth integration. Sequential flat masks cannot reconstruct this visibility, and merging matte data into an editable deep result is deliberately refused. Flatten has no tiled-output option.
+
+The first beauty supplies agreed camera/color registration and optional frame label; every defined frame label across every beauty and holdout must agree, including when the first beauty is untagged. Absent metadata is not evidence of alignment. Each source contributes samples at its own absolute registered pixel coordinates and the output covers their data-window union. Nothing is resampled. Status lists the true part name/index, storage, routed channels and omitted channel count, raw decoded bytes and original sample counts. No intermediate deep writes are performed. The stack is a frame operation, not deep retiming or extrapolation.
+
+Stack limits are **aggregate**, not multiplied by input count: 16 inputs total, session max_samples (capped at 256M originals and independently for output), 16 GiB original selected decoded bytes, 262,144 validated chunks across source opens (including validation of unselected multipart siblings), 1,048,576 aggregate row samples, 4,096 combined originals or output samples per pixel and 256M raster pixel-input visits. The existing per-input row/tile-strip/byte limits and 256M overlap work ceiling still apply. All retained chunk tables, row/tile-strip decode plans, output strip and compositing scratch are charged under the same operation memory budget. Sources are checked for exact consumption and modification before publishing. Invalid registration, a malformed plate, or an insufficient aggregate budget preserves the previous destination rather than publishing partial pixels.
+
 ## Optical and registration contract
 
 * Supply registered plates in the **same scene-linear color space and depth units**. No color or camera conversion is inferred. Required channels: base R, G, B, A, Z. Optional ZBack. An occluder supplied to holdout may omit RGB entirely (only A, Z and optional ZBack are needed). One scalar effective opacity per sample; RGB is already associated with it. Signed colors and highlights above one are retained. No separate coverage/opacity pair, per-channel AR/AG/AB or subpixel coverage masks.
@@ -67,4 +89,5 @@ Processing streams scanlines directly; a tiled input decodes one horizontal tile
 * For the mixed multipart fixture, select parts 1 and 2 for merge, flatten that result, and hold out part 1 with part 3. Produce the same three filenames and run `python tools/validation/deep_reference.py --verify-multipart <output_directory>`. This checks shifted registration, merged depth coordinates and the alpha-only occluder independently of Kimo.
 * For `tiles_multipart.exr`, merge parts 1 and 2 with `tile_size:[3,4]`, flatten the resulting tiled `merged.exr` as `flat.exr`, and hold out part 1 with part 3 as `held.exr`. Run `python tools/validation/deep_reference.py --verify-tiled <output_directory>`. The independent OpenEXR SDK checks every ordered deep RGBA/Z/ZBack sample, exact data/display origins, clipped tiles and both flat composites against a separate point-sample oracle.
 * For `layered_deep.exr` or `layered_deep_tiles.exr`, select parts 1 and 2 for merge, each with the `beauty.R/G/B/A` route, flatten `merged.exr` to `flat.exr`, and hold out part 1 (same beauty route) with part 3 and `holdout_channels:{"a":"coverage.A"}` to `held.exr`. Run `python tools/validation/deep_reference.py --verify-routed <output_directory>`. The independent SDK checks the selected output channels, RGBA/Z samples, absolute windows and inherited optional metadata.
+* For `stack.exr`, use `merge_deep_stack` with selected original parts 0, 1, 2 and `tile_size:[2,1]` to produce `merged.exr`; flatten that to `from_merged.exr`; use `flatten_deep_stack` with the same original parts to produce `flat.exr` and with original matte parts 3 and 4 additionally to produce `held.exr`. Run `python tools/validation/deep_reference.py --verify-stack <output_directory>`. The SDK checks the retained deep samples and both flat paths against closed-form coincident opacity, signed emission, overlapping volume and two spatially separated matte expectations. A separate native five-medium ray march independently checks three overlapping beauty volumes (including zero-opacity emission) and two volume mattes.
 * References: [Interpreting OpenEXR Deep Pixels](https://openexr.com/en/latest/InterpretingDeepPixels.html), [OpenEXR file layout](https://openexr.com/en/latest/OpenEXRFileLayout.html), [OpenEXR Python module](https://openexr.com/en/latest/python.html), [standard attributes](https://openexr.com/en/latest/StandardAttributes.html). Correctness for these fixtures is not a tool-parity or performance benchmark.

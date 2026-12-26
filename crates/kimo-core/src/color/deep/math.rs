@@ -112,17 +112,31 @@ pub(super) fn sweep(
     b: &[Sample],
     holdout: bool,
     budget: &mut usize,
+    emit: impl FnMut(f32, f32, Bin) -> Res<()>,
+) -> Res<()> {
+    sweep_stack(&[(a, false), (b, holdout)], budget, emit)
+}
+/// Sweep original samples from every input at once. This preserves the
+/// multiplicity of coincident opaque samples and does not round intermediate
+/// color/alpha bins to float32 (unlike successive binary deep writes).
+pub(super) fn sweep_stack(
+    inputs: &[(&[Sample], bool)],
+    budget: &mut usize,
     mut emit: impl FnMut(f32, f32, Bin) -> Res<()>,
 ) -> Res<()> {
-    if a.len() + b.len() > PER_PIXEL {
+    let count = inputs.iter().try_fold(0usize, |n, (s, _)| {
+        n.checked_add(s.len()).ok_or("deep pixel count overflow")
+    })?;
+    if count > PER_PIXEL {
         return err("combined deep pixel exceeds sample limit");
     }
-    // Most plate pixels are empty or have just one surface. Preserve isolated
-    // samples exactly and avoid heap allocation and transcendentals here.
-    if a.len() + b.len() < 2 {
-        if let Some(s) = a.first().or_else(|| b.first()) {
+    if count < 2 {
+        if let Some((s, matte)) = inputs
+            .iter()
+            .find_map(|(samples, matte)| samples.first().map(|s| (s, *matte)))
+        {
             let alpha = f64::from(s.rgba[3]);
-            let rgba = if holdout && a.is_empty() {
+            let rgba = if matte {
                 [0.; 4]
             } else {
                 s.rgba.map(f64::from)
@@ -139,25 +153,21 @@ pub(super) fn sweep(
         }
         return Ok(());
     }
-    let mut ev = Vec::with_capacity((a.len() + b.len()) * 2);
-    for (i, s) in a.iter().chain(b).enumerate() {
-        // Positive float bit order is numerical order. Map either sign of zero to +0.
-        let key = |z: f32| if z == 0. { 0 } else { z.to_bits() };
-        if s.back > s.z {
-            ev.push((key(s.z), 2, i));
-            ev.push((key(s.back), 0, i));
-        } else {
-            ev.push((key(s.z), 1, i));
+    let mut ev = Vec::with_capacity(count * 2);
+    let key = |z: f32| if z == 0. { 0 } else { z.to_bits() };
+    for (l, (samples, _)) in inputs.iter().enumerate() {
+        for (i, s) in samples.iter().enumerate() {
+            let id = (l, i);
+            if s.back > s.z {
+                ev.push((key(s.z), 2, id));
+                ev.push((key(s.back), 0, id));
+            } else {
+                ev.push((key(s.z), 1, id));
+            }
         }
     }
     ev.sort_unstable();
-    let src = |i: usize| {
-        if i < a.len() {
-            (&a[i], false)
-        } else {
-            (&b[i - a.len()], holdout)
-        }
-    };
+    let src = |(l, i): (usize, usize)| (&inputs[l].0[i], inputs[l].1);
     let mut active = BTreeSet::new();
     let mut i = 0;
     let mut groups = 0;
@@ -259,6 +269,64 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn original_stack_agrees_with_independent_five_medium_ray_march() {
+        let red = [vol(0., 4., [3., -1., 2., 0.75])];
+        let green = [vol(1., 3., [-2., 4., 0.5, 0.875])];
+        // Pure radiance in a volume, no extinction.
+        let glow = [vol(2., 5., [2., -0.5, 5., 0.])];
+        let matte1 = [vol(0.5, 3.5, [0., 0., 0., 0.5])];
+        let matte2 = [vol(2.5, 4.5, [0., 0., 0., 0.75])];
+        let inputs: &[(&[Sample], bool)] = &[
+            (&red, false),
+            (&green, false),
+            (&glow, false),
+            (&matte1, true),
+            (&matte2, true),
+        ];
+        let steps = 32768;
+        let dz = 8. / f64::from(steps);
+        let mut depth = 0f64;
+        let mut expected = [0f64; 4];
+        // Midpoint quadrature of physical radiance source/density. Independent
+        // of all event sorting and production interval splitting.
+        for i in 0..steps {
+            let z = (f64::from(i) + 0.5) * dz;
+            let mut rho = 0.;
+            let mut source = [0.; 4];
+            for &(samples, matte) in inputs {
+                for s in samples {
+                    if f64::from(s.z) <= z && z < f64::from(s.back) {
+                        let length = f64::from(s.back - s.z);
+                        let a = f64::from(s.rgba[3]);
+                        let density = (1. / (1. - a)).ln() / length;
+                        rho += density;
+                        if !matte {
+                            let scale = if a == 0. { 1. / length } else { density / a };
+                            for (v, c) in source.iter_mut().zip(s.rgba) {
+                                *v += f64::from(c) * scale;
+                            }
+                        }
+                    }
+                }
+            }
+            let t = (-depth - rho * dz / 2.).exp();
+            for (p, c) in expected.iter_mut().zip(source) {
+                *p += t * c * dz;
+            }
+            depth += rho * dz;
+        }
+        let mut flat = Flat::default();
+        sweep_stack(inputs, &mut 100, |_, _, bin| {
+            flat.add(&bin);
+            Ok(())
+        })
+        .unwrap();
+        for (got, want) in flat.finish().unwrap().iter().zip(expected) {
+            assert!((f64::from(*got) - want).abs() < 2e-6, "{got} vs {want}");
+        }
+    }
+
     #[test]
     fn overlapping_opaque_group_is_symmetric_and_work_is_bounded() {
         let a = [vol(2., 4., [3., 0., 0., 1.]), vol(2., 4., [0., 6., 0., 1.])];

@@ -1,5 +1,5 @@
 """Generate tiny independent deep-EXR acceptance fixtures using ASWF's Python SDK.
-Pass --verify, --verify-multipart or --verify-tiled OUTPUT_DIR to decode Kimo output and check numeric results.
+Pass --verify, --verify-multipart, --verify-tiled, --verify-routed or --verify-stack OUTPUT_DIR to decode Kimo output and check numeric results.
 Requires OpenEXR>=3.3 and numpy; not required by the engine.
 """
 import argparse
@@ -209,6 +209,78 @@ def make_routed(base):
            routed_part(B,'layered fill',share_chroma=True),
            routed_part(B,'layered holdout',matte=True,share_time=True,tile=(2,1))]
     exr.File(tiled).write(str(base/'layered_deep_tiles.exr'))
+# Original 3-beauty + 2-matte multiset, NOT premerged pairwise. The
+# perfectly coincident opaque colors in pixel (0,0) make a pairwise rewrite
+# visibly wrong. Signed emissive points and a volume spanning two different
+# occluder depths are independent closed-form analytic cases.
+STACK = [
+    [[[(4,4,3,0,0,1)],[(1,1,4,-2,0,0)],[(1,3,3,-1.5,0,.75)]],
+     [[],[(1,2,1,0,0,.5)],[]]],
+    [[[(4,4,0,6,0,1)],[(3,3,-1,0,2,0)],[(4,4,0,0,8,1)]],
+     [[],[(1,2,0,2,0,.5)],[]]],
+    [[[(4,4,0,0,9,1)],[(5,5,0,3,0,0)],[]],
+     [[],[(1,2,0,0,3,.5)],[]]],
+    [[[],[(2,2,0,0,0,.5)],[(2,2,0,0,0,.5)]],[[],[],[]]],
+    [[[],[(4,4,0,0,0,.25)],[(3.5,3.5,0,0,0,.25)]],[[],[],[]]],
+]
+STACK_FLAT=np.array([
+    [[1,2,3,1],[3,1,2,0],[3,-1.5,2,1]],
+    [[0,0,0,0],[7/12,7/6,7/4,.875],[0,0,0,0]],
+],np.float32)
+STACK_HELD=np.array([
+    [[1,2,3,1],[3.5,-.875,1,0],[2.5,-1.25,.75,.71875]],
+    [[0,0,0,0],[7/12,7/6,7/4,.875],[0,0,0,0]],
+],np.float32)
+def make_stack(base):
+    parts=[]
+    for i,grid in enumerate(STACK):
+        names=['A','Z','ZBack'] if i>=3 else None
+        # Mixed storage, no requirement to share tile size or compression.
+        p=make_part(grid,[exr.ZIPS_COMPRESSION,exr.NO_COMPRESSION,
+                         exr.RLE_COMPRESSION,exr.ZIPS_COMPRESSION,
+                         exr.NO_COMPRESSION][i],names=names,
+                    part_name=('beauty' if i<3 else 'holdout')+str(i))
+        hdr=dict(p.header)
+        if i in (0,3):
+            td=exr.TileDescription();td.xSize,td.ySize=(2,1) if i==0 else (3,2)
+            hdr['type']=exr.deeptile;hdr['tiles']=td
+        # Entirely optional color tags are not present on the mattes.
+        if i<3: hdr['chromaticities']=CHROMA
+        parts.append(exr.Part(hdr,{k:v.pixels for k,v in p.channels.items()},p.name()))
+    exr.File(parts).write(str(base/'stack.exr'))
+    tagged=[]
+    for p in parts:
+        hdr=dict(p.header);hdr['timeCode']=shot_time()
+        tagged.append(exr.Part(hdr,{k:v.pixels for k,v in p.channels.items()},p.name()))
+    exr.File(tagged).write(str(base/'stack_tagged.exr'))
+def verify_stack(base):
+    # Direct Kimo output and deep-then-flat output must agree within the one
+    # extra float32 storage rounding. Holdout integration is separate.
+    for n,expected in [('flat',STACK_FLAT),('from_merged',STACK_FLAT),('held',STACK_HELD)]:
+        with exr.File(str(base/(n+'.exr')),separate_channels=True) as f:
+            assert f.header()['type']==exr.scanlineimage
+            assert tuple(f.header()['dataWindow'][0])==(-2,3)
+            assert tuple(f.header()['displayWindow'][1])==(1,5)
+            np.testing.assert_allclose(f.header()['chromaticities'],CHROMA,atol=1e-7)
+            np.testing.assert_allclose(np.stack([f.channels()[c].pixels for c in 'RGBA'],-1),expected,atol=2e-6,rtol=0)
+    with exr.File(str(base/'merged.exr'),separate_channels=True) as f:
+        assert f.header()['type']==exr.deeptile
+        assert f.header()['tiles'].xSize==2 and f.header()['tiles'].ySize==1
+        # Tidy merged physical depth samples, including three coincident
+        # opaque originals resolved exactly once as one averaged sample.
+        expected=[
+            [[(4,4,1,2,3,1)],STACK[0][0][1]+STACK[1][0][1]+STACK[2][0][1],
+             STACK[0][0][2]+STACK[1][0][2]],
+            [[],[(1,2,7/12,7/6,7/4,.875)],[]],
+        ]
+        for y,row in enumerate(expected):
+            for x,samples in enumerate(row):
+                for k,n in enumerate(NAMES):
+                    got=f.channels()[n].pixels[y,x]
+                    if not samples: assert got is None
+                    else: np.testing.assert_allclose(got,[v[k] for v in samples],atol=2e-6,rtol=0)
+    print('SDK decoded one-pass deep stack and two independent holdouts; all sample values and closed-form RGBA expectations passed')
+
 def verify_routed(base):
     verify(base)
     # Verify inherited standard attributes on the actual deep and flat outputs.
@@ -272,12 +344,13 @@ def verify(base):
 
 if __name__=='__main__':
     p=argparse.ArgumentParser(); g=p.add_mutually_exclusive_group(required=True)
-    g.add_argument('--generate',type=Path);g.add_argument('--verify',type=Path);g.add_argument('--verify-multipart',type=Path);g.add_argument('--verify-tiled',type=Path);g.add_argument('--verify-routed',type=Path)
+    g.add_argument('--generate',type=Path);g.add_argument('--verify',type=Path);g.add_argument('--verify-multipart',type=Path);g.add_argument('--verify-tiled',type=Path);g.add_argument('--verify-routed',type=Path);g.add_argument('--verify-stack',type=Path)
     args=p.parse_args()
     if args.generate:
         make_multipart(args.generate/'multipart.exr')
         make_tiled(args.generate)
         make_routed(args.generate)
+        make_stack(args.generate)
         make(args.generate/'beauty.exr',A,exr.NO_COMPRESSION)
         make(args.generate/'matte.exr',B,exr.ZIPS_COMPRESSION)
         exr.File([make_part(B,exr.NO_COMPRESSION,(16384,3))]).write(str(args.generate/'distant.exr'))
@@ -293,4 +366,5 @@ if __name__=='__main__':
     elif args.verify_multipart: verify_multipart(args.verify_multipart)
     elif args.verify_tiled: verify_tiled(args.verify_tiled)
     elif args.verify_routed: verify_routed(args.verify_routed)
+    elif args.verify_stack: verify_stack(args.verify_stack)
     else: verify(args.verify)

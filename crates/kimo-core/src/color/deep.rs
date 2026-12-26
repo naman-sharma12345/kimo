@@ -3,6 +3,8 @@
 mod io;
 #[path = "deep/math.rs"]
 mod math;
+#[path = "deep/stack.rs"]
+pub(crate) mod stack;
 use serde_json::{json, Value};
 use std::path::Path;
 type Res<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;

@@ -131,6 +131,7 @@ pub(super) struct Reader {
     pub part_index: usize,
     pub part_name: Option<String>,
     chunks: Vec<Chunk>,
+    validated_chunks: usize,
     storage: Storage,
     band: Option<Band>,
     band_limit: usize,
@@ -553,6 +554,11 @@ fn layout(p: &Part) -> Res<Layout> {
     })
 }
 impl Layout {
+    pub fn time_code(&self) -> Option<&[u8]> {
+        self.meta
+            .get(b"timeCode".as_slice())
+            .map(|(_, v)| v.as_slice())
+    }
     pub fn compatible(&self, other: &Self, matte: bool) -> bool {
         if self.display != other.display
             || self
@@ -788,6 +794,7 @@ impl Reader {
             stride: p.stride,
             codec: p.codec,
             chunks,
+            validated_chunks: all_chunks,
             storage: p.storage,
             band: None,
             band_limit,
@@ -814,10 +821,46 @@ impl Reader {
     pub fn is_tiled(&self) -> bool {
         self.storage.is_tiled()
     }
+    /// Already validated selected declarations. Multi-input composition uses
+    /// them to impose an aggregate budget before any output staging.
+    pub fn declared_samples(&self) -> u64 {
+        self.chunks
+            .iter()
+            .map(|c| (c.raw / self.stride) as u64)
+            .sum()
+    }
+    pub fn declared_bytes(&self) -> u64 {
+        self.chunks.iter().map(|c| c.raw as u64).sum()
+    }
+    pub fn chunk_count(&self) -> usize {
+        self.validated_chunks
+    }
+    pub fn retained_chunks_bytes(&self) -> usize {
+        self.chunks.capacity() * std::mem::size_of::<Chunk>()
+    }
+    /// Conservative memory plan for the input's current row or tile strip:
+    /// count/temp buffers, decompression scratch, original and assembled rows.
+    /// A stack sums the plans, even when scratch allocations could be reused.
+    pub fn row_plan(&self, i: usize) -> usize {
+        match self.storage {
+            Storage::Scan { .. } => {
+                let c = self.chunks[i];
+                let n = c.raw / self.stride;
+                (1 << 20) + self.lay.w * 32 + n * 48 + c.raw * 3
+            }
+            Storage::Tile { tw, th, nx, .. } => {
+                let first = i / th * nx;
+                let chunks = &self.chunks[first..first + nx];
+                let n: usize = chunks.iter().map(|c| c.raw / self.stride).sum();
+                let raw = chunks.iter().map(|c| c.raw).max().unwrap_or(0);
+                (2 << 20) + nx * tw * th * 32 + n * 160 + raw * 3
+            }
+        }
+    }
     pub fn prepare_row(&mut self, i: usize) -> Res<usize> {
         match self.storage {
             Storage::Scan { .. } => Ok(self.chunks[i].raw / self.stride),
-            Storage::Tile { tw, th, nx, .. } => {
+            Storage::Tile { th, nx, .. } => {
                 let first = i / th * th;
                 if self.band.as_ref().is_none_or(|b| b.first != first) {
                     // All prior rows have been handed to the sequential
@@ -839,14 +882,7 @@ impl Reader {
                     }
                     // Includes decoded/stitched rows, one compressed tile and
                     // reconstructed counts, sample buffers and Vec growth.
-                    let raw = self.chunks[begin..begin + nx]
-                        .iter()
-                        .map(|c| c.raw)
-                        .max()
-                        .unwrap_or(0);
-                    crate::resource_limits::reserve(
-                        (2 << 20) + nx * tw * th * 32 + n * 160 + raw * 3,
-                    )?;
+                    crate::resource_limits::reserve(self.row_plan(i))?;
                     let h = th.min(self.lay.h - first);
                     let mut rows: Vec<Row> = (0..h)
                         .map(|_| Row {
@@ -1176,6 +1212,12 @@ impl Writer {
             band_limit,
             band_end_bytes,
         })
+    }
+    pub fn retained_bytes(&self) -> usize {
+        self.band_end_bytes
+            + self.band_samples * 2 * std::mem::size_of::<Sample>()
+            + self.offsets.capacity() * std::mem::size_of::<u64>()
+            + (1 << 20)
     }
     fn begin(&mut self) -> Res<()> {
         if self.seen_rows >= self.lay.h || self.storage.is_tiled() {
