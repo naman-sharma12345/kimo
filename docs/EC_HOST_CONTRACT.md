@@ -153,7 +153,7 @@ Zero means no visible surface. Holdouts occlude without contributing a label.
   geometry, shadow catchers, graph-embedded effects and unavailable classes
   of AOV rather than silently passing the input through.
 - This is not a deep buffer, a Cryptomatte implementation, an EXR auxiliary
-  decoder, or a surface-normal/material pass. There is a bounded extra
+  decoder, or a material pass. There is a bounded extra
   visibility traversal only for effects using auxiliary planes (no second
   shading, shadow-map rendering or tone mapping). No throughput claim.
 
@@ -171,3 +171,43 @@ Saved effects with unambiguous vendor-specific parameter/port names retain
 the vendor implementation. If an old effect supplied neither native nor
 vendor-specific configuration, the safe native no-driver behavior takes
 precedence.
+
+### Camera-space surface normals and Normal Direction Matte
+
+Native opaque Scene3D also supplies signed unit-float normal planes N.X,
+N.Y and N.Z on the same supersample grid as Z/ObjectID/Coverage. A visible
+fragment's normal is the camera-rotated, perspective-interpolated shading
+normal (or face normal when flat shading is selected), oriented toward the
+camera for the renderer's two-sided materials. +X points right, +Y down,
++Z away from the camera. Nonuniform and mirrored scale use the signed
+inverse transpose of the actual geometry transform; normal covectors
+interpolate before fragment normalization, including near clipping.
+Singular transforms, nonunit visible normals and invalid parent chains
+fail instead of providing invented vectors.
+
+- To view normals, add **3d_channel_extract** with channel=3,
+  black_point=0, white_point=1. The preview encodes (N+1)/2, and background
+  with no surface is transparent. With antialias=1 all original geometry
+  samples contribute associated preview RGB and coverage before resolving;
+  the averaged preview is not a new unit normal or a color-encoded normal
+  data plate. The actual planes are never color converted.
+- **normal_direction_matte** (a Kimo extension) selects actual visible
+  surfaces by their angle to a user-defined direction in camera space.
+  polar=0 points toward the camera (-Z), polar=90 lies in the camera image
+  plane, azimuth rotates from right (+X) toward down (+Y); cone_angle is
+  the cone half-angle in degrees around that direction. angular_feather
+  is the total width in degrees centered on that threshold. invert flips
+  the selection. Exact geometry coverage is integrated against the
+  already resolved beauty, avoiding double alpha on a silhouette. This
+  is a normal-facing matte, not a full PBR-lighting reconstruction.
+- This path shares the existing native Scene3D hierarchy/transform and
+  visibility conventions, including holdouts. It does not yet represent
+  material/texture tangent space, independently editable per-surface RGB,
+  motion-blurred/deep samples, external DCC/EXR normals, or arbitrary
+  image-space warps preceding the channel checkout.
+- Allocation reserves only requested normal planes for a single frame;
+  the export worker envelope also accounts for animated selectors.
+
+The expanded scene_aux_channels proof uses an analytic mirrored and
+nonuniform sloped mesh with a rotated camera, native studio/basic paths,
+subpixel occlusion/silhouette edges, and undefined-transform refusal.

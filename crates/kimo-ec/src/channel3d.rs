@@ -38,7 +38,7 @@ fn spec(id: &'static str, name: &'static str, params: Vec<crate::ParamSpec>, ren
 
 /// The effects that read their layer's auxiliary channels ([`crate::EffectHost::aux`]): every
 /// 3D Channel effect but 3D Layer Instance.
-const READS_AUX: [&str; 8] = [
+const READS_AUX: [&str; 9] = [
     "ec.3d.channelextract",
     "ec.3d.cryptomatte",
     "ec.3d.depthmatte",
@@ -47,6 +47,7 @@ const READS_AUX: [&str; 8] = [
     "ec.3d.fog3d",
     "ec.3d.idmatte",
     "ec.3d.identifier",
+    "kimo.3d.normal_direction_matte",
 ];
 
 /// The parameters that pick which channels or which Cryptomatte layer an effect reads. They
@@ -93,6 +94,7 @@ pub fn aux_needs(id: &str, params: &crate::Params) -> Option<Vec<AuxLookup>> {
             _ => vec![find(&["R"]), find(&["G"]), find(&["B"])],
         },
         "ec.3d.depthmatte" | "ec.3d.depthoffield" | "ec.3d.fog3d" => vec![find(&DEPTH_NAMES)],
+        "kimo.3d.normal_direction_matte" => vec![find(&["N.X"]),find(&["N.Y"]),find(&["N.Z"]),find(&COVERAGE_NAMES)],
         // (Use Coverage can be animated, as in After Effects: its channel is read whatever its
         // value, so the need doesn't change over time)
         "ec.3d.idmatte" => vec![ids(params.e("auxChannel")), find(&COVERAGE_NAMES)],
@@ -123,7 +125,7 @@ pub fn aux_need(id: &str, params: &crate::Params) -> crate::raster::channels3d::
 /// pixel depends on that pixel alone, `None` for every other (it may read anywhere).
 pub fn pixel_margin(id: &str, params: &crate::Params) -> Option<f64> {
     match id {
-        "ec.3d.channelextract" | "ec.3d.depthmatte" | "ec.3d.identifier" | "ec.3d.cryptomatte" | "ec.3d.extractor" => Some(0.0),
+        "ec.3d.channelextract" | "ec.3d.depthmatte" | "ec.3d.identifier" | "ec.3d.cryptomatte" | "ec.3d.extractor" | "kimo.3d.normal_direction_matte" => Some(0.0),
         // (its Gradient Layer reads another layer)
         "ec.3d.fog3d" if params.f("layerContribution") <= 0.0 => Some(0.0),
         // (Feather blurs the matte)
@@ -181,6 +183,42 @@ pub const EXTRACT_CHANNELS: [&str; 8] = ["Z-Depth", "Object ID", "Texture UV", "
 fn channel_extract(ctx: &EffectCtx, mut b: Buf) -> Buf {
     let Some(a) = aux(ctx) else { return b };
     if ctx.params.b("antialias") {
+        if ctx.params.e("channel")==3 {
+            if let (Some(ss),Some(cov),Some(nx),Some(ny),Some(nz)) = (
+                ctx.env.host.and_then(|h|h.geometry_coverage_grid()),a.coverage(),a.get("N.X"),a.get("N.Y"),a.get("N.Z")
+            ) {
+                let ss=usize::from(ss);
+                let (w,h)=(b.img.width as usize,b.img.height as usize);
+                let sw=a.width as usize;
+                if (1..=4).contains(&ss) && w*ss==sw && h*ss==a.height as usize && a.scale==b.scale*ss as f64 && b.offset==[0.,0.] {
+                    // Visualized (N+1)/2, not a new unit normal. Resolve all
+                    // original samples, not an unrelated fixed 2x2 pattern.
+                    let n=ss*ss;
+                    let bp=ctx.params.f("blackPoint") as f32;
+                    let wp=ctx.params.f("whitePoint") as f32;
+                    let clamp=ctx.params.b("clampOutput"); let invert=ctx.params.b("invertDepthMap");
+                    let map=|x:f32| {
+                        let x=x*0.5+0.5;
+                        let v=if wp>=bp {(x-bp)/(wp-bp).abs().max(1e-9)*(wp-bp).signum()}
+                              else {1.-(x-wp)/(bp-wp).max(1e-9)};
+                        let v=if clamp {v.clamp(0.,1.)} else {v};
+                        if invert {1.-v} else {v}
+                    };
+                    let mut img=Image::new(b.img.width,b.img.height);
+                    img.data.par_iter_mut().enumerate().for_each(|(i,px)|{
+                        let (sx,sy)=(i%w*ss,i/w*ss);
+                        let mut acc=[0f32;4];
+                        for dy in 0..ss {for dx in 0..ss{
+                            let j=(sy+dy)*sw+sx+dx;
+                            let c=cov[j];if c<=0. {continue;}
+                            acc[0]+=map(nx[j])*c;acc[1]+=map(ny[j])*c;acc[2]+=map(nz[j])*c;acc[3]+=c;
+                        }}
+                        *px=acc.map(|v|v/n as f32);
+                    });
+                    b.img=img;return b;
+                }
+            }
+        }
         // Anti-alias: average four sub-pixel samples of the channel.
         let subs = [[0.25, 0.25], [0.75, 0.25], [0.25, 0.75], [0.75, 0.75]];
         let imgs: Vec<Image> = subs.iter().map(|s| channel_extract_at(ctx, &b, &a, &index_map_at(&b, &a, *s))).collect::<Option<Vec<_>>>().unwrap_or_default();
@@ -219,7 +257,17 @@ fn channel_extract_at(ctx: &EffectCtx, b: &Buf, a: &AuxChannels, idx: &[Option<u
             .or_else(|| Some([a.find(&["UV.U", "U", "uv.x"])?, a.find(&["UV.V", "V", "uv.y"])?, a.find(&["UV.V", "V", "uv.y"])?]))
             .map(|c| map_rgb(b, idx, |i| [lv(c[0][i]), lv(c[1][i]), 0.0])),
         3 => get3([&["N.X", "Normal.X", "normals.x"], &["N.Y", "Normal.Y", "normals.y"], &["N.Z", "Normal.Z", "normals.z"]])
-            .map(|c| map_rgb(b, idx, |i| [lv(c[0][i] * 0.5 + 0.5), lv(c[1][i] * 0.5 + 0.5), lv(c[2][i] * 0.5 + 0.5)])),
+            .map(|c| {
+                let mut img=map_rgb(b, idx, |i| [lv(c[0][i]*0.5+0.5),lv(c[1][i]*0.5+0.5),lv(c[2][i]*0.5+0.5)]);
+                if ctx.env.host.is_some_and(|h|h.geometry_coverage_grid().is_some()) {
+                    if let Some(cov)=a.coverage() {
+                        img.data.par_iter_mut().zip(idx.par_iter()).for_each(|(px,i)|{
+                            if i.is_none_or(|j|cov[j]==0.) {*px=[0.;4];}
+                        });
+                    }
+                }
+                img
+            }),
         5 => get3([&["BG.R", "Background.R"], &["BG.G", "Background.G"], &["BG.B", "Background.B"]])
             .map(|c| map_rgb(b, idx, |i| [lv(c[0][i]), lv(c[1][i]), lv(c[2][i])])),
         _ => get3([&["R"], &["G"], &["B"]]).map(|c| map_rgb(b, idx, |i| [c[0][i], c[1][i], c[2][i]])),
@@ -267,6 +315,34 @@ fn geometry_mask(ctx:&EffectCtx, b:&Buf, a:&AuxChannels, test:impl Fn(usize)->f3
         if visible>0.0 {keep/visible} else {0.0}
     }).collect();
     Some(Plane{w,h,data})
+}
+
+/// Kimo native extension: select visible surfaces whose unit camera-space
+/// normals are inside a facing cone. Angles are from camera-forward-facing
+/// (-Z); azimuth 0 points to +X, 90 to +Y (down). Angular feather blends in
+/// degrees, independent of project resolution. A flat map is not relighting.
+fn normal_direction_matte(ctx:&EffectCtx, mut b:Buf)->Buf {
+    let Some(a)=aux(ctx) else{return b};
+    let (Some(nx),Some(ny),Some(nz))=(a.get("N.X"),a.get("N.Y"),a.get("N.Z")) else{return b};
+    let polar=ctx.params.f("polar").clamp(0.,180.).to_radians();
+    let az=ctx.params.f("azimuth").to_radians();
+    let d=[polar.sin()*az.cos(),polar.sin()*az.sin(),-polar.cos()];
+    let cone=ctx.params.f("coneAngle").clamp(0.,180.);
+    let feather=ctx.params.f("angularFeather").clamp(0.,180.);
+    let invert=ctx.params.b("invert");
+    let Some(m)=geometry_mask(ctx,&b,&a,|i|{
+        let dot=(d[0]*nx[i] as f64+d[1]*ny[i] as f64+d[2]*nz[i] as f64).clamp(-1.,1.);
+        let k=if feather==0. {
+            if dot>=cone.to_radians().cos()-1e-7 {1.} else {0.}
+        } else {
+            let angle=dot.acos().to_degrees();
+            let u=((cone+feather*0.5-angle)/feather).clamp(0.,1.);
+            (u*u*(3.-2.*u)) as f32
+        };
+        if invert {1.-k} else {k}
+    }) else{return b};
+    b.img.data.par_iter_mut().zip(m.data).for_each(|(px,k)|*px=px.map(|v|v*k));
+    b
 }
 
 fn depth_matte(ctx: &EffectCtx, mut b: Buf) -> Buf {
@@ -1011,6 +1087,18 @@ pub fn specs() -> Vec<EffectSpec> {
                 text("layerName", "Layer Name", ""),
             ],
             cryptomatte,
+        ),
+        spec(
+            "kimo.3d.normal_direction_matte",
+            "Normal Direction Matte",
+            vec![
+                p("polar", "Polar angle from facing camera (degrees)", num(0.), slider(0.,180.,0.,180.,2)),
+                p("azimuth", "Facing direction in camera XY (degrees, right=0, down=90)", num(0.), ParamUi::Angle),
+                p("coneAngle", "Selection cone half angle (degrees)", num(45.), slider(0.,180.,0.,180.,2)),
+                p("angularFeather", "Angular feather in degrees", num(0.), slider(0.,180.,0.,180.,2)),
+                p("invert", "Invert", Value::Bool(false), ParamUi::Checkbox),
+            ],
+            normal_direction_matte,
         ),
         spec(
             "ec.3d.depthmatte",

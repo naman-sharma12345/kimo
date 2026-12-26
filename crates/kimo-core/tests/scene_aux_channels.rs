@@ -185,3 +185,165 @@ fn multiworker_export_accounts_for_the_scene_auxiliary_samples() {
         "auxiliary sample planes need a larger worker envelope"
     );
 }
+
+fn normal_effect(s: &mut Session, c: &str, aa: bool) {
+    effect(
+        s,
+        c,
+        "3d_channel_extract",
+        json!({"channel":3,"black_point":0,"white_point":1,"antialias":if aa{1}else{0}}),
+    );
+}
+fn check_rgba(got: [f32; 4], expected: [f32; 4]) {
+    for (u, v) in got.into_iter().zip(expected) {
+        near(u, v);
+    }
+}
+#[test]
+fn normals_follow_mirrored_nonuniform_geometry_and_camera_rotation() {
+    let norm = |v: [f64; 3]| {
+        let l = v.iter().map(|x| x * x).sum::<f64>().sqrt();
+        v.map(|x| x / l)
+    };
+    // Object plane z=.5*x+.25*y, then scale (-2,3,.5) => world
+    // z=-.125*x+y/24. Facing camera gives normal (-.125, 1/24, -1).
+    let p = |x: f64, y: f64| [x, y, 0.5 * x + 0.25 * y];
+    let tri = |a: [f64; 3], b: [f64; 3], c: [f64; 3]| {
+        (0..3).flat_map(|i| [a, b, c][i]).collect::<Vec<_>>()
+    };
+    let (sn, cs) = 12f64.to_radians().sin_cos();
+    let [x, y, z] = norm([-0.125, 1. / 24., -1.]);
+    let nv = [cs * x - sn * z, y, sn * x + cs * z];
+    let want = [
+        (nv[0] * 0.5 + 0.5) as f32,
+        (nv[1] * 0.5 + 0.5) as f32,
+        (nv[2] * 0.5 + 0.5) as f32,
+        1.,
+    ];
+    for look in ["studio", "basic"] {
+        let (mut s, c) = scene();
+        call(&mut s, "project_set", json!({"render_quality":"current"}));
+        s.project.camera.insert("cam_pan".into(), Prop::new(12.));
+        let clip = s.project.find_clip_mut(&c).unwrap();
+        let kimo_core::model::Source::Scene3D(sc) = &mut clip.source else {
+            unreachable!()
+        };
+        sc.look = look.into();
+        sc.ssaa = 3;
+        sc.objects=serde_json::from_value(json!([{
+            "kind":"mesh","scale":[-2,3,0.5],"tris":[tri(p(-20.,-20.),p(20.,-20.),p(20.,20.)),tri(p(-20.,-20.),p(20.,20.),p(-20.,20.))]
+        }])).unwrap();
+        normal_effect(&mut s, &c, true);
+        check_rgba(sample(&frame(&s, 2.5).unwrap(), 16), want);
+    }
+}
+
+// Perspective inversion for the back plate z=0.75*x+4. Its facing normal
+// is (0.6,0,-0.8) regardless of illumination or pixel location.
+fn sloped_back_plate() -> Value {
+    let p = |sx: f64, sy: f64| {
+        let u = sx - 16.;
+        let x = u * 20. / (16. - 0.75 * u);
+        let z = 0.75 * x + 4.;
+        [x, (sy - 16.) * (16. + z) / 16., z]
+    };
+    let tri =
+        |a: [f64; 3], b: [f64; 3], c: [f64; 3]| a.into_iter().chain(b).chain(c).collect::<Vec<_>>();
+    let (a, b, c, d) = (p(8.5, 10.), p(24., 10.), p(24., 22.), p(8.5, 22.));
+    json!({"kind":"mesh","object_id":19,"color":[0.1,0.3,0.9],"tris":[tri(a,b,c),tri(a,c,d)]})
+}
+fn normal_edge_scene() -> (Session, String) {
+    let (mut s, c) = scene();
+    call(&mut s, "project_set", json!({"render_quality":"current"}));
+    let clip = s.project.find_clip_mut(&c).unwrap();
+    let kimo_core::model::Source::Scene3D(sc) = &mut clip.source else {
+        unreachable!()
+    };
+    sc.ssaa = 4;
+    sc.objects[1] = serde_json::from_value(sloped_back_plate()).unwrap();
+    (s, c)
+}
+#[test]
+fn real_normal_cones_resolve_silhouette_and_two_visible_surfaces() {
+    for invert in [false, true] {
+        let (mut s, c) = normal_edge_scene();
+        effect(
+            &mut s,
+            &c,
+            "normal_direction_matte",
+            json!({"polar":0,"cone_angle":10,"angular_feather":0,"invert":if invert{1}else{0}}),
+        );
+        let f = frame(&s, 2.5).unwrap();
+        let expected = if invert {
+            [0., 0., 0.5, 1.]
+        } else {
+            [0.5, 1., 0.5, 0.]
+        };
+        for (x, a) in [8, 12, 16, 20].into_iter().zip(expected) {
+            near(sample(&f, x)[3], a);
+        }
+    }
+    let (mut s, c) = normal_edge_scene();
+    normal_effect(&mut s, &c, true);
+    let f = frame(&s, 2.5).unwrap();
+    check_rgba(sample(&f, 4), [0., 0., 0., 0.]);
+    check_rgba(sample(&f, 8), [0.25, 0.25, 0., 0.5]);
+    check_rgba(sample(&f, 12), [0.5, 0.5, 0., 1.]);
+    check_rgba(sample(&f, 16), [0.65, 0.5, 0.05, 1.]);
+    check_rgba(sample(&f, 20), [0.8, 0.5, 0.1, 1.]);
+}
+
+#[test]
+fn undefined_normal_transforms_are_rejected_rather_than_fabricated() {
+    let (mut s, c) = scene();
+    let clip = s.project.find_clip_mut(&c).unwrap();
+    let kimo_core::model::Source::Scene3D(sc) = &mut clip.source else {
+        unreachable!()
+    };
+    sc.objects[0].scale[0] = 0.;
+    normal_effect(&mut s, &c, false);
+    assert!(frame(&s, 2.5).err().unwrap().contains("singular"));
+}
+
+#[test]
+fn angular_feather_is_in_degrees_with_controllable_facing_axis() {
+    let (mut s, c) = normal_edge_scene();
+    let angle = 0.8f64.acos().to_degrees();
+    effect(
+        &mut s,
+        &c,
+        "normal_direction_matte",
+        json!({"polar":0,"cone_angle":angle,"angular_feather":12}),
+    );
+    let f = frame(&s, 2.5).unwrap();
+    near(sample(&f, 12)[3], 1.);
+    near(sample(&f, 20)[3], 0.5);
+    near(sample(&f, 16)[3], 0.75);
+    let (mut s, c) = normal_edge_scene();
+    effect(
+        &mut s,
+        &c,
+        "normal_direction_matte",
+        json!({"polar":angle,"azimuth":0,"cone_angle":1}),
+    );
+    let f = frame(&s, 2.5).unwrap();
+    near(sample(&f, 12)[3], 0.);
+    near(sample(&f, 20)[3], 1.);
+}
+
+#[test]
+fn invisible_holdout_has_no_normal_even_when_it_writes_nearest_depth() {
+    let (mut s, c) = scene();
+    call(&mut s, "project_set", json!({"render_quality":"current"}));
+    let clip = s.project.find_clip_mut(&c).unwrap();
+    let kimo_core::model::Source::Scene3D(sc) = &mut clip.source else {
+        unreachable!()
+    };
+    let mut h = face(23, -8., 16.5);
+    h["holdout"] = json!(true);
+    sc.objects.push(serde_json::from_value(h).unwrap());
+    normal_effect(&mut s, &c, true);
+    let f = frame(&s, 2.5).unwrap();
+    check_rgba(sample(&f, 12), [0., 0., 0., 0.]);
+    check_rgba(sample(&f, 20), [0.5, 0.5, 0., 1.]);
+}

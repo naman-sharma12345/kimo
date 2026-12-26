@@ -82,7 +82,8 @@ fn table(existing: &BTreeSet<String>) -> &'static (Vec<Entry>, HashMap<&'static 
             for (name, _) in &lys {
                 ps.push((leak(format!("{name}_stage")), -1.0, "Layer stage: -1 effect default, 0 Source, 1 Masks, 2 Effects & Masks (before placement/opacity)"));
             }
-            let desc = leak(format!("{} (After Effects {}, from EffectCraft){}", spec.name, spec.category, if layered { format!(". Layer inputs: strings {} = a clip id (default: this layer)", lys.iter().map(|l| l.0.as_str()).collect::<Vec<_>>().join(", ")) } else { String::new() }));
+            let origin=if spec.id.starts_with("kimo.") {format!("Kimo native {}",spec.category)} else {format!("After Effects {}, from EffectCraft",spec.category)};
+            let desc = leak(format!("{} ({origin}){}", spec.name, if layered { format!(". Layer inputs: strings {} = a clip id (default: this layer)", lys.iter().map(|l| l.0.as_str()).collect::<Vec<_>>().join(", ")) } else { String::new() }));
             cat.push((kind, desc, &*Box::leak(ps.into_boxed_slice())));
             map.insert(kind, Bridged { spec, params: mp, layers: lys });
         }

@@ -241,7 +241,7 @@ fn clip_near(tris: Vec<Tri>, cv: &CamView) -> Vec<Tri> {
         // Sutherland-Hodgman against the one plane: keep the corners in front, add the points where edges cross it
         let mut poly: Vec<(V3, V3)> = Vec::with_capacity(4);
         for i in 0..3 { let j = (i + 1) % 3; let (ai, bi) = (z[i] >= NEAR, z[j] >= NEAR); if ai { poly.push((t.p[i], t.n[i])); }
-            if ai != bi { let u = (NEAR - z[i]) / (z[j] - z[i]); let l = |a: V3, b: V3| [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u]; poly.push((l(t.p[i], t.p[j]), norm(l(t.n[i], t.n[j])))); } }
+            if ai != bi { let u = (NEAR - z[i]) / (z[j] - z[i]); let l = |a: V3, b: V3| [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u]; poly.push((l(t.p[i], t.p[j]), l(t.n[i], t.n[j]))); } }
         for k in 1..poly.len().saturating_sub(1) { out.push(Tri { p: [poly[0].0, poly[k].0, poly[k + 1].0], n: [poly[0].1, poly[k].1, poly[k + 1].1] }); }
     }
     out
@@ -322,7 +322,15 @@ fn render_studio(sc: &Scene3D, f: &mut Frame, t: f64, cam: &Camera, mut pass: Op
     let mut draws: Vec<Draw> = vec![];
     for (i, o) in sc.objects.iter().enumerate() { if o.kind == "null" { continue; } let (rm, wp, ws) = world(&sc.objects, i, t, 0);
         let tr = |p: V3| { let q = [p[0] * ws[0], p[1] * ws[1], p[2] * ws[2]]; let r = mv(rm, q); [r[0] + wp[0], r[1] + wp[1], r[2] + wp[2]] };
-        let tn = |n: V3| norm(mv(rm, [n[0] / ws[0].abs().max(1e-6), n[1] / ws[1].abs().max(1e-6), n[2] / ws[2].abs().max(1e-6)]));
+        // Interpolate inverse-transposed covectors, then normalize at the
+        // visible fragment. Normalizing before interpolation distorts smooth
+        // normals under non-uniform scaling (and abs(scale) breaks mirrors).
+        let tn = |n: V3| {
+            let n=mv(rm, std::array::from_fn(|j| n[j] / ws[j].abs().max(1e-6).copysign(ws[j])));
+            // Preserve the historical numerical normalization for uniform
+            // positive scale; only non-uniform transforms require changed interpolation.
+            if ws[0]>0.0 && ws[0]==ws[1] && ws[1]==ws[2] {norm(n)} else {n}
+        };
         let all: Vec<Tri> = mesh(o).iter().map(|q| Tri { p: [tr(q.p[0]), tr(q.p[1]), tr(q.p[2])], n: [tn(q.n[0]), tn(q.n[1]), tn(q.n[2])] }).collect();
         let tris = clip_near(all.iter().map(|q| Tri { p: q.p, n: q.n }).collect(), &cv); draws.push(Draw { tris, all, oi: i, zc: wp[2] - eye[2] }); }
     let solid = |o: &Obj| o.opacity >= 0.999 && !o.catcher && !o.holdout;
@@ -345,11 +353,18 @@ fn render_studio(sc: &Scene3D, f: &mut Frame, t: f64, cam: &Camera, mut pass: Op
             for y in y0..=y1 { crate::guard::check(); for x in x0..=x1 { let (px, py) = (x as f64 + 0.5, y as f64 + 0.5);
                 let w0 = ((sp[1].0 - px) * (sp[2].1 - py) - (sp[2].0 - px) * (sp[1].1 - py)) / area; let w1 = ((sp[2].0 - px) * (sp[0].1 - py) - (sp[0].0 - px) * (sp[2].1 - py)) / area; let w2 = 1.0 - w0 - w1;
                 if w0 < -1e-9 || w1 < -1e-9 || w2 < -1e-9 { continue; } let z = 1.0 / (w0 * iz[0] + w1 * iz[1] + w2 * iz[2]); let o_ = y * sw + x; if (z as f32) >= zb[o_] { continue; }
-                if let Some(a) = pass.as_deref_mut() { zb[o_] = z as f32; a.hit(o_, o); continue; }
+                if let Some(a) = pass.as_deref_mut() {
+                    if o.holdout || !a.needs_normals() { zb[o_] = z as f32; a.hit(o_, o, [0.;3]); continue; }
+                }
                 if o.holdout { zb[o_] = z as f32; continue; }
                 let (b0, b1, b2) = (w0 * iz[0] * z, w1 * iz[1] * z, w2 * iz[2] * z); let pw = [0, 1, 2].map(|a| b0 * tri.p[0][a] + b1 * tri.p[1][a] + b2 * tri.p[2][a]); let mut n = norm([0, 1, 2].map(|a| b0 * tri.n[0][a] + b1 * tri.n[1][a] + b2 * tri.n[2][a]));
                 if o.flat { n = norm(cross(sub(tri.p[1], tri.p[0]), sub(tri.p[2], tri.p[0]))); }
-                let vdir = norm(sub(eye, pw)); if dotv(n, vdir) < 0.0 { n = [-n[0], -n[1], -n[2]]; } let nv = dotv(n, vdir).max(1e-4); let i4 = o_ * 4;
+                let vdir = norm(sub(eye, pw)); if dotv(n, vdir) < 0.0 { n = [-n[0], -n[1], -n[2]]; }
+                if let Some(a) = pass.as_deref_mut() {
+                    zb[o_] = z as f32;
+                    a.hit(o_, o, cv.view_direction(n));
+                    continue;
+                } let nv = dotv(n, vdir).max(1e-4); let i4 = o_ * 4;
                 if o.catcher { // only the shadow, as see-through black, weighted by how much of the light each shadowed light carries
                     let (mut occ, mut tot) = (0.0, 0.0);
                     for (li_i, (lp, lc, li, point)) in lights.iter().enumerate() { if *point { continue; } let wgt = li * (lc[0] + lc[1] + lc[2]) / 3.0; tot += wgt;
@@ -410,7 +425,15 @@ fn raster(sc: &Scene3D, f: &mut Frame, t: f64, cam: &Camera, mut pass: Option<&m
     let mut draws: Vec<Draw> = vec![];
     for (i, o) in sc.objects.iter().enumerate() { if o.kind == "null" { continue; } let (rm, wp, ws) = world(&sc.objects, i, t, 0); let tris = mesh(o);
         let tr = |p: V3| { let q = [p[0] * ws[0], p[1] * ws[1], p[2] * ws[2]]; let r = mv(rm, q); [r[0] + wp[0], r[1] + wp[1], r[2] + wp[2]] };
-        let tn = |n: V3| norm(mv(rm, [n[0] / ws[0].abs().max(1e-6), n[1] / ws[1].abs().max(1e-6), n[2] / ws[2].abs().max(1e-6)]));
+        // Interpolate inverse-transposed covectors, then normalize at the
+        // visible fragment. Normalizing before interpolation distorts smooth
+        // normals under non-uniform scaling (and abs(scale) breaks mirrors).
+        let tn = |n: V3| {
+            let n=mv(rm, std::array::from_fn(|j| n[j] / ws[j].abs().max(1e-6).copysign(ws[j])));
+            // Preserve the historical numerical normalization for uniform
+            // positive scale; only non-uniform transforms require changed interpolation.
+            if ws[0]>0.0 && ws[0]==ws[1] && ws[1]==ws[2] {norm(n)} else {n}
+        };
         let wt: Vec<Tri> = tris.iter().map(|q| Tri { p: [tr(q.p[0]), tr(q.p[1]), tr(q.p[2])], n: [tn(q.n[0]), tn(q.n[1]), tn(q.n[2])] }).collect();
         let wt = if crate::quality::v10() { clip_near(wt, &cv) } else { wt }; /* legacy projects keep dropping triangles that cross the near plane */
         draws.push(Draw { tris: wt, oi: i, zc: wp[2] - eye[2] }); }
@@ -428,11 +451,18 @@ fn raster(sc: &Scene3D, f: &mut Frame, t: f64, cam: &Camera, mut pass: Option<&m
             for y in y0..=y1 { crate::guard::check(); for x in x0..=x1 { let (px, py) = (x as f64 + 0.5, y as f64 + 0.5);
                 let w0 = ((sp[1].0 - px) * (sp[2].1 - py) - (sp[2].0 - px) * (sp[1].1 - py)) / area; let w1 = ((sp[2].0 - px) * (sp[0].1 - py) - (sp[0].0 - px) * (sp[2].1 - py)) / area; let w2 = 1.0 - w0 - w1;
                 if w0 < -1e-9 || w1 < -1e-9 || w2 < -1e-9 { continue; } let izp = w0 * iz[0] + w1 * iz[1] + w2 * iz[2]; let z = 1.0 / izp; let o_ = y * sw + x; if (z as f32) >= zb[o_] { continue; }
-                if let Some(a) = pass.as_deref_mut() { zb[o_] = z as f32; a.hit(o_, o); continue; }
+                if let Some(a) = pass.as_deref_mut() {
+                    if o.holdout || !a.needs_normals() { zb[o_] = z as f32; a.hit(o_, o, [0.;3]); continue; }
+                }
                 if o.holdout { zb[o_] = z as f32; continue; }
                 let (b0, b1, b2) = (w0 * iz[0] * z, w1 * iz[1] * z, w2 * iz[2] * z); let pw = [0, 1, 2].map(|a| b0 * tri.p[0][a] + b1 * tri.p[1][a] + b2 * tri.p[2][a]); let mut n = norm([0, 1, 2].map(|a| b0 * tri.n[0][a] + b1 * tri.n[1][a] + b2 * tri.n[2][a]));
                 if o.flat { n = norm(cross(sub(tri.p[1], tri.p[0]), sub(tri.p[2], tri.p[0]))); }
                 let vdir = norm(sub(eye, pw)); if dotv(n, vdir) < 0.0 { n = [-n[0], -n[1], -n[2]]; }
+                if let Some(a) = pass.as_deref_mut() {
+                    zb[o_] = z as f32;
+                    a.hit(o_, o, cv.view_direction(n));
+                    continue;
+                }
                 let nv = dotv(n, vdir).max(0.0); let mut col = [sc.ambient[0] * o.color[0], sc.ambient[1] * o.color[1], sc.ambient[2] * o.color[2]];
                 for (li_i, (lp, lc, li, point)) in lights.iter().enumerate() { let (l, att) = if *point { let dv = sub(*lp, pw); let d2 = dotv(dv, dv).max(1.0); (norm(dv), 1.0e5 / d2) } else { (*lp, 1.0) }; let ndl = dotv(n, l).max(0.0); if ndl <= 0.0 { continue; }
                     let hv = norm([l[0] + vdir[0], l[1] + vdir[1], l[2] + vdir[2]]); let ndh = dotv(n, hv).max(0.0); let vdh = dotv(vdir, hv).max(0.0); let fr = (1.0 - vdh).powi(5);
