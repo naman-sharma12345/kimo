@@ -1,5 +1,5 @@
 """Generate tiny independent deep-EXR acceptance fixtures using ASWF's Python SDK.
-Pass --verify, --verify-multipart, --verify-tiled, --verify-routed, --verify-stack, --verify-subset, --verify-color, --verify-raw, --verify-join, --verify-density, --verify-visibility or --verify-id-mattes OUTPUT_DIR to decode Kimo output and check numeric results.
+Pass --verify, --verify-multipart, --verify-tiled, --verify-routed, --verify-stack, --verify-subset, --verify-color, --verify-raw, --verify-join, --verify-density, --verify-visibility, --verify-id-mattes or --verify-contributions OUTPUT_DIR to decode Kimo output and check numeric results.
 Requires OpenEXR>=3.3 and numpy; not required by the engine.
 """
 import argparse
@@ -885,6 +885,82 @@ def verify_id_mattes(source,base):
                     assert expect['nanSecond.mask'][0,3]>0. # tiny alpha, not NaN sanitization
     print('SDK verified real flat named FLOAT ID mattes, exact UINT and FLOAT-word membership and independently integrated sums including shifted holdout, distinct signed zeros and NaN payloads')
 
+# Five original plates with genuinely offset data windows, mixed codecs and
+# explicit alternate pass names on one beauty and one holdout. The top-left
+# original pixel has three opaque beauty points and a concurrent opaque
+# holdout; overscan includes emission-only, extinction-only and empty pixels.
+CONTRIB_GRIDS=[STACK[0],STACK[1],
+    [[[(1,3,8,-2,4,0)],[],[],[]],[[],*STACK[2][0]],[[],*STACK[2][1]]],
+    STACK[3],
+    [[[],[(1,1,0,0,0,.5)],[],[]],
+     [[],[(4,4,0,0,0,1)],[(4,4,0,0,0,.25)],[(3.5,3.5,0,0,0,.25)]],
+     [[],[],[(1.5,2.5,0,0,0,.5)],[]]],
+]
+CONTRIB_ORIGINS=[(-2,3),(-2,3),(-3,2),(-2,3),(-3,2)]
+CONTRIB_LABELS=['character','fill','emission','foreground','set']
+def make_contributions(base):
+    parts=[]
+    for i,(grid,origin) in enumerate(zip(CONTRIB_GRIDS,CONTRIB_ORIGINS)):
+        p=make_part(grid,[exr.ZIPS_COMPRESSION,exr.NO_COMPRESSION,exr.RLE_COMPRESSION,exr.ZIPS_COMPRESSION,exr.NO_COMPRESSION][i],origin,names=['A','Z','ZBack'] if i>=3 else None,part_name=CONTRIB_LABELS[i])
+        hdr=dict(p.header);hdr['timeCode']=shot_time()
+        if i<3:hdr['chromaticities']=CHROMA
+        if i in (0,2,3):
+            td=exr.TileDescription();td.xSize,td.ySize=(2,1) if i==0 else (3,2);hdr['type']=exr.deeptile;hdr['tiles']=td
+        ch={('comp.'+k if i==1 and k in 'RGBA' else ('matte.A' if i==4 and k=='A' else k)):v.pixels for k,v in p.channels.items()}
+        parts.append(exr.Part(hdr,ch,CONTRIB_LABELS[i]))
+    exr.File(parts).write(str(base/'contribution_stack.exr'))
+
+def verify_contributions(source,base):
+    import json
+    # SDK confirms the selected parts truly have offset raster windows and
+    # alternate pass names, rather than manufacturing an output expectation.
+    with exr.File(str(source),separate_channels=True) as f:
+        for i,(x,y) in enumerate(CONTRIB_ORIGINS):
+            assert tuple(f.parts[i].header['dataWindow'][0])==(x,y)
+        assert 'comp.R' in f.parts[1].channels and 'matte.A' in f.parts[4].channels
+    for file,total in [('breakdown',True),('passes_only',False)]:
+        expected={'ray.T':np.ones((3,4),np.float64)}
+        for i,name in enumerate(CONTRIB_LABELS):
+            for c in 'RGBA' if i<3 else 'A':expected[name+'.'+c]=np.zeros((3,4),np.float64)
+        if total:
+            for c in 'RGBA':expected[c]=np.zeros((3,4),np.float64)
+        for y in range(3):
+            for x in range(4):
+                ax,ay=x-3,y+2
+                layers=[]
+                for grid,(ox,oy) in zip(CONTRIB_GRIDS,CONTRIB_ORIGINS):
+                    j,k=ax-ox,ay-oy
+                    layers.append(grid[k][j] if 0<=k<len(grid) and 0<=j<len(grid[0]) else [])
+                specs=[[(float(s[0]),float(s[1]),float(np.float32(s[-1]))) for s in layer] for layer in layers]
+                expected['ray.T'][y,x]=np.prod([1-a for layer in specs for _,_,a in layer],dtype=np.float64)
+                for i,label in enumerate(CONTRIB_LABELS):
+                    # Independent direct quadrature of each plate's original
+                    # samples against ALL other extinction; no intermediate
+                    # deep merge or production contribution sweep.
+                    w=reference_visibility(specs[i],[s for j,p in enumerate(specs) if j!=i for s in p])
+                    for slot,c in enumerate('RGBA'):
+                        if i>=3 and c!='A':continue
+                        v=sum(float(wj)*float(s[slot+2]) for wj,s in zip(w,layers[i]))
+                        expected[label+'.'+c][y,x]=v
+                        if i<3 and total:expected[c][y,x]+=v
+        with exr.File(str(base/(file+'.exr')),separate_channels=True) as f:
+            hdr=f.header();channels=f.channels()
+            assert hdr['type']==exr.scanlineimage and tuple(hdr['dataWindow'][0])==(-3,2) and tuple(hdr['dataWindow'][1])==(0,4)
+            assert tuple(hdr['displayWindow'][0])==(-4,0) and tuple(hdr['displayWindow'][1])==(1,5)
+            assert hdr['colorInteropID']=='lin_rec709_scene'
+            np.testing.assert_allclose(hdr['chromaticities'],CHROMA,atol=1e-7)
+            manifest=json.loads(hdr['kimoDeepStackContributions'])
+            assert manifest['include_total_beauty_rgba']==total and [l['label'] for l in manifest['layers']]==CONTRIB_LABELS
+            assert set(channels)==set(expected)
+            for n,c in channels.items():
+                assert c.pixels.dtype==np.float32 and c.pLinear==(n=='ray.T' or n=='A' or n.endswith('.A'))
+                np.testing.assert_allclose(c.pixels,expected[n].astype(np.float32),rtol=2e-6,atol=2e-6)
+            alpha_sum=sum(channels[label+'.A'].pixels for label in CONTRIB_LABELS)
+            np.testing.assert_allclose(alpha_sum+channels['ray.T'].pixels,1.,rtol=0,atol=2e-6)
+            if total:
+                for c in 'RGBA':np.testing.assert_allclose(channels[c].pixels,sum(channels[label+'.'+c].pixels for label in CONTRIB_LABELS[:3]),rtol=2e-6,atol=2e-6)
+    print('SDK verified genuine named per-original-plate RGB/coverage and holdout absorption against independent depth quadrature, union registration, and conserved optical transmittance')
+
 def verify_routed(base):
     verify(base)
     # Verify inherited standard attributes on the actual deep and flat outputs.
@@ -948,7 +1024,7 @@ def verify(base):
 
 if __name__=='__main__':
     p=argparse.ArgumentParser(); g=p.add_mutually_exclusive_group(required=True)
-    g.add_argument('--generate',type=Path);g.add_argument('--verify',type=Path);g.add_argument('--verify-multipart',type=Path);g.add_argument('--verify-tiled',type=Path);g.add_argument('--verify-routed',type=Path);g.add_argument('--verify-stack',type=Path);g.add_argument('--verify-subset',type=Path);g.add_argument('--verify-color',type=Path);g.add_argument('--verify-raw',type=Path);g.add_argument('--verify-join',type=Path);g.add_argument('--verify-density',type=Path);g.add_argument('--verify-visibility',type=Path);g.add_argument('--verify-id-mattes',type=Path);p.add_argument('--raw-source',type=Path)
+    g.add_argument('--generate',type=Path);g.add_argument('--verify',type=Path);g.add_argument('--verify-multipart',type=Path);g.add_argument('--verify-tiled',type=Path);g.add_argument('--verify-routed',type=Path);g.add_argument('--verify-stack',type=Path);g.add_argument('--verify-subset',type=Path);g.add_argument('--verify-color',type=Path);g.add_argument('--verify-raw',type=Path);g.add_argument('--verify-join',type=Path);g.add_argument('--verify-density',type=Path);g.add_argument('--verify-visibility',type=Path);g.add_argument('--verify-id-mattes',type=Path);g.add_argument('--verify-contributions',type=Path);p.add_argument('--raw-source',type=Path)
     args=p.parse_args()
     if args.generate:
         make_multipart(args.generate/'multipart.exr')
@@ -962,6 +1038,7 @@ if __name__=='__main__':
         make_density(args.generate)
         make_visibility(args.generate)
         make_id_mattes(args.generate)
+        make_contributions(args.generate)
         make(args.generate/'beauty.exr',A,exr.NO_COMPRESSION)
         make(args.generate/'matte.exr',B,exr.ZIPS_COMPRESSION)
         exr.File([make_part(B,exr.NO_COMPRESSION,(16384,3))]).write(str(args.generate/'distant.exr'))
@@ -995,4 +1072,7 @@ if __name__=='__main__':
     elif args.verify_id_mattes:
         if args.raw_source is None: p.error("--verify-id-mattes requires --raw-source")
         verify_id_mattes(args.raw_source,args.verify_id_mattes)
+    elif args.verify_contributions:
+        if args.raw_source is None: p.error("--verify-contributions requires --raw-source")
+        verify_contributions(args.raw_source,args.verify_contributions)
     else: verify(args.verify)

@@ -2610,12 +2610,15 @@ fn deep_visibility_shifted_matte_and_exact_native_output_is_transactional() {
 
 // Independent decoder for the actual named FLOAT flat data channels. No
 // EXR display transform or normalizing ID conversion on this proof path.
-fn scalar_masks(
+fn named_flat_planes(
     path: &Path,
     w: usize,
     h: usize,
     ymin: i32,
-) -> std::collections::BTreeMap<String, Vec<f32>> {
+) -> (
+    std::collections::BTreeMap<String, Vec<f32>>,
+    std::collections::BTreeMap<String, u8>,
+) {
     let raw = fs::read(path).unwrap();
     let word = |i: usize| u32::from_le_bytes(raw[i..i + 4].try_into().unwrap());
     let qword = |i: usize| u64::from_le_bytes(raw[i..i + 8].try_into().unwrap());
@@ -2624,12 +2627,14 @@ fn scalar_masks(
     let (mut i, len) = attr(&raw, "channels");
     let end = i + len;
     let mut names = Vec::new();
+    let mut linear = Vec::new();
     while raw[i] != 0 {
         let n = raw[i..end].iter().position(|v| *v == 0).unwrap();
         names.push(String::from_utf8(raw[i..i + n].to_vec()).unwrap());
         i += n + 1;
         assert_eq!(word(i), 2);
-        assert_eq!(raw[i + 4], 1);
+        assert!(raw[i + 4] <= 1);
+        linear.push(raw[i + 4]);
         assert_eq!(word(i + 8), 1);
         assert_eq!(word(i + 12), 1);
         i += 16;
@@ -2648,10 +2653,23 @@ fn scalar_masks(
             }
         }
     }
+    let flags = names.iter().cloned().zip(linear).collect();
+    (names.into_iter().zip(maps).collect(), flags)
+}
+fn scalar_masks(
+    path: &Path,
+    w: usize,
+    h: usize,
+    ymin: i32,
+) -> std::collections::BTreeMap<String, Vec<f32>> {
+    let (maps, flags) = named_flat_planes(path, w, h, ymin);
+    assert!(flags.values().all(|p| *p == 1));
+    let raw = fs::read(path).unwrap();
     let (i, n) = attr(&raw, "colorInteropID");
     assert_eq!(&raw[i..i + n], b"data");
-    names.into_iter().zip(maps).collect()
+    maps
 }
+
 fn uint_matte_groups() -> Value {
     json!([{ "channel":"A","ids":["0xffffffff","0x01000001","0xdeadbeef","0x00000000"]},
         {"channel":"hero.mask","ids":["0xffffffff"]},{"channel":"props.mask","ids":["0x01000001"]},
@@ -2851,4 +2869,241 @@ fn deep_id_mattes_fail_closed_on_identity_schema_and_aggregate_limits() {
     ss.resource_limits.memory_bytes = 12 << 20;
     assert!(dispatch(&mut ss, "render_deep_id_mattes", &q).is_err());
     assert_eq!(fs::read(&output).unwrap(), good);
+}
+
+fn contribution_args(src: &Path, path: &Path, include_total: bool) -> Value {
+    json!({"plates":[{"source_path":src,"part_index":0,"label":"character"},{"source_path":src,"part_index":1,"label":"fill","channels":{"r":"comp.R","g":"comp.G","b":"comp.B","a":"comp.A"}},{"source_path":src,"part_index":2,"label":"emission"}],
+        "holdouts":[{"source_path":src,"part_index":3,"label":"foreground"},{"source_path":src,"part_index":4,"label":"set","channels":{"a":"matte.A"}}],"path":path,"include_total":include_total})
+}
+#[test]
+fn original_stack_named_contributions_holdout_absorption_and_ray_transmittance() {
+    let d = Dir::new();
+    let src = fixture("contribution_stack.exr");
+    let source = fs::read(&src).unwrap();
+    let output = d.path("breakdown.exr");
+    let q = contribution_args(&src, &output, true);
+    let r = call("render_deep_stack_contributions", q.clone()).unwrap();
+    assert_eq!(r["format"], "scanlineimage");
+    assert_eq!(r["beauty_count"], 3);
+    assert_eq!(r["holdout_count"], 2);
+    assert_eq!(r["data_window"], json!([-3, 2, 0, 4]));
+    assert_eq!(r["display_window"], json!([-4, 0, 1, 5]));
+    assert_eq!(r["output_channels"].as_array().unwrap().len(), 19);
+    let (planes, flags) = named_flat_planes(&output, 4, 3, 2);
+    for (name, &linear) in &flags {
+        assert_eq!(
+            linear,
+            if name == "A" || name.ends_with(".A") || name == "ray.T" {
+                1
+            } else {
+                0
+            }
+        );
+    }
+    let bytes = fs::read(&output).unwrap();
+    let (i, n) = attr(&bytes, "colorInteropID");
+    assert_eq!(&bytes[i..i + n], b"lin_rec709_scene");
+    let (i, n) = attr(&bytes, "kimoDeepStackContributions");
+    let manifest: Value = serde_json::from_slice(&bytes[i..i + n]).unwrap();
+    assert_eq!(manifest["layers"].as_array().unwrap().len(), 5);
+    let get = |name: &str, i| planes[name][i];
+    // Three beauty opaque points and a coincident opaque holdout. Each
+    // receives exactly one quarter of the same ray; holdout emits no RGB.
+    for (label, c, want) in [
+        ("character", "R", 0.75),
+        ("fill", "G", 1.5),
+        ("emission", "B", 2.25),
+    ] {
+        assert_eq!(get(&format!("{label}.{c}"), 5), want);
+        assert_eq!(get(&format!("{label}.A"), 5), 0.25);
+    }
+    assert_eq!(get("set.A", 5), 0.25);
+    assert_eq!(get("foreground.A", 5), 0.);
+    assert_eq!(get("A", 5), 0.75);
+    assert_eq!(get("ray.T", 5), 0.);
+    // Signed zero-alpha emission survives multiple independent holdout points
+    // while only their own visible absorption consumes ray opacity.
+    assert_eq!(get("R", 6), 3.5);
+    assert_eq!(get("G", 6), -0.875);
+    assert_eq!(get("B", 6), 1.);
+    assert_eq!(get("A", 6), 0.);
+    assert_eq!(get("foreground.A", 6), 0.5);
+    assert_eq!(get("set.A", 6), 0.125);
+    assert_eq!(get("ray.T", 6), 0.375);
+    // Shifted union overscan: pure emitter, holdout-only and empty pixels.
+    assert_eq!(get("emission.R", 0), 8.);
+    assert_eq!(get("A", 0), 0.);
+    assert_eq!(get("ray.T", 0), 1.);
+    assert_eq!(get("set.A", 1), 0.5);
+    assert_eq!(get("A", 1), 0.);
+    assert_eq!(get("ray.T", 1), 0.5);
+    assert_eq!(get("ray.T", 2), 1.);
+    assert_eq!(get("A", 2), 0.);
+    // Remaining overlapping homogeneous volume case checked by independent
+    // direct depth quadrature of each original layer, not serialized bins.
+    for label in ["character", "fill", "emission"] {
+        assert!((get(&format!("{label}.A"), 10) - 0.28177346).abs() < 2e-6);
+    }
+    assert!((get("set.A", 10) - 0.092179608).abs() < 2e-6);
+    for p in 0..12 {
+        for c in ["R", "G", "B", "A"] {
+            let result: f32 = ["character", "fill", "emission"]
+                .iter()
+                .map(|label| get(&format!("{label}.{c}"), p))
+                .sum();
+            assert!((get(c, p) - result).abs() < 2e-6);
+        }
+        let sum: f32 = ["character", "fill", "emission", "foreground", "set"]
+            .iter()
+            .map(|label| get(&format!("{label}.A"), p))
+            .sum();
+        assert!((sum + get("ray.T", p) - 1.).abs() < 2e-6);
+    }
+    // Independent actual optical flatten from the original stack (no named
+    // layer output) must reconstruct the full beauty total.
+    let simplify = |key: &str| {
+        q[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .cloned()
+            .map(|mut v| {
+                v.as_object_mut().unwrap().remove("label");
+                v
+            })
+            .collect::<Vec<_>>()
+    };
+    let flat = d.path("flat.exr");
+    call(
+        "flatten_deep_stack",
+        json!({"plates":simplify("plates"),"holdouts":simplify("holdouts"),"path":flat}),
+    )
+    .unwrap();
+    let expected: Vec<_> = (0..12)
+        .map(|p| [get("R", p), get("G", p), get("B", p), get("A", p)])
+        .collect();
+    approx(&pixels(&flat), &expected);
+    let mut passes = q.clone();
+    passes["include_total"] = json!(false);
+    passes["transmittance_channel"] = json!("optical.remaining");
+    call("render_deep_stack_contributions", passes).unwrap();
+    let (only, _) = named_flat_planes(&output, 4, 3, 2);
+    for c in ["R", "G", "B", "A"] {
+        assert!(!only.contains_key(c));
+    }
+    assert_eq!(only["optical.remaining"], planes["ray.T"]);
+    for (n, p) in &only {
+        if n != "optical.remaining" {
+            assert_eq!(p, &planes[n]);
+        }
+    }
+    assert_eq!(fs::read(&src).unwrap(), source);
+}
+#[test]
+fn deep_stack_contribution_schema_limits_and_float_overflow_preserve_output() {
+    let d = Dir::new();
+    let src = fixture("contribution_stack.exr");
+    let output = d.path("master.exr");
+    let q = contribution_args(&src, &output, true);
+    call("render_deep_stack_contributions", q.clone()).unwrap();
+    let good = fs::read(&output).unwrap();
+    for (key, value) in [
+        ("plates", json!([])),
+        ("path", json!(src)),
+        ("transmittance_channel", json!("set.A")),
+        ("transmittance_channel", json!("R")),
+        ("transmittance_channel", json!("bad/name")),
+        ("tile_size", json!([2, 2])),
+    ] {
+        let mut a = q.clone();
+        a[key] = value;
+        assert!(call("render_deep_stack_contributions", a).is_err(), "{key}");
+        assert_eq!(fs::read(&output).unwrap(), good);
+    }
+    for bad in ["character", "invalid/name", ""] {
+        let mut a = q.clone();
+        a["plates"][1]["label"] = json!(bad);
+        assert!(call("render_deep_stack_contributions", a).is_err(), "{bad}");
+        assert_eq!(fs::read(&output).unwrap(), good);
+    }
+    let mut a = q.clone();
+    a["plates"][1]["channels"] = json!({"r":"R","g":"G","b":"B","a":"A"});
+    assert!(call("render_deep_stack_contributions", a).is_err());
+    let mut ss = Session::new();
+    ss.resource_limits.max_samples = 8;
+    assert!(dispatch(&mut ss, "render_deep_stack_contributions", &q).is_err());
+    assert_eq!(fs::read(&output).unwrap(), good);
+    // Input beauty declares a display/nonlinear color ID; the new HDR
+    // contribution operator must not silently label its samples scene-linear.
+    let bad_color = d.path("display_encoding.exr");
+    let mut bytes = fs::read(&src).unwrap();
+    let old = b"lin_rec709_scene";
+    let replacement = b"srgb_rec709_disp";
+    let at = bytes.windows(old.len()).position(|p| p == old).unwrap();
+    bytes[at..at + old.len()].copy_from_slice(replacement);
+    fs::write(&bad_color, bytes).unwrap();
+    let e = call(
+        "render_deep_stack_contributions",
+        json!({"plates":[{"source_path":bad_color,"part_index":0,"label":"bad"}],"path":output}),
+    )
+    .unwrap_err();
+    assert!(e.contains("scene-linear"), "{e}");
+    assert_eq!(fs::read(&output).unwrap(), good);
+
+    // 16 original plates, actual named 69-channel FLOAT EXR (64 plate RGBA,
+    // 4 total, 1 trans). The same explicit input is a valid independent
+    // contribution instance for this numerical symmetry proof.
+    let many = d.path("max_stack.exr");
+    let original = fixture("beauty.exr");
+    let layers:Vec<_>=(0..16).map(|i|json!({"source_path":original,"label":format!("original_plate_contribution_long_name_{i:02}")})).collect();
+    let result = call(
+        "render_deep_stack_contributions",
+        json!({"plates":layers,"path":many}),
+    )
+    .unwrap();
+    assert_eq!(result["output_channels"].as_array().unwrap().len(), 69);
+    let (map, _) = named_flat_planes(&many, 3, 2, 3);
+    assert_eq!(map.len(), 69);
+    for i in 0..16 {
+        let name = format!("original_plate_contribution_long_name_{i:02}.A");
+        assert_eq!(
+            map[&name],
+            map["original_plate_contribution_long_name_00.A"]
+        );
+    }
+    let wide = fs::read(&many).unwrap();
+    assert_ne!(
+        u32::from_le_bytes(wide[4..8].try_into().unwrap()) & 0x400,
+        0
+    );
+    let mut too_many = layers.clone();
+    too_many.push(json!({"source_path":original,"label":"overflow"}));
+    assert!(call(
+        "render_deep_stack_contributions",
+        json!({"plates":too_many,"path":output})
+    )
+    .is_err());
+    assert_eq!(fs::read(&output).unwrap(), good);
+
+    // Engine must refuse a total FLOAT overflow, even though each separate
+    // plate's original signed HDR contribution is representable. With no
+    // total requested the two independently useful AOVs are valid.
+    let src = d.path("hdr.exr");
+    let mut bytes = fs::read(fixture("beauty.exr")).unwrap();
+    let table = attr(&bytes, "").0;
+    let off = u64::from_le_bytes(bytes[table..table + 8].try_into().unwrap()) as usize;
+    bytes[off + 40..off + 44].copy_from_slice(&0f32.to_le_bytes());
+    bytes[off + 60..off + 64].copy_from_slice(&f32::MAX.to_le_bytes());
+    fs::write(&src, bytes).unwrap();
+    let hdr = d.path("hdr_aovs.exr");
+    let mut args = json!({"plates":[{"label":"one","source_path":src},{"label":"two","source_path":src}],"path":hdr,"include_total":false});
+    call("render_deep_stack_contributions", args.clone()).unwrap();
+    let (p, _) = named_flat_planes(&hdr, 3, 2, 3);
+    assert_eq!(p["one.R"][0], f32::MAX);
+    assert_eq!(p["two.R"][0], f32::MAX);
+    let keep = fs::read(&hdr).unwrap();
+    args["include_total"] = json!(true);
+    let e = call("render_deep_stack_contributions", args).unwrap_err();
+    assert!(e.contains("float32 RGBA range"), "{e}");
+    assert_eq!(fs::read(&hdr).unwrap(), keep);
 }

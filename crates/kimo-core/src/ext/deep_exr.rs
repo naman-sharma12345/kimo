@@ -166,7 +166,31 @@ pub fn commands() -> Vec<Command> {
         ("holdout",json!({"type":"object","description":"Optional registered extinction-only deep plate, all selected matte values validated","properties":{"source_path":{"type":"string"},"part_index":{"type":"integer","minimum":0},"opacity_channel":{"type":"string"}},"required":["source_path","opacity_channel"],"additionalProperties":false})),
         ("metadata_keys",json!({"type":"array","maxItems":64,"uniqueItems":true,"items":{"type":"string"}})),
     ], &["source_path","path","opacity_channel","id_channel","id_domain","groups"]);
+    let named_input = |matte: bool| json!({"type":"object","properties":{"label":{"type":"string","minLength":1,"maxLength":253},"source_path":{"type":"string"},"part_index":{"type":"integer","minimum":0},"channels":if matte{json!({"type":"object","properties":{"a":{"type":"string"}},"required":["a"],"additionalProperties":false})}else{color_route()}},"required":["label","source_path"],"additionalProperties":false});
+    let contributions = obj(
+        vec![
+            (
+                "plates",
+                json!({"type":"array","minItems":1,"maxItems":16,"items":named_input(false),"description":"Original associated scene-linear deep beauty plates with distinct output labels"}),
+            ),
+            (
+                "holdouts",
+                json!({"type":"array","maxItems":15,"items":named_input(true),"description":"Optional registered deep extinction-only plates; combined inputs at most 16"}),
+            ),
+            ("path", s("Destination registered named flat FLOAT EXR")),
+            (
+                "include_total",
+                json!({"type":"boolean","description":"Also write ordinary total beauty RGBA channels, default true"}),
+            ),
+            (
+                "transmittance_channel",
+                s("Remaining ray optical transmittance data channel name; default ray.T"),
+            ),
+        ],
+        &["plates", "path"],
+    );
     vec![
+        Command{name:"render_deep_stack_contributions",description:"Jointly composite original registered deep plates and holdouts once, emitting each plate's visible associated RGB/alpha or holdout absorption as named flat FLOAT AOVs and remaining optical transmittance.",mutates:false,schema:contributions,run:|_,a|deep::stack::contributions(a)},
         Command{name:"render_deep_id_mattes",description:"Render registered exact object/instance contribution mattes from original native deep UINT or FLOAT-bit identities, summing visible opacity across overlapping depths and optional holdout. Named flat FLOAT data channels, not averaged IDs.",mutates:false,schema:id_mattes,run:|_,a|deep::render_id_mattes(a)},
         Command{name:"annotate_deep_visibility",description:"Add per-original-sample optical visibility weights (with optional deep holdout) for associated radiance/AOV or identity matte contribution; retain every original native channel and sample.",mutates:false,schema:visibility,run:|_,a|deep::annotate_visibility(a)},
         Command{name:"remap_deep_density",description:"Scale homogeneous deep optical density and associated radiance while retaining all original sample identities and unedited native AOV bits.",mutates:false,schema:density,run:|_,a|deep::remap_density(a)},

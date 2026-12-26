@@ -60,20 +60,21 @@ impl Medium {
     // Derivative of a bin's emitted contribution with respect to one
     // original associated source sample. A concurrent opaque sample shares
     // the same explicit equal-weight limiting rule as finish().
-    fn visibility(&self, alpha: f64, fraction: f64) -> f64 {
+    fn visibility_factor(&self) -> f64 {
         if self.opaque > 0 {
-            return if alpha == 1. {
-                1. / self.opaque as f64
-            } else {
-                0.
-            };
+            return 1. / self.opaque as f64;
         }
         let tau = self.tau.get();
-        let blend = if tau == 0. {
+        if tau == 0. {
             1.
         } else {
             -(-tau).exp_m1() / tau
-        };
+        }
+    }
+    fn visibility(&self, alpha: f64, fraction: f64, blend: f64) -> f64 {
+        if self.opaque > 0 {
+            return if alpha == 1. { blend } else { 0. };
+        }
         let sample_tau = -(-alpha).ln_1p();
         let scale = if alpha == 0. {
             fraction
@@ -149,7 +150,7 @@ pub(super) fn sweep_stack(
     budget: &mut usize,
     emit: impl FnMut(f32, f32, Bin) -> Res<()>,
 ) -> Res<()> {
-    sweep_impl(inputs, budget, None, emit)
+    sweep_impl(inputs, budget, None, emit).map(|_| ())
 }
 /// Add original associated sample contribution weights using the identical
 /// endpoint ordering and homogeneous-medium limit as the optical compositor.
@@ -173,7 +174,7 @@ pub(super) fn visibility_weights(
     sweep_impl(
         &[(primary, false), (holdout, true)],
         budget,
-        Some(&mut weights),
+        Some(Attribution::Primary(&mut weights)),
         |_, _, _| Ok(()),
     )?;
     for w in weights {
@@ -187,12 +188,86 @@ pub(super) fn visibility_weights(
     }
     Ok(())
 }
+/// Accumulate each *original plate's* contribution without tidying or
+/// writing intermediate deep samples. Holdout alpha measures absorbed ray
+/// coverage, separate from beauty alpha; it contributes no emitted RGB.
+pub(super) fn stack_contributions(
+    inputs: &[(&[Sample], bool)],
+    budget: &mut usize,
+    out: &mut Vec<[f64; 4]>,
+) -> Res<f64> {
+    if inputs.is_empty() || inputs.len() > 16 {
+        return err("deep contribution stack requires 1..16 original layers");
+    }
+    let mut sums = [[Sum::default(); 4]; 16];
+    let t = sweep_impl(
+        inputs,
+        budget,
+        Some(Attribution::Plates(&mut sums[..inputs.len()])),
+        |_, _, _| Ok(()),
+    )?;
+    out.clear();
+    let mut mass = Sum::default();
+    mass.add(t);
+    for s in sums[..inputs.len()].iter().copied() {
+        let mut v = s.map(Sum::get);
+        if !v.iter().all(|v| v.is_finite()) || !(-1e-12..=1. + 1e-12).contains(&v[3]) {
+            return err("invalid deep plate contribution");
+        }
+        v[3] = v[3].clamp(0., 1.);
+        mass.add(v[3]);
+        out.push(v);
+    }
+    if !t.is_finite() || !(0. ..=1.).contains(&t) || (mass.get() - 1.).abs() > 1e-10 {
+        return err("deep plate optical contribution coverage does not conserve ray opacity");
+    }
+    Ok(t)
+}
+pub(super) fn beauty_contribution_total(parts: &[[f64; 4]]) -> Res<[f32; 4]> {
+    let mut sums = [Sum::default(); 4];
+    for p in parts {
+        for (s, v) in sums.iter_mut().zip(p) {
+            s.add(*v);
+        }
+    }
+    let mut v = sums.map(Sum::get);
+    if !(-1e-12..=1. + 1e-12).contains(&v[3]) {
+        return err("deep beauty contribution total outside opacity range");
+    }
+    v[3] = v[3].clamp(0., 1.);
+    checked(v)
+}
+enum Attribution<'a> {
+    Primary(&'a mut [Sum]),
+    Plates(&'a mut [[Sum; 4]]),
+}
+impl Attribution<'_> {
+    fn wants(&self, layer: usize) -> bool {
+        match self {
+            Self::Primary(_) => layer == 0,
+            Self::Plates(_) => true,
+        }
+    }
+    fn add(&mut self, layer: usize, index: usize, s: &Sample, matte: bool, weight: f64) {
+        match self {
+            Self::Primary(w) => w[index].add(weight),
+            Self::Plates(p) => {
+                if !matte {
+                    for (sum, value) in p[layer][..3].iter_mut().zip(s.rgba[..3].iter()) {
+                        sum.add(weight * f64::from(*value));
+                    }
+                }
+                p[layer][3].add(weight * f64::from(s.rgba[3]));
+            }
+        }
+    }
+}
 fn sweep_impl(
     inputs: &[(&[Sample], bool)],
     budget: &mut usize,
-    mut weights: Option<&mut [Sum]>,
+    mut attribution: Option<Attribution<'_>>,
     mut emit: impl FnMut(f32, f32, Bin) -> Res<()>,
-) -> Res<()> {
+) -> Res<f64> {
     let count = inputs.iter().try_fold(0usize, |n, (s, _)| {
         n.checked_add(s.len()).ok_or("deep pixel count overflow")
     })?;
@@ -200,10 +275,16 @@ fn sweep_impl(
         return err("combined deep pixel exceeds sample limit");
     }
     if count < 2 {
-        if let Some((s, matte)) = inputs
+        if let Some((layer, s, matte)) = inputs
             .iter()
-            .find_map(|(samples, matte)| samples.first().map(|s| (s, *matte)))
+            .enumerate()
+            .find_map(|(l, (samples, matte))| samples.first().map(|s| (l, s, *matte)))
         {
+            if let Some(a) = attribution.as_mut() {
+                if a.wants(layer) {
+                    a.add(layer, 0, s, matte, 1.);
+                }
+            }
             let alpha = f64::from(s.rgba[3]);
             let rgba = if matte {
                 [0.; 4]
@@ -219,8 +300,9 @@ fn sweep_impl(
                     rgba,
                 },
             )?;
+            return Ok(1. - alpha);
         }
-        return Ok(());
+        return Ok(1.);
     }
     let mut ev = Vec::with_capacity(count * 2);
     let key = |z: f32| if z == 0. { 0 } else { z.to_bits() };
@@ -268,15 +350,22 @@ fn sweep_impl(
         }
         let front = f32::from_bits(z);
         if has_point {
-            if let Some(w) = weights.as_deref_mut() {
+            if let Some(a) = attribution.as_mut() {
                 *budget = budget
                     .checked_sub(i - first)
                     .ok_or("deep visibility work limit exceeded")?;
                 if trans != 0. {
+                    let blend = points.visibility_factor();
                     for &(_, event, (l, j)) in &ev[first..i] {
-                        if l == 0 && event == 1 {
-                            let alpha = f64::from(inputs[0].0[j].rgba[3]);
-                            w[j].add(trans * points.visibility(alpha, 1.));
+                        if event == 1 && a.wants(l) {
+                            let (s, matte) = src((l, j));
+                            a.add(
+                                l,
+                                j,
+                                s,
+                                matte,
+                                trans * points.visibility(f64::from(s.rgba[3]), 1., blend),
+                            );
                         }
                     }
                 }
@@ -298,16 +387,23 @@ fn sweep_impl(
             let (s, m) = src(j);
             segment.add(s, span / (f64::from(s.back) - f64::from(s.z)), m);
         }
-        if let Some(w) = weights.as_deref_mut() {
+        if let Some(a) = attribution.as_mut() {
             *budget = budget
                 .checked_sub(active.len())
                 .ok_or("deep visibility work limit exceeded")?;
             if trans != 0. {
+                let blend = segment.visibility_factor();
                 for &(layer, j) in &active {
-                    if layer == 0 {
-                        let s = &inputs[0].0[j];
+                    if a.wants(layer) {
+                        let (s, matte) = src((layer, j));
                         let fraction = span / (f64::from(s.back) - f64::from(s.z));
-                        w[j].add(trans * segment.visibility(f64::from(s.rgba[3]), fraction));
+                        a.add(
+                            layer,
+                            j,
+                            s,
+                            matte,
+                            trans * segment.visibility(f64::from(s.rgba[3]), fraction, blend),
+                        );
                     }
                 }
             }
@@ -316,7 +412,7 @@ fn sweep_impl(
         trans *= bin.trans;
         emit(front, back, bin)?;
     }
-    Ok(())
+    Ok(trans)
 }
 
 #[cfg(test)]
@@ -324,6 +420,33 @@ mod tests {
     use super::*;
     fn vol(z: f32, back: f32, c: [f32; 4]) -> Sample {
         Sample { z, back, rgba: c }
+    }
+    #[test]
+    fn plate_breakdown_maximum_stack_exact_opaque_tie_and_empty_ray() {
+        let a = [vol(2., 2., [16., -8., 4., 1.])];
+        let empty: &[Sample] = &[];
+        let mut out = Vec::new();
+        let mut work = 1000;
+        let layers = [(a.as_slice(), false); 16];
+        assert_eq!(
+            stack_contributions(&layers, &mut work, &mut out).unwrap(),
+            0.
+        );
+        assert_eq!(out, vec![[1., -0.5, 0.25, 1. / 16.]; 16]);
+        assert_eq!(beauty_contribution_total(&out).unwrap(), [16., -8., 4., 1.]);
+        assert!(stack_contributions(&[(a.as_slice(), false); 17], &mut work, &mut out).is_err());
+        assert!(stack_contributions(&layers, &mut 0, &mut out).is_err());
+        assert_eq!(
+            stack_contributions(&[(empty, false), (empty, true)], &mut work, &mut out).unwrap(),
+            1.
+        );
+        assert_eq!(out, vec![[0.; 4]; 2]);
+        let matte = [vol(0., 3., [7., 8., 9., 0.25])];
+        assert_eq!(
+            stack_contributions(&[(empty, false), (&matte, true)], &mut work, &mut out).unwrap(),
+            0.75
+        );
+        assert_eq!(out, vec![[0.; 4], [0., 0., 0., 0.25]]);
     }
     #[test]
     fn original_visibility_matches_independent_ray_integrals_and_optical_flatten() {

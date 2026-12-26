@@ -13,6 +13,8 @@ use std::{
 pub(super) type Attrs = BTreeMap<Vec<u8>, (Vec<u8>, Vec<u8>)>;
 const MAGIC: [u8; 4] = [0x76, 0x2f, 0x31, 1];
 const HEADER_MAX: usize = 1 << 20;
+#[path = "io/flat_aov.rs"]
+pub(super) mod flat_aov;
 #[path = "io/raw.rs"]
 pub(super) mod raw;
 #[derive(Clone, Debug, PartialEq)]

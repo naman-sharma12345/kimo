@@ -274,7 +274,7 @@ fn metadata(reader: &RawReader, color: bool, keys: &[String]) -> Res<Attrs> {
     }
     Ok(attrs)
 }
-fn attr(f: &mut impl Write, name: &[u8], ty: &[u8], value: &[u8]) -> Res<()> {
+pub(super) fn attr(f: &mut impl Write, name: &[u8], ty: &[u8], value: &[u8]) -> Res<()> {
     for s in [name, ty] {
         f.write_all(s)?;
         f.write_all(&[0])?;

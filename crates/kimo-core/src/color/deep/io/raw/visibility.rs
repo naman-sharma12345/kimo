@@ -349,6 +349,12 @@ impl OpticalStream {
     pub fn holdout_samples(&self) -> usize {
         self.matte.as_ref().map_or(0, |(m, _)| m.source.samples)
     }
+    pub fn holdout_identity(&self) -> Option<(usize, Option<&str>)> {
+        self.matte
+            .as_ref()
+            .map(|(m, _)| (m.source.part_index, m.source.part_name.as_deref()))
+    }
+
     pub fn walk<W>(
         &mut self,
         writer: &mut W,
