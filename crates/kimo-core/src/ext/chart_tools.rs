@@ -336,10 +336,10 @@ mod tests {
     #[test]
     fn line_draws_on_and_bar_race_ranks() {
         let mut s = ss(); let r = run(&mut s, json!({"type": "line", "csv": "x,y\n1,0\n2,10\n", "duration": 4.0, "delay": 0.0, "animate": 2.0})).unwrap();
-        let id = r["data"]["series"][0]["clip_id"].as_str().unwrap(); let g = s.project.find_clip(r["clip_id"].as_str().unwrap()).unwrap(); let Source::Precomp { tracks } = &g.source else { panic!() };
+        let id = r["data"]["series"][0]["clip_id"].as_str().unwrap(); let g = s.project.find_clip(r["clip_id"].as_str().unwrap()).unwrap(); let Source::Precomp { tracks, .. } = &g.source else { panic!() };
         let line = tracks[0].clips.iter().find(|c| c.id == id).unwrap(); let tr = line.effects.iter().find(|e| e.kind == "shape_trim").unwrap(); assert_eq!(tr.params["end"].at(0.0), 0.0); assert_eq!(tr.params["end"].at(2.0), 1.0);
         let mut s = ss(); let r = run(&mut s, json!({"type": "bar_race", "csv": "year,A,B\n2000,10,5\n2001,10,50\n", "duration": 4.0, "delay": 0.0, "hold": 0.0, "top_n": 2})).unwrap();
-        let g = s.project.find_clip(r["clip_id"].as_str().unwrap()).unwrap(); let Source::Precomp { tracks } = &g.source else { panic!() };
+        let g = s.project.find_clip(r["clip_id"].as_str().unwrap()).unwrap(); let Source::Precomp { tracks, .. } = &g.source else { panic!() };
         let a = tracks[0].clips.iter().find(|c| c.name.as_deref() == Some("A")).unwrap(); let b = tracks[0].clips.iter().find(|c| c.name.as_deref() == Some("B")).unwrap();
         assert!(a.props["y"].at(0.0) < b.props["y"].at(0.0), "A leads at the start"); assert!(a.props["y"].at(4.0) > b.props["y"].at(4.0), "B overtakes"); // xform-lint: ok (test reads stored keyframes, not a render)
         assert!(tracks[0].clips.iter().any(|c| matches!(&c.source, Source::Text { text, .. } if text.starts_with("{num:"))), "values are live numbers");

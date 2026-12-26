@@ -741,7 +741,7 @@ fn nested_compositions_use_proxies_only_in_preview() {
     let inner = f.s.project.tracks.clone();
     let mut outer = (*inner[0].clips[0]).clone();
     outer.id = "outer".into();
-    outer.source = kimo_core::model::Source::Precomp { tracks: inner };
+    outer.source = kimo_core::model::Source::Precomp { tracks: inner, sequence_id: None };
     f.s.project.tracks[0].clips = vec![std::sync::Arc::new(outer)];
     render::prepare_preview_range(&f.s.project, &mut f.s.cache, 0.2, 0.2).unwrap();
     is_blue(&render::export_frame_rgba8(&f.s.project, 0.2, &f.s.cache).unwrap());

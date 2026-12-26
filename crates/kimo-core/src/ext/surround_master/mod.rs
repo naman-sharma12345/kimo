@@ -304,7 +304,7 @@ fn potential_media(c: &model::Clip) -> bool {
     }
     match &c.source {
         Source::Media { .. } => true,
-        Source::Precomp { tracks } => tracks
+        Source::Precomp { tracks, .. } => tracks
             .iter()
             .filter(|t| !model::effective_mute(tracks, t))
             .any(|t| t.clips.iter().any(|clip| potential_media(clip))),

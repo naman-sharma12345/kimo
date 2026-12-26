@@ -119,7 +119,7 @@ impl Plan {
             // Retain non-media static text/effect entries as well as decoder slots.
             extend(&mut self.times, &c.id, lo, hi);
             match &c.source {
-                Source::Precomp { tracks } => {
+                Source::Precomp { tracks, .. } => {
                     // Reject malformed duration before passing it as a clamp bound.
                     picture_at(c, 0., p.fps)?;
                     let local = |t: f64| super::clip_local_time(c, t).clamp(0., c.duration);

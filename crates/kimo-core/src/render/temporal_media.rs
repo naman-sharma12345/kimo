@@ -99,7 +99,7 @@ pub(crate) fn temporal_source_frame(
     if !lt.is_finite() || !p.fps.is_finite() || p.fps <= 0.0 {
         return Err("invalid temporal source clock".into());
     }
-    if let Source::Precomp { tracks } = &c.source {
+    if let Source::Precomp { tracks, .. } = &c.source {
         if contains_windowed_source(tracks) {
             // The source may have been trimmed/slowed. Plan children on the
             // sequence clock, never the parent's project time.
@@ -285,7 +285,7 @@ pub(super) fn contains_windowed_source(tracks: &[Track]) -> bool {
         .flat_map(|t| &t.clips)
         .any(|c| match &c.source {
             Source::Media { .. } | Source::Code(_) => true,
-            Source::Precomp { tracks } => contains_windowed_source(tracks),
+            Source::Precomp { tracks, .. } => contains_windowed_source(tracks),
             _ => false,
         })
 }

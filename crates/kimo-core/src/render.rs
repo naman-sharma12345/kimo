@@ -807,7 +807,7 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
 }
 
 /// All clips including those inside precomps, with starts shifted onto the project clock (precomps nest recursively).
-pub fn flat_clips(tracks: &[Track], off: f64) -> Vec<Clip> { let mut v = vec![]; for tr in tracks { for c in &tr.clips { let mut cc = Clip::clone(c); cc.start += off; if let Source::Precomp { tracks: inner } = &c.source { let sub = flat_clips(inner, cc.start); cc.source = Source::Adjustment; v.push(cc); v.extend(sub); } else { v.push(cc); } } } v }
+pub fn flat_clips(tracks: &[Track], off: f64) -> Vec<Clip> { let mut v = vec![]; for tr in tracks { for c in &tr.clips { let mut cc = Clip::clone(c); cc.start += off; if let Source::Precomp { tracks: inner, .. } = &c.source { let sub = flat_clips(inner, cc.start); cc.source = Source::Adjustment; v.push(cc); v.extend(sub); } else { v.push(cc); } } } v }
 
 /// New groups composite a transparent subcanvas into a straight-alpha
 /// source slot. Preserve the historical legacy look for old embedded groups
@@ -845,7 +845,7 @@ fn source_frame_with_media(p: &Project, c: &Clip, lt_in: f64, cache: &Cache, med
                 let al = if a1 == a2 { a1 } else { a1*(1.0-k)+a2*k };
                 for j in 0..3 { f.d[i+j] = if al > 0.0 { ((c1[j]*a1*(1.0-k)+c2[j]*a2*k)/al) as f32 } else { (c1[j]*(1.0-k)+c2[j]*k) as f32 }; } f.d[i+3]=(al*fa) as f32; } } },
         Source::Adjustment => {}
-        Source::Precomp { tracks } => {
+        Source::Precomp { tracks, .. } => {
             let sub = nested_project(p, c, tracks);
             match crate::nested_clock::picture_at(c, lt_in, p.fps)
                 .and_then(|time| render_frame_opts(&sub, time, cache, true)) {
@@ -1867,7 +1867,7 @@ pub fn frame_buffers(p: &Project) -> usize {
                 .map(|(n, _)| n).unwrap_or(crate::guard::FRAME_BUFFERS_SAFE);
             peak = peak.max(frontier.saturating_add(2));
         }
-        if let Source::Precomp { tracks } = &clip.source {
+        if let Source::Precomp { tracks, .. } = &clip.source {
             // Precomps render against their own track namespace. A bound
             // sibling cannot be found in the outer project's top-level map.
             let mut inner_memo=HashMap::new();

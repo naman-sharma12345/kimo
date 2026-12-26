@@ -45,7 +45,7 @@ fn raw_child_bus_solo_mute_and_envelope_apply_before_the_only_master() {
     let outer = s.project.tracks[0].id.clone();
     let group = s.project.find_clip_mut(&g).unwrap();
     group.audio.volume.base = 0.25;
-    let Source::Precomp { tracks } = &mut group.source else {
+    let Source::Precomp { tracks, .. } = &mut group.source else {
         panic!()
     };
     tracks[0].id = "dialogue unique strip".into();
@@ -69,7 +69,7 @@ fn raw_child_bus_solo_mute_and_envelope_apply_before_the_only_master() {
     assert_eq!(audio::mix(&s.project), mix);
     assert!((mix[12000] - 0.2).abs() < 0.00005 && (mix[12001] + 0.1).abs() < 0.00005);
     assert!(mix[..12000].iter().chain(&mix[12002..]).all(|&v| v == 0.));
-    let Source::Precomp { tracks } = &mut s.project.find_clip_mut(&g).unwrap().source else {
+    let Source::Precomp { tracks, .. } = &mut s.project.find_clip_mut(&g).unwrap().source else {
         unreachable!()
     };
     tracks[0].solo = false;
@@ -81,7 +81,7 @@ fn raw_child_bus_solo_mute_and_envelope_apply_before_the_only_master() {
         .all(|&v| v == 0.));
     let gc = s.project.find_clip_mut(&g).unwrap();
     gc.audio.mute = true;
-    let Source::Precomp { tracks } = &mut gc.source else {
+    let Source::Precomp { tracks, .. } = &mut gc.source else {
         unreachable!()
     };
     tracks[0].muted = false;

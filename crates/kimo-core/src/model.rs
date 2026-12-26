@@ -26,7 +26,10 @@ pub enum Source {
     /// Adjustment layer: its effects/mask/opacity apply to everything composited beneath it.
     Adjustment,
     /// Nested composition: its own tracks on a local clock (clip start = 0). Transform, effects, masks and opacity apply to the whole group.
-    Precomp { tracks: Vec<Track> },
+    Precomp { tracks: Vec<Track>,
+        /// Absent on ordinary embedded groups. A linked instance's tracks
+        /// are the compatibility projection of its canonical sequence asset.
+        #[serde(default,skip_serializing_if="Option::is_none")] sequence_id: Option<String> },
     /// Vector shape: rect | ellipse | polygon (sides) | line. Sizes in pixels, centered on canvas (offset with x/y props).
     Shape { shape: String, width: f64, height: f64, fill: [f64; 3], stroke_width: f64, stroke_color: [f64; 3], sides: u32, corner_radius: f64 },
     Text { text: String, font: String, size: f64, color: [f64; 3], letter_spacing: f64, stroke_width: f64, stroke_color: [f64; 3], shadow: f64, align: String },
@@ -473,7 +476,7 @@ impl Clip {
 
 impl Project {
     pub fn uses_analytic_speed_clock(&self)->bool{
-        fn has(tracks:&[Track])->bool{tracks.iter().flat_map(|t|t.clips.iter()).any(|c|c.analytic_speed_curve.is_some()||matches!(&c.source,Source::Precomp{tracks} if has(tracks)))}
+        fn has(tracks:&[Track])->bool{tracks.iter().flat_map(|t|t.clips.iter()).any(|c|c.analytic_speed_curve.is_some()||matches!(&c.source,Source::Precomp{tracks, ..} if has(tracks)))}
         fn contains(v:&serde_json::Value)->bool{
             match v{
                 serde_json::Value::Object(o)=>o.get("analytic_speed_curve").is_some_and(|x|!x.is_null())||
@@ -499,7 +502,7 @@ impl Project {
                     }
                     c.validate_analytic_picture_span(fps)?;
                 }
-                if let Source::Precomp{tracks}=&c.source{validate(tracks,true,fps)?}
+                if let Source::Precomp{tracks, ..}=&c.source{validate(tracks,true,fps)?}
             }Ok(())
         }validate(&self.tracks,false,self.fps)
     }
@@ -591,14 +594,14 @@ fn clear_in_tracks(tracks: &mut Vec<Track>, ids: &[String], out: &mut Vec<Cleare
             else if let Some(lid) = field.strip_prefix("mask.layers.").and_then(|x| x.strip_suffix(".ref_clip")) { if let Some(m) = c.mask.as_mut() { for l in m.layers.iter_mut().filter(|l| l.id == lid) { l.strings.remove("ref_clip"); } } }
             out.push(ClearedRef { clip_id: c.id.clone(), field, removed_id: rid });
         }
-        if let Source::Precomp { tracks } = &mut c.source { clear_in_tracks(tracks, ids, out); }
+        if let Source::Precomp { tracks, .. } = &mut c.source { clear_in_tracks(tracks, ids, out); }
     } }
 }
-fn collect_ids<'a>(tracks: &'a [Track], out: &mut std::collections::HashSet<&'a str>) { for t in tracks { for c in &t.clips { out.insert(c.id.as_str()); if let Source::Precomp { tracks } = &c.source { collect_ids(tracks, out); } } } }
+fn collect_ids<'a>(tracks: &'a [Track], out: &mut std::collections::HashSet<&'a str>) { for t in tracks { for c in &t.clips { out.insert(c.id.as_str()); if let Source::Precomp { tracks, .. } = &c.source { collect_ids(tracks, out); } } } }
 fn dangling_in<'a>(tracks: &[Track], ids: &std::collections::HashSet<&'a str>, max_id: u64, out: &mut Vec<ClearedRef>) {
     for t in tracks { for c in &t.clips {
         for (f, r) in clip_refs(c).into_iter().filter(|(_, r)| !ids.contains(r.as_str())).chain(unknown_string_refs(c, ids, max_id)) { out.push(ClearedRef { clip_id: c.id.clone(), field: f, removed_id: r }); }
-        if let Source::Precomp { tracks } = &c.source { dangling_in(tracks, ids, max_id, out); }
+        if let Source::Precomp { tracks, .. } = &c.source { dangling_in(tracks, ids, max_id, out); }
     } }
 }
 
@@ -609,7 +612,7 @@ impl Project {
         if self.editorial.group_origins.is_empty(){return;}
         fn walk<'a>(ts:&'a [Track],out:&mut std::collections::HashSet<&'a str>){
             for c in ts.iter().flat_map(|t|&t.clips){
-                if let Source::Precomp{tracks}=&c.source{for t in tracks {out.insert(t.id.as_str());} walk(tracks,out);}
+                if let Source::Precomp{tracks, ..}=&c.source{for t in tracks {out.insert(t.id.as_str());} walk(tracks,out);}
             }
         }
         let mut ids=std::collections::HashSet::new();walk(&self.tracks,&mut ids);

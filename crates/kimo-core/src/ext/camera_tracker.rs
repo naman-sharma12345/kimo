@@ -171,7 +171,7 @@ pub fn project_uses_calibrated_lens(p:&crate::model::Project)->bool {
                     (s.contains(CAL_W)||s.contains(CAL_H))&&serde_json::from_str::<Value>(s).is_ok_and(|v|has_literal(&v))
                 }))
             })||c.transition_in.as_ref().and_then(|t|t.spec.as_ref()).and_then(|s|s.graph.as_ref()).is_some_and(has_literal)
-                ||matches!(&c.source,crate::model::Source::Precomp{tracks:inner} if tracks(inner))
+                ||matches!(&c.source,crate::model::Source::Precomp{tracks:inner, ..} if tracks(inner))
         })
     }
     tracks(&p.tracks)||p.templates.iter().any(|t|t.ops.iter().any(has_literal)||t.params.iter().filter_map(|v|v.default.as_ref()).any(has_literal))||p.hooks.values().flatten().any(|h|has_literal(&h.args))
@@ -203,7 +203,7 @@ pub fn validate_calibrated_lens_project(p:&crate::model::Project)->Result<(),Str
                     calibrated_lens(&label,&e.params,&e.strings,w,h,t)?;
                 }
             }
-            if let crate::model::Source::Precomp{tracks}=&c.source{visit(p,tracks)?;}
+            if let crate::model::Source::Precomp{tracks, ..}=&c.source{visit(p,tracks)?;}
         }
         Ok(())
     }
@@ -479,7 +479,7 @@ mod persistent_calibration_tests {
         // grid aspect invalid; the outer clip itself has no lens effect.
         let inner=s.project.tracks.clone();
         let outer_clip=std::sync::Arc::make_mut(&mut outer[0].clips[0]);
-        outer_clip.id="precomp-fixture".into();outer_clip.effects.clear();outer_clip.source=crate::model::Source::Precomp{tracks:inner};
+        outer_clip.id="precomp-fixture".into();outer_clip.effects.clear();outer_clip.source=crate::model::Source::Precomp{tracks:inner, sequence_id: None};
         s.project.tracks=outer;
         assert!(project_uses_calibrated_lens(&s.project));validate_calibrated_lens_project(&s.project).unwrap();
         s.project.height=63;

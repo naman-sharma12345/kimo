@@ -202,7 +202,7 @@ fn restores_original_tracks_and_refuses_lossy_flatten_atomically() {
     let original = serde_json::to_value(&s.project.tracks).unwrap();
     let g = call(&mut s, "group_clips", json!({"clip_ids":[x,y]}))["clip_id"].clone();
     let id = g.as_str().unwrap();
-    if let Source::Precomp { tracks } = &s.project.find_clip(id).unwrap().source {
+    if let Source::Precomp { tracks, .. } = &s.project.find_clip(id).unwrap().source {
         for inner in tracks {
             assert!(s.project.tracks.iter().all(|t| t.id != inner.id));
         }
@@ -270,7 +270,7 @@ fn rejects_cross_track_restack_and_preserves_matte_between_selected_clips() {
     call(&mut s, "set_track_matte", params);
     let expected = px(&s.project, &s.cache, 12);
     let g = call(&mut s, "group_clips", json!({"clip_ids":[blue,green]}))["clip_id"].clone();
-    let Source::Precomp { tracks } = &s.project.find_clip(g.as_str().unwrap()).unwrap().source
+    let Source::Precomp { tracks, .. } = &s.project.find_clip(g.as_str().unwrap()).unwrap().source
     else {
         panic!()
     };
@@ -305,7 +305,7 @@ fn preserves_split_edit_extent_across_group_and_ungroup_without_source_access() 
     assert_eq!(result["start"], 3.5);
     assert_eq!(result["duration"], 1.75);
     let g = result["clip_id"].clone();
-    let Source::Precomp { tracks } = &s.project.find_clip(g.as_str().unwrap()).unwrap().source
+    let Source::Precomp { tracks, .. } = &s.project.find_clip(g.as_str().unwrap()).unwrap().source
     else {
         panic!()
     };
@@ -352,7 +352,7 @@ fn broad_range_never_opens_offline_media_at_the_excluded_instance_out() {
     let group = s.project.find_clip_mut(g.as_str().unwrap()).unwrap();
     group.start = 2.;
     group.duration = 1.;
-    let Source::Precomp { tracks } = &mut group.source else {
+    let Source::Precomp { tracks, .. } = &mut group.source else {
         panic!()
     };
     std::sync::Arc::make_mut(&mut tracks[0].clips[1]).source = Source::Media {

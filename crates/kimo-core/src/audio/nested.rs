@@ -84,7 +84,7 @@ fn count_strips<'a>(
     for t in tracks {
         *counts.entry(t.id.as_str()).or_default() += 1;
         for c in &t.clips {
-            if let Source::Precomp { tracks } = &c.source {
+            if let Source::Precomp { tracks, .. } = &c.source {
                 count_strips(tracks, counts, depth + 1)?;
             }
         }
@@ -118,7 +118,7 @@ impl Plan {
                 return Ok(false);
             }
             match &c.source {
-                Source::Precomp { tracks } => {
+                Source::Precomp { tracks, .. } => {
                     let mut heard = false;
                     for t in tracks.iter().filter(|t| !effective_mute(tracks, t)) {
                         let mut feeds = false;
@@ -487,7 +487,7 @@ pub(super) fn tracks(
                         }
                     }
                 }
-                Source::Precomp { tracks: children } => {
+                Source::Precomp { tracks: children, .. } => {
                     let clock = group_clock(c)?;
                     let x = |i: usize| {
                         snap(clock.source_sample_at(i - off, SR as u32) - phase * c.speed)

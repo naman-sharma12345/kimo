@@ -273,7 +273,7 @@ pub(super) fn group(ss: &mut Session, a: &Value) -> Result<Value, String> {
             tracks.push(inner);
         }
     }
-    g.source = Source::Precomp { tracks };
+    g.source = Source::Precomp { tracks, sequence_id: None };
     let result = json!({"clip_id":g.id,"start":g.start,"duration":g.duration});
     ss.project.tracks[dest].clips.push(Arc::new(g));
     Ok(result)
@@ -320,7 +320,7 @@ pub(super) fn ungroup(ss: &mut Session, a: &Value) -> Result<Value, String> {
         .find_map(|(i, t)| t.clips.iter().position(|c| c.id == id).map(|j| (i, j)))
         .ok_or("not a group clip")?;
     let g = &p.tracks[ti].clips[ci];
-    let Source::Precomp { tracks } = &g.source else {
+    let Source::Precomp { tracks, .. } = &g.source else {
         return Err("not a group clip".into());
     };
     let extent = tracks
@@ -352,7 +352,7 @@ pub(super) fn ungroup(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let mut rest = Vec::new();
     fn collect<'a>(c: &'a Clip, seen: &mut HashSet<&'a str>) {
         seen.insert(c.id.as_str());
-        if let Source::Precomp { tracks } = &c.source {
+        if let Source::Precomp { tracks, .. } = &c.source {
             for x in tracks.iter().flat_map(|t| &t.clips) {
                 collect(x, seen);
             }

@@ -19,7 +19,7 @@ pub fn set_prop(c: &mut Clip, p: &str, v: f64) { c.props.entry(p.to_string()).or
 pub fn key(c: &mut Clip, p: &str, t: f64, v: f64, e: Ease) { c.props.entry(p.to_string()).or_insert_with(|| Prop::new(v)).set_key(t, v, e); }
 pub fn new_track(ss: &mut Session, name: &str, clips: Vec<Clip>) -> Track { Track { id: ss.project.gen_id("track"), clips: clips.into_iter().map(std::sync::Arc::new).collect(), locked: false, muted: false, solo: false, name: name.to_string() } }
 /// A precomp ("group") clip holding `tracks` on its own clock from 0.
-pub fn precomp(ss: &mut Session, tracks: Vec<Track>, start: f64, dur: f64, name: &str) -> Clip { let mut c = new_clip(ss, Source::Precomp { tracks }, start, dur); c.name = Some(name.to_string()); c }
+pub fn precomp(ss: &mut Session, tracks: Vec<Track>, start: f64, dur: f64, name: &str) -> Clip { let mut c = new_clip(ss, Source::Precomp { tracks, sequence_id: None }, start, dur); c.name = Some(name.to_string()); c }
 /// A path-shape clip for `d` (pixels, relative to the canvas centre). `fill` None = no fill.
 pub fn path_clip(ss: &mut Session, d: &str, evenodd: bool, size: [f64; 2], fill: Option<[f64; 3]>, stroke_width: f64, stroke: [f64; 3], start: f64, dur: f64) -> Clip {
     let mut c = new_clip(ss, Source::Shape { shape: "path".into(), width: size[0].max(1.0), height: size[1].max(1.0), fill: fill.unwrap_or([-1.0, 0.0, 0.0]), stroke_width, stroke_color: stroke, sides: 4, corner_radius: 0.0 }, start, dur);
@@ -118,13 +118,13 @@ fn names(doc: &Doc) -> String { let v: Vec<&str> = doc.layers.iter().map(|l| l.n
 pub fn find_deep<'a>(tracks: &'a mut [Track], id: &str) -> Option<&'a mut Clip> {
     for t in tracks.iter_mut() { for c in t.clips.iter_mut() {
         if c.id == id { return Some(std::sync::Arc::make_mut(c)); }
-        if matches!(c.source, Source::Precomp { .. }) { if let Source::Precomp { tracks } = &mut std::sync::Arc::make_mut(c).source { if let Some(x) = find_deep(tracks, id) { return Some(x); } } } } }
+        if matches!(c.source, Source::Precomp { .. }) { if let Source::Precomp { tracks, .. } = &mut std::sync::Arc::make_mut(c).source { if let Some(x) = find_deep(tracks, id) { return Some(x); } } } } }
     None
 }
 /// The path-shape clips of a layer (the clip itself if it is a shape), in draw order.
 fn shapes_mut(c: &mut Clip) -> Vec<&mut Clip> {
     let mut v = vec![]; if matches!(c.source, Source::Shape { .. }) { v.push(c); return v; }
-    if let Source::Precomp { tracks } = &mut c.source { for t in tracks.iter_mut() { for k in t.clips.iter_mut() { v.extend(shapes_mut(std::sync::Arc::make_mut(k))); } } } v
+    if let Source::Precomp { tracks, .. } = &mut c.source { for t in tracks.iter_mut() { for k in t.clips.iter_mut() { v.extend(shapes_mut(std::sync::Arc::make_mut(k))); } } } v
 }
 fn layer_mut<'a>(ss: &'a mut Session, a: &Value) -> Result<&'a mut Clip, String> { let id = str_arg(a, "clip_id")?.to_string(); find_deep(&mut ss.project.tracks, &id).ok_or(format!("no such clip '{id}'")) }
 
@@ -217,9 +217,9 @@ mod tests {
         // sun centre (50,50) in a 200x100 view -> canvas (-50*2+100, 0)
         let c = s.project.find_clip(l[0]["clip_id"].as_str().unwrap()).unwrap();
         assert!((c.props["x"].base - 0.0).abs() < 1.0, "{}", c.props["x"].base); assert!(c.props["y"].base.abs() < 1.0); // xform-lint: ok (test reads stored keyframes, not a render)
-        let Source::Precomp { tracks } = &c.source else { panic!() }; let sh = &tracks[0].clips[0];
+        let Source::Precomp { tracks, .. } = &c.source else { panic!() }; let sh = &tracks[0].clips[0];
         match &sh.source { Source::Shape { shape, fill, stroke_width, width, .. } => { assert_eq!(shape, "path"); assert_eq!(*fill, [1.0, 0.8, 0.0]); assert_eq!(*stroke_width, 0.0); assert!((width - 120.0).abs() < 1.0); } _ => panic!() }
-        let h = s.project.find_clip(l[1]["clip_id"].as_str().unwrap()).unwrap(); let Source::Precomp { tracks } = &h.source else { panic!() };
+        let h = s.project.find_clip(l[1]["clip_id"].as_str().unwrap()).unwrap(); let Source::Precomp { tracks, .. } = &h.source else { panic!() };
         match &tracks[0].clips[0].source { Source::Shape { fill, stroke_width, .. } => { assert!(fill[0] < 0.0, "no fill"); assert_eq!(*stroke_width, 8.0, "stroke scales with the drawing"); } _ => panic!() }
         assert_eq!(s.project.tracks.len(), 2, "one new track per layer");
     }
@@ -235,7 +235,7 @@ mod tests {
     fn draw_on_keys_trim_and_fill() {
         let mut s = ss(); let r = run(&mut s, "import_svg", json!({"svg": SVG})).unwrap(); let id = r["layers"][0]["clip_id"].as_str().unwrap().to_string();
         let d = run(&mut s, "draw_on_svg_layer", json!({"clip_id": id, "duration": 1.0})).unwrap(); assert_eq!(d["shapes"], 1);
-        let c = s.project.find_clip(&id).unwrap(); let Source::Precomp { tracks } = &c.source else { panic!() }; let sh = &tracks[0].clips[0];
+        let c = s.project.find_clip(&id).unwrap(); let Source::Precomp { tracks, .. } = &c.source else { panic!() }; let sh = &tracks[0].clips[0];
         let tr = sh.effects.iter().find(|e| e.kind == "shape_trim").unwrap(); assert_eq!(tr.params["end"].at(0.0), 0.0); assert_eq!(tr.params["end"].at(1.0), 1.0); assert!(tr.params["end"].at(0.5) > 0.2 && tr.params["end"].at(0.5) < 0.8);
         assert_eq!(sh.props["fill_alpha"].at(0.5), 0.0); assert!((sh.props["fill_alpha"].at(2.0) - 1.0).abs() < 1e-9);
         match &sh.source { Source::Shape { stroke_width, stroke_color, fill, .. } => { assert_eq!(*stroke_width, 3.0, "outline to draw"); assert_eq!(stroke_color, fill, "in the fill colour"); } _ => panic!() }
@@ -245,7 +245,7 @@ mod tests {
         let mut s = ss(); let r = run(&mut s, "import_svg", json!({"svg": SVG})).unwrap(); let hill = r["layers"][1]["clip_id"].as_str().unwrap().to_string(); let sun = r["layers"][0]["clip_id"].as_str().unwrap().to_string();
         let x = run(&mut s, "recolor_svg_layer", json!({"clip_id": hill, "from": "#225522", "to": "#ffffff"})).unwrap(); assert_eq!(x["shapes_changed"], 1);
         run(&mut s, "recolor_svg_layer", json!({"clip_id": sun, "fill": [0.0, 0.0, 1.0]})).unwrap();
-        let col = |s: &Session, id: &str| { let c = s.project.find_clip(id).unwrap(); let Source::Precomp { tracks } = &c.source else { panic!() }; match &tracks[0].clips[0].source { Source::Shape { fill, stroke_color, .. } => (*fill, *stroke_color), _ => panic!() } };
+        let col = |s: &Session, id: &str| { let c = s.project.find_clip(id).unwrap(); let Source::Precomp { tracks, .. } = &c.source else { panic!() }; match &tracks[0].clips[0].source { Source::Shape { fill, stroke_color, .. } => (*fill, *stroke_color), _ => panic!() } };
         assert_eq!(col(&s, &hill).1, [1.0; 3]); assert_eq!(col(&s, &sun).0, [0.0, 0.0, 1.0]);
         assert!(run(&mut s, "recolor_svg_layer", json!({"clip_id": sun})).is_err());
     }

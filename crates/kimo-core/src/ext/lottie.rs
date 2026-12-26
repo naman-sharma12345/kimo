@@ -185,7 +185,7 @@ impl Ex<'_> {
                     json!({"ty": "gf", "t": 1, "s": st(json!([0, -h / 2.0])), "e": st(json!([0, h / 2.0])), "g": {"p": 2, "k": st(json!([0, c1[0], c1[1], c1[2], 1, c2[0], c2[1], c2[2]]))}, "o": st(json!(100)), "r": 1}), tr_identity()];
                 l["ty"] = json!(4); l["ks"] = self.transform(c, w, h, [0.0, 0.0], [1.0, 1.0]); l["shapes"] = json!([{"ty": "gr", "it": it}]);
             }
-            Source::Precomp { tracks } => {
+            Source::Precomp { tracks, .. } => {
                 self.comps += 1; let id = format!("comp_{}", self.comps); let layers = self.layers(tracks, w, h);
                 self.assets.push(json!({"id": id, "nm": nm, "layers": layers}));
                 l["ty"] = json!(0); l["refId"] = json!(id); l["w"] = json!(w); l["h"] = json!(h); l["ks"] = self.transform(c, w, h, [w / 2.0, h / 2.0], [1.0, 1.0]);
@@ -519,7 +519,7 @@ impl Emit<'_, '_> {
                 let mut c = if kids.len() == 1 && kids[0].props.get("x").map_or(true, |p| p.keys.is_empty() && p.base == 0.0) && kids[0].props.get("y").map_or(true, |p| p.keys.is_empty() && p.base == 0.0)
                     && kids[0].props.get("scale").map_or(true, |p| p.keys.is_empty() && p.base == 1.0) && kids[0].props.get("rotation").map_or(true, |p| p.keys.is_empty() && p.base == 0.0) && kids[0].parent.is_none() {
                     let mut c = kids.into_iter().next().unwrap(); c.start = start; c } // one child: carry the transform on it, no extra group
-                    else { let tracks: Vec<Track> = kids.into_iter().rev().map(|cl| new_track(self.ss, nm, vec![cl])).collect(); let mut c = new_clip(self.ss, Source::Precomp { tracks }, start, dur); c.name = Some(nm.to_string()); c };
+                    else { let tracks: Vec<Track> = kids.into_iter().rev().map(|cl| new_track(self.ss, nm, vec![cl])).collect(); let mut c = new_clip(self.ss, Source::Precomp { tracks, sequence_id: None }, start, dur); c.name = Some(nm.to_string()); c };
                 let base_op = c.props.get("opacity").map_or(1.0, |p| p.base);
                 if direct {
                     let (mk, b) = (m[0], [m[4], m[5]]); let set = |c: &mut Clip, k: &str, p: Prop| { c.props.insert(k.into(), p); };
@@ -551,7 +551,7 @@ impl Emit<'_, '_> {
                 self.im.depth += 1; let kids = self.layers(layers, &inner, off, dur); self.im.depth -= 1;
                 if kids.is_empty() { return vec![]; }
                 let tracks: Vec<Track> = kids.into_iter().rev().map(|cl| new_track(self.ss, nm, vec![cl])).collect();
-                let mut g = new_clip(self.ss, Source::Precomp { tracks }, start, dur); g.name = Some(nm.to_string());
+                let mut g = new_clip(self.ss, Source::Precomp { tracks, sequence_id: None }, start, dur); g.name = Some(nm.to_string());
                 // reuse the group path for the transform: an empty-children group with the same chain sets the props
                 let static_ = !chain.iter().any(|x| x.animated());
                 if static_ { let a = mul(m, &chain.iter().fold(ID, |acc, x| mul(&acc, &x.mat(0.0)))); let o = apply(&a, a0); g.props.insert("x".into(), Prop::new(o[0])); g.props.insert("y".into(), Prop::new(o[1]));
@@ -602,7 +602,7 @@ fn import_lottie(ss: &mut Session, a: &Value) -> Result<Value, String> {
     if clips.is_empty() { return Err(format!("nothing to import (no shape, solid, text or precomp layers){}", if warnings.is_empty() { String::new() } else { format!("; {}", warnings.join("; ")) })); }
     let n = clips.len(); let ss = em.ss;
     let tracks: Vec<Track> = clips.into_iter().rev().map(|c| { let nm = c.name.clone().unwrap_or_default(); new_track(ss, &nm, vec![c]) }).collect();
-    let mut g = new_clip(ss, Source::Precomp { tracks }, start, span); g.name = Some(name.clone());
+    let mut g = new_clip(ss, Source::Precomp { tracks, sequence_id: None }, start, span); g.name = Some(name.clone());
     let id = g.id.clone(); let t = new_track(ss, &name, vec![g]); let tid = t.id.clone(); ss.project.tracks.push(t);
     Ok(json!({"clip_id": id, "track_id": tid, "layers": n, "duration": span, "fit_scale": k, "warnings": warnings}))
 }

@@ -59,7 +59,7 @@ fn clip_refs(c: &Clip, out: &mut Vec<ExtRef>) {
             if let Some(o) = &pl.occlusion { out.push(ExtRef { kind: RefKind::Occlusion, owner: owner.clone(), field: format!("{b}.source.plane.occlusion"), path: o.clone(), family: false }); }
             if let Some(t) = &pl.texture { out.push(ExtRef { kind: RefKind::Image, owner: owner.clone(), field: format!("{b}.source.plane.texture"), path: t.clone(), family: false }); }
         },
-        Source::Precomp { tracks } => tracks_refs(tracks, out),
+        Source::Precomp { tracks, .. } => tracks_refs(tracks, out),
         _ => {}
     }
     for (i, e) in c.effects.iter().enumerate() { effect_refs(e, &format!("{b}.effects[{i}]"), &owner, out); }
@@ -110,7 +110,7 @@ fn parse_locator(s: &str) -> Option<Vec<Tok>> {
 fn clip_deep<'a>(tracks: &'a mut [Track], id: &str) -> Option<&'a mut Clip> {
     for t in tracks { for c in t.clips.iter_mut() {
         if c.id == id { return Some(std::sync::Arc::make_mut(c)); }
-        if matches!(c.source, Source::Precomp { .. }) { if let Source::Precomp { tracks } = &mut std::sync::Arc::make_mut(c).source { if let Some(x) = clip_deep(tracks, id) { return Some(x); } } }
+        if matches!(c.source, Source::Precomp { .. }) { if let Source::Precomp { tracks, .. } = &mut std::sync::Arc::make_mut(c).source { if let Some(x) = clip_deep(tracks, id) { return Some(x); } } }
     } }
     None
 }
@@ -282,7 +282,7 @@ pub fn used_ranges(p: &Project) -> std::collections::BTreeMap<String, (f64, f64)
     fn walk(tracks: &[Track], out: &mut std::collections::BTreeMap<String, (f64, f64)>) {
         for t in tracks { for c in &t.clips { match &c.source {
             Source::Media { asset } => { let (lo, hi) = (c.in_point, c.in_point + c.source_time(c.duration)); let e = out.entry(asset.clone()).or_insert((lo, hi)); e.0 = e.0.min(lo); e.1 = e.1.max(hi); }
-            Source::Precomp { tracks } => walk(tracks, out), _ => {} } } }
+            Source::Precomp { tracks, .. } => walk(tracks, out), _ => {} } } }
     }
     let mut m = Default::default(); walk(&p.tracks, &mut m); m
 }
@@ -317,7 +317,7 @@ pub fn list_dependencies(p: &Project, check_hash: bool) -> Vec<DepItem> {
 /// for `range` (timeline seconds; None = whole project), plus one signature per owner (clip id / asset id / project) so a cache can invalidate per object.
 pub fn dependency_signature(p: &Project, range: Option<(f64, f64)>) -> (String, std::collections::BTreeMap<String, String>) {
     let mut keep_clips: Option<std::collections::BTreeSet<String>> = None;
-    if let Some((t0, t1)) = range { let mut s = std::collections::BTreeSet::new(); fn walk(tracks: &[Track], t0: f64, t1: f64, s: &mut std::collections::BTreeSet<String>) { for t in tracks { for c in &t.clips { if c.start < t1 && c.start + c.duration > t0 { s.insert(c.id.clone()); if let Source::Precomp { tracks } = &c.source { walk(tracks, 0.0, f64::MAX, s); } } } } } walk(&p.tracks, t0, t1, &mut s); keep_clips = Some(s); }
+    if let Some((t0, t1)) = range { let mut s = std::collections::BTreeSet::new(); fn walk(tracks: &[Track], t0: f64, t1: f64, s: &mut std::collections::BTreeSet<String>) { for t in tracks { for c in &t.clips { if c.start < t1 && c.start + c.duration > t0 { s.insert(c.id.clone()); if let Source::Precomp { tracks, .. } = &c.source { walk(tracks, 0.0, f64::MAX, s); } } } } } walk(&p.tracks, t0, t1, &mut s); keep_clips = Some(s); }
     let items = list_dependencies(p, true); let mut per: std::collections::BTreeMap<String, Sha256> = Default::default(); let mut all = Sha256::new();
     let mut rows: Vec<(String, String)> = vec![];
     for it in &items {

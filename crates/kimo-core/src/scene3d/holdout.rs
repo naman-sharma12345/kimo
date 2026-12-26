@@ -156,7 +156,7 @@ pub(crate) fn validate_project(project: &Project) -> Result<(), String> {
                         return Err(format!("clip {}: basic Scene3D holdouts require render_quality=current (legacy basic uses a different supersampled camera)", c.id));
                     }
                 }
-                Source::Precomp { tracks } => walk(tracks, current)?,
+                Source::Precomp { tracks, .. } => walk(tracks, current)?,
                 _ => {}
             }
         }
@@ -171,7 +171,7 @@ pub(crate) fn project_has_holdouts(project: &Project) -> bool {
     fn walk(tracks: &[Track]) -> bool {
         tracks.iter().flat_map(|t| &t.clips).any(|c| match &c.source {
             Source::Scene3D(sc) => has(sc),
-            Source::Precomp { tracks } => walk(tracks),
+            Source::Precomp { tracks, .. } => walk(tracks),
             _ => false,
         })
     }

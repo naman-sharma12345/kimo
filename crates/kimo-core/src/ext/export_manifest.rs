@@ -27,7 +27,7 @@ impl Ctx {
     }
 }
 
-fn nested<'a>(c: &'a Clip, out: &mut Vec<&'a Clip>) { out.push(c); if let Source::Precomp { tracks } = &c.source { for t in tracks { for k in &t.clips { nested(k, out); } } } }
+fn nested<'a>(c: &'a Clip, out: &mut Vec<&'a Clip>) { out.push(c); if let Source::Precomp { tracks, .. } = &c.source { for t in tracks { for k in &t.clips { nested(k, out); } } } }
 
 /// Files a clip reads: its media asset(s), font/image/LUT/mask paths owned by it or by clips nested in a precomp. (field, hash, bytes), sorted by field.
 fn clip_files(p: &Project, c: &Clip, ctx: &mut Ctx) -> Vec<(String, String, u64)> {
