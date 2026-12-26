@@ -23,7 +23,7 @@ impl Lut{
 pub fn apply(pr:&Params,strings:&BTreeMap<String,String>,f:&mut Frame,t:f64)->Result<(),String>{
     super::frame::validate(f)?;
     if let Some(path)=strings.get("path"){
-        if let Some(l)=crate::sequence::pins::lut(&crate::deps::resolve_str(path)){
+        if let Some(l)=crate::sequence::pins::lut(path).or_else(||crate::sequence::pins::lut(&crate::deps::resolve_str(path))){
             if strings.contains_key("cube_text"){return Err("LUT requires path OR cube_text, not both".into())}
             let amount=p(pr,"intensity",1.,t);
             if !amount.is_finite(){return Err("invalid LUT intensity".into())}

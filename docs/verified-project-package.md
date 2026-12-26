@@ -1,9 +1,9 @@
-# Verified original-media project package (v1)
+# Verified original-media project package (v1/v2)
 
 A portable, self-contained package for the strict original-media editorial
 profile. It closes the gap left by the old heuristic/partial-hash
-`collect_project` for projects with full original pins. This is a media
-package, not a generic VFX/font/plugin archive.
+`collect_project` for projects with full original pins. This is a verified media package with a narrow v2 content-pinned font and
+LUT profile, not a generic VFX/plugin archive.
 
 ## Collect, inspect, open
 
@@ -74,25 +74,65 @@ Native source picture/sample clocks and existing clip IDs/metadata are
 unchanged: a byte-identical file cannot silently become a different
 camera original.
 
-V1 is intentionally **not** a dependency-rewriting VFX archive. It refuses
-fonts/text, pinned sequence fonts or .cube LUTs, non-media image/aux/LUT/OCIO
-dependencies, source/code/scene/particle configs with unproven file closure,
-external occlusion and 3D compositor/material/light scenes, nonlocal effect
-strings or programmable transition graphs, dynamic hooks/expressions and
-arbitrary future-import template recipes. The scope check inspects authored
-canonical definitions, historical versions and stored multicam angles, not
-just the present-day picture. An unused historical font is still a blocking
-unsupported dependency, not silently omitted. A future pinned font/LUT
-package profile needs verified file bytes, embedding permissions and scoped
-path rebase across live and frozen canonical definitions. No claim of that
-support is made in v1.
+V1 remains the byte-compatible original-media-only manifest profile. It
+continues to reject unpinned fonts/text and external effects. V2 adds exactly
+**already pinned** `.ttf` / `.otf` font files and `.cube` LUTs in clip effects
+or per-clip grade graphs. Every pin, including an unplaced or historical-only
+resource, is exported, fully verified against its original byte identity,
+parsed with the engine's real font/colour loader, and deduplicated by the
+full digest and decoding suffix. Authored current definitions, materialized
+instances, frozen revision DAGs, embedded groups and detached multicam
+angles are walked directly in their own scope; no ambiguous global clip ID
+or string search/replace is used. All other file inputs remain blocking:
+family fonts, TTC/WOFF, unpinned LUTs, project-scoped/display finish LUTs,
+external EXR/auxiliary/OCIO, opaque graph/scene/code sources, occluders,
+dynamic hooks/expressions and future-import template recipes.
+
+### V2 authorized font and LUT resources
+
+`collect_verified_original_media` accepts **optional** `font_licenses`, an
+array of rows `{font_sha256,redistribution_authorized:true,license_path}`.
+Every distinct pinned font SHA must have its own explicit approval and
+absolute path to a complete UTF-8 license/copyright notice file. There must
+be no extra or ambiguous approvals. The caller is responsible for the actual
+redistribution permission and the completeness of these notices; the tool
+does **not** infer a file's license, obtain rights, decide which fonts are
+commercial, circumvent embedding restrictions, or warrant legal sufficiency.
+The engine refuses fonts with non-installable/outline embedding flags even
+when the caller affirms redistribution. Files with unknown or restricted
+permissions must remain external. Redistribution authorization is for the
+exact font SHA, not a family, filename or any future file. Only the user's
+own supplied authorized files and notices are copied. The engine preserves
+font and notice bytes unchanged and does not subset or edit font data.
+
+V2 adds `resources/<full SHA-256>.<font/LUT suffix>` and, for fonts,
+`licenses/<notice SHA-256>.txt`, both verified against the manifest and
+canonical paths. It uses manifest format `.2` and project reader schema 13;
+older readers refuse relative resource pins. The portable project itself
+uses exact relative resource keys in both its full dependency table and
+pinned registry. A relocated ordinary `.kimo` resolves those keys against
+its project directory and rendering uses verified immutable resource bytes
+rather than host font lookup or stat-only LUT cache lookup. The verified
+opener instead rebases all resource paths in the live snapshot to their
+actual absolute local package paths, keeping the original package unchanged.
+Use the verified opener before Save As to a different directory; ordinary
+relative-path projects intentionally stay relative to the containing folder.
+The font license notice remains part of the verified package, not a font
+installed on the host. Any subsequent re-collection of an opened project
+requires fresh explicit font authorization and supplied notice again.
+
+Historical-only external font dependencies are never silently discarded. A
+same-length LUT or font decoy cannot substitute for the pinned bytes, and
+changed/missing notice bytes prevent a verified package open. A project
+with no pinned font/LUT keeps v1 manifest structure and ordinary minimum
+reader schema rather than acquiring schema 13 simply by packaging.
 
 Publisher supports Windows and Linux same-volume no-replace directory
 publication. Linux uses `renameat2(RENAME_NOREPLACE)` plus actual directory
 `fsync`; Windows uses `MoveFileExW(MOVEFILE_WRITE_THROUGH)` without either
-replace or cross-volume-copy flags. Windows reports `parent_directory_sync: false`:
+replace or cross-volume-copy flags. Windows reports `parent_directory_sync: false`;
 a write-through rename is not an independently verified parent-directory
-flush. A successful publication is not a claim of crash-proof behavior on
+flush. Successful publication is not a claim of crash-proof behavior on
 every filesystem. Other platforms may inspect/open a valid package, but directory publication
 fails loudly rather than risking an overwrite. Verification is streaming
 for original media. Snapshot JSON and manifest sizes are explicitly bounded
@@ -117,6 +157,14 @@ equal-size and same-mtime decoy blob, path-escaping manifest and symlink
 (on Unix) are rejected; changed originals and external font inputs only
 reachable from historical versions cannot leave a published package.
 
-These are regression specifications for the supported profile, not a claim
-that arbitrary project/plugin archives or all studio interchange scenarios
-are supported.
+The v2 regression additionally imports a real H.264 plate, the repository's
+open-licensed Montserrat variable TTF and a generated .cube lattice into a
+pinned canonical source. It saves the title revision, removes the title from
+the live source, exports explicit font license proof, moves the entire source
+library offline, relocates the package, restores the historical title and
+compares actual render buffers both after direct relative-path load and after
+verified absolute-path open. License omission, valid same-byte-count altered
+LUT and changed notice are rejected, and an actual SFNT fsType restriction
+cannot be overridden by caller approval. These are regression specifications
+for the supported profile, not a claim that arbitrary project/plugin archives
+or all studio interchange scenarios are supported.

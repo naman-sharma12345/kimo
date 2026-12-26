@@ -3,6 +3,8 @@
 //! head-tail dedup. v1 deliberately supports the media-only external-input
 //! profile; every unsupported non-media dependency is a blocking error.
 use super::kit::*;
+#[path = "verified_project_package/resources.rs"]
+mod resources;
 use crate::{
     deps::{self, DepRecord, Sha256},
     media_pins::{self, Pin},
@@ -17,6 +19,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 const FORMAT: &str = "kimo.verified_original_media_package.1";
+const FORMAT_RESOURCES: &str = "kimo.verified_original_media_package.2";
 const PROJECT: &str = "project.kimo";
 const MANIFEST: &str = "verified_manifest.json";
 const MAX_PROJECT: usize = 128 << 20;
@@ -50,9 +53,14 @@ fn media_name(pin: &Pin) -> Result<String, String> {
     Ok(format!("media/{}.{}", pin.sha256, pin.extension))
 }
 fn fail(what: &str) -> String {
-    format!("verified original-media package v1 does not support {what}; no partial package will be published")
+    format!("verified original-media package does not support {what}; no partial package will be published")
 }
-fn effect(e: &crate::model::Effect) -> Result<(), String> {
+fn effect(e: &crate::model::Effect, p: Option<&Project>) -> Result<(), String> {
+    if e.kind == "lut" && e.strings.len() == 1 {
+        if let (Some(path), Some(p)) = (e.strings.get("path"), p) {
+            return resources::require(p, path, crate::sequence::pins::Kind::Lut, &e.id);
+        }
+    }
     // V1 supports numeric/keyframed built-in effects. String-bearing effect
     // configs may load a font, LUT, external auxiliary channel, graph, code
     // or path whose identity is outside this package profile. Refuse them
@@ -71,10 +79,10 @@ fn mask_layer(l: &crate::masks::MaskLayer) -> Result<(), String> {
     }
     Ok(())
 }
-fn graph(g: &crate::color::node_graph::Graph) -> Result<(), String> {
+fn graph(g: &crate::color::node_graph::Graph, p: Option<&Project>) -> Result<(), String> {
     for n in g.nodes.values() {
         if let Some(e) = &n.effect {
-            effect(e)?
+            effect(e, p)?
         }
         if let Some(m) = &n.mask {
             mask_layer(m)?
@@ -111,7 +119,9 @@ fn clip(c: &Clip, p: &Project, b: &mut usize, depth: usize) -> Result<(), String
         | Source::GlitchConfetti(_)
         | Source::Particles { .. } => {}
         Source::Precomp { tracks, .. } => walk(tracks, p, b, depth + 1)?,
-        Source::Text { .. } => return Err(fail(&format!("external font/text source '{}'", c.id))),
+        Source::Text { font, .. } => {
+            resources::require(p, font, crate::sequence::pins::Kind::Font, &c.id)?
+        }
         _ => {
             return Err(fail(&format!(
                 "source '{}' with potentially external scene/code/particle dependencies",
@@ -120,7 +130,7 @@ fn clip(c: &Clip, p: &Project, b: &mut usize, depth: usize) -> Result<(), String
         }
     }
     for e in &c.effects {
-        effect(e)?
+        effect(e, Some(p))?
     }
     if let Some(m) = &c.mask {
         for l in &m.layers {
@@ -128,7 +138,7 @@ fn clip(c: &Clip, p: &Project, b: &mut usize, depth: usize) -> Result<(), String
         }
     }
     if let Some(g) = &c.grade_graph {
-        graph(g)?
+        graph(g, Some(p))?
     }
     if c.transition_in
         .as_ref()
@@ -171,9 +181,7 @@ fn profile(p: &Project) -> Result<(), String> {
             .collect::<Vec<_>>();
         return Err(format!("pin every original media asset before packaging (including unplaced/historical media); unpinned IDs: {missing:?}"));
     }
-    if !p.editorial.pinned_sequence_inputs.is_empty() {
-        return Err(fail("pinned sequence fonts or LUTs; their absolute-path registry needs a separate verified relocation profile"));
-    }
+    crate::sequence::pins::validate(p)?;
     if !p.hooks.is_empty() || !p.expr_scripts.is_empty() || !p.templates.is_empty() {
         return Err(fail(
             "dynamic file-import hooks, arbitrary expression scripts or template recipes",
@@ -195,10 +203,21 @@ fn profile(p: &Project) -> Result<(), String> {
         {
             continue;
         }
+        if r.owner.clip_id.is_some() && !r.family {
+            let kind = match r.kind {
+                deps::RefKind::Font => Some(crate::sequence::pins::Kind::Font),
+                deps::RefKind::Lut => Some(crate::sequence::pins::Kind::Lut),
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                resources::require(p, &r.path, kind, &r.field)?;
+                continue;
+            }
+        }
         return Err(fail(&format!("external dependency {}", r.field)));
     }
     for g in p.grade_scopes.graphs.values() {
-        graph(g)?
+        graph(g, None)?
     }
     let mut budget = MAX_NODES;
     walk(&p.tracks, p, &mut budget, 0)?;
@@ -239,6 +258,8 @@ struct Manifest {
     originals: BTreeMap<String, String>, // asset ID -> canonical package-relative blob
     original_names: BTreeMap<String, String>, // basename provenance only, never a path lookup
     blobs: BTreeMap<String, Blob>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    resources: resources::ManifestRows,
 }
 /// Hash while writing, rather than serializing a large project/revision
 /// snapshot to an additional enormous intermediate Vec.
@@ -485,6 +506,9 @@ fn collect(s: &mut Session, a: &Value) -> Result<Value, String> {
     let mut blobs = BTreeMap::<String, Blob>::new();
     let mut source_checks = Vec::new();
     let mut deps = BTreeMap::new();
+    // Validate explicit resource redistribution and content before copying
+    // potentially enormous original camera files.
+    let resources = resources::collect(&s.project, &mut copy, &stage.path, a, &mut deps)?;
     for (id, old) in &s.project.assets {
         crate::guard::check();
         let pin = &s.project.editorial.pinned_media[id];
@@ -542,12 +566,18 @@ fn collect(s: &mut Session, a: &Value) -> Result<Value, String> {
     .map_err(|e| e.to_string())?;
     let project = out.finish()?;
     let manifest = Manifest {
-        format: FORMAT.into(),
+        format: if resources.is_empty() {
+            FORMAT
+        } else {
+            FORMAT_RESOURCES
+        }
+        .into(),
         reader_schema: schema,
         project,
         originals,
         original_names,
         blobs,
+        resources,
     };
     let media_bytes = total_media(&manifest)?;
     let mut out = Output::new(&stage.path.join(MANIFEST), MAX_MANIFEST as u64)?;
@@ -571,7 +601,7 @@ fn collect(s: &mut Session, a: &Value) -> Result<Value, String> {
     let parent_synced = cfg!(unix) && sync_dir(parent).is_ok();
     Ok(
         json!({"directory":dest,"project":dest.join(PROJECT),"manifest":dest.join(MANIFEST),
-        "manifest_sha256":m.sha256,"verified_assets":manifest.originals.len(),"distinct_media_files":manifest.blobs.len(),"media_bytes":media_bytes,
+        "manifest_sha256":m.sha256,"verified_assets":manifest.originals.len(),"distinct_media_files":manifest.blobs.len(),"media_bytes":media_bytes,"verified_pinned_resources":manifest.resources.len(),
         "canonical_sources":verified.project.editorial.sequences.len(),"historical_versions":verified.project.editorial.sequence_versions.values().map(|v|v.len()).sum::<usize>(),
         "detached_proxy_records":detached,"parent_directory_sync":parent_synced,
         "project_changed":false,"note":"Portable pinned original-media package; verified original files copied, never hard-linked, transcoded or overwritten. Source project, files and canonical history were not modified."}),
@@ -589,14 +619,17 @@ fn strict_file(path: &Path) -> Result<(), String> {
     Ok(())
 }
 fn canonical_blob(root: &Path, relative: &str) -> Result<PathBuf, String> {
-    let media = root.join("media");
+    canonical_member(root, "media", relative)
+}
+fn canonical_member(root: &Path, folder: &str, relative: &str) -> Result<PathBuf, String> {
+    let media = root.join(folder);
     let st = fs::symlink_metadata(&media).map_err(|e| e.to_string())?;
     if !st.is_dir() || st.file_type().is_symlink() {
-        return Err("verified package media directory must not be a symlink".into());
+        return Err("verified package content directory must not be a symlink".into());
     }
     let canonical_media = media.canonicalize().map_err(|e| e.to_string())?;
     if canonical_media.parent() != Some(root)
-        || canonical_media.file_name().and_then(|n| n.to_str()) != Some("media")
+        || canonical_media.file_name().and_then(|n| n.to_str()) != Some(folder)
     {
         return Err("verified package media directory escapes its canonical root".into());
     }
@@ -672,7 +705,12 @@ fn verify(directory: &Path, expected: Option<&str>) -> Result<Checked, String> {
     if serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())? != mbytes {
         return Err("noncanonical verified manifest (duplicate keys or modified encoding)".into());
     }
-    if manifest.format != FORMAT
+    let expected_format = if manifest.resources.is_empty() {
+        FORMAT
+    } else {
+        FORMAT_RESOURCES
+    };
+    if manifest.format != expected_format
         || manifest.reader_schema > crate::buildinfo::SCHEMA_VERSION
         || manifest.originals.is_empty()
         || manifest.originals.len() > MAX_MEDIA
@@ -745,28 +783,33 @@ fn verify(directory: &Path, expected: Option<&str>) -> Result<Checked, String> {
             }
         }
     }
-    if required.keys().ne(manifest.blobs.keys())
-        || p.deps.as_ref().is_none_or(|d| d.keys().ne(required.keys()))
-    {
+    if required.keys().ne(manifest.blobs.keys()) {
         return Err(
             "verified package contains missing or unreferenced blob/dependency rows".into(),
         );
     }
-    for (relative, (sha, bytes)) in required {
+    for (relative, (sha, bytes)) in &required {
         crate::guard::check();
-        let blob = &manifest.blobs[&relative];
-        if blob.sha256 != sha || blob.bytes != bytes || !hash_ok(&blob.sha256) || blob.bytes == 0 {
+        let blob = &manifest.blobs[relative];
+        if blob.sha256 != *sha || blob.bytes != *bytes || !hash_ok(&blob.sha256) || blob.bytes == 0
+        {
             return Err("verified media blob manifest conflicts with original pin".into());
         }
         // relative is derived from validated full SHA and media suffix, not a
         // caller path. No manifest file may escape the fixed media directory.
-        let blob_path = canonical_blob(&root, &relative)?;
+        let blob_path = canonical_blob(&root, relative)?;
         let actual = crate::proxy::fingerprint(&blob_path)?;
-        if actual.sha256 != sha || actual.stamp.bytes != bytes {
+        if actual.sha256 != *sha || actual.stamp.bytes != *bytes {
             return Err(format!(
                 "verified original-media blob '{relative}' content identity mismatch"
             ));
         }
+    }
+    resources::verify(&root, &p, &manifest.resources, &mut required)?;
+    if p.deps.as_ref().is_none_or(|d| d.keys().ne(required.keys())) {
+        return Err(
+            "verified package contains missing or unreferenced blob/dependency rows".into(),
+        );
     }
     Ok(Checked {
         root,
@@ -778,7 +821,7 @@ fn verify(directory: &Path, expected: Option<&str>) -> Result<Checked, String> {
 }
 fn report(c: &Checked) -> Result<Value, String> {
     Ok(
-        json!({"directory":c.root,"manifest_sha256":c.digest,"verified_assets":c.manifest.originals.len(),"distinct_media_files":c.manifest.blobs.len(),"media_bytes":total_media(&c.manifest)?,
+        json!({"directory":c.root,"manifest_sha256":c.digest,"verified_assets":c.manifest.originals.len(),"distinct_media_files":c.manifest.blobs.len(),"media_bytes":total_media(&c.manifest)?,"verified_pinned_resources":c.manifest.resources.len(),
         "canonical_sources":c.project.editorial.sequences.len(),"historical_versions":c.project.editorial.sequence_versions.values().map(|v|v.len()).sum::<usize>(),
         "project_changed":false,"reader_schema":c.manifest.reader_schema}),
     )
@@ -827,6 +870,7 @@ fn open(s: &mut Session, a: &Value) -> Result<Value, String> {
             full_dep(asset, &candidate.editorial.pinned_media[id]),
         );
     }
+    resources::open(&c.root, &mut candidate, &c.manifest.resources, &mut deps)?;
     candidate.deps = Some(deps);
     profile(&candidate)?;
     crate::buildinfo::validate_project_schema(&candidate, c.manifest.reader_schema)?;
@@ -849,7 +893,7 @@ fn open(s: &mut Session, a: &Value) -> Result<Value, String> {
 }
 pub fn commands() -> Vec<Command> {
     vec![
-        Command{name:"collect_verified_original_media",description:"Create a portable self-contained package of explicitly pinned original media and project revisions. Full SHA copy and verification, no heuristic dedup, no source modification. Strict media-only external dependency profile; destination must not exist.",mutates:false,schema:obj(vec![("dest_dir",s("new absolute local package directory; existing parent"))],&["dest_dir"]),run:collect},
+        Command{name:"collect_verified_original_media",description:"Create a portable self-contained package of explicitly pinned original media and project revisions. Full SHA copy and verification, no heuristic dedup, no source modification. Optional exact pinned font/LUT resources, caller-authorized font licenses; destination must not exist.",mutates:false,schema:obj(vec![("dest_dir",s("new absolute local package directory; existing parent")),("font_licenses",json!({"type":"array","items":{"type":"object","properties":{"font_sha256":{"type":"string"},"redistribution_authorized":{"type":"boolean"},"license_path":{"type":"string","description":"absolute supplied complete font license/copyright notice text"}},"required":["font_sha256","redistribution_authorized","license_path"],"additionalProperties":false},"description":"explicit redistribution authorization and supplied notice for each exact pinned font SHA-256; omit when no fonts"}))],&["dest_dir"]),run:collect},
         Command{name:"inspect_verified_project_package",description:"Verify the complete original-media package manifest, project snapshot and all exact source blobs. Reject escaping paths, symlinks, missing or changed originals; read-only.",mutates:false,schema:obj(vec![("directory",s("verified package directory")),("manifest_sha256",s("optional expected reviewed manifest digest"))],&["directory"]),run:inspect},
         Command{name:"open_verified_project_package",description:"Open a reviewed exact original-media package after full manifest and source verification. Stable asset/source IDs and named revisions; one undoable live project replacement; never overwrite package files.",mutates:true,schema:obj(vec![("directory",s("verified package directory")),("manifest_sha256",s("SHA-256 from collect or inspect"))],&["directory","manifest_sha256"]),run:open}
     ]

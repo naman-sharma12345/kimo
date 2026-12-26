@@ -81,7 +81,7 @@ fn font_ax(name: &str, weight: f64, axes: &[([u8; 4], f32)]) -> Result<std::sync
     // A relative font file is keyed by its resolved path, not the stored text,
     // so another loaded project cannot re-use the first project's font.
     let pinned=if crate::deps::font_is_path(name) {
-        crate::sequence::pins::font(&crate::deps::resolve_str(name))
+        crate::sequence::pins::font(name).or_else(||crate::sequence::pins::font(&crate::deps::resolve_str(name)))
     }else{None};
     let identity = if let Some((sha,_))=&pinned {format!("pinned-font@{sha}")} else if crate::deps::font_is_path(name) {
         let path = crate::deps::resolve_str(name);
