@@ -20,7 +20,7 @@ impl<W: std::io::Write> std::io::Write for FnvWriter<W> { fn write(&mut self, b:
 /// Image produced by a tool call: path on disk plus size. Never bytes: only the protocol layer encodes it. Cleared at the start of every dispatch.
 #[derive(Clone, Debug)]
 pub struct Media { pub path: String, pub w: u32, pub h: u32, pub mime: &'static str }
-pub struct Session { pub resource_limits: crate::resource_limits::Limits, pub media: Vec<Media>, pub project: Project, pub undo: Vec<Project>, pub redo: Vec<Project>, pub cache: render::Cache, pub fcache: crate::framecache::FrameCache, pub stats: crate::ext::session_stats::Stats,
+pub struct Session { pub(crate) autosave: crate::ext::autosave::State, pub resource_limits: crate::resource_limits::Limits, pub media: Vec<Media>, pub project: Project, pub undo: Vec<Project>, pub redo: Vec<Project>, pub cache: render::Cache, pub fcache: crate::framecache::FrameCache, pub stats: crate::ext::session_stats::Stats,
     /// One label per undo / redo entry (tool name, plus clip id when given), parallel to `undo` / `redo`.
     pub undo_labels: Vec<String>, pub redo_labels: Vec<String>,
     /// Named snapshots of the whole project: (name, project, label of the history position when taken).
@@ -42,7 +42,7 @@ pub struct Session { pub resource_limits: crate::resource_limits::Limits, pub me
     /// source-viewer marks: never serialized into the saved project (Session is not Serialize at all), cleared by
     /// `clear_source_marks`, and simply absent (so unused) for a project that never touches this feature.
     pub source_marks: std::collections::BTreeMap<String, (Option<f64>, Option<f64>)> }
-impl Session { pub fn new() -> Self { Session { resource_limits: crate::resource_limits::Limits::startup(), media: vec![], project: Project::default(), undo: vec![], redo: vec![], cache: render::Cache::new(), fcache: crate::framecache::FrameCache::new(crate::framecache::default_cap()), undo_labels: vec![], redo_labels: vec![], checkpoints: vec![], snap_sz: 1 << 20, snap_n: 0, snap_clips: 0, created_with: None, stats: Default::default(), audio_decode_cache: Default::default(), source_marks: Default::default() } } }
+impl Session { pub fn new() -> Self { Session { autosave: Default::default(), resource_limits: crate::resource_limits::Limits::startup(), media: vec![], project: Project::default(), undo: vec![], redo: vec![], cache: render::Cache::new(), fcache: crate::framecache::FrameCache::new(crate::framecache::default_cap()), undo_labels: vec![], redo_labels: vec![], checkpoints: vec![], snap_sz: 1 << 20, snap_n: 0, snap_clips: 0, created_with: None, stats: Default::default(), audio_decode_cache: Default::default(), source_marks: Default::default() } } }
 const MAX_CHECKPOINTS: usize = 24;
 
 #[derive(Clone)]
@@ -173,8 +173,8 @@ fn resolve_names(ss: &Session, name: &str, args: &Value) -> Result<Option<Value>
 
 /// Top-level call: counted by `session_stats` (calls and bytes returned per tool); nested calls made by batch are not counted separately.
 pub fn dispatch(ss: &mut Session, name: &str, args: &Value) -> Result<Value, String> {
-    let r = dispatch_core(ss, name, args);
-    if r.is_ok() { crate::ext::autosave::after(ss, name); }
+    let mut r = dispatch_core(ss, name, args);
+    if let Ok(value)=&mut r { crate::ext::autosave::after(ss, name,value); }
     let bytes = match &r { Ok(v) => crate::ext::session_stats::json_len(v), Err(e) => e.len() };
     ss.stats.record(name, bytes, r.is_err()); r
 }

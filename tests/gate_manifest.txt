@@ -17,6 +17,7 @@ rust auto_captions full
 rust auto_chapters full
 rust auto_color full
 rust auto_edit full
+rust autosave_journal fast
 rust auto_proxy full
 rust auto_reframe full
 rust av_offset full

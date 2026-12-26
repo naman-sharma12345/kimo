@@ -185,12 +185,12 @@ pub(super) fn tools(eff_kinds: &[&str]) -> Vec<Command> {
         schema: obj(vec![("steps", n("how many steps to undo, default 1"))], &[]),
         run: |ss, a| { let steps = opt_num(a, "steps", 1.0).max(1.0) as usize; if ss.undo.is_empty() { return Err("nothing to undo".into()); } let mut done = 0;
             while done < steps { let Some(prev) = ss.undo.pop() else { break }; let lb = ss.undo_labels.pop().unwrap_or_default(); let cur = std::mem::replace(&mut ss.project, prev); ss.redo.push(cur); ss.redo_labels.push(lb); done += 1; }
-            ss.project.recompute_next_id(); Ok(json!({"ok":true,"undone":done,"undo_left":ss.undo.len(),"redo_available":ss.redo.len()})) } },
+            ss.project.recompute_next_id(); crate::deps::set_base_dir(ss.project.base_dir.clone()); Ok(json!({"ok":true,"undone":done,"undo_left":ss.undo.len(),"redo_available":ss.redo.len()})) } },
     Command { name: "redo", description: "Redo the last undone operation(s). steps (default 1).", mutates: false,
         schema: obj(vec![("steps", n("how many steps to redo, default 1"))], &[]),
         run: |ss, a| { let steps = opt_num(a, "steps", 1.0).max(1.0) as usize; if ss.redo.is_empty() { return Err("nothing to redo".into()); } let mut done = 0;
             while done < steps { let Some(nx) = ss.redo.pop() else { break }; let lb = ss.redo_labels.pop().unwrap_or_default(); let cur = std::mem::replace(&mut ss.project, nx); ss.undo.push(cur); ss.undo_labels.push(lb); done += 1; }
-            ss.project.recompute_next_id(); Ok(json!({"ok":true,"redone":done,"undo_left":ss.undo.len(),"redo_available":ss.redo.len()})) } },
+            ss.project.recompute_next_id(); crate::deps::set_base_dir(ss.project.base_dir.clone()); Ok(json!({"ok":true,"redone":done,"undo_left":ss.undo.len(),"redo_available":ss.redo.len()})) } },
     Command { name: "history_list", description: "List the edit history: undo steps (oldest first, the last one is what `undo` reverts next), how many redo steps exist, and the named checkpoints.", mutates: false,
         schema: obj(vec![], &[]),
         run: |ss, _| Ok(json!({"undo": ss.undo_labels.iter().enumerate().map(|(i, l)| json!({"step": i, "tool": l})).collect::<Vec<_>>(),
@@ -204,7 +204,7 @@ pub(super) fn tools(eff_kinds: &[&str]) -> Vec<Command> {
     Command { name: "restore", description: "Restore the whole project to a named checkpoint. This is itself one undo step, so `undo` brings back what you had before restoring. The checkpoint stays available.", mutates: true,
         schema: obj(vec![("name", s("checkpoint name from history_list"))], &["name"]),
         run: |ss, a| { let name = str_arg(a, "name")?.to_string(); let p = ss.checkpoints.iter().find(|c| c.0 == name).map(|c| c.1.clone()).ok_or_else(|| format!("no checkpoint '{name}'. Existing: {}", ss.checkpoints.iter().map(|c| c.0.as_str()).collect::<Vec<_>>().join(", ")))?;
-            ss.project = p; ss.project.recompute_next_id(); Ok(json!({"ok":true,"restored":name})) } },
+            ss.project = p; ss.project.recompute_next_id(); crate::deps::set_base_dir(ss.project.base_dir.clone()); Ok(json!({"ok":true,"restored":name})) } },
     Command { name: "checkpoint_delete", description: "Delete a named checkpoint.", mutates: false,
         schema: obj(vec![("name", s("checkpoint name"))], &["name"]),
         run: |ss, a| { let name = str_arg(a, "name")?.to_string(); let l = ss.checkpoints.len(); ss.checkpoints.retain(|c| c.0 != name); if ss.checkpoints.len() == l { Err(format!("no checkpoint '{name}'")) } else { Ok(json!({"ok":true})) } } },

@@ -189,6 +189,7 @@ fn unregistered_path_fields_fail() {
 #[test]
 fn open_sites_are_classified() {
     const SITES: &[(&str, usize, &str)] = &[
+        ("ext/autosave.rs", 2, "engine-owned recovery directory sync and caller-selected or enumerated journal generation read; original media paths are stored as base-directory metadata, never opened at these sites"),
         ("hw.rs", 3, "two fixed synthetic lavfi capability probes and one decode of the temporary fixture its probe just encoded; no project paths"),
         ("vision/tests.rs", 3, "test-only generated cache payload read, annotated fixture PNG stat and installed pinned model stat"),
         ("vision/models.rs", 1, "hash verification of downloaded/cached pinned model filename under configured model directory; no project path"),
