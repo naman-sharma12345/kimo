@@ -15,7 +15,7 @@ pub const SCHEMA_VERSION: u32 = 15;
 pub const BASE_SCHEMA_VERSION: u32 = 2;
 
 pub(crate) fn project_schema_version(project: &crate::model::Project) -> u32 {
-    if project.surround_mix.as_ref().is_some_and(|g|g.uses_spatial()) { return 15; }
+    if project.surround_mix.as_ref().is_some_and(|g|g.uses_spatial()) || crate::vfx_graph::project_has_projective_roto(project) { return 15; }
     if crate::audio::crossfade::project_has_edge_laws(project) || crate::vfx_graph::project_has_closed_form_matte(project) { return 14; }
     if project.surround_mix.as_ref().is_some_and(|g|g.uses_multiband()) || crate::tracked_temporal_denoise::project_has_effect(project) || crate::sequence::pins::has_portable(project) { return 13; }
     if project.surround_mix.as_ref().is_some_and(|g|g.uses_waveform_repair()) || crate::ext::flat_exr_aux::project_has_motion(project) { return 12; }
@@ -50,6 +50,7 @@ pub(crate) fn validate_project_schema(project: &crate::model::Project, declared:
     crate::ext::flat_exr_aux::validate_project(project)?;
     crate::tracked_temporal_denoise::validate_project(project)?;
     crate::vfx_graph::validate_closed_form_matte_project(project)?;
+    crate::vfx_graph::validate_projective_roto_project(project)?;
     project.validate_analytic_speed_clocks()?;
     crate::color::pipeline::validate_hlg_reference_input_project(project)?;
     crate::ext::camera_tracker::validate_calibrated_lens_project(project)?;

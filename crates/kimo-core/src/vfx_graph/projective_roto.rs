@@ -1,0 +1,545 @@
+//! Editable plane-bound roto: exact rational-projective cubic evaluation,
+//! bounded subpixel subdivision and analytic pixel-area coverage. Fit data
+//! may be measured/imported, but this node itself does not solve tracking,
+//! reconstruct occluded detail or certify feature identity.
+use super::{Frame, GNode, Value};
+use crate::model::{Clip, Effect, Project, Source, TimeMode, Track};
+use serde::Deserialize;
+use std::collections::BTreeMap;
+mod geometry;
+pub(super) const KIND: &str = "projective_roto_matte";
+type Point = [f64; 2];
+type Quad = [Point; 4];
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Vertex {
+    x: f64,
+    y: f64,
+    #[serde(default)]
+    ix: f64,
+    #[serde(default)]
+    iy: f64,
+    #[serde(default)]
+    ox: f64,
+    #[serde(default)]
+    oy: f64,
+}
+impl Vertex {
+    fn p(self) -> Point {
+        [self.x, self.y]
+    }
+    fn incoming(self) -> Point {
+        [self.x + self.ix, self.y + self.iy]
+    }
+    fn outgoing(self) -> Point {
+        [self.x + self.ox, self.y + self.oy]
+    }
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Key {
+    t: f64,
+    quad: Quad,
+}
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum Mode {
+    #[default]
+    Matte,
+    Cutout,
+}
+fn default_tolerance() -> f64 {
+    0.001
+}
+/// Optional exact same-source bake contract. Deliberately absent for a
+/// detached target or manually authored local vector shape. A standard
+/// content-preserving split advances both source in-point and graph offset;
+/// a raw slip, retime, replacement or refit cannot silently retain a fit.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BoundTarget {
+    asset_id: String,
+    in_point: f64,
+    speed: f64,
+    fps: f64,
+    fit: f64,
+    frame_blend: bool,
+}
+impl BoundTarget {
+    fn valid(&self) -> bool {
+        !self.asset_id.is_empty()
+            && self.in_point.is_finite()
+            && self.in_point >= 0.
+            && self.speed.is_finite()
+            && self.speed > 0.
+            && self.fps.is_finite()
+            && self.fps > 0.
+            && self.fit.is_finite()
+    }
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Spec {
+    width: usize,
+    height: usize,
+    points: Vec<Vertex>,
+    reference_quad: Quad,
+    keys: Vec<Key>,
+    end: f64,
+    #[serde(default = "default_tolerance")]
+    tolerance_px: f64,
+    #[serde(default)]
+    output: Mode,
+    #[serde(default)]
+    bound_target: Option<BoundTarget>,
+}
+impl Spec {
+    fn parse(v: &Value) -> Result<Self, String> {
+        let n = v
+            .get("points")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        let k = v.get("keys").and_then(Value::as_array).map_or(0, Vec::len);
+        if !(3..=256).contains(&n) || !(1..=2000).contains(&k) {
+            return Err(
+                "projective roto requires 3..256 editable vertices and 1..2000 quad keys".into(),
+            );
+        }
+        let s = Self::deserialize(v).map_err(|e| format!("projective roto parameters: {e}"))?;
+        if s.bound_target.as_ref().is_some_and(|b| !b.valid()) {
+            return Err("projective roto malformed fitted source-clock contract".into());
+        }
+        if !(1..=32768).contains(&s.width)
+            || !(1..=32768).contains(&s.height)
+            || s.width.checked_mul(s.height).map_or(true, |n| {
+                n as u64 > crate::resource_limits::current().max_pixels
+            })
+        {
+            return Err("projective roto registered canvas exceeds raster limits".into());
+        }
+        if !(0.0001..=0.05).contains(&s.tolerance_px) {
+            return Err(
+                "projective roto tolerance_px must be finite in 0.0001..0.05 destination pixels"
+                    .into(),
+            );
+        }
+        if !s.end.is_finite() || s.end <= 0. || s.end > 86400. || s.keys[0].t != 0. {
+            return Err("projective roto first key must be at 0 and explicit end must be within (0,86400] seconds".into());
+        }
+        if s.reference_quad
+            .iter()
+            .flatten()
+            .any(|v| !(0.0..=1.0).contains(v))
+            || !geometry::quad_ok(&s.reference_quad, s.width, s.height)
+        {
+            return Err("projective roto reference_quad must be a positive winding convex TL/TR/BR/BL native canvas quad".into());
+        }
+        for p in &s.points {
+            if [p.x, p.y, p.ix, p.iy, p.ox, p.oy]
+                .iter()
+                .any(|v| !v.is_finite())
+                || [p.p(), p.incoming(), p.outgoing()]
+                    .iter()
+                    .any(|p| !geometry::inside(&s.reference_quad, *p))
+            {
+                return Err("projective roto every anchor and tangent control must be finite and inside the registered reference quad".into());
+            }
+        }
+        for (i, key) in s.keys.iter().enumerate() {
+            crate::guard::check();
+            if !key.t.is_finite()
+                || key.t < 0.
+                || key.t >= s.end
+                || key.quad.iter().flatten().any(|v| !(-4.0..=5.0).contains(v))
+                || !geometry::quad_ok(&key.quad, s.width, s.height)
+            {
+                return Err(format!(
+                    "projective roto invalid time, destination bounds or winding at key {i}"
+                ));
+            }
+            if i > 0 {
+                let prev = &s.keys[i - 1];
+                if key.t <= prev.t
+                    || !geometry::interval_ok(&prev.quad, &key.quad, s.width, s.height)
+                {
+                    return Err(format!("projective roto quad interpolation folds or degenerates, or overlapping time keys {i}"));
+                }
+            }
+        }
+        Ok(s)
+    }
+    fn curves(&self) -> Vec<[Point; 4]> {
+        (0..self.points.len())
+            .map(|i| {
+                let a = self.points[i];
+                let b = self.points[(i + 1) % self.points.len()];
+                [a.p(), a.outgoing(), b.incoming(), b.p()]
+            })
+            .collect()
+    }
+    fn map_at(&self, t: f64) -> Result<geometry::Map, String> {
+        let eps = 8. * f64::EPSILON * t.abs().max(self.end).max(1.);
+        let t = if t.abs() <= eps { 0. } else { t };
+        if !t.is_finite() || t < 0. || t >= self.end - eps {
+            return Err("projective roto graph clock outside explicit half-open measured span; no extrapolation".into());
+        }
+        // Explicit hold through the final sampled frame interval. Earlier
+        // in-betweens linearly interpolate measured correspondences, not H
+        // matrix coefficients or ordinary Bézier handles.
+        let i = self.keys.partition_point(|k| k.t <= t).saturating_sub(1);
+        let a = &self.keys[i];
+        let q = if let Some(b) = self.keys.get(i + 1) {
+            let u = (t - a.t) / (b.t - a.t);
+            std::array::from_fn(|i| {
+                std::array::from_fn(|j| a.quad[i][j] + u * (b.quad[i][j] - a.quad[i][j]))
+            })
+        } else {
+            a.quad
+        };
+        geometry::Map::new(&self.reference_quad, &q, self.width, self.height)
+    }
+}
+pub(super) fn validate(n: &GNode) -> Result<(), String> {
+    if n.inputs.len() != 1 || !n.inputs.contains_key("source") {
+        return Err("projective roto requires exactly one source input".into());
+    }
+    let s = Spec::parse(&n.params)?;
+    let curves = s.curves();
+    // Verify contour simplicity at the reference and stable reprojection at
+    // all measured instants before authoring. Render rechecks its exact
+    // interpolated quad and projected contour at every invocation.
+    let reference = geometry::Map::new(&s.reference_quad, &s.reference_quad, s.width, s.height)?;
+    geometry::flatten(&reference, &curves, s.tolerance_px)?;
+    for k in &s.keys {
+        geometry::Map::new(&s.reference_quad, &k.quad, s.width, s.height)?;
+    }
+    Ok(())
+}
+pub(super) fn apply(source: &Frame, params: &Value, t: f64) -> Result<Frame, String> {
+    if !crate::quality::v10() || crate::quality::managed_gamut().is_none() {
+        return Err("projective roto requires current managed scene-linear graph".into());
+    }
+    let s = Spec::parse(params)?;
+    if (source.w, source.h) != (s.width, s.height)
+        || source.d.len()
+            != s.width
+                .checked_mul(s.height)
+                .and_then(|n| n.checked_mul(4))
+                .ok_or("projective roto input size overflow")?
+    {
+        return Err("projective roto source no longer matches the registered canvas; re-track or explicitly rebuild the graph".into());
+    }
+    let map = s.map_at(t)?;
+    let poly = geometry::flatten(&map, &s.curves(), s.tolerance_px)?;
+    let coverage = geometry::raster(&poly, s.width, s.height)?;
+    // Output allocates with the coverage plane still retained.
+    crate::resource_limits::reserve(
+        source
+            .d
+            .len()
+            .checked_mul(4)
+            .ok_or("projective roto output size overflow")?,
+    )?;
+    let mut out = Frame::try_new(s.width, s.height)?;
+    for (i, cov) in coverage.into_iter().enumerate() {
+        if i % 65536 == 0 {
+            crate::guard::check();
+        }
+        let p = &source.d[i * 4..i * 4 + 4];
+        let q = &mut out.d[i * 4..i * 4 + 4];
+        let a = cov as f32;
+        if s.output == Mode::Matte {
+            q.copy_from_slice(&[a, a, a, 1.]);
+        } else {
+            if !(0.0..=1.).contains(&p[3]) || p[..3].iter().any(|v| !v.is_finite()) {
+                return Err(
+                    "projective roto cutout requires finite RGB and source coverage [0,1]".into(),
+                );
+            }
+            q.copy_from_slice(p);
+            q[3] *= a; // straight RGB, alpha only. Never double-premultiply.
+        }
+    }
+    Ok(out)
+}
+
+// Persisted graph guard: include actual direct or nested generic declarations,
+// live clips, canonical sequences, historical DAGs, transitions/templates and
+// hooks. Older readers must fail closed; a nested generic graph cannot own
+// the registration/reader contract of this typed node.
+fn declares(v: &Value) -> bool {
+    match v {
+        Value::String(s) => {
+            s == KIND
+                || (s.contains(KIND)
+                    && serde_json::from_str::<Value>(s)
+                        .ok()
+                        .is_some_and(|x| !x.is_string() && declares(&x)))
+        }
+        Value::Array(a) => a.iter().any(declares),
+        Value::Object(o) => o.values().any(declares),
+        _ => false,
+    }
+}
+pub(super) fn nested_matte(n: &GNode) -> bool {
+    n.kind == "effect"
+        && n.params.get("effect_kind").and_then(Value::as_str) == Some("vfx_graph")
+        && n.params.get("graph").is_some_and(declares)
+}
+fn graph_has(v: &Value) -> bool {
+    v.get("nodes").and_then(Value::as_array).is_some_and(|a| {
+        a.iter().any(|n| {
+            n.get("type").and_then(Value::as_str) == Some(KIND)
+                || (n.get("type").and_then(Value::as_str) == Some("effect")
+                    && n.pointer("/params/effect_kind").and_then(Value::as_str)
+                        == Some("vfx_graph")
+                    && n.pointer("/params/graph").is_some_and(declares))
+        })
+    })
+}
+pub(super) fn validate_wrapper(strings: &BTreeMap<String, String>) -> Result<(), String> {
+    if strings.contains_key("wrapper_working_gamut") || strings.contains_key("ocio_domain") {
+        if let Some(text) = strings.get("graph").filter(|t| t.contains(KIND)) {
+            let v: Value =
+                serde_json::from_str(text).map_err(|e| format!("invalid graph JSON: {e}"))?;
+            if graph_has(&v) {
+                return Err("projective roto graph cannot use a color-domain wrapper".into());
+            }
+        }
+    }
+    Ok(())
+}
+fn graphs(c: &crate::model::Clip) -> impl Iterator<Item = (Value, Option<&Effect>)> + '_ {
+    c.effects
+        .iter()
+        .filter(|e| e.kind == "vfx_graph")
+        .filter_map(|e| {
+            e.strings
+                .get("graph")
+                .filter(|s| s.contains(KIND))
+                .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                .filter(graph_has)
+                .map(|g| (g, Some(e)))
+        })
+        .chain(
+            c.transition_in
+                .as_ref()
+                .and_then(|t| t.spec.as_ref())
+                .and_then(|s| s.graph.as_ref())
+                .filter(|v| graph_has(v))
+                .cloned()
+                .map(|v| (v, None)),
+        )
+}
+fn tracks_have(t: &[Track]) -> bool {
+    t.iter().flat_map(|t| &t.clips).any(|c| {
+        graphs(c).next().is_some()
+            || matches!(&c.source,Source::Precomp{tracks:n,..} if tracks_have(n))
+    })
+}
+fn managed(p: &Project) -> bool {
+    p.v10() && p.color_pipeline.enabled && !p.color_pipeline.is_reference_display_master()
+}
+pub(crate) fn project_has(p: &Project) -> bool {
+    tracks_have(&p.tracks)
+        || p.editorial
+            .sequences
+            .values()
+            .any(|s| tracks_have(&s.tracks))
+        || p.editorial
+            .sequence_versions
+            .values()
+            .flat_map(|v| v.values())
+            .flat_map(|v| v.sources.values())
+            .any(|s| tracks_have(&s.tracks))
+        || p.templates.iter().any(|t| {
+            t.ops.iter().any(declares)
+                || t.params
+                    .iter()
+                    .filter_map(|p| p.default.as_ref())
+                    .any(declares)
+        })
+        || p.hooks.values().flatten().any(|h| declares(&h.args))
+}
+fn check_bound_target(p: &Project, c: &Clip, e: &Effect, n: &Value) -> Result<(), String> {
+    let Some(value) = n.pointer("/params/bound_target").filter(|v| !v.is_null()) else {
+        return Ok(());
+    };
+    let b = BoundTarget::deserialize(value)
+        .map_err(|e| format!("projective roto bound target: {e}"))?;
+    let end = n
+        .pointer("/params/end")
+        .and_then(Value::as_f64)
+        .ok_or("projective roto bound target lacks end")?;
+    let fail = || {
+        "projective roto tracked source-clock drift: remove/rebuild or re-track before source slip, replacement, fit, retime or out-of-span extension".to_string()
+    };
+    if !b.valid()
+        || !matches!(&c.source,Source::Media{asset} if asset==&b.asset_id)
+        || p.fps != b.fps
+        || p.frame_blend_conform != b.frame_blend
+        || c.speed != b.speed
+        || c.retimed()
+        || !matches!(c.time_mode, TimeMode::Normal)
+        || c.posterize_fps != 0.
+        || crate::reframe::active(c)
+        || c.props.get("fit").map_or(b.fit != 0., |q| {
+            q.base != b.fit || !q.keys.is_empty() || !q.expr.is_empty()
+        })
+        || c.props
+            .get("flow_blur")
+            .is_some_and(|q| q.base != 0. || !q.keys.is_empty() || !q.expr.is_empty())
+        || e.params.contains_key("graph_time")
+    {
+        return Err(fail());
+    }
+    let offset = match e.params.get("graph_offset") {
+        None => 0.,
+        Some(q) if q.base.is_finite() && q.keys.is_empty() && q.expr.is_empty() => q.base,
+        _ => return Err(fail()),
+    };
+    let expected = b.in_point + offset * b.speed;
+    let epsilon = 8.
+        * f64::EPSILON
+        * expected
+            .abs()
+            .max(c.in_point.abs())
+            .max(c.start.abs())
+            .max(end.abs())
+            .max(1.);
+    if !expected.is_finite()
+        || offset < -epsilon
+        || offset + c.duration > end + epsilon
+        || (expected - c.in_point).abs() > epsilon
+    {
+        return Err(fail());
+    }
+    // The binding captures pre-effect source geometry. Upstream spatial
+    // effects would invalidate it. Post-effects operate on picture+matte.
+    if c.effects
+        .iter()
+        .take_while(|other| other.id != e.id)
+        .any(|other| {
+            !matches!(other.kind.as_str(), "grade" | "color_wheels" | "hsl")
+                || !other.strings.is_empty()
+        })
+    {
+        return Err("projective roto fitted source must precede spatial/temporal effects".into());
+    }
+    let controlled = |effect: Option<&str>, property: &str| {
+        effect == Some(e.id.as_str()) && matches!(property, "graph_time" | "graph_offset")
+            || effect.is_none()
+                && matches!(property, "fit" | "flow_blur" | "reframe_x" | "reframe_y")
+    };
+    if p.links
+        .iter()
+        .any(|l| l.clip_id == c.id && controlled(l.effect_id.as_deref(), &l.property))
+        || p.expr_scripts
+            .iter()
+            .any(|l| l.clip_id == c.id && controlled(l.effect_id.as_deref(), &l.property))
+    {
+        return Err("projective roto fitted source-clock controls cannot be linked or expression-script driven".into());
+    }
+    Ok(())
+}
+fn live_binding(p: &Project, t: &[Track]) -> Result<(), String> {
+    for c in t.iter().flat_map(|t| &t.clips) {
+        // No repeated graph parsing for ordinary graph effects. Only the
+        // opt-in fitted source-clock contract needs pre-render verification.
+        for e in c.effects.iter().filter(|e| e.kind == "vfx_graph") {
+            let Some(raw) = e
+                .strings
+                .get("graph")
+                .filter(|s| s.contains(KIND) && s.contains("bound_target"))
+            else {
+                continue;
+            };
+            let v: Value = serde_json::from_str(raw)
+                .map_err(|e| format!("projective roto graph JSON: {e}"))?;
+            for n in v
+                .get("nodes")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|n| n.get("type").and_then(Value::as_str) == Some(KIND))
+            {
+                check_bound_target(p, c, e, n)?;
+            }
+        }
+        if let Source::Precomp { tracks: n, .. } = &c.source {
+            live_binding(p, n)?;
+        }
+    }
+    Ok(())
+}
+pub(crate) fn validate_render_project(p: &Project) -> Result<(), String> {
+    if !managed(p)
+        && (tracks_have(&p.tracks)
+            || p.editorial
+                .sequences
+                .values()
+                .any(|s| tracks_have(&s.tracks)))
+    {
+        return Err("projective roto requires current managed scene-linear project".into());
+    }
+    live_binding(p, &p.tracks)?;
+    // Canonical scenes render through their own nested project and guard.
+    Ok(())
+}
+pub(crate) fn validate_project(p: &Project) -> Result<(), String> {
+    fn walk(p: &Project, t: &[Track], historical: bool) -> Result<(), String> {
+        for c in t.iter().flat_map(|t| &t.clips) {
+            for (v, e) in graphs(c) {
+                let Some(e) = e else {
+                    return Err("projective roto requires a clip-local graph, not a normalized transition clock".into());
+                };
+                validate_wrapper(&e.strings)?;
+                if !historical {
+                    if !managed(p) {
+                        return Err(
+                            "projective roto requires current managed scene-linear project".into(),
+                        );
+                    }
+                    for n in v
+                        .get("nodes")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter(|n| n.get("type").and_then(Value::as_str) == Some(KIND))
+                    {
+                        if n.pointer("/params/width").and_then(Value::as_u64)
+                            != Some(p.width as u64)
+                            || n.pointer("/params/height").and_then(Value::as_u64)
+                                != Some(p.height as u64)
+                        {
+                            return Err("projective roto registered graph canvas differs from project; re-track or remove/rebuild graph before resize".into());
+                        }
+                        check_bound_target(p, c, e, n)?;
+                    }
+                }
+                super::program::cached(&v.to_string(), false)?;
+            }
+            if let Source::Precomp { tracks: n, .. } = &c.source {
+                walk(p, n, historical)?;
+            }
+        }
+        Ok(())
+    }
+    walk(p, &p.tracks, false)?;
+    for s in p.editorial.sequences.values() {
+        walk(p, &s.tracks, false)?;
+    }
+    for rev in p
+        .editorial
+        .sequence_versions
+        .values()
+        .flat_map(|v| v.values())
+    {
+        crate::guard::check();
+        for s in rev.sources.values() {
+            walk(p, &s.tracks, true)?;
+        }
+    }
+    Ok(())
+}

@@ -80,7 +80,7 @@ impl Program {
             }
             // Closed-form matte retains active window covariance records,
             // constraint labels, and f64 PCG vectors in addition to images.
-            let scratch=if n.kind=="closed_form_matte"{16}else{0};
+            let scratch=match n.kind.as_str(){"closed_form_matte"=>16,"projective_roto_matte"=>4,_=>0};
             peak = peak.max(live.len().saturating_add(1).saturating_add(exposure).saturating_add(scratch));
             for dep in n.inputs.values() {
                 if let Some(remaining) = uses.get_mut(dep) {
@@ -132,6 +132,9 @@ pub(super) fn cached(json: &str, transition: bool) -> Result<Arc<Program>, Strin
     let mut g = parse_graph(&v)?;
     if transition {
         for node in &mut g.nodes {
+            if node.kind == "projective_roto_matte" {
+                return Err("projective roto requires a clip-local graph, not a normalized transition clock".into());
+            }
             if node.kind == "input" {
                 return Err("timeline input nodes require add_vfx_graph or vfx_preview".into());
             }

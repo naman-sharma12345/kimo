@@ -1,0 +1,559 @@
+//! Rational-projective curves and analytic signed area of a simple closed
+//! flattened contour. Different from applying H to Cartesian controls and
+//! pretending the result is another ordinary cubic.
+use super::{Point, Quad};
+
+pub(super) const MAX_VERTICES: usize = 32768;
+const MAX_EDGE_WORK: usize = 20_000_000;
+const MAX_INTERSECTION_CHECKS: usize = 8_000_000;
+type HPoint = [f64; 3];
+
+fn sub(a: Point, b: Point) -> Point {
+    [a[0] - b[0], a[1] - b[1]]
+}
+fn dot(a: Point, b: Point) -> f64 {
+    a[0] * b[0] + a[1] * b[1]
+}
+fn cross(a: Point, b: Point) -> f64 {
+    a[0] * b[1] - a[1] * b[0]
+}
+fn orient(a: Point, b: Point, c: Point) -> f64 {
+    cross(sub(b, a), sub(c, a))
+}
+fn len(a: Point) -> f64 {
+    a[0].hypot(a[1])
+}
+fn mix(a: Point, b: Point, t: f64) -> Point {
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+}
+fn px(p: Point, w: usize, h: usize) -> Point {
+    [p[0] * w as f64, p[1] * h as f64]
+}
+
+/// Positive turns mean TL/TR/BR/BL in the y-down raster. Threshold in
+/// destination pixel area, not the arbitrary normalized-coordinate chart.
+pub(super) fn quad_ok(q: &Quad, w: usize, h: usize) -> bool {
+    let q = q.map(|p| px(p, w, h));
+    q.iter().flatten().all(|v| v.is_finite())
+        && (0..4).all(|i| orient(q[i], q[(i + 1) % 4], q[(i + 2) % 4]) > 1e-4)
+        && (0..4).map(|i| cross(q[i], q[(i + 1) % 4])).sum::<f64>() > 2.
+}
+
+pub(super) fn inside(q: &Quad, p: Point) -> bool {
+    (0..4).all(|i| orient(q[i], q[(i + 1) % 4], p) >= -1e-12)
+}
+
+/// Signed turn of each triplet under linearly animated corners is a
+/// quadratic. Its actual minimum, not just endpoint winding, must be valid.
+pub(super) fn interval_ok(a: &Quad, b: &Quad, w: usize, h: usize) -> bool {
+    let a = a.map(|p| px(p, w, h));
+    let b = b.map(|p| px(p, w, h));
+    let minimum = |y0: f64, ym: f64, y1: f64| {
+        let aa = 2. * (y0 + y1 - 2. * ym);
+        let bb = y1 - y0 - aa;
+        let mut min = y0.min(y1);
+        if aa > 0. {
+            let t = -bb / (2. * aa);
+            if (0.0..=1.).contains(&t) {
+                min = min.min(aa * t * t + bb * t + y0);
+            }
+        }
+        min
+    };
+    let m: Quad = std::array::from_fn(|i| mix(a[i], b[i], 0.5));
+    let area2 = |q: &Quad| (0..4).map(|i| cross(q[i], q[(i + 1) % 4])).sum::<f64>();
+    minimum(area2(&a), area2(&m), area2(&b)) > 2.
+        && (0..4).all(|i| {
+            let j = (i + 1) % 4;
+            let k = (i + 2) % 4;
+            let v = minimum(
+                orient(a[i], a[j], a[k]),
+                orient(m[i], m[j], m[k]),
+                orient(b[i], b[j], b[k]),
+            );
+            v.is_finite() && v > 1e-4
+        })
+}
+
+pub(super) struct Map {
+    m: [f64; 8],
+    origin: Point,
+    sign: f64,
+    w: usize,
+    h: usize,
+}
+impl Map {
+    pub(super) fn new(
+        reference: &Quad,
+        destination: &Quad,
+        w: usize,
+        h: usize,
+    ) -> Result<Self, String> {
+        if !quad_ok(reference, w, h) || !quad_ok(destination, w, h) {
+            return Err("projective roto quad folds or degenerates".into());
+        }
+        // Existing pin solver accepts arbitrary source/destination quads and
+        // rebases the normalization if h33=1 at the screen origin is impossible.
+        // Use normalized coordinates, then explicitly verify the pixel error.
+        let (m, origin) = crate::planar::pin_inverse(reference, destination)
+            .ok_or("projective roto homography cannot reproject its four pairs")?;
+        let den = reference.map(|p| m[6] * (p[0] - origin[0]) + m[7] * (p[1] - origin[1]) + 1.);
+        let bound = den.iter().map(|v| v.abs()).fold(0f64, f64::max);
+        if !bound.is_finite()
+            || bound <= 0.
+            || den
+                .iter()
+                .any(|d| d.abs() <= 1e-8 * bound || d.signum() != den[0].signum())
+        {
+            return Err("projective roto crosses or approaches a projective horizon".into());
+        }
+        let map = Self {
+            m,
+            origin,
+            sign: den[0].signum(),
+            w,
+            h,
+        };
+        for (s, d) in reference.iter().zip(destination) {
+            let q = project(map.homogeneous(*s)?)?;
+            if len(sub(q, px(*d, w, h))) > 1e-5 {
+                return Err("projective roto corner reprojection exceeds 0.00001 pixel".into());
+            }
+        }
+        Ok(map)
+    }
+    fn homogeneous(&self, p: Point) -> Result<HPoint, String> {
+        let [x, y] = sub(p, self.origin);
+        let h = &self.m;
+        let s = self.sign;
+        let v = [
+            s * (h[0] * x + h[1] * y + h[2]) * self.w as f64,
+            s * (h[3] * x + h[4] * y + h[5]) * self.h as f64,
+            s * (h[6] * x + h[7] * y + 1.),
+        ];
+        if v[2] <= 0. || v.iter().any(|v| !v.is_finite()) {
+            return Err("projective roto control crosses a projective horizon".into());
+        }
+        Ok(v)
+    }
+}
+
+fn project(q: HPoint) -> Result<Point, String> {
+    let p = [q[0] / q[2], q[1] / q[2]];
+    if q[2] <= 0. || p.iter().any(|v| !v.is_finite()) {
+        Err("projective roto nonfinite rational curve".into())
+    } else {
+        Ok(p)
+    }
+}
+fn midpoint(a: HPoint, b: HPoint) -> HPoint {
+    std::array::from_fn(|i| (a[i] + b[i]) * 0.5)
+}
+fn chord_distance(p: Point, a: Point, b: Point) -> f64 {
+    let d = sub(b, a);
+    let u = if dot(d, d) > 0. {
+        (dot(sub(p, a), d) / dot(d, d)).clamp(0., 1.)
+    } else {
+        0.
+    };
+    len(sub(p, mix(a, b, u)))
+}
+fn split(q: [HPoint; 4]) -> ([HPoint; 4], [HPoint; 4]) {
+    let a = midpoint(q[0], q[1]);
+    let b = midpoint(q[1], q[2]);
+    let c = midpoint(q[2], q[3]);
+    let ab = midpoint(a, b);
+    let bc = midpoint(b, c);
+    let mid = midpoint(ab, bc);
+    ([q[0], a, ab, mid], [mid, bc, c, q[3]])
+}
+
+/// Positive homogeneous Bernstein weights put the exact rational curve in
+/// the convex hull of its projected control points. The distance to the
+/// *finite* chord (not its infinite line) bounds curve-to-chord deviation.
+fn flatten_one(
+    poly: &mut Vec<Point>,
+    q: [HPoint; 4],
+    tolerance: f64,
+    depth: usize,
+) -> Result<(), String> {
+    crate::guard::check();
+    let p = [
+        project(q[0])?,
+        project(q[1])?,
+        project(q[2])?,
+        project(q[3])?,
+    ];
+    if chord_distance(p[1], p[0], p[3]).max(chord_distance(p[2], p[0], p[3])) <= tolerance {
+        if poly.len() >= MAX_VERTICES {
+            return Err("projective roto flattened vertex budget exceeded; simplify curve or increase tolerance".into());
+        }
+        if poly.last().map_or(true, |q| len(sub(*q, p[0])) > 1e-10) {
+            poly.push(p[0]);
+        }
+        return Ok(());
+    }
+    if depth >= 22 {
+        return Err(
+            "projective roto cannot meet requested curve tolerance within subdivision depth".into(),
+        );
+    }
+    let (left, right) = split(q);
+    flatten_one(poly, left, tolerance, depth + 1)?;
+    flatten_one(poly, right, tolerance, depth + 1)
+}
+
+pub(super) fn flatten(
+    map: &Map,
+    curves: &[[Point; 4]],
+    tolerance: f64,
+) -> Result<Vec<Point>, String> {
+    crate::resource_limits::reserve(MAX_VERTICES * std::mem::size_of::<Point>())?;
+    let mut poly = Vec::new();
+    poly.try_reserve_exact(MAX_VERTICES)
+        .map_err(|e| format!("projective roto polygon allocation: {e}"))?;
+    for c in curves {
+        let q = [
+            map.homogeneous(c[0])?,
+            map.homogeneous(c[1])?,
+            map.homogeneous(c[2])?,
+            map.homogeneous(c[3])?,
+        ];
+        flatten_one(&mut poly, q, tolerance, 0)?;
+    }
+    if poly.len() > 1 && len(sub(poly[0], *poly.last().unwrap())) <= 1e-10 {
+        poly.pop();
+    }
+    simple(&poly)?;
+    Ok(poly)
+}
+
+fn near_collinear(a: Point, b: Point, c: Point) -> bool {
+    orient(a, b, c).abs() <= 1e-9 * len(sub(b, a)).max(1.)
+}
+fn bbox(a: Point, b: Point) -> [f64; 4] {
+    [
+        a[0].min(b[0]),
+        a[1].min(b[1]),
+        a[0].max(b[0]),
+        a[1].max(b[1]),
+    ]
+}
+fn overlap(a: [f64; 4], b: [f64; 4]) -> bool {
+    a[0] <= b[2] + 1e-9 && b[0] <= a[2] + 1e-9 && a[1] <= b[3] + 1e-9 && b[1] <= a[3] + 1e-9
+}
+fn on_segment(a: Point, b: Point, p: Point) -> bool {
+    near_collinear(a, b, p) && overlap(bbox(a, b), bbox(p, p))
+}
+fn intersects(a: Point, b: Point, c: Point, d: Point) -> bool {
+    let (ab_c, ab_d, cd_a, cd_b) = (
+        orient(a, b, c),
+        orient(a, b, d),
+        orient(c, d, a),
+        orient(c, d, b),
+    );
+    (ab_c.signum() != ab_d.signum()
+        && ab_c != 0.
+        && ab_d != 0.
+        && cd_a.signum() != cd_b.signum()
+        && cd_a != 0.
+        && cd_b != 0.)
+        || on_segment(a, b, c)
+        || on_segment(a, b, d)
+        || on_segment(c, d, a)
+        || on_segment(c, d, b)
+}
+
+/// Signed-area AA represents a simple boundary (no multi-winding paint).
+/// Reject ambiguous crossings/touches instead of quietly inventing fill.
+fn simple(poly: &[Point]) -> Result<(), String> {
+    let n = poly.len();
+    if n < 3 {
+        return Err("projective roto contour collapses to fewer than three vertices".into());
+    }
+    // Translation-invariant area calculation to avoid cancellation far offscreen.
+    let o = poly[0];
+    let area = (0..n)
+        .map(|i| cross(sub(poly[i], o), sub(poly[(i + 1) % n], o)))
+        .sum::<f64>();
+    if !area.is_finite() || area.abs() < 1e-8 {
+        return Err("projective roto contour has no finite enclosed area".into());
+    }
+    let mut order = Vec::new();
+    crate::resource_limits::reserve(
+        n.checked_mul(std::mem::size_of::<(usize, [f64; 4])>())
+            .ok_or("projective roto intersection allocation overflow")?,
+    )?;
+    order
+        .try_reserve_exact(n)
+        .map_err(|e| format!("projective roto intersection workspace: {e}"))?;
+    for i in 0..n {
+        let a = poly[i];
+        let b = poly[(i + 1) % n];
+        let c = poly[(i + 2) % n];
+        if near_collinear(a, b, c) && dot(sub(b, a), sub(c, b)) < 0. {
+            return Err("projective roto contour reverses over an adjacent edge".into());
+        }
+        order.push((i, bbox(a, b)));
+    }
+    order.sort_unstable_by(|a, b| a.1[0].total_cmp(&b.1[0]));
+    let mut comparisons = 0usize;
+    for (pos, &(i, bi)) in order.iter().enumerate() {
+        crate::guard::check();
+        for &(j, bj) in &order[pos + 1..] {
+            if bj[0] > bi[2] + 1e-9 {
+                break;
+            }
+            comparisons += 1;
+            if comparisons > MAX_INTERSECTION_CHECKS {
+                return Err("projective roto contour intersection work budget exceeded".into());
+            }
+            if (i + 1) % n == j || (j + 1) % n == i || !overlap(bi, bj) {
+                continue;
+            }
+            if intersects(poly[i], poly[(i + 1) % n], poly[j], poly[(j + 1) % n]) {
+                return Err("projective roto requires one simple closed contour; self-intersection or touch".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+// Integral average of clamp(q(t), 0, 1) for affine q. Exact across
+// intersections with both vertical pixel boundaries, including canvas clips.
+fn clipped_average(a: f64, b: f64) -> f64 {
+    let (lo, hi) = (a.min(b), a.max(b));
+    if hi <= 0. {
+        return 0.;
+    }
+    if lo >= 1. {
+        return 1.;
+    }
+    if lo >= 0. && hi <= 1. {
+        return (lo + hi) * 0.5;
+    }
+    let f = |v: f64| {
+        if v <= 0. {
+            0.
+        } else if v < 1. {
+            0.5 * v * v
+        } else {
+            v - 0.5
+        }
+    };
+    ((f(hi) - f(lo)) / (hi - lo)).clamp(0., 1.)
+}
+
+/// Difference-form analytic integration: each directed edge contributes
+/// winding area to every pixel to its right; prefix sum the exact row
+/// integrals. A simple contour gives binary winding almost everywhere.
+/// Offscreen edges, vertical & horizontal clip intersections are exact.
+pub(super) fn raster(poly: &[Point], w: usize, h: usize) -> Result<Vec<f64>, String> {
+    if w == 0 || h == 0 {
+        return Err("projective roto empty raster".into());
+    }
+    let stride = w.checked_add(1).ok_or("projective roto stride overflow")?;
+    let n = stride
+        .checked_mul(h)
+        .ok_or("projective roto raster overflow")?;
+    crate::resource_limits::reserve(
+        n.checked_mul(8)
+            .ok_or("projective roto raster bytes overflow")?,
+    )?;
+    let mut acc = Vec::<f64>::new();
+    acc.try_reserve_exact(n)
+        .map_err(|e| format!("projective roto coverage allocation: {e}"))?;
+    acc.resize(n, 0.);
+    let mut work = MAX_EDGE_WORK;
+    for i in 0..poly.len() {
+        crate::guard::check();
+        let mut a = poly[i];
+        let mut b = poly[(i + 1) % poly.len()];
+        if a[1] == b[1] {
+            continue;
+        }
+        let sign = if a[1] < b[1] {
+            1.
+        } else {
+            std::mem::swap(&mut a, &mut b);
+            -1.
+        };
+        let first = a[1].floor().clamp(0., h as f64) as usize;
+        let end = b[1].ceil().clamp(0., h as f64) as usize;
+        let dxdy = (b[0] - a[0]) / (b[1] - a[1]);
+        for y in first..end {
+            if y % 1024 == 0 {
+                crate::guard::check();
+            }
+            let yl = (y as f64).max(a[1]);
+            let yh = (y as f64 + 1.).min(b[1]);
+            if yh <= yl {
+                continue;
+            }
+            let xa = a[0] + dxdy * (yl - a[1]);
+            let xb = a[0] + dxdy * (yh - a[1]);
+            let left = xa.min(xb).floor().clamp(0., w as f64) as usize;
+            let right = xa.max(xb).ceil().clamp(0., w as f64) as usize;
+            work = work
+                .checked_sub(1 + right - left)
+                .ok_or("projective roto coverage work budget exceeded")?;
+            let scale = sign * (yh - yl);
+            let row = y * stride;
+            let mut prev = 0.;
+            for x in left..right {
+                let v = scale * clipped_average(x as f64 + 1. - xa, x as f64 + 1. - xb);
+                acc[row + x] += v - prev;
+                prev = v;
+            }
+            acc[row + right] += scale - prev;
+        }
+    }
+    // Compact in-place to avoid retaining a second full float coverage plane.
+    for y in 0..h {
+        if y % 1024 == 0 {
+            crate::guard::check();
+        }
+        let mut sum = 0.;
+        for x in 0..w {
+            sum += acc[y * stride + x];
+            if !sum.is_finite() || sum.abs() > 1.000001 {
+                return Err("projective roto invalid integrated winding coverage".into());
+            }
+            acc[y * w + x] = sum.abs().min(1.);
+        }
+    }
+    acc.truncate(w * h);
+    Ok(acc)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    // Independent direct Sutherland-Hodgman pixel-cell clipping and shoelace:
+    // no directed-edge integration, prefix sum or clipped-average reuse.
+    fn clip(poly: &[Point], axis: usize, b: f64, above: bool) -> Vec<Point> {
+        if poly.is_empty() {
+            return vec![];
+        }
+        let inside = |p: Point| if above { p[axis] >= b } else { p[axis] <= b };
+        let mut out = vec![];
+        let mut prev = *poly.last().unwrap();
+        for &p in poly {
+            if inside(prev) != inside(p) {
+                let t = (b - prev[axis]) / (p[axis] - prev[axis]);
+                out.push([
+                    prev[0] + t * (p[0] - prev[0]),
+                    prev[1] + t * (p[1] - prev[1]),
+                ]);
+            }
+            if inside(p) {
+                out.push(p);
+            }
+            prev = p;
+        }
+        out
+    }
+    fn oracle(poly: &[Point], w: usize, h: usize) -> Vec<f64> {
+        (0..w * h)
+            .map(|i| {
+                let x = (i % w) as f64;
+                let y = (i / w) as f64;
+                let p = clip(poly, 0, x, true);
+                let p = clip(&p, 0, x + 1., false);
+                let p = clip(&p, 1, y, true);
+                let p = clip(&p, 1, y + 1., false);
+                if p.len() < 3 {
+                    return 0.;
+                }
+                // independent local-to-cell shoelace
+                (0..p.len())
+                    .map(|k| {
+                        let a = p[k];
+                        let b = p[(k + 1) % p.len()];
+                        (a[0] - x) * (b[1] - y) - (a[1] - y) * (b[0] - x)
+                    })
+                    .sum::<f64>()
+                    .abs()
+                    * 0.5
+            })
+            .collect()
+    }
+    fn error(a: &[f64], b: &[f64]) -> f64 {
+        a.iter()
+            .zip(b)
+            .map(|(x, y)| (x - y).abs())
+            .fold(0., f64::max)
+    }
+    #[test]
+    fn exact_offscreen_subpixel_polygon_against_direct_cell_clipping() {
+        let q = [[-2.2, 1.25], [3.8, -1.3], [9.1, 2.7], [5.2, 7.0]];
+        simple(&q).unwrap();
+        let want = oracle(&q, 8, 6);
+        let got = raster(&q, 8, 6).unwrap();
+        let e = error(&want, &got);
+        assert!(e < 2e-12, "area integration {e}");
+        let reverse = q.iter().copied().rev().collect::<Vec<_>>();
+        assert!(error(&raster(&reverse, 8, 6).unwrap(), &want) < 2e-12);
+        let tri = [[0., 0.], [1., 0.], [0., 1.]];
+        let t = raster(&tri, 1, 1).unwrap();
+        assert!((t[0] - 0.5).abs() < 1e-12);
+    }
+    fn bez(c: &[Point; 4], u: f64) -> Point {
+        let v = 1. - u;
+        std::array::from_fn(|i| {
+            v * v * v * c[0][i]
+                + 3. * v * v * u * c[1][i]
+                + 3. * v * u * u * c[2][i]
+                + u * u * u * c[3][i]
+        })
+    }
+    #[test]
+    fn genuine_rational_cubic_matches_dense_direct_projection_and_beats_naive_handles() {
+        let (w, h) = (36, 28);
+        let src = [[0., 0.], [1., 0.], [1., 1.], [0., 1.]];
+        // Known explicit perspective, independently evaluated. Dest quad
+        // remains convex and all reference denominators are positive.
+        let hmap = |p: Point| {
+            let d = 1. + 0.72 * p[0] - 0.28 * p[1];
+            [
+                (1.24 * p[0] + 0.10 * p[1] - 0.16) / d,
+                (0.14 * p[0] + 0.91 * p[1] + 0.06) / d,
+            ]
+        };
+        let dest = src.map(hmap);
+        let curves = [
+            [[0.18, 0.50], [0.12, 0.25], [0.34, 0.12], [0.50, 0.16]],
+            [[0.50, 0.16], [0.78, 0.20], [0.92, 0.28], [0.83, 0.51]],
+            [[0.83, 0.51], [0.78, 0.78], [0.66, 0.91], [0.49, 0.83]],
+            [[0.49, 0.83], [0.23, 0.80], [0.13, 0.67], [0.18, 0.50]],
+        ];
+        let map = Map::new(&src, &dest, w, h).unwrap();
+        let poly = flatten(&map, &curves, 0.001).unwrap();
+        let actual = raster(&poly, w, h).unwrap();
+        let mut dense = vec![];
+        let mut naive = vec![];
+        for c in &curves {
+            let wrong = c.map(|p| px(hmap(p), w, h));
+            for i in 0..1024 {
+                let u = i as f64 / 1024.;
+                dense.push(px(hmap(bez(c, u)), w, h));
+                naive.push(bez(&wrong, u));
+            }
+        }
+        let truth = oracle(&dense, w, h);
+        let true_error = error(&actual, &truth);
+        let naive_error = error(&oracle(&naive, w, h), &truth);
+        println!("rational max pixel coverage error {true_error:.6e}, wrong Cartesian-handle error {naive_error:.6e}, vertices {}",poly.len());
+        assert!(true_error < 0.003 && naive_error > 0.03 && naive_error > 10. * true_error);
+    }
+    #[test]
+    fn valid_endpoints_cannot_hide_intermediate_fold_or_self_intersection() {
+        let a = [[0., 0.], [1., 0.], [1., 1.], [0., 1.]];
+        let b = [[1., 1.], [0., 1.], [0., 0.], [1., 0.]];
+        assert!(quad_ok(&a, 80, 60) && quad_ok(&b, 80, 60));
+        assert!(!interval_ok(&a, &b, 80, 60));
+        let bad = [[0., 0.], [4., 4.], [0., 4.], [4., 0.]];
+        assert!(simple(&bad).is_err());
+        assert!(Map::new(&a, &bad, 80, 60).is_err());
+    }
+}

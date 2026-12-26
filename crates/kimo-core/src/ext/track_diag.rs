@@ -319,4 +319,5 @@ pub fn commands() -> Vec<Command> { vec![
                 files.push(json!({"frame": ts.first + i, "png": path, "meta": side, "features_drawn": shown, "residual_px": stats(&lens)})); }
             Ok(json!({"fit_id": fit_id, "files": files, "seconds": t0.elapsed().as_secs_f64(), "legend": "green dot = predicted, red vector = tracked minus predicted, magnified; blue quad = fitted corners", "caveat": CAVEAT_HELDOUT})) } },
     apply_fit::command(),
+    apply_fit::matte_command(),
 ] }

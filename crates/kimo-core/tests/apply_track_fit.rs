@@ -91,3 +91,52 @@ fn bound_tracking_does_not_reuse_stale_decoded_pixels(){
     assert_eq!(bound.0,json!(kimo_core::deps::sha256_hex(&b)));
     assert_eq!(bound,clean);assert_ne!(bound.1,original.1);
 }
+
+#[test]
+fn actual_measured_fit_bakes_editable_vector_matte_with_source_clock_protection(){
+    let folder=Folder(std::env::temp_dir().join(format!("kimo-projective-measured-roto-{}",std::process::id())));
+    std::fs::create_dir_all(&folder.0).unwrap();let path=plate(&folder);
+    let mut s=Session::new();
+    call(&mut s,"project_set",json!({"width":W,"height":H,"fps":24,"render_quality":"current"}));
+    call(&mut s,"set_color_pipeline",json!({"settings":{"enabled":true,"input_transfer":0,"input_gamut":0,"working_gamut":0}}));
+    let tr=call(&mut s,"add_track",json!({}))["track_id"].clone();let asset=call(&mut s,"import_media",json!({"path":path}))["asset_id"].clone();
+    let source=call(&mut s,"add_clip",json!({"track_id":tr,"source_type":"media","asset_id":asset,"start":1.,"in_point":1./24.,"duration":6./24.,"fit":"stretch"}))["clip_id"].clone();
+    let roi=json!([0.20,0.22,0.67,0.22,0.67,0.70,0.20,0.70]);
+    let track=call(&mut s,"track_features",json!({"clip_id":source,"roi":roi,"start":0,"end":5,"max_features":120,"min_distance":5,"window":6,"levels":2,"fb_threshold_px":0.5}));
+    assert_eq!(track["source_binding"]["status"],"bound");
+    let fit=call(&mut s,"fit_track_homography",json!({"track_id":track["track_id"],"corners":roi,"smooth":0,"ransac_threshold_px":1.,"include_rows":false}));
+    let points=json!([{"x":0.30,"y":0.35},{"x":0.52,"y":0.35},{"x":0.52,"y":0.53},{"x":0.30,"y":0.53}]);
+    let before=serde_json::to_vec(&s.project).unwrap();let history=s.undo.len();
+    let mut req=json!({"fit_id":fit["fit_id"],"target_clip_id":source,"output":"matte","points":points,"max_heldout_p95_px":2.,"include_rows":true});
+    let plan=call(&mut s,"apply_track_fit_matte",req.clone());
+    assert_eq!(plan["ready"],true,"{plan}");assert_eq!(plan["frames"],6);
+    assert_eq!(s.undo.len(),history);assert_eq!(serde_json::to_vec(&s.project).unwrap(),before);
+    req["dry_run"]=json!(false);req["expect_revision"]=plan["revision"].clone();req["expect_plan_sha256"]=json!("incorrect");
+    assert!(dispatch(&mut s,"apply_track_fit_matte",&req).unwrap_err().contains("plan_drift"));
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(),before);
+    req["expect_plan_sha256"]=plan["plan_sha256"].clone();
+    let result=call(&mut s,"apply_track_fit_matte",req);
+    assert_eq!(result["applied"],true);assert_eq!(result["keys_written"],6);assert_eq!(s.undo.len(),history+1);
+    let c=s.project.find_clip(source.as_str().unwrap()).unwrap();
+    let fx=c.effects.iter().find(|e|Some(e.id.as_str())==result["effect_id"].as_str()).unwrap();
+    let actual:Value=serde_json::from_str(&fx.strings["graph"]).unwrap();
+    assert_eq!(actual,plan["graph"]);
+    assert_eq!(actual["nodes"][0]["params"]["points"],points);
+    let t=1.+4./24.;
+    render::prepare_at(&s.project,&mut s.cache,Some(t)).unwrap();let actual=render::render_frame(&s.project,t,&s.cache).unwrap();
+    let(mut mass,mut xsum,mut ysum)=(0.,0.,0.);
+    for y in 0..H{for x in 0..W{let a=actual.d[(y*W+x)*4]as f64;mass+=a;xsum+=a*(x as f64+0.5);ysum+=a*(y as f64+0.5);}}
+    // Independent physical frame translation 2 px horizontally / 1 px vertically.
+    assert!((xsum/mass-(0.41*W as f64+8.)).abs()<1.5);
+    assert!((ysum/mass-(0.44*H as f64+4.)).abs()<1.5);
+    let before=serde_json::to_vec(&s.project).unwrap();
+    assert!(dispatch(&mut s,"trim_clip",&json!({"clip_id":source,"in_point":2./24.})).unwrap_err().contains("source-clock drift"));
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(),before);
+    // Real structural split shifts both graph clock and source in-point,
+    // preserving the exact measured correspondence at the same timeline time.
+    call(&mut s,"split_clip",json!({"clip_id":source,"at":1.+3./24.}));
+    render::prepare_at(&s.project,&mut s.cache,Some(t)).unwrap();
+    let split=render::render_frame(&s.project,t,&s.cache).unwrap();
+    let max=split.d.iter().zip(&actual.d).map(|(a,b)|(a-b).abs()).fold(0f32,f32::max);
+    assert!(max<2e-6,"split changed fitted matte {max}");
+}

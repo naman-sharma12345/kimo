@@ -116,8 +116,31 @@ pub(super) fn command()->Command{
     ],&["fit_id","target_clip_id"]);schema["additionalProperties"]=json!(false);
     Command{name:"apply_track_fit",description:"Bake a stored robust homography or ECC fit into editable planar corner-pin keyframes. Dry-run by default: exact half-open timeline frame span, held-out residuals, carried/invalid frames and revision. Apply with dry_run:false + expect_revision using a hash-bound unchanged decoded plate and canvas-aligned target; no extrapolation, silent partial bake or destructive replacement. Residuals are measurement disagreement, not ground-truth accuracy. Use track_features and fit_track_homography or ecc_refine_track, then review before applying.",mutates:true,schema,run}
 }
-fn run(ss:&mut Session,a:&Value)->Result<Value,String>{
-    keys(a,&["fit_id","target_clip_id","dry_run","expect_revision","replace_existing","allow_carried","min_heldout","max_heldout_p95_px","include_rows"])?;
+pub(super) fn matte_command()->Command{
+    let mut schema=obj(vec![
+        ("fit_id",s("explicit measured robust/ECC fit ID")),
+        ("target_clip_id",s("canvas-aligned layer; its entire frame span is inside the measured fit")),
+        ("points",json!({"type":"array","minItems":3,"maxItems":256,"items":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"ix":{"type":"number"},"iy":{"type":"number"},"ox":{"type":"number"},"oy":{"type":"number"}},"required":["x","y"],"additionalProperties":false},"description":"One closed simple reference-canvas path. x,y normalized anchors; ix,iy,ox,oy normalized in/out offsets. All anchors and controls inside the fitted reference ROI."})),
+        ("output",json!({"type":"string","enum":["matte","cutout"],"default":"matte"})),
+        ("tolerance_px",n("adaptive rational-curve geometric tolerance in destination pixels 0.0001..0.05; default 0.001")),
+        ("dry_run",json!({"type":"boolean","default":true})),
+        ("expect_revision",s("required for apply, from successful dry run")),
+        ("expect_plan_sha256",s("required for apply, exact editable graph hash from successful dry run")),
+        ("allow_carried",json!({"type":"boolean","default":false})),
+        ("min_heldout",json!({"type":"integer","minimum":1,"maximum":1000,"default":2})),
+        ("max_heldout_p95_px",json!({"type":"number","minimum":0.01,"maximum":1000,"default":3})),
+        ("include_rows",json!({"type":"boolean","default":false,"description":"include per-frame measurements and complete editable graph"})),
+    ],&["fit_id","target_clip_id","points"]);schema["additionalProperties"]=json!(false);
+    Command{name:"apply_track_fit_matte",description:"Bake a reviewed planar fit and editable reference Bézier shape into a perspective-exact roto matte. Uses the unchanged hash-bound decoded plate, half-open measured span, held-out residual gate and dry-run revision plus graph hash. Real rational-projective curves, analytic antialiasing; destination quad keys interpolate, final sampled frame holds to the explicit out-point. Matte or coverage-multiplying cutout; appends a native graph, does not replace effects or certify tracker accuracy. Requires current managed scene-linear project.",mutates:true,schema,run:run_matte}
+}
+fn run(ss:&mut Session,a:&Value)->Result<Value,String>{run_mode(ss,a,false)}
+fn run_matte(ss:&mut Session,a:&Value)->Result<Value,String>{run_mode(ss,a,true)}
+fn run_mode(ss:&mut Session,a:&Value,matte:bool)->Result<Value,String>{
+    if matte{
+        keys(a,&["fit_id","target_clip_id","points","output","tolerance_px","dry_run","expect_revision","expect_plan_sha256","allow_carried","min_heldout","max_heldout_p95_px","include_rows"])?;
+    }else{
+        keys(a,&["fit_id","target_clip_id","dry_run","expect_revision","replace_existing","allow_carried","min_heldout","max_heldout_p95_px","include_rows"])?;
+    }
     let fid=required_id(a,"fit_id")?;let target_id=required_id(a,"target_clip_id")?;
     let dry=boolean(a,"dry_run",true)?;let replace=boolean(a,"replace_existing",false)?;
     let allow_carried=boolean(a,"allow_carried",false)?;let include_rows=boolean(a,"include_rows",false)?;
@@ -130,8 +153,9 @@ fn run(ss:&mut Session,a:&Value)->Result<Value,String>{
     if expected.is_some_and(|r|r!=rev.as_str()){return Err("project_drift: changed since rehearsal; dry-run apply_track_fit again".into());}
     let fm=lock_f();let f=fm.get(fid).ok_or("unknown fit_id; run fit_track_homography first")?;
     let tm=lock_t();let ts=tm.get(&f.track_id).ok_or("fit's track set no longer exists")?;
-    if ts.clip_id==target_id{return Err("target must differ from tracked plate".into());}
+    if ts.clip_id==target_id&&!matte{return Err("target must differ from tracked plate".into());}
     let p=&ss.project;let fps=p.fps;
+    if matte&&(!p.v10()||!p.color_pipeline.enabled||p.color_pipeline.is_reference_display_master()){return Err("projective roto requires current managed scene-linear project".into());}
     if !fps.is_finite()||fps<=0.||fps!=ts.fps||p.width as usize!=ts.w||p.height as usize!=ts.h{return Err("project size or fps changed since tracking; re-run track_features".into());}
     let source=media_clip(ss,&ts.clip_id)?;source_geometry(p,&source)?;
     let binding=ts.binding.as_ref().map_err(|why|format!("fit not bound to source media: {why}; re-run track_features with bind_for_apply:true"))?;
@@ -139,6 +163,7 @@ fn run(ss:&mut Session,a:&Value)->Result<Value,String>{
     let target=p.find_clip(target_id).ok_or("target clip not found")?;
     if matches!(target.source,Source::Adjustment){return Err("adjustment layers do not support a planar canvas pin".into());}
     canvas_geometry(p,target,"target")?;
+    if matte&&existing_pin(target){return Err("projective roto target has existing planar pin; use an aligned raw target".into());}
     if existing_pin(target)&&!replace{return Err("target has existing planar-pin curves; rehearse with replace_existing:true to replace explicitly".into());}
     let tt=p.tracks.iter().find(|t|t.clips.iter().any(|c|c.id==target_id)).ok_or("target track missing")?;
     if tt.locked{return Err("target track is locked; unlock before applying".into());}
@@ -174,7 +199,7 @@ fn run(ss:&mut Session,a:&Value)->Result<Value,String>{
             if include_rows{rows.push(row);}
         }quads.push(q);
     }
-    let source_id=ts.clip_id.clone();let track_id=f.track_id.clone();let source_sha=binding.file_sha.clone();let kind=f.kind.clone();
+    let reference=f.corners0;let source_id=ts.clip_id.clone();let track_id=f.track_id.clone();let source_sha=binding.file_sha.clone();let kind=f.kind.clone();
     drop(tm);drop(fm);
     let ready=fail_count==0;
     let mut report=json!({"ready":ready,"dry_run":dry,"applied":false,"fit_id":fid,"fit_kind":kind,"track_id":track_id,
@@ -187,8 +212,52 @@ fn run(ss:&mut Session,a:&Value)->Result<Value,String>{
         "failures_truncated":fail_count>20&&!include_rows,"replace_existing":replace,"target_track_hidden":target_hidden,"visibility_note":"A valid pin is not a visibility guarantee: higher layers, opacity and hidden matte/graph inputs may still occlude it.",
         "caveats":[CAVEAT_HELDOUT,CAVEAT_FB,"Coordinates are the decoded media canvas. A pass does not certify point identity; inspect the plate and fit. Fit is session-only; baked keys persist. Source content checked at analysis and application, not locked against concurrent modification."]});
     if include_rows{report["rows"]=json!(rows);}
+    let mut matte_graph=None;
+    if matte{
+        report["apply_kind"]=json!("projective_roto_matte");
+        report["binding_note"]=json!(if target_id==source_id {
+            "Same-source fit pins registered source clock/asset identity and refuses stale slips/retimes/fit changes. Existing original-media pin can additionally enforce future byte identity."
+        }else{
+            "Detached clip-local bake, not a live tracking dependency. Moving/replacing this target does not recompute alignment to the source plate."
+        });
+        if ready{
+            let points=a.get("points").filter(|v|v.is_array()).ok_or("projective roto points must be an array")?;
+            let output=choice(a,"output","matte",&["matte","cutout"])?;
+            let tolerance=finite_num(a,"tolerance_px",0.001,0.0001,0.05)?;
+            let norm=|q:[P;4]|q.map(|(x,y)|[x/p.width as f64,y/p.height as f64]);
+            let keyframes=quads.iter().enumerate().map(|(i,q)|q.map(|q|json!({"t":i as f64/fps,"quad":norm(q)}))).collect::<Option<Vec<_>>>().ok_or("incomplete projective roto plan")?;
+            let mut graph=json!({"nodes":[{"id":"tracked-roto","type":"projective_roto_matte",
+                "inputs":{"source":crate::vfx_graph::SOURCE_FRAME},"params":{"width":p.width,"height":p.height,
+                "reference_quad":norm(reference),"points":points,"keys":keyframes,"end":target.duration,"tolerance_px":tolerance,"output":output}}],
+                "output":"tracked-roto"});
+            if target_id==source_id{
+                let Source::Media{asset}=&target.source else{return Err("tracked plate must be media".into());};
+                graph["nodes"][0]["params"]["bound_target"]=json!({"asset_id":asset,"in_point":target.in_point,
+                    "speed":target.speed,"fps":fps,"fit":target.props.get("fit").map_or(0.,|p|p.base),
+                    "frame_blend":p.frame_blend_conform});
+            }
+            let parsed=crate::vfx_graph::parse_graph(&graph)?;crate::vfx_graph::validate(&parsed)?;
+            let sha=crate::deps::sha256_hex(graph.to_string().as_bytes());
+            report["plan_sha256"]=json!(sha);
+            if include_rows{report["graph"]=graph.clone();}
+            if !dry{
+                let expected=required_id(a,"expect_plan_sha256")?;
+                if expected!=sha{return Err("projective roto plan_drift: authored graph differs from successful rehearsal".into());}
+            }
+            matte_graph=Some(graph);
+        }
+    }
     if dry{report["no_history"]=json!(true);return Ok(report);}
     if !ready{return Err(format!("track fit rejected: {fail_count} frame(s) failed; first failure {}. Use dry_run:true for all failed ranges; no keys were written.",report["failures"][0]));}
+    if matte{
+        let graph=matte_graph.ok_or("incomplete projective roto graph")?;
+        // Append, never replace the user's existing graph. The entire fit,
+        // contour and exact registered graph have been validated without
+        // mutation; command transaction records one undo and its post-guard.
+        let applied=crate::ext::vfx_graph_tools::attach(ss,&json!({"clip_id":target_id,"graph":graph,"fade":0}),true)?;
+        report["applied"]=json!(true);report["effect_id"]=applied["effect_id"].clone();
+        report["keys_written"]=json!(n);report["history_label"]=json!(format!("apply_track_fit_matte {fid} to {target_id}"));return Ok(report);
+    }
     // Construct replacement before touching the project; no fallible edit
     // remains after the single swap. Dispatcher records exactly one undo.
     let mut props=target.props.clone();for name in PIN_PROPS{props.remove(*name);}props.insert("pin_on".into(),Prop::new(1.));
