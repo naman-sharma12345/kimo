@@ -338,3 +338,134 @@ fn live_sparse_blendshapes_compose_with_joint_motion_render_and_sdk() {
         .unwrap()
         .success());
 }
+
+#[test]
+fn affine_and_morph_point_cache_has_exact_samples_shared_topology_and_sdk_readback() {
+    let d = Scratch::new();
+    let path = d.0.join("cache.usda");
+    let mut a = fixture(&path);
+    // Non-unit animated joint-local scale is valid native LBS but explicitly
+    // refused by the editable live UsdSkel rigid profile.
+    a["scene"]["sources"][1]["skin"]["joints"][0]["keys"][1]["local"]["scale"] =
+        json!([1.2, 0.75, 1.1]);
+    let morph = json!([{"id":"Lift","weight":0.,"keys":[{"time":0.,"weight":0.},{"time":0.6,"weight":1.},{"time":2.,"weight":0.4}],"deltas":(272..289).map(|i|json!({"vertex":i,"position":[0.15,0.,0.8],"normal":[0.08,0.,0.],"tangent":[0.,0.07,0.]})).collect::<Vec<_>>() }]);
+    for src in a["scene"]["sources"].as_array_mut().unwrap() {
+        src["skin"]["morphs"] = morph.clone();
+    }
+    let mut ss = Session::new();
+    let before = serde_json::to_vec(&ss.project).unwrap();
+    let e = run(&mut ss, &a).unwrap_err();
+    assert!(e.contains("unit local"), "{e}");
+    assert!(!path.exists());
+    a.as_object_mut().unwrap().remove("animation");
+    let times = [0.125, 0.31, 0.6, 0.75, 1.05, 1.375, 1.62, 1.875];
+    a["point_cache"] =
+        json!({"times":times,"time_codes_per_second":24000./1001.,"start_time_code":1001.});
+    a["scene"]["sources"].as_array_mut().unwrap().push(
+        json!({"kind":"primitive","primitive":{"kind":"cube","size":[1.,1.,1.],"subdivisions":1}}),
+    );
+    a["scene"]["nodes"].as_array_mut().unwrap().push(json!({"source":2,"material":1,"world":[[1.,0.,0.,-3.],[0.,1.,0.,1.],[0.,0.,1.,3.],[0.,0.,0.,1.]]}));
+    a["ids"]["sources"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("StaticCube"));
+    a["ids"]["nodes"].as_array_mut().unwrap().push(json!("D"));
+    let r = dispatch(&mut ss, "export_scene3d_point_cache_usda", &a).unwrap();
+    assert_eq!(r["cache_sources"], 2);
+    assert_eq!(r["vertex_samples"], 578 * times.len());
+    assert_eq!(r["unique_vertices"], 602);
+    let bytes = std::fs::read(&path).unwrap();
+    let text = std::str::from_utf8(&bytes).unwrap();
+    assert!(
+        text.contains("points.timeSamples")
+            && text.contains("normals.timeSamples")
+            && text.contains("extent.timeSamples")
+            && text.contains("primvars:kimo:tangent.timeSamples")
+            && !text.contains("def Skeleton")
+    );
+    assert!(dispatch(&mut ss, "export_scene3d_point_cache_usda", &a).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert_eq!(serde_json::to_vec(&ss.project).unwrap(), before);
+    let no = d.0.join("bad-cache.usda");
+    // 4,624 vertex samples fit this limit, but repeated triangle/weight/key
+    // and morph validation work is larger. Reject before opening a cache.
+    let mut overwork = a.clone();
+    overwork["path"] = json!(no);
+    let old_limit = ss.resource_limits.max_samples;
+    ss.resource_limits.max_samples = 5_000;
+    let budget_error = dispatch(&mut ss, "export_scene3d_point_cache_usda", &overwork).unwrap_err();
+    ss.resource_limits.max_samples = old_limit;
+    assert!(budget_error.contains("workload"), "{budget_error}");
+    assert!(!no.exists());
+    for timing in [
+        json!({"times":[0.2,0.2],"time_codes_per_second":24.,"start_time_code":0.}),
+        json!({"times":[1.,1.+f64::EPSILON],"time_codes_per_second":0.001,"start_time_code":1001.}),
+        json!({"times":Vec::<f64>::new(),"time_codes_per_second":24.,"start_time_code":0.}),
+        json!({"times":(0..129).map(f64::from).collect::<Vec<_>>(),"time_codes_per_second":24.,"start_time_code":0.}),
+    ] {
+        let mut bad = a.clone();
+        bad["path"] = json!(no);
+        bad["point_cache"] = timing;
+        assert!(dispatch(&mut ss, "export_scene3d_point_cache_usda", &bad).is_err());
+        assert!(!no.exists());
+    }
+    // Late native morph collapse must not publish a partial first-frame cache.
+    let mut bad = a.clone();
+    bad["path"] = json!(no);
+    let skin = &mut bad["scene"]["sources"][0]["skin"];
+    let tri = skin["stream"]["indices"][0].as_array().unwrap();
+    let (i, j) = (
+        tri[0].as_u64().unwrap() as usize,
+        tri[1].as_u64().unwrap() as usize,
+    );
+    let pa: [f32; 3] =
+        serde_json::from_value(skin["stream"]["vertices"][i]["position"].clone()).unwrap();
+    let pb: [f32; 3] =
+        serde_json::from_value(skin["stream"]["vertices"][j]["position"].clone()).unwrap();
+    let delta = std::array::from_fn::<_, 3, _>(|k| f64::from(pa[k]) - f64::from(pb[k]));
+    skin["morphs"] = json!([{"id":"Collapse","weight":0.,"keys":[{"time":0.125,"weight":0.},{"time":1.875,"weight":1.}],"deltas":[{"vertex":j,"position":delta,"normal":[0.,0.,0.],"tangent":[0.,0.,0.]}]}]);
+    let error = dispatch(&mut ss, "export_scene3d_point_cache_usda", &bad).unwrap_err();
+    assert!(error.contains("zero-area"), "{error}");
+    assert!(!no.exists());
+    let Some(python) = std::env::var_os("KIMO_OPENUSD_PYTHON") else {
+        return;
+    };
+    let scene: Scene = serde_json::from_value(a["scene"].clone()).unwrap();
+    let mut refs = vec![];
+    for time in times {
+        let sampled = animate::sample(&scene, &Animation::default(), time).unwrap();
+        let compiled = scene::compile(&sampled, &mut scene::Cache::new()).unwrap();
+        let mut draws = vec![];
+        for d in &compiled.draws {
+            let world = node_ingest::transform(&d.stream, d.world).unwrap();
+            draws.push(json!({"local":d.stream.vertices.iter().map(|v|v.position).collect::<Vec<_>>(),"normal":d.stream.vertices.iter().map(|v|v.normal).collect::<Vec<_>>(),"tangent":d.stream.vertices.iter().map(|v|v.tangent).collect::<Vec<_>>(),"uv":d.stream.vertices.iter().map(|v|v.uv).collect::<Vec<_>>(),"indices":d.stream.indices,"world":world.vertices.iter().map(|v|v.position).collect::<Vec<_>>() }));
+        }
+        refs.push(json!({"code":1001.+(time-0.125)*(24000./1001.),"draws":draws}));
+    }
+    let oracle = d.0.join("cache-oracle.json");
+    std::fs::write(&oracle, serde_json::to_vec(&refs).unwrap()).unwrap();
+    let script =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/scene_point_cache_verify.py");
+    assert!(std::process::Command::new(&python)
+        .arg(script)
+        .arg(&path)
+        .arg(&oracle)
+        .status()
+        .unwrap()
+        .success());
+    let importer = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/scene_usd_to_kimo.py");
+    let refusal = std::process::Command::new(python)
+        .arg(importer)
+        .arg(path)
+        .args(["--meters-per-scene-unit", "0.025", "--target-path"])
+        .arg(&no)
+        .output()
+        .unwrap();
+    let why = String::from_utf8_lossy(&refusal.stderr);
+    assert!(!refusal.status.success() && refusal.stdout.is_empty() && !no.exists());
+    assert!(
+        why.contains("unsupported stage metadata or time samples")
+            || why.contains("time samples unsupported"),
+        "{why}"
+    );
+}

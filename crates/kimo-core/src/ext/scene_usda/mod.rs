@@ -1,4 +1,4 @@
-//! Export a bounded static Kimo scene descriptor. No runtime USD or Python dependency.
+//! Export bounded static/deformed Kimo scene descriptors. No runtime USD or Python dependency.
 use super::kit::*;
 use crate::threed::{
     lighting_stage::Light,
@@ -16,6 +16,7 @@ use std::{
 mod matrix;
 #[path = "skel.rs"]
 mod skel;
+mod cache;
 use matrix::{basis, convert, local, pose, travel, xform};
 
 /// Name maps are explicit: never silently shift an asset's identity on reorder.
@@ -82,22 +83,28 @@ fn f32_checked(v: f64) -> Result<f32, String> {
         Ok(f)
     }
 }
-fn mesh(out: &mut String, src: &str, st: &Stream, s: f64) -> Result<(), String> {
+fn usd_point(p: [f32; 3], s: f64) -> Result<[f32; 3], String> {
+    let p = basis(p.map(f64::from)).map(|v| v * s);
+    Ok([f32_checked(p[0])?, f32_checked(p[1])?, f32_checked(p[2])?])
+}
+fn triangle_survives(pa:[f32;3],pb:[f32;3],pc:[f32;3])->bool {
+    let (pa,pb,pc)=(pa.map(f64::from),pb.map(f64::from),pc.map(f64::from));
+    let e:[f64;3]=std::array::from_fn(|j|pb[j]-pa[j]);
+    let f:[f64;3]=std::array::from_fn(|j|pc[j]-pa[j]);
+    !(0..3).all(|j| e[(j+1)%3]*f[(j+2)%3] == e[(j+2)%3]*f[(j+1)%3])
+}
+fn mesh_open(out: &mut String, src: &str, st: &Stream, s: f64) -> Result<(), String> {
     // All coordinates are authored in stage units. The positive scalar and proper
     // basis rotation preserve orientation, split normals, seams and tangent w.
     let mut lo = [f32::INFINITY; 3];
     let mut hi = [f32::NEG_INFINITY; 3];
     writeln!(out,"def Mesh \"{src}\" {{\nuniform token subdivisionScheme = \"none\"\nuniform token orientation = \"rightHanded\"").unwrap();
-    fn points(p: [f32; 3], s: f64) -> Result<[f32; 3], String> {
-        let p = basis(p.map(f64::from)).map(|v| v * s);
-        Ok([f32_checked(p[0])?, f32_checked(p[1])?, f32_checked(p[2])?])
-    }
     out.push_str("point3f[] points = [");
     for (i, v) in st.vertices.iter().enumerate() {
         if i % 4096 == 0 {
             crate::guard::check();
         }
-        let p = points(v.position, s)?;
+        let p = usd_point(v.position, s)?;
         for k in 0..3 {
             lo[k] = lo[k].min(p[k]);
             hi[k] = hi[k].max(p[k]);
@@ -134,16 +141,18 @@ fn mesh(out: &mut String, src: &str, st: &Stream, s: f64) -> Result<(), String> 
         if i % 4096 == 0 {
             crate::guard::check();
         }
-        let p = |i: u32| points(st.vertices[i as usize].position, s).map(|v| v.map(f64::from));
-        let (pa, pb, pc) = (p(a)?, p(b)?, p(c)?);
-        let e: [f64; 3] = std::array::from_fn(|j| pb[j] - pa[j]);
-        let f: [f64; 3] = std::array::from_fn(|j| pc[j] - pa[j]);
-        if (0..3).all(|j| e[(j + 1) % 3] * f[(j + 2) % 3] == e[(j + 2) % 3] * f[(j + 1) % 3]) {
+        let p = |i: u32| usd_point(st.vertices[i as usize].position, s);
+        if !triangle_survives(p(a)?,p(b)?,p(c)?) {
             return Err("USD point precision collapses triangle".into());
         }
         write!(out, "{a},{b},{c},").unwrap();
     }
-    out.push_str("]\n}\n");
+    out.push_str("]\n");
+    Ok(())
+}
+fn mesh(out:&mut String,src:&str,st:&Stream,s:f64)->Result<(),String>{
+    mesh_open(out,src,st,s)?;
+    out.push_str("}\n");
     Ok(())
 }
 fn node(
@@ -153,6 +162,7 @@ fn node(
     links: &[Option<usize>],
     i: usize,
     s: f64,
+    live_skeletons: bool,
 ) -> Result<(), String> {
     let n = &sc.nodes[i];
     let id = &ids.nodes[i];
@@ -173,7 +183,7 @@ fn node(
     } else {
         "One"
     };
-    if matches!(&sc.sources[n.source], Source::Skin { .. }) {
+    if live_skeletons && matches!(&sc.sources[n.source], Source::Skin { .. }) {
         let two = sc.materials[n.material].double_sided;
         // A library reference preserves shared authored bind data and animation;
         // do not mark an animated rig instanceable (resolved skeleton bindings
@@ -184,7 +194,7 @@ fn node(
     }
     for (c, p) in links.iter().enumerate() {
         if *p == Some(i) {
-            node(out, sc, ids, links, c, s)?;
+            node(out, sc, ids, links, c, s, live_skeletons)?;
         }
     }
     out.push_str("}\n");
@@ -203,14 +213,21 @@ struct Args {
     far: f64,
     #[serde(default)]
     animation: Option<skel::Options>,
+    #[serde(default)]
+    point_cache: Option<cache::Options>,
 }
 fn render(a: &Args) -> Result<(String, usize, usize), String> {
     let (sc, ids) = (&a.scene, &a.ids);
     if let Some(o) = &a.animation {
         o.check()?;
     }
+    if let Some(o)=&a.point_cache{o.check()?;}
+    if a.animation.is_some() && a.point_cache.is_some(){return Err("rig and point-cache export are distinct modes".into());}
     let mut rig_bytes = 0usize;
+    let mut cache_samples=0usize;
+    let mut cache_workload=0usize;
     let mut num_rigs = 0;
+    let mut num_caches=0;
     crate::threed::scene::validate(sc)?;
     names(&ids.sources, sc.sources.len(), "sources")?;
     names(&ids.materials, sc.materials.len(), "materials")?;
@@ -257,6 +274,14 @@ fn render(a: &Args) -> Result<(String, usize, usize), String> {
             num_rigs+=1;
             (skin.stream.vertices.len(),skin.stream.indices.len())
         },
+        Source::Skin{skin} if a.point_cache.is_some()=>{
+            let (bytes,samples,workload)=cache::estimate(skin,a.point_cache.as_ref().unwrap())?;
+            rig_bytes=rig_bytes.checked_add(bytes).ok_or("USD point cache estimate overflow")?;
+            cache_samples=cache_samples.checked_add(samples).ok_or("USD point cache sample overflow")?;
+            cache_workload=cache_workload.checked_add(workload).ok_or("USD point cache workload overflow")?;
+            num_caches+=1;
+            (skin.stream.vertices.len(),skin.stream.indices.len())
+        },
         _=>return Err(format!("unsupported geometry source {}: only primitive and stream are losslessly handed off",ids.sources[i]))
     };
         nv += v;
@@ -265,6 +290,8 @@ fn render(a: &Args) -> Result<(String, usize, usize), String> {
     if a.animation.is_some() && num_rigs == 0 {
         return Err("skeletal USD export requires at least one native skin source".into());
     }
+    if a.point_cache.is_some() && num_caches==0{return Err("USD point cache requires at least one native skin source".into());}
+    if cache_samples as u64 > crate::resource_limits::current().max_samples || cache_workload as u64 > crate::resource_limits::current().max_samples{return Err("limit_exceeded: aggregate USD point cache sampled geometry/rig workload".into());}
     // Bound arithmetic on 32-bit hosts before computing the byte estimate.
     if nv > 1_000_000 || nt > 1_000_000 {
         return Err("limit_exceeded: scene geometry exceeds USDA authoring budget".into());
@@ -298,6 +325,9 @@ fn render(a: &Args) -> Result<(String, usize, usize), String> {
     if let Some(o) = &a.animation {
         writeln!(out," timeCodesPerSecond = {:e}\n framesPerSecond = {:e}\n startTimeCode = {:e}\n endTimeCode = {:e}",o.time_codes_per_second,o.time_codes_per_second,o.start_time_code,o.end_code()).unwrap();
     }
+    if let Some(o)=&a.point_cache{
+        writeln!(out," timeCodesPerSecond = {:e}\n framesPerSecond = {:e}\n startTimeCode = {:e}\n endTimeCode = {:e}",o.time_codes_per_second,o.time_codes_per_second,o.start_time_code,o.end_code()).unwrap();
+    }
     out.push_str(")\nclass \"_Library\" {\n def Scope \"Meshes\" {\n");
     for (i, src) in sc.sources.iter().enumerate() {
         crate::guard::check();
@@ -315,7 +345,10 @@ fn render(a: &Args) -> Result<(String, usize, usize), String> {
                 )?;
             }
             Source::Stream { stream } => mesh(&mut out, &ids.sources[i], stream, s)?,
-            Source::Skin { skin } => mesh(&mut out, &ids.sources[i], &skin.stream, s)?,
+            Source::Skin { skin } => {
+                if let Some(o)=&a.point_cache{cache::write_mesh(&mut out,&ids.sources[i],skin,s,o)?;}
+                else{mesh(&mut out,&ids.sources[i],&skin.stream,s)?;}
+            },
             _ => unreachable!(),
         }
     }
@@ -345,7 +378,7 @@ fn render(a: &Args) -> Result<(String, usize, usize), String> {
     out.push_str("}\ndef Xform \"Objects\" {\n");
     for (i, p) in links.iter().enumerate() {
         if p.is_none() {
-            node(&mut out, sc, ids, &links, i, s)?;
+            node(&mut out, sc, ids, &links, i, s, a.animation.is_some())?;
         }
     }
     out.push_str("}\ndef Scope \"Lights\" {\n");
@@ -484,8 +517,8 @@ fn preflight(v: &Value, allow_skin: bool) -> Result<(), String> {
 fn run(_: &mut Session, v: &Value) -> Result<Value, String> {
     preflight(v, false)?;
     let a = Args::deserialize(v).map_err(|e| format!("invalid_argument: scene_usda: {e}"))?;
-    if a.animation.is_some() {
-        return Err("invalid_argument: static scene export does not accept animation; use export_scene3d_skel_usda".into());
+    if a.animation.is_some() || a.point_cache.is_some() {
+        return Err("invalid_argument: static scene export does not accept animation or point-cache timing".into());
     }
     let (body, nv, nt) = render(&a).map_err(|e| {
         if e.starts_with("limit_exceeded:") {
@@ -502,6 +535,7 @@ fn run(_: &mut Session, v: &Value) -> Result<Value, String> {
 fn run_skel(_: &mut Session, v: &Value) -> Result<Value, String> {
     preflight(v, true)?;
     let a = Args::deserialize(v).map_err(|e| format!("invalid_argument: scene_usda: {e}"))?;
+    if a.point_cache.is_some(){return Err("invalid_argument: skeletal export does not accept point_cache timing".into());}
     let timing = a
         .animation
         .as_ref()
@@ -525,6 +559,18 @@ fn run_skel(_: &mut Session, v: &Value) -> Result<Value, String> {
         "unique_vertices":nv,"unique_triangles":nt,"startTimeCode":timing.start_time_code,
         "endTimeCode":timing.end_code(),"timeCodesPerSecond":timing.time_codes_per_second,"mutated":false}),
     )
+}
+fn run_cache(_: &mut Session,v:&Value)->Result<Value,String>{
+    preflight(v,true)?;
+    if v["point_cache"]["times"].as_array().is_some_and(|a|a.len()>cache::MAX_TIMES){return Err("limit_exceeded: USD point cache max128 source times".into());}
+    let a=Args::deserialize(v).map_err(|e|format!("invalid_argument: point cache: {e}"))?;
+    if a.animation.is_some(){return Err("invalid_argument: point cache does not accept live skeletal animation options".into());}
+    let t=a.point_cache.as_ref().ok_or("invalid_argument: point_cache timing required")?;
+    let (body,nv,nt)=render(&a).map_err(|e|if e.starts_with("limit_exceeded:"){e}else{format!("invalid_source: point cache: {e}")})?;
+    super::camera_usd::publish(Path::new(&a.path),&body)?;
+    let mut sources=0usize;let mut vertex_samples=0usize;
+    for source in &a.scene.sources{if let Source::Skin{skin}=source{sources+=1;vertex_samples+=skin.stream.vertices.len()*t.times.len();}}
+    Ok(json!({"path":a.path,"default_prim":"/World","cache_sources":sources,"unique_vertices":nv,"unique_triangles":nt,"vertex_samples":vertex_samples,"source_times":t.times,"time_codes":t.times.iter().map(|&time|t.code(time)).collect::<Vec<_>>(),"timeCodesPerSecond":t.time_codes_per_second,"mutated":false}))
 }
 pub fn commands() -> Vec<Command> {
     let schema = obj(
@@ -569,6 +615,10 @@ pub fn commands() -> Vec<Command> {
         .as_array_mut()
         .unwrap()
         .push(json!("animation"));
-    vec![Command{name:"export_scene3d_skel_usda",description:"Export native Kimo skin rigs as animated OpenUSD UsdSkel assets. Rigid joint TRS, joint and blendshape key times, bind/rest matrices, stable IDs and weight bindings; scalar materials, explicit physical units and static node/camera/light poses. Rejects nonunit joint scales, unsupported sources, texture graphs and overwrite. No timeline mutation, general UsdSkel import or constraints.",mutates:false,schema:skeletal_schema,run:run_skel},
+    let mut cache_schema=schema.clone();
+    cache_schema["properties"]["scene"]=json!({"type":"object","description":"Native scene descriptor with at least one skin source (including affine LBS and morph targets), optional primitive/stream, scalar materials, directional lights and static camera."});
+    cache_schema["properties"]["point_cache"]=json!({"type":"object","required":["times","time_codes_per_second","start_time_code"],"additionalProperties":false,"properties":{"times":{"type":"array","minItems":1,"maxItems":128,"items":{"type":"number","minimum":0,"maximum":1000000}},"time_codes_per_second":{"type":"number","minimum":0.001,"maximum":480},"start_time_code":{"type":"number"}}});
+    cache_schema["required"].as_array_mut().unwrap().push(json!("point_cache"));
+    vec![Command{name:"export_scene3d_point_cache_usda",description:"Export sampled native skeletal and blendshape geometry as a standard OpenUSD point cache. Exact requested source times, fixed shared indexed topology, points/normals/tangents and sample extents, static named placements, scalar materials, lights and camera. No live rig, topology change, arbitrary Alembic or exact between-sample native motion claim; no overwrite or mutation.",mutates:false,schema:cache_schema,run:run_cache},Command{name:"export_scene3d_skel_usda",description:"Export native Kimo skin rigs as animated OpenUSD UsdSkel assets. Rigid joint TRS, joint and blendshape key times, bind/rest matrices, stable IDs and weight bindings; scalar materials, explicit physical units and static node/camera/light poses. Rejects nonunit joint scales, unsupported sources, texture graphs and overwrite. No timeline mutation, general UsdSkel import or constraints.",mutates:false,schema:skeletal_schema,run:run_skel},
     Command{name:"export_scene3d_usda",description:"Export a static Kimo scene descriptor as editable OpenUSD ASCII. Includes parent transforms, reusable native mesh instances (points, normals, triangle indices, UV and tangent), bound scalar UsdPreviewSurface materials, directional Lux lights, explicit camera and RenderSettings. Y-up with physical units. Rejects unsupported inputs, no overwrite, no project mutation; not a renderer, general USD import, rig or simulation export.",mutates:false,schema,run}]
 }
