@@ -40,10 +40,10 @@ def main():
         print(run([args.ffprobe, "-version"]).splitlines()[0])
         with tempfile.TemporaryDirectory(prefix="kimo-ffmpeg-check-") as name:
             root = Path(name)
-            def encode(filename, options, frames=3):
+            def encode(filename, options, frames=3, size="64x48"):
                 path = root / filename
                 run([args.ffmpeg, "-hide_banner", "-v", "error", "-nostdin",
-                    "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=24",
+                    "-f", "lavfi", "-i", f"testsrc2=size={size}:rate=24",
                     "-frames:v", str(frames), "-fps_mode", "passthrough",
                     "-threads", "1", *options, str(path)])
                 return path
@@ -58,13 +58,26 @@ def main():
                 "color_space": "bt2020nc", "color_range": "tv", "nb_read_frames": "3"})
             ffv1 = encode("highbit.mkv", ["-c:v", "ffv1", "-level", "3", "-pix_fmt", "gbrp16le"], 1)
             check(args.ffprobe, ffv1, {"codec_name": "ffv1", "pix_fmt": "gbrp16le", "nb_read_frames": "1"})
-            for p in (h264, hevc, ffv1):
+            # Use the same runtime priority and real constant-quality encoder
+            # options as Kimo's AV1 preset; validate a decoded AV1 elementary
+            # stream on both Linux and Windows rather than checking a banner.
+            encoders=run([args.ffmpeg,"-hide_banner","-encoders"])
+            names={f[1] for line in encoders.splitlines() if len(f:=line.split())>=2 and len(f[0])==6 and f[0].startswith("V")}
+            if "libsvtav1" in names:
+                opts=["-c:v","libsvtav1","-preset","8","-crf","30"]
+            elif "libaom-av1" in names:
+                opts=["-c:v","libaom-av1","-cpu-used","6","-row-mt","1","-b:v","0","-crf","30"]
+            else:
+                raise RuntimeError("FFmpeg lacks both supported AV1 software encoders (libsvtav1/libaom-av1)")
+            av1=encode("av1.mp4",opts+["-pix_fmt","yuv420p","-movflags","+faststart"],size="128x96")
+            check(args.ffprobe,av1,{"codec_name":"av1","pix_fmt":"yuv420p","nb_read_frames":"3"})
+            for p in (h264, hevc, ffv1,av1):
                 run([args.ffmpeg, "-v", "error", "-nostdin", "-i", str(p), "-f", "null", "-"])
         print("FFmpeg integration prerequisites passed.")
         return 0
     except (OSError, RuntimeError, ValueError, KeyError, IndexError, subprocess.TimeoutExpired) as exc:
         print(f"FFmpeg integration prerequisites FAILED: {exc}")
-        print("Install an FFmpeg 6.1+ build with libx264, libx265, FFV1 and ffprobe, then retry.")
+        print("Install an FFmpeg 6.1+ build with libx264, libx265, FFV1, libsvtav1 or libaom-av1, and ffprobe, then retry.")
         return 1
 
 

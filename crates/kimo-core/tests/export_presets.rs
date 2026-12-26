@@ -138,10 +138,14 @@ fn moov_before_mdat(path: &str) -> bool {
 #[test] fn av1_codec_and_faststart() {
     let mut s = project(320, 180);
     let path = tmp("mp4");
-    c(&mut s, "export_preset", json!({"path": path, "preset": "av1"}));
+    let info=c(&mut s,"inspect_export_preset",json!({"name":"av1"}));
+    assert_eq!(info["available"],true,"{info}");
+    let r=c(&mut s, "export_preset", json!({"path": path, "preset": "av1"}));
+    assert_eq!(r["encoder"],info["encoder"]);
+    assert!(matches!(r["encoder"].as_str(),Some("libsvtav1"|"libaom-av1")));
     let v = probe(&path);
     let vs = video_stream(&v);
-    assert_eq!(vs["codec_name"], "av1");
+    assert_eq!(vs["codec_name"], "av1");assert_eq!(vs["pix_fmt"],"yuv420p");
     assert!(moov_before_mdat(&path), "av1 is +faststart tagged");
 }
 

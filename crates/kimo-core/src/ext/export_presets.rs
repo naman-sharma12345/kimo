@@ -11,7 +11,7 @@ const PRESETS: &[(&str, &str, &str)] = &[
     ("dnxhr", ".mov", "Avid DNxHR HQ (dnxhd encoder, profile dnxhr_hq, yuv422p) at the project canvas and fps, with AAC 192k audio. Rec709 only. ffmpeg's dnxhd encoder refuses input under 256x120 -- a real codec constraint, enforced here with a clear error rather than a cryptic ffmpeg failure."),
     ("webm-vp9", ".webm", "VP9 (libvpx-vp9) yuv420p, CRF 32 (bitrate-less quality mode). Rec709 only. Video-only for now: WebM doesn't take the AAC audio this engine's generic audio mux writes, and no Opus muxing path was built this pass -- audio not muxed yet, same honesty as alpha-prores."),
     ("hevc", ".mp4", "H.265/HEVC (libx265) yuv420p, CRF 20 medium, tagged hvc1 for Apple/QuickTime compatibility, +faststart, AAC 192k. Rec709 only."),
-    ("av1", ".mp4", "AV1 (libsvtav1) yuv420p, CRF 30 preset 8, +faststart, AAC 192k. Rec709 only."),
+    ("av1", ".mp4", "AV1 yuv420p, CRF 30, +faststart, AAC 192k. Prefers SVT-AV1 where available, otherwise libaom constant-quality. Rec709 only."),
 ];
 
 /// Output size for web-1080: fit inside 1920x1080 (landscape/square) or 1080x1920 (portrait), no upscale, even dims.
@@ -40,6 +40,31 @@ fn remux_faststart(path: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Encoder names are exact tokens in FFmpeg's own encoder list, not a
+/// substring in a banner/decoder list. Never silently substitute a codec.
+fn av1_encoder_from_list(list:&str)->Option<&'static str>{
+    let has=|name:&str|list.lines().any(|line|{
+        let mut fields=line.split_whitespace();
+        fields.next().is_some_and(|f|f.starts_with('V')&&f.len()==6)&&fields.next()==Some(name)
+    });
+    if has("libsvtav1"){Some("libsvtav1")}else if has("libaom-av1"){Some("libaom-av1")}else{None}
+}
+fn av1_encoder()->Result<&'static str,String>{
+    let text=capture(Cmd::new("ffmpeg").args(["-hide_banner","-encoders"]),1024*1024,std::time::Duration::from_secs(10))
+        .map_err(|e|format!("cannot inspect FFmpeg AV1 encoder capabilities: {e}"))?;
+    av1_encoder_from_list(&String::from_utf8_lossy(&text))
+        .ok_or("no supported software AV1 encoder in this FFmpeg; install a build with libsvtav1 or libaom-av1".into())
+}
+fn av1_args(encoder:&str)->Result<&'static [&'static str],String>{
+    match encoder{
+        "libsvtav1"=>Ok(&["-c:v","libsvtav1","-preset","8","-crf","30"]),
+        // libaom uses b:v=0 to select unconstrained quality instead of
+        // its default bitrate target. CRF scales are encoder-specific.
+        // https://ffmpeg.org/ffmpeg-codecs.html#libaom-av1
+        "libaom-av1"=>Ok(&["-c:v","libaom-av1","-cpu-used","6","-row-mt","1","-b:v","0","-crf","30"]),
+        _=>Err("invalid AV1 encoder selection".into()),
+    }
+}
 pub fn commands() -> Vec<Command> { vec![
 Command { name: "inspect_export_preset", description: "Describe a named export preset, or list them all: container, codec, colour rules and output size. Describe a named export preset (web-1080, master, alpha-prores) or list all: container, codec, color rules and the output size it would produce for the current project.", mutates: false,
     schema: obj(vec![("name", s("preset name, omit to list"))], &[]),
@@ -47,6 +72,9 @@ Command { name: "inspect_export_preset", description: "Describe a named export p
             if n == "web-1080" { let (w, h) = fit_web(ss.project.width as usize, ss.project.height as usize); v["output_size"] = json!([w, h]); }
             if n == "tiktok" { v["output_size"] = json!([1080, 1920]); }
             if n == "youtube" { v["output_size"] = json!([ss.project.width, ss.project.height]); }
+            if n == "av1" {
+                match av1_encoder(){Ok(e)=>{v["encoder"]=json!(e);v["available"]=json!(true);},Err(e)=>{v["available"]=json!(false);v["availability_error"]=json!(e);}}
+            }
             v };
         match a.get("name").and_then(|v| v.as_str()) { Some(n) => { let p = PRESETS.iter().find(|p| p.0 == n).ok_or("unknown preset")?; Ok(one(p.0, p.1, p.2)) }, None => Ok(json!({"presets": PRESETS.iter().map(|p| one(p.0, p.1, p.2)).collect::<Vec<_>>()})) } } },
 Command { name: "export_preset", description: "Export with a named preset: web-1080 (H.264/AAC mp4), master (FFV1 lossless mkv) or alpha-prores (ProRes 4444 mov). Export with a named preset: web-1080 (.mp4, H.264/AAC, fit 1080p), master (.mkv, FFV1 16-bit RGB lossless) or alpha-prores (.mov, ProRes 4444 with alpha). Container/extension enforced. Optional start/end seconds (web-1080 and alpha-prores). Ordinary export is unchanged.", mutates: false,
@@ -101,13 +129,29 @@ Command { name: "export_preset", description: "Export with a named preset: web-1
                     "-vf", "scale=in_range=pc:out_color_matrix=bt709:out_range=tv", "-pix_fmt", "yuv420p", "-color_range", "tv", "-color_primaries", "bt709", "-color_trc", "iec61966-2-1", "-colorspace", "bt709", "-movflags", "+faststart", path]);
                 let d = crate::render::export_range_cmd(p, path, f0, f1, cmd, false, true)?;
                 remux_faststart(path)?; Ok(json!({"path":path,"duration":d,"preset":preset})) }
-            "av1" => { check_ext(path, ".mp4")?; if p.color_pipeline.enabled && [6, 7].contains(&p.color_pipeline.output_transfer) { return Err("av1 is SDR Rec709; HDR output is not converted".into()); }
-                let mut cmd = Cmd::new("ffmpeg"); cmd.args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{}x{}", p.width, p.height), "-r", &p.fps.to_string(), "-i", "-", "-c:v", "libsvtav1", "-preset", "8", "-crf", "30",
-                    "-vf", "scale=in_range=pc:out_color_matrix=bt709:out_range=tv", "-pix_fmt", "yuv420p", "-color_range", "tv", "-color_primaries", "bt709", "-color_trc", "iec61966-2-1", "-colorspace", "bt709", "-movflags", "+faststart", path]);
-                let d = crate::render::export_range_cmd(p, path, f0, f1, cmd, false, true)?;
-                remux_faststart(path)?; Ok(json!({"path":path,"duration":d,"preset":preset})) }
+            "av1" => { check_ext(path, ".mp4")?; if p.color_pipeline.enabled && [6,7].contains(&p.color_pipeline.output_transfer) { return Err("av1 is SDR Rec709; HDR output is not converted".into()); }
+                let encoder=av1_encoder()?;let opts=av1_args(encoder)?;
+                let d=crate::render::staged_output::publish_completed(path,|dest|{
+                    let mut cmd=Cmd::new("ffmpeg");cmd.args(["-v","error","-y","-f","rawvideo","-pix_fmt","rgba","-s",&format!("{}x{}",p.width,p.height),"-r",&p.fps.to_string(),"-i","-"]).args(opts);
+                    cmd.args(["-vf","scale=in_range=pc:out_color_matrix=bt709:out_range=tv","-pix_fmt","yuv420p","-color_range","tv","-color_primaries","bt709","-color_trc","iec61966-2-1","-colorspace","bt709","-movflags","+faststart",dest]);
+                    let d=crate::render::export_range_cmd(p,dest,f0,f1,cmd,false,true)?;
+                    remux_faststart(dest)?;Ok(d)
+                })?;
+                Ok(json!({"path":path,"duration":d,"preset":preset,"encoder":encoder,"quality_mode":"CRF 30 (encoder specific)"})) }
             _ => Err("unknown preset".into()),
         } } },
 ] }
 #[cfg(test)] mod tests { use super::fit_web;
     #[test] fn fit_rules() { assert_eq!(fit_web(2560, 1440), (1920, 1080)); assert_eq!(fit_web(1000, 563), (1000, 562)); assert_eq!(fit_web(1080, 1920), (1080, 1920)); assert_eq!(fit_web(1280, 720), (1280, 720)); assert_eq!(fit_web(2160, 3840), (1080, 1920)); assert_eq!(fit_web(641, 361), (640, 360)); } }
+
+#[cfg(test)] mod av1_capability_tests {
+    use super::*;
+    #[test]fn exact_available_av1_software_encoder_and_quality_args(){
+        assert_eq!(av1_encoder_from_list(" V..... libsvtav1 SVT\n V....D libaom-av1 AOM"),Some("libsvtav1"));
+        assert_eq!(av1_encoder_from_list(" V....D libaom-av1 AOM\n V..... libsvtav1x counterfeit"),Some("libaom-av1"));
+        assert_eq!(av1_encoder_from_list(" V..... av1_nvenc hardware\n A..... libaom-av1 bad"),None);
+        assert!(av1_args("libsvtav1").unwrap().windows(2).any(|w|w==["-preset","8"]));
+        assert!(av1_args("libaom-av1").unwrap().windows(2).any(|w|w==["-b:v","0"]));
+        assert!(av1_args("av1_nvenc").is_err());
+    }
+}
