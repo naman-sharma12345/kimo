@@ -78,6 +78,7 @@ pub mod perception;
 pub mod assets;
 pub mod pixels;
 pub mod pixel_expr;
+mod psf_restore;
 pub mod shader_ops;
 pub mod resource_limits;
 pub mod tracking; pub mod roto; pub mod robust_est; pub mod mask_track;
