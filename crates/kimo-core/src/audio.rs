@@ -275,7 +275,7 @@ pub fn detect_beats(path: &str, min_gap: f64) -> Vec<f64> { analyze(path, min_ga
 mod limiter;
 mod conform;
 mod range_mix;
-pub(crate) use range_mix::mix_for_mux;
+pub(crate) use range_mix::{mix_for_mux, mix_for_studio};
 pub use limiter::limit;
 #[cfg(test)]mod wav_tests{use super::*;
 fn prior(pcm:&[f32])->Vec<u8>{let data=(pcm.len()*2) as u32;let mut b=Vec::new();b.extend(b"RIFF");b.extend((36+data).to_le_bytes());b.extend(b"WAVEfmt ");b.extend(16u32.to_le_bytes());b.extend(1u16.to_le_bytes());b.extend(2u16.to_le_bytes());b.extend((SR as u32).to_le_bytes());b.extend((SR as u32*4).to_le_bytes());b.extend(4u16.to_le_bytes());b.extend(16u16.to_le_bytes());b.extend(b"data");b.extend(data.to_le_bytes());for v in pcm{b.extend(((v*32767.) as i16).to_le_bytes());}b}

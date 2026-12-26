@@ -1634,6 +1634,20 @@ pub(crate) fn legacy_encoder_command_opts(p:&Project,path:&str,crf:u32,low_memor
 /// Straight-alpha delivery. ProRes 4444 and PNG16 receive 16-bit RGBA
 /// straight from the float renderer. Managed output must target sRGB.
 pub fn export_alpha(p: &Project, path: &str, format: &str, t_in: f64, t_out: f64) -> Result<f64, String> {
+    export_alpha_opts(p, path, format, t_in, t_out, false)
+}
+mod alpha_audio;
+/// Movie outputs are transactional. PNG image sequences retain their existing
+/// numbering and write semantics; an image sequence cannot embed audio.
+pub fn export_alpha_opts(p: &Project, path: &str, format: &str, t_in: f64, t_out: f64, audio: bool) -> Result<f64, String> {
+    match format {
+        "prores4444" | "webm" => staged_output::publish_completed(path,
+            |draft| export_alpha_at(p, draft, format, t_in, t_out, audio)),
+        "png" | "png16" if audio => Err("PNG sequences cannot carry audio; use prores4444 or webm, or export audio separately".into()),
+        _ => export_alpha_at(p, path, format, t_in, t_out, false),
+    }
+}
+fn export_alpha_at(p: &Project, path: &str, format: &str, t_in: f64, t_out: f64, audio: bool) -> Result<f64, String> {
     crate::color::display_finish::reject_unsupported(p,"alpha export")?;
     if !t_in.is_finite() || !t_out.is_finite() || t_in < 0.0 || t_out <= t_in { return Err("range must satisfy 0 <= start < end".into()); }
     let pipeline = &p.color_pipeline;
@@ -1646,6 +1660,10 @@ pub fn export_alpha(p: &Project, path: &str, format: &str, t_in: f64, t_out: f64
     let t_out = t_out.min(p.duration()); if t_in >= t_out { return Err("range starts after the end of the timeline".into()); }
     let f0 = (t_in * p.fps).round() as usize; let f1 = ((t_out * p.fps).round() as usize).max(f0 + 1); let n = f1 - f0;
     let mut cmd = Command::new("ffmpeg"); cmd.args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", input, "-s", &format!("{}x{}", p.width, p.height), "-r", &p.fps.to_string(), "-i", "-"]);
+    if audio {
+        crate::audio::validate_analytic_audio(p).map_err(|e| e.to_string())?;
+        alpha_audio::attach(&mut cmd, p, path, format, sample_clock::frame_span(f0, f1, p.fps))?;
+    }
     match format {
         "prores4444" => { if !path.ends_with(".mov") { return Err("prores4444 path must end in .mov".into()); } cmd.args(["-vf", "scale=in_range=pc:out_color_matrix=bt709:out_range=tv,format=yuva444p10le", "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", "-alpha_bits", "16", "-vendor", "apl0", "-color_range", "tv", "-color_primaries", "bt709", "-color_trc", "iec61966-2-1", "-colorspace", "bt709", "-bsf:v", "prores_metadata=color_primaries=bt709:color_trc=13:colorspace=bt709", "-movflags", "+write_colr", path]); }
         "webm" => { if !path.ends_with(".webm") { return Err("webm path must end in .webm".into()); } cmd.args(["-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p", "-auto-alt-ref", "0", "-crf", "18", "-b:v", "0", path]); }

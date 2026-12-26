@@ -72,7 +72,7 @@ Use `vfx_graph_describe` for the catalog. Pass the graph object to `add_vfx_grap
 
 ## Delivery
 
-`export_alpha` writes straight alpha without audio. For 16-bit PNG sequences use an output pattern such as `frames/shot_%05d.png` and format `png16`. Create the directory first. The existing `png` option writes 8-bit RGBA. ProRes 4444 receives 16-bit RGBA from Kimo before FFmpeg converts to 10-bit YUVA. A managed project must target sRGB output (gamut 0, transfer 1) for alpha delivery.
+`export_alpha` writes straight alpha; existing calls remain picture-only. Pass `audio: true` for an embedded 48 kHz stereo mix: uncompressed 24-bit PCM in ProRes 4444 MOV or Opus at 192 kb/s in VP9 WebM. Audio is trimmed at the selected picture-frame sample boundaries. An explicitly requested empty mix becomes a stereo silence track. The mix uses the existing timeline mixer and its memory limits; audible material uses temporary float PCM scratch beside the output. Movie outputs publish only after encoding succeeds; PNG sequences cannot embed audio and retain their existing per-file semantics. For 16-bit PNG sequences use an output pattern such as `frames/shot_%05d.png` and format `png16`. Create the directory first. The existing `png` option writes 8-bit RGBA. ProRes 4444 receives 16-bit RGBA from Kimo before FFmpeg converts to 10-bit YUVA. A managed project must target sRGB output (gamut 0, transfer 1) for alpha delivery.
 
 ## Verification
 

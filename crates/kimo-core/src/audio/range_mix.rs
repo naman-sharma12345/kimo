@@ -99,11 +99,16 @@ fn trim(mut pcm: Vec<f32>, origin: usize, wanted: Range<usize>) -> Vec<f32> {
 /// Empty timelines and muted/picture-only edits do not need a zero-valued
 /// movie-length PCM allocation merely to decide that there is nothing to mux.
 pub(crate) fn mix_for_mux(p: &Project, range: Range<usize>) -> Result<Option<Vec<f32>>, String> {
+    Ok(mix_for_studio(p, range)?.filter(|pcm| pcm.iter().any(|v| v.abs() > 1e-6)))
+}
+/// Studio PCM masters retain quiet signals below the legacy mux's silence
+/// threshold. Only structurally silent timelines use an implicit zero track.
+pub(crate) fn mix_for_studio(p: &Project, range: Range<usize>) -> Result<Option<Vec<f32>>, String> {
     crate::guard::check();
     if p.track_mix.is_empty() && p.master_speech_level <= 0.0 && audible(p).next().is_none() {
         return Ok(None);
     }
-    Ok(Some(mix_export_range(p, range)?).filter(|pcm| pcm.iter().any(|v| v.abs() > 1e-6)))
+    Ok(Some(mix_export_range(p, range)?))
 }
 /// For a program-wide processor do not approximate its state. Retain the
 /// reference path when the timeline/stems fit, otherwise fail before mixing.
