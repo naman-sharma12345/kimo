@@ -175,6 +175,12 @@ pub fn validate(p: &Project) -> Result<(), String> {
             return Err("invalid linked A/V group membership".into());
         }
         let k = g.clock(p)?;
+        if g.members[1..]
+            .iter()
+            .any(|m| m.start >= g.picture().end || m.end <= g.picture().start)
+        {
+            return Err("linked sound must overlap its picture interval".into());
+        }
         let mut tracks = HashSet::new();
         for m in &g.members {
             if !seen.insert(m.clip_id.as_str()) || !tracks.insert(m.track_id.as_str()) {
@@ -203,6 +209,12 @@ pub fn validate(p: &Project) -> Result<(), String> {
 }
 pub(crate) fn has_links(p: &Project) -> bool {
     !p.editorial.av_links.is_empty()
+}
+pub(crate) fn is_member(p: &Project, id: &str) -> bool {
+    p.editorial
+        .av_links
+        .values()
+        .any(|g| g.members.iter().any(|m| m.clip_id == id))
 }
 pub(crate) fn sound_member(p: &Project, id: &str) -> bool {
     p.editorial
