@@ -261,7 +261,7 @@ fn malformed_metadata_rank_and_coverage_rejected_without_mutation() {
         (3, MANIFEST, "gap", "contiguous"),
         (4, MANIFEST, "unknown", "unknown ID bits"),
         (5, MANIFEST, "coverage", "coverage exceeds"),
-        (6, MANIFEST, "negative", "coverage outside"),
+        (6, MANIFEST, "negative", "invalid validity/alpha"),
         (7, MANIFEST, "sidecar", "unsupported custom metadata"),
         (8, MANIFEST, "transparent", "coverage exceeds"),
     ] {
