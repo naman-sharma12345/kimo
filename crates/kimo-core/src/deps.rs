@@ -206,6 +206,36 @@ pub fn resolve_str(stored: &str) -> String { let d = base_dir(); resolve_path(d.
 /// Canonical directory of a project file path (None when it cannot be resolved, e.g. the directory does not exist yet).
 pub fn dir_of(project_file: &str) -> Option<PathBuf> { let p = Path::new(project_file); let d = match p.parent() { Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(), _ => PathBuf::from(".") }; std::fs::canonicalize(d).ok() }
 
+/// Relative content-pinned originals and portable font/LUT inputs have a
+/// specific directory identity. Relocating only their JSON silently breaks
+/// that contract; the verified package opener can instead mount verified
+/// local absolute paths without changing the package on disk.
+pub(crate) fn has_relative_pinned_inputs(p: &Project) -> bool {
+    crate::sequence::pins::has_portable(p)
+        || p.editorial.pinned_media.keys().any(|id| {
+            p.assets.get(id).is_some_and(|a| {
+                resolve_path(p.base_dir.as_deref(), &a.path).how == How::Rel
+            })
+        })
+}
+pub(crate) fn check_pinned_save_base(p: &Project, dest: Option<&Path>) -> Result<(), String> {
+    if !has_relative_pinned_inputs(p) {
+        return Ok(());
+    }
+    // An unsaved ordinary project can use cwd for pinned relative media;
+    // portable resources require an explicitly loaded project directory.
+    let cwd = if p.base_dir.is_none() && !crate::sequence::pins::has_portable(p) {
+        std::fs::canonicalize(".").ok()
+    } else {
+        None
+    };
+    let source = p.base_dir.as_deref().or(cwd.as_deref());
+    if source.is_none() || source != dest {
+        return Err("cannot Save As relative pinned inputs outside their existing project directory; use open_verified_project_package to open verified absolute package paths before saving elsewhere (or explicitly relocate originals)".into());
+    }
+    Ok(())
+}
+
 /// One recorded dependency (written by collect_project, read by list_dependencies to report `changed`).
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DepRecord {
