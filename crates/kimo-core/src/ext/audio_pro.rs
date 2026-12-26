@@ -43,7 +43,7 @@ fn remix_music(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let cid = str_arg(a, "clip_id")?.to_string(); let target = num_arg(a, "duration")?; if !(target > 1.0) { return Err("duration must be over 1 second".into()); }
     let c = ss.project.find_clip(&cid).ok_or_else(|| format!("no clip '{cid}'"))?.clone();
     let Source::Media { asset } = &c.source else { return Err("remix_music needs a media clip (music)".into()) };
-    let a0 = ss.project.assets.get(asset).ok_or("the clip's media is missing")?.clone(); let path = ss.project.resolve(&a0.path);
+    crate::media_pins::verify_asset(&ss.project, asset)?; let a0 = ss.project.assets.get(asset).ok_or("the clip's media is missing")?.clone(); let path = ss.project.resolve(&a0.path);
     // the whole piece, decoded at 1x with no clip effects
     let mut whole = c.clone(); whole.in_point = 0.0; whole.duration = a0.duration; whole.speed = 1.0; whole.time_remap = None; whole.analytic_speed_curve=None; whole.audio.effects.clear();
     let pcm = crate::audio::decode_clip(&path, &whole); if pcm.len() < SR * 4 { return Err("the clip has no audio (or under 2 seconds of it)".into()); }

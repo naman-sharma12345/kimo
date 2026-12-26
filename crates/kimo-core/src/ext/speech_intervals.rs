@@ -34,6 +34,7 @@ fn decode(ss: &Session, target: &Value) -> Result<Vec<f32>, String> {
         let Source::Media { asset } = &c.source else {
             return Err("no audio: media clip required".into());
         };
+        crate::media_pins::verify_asset(&ss.project, asset)?;
         let a = ss.project.assets.get(asset).ok_or("no asset")?;
         return crate::audio::strict_decode(&ss.project.resolve(&a.path), c)
             .map_err(|e| e.to_string());
@@ -94,6 +95,31 @@ fn project_fingerprint(ss: &Session) -> Option<u64> {
     s.hash(&mut h);
     Some(h.finish())
 }
+/// A project-only PCM memo key cannot detect external replacement of a
+/// pinned source. Check exactly the chosen clip/track/mix before a hit;
+/// ordinary unpinned and literal caller paths retain their legacy behavior.
+/// Misses already go through the checked clip reader or strict mixer.
+fn verify_memo_pins(ss: &Session, target: &Value) -> Result<(), String> {
+    let p = &ss.project;
+    if p.editorial.pinned_media.is_empty() {
+        return Ok(());
+    }
+    if target == "mix" || target.is_null() || target.get("mix") == Some(&json!(true)) {
+        return crate::media_pins::verify_used_audio(p);
+    }
+    if let Some(id) = target.get("clip_id").and_then(Value::as_str) {
+        let c = p.find_clip(id).ok_or_else(|| format!("no clip '{id}'"))?;
+        let Source::Media { asset } = &c.source else { return Err("no audio: media clip required".into()) };
+        return crate::media_pins::verify_asset(p, asset);
+    }
+    if let Some(id) = target.get("track_id").and_then(Value::as_str) {
+        let t = p.tracks.iter().find(|t| t.id == id).ok_or_else(|| format!("no track '{id}'"))?;
+        let mut chosen = p.clone();
+        chosen.tracks = vec![t.clone()];
+        return crate::media_pins::verify_used_audio(&chosen);
+    }
+    Ok(())
+}
 /// Decodes once per (target, project-state) pair in this session and reuses the PCM on every later
 /// call with the SAME target while the project is byte-identical - e.g. lint_edit's own
 /// probe-then-final pair (director_tools.rs `speech()`, aggressiveness 2 then 1) for whichever
@@ -105,6 +131,7 @@ fn decode_memo(ss: &mut Session, target: &Value) -> Result<std::sync::Arc<Vec<f3
     let key = project_fingerprint(ss).and_then(|fp| serde_json::to_string(target).ok().map(|t| (t, fp)));
     if let Some(k) = &key {
         if let Some(hit) = ss.audio_decode_cache.get(k) {
+            verify_memo_pins(ss, target)?;
             return Ok(hit.clone());
         }
     }

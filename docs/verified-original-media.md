@@ -71,6 +71,17 @@ per operation and 4096 pinned asset records.
   enforce original identity. Sound uses the original, never a proxy. Exact
   byte identity also preserves the native file's actual presentation/sample
   timestamps, including when nominal rate alone is misleading.
+- Direct audio edit/perception tools honor only the explicitly selected
+  clip/asset IDs, including loudness/normalization, samples, spectrum,
+  transient/beat analysis, audio-to-keyframes, time remix, source stem
+  separation, and speech/caption/rough-cut recipes. A memoized speech
+  analysis must freshly verify its selected clip/track/mix before returning
+  cached PCM; external replacement can leave the serialized project intact.
+  A changed pin is an error before source reads, derived output writes or
+  edit authoring, not a silent/unknown analysis result. Bin metadata queries
+  remain usable offline; the optional actual audio-stream probe checks only
+  the returned matches. Literal file-path targets remain explicitly requested
+  direct reads rather than stable project asset-ID references.
 - Strict AAF/reel EDL, native scene analysis/razor/conform, and reusable
   sequence import preserve or check the exact source pin. Cross-project
   canonical sequence transfer remaps pins to new stable destination asset

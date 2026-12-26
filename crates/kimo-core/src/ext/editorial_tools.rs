@@ -431,6 +431,7 @@ fn clip_pcm(ss: &Session, id: &str) -> Result<Vec<f32>, String> {
     let Source::Media { asset } = &c.source else {
         return Err("media clip required".into());
     };
+    crate::media_pins::verify_asset(&ss.project, asset)?;
     let path = &ss.project.resolve(&ss.project.assets.get(asset).ok_or("no asset")?.path);
     crate::audio::strict_decode(path, c).map_err(|e| e.to_string())
 }
