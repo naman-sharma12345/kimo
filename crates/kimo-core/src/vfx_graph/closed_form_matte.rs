@@ -8,6 +8,10 @@ use crate::model::{Effect, Project, Source, Track};
 use std::collections::BTreeMap;
 mod solver;
 pub(super) const KIND: &str = "closed_form_matte";
+// At zero delivered alpha, C=B is necessary for any finite foreground to
+// reproduce the observation. Allow only a small FLOAT/numerical tolerance;
+// never imply that color hidden by the trimap could fix a mismatched plate.
+const ZERO_RECOMPOSE_REL_TOL: f64 = 1e-5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
@@ -243,10 +247,18 @@ pub(super) fn apply(
                 }
             }
             Mode::CleanPlateCutout => {
+                let b = &background.expect("validated background").d[i * 4..i * 4 + 4];
                 if a == 0. {
+                    for j in 0..3 {
+                        let (observed, plate) = (f64::from(p[j]), f64::from(b[j]));
+                        let tolerance =
+                            ZERO_RECOMPOSE_REL_TOL * observed.abs().max(plate.abs()).max(1.);
+                        if (observed - plate).abs() > tolerance {
+                            return Err(format!("closed_form_matte clean plate cannot recompose zero-alpha pixel {i}, RGB channel {j}: observed {observed:.8e} vs background {plate:.8e} (tolerance {tolerance:.3e}); correct trimap/plate or use matte output"));
+                        }
+                    }
                     continue;
                 }
-                let b = &background.expect("validated background").d[i * 4..i * 4 + 4];
                 let alpha = f64::from(a);
                 for j in 0..3 {
                     let color = if a == 1. {

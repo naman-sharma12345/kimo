@@ -179,10 +179,16 @@ def run(binary,out):
     alpha_error=maxerr(alpha16,a);assert alpha_error<2/65535+2e-6,alpha_error
     a=a[:,:,None];assoc=cut[:,:,:3].astype(np.float64)
     assert np.all(assoc[a[:,:,0]==0]==0) and assoc[:,:,0].max()>1 and assoc[:,:,2].min()<0
-    clean_error=maxerr(assoc+(1-a)*clean[:,:,:3],src_actual[:,:,:3])
+    clean_recomposed=assoc+(1-a)*clean[:,:,:3]
+    clean_error=maxerr(clean_recomposed,src_actual[:,:,:3])
+    nonzero=a[:,:,0]>0;zero=~nonzero
+    clean_error_nonzero=maxerr(clean_recomposed[nonzero],src_actual[:,:,:3][nonzero])
+    clean_error_zero=maxerr(clean_recomposed[zero],src_actual[:,:,:3][zero])
+    zero_tolerance=1e-5*np.maximum(1,np.maximum(np.abs(clean[:,:,:3][zero]),np.abs(src_actual[:,:,:3][zero])))
+    assert np.all(np.abs(clean_recomposed[zero]-src_actual[:,:,:3][zero]) <= zero_tolerance)
     new_error=maxerr(comp[:,:,:3],assoc+(1-a)*new[:,:,:3])
     fg_error=maxerr(assoc,a*fg)
-    assert clean_error<3e-6 and new_error<3e-6 and fg_error<.025,(clean_error,new_error,fg_error)
+    assert clean_error_nonzero<3e-6 and new_error<3e-6 and fg_error<.025,(clean_error_nonzero,new_error,fg_error)
     visual(out,src_actual,tri,a[:,:,0],comp)
     report={"binary":binary.name,"sdk_version":OpenEXR.__version__,"scope":prepared["scope"],"raster":[W,H],
       "pixel_checks_per_output":W*H,"prepared_sha256":sha(out/"prepared.json"),
@@ -192,6 +198,7 @@ def run(binary,out):
       "matte_vs_truth_max_abs_error":truth_error,"matte_vs_truth_rms":float(np.sqrt(np.mean((a[:,:,0]-truth)**2))),
       "png16_alpha_vs_matte_max_error":alpha_error,"associated_fg_signed_min":float(assoc.min()),
       "associated_fg_hdr_max":float(assoc.max()),"known_background_recomposition_max_abs_error":clean_error,
+      "nonzero_alpha_recomposition_max_abs_error":clean_error_nonzero,"zero_alpha_recomposition_max_abs_error":clean_error_zero,
       "actual_new_background_max_abs_error":new_error,"associated_fg_vs_physical_truth_max_abs_error":fg_error,
       "render_seconds":timings,"file_sha256":{n:sha(out/n) for n in outputs if n!="proof.json"}|{png[0].name:sha(png[0])}}
     (out/"proof.json").write_text(json.dumps(report,indent=2)+"\n");print(json.dumps(report,indent=2))

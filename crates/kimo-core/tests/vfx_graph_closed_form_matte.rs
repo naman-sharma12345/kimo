@@ -88,7 +88,9 @@ fn clip(s: &mut Session, path: &Path) -> Value {
         .clone()
 }
 fn setup(d: &Temp, unknown_only: bool) -> (Session, [Value; 3]) {
-    let files = fixtures(d, unknown_only);
+    setup_files(fixtures(d, unknown_only))
+}
+fn setup_files(files: [PathBuf; 3]) -> (Session, [Value; 3]) {
     let mut s = Session::new();
     call(
         &mut s,
@@ -268,4 +270,31 @@ fn enclosing_domain_wrappers_and_hidden_nested_nodes_are_rejected_atomically() {
         "{err}"
     );
     assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
+}
+
+#[test]
+fn bad_clean_plate_at_hard_background_refuses_impossible_recomposition_but_matte_remains_valid() {
+    let d = Temp::new();
+    let files = fixtures(&d, false);
+    // Material mismatch only at a hard BG pixel. The matte has an authored
+    // zero there, but no possible finite straight RGB can reproduce C != B.
+    let mut plate = kimo_core::pixels::read(files[2].to_str().unwrap()).unwrap();
+    plate.d[0] += 0.2;
+    std::fs::write(&files[2], kimo_core::pixels::encode(&plate).unwrap()).unwrap();
+    let (mut s, ids) = setup_files(files);
+    call(&mut s, "move_clip", json!({"clip_id":ids[2],"start":2}));
+    let fx = attach(&mut s, &ids, graph("matte"), false).unwrap()["effect_id"].clone();
+    let matte = frame(&mut s).unwrap();
+    assert_eq!(&matte.d[..4], &[0., 0., 0., 1.]);
+    call(
+        &mut s,
+        "remove_effect",
+        json!({"clip_id":ids[0],"effect_id":fx}),
+    );
+    call(&mut s, "move_clip", json!({"clip_id":ids[2],"start":0}));
+    attach(&mut s, &ids, graph("clean_plate_cutout"), true).unwrap();
+    let err = frame(&mut s)
+        .err()
+        .expect("physically impossible clean-plate reconstruction must refuse");
+    assert!(err.contains("cannot recompose zero-alpha pixel 0"), "{err}");
 }
