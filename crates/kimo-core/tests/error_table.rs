@@ -65,7 +65,15 @@ fn calls(t1: &str, c: &str) -> Vec<(&'static str, Value)> {
         match dispatch_ex(&mut ss, tool, args) { Ok(_) => lines.push(format!("{i:02} {tool}\tOK")), Err(e) => { n += 1; if e.code == "other" { other += 1; }
             assert_eq!(Some(e.message.clone()), dispatch(&mut ss2, tool, args).err(), "dispatch_ex text must equal dispatch text");
             // the nearest-tools list depends on the whole registry, so every new tool would move this row: pin its shape (prefix and 3 names), not the names
-            let hint = if e.code == "unknown_tool" { let h = e.hint.clone().unwrap_or_default(); let names = h.strip_prefix("nearest tools: ").expect("hint starts with 'nearest tools: '"); assert_eq!(names.split(", ").count(), 3, "{h}"); "nearest tools: <3 registry-dependent names>".to_string() } else { e.hint.clone().unwrap_or_default() };
+            let hint = if e.code == "unknown_tool" { let h = e.hint.clone().unwrap_or_default(); let names = h.strip_prefix("nearest tools: ").expect("hint starts with 'nearest tools: '"); assert_eq!(names.split(", ").count(), 3, "{h}"); "nearest tools: <3 registry-dependent names>".to_string() } else if e.code=="invalid_value" && e.param.as_deref()==Some("kind") && *tool=="add_effect" {
+                // The catalog grows; pin the public grammar, actual suggestions, and advertised count.
+                let catalog=dispatch(&mut ss2,"list_effects",&json!({})).unwrap();
+                let kinds: Vec<String>=catalog.as_array().unwrap().iter().map(|item|item["kind"].as_str().unwrap().to_owned()).collect();
+                let nearest=kimo_core::errors::nearest(args["kind"].as_str().unwrap(),&kinds,3);
+                assert_eq!(nearest.len(),3); assert_eq!(e.allowed_total,Some(kinds.len()));
+                assert_eq!(e.hint.as_deref(),Some(format!("nearest effect kinds: {}. list_effects returns all {} kinds",nearest.join(", "),kinds.len()).as_str()));
+                "nearest effect kinds: <3 catalog-ranked names>. list_effects returns all <catalog size> kinds".into()
+            } else { e.hint.clone().unwrap_or_default() };
             lines.push(format!("{i:02} {tool}\t{}\tparam={}\thint={}", e.code, e.param.clone().unwrap_or_default(), hint)); } }
     }
     eprintln!("classified as other: {other} of {n}");

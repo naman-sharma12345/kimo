@@ -47,6 +47,9 @@ pub fn group_of(n: &str) -> &'static str {
     if n.starts_with("transcript_") { return "text"; }
     // batches 5-12: tools whose names the keyword rules below would misplace or miss
     match n {
+        "publish_sequence_source" | "place_sequence_instance" | "edit_sequence_source" |
+        "inspect_sequence_sources" | "detach_sequence_instance" => return "timeline",
+        "set_surround_mix" | "inspect_surround_mix" => return "audio",
         "extract_exr_channels" => return "color_science",
         "merge_deep_exr" | "flatten_deep_exr" | "holdout_deep_exr" => return "effects",
         "set_track_mix" | "remix_music" | "loudness_report" | "export_audio_as" | "export_surround_master" | "set_surround_mix" | "inspect_surround_mix" | "music_structure" | "separate_stems" | "add_sfx" | "add_sfx_on" => return "audio",
@@ -106,11 +109,11 @@ pub const COMMON: &[(&str, &[&str])] = &[
 ];
 fn group_entry(g: &Group) -> Value { let n = members(g.name).len();
     let common = COMMON.iter().find(|(x, _)| *x == g.name).map(|(_, a)| format!(" e.g. {}.", a.join(", "))).unwrap_or_default();
-    json!({"name": g.name, "description": format!("{} [{} actions]{common}", short(g.about, 100), n), "inputSchema": {"type":"object","properties":{"action":{"type":"string","description":"the action (tool) name"},"args":{"type":"object","description":"its arguments; may also be given flat next to action"}},"required":["action"]}}) }
+    json!({"name": g.name, "description": format!("{} [{} actions]{common}", short(g.about, 100), n), "inputSchema": {"type":"object","properties":{"action":{"type":"string","description":"Action name"},"args":{"type":"object","description":"Arguments (or pass them flat)"}},"required":["action"]}}) }
 fn tool_entry(c: &Command) -> Value { json!({"name": c.name, "description": c.description, "inputSchema": c.schema}) }
 fn meta_tools(with_enable: bool) -> Vec<Value> {
-    let mut v = vec![json!({"name":"search_tools","description":"Find the tool for a need, in plain words (\"make the music quieter when people talk\", \"slow motion\"; typos are fine). Ranked tools, effects and transitions; the top tools come with their argument list, so you can call one straight away.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"limit":{"type":"integer"},"group":{"type":"string"}},"required":["query"]}}),
-        json!({"name":"kimo_describe","description":"Full description and argument schema of one action (action), the argument lists of several at once (actions: [..]), or the action list of a group (group).","inputSchema":{"type":"object","properties":{"action":{"type":"string"},"actions":{"type":"array","items":{"type":"string"}},"group":{"type":"string"}}}})];
+    let mut v = vec![json!({"name":"search_tools","description":"Search tools, effects and transitions in plain words. Top tool matches include their arguments.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"limit":{"type":"integer"},"group":{"type":"string"}},"required":["query"]}}),
+        json!({"name":"kimo_describe","description":"Describe one action, several actions, or the actions in a group. Returns argument schemas for named actions.","inputSchema":{"type":"object","properties":{"action":{"type":"string"},"actions":{"type":"array","items":{"type":"string"}},"group":{"type":"string"}}}})];
     if with_enable { v.push(json!({"name":"kimo_enable_group","description":"List every tool of a group individually from now on (the server sends notifications/tools/list_changed).","inputSchema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}})); }
     v }
 
@@ -148,14 +151,10 @@ pub const DIRECTOR: &[(&str, &str)] = &[
     ("delete_clip", "Remove a clip."),
     ("set_property", "Set x, y, scale, opacity or rotation on a clip (x/y in pixels from centre)."),
     ("set_audio", "A clip's sound: mute, volume (1 = unchanged), fade_in, fade_out."),
-    ("render_frame", "Render the edit at one time to a .png and look at it."),
-    ("contact_sheet", "Several times of the edit in one .png grid you can look at."),
     ("export", "Render the edit to an .mp4 at path (H.264, AAC). Returns duration and bytes (check bytes against a size cap)."),
     ("review_export", "Look at any video file, your export or a source clip: a grid of its frames, duration, size, loudness."),
     ("save_project", "Save the project JSON to path."),
     ("undo", "Undo the last change. A recipe call (auto_*, place_broll, finish_audio) is one step."),
-    ("add_smart_punch", "Automatic subject-follow punch-in: a continuous zoom that centres on wherever the saliency map says the eye goes. {clip_id, zoom}."),
-    ("add_glow_text", "A title clip with a pulsing neon glow pre-applied: one call for the caption/hook look. {track_id, text, start, duration}."),
     ("auto_reframe", "Crop a clip to the canvas aspect (e.g. 16:9 into 9:16), following its subject. The fix lint_edit names for aspect_mismatch."),
     ("add_punch_ins", "Jump-cut punch-ins: alternate a track's clips between wide and zoomed around a focus point (talking-head style)."),
 ];

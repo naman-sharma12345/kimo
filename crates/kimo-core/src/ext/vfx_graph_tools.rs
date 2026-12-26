@@ -102,7 +102,7 @@ pub fn commands() -> Vec<Command> { vec![
             ("effect_id", s("the effect_id returned by an earlier add_vfx_graph call, to update that same graph instead of adding a new one")),
             ("remove", json!({"type":"boolean","description":"true removes the clip's vfx_graph (or the one named by effect_id)"}))], &["clip_id"]),
         run: |ss, a| attach(ss, a, false) },
-    Command { name: "vfx_graph_describe", description: "Discover VFX node contracts, including volume_scatter depth-terminated volumetric fog, haze, camera-depth light scattering, depth compositing, particles and bloom. volume_scatter is a graph node, not a standalone effect; use add_vfx_graph or vfx_preview with registered depth data.", mutates: false,
+    Command { name: "vfx_graph_describe", description: "Discover VFX node contracts for depth compositing, volumetric lighting, particles and bloom. volume_scatter creates depth-terminated fog, haze and camera-depth scattering. volume_scatter is a graph node, not a standalone effect; use add_vfx_graph or vfx_preview with registered depth data.", mutates: false,
         schema: obj(vec![], &[]),
         run: |_, _| Ok(json!({"catalog": vfx_graph::describe_catalog()})) },
     Command { name: "vfx_preview", description: "KIMO 8.5 VFX graph: render 1-6 frames of a graph to PNG without committing it, with cheap metrics, so a model can tweak before a full render.", mutates: false,
