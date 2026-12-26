@@ -19,15 +19,19 @@ impl std::ops::Index<usize> for Frames { type Output = [u8]; fn index(&self, i: 
 pub struct Cache { frames: HashMap<String, (String, std::sync::Arc<Frames>, temporal_media::Origin)>, /// Code clip frames per clip id: (signature, last slot asked for, slot -> canvas-size RGBA8). See codeclip.rs.
     code: HashMap<String, CodeSlots>, pub size: (u32, u32, f64), /// Export-only static layer cache (project is immutable for the cache's lifetime).
     pub export_mode: bool, proxy_clips: std::collections::BTreeMap<String,String>, /// Decode cache byte budget for this cache (None = the default `decode_cache_limit`); the real-time preview raises it so playback decodes in full windows.
-    pub decode_budget: Option<usize>, temporal: std::sync::Mutex<temporal_media::Recent>, temporal_scope: bool, temporal_pins: HashMap<String,temporal_media::Origin>, static_insert_enabled: bool, statics: std::sync::RwLock<HashMap<String, std::sync::Arc<StaticCrop>>> }
+    pub decode_budget: Option<usize>, decode_window_misses:u64, temporal: std::sync::Mutex<temporal_media::Recent>, temporal_scope: bool, temporal_pins: HashMap<String,temporal_media::Origin>, static_insert_enabled: bool, statics: std::sync::RwLock<HashMap<String, std::sync::Arc<StaticCrop>>> }
 /// Rendered frames of one code clip: (signature, last slot prepared, slot -> canvas-size straight-alpha RGBA8).
 type CodeSlots = (String, usize, std::collections::BTreeMap<usize, std::sync::Arc<Vec<u8>>>);
 pub struct StaticCrop { x0: usize, y0: usize, x1: usize, y1: usize, d: Vec<f32> }
-impl Cache { pub fn new() -> Self { Cache { frames: HashMap::new(), code: HashMap::new(), size: (0, 0, 0.0), export_mode: false, proxy_clips: Default::default(), decode_budget: None, temporal: Default::default(), temporal_scope: false, temporal_pins: Default::default(), static_insert_enabled: true, statics: std::sync::RwLock::new(HashMap::new()) } } pub fn new_export() -> Self { let mut c = Cache::new(); c.export_mode = true; c } pub fn frames_of(&self, id: &str) -> Option<&Frames> { self.frames.get(id).map(|x| x.1.as_ref()) }
+impl Cache { pub fn new() -> Self { Cache { frames: HashMap::new(), code: HashMap::new(), size: (0, 0, 0.0), export_mode: false, proxy_clips: Default::default(), decode_budget: None, decode_window_misses:0, temporal: Default::default(), temporal_scope: false, temporal_pins: Default::default(), static_insert_enabled: true, statics: std::sync::RwLock::new(HashMap::new()) } } pub fn new_export() -> Self { let mut c = Cache::new(); c.export_mode = true; c } pub fn frames_of(&self, id: &str) -> Option<&Frames> { self.frames.get(id).map(|x| x.1.as_ref()) }
+    /// Real uncached decode-window jobs admitted by this Cache. Alias reuse
+    /// is free; each actual alias fallback is counted. Unlike elapsed time,
+    /// this exposes a scan's algorithmic decode work under concurrent CI load.
+    pub fn decode_window_miss_count(&self)->u64{self.decode_window_misses}
     /// A cheap point-in-time copy for overlapping export: shares every decoded frame/code-slot buffer by
     /// Arc (no pixel data is duplicated), so a prefetch thread can decode the next window into its own
     /// `Cache` instance without aliasing the one the current batch's compose threads are reading.
-    pub fn snapshot(&self) -> Cache { Cache { frames: self.frames.clone(), code: self.code.clone(), size: self.size, export_mode: self.export_mode, proxy_clips: self.proxy_clips.clone(), decode_budget: self.decode_budget, temporal: Default::default(), temporal_scope: self.temporal_scope, temporal_pins: self.temporal_pins.clone(), static_insert_enabled:self.static_insert_enabled, statics: std::sync::RwLock::new(self.statics.read().map(|g| g.clone()).unwrap_or_default()) } }
+    pub fn snapshot(&self) -> Cache { Cache { frames: self.frames.clone(), code: self.code.clone(), size: self.size, export_mode: self.export_mode, proxy_clips: self.proxy_clips.clone(), decode_budget: self.decode_budget, decode_window_misses:self.decode_window_misses, temporal: Default::default(), temporal_scope: self.temporal_scope, temporal_pins: self.temporal_pins.clone(), static_insert_enabled:self.static_insert_enabled, statics: std::sync::RwLock::new(self.statics.read().map(|g| g.clone()).unwrap_or_default()) } }
 }
 
 /// Still-image extensions the decoder holds as one looped frame (ffmpeg `-loop 1`). One list, read by
@@ -581,6 +585,14 @@ pub fn prepare_stream_frame(p:&Project,cache:&mut Cache,t:f64)->Result<(),String
 /// Source-accurate single-frame review: original media and export-conform timing with no lookahead.
 pub fn prepare_original_scrub_frame(p:&Project,cache:&mut Cache,t:f64)->Result<(),String>{prepare_window(p,cache,t,t,1,false,false)}
 pub fn prepare_analysis_range(p:&Project,cache:&mut Cache,t0:f64,t1:f64)->Result<(),String>{*ANALYSIS_PREPARE_CALLS.lock().unwrap().entry(std::thread::current().id()).or_insert(0)+=1;prepare_window(p,cache,t0,t1,256,false,true)}
+/// A sequential QC scan is an original-media check, not an interactive
+/// proxy workflow. Never transcode a whole shot simply to inspect it, or
+/// change the selected picture source when a background proxy finishes.
+pub(crate) fn prepare_lint_range(p:&Project,cache:&mut Cache,t:f64)->Result<(),String>{
+    *ANALYSIS_PREPARE_CALLS.lock().unwrap().entry(std::thread::current().id()).or_insert(0)+=1;
+    prepare_window(p,cache,t,t,256,false,false)
+}
+
 impl Cache {
     pub fn proxy_assets(&self)->Vec<String>{self.proxy_clips.values().cloned().collect::<std::collections::BTreeSet<_>>().into_iter().collect()}
     pub(crate) fn proxy_variant(&self)->u128 {
@@ -743,6 +755,7 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
         }
         let wave = &jobs[first..end];
         let own = wave.iter().filter(|j| j.alias.is_none()).count();
+        cache.decode_window_misses=cache.decode_window_misses.saturating_add(own as u64);
         let mut results: Vec<Option<Result<(Frames, String, bool), String>>> = if own < 2 {
             wave.iter().map(|j| if j.alias.is_some() { None } else { Some(run(j)) }).collect()
         } else {
@@ -757,6 +770,7 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
                       m.budget.saturating_sub(m.live), m.available.unwrap_or(usize::MAX)) == 0 {
                         return Err("alias decode working set exceeds bounded cache admission".into());
                     }
+                    cache.decode_window_misses=cache.decode_window_misses.saturating_add(1);
                     results[k-first] = Some(run(j)); }
             let (fr, sig, dropped) = results[k-first].take().unwrap_or_else(|| Err("decode job lost".into()))?;
             if let Some(pin)=cache.temporal_pins.get(&c.id){pin.verify(&c.id)?;}

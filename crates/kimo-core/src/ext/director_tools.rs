@@ -513,7 +513,10 @@ fn zones(ss: &mut Session, platform: &str) -> Result<(Vec<[f64; 4]>, [f64; 4]), 
     Ok((z["zones"].as_array().map(|v| v.iter().filter(|x| x["kind"] == "avoid").filter_map(|x| rect4(&x["rect"])).collect()).unwrap_or_default(), safe))
 }
 fn text_rect(ss: &mut Session, cid: &str, t: f64) -> Option<([f64; 4], bool)> {
-    let b = call(ss, "compute_text_bounds", &json!({"clip_id": cid, "t": r3(t.max(0.0))})).ok()?;
+    // compute_text_bounds delegates to get_transform on the absolute
+    // timeline clock; callers of text_rect intentionally pass clip-local time.
+    let start=ss.project.find_clip(cid)?.start;
+    let b = call(ss, "compute_text_bounds", &json!({"clip_id": cid, "t": start+t.max(0.0)})).ok()?;
     let mut r = rect4(&b["canvas_rect"])?;
     // compute_text_bounds measures ink only, by design ("ink excludes shadow, glow and background box" --
     // the right answer for a safe-area/ink check, the wrong one for "does this collide with other text on
@@ -1270,6 +1273,57 @@ fn timeline_summary(ss: &mut Session, a: &Value) -> Result<Value, String> {
 }
 
 // ---------------------------------------------------------------- lint_edit
+/// Same clamped luma definition and summation order as get_scopes, without
+/// computing a histogram, waveform and RGB statistics no lint check reads.
+fn lint_luma(ss:&mut Session,t:f64,clean:Option<&super::export_hybrid::PicMap>)->Result<f64,String>{
+    crate::render::prepare_lint_range(&ss.project,&mut ss.cache,t)?;
+    let p=&ss.project;
+    if let Some(m)=clean {
+        let i=(t*p.fps+1e-6).floor().max(0.)as u64;
+        if let Some(seg)=super::export_hybrid::segments(m,i,i+1).and_then(|q|q.first().copied()) {
+            let id=&m.clean[seg.0].id;
+            if m.simple.contains(id) {
+                if let Some(c)=p.tracks.iter().filter(|tr|!tr.muted).flat_map(|tr| &tr.clips)
+                    .find(|c|&c.id==id && c.start<=t && t<c.start+c.duration) {
+                    let index=crate::render::media_index(c,t-c.start,p.fps);
+                    if let Some(bytes)=ss.cache.frames_of(id).filter(|f|f.linear_buf.is_none()&&f.covers(index,index)).and_then(|f|f.get(index)) {
+                        if bytes.len()==(p.width as usize)*(p.height as usize)*4 {
+                            let mut sum=0f64; let mut binary_alpha=true;
+                            for px in bytes.chunks_exact(4) {
+                                match px[3] {
+                                    255=>sum+=super::scopes_numeric::luma(&[px[0]as f32/255.,px[1]as f32/255.,px[2]as f32/255.,1.])as f64,
+                                    0=>{},
+                                    _=>{binary_alpha=false;break;}
+                                }
+                            }
+                            if binary_alpha {return Ok(sum/(bytes.len()/4)as f64);}
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let f=crate::render::render_frame(p,t,&ss.cache)?;
+    if f.w==0||f.h==0{return Err("empty rendered picture".into());}
+    Ok(f.d.chunks_exact(4).map(|px|super::scopes_numeric::luma(px)as f64).sum::<f64>()/(f.w*f.h)as f64)
+}
+fn scan_times(p:&crate::model::Project,end:f64,step:f64)->Vec<f64>{
+    let mut grid=vec![];let mut x=step/2.;
+    while x<end {grid.push(x);x+=step;}
+    let mut out=grid.clone();
+    // A short shot between grid ticks deserves its own sample. Long shots
+    // already sampled by the grid don't pay for a redundant midpoint read.
+    for c in p.tracks.iter().filter(|tr|!tr.muted).flat_map(|tr|&tr.clips) {
+        if !matches!(c.source,Source::Media{..})||c.duration<=0. {continue;}
+        let j=grid.partition_point(|&t|t<c.start);
+        if grid.get(j).is_none_or(|&t|t>=c.start+c.duration) {out.push(c.start+c.duration/2.);}
+    }
+    out.sort_by(f64::total_cmp);
+    // Never merge distinct short-shot centers simply because they are close
+    // in wall-clock time: two successive short clips both deserve coverage.
+    out.dedup_by(|a,b|a.to_bits()==b.to_bits());out
+}
+
 fn lint_edit(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let platform = a.get("platform").and_then(|v| v.as_str()).unwrap_or("tiktok").to_string();
     let target = opt_num(a, "target_lufs", -14.0);
@@ -1286,39 +1340,34 @@ fn lint_edit(ss: &mut Session, a: &Value) -> Result<Value, String> {
         } }
         best
     };
-    // 1 picture: dark, blown or empty frames. Every 0.5 s on short edits; on long ones a grid of at most ~150 samples plus
-    // the middle of every clip, under a time budget (KIMO_LINT_PICTURE_S, default 180 s), so a 10-minute edit is checked
-    // in minutes instead of hitting the call's 600 s limit and rolling back. What was covered is reported.
-    let step = (end / 150.0).max(0.5);
-    let mut times: Vec<f64> = { let mut v = vec![]; let mut x = step / 2.0; while x < end { v.push(x); x += step; } v };
-    for tr in ss.project.tracks.iter().filter(|tr| !tr.muted) { for c in &tr.clips { if matches!(c.source, Source::Media { .. }) { times.push(c.start + c.duration / 2.0); } } }
-    times.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)); times.dedup_by(|a, b| (*a - *b).abs() < step / 4.0);
-    let budget = std::env::var("KIMO_LINT_PICTURE_S").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(180.0);
-    let t_start = std::time::Instant::now();
-    let (mut bad_at, mut checked, mut checked_to): (Vec<(f64, String, Option<String>)>, usize, f64) = (vec![], 0, 0.0);
+    // 1 picture: a regular grid plus an additional sample only for otherwise
+    // unsampled short takes; no proxy generation and no discarded scope data.
+    let step=(end/150.0).max(0.5);
+    let times=scan_times(&ss.project,end,step);
+    let budget=std::env::var("KIMO_LINT_PICTURE_S").ok().and_then(|v|v.parse::<f64>().ok()).filter(|v|v.is_finite()&&*v>=0.).unwrap_or(180.);
+    let t_start=std::time::Instant::now();
+    // Reuse the renderer's proven clean-picture classification. Current,
+    // managed and multilayer projects always use the real compositor.
+    let clean=if !ss.project.v10() && !ss.project.linear() && ss.project.grade_scopes.groups.is_empty() {
+        super::export_hybrid::picture_map(&ss.project).ok()
+    } else {None};
+    let (mut bad_at,mut checked,mut checked_to):(Vec<(f64,String,Option<String>)>,usize,f64)=(vec![],0,0.);
+    let mut failures=0usize;
     for &t in &times {
-        if t_start.elapsed().as_secs_f64() > budget { break; }
-        let top = top_media(ss, t);
-        // Perf history (KP1, KQ1): this loop used to pre-warm the decode cache itself (a big,
-        // export-sized window, optionally through a short-GOP analysis proxy) immediately before
-        // every get_scopes call, because get_scopes' OWN internal preparation once used a much
-        // smaller window and paid a real, repeated decode-and-discard cost walking deeper into a
-        // clip on every 0.5s sample. KQ1 (fb6ddbf) changed get_scopes' own call site to use the
-        // exact same function this loop was calling to pre-warm it (render::prepare_analysis_range,
-        // same 256-frame window, same proxy eligibility) - so by KR2 this prewarm call had become a
-        // byte-for-byte duplicate of the preparation get_scopes was about to do for itself one line
-        // later: same project, same t, same function, same cache. Removing it does not change what
-        // gets decoded, selected (proxy or original) or rendered - get_scopes' own call now does the
-        // only preparation that ever happens per sample - it only removes the duplicate work (active-
-        // clip scan, decode-cache signature building, analysis_proxy::ensure's stat+sidecar read)
-        // that duplicate call paid for nothing. Errors are unaffected: get_scopes' own prepare_at
-        // call is, and always was, what actually reports a real problem (e.g. a genuinely missing or
-        // corrupt file) to the caller. Guarded by analysis_prepare_calls_count in render_state_leak-
-        // style tests: render::ANALYSIS_PREPARE_CALLS must advance by exactly 1 per sample now, not 2.
-        match &top { None => bad_at.push((t, "empty_frame".into(), None)), Some(cid) => { if let Ok(s) = call(ss, "get_scopes", &json!({"time": r3(t)})) { let l = s["luma_mean"].as_f64().unwrap_or(0.5); if l < 0.08 { bad_at.push((t, "dark_frame".into(), Some(cid.clone()))); } else if l > 0.92 { bad_at.push((t, "blown_frame".into(), Some(cid.clone()))); } } } }
-        checked += 1; checked_to = t; }
-    let picture_check = json!({"samples": checked, "planned": times.len(), "step_s": r3(step), "checked_up_to_s": r3(checked_to), "complete": checked == times.len(),
-        "note": if checked == times.len() { Value::Null } else { json!(format!("stopped after {budget:.0} s: frames after {checked_to:.1} s were not checked; set KIMO_LINT_PICTURE_S higher to check them all")) }});
+        if t_start.elapsed().as_secs_f64()>budget {break;}
+        crate::guard::check();
+        match top_media(ss,t) {
+            None=>bad_at.push((t,"empty_frame".into(),None)),
+            Some(cid)=>match lint_luma(ss,t,clean.as_ref()){
+                Ok(l)=>{if l<0.08{bad_at.push((t,"dark_frame".into(),Some(cid)))}else if l>0.92{bad_at.push((t,"blown_frame".into(),Some(cid)))}},
+                Err(e)=>{failures+=1;if failures<=3{probs.push(json!({"code":"picture_unavailable","clip_id":cid,"at":r3(t),"message":e}));}}
+            }
+        }
+        checked+=1;checked_to=t;
+    }
+    let complete=checked==times.len()&&failures==0;
+    let picture_check=json!({"samples":checked-failures,"attempted":checked,"failed":failures,"planned":times.len(),"step_s":r3(step),"checked_up_to_s":r3(checked_to),"complete":complete,
+        "note":if complete{Value::Null}else if checked<times.len(){json!(format!("stopped after {budget:.0} s: frames after {checked_to:.1} s not checked; {failures} unavailable"))}else{json!(format!("{failures} picture samples unavailable; resolve media/render errors and retry"))}});
     let mut seen = std::collections::HashSet::new();
     for (t, code, cid) in &bad_at { let key = format!("{code}{cid:?}"); if !seen.insert(key) { continue; }
         let fix = match (code.as_str(), cid) { ("empty_frame", _) => json!({"tool": "timeline_summary", "args": {}, "then": "fill the gap or end the timeline earlier"}), (_, Some(c)) => json!({"tool": "auto_grade", "args": {"clip_ids": [c]}, "or": "undo the grade that crushed it"}), _ => json!(null) };
@@ -1393,14 +1442,14 @@ fn lint_edit(ss: &mut Session, a: &Value) -> Result<Value, String> {
         let (Some((ra, _)), Some((rb, _))) = (text_rect(ss, &a.0, m - a.1), text_rect(ss, &b.0, m - b.1)) else { continue };
         let ix = (ra[0] + ra[2]).min(rb[0] + rb[2]) - ra[0].max(rb[0]); let iy = (ra[1] + ra[3]).min(rb[1] + rb[3]) - ra[1].max(rb[1]);
         if ix <= 0.0 { continue; }
-        if iy > 0.0 {
-            let small = (ra[2] * ra[3]).min(rb[2] * rb[3]).max(1.0); if ix * iy / small < 0.25 { continue; }
+        let small = (ra[2] * ra[3]).min(rb[2] * rb[3]).max(1.0);
+        if iy > 0.0 && ix * iy / small >= 0.25 {
             overl += 1; if overl > 6 { continue; }
             probs.push(json!({"code": "text_overlap", "clip_id": b.0, "other_clip_id": a.0, "at": r3(m), "message": format!("{} and {} are on screen together at {:.2} s in the same place", a.0, b.0, m),
                 "fix": {"tool": "delete_clip", "args": {"clip_id": b.0}, "or": {"tool": "set_property", "args": {"clip_id": b.0, "property": "y", "value": "<pixels from centre, clear of the other text>"}}}}));
             continue;
         }
-        // No pixel overlap, but with less than min_gap of clear space between them while sharing the same
+        // Shallow overlap or less than min_gap of clear space while sharing the same
         // horizontal band, two text boxes read as one cluttered stack, not two separate lines (the v7.6Q
         // benchmark finding: a caption pill moved to clear a subject landed a hair above the hook title's
         // own pill -- zero overlap, same visual mess, and the overlap-only check above missed it). min_gap

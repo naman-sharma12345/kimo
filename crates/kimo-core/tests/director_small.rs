@@ -839,10 +839,12 @@ fn apply_badge_size_fix(ss: &mut Session, text_id: &str) {
     let t2 = sid(&call(&mut ss, "add_track", json!({})), "track_id");
     let bottom = sid(&call(&mut ss, "add_text", json!({"track_id": t2, "text": "BOTTOM LINE", "start": 0, "duration": 2, "size": 70})), "clip_id");
     let bottom_rect = call(&mut ss, "compute_text_bounds", json!({"clip_id": bottom}))["canvas_rect"].clone();
-    let bottom_h = bottom_rect[3].as_f64().unwrap();
+    let bottom_top = bottom_rect[1].as_f64().unwrap();
     let want_top = top_bottom + 5.0; // 5px clear -- crowded by any reasonable standard
-    call(&mut ss, "set_property", json!({"clip_id": bottom, "property": "y", "value": want_top + bottom_h / 2.0 - 360.0}));
+    call(&mut ss, "set_property", json!({"clip_id": bottom, "property": "y", "value": want_top - bottom_top}));
 
+    let actual=call(&mut ss,"compute_text_bounds",json!({"clip_id":bottom}))["canvas_rect"][1].as_f64().unwrap();
+    assert!((actual-want_top).abs()<1e-6,"fixture must have a true five-pixel ink gap");
     let r = call(&mut ss, "lint_edit", json!({"platform": "none"}));
     let codes: Vec<&str> = r["problems"].as_array().unwrap().iter().filter_map(|p| p["code"].as_str()).collect();
     assert!(!codes.contains(&"text_overlap"), "a 5px clear gap must not read as a pixel overlap: {r}");
@@ -1006,9 +1008,11 @@ fn talk_v(name: &str, dur: f64, speech: &[(f64, f64)], src: &str, vf: &str) -> S
     let t = sid(&call(&mut ss, "add_track", json!({})), "track_id");
     let a = sid(&call(&mut ss, "import_media", json!({"path": p.to_str().unwrap()})), "asset_id");
     call(&mut ss, "add_clip", json!({"track_id": t, "source_type": "media", "asset_id": a, "start": 0, "duration": 60, "fit": "cover"}));
+    let before = ss.cache.decode_window_miss_count();
     let t0 = std::time::Instant::now();
     let r = call(&mut ss, "lint_edit", json!({"platform": "none"}));
     let elapsed = t0.elapsed();
+    let misses=ss.cache.decode_window_miss_count()-before;
     let dark: Vec<&Value> = r["problems"].as_array().unwrap().iter().filter(|p| p["code"] == "dark_frame").collect();
     assert_eq!(dark.len(), 1, "exactly one dark patch, found: {r}");
     let at = dark[0]["at"].as_f64().unwrap();
@@ -1016,19 +1020,13 @@ fn talk_v(name: &str, dur: f64, speech: &[(f64, f64)], src: &str, vf: &str) -> S
     // Equivalence pin: re-run on the same, unmutated project - the finding must be exactly reproducible.
     let r2 = call(&mut ss, "lint_edit", json!({"platform": "none"}));
     assert_eq!(r, r2, "lint_edit must be deterministic on an unchanged project");
-    // Timing: measured on this exact fixture on this box, the pre-fix scan (always re-seeking to each clip's
-    // own start per sample) took ~12.5s; the fix takes ~4.2s. 9s is a generous ceiling - comfortably above
-    // the fix's real time, comfortably below the old quadratic cost - to catch a real regression, not CI noise.
-    // That 3x margin is a --release number only. This test is dominated by real ffmpeg subprocess decodes,
-    // whose cost barely depends on whether kimo-core itself was compiled with optimizations, so the debug
-    // build's margin is far narrower. KW2 (2026-10-24) measured both sides directly in a plain debug build
-    // on this box: this fixed code takes 12.7-13.2s (7 runs); the original quadratic rescan (the code from
-    // before 98eed5d, rebuilt in a separate debug worktree at 77e14e2 with this same test) takes 19.0-20.5s
-    // (5 runs). A flat "~3x optimized" guess (27s+) would sit above the real regression and silently stop
-    // catching it, so the debug ceiling below is picked from the measured gap instead, not a multiplier:
-    // comfortably above 13.2s, comfortably below 19.0s.
-    let ceiling = if cfg!(debug_assertions) { 18.0 } else { 9.0 };
-    assert!(elapsed.as_secs_f64() < ceiling, "lint_edit took {:.1}s on a 60s single clip (ceiling {:.1}s for this build) - the per-sample decode window regressed", elapsed.as_secs_f64(), ceiling);
+    // Assert the actual expensive work, not host-dependent seconds. At
+    // 30 fps, 256-frame windows cover dozens of 0.5s samples; even a
+    // smaller admitted window should need far fewer than the old 60+
+    // decoder launches. A raw short-window regression fails regardless
+    // of CPU speed, warm proxy files or concurrent CI load.
+    assert!(misses>0 && misses<=16,"{misses} real decode windows over 60s, expected <=16 (elapsed {:?})",elapsed);
+    eprintln!("60s QC: {misses} uncached decode windows in {elapsed:?}");
 }
 
 /// KR2: lint_edit's picture-scan loop used to pre-warm the decode cache itself immediately before
@@ -1048,7 +1046,7 @@ fn talk_v(name: &str, dur: f64, speech: &[(f64, f64)], src: &str, vf: &str) -> S
     let after = kimo_core::render::analysis_prepare_call_count();
     // picture scan samples at t = 0.25, 0.75, ..., < 3.0 -> 6 samples
     let mut expected = 0usize; let mut t = 0.25; while t < 3.0 { expected += 1; t += 0.5; }
-    assert_eq!(after - before, expected, "get_scopes' own prepare_analysis_range call is the only preparation that should run per sample now (a duplicate pre-warm call would double this): {r}");
+    assert_eq!(after - before, expected, "the original-only luma check should prepare once per actual grid sample: {r}");
 }
 
 /// KR2: lint_edit's dialogue-track finder (director_tools.rs `speech()`) probed each candidate track
@@ -1321,4 +1319,23 @@ fn pillarboxed_landscape(name: &str, dur: f64, canvas_w: u32, canvas_h: u32, ban
     let r = call(&mut ss, "match_shot_look", json!({"reference_clip_ids": [c.clone()], "target_clip_ids": [c.clone()]}));
     assert!(r["skipped"].as_array().unwrap().iter().any(|s| s["clip_id"] == json!(c)), "{r}");
     assert!(r["matched"].as_array().unwrap().is_empty(), "{r}");
+}
+
+#[test]
+fn text_crowding_uses_timeline_time_for_animated_nonzero_start_clips() {
+    let mut ss=Session::new();call(&mut ss,"project_set",json!({"width":1280,"height":720,"fps":30}));
+    let t=sid(&call(&mut ss,"add_track",json!({})),"track_id");
+    let top=sid(&call(&mut ss,"add_text",json!({"track_id":t,"text":"TITLE","start":5.,"duration":2.,"size":70})),"clip_id");
+    let bottom=sid(&call(&mut ss,"add_text",json!({"track_id":t,"text":"SECOND","start":5.,"duration":2.,"size":70})),"clip_id");
+    call(&mut ss,"set_property",json!({"clip_id":top,"property":"y","value":-150.}));
+    let r=call(&mut ss,"compute_text_bounds",json!({"clip_id":top,"t":6.}))["canvas_rect"].clone();
+    let other=call(&mut ss,"compute_text_bounds",json!({"clip_id":bottom,"t":6.}))["canvas_rect"].clone();
+    let middle_y=r[1].as_f64().unwrap()+r[3].as_f64().unwrap()+5.-other[1].as_f64().unwrap();
+    for (t,y) in [(0.,240.),(1.,middle_y),(2.,240.)] {
+        call(&mut ss,"set_keyframe",json!({"clip_id":bottom,"property":"y","time":t,"value":y,"ease":"linear"}));
+    }
+    let result=call(&mut ss,"lint_edit",json!({"platform":"none"}));
+    let report=result["problems"].as_array().unwrap().iter().find(|p|p["code"]=="text_crowded"&&p["clip_id"]==bottom).unwrap_or_else(||panic!("animated text should crowd at timeline 6s: {result}"));
+    assert_eq!(report["at"],6.);
+    assert!((report["gap_px"].as_f64().unwrap()-5.).abs()<0.01);
 }

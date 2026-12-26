@@ -97,6 +97,46 @@ fn split_points(clip_start: f64, clip_end: f64, words: &[Value], max_static: f64
     points
 }
 
+/// Explicit caller-supplied words on each source asset's clock. Project them
+/// through the actual retained rough-cut and pacing segments; a partly cut
+/// word is not silently assigned a guessed time or a fabricated ASR score.
+fn map_supplied_words(ss:&Session,dialogue:&[(String,f64,f64)],raw:&Value,assets:&[String])->Result<(Vec<Value>,usize),String>{
+    let map=raw.as_object().ok_or("caption_words_by_asset must map talking-head asset IDs to source-timed words")?;
+    let mut by=std::collections::BTreeMap::new();
+    for (id,words) in map {
+        if !assets.contains(id){return Err(format!("caption_words_by_asset contains unrelated asset '{id}'"));}
+        let source=ss.project.assets.get(id).ok_or("missing caption asset")?;
+        let arr=words.as_array().ok_or("each caption asset needs an array of words")?;
+        let mut prev=0.;let mut clean=vec![];
+        for (i,w) in arr.iter().enumerate() {
+            let text=w["text"].as_str().map(str::trim).filter(|s|!s.is_empty()).ok_or_else(||format!("asset {id} word {i} needs nonempty text"))?;
+            let (st,en)=(w["start"].as_f64().ok_or("word start must be seconds")?,w["end"].as_f64().ok_or("word end must be seconds")?);
+            if !st.is_finite()||!en.is_finite()||st<prev||en<=st||en>source.duration+1e-6 {
+                return Err(format!("asset {id} word {i}: source times must be ordered, nonnegative and within duration"));
+            }
+            prev=st;clean.push((text.to_owned(),st,en));
+        }
+        by.insert(id.clone(),clean);
+    }
+    let mut out=vec![];let mut partial=0usize;
+    for (id,_,_) in dialogue {
+        let clip=ss.project.find_clip(id).ok_or("dialogue clip disappeared")?;
+        let Source::Media{asset}=&clip.source else{return Err("supplied captions need timed dialogue media".into())};
+        if clip.retimed()||clip.speed!=1.||!matches!(clip.time_mode,crate::model::TimeMode::Normal) {
+            return Err("supplied captions need normal 1x dialogue timing".into());
+        }
+        let words=by.get(asset).ok_or_else(||format!("missing caption_words_by_asset for '{asset}' (pass [] if no words)"))?;
+        let (lo,hi)=(clip.in_point,clip.in_point+clip.duration);
+        for (text,st,en) in words {
+            if *en<=lo||*st>=hi{continue;}
+            if *st<lo-1e-8||*en>hi+1e-8 {partial+=1;continue;}
+            out.push(json!({"text":text,"start":clip.start+(*st-lo).max(0.),"end":clip.start+(*en-lo).min(clip.duration)}));
+        }
+    }
+    out.sort_by(|a,b|a["start"].as_f64().unwrap().total_cmp(&b["start"].as_f64().unwrap()));
+    Ok((out,partial))
+}
+
 fn auto_edit(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let th_ids = str_list(a, "talking_head_asset_ids");
     if th_ids.is_empty() { return Err("talking_head_asset_ids: give one or more imported talking-head asset ids, in story order (import_media first)".into()); }
@@ -220,7 +260,13 @@ fn auto_edit(ss: &mut Session, a: &Value) -> Result<Value, String> {
     // gave, just raised earlier so nothing gets built on top of an edit that can't get its captions; when
     // captions are off this degrades quietly and b-roll falls back to its given order (RV-33 honesty rule).
     let mut transcript_words: Vec<Value> = vec![];
-    if captions_on || !broll_ids.is_empty() {
+    let supplied_words=a.get("caption_words_by_asset");
+    if let Some(raw)=supplied_words {
+        let (word_map,partial)=map_supplied_words(ss,&dialogue_clips,raw,&th_ids)?;
+        transcript_words=word_map;
+        if partial>0{warnings.push(format!("{partial} supplied word fragment(s) crossed a removed edit boundary and were not captioned"));}
+        if captions_on&&transcript_words.is_empty(){return Err("supplied caption words did not survive the rough cut; no caption timing invented".into());}
+    } else if captions_on || !broll_ids.is_empty() {
         let clip_ids: Vec<&String> = dialogue_clips.iter().map(|(id, _, _)| id).collect();
         let transcribe = || -> Result<Vec<Value>, String> {
             let mut src_warnings = vec![];
@@ -233,7 +279,10 @@ fn auto_edit(ss: &mut Session, a: &Value) -> Result<Value, String> {
             Ok(out)
         };
         match transcribe() {
-            Ok(ws) => transcript_words = ws,
+            Ok(ws) => {
+                if captions_on&&ws.is_empty(){return Err("no speech recognized in the chosen dialogue clips".into());}
+                transcript_words=ws;
+            },
             Err(e) => { if captions_on { return Err(e); } warnings.push(format!("b-roll relevance matching skipped: {e}")); }
         }
     }
@@ -511,7 +560,8 @@ fn auto_edit(ss: &mut Session, a: &Value) -> Result<Value, String> {
         let mut cap_args = json!({"style": caption_style, "position": caption_position});
         if !transcript_words.is_empty() { cap_args["words"] = json!(transcript_words); }
         else { cap_args["clip_ids"] = json!(dialogue_clips.iter().map(|(id, _, _)| id).collect::<Vec<_>>()); }
-        let cap = call(ss, "auto_captions", &cap_args)?;
+        let mut cap = call(ss, "auto_captions", &cap_args)?;
+        cap["transcript_source"]=json!(if supplied_words.is_some(){"supplied_source_words"}else{"recognized_dialogue"});
         if let Some(ws) = cap["warnings"].as_array() { for w in ws { if let Some(s) = w.as_str() { warnings.push(s.to_string()); } } }
         stages.insert("captions".into(), cap);
     }
@@ -835,6 +885,7 @@ pub fn commands() -> Vec<Command> {
                 ("hook_style", s("add_title style for the hook, default hook_box")),
                 ("caption_style", s("auto_captions style: clean (default)|boxed|karaoke|pop|impact")),
                 ("caption_position", s("auto_captions position: auto (default, avoids the face when a safe band can be found)|bottom|middle|top")),
+                ("caption_words_by_asset", json!({"type":"object","description":"Optional caller-supplied words on each asset's SOURCE clock; bypasses recognition and maps only retained whole words through rough cut/pacing. One entry per talking asset, [] for no words.","additionalProperties":{"type":"array","items":{"type":"object","required":["text","start","end"],"properties":{"text":{"type":"string"},"start":{"type":"number"},"end":{"type":"number"}}}}})),
                 ("captions", json!({"type": "boolean", "description": "default true"})),
                 ("punch_ins", json!({"type": "boolean", "description": "default true"})),
                 ("punch_scale", n("punched-in zoom over wide, default 1.15")),

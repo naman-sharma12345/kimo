@@ -473,14 +473,20 @@ fn proj() -> Session { let mut ss = Session::new(); call(&mut ss, "project_set",
     }
     let mut ss = proj();
     let a = sid(&call(&mut ss, "import_media", json!({"path": p.to_str().unwrap()})), "asset_id");
-    let r = call(&mut ss, "auto_edit", json!({"talking_head_asset_ids": [a], "grade": false, "punch_ins": false, "push_in": false, "end_screen": false}));
+    // This is a layout test, not an ASR test: the synthetic tone has no
+    // real words. Pass explicitly labeled fixture word timings, and require
+    // the production command to report that it did not run speech recognition.
+    let words=json!([{"text":"fixture","start":0.4,"end":0.8},{"text":"caption","start":0.9,"end":1.4}]);
+    let r = call(&mut ss, "auto_edit", json!({"talking_head_asset_ids": [a], "grade": false, "punch_ins": false, "push_in": false, "end_screen": false,"caption_words_by_asset":{(a.clone()):words}}));
+    assert_eq!(r["stages"]["captions"]["transcript_source"],"supplied_source_words");
+    assert_eq!(r["stages"]["captions"]["mode"],"words");
     assert!(r["ok"] == json!(true), "{r}");
     let pos = r["stages"]["captions"]["position"].as_str().unwrap_or("").to_string();
     assert_eq!(pos, "top", "a low skin/face band should push captions to the top band by default (auto_edit's own hardcoded \"bottom\" used to prevent this): {r}");
 
     let mut ss2 = proj();
     let a2 = sid(&call(&mut ss2, "import_media", json!({"path": p.to_str().unwrap()})), "asset_id");
-    let r2 = call(&mut ss2, "auto_edit", json!({"talking_head_asset_ids": [a2], "grade": false, "punch_ins": false, "push_in": false, "end_screen": false, "caption_position": "bottom"}));
+    let r2 = call(&mut ss2, "auto_edit", json!({"talking_head_asset_ids": [a2], "grade": false, "punch_ins": false, "push_in": false, "end_screen": false, "caption_position": "bottom","caption_words_by_asset":{(a2.clone()):words}}));
     assert!(r2["ok"] == json!(true), "{r2}");
     assert_eq!(r2["stages"]["captions"]["position"].as_str().unwrap_or(""), "bottom", "an explicit caption_position should still be honoured over the face check: {r2}");
 }
