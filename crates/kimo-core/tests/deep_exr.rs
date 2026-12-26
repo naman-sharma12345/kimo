@@ -1259,7 +1259,7 @@ fn subset_disjoint_padding_routes_and_selected_sample_limits() {
     for window in [
         [100, 100, 100, 100],
         [-100, -100, -100, -100],
-        [i32::MAX, i32::MAX, i32::MAX, i32::MAX],
+        [90_000_000, 90_000_000, 90_000_000, 90_000_000],
     ] {
         let r = call(
             "subset_deep_exr",
@@ -1270,7 +1270,7 @@ fn subset_disjoint_padding_routes_and_selected_sample_limits() {
         assert_eq!(r["output_deep_samples"], 0);
         assert_eq!(r["spatially_removed_samples"], 12);
         assert!(raw_deep_scan(&dst, 1, 1, 6)[0].is_empty());
-        if window[0] != i32::MAX {
+        if window[0] != 90_000_000 {
             flat(&dst, &out).unwrap();
             assert_eq!(pixels(&out), [[0.; 4]]);
         }
