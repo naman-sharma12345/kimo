@@ -291,19 +291,83 @@ fn write_strip(ss: &mut Session, shots: &[Probe], boxes: &[Option<[usize; 4]>]) 
     Ok(path)
 }
 
-/// Wraps one tool call: strips observe/expect, runs it, and when it changed the project attaches the observation and
-/// checks the expectations (rolling the edit back when one fails, unless on_fail: "keep").
-pub fn wrap(ss: &mut Session, args: &Value, run: impl FnOnce(&mut Session, &Value) -> Result<Value, String>) -> Result<Value, String> {
-    let (clean, meta) = split_meta(args);
-    // every recorded undo step bumps snap_n (commands::record_undo): the reliable "this call edited" signal
-    let edits_before = ss.snap_n;
-    let v = run(ss, &clean)?;
-    finish(ss, edits_before, &meta, v)
+/// A postcondition guards the entire edit transaction, not just its project
+/// pixels. Preserve the pre-call persistent state, including redo and the
+/// allocator. A journal must never publish the tentative edit in between
+/// dispatch and the expectation verdict.
+struct Before{
+    project:Project, undo:Vec<Project>, redo:Vec<Project>,
+    undo_labels:Vec<String>, redo_labels:Vec<String>,
+    checkpoints:Vec<(String,Project,usize)>,
+    source_marks:std::collections::BTreeMap<String,(Option<f64>,Option<f64>)>,
+    created_with:Option<Value>, snap_sz:usize, snap_n:u32, snap_clips:usize,
 }
-
-/// The second half of `wrap`, for callers that run the tool themselves (the MCP server runs it on a guarded worker):
-/// `edits_before` is `ss.snap_n` read before the call.
-pub fn finish(ss: &mut Session, edits_before: u32, meta: &Meta, mut v: Value) -> Result<Value, String> {
+impl Before{
+    fn capture(ss:&Session)->Result<Self,String>{
+        // Cloning rollback shells shares Arc clips, but potentially many
+        // asset/metadata maps remain owned. Count the actual JSON footprint
+        // without allocating another serialization, then admit a conservative
+        // copy budget before cloning. Reject resource-heavy transactions.
+        let host=crate::guard::MemProfile::host();
+        let available=host.budget.saturating_sub(host.live).min(host.available.unwrap_or(usize::MAX)).min(ss.resource_limits.memory_bytes.min(usize::MAX as u64) as usize);
+        let limit=(available/4).min(128<<20);
+        struct Counter{left:usize}
+        impl std::io::Write for Counter{
+            fn write(&mut self,b:&[u8])->std::io::Result<usize>{self.left=self.left.checked_sub(b.len()).ok_or_else(||std::io::Error::other("expectation rollback snapshot exceeds memory budget"))?;Ok(b.len())}
+            fn flush(&mut self)->std::io::Result<()>{Ok(())}
+        }
+        let mut count=Counter{left:limit};
+        for p in std::iter::once(&ss.project).chain(&ss.undo).chain(&ss.redo).chain(ss.checkpoints.iter().map(|c|&c.1)){
+            serde_json::to_writer(&mut count,p).map_err(|e|format!("expectation admission failed before editing: {e}"))?;
+        }
+        Ok(Self{project:ss.project.clone(),undo:ss.undo.clone(),redo:ss.redo.clone(),undo_labels:ss.undo_labels.clone(),redo_labels:ss.redo_labels.clone(),checkpoints:ss.checkpoints.clone(),source_marks:ss.source_marks.clone(),created_with:ss.created_with.clone(),snap_sz:ss.snap_sz,snap_n:ss.snap_n,snap_clips:ss.snap_clips})
+    }
+    fn restore(self,ss:&mut Session){
+        ss.project=self.project;ss.undo=self.undo;ss.redo=self.redo;
+        ss.undo_labels=self.undo_labels;ss.redo_labels=self.redo_labels;ss.checkpoints=self.checkpoints;
+        ss.source_marks=self.source_marks;ss.created_with=self.created_with;ss.snap_sz=self.snap_sz;ss.snap_n=self.snap_n;ss.snap_clips=self.snap_clips;
+        crate::deps::set_base_dir(ss.project.base_dir.clone());
+        ss.cache=crate::render::Cache::new();ss.fcache.clear();ss.audio_decode_cache.clear();ss.media.clear();
+    }
+}
+pub(crate) struct Boundary{before:Option<Before>,pending_autosave:Option<String>}
+/// Start a split dispatch/observe call (also used by the guarded MCP worker).
+pub fn begin(ss:&mut Session,meta:&Meta)->Result<u32,String>{
+    // Recover a stale boundary if a client previously abandoned it.
+    abort(ss);
+    if meta.expect.is_some(){
+        ss.observe_txn=Some(Boundary{before:(!meta.keep_on_fail).then(||Before::capture(ss)).transpose()?,pending_autosave:None});
+    }
+    Ok(ss.snap_n)
+}
+pub fn abort(ss:&mut Session){
+    if let Some(b)=ss.observe_txn.take(){if let Some(before)=b.before{before.restore(ss);}}
+}
+pub(crate) fn defer_autosave(ss:&mut Session,tool:&str)->bool{
+    if let Some(b)=ss.observe_txn.as_mut(){b.pending_autosave=Some(tool.to_owned());true}else{false}
+}
+/// Wrap one tool call, including the transaction's postcondition and its
+/// final durability status.
+pub fn wrap(ss: &mut Session, args: &Value, run: impl FnOnce(&mut Session, &Value) -> Result<Value, String>) -> Result<Value, String> {
+    let (clean,meta)=split_meta(args);
+    let edits_before=begin(ss,&meta)?;
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(||run(ss,&clean))){
+        Ok(Ok(v))=>finish(ss,edits_before,&meta,v),
+        Ok(Err(e))=>{abort(ss);Err(e)}
+        Err(e)=>{abort(ss);std::panic::resume_unwind(e)}
+    }
+}
+/// Finalize the transaction after the guarded worker returns. A failed
+/// expectation restores the pre-call state and publishes no new journal
+/// generation. A kept or passed edit gets exactly one durability result.
+pub fn finish(ss:&mut Session,edits_before:u32,meta:&Meta,v:Value)->Result<Value,String>{
+    let b=ss.observe_txn.take();
+    let (before,pending)=b.map(|b|(b.before,b.pending_autosave)).unwrap_or_default();
+    let mut result=finish_inner(ss,edits_before,meta,v,before);
+    if let (Ok(v),Some(tool))=(&mut result,pending){crate::ext::autosave::after(ss,&tool,v);}
+    result
+}
+fn finish_inner(ss: &mut Session, edits_before: u32, meta: &Meta, mut v: Value, before:Option<Before>) -> Result<Value, String> {
     if ss.snap_n == edits_before || ss.undo.is_empty() { return Ok(v); }
     let label = ss.undo_labels.last().cloned().unwrap_or_default();
     let media_before = ss.media.len();
@@ -340,9 +404,13 @@ pub fn finish(ss: &mut Session, edits_before: u32, meta: &Meta, mut v: Value) ->
                 if let Some(o) = v.as_object_mut() { o.insert("expect_failed".into(), json!(fails)); o.insert("observe".into(), obs); }
                 return Ok(v);
             }
-            let _ = crate::commands::dispatch(ss, "undo", &json!({}));
-            ss.media.truncate(media_before);
-            return Err(format!("expectation failed, so the edit was rolled back (undo): {}. What the edit did: {}",
+            if let Some(before)=before {before.restore(ss);}
+            else {
+                // Compatibility for direct legacy callers of finish that
+                // did not begin an observation transaction.
+                let _=crate::commands::dispatch(ss,"undo",&json!({}));ss.media.truncate(media_before);
+            }
+            return Err(format!("expectation failed, so the edit was rolled back: {}. What the edit did: {}",
                 serde_json::to_string(&fails).unwrap_or_default(), serde_json::to_string(&obs).unwrap_or_default()));
         }
         if let Some(o) = v.as_object_mut() { o.insert("expect_passed".into(), json!(ex.as_array().map(|a| a.len()).unwrap_or(1))); }

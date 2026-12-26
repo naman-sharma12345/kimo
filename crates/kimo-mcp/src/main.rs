@@ -23,7 +23,7 @@ static ALLOC: kimo_core::guard::Counting = kimo_core::guard::Counting;
 fn run_guarded(ss: &Arc<Mutex<Session>>, name: &str, args: &Value, out: &mut impl Write, id: &Option<Value>) -> Value {
     // observe/expect are the engine's, not the tool's: taken off here, applied after the tool ran (kimo_core::observe)
     let (clean, meta) = kimo_core::observe::split_meta(args);
-    let edits_before = ss.lock().unwrap_or_else(|e| e.into_inner()).snap_n;
+    let edits_before = match { let mut g=ss.lock().unwrap_or_else(|e|e.into_inner()); kimo_core::observe::begin(&mut g,&meta) } { Ok(n)=>n,Err(e)=>return json!({"content":[{"type":"text","text":e}],"isError":true,"structuredContent":{"code":"resource_limit"}}) };
     let r = match kimo_core::guard::run_tool_guarded(ss, name, &clean) {
         kimo_core::guard::Guarded::Done(r) => r,
         kimo_core::guard::Guarded::Hung { limit } => { // worker did not stop: report, then exit so the machine is never held hostage; the client restarts the server
@@ -39,7 +39,7 @@ fn run_guarded(ss: &Arc<Mutex<Session>>, name: &str, args: &Value, out: &mut imp
                 Ok(v) => Ok(v),
                 Err(m) => { g.media.clear(); drop(g); return json!({"content":[{"type":"text","text":m}],"isError":true,"structuredContent":{"code":"expect_failed","hint":"the edit was undone; read the failed expectations and what the edit did, then try again"}}); }
             } }
-        Err(e) => Err(e),
+        Err(e) => { kimo_core::observe::abort(&mut ss.lock().unwrap_or_else(|e|e.into_inner())); Err(e) },
     };
     match r {
         Ok(v) => { let media = { let mut g = ss.lock().unwrap_or_else(|e| e.into_inner()); std::mem::take(&mut g.media) };

@@ -10,6 +10,8 @@ Journal mode synchronously commits an initial generation and a new immutable
 generation after each successful editing transaction, including undo, redo,
 checkpoint changes, and successful manual saves where the media base may
 change. A batch commits its final state once, not each intermediate step.
+An expectation-gated tool publishes only after its final predicate verdict:
+rollback restores the prior history and no tentative generation is published.
 Dry-run transactions do not commit. The interval_s option applies only to
 periodic snapshot mode.
 
@@ -65,3 +67,11 @@ a new session, verifies original relative media addressing, checks
 multi-session retention, damaged latest-record fallback, failed writes
 followed by manual flush, and a link-bearing schema requirement present only
 in the redo stack.
+
+The retained journal disk budget is configurable with disk_limit_mb (default
+512 MiB per stream). Publication precedes pruning, so a commit can need one
+additional generation of transient space. A record larger than the entire
+stream budget is rejected as a durability failure. Retention failures are
+reported, and retained_disk_bytes/disk_budget_exceeded describe the result;
+other sessions are never deleted. Cancellation is checked during streaming
+I/O and immediately before publication.

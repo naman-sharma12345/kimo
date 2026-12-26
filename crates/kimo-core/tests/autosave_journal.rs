@@ -90,16 +90,37 @@ fn journal_crash_child() {
     );
     // A read-only-marked Undo had been omitted by old autosaves.
     logged(&mut s, "undo", json!({}));
-    std::fs::write(root.join("ack"),serde_json::to_vec(&json!({"project":s.project,"asset":asset,"shape":pic,"undo_labels":s.undo_labels,"redo_labels":s.redo_labels})).unwrap()).unwrap();
+    let acknowledged = json!({"project":s.project,"asset":asset,"shape":pic,"undo_labels":s.undo_labels,"redo_labels":s.redo_labels});
+    if std::env::var_os("KIMO_TEST_EXPECT_BOUNDARY").is_some() {
+        let (clean, meta) = kimo_core::observe::split_meta(
+            &json!({"track_id":tr,"source_type":"solid","color":[0.,1.,0.],"start":1.2,"duration":1.,"expect":{"visible":"@missing","at":1.3},"observe":"numbers"}),
+        );
+        kimo_core::observe::begin(&mut s, &meta).unwrap();
+        let tentative = op(&mut s, "add_clip", clean);
+        assert!(
+            tentative.get("autosave").is_none(),
+            "tentative edit cannot publish a generation"
+        );
+        assert_ne!(
+            serde_json::to_value(&s.project).unwrap(),
+            acknowledged["project"]
+        );
+        // Deliberately never finish the postcondition. The parent kills the
+        // process in the exact window that used to publish tentative state.
+    }
+    std::fs::write(root.join("ack"), serde_json::to_vec(&acknowledged).unwrap()).unwrap();
     // The parent kills this process; no Rust destructors or final flush.
     loop {
         std::thread::sleep(std::time::Duration::from_secs(1));
     }
 }
-#[test]
-fn process_death_recovers_last_acknowledged_edit_and_exact_undo_redo() {
+fn assert_death_recovery(tentative: bool) {
     let dir = Dir::new();
-    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    if tentative {
+        command.env("KIMO_TEST_EXPECT_BOUNDARY", "1");
+    }
+    let mut child = command
         .args(["--ignored", "--exact", "journal_crash_child", "--nocapture"])
         .env("KIMO_TEST_JOURNAL_CHILD", &dir.0)
         .stdout(std::process::Stdio::null())
@@ -160,6 +181,14 @@ fn process_death_recovers_last_acknowledged_edit_and_exact_undo_redo() {
     assert_eq!(fresh.project.find_clip(pic).unwrap().props["x"].base, 0.);
     op(&mut fresh, "restore", json!({"name":"shape"}));
     assert_eq!(fresh.project.find_clip(pic).unwrap().props["x"].base, 0.);
+}
+#[test]
+fn process_death_recovers_last_acknowledged_edit_and_exact_undo_redo() {
+    assert_death_recovery(false)
+}
+#[test]
+fn process_death_in_tentative_expectation_cannot_recover_unaccepted_edit() {
+    assert_death_recovery(true)
 }
 #[test]
 fn corrupt_generation_falls_back_within_stream_and_retention_never_prunes_other_sessions() {
@@ -303,4 +332,70 @@ fn journal_checks_schema_of_redo_even_when_current_unlinked() {
         .av_links
         .contains_key(g.as_str().unwrap()));
     kimo_core::av_link::validate(&loaded.project).unwrap();
+}
+
+#[test]
+fn expectations_publish_only_accepted_or_explicitly_kept_edits() {
+    let dir = Dir::new();
+    let mut s = Session::new();
+    enable(&mut s, &dir.0, 20);
+    let tr = logged(&mut s, "add_track", json!({}))["track_id"].clone();
+    let pic = make_shape(&mut s, &tr);
+    logged(
+        &mut s,
+        "set_property",
+        json!({"clip_id":pic,"property":"x","value":16}),
+    );
+    logged(&mut s, "undo", json!({}));
+    let prior = serde_json::to_vec(&s.project).unwrap();
+    let history = op(&mut s, "history_list", json!({}));
+    let all = rows(&mut s);
+    let args = json!({"track_id":tr,"source_type":"solid","start":2,"duration":1,"expect":{"visible":"@not-present","at":2.5},"observe":"numbers"});
+    let fail =
+        kimo_core::observe::wrap(&mut s, &args, |ss, a| dispatch(ss, "add_clip", a)).unwrap_err();
+    assert!(fail.contains("rolled back"));
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(), prior);
+    assert_eq!(op(&mut s, "history_list", json!({})), history);
+    assert_eq!(
+        rows(&mut s)
+            .iter()
+            .map(|r| r["path"].clone())
+            .collect::<Vec<_>>(),
+        all.iter().map(|r| r["path"].clone()).collect::<Vec<_>>()
+    );
+    let mut keep = args;
+    keep["on_fail"] = json!("keep");
+    let kept =
+        kimo_core::observe::wrap(&mut s, &keep, |ss, a| dispatch(ss, "add_clip", a)).unwrap();
+    assert!(kept["expect_failed"].is_array());
+    assert_eq!(kept["autosave"]["durable"], true);
+    assert_eq!(rows(&mut s).len(), all.len() + 1);
+}
+
+#[test]
+fn journal_disk_budget_preserves_last_good_generation_when_next_record_is_too_large() {
+    let dir = Dir::new();
+    let mut s = Session::new();
+    op(&mut s, "project_set", json!({"name":"p".repeat(600_000)}));
+    let cfg = op(
+        &mut s,
+        "set_autosave",
+        json!({"enabled":true,"mode":"journal","keep":20,"history_steps":0,"disk_limit_mb":1,"dir":dir.0}),
+    );
+    assert_eq!(cfg["baseline"]["durable"], true);
+    let r = logged(&mut s, "add_track", json!({}));
+    assert_eq!(r["autosave"]["disk_budget_exceeded"], false);
+    assert!(r["autosave"]["retained_disk_bytes"].as_u64().unwrap() <= 1 << 20);
+    let all = rows(&mut s);
+    assert_eq!(all.len(), 1, "retention by bytes beats the count limit");
+    let old = all[0]["path"].clone();
+    let r = op(&mut s, "project_set", json!({"name":"q".repeat(1_100_000)}));
+    assert_eq!(r["autosave"]["durable"], false);
+    assert_eq!(r["autosave"]["last_good"], old);
+    assert_eq!(s.project.name.len(), 1_100_000);
+    assert_eq!(rows(&mut s)[0]["path"], old);
+    let mut fresh = Session::new();
+    op(&mut fresh, "recover_autosave", json!({"path":old}));
+    assert_eq!(fresh.project.name.len(), 600_000);
+    assert_eq!(fresh.project.tracks.len(), 1);
 }
