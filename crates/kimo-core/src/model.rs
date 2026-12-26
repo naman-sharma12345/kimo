@@ -603,11 +603,24 @@ fn dangling_in<'a>(tracks: &[Track], ids: &std::collections::HashSet<&'a str>, m
 }
 
 impl Project {
+    /// Duplicating a group can share its origin record. Keep exactly the
+    /// records still referenced by some embedded track after structural edits.
+    pub(crate) fn prune_group_origins(&mut self) {
+        if self.editorial.group_origins.is_empty(){return;}
+        fn walk<'a>(ts:&'a [Track],out:&mut std::collections::HashSet<&'a str>){
+            for c in ts.iter().flat_map(|t|&t.clips){
+                if let Source::Precomp{tracks}=&c.source{for t in tracks {out.insert(t.id.as_str());} walk(tracks,out);}
+            }
+        }
+        let mut ids=std::collections::HashSet::new();walk(&self.tracks,&mut ids);
+        self.editorial.group_origins.retain(|k,_|ids.contains(k.as_str()));
+    }
     /// Clear every reference to the given (removed) clip ids: known kinds are cleared (matte, mask ref_clip, shard occlusion target, emitter emit_clip and layer colliders, occluder entry keyed by the id, caption group membership), recursing into precomps. Ids are never reused, so a cleared reference can only come back through undo.
     /// Process-global planar state for a removed target is dropped too.
     pub fn clear_refs_to(&mut self, ids: &[String]) -> Vec<ClearedRef> {
         let mut out = vec![];
         if ids.is_empty() { return out; }
+        self.prune_group_origins();
         clear_in_tracks(&mut self.tracks, ids, &mut out);
         for id in ids {
             if self.occluders.remove(id).is_some() { out.push(ClearedRef { clip_id: id.clone(), field: "occluders".into(), removed_id: id.clone() }); }

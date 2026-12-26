@@ -224,6 +224,17 @@ pub(super) fn group(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let mut g = crate::ext::svg_tools::new_clip(ss, Source::Adjustment, lo, hi - lo);
     let mut tracks = vec![];
     for (i, t) in ss.project.tracks.iter_mut().enumerate() {
+        let mut anchors = std::collections::BTreeMap::new();
+        let mut next = None;
+        for c in t.clips.iter().rev() {
+            if ids.contains(c.id.as_str()) {
+                if let Some(s) = next {
+                    anchors.insert(c.id.clone(), String::from(s));
+                }
+            } else {
+                next = Some(c.id.as_str());
+            }
+        }
         let mut inner = t.clone();
         inner.clips.clear();
         t.clips.retain(|c| {
@@ -236,9 +247,14 @@ pub(super) fn group(ss: &mut Session, a: &Value) -> Result<Value, String> {
             false
         });
         if !inner.clips.is_empty() {
-            // Encode the original track as an opaque suffix (including any
-            // punctuation) to allow exact restoration after save/load.
-            inner.id = format!("nest:{}:{}", g.id, t.id);
+            inner.id = format!("nest:{}:{i}", g.id);
+            ss.project.editorial.group_origins.insert(
+                inner.id.clone(),
+                crate::editorial::GroupOrigin {
+                    track_id: t.id.clone(),
+                    before: anchors,
+                },
+            );
             inner.solo = false;
             inner.muted = muted[i];
             tracks.push(inner);
@@ -321,11 +337,24 @@ pub(super) fn ungroup(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let parent_muted = effective_mute(&p.tracks, &p.tracks[ti]);
     let ignored = HashSet::from([id]);
     let mut rest = Vec::new();
-    let mut seen: HashSet<&str> = p
+    fn collect<'a>(c: &'a Clip, seen: &mut HashSet<&'a str>) {
+        seen.insert(c.id.as_str());
+        if let Source::Precomp { tracks } = &c.source {
+            for x in tracks.iter().flat_map(|t| &t.clips) {
+                collect(x, seen);
+            }
+        }
+    }
+    let mut seen = HashSet::new();
+    for c in p
         .tracks
         .iter()
-        .flat_map(|t| t.clips.iter().map(|c| c.id.as_str()))
-        .collect();
+        .flat_map(|t| &t.clips)
+        .filter(|c| c.id != id)
+    {
+        collect(c, &mut seen);
+    }
+    let mut targets = HashSet::new();
     let mut n = 0;
     for inner in tracks {
         if active_strip(p, &inner.id) {
@@ -334,12 +363,13 @@ pub(super) fn ungroup(ss: &mut Session, a: &Value) -> Result<Value, String> {
                 inner.id
             ));
         }
-        let origin = inner
-            .id
-            .strip_prefix("nest:")
-            .and_then(|s| s.split_once(':'))
-            .map(|(_, t)| t)
-            .unwrap_or(&inner.id);
+        let info = p.editorial.group_origins.get(&inner.id);
+        let origin = info.map(|i| i.track_id.as_str()).unwrap_or(&inner.id);
+        if !targets.insert(origin) {
+            return Err(format!(
+                "ambiguous nested restore: multiple inner tracks lead to '{origin}'"
+            ));
+        }
         let dest = p.tracks.iter().position(|t| t.id == origin);
         let inner_muted = parent_muted || effective_mute(tracks, inner);
         if let Some(i) = dest {
@@ -385,15 +415,40 @@ pub(super) fn ungroup(ss: &mut Session, a: &Value) -> Result<Value, String> {
                 }
             }
         }
-        rest.push((dest, restored));
+        let before = info.map(|i| i.before.clone()).unwrap_or_default();
+        if let Some(lost) = before.values().find(|next| {
+            !dest.is_some_and(|d| p.tracks[d].clips.iter().any(|c| c.id == next.as_str()))
+        }) {
+            return Err(format!("original layer anchor '{lost}' is missing on track '{origin}'; cannot preserve draw order"));
+        }
+        rest.push((dest, restored, before));
     }
     ss.project.tracks[ti].clips.remove(ci);
-    for (dest, t) in rest {
+    for (dest, t, before) in rest {
         if let Some(i) = dest {
-            ss.project.tracks[i].clips.extend(t.clips);
+            let dst = &mut ss.project.tracks[i].clips;
+            let mut anchored = std::collections::HashMap::<String, Vec<Arc<Clip>>>::new();
+            let mut trailing = vec![];
+            for c in t.clips {
+                if let Some(n) = before.get(&c.id) {
+                    anchored.entry(n.clone()).or_default().push(c)
+                } else {
+                    trailing.push(c)
+                }
+            }
+            let mut merged = Vec::with_capacity(dst.len() + trailing.len());
+            for sibling in dst.drain(..) {
+                if let Some(cs) = anchored.remove(&sibling.id) {
+                    merged.extend(cs)
+                }
+                merged.push(sibling);
+            }
+            merged.extend(trailing);
+            *dst = merged;
         } else {
             ss.project.tracks.push(t);
         }
     }
+    ss.project.prune_group_origins();
     Ok(json!({"ungrouped":n}))
 }

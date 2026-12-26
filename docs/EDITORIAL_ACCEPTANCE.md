@@ -201,3 +201,41 @@ implemented but untested, intentionally unsupported, and absent. FilmCraft's
 published roadmap is a planning source, not independent benchmark data.
 Recommended next implementation: nested audio parity and unified timeline
 clock/linked group plan first, then multicam and persistent audio graph.
+
+### Embedded picture clock and reversible grouping (implementation)
+
+Embedded precompositions are still copies, not a shared source bin. For a
+forward instance with constant rate greater than zero, both picture sampling
+and media-window preparation now descend using
+`child_time = in_point + instance_local_time * speed`. Nested subframes
+remain continuous until an individual source samples its own grid. A
+constant reverse picture starts on the last displayed project frame;
+freeze holds the chosen clip-local picture time. Nonlinear precomp clocks
+or blended precomp retimes fail explicitly. This says nothing about the
+availability of reverse or pitch-preserving audio in a given output.
+
+The decoder walks each enclosing instance's trim/rate and bounds, including
+echo/posterize on a group, instead of projecting child starts onto the root
+timeline. It resolves transition neighbours in their owning sequence. If
+two instances need the same embedded media ID at different times, their
+identical child descriptors can share the union of the required windows.
+A divergent descriptor with the same active cache ID or a window beyond
+the memory budget is an error, not permission to hold a convenient frame.
+
+Grouping creates private nested track IDs and records original tracks and
+untouched sibling anchors only when used. Ungroup returns unchanged layers
+to their source tracks and draw positions after save/load; it refuses a
+missing original anchor, hard lock, active mixer strip, cross-boundary
+binding, contradictory draw order, duplicate child identity, or a group
+whose instance trim/retime/effects/mix would be lost. A J/L split edit
+contributes its effective audible extent as well as its picture extent.
+Existing legacy groups without stored anchors can recover the original
+track ID when available, but not an unrecorded original sibling position.
+Use Undo to reverse an arbitrary edit transaction; ungroup is not a bake.
+
+The focused `nested_sequence_picture` gate uses lossless 24 fps FFV1
+pictures with known ordinals, exact single-frame cold seeks, windowed
+rendering, differently trimmed/rated and overlapping instances, project
+reload, undo/redo, and rejection without mutation. It does not benchmark
+commercial editors or establish independent source canvases, a reusable
+sequence library, arbitrary nonlinear remapping, or Windows GPU throughput.

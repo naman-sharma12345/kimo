@@ -4,6 +4,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Editorial {
+    /// Original track and next untouched layer for each grouped run. Optional
+    /// project data, not a graphic property; old groups fall back to their
+    /// original track ID and the legacy append position.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub group_origins: BTreeMap<String, GroupOrigin>,
     pub captions: BTreeMap<String, CaptionGroup>,
     pub multicams: BTreeMap<String, Multicam>,
     /// RV-8 transcripts. Absent from saved projects until one is imported, so older files stay byte-identical.
@@ -13,6 +18,14 @@ pub struct Editorial {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub cue_words: BTreeMap<String, crate::transcript::CueBinding>,
 }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GroupOrigin {
+    pub track_id: String,
+    /// child clip ID -> first untouched sibling above it, absent if last.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub before: BTreeMap<String,String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CaptionGroup {
     pub track_id: String,

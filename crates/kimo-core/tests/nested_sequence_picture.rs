@@ -303,3 +303,31 @@ fn preserves_split_edit_extent_across_group_and_ungroup_without_source_access() 
     call(&mut s, "ungroup_clip", json!({"clip_id":g}));
     assert_eq!(serde_json::to_vec(&s.project.tracks).unwrap(), before);
 }
+
+#[test]
+fn persisted_sibling_anchors_restore_layer_order_and_are_garbage_collected() {
+    let mut s = session();
+    let t = call(&mut s, "add_track", json!({}))["track_id"].clone();
+    // Existing draw order deliberately differs from chronological order.
+    let a = solid(&mut s, &t, 1., json!([1, 0, 0]));
+    solid(&mut s, &t, 8., json!([0, 0, 1]));
+    let b = solid(&mut s, &t, 2., json!([0, 1, 0]));
+    solid(&mut s, &t, 7., json!([1, 1, 0]));
+    let before = serde_json::to_value(&s.project.tracks).unwrap();
+    let g = call(&mut s, "group_clips", json!({"clip_ids":[a,b]}))["clip_id"].clone();
+    let mut restored = session();
+    restored.project = serde_json::from_slice(&serde_json::to_vec(&s.project).unwrap()).unwrap();
+    call(&mut restored, "ungroup_clip", json!({"clip_id":g}));
+    assert_eq!(
+        serde_json::to_value(&restored.project.tracks).unwrap(),
+        before
+    );
+    assert!(restored.project.editorial.group_origins.is_empty());
+    let dupe = call(&mut s, "duplicate_clip", json!({"clip_id":g,"start":9}))["clip_id"].clone();
+    let err = dispatch(&mut s, "ungroup_clip", &json!({"clip_id":g})).unwrap_err();
+    assert!(err.contains("duplicate clip id"), "{err}");
+    call(&mut s, "delete_clip", json!({"clip_id":dupe}));
+    assert!(!s.project.editorial.group_origins.is_empty());
+    call(&mut s, "delete_clip", json!({"clip_id":g}));
+    assert!(s.project.editorial.group_origins.is_empty());
+}
