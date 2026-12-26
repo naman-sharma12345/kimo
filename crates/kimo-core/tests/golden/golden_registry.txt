@@ -19,7 +19,7 @@ add_depth_parallax cc1c6063f0930b13
 add_detection_box e740cc0690940b44
 add_displacement_map be79622940cf29ef
 add_droste_zoom 6613207b378704f2
-add_effect dd8ef1cb8432cb99
+add_effect 44dfaa63711e3afb
 add_emitter e83d9d11950d01a0
 add_glitch_confetti ea3c9845ccf22d20
 add_glow_text 11957bdb81e0bc57
@@ -95,7 +95,7 @@ auto_reframe 62c25d0e6fc84dd1
 auto_rough_cut 3c2a492a08be57b8
 av_offset 2c347a7d11d33adf
 bake_property 389f09faed23fecf
-bake_scene3d_skins 64b827c11ab21a5f
+bake_scene3d_skins eeea37176e577b67
 batch 27d424f370a7b05f
 batch_normalize_loudness 8c5cd436d72936a9
 batch_set_meta 38d808f5d0a73034
@@ -131,8 +131,9 @@ compare_aces2_reference 59ec416ff6c4de21
 compare_linear_exposure afcdd34f6dab8f45
 compare_ranges c56b1ff8d178638e
 compare_reference 6db207fe7ba28321
-compile_scene3d_descriptor 8a4977fc038d008e
+compile_scene3d_descriptor 620bbd49ab4deec8
 compute_text_bounds a1e565a4cc3fe0e4
+conform_source_media 70d687dfa17ddc5a
 connect_nodes b6edfff20b9c6d1f
 contact_sheet 81736e8a9b89e7df
 contour_sdf_graph d53d4b3f16e077ae
@@ -186,7 +187,7 @@ export_alpha a5804b10e0495293
 export_asc_cdl bba60640e79ca448
 export_asset_svg 35c3b184e383e509
 export_audio 24abf7a62d81ecac
-export_audio_as 54e0f7af45fa3e72
+export_audio_as e6b185f967443b76
 export_camera_solve 55844ee547289f42
 export_camera_usda f976c95afd528905
 export_captions 7467456686f5ca4f
@@ -203,7 +204,7 @@ export_manifest ba5041cada0f270e
 export_markers c5f19c725a715d76
 export_ocio_view_video 78b47578708559a2
 export_preset 2584e278d8b503ad
-export_scene3d_skel_usda 253bbbcc441a2da4
+export_scene3d_skel_usda f8ae1095b8c087bc
 export_scene3d_usda d1b53a23bed0a107
 export_st_map bb02f4018a591302
 export_surround_master f5bdb7537f4a5ae6
@@ -225,7 +226,9 @@ fit_info adda72ad5a63e40e
 fit_track_homography c5762f693abc9959
 flash_series db43cfc85282cae9
 flatten_deep_exr eda45ffaa7f0e9e4
+flatten_deep_stack b741c6698019925e
 flatten_multicam af5cbd366008b331
+flush_autosave 9c84394eaa2ea701
 focus_series 3c7dc1c18e49debe
 freeze_frame c6a17e82ed026eb3
 frozen_frames d296c70d5e736dff
@@ -296,7 +299,7 @@ link_property 6f0a18a9af4371ff
 lint_edit 283156133621ecfd
 lint_frame e2ac027590d57fb0
 list_animated_properties ff1575a5548784c7
-list_autosaves 96d7cf4a66576327
+list_autosaves f7e15256d89cf0a0
 list_bins e70cb3e4438b2c8f
 list_camera_solves 492655c34a9e22aa
 list_captions 524db21fe840e247
@@ -333,6 +336,7 @@ match_shot_look 349b5d18fbc0cffb
 match_shots 12847fb3b4d768ea
 measure_loudness 232b21f45eecf9b0
 merge_deep_exr eada3f736d009010
+merge_deep_stack 167091ab00986d00
 mesh_boolean e4de94bd791ffd6b
 mesh_extrude_path a625c4dd252d61c8
 mesh_lathe 24a15bfc8857aa04
@@ -385,7 +389,7 @@ recipe_apply 25bf86d6e0d5714f
 recipe_describe d6500745b10aabda
 recipe_list 260d6e832e090377
 recolor_svg_layer 1fbbfdc6de9aa7bb
-recover_autosave 8a1885454e25c9a9
+recover_autosave 06466ef33fd1f5b4
 redo 738dbd6488fa90b3
 refine_matte b2b938688521e43d
 reframe_timeline f2af0127584f4157
@@ -459,7 +463,7 @@ sample_linear_neutral f521f85a77fcec69
 sample_noise 0efa7d68b87bccf8
 sample_pbr_raw 86bc792607aa9747
 sample_property 3994cff551e8910e
-sample_scene3d_animation 6a2a92b99e67badf
+sample_scene3d_animation 15c6e4b86ebf058f
 sample_sdf_graph b9b932be852b16ac
 sample_sdf_raw b0e579f1cde1279c
 sample_texture_material 4a03308329ef702a
@@ -478,7 +482,7 @@ set_audio_effect_key 02e5c3c88e7432d6
 set_audio_pan f9b02d2054de6500
 set_audio_pan_key 68c1e6eef9c55534
 set_audio_volume_key 93c0a5135d9ba013
-set_autosave 4b77244eb6eaea5d
+set_autosave a03798240fcb5de0
 set_blend cdad51ace4f9fd7f
 set_camera d4aee078f5edb47d
 set_camera_keyframe 11674e720d5c77f9
@@ -538,7 +542,7 @@ set_shape_size f706b2947f49454d
 set_speed 0e5aa672ac57bbd2
 set_speed_ramp 7a38d97338abef9f
 set_split_edit af640587669e23fa
-set_surround_mix c46d56a1f69bc1a2
+set_surround_mix 72283ac00e2c06a6
 set_text bf73cb4b26840f22
 set_text_keyframes dda757a560a914da
 set_text_layers 7d9ae8e42beeff8c
