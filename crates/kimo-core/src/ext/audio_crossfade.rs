@@ -205,6 +205,7 @@ fn neutral_source(c: &Clip) -> Result<(&str, f64), String> {
     Ok((asset, a.volume.base * a.duck_gain.base))
 }
 fn wave(p: &Project, id: &str) -> Result<WaveFile, String> {
+    crate::media_pins::verify_asset(p, id)?;
     let asset = p.assets.get(id).ok_or("missing crossfade source asset")?;
     WaveFile::open(Path::new(&p.resolve(&asset.path)))
 }

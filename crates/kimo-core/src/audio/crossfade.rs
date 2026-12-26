@@ -86,6 +86,12 @@ pub(crate) fn project_has_edge_laws(p: &Project) -> bool {
             .values()
             .any(|s| tracks_have_edge_laws(&s.tracks))
         || p.editorial
+            .sequence_versions
+            .values()
+            .flat_map(|v| v.values())
+            .flat_map(|v| v.sources.values())
+            .any(|s| tracks_have_edge_laws(&s.tracks))
+        || p.editorial
             .multicams
             .values()
             .any(|m| m.angles.iter().any(clip_has))
@@ -101,6 +107,9 @@ pub(crate) fn project_has_edge_laws(p: &Project) -> bool {
 pub(crate) fn validate_project(p: &Project) -> Result<(), String> {
     validate_tracks(&p.tracks)?;
     for s in p.editorial.sequences.values() {
+        validate_tracks(&s.tracks)?;
+    }
+    for s in p.editorial.sequence_versions.values().flat_map(|v| v.values()).flat_map(|v| v.sources.values()) {
         validate_tracks(&s.tracks)?;
     }
     for m in p.editorial.multicams.values() {
