@@ -970,6 +970,22 @@ def make_contribution_cancel(base):
     b=make_part([[[(3,3,-m,0,0,0)]]],exr.NO_COMPRESSION,part_name='negative emission')
     exr.File([a,b]).write(str(base/'contribution_cancel.exr'))
 
+# Actual named, conflicting and ambiguous OCIO/OIIO metadata declarations.
+# This does not alter legacy optical flatten's caller-declared color contract.
+def make_contribution_color_contract(base):
+    tags=[('custom explicit linear',{'colorInteropID':'lin_mystudio_scene','ocioColorSpace':'lin_mystudio_scene'}),
+          ('known nonlinear alias',{'ocioColorSpace':'sRGB'}),
+          ('contradictory alias',{'colorInteropID':'lin_rec709_scene','oiio:ColorSpace':'ACEScg'}),
+          ('known matching alias',{'colorInteropID':'lin_rec709_scene','ocioColorSpace':'Linear Rec.709'}),
+          ('ambiguous config alias',{'ocioColorSpace':'Linear'}),
+          ('untagged caller contract',{})]
+    parts=[]
+    for label,meta in tags:
+        p=make_part([[[(1,1,1,2,3,.5)]]],exr.NO_COMPRESSION,part_name=label)
+        hdr=dict(p.header);hdr.pop('colorInteropID',None);hdr.update(meta)
+        parts.append(exr.Part(hdr,{n:c.pixels for n,c in p.channels.items()},label))
+    exr.File(parts).write(str(base/'contribution_color_contract.exr'))
+
 def verify_contribution_cancel(source,base):
     import math
     with exr.File(str(source),separate_channels=True) as f:
@@ -1065,6 +1081,7 @@ if __name__=='__main__':
         make_id_mattes(args.generate)
         make_contributions(args.generate)
         make_contribution_cancel(args.generate)
+        make_contribution_color_contract(args.generate)
         make(args.generate/'beauty.exr',A,exr.NO_COMPRESSION)
         make(args.generate/'matte.exr',B,exr.ZIPS_COMPRESSION)
         exr.File([make_part(B,exr.NO_COMPRESSION,(16384,3))]).write(str(args.generate/'distant.exr'))

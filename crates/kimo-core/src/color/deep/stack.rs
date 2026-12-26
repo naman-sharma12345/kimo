@@ -474,13 +474,11 @@ fn contributions_inner(args: &Value) -> Res<Value> {
         available,
         ..
     } = open_stack(&inputs, &r.path)?;
-    // Declared data/display-transfer IDs cannot be quietly relabeled as
-    // scene-linear associated contribution passes. Untagged input is still
-    // the caller's declared scene-linear responsibility, as in flattening.
-    if let Some((_, tag)) = layout.meta.get(b"colorInteropID".as_slice()) {
-        if !tag.starts_with(b"lin_") || !tag.ends_with(b"_scene") {
-            return err("deep contribution beauty requires scene-linear color, not data/display/nonlinear Color Interop ID");
-        }
+    // Stricter W14 profile only: no implicit display-transfer or ambiguous
+    // conflicting alias. Unknown but explicit matching lin_*_scene primary
+    // declarations are legal because attribution does not transform gamut.
+    for reader in &readers[..beauties] {
+        super::transform::verify_contribution_linear(&reader.lay, reader.aces_container)?;
     }
     let named:Vec<_>=labels.iter().zip(&readers).enumerate().map(|(i,(label,v))|json!({"label":label,"role":if i<beauties{"beauty"}else{"holdout"},"part_index":v.part_index,"part_name":v.part_name,"selected_channels":v.selected_channels,"output_channels":if i<beauties{["R","G","B","A"].iter().map(|n|format!("{label}.{n}")).collect::<Vec<_>>()}else{vec![format!("{label}.A")]}})).collect();
     let manifest = json!({"model":"kimo-original-stack-contributions-v1","layers":named,"include_total_beauty_rgba":r.include_total,"transmittance_channel":trans});

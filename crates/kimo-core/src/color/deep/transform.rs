@@ -67,6 +67,71 @@ fn known_alias(s: &[u8], g: usize) -> bool {
             _ => false,
         }
 }
+/// Contribution AOVs do not transform color, so arbitrary *explicitly
+/// declared scene-linear* matching RGB bases remain legal. But known
+/// OCIO/OIIO aliases and Color Interop IDs must not contradict one another;
+/// config-dependent opaque aliases cannot establish a scene-linear transfer.
+/// This stricter profile is separate from legacy flatten/merge contracts.
+pub(super) fn verify_contribution_linear(
+    src: &io::Layout,
+    aces_container: Option<bool>,
+) -> Res<()> {
+    let linear_id = |v: &[u8]| {
+        v.strip_prefix(b"lin_")
+            .and_then(|v| v.strip_suffix(b"_scene"))
+            .is_some_and(|v| !v.is_empty())
+    };
+    let mut declared: Option<Vec<u8>> = None;
+    for key in [
+        b"colorInteropID".as_slice(),
+        b"ocioColorSpace",
+        b"oiio:ColorSpace",
+    ] {
+        if let Some((_, v)) = src.meta.get(key) {
+            let canonical = if key == b"colorInteropID" {
+                if !linear_id(v) {
+                    return err("deep contribution beauty requires scene-linear Color Interop ID, not data/display/nonlinear color");
+                }
+                v.as_slice()
+            } else if let Some(g) = (0..SPACES.len()).find(|&g| known_alias(v, g)) {
+                SPACES[g].as_bytes()
+            } else if linear_id(v) {
+                v.as_slice() // exact matching caller-declared arbitrary linear basis
+            } else {
+                return err("deep contribution OCIO/OIIO color alias is nonlinear or ambiguous; explicitly normalize scene-linear metadata first");
+            };
+            if declared
+                .as_ref()
+                .is_some_and(|old| old.as_slice() != canonical)
+            {
+                return err(
+                    "deep contribution scene-linear color declarations contradict each other",
+                );
+            }
+            if declared.is_none() {
+                declared = Some(canonical.to_vec());
+            }
+        }
+    }
+    let known = declared
+        .as_deref()
+        .and_then(|v| SPACES.iter().position(|s| s.as_bytes() == v));
+    let chroma = attr_floats(src, b"chromaticities");
+    if let Some(g) = known {
+        if chroma.as_ref().is_some_and(|v| !same_xy(v, &primaries(g))) {
+            return err("deep contribution chromaticities contradict the declared known scene-linear color basis");
+        }
+    }
+    if aces_container == Some(true) && known != Some(4) {
+        if declared.is_some() || !chroma.as_ref().is_some_and(|v| same_xy(v, &primaries(4))) {
+            return err("deep contribution ACES container flag requires an unambiguous AP0 scene-linear declaration");
+        }
+    }
+    if attr_floats(src, b"whiteLuminance").is_some_and(|v| v[0] <= 0.) {
+        return err("deep contribution whiteLuminance must be positive");
+    }
+    Ok(())
+}
 fn converted_layout(
     src: &io::Layout,
     aces_container: Option<bool>,
@@ -271,4 +336,45 @@ fn inner(a: &Value) -> Res<Value> {
         "sample_type":"float32","sample_order_preserved":true,"depth_preserved":true,
         "color_transform_applied":effective!=ID,"nonlinear_transform_applied":false
     }))
+}
+
+#[cfg(test)]
+mod contribution_profile_tests {
+    use super::*;
+    #[test]
+    fn known_declared_linear_basis_and_container_cannot_conflict() {
+        let mut src = io::Layout {
+            data: [0, 0, 0, 0],
+            display: [0, 0, 0, 0],
+            w: 1,
+            h: 1,
+            meta: io::Attrs::new(),
+        };
+        src.meta.insert(
+            b"colorInteropID".to_vec(),
+            (b"string".to_vec(), SPACES[0].as_bytes().to_vec()),
+        );
+        src.meta.insert(
+            b"chromaticities".to_vec(),
+            (b"chromaticities".to_vec(), float_bytes(&primaries(3))),
+        );
+        assert!(verify_contribution_linear(&src, None)
+            .unwrap_err()
+            .to_string()
+            .contains("chromaticities contradict"));
+        src.meta.remove(b"chromaticities".as_slice());
+        assert!(verify_contribution_linear(&src, Some(true))
+            .unwrap_err()
+            .to_string()
+            .contains("ACES container"));
+        src.meta.insert(
+            b"colorInteropID".to_vec(),
+            (b"string".to_vec(), SPACES[4].as_bytes().to_vec()),
+        );
+        src.meta.insert(
+            b"chromaticities".to_vec(),
+            (b"chromaticities".to_vec(), float_bytes(&primaries(4))),
+        );
+        assert!(verify_contribution_linear(&src, Some(true)).is_ok());
+    }
 }

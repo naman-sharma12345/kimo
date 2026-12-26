@@ -3137,3 +3137,38 @@ fn deep_contribution_total_retains_signed_hdr_cancellation_residual() {
     assert_eq!(maps["positive.R"], vec![f32::MAX]);
     assert_eq!(maps["negative.R"], vec![-f32::MAX]);
 }
+
+#[test]
+fn deep_contribution_color_alias_contract_is_explicit_and_legacy_unchanged() {
+    let d = Dir::new();
+    let src = fixture("contribution_color_contract.exr");
+    let dst = d.path("color.exr");
+    let q = |part| json!({"plates":[{"source_path":src,"part_index":part,"label":"beauty"}],"path":dst});
+    call("render_deep_stack_contributions", q(0)).unwrap();
+    let bytes = fs::read(&dst).unwrap();
+    let (i, n) = attr(&bytes, "colorInteropID");
+    assert_eq!(&bytes[i..i + n], b"lin_mystudio_scene");
+    let (i, n) = attr(&bytes, "ocioColorSpace");
+    assert_eq!(&bytes[i..i + n], b"lin_mystudio_scene");
+    for (part, expected) in [
+        (1, "nonlinear or ambiguous"),
+        (2, "contradict"),
+        (4, "nonlinear or ambiguous"),
+    ] {
+        let error = call("render_deep_stack_contributions", q(part)).unwrap_err();
+        assert!(error.contains(expected), "{error}");
+        assert_eq!(fs::read(&dst).unwrap(), bytes);
+    }
+    call("render_deep_stack_contributions", q(3)).unwrap();
+    let tagged = fs::read(&dst).unwrap();
+    let (i, n) = attr(&tagged, "colorInteropID");
+    assert_eq!(&tagged[i..i + n], b"lin_rec709_scene");
+    call("render_deep_stack_contributions", q(5)).unwrap(); // untagged, explicit caller responsibility
+                                                            // The stricter contribution profile does not change the pre-existing
+                                                            // flatten/merge engine contract or extreme-memory parser tests.
+    call(
+        "flatten_deep_stack",
+        json!({"plates":[{"source_path":src,"part_index":1}],"path":d.path("legacy.exr")}),
+    )
+    .unwrap();
+}
