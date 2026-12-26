@@ -57,6 +57,16 @@ fn broll_noisy(name: &str, dur: f64, strength: u32) -> String {
     p.to_string_lossy().into_owned()
 }
 
+// Measure the cutaway itself, not the default whip's outgoing picture.
+// The two-input zoom transition intentionally displays A during the first
+// portion of the edit. At start + .1s both ON and OFF show that same A,
+// even when the denoiser correctly processes the incoming source.
+fn denoise_measurement_time(c: &kimo_core::model::Clip) -> f64 {
+    let local = c.transition_in.as_ref().map_or(0.0, |tr| tr.duration) + 0.25;
+    assert!(local < c.duration, "fixture requires a visible B-roll interval after its transition");
+    c.start + local
+}
+
 /// Grayscale (0..=1) of a rendered RGBA frame buffer, Rec709 luma -- the same convention `tracking::gray`
 /// uses, reimplemented here so the test doesn't need a non-pub import.
 fn render_gray(f: &kimo_core::effects::Frame) -> Vec<f32> {
@@ -222,12 +232,12 @@ fn noisy_clip_rendered_output_has_lower_noise_variance() {
     assert!(!clip_off2.effects.iter().any(|e| e.kind == "denoise"), "sanity: off clip must carry no denoise effect");
 
     let mut cache_on = Cache::new();
-    kimo_core::render::prepare_range(&ss_on.project, &mut cache_on, clip_on.start + 0.1, clip_on.start + 0.1).unwrap();
-    let f_on = render_frame(&ss_on.project, clip_on.start + 0.1, &cache_on).unwrap();
+    kimo_core::render::prepare_range(&ss_on.project, &mut cache_on, denoise_measurement_time(&clip_on), denoise_measurement_time(&clip_on)).unwrap();
+    let f_on = render_frame(&ss_on.project, denoise_measurement_time(&clip_on), &cache_on).unwrap();
 
     let mut cache_off = Cache::new();
-    kimo_core::render::prepare_range(&ss_off.project, &mut cache_off, clip_off2.start + 0.1, clip_off2.start + 0.1).unwrap();
-    let f_off = render_frame(&ss_off.project, clip_off2.start + 0.1, &cache_off).unwrap();
+    kimo_core::render::prepare_range(&ss_off.project, &mut cache_off, denoise_measurement_time(&clip_off2), denoise_measurement_time(&clip_off2)).unwrap();
+    let f_off = render_frame(&ss_off.project, denoise_measurement_time(&clip_off2), &cache_off).unwrap();
 
     let gray_on = render_gray(&f_on);
     let gray_off = render_gray(&f_off);
@@ -259,16 +269,16 @@ fn edge_sharpness_does_not_collapse_under_denoise() {
 
     // Render as-is (denoise + compensating sharpen).
     let mut cache = Cache::new();
-    kimo_core::render::prepare_range(&ss.project, &mut cache, clip.start + 0.1, clip.start + 0.1).unwrap();
-    let f_both = render_frame(&ss.project, clip.start + 0.1, &cache).unwrap();
+    kimo_core::render::prepare_range(&ss.project, &mut cache, denoise_measurement_time(&clip), denoise_measurement_time(&clip)).unwrap();
+    let f_both = render_frame(&ss.project, denoise_measurement_time(&clip), &cache).unwrap();
     let energy_both = mean_gradient_energy(&render_gray(&f_both), f_both.w, f_both.h);
 
     // Remove just the sharpen effect and re-render (denoise only, same amount) to isolate its contribution.
     let sharpen_eid = ss.project.find_clip(&cid).unwrap().effects.iter().find(|e| e.kind == "sharpen").unwrap().id.clone();
     call(&mut ss, "remove_effect", json!({"clip_id": cid, "effect_id": sharpen_eid}));
     let mut cache2 = Cache::new();
-    kimo_core::render::prepare_range(&ss.project, &mut cache2, clip.start + 0.1, clip.start + 0.1).unwrap();
-    let f_denoise_only = render_frame(&ss.project, clip.start + 0.1, &cache2).unwrap();
+    kimo_core::render::prepare_range(&ss.project, &mut cache2, denoise_measurement_time(&clip), denoise_measurement_time(&clip)).unwrap();
+    let f_denoise_only = render_frame(&ss.project, denoise_measurement_time(&clip), &cache2).unwrap();
     let energy_denoise_only = mean_gradient_energy(&render_gray(&f_denoise_only), f_denoise_only.w, f_denoise_only.h);
 
     // Undenoised baseline (off session) for the floor this is being compared against.
@@ -280,8 +290,8 @@ fn edge_sharpness_does_not_collapse_under_denoise() {
     let off_cid = ss_off.project.tracks.iter().flat_map(|t| t.clips.iter()).find(|c| matches!(&c.source, Source::Media { asset } if asset == &noisy_off)).map(|c| c.id.clone()).unwrap();
     let clip_off = ss_off.project.find_clip(&off_cid).unwrap().clone();
     let mut cache3 = Cache::new();
-    kimo_core::render::prepare_range(&ss_off.project, &mut cache3, clip_off.start + 0.1, clip_off.start + 0.1).unwrap();
-    let f_off = render_frame(&ss_off.project, clip_off.start + 0.1, &cache3).unwrap();
+    kimo_core::render::prepare_range(&ss_off.project, &mut cache3, denoise_measurement_time(&clip_off), denoise_measurement_time(&clip_off)).unwrap();
+    let f_off = render_frame(&ss_off.project, denoise_measurement_time(&clip_off), &cache3).unwrap();
     let energy_off = mean_gradient_energy(&render_gray(&f_off), f_off.w, f_off.h);
 
     assert!(energy_both > energy_denoise_only, "the compensating sharpen should measurably raise edge energy back up versus denoise alone: with_sharpen={energy_both} denoise_only={energy_denoise_only}");
