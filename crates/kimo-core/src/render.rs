@@ -80,6 +80,7 @@ fn check_decodable(path: &str) -> Result<(), String> {
 pub fn probe(path: &str) -> Result<(u32, u32, f64, f64), String> {
     if path.ends_with(".kimopx") { let f=crate::pixels::read(path)?; return Ok((f.w as u32,f.h as u32,0.,25.)); }
     if [".tif",".tiff"].iter().any(|e|path.to_lowercase().ends_with(e)){let(w,h)=crate::color::interchange::tiff_size(path)?;return Ok((w,h,0.,25.))}
+    if path.to_ascii_lowercase().ends_with(".exr"){let(w,h)=crate::color::exr_channels::native_still_size(path,false)?;return Ok((w,h,0.,25.))}
     let out = Command::new("ffprobe").args(["-v", "error", "-select_streams", "v:0", "-show_entries",
         "stream=width,height,r_frame_rate,duration:format=duration", "-of", "json", path])
         .output().map_err(|e| format!("ffprobe: {e}"))?;
@@ -398,6 +399,25 @@ fn decode_grid(p: &Project, c: &Clip, path: &str, a: usize, n: usize, seek_base:
       let d=if src.w==w as usize && src.h==h as usize {src.d} else {crate::color::interchange::fit(&src,w as usize,h as usize,c.props.get("fit").map(|q|q.at(0.)).unwrap_or(0.))?};
       return Ok(Frames{still:true,working_linear:true,quantized:Default::default(),linear_buf:Some(d),buf:vec![],fs:w as usize*h as usize*4,first:0});
     }
+    // Native flat EXR decoding is mandatory, rather than allowing a codec
+    // subprocess to report success with missing PIZ tiles rendered black.
+    // Registered AOV beauty was handled above; ordinary sources declare
+    // straight alpha and use the same explicit project/clip input transform.
+    if path.to_ascii_lowercase().ends_with(".exr") {
+        let fs=(w as usize).checked_mul(h as usize).and_then(|n|n.checked_mul(4)).ok_or("EXR canvas size overflow")?;
+        let fitting=fs.checked_mul(5).ok_or("EXR canvas memory overflow")?;
+        let budget=limit.checked_sub(fitting).ok_or("EXR fit exceeds decoder cache budget")?;
+        let mut src=crate::color::exr_channels::native_still_frame(path,budget)?;
+        crate::resource_limits::reserve(fitting)?;
+        crate::color::pipeline::input(p,c,&mut src)?;
+        let src=if crate::reframe::active(c){let(rx,ry)=crate::reframe::pos(c,0,p.fps);crate::reframe::crop_frame(&src,w as usize,h as usize,rx,ry)}else{src};
+        let d=if src.w==w as usize&&src.h==h as usize {src.d} else {crate::color::interchange::fit(&src,w as usize,h as usize,c.props.get("fit").map(|q|q.at(0.)).unwrap_or(0.))?};
+        if p.color_pipeline.enabled {
+            return Ok(Frames{still:true,working_linear:true,quantized:Default::default(),linear_buf:Some(d),buf:vec![],fs,first:0});
+        }
+        let buf=to_rgba8(&Frame{w:w as usize,h:h as usize,d});
+        return Ok(Frames{still:true,working_linear:false,quantized:Default::default(),linear_buf:None,buf,fs,first:0});
+    }
     if p.color_pipeline.enabled&&[".tif",".tiff"].iter().any(|e|path.to_lowercase().ends_with(e)){
       let mut src=crate::color::interchange::tiff_frame(path,limit)?;
       let fit=c.props.get("fit").map(|q|q.at(0.)).unwrap_or(0.);
@@ -418,7 +438,7 @@ fn decode_grid(p: &Project, c: &Clip, path: &str, a: usize, n: usize, seek_base:
     // otherwise have succeeded.
     #[cfg(feature = "libav")]
     if !strict && seek_base.is_none() && std::env::var("KIMO_DECODER").ok().as_deref() == Some("libav") {
-        let is_native_fit_ext = p.color_pipeline.enabled && [".exr", ".pfm"].iter().any(|ext| path.to_lowercase().ends_with(ext));
+        let is_native_fit_ext = p.color_pipeline.enabled && path.to_ascii_lowercase().ends_with(".pfm");
         if crate::libav_decode::supported(p.color_pipeline.enabled, c.retimed(), speed, crate::reframe::active(c), is_img0, false, is_native_fit_ext) {
             let fs = (w as usize).checked_mul(h as usize).and_then(|v| v.checked_mul(4));
             if let Some(fs) = fs {
@@ -438,8 +458,7 @@ fn decode_grid(p: &Project, c: &Clip, path: &str, a: usize, n: usize, seek_base:
             eprintln!("KIMO_DECODER=libav requested, but this build was compiled without the \"libav\" cargo feature -- falling back to the ffmpeg pipe decoder for every clip.");
         });
     }
-    if p.color_pipeline.enabled&&path.to_lowercase().ends_with(".exr"){crate::color::interchange::validate_exr_source(path)?;}
-    let float_source=p.color_pipeline.enabled&&[".exr",".pfm"].iter().any(|ext|path.to_lowercase().ends_with(ext));
+    let float_source=p.color_pipeline.enabled&&path.to_ascii_lowercase().ends_with(".pfm");
     let native_fit=float_source||(p.color_pipeline.enabled&&p.color_pipeline.linear_resample);
     let pix=if float_source{"gbrapf32le"}else if p.color_pipeline.enabled{"rgba64le"}else{"rgba"};
     // V8.8.1: when color_tag_sanity is on and this source is a mistagged/untagged HD clip, force bt709
@@ -615,10 +634,12 @@ fn decode_cost(p:&Project, a:&Asset, path:&str, count:usize)->memory_plan::Decod
         let lower = path.to_ascii_lowercase();
         let native_tiff = p.color_pipeline.enabled && [".tif", ".tiff"].iter().any(|ext| lower.ends_with(ext));
         let pixels = lower.ends_with(".kimopx");
-        let float_source = p.color_pipeline.enabled && [".exr", ".pfm"].iter().any(|ext| lower.ends_with(ext));
+        let native_exr = lower.ends_with(".exr");
+        let float_source = p.color_pipeline.enabled && lower.ends_with(".pfm");
         let native = float_source || p.color_pipeline.enabled && p.color_pipeline.linear_resample;
         let count = count.max(1);
-        let heap = if native_tiff { source.saturating_mul(8).saturating_add(canvas.saturating_mul(4)) }
+        let heap = if native_exr { source.saturating_mul(8).saturating_add(canvas.saturating_mul(5)).saturating_add(16usize<<20) }
+            else if native_tiff { source.saturating_mul(8).saturating_add(canvas.saturating_mul(4)) }
             else if pixels { source.saturating_mul(4).saturating_add(canvas.saturating_mul(4)) }
             else if native {
                 // Same streaming bound as decode(), using original source
@@ -626,7 +647,7 @@ fn decode_cost(p:&Project, a:&Asset, path:&str, count:usize)->memory_plan::Decod
                 source.saturating_mul(if float_source { 12 } else { 8 })
                     .saturating_add(canvas.saturating_mul(4).saturating_mul(count.saturating_add(1)))
             } else { canvas.saturating_mul(count).saturating_mul(if p.color_pipeline.enabled { 8 } else { 1 }) };
-        let child = if native_tiff || pixels { 0 } else {
+        let child = if native_exr || native_tiff || pixels { 0 } else {
             // Conservative process/codec/filter-frame estimate, not a hard
             // upper bound on every possible external decoder's allocation.
             (64usize << 20).saturating_add(source.saturating_mul(12))
@@ -762,7 +783,14 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
     while first < jobs.len() {
         crate::guard::check();
         let m = crate::guard::MemProfile::host();
-        let end = memory_plan::decode_wave(&costs, first, export_cpu_cap(),
+        // Actual EXR raw tile work is independently bounded by its header,
+        // and can exceed the ordinary planner's typical block estimate.
+        // Isolate it (including an original fallback) from other decode
+        // allocations in this wave; unrelated video jobs still run in parallel.
+        let wave_limit=jobs[first..].iter().position(|j|j.alias.is_none() &&
+            [j.apath.as_str(),j.orig.as_str()].iter().any(|p|p.to_ascii_lowercase().ends_with(".exr")))
+            .map_or(jobs.len(),|offset|first+offset.max(1));
+        let end = memory_plan::decode_wave(&costs[..wave_limit], first, export_cpu_cap(),
             m.budget.saturating_sub(m.live), m.available.unwrap_or(usize::MAX));
         if end == first {
             return Err("decode working set exceeds bounded cache admission; reduce resolution or memory pressure".into());

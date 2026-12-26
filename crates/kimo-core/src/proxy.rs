@@ -125,6 +125,7 @@ pub fn status(p: &Project, id: &str, deep: bool) -> Value {
         && fingerprints_current
         && state == "ready"
         && !p.color_pipeline.enabled
+        && !a.path.to_ascii_lowercase().ends_with(".exr")
         && a.width == q.source_width
         && a.height == q.source_height;
     json!({"asset_id":id,"path":q.path,"status":state,"deep":deep,"eligible":eligible,
@@ -137,6 +138,9 @@ pub fn status(p: &Project, id: &str, deep: bool) -> Value {
 /// An enabled, current, registered proxy wins; otherwise a ready automatic proxy (auto_proxy.rs) is used.
 pub fn preview_path(p: &Project, id: &str) -> Option<String> {
     if p.editorial.pinned_media.contains_key(id){return None;}
+    // Native EXR must not be replaced by an old 8-bit external-decoder
+    // preview, which may itself contain missing tiles.
+    if p.assets.get(id).is_some_and(|a|a.path.to_ascii_lowercase().ends_with(".exr")){return None;}
     registered_preview_path(p, id).or_else(|| crate::auto_proxy::preview_path(p, id))
 }
 fn registered_preview_path(p: &Project, id: &str) -> Option<String> {

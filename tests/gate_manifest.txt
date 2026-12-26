@@ -252,6 +252,7 @@ rust native_scene_detection fast
 rust verified_media_relink fast
 rust verified_project_package fast
 rust pinned_picture_reads fast
+rust native_exr_still fast
 rust reel_edl fast
 rust title_creator_presets full
 rust tool_discovery full
