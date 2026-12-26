@@ -184,6 +184,7 @@ export_asset_svg 35c3b184e383e509
 export_audio 24abf7a62d81ecac
 export_audio_as 54e0f7af45fa3e72
 export_camera_solve 55844ee547289f42
+export_camera_usda f976c95afd528905
 export_captions 7467456686f5ca4f
 export_captions_as c8592ca9ed8d5977
 export_color_pipeline_lut cc32ea2c0dd1b8a6
@@ -207,6 +208,7 @@ export_vertex_stream_gltf cb9c0dd901f16703
 export_vertex_stream_obj e4ee4a2a4c9506e2
 export_with_subtitles 824e8be7e0dd374e
 ext_list 83a5db4765dba269
+extract_exr_channels d6ad6bb5ab708966
 extract_frames 7e4aa51f022cf6cd
 find 25655c56c2dc356f
 find_assets d031054230ef3853
@@ -235,6 +237,7 @@ grade_node_tracking 1ffa2a4a07a2951e
 group_clips 39d53498853f9730
 history_list bb1a0f89a5fcc401
 import_aaf 5d046ab82d36a39e
+import_camera_samples 09daef6a0a903c53
 import_captions 75a51a09d96bc477
 import_clips 4b7b35ef88f7bdfa
 import_edl db0bf7cee5567efc
@@ -537,6 +540,7 @@ simplify_curve 6de030d9111840e4
 simulate_physics 379d680dbb9bb0a2
 slide_clip 42df2b85080f272c
 slip_clip ffe1f471dad7aa8b
+slip_synced_clips cf986da64f50280b
 smooth_curve 76c3081df1b15c57
 snap_time 724db0acdc620969
 solve_camera c398e9b9bd221f4d
@@ -587,6 +591,7 @@ transform_vertex_stream 5472a30888899f7c
 transition_render_raw cf971962305cdfad
 trim_clip 8f95b5cb7a988af8
 trim_filler_words 57a77940e5d8a203
+trim_monitor e57014c07fe1e2e2
 undistort_clip 4a73d7e22cd5c08f
 undo 3a20d8fe69b6597d
 ungroup_clip e4719e10ac442585
