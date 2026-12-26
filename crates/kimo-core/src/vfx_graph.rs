@@ -105,6 +105,9 @@ pub fn parse_graph(v: &Value) -> Result<Graph, String> {
 fn check_ec_graph_wires(n: &GNode) -> Result<(), String> {
     if n.kind != "effect" { return Ok(()); }
     let Some(kind) = n.params.get("effect_kind").and_then(Value::as_str) else { return Ok(()); };
+    if crate::ec_bridge::reads_aux(kind) {
+        return Err(format!("node '{}' ({kind}): requires a registered native Scene3D timeline effect, not a generic graph effect node",n.id));
+    }
     for port in crate::ec_bridge::string_keys(kind) {
         if n.params.get(&port).is_some_and(|v| v.as_str() != Some("")) {
             return Err(format!("node '{}' ({kind}): '{port}' is a timeline layer binding, not a graph parameter; attach the effect to a clip, or use a named graph input with clip_inputs and a graph operator", n.id));

@@ -262,3 +262,16 @@ fn motion_consumer_requires_new_schema_even_without_authored_object_ids() {
     let e = dispatch(&mut r, "load_project", &json!({"path":path.0})).unwrap_err();
     assert!(e.contains("schema_version 4"), "{e}");
 }
+
+#[test]
+fn graph_effect_nodes_do_not_pretend_to_own_surface_correspondence() {
+    let (mut s, c) = setup(vec![moving_plate()], 2);
+    let err=dispatch(&mut s,"add_vfx_graph",&json!({"clip_id":c,"graph":{
+        "nodes":[{"id":"m","type":"effect","inputs":{"source":"__frame__"},"params":{"effect_kind":"motion_vector_extract"}}],
+        "output":"m"
+    }})).unwrap_err();
+    assert!(
+        err.contains("registered native Scene3D timeline effect"),
+        "{err}"
+    );
+}
