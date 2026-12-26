@@ -1,5 +1,5 @@
 """Generate tiny independent deep-EXR acceptance fixtures using ASWF's Python SDK.
-Pass --verify OUTPUT_DIR to decode the files created by Kimo and check numeric results.
+Pass --verify, --verify-multipart or --verify-tiled OUTPUT_DIR to decode Kimo output and check numeric results.
 Requires OpenEXR>=3.3 and numpy; not required by the engine.
 """
 import argparse
@@ -45,6 +45,111 @@ def make_multipart(path):
            make_part(B,exr.NO_COMPRESSION,(-1,2),part_name='deep fog'),
            make_part(matte_grid,exr.RLE_COMPRESSION,names=['A','Z','ZBack'],part_name='alpha-only set')]
     exr.File(parts).write(str(path))
+
+# Unequal tile dimensions, clipped right and bottom edges, negative origin,
+# repeated rows, unsorted depths and genuinely empty pixels. Point samples
+# allow an independent exact front-to-back oracle for each pixel.
+TILE_ORIGIN=(-4,3)
+TILE_DISPLAY=((-6,-2),(4,9))
+def tile_grid(h,w,other=False):
+    grid=[]
+    for y in range(h):
+        row=[]
+        for x in range(w):
+            k=(y*3+x*5)%4
+            samples=[]
+            for i in range(k):
+                a=(0.,.25,.5,1.)[(x+y+i+int(other))%4]
+                z=float((10 if other else 1)+2*(k-i)+((x+y)%2))
+                rgb=((x+1)*(.5 if other else 2.)+i,-(y+1)*.5,3.-i)
+                samples.append((z,z,*rgb,a))
+            row.append(samples)
+        grid.append(row)
+    return grid
+
+def tiled_part(grid,origin,compression,tile,part_name='',names=None,order=None):
+    h,w=len(grid),len(grid[0]); channels={}
+    for i,n in enumerate(NAMES):
+        if names is not None and n not in names: continue
+        a=np.empty((h,w),dtype=object)
+        for y in range(h):
+            for x in range(w):
+                a[y,x]=np.array([s[i] for s in grid[y][x]],dtype=np.float16 if n=='G' else np.float32) if grid[y][x] else None
+        channels[n]=a
+    hdr={'type':exr.deeptile if tile else exr.deepscanline,
+         'compression':compression,
+         'dataWindow':(np.array(origin,np.int32),np.array((origin[0]+w-1,origin[1]+h-1),np.int32)),
+         'displayWindow':tuple(np.array(v,np.int32) for v in TILE_DISPLAY),
+         'worldToCamera':np.eye(4,dtype=np.float32),
+         'worldToNDC':np.diag([2,2,1,1]).astype(np.float32)}
+    if names is None: hdr['colorInteropID']='lin_rec709_scene'
+    if tile:
+        td=exr.TileDescription();td.xSize,td.ySize=tile
+        td.mode=exr.ONE_LEVEL;td.roundingMode=exr.ROUND_DOWN
+        hdr['tiles']=td
+    if order is not None: hdr['lineOrder']=order
+    return exr.Part(hdr,channels,part_name)
+
+def tile_mask_grid():
+    return [[([(2.,2.,0.,0.,0.,a)] if a else [])
+             for x in range(5) for a in [(0.,.25,.5,1.)[(x+y)%4]]] for y in range(4)]
+def make_tiled(base):
+    a=tile_grid(5,7); b=tile_grid(4,5,True)
+    for name,codec,ts,order in [
+        ('tiles_none',exr.NO_COMPRESSION,(3,2),exr.INCREASING_Y),
+        ('tiles_rle',exr.RLE_COMPRESSION,(7,3),exr.DECREASING_Y),
+        ('tiles_zip',exr.ZIPS_COMPRESSION,(4,3),exr.INCREASING_Y),
+        ('tiles_scanline',exr.ZIPS_COMPRESSION,None,exr.INCREASING_Y)]:
+        exr.File([tiled_part(a,TILE_ORIGIN,codec,ts,order=order)]).write(str(base/(name+'.exr')))
+    # Different data and tile origin; a holdout does not carry scene RGB tags.
+    mask=tiled_part(tile_mask_grid(),(-2,2),exr.RLE_COMPRESSION,(2,3),'deep matte',names=['A','Z','ZBack'])
+    td=exr.TileDescription();td.xSize=2;td.ySize=3
+    flat=exr.Part({'type':exr.tiledimage,'tiles':td,'compression':exr.ZIP_COMPRESSION,
+                   'displayWindow':tuple(np.array(v,np.int32) for v in TILE_DISPLAY)},
+                  {'subject.ID':np.arange(15,dtype=np.uint32).reshape(3,5)},'flat tiled IDs')
+    exr.File([flat,tiled_part(a,TILE_ORIGIN,exr.ZIPS_COMPRESSION,(3,2),'deep tiled beauty'),
+              tiled_part(b,(-2,2),exr.ZIPS_COMPRESSION,None,'deep scanline fill'),mask]).write(str(base/'tiles_multipart.exr'))
+
+def point_flat(samples):
+    out=np.zeros(4,np.float64);t=1.
+    for z,back,r,g,b,a in sorted(samples):
+        out+=t*np.array([r,g,b,a]);t*=1-a
+    return out
+
+def verify_tiled(base):
+    a=tile_grid(5,7);b=tile_grid(4,5,True);mask=tile_mask_grid()
+    expected=np.zeros((6,7,4),np.float32);held=np.zeros_like(expected)
+    for y in range(6):
+        for x in range(7):
+            beauty=a[y-1][x] if y>=1 else []
+            second=b[y][x-2] if y<4 and x>=2 else []
+            expected[y,x]=point_flat(beauty+second)
+            m=mask[y][x-2] if y<4 and x>=2 else []
+            held[y,x]=point_flat(beauty)*(1.-(m[0][5] if m else 0.))
+    for f,want,origin in [('flat',expected,(-4,2)),('held',held,(-4,2))]:
+        with exr.File(str(base/(f+'.exr')),separate_channels=True) as z:
+            assert tuple(z.header()['dataWindow'][0])==origin
+            assert tuple(z.header()['displayWindow'][0])==TILE_DISPLAY[0]
+            assert z.header()['colorInteropID']=='lin_rec709_scene'
+            arr=np.stack([z.channels()[c].pixels for c in 'RGBA'],axis=-1)
+            np.testing.assert_allclose(arr,want,atol=2e-6)
+    # A true tiled output, reopened with the independent SDK. Every stored
+    # depth and associated RGBA sample must match the sorted source samples,
+    # not just their final flat appearance.
+    with exr.File(str(base/'merged.exr'),separate_channels=True) as f:
+        assert f.header()['type']==exr.deeptile
+        assert tuple(f.header()['dataWindow'][0])==(-4,2)
+        assert f.header()['tiles'].xSize==3 and f.header()['tiles'].ySize==4
+        for y in range(6):
+            for x in range(7):
+                beauty=a[y-1][x] if y>=1 else []
+                second=b[y][x-2] if y<4 and x>=2 else []
+                samples=sorted(beauty+second)
+                for k,name in enumerate(NAMES):
+                    got=f.channels()[name].pixels[y,x]
+                    if not samples: assert got is None
+                    else: np.testing.assert_allclose(got,[p[k] for p in samples],atol=2e-6)
+    print("official SDK verified all real tiled output samples, clipped tiles, merged display registration and flat/held results")
 
 def verify_multipart(base):
     expected = np.array([
@@ -99,10 +204,11 @@ def verify(base):
 
 if __name__=='__main__':
     p=argparse.ArgumentParser(); g=p.add_mutually_exclusive_group(required=True)
-    g.add_argument('--generate',type=Path);g.add_argument('--verify',type=Path);g.add_argument('--verify-multipart',type=Path)
+    g.add_argument('--generate',type=Path);g.add_argument('--verify',type=Path);g.add_argument('--verify-multipart',type=Path);g.add_argument('--verify-tiled',type=Path)
     args=p.parse_args()
     if args.generate:
         make_multipart(args.generate/'multipart.exr')
+        make_tiled(args.generate)
         make(args.generate/'beauty.exr',A,exr.NO_COMPRESSION)
         make(args.generate/'matte.exr',B,exr.ZIPS_COMPRESSION)
         exr.File([make_part(B,exr.NO_COMPRESSION,(16384,3))]).write(str(args.generate/'distant.exr'))
@@ -116,4 +222,5 @@ if __name__=='__main__':
         for suffix,compression in [('points',exr.ZIPS_COMPRESSION),('points_rle',exr.RLE_COMPRESSION)]:
             exr.File({'compression':compression,'type':exr.deepscanline},pts).write(str(args.generate/(suffix+'.exr')))
     elif args.verify_multipart: verify_multipart(args.verify_multipart)
+    elif args.verify_tiled: verify_tiled(args.verify_tiled)
     else: verify(args.verify)

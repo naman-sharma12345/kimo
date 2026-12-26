@@ -1,7 +1,6 @@
-//! Limited single/multipart scanline EXR reader/writer. Bound and check the offset table,
-//! row sizes and cumulative counts before creating a single Sample. There
-//! is no file-wide sample array and no allocation derived from packed bytes
-//! without a checked uncompressed bound.
+//! Single/multipart scanline and one-level tile EXR streaming reader/writer.
+//! Every offset/size is bounded before decoding. Tile strips are decoded just
+//! once and released row by row; no file-wide sample array is allocated.
 use super::{err, Res, Sample, PER_PIXEL};
 use exr::prelude::f16;
 use flate2::{Decompress, FlushDecompress, Status};
@@ -62,6 +61,58 @@ fn geom(b: &[u8], max_pixels: u64) -> Res<([i32; 4], usize, usize)> {
     }
     Ok((a, w as usize, h as usize))
 }
+const TILE_PIXELS: usize = 1_048_576;
+const STRIP_PIXELS: usize = 4_194_304;
+const MAX_CHUNKS: usize = 262_144;
+
+#[derive(Clone, Copy)]
+enum Storage {
+    Scan {
+        lines: usize,
+    },
+    Tile {
+        tw: usize,
+        th: usize,
+        nx: usize,
+        ny: usize,
+    },
+}
+impl Storage {
+    fn tile(w: usize, h: usize, tw: usize, th: usize) -> Res<Self> {
+        if !(1..=1024).contains(&tw) || !(1..=1024).contains(&th) || tw * th > TILE_PIXELS {
+            return err("deep EXR tile dimensions exceed supported range");
+        }
+        let nx = w.div_ceil(tw);
+        let ny = h.div_ceil(th);
+        if nx * ny > MAX_CHUNKS || nx * tw * th > STRIP_PIXELS {
+            return err("deep EXR tile table or strip exceeds supported bounds");
+        }
+        Ok(Self::Tile { tw, th, nx, ny })
+    }
+    fn chunks(self, h: usize) -> usize {
+        match self {
+            Self::Scan { lines } => h.div_ceil(lines),
+            Self::Tile { nx, ny, .. } => nx * ny,
+        }
+    }
+    fn is_tiled(self) -> bool {
+        matches!(self, Self::Tile { .. })
+    }
+    // (actual width, actual height, count-table width and height)
+    fn shape(self, w: usize, h: usize, i: usize) -> (usize, usize, usize, usize) {
+        match self {
+            Self::Scan { lines } => {
+                let ch = lines.min(h - i * lines);
+                (w, ch, w, ch)
+            }
+            Self::Tile { tw, th, nx, .. } => {
+                let tx = i % nx;
+                let ty = i / nx;
+                (tw.min(w - tx * tw), th.min(h - ty * th), tw, th)
+            }
+        }
+    }
+}
 #[derive(Clone, Copy)]
 struct Chunk {
     offset: u64,
@@ -79,9 +130,16 @@ pub(super) struct Reader {
     pub part_index: usize,
     pub part_name: Option<String>,
     chunks: Vec<Chunk>,
+    storage: Storage,
+    band: Option<Band>,
+    band_limit: usize,
     pub samples: usize,
     sample_limit: usize,
     row_limit: usize,
+}
+struct Band {
+    first: usize,
+    rows: Vec<Option<Row>>,
 }
 pub(super) struct Row {
     pub ends: Vec<usize>,
@@ -103,7 +161,7 @@ struct Part {
     h: usize,
     deep: bool,
     codec: u8,
-    lines: usize,
+    storage: Storage,
     chunks: usize,
     // Some(slot) for the six supported deep base channels, None for siblings.
     chans: Vec<(Option<usize>, usize)>,
@@ -165,7 +223,7 @@ fn parse_parts(f: &mut BufReader<File>, max_pixels: u64) -> Res<(bool, Vec<Part>
         chunks = chunks
             .checked_add(p.chunks)
             .ok_or("EXR chunk count overflow")?;
-        if chunks > 262_144 {
+        if chunks > MAX_CHUNKS {
             return err("multipart EXR chunk table exceeds limit");
         }
         result.push(p);
@@ -185,14 +243,13 @@ fn parse_part(attrs: Attrs, max_pixels: u64, multipart: bool, max_name: usize) -
     if t != b"string" {
         return err("invalid EXR part type");
     }
-    let deep =
-        match v.as_slice() {
-            b"deepscanline" => true,
-            b"scanlineimage" if multipart => false,
-            _ => return err(
-                "deep compositor supports scanline parts only (no tiled or other EXR part types)",
-            ),
-        };
+    let (deep, tiled) = match v.as_slice() {
+        b"deepscanline" => (true, false),
+        b"deeptile" => (true, true),
+        b"scanlineimage" if multipart => (false, false),
+        b"tiledimage" if multipart => (false, true),
+        _ => return err("unsupported EXR part type"),
+    };
     if deep && fixed(&attrs, b"version", b"int", 4)? != 1i32.to_le_bytes() {
         return err("requires deep data version 1");
     }
@@ -222,9 +279,27 @@ fn parse_part(attrs: Attrs, max_pixels: u64, multipart: bool, max_name: usize) -
         9 if !deep => 256,
         _ => return err("unsupported deep EXR or sibling compression"),
     };
-    let chunks = h.div_ceil(lines);
+    let storage = if tiled {
+        let td = fixed(&attrs, b"tiles", b"tiledesc", 9)?;
+        // A single level is explicit. Never discard lower mip/rip levels.
+        if !matches!(td[8], 0 | 16) {
+            return err("only ONE_LEVEL deep/flat tiled EXR parts are supported");
+        }
+        Storage::tile(
+            w,
+            h,
+            u32::from_le_bytes(td[0..4].try_into()?) as usize,
+            u32::from_le_bytes(td[4..8].try_into()?) as usize,
+        )?
+    } else {
+        if attrs.contains_key(b"tiles".as_slice()) {
+            return err("scanline part contains a tile declaration");
+        }
+        Storage::Scan { lines }
+    };
+    let chunks = storage.chunks(h);
     if fixed(&attrs, b"chunkCount", b"int", 4)? != (chunks as i32).to_le_bytes() {
-        return err("EXR scanline chunk count mismatch");
+        return err("EXR chunk count mismatch");
     }
     let (ct, ch) = attrs
         .get(b"channels".as_slice())
@@ -277,7 +352,7 @@ fn parse_part(attrs: Attrs, max_pixels: u64, multipart: bool, max_name: usize) -
         h,
         deep,
         codec,
-        lines,
+        storage,
         chunks,
         chans,
         stride,
@@ -386,6 +461,7 @@ impl Reader {
         max_pixels: u64,
         sample_limit: usize,
         row_limit: usize,
+        band_limit: usize,
     ) -> Res<Self> {
         if !path.metadata()?.is_file() {
             return err("deep EXR source must be a regular file");
@@ -433,12 +509,15 @@ impl Reader {
         let mut it = offsets.into_iter();
         for (id, sibling) in parts.iter().enumerate() {
             let mut declared = 0usize;
+            let mut strip_samples = 0usize;
             for i in 0..sibling.chunks {
                 if i % 256 == 0 {
                     crate::guard::check();
                 }
                 let off = it.next().ok_or("missing EXR chunk offset")?;
-                let head = if sibling.deep { 28 } else { 8 } + if multipart { 4 } else { 0 };
+                let coord_bytes = if sibling.storage.is_tiled() { 16 } else { 4 };
+                let head =
+                    coord_bytes + if sibling.deep { 24 } else { 4 } + if multipart { 4 } else { 0 };
                 if off < header_end || off.checked_add(head).is_none_or(|v| v > stamp.len()) {
                     return err("invalid EXR chunk offset");
                 }
@@ -446,25 +525,67 @@ impl Reader {
                 if multipart && u32::from_le_bytes(bytes(&mut f)?) != id as u32 {
                     return err("EXR chunk points to a different part");
                 }
-                if i64::from(i32::from_le_bytes(bytes(&mut f)?))
-                    != i64::from(sibling.data[1]) + (i * sibling.lines) as i64
-                {
-                    return err("EXR chunk row mismatch");
+                match sibling.storage {
+                    Storage::Scan { lines } => {
+                        if i64::from(i32::from_le_bytes(bytes(&mut f)?))
+                            != i64::from(sibling.data[1]) + (i * lines) as i64
+                        {
+                            return err("EXR chunk row mismatch");
+                        }
+                    }
+                    Storage::Tile { nx, .. } => {
+                        let x = i32::from_le_bytes(bytes(&mut f)?);
+                        let y = i32::from_le_bytes(bytes(&mut f)?);
+                        if x != (i % nx) as i32
+                            || y != (i / nx) as i32
+                            || i32::from_le_bytes(bytes(&mut f)?) != 0
+                            || i32::from_le_bytes(bytes(&mut f)?) != 0
+                        {
+                            return err("EXR chunk tile/level mismatch");
+                        }
+                        if i % nx == 0 {
+                            strip_samples = 0;
+                        }
+                    }
                 }
+                let (cw, ch, nw, nh) = sibling.storage.shape(sibling.w, sibling.h, i);
+                let actual_count_bytes = cw * ch * 4;
+                // SDK uncompressed tiles reserve a nominal-size count table;
+                // compressed tiles encode/fallback to the clipped real table.
+                let count_bytes = if sibling.codec == 0 {
+                    nw * nh * 4
+                } else {
+                    actual_count_bytes
+                };
                 let offset = off + head;
                 let end = if sibling.deep {
                     let counts = usize::try_from(u64::from_le_bytes(bytes(&mut f)?))?;
                     let packed = usize::try_from(u64::from_le_bytes(bytes(&mut f)?))?;
                     let raw = usize::try_from(u64::from_le_bytes(bytes(&mut f)?))?;
                     if raw % sibling.stride != 0
-                        || raw / sibling.stride > row_limit
+                        || raw / sibling.stride
+                            > if sibling.storage.is_tiled() {
+                                band_limit
+                            } else {
+                                row_limit
+                            }
                         || counts == 0
-                        || counts > sibling.w * 4
+                        || counts > count_bytes
                         || packed > raw
                         || (raw > 0 && packed == 0)
-                        || (sibling.codec == 0 && (counts != sibling.w * 4 || packed != raw))
+                        || (sibling.codec == 0
+                            && ((counts != count_bytes && counts != actual_count_bytes)
+                                || packed != raw))
                     {
-                        return err("invalid or over-budget deep EXR row sizes");
+                        return err("invalid or over-budget deep EXR chunk sizes");
+                    }
+                    if sibling.storage.is_tiled() {
+                        strip_samples = strip_samples
+                            .checked_add(raw / sibling.stride)
+                            .ok_or("deep tile strip sample overflow")?;
+                        if strip_samples > band_limit {
+                            return err("deep tile strip exceeds sample/memory bound");
+                        }
                     }
                     declared = declared
                         .checked_add(raw / sibling.stride)
@@ -486,9 +607,8 @@ impl Reader {
                         .ok_or("EXR chunk size overflow")?
                 } else {
                     let n = i32::from_le_bytes(bytes(&mut f)?);
-                    let decoded = sibling
-                        .w
-                        .checked_mul(sibling.lines.min(sibling.h - i * sibling.lines))
+                    let decoded = cw
+                        .checked_mul(ch)
                         .and_then(|v| v.checked_mul(sibling.stride))
                         .ok_or("flat sibling chunk size overflow")?;
                     if n <= 0
@@ -519,6 +639,9 @@ impl Reader {
             stride: p.stride,
             codec: p.codec,
             chunks,
+            storage: p.storage,
+            band: None,
+            band_limit,
             samples: 0,
             sample_limit,
             row_limit,
@@ -539,8 +662,71 @@ impl Reader {
         }
         row.map_or(&[], |r| r.pixel((x - i64::from(self.lay.data[0])) as usize))
     }
-    pub fn row_samples(&self, i: usize) -> usize {
-        self.chunks[i].raw / self.stride
+    pub fn is_tiled(&self) -> bool {
+        self.storage.is_tiled()
+    }
+    pub fn prepare_row(&mut self, i: usize) -> Res<usize> {
+        match self.storage {
+            Storage::Scan { .. } => Ok(self.chunks[i].raw / self.stride),
+            Storage::Tile { tw, th, nx, .. } => {
+                let first = i / th * th;
+                if self.band.as_ref().is_none_or(|b| b.first != first) {
+                    // All prior rows have been handed to the sequential
+                    // compositor. Drop the old strip before reserving the next.
+                    if self
+                        .band
+                        .take()
+                        .is_some_and(|b| b.rows.iter().any(Option::is_some))
+                    {
+                        return err("incomplete deep tile strip consumption");
+                    }
+                    let begin = i / th * nx;
+                    let n: usize = self.chunks[begin..begin + nx]
+                        .iter()
+                        .map(|c| c.raw / self.stride)
+                        .sum();
+                    if n > self.band_limit {
+                        return err("deep tile strip sample bound exceeded");
+                    }
+                    // Includes decoded/stitched rows, one compressed tile and
+                    // reconstructed counts, sample buffers and Vec growth.
+                    crate::resource_limits::reserve((2 << 20) + nx * tw * th * 32 + n * 160)?;
+                    let h = th.min(self.lay.h - first);
+                    let mut rows: Vec<Row> = (0..h)
+                        .map(|_| Row {
+                            ends: Vec::with_capacity(self.lay.w),
+                            data: Vec::new(),
+                        })
+                        .collect();
+                    for j in begin..begin + nx {
+                        crate::guard::check();
+                        let tile = self.decode_chunk(j)?;
+                        for (out, row) in rows.iter_mut().zip(tile) {
+                            let base = out.data.len();
+                            if base + row.data.len() > self.row_limit {
+                                return err("deep tiled row exceeds sample limit");
+                            }
+                            out.ends.extend(row.ends.into_iter().map(|n| base + n));
+                            out.data.extend(row.data);
+                        }
+                    }
+                    if rows.iter().any(|r| r.ends.len() != self.lay.w) {
+                        return err("incomplete decoded deep tile strip");
+                    }
+                    self.band = Some(Band {
+                        first,
+                        rows: rows.into_iter().map(Some).collect(),
+                    });
+                }
+                Ok(self
+                    .band
+                    .as_ref()
+                    .and_then(|b| b.rows[i - first].as_ref())
+                    .ok_or("deep tile strip row already consumed")?
+                    .data
+                    .len())
+            }
+        }
     }
     pub fn unchanged(&self) -> Res<()> {
         let m = self.f.get_ref().metadata()?;
@@ -551,58 +737,101 @@ impl Reader {
         }
     }
     pub fn row(&mut self, i: usize) -> Res<Row> {
-        let c = self.chunks[i];
-        self.f.seek(SeekFrom::Start(c.offset))?;
-        let raw = unpack(&mut self.f, c.counts, self.lay.w * 4, self.codec)?;
-        let mut ends = Vec::with_capacity(self.lay.w);
-        let mut n = 0;
-        for b in raw.chunks_exact(4) {
-            let next = u32::from_le_bytes(b.try_into()?) as usize;
-            if next < n || next - n > PER_PIXEL || next > self.row_limit {
-                return err("invalid or excessive cumulative deep sample count");
+        match self.storage {
+            Storage::Scan { .. } => {
+                let mut rows = self.decode_chunk(i)?;
+                rows.pop().ok_or_else(|| "missing deep EXR row".into())
             }
-            ends.push(next);
-            n = next;
+            Storage::Tile { .. } => {
+                self.prepare_row(i)?;
+                let b = self.band.as_mut().unwrap();
+                b.rows[i - b.first]
+                    .take()
+                    .ok_or_else(|| "missing deep tiled row".into())
+            }
         }
-        if n * self.stride != c.raw {
-            return err("EXR sample count table disagrees with row payload");
+    }
+    fn decode_chunk(&mut self, i: usize) -> Res<Vec<Row>> {
+        let c = self.chunks[i];
+        let (cw, ch, _, _) = self.storage.shape(self.lay.w, self.lay.h, i);
+        self.f.seek(SeekFrom::Start(c.offset))?;
+        let count_size = if self.codec == 0 {
+            c.counts
+        } else {
+            cw * ch * 4
+        };
+        let counts = unpack(&mut self.f, c.counts, count_size, self.codec)?;
+        let mut ends = Vec::with_capacity(ch);
+        let mut total = 0usize;
+        for y in 0..ch {
+            crate::guard::check();
+            let mut row = Vec::with_capacity(cw);
+            let mut n = 0usize;
+            // Count table allocation is the full nominal tile, but actual
+            // rows are packed at the clipped width. Only trailing words
+            // outside the actual data window are unspecified padding.
+            for x in 0..cw {
+                let at = (y * cw + x) * 4;
+                let next = u32::from_le_bytes(counts[at..at + 4].try_into()?) as usize;
+                if next < n || next - n > PER_PIXEL || next > self.row_limit {
+                    return err("invalid or excessive cumulative deep sample count");
+                }
+                row.push(next);
+                n = next;
+            }
+            total = total.checked_add(n).ok_or("deep count overflow")?;
+            ends.push((row, n));
         }
-        self.samples = self.samples.checked_add(n).ok_or("deep sample overflow")?;
+        if total.checked_mul(self.stride) != Some(c.raw) {
+            return err("EXR sample count table disagrees with chunk payload");
+        }
+        self.samples = self
+            .samples
+            .checked_add(total)
+            .ok_or("deep sample overflow")?;
         if self.samples > self.sample_limit {
             return err("EXR total sample limit exceeded");
         }
         let raw = unpack(&mut self.f, c.data, c.raw, self.codec)?;
-        let mut samples = vec![Sample::default(); n];
-        let mut at = 0;
-        for &(slot, size) in &self.chans {
-            for s in &mut samples {
-                let v = if size == 4 {
-                    f32::from_le_bytes(raw[at..at + 4].try_into()?)
-                } else {
-                    f16::from_bits(u16::from_le_bytes(raw[at..at + 2].try_into()?)).to_f32()
-                };
-                at += size;
-                if !v.is_finite()
-                    || (slot >= 4 && v < 0.)
-                    || (slot == 3 && !(0.0..=1.0).contains(&v))
-                {
-                    return err("invalid deep EXR sample (finite RGB, 0..1 opacity, nonnegative finite Z required)");
-                }
-                match slot {
-                    0..=3 => s.rgba[slot] = v,
-                    4 => s.z = v,
-                    _ => s.back = v,
+        let mut at = 0usize;
+        let mut rows = Vec::with_capacity(ch);
+        // Deep tile payload is ordered by real scanline, then by channel,
+        // then by pixel/sample within that channel (not channel-major tile).
+        for (ends, n) in ends {
+            let mut data = vec![Sample::default(); n];
+            for &(slot, size) in &self.chans {
+                for (k, s) in data.iter_mut().enumerate() {
+                    if k % 65536 == 0 {
+                        crate::guard::check();
+                    }
+                    let v = if size == 4 {
+                        f32::from_le_bytes(raw[at..at + 4].try_into()?)
+                    } else {
+                        f16::from_bits(u16::from_le_bytes(raw[at..at + 2].try_into()?)).to_f32()
+                    };
+                    at += size;
+                    if !v.is_finite()
+                        || (slot >= 4 && v < 0.)
+                        || (slot == 3 && !(0.0..=1.0).contains(&v))
+                    {
+                        return err("invalid deep EXR sample (finite RGB, 0..1 opacity, nonnegative finite Z required)");
+                    }
+                    match slot {
+                        0..=3 => s.rgba[slot] = v,
+                        4 => s.z = v,
+                        _ => s.back = v,
+                    }
                 }
             }
+            for s in &mut data {
+                s.back = s.z.max(s.back);
+            }
+            rows.push(Row { ends, data });
         }
-        // Absent ZBack and ZBack <= Z both denote points in the OpenEXR model.
-        for s in &mut samples {
-            s.back = s.z.max(s.back);
+        if at != raw.len() {
+            return err("deep chunk payload did not end at decoded sample boundary");
         }
-        Ok(Row {
-            ends,
-            data: samples,
-        })
+        Ok(rows)
     }
 }
 fn unpack(f: &mut impl Read, packed: usize, raw: usize, codec: u8) -> Res<Vec<u8>> {
@@ -669,9 +898,38 @@ pub(super) struct Writer {
     offsets: Vec<u64>,
     lay: Layout,
     deep: bool,
+    storage: Storage,
+    seen_rows: usize,
+    band: Vec<Row>,
+    band_samples: usize,
+    band_limit: usize,
+    band_end_bytes: usize,
 }
 impl Writer {
-    pub fn create(path: &str, lay: &Layout, deep: bool) -> Res<Self> {
+    pub fn create(
+        path: &str,
+        lay: &Layout,
+        deep: bool,
+        tile: Option<[usize; 2]>,
+        band_limit: usize,
+    ) -> Res<Self> {
+        let storage = match tile {
+            Some([tw, th]) if deep => Storage::tile(lay.w, lay.h, tw, th)?,
+            Some(_) => return err("tiled output is available for deep merge only"),
+            None => Storage::Scan { lines: 1 },
+        };
+        let chunks = storage.chunks(lay.h);
+        // Even a zero-sample strip retains one usize end per real pixel and
+        // one row header. Charge these before creating an output, independent
+        // of the sample-count budget (an almost-empty strip can still be large).
+        let band_rows = if let Storage::Tile { th, .. } = storage {
+            th.min(lay.h)
+        } else {
+            0
+        };
+        let band_end_bytes =
+            band_rows * (lay.w * std::mem::size_of::<usize>() + std::mem::size_of::<Row>());
+        crate::resource_limits::reserve(chunks * 16 + band_end_bytes + (1 << 20))?;
         let mut f = BufWriter::new(File::create(path)?);
         f.write_all(&MAGIC)?;
         f.write_all(&(if deep { 0x802u32 } else { 2 }).to_le_bytes())?;
@@ -708,53 +966,147 @@ impl Writer {
         attr(&mut f, b"compression", b"compression", &[0])?;
         attr(&mut f, b"lineOrder", b"lineOrder", &[0])?;
         if deep {
-            attr(&mut f, b"type", b"string", b"deepscanline")?;
+            attr(
+                &mut f,
+                b"type",
+                b"string",
+                if storage.is_tiled() {
+                    b"deeptile"
+                } else {
+                    b"deepscanline"
+                },
+            )?;
             attr(&mut f, b"version", b"int", &1i32.to_le_bytes())?;
-            attr(&mut f, b"chunkCount", b"int", &(lay.h as i32).to_le_bytes())?;
+            attr(
+                &mut f,
+                b"chunkCount",
+                b"int",
+                &(chunks as i32).to_le_bytes(),
+            )?;
+            if let Storage::Tile { tw, th, .. } = storage {
+                let mut desc = Vec::with_capacity(9);
+                desc.extend_from_slice(&(tw as u32).to_le_bytes());
+                desc.extend_from_slice(&(th as u32).to_le_bytes());
+                desc.push(0);
+                attr(&mut f, b"tiles", b"tiledesc", &desc)?;
+            }
         }
         f.write_all(&[0])?;
         let table = f.stream_position()?;
-        f.write_all(&vec![0; 8 * lay.h])?;
+        f.write_all(&vec![0; 8 * chunks])?;
         Ok(Self {
             f,
             table,
-            offsets: Vec::with_capacity(lay.h),
+            offsets: Vec::with_capacity(chunks),
             lay: lay.clone(),
             deep,
+            storage,
+            seen_rows: 0,
+            band: Vec::with_capacity(band_rows),
+            band_samples: 0,
+            band_limit,
+            band_end_bytes,
         })
     }
     fn begin(&mut self) -> Res<()> {
-        let i = self.offsets.len();
-        if i >= self.lay.h {
-            return err("unexpected extra EXR row");
+        if self.seen_rows >= self.lay.h || self.storage.is_tiled() {
+            return err("unexpected extra EXR scanline");
         }
         self.offsets.push(self.f.stream_position()?);
         self.f
-            .write_all(&(self.lay.data[1] + i as i32).to_le_bytes())?;
+            .write_all(&(self.lay.data[1] + self.seen_rows as i32).to_le_bytes())?;
+        self.seen_rows += 1;
         Ok(())
     }
-    pub fn deep_row(&mut self, row: &Row) -> Res<()> {
-        if !self.deep {
-            return err("expected deep EXR output");
+    pub fn deep_row(&mut self, row: Row) -> Res<()> {
+        if !self.deep || row.ends.len() != self.lay.w || self.seen_rows >= self.lay.h {
+            return err("unexpected deep EXR output row");
         }
-        self.begin()?;
-        let size = row.data.len() * 24;
-        for n in [self.lay.w * 4, size, size] {
-            self.f.write_all(&(n as u64).to_le_bytes())?;
-        }
-        for &n in &row.ends {
-            self.f.write_all(&(n as u32).to_le_bytes())?;
-        }
-        for slot in [3, 2, 1, 0, 4, 5] {
-            for s in &row.data {
-                let c = match slot {
-                    4 => s.z,
-                    5 => s.back,
-                    _ => s.rgba[slot],
-                };
-                self.f.write_all(&c.to_le_bytes())?;
+        match self.storage {
+            Storage::Scan { .. } => {
+                self.begin()?;
+                let size = row.data.len() * 24;
+                for n in [self.lay.w * 4, size, size] {
+                    self.f.write_all(&(n as u64).to_le_bytes())?;
+                }
+                for &n in &row.ends {
+                    self.f.write_all(&(n as u32).to_le_bytes())?;
+                }
+                write_samples(&mut self.f, &row.data)?;
+            }
+            Storage::Tile { th, .. } => {
+                if self.band.is_empty() {
+                    crate::resource_limits::reserve(self.band_end_bytes + (1 << 20))?;
+                }
+                self.band_samples = self
+                    .band_samples
+                    .checked_add(row.data.len())
+                    .ok_or("output deep tile sample overflow")?;
+                let bytes =
+                    self.band_end_bytes + self.band_samples * 2 * std::mem::size_of::<Sample>();
+                if self.band_samples > self.band_limit
+                    || bytes as u64 > crate::resource_limits::current().memory_bytes
+                {
+                    return err("output deep tile strip exceeds sample/memory bound; use smaller tiles or scanlines");
+                }
+                self.band.push(row);
+                self.seen_rows += 1;
+                if self.band.len() == th || self.seen_rows == self.lay.h {
+                    self.flush_tile_band()?;
+                }
             }
         }
+        Ok(())
+    }
+    fn flush_tile_band(&mut self) -> Res<()> {
+        let Storage::Tile { tw, th, nx, .. } = self.storage else {
+            return err("expected tiled output");
+        };
+        let ty = (self.seen_rows - self.band.len()) / th;
+        for tx in 0..nx {
+            crate::guard::check();
+            let x0 = tx * tw;
+            let cw = tw.min(self.lay.w - x0);
+            let samples = |row: &Row| {
+                let from = if x0 == 0 { 0 } else { row.ends[x0 - 1] };
+                let to = row.ends[x0 + cw - 1];
+                (from, to)
+            };
+            let total: usize = self
+                .band
+                .iter()
+                .map(|row| {
+                    let (from, to) = samples(row);
+                    to - from
+                })
+                .sum();
+            let size = total * 24;
+            self.offsets.push(self.f.stream_position()?);
+            for v in [tx as i32, ty as i32, 0, 0] {
+                self.f.write_all(&v.to_le_bytes())?;
+            }
+            for n in [tw * th * 4, size, size] {
+                self.f.write_all(&(n as u64).to_le_bytes())?;
+            }
+            // Valid rows are packed at clipped width, followed by trailing
+            // zero padding to the nominal table size. No uninitialized data.
+            for row in &self.band {
+                let (from, _) = samples(row);
+                for x in 0..cw {
+                    self.f
+                        .write_all(&((row.ends[x0 + x] - from) as u32).to_le_bytes())?;
+                }
+            }
+            for _ in self.band.len() * cw..tw * th {
+                self.f.write_all(&0u32.to_le_bytes())?;
+            }
+            for row in &self.band {
+                let (from, to) = samples(row);
+                write_samples(&mut self.f, &row.data[from..to])?;
+            }
+        }
+        self.band.clear();
+        self.band_samples = 0;
         Ok(())
     }
     pub fn flat_row(&mut self, row: &[[f32; 4]]) -> Res<()> {
@@ -771,8 +1123,11 @@ impl Writer {
         Ok(())
     }
     pub fn finish(mut self) -> Res<()> {
-        if self.offsets.len() != self.lay.h {
-            return err("incomplete EXR rows");
+        if self.seen_rows != self.lay.h
+            || self.offsets.len() != self.storage.chunks(self.lay.h)
+            || !self.band.is_empty()
+        {
+            return err("incomplete EXR rows or tiles");
         }
         self.f.seek(SeekFrom::Start(self.table))?;
         for o in self.offsets {
@@ -780,5 +1135,48 @@ impl Writer {
         }
         self.f.flush()?;
         Ok(())
+    }
+}
+
+fn write_samples(f: &mut impl Write, samples: &[Sample]) -> Res<()> {
+    for slot in [3, 2, 1, 0, 4, 5] {
+        for (k, s) in samples.iter().enumerate() {
+            if k % 65536 == 0 {
+                crate::guard::check();
+            }
+            let c = match slot {
+                4 => s.z,
+                5 => s.back,
+                _ => s.rgba[slot],
+            };
+            f.write_all(&c.to_le_bytes())?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tile_budget_tests {
+    use super::*;
+    #[test]
+    fn nearly_empty_large_output_strip_admission_accounts_for_pixel_ends() {
+        let mut limits = crate::resource_limits::current();
+        limits.memory_bytes = 16 << 20;
+        let _scope = crate::resource_limits::install(limits);
+        let path =
+            std::env::temp_dir().join(format!("kimo-tile-end-budget-{}.exr", std::process::id()));
+        let lay = Layout {
+            data: [0, 0, 4095, 1023],
+            display: [0, 0, 4095, 1023],
+            w: 4096,
+            h: 1024,
+            meta: Attrs::new(),
+        };
+        let result = Writer::create(path.to_str().unwrap(), &lay, true, Some([1024, 1024]), 1);
+        assert!(
+            result.is_err(),
+            "an empty pixel strip still requires its count/row storage"
+        );
+        assert!(!path.exists());
     }
 }

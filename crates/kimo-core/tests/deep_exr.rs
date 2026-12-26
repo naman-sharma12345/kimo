@@ -480,3 +480,238 @@ fn union_window_budget_refuses_distant_registered_overscan() {
     assert!(error.contains("dimension limit"), "{error}");
     assert_eq!(fs::read(&out).unwrap(), prev);
 }
+
+// The SDK fixture contains deliberately unsorted distinct point samples.
+fn tile_oracle(x: usize, y: usize, other: bool) -> [f32; 4] {
+    let n = (y * 3 + x * 5) % 4;
+    let mut p = [0.; 4];
+    let mut t = 1.;
+    for i in (0..n).rev() {
+        let a = [0., 0.25, 0.5, 1.][(x + y + i + usize::from(other)) % 4];
+        let rgba = [
+            (x + 1) as f32 * if other { 0.5 } else { 2. } + i as f32,
+            -((y + 1) as f32) * 0.5,
+            3. - i as f32,
+            a,
+        ];
+        for (out, v) in p.iter_mut().zip(rgba) {
+            *out += t * v;
+        }
+        t *= 1. - a;
+    }
+    p
+}
+#[test]
+fn tiles_none_rle_zips_match_scanline_and_separate_oracle() {
+    let d = Dir::new();
+    let dst = d.path("flat.exr");
+    let want: Vec<_> = (0..5)
+        .flat_map(|y| (0..7).map(move |x| tile_oracle(x, y, false)))
+        .collect();
+    flat(&fixture("tiles_scanline.exr"), &dst).unwrap();
+    approx(&pixels(&dst), &want);
+    let expected = fs::read(&dst).unwrap();
+    for codec in ["tiles_none.exr", "tiles_rle.exr", "tiles_zip.exr"] {
+        let r = flat(&fixture(codec), &dst).unwrap();
+        assert_eq!(r["source_storage"], "deeptile");
+        assert_eq!(r["source_samples"], 51);
+        assert_eq!(r["data_window"], json!([-4, 3, 2, 7]));
+        assert_eq!(r["display_window"], json!([-6, -2, 4, 9]));
+        assert_eq!(fs::read(&dst).unwrap(), expected, "{codec}");
+    }
+}
+#[test]
+fn mixed_tile_scanline_part_merge_writes_real_tiles_and_registered_holdout() {
+    let d = Dir::new();
+    let src = fixture("tiles_multipart.exr");
+    let merged = d.path("merged.exr");
+    let dst = d.path("flat.exr");
+    let info = call("inspect_float_media", json!({"path":src})).unwrap();
+    assert_eq!(info["layers"][0]["part_name"], "flat tiled IDs");
+    assert_eq!(info["layers"][1]["deep"], true);
+    let args = json!({"source_path":src,"source_part_index":1,"other_path":src,"other_part_index":2,"tile_size":[3,4],"path":merged});
+    let r = call("merge_deep_exr", args.clone()).unwrap();
+    assert_eq!(r["format"], "deeptile");
+    assert_eq!(r["tile_size"], json!([3, 4]));
+    assert_eq!(r["source_storage"], "deeptile");
+    assert_eq!(r["other_storage"], "deepscanline");
+    assert_eq!(r["output_deep_samples"], 81);
+    assert_eq!(r["data_window"], json!([-4, 2, 2, 7]));
+    let bytes = fs::read(&merged).unwrap();
+    let (at, n) = attr(&bytes, "type");
+    assert_eq!(&bytes[at..at + n], b"deeptile");
+    let (at, n) = attr(&bytes, "tiles");
+    assert_eq!(n, 9);
+    assert_eq!(&bytes[at..at + n], &[3, 0, 0, 0, 4, 0, 0, 0, 0]);
+    assert_eq!(
+        i32::from_le_bytes(
+            bytes[attr(&bytes, "chunkCount").0..][..4]
+                .try_into()
+                .unwrap()
+        ),
+        6
+    );
+    flat(&merged, &dst).unwrap();
+    let got = pixels(&dst);
+    let mut expected = Vec::new();
+    let mut holdout = Vec::new();
+    for y in 0..6 {
+        for x in 0..7 {
+            let a = if y >= 1 {
+                tile_oracle(x, y - 1, false)
+            } else {
+                [0.; 4]
+            };
+            let b = if y < 4 && x >= 2 {
+                tile_oracle(x - 2, y, true)
+            } else {
+                [0.; 4]
+            };
+            expected.push(std::array::from_fn(|i| a[i] + (1. - a[3]) * b[i]));
+            let matte = if y < 4 && x >= 2 {
+                [0., 0.25, 0.5, 1.][(x - 2 + y) % 4]
+            } else {
+                0.
+            };
+            holdout.push(a.map(|v| v * (1. - matte)));
+        }
+    }
+    approx(&got, &expected);
+    let prev = fs::read(&merged).unwrap();
+    // Repeat output with identical options must be byte-deterministic,
+    // including the padding at every clipped edge.
+    call("merge_deep_exr", args).unwrap();
+    assert_eq!(fs::read(&merged).unwrap(), prev);
+    let held = d.path("held.exr");
+    call("holdout_deep_exr",json!({"source_path":src,"source_part_index":1,"holdout_path":src,"holdout_part_index":3,"path":held})).unwrap();
+    approx(&pixels(&held), &holdout);
+}
+#[test]
+fn malformed_tile_coords_counts_levels_and_padding_are_handled_before_publication() {
+    let d = Dir::new();
+    let src = fixture("tiles_none.exr");
+    let dst = d.path("master.exr");
+    flat(&src, &dst).unwrap();
+    let expected = fs::read(&dst).unwrap();
+    let raw = fs::read(&src).unwrap();
+    let table = attr(&raw, "").0;
+    let offset = |i: usize| {
+        u64::from_le_bytes(raw[table + i * 8..table + i * 8 + 8].try_into().unwrap()) as usize
+    };
+    let first = offset(0);
+    let edge = offset(2);
+    let tiles = attr(&raw, "tiles").0;
+    assert_eq!(
+        (
+            i32::from_le_bytes(raw[edge..edge + 4].try_into().unwrap()),
+            i32::from_le_bytes(raw[edge + 4..edge + 8].try_into().unwrap())
+        ),
+        (2, 0)
+    );
+    // Right border of 3x2 tile has one real pixel per row (two count
+    // words); nominal table has six, so corruption of trailing padding
+    // is not corruption of any sample.
+    let mut padded = raw.clone();
+    padded[edge + 40 + 8..edge + 40 + 24].fill(0xff);
+    let bad = d.path("changed.exr");
+    fs::write(&bad, padded).unwrap();
+    flat(&bad, &dst).unwrap();
+    assert_eq!(fs::read(&dst).unwrap(), expected);
+    for (i, v) in [
+        (tiles, 0u32.to_le_bytes().to_vec()),
+        (tiles + 8, vec![1]), // zero tile size / mipmap
+        (table + 8, (first as u64).to_le_bytes().to_vec()), // duplicate tile offset
+        (first, 2i32.to_le_bytes().to_vec()),
+        (first + 8, 1i32.to_le_bytes().to_vec()), // wrong tile/level
+        (first + 16, u64::MAX.to_le_bytes().to_vec()),
+        (first + 24, u64::MAX.to_le_bytes().to_vec()),
+        (first + 32, u64::MAX.to_le_bytes().to_vec()),
+        (edge + 40, 4097u32.to_le_bytes().to_vec()), // real count outside limit
+        (edge + 40 + 4, 0u32.to_le_bytes().to_vec()), // known nonzero valid edge row becomes missing
+    ] {
+        let mut corrupt = raw.clone();
+        corrupt[i..i + v.len()].copy_from_slice(&v);
+        fs::write(&bad, corrupt).unwrap();
+        assert!(flat(&bad, &dst).is_err(), "corruption at {i}");
+        assert_eq!(fs::read(&dst).unwrap(), expected);
+    }
+    for (file, token) in [("tiles_rle.exr", 127u8), ("tiles_zip.exr", 0xff)] {
+        let b = fs::read(fixture(file)).unwrap();
+        let t = attr(&b, "").0;
+        let o = u64::from_le_bytes(b[t..t + 8].try_into().unwrap()) as usize;
+        let packed_count = u64::from_le_bytes(b[o + 16..o + 24].try_into().unwrap()) as usize;
+        let packed_data = u64::from_le_bytes(b[o + 24..o + 32].try_into().unwrap());
+        let raw_data = u64::from_le_bytes(b[o + 32..o + 40].try_into().unwrap());
+        assert!(
+            packed_data < raw_data,
+            "fixture must compress real pixel bytes"
+        );
+        for at in [o + 40, o + 40 + packed_count] {
+            let mut corrupt = b.clone();
+            corrupt[at] = token;
+            fs::write(&bad, corrupt).unwrap();
+            assert!(
+                flat(&bad, &dst).is_err(),
+                "{file}: malformed compressed token"
+            );
+            assert_eq!(fs::read(&dst).unwrap(), expected);
+        }
+    }
+    let multi = fs::read(fixture("tiles_multipart.exr")).unwrap();
+    let (counts, t) = multipart_tables(&multi);
+    assert_eq!(counts.len(), 4);
+    let at =
+        |i: usize| u64::from_le_bytes(multi[t + 8 * i..t + 8 * i + 8].try_into().unwrap()) as usize;
+    let beauty = counts[0];
+    for (i, v) in [
+        (t + 8 * beauty, (at(0) as u64).to_le_bytes().to_vec()), // selected deep tile redirects to flat sibling
+        (at(0) + 4, 99i32.to_le_bytes().to_vec()),               // unselected flat tile coordinate
+        (at(0) + 20, i32::MAX.to_le_bytes().to_vec()),           // unselected flat packed size
+    ] {
+        let mut corrupt = multi.clone();
+        corrupt[i..i + v.len()].copy_from_slice(&v);
+        fs::write(&bad, corrupt).unwrap();
+        assert!(call(
+            "flatten_deep_exr",
+            json!({"source_path":bad,"source_part_index":1,"path":dst})
+        )
+        .is_err());
+        assert_eq!(fs::read(&dst).unwrap(), expected);
+    }
+}
+#[test]
+fn tile_admission_limits_and_output_options_fail_closed() {
+    let d = Dir::new();
+    let src = fixture("tiles_none.exr");
+    let dst = d.path("master.exr");
+    fs::write(&dst, b"previous master").unwrap();
+    for size in [
+        json!([0, 3]),
+        json!([1025, 1]),
+        json!([2.5, 4]),
+        json!([3]),
+        json!("3x4"),
+    ] {
+        assert!(call(
+            "merge_deep_exr",
+            json!({"source_path":src,"other_path":src,"tile_size":size,"path":dst})
+        )
+        .is_err());
+        assert_eq!(fs::read(&dst).unwrap(), b"previous master");
+    }
+    assert!(call(
+        "flatten_deep_exr",
+        json!({"source_path":src,"tile_size":[3,4],"path":dst})
+    )
+    .is_err());
+    let mut session = Session::new();
+    session.resource_limits.memory_bytes = (8 << 20) + 2400;
+    let e = dispatch(
+        &mut session,
+        "flatten_deep_exr",
+        &json!({"source_path":src,"path":dst}),
+    )
+    .unwrap_err();
+    assert!(e.contains("strip exceeds"), "{e}");
+    assert_eq!(fs::read(&dst).unwrap(), b"previous master");
+}
