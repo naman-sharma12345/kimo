@@ -1,5 +1,6 @@
 //! Persistent editorial metadata and parameterized audio processing.
 pub(crate) mod dailies;
+pub(crate) mod ltc;
 use crate::model::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

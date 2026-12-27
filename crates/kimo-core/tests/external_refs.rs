@@ -279,6 +279,7 @@ fn open_sites_are_classified() {
         ("commands/tools_1.rs", 1, "caller path (tool argument / output / temp file / test), not stored in the project"),
         ("commands/tools_4.rs", 4, "3 PROJECT-DERIVED, resolved through deps (resolve / resolve_str) at the call site; 1 caller path: export reads the size of the output file it just wrote"),
         ("deps.rs", 3, "PROJECT-DERIVED, resolved through deps (resolve / resolve_str) at the call site"),
+        ("editorial/ltc.rs", 1, "pinned registered original resolved and full SHA checked before exact native PCM channel read; no proxy or resampling"),
         ("editorial/dailies.rs", 1, "project-derived original media input already resolved by editorial_tools::source_path / Project::resolve"),
         ("ext/surround_master/fold_down.rs", 1, "exact header/PCM read of only the engine-created private native and folded WAVs; no additional original source or project path"),
         ("ext/surround_master/movie.rs", 5, "one private native WAVE PCM header/hash read, three FFmpeg input sites reading only engine-generated staged picture/master/movie, one final staged movie size"),
