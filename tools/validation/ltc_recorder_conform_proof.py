@@ -125,7 +125,7 @@ def panel(path,nom,residual,corrected,ppm,error,words,input_count,output_count):
             yy=base-v/limit*(y1-y0)/2;d.text((30,int(yy)-8),f"{v:.2f}",fill="#bfe2ee",font_size=13)
         points=[(round(x0+(x1-x0)*float(t)/float(nom[-1])),round(base-float(v)/limit*(y1-y0)/2)) for t,v in zip(nom,samples)]
         d.line(points,fill=color,width=3)
-    d.text((35,665),f"Measured drift {ppm:+.3f} ppm / {words} verified words / {input_count:,} → {output_count:,} sample frames",fill="white",font_size=21)
+    d.text((35,665),f"Measured drift {ppm:+.3f} ppm / {words} verified words / {input_count:,} to {output_count:,} sample frames",fill="white",font_size=21)
     d.text((35,705),f"Independent analytic PCM maximum absolute error {error:.3g}; original BWF TimeReference exact; two-channel phase retained.",fill="#8fe4db",font_size=16)
     img.save(path)
 
