@@ -883,12 +883,14 @@ pub(crate) fn nested_is_premultiplied(p: &Project, tracks: &[Track]) -> bool {
 
 // thread-local-ok: same-thread nested picture ancestry only; IndependentRateScope retains parent strictness, restores the prior flag on Drop (including errors/unwind), and its unit test verifies nested restoration and independent threads.
 thread_local! { static INDEPENDENT_SOURCE_RATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
-struct IndependentRateScope(bool);
+// Keep the RAII token on the installing thread, even if a future caller
+// refactors nested rendering across worker boundaries.
+struct IndependentRateScope(bool, std::marker::PhantomData<std::rc::Rc<()>>);
 impl IndependentRateScope {
     fn enter(changed:bool)->Self {
         let old=independent_rate_active();
         INDEPENDENT_SOURCE_RATE.with(|v|v.set(old||changed));
-        Self(old)
+        Self(old,std::marker::PhantomData)
     }
 }
 impl Drop for IndependentRateScope {fn drop(&mut self){INDEPENDENT_SOURCE_RATE.with(|v|v.set(self.0));}}
