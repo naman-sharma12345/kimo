@@ -7,6 +7,8 @@
 use super::kit::*;
 #[path = "track_diag/apply_fit.rs"]
 mod apply_fit;
+#[path = "track_diag/donor_plate.rs"]
+mod donor_plate;
 pub(super) use apply_fit::{SourceBinding,source_geometry};
 use crate::sfm;
 use crate::trackmath::*;
@@ -320,4 +322,5 @@ pub fn commands() -> Vec<Command> { vec![
             Ok(json!({"fit_id": fit_id, "files": files, "seconds": t0.elapsed().as_secs_f64(), "legend": "green dot = predicted, red vector = tracked minus predicted, magnified; blue quad = fitted corners", "caveat": CAVEAT_HELDOUT})) } },
     apply_fit::command(),
     apply_fit::matte_command(),
+    donor_plate::command(),
 ] }

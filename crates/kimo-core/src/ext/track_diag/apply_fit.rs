@@ -77,7 +77,7 @@ fn cross(a:P,b:P,c:P)->f64{(b.0-a.0)*(c.1-b.1)-(b.1-a.1)*(c.0-b.0)}
 fn mix(a:P,b:P,t:f64)->P{(a.0+(b.0-a.0)*t,a.1+(b.1-a.1)*t)}
 fn winding_ok(q:&[P;4])->bool{q.iter().all(|(x,y)|x.is_finite()&&y.is_finite())
     &&(0..4).all(|k|cross(q[k],q[(k+1)%4],q[(k+2)%4])>1e-4)&&convex_area(q).is_some_and(|a|a>=1.)}
-fn safe_quad(h:&H3,q:&[P;4],w:usize,height:usize)->Result<[P;4],&'static str>{
+pub(super) fn safe_quad(h:&H3,q:&[P;4],w:usize,height:usize)->Result<[P;4],&'static str>{
     if !h.iter().flatten().all(|v|v.is_finite())||!winding_ok(q){return Err("invalid reference quad or homography (expected TL,TR,BR,BL)");}
     let d=q.map(|p|h[2][0]*p.0+h[2][1]*p.1+h[2][2]);
     if d.iter().any(|v|!v.is_finite()||v.abs()<1e-10||v.signum()!=d[0].signum()){return Err("homography crosses a projective pole inside the quad");}
