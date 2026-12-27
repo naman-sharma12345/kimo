@@ -183,6 +183,28 @@ fn exact_native_lossless_preview_and_same_stat_refusals() {
         json!({"deep":false,"asset_id":id}),
     );
     assert_eq!(q["proxies"][0]["status"], "source_changed");
+    let preserved = serde_json::to_value(&s.project).unwrap();
+    let preserved_proxy = fs::read(&p).unwrap();
+    let regenerate = t.p("new-verified-must-not-rebind.mp4");
+    let e = dispatch(
+        &mut s,
+        "proxy_generate_verified",
+        &json!({"asset_id":id,"path":regenerate}),
+    )
+    .unwrap_err();
+    assert!(e.contains("prior registered proxy"), "{e}");
+    assert_eq!(serde_json::to_value(&s.project).unwrap(), preserved);
+    assert_eq!(fs::read(&p).unwrap(), preserved_proxy);
+    assert!(!regenerate.exists());
+    let legacy = t.p("ordinary-must-not-downgrade.mp4");
+    assert!(dispatch(
+        &mut s,
+        "proxy_generate",
+        &json!({"asset_id":id,"path":legacy})
+    )
+    .unwrap_err()
+    .contains("detach"));
+    assert!(!legacy.exists());
     restore(&src, &bytes, mt);
     let (proxy_bytes, proxy_mt) = changed(&p);
     let e = dispatch(
@@ -331,4 +353,43 @@ fn bad_clock_unknown_colors_and_registered_output_refused_without_clobber() {
     )
     .is_err());
     assert!(!target.exists());
+}
+
+#[test]
+fn prior_full_dependency_identity_precedes_verified_encode() {
+    let t = Temp::new();
+    let src = t.p("reviewed-original.mp4");
+    movie(&src, false, true);
+    let (mut s, id) = setup(&src);
+    let old = fs::read(&src).unwrap();
+    let sha = kimo_core::deps::sha256_hex(&old);
+    let stored = s.project.assets[&id].path.clone();
+    s.project
+        .deps
+        .get_or_insert_with(std::collections::BTreeMap::new)
+        .insert(
+            stored.clone(),
+            kimo_core::deps::DepRecord {
+                kind: "media".into(),
+                rel_path: stored,
+                abs_hint: src.to_string_lossy().into_owned(),
+                size: old.len() as u64,
+                sha256: sha,
+                hash_mode: "full".into(),
+                mtime: 0,
+                status: "ok".into(),
+            },
+        );
+    let _ = changed(&src);
+    let before = serde_json::to_value(&s.project).unwrap();
+    let target = t.p("refused.mp4");
+    let e = dispatch(
+        &mut s,
+        "proxy_generate_verified",
+        &json!({"asset_id":id,"path":target}),
+    )
+    .unwrap_err();
+    assert!(e.contains("prior full dependency"), "{e}");
+    assert!(!target.exists());
+    assert_eq!(serde_json::to_value(&s.project).unwrap(), before);
 }

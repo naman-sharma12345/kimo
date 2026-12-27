@@ -469,6 +469,26 @@ fn native_hashes(path: &Path, v: &Native, d: Instant) -> Result<Vec<String>, Str
     }
     Ok(out)
 }
+/// Never turn a known stale source into a fresh trusted certificate just
+/// because the caller requests another generation. Re-import/review changed
+/// footage first; a path and matching raster are not proof of continuity.
+fn check_prior_source(p: &Project, id: &str, fp: &Fingerprint) -> Result<(), String> {
+    let a = p.assets.get(id).ok_or("missing reviewed original asset")?;
+    if p.proxies.entries.get(id).is_some_and(|old| {
+        old.source.sha256 != fp.sha256 || old.source.stamp.bytes != fp.stamp.bytes
+    }) {
+        return Err("prior registered proxy proves different original content; re-import/review the changed original before regeneration".into());
+    }
+    if let Some(prior) = p.deps.as_ref().and_then(|d| d.get(&a.path)) {
+        if (prior.size != 0 && prior.size != fp.stamp.bytes)
+            || (prior.hash_mode == "full"
+                && (prior.sha256 != fp.sha256 || prior.size != fp.stamp.bytes))
+        {
+            return Err("prior full dependency or size evidence differs from current original; re-import/review changed original before verified proxy generation".into());
+        }
+    }
+    Ok(())
+}
 pub(crate) fn generate(
     p: &Project,
     id: &str,
@@ -506,6 +526,7 @@ pub(crate) fn generate(
         .checked_add(timeout)
         .ok_or("verified proxy deadline overflow")?;
     let source_fp = fingerprint(&source)?;
+    check_prior_source(p, id, &source_fp)?;
     if source_fp.stamp.bytes == 0 {
         return Err("empty verified proxy original".into());
     }

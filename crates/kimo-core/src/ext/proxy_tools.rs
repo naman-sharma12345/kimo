@@ -21,7 +21,9 @@ pub fn commands() -> Vec<Command> {
     vec![
         Command { name:"proxy_generate", description:"Generate and register a disposable, intra-frame H.264 MP4 preview proxy for one imported video asset. Validates every source/output timestamp, frame count, rational rate, aspect ratio and SHA256. Opaque 8-bit SDR, square pixels, zero-start CFR only (1..240 fps, at most 216000 frames). Never overwrites files; parent directory must exist. Cancellable with bounded timeout. One undo step detaches the proxy but leaves its file. Enable with proxy_set_enabled. Exports, audio and analysis always use originals.", mutates:true,
             schema:obj(vec![("asset_id",s("imported video asset")),("path",s("new .mp4 output; existing parent directory")),("max_side",json!({"type":"integer","minimum":64,"maximum":4096,"description":"maximum proxy side; default 960; exact source aspect preserved"})),("timeout_seconds",json!({"type":"integer","minimum":1,"maximum":3600,"description":"subprocess deadline budget; default 300 seconds"}))],&["asset_id","path"]),
-            run:|ss,a| { let id = str_arg(a,"asset_id")?.to_string(); let bound = a.get("max_side").map(|v| v.as_u64().ok_or("max_side must be a positive integer")).transpose()?.unwrap_or(960);
+            run:|ss,a| { let id = str_arg(a,"asset_id")?.to_string();
+                if crate::proxy::verified::has_binding(&ss.project,&id){return Err("explicit verified proxy binding exists; detach it before requesting an ordinary proxy".into());}
+                let bound = a.get("max_side").map(|v| v.as_u64().ok_or("max_side must be a positive integer")).transpose()?.unwrap_or(960);
                 let seconds = a.get("timeout_seconds").map(|v| v.as_u64().ok_or("timeout_seconds must be an integer")).transpose()?.unwrap_or(300);
                 if !(1..=3600).contains(&seconds) || bound>4096 { return Err("invalid proxy bounds".into()); }
                 let q = crate::proxy::generate(&ss.project,&id,str_arg(a,"path")?,bound as u32,std::time::Duration::from_secs(seconds.min(crate::guard::limits().export_timeout_s)))?;
