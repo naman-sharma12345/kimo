@@ -50,6 +50,17 @@ pub(crate) struct DecodeStream{child:OwnedChild,rx:Option<mpsc::Receiver<Result<
 impl DecodeStream{
  pub(crate) fn new(cmd:&mut Command,frame_bytes:usize,frames:usize,timeout:Duration)->Result<Self,String>{
   if frame_bytes==0||frames==0||timeout.is_zero()||frame_bytes.checked_mul(frames).filter(|n|*n<=256*1024*1024).is_none(){return Err("invalid native stream bounds".into())}
+  Self::spawn_bounded(cmd,frame_bytes,frames,timeout)
+ }
+ /// An exclusively owned continuation never stores the entire decode: its
+ /// rendezvous reader retains at most one upcoming frame, while the caller
+ /// independently bounds each admitted window. Absolute process lifetime
+ /// and per-window deadlines remain finite, and Drop reaps the process tree.
+ pub(crate) fn new_continuation(cmd:&mut Command,frame_bytes:usize,frames:usize,timeout:Duration)->Result<Self,String>{
+  if frame_bytes==0||frame_bytes>64*1024*1024||frames==0||frames>216_000||timeout.is_zero()||timeout>Duration::from_secs(600){return Err("invalid sequential native decoder bounds".into())}
+  Self::spawn_bounded(cmd,frame_bytes,frames,timeout)
+ }
+ fn spawn_bounded(cmd:&mut Command,frame_bytes:usize,frames:usize,timeout:Duration)->Result<Self,String>{
   let deadline=Instant::now().checked_add(timeout).ok_or("native deadline overflow")?;
   crate::guard::reserve(frame_bytes.checked_mul(2).ok_or("native queue allocation overflow")?);
   let mut child=OwnedChild::spawn(cmd.stdout(Stdio::piped()).stderr(Stdio::null())).map_err(|e|e.to_string())?;
@@ -57,7 +68,8 @@ impl DecodeStream{
   let reader=crate::guard::spawn_with_token(move||{for _ in 0..frames{let mut frame=vec![0u8;frame_bytes];let mut have=0;while have<frame_bytes{match output.read(&mut frame[have..]){Ok(0)=>break,Ok(n)=>have+=n,Err(e)=>{let _=tx.send(Err(e.to_string()));return}}}if have==0{let _=tx.send(Ok(None));return}if have!=frame_bytes{let _=tx.send(Err("truncated native decode".into()));return}if tx.send(Ok(Some(frame))).is_err(){return}}let _=tx.send(Ok(None));});
   Ok(Self{child,rx:Some(rx),reader:Some(reader),deadline})
  }
- pub(crate) fn next(&mut self)->Result<Option<Vec<u8>>,String>{loop{crate::guard::check();let remaining=self.deadline.saturating_duration_since(Instant::now());if remaining.is_zero(){return Err("native decode deadline exceeded".into())}match self.rx.as_ref().ok_or("native reader closed")?.recv_timeout(remaining.min(Duration::from_millis(100))){Ok(v)=>return v,Err(mpsc::RecvTimeoutError::Timeout)=>{self.child.try_wait().map_err(|e|e.to_string())?;continue},Err(_)=>return Err("native reader disconnected".into())}}}
+ pub(crate) fn next(&mut self)->Result<Option<Vec<u8>>,String>{self.next_until(self.deadline)}
+ pub(crate) fn next_until(&mut self,window_deadline:Instant)->Result<Option<Vec<u8>>,String>{let deadline=self.deadline.min(window_deadline);loop{crate::guard::check();let remaining=deadline.saturating_duration_since(Instant::now());if remaining.is_zero(){return Err("native decode deadline exceeded".into())}match self.rx.as_ref().ok_or("native reader closed")?.recv_timeout(remaining.min(Duration::from_millis(100))){Ok(v)=>return v,Err(mpsc::RecvTimeoutError::Timeout)=>{self.child.try_wait().map_err(|e|e.to_string())?;continue},Err(_)=>return Err("native reader disconnected".into())}}}
  pub(crate) fn finish(&mut self)->Result<(),String>{self.rx.take();loop{crate::guard::check();if let Some(status)=self.child.try_wait().map_err(|e|e.to_string())?{return if status.success(){Ok(())}else{Err("native media decode failed".into())}}let remaining=self.deadline.saturating_duration_since(Instant::now());if remaining.is_zero(){return Err("native decode deadline exceeded after stdout".into())}thread::sleep(remaining.min(Duration::from_millis(20)));}}
 }
 impl Drop for DecodeStream{fn drop(&mut self){self.rx.take();self.child.stop();if let Some(reader)=self.reader.take(){let _=reader.join();}}}

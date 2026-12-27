@@ -206,14 +206,14 @@ impl Drop for SnapshotDir {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-struct Snapshot {
+pub(super) struct Snapshot {
     root: SnapshotDir,
     member: PathBuf,
     original_fp: crate::proxy::Fingerprint,
     sealed_fp: crate::proxy::Fingerprint,
 }
 impl Snapshot {
-    fn capture(original: &Path, deadline: Instant) -> Result<Self, String> {
+    pub(super) fn capture(original: &Path, deadline: Instant) -> Result<Self, String> {
         let root = SnapshotDir::reserve(deadline)?;
         let member = root.0.join("source.mp4");
         let mut o = std::fs::OpenOptions::new();
@@ -244,7 +244,10 @@ impl Snapshot {
             sealed_fp,
         })
     }
-    fn verify_snapshot(&self, deadline: Instant) -> Result<(), String> {
+    pub(super) fn member(&self) -> &Path {
+        &self.member
+    }
+    pub(super) fn verify_snapshot(&self, deadline: Instant) -> Result<(), String> {
         if !same(
             &self.sealed_fp,
             &bounded_fingerprint(&self.member, None, deadline)?,
@@ -253,7 +256,7 @@ impl Snapshot {
         }
         Ok(())
     }
-    fn verify_original(&self, original: &Path, deadline: Instant) -> Result<(), String> {
+    pub(super) fn verify_original(&self, original: &Path, deadline: Instant) -> Result<(), String> {
         if !same(
             &self.original_fp,
             &bounded_fingerprint(original, None, deadline)?,
@@ -273,7 +276,12 @@ fn ratio(v: &Value) -> Option<(i64, i64)> {
     ((1..=i64::from(i32::MAX)).contains(&a) && (1..=i64::from(i32::MAX)).contains(&b))
         .then_some((a, b))
 }
-fn probe(path: &Path, args: &[&str], cap: usize, deadline: Instant) -> Result<Value, String> {
+pub(super) fn probe(
+    path: &Path,
+    args: &[&str],
+    cap: usize,
+    deadline: Instant,
+) -> Result<Value, String> {
     crate::resource_limits::reserve(cap.saturating_mul(5))?;
     let mut cmd = Command::new("ffprobe");
     cmd.args([
