@@ -60,6 +60,11 @@ def is_candidate(call):
     return call["tool"]=="ffmpeg" and "-filter_complex" in args and any("trim=start_pts=" in arg and "[audit]" in arg for arg in args)
 
 
+def is_canonical_prefix(call,source):
+    args=call["args"]
+    return call["tool"]=="ffmpeg" and str(source) in args and "-vf" in args and any("trim=start_frame=" in arg and "setpts=PTS/" in arg for arg in args)
+
+
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
     for key in ("engine","stock","out"):ap.add_argument("--"+key,required=True,type=Path)
@@ -80,16 +85,24 @@ def main():
                 k.call("add_clip",track_id=track,source_type="media",asset_id=aid,start=0,duration=46,in_point=IN_FRAMES/FPS)
                 k.call("save_project",path=str(project))
             else:k.call("load_project",path=str(project))
-            times=[];files=[]
+            times=[];files=[];window_routes=[]
             for i,rf in enumerate(POINTS):
+                before=len(trace_rows(log))
                 dest=folder/f"record-{rf}.png";beg=time.perf_counter();result=k.call("render_frame",time=rf/FPS,path=str(dest),inline="never");elapsed=time.perf_counter()-beg
                 assert result["proxy_assets"]==[];times.append(elapsed*1000);files.append(dest)
+                calls=trace_rows(log)[before:];nc=sum(is_candidate(r) for r in calls);np=sum(is_canonical_prefix(r,source) for r in calls)
+                # A candidate attempt followed by canonical prefix decode
+                # is a fallback, NOT an accepted fast window. Trace each
+                # actual request, rather than infer success from time.
+                if mode=="certified":assert nc>=1 and np==0,(rf,nc,np,"certified candidate fell back")
+                else:assert nc==0 and np>=1,(rf,nc,np,"canonical reference did not decode")
+                window_routes.append({"record_frame":rf,"certified_attempts":nc,"canonical_prefix_decodes":np})
             final=folder/"final-deep";final.mkdir();k.call("export_alpha",format="png16",path=str(final/"f_%03d.png"),start=1090/FPS,end=1093/FPS)
             finals=sorted(final.glob("*.png"));assert len(finals)==3 and all(f.read_bytes()[24:26]==b"\x10\x06"for f in finals)
         trace=trace_rows(log);candidates=[r for r in trace if is_candidate(r)];packet_proofs=[r for r in trace if r["tool"]=="ffprobe" and "-show_packets" in r["args"]]
         if mode=="certified":assert candidates and packet_proofs,"native certified route never attempted"
         else:assert not candidates
-        rows[mode]={"milliseconds":times,"files":files,"finals":finals,"candidate_processes":len(candidates),"packet_inventory_probes":len(packet_proofs)}
+        rows[mode]={"milliseconds":times,"files":files,"finals":finals,"candidate_processes":len(candidates),"packet_inventory_probes":len(packet_proofs),"window_routes":window_routes}
     # Each native draft-free preview must match exact canonical project
     # pixels; an independent direct native source ordinal adds a separate
     # check that the legacy opaque identity clip did not select a neighbor.
@@ -106,7 +119,7 @@ def main():
             "complete_native_rgba_bytes_compared":len(POINTS)*W*H*4,"complete_final_rgba16_pixels_compared":3*W*H,
             "stock_derivative":"explicit tagged CFR loop with closed GOP and B pictures; no new captured frames or calibration claim",
             "certified_candidate_processes":rows["certified"]["candidate_processes"],"certified_packet_inventory_probes":rows["certified"]["packet_inventory_probes"],
-            "canonical_candidate_processes":rows["canonical"]["candidate_processes"],"actual_per_request_ms":{"certified":rows["certified"]["milliseconds"],"canonical":rows["canonical"]["milliseconds"]},
+            "canonical_candidate_processes":rows["canonical"]["candidate_processes"],"per_request_routes":{"certified":rows["certified"]["window_routes"],"canonical":rows["canonical"]["window_routes"]},"actual_per_request_ms":{"certified":rows["certified"]["milliseconds"],"canonical":rows["canonical"]["milliseconds"]},
             "scope":"actual measured native engine CPU source-window correctness and observed local elapsed times, not universal hardware speed claim"}
     (out/"proof.json").write_text(json.dumps(report,indent=2));print(json.dumps(report,indent=2))
 
