@@ -68,6 +68,47 @@ def patch_property(raw,f,obj,pid,replacement):
  offset=4+6*len(keys)+sum(len(f.props(obj)[k][1]) for k in keys[:keys.index(pid)])
  return patch_stream(raw,f,f.children(obj)['properties'],offset,replacement)
 
+def strong_set(f,parent,pid,actual_pid):
+ # Independent index oracle: validate actual search-key bytes, not just the
+ # local child storage names. Parameter.Definition (4C01) is the unique
+ # property even in pyaaf2's 1B01-labelled Parameters set.
+ form,name=f.props(parent)[pid];assert form==0x3a
+ index=f.children(parent)[UTF(name)+' index'];b=f.stream(index)
+ count,_,_,key_pid,width=struct.unpack_from('<IIIHB',b);stride=width+8
+ assert width in (16,32) and len(b)==15+count*stride
+ children=f.vector(parent,pid);assert len(children)==count
+ keys=[]
+ for i,child in enumerate(children):
+  off=15+i*stride;assert struct.unpack_from('<I',b,off+4)[0]==1
+  key=b[off+8:off+stride];assert f.data(child,actual_pid)==key
+  keys.append(key)
+ assert len(set(keys))==count
+ assert key_pid==actual_pid or (pid==0x0b03 and key_pid==0x1b01 and actual_pid==0x4c01)
+ return index,b,stride,keys
+
+def set_index_mutations(f,content,dictionary):
+ md=f.child(0,1);group=next(i for i,e in enumerate(f.entries) if e is not None and e['kind']==1 and f.cls(i)==aaf_class(0x0a))
+ identity_sets=(
+  ('mobs',content,0x1901,0x4401),('essence-data',content,0x1902,0x2701),
+  ('operation-dictionary',dictionary,0x2603,0x1b01),('gain-parameters',group,0x0b03,0x4c01),
+  ('metadictionary-class',md,0x0003,0x0005))
+ cases=[]
+ for name,parent,pid,actual_pid in identity_sets:
+  index,b,stride,keys=strong_set(f,parent,pid,actual_pid);assert keys
+  assert bytes([keys[0][0]^0x80])+keys[0][1:] not in keys
+  cases.append((name+'-search-key',index,23,bytes([keys[0][0]^0x80]),'strong set index search key differs'))
+  if name=='mobs':
+   assert len(keys)>1
+   cases.extend([
+    ('duplicate-search-key',index,23+stride,keys[0],'duplicate strong set index key'),
+    ('duplicate-local-key',index,15+stride,b[15:19],'duplicate strong set index key'),
+    ('reference-count',index,19,struct.pack('<I',2),'strong set index reference count'),
+    ('short-declared-count',index,0,struct.pack('<I',len(keys)-1),'strong set index count/length mismatch'),
+    ('wrong-identity-pid',index,12,struct.pack('<H',0x4402),'invalid strong set index identity property/width'),
+    ('wrong-identity-width',index,14,b'\x10','invalid strong set index identity property/width')])
+ assert len(cases)==11
+ return cases
+
 def proof(k,d):
  c=k.call;c('new_project',width=64,height=64,fps=25);prior=c('get_project')
  ref=json.loads(REFERENCE.read_text());source=d/'foreign.aaf';raw=FIXTURE.read_bytes();assert sha(raw)==ref['fixture_sha256'];source.write_bytes(raw)
@@ -159,6 +200,13 @@ def proof(k,d):
  idx=f.children(op)[UTF(prop_value)+' index'];idx_bytes=f.stream(idx);assert len(idx_bytes)==25 and idx_bytes[8]==16
  pan_parameter=bytes.fromhex('222396e46722d3118a4c0050040ef7d2')
  variant=d/'non-amplitude-definition.aaf';variant.write_bytes(patch_stream(raw,f,idx,9,pan_parameter));refused(lambda:call(variant,bad),'non-Amplitude parameters');assert not bad.exists()
+ # The strong collection index is independently meaningful to an AAF
+ # reader: stale/multiple search keys can redirect an apparently valid Mob
+ # or definition even when every child property is otherwise unchanged.
+ index_cases=set_index_mutations(f,content,dictionary)
+ for label,node,offset,replacement,phrase in index_cases:
+  variant=d/('set-index-'+label+'.aaf');variant.write_bytes(patch_stream(raw,f,node,offset,replacement))
+  refused(lambda:call(variant,bad),phrase);assert not bad.exists()
  # A regular file name cannot authorize reading a different special/reparse
  # object. Symlink privilege varies on Windows; exercise where available.
  extra_refusals=0;fake_dir=d/'directory.aaf';fake_dir.mkdir()
@@ -195,7 +243,7 @@ def proof(k,d):
  try:refused(lambda:samples(c,'mix',END),'content identity mismatch')
  finally:p.write_bytes(original);os.utime(p,ns=(st.st_atime_ns,st.st_mtime_ns))
  assert samples(c,'mix',END)[0]==mix
- print(json.dumps(dict(foreign_fixture_sha256=sha(raw),exact_extracted_pcm_words=sum(s['n']*s['ch'] for s in SOURCES),native_48k_selected_stereo_words=edit_words,exact_edits=4,lanes=3,gain_curves=3,trailing_filler_samples=END-11098,mix_frames=n,max_independent_mix_error=error,source_paths_relocated=True,save_reload_and_reexport=True,legacy_mislabeled_gain_compatible=True,standard_pan_refused=True,contradictory_gain_dictionary_refusals=5,regular_input_refusals=extra_refusals,refusals=12+extra_refusals,package_manifest_sha256=report['manifest_sha256'])))
+ print(json.dumps(dict(foreign_fixture_sha256=sha(raw),exact_extracted_pcm_words=sum(s['n']*s['ch'] for s in SOURCES),native_48k_selected_stereo_words=edit_words,exact_edits=4,lanes=3,gain_curves=3,trailing_filler_samples=END-11098,mix_frames=n,max_independent_mix_error=error,source_paths_relocated=True,save_reload_and_reexport=True,legacy_mislabeled_gain_compatible=True,standard_pan_refused=True,contradictory_gain_dictionary_refusals=5,strong_set_index_refusals=len(index_cases),regular_input_refusals=extra_refusals,refusals=12+len(index_cases)+extra_refusals,package_manifest_sha256=report['manifest_sha256'])))
  return report,manifest,mix
 
 if __name__=='__main__':

@@ -214,3 +214,19 @@ symlinks or wait on special pipes; Windows opens the reparse object itself
 and rejects reparse attributes on the returned handle. The input is
 rechecked before publication. No change to the PCM source payload or
 standard gain export identity is introduced by these admission checks.
+
+For the verified embedded transfer only, a StrongSet index must have an exact
+record count/length, a supported 16- or 32-byte identity width, one reference
+per entry, distinct local keys and distinct serialized search keys. Every
+search-key byte is compared with the referenced object's actual identity.
+Content and dictionary collections must be identity-indexed sets using the
+correct MobID/DefinitionObject key, not vectors. The independent pyaaf2
+OperationGroup.Parameters set uses an Identification (1B01) index tag for
+the actual Parameter.Definition (4C01) identity; only that specific
+convention is accommodated, still requiring every key byte to agree.
+Conflicting Mob, essence, dictionary, parameter and metadata index keys
+are rejected, even when the child storage objects themselves appear valid.
+The previous permissive linked/interchange parser is not changed. The
+native gate additionally mutates the foreign fixture's actual CFB index
+streams, with a fresh SHA for each invalid input, to exercise refusal and
+transaction invariance.
