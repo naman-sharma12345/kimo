@@ -104,6 +104,12 @@ enum Profile {
     AuxNormal((usize, usize)),
     AuxMotion((usize, usize)),
     AuxBeauty((usize, usize), bool, Alpha),
+    CompositePlate {
+        dims: (usize, usize),
+        declared_alpha: Alpha,
+        gamut: usize,
+        white: f64,
+    },
     ReturnBeauty {
         dims: (usize, usize),
         associated: bool,
@@ -119,7 +125,7 @@ impl Profile {
         match self {
             Self::Extraction | Self::NativeStill(_) | Self::Environment { .. } => None,
             Self::StMap(d) | Self::AuxDepth(d) | Self::AuxNormal(d) | Self::AuxMotion(d) | Self::AuxBeauty(d, _, _) | Self::Crypto(d) => Some(d),
-            Self::ReturnBeauty { dims, .. } => Some(dims),
+            Self::ReturnBeauty { dims, .. } | Self::CompositePlate { dims, .. } => Some(dims),
         }
     }
     fn depth_inf(self, mask: u8, v: f32) -> bool {
@@ -231,6 +237,37 @@ fn load_registered(r: &Request, src: &Path, profile: Profile) -> Result<Loaded, 
             if explicit_kimo_alpha(part)?.is_some_and(|marked| marked != declared_alpha) {
                 return Err("registered beauty caller alpha declaration conflicts with explicit Kimo EXR alpha metadata".into());
             }
+        }
+        Profile::CompositePlate { declared_alpha, gamut, white, .. } => {
+            // Keep raw input RGB association. Ordinary still and registered
+            // AuxBeauty validation establish the exact single-part full
+            // origin-zero FLOAT RGBA raster; then refuse semantic conflicts
+            // which cannot be reconciled to the caller's authored camera.
+            let _ = validate_native_still(&meta)?;
+            validate_aux_header(part, &r.channels, true, false)?;
+            let a = &part.own_attributes;
+            if a.near_clip_plane.is_some() || a.far_clip_plane.is_some()
+                || a.horizontal_field_of_view.is_some() || a.vertical_field_of_view.is_some()
+                || a.world_to_camera.is_some() || a.world_to_normalized_device.is_some()
+                || a.deep_image_state.is_some() || a.film_key_code.is_some()
+            {
+                return Err("invalid_registered_composite: plate has unsupported embedded projection, depth or film timing metadata; normalize to the authored static pinhole plate first".into());
+            }
+            // These are known Kimo utilities/masters with non-picture
+            // semantics. Explicit user registration cannot turn an authored
+            // shadow ratio or coordinate field into scene-linear radiance.
+            if a.layer_name.as_ref().is_some_and(|name|
+                ["display-linear-master","data-aov","shadow-transfer","STMap","environment-radiance"]
+                    .iter().any(|label|name.eq(*label))) {
+                return Err("invalid_registered_composite: known utility or display-master layer is not a scene-linear plate picture".into());
+            }
+            if part.channels.list.len()!=4 {
+                return Err("invalid_registered_composite: exactly R,G,B,A required".into());
+            }
+            if explicit_kimo_alpha(part)?.is_some_and(|marked| marked != declared_alpha) {
+                return Err("registered beauty caller alpha declaration conflicts with explicit Kimo EXR alpha metadata".into());
+            }
+            verify_beauty_color(part, gamut, white)?;
         }
         Profile::ReturnBeauty {
             associated,
@@ -1335,6 +1372,23 @@ pub(crate) fn registered_shadow_plate(
         return Err("shadow plate must contain exactly R,G,B,A: extract other data passes separately".into());
     }
     Ok(crate::effects::Frame { w:dims.0, h:dims.1, d:x.pixels.into_flattened() })
+}
+
+/// Stronger static photographic plate registration for the new *joint* CG
+/// picture workflow. Incompatible standard utility/projection fields are
+/// rejected at the header gate before decoding, without changing legacy
+/// independent shadow-transfer or auxiliary beauty admission.
+pub(crate) fn registered_composite_plate(
+    src: &Path, dims: (usize, usize), gamut: usize, white: f64, associated: bool,
+) -> Result<crate::effects::Frame, String> {
+    let r = Request {
+        source_path: String::new(), path: String::new(), part_index: 0,
+        channels: Channels { r:"R".into(), g:"G".into(), b:"B".into(), a:Some("A".into()) },
+        domain: Domain::Color, alpha_mode: Some(Alpha::Straight),
+    };
+    let declared_alpha=if associated {Alpha::Associated} else {Alpha::Straight};
+    let x=load_registered(&r,src,Profile::CompositePlate {dims,declared_alpha,gamut,white})?;
+    Ok(crate::effects::Frame {w:dims.0,h:dims.1,d:x.pixels.into_flattened()})
 }
 
 pub(crate) fn registered_aux(

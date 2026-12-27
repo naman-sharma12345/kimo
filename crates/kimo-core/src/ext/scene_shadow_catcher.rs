@@ -30,7 +30,7 @@ fn read<T: serde::de::DeserializeOwned>(a: &Value, k: &str) -> Result<T, String>
     )
     .map_err(|e| format!("{k}: {e}"))
 }
-fn load_plate(p: &Plate, w: usize, h: usize, gamut: usize, white: f64) -> Result<Frame, String> {
+fn load_plate(p: &Plate, w: usize, h: usize, gamut: usize, white: f64, joint: bool) -> Result<Frame, String> {
     if !p.camera_registered {
         return Err("invalid_registration: assert the plate is already matched to scene.camera (undistorted pinhole, centered square pixels, no reframe)".into());
     }
@@ -41,7 +41,11 @@ fn load_plate(p: &Plate, w: usize, h: usize, gamut: usize, white: f64) -> Result
     // loader. Keep storage values raw regardless of declared association:
     // T*(A*RGB) == A*(T*RGB), so unassociation would only lose precision or
     // discard associated RGB at A=0. Output explicitly preserves the input mode.
-    crate::color::exr_channels::registered_shadow_plate(Path::new(&p.path), (w, h), gamut, white, matches!(p.alpha_mode, Alpha::Associated))
+    if joint {
+        crate::color::exr_channels::registered_composite_plate(Path::new(&p.path), (w,h), gamut, white, matches!(p.alpha_mode, Alpha::Associated))
+    } else {
+        crate::color::exr_channels::registered_shadow_plate(Path::new(&p.path), (w, h), gamut, white, matches!(p.alpha_mode, Alpha::Associated))
+    }
 }
 fn write_exr(
     frame: &Frame,
@@ -160,7 +164,7 @@ pub fn commands() -> Vec<Command> {
         crate::render::staged_output::publish_new(path,|draft|{
             let result=shadow_catcher::render(&scene,w,h,&options)?;
             if let Some(p)=&plate{
-                let mut frame=load_plate(p,w,h,gamut,white)?;
+                let mut frame=load_plate(p,w,h,gamut,white,false)?;
                 shadow_catcher::apply(&mut frame,&result.transfer)?;
                 write_exr(&frame,draft,gamut,white,Some(p))?;
             }else{write_exr(&result.transfer,draft,gamut,white,None)?;}
@@ -216,7 +220,7 @@ pub fn commands() -> Vec<Command> {
             return Err("new EXR output, gamut_id 0..7, reference_white_nits 1..10000 required".into());
         }
         crate::render::staged_output::publish_new(path,|draft|{
-            let input=load_plate(&plate,w,h,gamut,white)?;
+            let input=load_plate(&plate,w,h,gamut,white,true)?;
             let out=crate::threed::scene_beauty::render_registered_composite(&scene,&options,input)?;
             write_composite(&out.picture,draft,gamut,white)?;
             Ok(json!({"path":path,"size":[w,h],"gamut_id":gamut,"reference_white_nits":white,
