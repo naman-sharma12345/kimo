@@ -179,6 +179,14 @@ impl<'a> Request<'a>{
         }
         Self{p,cache,memo,eligible:cached}
     }
+    /// Initial exact decoded-history route is intentionally uncached.
+    /// Missing checked source is an error, not a legitimate empty plane.
+    pub(super) fn alpha_checked(&self,id:&str,t:f64)->Result<Plane,String>{
+        let fr=super::render_clip_alone_checked(self.p,id,t,self.cache)?;
+        let len=fr.w.checked_mul(fr.h).and_then(|n|n.checked_mul(4)).ok_or("silhouette size overflow")?;
+        crate::guard::reserve(len);
+        Ok((fr.w,fr.h,Arc::new(fr.d.chunks_exact(4).map(|p|p[3]).collect())))
+    }
     pub(super) fn alpha(&self,id:&str,t:f64)->Option<Plane>{
         let memo=self.memo.filter(|_|self.eligible.contains(id)&&t.is_finite());
         if let Some(hit)=memo.and_then(|m|m.hit(id,t)){return Some(hit)}

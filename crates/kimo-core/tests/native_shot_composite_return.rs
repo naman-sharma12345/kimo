@@ -308,3 +308,153 @@ fn exact_fractional_native_ordinal_terminal_duration_and_geometry_return() {
         assert_eq!(s.undo.len(), undo);
     }
 }
+
+// Version 2 reviewed texture files: actual opaque TIFF samples and typed
+// material roles through the same native ordinal composite/EXR return/ingest.
+// Plan1 stays scalar; this does not treat arbitrary texture paths as reviewed.
+fn rgb_tiff(path:&Path, pixels:&[u8]) {
+    tiff::encoder::TiffEncoder::new(fs::File::create(path).unwrap()).unwrap()
+        .write_image::<tiff::encoder::colortype::RGB8>(2,2,pixels).unwrap();
+}
+fn texture_asset(path:&Path,domain:Value)->Value {
+    json!({"file":path.file_name().unwrap().to_str().unwrap(),
+        "bytes":fs::metadata(path).unwrap().len(),"sha256":sha(path),"domain":domain,
+        "transform":{"offset":[0.,0.],"scale":[1.,1.],"rotation_deg":0.}})
+}
+fn textured_plan_v2(p:&Value,pd:&str,assets:Vec<Value>)->Value {
+    let mut q=plan(p,pd);
+    q["schema"]=json!("kimo.native-shot-composite-plan.2");
+    q["texture_bundle"]=json!(assets);
+    let vertex=|position:[f64;3],uv:[f64;2]|json!({"position":position,"normal":[0,0,-1],"uv":uv,"tangent":[1,0,0,-1]});
+    q["scene"]["sources"]=json!([{"kind":"stream","stream":{"vertices":[
+        vertex([-1.,-1.,0.],[0.,0.]),vertex([1.,-1.,0.],[1.,0.]),
+        vertex([1.,1.,0.],[1.,1.]),vertex([-1.,1.,0.],[0.,1.])],
+        "indices":[[0,2,1],[0,3,2]]}}]);
+    q["scene"]["nodes"]=json!([{"source":0,"material":0,"world":world(0.)}]);
+    let slot=|image|json!({"image":image,"wrap_s":"clamp","wrap_t":"clamp","linear":false});
+    q["scene"]["materials"]=json!([{"albedo":[1,1,1],"metallic":1,"roughness":1,
+        "base":slot(0),"metal_rough":slot(1),"occlusion":slot(1),"normal":slot(2),
+        "ao_strength":1,"normal_scale":1,"double_sided":false}]);
+    // The existing fixture ambient is exactly pi; no direct lights. Each
+    // textured visible quadrant is decoded base color times raw AO, with
+    // explicit zero metal stored in B, no hidden display transform.
+    q["options"]["pixel_grid"]=json!(1);
+    for row in q["frames"].as_array_mut().unwrap() { row.as_object_mut().unwrap().remove("node_worlds"); }
+    q
+}
+#[test]
+fn native_plan2_reviewed_tiff_bundle_preserves_roles_uv_and_exact_native_return() {
+    let t=Temp::new();let mut s=Session::new();let(plate,p,pd,_)=turnover(&mut s,&t,"yuv444p");
+    let qd=t.p("textured-plan");fs::create_dir(&qd).unwrap();
+    let base=qd.join("base.tif");let arm=qd.join("arm.tif");let normal=qd.join("normal.tif");
+    let palette:[[u8;3];4]=[[128,64,192],[200,50,20],[30,220,90],[220,200,60]];
+    rgb_tiff(&base,&palette.iter().flatten().copied().collect::<Vec<_>>());
+    rgb_tiff(&arm,&[128,64,0].repeat(4));
+    rgb_tiff(&normal,&[128,128,255].repeat(4));
+    let assets=vec![texture_asset(&base,json!({"kind":"color","gamut_id":0,"transfer":"srgb"})),
+        texture_asset(&arm,json!({"kind":"data"})),texture_asset(&normal,json!({"kind":"data"}))];
+    let q=textured_plan_v2(&p,&pd,assets);let qh=write_plan(&qd,&q);
+    let before=serde_json::to_vec(&s.project).unwrap();let undo=s.undo.len();
+    // Legacy v1 must not silently load even a correctly reviewed texture.
+    let mut bad=q.clone();bad["schema"]=json!("kimo.native-shot-composite-plan.1");
+    let bh=write_plan(&qd,&bad);fail(&mut s,&op_request(&plate,&pd,&qd,&bh,&t.p("legacy-refuses")),"scalar opaque materials");
+    let mut bad=q.clone();bad["texture_bundle"]=Value::Null;
+    let bh=write_plan(&qd,&bad);fail(&mut s,&op_request(&plate,&pd,&qd,&bh,&t.p("null-bundle")),"invalid native composite plan");
+    let mut bad=q.clone();bad["texture_bundle"][0]["domain"]=json!({"kind":"data"});
+    let bh=write_plan(&qd,&bad);fail(&mut s,&op_request(&plate,&pd,&qd,&bh,&t.p("wrong-domain")),"color texture only for base");
+    let mut bad=q.clone();bad["texture_bundle"][2]["transform"]=json!({"scale":[2,1]});
+    let bh=write_plan(&qd,&bad);fail(&mut s,&op_request(&plate,&pd,&qd,&bh,&t.p("wrong-normal-transform")),"normal UV signed scales");
+    let mut bad=q.clone();bad["texture_bundle"][0]["file"]=json!("../base.tif");
+    let bh=write_plan(&qd,&bad);fail(&mut s,&op_request(&plate,&pd,&qd,&bh,&t.p("traversal")),"portable direct TIFF basenames");
+    let mut bad=q.clone();bad["texture_bundle"][0]["file"]=json!("C:\\base.tif");
+    let bh=write_plan(&qd,&bad);fail(&mut s,&op_request(&plate,&pd,&qd,&bh,&t.p("drive-path")),"portable direct TIFF basenames");
+    let mut bad=q.clone();bad["texture_bundle"][1]["file"]=json!("BASE.TIF");
+    let bh=write_plan(&qd,&bad);fail(&mut s,&op_request(&plate,&pd,&qd,&bh,&t.p("case-duplicate")),"case-insensitive");
+    let mut bad=q.clone();bad["scene"]["materials"][0]["normal"]["image"]=json!(99);
+    let bh=write_plan(&qd,&bad);fail(&mut s,&op_request(&plate,&pd,&qd,&bh,&t.p("missing-index")),"reviewed texture image index missing");
+    let mut bad=q.clone();let mut unused=q["texture_bundle"][0].clone();unused["file"]=json!("unused.tif");
+    bad["texture_bundle"].as_array_mut().unwrap().push(unused);
+    let bh=write_plan(&qd,&bad);fail(&mut s,&op_request(&plate,&pd,&qd,&bh,&t.p("unused-asset")),"every texture asset");
+    let mut bad=q.clone();bad["texture_bundle"][0]["bytes"]=json!(64u64<<20);
+    let bh=write_plan(&qd,&bad);fail(&mut s,&op_request(&plate,&pd,&qd,&bh,&t.p("output-cap")),"max_output_mib storage bound");
+    let mut bad=q.clone();
+    bad["texture_bundle"]=json!((0..5).map(|i|json!({"file":format!("big{i}.tif"),"bytes":64u64<<20,"sha256":"a".repeat(64),"domain":{"kind":"data"}})).collect::<Vec<_>>());
+    let bh=write_plan(&qd,&bad);fail(&mut s,&op_request(&plate,&pd,&qd,&bh,&t.p("bundle-cap")),"encoded bytes exceed 256 MiB");
+    // Real same-size/same-mtime texture mutation. Do not rely on timestamp
+    // identity or the hash of the plan alone; copy verifier must reject it.
+    assert_eq!(write_plan(&qd,&q),qh);
+    let original=fs::read(&base).unwrap();let modified=fs::metadata(&base).unwrap().modified().unwrap();
+    let mut tampered=original.clone();let last=tampered.len()-1;tampered[last]^=1;
+    fs::write(&base,&tampered).unwrap();
+    fs::OpenOptions::new().write(true).open(&base).unwrap().set_times(fs::FileTimes::new().set_modified(modified)).unwrap();
+    fail(&mut s,&op_request(&plate,&pd,&qd,&qh,&t.p("stale-same-stat")),"content identity mismatch");
+    fs::write(&base,&original).unwrap();
+    #[cfg(unix)] {
+        let alias=qd.join("symlink.tif");std::os::unix::fs::symlink(&base,&alias).unwrap();
+        let mut bad=q.clone();bad["texture_bundle"][0]["file"]=json!("symlink.tif");
+        let bh=write_plan(&qd,&bad);fail(&mut s,&op_request(&plate,&pd,&qd,&bh,&t.p("symlink-asset")),"nonsymlink file");
+    }
+    let nonopaque=qd.join("nonopaque.tif");
+    {
+        let mut enc=tiff::encoder::TiffEncoder::new(fs::File::create(&nonopaque).unwrap()).unwrap();
+        let mut im=enc.new_image::<tiff::encoder::colortype::RGBA8>(2,2).unwrap();
+        im.encoder().write_tag(tiff::tags::Tag::ExtraSamples,&[2u16][..]).unwrap();
+        im.write_data(&[128,64,192,128].repeat(4)).unwrap();
+    }
+    let mut bad=q.clone();bad["texture_bundle"][0]=texture_asset(&nonopaque,json!({"kind":"color","gamut_id":0,"transfer":"srgb"}));
+    let bh=write_plan(&qd,&bad);fail(&mut s,&op_request(&plate,&pd,&qd,&bh,&t.p("nonopaque-asset")),"opaque alpha=1");
+    assert_eq!(write_plan(&qd,&q),qh);
+    // Real native v2 render, then unmodified version-one facility ingress.
+    let dest=t.p("textured-native");let out=call(&mut s,"render_native_shot_composite_return",op_request(&plate,&pd,&qd,&qh,&dest));
+    assert_eq!(out["prepared_texture_count"],3);
+    assert_eq!(out["prepared_texture_mip_bytes"],3*(2*2+1)*12);
+    assert_eq!(out["reviewed_texture_bundle"],q["texture_bundle"]);
+    let n=p["plate_frames"].as_array().unwrap().len();
+    assert_eq!(out["preparation"]["geometry_compilations"],1);
+    assert_eq!(out["preparation"]["geometry_reuses"],n-1);
+    assert_eq!(sha(&dest.join("scene-plan.json")),qh);
+    for a in q["texture_bundle"].as_array().unwrap(){
+        let file=a["file"].as_str().unwrap();
+        assert_eq!(sha(&dest.join(file)),a["sha256"]);
+        assert_eq!(fs::read(dest.join(file)).unwrap(),fs::read(qd.join(file)).unwrap());
+    }
+    let receipt:Value=serde_json::from_slice(&fs::read(dest.join("native-composite-receipt.json")).unwrap()).unwrap();
+    assert_eq!(receipt["schema"],"kimo.native-shot-composite-receipt.2");
+    assert_eq!(receipt["scene_plan_sha256"],qh);
+    assert_eq!(receipt["reviewed_texture_bundle"],q["texture_bundle"]);
+    let facility:Value=serde_json::from_slice(&fs::read(dest.join("return-manifest.json")).unwrap()).unwrap();
+    assert_eq!(facility["schema"],"kimo.native-shot-return.1");
+    let record=t.p("record-textured");
+    let rr=call(&mut s,"ingest_native_shot_return",json!({"plate_directory":plate,"plate_manifest_sha256":pd,"return_directory":dest,"return_manifest_sha256":out["return_manifest_sha256"],"output_dir":record,"max_output_mib":16}));
+    assert_eq!(rr["native_returned_frames"],n);
+    let map:Value=serde_json::from_slice(&fs::read(record.join("return-map.json")).unwrap()).unwrap();
+    assert_eq!(map["record_frame_map"],p["record_frame_map"]);
+    let bytes=decode(&plate.join("plate.mov"),"yuv444p");
+    let e=|v:u8|{let x=f64::from(v)/255.;if x<=0.04045{x/12.92}else{((x+0.055)/1.055).powf(2.4)}};
+    for (i,row) in p["plate_frames"].as_array().unwrap().iter().enumerate(){
+        let label=row["plate_frame"].as_i64().unwrap();
+        let f=kimo_core::pixels::read(record.join(format!("media/frame-{label:06}.kimopx")).to_str().unwrap()).unwrap();
+        let raw=&bytes[i*32*32*3..(i+1)*32*32*3];
+        for j in 0..4{assert!((f.d[j]-oracle(raw,8,0)[j]).abs()<2e-6,"uncovered native source ordinal must remain exact within f32 color tolerance");}
+        for (k,(x,y)) in [(10,10),(21,10),(10,21),(21,21)].into_iter().enumerate(){
+            let at=4*(y*32+x);
+            for j in 0..3{
+                let expected=(e(palette[k][j])*(128./255.)) as f32;
+                assert!((f.d[at+j]-expected).abs()<2e-6,"ordinal {i} UV quadrant {k} channel {j}: {} != {expected}",f.d[at+j]);
+            }
+            assert_eq!(f.d[at+3],1.);
+        }
+    }
+    // The emitted reviewed plan and exact texture TIFF bundle are portable;
+    // rerender using the published directory itself as the reviewed plan
+    // directory, without re-opening the original authoring directory.
+    let portable=t.p("portable-rerender");
+    let again=call(&mut s,"render_native_shot_composite_return",op_request(&plate,&pd,&dest,&qh,&portable));
+    let rec2=t.p("portable-record");
+    call(&mut s,"ingest_native_shot_return",json!({"plate_directory":plate,"plate_manifest_sha256":pd,"return_directory":portable,"return_manifest_sha256":again["return_manifest_sha256"],"output_dir":rec2,"max_output_mib":16}));
+    for row in p["plate_frames"].as_array().unwrap() {
+        let n=row["plate_frame"].as_i64().unwrap();let file=format!("media/frame-{n:06}.kimopx");
+        assert_eq!(fs::read(record.join(&file)).unwrap(),fs::read(rec2.join(&file)).unwrap(),"portable reviewed texture render changed bits");
+    }
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(),before);assert_eq!(s.undo.len(),undo);
+}

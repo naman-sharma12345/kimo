@@ -8,7 +8,7 @@ use super::*;
 use crate::{
     camera_projection::Camera,
     effects::Frame,
-    threed::{scene::Scene, scene_beauty::composite, shadow_catcher},
+    threed::{scene::Scene, scene_beauty::composite, scene_texture::{Domain,Source as TextureSource,TextureInput,TextureSet,Transform}, shadow_catcher},
 };
 
 #[derive(Deserialize)]
@@ -25,6 +25,28 @@ struct Plan {
     scene: Scene,
     options: shadow_catcher::Options,
     frames: Vec<PlanRow>,
+    // Version 1 remains scalar-only; version 2 requires explicit reviewed
+    // direct-file TIFF identities. No caller filesystem paths in the list.
+    #[serde(default,deserialize_with="parse_texture_bundle")]
+    texture_bundle: Option<Vec<ReviewedTexture>>,
+}
+// Omitted is the legacy scalar plan. An explicit null bundle is never an
+// identity-bearing texture list, and must not create a subtler plan.1 mode.
+fn parse_texture_bundle<'de,D:serde::Deserializer<'de>>(d:D)->Result<Option<Vec<ReviewedTexture>>,D::Error>{
+    Vec::<ReviewedTexture>::deserialize(d).map(Some)
+}
+const MAX_REVIEWED_TEXTURES:usize=64;
+const MAX_REVIEWED_TEXTURE_BYTES:u64=64<<20;
+const MAX_REVIEWED_BUNDLE_BYTES:u64=256<<20;
+#[derive(Deserialize,Serialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewedTexture {
+    file: String,
+    bytes: u64,
+    sha256: String,
+    domain: Domain,
+    #[serde(default)]
+    transform: Transform,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -57,8 +79,64 @@ fn profile(p:&OriginalPlate) -> Result<usize,String> {
         _=>Err("native composite return requires limited-range BT.709 yuv444p or yuv444p10le; no implicit chroma resampling".into()),
     }
 }
-fn validate_plan(q:&Plan,p:&OriginalPlate,plate_sha:&str,w:u32,h:u32)->Result<(),String>{
-    if q.schema!="kimo.native-shot-composite-plan.1" || q.plate_manifest_sha256!=plate_sha
+fn texture_basename_ok(name:&str)->bool {
+    // Portable direct directory member: don't even resolve traversal, drive,
+    // device, alternate-stream or nested names. Case-fold identity separately.
+    if name.len()>128||!name.is_ascii(){return false;}
+    let lower=name.to_ascii_lowercase();
+    let Some(stem)=lower.strip_suffix(".tiff").or_else(||lower.strip_suffix(".tif")) else{return false;};
+    if stem.is_empty()||!stem.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'||b==b'-'){return false;}
+    if matches!(stem,"con"|"prn"|"aux"|"nul")||((stem.starts_with("com")||stem.starts_with("lpt"))&&stem.len()==4&&matches!(stem.as_bytes()[3],b'1'..=b'9')){return false;}
+    true
+}
+fn validate_texture_contract(q:&Plan)->Result<u64,String>{
+    let slots = |m:&crate::threed::texture_material::Surface| [m.base.is_some(),m.metal_rough.is_some(),m.occlusion.is_some(),m.normal.is_some()];
+    if q.schema=="kimo.native-shot-composite-plan.1" {
+        if q.texture_bundle.is_some()||q.scene.materials.iter().any(|m|slots(m).into_iter().any(|x|x)){
+            return Err("native composite return currently requires scalar opaque materials; external textures are not silently loaded".into());
+        }
+        return Ok(0);
+    }
+    let bundle=q.texture_bundle.as_ref().filter(|b|!b.is_empty()&&b.len()<=MAX_REVIEWED_TEXTURES)
+        .ok_or("plan.2 requires 1..64 explicit reviewed TIFF texture assets")?;
+    if q.scene.nodes.iter().any(|n|matches!(&q.scene.sources[n.source],crate::threed::scene::Source::GltfScene{..})){
+        return Err("unsupported_source: extract opaque glTF geometry and explicit UV/tangent streams before reviewed textured native return".into());
+    }
+    let mut names=std::collections::BTreeSet::new();
+    let mut bytes=0u64;
+    for a in bundle {
+        if !texture_basename_ok(&a.file)||!names.insert(a.file.to_ascii_lowercase()){
+            return Err("reviewed texture assets need unique portable direct TIFF basenames (case-insensitive); no paths or device names".into());
+        }
+        if a.bytes==0||a.bytes>MAX_REVIEWED_TEXTURE_BYTES||!sha_ok(&a.sha256){
+            return Err("reviewed texture asset needs nonempty exact bytes <=64 MiB and lower-case SHA-256".into());
+        }
+        bytes=bytes.checked_add(a.bytes).ok_or("reviewed texture bundle bytes overflow")?;
+        if bytes>MAX_REVIEWED_BUNDLE_BYTES{return Err("reviewed texture bundle encoded bytes exceed 256 MiB".into());}
+        if matches!(a.domain,Domain::Color{gamut_id,..} if gamut_id>7){
+            return Err("reviewed color texture requires source gamut_id 0..7".into());
+        }
+        a.transform.validate()?;
+    }
+    let mut used=vec![false;bundle.len()];
+    let active:std::collections::BTreeSet<_>=q.scene.nodes.iter().map(|n|n.material).collect();
+    for (i,m) in q.scene.materials.iter().enumerate(){
+        for (slot,is_base,is_normal) in [(&m.base,true,false),(&m.metal_rough,false,false),(&m.occlusion,false,false),(&m.normal,false,true)] {
+            if let Some(slot)=slot {
+                let a=bundle.get(slot.image).ok_or("invalid_texture_binding: reviewed texture image index missing")?;
+                if is_base!=matches!(a.domain,Domain::Color{..}){
+                    return Err("invalid_texture_binding: reviewed color texture only for base; rough/metal/AO/normal are raw data".into());
+                }
+                if is_normal&&!a.transform.normal_compatible(){return Err("unsupported_normal_transform: reviewed normal UV signed scales must have equal magnitude".into());}
+                if active.contains(&i){used[slot.image]=true;}
+            }
+        }
+    }
+    if used.iter().any(|x|!*x){return Err("plan.2 reviewed texture bundle requires every texture asset to be bound by an active scene material".into());}
+    Ok(bytes)
+}
+fn validate_plan(q:&Plan,p:&OriginalPlate,plate_sha:&str,w:u32,h:u32)->Result<u64,String>{
+    if !matches!(q.schema.as_str(),"kimo.native-shot-composite-plan.1"|"kimo.native-shot-composite-plan.2") || q.plate_manifest_sha256!=plate_sha
         || q.plate_movie_sha256!=p.output_sha256 || !label_ok(&q.facility_shot_id) || !label_ok(&q.facility_version)
         || q.camera_registration!="authored_undistorted_centered_pinhole" || q.conform!="bt709_limited_444_inverse_oetf"
         || !q.reference_white_nits.is_finite() || !(1. ..=10000.).contains(&q.reference_white_nits) {
@@ -67,11 +145,9 @@ fn validate_plan(q:&Plan,p:&OriginalPlate,plate_sha:&str,w:u32,h:u32)->Result<()
     if w>4096||h>4096{return Err("native composite return raster exceeds 4096 per axis".into());}
     if q.frames.len()!=p.plate_frames.len(){return Err("native composite plan needs every original native frame including handles".into());}
     crate::threed::scene::validate(&q.scene)?;
-    // External texture and glTF paths would need separate hash pinning. Existing
-    // opaque scalar material ray path is deterministic over the reviewed plan.
-    if q.scene.materials.iter().any(|m|[&m.base,&m.metal_rough,&m.occlusion,&m.normal].iter().any(|x|x.is_some())){
-        return Err("native composite return currently requires scalar opaque materials; external textures are not silently loaded".into());
-    }
+    // The optional v2 bundle is identity-bound and type-checked before any
+    // caller texture file is opened. Existing scalar v1 path remains exact.
+    let texture_bytes=validate_texture_contract(q)?;
     for (f,original) in q.frames.iter().zip(&p.plate_frames) {
         if f.plate_frame!=original.plate_frame||f.source_ordinal!=original.source_ordinal||f.decoded_sha256!=original.decoded_sha256{
             return Err("native composite plan frame, source ordinal or decoded hash differs from reviewed original map".into());
@@ -89,7 +165,63 @@ fn validate_plan(q:&Plan,p:&OriginalPlate,plate_sha:&str,w:u32,h:u32)->Result<()
     if serde_json::to_value(q.scene.camera).map_err(|e|e.to_string())?!=serde_json::to_value(q.frames[0].camera).map_err(|e|e.to_string())?{
         return Err("base scene camera must equal first authored native frame camera".into());
     }
+    Ok(texture_bytes)
+}
+// Verify every reviewed texture at a durable boundary with the same bounded
+// no-follow handle admission as its initial copy. A generic path hash could
+// otherwise follow a just-replaced symlink or block on a changed FIFO.
+fn verify_texture_member(root:&Path,a:&ReviewedTexture)->Result<(),String>{
+    let path=member(root,&a.file)?;
+    let before=crate::proxy::stamp(&path)?;
+    if before.bytes!=a.bytes{return Err(format!("reviewed texture byte count changed: {}",a.file));}
+    let mut file=open_regular(&path)?;
+    if file.metadata().map_err(|e|e.to_string())?.len()!=a.bytes{
+        return Err(format!("reviewed texture handle byte count changed: {}",a.file));
+    }
+    crate::resource_limits::reserve(1<<20)?;
+    let mut buf=vec![0u8;1<<20];let mut count=0u64;let mut digest=Sha256::new();
+    loop {
+        crate::guard::check();
+        let n=file.read(&mut buf).map_err(|e|e.to_string())?;
+        if n==0{break;}
+        count=count.checked_add(n as u64).ok_or("reviewed texture recheck overflow")?;
+        if count>a.bytes{return Err(format!("reviewed texture grew while verifying: {}",a.file));}
+        digest.update(&buf[..n]);
+    }
+    if count!=a.bytes||digest.finish_hex()!=a.sha256||member(root,&a.file)?!=path||crate::proxy::stamp(&path)?!=before{
+        return Err(format!("reviewed texture content identity changed before native publication: {}",a.file));
+    }
     Ok(())
+}
+fn verify_texture_members(bundle:Option<&[ReviewedTexture]>,plan_dir:&Path,stage:&Path,check_original:bool)->Result<(),String>{
+    for a in bundle.unwrap_or(&[]){
+        crate::guard::check();
+        verify_texture_member(stage,a)?;
+        if check_original{verify_texture_member(plan_dir,a)?;}
+    }
+    Ok(())
+}
+fn prepare_texture_members(bundle:Option<&[ReviewedTexture]>,plan_dir:&Path,stage:&Path)->Result<Option<TextureSet>,String>{
+    let Some(bundle)=bundle else{return Ok(None)};
+    let mut inputs=Vec::with_capacity(bundle.len());
+    for a in bundle {
+        crate::guard::check();
+        let input=member(plan_dir,&a.file)?;
+        let output=stage.join(&a.file);
+        // Existing no-follow regular file / streamed exact hash+length /
+        // private stage copy primitive, no arbitrary texture path.
+        copy_verified(&input,&output,a.bytes,&a.sha256)?;
+        inputs.push(TextureInput{
+            source:TextureSource::Tiff{path:output.to_str().ok_or("reviewed texture stage path not UTF-8")?.to_owned()},
+            domain:a.domain,transform:a.transform,
+        });
+    }
+    let tex=TextureSet::prepare(&inputs,0)?;
+    // Decode exactly the same private reviewed copies. Retain these source
+    // bytes with the authored plan for portable rerender, not an implicit
+    // reload of a mutable original in the frame loop.
+    verify_texture_members(Some(bundle),plan_dir,stage,false)?;
+    Ok(Some(tex))
 }
 fn linear_frame(raw:&[u8],w:usize,h:usize,bits:usize,white:f64)->Result<Frame,String>{
     let pixels=w.checked_mul(h).ok_or("native plate pixel count overflow")?;
@@ -137,7 +269,7 @@ fn run(_ss:&mut Session,a:&Value)->Result<Value,String>{
     let p:OriginalPlate=serde_json::from_slice(&pb).map_err(|e|format!("invalid original native plate manifest: {e}"))?;
     let q:Plan=serde_json::from_slice(&qb).map_err(|e|format!("invalid native composite plan: {e}"))?;
     let (rate,w,h)=validate_plate(&p)?;
-    let bits=profile(&p)?;validate_plan(&q,&p,plate_sha,w,h)?;
+    let bits=profile(&p)?;let texture_bytes=validate_plan(&q,&p,plate_sha,w,h)?;
     let n=p.plate_frames.len();let pixels=w as usize*h as usize;
     let bytes=pixels.checked_mul(if bits==8{3}else{6}).ok_or("native 444 frame bytes overflow")?;
     if bytes.checked_mul(n).is_none_or(|x|x>256*1024*1024){return Err("limit_exceeded: native composite return verified raw decode span exceeds bounded 256 MiB; use a shorter original shot turnover".into());}
@@ -145,7 +277,7 @@ fn run(_ss:&mut Session,a:&Value)->Result<Value,String>{
     let deadline=Instant::now().checked_add(Duration::from_secs(crate::guard::limits().timeout_s)).ok_or("native composite return deadline overflow")?;
     // Stage original verified source bytes in a private directory; all decode
     // hashes and actual working samples refer to those exact same immutable bytes.
-    let mut total=0u64;for b in [p.output_bytes,pb.len() as u64,qb.len() as u64]{add_bytes(&mut total,b,cap)?;}
+    let mut total=0u64;for b in [p.output_bytes,pb.len() as u64,qb.len() as u64,texture_bytes]{add_bytes(&mut total,b,cap)?;}
     let per_frame_est=(pixels as u64).saturating_mul(16).saturating_add(1<<20);
     let mut estimated=total;add_bytes(&mut estimated,per_frame_est.saturating_mul(n as u64),cap)?;
     crate::resource_limits::reserve(bytes.saturating_mul(2).saturating_add(pixels.saturating_mul(64)))?;
@@ -153,12 +285,10 @@ fn run(_ss:&mut Session,a:&Value)->Result<Value,String>{
     copy_verified(&original_movie,&movie,p.output_bytes,&p.output_sha256)?;
     verify_original_movie(&movie,&p,rate,deadline)?;
     if crate::proxy::fingerprint(&movie)?.sha256!=p.output_sha256{return Err("private verified source changed before native decode".into());}
-    let pix=p.decoded_picture["pix_fmt"].as_str().ok_or("native 444 profile missing")?;
-    let mut cmd=native_plate_ffmpeg(&movie);
-    cmd.args(["-map","0:v:0","-an","-sn","-dn","-fps_mode","passthrough","-c:v","rawvideo","-threads:v","1","-pix_fmt",&format!("+{pix}"),"-f","rawvideo","-"]);
-    let mut stream=crate::color::process::DecodeStream::new(&mut cmd,bytes,n,remaining(deadline)?)?;
+    let textures=prepare_texture_members(q.texture_bundle.as_deref(),&plan_dir,&st.0)?;
+    let texture_mip_bytes=textures.as_ref().map_or(0,TextureSet::mip_bytes);
+    let texture_count=textures.as_ref().map_or(0,TextureSet::len);
     let mut receipts=Vec::with_capacity(n);let mut frames=Vec::with_capacity(n);
-    let mut renderer=composite::Sequence::new(q.scene,q.options.clone())?;
     // DecodeStream's rendezvous can have a worker-held raw frame AND a
     // main-held one. The linear frame and KIMOPX hash encode overlap too.
     let raw_queue=bytes.saturating_mul(2);
@@ -171,10 +301,33 @@ fn run(_ss:&mut Session,a:&Value)->Result<Value,String>{
     // a shot the original ephemeral path could otherwise render.
     let readback_headroom=readback_reserve.saturating_add(1<<20).saturating_add(raw_queue);
     let writer_headroom=writer_headroom.saturating_add(raw_queue);
-    let stage_workspace=json!({"predecode_additional_bytes":predecode_headroom,
+    let mut stage_workspace=json!({"predecode_additional_bytes":predecode_headroom,
         "strict_exr_readback_bytes":readback_reserve,
         "readback_eviction_headroom_bytes":readback_headroom,
         "writer_eviction_headroom_bytes":writer_headroom});
+    if textures.is_some(){
+        // Unlike optional BVH/light retention, prepared texture mip levels
+        // are essential throughout the entire textured shot. Require their
+        // aggregate plus a necessary frame/readback workspace before spawning
+        // the raw decoder, then test the live process's additional headroom.
+        // No double-charging already resident mips to resource_limits::reserve.
+        let minimum_frame_workspace=predecode_headroom.max(readback_headroom.saturating_add(pixels.saturating_mul(16)));
+        let mandatory=texture_mip_bytes.checked_add(minimum_frame_workspace).ok_or("mandatory textured composite workspace overflow")?;
+        let limit=crate::resource_limits::current().memory_bytes.min(crate::guard::BUDGET.load(std::sync::atomic::Ordering::Relaxed) as u64);
+        if mandatory as u64>limit{return Err("limit_exceeded: immutable material mips plus native frame/readback workspace exceed session memory budget".into());}
+        crate::resource_limits::reserve(minimum_frame_workspace)?;
+        stage_workspace["texture_mip_bytes"]=json!(texture_mip_bytes);
+        stage_workspace["texture_encoded_bytes"]=json!(texture_bytes);
+        stage_workspace["mandatory_mips_and_frame_workspace_bytes"]=json!(mandatory);
+    }
+    let mut renderer=match textures {
+        Some(t)=>composite::Sequence::new_with_textures(q.scene,q.options.clone(),t,0)?,
+        None=>composite::Sequence::new(q.scene,q.options.clone())?,
+    };
+    let pix=p.decoded_picture["pix_fmt"].as_str().ok_or("native 444 profile missing")?;
+    let mut cmd=native_plate_ffmpeg(&movie);
+    cmd.args(["-map","0:v:0","-an","-sn","-dn","-fps_mode","passthrough","-c:v","rawvideo","-threads:v","1","-pix_fmt",&format!("+{pix}"),"-f","rawvideo","-"]);
+    let mut stream=crate::color::process::DecodeStream::new(&mut cmd,bytes,n,remaining(deadline)?)?;
     for (row,plan) in p.plate_frames.iter().zip(&q.frames){
         crate::guard::check();remaining(deadline)?;
         renderer.release_for_workspace(predecode_headroom);
@@ -203,25 +356,64 @@ fn run(_ss:&mut Session,a:&Value)->Result<Value,String>{
     // Release retained geometry/lights before manifests, hashing and publication.
     let preparation=renderer.finish();
     if crate::proxy::fingerprint(&movie)?.sha256!=p.output_sha256||crate::proxy::fingerprint(&original_movie)?.sha256!=p.output_sha256||read_reviewed(&mp,plate_sha)?!=pb||read_reviewed(&qp,plan_sha)?!=qb{return Err("reviewed source or scene plan changed before native composite return publication".into());}
+    verify_texture_members(q.texture_bundle.as_deref(),&plan_dir,&st.0,true)?;
     fs::remove_file(&movie).map_err(|e|e.to_string())?;
     let manifest=json!({"schema":"kimo.native-shot-return.1","plate_manifest_sha256":plate_sha,"plate_movie_sha256":p.output_sha256,"source_clip_id":p.clip_id,"source_asset_id":p.asset_id,"source_original_sha256":p.original_sha256,"facility_shot_id":q.facility_shot_id,"facility_version":q.facility_version,"width":w,"height":h,"color":{"transfer":"scene_linear","gamut":0,"reference_white":q.reference_white_nits,"alpha":"associated"},"frames":frames});
     let verified:Facility=serde_json::from_value(manifest.clone()).map_err(|e|e.to_string())?;validate_facility(&verified,&p,plate_sha,w,h)?;
     let mb=serde_json::to_vec_pretty(&manifest).map_err(|e|e.to_string())?;add_bytes(&mut total,mb.len() as u64,cap)?;
     let manifest_sha=write_bytes(&st.0.join("return-manifest.json"),&mb)?;
     write_bytes(&st.0.join("scene-plan.json"),&qb)?;
-    let receipt=json!({"schema":"kimo.native-shot-composite-receipt.1","plate_manifest_sha256":plate_sha,"plate_movie_sha256":p.output_sha256,"scene_plan_sha256":plan_sha,"return_manifest_sha256":manifest_sha,"conform":"explicit limited-range BT.709 YUV444 8/10 NCL matrix and inverse BT.709 OETF with signed excursions, no clipping or view transform","registration":"caller-authored undistorted centered square-pixel pinhole at each exact native ordinal; no camera solve, optical calibration or rectification asserted","preparation":preparation,"stage_workspace":stage_workspace,"frames":receipts});
+    let mut receipt=json!({"schema":"kimo.native-shot-composite-receipt.1","plate_manifest_sha256":plate_sha,"plate_movie_sha256":p.output_sha256,"scene_plan_sha256":plan_sha,"return_manifest_sha256":manifest_sha,"conform":"explicit limited-range BT.709 YUV444 8/10 NCL matrix and inverse BT.709 OETF with signed excursions, no clipping or view transform","registration":"caller-authored undistorted centered square-pixel pinhole at each exact native ordinal; no camera solve, optical calibration or rectification asserted","preparation":preparation,"stage_workspace":stage_workspace,"frames":receipts});
+    if let Some(bundle)=q.texture_bundle.as_ref() {
+        receipt["schema"]=json!("kimo.native-shot-composite-receipt.2");
+        receipt["reviewed_texture_bundle"]=json!(bundle);
+        receipt["prepared_texture_count"]=json!(texture_count);
+        receipt["prepared_texture_working_gamut"]=json!(0);
+        receipt["prepared_texture_mip_bytes"]=json!(texture_mip_bytes);
+    }
     let rb=serde_json::to_vec_pretty(&receipt).map_err(|e|e.to_string())?;add_bytes(&mut total,rb.len() as u64,cap)?;write_bytes(&st.0.join("native-composite-receipt.json"),&rb)?;
     package::sync_dir(&st.0)?;crate::guard::check();remaining(deadline)?;package::publish(&st.0,&target)?;
     let synced=cfg!(unix)&&target.parent().is_some_and(|p|package::sync_dir(p).is_ok());
-    Ok(json!({"directory":target,"return_manifest_sha256":manifest_sha,"plate_manifest_sha256":plate_sha,"scene_plan_sha256":plan_sha,"native_returned_frames":n,"record_frames":p.record_frame_map.len(),"project_changed":false,"parent_directory_sync":synced,"next_tool":"ingest_native_shot_return","preparation":preparation,"stage_workspace":stage_workspace,"scope":"verified exact native ordinal decode, explicit BT709 444 float conform, caller-authored camera and native joint CG/shadow; no automatic tracking/rectification or unsupported color conversion"}))
+    let mut result=json!({"directory":target,"return_manifest_sha256":manifest_sha,"plate_manifest_sha256":plate_sha,"scene_plan_sha256":plan_sha,"native_returned_frames":n,"record_frames":p.record_frame_map.len(),"project_changed":false,"parent_directory_sync":synced,"next_tool":"ingest_native_shot_return","preparation":preparation,"stage_workspace":stage_workspace,"scope":"verified exact native ordinal decode, explicit BT709 444 float conform, caller-authored camera and native joint CG/shadow; no automatic tracking/rectification or unsupported color conversion"});
+    if let Some(bundle)=q.texture_bundle.as_ref(){
+        result["reviewed_texture_bundle"]=json!(bundle);
+        result["prepared_texture_count"]=json!(texture_count);
+        result["prepared_texture_mip_bytes"]=json!(texture_mip_bytes);
+    }
+    Ok(result)
 }
 pub(in crate::ext::conform_source_media) fn command()->Command{
-    Command{name:"render_native_shot_composite_return",mutates:false,description:"Render a verified native shot's exact picture ordinals through authored CG and shadows into a float EXR facility return. Supply original plate-map plus reviewed scene-plan.json containing every native ordinal/decoded hash, exact authored centered pinhole camera and optional complete node-world overrides. Limited-range tagged BT.709 YUV444 8/10 only, explicit inverse OETF to scene-linear Rec.709; no chroma/lens guessing, scalar opaque CGI, full original raster, bounded 256 MiB raw decode span. Each EXR carries exact plate frame/rate stamps, is bit-verified by existing native ingest reader, and is recorded in the return manifest. Atomic new directory; no source/project change or metric matchmove claim.",schema:obj(vec![("plate_directory",s("absolute verified original native plate directory")),("plate_manifest_sha256",s("reviewed original plate-map.json SHA-256")),("plan_directory",s("separate absolute directory containing reviewed scene-plan.json")),("plan_manifest_sha256",s("reviewed exact scene-plan.json SHA-256")),("output_dir",s("new separate absolute directory")),("max_output_mib",json!({"type":"integer","minimum":16,"maximum":32768,"default":4096}))],&["plate_directory","plate_manifest_sha256","plan_directory","plan_manifest_sha256","output_dir"]),run}
+    Command{name:"render_native_shot_composite_return",mutates:false,description:"Render a verified native shot's exact picture ordinals through authored CG and shadows into a float EXR facility return. Supply original plate-map plus reviewed scene-plan.json containing every native ordinal/decoded hash, exact authored centered pinhole camera and optional complete node-world overrides. Limited-range tagged BT.709 YUV444 8/10 only, explicit inverse OETF to scene-linear Rec.709; no chroma/lens guessing, opaque CGI, full original raster, bounded 256 MiB raw decode span. Plan.1 scalar; plan.2 admits only direct reviewed TIFF PBR material assets with explicit color/data roles, exact byte identities and bounded immutable mips. Each EXR carries exact plate frame/rate stamps, is bit-verified by existing native ingest reader, and is recorded in the return manifest. Atomic new directory; no source/project change or metric matchmove claim.",schema:obj(vec![("plate_directory",s("absolute verified original native plate directory")),("plate_manifest_sha256",s("reviewed original plate-map.json SHA-256")),("plan_directory",s("separate absolute directory containing reviewed scene-plan.json")),("plan_manifest_sha256",s("reviewed exact scene-plan.json SHA-256")),("output_dir",s("new separate absolute directory")),("max_output_mib",json!({"type":"integer","minimum":16,"maximum":32768,"default":4096}))],&["plate_directory","plate_manifest_sha256","plan_directory","plan_manifest_sha256","output_dir"]),run}
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn durable_reviewed_texture_recheck_is_content_bound_and_regular(){
+        let dir=std::env::temp_dir().join(format!("kimo-reviewed-material-recheck-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&dir).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _drop=Cleanup(dir.clone());
+        let path=dir.join("asset.tif");let original=b"reviewed identity check fixture, not a TIFF decode";
+        fs::write(&path,original).unwrap();
+        let a=ReviewedTexture{file:"asset.tif".into(),bytes:original.len() as u64,sha256:crate::deps::sha256_hex(original),domain:Domain::Data,transform:Transform::default()};
+        verify_texture_member(&dir,&a).unwrap();
+        let modified=fs::metadata(&path).unwrap().modified().unwrap();
+        let mut altered=original.to_vec();altered[0]^=1;fs::write(&path,&altered).unwrap();
+        OpenOptions::new().write(true).open(&path).unwrap().set_times(fs::FileTimes::new().set_modified(modified)).unwrap();
+        assert!(verify_texture_member(&dir,&a).unwrap_err().contains("content identity changed"));
+        fs::write(&path,original).unwrap();
+        verify_texture_member(&dir,&a).unwrap();
+        #[cfg(unix)]{
+            // Matching reviewed bytes in another file are not authority to
+            // follow a substituted name during the post-render recheck.
+            let other=dir.join("other.tif");fs::rename(&path,&other).unwrap();
+            std::os::unix::fs::symlink(&other,&path).unwrap();
+            assert!(verify_texture_member(&dir,&a).unwrap_err().contains("nonsymlink file"));
+        }
+    }
     #[test]
     fn native_444_eight_and_exact_scaled_ten_bit_codes_agree_and_keep_excursions(){
         // Two pixels, three planar channels. Neutral chroma; below nominal

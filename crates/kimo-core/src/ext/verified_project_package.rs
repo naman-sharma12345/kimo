@@ -341,6 +341,14 @@ fn copy_original(source: &Path, dst: &Path, pin: &Pin) -> Result<Blob, String> {
     media_pins::check_fingerprint(pin, &verified, "staged package original")?;
     Ok(written)
 }
+/// Private renderer snapshot of an existing pinned original. Shares the
+/// exact streamed copy, independent byte verification and dependency record
+/// used for portable packages; this does not publish a package or alter the
+/// caller's project.
+pub(crate) fn stage_pinned_original(source:&Path,dst:&Path,staged_asset:&crate::model::Asset,pin:&Pin)->Result<DepRecord,String>{
+    copy_original(source,dst,pin)?;
+    Ok(full_dep(staged_asset,pin))
+}
 fn full_dep(asset: &crate::model::Asset, pin: &Pin) -> DepRecord {
     DepRecord {
         kind: serde_json::to_value(deps::asset_kind(&asset.path))

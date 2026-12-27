@@ -435,6 +435,61 @@ fn hashes_with_input(mut input: Process, pix: &str, deadline: Instant) -> Result
     }
     Ok((tb, v))
 }
+/// Exact short RGB16 native MOV picture clock used by host shutter. The
+/// caller already verified/staged the immutable original bytes. No generic
+/// source probe, proxy, seek, color conversion or FPS conform occurs here.
+pub(crate) fn host_rgb16_movie(path:&Path,width:u32,height:u32,num:u32,den:u32,deadline:Instant)->Result<Vec<String>,String>{
+    let meta=returned::native_plate_header(path,deadline)?;
+    let streams=meta["streams"].as_array().ok_or("native host MOV streams missing")?;
+    if streams.len()!=1{return Err("host shutter MOV must have exactly one picture stream, no other tracks".into())}
+    let s=&streams[0];
+    let allowed_tag=|key:&str,expected:&str|s.get(key).and_then(Value::as_str).is_none_or(|x|x=="unknown"||x==expected);
+    if s["codec_type"]!="video"||s["codec_name"]!="png"||s["pix_fmt"]!="rgb48be"||
+        int(&s["width"])!=Some(i64::from(width))||int(&s["height"])!=Some(i64::from(height))||
+        s["sample_aspect_ratio"]!="1:1"||s["field_order"]!="progressive"||s["color_range"]!="pc"||
+        !(s["color_space"]=="gbr"||s["color_space"]=="rgb")||
+        !allowed_tag("color_primaries","bt709")||!allowed_tag("color_transfer","linear")||
+        s.get("side_data_list").is_some_and(|v|v.as_array().is_none_or(|a|!a.is_empty()))||
+        s.get("tags").and_then(|v|v.get("rotate")).is_some()||int(&s["start_pts"])!=Some(0){
+        return Err("host shutter requires square-pixel progressive RGB48 PNG MOV, zero PTS, full-range RGB, no contradictory linear Rec709 tags or orientation".into())
+    }
+    let rate=Rat::new(num.into(),den.into())?;
+    for key in ["avg_frame_rate","r_frame_rate"]{
+        if Rat::parse(s[key].as_str().ok_or("native MOV frame rate missing")?)?!=rate{
+            return Err("host shutter source rate differs from exact project grid".into())
+        }
+    }
+    let tick=Rat::new(den.into(),num.into())?;
+    let tb=Rat::parse(s["time_base"].as_str().ok_or("native MOV timebase missing")?)?;
+    let duration=int(&s["duration_ts"]).filter(|x|*x>0).ok_or("exact native MOV duration required")?;
+    // Require a true integer native frame count; exact cross multiplication
+    // avoids rounding a terminal duration to fit an approximate label.
+    let count_n=i128::from(duration)*i128::from(tb.num)*i128::from(rate.num);
+    let count_d=i128::from(tb.den)*i128::from(rate.den);
+    if count_n%count_d!=0{return Err("native MOV terminal tick is not on exact picture grid".into())}
+    let count=usize::try_from(count_n/count_d).ok().filter(|n|(1..=4096).contains(n)).ok_or("native host MOV picture count exceeds 4096 bound")?;
+    if int(&s["nb_frames"])!=Some(count as i64){return Err("native MOV declared count differs from exact duration".into())}
+    let bytes=u64::from(width).checked_mul(u64::from(height)).and_then(|n|n.checked_mul(6)).ok_or("native host MOV raster overflow")?;
+    if bytes.checked_mul(count as u64).is_none_or(|n|n>256<<20){
+        return Err("host shutter native raw source spool exceeds 256 MiB bound; prepare shorter shot plates".into())
+    }
+    let mut cmd=returned::native_plate_ffmpeg(path);
+    cmd.args(["-frames:v",&(count+1).to_string()]);
+    let (actual,rows)=hashes_with_input(cmd,"rgb48be",deadline)?;
+    if rows.len()!=count{return Err("native MOV decoded picture count differs from exact declared span".into())}
+    for (i,row) in rows.iter().enumerate(){
+        if !actual.equal_ticks(row.pts,tick,i as i64)||!actual.equal_ticks(row.dur,tick,1)||row.bytes!=bytes as i64{
+            return Err(format!("native host MOV exact decoded ordinal {i} clock/raster mismatch"));
+        }
+    }
+    Ok(rows.into_iter().map(|row|row.hash).collect())
+}
+pub(crate) fn host_rgb16_decode(path:&Path,count:usize)->Process{
+    let mut cmd=returned::native_plate_ffmpeg(path);
+    cmd.args(["-map","0:v:0","-an","-sn","-dn","-fps_mode","passthrough","-frames:v",&count.to_string(),
+        "-c:v","rawvideo","-threads:v","1","-pix_fmt","+rgb48be","-f","rawvideo","-"]);
+    cmd
+}
 fn verify_input(source: &Native, tb: Rat, h: &[HashEntry]) -> Result<(), String> {
     if h.len() != source.pts.len() {
         return Err("decoded picture count disagrees with source clock".into());

@@ -17,6 +17,7 @@ impl Frames {
 }
 impl std::ops::Index<usize> for Frames { type Output = [u8]; fn index(&self, i: usize) -> &[u8] { self.get(self.first+i).expect("no decoded frame") } }
 mod silhouette_memo;
+mod particle_history;
 
 pub struct Cache { silhouettes:Option<std::sync::Arc<silhouette_memo::Memo>>, frames: HashMap<String, (String, std::sync::Arc<Frames>, temporal_media::Origin)>, /// Code clip frames per clip id: (signature, last slot asked for, slot -> canvas-size RGBA8). See codeclip.rs.
     code: HashMap<String, CodeSlots>, pub size: (u32, u32, f64), /// Export-only static layer cache (project is immutable for the cache's lifetime).
@@ -574,6 +575,7 @@ pub(crate) fn media_total(c:&Clip,fps:f64)->usize{
 mod decode_budget;
 mod nested_inputs;
 mod temporal_media;
+pub(crate) mod host_shutter;
 pub(crate) use temporal_media::{temporal_scoped_cache,temporal_source_frame,temporal_needs_scoped_cache};
 mod memory_plan;
 
@@ -661,7 +663,7 @@ fn decode_cost(p:&Project, a:&Asset, path:&str, count:usize)->memory_plan::Decod
         memory_plan::DecodeCost { heap, child }
 }
 /// One clip's decode window, collected by `prepare_window` and decoded after its loop (`alias`: same window as an earlier job).
-struct DecodeJob<'a> { c: &'a Clip, apath: String, orig: String, start: usize, count: usize, seek_base: Option<(f64, i64)>, sig: String, ia: usize, ib: usize, selected: bool, using_preview_proxy: bool, alias: Option<usize>, via_file: bool, fps:f64, independent:bool }
+struct DecodeJob<'a> { c: &'a Clip, apath: String, orig: String, start: usize, count: usize, seek_base: Option<(f64, i64)>, sig: String, ia: usize, ib: usize, selected: bool, using_preview_proxy: bool, alias: Option<usize>, via_file: bool, fps:f64, independent:bool, history:bool, history_origin:Option<temporal_media::Origin> }
 fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize, preview:bool, analysis:bool) -> Result<(), String> {
     cache.silhouettes=None;
     crate::sequence::validate_snapshot(p)?;
@@ -678,10 +680,15 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
         cache.size = (p.width, p.height, p.fps);
     }
     let all = t0 == f64::MIN;
-    let plan = nested_inputs::Plan::build(p, t0, t1, all,cache.independent_rate_scope)?;
+    let plan=if cache.temporal_scope{
+        nested_inputs::Plan::build_with_history(p,t0,t1,all,cache.independent_rate_scope,false)?
+    }else{
+        nested_inputs::Plan::build(p,t0,t1,all,cache.independent_rate_scope)?
+    };
     let flat = plan.clips;
     let times = plan.times;
     let owners=plan.owners;
+    let history_media=plan.history_media;
     let active: std::collections::HashSet<String> = times.keys().cloned().collect();
     if !all {
         cache.frames.retain(|k, _| active.contains(k)); cache.code.retain(|k, _| active.contains(k));
@@ -697,7 +704,7 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
     for c in &flat {
         let Source::Media { asset } = &c.source else { continue };
         if !active.contains(&c.id) || c.props.get("audio_only").map(|q| q.at(0.0)).unwrap_or(0.0) >= 0.5 { continue; }
-        let owner=owners[&c.id];let fps=owner.fps;let exact_reverse=c.reverse_picture.is_some();let independent=owner.independent||exact_reverse;
+        let owner=owners[&c.id];let fps=owner.fps;let exact_reverse=c.reverse_picture.is_some();let independent=owner.independent||exact_reverse;let history=history_media.contains(&c.id);
         c.validate_analytic_picture_span(fps)?;
         let total = media_total(c,fps);
         let (t0,t1) = times[&c.id];
@@ -730,11 +737,11 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
         let original_pin=p.editorial.pinned_media.get(asset);
         crate::media_pins::prepare_asset(p,asset,&mut cache.media_verified)?;
         let pin=cache.temporal_pins.get(&c.id);
-        if (original_pin.is_some()||independent)&&pin.is_some_and(|o|o.path!=original_path){return Err("pinned original cannot use a prior proxy temporal path".into())}
+        if (original_pin.is_some()||independent||history)&&pin.is_some_and(|o|o.path!=original_path){return Err("pinned original cannot use a prior proxy temporal path".into())}
         if let Some(origin) = pin { origin.verify(&c.id)?; }
         let preview_path=if let Some(origin)=pin { (origin.path!=original_path).then(||origin.path.clone()) }
-            else if !independent&&original_pin.is_none()&&preview&&c.analytic_speed_curve.is_none() {crate::proxy::preview_path(p,asset)}else{None};
-        let analysis_eligible = !independent && original_pin.is_none() && pin.is_none() && analysis && preview_path.is_none() && !p.color_pipeline.enabled && c.speed==1.0 && !c.retimed();
+            else if !independent&&!history&&original_pin.is_none()&&preview&&c.analytic_speed_curve.is_none() {crate::proxy::preview_path(p,asset)}else{None};
+        let analysis_eligible = !independent && !history && original_pin.is_none() && pin.is_none() && analysis && preview_path.is_none() && !p.color_pipeline.enabled && c.speed==1.0 && !c.retimed();
         let analysis_proxy = if analysis_eligible { crate::analysis_proxy::ensure(p, asset, &original_path) } else { None };
         let mut selected = preview_path.or_else(|| analysis_proxy.as_ref().map(|ap| ap.path.clone()));
         let mut apath=selected.clone().unwrap_or_else(||original_path.clone());
@@ -743,6 +750,7 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
             Err(_) if pin.is_none() && selected.is_some()=>{selected=None;apath=original_path.clone();std::fs::metadata(&apath).map_err(|e|format!("media stat: {e}"))?},
             Err(e)=>return Err(format!("media stat: {e}")),
         };
+        if history&&!stat.is_file(){return Err(format!("particle history donor '{}' must be a regular local file",c.id));}
         let using_preview_proxy = selected.is_some() && preview;
         let using_analysis_proxy = selected.is_some() && !using_preview_proxy;
         if using_preview_proxy{cache.proxy_clips.insert(c.id.clone(),asset.clone());}
@@ -753,10 +761,11 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
         let sig = if let Some(clock)=&c.analytic_speed_curve{format!("{sig}|analytic_v2|{}",clock.signature())}else{sig};
         let sig = if crate::reframe::active(c) { format!("{sig}|reframe|{}", crate::reframe::sig(c)) } else { sig };
         let sig = match &c.time_remap { Some(r) => format!("{sig}|remap|{}|{}", serde_json::to_string(&r.curve).unwrap_or_default(), r.offset), None => sig };
+        let sig=if history{format!("{sig}{}",particle_history::marker(p,c)?)}else{sig};
         if a.width>0 && p.color_pipeline.hlg_input_reference_peak_nits.is_some() && !cache.frames.values().any(|(s,_,_)|*s==sig) { p.color_pipeline.validate_hlg_reference_media(p,c,&apath)?; }
-        if let Some((s, fr, _)) = cache.frames.get(&c.id) { if *s == sig && fr.covers(ia, ib) { continue; } }
-        let shared=cache.frames.values().find(|(s,fr,_)|*s==sig&&fr.covers(ia,ib)).cloned();
-        if let Some(fr)=shared{cache.frames.insert(c.id.clone(),fr);continue}
+        if let Some((s, fr, origin)) = cache.frames.get(&c.id) { if *s == sig && fr.covers(ia, ib)&&(!history||origin.matches_history(&original_path)) { if history{origin.verify(&c.id)?;} continue; } }
+        let shared=cache.frames.values().find(|(s,fr,o)|*s==sig&&fr.covers(ia,ib)&&(!history||o.matches_history(&original_path))).cloned();
+        if let Some(fr)=shared{if history{fr.2.verify(&c.id)?;} cache.frames.insert(c.id.clone(),fr);continue}
         if a.width == 0 { cache.frames.insert(c.id.clone(), (sig, std::sync::Arc::new(Frames { still:false,working_linear:false,quantized:Default::default(),linear_buf: None, buf: vec![], fs: 0, first: 0 }), temporal_media::Origin::new(&apath, false)) ); continue; }
         // Ramps cache source-frame windows; constant-speed clips cache output-frame windows.
         // Still images are decoded once regardless of the requested timeline
@@ -769,23 +778,34 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
         // Real-time preview only (prepare_stream_range asks for both proxy kinds): a plain clip seeks straight to its window
         // (1 ms early, so the seek lands on the window's first frame) instead of decoding from its in point and trimming, so a
         // window deep into a clip costs its own frames, not everything before them. Every other caller decodes exactly as before.
-        let stream_seek = !independent && preview && analysis && !all && c.speed == 1.0 && !c.retimed() && matches!(c.time_mode, TimeMode::Normal) && !p.color_pipeline.enabled && !is_still_path(&apath);
+        let stream_seek = !independent && !history && preview && analysis && !all && c.speed == 1.0 && !c.retimed() && matches!(c.time_mode, TimeMode::Normal) && !p.color_pipeline.enabled && !is_still_path(&apath);
         let seek_base = if using_analysis_proxy { analysis_proxy.as_ref().and_then(|ap| crate::analysis_proxy::seek_base_for(ap, c, start)) }
             else if stream_seek { Some(((c.in_point + start as f64 / fps - 0.001).max(0.0), start as i64)) } else { None };
         // a clip with the very same window as one already queued shares its frames (what the cache lookup above did when decoding was in line)
         // A still holds frame zero across the whole clip, so different local
         // timeline windows with the same decode signature may share it too.
         let alias = jobs.iter().position(|j| j.sig == sig && j.start == start && j.count == count && (still || (j.ia == ia && j.ib == ib)) && j.apath == apath);
-        jobs.push(DecodeJob { c, apath, orig: original_path, start, count, seek_base, sig, ia, ib, selected: selected.is_some(), using_preview_proxy, alias, via_file: !independent && preview && analysis, fps, independent });
+        // Reuse the exact stat that gave this job its decode signature. A
+        // strict original may not be replaced during decoding and then
+        // stamped as though the new file had supplied all of its pixels.
+        let history_origin=if history{
+            let o=temporal_media::Origin::from_metadata(&original_path,true,&stat);
+            if !o.matches_history(&original_path){return Err(format!("particle history donor '{}' lacks a verifiable original stamp",c.id));}
+            Some(o)
+        }else{None};
+        jobs.push(DecodeJob { c, apath, orig: original_path, start, count, seek_base, sig, ia, ib, selected: selected.is_some(), using_preview_proxy, alias, via_file: !independent && !history && preview && analysis, fps, independent, history, history_origin });
     }
     let strict_scope = cache.temporal_scope;
     let run = |j: &DecodeJob| -> Result<(Frames, String, bool), String> {
-        match decode_grid_at(p,j.c,&j.apath,j.start,j.count,j.seek_base,j.via_file,limit,strict_scope||j.independent,j.fps,j.independent) {
+        if let Some(o)=&j.history_origin{o.verify(&j.c.id)?;}
+        let decoded=match decode_grid_at(p,j.c,&j.apath,j.start,j.count,j.seek_base,j.via_file,limit,strict_scope||j.independent||j.history,j.fps,j.independent) {
             Ok(fr) if j.selected && !strict_scope && !fr.covers(j.ia, j.ib) => Ok((decode(p, j.c, &j.orig, j.start, j.count, None, j.via_file, limit)?, format!("{}|original-fallback", j.sig), j.using_preview_proxy)),
             Ok(fr) => Ok((fr, j.sig.clone(), false)),
             Err(_) if j.selected && !strict_scope => Ok((decode(p, j.c, &j.orig, j.start, j.count, None, j.via_file, limit)?, format!("{}|original-fallback", j.sig), j.using_preview_proxy)),
             Err(e) => Err(e),
-        }
+        };
+        if let Some(o)=&j.history_origin{o.verify(&j.c.id)?;}
+        decoded
     };
     // Bound independent decoders even when many clips start simultaneously.
     // Each real decode may transiently hold a native-size image plus converted
@@ -825,7 +845,9 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
         };
         for k in first..end {
             let j = &jobs[k]; let (c, ia, ib) = (j.c, j.ia, j.ib);
-            if let Some(a) = j.alias { if let Some(x) = cache.frames.get(&jobs[a].c.id).cloned() { if x.1.covers(ia, ib) { cache.frames.insert(c.id.clone(), x); continue; } } let m = crate::guard::MemProfile::host();
+            if let Some(a) = j.alias { if let Some(x) = cache.frames.get(&jobs[a].c.id).cloned() { if x.1.covers(ia, ib)&&(!j.history||x.2.matches_history(&j.orig)) {
+                        if let Some(o)=&j.history_origin{o.verify(&c.id)?;x.2.verify(&c.id)?;}
+                        cache.frames.insert(c.id.clone(), x); continue; } } let m = crate::guard::MemProfile::host();
                     if memory_plan::decode_wave(&[Some(estimate(j))], 0, 1,
                       m.budget.saturating_sub(m.live), m.available.unwrap_or(usize::MAX)) == 0 {
                         return Err("alias decode working set exceeds bounded cache admission".into());
@@ -836,6 +858,7 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
             if let Some(pin)=cache.temporal_pins.get(&c.id){pin.verify(&c.id)?;}
             if dropped { cache.proxy_clips.remove(&c.id); }
             if (strict_scope||j.independent) && !fr.covers(ia,ib) { return Err(format!("clip '{}': nested temporal frames {ia}..={ib} unavailable",c.id)); }
+            if j.history&&!fr.covers(ia,ib){return Err(format!("particle history donor '{}' missing exact decoded range {ia}..={ib}",c.id));}
             if c.retimed()&&!fr.covers(ia,ib){return Err(format!("{} overrun for clip '{}': requested source frames {ia}..={ib}, decoded {} frame(s) starting at {}; shorten the ramp/clip or choose media with enough source duration",if c.time_remap.is_some(){"time remap"}else{"speed ramp"},c.id,fr.len(),fr.first))}
             let bytes=|fr:&Frames|fr.buf.len()+fr.linear_buf.as_ref().map(|b|b.len()*5).unwrap_or(0);
             let mut seen=std::collections::HashSet::new();
@@ -844,9 +867,11 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
             // seek are not proof of the canonical VFR grid for later temporal reads.
             let fallback = j.selected && sig != j.sig;
             let path = if fallback { &j.orig } else { &j.apath };
-            let strict = strict_scope || j.independent || (fallback || j.seek_base.is_none()) && (j.start as f64) < 2.0*j.fps
+            let strict = strict_scope || j.independent || j.history || (fallback || j.seek_base.is_none()) && (j.start as f64) < 2.0*j.fps
                 && std::env::var("KIMO_DECODER").ok().as_deref()!=Some("libav");
-            cache.frames.insert(c.id.clone(), (sig, std::sync::Arc::new(fr), temporal_media::Origin::new(path, strict).with_independent(j.independent,c,j.fps)));
+            let origin=if let Some(o)=&j.history_origin{o.verify(&c.id)?;o.clone()}
+                else{temporal_media::Origin::new(path,strict)};
+            cache.frames.insert(c.id.clone(),(sig,std::sync::Arc::new(fr),origin.with_independent(j.independent,c,j.fps)));
         }
         first = end;
     }
@@ -952,14 +977,54 @@ fn source_frame_h_checked(p:&Project,c:&Clip,lt:f64,cache:&Cache)->Result<(Frame
     if let Source::Precomp{tracks,..}=&c.source {
         // Same-rate wrappers can contain an independently rated child. Do
         // not swallow its Result merely because the wrapper shares our FPS.
-        if independent_rate_active()||cache.independent_rate_scope||p.editorial.sequences.values().any(|s|s.fps!=p.fps){
+        if independent_rate_active()||cache.independent_rate_scope||cache.temporal_scope||p.editorial.sequences.values().any(|s|s.fps!=p.fps){
             return nested_source_frame(p,c,lt,tracks,cache).map(|f|(f,None));
         }
     }
     if c.reverse_picture.is_some()||independent_grid(c,cache)&&actual_picture(p,c){
         require_exact_picture_window(p,c,lt,cache)?;
     }
+    if let Source::Emitter(e)=&c.source{
+        let mut f=Frame::new(p.width as usize,p.height as usize);
+        render_emitter_checked(p,c,e,c.display_time_at_fps(lt,p.fps),cache,&mut f)?;
+        if p.color_pipeline.enabled{crate::color::pipeline::input(p,c,&mut f)?;}
+        return Ok((f,None))
+    }
     Ok(source_frame_h(p,c,lt,cache))
+}
+
+fn render_emitter_checked(p:&Project,c:&Clip,e:&crate::particles::Emitter,lt:f64,cache:&Cache,f:&mut Frame)->Result<(),String>{
+    let _particle_scope=crate::particles::MaskScope::enter();
+    let emit=e.shape=="layer"&&!e.emit_clip.is_empty();
+    let has=e.colliders.iter().any(|x|x.kind=="layer");
+    let request=silhouette_memo::Request::new(p,cache,
+        std::iter::once(e.emit_clip.as_str()).filter(|_|emit).chain(e.colliders.iter().filter(|x|x.kind=="layer").map(|x|x.clip_id.as_str())));
+    let history=particle_history::Request::new(p,c,e,cache)?;
+    let alpha=|id:&str,t:f64|->Result<Option<crate::particles::Plane>,String>{
+        if history.check(id,t)?{Ok(Some(request.alpha_checked(id,t)?))}
+        else{Ok(request.alpha(id,t))}
+    };
+    let alpha_of=|id:&str|alpha(id,c.start+lt);
+    let follows=emit&&e.emit_follow||e.colliders.iter().any(|x|x.kind=="layer"&&x.follow);
+    let (b0,b1)=if follows{particle_history::bins(e,lt,lt)?}else{(0,-1)};
+    if emit||has{
+        let count=if follows{usize::try_from(b1.checked_sub(b0).and_then(|n|n.checked_add(1)).ok_or("silhouette history bin count overflow")?)
+            .map_err(|_|"silhouette history bin count overflow")?}else{0};
+        crate::guard::reserve(crate::particles::silhouette_workspace(e,f.w,f.h,count));
+    }
+    if emit{
+        crate::particles::set_emit_mask(alpha_of(&e.emit_clip)?,e.emit_edge);
+        if e.emit_follow{
+            crate::particles::set_emit_bins_checked((b0..=b1).map(|b|Ok((b,alpha(&e.emit_clip,particle_history::bin_time(c.start,b))?))),e.emit_edge)?;
+        }
+    }
+    if has{
+        crate::particles::set_layer_masks_checked(e.colliders.iter().map(|x|if x.kind=="layer"{alpha_of(&x.clip_id)}else{Ok(None)}))?;
+        crate::particles::set_layer_bins_checked(e.colliders.iter().enumerate().filter(|(_,x)|x.kind=="layer"&&x.follow)
+            .flat_map(|(ci,x)|(b0..=b1).map(move|b|(ci,x,b)))
+            .map(|(ci,x,b)|Ok((ci,b,alpha(&x.clip_id,particle_history::bin_time(c.start,b))?))))?;
+    }
+    crate::particles::render_fps(e,f,lt,p.fps);Ok(())
 }
 
 fn source_frame(p: &Project, c: &Clip, lt_in: f64, cache: &Cache) -> Frame { source_frame_h(p, c, lt_in, cache).0 }
@@ -1018,39 +1083,11 @@ fn source_frame_with_media(p: &Project, c: &Clip, lt_in: f64, cache: &Cache, med
                 let i = (y * w + x) * 4; let a = (fl + sk * (1.0 - fl)).clamp(0.0, 1.0); if a <= 0.0 { continue; }
                 for j in 0..3 { f.d[i + j] = ((fill_color[j] * fl + stroke_color[j] * sk * (1.0 - fl)) / a) as f32; } f.d[i + 3] = a as f32; } }
         }
-        Source::Emitter(e) => {
-            let _particle_scope=crate::particles::MaskScope::enter();
-            let emit=e.shape=="layer"&&!e.emit_clip.is_empty();
-            let has=e.colliders.iter().any(|c|c.kind=="layer");
-            let request=silhouette_memo::Request::new(p,cache,
-                std::iter::once(e.emit_clip.as_str()).filter(|_|emit).chain(e.colliders.iter().filter(|x|x.kind=="layer").map(|x|x.clip_id.as_str())));
-            let alpha_of=|id:&str|request.alpha(id,c.start+lt);
-            let bw=crate::particles::EMIT_BIN;
-            let lmax=e.life+e.life_var.abs();
-            let b1=(lt/bw).floor() as i64;
-            let b0=if e.prewarm{((lt-lmax)/bw).floor() as i64}else{((lt-lmax).max(0.)/bw).floor() as i64};
-            // Keep mandatory per-emitter derived masks separate from optional
-            // shared alpha retention; stream one full alpha plane at a time.
-            if emit||has{
-                let count=if emit&&e.emit_follow||e.colliders.iter().any(|x|x.kind=="layer"&&x.follow){
-                    b1.checked_sub(b0).and_then(|n|n.checked_add(1)).and_then(|n|usize::try_from(n).ok())
-                        .filter(|_|lmax.is_finite()).unwrap_or_else(||panic!("invalid silhouette history bin count"))
-                }else{0};
-                crate::guard::reserve(crate::particles::silhouette_workspace(e,w,h,count));
-            }
-            if emit{
-                crate::particles::set_emit_mask(alpha_of(&e.emit_clip),e.emit_edge);
-                if e.emit_follow{
-                    crate::particles::set_emit_bins((b0..=b1).map(|b|(b,request.alpha(&e.emit_clip,c.start+((b as f64+0.5)*bw).max(0.)))),e.emit_edge);
-                }
-            }
-            if has{
-                crate::particles::set_layer_masks(e.colliders.iter().map(|x|if x.kind=="layer"{alpha_of(&x.clip_id)}else{None}));
-                crate::particles::set_layer_bins(e.colliders.iter().enumerate().filter(|(_,x)|x.kind=="layer"&&x.follow)
-                    .flat_map(|(ci,x)|(b0..=b1).map(move|b|(ci,x,b)))
-                    .map(|(ci,x,b)|(ci,b,request.alpha(&x.clip_id,c.start+((b as f64+0.5)*bw).max(0.)))));
-            }
-            crate::particles::render_fps(e,&mut f,lt,p.fps);
+        Source::Emitter(e)=>{
+            // Normal rendering enters the checked wrapper below. Legacy
+            // internal non-Result callers must not turn missing history
+            // into apparently valid particles either.
+            if render_emitter_checked(p,c,e,lt,cache,&mut f).is_err(){f.d.fill(f32::NAN);}
         }
         Source::SpeedLines(s) => crate::speedlines::render(s, &mut f, lt),
         Source::GlitchConfetti(s) => crate::confetti::render(s, &mut f, lt),
@@ -2491,16 +2528,23 @@ fn silhouette_alpha(p:&Project,id:&str,tt:f64,cache:&Cache)->Option<crate::parti
     silhouette_memo::Request::new(p,cache,std::iter::once(id)).alpha(id,tt)
 }
 pub fn render_clip_alone(p_in: &Project, id: &str, t: f64, cache: &Cache) -> Option<Frame> {
+    render_clip_alone_checked(p_in,id,t,cache).ok()
+}
+fn render_clip_alone_checked(p_in:&Project,id:&str,t:f64,cache:&Cache)->Result<Frame,String>{
     let resolved_owner; let p: &Project = if p_in.links.is_empty() && p_in.expr_scripts.is_empty() { p_in } else { resolved_owner = crate::ext::expr_interp_v7::resolve_live(p_in); resolved_owner.as_ref() };
-    let c = p.tracks.iter().flat_map(|tr| tr.clips.iter()).find(|c| c.id == id)?; render_clip_alone_as(p, c, t, cache)
+    let c=p.tracks.iter().flat_map(|tr|tr.clips.iter()).find(|c|c.id==id).ok_or_else(||format!("layer '{id}' is not in owning scope"))?;
+    render_clip_alone_as_checked(p,c,t,cache)
 }
 /// The track of a clip rendered alone that carries the clips its effects read (render_clip_alone_as); never drawn.
 const ALONE_SRC_TRACK: &str = "\u{1}alone_src";
 /// render_clip_alone for a clip given by value (e.g. one lengthened past its out point, pushwipe::outgoing_clip).
-pub fn render_clip_alone_as(p: &Project, c: &Clip, t: f64, cache: &Cache) -> Option<Frame> {
-    if MATTE_DEPTH.with(|d| d.get()) >= 3 { return None; }
-    let c = c.clone();
-    if t < c.start - 1e-9 || t >= c.start + c.duration - 1e-9 { return Some(Frame::new(p.width as usize, p.height as usize)); }
+pub fn render_clip_alone_as(p:&Project,c:&Clip,t:f64,cache:&Cache)->Option<Frame>{
+    render_clip_alone_as_checked(p,c,t,cache).ok()
+}
+fn render_clip_alone_as_checked(p:&Project,c:&Clip,t:f64,cache:&Cache)->Result<Frame,String>{
+    if MATTE_DEPTH.with(|d|d.get())>=3{return Err("layer silhouette nesting exceeds exact depth".into())}
+    let c=c.clone();
+    if t<c.start-1e-9||t>=c.start+c.duration-1e-9{return Ok(Frame::new(p.width as usize,p.height as usize));}
     let mut c = c; if let Some(m) = c.mask.as_mut() { m.matte = None; }
     // the clips its displacement map / set matte read come along on a hidden track, so those effects run here too (the outgoing
     // picture of a push, a matte source); each is read at t held to its own span, as a gradient wipe's luma clip is, so a map laid
@@ -2528,7 +2572,7 @@ pub fn render_clip_alone_as(p: &Project, c: &Clip, t: f64, cache: &Cache) -> Opt
     struct RestoreDepth;
     impl Drop for RestoreDepth { fn drop(&mut self) { MATTE_DEPTH.with(|d| d.set(d.get() - 1)); } }
     MATTE_DEPTH.with(|d| d.set(d.get() + 1)); let _guard = RestoreDepth;
-    render_frame_opts(&sub, t, cache, true).ok()
+    render_frame_opts(&sub,t,cache,true)
 }
 
 /// lens_flare mode 1: the source position (strings.source_clip / source_light, else x/y) and the occluder visibility (strings.occluder, rendered alone

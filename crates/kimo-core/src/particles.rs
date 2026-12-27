@@ -101,6 +101,26 @@ pub fn set_layer_bins(b:impl IntoIterator<Item=(usize,i64,Option<Plane>)>){
 }
 pub fn clear_layer_bins(){LAYER_BINS.with(|l|l.borrow_mut().clear());}
 
+// Exact historical media checkout can return errors. Convert each plane
+// immediately into its derived representation, but propagate a failed input
+// before installing partial particle state.
+pub(crate) fn set_emit_bins_checked(bins:impl IntoIterator<Item=Result<(i64,Option<Plane>),String>>,edge:bool)->Result<(),String>{
+    let map=bins.into_iter().map(|r|{
+        let (b,m)=r?;
+        Ok((b,std::rc::Rc::new(m.map(|pl|points(pl,edge)).unwrap_or_default())))
+    }).collect::<Result<std::collections::HashMap<_,_>,String>>()?;
+    EMIT_BINS.with(|e|*e.borrow_mut()=map);Ok(())
+}
+pub(crate) fn set_layer_masks_checked(m:impl IntoIterator<Item=Result<Option<Plane>,String>>)->Result<(),String>{
+    let masks=m.into_iter().map(|r|r.map(|o|o.map(bytes))).collect::<Result<Vec<_>,String>>()?;
+    LAYER_MASKS.with(|l|*l.borrow_mut()=masks);Ok(())
+}
+pub(crate) fn set_layer_bins_checked(b:impl IntoIterator<Item=Result<(usize,i64,Option<Plane>),String>>)->Result<(),String>{
+    let mut masks=std::collections::HashMap::new();
+    for r in b{let (i,k,m)=r?;if let Some(pl)=m{masks.insert((i,k),bytes(pl));}}
+    LAYER_BINS.with(|l|*l.borrow_mut()=masks);Ok(())
+}
+
 /// Per-invocation state, restored even when a nested layer, panic or
 /// cancellation interrupts the emitter. A graph emitter starts with no
 /// leftover birth/collider bins from a parent timeline emitter.

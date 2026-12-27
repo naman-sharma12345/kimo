@@ -135,6 +135,26 @@ impl Sequence {
         let base_worlds=scene.nodes.iter().map(|n|n.world).collect();
         Ok(Self {scene,opts,base_worlds,textures:TextureSet::prepare(&[],0)?,lights:None,cached:None,stats:SequenceStats::default()})
     }
+    /// Own one already prepared immutable texture set for a whole native
+    /// sequence. The supplied plate/scene colors must be in the explicitly
+    /// declared working gamut; the prepared texture color basis is checked.
+    /// No texture path or decoding occurs inside this backend. The caller
+    /// should bind approved external source bytes before preparing the set.
+    /// Validate all material bindings (including unused material entries)
+    /// before any per-frame render; the actual UV/tangent geometry is still
+    /// checked when the acceleration data is compiled.
+    pub fn new_with_textures(scene:Scene,opts:CompositeOptions,textures:TextureSet,working_gamut:usize)->Result<Self,String>{
+        super::super::scene::validate(&scene)?;
+        if working_gamut>7||textures.working_gamut()!=working_gamut {
+            return Err("native composite sequence texture working gamut differs from declared scene/plate working gamut".into());
+        }
+        if textures.is_empty() {
+            return Err("native textured composite sequence requires at least one prepared texture".into());
+        }
+        for material in &scene.materials { textures.validate_surface(material)?; }
+        let base_worlds=scene.nodes.iter().map(|n|n.world).collect();
+        Ok(Self {scene,opts,base_worlds,textures,lights:None,cached:None,stats:SequenceStats::default()})
+    }
     /// Drop owned acceleration resources and return exact preparation counts.
     pub fn finish(self)->SequenceStats { self.stats }
     /// Optional retained acceleration data must never be the reason that
@@ -177,8 +197,8 @@ impl Sequence {
     /// Consume one opaque scene-linear frame with a new exact camera and
     /// optional complete world-matrix replacement. Validate all frame-local
     /// inputs/ray limits even when the immutable acceleration data is warm.
-    /// The scene owns all assets; no external paths, textures, or cross-scene
-    /// prepared state can be inserted through this API.
+    /// The sequence owns its immutable prepared assets; no external path,
+    /// texture reload, or cross-scene prepared state can be inserted here.
     pub fn render(&mut self,plate:Frame,camera:Camera,world_override:Option<&[[[f64;4];4]]>)->Result<CompositeOutput,String>{
         self.release_for_workspace(plate.w.saturating_mul(plate.h).saturating_mul(64));
         let worlds=world_override.unwrap_or(&self.base_worlds);
@@ -426,6 +446,44 @@ mod sequence_tests {
         assert_eq!(bad.unwrap_err(),"registered alpha metadata conflict");
         assert_eq!(attempts,1);
         assert!(seq.cached.is_some());
+    }
+
+    #[test]
+    fn immutable_textured_sequence_matches_fresh_render_all_bits_and_uv_motion() {
+        use crate::threed::{scene_texture::{Domain, Source, TextureInput, Transform, Transfer},texture_material::{Slot,Wrap}};
+        let (mut scene,opts)=fixture();
+        let make=|rgba8,domain|TextureInput{source:Source::Rgba8{width:2,height:2,rgba8},domain,transform:Transform::default()};
+        let inputs=vec![
+            make(vec![128,64,192,255,200,50,20,255,30,220,90,255,220,200,60,255],Domain::Color{gamut_id:0,transfer:Transfer::Srgb}),
+            make(vec![128,64,160,255,255,192,20,255,80,64,255,255,220,140,96,255],Domain::Data),
+            make(vec![128,128,255,255,192,128,237,255,64,128,237,255,128,192,237,255],Domain::Data),
+        ];
+        let slot=|image|Slot{image,wrap_s:Wrap::Repeat,wrap_t:Wrap::Clamp,linear:true};
+        let scalar=scene.clone();
+        scene.materials[0].base=Some(slot(0));
+        scene.materials[0].metal_rough=Some(slot(1));
+        scene.materials[0].occlusion=Some(slot(1));
+        scene.materials[0].normal=Some(slot(2));
+        assert!(Sequence::new(scene.clone(),opts.clone()).is_err(),"legacy scalar constructor does not silently load textures");
+        assert!(Sequence::new_with_textures(scene.clone(),opts.clone(),TextureSet::prepare(&inputs,0).unwrap(),1).is_err(),"working color basis must match prepared set");
+        let prepared=TextureSet::prepare(&inputs,0).unwrap();
+        assert_eq!(prepared.working_gamut(),0);
+        let mut sequence=Sequence::new_with_textures(scene.clone(),opts.clone(),TextureSet::prepare(&inputs,0).unwrap(),0).unwrap();
+        let base=vec![scene.nodes[0].world];let mut shifted=base.clone();shifted[0][0][3]=0.31;
+        let scalar_pixels=render(&scalar,plate(0),&opts).unwrap().frame.d;
+        for (i,worlds) in [&base,&base,&shifted,&shifted].into_iter().enumerate(){
+            let cam=Camera{eye:[i as f64*0.025,0.,0.],pan:i as f64*0.6,..scene.camera};
+            let mut fresh=scene.clone();fresh.camera=cam;fresh.nodes[0].world=worlds[0];
+            let expected=render_textured(&fresh,plate(i),&opts,&prepared).unwrap();
+            let actual=sequence.render(plate(i),cam,Some(worlds.as_slice())).unwrap();
+            assert!(actual.frame.d.iter().zip(&expected.frame.d).all(|(a,b)|a.to_bits()==b.to_bits()),"textured frame {i} differs from fresh geometry/UV evaluation");
+            assert_eq!(serde_json::to_value(&actual.stats).unwrap(),serde_json::to_value(&expected.stats).unwrap());
+            assert!(actual.stats.beauty.textured_subsamples>0);
+            if i==0{assert_ne!(actual.frame.d,scalar_pixels);}
+        }
+        let stats=sequence.finish();
+        assert_eq!((stats.geometry_compilations,stats.geometry_reuses),(2,2));
+        assert_eq!((stats.lighting_builds,stats.lighting_reuses),(1,3));
     }
 
 }

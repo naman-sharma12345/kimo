@@ -153,6 +153,8 @@ fn write_frame(
     p: &Project,
     alpha: Alpha,
     index: usize,
+    shutter: Option<&render::host_shutter::Plan>,
+    media: Option<&render::host_shutter::Media>,
 ) -> Result<(), String> {
     let q = &p.color_pipeline;
     let (primaries, white) = crate::color::managed::chroma(q.working_gamut);
@@ -165,14 +167,22 @@ fn write_frame(
         Text::from("kimoAlphaMode"),
         AttributeValue::Text(Text::from(alpha.name())),
     );
-    attributes.other.insert(
-        Text::from("kimoTimelineFrame"),
-        AttributeValue::I32(index as i32),
-    );
-    attributes.other.insert(
-        Text::from("kimoTimelineSeconds"),
-        AttributeValue::F64(index as f64 / p.fps),
-    );
+    if let Some(plan)=shutter {
+        attributes.other.insert(Text::from("kimoOutputFrame"),AttributeValue::I32(index as i32));
+        attributes.other.insert(Text::from("kimoOutputSeconds"),AttributeValue::F64(plan.time(index)));
+        attributes.other.insert(Text::from("kimoOutputRateNumerator"),AttributeValue::I32(plan.output_rate.num as i32));
+        attributes.other.insert(Text::from("kimoOutputRateDenominator"),AttributeValue::I32(plan.output_rate.den as i32));
+        attributes.other.insert(Text::from("kimoHostShutterSamples"),AttributeValue::Text(Text::from(plan.frame_metadata(index,media)?.to_string().as_str())));
+    } else {
+        attributes.other.insert(
+            Text::from("kimoTimelineFrame"),
+            AttributeValue::I32(index as i32),
+        );
+        attributes.other.insert(
+            Text::from("kimoTimelineSeconds"),
+            AttributeValue::F64(index as f64 / p.fps),
+        );
+    }
     attributes
         .other
         .insert(Text::from("kimoProjectFps"), AttributeValue::F64(p.fps));
@@ -223,6 +233,9 @@ fn run(s: &mut Session, a: &Value) -> Result<Value, String> {
     let p = &s.project;
     let alpha = Alpha::parse(a)?;
     let (first, count) = bounds(p, a)?;
+    let shutter=a.get("host_shutter").map(|v|render::host_shutter::Plan::parse(p,v,first,count)).transpose()?;
+    let project_binding=shutter.as_ref().map(|_|render::host_shutter::project_sha(p)).transpose()?;
+    let output_fps=shutter.as_ref().map_or(p.fps,|plan|plan.fps());
     let dest = publish::destination(str_arg(a, "dest_dir")?)
         .map_err(|e| format!("float EXR sequence destination: {e}"))?;
     let parent = dest
@@ -232,14 +245,20 @@ fn run(s: &mut Session, a: &Value) -> Result<Value, String> {
     // complete, synced and hashed. Reuse established no-replace Linux and
     // Windows publisher; never silently replace an existing destination.
     let mut stage = Stage::new(parent)?;
+    let media=if let Some(plan)=&shutter{render::host_shutter::Media::prepare(p,plan,&stage.path)?}else{None};
+    let media_evidence=media.as_ref().map(|m|m.metadata());
     let mut cache = render::Cache::new_export();
     let mut records = Vec::with_capacity(count);
     let mut bytes = 0u64;
     for index in first..first + count {
         crate::guard::check();
-        let t = index as f64 / p.fps;
-        render::prepare_at(p, &mut cache, Some(t))?;
-        let mut frame = render::render_frame_opts(p, t, &cache, true)?;
+        let t = shutter.as_ref().map_or(index as f64 / p.fps,|plan|plan.time(index));
+        let mut frame = if let Some(plan)=&shutter {
+            render::host_shutter::render(p,plan,index,media.as_ref())?
+        } else {
+            render::prepare_at(p, &mut cache, Some(t))?;
+            render::render_frame_opts(p, t, &cache, true)?
+        };
         if (frame.w, frame.h) != (p.width as usize, p.height as usize) {
             return Err("float EXR renderer returned a different canvas".into());
         }
@@ -248,16 +267,20 @@ fn run(s: &mut Session, a: &Value) -> Result<Value, String> {
         let path = stage.path.join(&filename);
         let block_scratch = 256usize * 256 * 16 * 8;
         crate::resource_limits::reserve(block_scratch)?;
-        write_frame(&path, &frame, p, alpha, index)?;
+        write_frame(&path, &frame, p, alpha, index, shutter.as_ref(), media.as_ref())?;
         crate::effects::recycle(std::mem::take(&mut frame.d));
         let hash = crate::proxy::fingerprint(&path)?;
         bytes = bytes
             .checked_add(hash.stamp.bytes)
             .filter(|v| *v <= MAX_RAW_BYTES)
             .ok_or("float sequence output exceeded byte cap")?;
-        records.push(json!({"frame":index,"time_seconds":t,"file":filename,"bytes":hash.stamp.bytes,"sha256":hash.sha256}));
+        let mut record=json!({"frame":index,"time_seconds":t,"file":filename,"bytes":hash.stamp.bytes,"sha256":hash.sha256});
+        if let Some(plan)=&shutter {record["host_samples"]=plan.frame_metadata(index,media.as_ref())?;}
+        records.push(record);
     }
-    let manifest = json!({"format":"kimo_scene_linear_exr_sequence_v1","width":p.width,"height":p.height,
+    // Private verified source snapshots must not become deliverables.
+    if let Some(media)=media{media.remove_inputs()?;}
+    let mut manifest = json!({"format":"kimo_scene_linear_exr_sequence_v1","width":p.width,"height":p.height,
         "start_frame":first,"frame_count":count,"end_frame_exclusive":first+count,"fps":p.fps,
         "frame_clock":"zero-based timeline frame / exact project fps value","working_gamut":p.color_pipeline.working_gamut,
         "reference_white_nits":p.color_pipeline.reference_white,"reference_white_measured":false,
@@ -265,6 +288,15 @@ fn run(s: &mut Session, a: &Value) -> Result<Value, String> {
         "transparent_canvas":true,"output_transform_applied":false,"audio":false,"codec":"PIZ lossless",
         "source_policy":"original export mode; existing media pins enforced by native rendering; unpinned sources not certified",
         "frames":records});
+    if let Some(plan)=&shutter {
+        manifest["format"]=json!("kimo_scene_linear_host_shutter_exr_sequence_v1");
+        manifest["fps"]=json!(output_fps);
+        manifest["frame_clock"]=json!("zero-based output frame / exact output rational rate; project grid recorded separately");
+        manifest["host_shutter"]=plan.metadata();
+        manifest["source_project_sha256"]=json!(project_binding);
+        manifest["native_media_sources"]=media_evidence.unwrap_or_else(||json!([]));
+        manifest["source_policy"]=json!("strict private verified RGB16 native ordinal snapshots or audited procedural sources; no proxy, no missing-frame clamp or frame-rate interpolation");
+    }
     let manifest_path = stage.path.join("manifest.json");
     let encoded = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
     let mut file = fs::OpenOptions::new()
@@ -285,24 +317,25 @@ fn run(s: &mut Session, a: &Value) -> Result<Value, String> {
     // As in verified package publication, a post-commit directory sync
     // failure must not be reported as an uncommitted/retryable export.
     let parent_synced = cfg!(unix) && publish::sync_dir(parent).is_ok();
-    Ok(
-        json!({"directory":dest,"manifest":dest.join("manifest.json"),"manifest_sha256":manifest_hash.sha256,
-        "start_frame":first,"frame_count":count,"end_frame_exclusive":first+count,"fps":p.fps,
+    let mut result=json!({"directory":dest,"manifest":dest.join("manifest.json"),"manifest_sha256":manifest_hash.sha256,
+        "start_frame":first,"frame_count":count,"end_frame_exclusive":first+count,"fps":output_fps,
         "width":p.width,"height":p.height,"alpha_mode":alpha.name(),"sample_type":"FLOAT32",
         "working_gamut":p.color_pipeline.working_gamut,"working_domain":"scene_linear","transparent_canvas":true,
-        "output_transform_applied":false,"image_bytes":bytes,"parent_directory_synced":parent_synced,"audio":false}),
-    )
+        "output_transform_applied":false,"image_bytes":bytes,"parent_directory_synced":parent_synced,"audio":false});
+    if let Some(plan)=&shutter {result["host_shutter"]=plan.metadata();result["source_project_sha256"]=json!(project_binding);}
+    Ok(result)
 }
 
 pub fn commands() -> Vec<Command> {
     vec![Command{
     name:"export_scene_linear_exr_sequence",
-    description:"Export transparent native scene-linear FLOAT32 EXR frames with explicit alpha and an atomic hashed sequence manifest. No view transform or 8-bit pipe; preserves signed HDR, original timeline frame numbers and associated coverage. A one-frame range is a still. Windows/Linux, new directory only.",
+    description:"Export transparent native scene-linear FLOAT32 EXR frames with explicit alpha and an atomic hashed manifest. Optional host_shutter integrates the admitted high-rate procedural/verified RGB16 shot on a lower exact output grid; start_frame then addresses output ordinals. No view transform or 8-bit pipe; signed HDR retained. Windows/Linux, new directory only.",
     mutates:false,
     schema:obj(vec![("dest_dir",s("explicit absolute new image-sequence directory; existing parent")),
         ("start_frame",json!({"type":"integer","minimum":0,"maximum":MAX_FRAME_INDEX-1})),
         ("frame_count",json!({"type":"integer","minimum":1,"maximum":MAX_FRAMES})),
-        ("alpha_mode",json!({"type":"string","enum":["associated","straight"]}))],
+        ("alpha_mode",json!({"type":"string","enum":["associated","straight"]})),
+        ("host_shutter",json!({"type":"object","additionalProperties":false,"description":"Opt-in whole-host exposure; project must be strict managed shot at exact 2..8x output cadence; native media only pinned same-rate full-range RGB16 PNG MOV, explicit linear Rec709. No nested/temporal/history or existing shutter. Output indices replace timeline indices.","properties":{"output_rate":{"type":"object","additionalProperties":false,"properties":{"num":{"type":"integer","minimum":1},"den":{"type":"integer","minimum":1}},"required":["num","den"]},"open_cells":{"type":"integer","minimum":0,"maximum":6},"length_cells":{"type":"integer","minimum":2,"maximum":8},"curve":{"type":"string","enum":["box","triangle"]}},"required":["output_rate","open_cells","length_cells","curve"]}))],
         &["dest_dir","start_frame","frame_count","alpha_mode"]),run,
 }]
 }

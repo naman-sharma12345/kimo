@@ -17,6 +17,7 @@ pub(super) struct Plan {
     pub times: HashMap<String, (f64, f64)>,
     index: HashMap<String, usize>,
     pub owners: HashMap<String, Owner>,
+    pub history_media: HashSet<String>,
 }
 
 fn extend(m: &mut HashMap<String, (f64, f64)>, id: &str, lo: f64, hi: f64) {
@@ -38,8 +39,11 @@ impl Plan {
         all: bool,
         independent: bool,
     ) -> Result<Self, String> {
-        let mut plan = Self::default();
-        plan.scope(project, t0, t1, all, 0, independent)?;
+        Self::build_with_history(project,t0,t1,all,independent,true)
+    }
+    pub fn build_with_history(project:&Project,t0:f64,t1:f64,all:bool,independent:bool,ordinary_history:bool)->Result<Self,String>{
+        let mut plan=Self::default();
+        plan.scope(project,t0,t1,all,0,independent,ordinary_history)?;
         Ok(plan)
     }
 
@@ -81,6 +85,7 @@ impl Plan {
         all: bool,
         depth: usize,
         independent: bool,
+        ordinary_history:bool,
     ) -> Result<(), String> {
         if depth > 64 {
             return Err("nested composition depth exceeds 64".into());
@@ -136,6 +141,14 @@ impl Plan {
                 }
             }
         }
+        // A sparse temporal/EffectCraft checkout remains just that one
+        // exact instant, not an implicit history expansion. If an actual
+        // history emitter is evaluated there, its checked route refuses.
+        // The first exact tier is owning-root only. Same-rate nested
+        // precomps also use the legacy non-Result source path, which can
+        // discard a child failure during compositing. Refuse these media
+        // histories at preparation, without rejecting procedural follows.
+        if ordinary_history{self.history_media.extend(super::particle_history::extend(p,&mut spans,independent||depth!=0)?);}
         for c in p.tracks.iter().flat_map(|t| t.clips.iter()) {
             let Some(&(lo, hi)) = spans.get(&c.id) else {
                 continue;
@@ -167,6 +180,7 @@ impl Plan {
                         all,
                         depth + 1,
                         independent || sub.fps != p.fps,
+                        ordinary_history,
                     )?;
                 }
                 Source::Code(_) | Source::Media { .. } => self.add(

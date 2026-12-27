@@ -60,7 +60,7 @@ impl Default for Transform {
     }
 }
 impl Transform {
-    fn validate(&self) -> Result<(), String> {
+    pub(crate) fn validate(&self) -> Result<(), String> {
         if self.offset.iter().any(|v| !v.is_finite() || v.abs() > 1e9)
             || self
                 .scale
@@ -95,7 +95,7 @@ impl Transform {
             (-s * p[0] + c * p[1]) * self.scale[1].signum(),
         ]
     }
-    fn normal_compatible(&self) -> bool {
+    pub(crate) fn normal_compatible(&self) -> bool {
         (self.scale[0].abs() - self.scale[1].abs()).abs()
             <= 1e-12 * self.scale[0].abs().max(self.scale[1].abs())
     }
@@ -125,6 +125,7 @@ struct Texture {
 pub struct TextureSet {
     textures: Vec<Texture>,
     mip_bytes: usize,
+    working_gamut: usize,
 }
 #[derive(Clone, Copy)]
 pub(super) struct Footprint {
@@ -243,10 +244,19 @@ fn charge_mips(w: usize, h: usize, used: &mut usize, scratch: usize) -> Result<(
     if total > MAX_MIP_BYTES {
         return Err("limit_exceeded: total prepared texture mip storage exceeds 256 MiB".into());
     }
+    // Mandatory prepared storage from previous textures remains resident.
+    // Check aggregate storage plus the current decode scratch even when a
+    // direct Rust caller has not installed the counting allocator; the
+    // separate incremental reservation checks the actual live process.
+    let mandatory = total.checked_add(scratch).ok_or("texture scratch overflow")?;
+    let effective = crate::resource_limits::current().memory_bytes.min(
+        crate::guard::BUDGET.load(std::sync::atomic::Ordering::Relaxed) as u64,
+    );
+    if mandatory as u64 > effective {
+        return Err("limit_exceeded: mandatory material texture mips plus decode scratch exceed session memory budget".into());
+    }
     crate::resource_limits::reserve(
-        bytes
-            .checked_add(scratch)
-            .ok_or("texture scratch overflow")?,
+        bytes.checked_add(scratch).ok_or("texture scratch overflow")?,
     )?;
     *used = total;
     Ok(())
@@ -648,6 +658,7 @@ impl TextureSet {
         Ok(Self {
             textures,
             mip_bytes,
+            working_gamut,
         })
     }
     pub fn len(&self) -> usize {
@@ -658,6 +669,11 @@ impl TextureSet {
     }
     pub fn mip_bytes(&self) -> usize {
         self.mip_bytes
+    }
+    /// The explicit color basis in which any Color-domain material pixels
+    /// were prepared. Raw data-domain channels are never color-transformed.
+    pub fn working_gamut(&self) -> usize {
+        self.working_gamut
     }
     pub(super) fn validate_surface(&self, s: &Surface) -> Result<(), String> {
         let mut scalar = s.clone();
@@ -1017,4 +1033,17 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn mandatory_aggregate_mips_respect_session_limit_without_counting_allocator() {
+        let p=vec![128u8;64*64*4];
+        let mut p=p;for a in p.chunks_exact_mut(4){a[3]=255;}
+        let inputs=[input(64,64,p.clone(),Domain::Data),input(64,64,p,Domain::Data)];
+        let one=mip_cost(64,64).unwrap();
+        let mut limit=crate::resource_limits::current();
+        limit.memory_bytes=(one+2048) as u64;
+        let _scope=crate::resource_limits::install(limit);
+        let err=TextureSet::prepare(&inputs,0).err().expect("aggregate mandatory mips must refuse");
+        assert!(err.contains("mandatory material texture mips"),"{err}");
+    }
+
 }

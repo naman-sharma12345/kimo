@@ -497,7 +497,7 @@ fn validate_facility(
 fn native_plate_input_options(cmd: &mut Process) -> &mut Process {
     cmd.args(["-protocol_whitelist", "file", "-f", "mov", "-enable_drefs", "0", "-use_absolute_path", "0"])
 }
-fn native_plate_header(path: &Path, deadline: Instant) -> Result<Value, String> {
+pub(super) fn native_plate_header(path: &Path, deadline: Instant) -> Result<Value, String> {
     let cap = 1 << 20;
     let mut cmd = Process::new("ffprobe");
     cmd.args(["-v", "error", "-threads", "2"]);
@@ -506,7 +506,7 @@ fn native_plate_header(path: &Path, deadline: Instant) -> Result<Value, String> 
     let data = capture_bounded(&mut cmd, cap, deadline).map_err(|e| format!("native verified MOV probe refused: {e}"))?;
     serde_json::from_slice(&data).map_err(|e| format!("invalid native verified MOV probe: {e}"))
 }
-fn native_plate_ffmpeg(path: &Path) -> Process {
+pub(super) fn native_plate_ffmpeg(path: &Path) -> Process {
     let mut cmd = Process::new("ffmpeg");
     cmd.args(["-v", "error", "-nostdin", "-copyts", "-noautorotate", "-threads", "2"]);
     native_plate_input_options(&mut cmd).arg("-i").arg(path);
