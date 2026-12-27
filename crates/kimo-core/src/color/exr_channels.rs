@@ -717,8 +717,18 @@ pub(crate) fn verified_sequence_frame(
         a.environment_map.is_some() || a.wrap_mode_name.is_some() ||
         a.original_data_window.is_some() || a.world_to_camera.is_some() ||
         a.world_to_normalized_device.is_some() ||
-        a.layer_name.as_ref().is_some_and(|n|n.eq("display-linear-master")) {
+        a.near_clip_plane.is_some() || a.far_clip_plane.is_some() ||
+        a.horizontal_field_of_view.is_some() || a.vertical_field_of_view.is_some() ||
+        a.deep_image_state.is_some() || a.film_key_code.is_some() {
         return Err("sequence requires explicit scene-linear chromaticities, white and unambiguous flat single-view registration".into());
+    }
+    // These are authored semantic Kimo utility names, not arbitrary artist
+    // labels. Matching channel count and a pasted color tag cannot convert
+    // these products into scene-linear pictures.
+    if a.layer_name.as_ref().is_some_and(|name|
+        ["display-linear-master","data-aov","shadow-transfer","STMap","environment-radiance"]
+            .iter().any(|label|name.eq(*label))) {
+        return Err("sequence cannot import a known non-beauty utility or display-master part as a scene-linear picture".into());
     }
     verify_beauty_color(h,spec.gamut,spec.white)?;
     let fps=spec.rate.0 as f64/spec.rate.1 as f64;
