@@ -111,6 +111,28 @@ The same nodes work in `add_vfx_graph`, `vfx_preview` and transition graphs. Use
 
 All three spatial nodes support transparent, clamp, repeat and mirror edges. Transparent affine reduction integrates a rectangular source footprint. For skew and rotation this approximates the true footprint. Tiled edges and displacement use bilinear filtering. Large repeat counts on full-frame images and high exposure sample counts multiply rendering cost.
 
+## Smooth motion between existing keys
+
+`smooth_keyframes` computes editable Bézier handles for an entire clip
+property or numeric effect parameter. It keeps authored times and values
+and prevents overshoot between consecutive keys. To smooth a camera-like
+move on the x axis, use the following arguments with your clip ID.
+
+```json
+{"clip_id":"clip3","property":"x","tension":0.2,"endpoints":"rest"}
+```
+
+Set `effect_id` when targeting an effect. Default tension is zero, which
+uses the weighted harmonic mean of adjacent slopes. A tension of one brings
+motion to rest at every key. The default endpoints are at rest. Use
+`"endpoints":"linear"` to start and finish at the adjacent segment velocities
+before applying tension. Holds stay holds. At plateaus and direction changes
+the curve flattens. Live links and expressions must be removed first.
+
+Inspect the result with `key_graph` and revise individual tangents with
+`set_key_velocity`. To change several properties together, use `batch`.
+For jitter reduction that changes the sampled values, use `smooth_curve`.
+
 ## Animate along a path
 
 This example places twelve copies of an existing `mark` layer on a closed curve. SVG coordinates are pixel offsets from the pivot. Progress measures distance along the flattened path. Set `auto_orient` to align the positive x axis with the tangent. Add `normal_offset` to move perpendicular to the curve.

@@ -1,4 +1,4 @@
-//! Revision-checked transcript deletion. Stage a complete project before committing;
+//! Revision-checked transcript deletion and movement. Stage a complete project before committing;
 //! the dispatcher records the entire operation as one undo step.
 use super::kit::*;
 use crate::model::{Clip, Project, Source, TimeMode};
@@ -42,6 +42,144 @@ fn map_time(t: f64, cuts: &[Range]) -> f64 {
         .iter()
         .map(|&(a, b)| (t.min(b) - a).clamp(0.0, b - a))
         .sum::<f64>()
+}
+
+/// The move is a rotation of two adjacent half-open timeline intervals.
+/// Keeping all boundaries on the *original* clock avoids insert-after-delete
+/// ambiguity and gives clips, captions, takes and markers the same mapping.
+enum TimelineEdit {
+    Delete(Vec<Range>),
+    Swap { left: f64, pivot: f64, right: f64 },
+}
+
+impl TimelineEdit {
+    fn time(&self, t: f64) -> f64 {
+        match *self {
+            Self::Delete(ref cuts) => map_time(t, cuts),
+            Self::Swap { left, pivot, right } => {
+                if (left..pivot).contains(&t) {
+                    (t - left) + (left + (right - pivot))
+                } else if (pivot..right).contains(&t) {
+                    left + (t - pivot)
+                } else {
+                    t
+                }
+            }
+        }
+    }
+
+    fn parts(&self, start: f64, end: f64) -> Vec<Range> {
+        match *self {
+            Self::Delete(ref cuts) => retained(start, end, cuts),
+            Self::Swap { left, pivot, right } => {
+                let mut ranges = Vec::with_capacity(4);
+                let mut cursor = start;
+                for t in [left, pivot, right] {
+                    if t > cursor && t < end {
+                        ranges.push((cursor, t));
+                        cursor = t;
+                    }
+                }
+                ranges.push((cursor, end));
+                ranges
+            }
+        }
+    }
+
+    fn markers(&self, p: &mut Project) {
+        let markers = std::mem::take(&mut p.markers);
+        for mut m in markers {
+            if matches!(self, Self::Delete(_)) {
+                let end = self.time(m.time + m.duration);
+                m.time = self.time(m.time);
+                m.duration = (end - m.time).max(0.0);
+                p.markers.push(m);
+                continue;
+            }
+            // A range which becomes disjoint gets multiple markers. Coalesce
+            // adjacent fragments so a marker spanning the whole swap stays whole.
+            let mut spans: Vec<_> = self
+                .parts(m.time, m.time + m.duration)
+                .into_iter()
+                .map(|(a, b)| (self.time(a), self.time(a) + (b - a)))
+                .collect();
+            spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut joined: Vec<Range> = Vec::new();
+            for (a, b) in spans {
+                if let Some(prev) = joined.last_mut() {
+                    if (prev.1 - a).abs() <= EPS {
+                        prev.1 = b;
+                        continue;
+                    }
+                }
+                joined.push((a, b));
+            }
+            for (i, (a, b)) in joined.into_iter().enumerate() {
+                if i > 0 {
+                    m.id = p.gen_id("marker");
+                }
+                m.time = a;
+                m.duration = b - a;
+                p.markers.push(m.clone());
+            }
+        }
+    }
+}
+
+/// Resolve indices once on the revision the caller reviewed. The final
+/// insertion slot is the last spoken word's end, before any trailing slate.
+pub(super) fn move_plan(
+    words: &[&crate::transcript::Word],
+    edits: &[Value],
+) -> Result<(Value, Range), String> {
+    if edits.len() != 1 {
+        return Err("move requires exactly one edit per revision".into());
+    }
+    let e = &edits[0];
+    let index = |key: &str| {
+        e.get(key)
+            .and_then(Value::as_u64)
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(|| format!("{key} must be a non-negative integer"))
+    };
+    let from = index("from_index")?;
+    let to = if e.get("to_index").is_some() {
+        index("to_index")?
+    } else {
+        from
+    };
+    let before = index("before_index")?;
+    if from > to || to >= words.len() || before > words.len() {
+        return Err(format!("move outside the {} script words", words.len()));
+    }
+    if (from..=to + 1).contains(&before) {
+        return Err("move destination is inside or adjacent to the selection".into());
+    }
+    if words
+        .iter()
+        .any(|w| !w.start.is_finite() || !w.end.is_finite() || w.start < 0. || w.end <= w.start)
+        || words.windows(2).any(|w| w[1].start < w[0].end - EPS)
+    {
+        return Err("move requires positive nonoverlapping word timings in script order".into());
+    }
+    let (a, b) = (words[from].start, words[to].end);
+    let dest = words
+        .get(before)
+        .map_or(words[words.len() - 1].end, |w| w.start);
+    let (left, pivot, right, new_start) = if before < from {
+        (dest, a, b, dest)
+    } else {
+        (a, b, dest, a + (dest - b))
+    };
+    if !(left < pivot && pivot < right) {
+        return Err("move requires distinct timeline boundaries".into());
+    }
+    Ok((
+        json!({"op":"move","from_index":from,"to_index":to,"before_index":before,
+        "timeline":[a,b],"destination_s":dest,"new_start_s":new_start,
+        "swap":[left,pivot,right],"words":to-from+1}),
+        (left, right),
+    ))
 }
 
 fn animated(v: &Value) -> bool {
@@ -157,7 +295,7 @@ fn validate_takes(p: &Project, tr: &Transcript) -> Result<(), String> {
 
 fn rebuild_transcript(
     tr: &Transcript,
-    cuts: &[Range],
+    edit: &TimelineEdit,
     pieces: &BTreeMap<String, Vec<Piece>>,
 ) -> Result<Transcript, String> {
     let mut out = tr.clone();
@@ -172,7 +310,8 @@ fn rebuild_transcript(
             .find(|t| t.id == tid)
             .ok_or("missing take")?;
         let cid = take.source.clip_id.as_ref().ok_or("unbound take")?;
-        for (i, (a, b)) in retained(start, start + take.timeline_len(), cuts)
+        for (i, (a, b)) in edit
+            .parts(start, start + take.timeline_len())
             .into_iter()
             .enumerate()
         {
@@ -183,7 +322,7 @@ fn rebuild_transcript(
             }
             next.src_start = take.src_start + a - start;
             next.src_end = take.src_start + b - start;
-            next.timeline_start = Some(map_time(a, cuts));
+            next.timeline_start = Some(edit.time(a));
             next.order = u32::try_from(out.takes.len()).map_err(|_| "too many takes")?;
             next.source.clip_id = Some(
                 pieces
@@ -219,7 +358,20 @@ fn rebuild_transcript(
         .version
         .checked_add(1)
         .ok_or("transcript version exhausted")?;
+    if matches!(edit, TimelineEdit::Swap { .. }) {
+        out.takes.sort_by(|a, b| {
+            a.timeline_start
+                .unwrap()
+                .total_cmp(&b.timeline_start.unwrap())
+        });
+        for (i, take) in out.takes.iter_mut().enumerate() {
+            take.order = i as u32;
+        }
+    }
     out.derive_times();
+    if matches!(edit, TimelineEdit::Swap { .. }) {
+        out.words.sort_by(|a, b| a.start.total_cmp(&b.start));
+    }
     out.validate()?;
     Ok(out)
 }
@@ -232,17 +384,24 @@ fn rebuild_captions(
 ) -> Result<Vec<String>, String> {
     let tr = &p.editorial.transcripts[tid];
     let words: BTreeMap<_, _> = tr.words.iter().map(|w| (w.id.as_str(), w)).collect();
+    // Decide membership on the original clock. Recomputing overlap from
+    // independently shifted times can duplicate a word by one floating-point
+    // tick at a join. Index once instead of scanning every word per binding.
+    let source: BTreeMap<_, _> = original.editorial.transcripts[tid]
+        .words
+        .iter()
+        .map(|w| (w.id.as_str(), w))
+        .collect();
     let mut bindings = BTreeMap::new();
     let mut empty = BTreeSet::new();
     let mut updated = vec![];
     for (cid, binding) in &original.editorial.cue_words {
         crate::guard::check();
-        if binding.word_ids.iter().any(|id| {
-            !original.editorial.transcripts[tid]
-                .words
-                .iter()
-                .any(|w| &w.id == id)
-        }) {
+        if binding
+            .word_ids
+            .iter()
+            .any(|id| !source.contains_key(id.as_str()))
+        {
             return Err(
                 "unsupported_edit: caption binding contains an unknown transcript word".into(),
             );
@@ -266,10 +425,10 @@ fn rebuild_captions(
                 .iter()
                 .enumerate()
                 .filter_map(|(i, id)| {
-                    words
-                        .get(id.as_str())
-                        .filter(|w| w.end > cue.start && w.start < cue.start + cue.duration)
-                        .map(|w| (i, *w))
+                    let old = source[id.as_str()];
+                    let current = words.get(id.as_str())?;
+                    (old.end > piece.old_start && old.start < piece.old_end)
+                        .then_some((i, *current))
                 })
                 .collect();
             if kept.is_empty() {
@@ -336,7 +495,17 @@ fn rebuild_captions(
     Ok(updated.into_iter().map(|(id, _)| id).collect())
 }
 
-fn stage(original: &Project, tid: &str, cuts: &[Range]) -> Result<(Project, Value), String> {
+fn stage(original: &Project, tid: &str, edit: &TimelineEdit) -> Result<(Project, Value), String> {
+    let moving = matches!(edit, TimelineEdit::Swap { .. });
+    if moving
+        && (!original.links.is_empty()
+            || !original.expr_scripts.is_empty()
+            || !original.editorial.av_links.is_empty()
+            || original.surround_mix.is_some()
+            || !original.hooks.is_empty())
+    {
+        return Err("unsupported_edit: resolve live property links, expression scripts, hooks, persistent A/V links and surround routing before moving words".into());
+    }
     if original.editorial.transcripts.len() != 1
         || !original.editorial.multicams.is_empty()
         || !original.occluders.is_empty()
@@ -371,7 +540,7 @@ fn stage(original: &Project, tid: &str, cuts: &[Range]) -> Result<(Project, Valu
         let mut output = vec![];
         for c in &track.clips {
             crate::guard::check();
-            let ranges = retained(c.start, c.start + c.duration, cuts);
+            let ranges = edit.parts(c.start, c.start + c.duration);
             planned_clips = planned_clips
                 .checked_add(ranges.len())
                 .ok_or("clip count overflow")?;
@@ -379,14 +548,14 @@ fn stage(original: &Project, tid: &str, cuts: &[Range]) -> Result<(Project, Valu
                 return Err("cut plan exceeds the project clip limit".into());
             }
             let trimmed = ranges != vec![(c.start, c.start + c.duration)];
-            let moved = map_time(c.start, cuts) != c.start;
+            let moved = edit.time(c.start) != c.start;
             if (trimmed || moved) && track.locked {
                 return Err(format!("track {} is locked", track.id));
             }
             if trimmed || moved {
                 altered_ids.insert(c.id.clone());
             }
-            if trimmed {
+            if trimmed || (moving && moved) {
                 validate_clip(c)?;
                 if original.editorial.cue_words.contains_key(&c.id)
                     && c.text_fx
@@ -410,14 +579,25 @@ fn stage(original: &Project, tid: &str, cuts: &[Range]) -> Result<(Project, Valu
                     crate::keyframe::shift_clip_clock(&mut next, offset);
                     next.in_point += offset;
                     next.duration = b - a;
-                    if offset > 0.0 {
-                        next.audio.fade_in = 0.0;
-                    }
-                    if b < c.start + c.duration {
-                        next.audio.fade_out = 0.0;
+                    if moving {
+                        // Preserve each sample's envelope at its source time,
+                        // including a move through the middle of a long fade.
+                        if next.audio.fade_in > 0.0 {
+                            next.audio.fade_in_offset += offset;
+                        }
+                        if next.audio.fade_out > 0.0 {
+                            next.audio.fade_out_offset += (c.start + c.duration - b).max(0.0);
+                        }
+                    } else {
+                        if offset > 0.0 {
+                            next.audio.fade_in = 0.0;
+                        }
+                        if b < c.start + c.duration {
+                            next.audio.fade_out = 0.0;
+                        }
                     }
                 }
-                next.start = map_time(a, cuts);
+                next.start = edit.time(a);
                 cps.push(Piece {
                     id: next.id.clone(),
                     old_start: a,
@@ -456,12 +636,27 @@ fn stage(original: &Project, tid: &str, cuts: &[Range]) -> Result<(Project, Valu
     }
     p.editorial
         .transcripts
-        .insert(tid.into(), rebuild_transcript(tr, cuts, &pieces)?);
+        .insert(tid.into(), rebuild_transcript(tr, edit, &pieces)?);
     let updated_cues = rebuild_captions(&mut p, original, tid, &pieces)?;
-    for marker in &mut p.markers {
-        let end = map_time(marker.time + marker.duration, cuts);
-        marker.time = map_time(marker.time, cuts);
-        marker.duration = (end - marker.time).max(0.0);
+    edit.markers(&mut p);
+    if moving {
+        p.markers.sort_by(|a, b| a.time.total_cmp(&b.time));
+        let next = &p.editorial.transcripts[tid];
+        validate_takes(&p, next)?;
+        if next.words.len() != tr.words.len() {
+            return Err("move cannot drop or duplicate transcript words".into());
+        }
+        let starts: BTreeMap<_, _> = p
+            .tracks
+            .iter()
+            .flat_map(|t| &t.clips)
+            .map(|c| (c.id.as_str(), c.start))
+            .collect();
+        for group in p.editorial.captions.values_mut() {
+            group
+                .clips
+                .sort_by(|a, b| starts[a.as_str()].total_cmp(&starts[b.as_str()]));
+        }
     }
     let surviving: BTreeSet<_> = p
         .tracks
@@ -513,15 +708,20 @@ fn apply(ss: &mut Session, a: &Value) -> Result<Value, String> {
         .as_array()
         .ok_or("missing plan")?
         .iter()
-        .any(|e| e["op"] != "delete")
+        .any(|e| e["op"] != "delete" && e["op"] != "move")
     {
         return Err(
-            "unsupported_edit: only delete is supported; replacement remains preview-only".into(),
+            "unsupported_edit: only delete or move is supported; replacement remains preview-only"
+                .into(),
         );
     }
     let cuts: Vec<Range> =
         serde_json::from_value(plan["audio_cut_ranges"].clone()).map_err(|e| e.to_string())?;
-    if cuts.is_empty()
+    let edit = if plan["plan"][0]["op"] == "move" {
+        let [left, pivot, right]: [f64; 3] =
+            serde_json::from_value(plan["plan"][0]["swap"].clone()).map_err(|e| e.to_string())?;
+        TimelineEdit::Swap { left, pivot, right }
+    } else if cuts.is_empty()
         || cuts
             .iter()
             .any(|&(a, b)| !a.is_finite() || !b.is_finite() || a < 0.0 || b <= a)
@@ -530,9 +730,14 @@ fn apply(ss: &mut Session, a: &Value) -> Result<Value, String> {
             "unsupported_edit: cuts must have positive duration and non-negative finite times"
                 .into(),
         );
-    }
+    } else {
+        TimelineEdit::Delete(cuts)
+    };
     let tid = super::transcript_tools::tid(ss, a)?;
-    let (project, mut result) = stage(&ss.project, &tid, &cuts)?;
+    let (project, mut result) = stage(&ss.project, &tid, &edit)?;
+    if matches!(edit, TimelineEdit::Swap { .. }) {
+        result["move"] = plan["plan"][0].clone();
+    }
     crate::guard::check_project(&project, crate::guard::limits())?;
     result["transcript_id"] = json!(tid);
     result["cut_ranges"] = plan["audio_cut_ranges"].clone();
@@ -552,14 +757,14 @@ fn apply(ss: &mut Session, a: &Value) -> Result<Value, String> {
 pub fn commands() -> Vec<Command> {
     vec![Command {
         name: "transcript_edit_apply",
-        description: "Delete transcript word ranges and ripple every track, picture/audio, bound captions and markers in one undoable transaction. Pass edits from transcript_edit_preview and its revision as expect_revision. dry_run validates without changes. First version: one transcript, explicit normal-speed clip bindings, chosen chronological takes, flat media/text/shapes. Refuses ambiguous references, locked affected tracks, time remapping, multicam and word-animated captions. Exact timeline seconds, no frame snapping. Replacement/reordering not supported.",
+        description: "Delete or move transcript words with all tracks, captions and markers in one undo step. Pass edits from transcript_edit_preview and its revision as expect_revision. dry_run validates without changes. First version: one transcript, explicit normal-speed clip bindings, chosen chronological takes, flat media/text/shapes. Refuses ambiguous references, locked affected tracks, time remapping, multicam and word-animated captions. Exact timeline seconds, no frame snapping. For one move, set before_index in the original script (word count appends). Replacement is preview-only.",
         mutates: true,
         schema: obj(vec![
             ("transcript_id", s("transcript; optional when only one exists")),
             ("expect_revision", s("revision returned by transcript_edit_preview")),
             ("dry_run", json!({"type":"boolean","description":"validate/stage without changing project or history"})),
             ("edits", json!({"type":"array","minItems":1,"maxItems":200,"items":{"type":"object","properties":{
-                "op":{"type":"string","enum":["delete"]},"from_index":{"type":"integer","minimum":0},"to_index":{"type":"integer","minimum":0}
+                "op":{"type":"string","enum":["delete","move"]},"from_index":{"type":"integer","minimum":0},"to_index":{"type":"integer","minimum":0},"before_index":{"type":"integer","minimum":0,"description":"Required for move. Original insertion index, up to word count."}
             },"required":["op","from_index"],"additionalProperties":false}})),
         ], &["edits", "expect_revision"]),
         run: apply,

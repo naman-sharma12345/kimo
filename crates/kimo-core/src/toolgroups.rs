@@ -59,7 +59,7 @@ pub fn group_of(n: &str) -> &'static str {
         "extract_exr_channels" | "extract_deep_channels" | "join_deep_channels" | "convert_deep_color" | "assemble_deep_parts" => return "color_science",
         "merge_deep_exr" | "flatten_deep_exr" | "holdout_deep_exr" | "merge_deep_stack" | "flatten_deep_stack" | "subset_deep_exr" | "remap_deep_density" | "annotate_deep_visibility" | "render_deep_id_mattes" | "render_deep_stack_contributions" | "mask_deep_ids" => return "effects",
         "set_track_mix" | "remix_music" | "loudness_report" | "export_audio_as" | "export_surround_master" | "export_surround_fold_down" | "export_surround_stems" | "music_structure" | "separate_stems" | "add_sfx" | "add_sfx_on" => return "audio",
-        "copy_ease" | "key_graph" | "set_key_velocity" | "set_motion_rail_3d" | "set_layer_dimension" => return "animate",
+        "copy_ease" | "key_graph" | "set_key_velocity" | "smooth_keyframes" | "set_motion_rail_3d" | "set_layer_dimension" => return "animate",
         "set_animator_selectors" => return "text",
         "trim_monitor" | "insert_edit" | "overwrite_edit" | "timecode" | "import_timeline" | "import_aaf" | "export_timeline" | "export_aaf" | "export_ale" | "export_markers" => return "timeline",
         "set_autosave" | "list_autosaves" | "recover_autosave" => return "project",

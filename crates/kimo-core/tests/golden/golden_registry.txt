@@ -626,6 +626,7 @@ slide_clip 42df2b85080f272c
 slip_clip ffe1f471dad7aa8b
 slip_synced_clips cf986da64f50280b
 smooth_curve 76c3081df1b15c57
+smooth_keyframes 9b114bd502136505
 snap_time 724db0acdc620969
 solve_camera c398e9b9bd221f4d
 solve_constraints 3ea242b079bf2ed1
@@ -665,8 +666,8 @@ track_point d7396a6add3644f1
 track_set_info aa422b965c3d01c2
 transcribe b30865c902dc41e1
 transcript_coverage 0b79533672a55342
-transcript_edit_apply 4deefe5b9769a857
-transcript_edit_preview 78fdb58fc1c797b2
+transcript_edit_apply 873191c8857b4aa3
+transcript_edit_preview 5069a1c3e8c460db
 transcript_edit_word f593fc0cad40e610
 transcript_get 37c5604dd92033d1
 transcript_import 8dce3e7256a9b2d5

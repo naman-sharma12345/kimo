@@ -217,7 +217,14 @@ pub(super) fn tools(eff_kinds: &[&str]) -> Vec<Command> {
         run: |ss, a| { let name = str_arg(a, "name")?.to_string(); let l = ss.checkpoints.len(); ss.checkpoints.retain(|c| c.0 != name); if ss.checkpoints.len() == l { Err(format!("no checkpoint '{name}'")) } else { Ok(json!({"ok":true})) } } },
     Command { name: "gpu2d_status", description: "Probe whether the v7 opt-in GPU/2D compute path can open a wgpu adapter, without rendering anything. Feature `gpu2d`, default off. Returns backend (the adapter's name/driver string, e.g. a lavapipe/llvmpipe software-Vulkan string) and fallback_reason (set, backend=\"cpu\", when gpu2d is not compiled in or no adapter opens). The CPU path (used by every other effect and by gpu_gaussian_blur_frame/gpu_color_matrix_frame when the GPU is unavailable) is unaffected either way.", mutates: false,
         schema: obj(vec![], &[]),
-        run: |_ss, _a| { let s = crate::gpu2d::probe(); Ok(json!({"backend": s.backend, "fallback_reason": s.fallback_reason, "gpu_available": s.fallback_reason.is_none()})) } },
+        run: |_ss, _a| {
+            let s = crate::gpu2d::probe();
+            #[cfg(all(feature = "gpu2d", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+            let glow = crate::gpu2d::deep::status();
+            #[cfg(not(all(feature = "gpu2d", any(target_os = "linux", target_os = "windows", target_os = "macos"))))]
+            let glow = json!({"enabled":false,"completed":0});
+            Ok(json!({"backend": s.backend, "fallback_reason": s.fallback_reason, "gpu_available": s.fallback_reason.is_none(), "deep_glow":glow}))
+        } },
     Command { name: "gpu_gaussian_blur_frame", description: "v7 opt-in GPU path: render the frame at `time` and gaussian-blur it through a WGSL compute shader on whatever wgpu adapter is present. Feature `gpu2d`, default off; lavapipe software Vulkan on this box; same sigma meaning as the glow effect's kernel. Falls back to the identical CPU reference implementation when gpu2d is not compiled in or no adapter opens (backend=\"cpu\" in the result either way tells you which ran). Writes the result to `path` (.png). With compare_cpu (default true) also runs the CPU reference and reports max_abs_diff, a live CPU-vs-GPU tolerance check. This does not change the project or any existing render path -- it is a standalone preview/diagnostic tool, not wired into add_effect.", mutates: false,
         schema: obj(vec![("time", n("seconds")), ("sigma", n("gaussian sigma in px, default 4")), ("path", s("output .png path")), ("compare_cpu", json!({"type":"boolean","description":"default true: also run the CPU reference and report max_abs_diff"})), ("software_only", json!({"type":"boolean","description":"force wgpu's fallback (software) adapter, default false"}))], &["time","path"]),
         run: |ss, a| { let t = num_arg(a, "time")?; let sigma = opt_num(a, "sigma", 4.0) as f32; let path = str_arg(a, "path")?; render::check_still_path(path, true)?;
