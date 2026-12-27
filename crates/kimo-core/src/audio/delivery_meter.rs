@@ -42,6 +42,96 @@ const PHASE: [[i16; 12]; 4] = [
         -68, 122, -218, 390, -838, 7964, 1125, -487, 272, -161, 90, 14,
     ],
 ];
+/// For one causal Annex-2 phase, a contiguous programme crop replaces
+/// a contiguous prefix/suffix of the 12-tap support with zeroes. The
+/// maximum absolute contiguous weighted subsum is therefore an upper
+/// bound for the reconstructed peak of every crop, not merely the
+/// complete signal. Compute both prefix extremes in O(taps), no clip
+/// enumeration or duration-sized allocation. Also bound original samples.
+pub(crate) struct CropPeakBound {
+    ring: [[f64; 24]; 6],
+    pos: usize,
+    bound: f64,
+    full_peak: f64,
+    frames: u64,
+}
+impl CropPeakBound {
+    pub(crate) fn new() -> Self {
+        Self { ring: [[0.; 24]; 6], pos: 0, bound: 0., full_peak: 0., frames: 0 }
+    }
+    fn frame(&mut self, x: [f64; 6]) {
+        self.pos = (self.pos + 11) % 12;
+        for ch in 0..6 {
+            let p = self.pos;
+            let h = &mut self.ring[ch];
+            h[p] = x[ch];
+            h[p+12] = x[ch];
+            self.bound = self.bound.max(x[ch].abs());
+            self.full_peak = self.full_peak.max(x[ch].abs());
+            for phase in PHASE {
+                let (mut sum, mut min, mut max) = (0f64, 0f64, 0f64);
+                let mut sub = 0f64;
+                for (v, c) in h[p..p+12].iter().zip(phase) {
+                    sum += *v * c as f64;
+                    sub = sub.max(sum - min).max(max - sum);
+                    min = min.min(sum);
+                    max = max.max(sum);
+                }
+                self.bound = self.bound.max(sub / 8192.);
+                self.full_peak = self.full_peak.max(sum.abs() / 8192.);
+            }
+        }
+    }
+    pub(crate) fn push(&mut self, x: [f64; 6]) -> Result<(), String> {
+        if x.iter().any(|v|!v.is_finite() || v.abs() > f32::MAX as f64 * 2.) {
+            return Err("peak_safe needs finite bounded programme samples".into());
+        }
+        if self.frames % 4096 == 0 { crate::guard::check(); }
+        self.frame(x);
+        self.frames = self.frames.checked_add(1).ok_or("peak_safe programme frame overflow")?;
+        Ok(())
+    }
+    pub(crate) fn finish(mut self, ceiling_db: f64) -> Result<PeakSafe, String> {
+        if self.frames == 0 || !ceiling_db.is_finite() || !(-24. ..=0.).contains(&ceiling_db) {
+            return Err("peak_safe requires a nonempty programme and -24..0 dBTP ceiling".into());
+        }
+        // The final 11 causal reconstructions see zero padding, exactly as
+        // in the delivered-signal meter. No synthetic programme samples.
+        for _ in 0..11 { self.frame([0.; 6]); }
+        let target=10f64.powf(ceiling_db/20.);
+        let l1=PHASE.iter().map(|p|p.iter().map(|&c|(c as i32).abs()).sum::<i32>() as f64/8192.)
+            .fold(1f64,f64::max);
+        // One entire PCM24 LSB is a conservative bound for both signed
+        // quantization and the FLOAT32 cast at |x|<=1. Add the phase L1
+        // gain and numerical slack. Keep an extra 0.01 dB implementation
+        // margin; this is a finite Annex-2 estimator, not a proof about
+        // continuous analogue reconstruction or all external meters.
+        let precision_margin=l1/8388608. + 1e-10;
+        let conservative_target=target*10f64.powf(-0.01/20.) - precision_margin;
+        let gain=if self.bound==0. { 1. } else { (conservative_target/self.bound).min(1.) };
+        if !gain.is_finite() || gain < 10f64.powf(-96./20.) {
+            return Err("peak_safe requires more than 96 dB attenuation; reduce the authored mix".into());
+        }
+        Ok(PeakSafe { common_gain: gain, gain_db: 20.*gain.log10(),
+            programme_sample_frames:self.frames, raw_programme_true_peak_dbtp:db_peak(self.full_peak),
+            raw_all_crops_bound_dbtp:db_peak(self.bound), precision_margin_linear:precision_margin,
+            implementation_margin_db:0.01, verification_profile:"ITU-R BS.1770 Annex 2 example 4x FIR + sample peaks",
+            pcm_sha256:None })
+    }
+}
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct PeakSafe {
+    pub common_gain: f64,
+    pub gain_db: f64,
+    pub programme_sample_frames: u64,
+    pub raw_programme_true_peak_dbtp: Option<f64>,
+    pub raw_all_crops_bound_dbtp: Option<f64>,
+    pub precision_margin_linear: f64,
+    pub implementation_margin_db: f64,
+    pub verification_profile: &'static str,
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub pcm_sha256: Option<String>,
+}
 fn db_peak(x: f64) -> Option<f64> {
     (x > 0.).then(|| 20. * x.log10())
 }
@@ -367,6 +457,7 @@ pub(crate) enum Mode {
     Analyze,
     Verify,
     NormalizeGain,
+    PeakSafe,
 }
 fn tolerance() -> f64 {
     0.5
@@ -399,6 +490,9 @@ impl Contract {
         match self.mode {
             Mode::Verify if self.target_lufs.is_none() && self.max_true_peak_dbtp.is_none() => {
                 return Err("verify needs a loudness or true-peak target".into())
+            }
+            Mode::PeakSafe if self.target_lufs.is_some() || self.max_true_peak_dbtp.is_none() => {
+                return Err("peak_safe needs an explicit max_true_peak_dbtp and no target_lufs; use normalize_gain for LUFS normalization".into())
             }
             Mode::NormalizeGain => {
                 if self.target_lufs.is_none() {
@@ -437,11 +531,45 @@ pub(crate) struct Report {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub before_normalization: Option<Measurements>,
     pub measurements: Measurements,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peak_safe: Option<PeakSafe>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn peak_safe_bound_matches_exhaustive_real_meter_crops() {
+        let x=(0..18).map(|i|{
+            let a=if i%4<2 {0.69} else {-0.69};
+            [a,-a,a*0.5,-a*0.25,0.,0.]
+        }).collect::<Vec<_>>();
+        let mut bound=CropPeakBound::new();
+        for &a in &x{bound.push(a).unwrap();}
+        let safe=bound.finish(-3.).unwrap();
+        let mut actual_max=-100.;
+        for i in 0..x.len() {
+            for j in i+1..=x.len(){
+                let mut raw=Meter::new((j-i) as u64).unwrap();
+                let mut reduced=Meter::new((j-i) as u64).unwrap();
+                for &f in &x[i..j] {
+                    raw.push(f).unwrap();
+                    reduced.push(f.map(|v|(v*safe.common_gain*8388608.).round()/8388608.)).unwrap();
+                }
+                actual_max=f64::max(actual_max,raw.finish().unwrap().true_peak_dbtp.unwrap());
+                assert!(reduced.finish().unwrap().true_peak_dbtp.unwrap() <= -3.);
+            }
+        }
+        assert!((safe.raw_all_crops_bound_dbtp.unwrap()-actual_max).abs()<1e-10);
+        assert!(safe.raw_all_crops_bound_dbtp.unwrap()>safe.raw_programme_true_peak_dbtp.unwrap()+0.5);
+        assert!((0.0..1.).contains(&safe.common_gain));
+        let mut silence=CropPeakBound::new();
+        silence.push([0.;6]).unwrap();
+        let quiet=silence.finish(-3.).unwrap();
+        assert_eq!(quiet.common_gain,1.);
+        assert_eq!(quiet.raw_all_crops_bound_dbtp,None);
+    }
+
     fn tone(ch: usize, a: f64, freq: f64, frames: u64) -> Measurements {
         let mut m = Meter::new(frames).unwrap();
         for i in 0..frames {

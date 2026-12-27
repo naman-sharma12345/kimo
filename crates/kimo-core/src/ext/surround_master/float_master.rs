@@ -75,6 +75,11 @@ pub(super) fn write(
     reference: u64,
     contract: Option<&Contract>,
 ) -> Result<Value, String> {
+    let mut peak_safe = contract
+        .filter(|c| c.mode == Mode::PeakSafe)
+        .map(|c| master.peak_safe_gain(10f64.powf(gain_db / 20.), ceiling, c))
+        .transpose()?;
+    let post_gain = peak_safe.as_ref().map_or(1., |v| v.common_gain);
     let frames = range
         .end
         .checked_sub(range.start)
@@ -105,7 +110,7 @@ pub(super) fn write(
     master.visit_final(10f64.powf(gain_db / 20.), range, ceiling, |frame| {
         let mut bytes = [0; 24];
         for (word, &s) in bytes.chunks_exact_mut(4).zip(&frame) {
-            let actual = s as f32;
+            let actual = (s * post_gain) as f32;
             if !actual.is_finite() {
                 return Err("float32 range exceeded in programme master".into());
             }
@@ -159,7 +164,7 @@ pub(super) fn write(
     let measurements = meter.finish()?;
     let met = contract.and_then(|c| c.meets(&measurements));
     if let Some(c) = contract {
-        if c.mode == Mode::Verify && met != Some(true) {
+        if matches!(c.mode, Mode::Verify | Mode::PeakSafe) && met != Some(true) {
             return Err(c.refusal(&measurements));
         }
     }
@@ -171,11 +176,16 @@ pub(super) fn write(
     result["output_gain_db"] = json!(gain_db);
     result["limiter_ceiling_db"] = json!(ceiling);
     result["delivery"] = json!({"contract":contract,"measurements":measurements,"target_met":met});
+    if let Some(safe) = &mut peak_safe {
+        safe.pcm_sha256 = Some(hash);
+        result["delivery"]["gain_db"] = json!(safe.gain_db);
+        result["delivery"]["peak_safe"] = json!(safe);
+    }
     Ok(result)
 }
 pub(super) fn command() -> Command {
     let mut delivery = super::delivery_schema();
-    delivery["properties"]["mode"] = json!({"enum":["analyze","verify"]});
+    delivery["properties"]["mode"] = json!({"enum":["analyze","verify","peak_safe"]});
     let mut schema=obj(vec![
         ("path",s("new float32 5.1(side) WAV/RF64 programme master; existing files are never replaced")),
         ("start_frame",json!({"type":"integer","minimum":0})),("end_frame",json!({"type":"integer","minimum":1})),

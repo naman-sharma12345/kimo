@@ -2,10 +2,11 @@
 //! stereo render stems may still require the existing mixer's memory budget.
 use super::dynamics::Dynamics;
 use super::noise_restore::Restorer;
-use crate::audio::delivery_meter::{gain_candidates, Contract, Measurements, Meter, Mode, Report};
+use crate::audio::delivery_meter::{gain_candidates, Contract, CropPeakBound, Measurements, Meter, Mode, PeakSafe, Report};
 use crate::audio::surround_graph::{
     Compressor, Convolution, Gain, Insert, Multiband, NoiseRestore, Stage, WaveformRepair,
 };
+use crate::deps::Sha256;
 use std::collections::{BTreeMap, VecDeque};
 use std::{
     fs::{File, OpenOptions},
@@ -693,6 +694,45 @@ impl Bus {
         }
         Ok(())
     }
+    /// One scalar computed over the same complete, authored master
+    /// programme for every delivery crop. The existing limiter stays
+    /// inside visit_final, never re-driven by delivery gain.
+    pub(super) fn peak_safe_gain(&self, gain: f64, ceiling: Option<f64>, contract: &Contract) -> Result<PeakSafe, String> {
+        let mut b = CropPeakBound::new();
+        self.visit_final(gain, 0..self.frames, ceiling, |x| b.push(x))?;
+        b.finish(contract.max_true_peak_dbtp.ok_or("peak_safe ceiling missing")?)
+    }
+    fn verify_peak_safe_pcm24(path: &Path, frames: u64, expected_hash: &str) -> Result<Measurements, String> {
+        let mut expected_header=Vec::new();
+        header(&mut expected_header,frames).map_err(|e|e.to_string())?;
+        let mut f=File::open(path).map_err(|e|e.to_string())?;
+        let size=frames.checked_mul(18).and_then(|n|n.checked_add(expected_header.len() as u64)).ok_or("peak_safe WAVE size overflow")?;
+        if f.metadata().map_err(|e|e.to_string())?.len()!=size{return Err("peak_safe reopened WAVE size mismatch".into())}
+        let mut h=vec![0;expected_header.len()];
+        f.read_exact(&mut h).map_err(|e|e.to_string())?;
+        if h!=expected_header{return Err("peak_safe reopened WAVE header mismatch".into())}
+        reserve(BLOCK*18)?;
+        let mut buf=vec![0u8;BLOCK*18];
+        let mut digest=Sha256::new();
+        let mut meter=Meter::new(frames)?;
+        let mut remaining=frames;
+        while remaining>0 {
+            crate::guard::check();
+            let n=remaining.min(BLOCK as u64) as usize;
+            let block=&mut buf[..n*18];
+            f.read_exact(block).map_err(|e|e.to_string())?;
+            digest.update(block);
+            for words in block.chunks_exact(18) {
+                meter.push(std::array::from_fn(|k|{
+                    let w=&words[k*3..k*3+3];
+                    i32::from_le_bytes([w[0],w[1],w[2],if w[2]&128==0{0}else{255}]) as f64/8388608.
+                }))?;
+            }
+            remaining-=n as u64;
+        }
+        if digest.finish_hex()!=expected_hash{return Err("peak_safe reopened PCM24 digest mismatch".into())}
+        meter.finish()
+    }
     fn measure_raw(
         &self,
         gain: f64,
@@ -711,6 +751,7 @@ impl Bus {
         ceiling: Option<f64>,
         delivery_gain: f64,
         measure: bool,
+        mut digest: Option<&mut Sha256>,
     ) -> Result<([f64; 6], bool, Option<Measurements>), String> {
         let frames = range.end - range.start;
         let mut meter = if measure {
@@ -744,6 +785,7 @@ impl Bus {
             if let Some(m) = &mut meter {
                 m.push(actual)?;
             }
+            if let Some(d)=&mut digest { d.update(&frame); }
             dst.write_all(&frame)
                 .map_err(|e| format!("write surround master: {e}"))
         })?;
@@ -776,12 +818,24 @@ impl Bus {
             return Err("invalid master crop".into());
         }
         let Some(contract) = contract else {
-            let (peak, rf64, _) = self.write_quantized(path, gain, range, ceiling, 1., false)?;
+            let (peak, rf64, _) = self.write_quantized(path, gain, range, ceiling, 1., false, None)?;
             self.release()?;
             return Ok((peak, rf64, None));
         };
+        if contract.mode == Mode::PeakSafe {
+            let frames=range.end-range.start;
+            let mut safe=self.peak_safe_gain(gain,ceiling,&contract)?;
+            let mut digest=Sha256::new();
+            let (peak,rf64,_)=self.write_quantized(path,gain,range,ceiling,safe.common_gain,false,Some(&mut digest))?;
+            let hash=digest.finish_hex();
+            let m=Self::verify_peak_safe_pcm24(path,frames,&hash)?;
+            if contract.meets(&m)!=Some(true){return Err(contract.refusal(&m));}
+            self.release()?;
+            safe.pcm_sha256=Some(hash);
+            return Ok((peak,rf64,Some(Report{contract,gain_db:safe.gain_db,target_met:Some(true),before_normalization:None,measurements:m,peak_safe:Some(safe)})));
+        }
         if contract.mode != Mode::NormalizeGain {
-            let (peak, rf64, m) = self.write_quantized(path, gain, range, ceiling, 1., true)?;
+            let (peak, rf64, m) = self.write_quantized(path, gain, range, ceiling, 1., true, None)?;
             let measurements = m.ok_or("missing final PCM measurements")?;
             let target_met = contract.meets(&measurements);
             if contract.mode == Mode::Verify && target_met != Some(true) {
@@ -797,6 +851,7 @@ impl Bus {
                     target_met,
                     before_normalization: None,
                     measurements,
+                    peak_safe: None,
                 }),
             ));
         }
@@ -837,6 +892,7 @@ impl Bus {
                 ceiling,
                 10f64.powf(db / 20.),
                 true,
+                None,
             )?;
             let measurements = m.ok_or("missing normalized PCM measurements")?;
             if contract.meets(&measurements) == Some(true) {
@@ -850,6 +906,7 @@ impl Bus {
                         target_met: Some(true),
                         before_normalization: Some(before),
                         measurements,
+                        peak_safe: None,
                     }),
                 ));
             }

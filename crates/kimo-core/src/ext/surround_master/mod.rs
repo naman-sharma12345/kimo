@@ -509,6 +509,9 @@ fn run_print(ss: &mut Session, a: &Value, mode: Print) -> Result<Value, String> 
         None
     };
     let include_master = request.as_ref().is_none_or(|r| r.include_master);
+    if !include_master && delivery.as_ref().is_some_and(|d|d.mode==crate::audio::delivery_meter::Mode::PeakSafe) {
+        return Err("peak_safe requires printing the final master, not just bus taps".into());
+    }
     let float_time = if mode == Print::Float32 {
         Some(float_master::preflight(a, range.start, &delivery)?)
     } else { None };
@@ -555,7 +558,10 @@ fn run_print(ss: &mut Session, a: &Value, mode: Print) -> Result<Value, String> 
     // Range rendering with FIR support and limiter history must include the
     // actual program boundary. Static sums and dB key ramps are local.
     let has_memory = |s: &Stage| !s.inserts.is_empty() && !s.mute;
-    let continuous = graph.limiter_ceiling_db.is_some()
+    // peak_safe uses one programme-wide gain for every crop, even when
+    // all authored DSP is stateless. A crop cannot choose a higher gain.
+    let continuous = delivery.as_ref().is_some_and(|d| d.mode == crate::audio::delivery_meter::Mode::PeakSafe)
+        || graph.limiter_ceiling_db.is_some()
         || has_memory(&graph.master)
         || graph.buses.iter().any(|b| has_memory(&b.stage))
         || graph.routes.iter().any(|r| has_memory(&r.stage));
@@ -771,9 +777,9 @@ fn inspect_ir(ss: &mut Session, a: &Value) -> Result<Value, String> {
 fn delivery_schema() -> Value {
     json!({
         "type":"object","additionalProperties":false,
-        "description":"Optional actual PCM24 loudness and true-peak delivery contract. Analyze reports, verify refuses unmet targets, normalize_gain uses one verified post-master gain.",
+        "description":"Optional actual PCM24 loudness and true-peak delivery contract. Analyze reports, verify refuses unmet targets, normalize_gain uses one verified post-master gain, peak_safe uses one non-boosting programme-wide verified crop-safe gain with an explicit true-peak ceiling.",
         "properties":{
-            "mode":{"enum":["analyze","verify","normalize_gain"]},
+            "mode":{"enum":["analyze","verify","normalize_gain","peak_safe"]},
             "target_lufs":{"type":"number","minimum":-69.9,"maximum":0},
             "max_true_peak_dbtp":{"type":"number","minimum":-24,"maximum":0},
             "tolerance_lu":{"type":"number","minimum":0.02,"maximum":2}

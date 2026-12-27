@@ -245,6 +245,9 @@ pub(super) fn run(ss: &mut Session, args: &Value) -> Result<Value, String> {
     let gain_db = super::finite(args.get("output_gain_db"), 0., -96., 0., "output_gain_db")?;
     let rule = args.get("delivery").cloned().unwrap_or_else(|| json!({"mode":"analyze"}));
     let contract = serde_json::from_value::<Contract>(rule).map_err(|e| format!("invalid fold-down delivery contract: {e}"))?.validate()?;
+    if contract.mode == Mode::PeakSafe {
+        return Err("peak_safe is defined for the native six-channel master; compatibility fold-down requires explicit gain or a verified target".into());
+    }
     if contract.mode == Mode::NormalizeGain {
         return Err("fold-down delivery supports analyze or verify; set explicit output_gain_db, or use source_delivery to normalize the native source master".into());
     }
