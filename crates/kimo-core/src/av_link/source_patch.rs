@@ -45,7 +45,7 @@ fn request(a: &Value, apply: bool) -> Result<Request, String> {
     }
     Ok(r)
 }
-fn static_appearance(p: &Project, c: &Clip) -> Result<(), String> {
+pub(super) fn static_appearance(p: &Project, c: &Clip) -> Result<(), String> {
     let controlled = |v: &crate::keyframe::Prop| !v.keys.is_empty() || !v.expr.is_empty();
     if c.props.values().any(controlled)
         || !c.effects.is_empty()
@@ -81,10 +81,10 @@ fn static_appearance(p: &Project, c: &Clip) -> Result<(), String> {
     Ok(())
 }
 
-type ProofKey = (String, bool);
+pub(super) type ProofKey = (String, bool);
 // Per unique file/role, verify up to the furthest source extent any member
 // can consume. Two microphones may use the same recorder with distinct offsets.
-fn extend_extent(map: &mut BTreeMap<ProofKey, i64>, m: &Member, k: Clock) -> Result<(), String> {
+pub(super) fn extend_extent(map: &mut BTreeMap<ProofKey, i64>, m: &Member, k: Clock) -> Result<(), String> {
     let (origin, len) = if m.picture {
         (m.source_in / k.frame, (m.end - m.start) / k.frame)
     } else {
@@ -102,7 +102,7 @@ fn extend_extent(map: &mut BTreeMap<ProofKey, i64>, m: &Member, k: Clock) -> Res
     Ok(())
 }
 
-fn check_sources(
+pub(super) fn check_sources(
     p: &Project,
     extents: &BTreeMap<ProofKey, i64>,
     k: Clock,
