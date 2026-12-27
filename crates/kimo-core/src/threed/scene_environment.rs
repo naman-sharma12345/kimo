@@ -3,11 +3,16 @@
 //! seam-duplicated OpenEXR LATLONG projection. The two conventions differ.
 use super::shadow_catcher::Beam;
 use serde::Deserialize;
-use std::{f64::consts::{PI, TAU}, path::Path};
+use std::{
+    f64::consts::{PI, TAU},
+    path::Path,
+};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Projection { CellLatlongYUp }
+pub enum Projection {
+    CellLatlongYUp,
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Environment {
@@ -26,13 +31,25 @@ pub struct Prepared {
 impl Prepared {
     pub fn load(env: &Environment, gamut: usize, white: f64) -> Result<Self, String> {
         if !matches!(env.polar_bins, 4 | 8 | 16 | 32 | 64 | 128)
-            || !env.rotation_degrees.is_finite() || env.rotation_degrees.abs() > 360.
-            || gamut > 7 || !white.is_finite() || !(1. ..=10000.).contains(&white)
-        { return Err("invalid_environment: polar_bins 4/8/16/32/64/128, rotation_degrees -360..360, matching working gamut and white required".into()); }
-        let (w,h,pixels) = crate::color::exr_channels::environment_cells(
-            Path::new(&env.source_path), gamut, white)?;
-        let beams = integrate(w,h,&pixels,env.polar_bins,env.rotation_degrees)?;
-        Ok(Self { beams, size: [w,h], polar_bins: env.polar_bins })
+            || !env.rotation_degrees.is_finite()
+            || env.rotation_degrees.abs() > 360.
+            || gamut > 7
+            || !white.is_finite()
+            || !(1. ..=10000.).contains(&white)
+        {
+            return Err("invalid_environment: polar_bins 4/8/16/32/64/128, rotation_degrees -360..360, matching working gamut and white required".into());
+        }
+        let (w, h, pixels) = crate::color::exr_channels::environment_cells(
+            Path::new(&env.source_path),
+            gamut,
+            white,
+        )?;
+        let beams = integrate(w, h, &pixels, env.polar_bins, env.rotation_degrees)?;
+        Ok(Self {
+            beams,
+            size: [w, h],
+            polar_bins: env.polar_bins,
+        })
     }
 }
 
@@ -41,46 +58,113 @@ impl Prepared {
 // even for non-divisible grids, polar lights and sub-bin HDR sparks.
 // Directional visibility and the BRDF are evaluated at each bin's midpoint
 // in azimuth and cos(theta). Increasing polar_bins converges angular detail.
-fn integrate(w: usize,h: usize,pixels: &[[f32;4]],r: usize,rotation: f64) -> Result<Vec<Beam>,String> {
-    let (cols, rows) = (r*2, r);
+fn integrate(
+    w: usize,
+    h: usize,
+    pixels: &[[f32; 4]],
+    r: usize,
+    rotation: f64,
+) -> Result<Vec<Beam>, String> {
+    let (cols, rows) = (r * 2, r);
     let mut beams = Vec::new();
-    crate::resource_limits::reserve(pixels.len() * 16 + rows*cols*std::mem::size_of::<Beam>())?;
-    beams.try_reserve_exact(rows*cols).map_err(|e|e.to_string())?;
+    crate::resource_limits::reserve(pixels.len() * 16 + rows * cols * std::mem::size_of::<Beam>())?;
+    beams
+        .try_reserve_exact(rows * cols)
+        .map_err(|e| e.to_string())?;
     // At most (input + output - 1) overlaps per axis.
-    if (w+cols) as u64 * (h+rows) as u64 > crate::resource_limits::current().max_samples {
-        return Err("limit_exceeded: spherical environment integration work exceeds max_samples".into());
+    if (w + cols) as u64 * (h + rows) as u64 > crate::resource_limits::current().max_samples {
+        return Err(
+            "limit_exceeded: spherical environment integration work exceeds max_samples".into(),
+        );
     }
     let rotation = rotation.to_radians();
     for by in 0..rows {
         crate::guard::check();
-        let t0 = PI*by as f64/rows as f64;
-        let t1 = PI*(by+1) as f64/rows as f64;
-        let mu = 0.5*(t0.cos()+t1.cos());
-        let rho = (1.-mu*mu).sqrt();
+        let t0 = PI * by as f64 / rows as f64;
+        let t1 = PI * (by + 1) as f64 / rows as f64;
+        let mu = 0.5 * (t0.cos() + t1.cos());
+        let rho = (1. - mu * mu).sqrt();
         for bx in 0..cols {
-            let mut li = [0.;3];
-            for y in by*h/rows .. ((by+1)*h).div_ceil(rows) {
+            let mut li = [0.; 3];
+            for y in by * h / rows..((by + 1) * h).div_ceil(rows) {
                 // Integer endpoints in a common denominator make every boundary exact.
-                let a = PI*(y*rows).max(by*h) as f64/(h*rows) as f64;
-                let b = PI*((y+1)*rows).min((by+1)*h) as f64/(h*rows) as f64;
-                let dmu = 2.*((a+b)*0.5).sin()*((b-a)*0.5).sin();
-                for x in bx*w/cols .. ((bx+1)*w).div_ceil(cols) {
-                    let x0=(bx*w).max(x*cols);
-                    let x1=((bx+1)*w).min((x+1)*cols);
-                    let omega=TAU*(x1-x0) as f64/(w*cols) as f64*dmu;
-                    let p=pixels[y*w+x];
-                    if p[3] != 1. || p[..3].iter().any(|v|!v.is_finite() || *v<0.) {
+                let a = PI * (y * rows).max(by * h) as f64 / (h * rows) as f64;
+                let b = PI * ((y + 1) * rows).min((by + 1) * h) as f64 / (h * rows) as f64;
+                let dmu = 2. * ((a + b) * 0.5).sin() * ((b - a) * 0.5).sin();
+                for x in bx * w / cols..((bx + 1) * w).div_ceil(cols) {
+                    let x0 = (bx * w).max(x * cols);
+                    let x1 = ((bx + 1) * w).min((x + 1) * cols);
+                    let omega = TAU * (x1 - x0) as f64 / (w * cols) as f64 * dmu;
+                    let p = pixels[y * w + x];
+                    if p[3] != 1. || p[..3].iter().any(|v| !v.is_finite() || *v < 0.) {
                         return Err("invalid_environment: every pixel must be opaque finite nonnegative scene-linear radiance".into());
                     }
-                    for j in 0..3 { li[j] += f64::from(p[j])*omega; }
+                    for j in 0..3 {
+                        li[j] += f64::from(p[j]) * omega;
+                    }
                 }
             }
-            if li != [0.;3] {
-                let phi=TAU*((bx as f64+0.5)/cols as f64-0.5)-rotation;
-                let (s,c)=phi.sin_cos();
-                beams.push(Beam::Directional{dir:[rho*s,mu,-rho*c],irradiance:li});
+            if li != [0.; 3] {
+                let phi = TAU * ((bx as f64 + 0.5) / cols as f64 - 0.5) - rotation;
+                let (s, c) = phi.sin_cos();
+                beams.push(Beam::Directional {
+                    dir: [rho * s, mu, -rho * c],
+                    irradiance: li,
+                });
             }
         }
     }
     Ok(beams)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn nondivisible_radiance_cells_preserve_rgb_spherical_energy_including_tiny_hot_poles() {
+        let (w, h) = (38, 19);
+        let mut src = vec![[0., 0., 0., 1.]; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                src[y * w + x] = [
+                    ((x * 13 + y * 7) % 29) as f32 * 0.03,
+                    ((x * 3 + y * 11) % 17) as f32,
+                    0.,
+                    1.,
+                ];
+            }
+        }
+        src[0][2] = 123456.;
+        src[w * h - 1][2] = 654321.;
+        // One analytic exact solid angle per *original* finite-area pixel.
+        let mut exact = [0.; 3];
+        for (y, row) in src.chunks(w).enumerate() {
+            let omega = TAU / w as f64
+                * ((PI * y as f64 / h as f64).cos() - (PI * (y + 1) as f64 / h as f64).cos());
+            for p in row {
+                for j in 0..3 {
+                    exact[j] += omega * f64::from(p[j]);
+                }
+            }
+        }
+        for r in [4, 16, 64] {
+            let beams = integrate(w, h, &src, r, 53.).unwrap();
+            let mut got = [0.; 3];
+            for beam in beams {
+                let Beam::Directional { dir, irradiance } = beam else {
+                    panic!("not directional")
+                };
+                assert!((dir.iter().map(|x| x * x).sum::<f64>() - 1.).abs() < 1e-14);
+                for j in 0..3 {
+                    got[j] += irradiance[j];
+                }
+            }
+            for j in 0..3 {
+                assert!(
+                    (got[j] / exact[j] - 1.).abs() < 1e-12,
+                    "{got:?} vs {exact:?}"
+                );
+            }
+        }
+    }
 }
