@@ -147,6 +147,9 @@ def main():
         words=plan["measured_codewords"]
         starts=np.asarray([w["codeword_start_sample"] for w in words],dtype=np.int64)
         assert len(starts)>=WORDS-4 and all(w["codeword_start_sample"]==authored[w["label"]] for w in words)
+        labels=[w["label"] for w in words]
+        assert labels[labels.index("00:00:59;29")+1]=="00:01:00;02"
+        assert "00:01:00;00" not in labels and "00:01:00;01" not in labels
         clock=plan["sample_clock"];ppm=clock["measured_drift_ppm"]
         assert abs(ppm-800)<4
         dst=out/"canonical"
