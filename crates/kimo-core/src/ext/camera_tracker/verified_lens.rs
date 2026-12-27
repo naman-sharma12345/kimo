@@ -353,8 +353,7 @@ fn verify_samples(path: &Path, w: usize, h: usize, grid: &Grid) -> Result<(), St
     check_header(path, w, h)?;
     // Use the actual production raw STMap reader, including all its data
     // domain and metadata/profile guards, not an ordinary image import.
-    let (rw, rh, px) =
-        crate::color::exr_channels::load_st_map(path, 0, "R", "G", Some("A"), (w, h))?;
+    let (rw, rh, px) = crate::color::exr_channels::load_verified_lens_st_map(path, (w, h))?;
     if (rw, rh) != (w, h) || px.len() != grid.samples.len() {
         return Err("verified lens raw decoder registration mismatch".into());
     }
@@ -364,10 +363,11 @@ fn verify_samples(path: &Path, w: usize, h: usize, grid: &Grid) -> Result<(), St
         }
         if actual[0].to_bits() != want[0].to_bits()
             || actual[1].to_bits() != want[1].to_bits()
+            || actual[2].to_bits() != 0f32.to_bits()
             || actual[3].to_bits() != want[2].to_bits()
         {
             return Err(format!(
-                "verified lens map raw ST/validity word mismatch at ({},{})",
+                "verified lens map raw ST/blue/validity word mismatch at ({},{})",
                 i % w,
                 i / w
             ));
@@ -471,6 +471,23 @@ fn read_manifest(dir: &Path, expected: &str) -> Result<Manifest, String> {
         serde_json::from_slice(&b).map_err(|e| format!("verified lens manifest: {e}"))?;
     if m.format != FORMAT || m.convention != CONVENTION {
         return Err("verified lens manifest format or coordinate/validity contract differs".into());
+    }
+    if let Provenance::SavedCalibration {
+        clip_id,
+        effect_id,
+        source_sha256_at_attachment,
+    } = &m.provenance
+    {
+        if clip_id.is_empty()
+            || effect_id.is_empty()
+            || source_sha256_at_attachment
+                .as_ref()
+                .is_some_and(|x| !sha_ok(x))
+        {
+            return Err(
+                "verified lens manifest saved-calibration provenance is not canonical".into(),
+            );
+        }
     }
     Ok(m)
 }
@@ -581,7 +598,16 @@ fn verify(_: &mut Session, a: &Value) -> Result<Value, String> {
         &m.redistort,
         "redistort.exr",
     )?;
-    // Everything still refers to the same reviewed manifest bytes.
+    // Recheck the first map as well after the second map's full decode.
+    // These are uncached identities, not an OS lock against further edits.
+    for record in [&m.undistort, &m.redistort] {
+        let p = dir.join(&record.file);
+        if regular(&p, byte_cap(m.width * m.height))? != record.bytes
+            || crate::proxy::fingerprint(&p)?.sha256 != record.sha256
+        {
+            return Err("verified lens map changed before pair validation completed".into());
+        }
+    }
     read_manifest(&dir, &r.expect_manifest_sha256)?;
     Ok(
         json!({"directory":dir,"manifest_sha256":r.expect_manifest_sha256,"verified_pair":m,"exact_raw_st_words":true,"source_reverified":false,"output_transform_applied":false}),

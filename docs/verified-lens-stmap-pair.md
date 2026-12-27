@@ -69,7 +69,7 @@ When receiving a copied/relocated bundle, run
 exact reviewed manifest digest. It validates canonical pair roles,
 no symlink files, strict one-part raw registration and full byte hashes
 without metadata cache, recertifies the continuous mapping and
-recomputes every native FLOAT coordinate and validity word. Near a
+recomputes every native FLOAT coordinate and validity word and verifies the reserved B=0 lane. Both file digests are rechecked at completion; this is not a lock against future file edits. Near a
 floating rounding boundary, a different platform's arithmetic may
 fail this exact-bit recheck rather than silently lowering the gate.
 

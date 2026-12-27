@@ -1,6 +1,6 @@
 //! Actual pair export/verify, strict raw import into native STMap effects,
 //! independent full raster bilinear/alpha oracle and no-clobber/byte guards.
-use exr::prelude::read_first_rgba_layer_from_file;
+use exr::prelude::{read_first_rgba_layer_from_file, write_rgba_file};
 use kimo_core::{
     commands::{dispatch, Session},
     effects::Frame,
@@ -228,6 +228,22 @@ fn verified_pair_native_raw_warp_and_reviewed_bundle_relocation_and_tamper_guard
     )
     .unwrap_err()
     .contains("original bytes"));
+    std::fs::copy(path.join("redistort.exr"), &map).unwrap();
+    // A new reviewed file and manifest digest cannot bypass the native
+    // data-lane profile. Preserve S/T/A but corrupt the reserved B lane.
+    let raw = st_exr(&map);
+    write_rgba_file(&map, W, H, |x, y| {
+        let [r, g, _, a] = raw[y * W + x];
+        (r, g, if x == 0 && y == 0 { 1f32 } else { 0f32 }, a)
+    })
+    .unwrap();
+    let changed = std::fs::read(&map).unwrap();
+    let mut manifest_value: Value = serde_json::from_slice(&saved).unwrap();
+    manifest_value["redistort"]["sha256"] = json!(kimo_core::deps::sha256_hex(&changed));
+    manifest_value["redistort"]["bytes"] = json!(changed.len());
+    let changed_manifest = serde_json::to_vec(&manifest_value).unwrap();
+    std::fs::write(relocated.join("manifest.json"), &changed_manifest).unwrap();
+    assert!(dispatch(&mut ss,"verify_lens_stmap_pair",&json!({"directory":relocated,"expect_manifest_sha256":kimo_core::deps::sha256_hex(&changed_manifest)})).unwrap_err().contains("raw ST/blue/validity"));
     std::fs::copy(path.join("redistort.exr"), &map).unwrap();
     // Even a newly reviewed digest cannot admit duplicate manifest fields.
     let text = String::from_utf8(saved.clone()).unwrap().replacen(

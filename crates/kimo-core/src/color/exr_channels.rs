@@ -872,6 +872,22 @@ pub(crate) fn load_st_map(
     Ok((display.size.width(), display.size.height(), loaded.pixels))
 }
 
+/// Verified lens bundle variant of the ordinary raw ST reader. Route
+/// every actual R/G/B/A word, including the reserved B=0 lane; the profile
+/// and its raw metadata/registration/sample guards remain identical.
+pub(crate) fn load_verified_lens_st_map(
+    src:&Path, expected:(usize,usize)
+)->Result<(usize,usize,Vec<[f32;4]>),String>{
+    let r=Request{
+        source_path:src.to_string_lossy().into_owned(),path:String::new(),part_index:0,
+        channels:Channels{r:"R".into(),g:"G".into(),b:"B".into(),a:Some("A".into())},
+        domain:Domain::Data,alpha_mode:Some(Alpha::Straight),
+    };
+    let loaded=load_registered(&r,src,Profile::StMap(expected))?;
+    let display=loaded.part.shared_attributes.display_window;
+    Ok((display.size.width(),display.size.height(),loaded.pixels))
+}
+
 /// A registered external plate and auxiliaries use the same explicitly
 /// matched display projection and camera metadata. Color tags on the
 /// auxiliary EXR are never evaluated as color transforms; the channels
