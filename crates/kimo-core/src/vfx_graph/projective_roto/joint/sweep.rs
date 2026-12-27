@@ -71,14 +71,28 @@ fn tol(coords: &[f64]) -> f64 {
 }
 /// Calculate true crossing ordinates of two row-clipped affine edges. Exact
 /// coincident lines and shared endpoints are not ordering crossings.
-fn crossings(a: Fragment, b: Fragment, events: &mut Vec<f64>) -> Result<(), String> {
+#[derive(Clone, Copy)]
+struct Crossing {
+    y: f64,
+    x: f64,
+    a: usize,
+    b: usize,
+}
+fn crossings(
+    a: Fragment,
+    b: Fragment,
+    ai: usize,
+    bi: usize,
+    hits: &mut Vec<Crossing>,
+) -> Result<(), String> {
     let l = a.lo.max(b.lo);
     let h = a.hi.min(b.hi);
     if h <= l {
         return Ok(());
     }
-    let dl = a.x(l) - b.x(l);
-    let dh = a.x(h) - b.x(h);
+    let (al, ah, bl, bh) = (a.x(l), a.x(h), b.x(l), b.x(h));
+    let dl = al - bl;
+    let dh = ah - bh;
     if !dl.is_finite() || !dh.is_finite() {
         return Err("multi-plane roto nonfinite edge intersection".into());
     }
@@ -93,7 +107,20 @@ fn crossings(a: Fragment, b: Fragment, events: &mut Vec<f64>) -> Result<(), Stri
                 "multi-plane roto unresolvable edge-order crossing at numerical endpoint".into(),
             );
         }
-        events.push(y);
+        // y is rounded to one representable row ordinate. Re-evaluating a
+        // nearly horizontal edge at that rounded ordinate needlessly
+        // magnifies the rounding by its very large dx/dy. Preserve the
+        // pair identity and evaluate the common x by interpolation on the
+        // better-conditioned edge (smaller x change on this overlap).
+        let x = if (ah - al).abs() <= (bh - bl).abs() {
+            (ah - al).mul_add(u, al)
+        } else {
+            (bh - bl).mul_add(u, bl)
+        };
+        if !x.is_finite() {
+            return Err("multi-plane roto nonfinite crossing coordinate".into());
+        }
+        hits.push(Crossing { y, x, a: ai, b: bi });
     }
     Ok(())
 }
@@ -171,6 +198,14 @@ fn row(
             .checked_mul(8)
             .ok_or("multi-plane roto row event bytes overflow")?,
     )?;
+    resource_limits::reserve(
+        pair_count
+            .checked_mul(std::mem::size_of::<Crossing>())
+            .ok_or("multi-plane roto crossing bytes overflow")?,
+    )?;
+    let mut hits = Vec::new();
+    hits.try_reserve_exact(pair_count)
+        .map_err(|e| format!("multi-plane roto crossing allocation: {e}"))?;
     let mut events = Vec::new();
     events
         .try_reserve_exact(2 * n + pair_count + 2)
@@ -183,18 +218,48 @@ fn row(
         if i % 64 == 0 {
             guard::check();
         }
-        for b in &fragments[..i] {
+        for (j, b) in fragments[..i].iter().enumerate() {
             if a.group != b.group {
-                crossings(*a, *b, &mut events)?;
+                crossings(*a, *b, i, j, &mut hits)?;
             }
         }
     }
+    hits.sort_by(|a, b| a.y.total_cmp(&b.y));
+    events.extend(hits.iter().map(|q| q.y));
     events.sort_by(f64::total_cmp);
     events.dedup_by(|a, b| *a == *b);
     let mut boundaries = Vec::new();
     boundaries
         .try_reserve_exact(n)
         .map_err(|e| format!("multi-plane roto slab allocation: {e}"))?;
+    let mut left = vec![None; n];
+    let mut right = vec![None; n];
+    // Absolute per-row upper bound on integral perturbation introduced by
+    // rounding representable intersection ordinates and enforcing their
+    // common-x identity. This is far below one FLOAT coverage ulp at 1.
+    // A genuinely unresolvable event cluster still refuses; this is NOT a
+    // global edge-order or geometry tolerance.
+    let mut roundoff_area = 0.;
+    let snap = |y, values: &mut [Option<f64>], work: &mut usize| -> Result<(), String> {
+        values.fill(None);
+        let start = hits.partition_point(|q| q.y < y);
+        let end = hits.partition_point(|q| q.y <= y);
+        spend(work, n + 2 * (end - start), "crossing identity")?;
+        for q in &hits[start..end] {
+            for i in [q.a, q.b] {
+                if let Some(v) = values[i] {
+                    if (q.x - v).abs() > tol(&[q.x, v]) {
+                        return Err(
+                            "multi-plane roto unresolved coincident crossing cluster".into()
+                        );
+                    }
+                } else {
+                    values[i] = Some(q.x);
+                }
+            }
+        }
+        Ok(())
+    };
     for (k, s) in events.windows(2).enumerate() {
         if k % 256 == 0 {
             guard::check();
@@ -213,17 +278,38 @@ fn row(
         }
         spend(work, n + 1, "slab evaluation")?;
         boundaries.clear();
-        for f in fragments.iter().filter(|f| mid >= f.lo && mid < f.hi) {
+        snap(l, &mut left, work)?;
+        snap(h, &mut right, work)?;
+        for (i, f) in fragments
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| mid >= f.lo && mid < f.hi)
+        {
             // Both endpoints must be inside this active fragment; all
             // fragment endpoints were included in the event partition.
             if l < f.lo || h > f.hi {
                 return Err("multi-plane roto inconsistent active edge slab".into());
             }
+            let (xl, xr) = (f.x(l), f.x(h));
+            let (sl, sr) = (left[i].unwrap_or(xl), right[i].unwrap_or(xr));
+            // For any clipped cell, moving one affine boundary changes
+            // integrated area at most the integral of its absolute x
+            // movement, bounded by this endpoint trapezoid. Include a
+            // conservative y-ordinate rounding charge when a crossing is
+            // present. Never accept a large correction simply because the
+            // edge has a large slope.
+            roundoff_area += 0.5 * dt * ((sl - xl).abs() + (sr - xr).abs())
+                + f64::EPSILON * 4. * f64::from(left[i].is_some() as u8 + right[i].is_some() as u8);
+            if !roundoff_area.is_finite() || roundoff_area > 1e-9 {
+                return Err(
+                    "multi-plane roto crossing roundoff exceeds certified cell-area bound".into(),
+                );
+            }
             let b = Boundary {
                 group: f.group,
-                left: f.x(l),
-                right: f.x(h),
-                center: f.x(mid),
+                left: sl,
+                right: sr,
+                center: sl * 0.5 + sr * 0.5,
             };
             if [b.left, b.right, b.center].iter().any(|v| !v.is_finite()) {
                 return Err("multi-plane roto nonfinite slab edge".into());
@@ -497,6 +583,49 @@ mod tests {
         let b = raster(&hole, 0b1000, 3, 3).unwrap();
         assert_eq!(a, [0.75, 0.5, 0.75, 0.5, 1., 0.5, 0.75, 0.5, 0.75]);
         assert_eq!(b, [0.; 9]);
+    }
+    #[test]
+    fn actual_stock_nearly_horizontal_crossing_keeps_common_endpoint() {
+        // Independently measured frame-1 projective quads from the CC0
+        // two-plane stock fixture. Foreground's top edge changes x by
+        // ~79px over only 0.0003924px y. Re-evaluating the rounded y
+        // intersection on both edges used to falsely refuse a real frame.
+        let a = vec![
+            [46.24978099907176, 30.499467515282355],
+            [168.7500702984119, 30.499520159808565],
+            [168.75001412306437, 152.25006516878148],
+            [46.25002049285282, 152.25009572065022],
+        ];
+        let b = vec![
+            [135.24980325539264, 58.75057158809106],
+            [214.49873066219803, 58.75096399010726],
+            [214.4999271590381, 133.50004439374896],
+            [135.2501123873736, 133.50011865264082],
+        ];
+        let g = vec![vec![a.clone()], vec![b.clone()]];
+        let mut worst: f64 = 0.;
+        for (truth, op) in [(0b1110, 0), (0b1000, 1), (0b0010, 2), (0b0110, 3)] {
+            let actual = raster(&g, truth, 320, 180).unwrap();
+            for y in 0..180 {
+                for x in 0..320 {
+                    let cell = rect(x as f64, y as f64, 1., 1.);
+                    let pa = clip(&a, &cell);
+                    let pb = clip(&b, &cell);
+                    let u = area(&pa);
+                    let v = area(&pb);
+                    let i = area(&clip(&pa, &b));
+                    let expected = match op {
+                        0 => u + v - i,
+                        1 => i,
+                        2 => u - i,
+                        _ => u + v - 2. * i,
+                    };
+                    worst = worst.max((actual[y * 320 + x] - expected).abs());
+                }
+            }
+        }
+        assert!(worst < 2e-10, "actual stock near-horizontal max {worst}");
+        println!("230400 independently clipped actual-stock near-horizontal cell comparisons: max {worst:0.12e}");
     }
     #[test]
     fn independently_clipped_crossing_geometry_all_four_boolean_ops() {
