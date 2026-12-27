@@ -4257,3 +4257,103 @@ fn paired_uint64_deep_ids_reject_ambiguous_routes_and_widths_transactionally() {
         }
     }
 }
+
+#[test]
+fn sdk_standard_deep_id_manifest_resolves_raw_ids_and_component_names_exactly() {
+    let src = fixture("id_manifest.exr");
+    let original = fs::read(&src).unwrap();
+    let mut q = json!({"source_path":src,"id_channel":"objectid0","id_high_channel":"objectid1","limit":128});
+    let first = call("resolve_deep_ids", q.clone()).unwrap();
+    assert_eq!(first["group_entry_count"], 141);
+    assert_eq!(first["lifetime"], "shot");
+    assert_eq!(first["id_delta_storage"], "variable");
+    assert_eq!(first["pixel_data_examined"], false);
+    assert_eq!(first["next_after_id"], "0x000000000000007f");
+    q["after_id"] = first["next_after_id"].clone();
+    let tail = call("resolve_deep_ids", q.clone()).unwrap();
+    assert_eq!(tail["entries"].as_array().unwrap().len(), 13);
+    assert!(tail["next_after_id"].is_null());
+    q.as_object_mut().unwrap().remove("after_id");
+    q["match_components"] = json!({"asset":"hero","material":"red"});
+    let hero = call("resolve_deep_ids", q.clone()).unwrap();
+    assert_eq!(hero["matched_count"], 1);
+    assert_eq!(hero["entries"][0]["id"], "0x80000001ffffffff");
+    q["ids"] = json!(["0x80000002ffffffff"]);
+    assert_eq!(
+        call("resolve_deep_ids", q.clone()).unwrap()["matched_count"],
+        0
+    );
+    q["match_components"] = json!({});
+    assert_eq!(
+        call("resolve_deep_ids", q).unwrap()["entries"][0]["components"]["asset"],
+        "prop"
+    );
+
+    let mat = call(
+        "resolve_deep_ids",
+        json!({"source_path":src,"id_channel":"materialid"}),
+    )
+    .unwrap();
+    assert_eq!(
+        mat["entries"][1],
+        json!({"id":"0xf0000000","components":{"material":"wood"}})
+    );
+    let particles = call(
+        "resolve_deep_ids",
+        json!({"source_path":src,"id_channel":"particleid0","id_high_channel":"particleid1"}),
+    )
+    .unwrap();
+    assert_eq!(particles["entries"][1]["id"], "0xf000000000000000");
+    assert_eq!(particles["lifetime"], "stable");
+    assert_eq!(particles["id_delta_storage"], "fixed64");
+    assert_eq!(mat["id_delta_storage"], "fixed32");
+    assert_eq!(fs::read(src).unwrap(), original);
+}
+
+#[test]
+fn standard_deep_manifest_header_only_query_rejects_wrong_types_groups_and_filters() {
+    let d = Dir::new();
+    let src = fixture("id_manifest.exr");
+    let mut original = fs::read(&src).unwrap();
+    let q = json!({"source_path":src,"id_channel":"objectid0","id_high_channel":"objectid1"});
+    for (key, value) in [
+        ("id_high_channel", json!("objectid0")),
+        ("id_high_channel", json!("particleid1")),
+        ("id_high_channel", Value::Null),
+        ("id_channel", json!("R")),
+        ("source_part_index", json!(2)),
+        ("match_components", json!({"missing":"x"})),
+        ("ids", json!([])),
+        ("ids", json!(["0xffffffff"])),
+        ("ids", json!(["0x80000001ffffffff", "0x80000001FFFFFFFF"])),
+        ("after_id", json!("0")),
+        ("limit", json!(0)),
+        ("limit", json!(129)),
+    ] {
+        let mut bad = q.clone();
+        bad[key] = value;
+        assert!(call("resolve_deep_ids", bad).is_err(), "{key}");
+    }
+    // The operation is explicitly a *header* reader. Altering payload bytes
+    // should never purport to validate the pixel samples, or read them here.
+    let path = d.path("header.exr");
+    let (table, _) = attr(&original, "");
+    original.truncate(table);
+    fs::write(&path, &original).unwrap();
+    let mut query = q.clone();
+    query["source_path"] = json!(path);
+    assert_eq!(
+        call("resolve_deep_ids", query.clone()).unwrap()["pixel_data_examined"],
+        false
+    );
+    let (at, n) = attr(&original, "idManifest");
+    let saved = original.clone();
+    original[at..at + 8].copy_from_slice(&u64::MAX.to_le_bytes());
+    fs::write(&path, &original).unwrap();
+    assert!(call("resolve_deep_ids", query.clone()).is_err());
+    original = saved;
+    original[at + n - 1] ^= 0x55;
+    fs::write(&path, &original).unwrap();
+    assert!(call("resolve_deep_ids", query).is_err());
+    assert_eq!(fs::read(path).unwrap(), original);
+}

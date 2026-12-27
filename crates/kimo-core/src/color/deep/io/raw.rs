@@ -8,6 +8,13 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 #[path = "raw/id_matte.rs"]
 mod id_matte;
+#[path = "raw/manifest.rs"]
+mod manifest;
+#[path = "raw/manifest_wire.rs"]
+mod manifest_wire;
+pub fn resolve_ids(a: &Value) -> Result<Value, String> {
+    manifest::run(a)
+}
 #[path = "raw/id_words.rs"]
 mod id_words;
 pub fn render_id_mattes(a: &Value) -> Result<Value, String> {

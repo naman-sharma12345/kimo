@@ -329,3 +329,17 @@ Processing streams scanlines directly; a tiled input decodes one horizontal tile
 ### Paired deep-ID reference plate
 
 `crates/kimo-core/tests/fixtures/deep/id_64_pair.exr` is a small synthetic original deep EXR authored by the official OpenEXR Python SDK. It contains a hero and prop sharing an entire low word, a third ID differing from the hero by one unit above 2⁵³, unsorted sample depths, mixed HALF/FLOAT beauty and an empty pixel. Generate it with `python tools/validation/deep_paired_ids.py PATH --generate`. The native integration tests exercise the commands, verify every untouched native word and the distinct matte/flattened pixel values, and require bad routes and malformed widths to leave previous destinations intact. This is categorical sample selection, not automatic object recognition or a 64-bit extension to Cryptomatte.
+
+### Resolve names from a standard ID manifest
+
+`resolve_deep_ids` reads the selected deep EXR part's embedded standard `idManifest` (`idmanifest` type). The returned `id` hex strings can be used in `mask_deep_ids` or `render_deep_id_mattes`. It does **not** inspect pixels, infer that an object is visible, modify the image, recalculate hashes, or follow a sidecar.
+
+```json
+{"source_path":"shot_deep.exr","source_part_index":0,"id_channel":"objectid0","id_high_channel":"objectid1","match_components":{"asset":"hero","material":"red"},"limit":64}
+```
+
+Use one actual UINT channel for the standard single-channel `id` encoding. For `id2`, give both actual UINT channels, low then high, in standard lexicographic order. The selected manifest group must match the complete route with no competing group claiming either channel. An optional `ids` list intersects exact hex labels with the component-name filters. Page in ascending *numeric* ID order with the exclusive `after_id` cursor; `next_after_id:null` means that no further matching IDs remain. `matched_count` covers the whole filtered group even on later pages. Unknown component keys, incomplete pairs and unrecognized selected encodings are errors, not empty selections.
+
+This bounded version-0 profile supports all three standard delta encodings, common-prefix strings, overlapping dictionary permutation intervals, Unicode component text and multiple named components. Limits include a 1-MiB combined EXR header, 4-MiB decoded manifest, 16,384 strings, 2 MiB of expanded dictionary text, 64 groups, 65,536 total entries and 131,072 field references. Requests admit a conservative 40-MiB working budget before opening the file; page size is 1–128 entries and expanded page text is limited. Oversized/ambiguous data fails explicitly.
+
+Reference format: [ASWF OpenEXR Deep IDs](https://openexr.com/en/latest/DeepIDsSpecification.html). The independent SDK fixture includes 145 name records and all three native ID-delta storage forms. `tools/validation/deep_manifest_reference.py` generates it and can compare paginated native result rows against the official SDK's own reopened records.

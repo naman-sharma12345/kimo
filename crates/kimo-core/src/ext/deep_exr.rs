@@ -164,6 +164,16 @@ pub fn commands() -> Vec<Command> {
         ("metadata_keys",json!({"type":"array","maxItems":64,"uniqueItems":true,"items":{"type":"string"}})),
         ("tile_size",json!({"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1,"maximum":1024}})),
     ], &["source_path","path","opacity_channel","visibility_channel"]);
+    let resolve_ids = obj(vec![
+        ("source_path",s("Deep EXR containing the standard embedded idManifest metadata attribute")),
+        ("source_part_index",json!({"type":"integer","minimum":0})),
+        ("id_channel",s("Native UINT identity channel or low word of the id2 group")),
+        ("id_high_channel",s("Second native UINT channel for an id2 group; omit for single-channel id")),
+        ("match_components",json!({"type":"object","maxProperties":16,"additionalProperties":{"type":"string","maxLength":4096},"description":"Exact component-name to text filters, combined with AND; omit to list"})),
+        ("ids",json!({"type":"array","minItems":1,"maxItems":1024,"uniqueItems":true,"items":{"type":"string"},"description":"Optional exact hex IDs of the declared width, intersected with component filters"})),
+        ("after_id",s("Exclusive numeric page cursor, exact 0x-prefixed hexadecimal ID")),
+        ("limit",json!({"type":"integer","minimum":1,"maximum":128,"description":"Max rows per page; default 64. Use returned next_after_id for another page"})),
+    ], &["source_path","id_channel"]);
     let id_mattes = obj(vec![
         ("source_path",s("Original deep EXR with native identity, opacity and physical base depths")),
         ("source_part_index",json!({"type":"integer","minimum":0})),
@@ -235,6 +245,7 @@ pub fn commands() -> Vec<Command> {
     );
     vec![
         Command{name:"assemble_deep_parts",description:"Package selected native deep parts into one actual multipart OpenEXR. Preserve original channel declarations and checked packed count/sample bytes without re-encoding or optical merge.",mutates:false,schema:assemble,run:|_,a|deep::assemble_parts(a)},
+        Command{name:"resolve_deep_ids",description:"Resolve artist-facing names and exact IDs from standard embedded OpenEXR deep metadata. Read native UINT id or id2 groups without decoding sample pixels, guessing labels or consulting sidecars.",mutates:false,schema:resolve_ids,run:|_,a|deep::resolve_ids(a)},
         Command{name:"mask_deep_ids",description:"Isolate or remove exact native deep sample IDs by setting selected associated radiance and opacity to native zero. Retain every original identity, depth, sample list, and unmuted native bit. Recompute optical occlusion from retained original samples, not an image-space mask.",mutates:false,schema:id_edit,run:|_,a|deep::mask_ids(a)},
         Command{name:"render_deep_stack_contributions",description:"Jointly composite registered deep plates and holdouts in one optical sweep. Emit each plate's visible associated RGB/alpha or holdout absorption as named flat FLOAT AOVs and remaining optical transmittance.",mutates:false,schema:contributions,run:|_,a|deep::stack::contributions(a)},
         Command{name:"render_deep_id_mattes",description:"Render exact object contribution mattes from native deep UINT or FLOAT-bit IDs. Sum visible opacity across overlapping depths and optional holdout into named flat FLOAT data channels, not averaged IDs.",mutates:false,schema:id_mattes,run:|_,a|deep::render_id_mattes(a)},
