@@ -18,10 +18,15 @@ mod visibility;
 pub fn annotate_visibility(a: &Value) -> Result<Value, String> {
     visibility::run(a)
 }
+#[path = "raw/assemble.rs"]
+mod assemble;
 #[path = "raw/density.rs"]
 mod density;
 #[path = "raw/join.rs"]
 mod join;
+pub fn assemble_parts(a: &Value) -> Result<Value, String> {
+    assemble::run(a)
+}
 pub fn mask_ids(a: &Value) -> Result<Value, String> {
     density::mask_ids(a)
 }

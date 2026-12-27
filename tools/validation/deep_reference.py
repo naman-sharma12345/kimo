@@ -1,5 +1,5 @@
 """Generate tiny independent deep-EXR acceptance fixtures using ASWF's Python SDK.
-Pass --verify, --verify-multipart, --verify-tiled, --verify-routed, --verify-stack, --verify-subset, --verify-color, --verify-raw, --verify-join, --verify-density, --verify-visibility, --verify-id-mattes, --verify-contributions, --verify-contribution-cancel --verify-id-mask or --verify-zips-output OUTPUT_DIR to decode Kimo output and check numeric results.
+Pass --verify, --verify-multipart, --verify-tiled, --verify-routed, --verify-stack, --verify-subset, --verify-color, --verify-raw, --verify-join, --verify-density, --verify-visibility, --verify-id-mattes, --verify-contributions, --verify-contribution-cancel, --verify-id-mask, --verify-zips-output or --verify-assembly OUTPUT_DIR to decode Kimo output and check numeric results.
 Requires OpenEXR>=3.3 and numpy; not required by the engine.
 """
 import argparse
@@ -1235,9 +1235,115 @@ def verify_zips_output(source,base):
     assert all(outcomes.values()),outcomes
     print('SDK and independent raw zlib decoded every typed original deep word with exact counts/order/window; actual chunk coverage:',outcomes)
 
+# Real intentionally shifted parts with different independent camera
+# metadata and decreasing physical chunk order; DATA utility parts in
+# raw_channels.exr share only the SDK-required display/aspect/timeCode.
+ASSEMBLE_DISPLAY=((-4,0),(10,8))
+ASSEMBLE_MAIN=[('data.zips','raw_channels.exr',0,[LONG_ATTR,'studio.sampleScale']),
+               ('surface beauty','assemble_parts.exr',1,['studio.sampleDictionary']),
+               ('data.rle','raw_channels.exr',1,[LONG_ATTR]),
+               ('volume beauty','assemble_parts.exr',2,['studio.sampleDictionary'])]
+ASSEMBLE_INHERIT=[('raw data','raw_channels.exr',2,[LONG_ATTR]),
+                  ('linear beauty','assemble_optional.exr',0,['studio.sampleDictionary'])]
+
+def make_assembly_sources(base):
+    # Unselected flat preview is genuine standard ZIP in a mixed multipart
+    # source, not an output part or a fake deep raster.
+    display=tuple(np.array(v,np.int32) for v in ASSEMBLE_DISPLAY)
+    preview=exr.Part({'compression':exr.ZIP_COMPRESSION,'type':exr.scanlineimage,
+        'displayWindow':display,'timeCode':shot_time()},
+        {'preview.ID':np.arange(6,dtype=np.uint32).reshape(2,3)},'flat preview')
+    def plate(grid,origin,tile,codec,name,camera_x,when=True,chroma=None,conflict=False):
+        p=tiled_part(grid,origin,codec,tile,name,order=exr.DECREASING_Y)
+        hdr=dict(p.header);hdr['displayWindow']=display
+        camera=np.eye(4,dtype=np.float32);camera[3,0]=camera_x;hdr['worldToCamera']=camera
+        if when:
+            time=shot_time()
+            if conflict:time.frame=9
+            hdr['timeCode']=time
+        if chroma:hdr['chromaticities']=chroma
+        hdr['studio.sampleDictionary']='original native plate '+name
+        return exr.Part(hdr,{n:exr.Channel(n,c.pixels,1,1,c.pLinear) for n,c in p.channels.items()},name)
+    beauty=plate(tile_grid(3,5),(3,1),None,exr.NO_COMPRESSION,'original surface plate',2.)
+    volume=plate(A,(-3,4),(3,2),exr.NO_COMPRESSION,'original volume plate',-3.)
+    exr.File([preview,beauty,volume]).write(str(base/'assemble_parts.exr'))
+    optional=plate(B,(4,2),(2,1),exr.ZIPS_COMPRESSION,'original optional tags',4.,False,CHROMA)
+    exr.File([optional]).write(str(base/'assemble_optional.exr'))
+    conflict=plate(B,(4,2),None,exr.ZIPS_COMPRESSION,'original contradictory frame',4.,True,None,True)
+    exr.File([conflict]).write(str(base/'assemble_conflict.exr'))
+
+def packed_deep_parts(path):
+    # Independent direct EXR byte parser. The official SDK independently
+    # decodes sample arrays below; this parser proves actual originally stored
+    # payload bytes, chunk coordinates and new multipart prefix/order.
+    import struct
+    b=path.read_bytes();flags=struct.unpack_from('<I',b,4)[0];multi=bool(flags&0x1000);at=8;headers=[]
+    while True:
+        h={}
+        while b[at]:
+            end=b.index(0,at);key=b[at:end];at=end+1
+            end=b.index(0,at);typ=b[at:end];at=end+1
+            n=struct.unpack_from('<I',b,at)[0];at+=4;h[key]=(typ,b[at:at+n]);at+=n
+        at+=1
+        if not h:break
+        headers.append(h)
+        if not multi:break
+    counts=[struct.unpack('<i',h[b'chunkCount'][1])[0] for h in headers]
+    offsets=struct.unpack_from('<'+'Q'*sum(counts),b,at)
+    result=[];k=0
+    for j,h in enumerate(headers):
+        chunks=[];typ=h[b'type'][1]
+        for off in offsets[k:k+counts[j]]:
+            p=off
+            if multi:
+                part=struct.unpack_from('<I',b,p)[0];p+=4;assert part==j
+            if typ in (b'deepscanline',b'deeptile'):
+                coord_len=16 if typ==b'deeptile' else 4
+                coords=b[p:p+coord_len];p+=coord_len
+                cn,pn,rn=struct.unpack_from('<QQQ',b,p);p+=24
+                chunks.append((coords,cn,pn,rn,b[p:p+cn+pn]))
+        result.append((h,chunks));k+=counts[j]
+    return flags,headers,offsets,result
+
+def verify_assembly(source,base):
+    for output,selection,inherit in [('assembled',ASSEMBLE_MAIN,False),('inherited',ASSEMBLE_INHERIT,True)]:
+        path=base/(output+'.exr');flags,headers,offsets,packed=packed_deep_parts(path)
+        assert flags&0x1800==0x1800 and len(headers)==len(selection)
+        assert all(a<b for a,b in zip(offsets,offsets[1:]))
+        with exr.File(str(path),separate_channels=True) as dst:
+            assert len(dst.parts)==len(selection)
+            for j,(name,filename,part,keys) in enumerate(selection):
+                src_path=source/filename;_,_,_,original=packed_deep_parts(src_path)
+                sh,ss=original[part];dh,ds=packed[j]
+                assert ds==ss,(output,name,'packed bytes changed')
+                assert dh[b'name'][1].decode()==name and dh[b'lineOrder'][1]==b'\0'
+                for key in [b'channels',b'dataWindow',b'displayWindow',b'pixelAspectRatio',b'screenWindowWidth',b'screenWindowCenter',b'compression',b'version',b'type',b'chunkCount',b'tiles',b'worldToCamera',b'worldToNDC',b'colorInteropID',b'view']+[k.encode() for k in keys]:
+                    assert dh.get(key)==sh.get(key),(output,name,key)
+                assert dh.get(b'deepImageState') is None and dh.get(b'acesImageContainerFlag') is None
+                if not inherit:
+                    assert dh.get(b'timeCode')==sh.get(b'timeCode') and dh.get(b'chromaticities')==sh.get(b'chromaticities')
+                else:
+                    assert all(h.get(b'timeCode')==dh.get(b'timeCode') and h.get(b'chromaticities')==dh.get(b'chromaticities') for h in headers)
+                    assert dh.get(b'timeCode') is not None and dh.get(b'chromaticities') is not None
+                with exr.File(str(src_path),separate_channels=True) as original_sdk:
+                    a,b=original_sdk.parts[part],dst.parts[j]
+                    assert b.name()==name and b.header['lineOrder']==exr.INCREASING_Y
+                    assert a.header['type']==b.header['type'] and a.header['compression']==b.header['compression']
+                    assert list(a.channels)==list(b.channels)
+                    for n,c in a.channels.items():
+                        d=b.channels[n];assert c.pLinear==d.pLinear and c.pixels.shape==d.pixels.shape
+                        for pos in np.ndindex(c.pixels.shape):
+                            x,y=c.pixels[pos],d.pixels[pos]
+                            if x is None:assert y is None
+                            else:
+                                assert y.dtype==x.dtype
+                                dtype=np.uint16 if x.dtype==np.float16 else np.uint32
+                                np.testing.assert_array_equal(x.view(dtype),y.view(dtype))
+    print('Official SDK verified actual named multipart original codecs/windows/types/order and every native sample bit; independent byte parser verified exact original packed blocks and complete part-index/offset ordering')
+
 if __name__=='__main__':
     p=argparse.ArgumentParser(); g=p.add_mutually_exclusive_group(required=True)
-    g.add_argument('--generate',type=Path);g.add_argument('--verify',type=Path);g.add_argument('--verify-multipart',type=Path);g.add_argument('--verify-tiled',type=Path);g.add_argument('--verify-routed',type=Path);g.add_argument('--verify-stack',type=Path);g.add_argument('--verify-subset',type=Path);g.add_argument('--verify-color',type=Path);g.add_argument('--verify-raw',type=Path);g.add_argument('--verify-join',type=Path);g.add_argument('--verify-density',type=Path);g.add_argument('--verify-visibility',type=Path);g.add_argument('--verify-id-mattes',type=Path);g.add_argument('--verify-contributions',type=Path);g.add_argument('--verify-contribution-cancel',type=Path);g.add_argument('--verify-id-mask',type=Path);g.add_argument('--verify-zips-output',type=Path);p.add_argument('--raw-source',type=Path);p.add_argument('--matte-source',type=Path)
+    g.add_argument('--generate',type=Path);g.add_argument('--verify',type=Path);g.add_argument('--verify-multipart',type=Path);g.add_argument('--verify-tiled',type=Path);g.add_argument('--verify-routed',type=Path);g.add_argument('--verify-stack',type=Path);g.add_argument('--verify-subset',type=Path);g.add_argument('--verify-color',type=Path);g.add_argument('--verify-raw',type=Path);g.add_argument('--verify-join',type=Path);g.add_argument('--verify-density',type=Path);g.add_argument('--verify-visibility',type=Path);g.add_argument('--verify-id-mattes',type=Path);g.add_argument('--verify-contributions',type=Path);g.add_argument('--verify-contribution-cancel',type=Path);g.add_argument('--verify-id-mask',type=Path);g.add_argument('--verify-zips-output',type=Path);g.add_argument('--verify-assembly',type=Path);p.add_argument('--raw-source',type=Path);p.add_argument('--matte-source',type=Path)
     args=p.parse_args()
     if args.generate:
         make_multipart(args.generate/'multipart.exr')
@@ -1248,6 +1354,7 @@ if __name__=='__main__':
         make_color(args.generate)
         make_raw(args.generate)
         make_zips_output(args.generate)
+        make_assembly_sources(args.generate)
         make_join(args.generate)
         make_density(args.generate)
         make_visibility(args.generate)
@@ -1301,4 +1408,7 @@ if __name__=='__main__':
     elif args.verify_zips_output:
         if args.raw_source is None: p.error("--verify-zips-output requires --raw-source")
         verify_zips_output(args.raw_source,args.verify_zips_output)
+    elif args.verify_assembly:
+        if args.raw_source is None:p.error("--verify-assembly requires --raw-source fixture directory")
+        verify_assembly(args.raw_source,args.verify_assembly)
     else: verify(args.verify)

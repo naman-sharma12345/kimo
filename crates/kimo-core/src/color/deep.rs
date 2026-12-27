@@ -21,6 +21,9 @@ pub(crate) fn mask_ids(a: &serde_json::Value) -> Result<serde_json::Value, Strin
 pub(crate) fn remap_density(a: &serde_json::Value) -> Result<serde_json::Value, String> {
     io::raw::remap_density(a)
 }
+pub(crate) fn assemble_parts(a: &serde_json::Value) -> Result<serde_json::Value, String> {
+    io::raw::assemble_parts(a)
+}
 pub(crate) fn join_raw(a: &serde_json::Value) -> Result<serde_json::Value, String> {
     io::raw::join_channels(a)
 }

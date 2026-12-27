@@ -214,7 +214,25 @@ pub fn commands() -> Vec<Command> {
         ("metadata_keys",json!({"type":"array","maxItems":64,"uniqueItems":true,"items":{"type":"string"}})),
         ("tile_size",json!({"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1,"maximum":1024}})),
     ], &["source_path","path","id_channel","id_domain","ids","mode","opacity_channel"]);
+    let assemble = obj(
+        vec![
+            (
+                "parts",
+                json!({"type":"array","minItems":2,"maxItems":16,"description":"Distinct original native deep parts in explicit output order. All original channel/count/payload bits are preserved, no recompression.","items":{"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":255},"source_path":{"type":"string"},"part_index":{"type":"integer","minimum":0,"description":"Explicitly required for multipart sources"},"metadata_keys":{"type":"array","maxItems":64,"uniqueItems":true,"items":{"type":"string"}}},"required":["name","source_path"],"additionalProperties":false}}),
+            ),
+            (
+                "path",
+                s("Destination genuine multipart deep EXR, distinct from all inputs"),
+            ),
+            (
+                "inherit_missing_shared_metadata",
+                json!({"type":"boolean","description":"Explicitly allow missing shared optional chromaticities/timeCode to inherit the sole matching defined value; conflicting declarations always fail, default strict false"}),
+            ),
+        ],
+        &["parts", "path"],
+    );
     vec![
+        Command{name:"assemble_deep_parts",description:"Package distinct selected original native deep parts into one actual multipart OpenEXR; preserve all original native channel declarations and checked packed count/sample bytes, no re-encoding or optical merge.",mutates:false,schema:assemble,run:|_,a|deep::assemble_parts(a)},
         Command{name:"mask_deep_ids",description:"Selectively isolate or remove exact native deep sample IDs by muting chosen associated radiance and opacity to native zero, retaining every original identity, depth, sample list, and unmuted native bit. Recompute optical occlusion from retained original samples, not an image-space mask.",mutates:false,schema:id_edit,run:|_,a|deep::mask_ids(a)},
         Command{name:"render_deep_stack_contributions",description:"Jointly composite registered deep plates and holdouts in one optical sweep. Emit each plate's visible associated RGB/alpha or holdout absorption as named flat FLOAT AOVs and remaining optical transmittance.",mutates:false,schema:contributions,run:|_,a|deep::stack::contributions(a)},
         Command{name:"render_deep_id_mattes",description:"Render exact object contribution mattes from native deep UINT or FLOAT-bit IDs. Sum visible opacity across overlapping depths and optional holdout into named flat FLOAT data channels, not averaged IDs.",mutates:false,schema:id_mattes,run:|_,a|deep::render_id_mattes(a)},

@@ -1019,6 +1019,23 @@ impl Reader {
             cw * ch * 4
         };
         let counts = unpack(&mut self.f, c.counts, count_size, self.codec)?;
+        let ends = self.count_rows(c, cw, ch, &counts)?;
+        let raw = unpack(&mut self.f, c.data, c.raw, self.codec)?;
+        Ok((ends, raw))
+    }
+    // Common exact cumulative-count validation for decoded optical/native
+    // samples and byte-preserving multipart packaging. No trusted count
+    // table shortcut when copying an existing compressed payload.
+    fn count_rows(
+        &mut self,
+        c: Chunk,
+        cw: usize,
+        ch: usize,
+        counts: &[u8],
+    ) -> Res<Vec<(Vec<usize>, usize)>> {
+        if counts.len() < cw * ch * 4 {
+            return err("deep EXR count table is shorter than the real chunk window");
+        }
         let mut ends = Vec::with_capacity(ch);
         let mut total = 0usize;
         for y in 0..ch {
@@ -1050,8 +1067,7 @@ impl Reader {
         if self.samples > self.sample_limit {
             return err("EXR total sample limit exceeded");
         }
-        let raw = unpack(&mut self.f, c.data, c.raw, self.codec)?;
-        Ok((ends, raw))
+        Ok(ends)
     }
     fn decode_chunk(&mut self, i: usize) -> Res<Vec<Row>> {
         let (ends, raw) = self.decode_payload(i, std::mem::size_of::<Sample>())?;

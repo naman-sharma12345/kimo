@@ -3791,3 +3791,339 @@ fn every_deep_writer_supports_zips_without_changing_sample_values() {
     .is_err());
     assert_eq!(fs::read(&path).unwrap(), b"previous");
 }
+
+fn assemble_main_args(path: &Path) -> Value {
+    let raw = fixture("raw_channels.exr");
+    let other = fixture("assemble_parts.exr");
+    json!({"parts":[
+        {"name":"data.zips","source_path":raw,"part_index":0,"metadata_keys":["studio.sample.dictionary.long.attribute","studio.sampleScale"]},
+        {"name":"surface beauty","source_path":other,"part_index":1,"metadata_keys":["studio.sampleDictionary"]},
+        {"name":"data.rle","source_path":raw,"part_index":1,"metadata_keys":["studio.sample.dictionary.long.attribute"]},
+        {"name":"volume beauty","source_path":other,"part_index":2,"metadata_keys":["studio.sampleDictionary"]}
+    ],"path":path})
+}
+fn assemble_inherit_args(path: &Path) -> Value {
+    json!({"parts":[{"name":"raw data","source_path":fixture("raw_channels.exr"),"part_index":2,"metadata_keys":["studio.sample.dictionary.long.attribute"]},
+        {"name":"linear beauty","source_path":fixture("assemble_optional.exr"),"metadata_keys":["studio.sampleDictionary"]}],"path":path,"inherit_missing_shared_metadata":true})
+}
+fn part_header_value<'a>(bytes: &'a [u8], part: usize, key: &str) -> Option<&'a [u8]> {
+    let mut i = 8;
+    for id in 0..=part {
+        while bytes[i] != 0 {
+            let n = bytes[i..].iter().position(|v| *v == 0).unwrap();
+            let name = &bytes[i..i + n];
+            i += n + 1;
+            i += bytes[i..].iter().position(|v| *v == 0).unwrap() + 1;
+            let len = u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap()) as usize;
+            i += 4;
+            if id == part && name == key.as_bytes() {
+                return Some(&bytes[i..i + len]);
+            }
+            i += len;
+        }
+        i += 1;
+    }
+    None
+}
+fn packed_deep_part_bytes(bytes: &[u8], part: usize) -> Vec<Vec<u8>> {
+    let flags = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
+    let multi = flags & 0x1000 != 0;
+    let (counts, table) = if multi {
+        multipart_tables(bytes)
+    } else {
+        (
+            vec![u32::from_le_bytes(
+                part_header_value(bytes, 0, "chunkCount")
+                    .unwrap()
+                    .try_into()
+                    .unwrap(),
+            ) as usize],
+            attr(bytes, "").0,
+        )
+    };
+    let tile = part_header_value(bytes, part, "type").unwrap() == b"deeptile";
+    let coord = if tile { 16 } else { 4 };
+    let prefix = usize::from(multi) * 4;
+    let start: usize = counts[..part].iter().sum();
+    let u64at = |i| u64::from_le_bytes(bytes[i..i + 8].try_into().unwrap()) as usize;
+    (start..start + counts[part])
+        .map(|i| {
+            let offset = u64at(table + i * 8);
+            if multi {
+                assert_eq!(
+                    u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap()),
+                    part as u32
+                );
+            }
+            let at = offset + prefix;
+            let count_size = u64at(at + coord);
+            let data_size = u64at(at + coord + 8);
+            bytes[at..at + coord + 24 + count_size + data_size].to_vec()
+        })
+        .collect()
+}
+fn assert_assembled_parts(args: &Value, path: &Path) {
+    let bytes = fs::read(path).unwrap();
+    let flags = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
+    assert_eq!(flags & 0x1800, 0x1800);
+    let (counts, table) = multipart_tables(&bytes);
+    assert_eq!(counts.len(), args["parts"].as_array().unwrap().len());
+    let offsets: Vec<_> = (0..counts.iter().sum::<usize>())
+        .map(|i| u64::from_le_bytes(bytes[table + i * 8..table + i * 8 + 8].try_into().unwrap()))
+        .collect();
+    assert!(offsets.windows(2).all(|p| p[0] < p[1]));
+    for (i, p) in args["parts"].as_array().unwrap().iter().enumerate() {
+        let src = fs::read(p["source_path"].as_str().unwrap()).unwrap();
+        let part = p["part_index"].as_u64().unwrap_or(0) as usize;
+        assert_eq!(
+            part_header_value(&bytes, i, "name"),
+            Some(p["name"].as_str().unwrap().as_bytes())
+        );
+        assert_eq!(part_header_value(&bytes, i, "lineOrder"), Some(&[0u8][..]));
+        for key in [
+            "channels",
+            "dataWindow",
+            "displayWindow",
+            "pixelAspectRatio",
+            "screenWindowWidth",
+            "screenWindowCenter",
+            "compression",
+            "type",
+            "version",
+            "chunkCount",
+            "tiles",
+            "worldToCamera",
+            "worldToNDC",
+            "colorInteropID",
+            "view",
+        ] {
+            assert_eq!(
+                part_header_value(&bytes, i, key),
+                part_header_value(&src, part, key),
+                "part {i} {key}"
+            );
+        }
+        for key in p["metadata_keys"].as_array().unwrap() {
+            let k = key.as_str().unwrap();
+            assert_eq!(
+                part_header_value(&bytes, i, k),
+                part_header_value(&src, part, k)
+            );
+        }
+        assert_eq!(
+            packed_deep_part_bytes(&bytes, i),
+            packed_deep_part_bytes(&src, part),
+            "native original packed chunk payloads changed in part {i}"
+        );
+    }
+}
+fn assemble_proof_fixture(dir: &Path) {
+    for (name, args) in [
+        ("assembled", assemble_main_args(&dir.join("assembled.exr"))),
+        (
+            "inherited",
+            assemble_inherit_args(&dir.join("inherited.exr")),
+        ),
+    ] {
+        let path = dir.join(format!("{name}.exr"));
+        call("assemble_deep_parts", args.clone()).unwrap();
+        assert_assembled_parts(&args, &path);
+        let bytes = fs::read(&path).unwrap();
+        call("assemble_deep_parts", args).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+}
+#[test]
+fn assemble_native_multipart_preserves_original_packed_blocks_types_windows_and_codecs() {
+    let d = Dir::new();
+    let out = d.path("assembled.exr");
+    let args = assemble_main_args(&out);
+    let source_a = fs::read(fixture("raw_channels.exr")).unwrap();
+    let source_b = fs::read(fixture("assemble_parts.exr")).unwrap();
+    let report = call("assemble_deep_parts", args.clone()).unwrap();
+    assert_eq!(report["format"], "multipart_deep_exr");
+    assert_eq!(report["part_count"], 4);
+    assert_eq!(report["input_samples"], 68);
+    assert_eq!(report["recompression_applied"], false);
+    assert_eq!(report["original_packed_payload_bytes_preserved"], true);
+    assert_eq!(report["physical_chunk_order"], "increasing_y");
+    assert_eq!(report["parts"][0]["compression"], "zips");
+    assert_eq!(report["parts"][1]["compression"], "none");
+    assert_eq!(report["parts"][2]["compression"], "rle");
+    assert_eq!(report["parts"][3]["storage"], "deeptile");
+    assert_eq!(report["parts"][1]["data_window"], json!([3, 1, 7, 3]));
+    assert_assembled_parts(&args, &out);
+    let bytes = fs::read(&out).unwrap();
+    // Input source selected parts actually have different original physical
+    // chunk order and independent camera metadata. Preserve camera per part;
+    // packaging asserts only the standard shared header fields, not optical
+    // registration between all the selected original content.
+    assert_ne!(
+        part_header_value(&bytes, 0, "worldToCamera"),
+        part_header_value(&bytes, 1, "worldToCamera")
+    );
+    assert_eq!(
+        part_header_value(&source_b, 1, "lineOrder"),
+        Some(&[1u8][..])
+    );
+    assert_eq!(part_header_value(&bytes, 1, "lineOrder"), Some(&[0u8][..]));
+    assert!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()) & 0x400 != 0); // original long native names
+    for (i, p) in args["parts"].as_array().unwrap().iter().enumerate() {
+        let a = d.path("original-normalized.exr");
+        let b = d.path("output-normalized.exr");
+        let keys = &p["metadata_keys"];
+        call("extract_deep_channels",json!({"source_path":p["source_path"],"source_part_index":p["part_index"],"path":a,"metadata_keys":keys})).unwrap();
+        call(
+            "extract_deep_channels",
+            json!({"source_path":out,"source_part_index":i,"path":b,"metadata_keys":keys}),
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read(&a).unwrap(),
+            fs::read(&b).unwrap(),
+            "native exact part {i}"
+        );
+    }
+    call("assemble_deep_parts", args).unwrap();
+    assert_eq!(fs::read(&out).unwrap(), bytes);
+    assert_eq!(fs::read(fixture("raw_channels.exr")).unwrap(), source_a);
+    assert_eq!(fs::read(fixture("assemble_parts.exr")).unwrap(), source_b);
+}
+#[test]
+fn assemble_shared_optional_tags_require_explicit_inheritance_and_never_conflict() {
+    let d = Dir::new();
+    let out = d.path("inherited.exr");
+    let args = assemble_inherit_args(&out);
+    let mut strict = args.clone();
+    strict["inherit_missing_shared_metadata"] = json!(false);
+    fs::write(&out, b"previous master").unwrap();
+    let e = call("assemble_deep_parts", strict).unwrap_err();
+    assert!(e.contains("shared optional metadata is missing"), "{e}");
+    assert_eq!(fs::read(&out).unwrap(), b"previous master");
+    let r = call("assemble_deep_parts", args.clone()).unwrap();
+    assert_eq!(r["input_samples"], 24);
+    assert_eq!(
+        r["parts"][0]["inherited_shared_metadata"],
+        json!(["chromaticities"])
+    );
+    assert_eq!(
+        r["parts"][1]["inherited_shared_metadata"],
+        json!(["timeCode"])
+    );
+    assert_assembled_parts(&args, &out);
+    let good = fs::read(&out).unwrap();
+    assert_eq!(
+        part_header_value(&good, 0, "timeCode"),
+        part_header_value(&good, 1, "timeCode")
+    );
+    assert_eq!(
+        part_header_value(&good, 0, "chromaticities"),
+        part_header_value(&good, 1, "chromaticities")
+    );
+    assert_eq!(
+        part_header_value(&good, 0, "colorInteropID"),
+        Some(b"data".as_slice())
+    );
+    // Explicit inheritance may fill an absent file-wide label, never erase a
+    // contradictory known frame label or different physical display/aspect.
+    let mut conflict = args.clone();
+    conflict["parts"][1]["source_path"] = json!(fixture("assemble_conflict.exr"));
+    let e = call("assemble_deep_parts", conflict).unwrap_err();
+    assert!(
+        e.contains("shared chromaticities or timeCode conflict"),
+        "{e}"
+    );
+    let mut conflict = args.clone();
+    conflict["parts"][1]["source_path"] = json!(fixture("beauty.exr"));
+    conflict["parts"][1]["metadata_keys"] = json!([]);
+    let e = call("assemble_deep_parts", conflict).unwrap_err();
+    assert!(e.contains("display window or pixel aspect"), "{e}");
+    let mut raw = fs::read(fixture("assemble_optional.exr")).unwrap();
+    let a = attr(&raw, "pixelAspectRatio").0;
+    raw[a..a + 4].copy_from_slice(&2f32.to_le_bytes());
+    let bad = d.path("aspect.exr");
+    fs::write(&bad, raw).unwrap();
+    let mut conflict = args;
+    conflict["parts"][1]["source_path"] = json!(bad);
+    let e = call("assemble_deep_parts", conflict).unwrap_err();
+    assert!(e.contains("display window or pixel aspect"), "{e}");
+    assert_eq!(fs::read(&out).unwrap(), good);
+}
+#[test]
+fn assemble_selected_corrupt_payload_duplicate_selection_and_limits_fail_atomically() {
+    let d = Dir::new();
+    let out = d.path("master.exr");
+    let args = assemble_main_args(&out);
+    fs::write(&out, b"prior").unwrap();
+    for (key, value) in [
+        ("name", json!("data.zips")),
+        ("part_index", json!(0)),
+        ("metadata_keys", json!(["channels"])),
+    ] {
+        let mut invalid = args.clone();
+        invalid["parts"][1][key] = value;
+        assert!(call("assemble_deep_parts", invalid).is_err(), "{key}");
+        assert_eq!(fs::read(&out).unwrap(), b"prior");
+    }
+    let mut missing = args.clone();
+    missing["parts"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("part_index");
+    assert!(call("assemble_deep_parts", missing).is_err());
+    let mut duplicate = args.clone();
+    duplicate["parts"][2]["part_index"] = json!(0);
+    let e = call("assemble_deep_parts", duplicate).unwrap_err();
+    assert!(e.contains("duplicate selected source part"), "{e}");
+    let mut same = args.clone();
+    same["path"] = args["parts"][0]["source_path"].clone();
+    assert!(call("assemble_deep_parts", same).is_err());
+    // Corrupt actual SDK ZIPS sample checksum, not declared chunk size: all
+    // original headers/chunk addresses still parse, but the same-read packed
+    // byte validation must refuse publishing a malformed selected part.
+    let mut raw = fs::read(fixture("raw_channels.exr")).unwrap();
+    let (_, table) = multipart_tables(&raw);
+    let off = u64::from_le_bytes(raw[table..table + 8].try_into().unwrap()) as usize;
+    let cn = u64::from_le_bytes(raw[off + 20..off + 28].try_into().unwrap()) as usize;
+    let pn = u64::from_le_bytes(raw[off + 28..off + 36].try_into().unwrap()) as usize;
+    let rn = u64::from_le_bytes(raw[off + 36..off + 44].try_into().unwrap()) as usize;
+    assert!(pn < rn);
+    raw[off + 44 + cn + pn - 1] ^= 0x80;
+    let bad = d.path("bad-zips.exr");
+    fs::write(&bad, raw).unwrap();
+    let mut corrupt = args.clone();
+    corrupt["parts"][0]["source_path"] = json!(bad);
+    assert!(call("assemble_deep_parts", corrupt).is_err());
+    assert_eq!(fs::read(&out).unwrap(), b"prior");
+    // Input path/metadata/chunk bounds for unselected siblings are validated,
+    // but unselected sample bytes intentionally are NOT decoded or copied.
+    let mut unselected = args.clone();
+    unselected["parts"][2]["source_path"] = json!(bad);
+    let r = call("assemble_deep_parts", unselected).unwrap();
+    assert_eq!(r["input_samples"], 68);
+    let good = fs::read(&out).unwrap();
+    let mut raw = fs::read(fixture("assemble_parts.exr")).unwrap();
+    let (counts, table) = multipart_tables(&raw);
+    let off = u64::from_le_bytes(
+        raw[table + counts[0] * 8..table + counts[0] * 8 + 8]
+            .try_into()
+            .unwrap(),
+    ) as usize;
+    // Multipart scanline prefix+row+three u64 sizes, then raw count table.
+    raw[off + 32..off + 36].copy_from_slice(&u32::MAX.to_le_bytes());
+    let bad = d.path("bad-count.exr");
+    fs::write(&bad, raw).unwrap();
+    let mut corrupt = args.clone();
+    corrupt["parts"][1]["source_path"] = json!(bad);
+    assert!(call("assemble_deep_parts", corrupt).is_err());
+    assert_eq!(fs::read(&out).unwrap(), good);
+    let mut ss = Session::new();
+    ss.resource_limits.max_samples = 40;
+    let e = dispatch(&mut ss, "assemble_deep_parts", &args).unwrap_err();
+    assert!(e.contains("aggregate multipart"), "{e}");
+    assert_eq!(fs::read(&out).unwrap(), good);
+    let mut ss = Session::new();
+    ss.resource_limits.memory_bytes = 16 << 20;
+    assert!(dispatch(&mut ss, "assemble_deep_parts", &args).is_err());
+    assert_eq!(fs::read(&out).unwrap(), good);
+}
