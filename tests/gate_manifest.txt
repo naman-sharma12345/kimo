@@ -622,3 +622,5 @@ rust verified_linked_otio full
 rust verified_exr_sequence fast
 rust verified_proxy fast
 py native_pcm_clock_stdio.py fast
+py native_pcm_clock_fixture.py helper
+py native_pcm_clock_aaf_stdio.py fast

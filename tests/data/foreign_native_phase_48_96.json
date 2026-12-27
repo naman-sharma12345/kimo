@@ -1,0 +1,37 @@
+{
+  "author": "pyaaf2 1.7.1",
+  "fixture_sha256": "9245727c78af4ac6fbd89d2f80c7c3f564c27ae3a5cd522605ffa6bd1237dc54",
+  "end": 9600,
+  "sources": [
+    {
+      "name": "Foreign 96k odd phase.PHYS",
+      "rate": 96000,
+      "bits": 24,
+      "frames": 32769,
+      "first": 301,
+      "record": 41,
+      "length": 4801,
+      "gain": 0.5,
+      "physical_track": 1,
+      "pcm_sha256": "bdb98795f3d1b70169446f6fadda89f6b0fc3ca90d2b41ef4354f1382568d274",
+      "pcm_bytes": 196614,
+      "file_mob_id": "060a2b340101010501010f20130000006f23c47ea320224b860c960f50e96e9a",
+      "master_mob_id": "060a2b340101010501010f2013000000ab4ffa943a07b74fbe1a123a36be2a8e"
+    },
+    {
+      "name": "Foreign 48k reference.PHYS",
+      "rate": 48000,
+      "bits": 16,
+      "frames": 10000,
+      "first": 203,
+      "record": 3999,
+      "length": 3200,
+      "gain": 0.25,
+      "physical_track": 2,
+      "pcm_sha256": "0bd0d361fbcbbe14801bb602f1841596fddba18be5856d1c86baf2df5bc0ba6b",
+      "pcm_bytes": 40000,
+      "file_mob_id": "060a2b340101010501010f2013000000473bc333cbbee844924d0e48e2e91fb9",
+      "master_mob_id": "060a2b340101010501010f2013000000635f44c4f026ae4992c075ebbd91ae27"
+    }
+  ]
+}
