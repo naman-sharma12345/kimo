@@ -336,7 +336,7 @@ fn admit(p: &Project, m: &Manifest, start: i64, tid: &str) -> Result<(), String>
     }
     Ok(())
 }
-fn hash_frame(frame: &crate::effects::Frame) -> String {
+pub(crate) fn hash_frame(frame: &crate::effects::Frame) -> String {
     let mut h = Sha256::new();
     let mut b = Vec::with_capacity(1 << 16);
     for block in frame.d.chunks(16384) {

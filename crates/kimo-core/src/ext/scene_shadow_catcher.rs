@@ -103,7 +103,7 @@ fn write_exr(
 /// Finished opaque picture, not independently resolved foreground coverage
 /// or shadow-transfer data. Ordinary still/verified EXR sequence consumers
 /// can ingest this lossless scene-linear picture without a utility transform.
-fn write_composite(frame: &Frame, path: &str, gamut: usize, white: f64) -> Result<(), String> {
+fn write_composite(frame: &Frame, path: &str, gamut: usize, white: f64, clock: Option<(i64,i64,i64)>) -> Result<(), String> {
     use exr::{meta::attribute::Chromaticities, prelude::*};
     crate::color::frame::validate(frame)?;
     let (p,w) = crate::color::managed::chroma(gamut);
@@ -113,6 +113,12 @@ fn write_composite(frame: &Frame, path: &str, gamut: usize, white: f64) -> Resul
     attributes.adopted_neutral = Some(xy(w));
     attributes.comments = Some(Text::from("Finished scene-linear opaque CG/plate picture; shared pinhole pixel samples, explicit finite planar receiver/holdout and actual direct shadows, resolved jointly; original plate pixel constant per subpixel. Straight RGBA, A=1; not independent CG coverage/depth or shadow-transfer data."));
     attributes.other.insert(Text::from("kimoAlphaMode"), AttributeValue::Text(Text::from("straight")));
+    if let Some((frame,rate_num,rate_den))=clock {
+        attributes.comments=Some(Text::from("Finished scene-linear opaque registered CG shot picture; per-frame matched pinhole frozen across actual animated geometry/light shutter taps. Joint foreground/receiver sample resolve, plate RGB constant within the authored exposure. Straight RGBA, A=1. Exact verified sequence frame clock, no view/tone transform."));
+        attributes.other.insert(Text::from("kimoPlateFrame"),AttributeValue::I32(i32::try_from(frame).map_err(|e|e.to_string())?));
+        attributes.other.insert(Text::from("kimoPlateRateNum"),AttributeValue::I32(i32::try_from(rate_num).map_err(|e|e.to_string())?));
+        attributes.other.insert(Text::from("kimoPlateRateDen"),AttributeValue::I32(i32::try_from(rate_den).map_err(|e|e.to_string())?));
+    }
     let layer = Layer::new(
         (frame.w, frame.h),
         attributes,
@@ -222,7 +228,7 @@ pub fn commands() -> Vec<Command> {
         crate::render::staged_output::publish_new(path,|draft|{
             let input=load_plate(&plate,w,h,gamut,white,true)?;
             let out=crate::threed::scene_beauty::render_registered_composite(&scene,&options,input)?;
-            write_composite(&out.picture,draft,gamut,white)?;
+            write_composite(&out.picture,draft,gamut,white,None)?;
             Ok(json!({"path":path,"size":[w,h],"gamut_id":gamut,"reference_white_nits":white,
                 "mode":"scene_linear_sample_correlated_cg_plate","alpha_mode":"straight","alpha_policy":"finished opaque picture, A=1",
                 "registration":"caller-asserted origin-zero centered square-pixel static pinhole plate; no tracking or warp",
@@ -232,5 +238,90 @@ pub fn commands() -> Vec<Command> {
                 "output":"lossless float32 RGBA EXR","stats":out.stats}))
         })
     }
+},Command{
+    name:"render_scene3d_registered_composite_sequence",
+    description:"Render an exact reviewed opaque scene-linear FLOAT32 EXR plate shot into a new verified timeline-ingestible EXR sequence. Explicit per_frame_frozen_pinhole registration: native authored camera rails sampled at each exact rational record frame timestamp and frozen during that already-exposed plate frame. Actual native node TRS and direct light animation evaluated at 1 center or 2/4/8 rational box-shutter taps; each joint subpixel chooses nearest actual CGI or finite authored planar receiver/holdout, evaluates native GGX/actual geometric shadows, accumulates raw f64 radiance across all taps then converts to FLOAT32 once. Plate pixels held constant within each frame exposure; no optical flow, interpolated photographic depth, actual moving plate-camera shutter reconstruction, textures or recursive transport. 1..16 contiguous reviewed frames, <=64 total taps, shared whole-shot ray/traversal and geometry budgets. Each source is privately copied with exact manifest SHA before decode; originals reverified at final publication. Canonically numbered opaque straight EXRs reopened and word-hashed, manifest.json and editable scene/animation/exposure provenance.json, atomic no-clobber new directory on Windows/Linux. Not a timeline mutation.",
+    mutates:false,
+    schema:obj(vec![
+        ("scene",json!({"type":"object","description":"Explicit native primitive/indexed stream scene, ordinary untextured opaque GGX; authored pinhole camera-v2."})),
+        ("animation",json!({"type":"object","description":"Existing native Animation: node TRS, centered per-frame camera pose and direct light tracks. Camera held frozen within each already-exposed plate frame."})),
+        ("options",json!({"type":"object","properties":{
+            "receiver":{"type":"object"},
+            "ambient_irradiance":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},
+            "pixel_grid":{"type":"integer","enum":[1,2,4]},
+            "suns":{"type":"array","items":{"type":"object"}},
+            "area_lights":area_light_array_schema()},
+            "required":["receiver","ambient_irradiance"],"additionalProperties":false})),
+        ("plate_directory",s("absolute directory with reviewed verified EXR sequence manifest.json and exact canonical original frames")),
+        ("manifest_sha256",s("reviewed SHA256 of exact input manifest bytes")),
+        ("registration",json!({"const":"per_frame_frozen_pinhole","type":"string","description":"Explicit caller assertion: each original is matched to the authored center-camera state at its reviewed source frame timestamp; no subframe camera/plate reconstruction."})),
+        ("shutter",json!({"type":"object","properties":{
+            "open_offset":{"type":"integer","description":"rational numerator in exact frame periods within [-denominator,0]"},
+            "close_offset":{"type":"integer","description":"rational numerator in exact frame periods within [0,denominator]"},
+            "denominator":{"type":"integer","minimum":1,"maximum":4096},
+            "samples":{"type":"integer","enum":[1,2,4,8]}},
+            "required":["open_offset","close_offset","denominator","samples"],"additionalProperties":false})),
+        ("output_dir",s("new absolute directory; verified EXR sequence plus provenance; no overwrite")),
+    ],&["scene","animation","options","plate_directory","manifest_sha256","registration","shutter","output_dir"]),
+    run:run_composite_sequence
 }]
+}
+
+fn run_composite_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
+    use crate::ext::verified_exr_sequence::{hash_frame,input_plate::ReviewedPlateSequence,output_package::OutputSequence};
+    use crate::threed::{animate::Animation,scene_beauty::{RegisteredSequenceRunner,RegisteredShutter}};
+    let keys=["scene","animation","options","plate_directory","manifest_sha256","registration","shutter","output_dir"];
+    if a.as_object().is_none_or(|m|m.keys().any(|k|!keys.contains(&k.as_str()))) {
+        return Err("unsupported_registered_composite_sequence: unknown argument (retime, motion camera, texture and transport are not admitted)".into());
+    }
+    if str_arg(a,"registration")?!="per_frame_frozen_pinhole"{
+        return Err("invalid_registered_composite_sequence: explicitly register each plate to the authored center-camera pose; no moving-camera shutter reconstruction".into());
+    }
+    let scene:Scene=read(a,"scene")?;
+    let animation:Animation=read(a,"animation")?;
+    let options:Options=read(a,"options")?;
+    let shutter:RegisteredShutter=read(a,"shutter")?;
+    let reviewed=ReviewedPlateSequence::open(Path::new(str_arg(a,"plate_directory")?),str_arg(a,"manifest_sha256")?)?;
+    let spec=reviewed.spec();
+    let mut runner=RegisteredSequenceRunner::prepare(
+        &scene,&animation,&options,spec.width as usize,spec.height as usize,
+        spec.first_frame,spec.frame_count,(spec.rate_num,spec.rate_den),shutter,
+    )?;
+    let mut package=OutputSequence::new(Path::new(str_arg(a,"output_dir")?),spec)?;
+    let scratch=package.stage().join("reviewed-inputs");
+    std::fs::create_dir(&scratch).map_err(|e|e.to_string())?;
+    let mut frame_stats=Vec::with_capacity(spec.frame_count);
+    for i in 0..spec.frame_count{
+        crate::guard::check();
+        let frame=spec.first_frame+i as i64;
+        let plate=reviewed.checkout(frame,&scratch)?;
+        let out=runner.render_next(frame,plate)?;
+        let digest=hash_frame(&out.picture);
+        let dst=package.frame_path(frame)?;
+        write_composite(&out.picture,dst.to_str().ok_or("invalid UTF-8 staged frame")?,spec.gamut,spec.reference_white_nits,Some((frame,spec.rate_num,spec.rate_den)))?;
+        drop(out.picture);
+        package.record_frame(frame,Some(&digest))?;
+        frame_stats.push(json!({"frame":frame,"stats":out.stats}));
+    }
+    std::fs::remove_dir(&scratch).map_err(|e|format!("remove private registered plate scratch before publication: {e}"))?;
+    let planned=runner.planned_rays();
+    let traversal=runner.traversal_work();
+    let triangles=runner.compiled_triangle_samples();
+    let samples=runner.samples_per_pixel();
+    // Preserve original editable descriptor/animation/options and exact clock
+    // as a sidecar. Only canonical EXRs + these two JSONs are published.
+    let provenance=json!({"schema":"kimo.registered-cg-shot.1",
+        "registration":"per_frame_frozen_pinhole","camera_model":"pinhole frozen per reviewed frame across exposure taps",
+        "source":reviewed.provenance(),"scene":scene,"animation":animation,"options":options,"shutter":shutter,
+        "frame_plan":runner.frames(),"time_sampling":"exact rational source frame timestamp and rational interior box-shutter midpoints, one f64 time conversion",
+        "joint_before_resolve":true,"plate_sampling":"original plate pixel constant across authored frame exposure and subpixels",
+        "ray_plan":planned,"actual_traversal_work":traversal,"compiled_triangle_samples":triangles,"samples_per_pixel":samples,"frame_stats":frame_stats});
+    let receipt=package.finish_checked(provenance,||reviewed.verify_originals())?;
+    Ok(json!({"package":receipt,"size":[spec.width,spec.height],"first_frame":spec.first_frame,"frame_count":spec.frame_count,
+        "rate":{"num":spec.rate_num,"den":spec.rate_den},"gamut_id":spec.gamut,"reference_white_nits":spec.reference_white_nits,
+        "registration":"per_frame_frozen_pinhole","shutter":shutter,"samples_per_pixel":samples,
+        "planned_rays":planned,"actual_traversal_work":traversal,"compiled_triangle_samples":triangles,
+        "joint_before_resolve":true,"source_snapshot_sha_verified":true,"output_words_reopened_verified":true,
+        "output":"canonical verified straight opaque FLOAT32 EXR sequence and editable native provenance",
+        "frame_stats":frame_stats,"frame_plan":runner.frames()}))
 }
