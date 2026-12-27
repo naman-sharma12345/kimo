@@ -5433,3 +5433,82 @@ fn chromatic_opaque_finish_late_unresolved_stale_source_and_bounds_never_publish
         .to_string_lossy()
         .starts_with(".kimo-verified-sequence-")));
 }
+
+#[cfg(any(unix, windows))]
+#[test]
+fn reviewed_chromatic_sources_and_backdrops_refuse_linked_files_before_publish() {
+    fn link_file(target: &Path, link: &Path) -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target, link)
+        }
+        #[cfg(windows)]
+        {
+            std::os::windows::fs::symlink_file(target, link)
+        }
+    }
+    let d = Dir::new();
+    let source = fixture("chromatic_finish_translucent.exr");
+    let background = fixture("chromatic_finish_bg_rgb.exr");
+    let source_link = d.path("component-link.exr");
+    let background_link = d.path("backdrop-link.exr");
+    // Windows may lack SeCreateSymbolicLinkPrivilege and Developer Mode.
+    // Do not substitute a regular file and claim that exercises a reparse
+    // point; only skip that platform's link fixture on the known privilege
+    // failure. The same regression runs unconditionally on Unix.
+    match link_file(&source, &source_link) {
+        #[cfg(windows)]
+        Err(e) if e.raw_os_error() == Some(1314) => {
+            eprintln!("Windows link fixture unavailable: {e}");
+            return;
+        }
+        x => x.unwrap(),
+    }
+    link_file(&background, &background_link).unwrap();
+    let source_before = fs::read(&source).unwrap();
+    let background_before = fs::read(&background).unwrap();
+    let output = d.path("finish");
+    for row in [
+        chromatic_finish_row(1001, &source_link, Some(&background)),
+        chromatic_finish_row(1001, &source, Some(&background_link)),
+    ] {
+        let error = call(
+            "finish_chromatic_exr_sequence",
+            chromatic_finish_args(&output, vec![row]),
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("nonsymlink") || error.contains("reparse-point"),
+            "{error}"
+        );
+        assert!(!output.exists());
+    }
+    let output = d.path("over.exr");
+    let error = call(
+        "composite_chromatic_exr",
+        json!({"plates":[reviewed_chromatic_plate(&source_link),reviewed_chromatic_plate(&source)],"path":output}),
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("nonsymlink") || error.contains("reparse-point"),
+        "{error}"
+    );
+    assert!(!output.exists());
+    let deep0 = fixture("chromatic_deep_merge_0.exr");
+    let deep1 = fixture("chromatic_deep_merge_1.exr");
+    let deep_link = d.path("deep-link.exr");
+    link_file(&deep0, &deep_link).unwrap();
+    let output = d.path("merge.exr");
+    let error = call(
+        "merge_deep_chromatic",
+        chromatic_deep_merge_args(&[deep_link, deep1], &output),
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("nonsymlink") || error.contains("reparse-point"),
+        "{error}"
+    );
+    assert!(!output.exists());
+    assert_eq!(fs::read(&source).unwrap(), source_before);
+    assert_eq!(fs::read(&background).unwrap(), background_before);
+}

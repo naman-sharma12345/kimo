@@ -654,6 +654,9 @@ backdrop is copied to bounded private scratch while hashing its actual
 reviewed bytes, decoded via the normal verified native sequence decoder,
 then snapshot and original hashes are rechecked. Reverify all actual source
 paths/digests at the final prepublish boundary, including prior frames.
+Reviewed original names must be regular files, not file-level symlinks or
+Windows reparse-point files. The guarded source open also refuses a linked
+replacement rather than following it; verified bytes remain bounded.
 Bound aggregate source bytes to 4 GiB and decoded source/background pixel
 visits to 64 million or lower session limit; stream optical rows, retain
 at most one decoded backdrop and use the shared verified package writer's

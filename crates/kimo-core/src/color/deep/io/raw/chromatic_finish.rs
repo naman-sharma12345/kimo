@@ -6,7 +6,8 @@ use super::super::flat_aov::{FlatAovChannel, FlatAovWriter};
 use super::chromatic::{PROFILE, TAG};
 use super::chromatic_merge::{Plate, Snapshot};
 use super::chromatic_over::{
-    digest_file, hash_ok, path_ok, read_single_flat_header, same_stamp, Input, ALPHA_TAG,
+    canonical_regular, digest_file, hash_ok, path_ok, read_single_flat_header, same_stamp, Input,
+    ALPHA_TAG,
 };
 use super::*;
 use crate::deps::Sha256;
@@ -70,11 +71,10 @@ fn canonical(path: &Path, sha: &str) -> Res<PathBuf> {
         || path.to_str().is_none_or(|s| s.len() > 4096)
         || !path_ok(path)
         || !hash_ok(sha)
-        || !std::fs::symlink_metadata(path)?.file_type().is_file()
     {
         return err("finishing requires a real absolute local .exr file and lowercase full SHA256");
     }
-    Ok(path.canonicalize()?)
+    canonical_regular(path)
 }
 fn remember(
     pins: &mut Pins,

@@ -32,11 +32,43 @@ pub(super) fn hash_ok(s: &str) -> bool {
 pub(super) fn path_ok(p: &Path) -> bool {
     p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exr"))
 }
-pub(super) fn open_regular(path: &Path) -> Res<File> {
-    if !path.metadata()?.is_file() {
-        return err("chromatic OVER source must be a regular file");
+fn plain_regular(meta: Metadata) -> Res<Metadata> {
+    if !meta.is_file() || meta.file_type().is_symlink() {
+        return err("reviewed chromatic input must be a regular nonsymlink file");
     }
-    // A stat check alone cannot stop a swapped-in Unix FIFO from blocking.
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return err("reviewed chromatic input refuses reparse-point files");
+        }
+    }
+    Ok(meta)
+}
+pub(super) fn regular_path_metadata(path: &Path) -> Res<Metadata> {
+    plain_regular(std::fs::symlink_metadata(path)?)
+}
+pub(super) fn regular_handle_metadata(file: &File) -> Res<Metadata> {
+    plain_regular(file.metadata()?)
+}
+/// Reject a link/reparse file before resolving or opening it. Canonical
+/// paths can traverse caller-selected directory roots, but the actual input
+/// name must represent a regular file, not a linked file target.
+pub(super) fn canonical_regular(path: &Path) -> Res<PathBuf> {
+    let before = regular_path_metadata(path)?;
+    let resolved = path.canonicalize()?;
+    if !same_stamp(&before, &regular_path_metadata(path)?)
+        || !same_stamp(&before, &regular_path_metadata(&resolved)?)
+    {
+        return err("reviewed chromatic input changed during path resolution");
+    }
+    Ok(resolved)
+}
+pub(super) fn open_regular(path: &Path) -> Res<File> {
+    let before = regular_path_metadata(path)?;
+    // A stat check alone cannot stop a swapped-in Unix FIFO from blocking
+    // or a swapped-in Windows file reparse object from being followed.
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]
@@ -44,9 +76,17 @@ pub(super) fn open_regular(path: &Path) -> Res<File> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x00200000;
+        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
     let file = opts.open(path)?;
-    if !file.metadata()?.is_file() {
-        return err("chromatic OVER source handle must be regular");
+    if !same_stamp(&before, &regular_handle_metadata(&file)?)
+        || !same_stamp(&before, &regular_path_metadata(path)?)
+    {
+        return err("reviewed chromatic input changed while opening file");
     }
     Ok(file)
 }
@@ -141,7 +181,7 @@ pub(super) fn read_single_flat_header(input: &mut impl Read, allow_tiles: bool) 
 impl Input {
     pub(super) fn open(path: PathBuf, expected_sha: String, max_pixels: u64) -> Res<Self> {
         let file = open_regular(&path)?;
-        let stamp = file.metadata()?;
+        let stamp = regular_handle_metadata(&file)?;
         if stamp.len() == 0 || stamp.len() > MAX_INPUT_BYTES {
             return err("chromatic source file exceeds byte bound");
         }
@@ -266,8 +306,10 @@ impl Input {
         if self.stream.pos != self.stamp.len() || self.stream.read(&mut [0u8; 1])? != 0 {
             return err("chromatic input payload did not consume exact reviewed file");
         }
-        if !same_stamp(&self.stamp, &self.stream.input.get_ref().metadata()?)
-            || self.stream.hash.finish_hex() != self.expected_sha
+        if !same_stamp(
+            &self.stamp,
+            &regular_handle_metadata(self.stream.input.get_ref())?,
+        ) || self.stream.hash.finish_hex() != self.expected_sha
         {
             return err("chromatic input consumed bytes disagree with reviewed SHA256");
         }
@@ -283,7 +325,7 @@ impl Input {
 }
 pub(super) fn digest_file(path: &Path, expected_bytes: Option<u64>) -> Res<(Metadata, String)> {
     let mut file = open_regular(path)?;
-    let stamp = file.metadata()?;
+    let stamp = regular_handle_metadata(&file)?;
     if expected_bytes.is_some_and(|n| n != stamp.len()) || stamp.len() > MAX_INPUT_BYTES {
         return err("chromatic reviewed file length changed or exceeds limit");
     }
@@ -300,8 +342,8 @@ pub(super) fn digest_file(path: &Path, expected_bytes: Option<u64>) -> Res<(Meta
         remaining -= n as u64;
     }
     if file.read(&mut [0u8; 1])? != 0
-        || !same_stamp(&stamp, &file.metadata()?)
-        || !same_stamp(&stamp, &path.metadata()?)
+        || !same_stamp(&stamp, &regular_handle_metadata(&file)?)
+        || !same_stamp(&stamp, &regular_path_metadata(path)?)
     {
         return err("chromatic file changed during full verification");
     }
@@ -402,7 +444,7 @@ fn inner(a: &Value) -> Res<Value> {
                 "chromatic OVER plates require original .exr files with lowercase full SHA256",
             );
         }
-        let path = plate.source_path.canonicalize()?;
+        let path = canonical_regular(&plate.source_path)?;
         let reader = Input::open(path, plate.sha256.clone(), limits.max_pixels)?;
         input_bytes = input_bytes
             .checked_add(reader.stamp.len())

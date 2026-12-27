@@ -147,6 +147,18 @@ def run(call,out,fixtures=FIXTURES):
         q=request(out/f"bad-{field}",[rows[0]]);q[field]=value;bad.append(q)
     q=request(out/"bad_source_sha",[entry(FIRST,src,bg)]);q["frames"][0]["sha256"]="0"*64;bad.append(q)
     q=request(out/"bad_bg_sha",[entry(FIRST,src,bg)]);q["frames"][0]["opaque_background"]["sha256"]="0"*64;bad.append(q)
+    # Matching content hashes do not authorize following file-level links
+    # or Windows reparse files. Explicitly record whether the OS admitted
+    # construction of the link fixture; this is not an NTFS race test.
+    link_checks=set()
+    source_link=out/"source-link.exr";bg_link=out/"background-link.exr"
+    try:
+        source_link.symlink_to(src.resolve());bg_link.symlink_to(bg.resolve())
+    except OSError as e:
+        if os.name!="nt" or getattr(e,"winerror",None)!=1314:raise
+    else:
+        for label,row in (("linked-source",entry(FIRST,source_link,bg)),("linked-bg",entry(FIRST,src,bg_link))):
+            target=out/label;link_checks.add(target);bad.append(request(target,[row]))
     for fault in ("nonopaque","nan_hidden","wrong_chroma","wrong_white","alpha_tag","known_utility","unsupported_projection","half"):
         v=bg_arrays();a=np.ones((H,W),np.float32);head=h()
         if fault=="nonopaque":a[0,2]=.5
@@ -194,13 +206,16 @@ def run(call,out,fixtures=FIXTURES):
         path=Path(q["output_dir"])
         old={p:sha(p) for p in path.iterdir()} if path.is_dir() else None
         op(q,False)
+        if path in link_checks:
+            assert any(word in records[-1]["error"] for word in ("nonsymlink","reparse-point")),records[-1]
         assert ({p:sha(p) for p in path.iterdir()} if path.is_dir() else None)==old
     assert prior=={p:sha(p) for p in folder.iterdir()} and all(sha(p)==v for p,v in before.items())
     assert not list(out.glob(".kimo-verified-sequence-*"))
     evidence=dict(sdk=exr.__version__,accepted=sum("result" in r for r in records),refused=sum("error" in r for r in records),
         output_frames=len(expected),exact_native_RGBA_words=len(expected)*W*H*4,
         all_metadata_clock_and_reviewed_source_sha_verified=True,originals_and_prior_unchanged=True,
-        compressed_RGB_and_tiled_RGBA_backgrounds=True,late_failure_no_partial_publish=True)
+        compressed_RGB_and_tiled_RGBA_backgrounds=True,late_failure_no_partial_publish=True,
+        matching_digest_link_refusals=len(link_checks))
     (out/"evidence.json").write_text(json.dumps(evidence,indent=2));(out/"calls.json").write_text(json.dumps(records,indent=2));return evidence
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__);p.add_argument("--generate",type=Path);p.add_argument("--mcp",type=Path);p.add_argument("--out",type=Path);a=p.parse_args()

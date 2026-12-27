@@ -6,7 +6,8 @@
 use super::super::super::{transform, PER_PIXEL};
 use super::chromatic::{Optical, OUTPUT, PROFILE, TAG};
 use super::chromatic_over::{
-    digest_file, hash_ok, open_regular, path_ok, same_stamp, ALPHA_TAG, ALPHA_VALUE,
+    canonical_regular, digest_file, hash_ok, open_regular, path_ok, regular_handle_metadata,
+    regular_path_metadata, same_stamp, ALPHA_TAG, ALPHA_VALUE,
 };
 use super::*;
 use crate::deps::Sha256;
@@ -40,7 +41,7 @@ pub(super) struct Snapshot {
 impl Snapshot {
     pub(super) fn copy(plate: &Plate, path: PathBuf, remaining: &mut u64) -> Res<Self> {
         let mut original = open_regular(&plate.source_path)?;
-        let stamp = original.metadata()?;
+        let stamp = regular_handle_metadata(&original)?;
         *remaining = remaining
             .checked_sub(stamp.len())
             .ok_or("aggregate reviewed deep source exceeds 4 GiB")?;
@@ -66,8 +67,8 @@ impl Snapshot {
             left -= n as u64;
         }
         if original.read(&mut [0u8; 1])? != 0
-            || !same_stamp(&stamp, &original.metadata()?)
-            || !same_stamp(&stamp, &plate.source_path.metadata()?)
+            || !same_stamp(&stamp, &regular_handle_metadata(&original)?)
+            || !same_stamp(&stamp, &regular_path_metadata(&plate.source_path)?)
             || hash.finish_hex() != plate.sha256
         {
             return err("reviewed deep source bytes disagree with SHA256");
@@ -182,7 +183,7 @@ pub(super) fn validate_plates(plates: &[Plate]) -> Res<()> {
     for p in plates {
         if !path_ok(&p.source_path)
             || !hash_ok(&p.sha256)
-            || !paths.insert(p.source_path.canonicalize()?)
+            || !paths.insert(canonical_regular(&p.source_path)?)
         {
             return err("reviewed chromatic deep plates require distinct .exr sources with lowercase SHA256");
         }
