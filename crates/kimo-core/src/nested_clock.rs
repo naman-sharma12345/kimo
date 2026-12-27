@@ -99,7 +99,24 @@ pub(crate) fn picture_at_for_scope(p: &Project, c: &Clip, local: f64) -> Result<
     let t = picture_at(c, local, p.fps)?;
     let fps = crate::sequence::rate::instance_fps(p, c)?;
     if fps != p.fps {
-        crate::sequence::rate::held_time(t, fps)
+        // local arrived via record_time - clip.start. At hour-long
+        // record positions, the cancellation may be several ULPs of
+        // the small local coordinate even at an exact rational frame.
+        // Reverse also subtracts a local time from its duration lattice.
+        // A true freeze does not depend on the record-time subtraction.
+        let uncertainty = if matches!(c.time_mode, TimeMode::Freeze { .. }) {
+            0.
+        } else {
+            let duration = if matches!(c.time_mode, TimeMode::Reverse) {
+                c.duration.abs()
+            } else {
+                0.
+            };
+            4. * f64::EPSILON
+                * (c.start.abs() + (c.start + local).abs() + duration + 1.)
+                * c.speed.abs()
+        };
+        crate::sequence::rate::held_time(t, fps, uncertainty)
     } else {
         Ok(t)
     }

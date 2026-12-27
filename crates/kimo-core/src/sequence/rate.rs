@@ -45,14 +45,23 @@ pub(crate) fn instance_fps(p: &Project, c: &Clip) -> Result<f64, String> {
 /// Deliberately floor to the physical presentation frame of the authored
 /// source, removing only binary64 arithmetic ULPs at exact rational edges.
 /// Negative historical/echo sample times remain negative (transparent).
-pub(crate) fn held_time(t: f64, fps: f64) -> Result<f64, String> {
+pub(crate) fn held_time(t: f64, fps: f64, input_error_seconds: f64) -> Result<f64, String> {
     let (n, d) = rational(fps)?;
     let raw = t * f64::from(n) / f64::from(d);
     if !raw.is_finite() || raw.abs() >= 9007199254740992. {
         return Err("source presentation time outside exact frame address range".into());
     }
+    if !input_error_seconds.is_finite() || input_error_seconds < 0. {
+        return Err("invalid source presentation clock uncertainty".into());
+    }
     let nearest = raw.round();
-    let raw = if (raw - nearest).abs() <= (4. * f64::EPSILON * raw.abs().max(1.)).min(1. / 16.) {
+    // The previously computed local time may be a cancellation of two
+    // large record times. Include their propagated arithmetic ULP bound
+    // instead of measuring ULPs only on the much smaller child time.
+    let tolerance = (4. * f64::EPSILON * raw.abs().max(1.)
+        + input_error_seconds * f64::from(n) / f64::from(d))
+    .min(1. / 16.);
+    let raw = if (raw - nearest).abs() <= tolerance {
         nearest
     } else {
         raw

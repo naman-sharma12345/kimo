@@ -310,3 +310,51 @@ fn mixed_native_sequences_keep_picture_cadence_and_continuous_ntsc_pcm() {
     let copied = id(&copied, "sequence_id");
     assert_eq!(dst.project.editorial.sequences[&copied].fps, 25.);
 }
+
+/// A mathematically exact parent frame can be just below an integer
+/// authored-source tick after subtracting two hour-scale f64 times.
+/// Rendering must not hold the preceding picture at that boundary.
+#[test]
+fn mixed_rate_hold_does_not_lose_an_exact_frame_at_hour_mark() {
+    let mut s = session(ROOT);
+    let q = op(
+        &mut s,
+        "create_sequence_source",
+        json!({"name":"24fps frame latch","fps":24}),
+    );
+    let seq = id(&q, "sequence_id");
+    let boundary = 1006f64 / 24.;
+    op(
+        &mut s,
+        "edit_sequence_source",
+        json!({"sequence_id":seq,"expected_revision":1,"edits":[
+            {"tool":"add_clip","args":{"track_id":q["track_ids"][0],"source_type":"solid","color":[1,0,0],"start":0.,"duration":boundary}},
+            {"tool":"add_clip","args":{"track_id":q["track_ids"][0],"source_type":"solid","color":[0,0,1],"start":boundary,"duration":1.}}
+        ]}),
+    );
+    let tr = track(&mut s);
+    let start = 107803usize;
+    let record = start + 1250;
+    // Independent integer oracle: 1250 NTSC ticks exactly consume
+    // 1001 authored frames at 24 Hz, then the five-frame source in.
+    assert_eq!((1250 * 1001 * 24) / 30000 + 5, 1006);
+    let naive = (5. / 24. + (t(record) - t(start))) * 24.;
+    assert!(
+        naive < 1006. && 1006. - naive > 4. * f64::EPSILON * 1006.,
+        "fixture must expose cancellation"
+    );
+    op(
+        &mut s,
+        "place_sequence_instance",
+        json!({"sequence_id":seq,"track_id":tr,"start":t(start),"source_in":5./24.,"duration":42.5}),
+    );
+    for (when, want) in [
+        (t(record) - 1e-6, [1., 0., 0., 1.]),
+        (t(record), [0., 0., 1., 1.]),
+        (t(record) + 1e-6, [0., 0., 1., 1.]),
+    ] {
+        render::prepare_range(&s.project, &mut s.cache, when, when).unwrap();
+        let f = render::render_frame(&s.project, when, &s.cache).unwrap();
+        assert_eq!(f.d[..4], want, "held frame at {when:.12}");
+    }
+}
