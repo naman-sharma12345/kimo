@@ -171,9 +171,11 @@ def proof(k,d):
         assert not dst.exists()
     deny(args|{"start_sample":N,"sample_frames":1},"outside source")
     deny(args|{"output_file_uid":"ORIG-RECORDING-UID"},"must differ")
+    deny(args|{"output_file_uid":"earlier-source"},"must differ")
     deny(args|{"output_originator_reference":"ORIG-TAKE-123"},"must differ")
     bad=d/"bad source.wav"
     for xml,why in [(track_xml(REF,duplicate=True),"ambiguous"),(track_xml(REF,conflicting=True),"timestamp conflicts"),
+                    (track_xml(REF).replace(b"encoding='utf-8'",b"encoding='UTF-16'"),"declaration conflicts"),
                     (b'<!DOCTYPE BWFXML [<!ENTITY x SYSTEM "file:///not-authorized">]><BWFXML>&x;</BWFXML>',"invalid bounded iXML")]:
         b=wave(raw,ixml=xml);bad.write_bytes(b)
         deny(args|{"source_path":str(bad),"expected_sha256":sha(b)},why)

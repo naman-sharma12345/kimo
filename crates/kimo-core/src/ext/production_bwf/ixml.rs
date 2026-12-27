@@ -226,6 +226,50 @@ pub(super) struct Meta {
     pub report: Value,
     pub blocked: Vec<String>,
 }
+/// roxmltree consumes a UTF-8 string and intentionally does not transcode
+/// based on the XML encoding declaration. Refuse a contradictory declaration
+/// before interpreting the actual recorder metadata. The XML parser has
+/// already validated declaration syntax.
+fn declaration(text: &str) -> Result<(), String> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let Some(rest) = text.strip_prefix("<?xml") else {
+        return Ok(());
+    };
+    if !rest.starts_with(char::is_whitespace) {
+        return Ok(());
+    }
+    let body = rest
+        .split_once("?>")
+        .ok_or("unterminated iXML declaration")?
+        .0;
+    let attr = |key: &str| -> Result<Option<&str>, String> {
+        let Some((_, rest)) = body.split_once(key) else {
+            return Ok(None);
+        };
+        let value = rest
+            .trim_start()
+            .strip_prefix('=')
+            .ok_or("invalid iXML declaration attribute")?
+            .trim_start();
+        let quote = value
+            .chars()
+            .next()
+            .filter(|c| *c == '\'' || *c == '"')
+            .ok_or("invalid iXML declaration quotes")?;
+        Ok(Some(
+            value[1..]
+                .split_once(quote)
+                .ok_or("truncated iXML declaration")?
+                .0,
+        ))
+    };
+    if attr("version")?.is_some_and(|v| v != "1.0")
+        || attr("encoding")?.is_some_and(|v| !v.eq_ignore_ascii_case("UTF-8"))
+    {
+        return Err("iXML declaration conflicts with supported UTF-8 XML 1.0 metadata".into());
+    }
+    Ok(())
+}
 pub(super) fn decode(raw: &[u8], f: &Format, b: &Bext) -> Result<Meta, String> {
     // Some recorder chunks include NUL terminators in the chunk size.
     let end = raw
@@ -245,6 +289,7 @@ pub(super) fn decode(raw: &[u8], f: &Format, b: &Bext) -> Result<Meta, String> {
         },
     )
     .map_err(|e| format!("invalid bounded iXML document: {e}"))?;
+    declaration(text)?;
     let node = doc.root_element();
     if node.tag_name().name() != "BWFXML" {
         return Err("iXML requires one BWFXML root".into());
@@ -447,8 +492,12 @@ impl Meta {
             ));
         }
         let parent_uid = self.tree.value("FILE_UID").map(str::to_owned);
-        if new_uid.is_some_and(|v| Some(v) == parent_uid.as_deref()) {
-            return Err("new iXML FILE_UID must differ from source".into());
+        let ancestor_uid = self.tree.get("HISTORY").and_then(|h| h.value("PARENT_UID"));
+        if new_uid.is_some_and(|v| {
+            Some(v) == parent_uid.as_deref().map(str::trim)
+                || Some(v) == ancestor_uid.map(str::trim)
+        }) {
+            return Err("new iXML FILE_UID must differ from source and known parent".into());
         }
         self.tree.replace("FILE_UID", new_uid.map(str::to_owned));
         if let Some(s) = self.tree.mutate("SPEED") {
