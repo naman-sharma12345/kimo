@@ -259,8 +259,23 @@ fn sequential_delivery_evidence_checks_original_again_even_after_cursor_release(
     );
     assert_eq!(fast.continuation.get_mut().unwrap().delivery.len(), 1);
     let private = member(&mut fast).unwrap();
-    fast.clear_original_continuation();
+    // An actual noncontiguous delivery request cannot use the retained
+    // continuation, but may canonically replay the very same private bytes.
+    // In particular it may not loose-bound decode the mutable original.
+    let t60 = 60. / p.fps;
+    prepare_window(&p, &mut fast, t60, t60, 7, false, false).unwrap();
+    prepare_window(&p, &mut slow, t60, t60, 7, false, false).unwrap();
+    assert_eq!(
+        fast.frames_of(&id).unwrap().first,
+        slow.frames_of(&id).unwrap().first
+    );
+    assert_eq!(
+        fast.frames_of(&id).unwrap().buf,
+        slow.frames_of(&id).unwrap().buf
+    );
+    assert!(member(&mut fast).is_none());
     assert!(!private.parent().unwrap().exists());
+    assert_eq!(fast.continuation.get_mut().unwrap().delivery.len(), 1);
     let mt = fs::metadata(&src).unwrap().modified().unwrap();
     let mut b = fs::read(&src).unwrap();
     let last = b.len() - 1;
@@ -272,6 +287,14 @@ fn sequential_delivery_evidence_checks_original_again_even_after_cursor_release(
         .unwrap()
         .set_times(fs::FileTimes::new().set_modified(mt))
         .unwrap();
+    // A second source version with unchanged size/mtime is never accepted
+    // as the next part of an already bound delivery.
+    let t75 = 75. / p.fps;
+    let error = prepare_window(&p, &mut fast, t75, t75, 7, false, false).unwrap_err();
+    assert!(
+        error.contains("original changed") || error.contains("original source changed"),
+        "{error}"
+    );
     assert!(fast
         .finish_original_continuation_delivery()
         .unwrap_err()

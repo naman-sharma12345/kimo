@@ -18,6 +18,7 @@ const MAX_LIFETIME: Duration = Duration::from_secs(600);
 const MAX_IDLE: Duration = Duration::from_secs(15);
 const WINDOW_DEADLINE: Duration = Duration::from_secs(30);
 
+#[derive(Clone)]
 struct Spec {
     original: PathBuf,
     key: String,
@@ -167,6 +168,9 @@ pub(super) struct State {
     delivery: Vec<(PathBuf, crate::proxy::Fingerprint)>,
 }
 impl State {
+    pub(super) fn has_delivery_evidence(&self) -> bool {
+        !self.delivery.is_empty()
+    }
     pub(super) fn id(&self) -> Option<&str> {
         self.current.as_ref().map(|c| c.clip_id.as_str())
     }
@@ -224,6 +228,116 @@ impl State {
         self.delivery.clear();
         Ok(())
     }
+    // Once a delivery has accepted immutable original content, any
+    // replay for that source must itself read the same privately checked
+    // bytes, never reopen its mutable pathname for an unbound decode.
+    fn replay_delivery(
+        &mut self,
+        p: &Project,
+        j: &DecodeJob<'_>,
+        spec: Spec,
+        limit: usize,
+    ) -> Result<Option<Arc<Frames>>, String> {
+        let expected = self
+            .delivery
+            .iter()
+            .find(|(path, _)| *path == spec.original)
+            .map(|(_, fp)| fp.clone())
+            .ok_or("sequential delivery source receipt missing for canonical replay")?;
+        let deadline = Instant::now()
+            .checked_add(
+                WINDOW_DEADLINE.min(Duration::from_secs(crate::guard::limits().export_timeout_s)),
+            )
+            .ok_or("delivery replay deadline overflow")?;
+        let snapshot = if let Some(c) = self.current.take() {
+            let Cursor {
+                stream,
+                snapshot,
+                original,
+                previous,
+                ..
+            } = c;
+            drop(stream);
+            drop(previous);
+            if original == spec.original {
+                snapshot
+            } else {
+                drop(snapshot);
+                certified_seek::Snapshot::capture(&spec.original, deadline)?
+            }
+        } else {
+            certified_seek::Snapshot::capture(&spec.original, deadline)?
+        };
+        let fp = snapshot.original_fingerprint();
+        if fp.stamp != expected.stamp || fp.sha256 != expected.sha256 {
+            return Err("original changed before canonical delivery replay".into());
+        }
+        snapshot.verify_original(&spec.original, deadline)?;
+        snapshot.verify_snapshot(deadline)?;
+        let bytes = spec
+            .frame_bytes
+            .checked_mul(j.count)
+            .filter(|v| *v <= limit)
+            .ok_or("canonical delivery replay exceeds cache budget")?;
+        let fps = conform_fps_filter(p, j.c, &j.apath, 1., false, None);
+        let end = j
+            .start
+            .checked_add(j.count)
+            .ok_or("canonical delivery replay frame overflow")?;
+        let filter=format!("setpts=PTS/1,{fps},trim=start_frame={}:end_frame={end},setpts=PTS-STARTPTS,{},format=rgba",j.start,spec.fit);
+        let mut cmd = Command::new("ffmpeg");
+        cmd.args([
+            "-v",
+            "error",
+            "-xerror",
+            "-nostdin",
+            "-threads",
+            "1",
+            "-noautorotate",
+            "-protocol_whitelist",
+            "file,pipe",
+            "-format_whitelist",
+            "mov",
+            "-ss",
+            &format!("{}", j.c.in_point),
+            "-i",
+        ])
+        .arg(snapshot.member())
+        .args([
+            "-vf",
+            &filter,
+            "-filter_threads",
+            "1",
+            "-frames:v",
+            &j.count.to_string(),
+            "-fps_mode",
+            "passthrough",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgba",
+            "pipe:1",
+        ]);
+        let raw = crate::color::process::decode_capture(
+            &mut cmd,
+            bytes,
+            deadline.saturating_duration_since(Instant::now()),
+        )?;
+        if raw.len() != bytes {
+            return Err("canonical delivery replay did not cover complete original window".into());
+        }
+        snapshot.verify_snapshot(deadline)?;
+        snapshot.verify_original(&spec.original, deadline)?;
+        Ok(Some(Arc::new(Frames {
+            still: false,
+            working_linear: false,
+            quantized: Default::default(),
+            linear_buf: None,
+            buf: raw,
+            fs: spec.frame_bytes,
+            first: j.start,
+        })))
+    }
     pub(super) fn window(
         &mut self,
         p: &Project,
@@ -236,8 +350,13 @@ impl State {
         }
         let spec = match spec(p, j) {
             Ok(s) => s,
-            Err(_) => {
+            Err(e) => {
                 self.clear();
+                if delivery && self.has_delivery_evidence() {
+                    return Err(format!(
+                        "cannot safely replay accepted original delivery: {e}"
+                    ));
+                }
                 return Ok(None);
             }
         };
@@ -246,6 +365,9 @@ impl State {
             .as_ref()
             .is_some_and(|c| c.expired() || c.key != spec.key)
         {
+            if delivery && self.has_delivery_evidence() {
+                return self.replay_delivery(p, j, spec, limit);
+            }
             self.clear();
             return Ok(None);
         }
@@ -254,8 +376,11 @@ impl State {
             // normal decoder. Hence a new deep window only discards the
             // canonical prefix before static spatial fit, not through a
             // guessed timestamp seek.
-            match start(p, j, spec, limit) {
+            match start(p, j, spec.clone(), limit) {
                 Ok(c) => self.current = Some(c),
+                Err(_) if delivery && self.has_delivery_evidence() => {
+                    return self.replay_delivery(p, j, spec, limit)
+                }
                 Err(_) => return Ok(None),
             }
         }
@@ -266,6 +391,9 @@ impl State {
         let deadline = match window_deadline(c.expires) {
             Ok(d) => d,
             Err(_) => {
+                if delivery && self.has_delivery_evidence() {
+                    return self.replay_delivery(p, j, spec, limit);
+                }
                 self.clear();
                 return Ok(None);
             }
@@ -279,6 +407,9 @@ impl State {
                 Ok(Some(fr))
             }
             Err(e) => {
+                if delivery && self.has_delivery_evidence() {
+                    return self.replay_delivery(p, j, spec, limit);
+                }
                 // Any partial window is discarded. A changed original
                 // must not splice two content versions into a delivery.
                 // Otherwise the caller may replay the entire canonical
@@ -329,6 +460,7 @@ fn spec(p: &Project, j: &DecodeJob<'_>) -> Result<Spec, String> {
         || p.frame_blend_conform
         || j.fps != p.fps
         || crate::hw::nvdec_for(&j.apath)
+        || std::env::var("KIMO_DECODER").ok().as_deref() == Some("libav")
         || crate::ext::reel_edl::unsupported_picture(p, c)
         || c.reverse_picture.is_some()
         || !c.speed_blend.is_off()

@@ -817,7 +817,7 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
         if end==first && cache.continuation.get_mut().unwrap_or_else(|e|e.into_inner()).id().is_some(){
             // A retained old canonical tail or live child must never make a
             // window fail if the ordinary decoder could fit after release.
-            cache.clear_original_continuation();continuation_allowed=false;
+            cache.clear_original_continuation();continuation_allowed=cache.export_mode&&cache.continuation.get_mut().unwrap_or_else(|e|e.into_inner()).has_delivery_evidence();
             let available=crate::guard::MemProfile::host();end=memory_plan::decode_wave(&costs[..wave_limit],first,export_cpu_cap(),available.budget.saturating_sub(available.live),available.available.unwrap_or(usize::MAX));
         }
         if end == first {
@@ -1922,11 +1922,16 @@ fn export_alpha_at(p: &Project, path: &str, format: &str, t_in: f64, t_out: f64,
     }
     let frame_bytes = (p.width as usize).checked_mul(p.height as usize).and_then(|v| v.checked_mul(if high { 8 } else { 4 })).ok_or("frame overflow")?;
     let mut encoder = crate::color::process::EncodeStream::new_rendered(&mut cmd, frame_bytes, n)?;
-    let mut cache = Cache::new_export(); cache.enable_original_continuation(); let buffers=frame_buffers(p); let has_static=has_static_sources(p);
+    let mut cache = Cache::new_export();
+    // The initial continuation delivery profile is one active original
+    // picture clip throughout the immutable project: every replay after
+    // accepting a source receipt can remain bound to that same snapshot.
+    if p.tracks.len()==1&&p.tracks[0].clips.len()==1&&!crate::model::effective_mute(&p.tracks,&p.tracks[0])&&matches!(&p.tracks[0].clips[0].source,Source::Media{..}){cache.enable_original_continuation();}
+    let buffers=frame_buffers(p); let has_static=has_static_sources(p);
     let nt = crate::guard::export_threads_n(p.width,p.height,export_cpu_cap(),buffers.saturating_add(if high{2}else{1})); let mut i=0;
     while i<n {
         crate::guard::check(); let mut end=(i+nt*4).min(n);
-        loop { let last = (f0 + end - 1) as f64 / p.fps; match prepare_export_range(p, &mut cache, (f0 + i) as f64 / p.fps, last) { Ok(()) => break, Err(e) if end - i > 1 && (e.contains("cache budget") || e.contains("memory cap") || e.contains("bounded cache")) => { end = i + (end - i).div_ceil(2); let mut delivery_evidence=std::mem::take(cache.continuation.get_mut().unwrap_or_else(|e|e.into_inner()));delivery_evidence.clear();delivery_evidence.enabled=false;cache = Cache::new_export();*cache.continuation.get_mut().unwrap_or_else(|e|e.into_inner())=delivery_evidence; }, Err(e) => return Err(e) } }
+        loop { let last = (f0 + end - 1) as f64 / p.fps; match prepare_export_range(p, &mut cache, (f0 + i) as f64 / p.fps, last) { Ok(()) => break, Err(e) if end - i > 1 && (e.contains("cache budget") || e.contains("memory cap") || e.contains("bounded cache")) => { end = i + (end - i).div_ceil(2); let mut delivery_evidence=std::mem::take(cache.continuation.get_mut().unwrap_or_else(|e|e.into_inner()));delivery_evidence.clear();delivery_evidence.enabled=delivery_evidence.has_delivery_evidence();cache = Cache::new_export();*cache.continuation.get_mut().unwrap_or_else(|e|e.into_inner())=delivery_evidence; }, Err(e) => return Err(e) } }
         let bpp=if high{8}else{4};
         let mut admitted=compose_plan(p,&cache,has_static,buffers,bpp,end-i,nt);
         if admitted.1==0 {

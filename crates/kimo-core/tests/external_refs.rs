@@ -219,7 +219,7 @@ fn open_sites_are_classified() {
         ("render/alpha_audio.rs", 2, "encoder inputs: generated raw mixed-PCM spool and a fixed lavfi silent stereo source"),
         ("render/temporal_media.rs", 1, "PROJECT-DERIVED Origin stamps the same resolved media/proxy path provided by renderer preparation"),
         ("render/certified_seek.rs", 1, "native FFmpeg reads only the engine-owned bounded hash-verified private original snapshot; original and audit reads use regular-file OpenOptions helper"),
-        ("render/continuation.rs", 1, "exclusive canonical continuation FFmpeg reads only the W24 bounded private hash-verified original snapshot, never mutable project path"),
+        ("render/continuation.rs", 2, "exclusive canonical continuation and canonical delivery replay FFmpeg read only the W24 bounded private hash-verified original snapshots, never mutable project path"),
         ("render/continuation/tests.rs", 5, "test-only generated AVC CFR/VFR originals and two explicit same-stat fixture padding mutations"),
         ("render/certified_seek/tests.rs", 4, "test-only authored lavfi H.264 original, fixture-owned same-stat padding and distinct-content transient source substitutions"),
         ("audio/wave_window.rs", 7, "PROJECT-DERIVED one bounded regular-file stat/open after audio_crossfade resolves the registered source via Project::resolve; six test-only WaveFile::open calls on generated WAVE/RF64 fixtures"),
