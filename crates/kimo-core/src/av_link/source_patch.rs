@@ -165,7 +165,7 @@ pub(super) fn preflight_clip_id(p: &Project) -> Result<(), String> {
     preflight_clip_names(p, &HashSet::from([format!("clip{}", p.next_id)]))
 }
 
-fn preflight_clip_names(p: &Project, names: &HashSet<String>) -> Result<(), String> {
+pub(super) fn preflight_clip_names(p: &Project, names: &HashSet<String>) -> Result<(), String> {
     fn check(
         tracks: &[crate::model::Track],
         names: &HashSet<String>,

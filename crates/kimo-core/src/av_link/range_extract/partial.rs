@@ -52,7 +52,7 @@ pub(super) fn preflight(p: &Project, k: Clock, lo: i64, hi: i64) -> Result<(), S
     Ok(())
 }
 
-fn static_cut(p: &Project, c: &Clip) -> Result<(), String> {
+pub(super) fn static_cut(p: &Project, c: &Clip) -> Result<(), String> {
     source_patch::static_appearance(p, c)?;
     // The new identity may represent only part of the old clip, so a manual
     // caption or stored ungroup anchor cannot simply retain its old ID.

@@ -1,6 +1,7 @@
 //! Exact-frame mixed-track range extraction, with opt-in cut-through boundaries. Reuse the
 //! persistent A/V member clock; no parallel time model or implicit sync scope.
 use super::*;
+mod canonical;
 mod partial;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -957,6 +958,12 @@ fn response(
     out
 }
 fn plan(s: &mut Session, a: &Value) -> Result<Value, String> {
+    if a.get("sequence_id").is_some() {
+        return canonical::run(s, a, false);
+    }
+    if a.get("instance_policy").is_some() {
+        return Err("instance_policy requires an explicit canonical sequence_id".into());
+    }
     let r = request(&s.project, a)?;
     let k = Clock::from_fps(s.project.fps)?;
     let h = hash(&s.project, &r)?;
@@ -966,6 +973,12 @@ fn plan(s: &mut Session, a: &Value) -> Result<Value, String> {
     }
 }
 fn apply(s: &mut Session, a: &Value) -> Result<Value, String> {
+    if a.get("sequence_id").is_some() {
+        return canonical::run(s, a, true);
+    }
+    if a.get("instance_policy").is_some() {
+        return Err("instance_policy requires an explicit canonical sequence_id".into());
+    }
     let r = request(&s.project, a)?;
     let k = Clock::from_fps(s.project.fps)?;
     let h = hash(&s.project, &r)?;
@@ -1004,6 +1017,16 @@ pub(super) fn commands() -> Vec<Command> {
                 json!({"type":"string","enum":["whole","split"],"description":"whole (default) refuses partial material; split verifies native cut-only sources, retains both exterior windows and requires an integral native sample displacement"}),
             ),
             (
+                "sequence_id",
+                s(
+                    "optional canonical leaf scene source; track IDs and In/Out are source-local, not record-timeline addresses",
+                ),
+            ),
+            (
+                "instance_policy",
+                json!({"type":"string","enum":["conform_source_windows"],"description":"required with sequence_id; map every direct instance's retained source interval and keep its record start fixed"}),
+            ),
+            (
                 "marker_mode",
                 json!({"type":"string","enum":["preserve","ripple"],"description":"explicit global timeline marker policy"}),
             ),
@@ -1014,7 +1037,7 @@ pub(super) fn commands() -> Vec<Command> {
     vec![
         Command {
             name: "plan_linked_range_extract",
-            description: "Plan an exact-frame mixed-track range extraction. Whole (default) refuses cut-through clips; boundary_mode split verifies pinned source windows and plans retained boundary pieces atomically. Explicit sync scope and marker policy.",
+            description: "Plan exact mixed-track range extraction. Whole (default) refuses cut-through clips; explicit split retains pinned boundary pieces. With sequence_id and conform_source_windows, plan a canonical leaf source ripple and every direct instance's conformed source trim at fixed record start.",
             mutates: false,
             schema: obj(
                 fields(),
@@ -1024,7 +1047,7 @@ pub(super) fn commands() -> Vec<Command> {
         },
         Command {
             name: "apply_linked_range_extract",
-            description: "Apply a reviewed mixed linked/unlinked range extract atomically, closing gaps on selected sync tracks. Explicit split mode retains exterior boundary pieces, exact source/sample windows and downstream IDs; requires plan digest.",
+            description: "Apply reviewed range extraction atomically, retaining exact source/sample windows and IDs. Optional canonical source scope conforms dependent instance trims without moving unrelated record edits. Requires exact plan digest.",
             mutates: true,
             schema: obj(
                 commit,
