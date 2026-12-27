@@ -42,11 +42,17 @@ impl SourceBinding {
 }
 const GEOMETRY:&[(&str,f64)]=&[("x",0.),("y",0.),("scale",1.),("rotation",0.),("rot_x",0.),("rot_y",0.),("pos_z",0.)];
 const PIN_PROPS:&[&str]=&["pin_on","pin_light","pin_gain","pin0x","pin0y","pin1x","pin1y","pin2x","pin2y","pin3x","pin3y"];
-fn static_property(c:&Clip,n:&str,v:f64)->bool{c.props.get(n).map_or(true,|p|p.base==v&&p.keys.is_empty()&&p.expr.is_empty())}
+/// Raw authoring invariant for a known implicit default: an omitted property
+/// is admitted, but a present property must have the exact requested base and
+/// contain no authored animation (even keys/expressions evaluating identically).
+/// This is not an effective/rendered transform sample.
+pub(in crate::ext) fn authored_static_property(c:&Clip,n:&str,v:f64)->bool{
+    c.props.get(n).map_or(true,|p|p.base==v&&p.keys.is_empty()&&p.expr.is_empty())
+}
 fn existing_pin(c:&Clip)->bool{PIN_PROPS.iter().any(|n|c.props.contains_key(*n))}
 fn canvas_geometry(p:&Project,c:&Clip,role:&str)->Result<(),String>{
     // The renderer applies these layer transforms AFTER pin_render.
-    for &(n,v) in GEOMETRY {if !static_property(c,n,v){return Err(format!("{role} clip has non-identity or animated {n}; put content transforms inside a canvas-aligned precomp"));}}
+    for &(n,v) in GEOMETRY {if !authored_static_property(c,n,v){return Err(format!("{role} clip has non-identity or animated {n}; put content transforms inside a canvas-aligned precomp"));}}
     if c.parent.is_some()||c.motion_path.is_some()||c.transition_in.is_some()||c.echo.is_some()||c.posterize_fps!=0.
         ||c.corners.is_some()||c.props.contains_key("mesh_nx")||c.props.contains_key("mesh_ny")
         ||p.occluders.contains_key(&c.id)||crate::planar::anchor_src(&c.id).is_some(){
@@ -60,7 +66,7 @@ pub(in crate::ext) fn source_geometry(p:&Project,c:&Clip)->Result<(),String>{
     canvas_geometry(p,c,"source")?;
     // Decoded fitted canvas is what track_features sees, before effects.
     if existing_pin(c)||!c.effects.is_empty()||c.mask.is_some()||crate::reframe::active(c)
-        ||!static_property(c,"flow_blur",0.)||!matches!(c.time_mode,TimeMode::Normal)||c.retimed()||!c.speed.is_finite()||c.speed<=0.
+        ||!authored_static_property(c,"flow_blur",0.)||!matches!(c.time_mode,TimeMode::Normal)||c.retimed()||!c.speed.is_finite()||c.speed<=0.
         ||p.links.iter().any(|l|l.clip_id==c.id)||c.props.get("fit").is_some_and(|p|!p.keys.is_empty()||!p.expr.is_empty()){
         return Err("source must be an unwarped, unmasked, constant-speed decoded plate; bake geometric/temporal effects or track an isolated raw plate first".into());
     }

@@ -135,7 +135,7 @@ pub const DIRECTOR: &[(&str, &str)] = &[
     ("project_set", "Canvas and frame rate. A 9:16 short: {width: 720, height: 1280, fps: 30}. Call first."),
     ("import_media", "Import a video or audio file by absolute path. Returns asset_id, duration, width, height."),
     ("auto_rough_cut", "Talking-head clips back to back with dead air cut out. Leave out a false start with drop [{asset_id, index}]. Returns ids."),
-    ("place_broll", "B-roll over the dialogue only while someone speaks, cut on pauses, b-roll muted. Returns ids."),
+    ("place_broll", "B-roll only during speech, cut on pauses, muted. Returns ids."),
     ("cut_to_beat", "Music reel: lays the music and cuts the shots on its beats. Returns ids."),
     ("stabilize", "Steady a shaky media clip. Call after its in_point and duration are final."),
     ("auto_grade", "Fix exposure and colour cast per clip (dark, blown, blue or orange shots). Default: every clip."),
@@ -160,9 +160,9 @@ pub const DIRECTOR: &[(&str, &str)] = &[
     ("review_export", "Look at any video file, your export or a source clip: a grid of its frames, duration, size, loudness."),
     ("save_project", "Save the project JSON to path."),
     ("undo", "Undo the last change. A recipe call (auto_*, place_broll, finish_audio) is one step."),
-    ("add_smart_punch", "Automatic subject-follow punch-in: a continuous zoom that centres on wherever the saliency map says the eye goes. {clip_id, zoom}."),
-    ("add_glow_text", "A title clip with a pulsing neon glow pre-applied: one call for the caption/hook look. {track_id, text, start, duration}."),
-    ("auto_reframe", "Crop a clip to the canvas aspect (e.g. 16:9 into 9:16), following its subject. The fix lint_edit names for aspect_mismatch."),
+    ("add_smart_punch", "Subject-follow punch-in: continuous zoom centered on visual saliency. {clip_id, zoom}."),
+    ("add_glow_text", "Title/caption/hook with pulsing neon glow. {track_id, text, start, duration}."),
+    ("auto_reframe", "Subject-follow crop to canvas aspect (e.g. 16:9 to 9:16); lint_edit's aspect_mismatch fix."),
     ("add_punch_ins", "Jump-cut punch-ins: alternate a track's clips between wide and zoomed around a focus point (talking-head style)."),
 ];
 

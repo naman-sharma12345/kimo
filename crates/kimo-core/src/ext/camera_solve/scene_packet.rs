@@ -212,7 +212,7 @@ pub(super) fn run(ss:&Session,a:&Value)->Result<Value,String>{
     };
     lens_plate_geometry(p,&raw)?;
     if raw.motion_blur!=0.||raw.blend!="normal"
-        ||raw.props.get("opacity").is_some_and(|v|v.base!=1.||!v.keys.is_empty()||!v.expr.is_empty())
+        ||!super::super::track_diag::authored_static_property(&raw,"opacity",1.)
         ||raw.props.get("layer_dimension").is_some_and(|v|v.base>0.||!v.base.is_finite()||!v.keys.is_empty()||!v.expr.is_empty()) {
         return Err("plate must remain an isolated opaque normal-blend 2D source without shutter blur".into());
     }
@@ -380,6 +380,49 @@ mod scene_packet_tests {
             }
         }
         assert_eq!(serde_json::to_vec(&s.project).unwrap(),before);assert_eq!(s.undo.len(),u);
+    }
+
+    #[test]
+    fn scene_packet_requires_unanimated_authored_opaque_plate_even_with_identity_samples(){
+        use crate::keyframe::{Ease,Op,Prop};
+        let(p,mut s,cid)=fixture(false);let req=request(&p);
+        let mut keyed_identity=Prop::new(1.);
+        keyed_identity.set_key(0.,1.,Ease::Linear);
+        keyed_identity.set_key(1.,1.,Ease::Linear);
+        let mut expression_identity=Prop::new(1.);
+        expression_identity.expr.push(Op::Clamp{min:0.,max:1.});
+        // Neither effective transform sampling nor checking only the base
+        // would reject these authored animations. Both are deliberately
+        // identical to opacity 1 at every sampled time.
+        for t in [0.,0.5,1.]{
+            assert_eq!(keyed_identity.at(t),1.);
+            assert_eq!(expression_identity.at(t),1.);
+        }
+        for (authored,allowed) in [(None,true),(Some(Prop::new(1.)),true),
+            (Some(Prop::new(0.5)),false),(Some(keyed_identity),false),(Some(expression_identity),false)] {
+            let clip=s.project.find_clip_mut(&cid).unwrap();
+            match authored {
+                Some(value)=>{clip.props.insert("opacity".into(),value);}
+                None=>{clip.props.remove("opacity");}
+            }
+            // The fixture supplies known measured poses and a fresh exact
+            // source binding for this authored state, so a rejection cannot
+            // merely be explained by stale source identity.
+            let binding=SourceBinding::capture(&s.project,s.project.find_clip(&cid).unwrap()).unwrap();
+            STORE.lock().unwrap().get_mut(&p.id).unwrap().binding=Ok(binding);
+            let before=serde_json::to_vec(&s.project).unwrap();let undo=s.undo.len();
+            let result=dispatch(&mut s,"camera_solve_info",&req);
+            if allowed {
+                let packet=result.unwrap();
+                assert_eq!(packet["sample_count"],5);
+                assert_eq!(packet["lens"]["mode"],"raw_zero_distortion");
+            }else{
+                let err=result.unwrap_err();
+                assert!(err.contains("isolated opaque normal-blend 2D source"),"{err}");
+            }
+            assert_eq!(serde_json::to_vec(&s.project).unwrap(),before);
+            assert_eq!(s.undo.len(),undo);
+        }
     }
 
     #[test]
