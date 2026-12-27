@@ -475,20 +475,22 @@ fn decode_grid_at(p: &Project,c: &Clip,path:&str,a:usize,n:usize,seek_base:Optio
     if estimate>limit{return Err("decode request exceeds bounded cache; reduce size/duration or use windowed timing".into())}
     crate::guard::reserve(estimate);
     let vf=if native_fit{format!("setpts=PTS/{},{},trim=start_frame={a_rel}:end_frame={},setpts=PTS-STARTPTS,format={pix}",speed.max(0.01),fps_filter,a_rel+n)}else{vf};
+    // Keep hardware/software decoder identity: a CPU candidate never
+    // replaces a route whose canonical decoder is configured for NVDEC.
+    let hwaccel: &[&str] = if crate::hw::nvdec_for(path) { &["-hwaccel", "cuda"] } else { &[] };
     // Use the explicit verified original seek only on a narrowly admitted
     // exact native grid. Unqualified VFR/mixed clocks or a failed raw/PTS
     // proof retain the canonical decode from the clip's authored in-point.
-    if !strict && !independent && !native_fit && !is_img && !p.color_pipeline.enabled && seek_base.is_none()
+    let mut require_complete=false;
+    if hwaccel.is_empty() && !strict && !independent && !native_fit && !is_img && !p.color_pipeline.enabled && seek_base.is_none()
         && color_override.is_empty() && a_rel as f64 >= 2.0 * fps
         && std::env::var("KIMO_DECODE_SEEK").ok().as_deref()!=Some("off") {
-        if let Some(buf)=certified_seek::try_decode(p,c,path,a_rel,n,&fitf,fs,fps){
-            return Ok(Frames{still:false,working_linear:false,quantized:Default::default(),linear_buf:None,buf,fs,first:a});
+        match certified_seek::try_decode(p,c,path,a_rel,n,&fitf,fs,fps){
+            certified_seek::Attempt::Exact(buf)=>return Ok(Frames{still:false,working_linear:false,quantized:Default::default(),linear_buf:None,buf,fs,first:a}),
+            certified_seek::Attempt::CanonicalRequired=>require_complete=true,
+            certified_seek::Attempt::NotAdmitted=>{},
         }
     }
-    // NVDEC when this source's codec is one the GPU decodes (h264/hevc; hw.rs probes and caches).
-    // `-hwaccel cuda` only changes which decoder runs; filters, timestamps and pixel format all
-    // stay in system memory exactly as before.
-    let hwaccel: &[&str] = if crate::hw::nvdec_for(path) { &["-hwaccel", "cuda"] } else { &[] };
     let mut command=Command::new("ffmpeg");
     command.args(["-v","error"]).args(&loop_args).args(hwaccel).args(["-ss",&format!("{in_pt}")]);
     // A VFR picture may be held until a much later PTS. Do not synthesize
@@ -522,6 +524,7 @@ fn decode_grid_at(p: &Project,c: &Clip,path:&str,a:usize,n:usize,seek_base:Optio
         if buf.len()%bytes_per_frame!=0{return Err("truncated project-sized decode output".into())}
         if p.color_pipeline.enabled{let values=buf.chunks_exact(2).map(|v|u16::from_le_bytes([v[0],v[1]]) as f32/65535.).collect();buf=Vec::new();Some(values)}else{None}
     };
+    if require_complete && buf.len()!=fs.checked_mul(n).ok_or("canonical seek fallback byte overflow")? { return Err("canonical seek fallback did not cover the complete certified original window".into()); }
     let k = buf.len() / fs; buf.truncate(k * fs);
     Ok(Frames { still:is_img,working_linear:native_fit,quantized:Default::default(),linear_buf, buf, fs, first: a })
 }

@@ -31,6 +31,8 @@ struct Key {
 }
 #[derive(Debug)]
 struct Proof {
+    width: u32,
+    height: u32,
     tb_num: i64,
     tb_den: i64,
     step: i64,
@@ -140,6 +142,13 @@ fn parse_clock(
             return Err("native/project rates differ".into());
         }
     }
+    let dim = |key: &str| {
+        int(&s[key])
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|n| *n > 0 && *n <= 4096)
+            .ok_or("unsafe original raster for certified seek")
+    };
+    let (width, height) = (dim("width")?, dim("height")?);
     let (tb_num, tb_den) = ratio(&s["time_base"]).ok_or("missing exact source timebase")?;
     let step_num = i128::from(tb_den) * i128::from(rate.den);
     let step_den = i128::from(tb_num) * i128::from(rate.num);
@@ -201,6 +210,8 @@ fn parse_clock(
         return Err("incomplete native CFR lattice or missing first sync packet".into());
     }
     Ok(Proof {
+        width,
+        height,
         tb_num,
         tb_den,
         step,
@@ -521,6 +532,15 @@ fn candidate(
     Ok(raw)
 }
 
+pub(super) enum Attempt {
+    /// Unqualified source/window: keep all ordinary decode semantics.
+    NotAdmitted,
+    /// Admitted source/window whose seek candidate failed: use canonical
+    /// decode, but do not silently cache a shorter-than-proven raw window.
+    CanonicalRequired,
+    Exact(Vec<u8>),
+}
+
 pub(super) fn try_decode(
     p: &Project,
     c: &Clip,
@@ -530,7 +550,8 @@ pub(super) fn try_decode(
     fit: &str,
     fs: usize,
     fps: f64,
-) -> Option<Vec<u8>> {
+) -> Attempt {
+    let mut require_complete = false;
     let result = (|| -> Result<Vec<u8>, String> {
         let Source::Media { asset } = &c.source else {
             return Err("not original media".into());
@@ -598,10 +619,21 @@ pub(super) fn try_decode(
             .ok_or("seek deadline overflow")?;
         let fp = crate::proxy::fingerprint(&path)?;
         let proof = acquire(&path, &fp, rate, deadline)?;
+        if (proof.width, proof.height) != (original.width, original.height)
+            || n == 0
+            || n > MAX_WINDOW_FRAMES
+            || candidate_first
+                .checked_add(n as i64)
+                .is_none_or(|end| end > proof.frames)
+        {
+            return Err("original raster or window does not match complete proof".into());
+        }
+        require_complete = true;
         candidate(&path, &fp, &proof, candidate_first, n, fit, fs, deadline)
     })();
     match result {
-        Ok(raw) => Some(raw),
-        Err(_) => None,
+        Ok(raw) => Attempt::Exact(raw),
+        Err(_) if require_complete => Attempt::CanonicalRequired,
+        Err(_) => Attempt::NotAdmitted,
     }
 }
