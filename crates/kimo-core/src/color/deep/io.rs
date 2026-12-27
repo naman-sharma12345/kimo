@@ -231,6 +231,13 @@ fn routing(
             }
         }
     }
+    let exists = |name: &[u8]| p.chans.iter().any(|c| c.name == name);
+    if selected[..3].iter().flatten().any(|name| super::has_component_alpha(name, exists))
+        || selected[3].is_some_and(|name| super::scalar_opacity_has_components(name, exists))
+        || p.attrs.contains_key(b"kimoDeepChromatic".as_slice())
+    {
+        return err("component-alpha deep optics cannot be flattened, merged or converted as scalar RGBA; use flatten_deep_chromatic or raw data extraction");
+    }
     let mut chans = Vec::with_capacity(p.chans.len());
     let mut actual = BTreeMap::new();
     let mut required = 0u8;

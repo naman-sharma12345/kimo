@@ -227,6 +227,14 @@ fn float_channel(ch: &[Channel], i: usize) -> Res<()> {
 fn edit_spec(r: &Request, reader: &RawReader, native_mask: bool) -> Res<Edit> {
     let ch = &reader.output_channels;
     let alpha = find(ch, &r.opacity_channel)?;
+    let exists = |name: &[u8]| ch.iter().any(|c| c.name==name);
+    if super::super::super::scalar_opacity_has_components(r.opacity_channel.as_bytes(),exists)
+        || r.color_passes.iter().any(|p|[&p.r,&p.g,&p.b].into_iter().any(|n|
+            super::super::super::has_component_alpha(n.as_bytes(),exists)))
+        || reader.attrs.contains_key(b"kimoDeepChromatic".as_slice())
+    {
+        return err("scalar deep density/ID muting cannot update component-alpha optical passes");
+    }
     let z = find(ch, "Z")?;
     let back = ch.iter().position(|c| c.name == b"ZBack");
     for i in [Some(alpha), Some(z), back].into_iter().flatten() {

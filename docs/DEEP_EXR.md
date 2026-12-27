@@ -380,3 +380,54 @@ material and particle entries in three groups. Read back the results with the
 official OpenEXR SDK via `tools/validation/deep_manifest_copy.py`, against a
 fresh output directory and actual `kimo-mcp`, to test full preservation,
 whole-group pruning, crop/pad, and previous-master transactional refusals.
+
+### Component-alpha deep transmission
+
+A colored translucent object can attenuate red, green and blue differently.
+The ordinary one-opacity RGBA model cannot represent that difference. The
+explicit `flatten_deep_chromatic` workflow accepts one original deep part
+containing standard `R/G/B`, `AR/AG/AB`, and independent general `A`.
+All must be native HALF or FLOAT, and base `Z` (with optional `ZBack`) must
+be finite, nonnegative depths with back not in front of Z. Supply the
+association explicitly; unselected channels are ignored and no missing
+component opacity is guessed from scalar A.
+
+```json
+{"source_path":"colored_glass.exr","source_part_index":0,"path":"chromatic_flat.exr","association":"component_associated_scene_linear"}
+```
+
+To select one named nested layer, add `"layer":"studio.beauty"`. Each
+of its seven channels must be found in that exact layer. Physical sample
+depths remain the base `Z/ZBack`, not a layer-specific auxiliary depth.
+Declared source color tags must be compatible with scene-linear RGB;
+the caller's explicit association supplies the convention when tags are
+absent. No color transforms, transmittance color-basis conversion, unknown
+alpha fallback, cross-plate or general chromatic edit support is implied.
+
+The engine uses the original homogeneous optical-depth sweep with f64
+compensated accumulation independently for R/AR, G/AG and B/AB, and a
+fourth independent sweep for general A. Signed HDR and zero-component-alpha
+emission are legal. A coincident opaque sample uses the same equal-weight
+limit as scalar deep optics for that component alone. A sample may have
+zero extinction in one component and full extinction in another. Outputs
+are real flat FLOAT `A/AR/AG/AB/R/G/B` channels with original registration
+and scene-linear metadata. `kimoDeepChromatic=component_associated_scene_linear_v1`
+and `kimoAlphaMode=component_associated` identify the non-scalar contract.
+A is **not** the common RGB compositing matte: over uses each component's
+own opacity in the original RGB basis. The ordinary flat picture reader
+and ordinary scalar color extraction refuse this tagged profile. Explicit
+raw data extraction remains available for inspection. Scalar deep optical
+editing and flattening also refuse recognized component-alpha routes.
+
+The native implementation limits combined optical work to 512 million
+units, charges all four sweeps including event ordering and overlap work,
+and retains existing deep sample/chunk/strip memory limits. It validates
+all selected samples including those hidden behind opaque samples and
+publishes only a complete staged file. Existing source bytes remain intact.
+The independent SDK fixture `chromatic_component.exr` includes mixed
+HALF/FLOAT, component-alpha-only emission, colored foreground attenuation,
+a homogeneous volume cut by a halfway opaque point, coincident overlapping
+volumes, signed HDR cancellation and an empty pixel. See
+`tools/validation/deep_chromatic_reference.py`; the analytical checks use
+the component association defined by the ASWF [Interpreting OpenEXR Deep
+Pixels](https://openexr.com/en/latest/InterpretingDeepPixels.html) specification.

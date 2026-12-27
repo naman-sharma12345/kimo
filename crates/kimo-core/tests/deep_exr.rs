@@ -4511,3 +4511,112 @@ fn standard_deep_manifest_rejects_half_groups_opaque_copy_and_malformed_data_wit
     }
     assert_eq!(fs::read(&src).unwrap(), source);
 }
+
+#[test]
+fn deep_component_alpha_independent_optics_preserve_signed_hdr_and_scalar_A_separately() {
+    let d = Dir::new();
+    let src = fixture("chromatic_component.exr");
+    let old = fs::read(&src).unwrap();
+    for part in 0..2 {
+        let out = d.path(&format!("chromatic-{part}.exr"));
+        let mut q = json!({"source_path":src,"source_part_index":part,"path":out,"association":"component_associated_scene_linear"});
+        if part == 1 {
+            q["layer"] = json!("studio.beauty");
+        }
+        let r = call("flatten_deep_chromatic", q).unwrap();
+        assert_eq!(r["source_samples"], 10);
+        assert_eq!(r["ignored_channels"], 1);
+        assert_eq!(r["standard_scalar_rgba_over_compatible"], false);
+        let (maps, flags) = named_flat_planes(&out, 6, 1, 0);
+        assert_eq!(maps.len(), 7);
+        // Colored front point over opaque white; one component-associated
+        // signed/emissive point; homogeneous slab clipped halfway by an
+        // opaque surface; concurrent slabs; signed HDR cancellation; empty.
+        for (n, expected) in [
+            ("R", vec![0.25, 0.5, 1. + 2. / 3., 0.875, 1., 0.]),
+            (
+                "G",
+                vec![
+                    0.75,
+                    -0.25,
+                    0.75 + 2. * 4. / 7.,
+                    (0.5 + 4f64.ln() / 0.75) * 0.75 / 4f64.ln(),
+                    0.,
+                    0.,
+                ],
+            ),
+            ("B", vec![1., 2., 0.5, 4., 0., 0.]),
+            ("A", vec![1., 0.25, 1., 0.625, 0., 0.]),
+            ("AR", vec![1., 0.875, 1., 0.875, 0., 0.]),
+            ("AG", vec![1., 0.125, 1., 0.75, 0., 0.]),
+            ("AB", vec![1., 0., 1., 1., 0., 0.]),
+        ] {
+            assert_eq!(flags[n], u8::from(n.starts_with("A")));
+            for (&got, want) in maps[n].iter().zip(expected) {
+                assert!((f64::from(got) - want).abs() < 2e-6, "{n}: {got} != {want}");
+            }
+        }
+        let raw = fs::read(&out).unwrap();
+        let (i, n) = attr(&raw, "kimoDeepChromatic");
+        assert_eq!(&raw[i..i + n], b"component_associated_scene_linear_v1");
+        let (i, n) = attr(&raw, "kimoAlphaMode");
+        assert_eq!(&raw[i..i + n], b"component_associated");
+        let (i, n) = attr(&raw, "colorInteropID");
+        assert_eq!(&raw[i..i + n], b"lin_rec709_scene");
+    }
+    assert_eq!(fs::read(src).unwrap(), old);
+}
+
+#[test]
+fn chromatic_deep_and_flat_color_scalarization_refused_but_explicit_data_legal() {
+    let d = Dir::new();
+    let src = fixture("chromatic_component.exr");
+    let out = d.path("chromatic.exr");
+    let base = json!({"source_path":src,"source_part_index":0,"path":out,"association":"component_associated_scene_linear"});
+    call("flatten_deep_chromatic", base.clone()).unwrap();
+    let prior = d.path("previous.exr");
+    fs::write(&prior, b"previous master").unwrap();
+    for (key, value) in [
+        ("association", json!("scalar")),
+        ("source_part_index", json!(1)),
+        ("layer", json!("studio.beauty")),
+        ("source_part_index", Value::Null),
+    ] {
+        let mut q = base.clone();
+        q["path"] = json!(prior);
+        q[key] = value;
+        assert!(call("flatten_deep_chromatic", q).is_err());
+        assert_eq!(fs::read(&prior).unwrap(), b"previous master");
+    }
+    let err = call(
+        "flatten_deep_exr",
+        json!({"source_path":src,"source_part_index":0,"path":prior,
+        "source_channels":{"r":"R","g":"G","b":"B","a":"A"}}),
+    )
+    .unwrap_err();
+    assert!(err.contains("component-alpha"), "{err}");
+    let err = call(
+        "remap_deep_density",
+        json!({"source_path":src,"source_part_index":0,"path":prior,
+        "opacity_channel":"A","color_passes":[{"r":"R","g":"G","b":"B"}],"density_scale":0.5}),
+    )
+    .unwrap_err();
+    assert!(err.contains("component-alpha"), "{err}");
+    let err=call("mask_deep_ids",json!({"source_path":src,"source_part_index":0,"path":prior,
+        "opacity_channel":"A","color_passes":[{"r":"R","g":"G","b":"B"}],"id_channel":"object.ID","id_domain":"uint32","ids":["0x00000001"],"mode":"remove"})).unwrap_err();
+    assert!(err.contains("component-alpha"), "{err}");
+    let color = json!({"source_path":out,"path":prior,"part_index":0,"channels":{"r":"R","g":"G","b":"B","a":"A"},"domain":"color","alpha_mode":"straight"});
+    let err = call("extract_exr_channels", color).unwrap_err();
+    assert!(err.contains("component-alpha"), "{err}");
+    assert_eq!(fs::read(&prior).unwrap(), b"previous master");
+    let data = d.path("component_data.exr");
+    call(
+        "extract_exr_channels",
+        json!({"source_path":out,"path":data,"part_index":0,
+        "channels":{"r":"AR","g":"AG","b":"AB","a":"A"},"domain":"data","alpha_mode":"straight"}),
+    )
+    .unwrap();
+    let p = pixels(&data);
+    assert_eq!(p[1], [0.875, 0.125, 0., 0.25]);
+    assert_eq!(p[3], [0.875, 0.75, 1., 0.625]);
+}

@@ -253,7 +253,27 @@ fn load_registered(r: &Request, src: &Path, profile: Profile) -> Result<Loaded, 
                 rate,
             )?;
         }
-        Profile::Extraction | Profile::NativeStill(_) => {}
+        Profile::Extraction => {
+            if r.domain == Domain::Color {
+                let marker = part.own_attributes.other.keys().chain(part.shared_attributes.other.keys()).any(|key|key.eq("kimoDeepChromatic"));
+                // This reader returns ordinary straight scalar RGBA. A
+                // component-alpha color sample cannot in general be converted
+                // to one opacity. Explicit data routing remains possible.
+                let exists = |name: &[u8]|part.channels.list.iter().any(|c|c.name.as_slice()==name);
+                let standard_components = [&r.channels.r,&r.channels.g,&r.channels.b].into_iter().any(|name| {
+                    part.channels.list.iter().find(|c|c.name.eq(name.as_str())).is_some_and(|c|
+                        super::deep::has_component_alpha(c.name.as_slice(),exists))
+                });
+                let explicit_component = r.channels.a.as_ref().is_some_and(|name|{
+                    part.channels.list.iter().find(|c|c.name.eq(name.as_str())).is_some_and(|c|
+                        super::deep::scalar_opacity_has_components(c.name.as_slice(),exists))
+                });
+                if marker || standard_components || explicit_component {
+                    return Err("component-alpha EXR cannot be extracted as ordinary scalar RGBA color; explicitly extract named data without a color compositing claim".into());
+                }
+            }
+        }
+        Profile::NativeStill(_) => {}
     }
     let data_window = part.data_window();
     let (w, h) = (display.size.width(), display.size.height());

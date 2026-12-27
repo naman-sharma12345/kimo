@@ -9,6 +9,9 @@ pub(crate) mod stack;
 pub(crate) mod subset;
 #[path = "deep/transform.rs"]
 pub(crate) mod transform;
+pub(crate) fn flatten_chromatic(a: &serde_json::Value) -> Result<serde_json::Value, String> {
+    io::raw::flatten_chromatic(a)
+}
 pub(crate) fn resolve_ids(a: &serde_json::Value) -> Result<serde_json::Value, String> {
     io::raw::resolve_ids(a)
 }
@@ -291,4 +294,72 @@ fn run_inner(op: Op, a: &Value) -> Res<Value> {
     Ok(
         json!({"path":dst,"format":if tile.is_some(){"deeptile"}else if deep{"deepscanline"}else{"scanlineimage"},"tile_size":tile,"compression":compression.label(),"source_storage":if main.is_tiled(){"deeptile"}else{"deepscanline"},"other_storage":secondary.as_ref().map(|v|if v.is_tiled(){"deeptile"}else{"deepscanline"}),"source_samples":main.samples,"other_samples":secondary.as_ref().map_or(0,|v|v.samples),"output_deep_samples":if deep{Some(emitted)}else{None},"data_window":output.data,"display_window":output.display,"source_channels":main.selected_channels,"source_ignored_channels":main.ignored_channels,"other_channels":secondary.as_ref().map(|v|&v.selected_channels),"other_ignored_channels":secondary.as_ref().map(|v|v.ignored_channels),"source_part_index":main.part_index,"source_part_name":main.part_name,"other_part_index":secondary.as_ref().map(|r|r.part_index),"other_part_name":secondary.as_ref().and_then(|r|r.part_name.as_ref()),"alpha":"associated","color_transform_applied":false,"sample_type":"float32"}),
     )
+}
+
+/// Standard OpenEXR color association: inspect the native layer first,
+/// then each enclosing layer. AR/AG/AB wins over A in the same layer,
+/// but a nearer scalar A wins over a more distant component channel.
+pub(crate) fn has_component_alpha(name: &[u8], exists: impl Fn(&[u8]) -> bool) -> bool {
+    let mut end = name.iter().rposition(|b| *b == b'.').map_or(0, |i| i + 1);
+    let component = match &name[end..] {
+        b"R" => b"AR",
+        b"G" => b"AG",
+        b"B" => b"AB",
+        _ => return false,
+    };
+    loop {
+        let mut n = Vec::with_capacity(end + 2);
+        n.extend_from_slice(&name[..end]);
+        n.extend_from_slice(component);
+        if exists(&n) {
+            return true;
+        }
+        n.truncate(end);
+        n.push(b'A');
+        if exists(&n) || end == 0 {
+            return false;
+        }
+        end = name[..end - 1]
+            .iter()
+            .rposition(|b| *b == b'.')
+            .map_or(0, |i| i + 1);
+    }
+}
+/// A conventional component alpha is not the one common scalar opacity.
+pub(crate) fn scalar_opacity_has_components(name: &[u8], exists: impl Fn(&[u8]) -> bool) -> bool {
+    let end = name.iter().rposition(|b| *b == b'.').map_or(0, |i| i + 1);
+    match &name[end..] {
+        b"AR" | b"AG" | b"AB" => true,
+        b"A" => [b"AR" as &[u8], b"AG", b"AB"].into_iter().any(|suffix| {
+            let mut n = name[..end].to_vec();
+            n.extend_from_slice(suffix);
+            exists(&n)
+        }),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod component_alpha_tests {
+    use super::*;
+    #[test]
+    fn component_alpha_prefers_own_layer_then_nearest_parent_and_not_arbitrary_utility() {
+        let names = [
+            b"AR".as_slice(),
+            b"AG",
+            b"L.A",
+            b"L.inner.AG",
+            b"L.inner.G",
+            b"L.inner.R",
+            b"R",
+        ];
+        let has = |name: &[u8]| names.contains(&name);
+        assert!(has_component_alpha(b"R", has));
+        assert!(has_component_alpha(b"L.inner.G", has));
+        assert!(!has_component_alpha(b"L.inner.R", has)); // L.A closer than base AR
+        assert!(!has_component_alpha(b"L.inner.utility", has));
+        assert!(scalar_opacity_has_components(b"AR", has));
+        assert!(scalar_opacity_has_components(b"A", has));
+        assert!(!scalar_opacity_has_components(b"L.A", has));
+    }
 }

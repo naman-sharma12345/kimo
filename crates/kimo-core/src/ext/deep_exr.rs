@@ -227,6 +227,13 @@ pub fn commands() -> Vec<Command> {
         ("metadata_keys",json!({"type":"array","maxItems":64,"uniqueItems":true,"items":{"type":"string"}})),
         ("tile_size",json!({"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1,"maximum":1024}})),
     ], &["source_path","path","id_channel","id_domain","ids","mode","opacity_channel"]);
+    let chromatic = obj(vec![
+        ("source_path",s("Original deep EXR with explicit component-alpha associated scene-linear optical samples")),
+        ("source_part_index",json!({"type":"integer","minimum":0})),
+        ("path",s("Destination flat FLOAT A/AR/AG/AB/R/G/B EXR; distinct from source")),
+        ("layer",s("Optional exact dotted native layer containing all seven standard channels; omitted selects the base layer. No alpha fallback.")),
+        ("association",json!({"type":"string","enum":["component_associated_scene_linear"],"description":"Caller confirms R↔AR, G↔AG, B↔AB associated scene-linear samples, with independent general A"})),
+    ], &["source_path","path","association"]);
     let assemble = obj(
         vec![
             (
@@ -259,6 +266,7 @@ pub fn commands() -> Vec<Command> {
         Command{name:"merge_deep_stack",description:"Merge up to 16 original deep plates in one optical-depth sweep, preserving coincident opaque multiplicity before one tidy EXR write.",mutates:false,schema:stack_merge,run:|_,a|deep::stack::run(true,a)},
         Command{name:"flatten_deep_stack",description:"Composite original deep beauty and optional holdout plates together in depth, without intermediate deep-write rounding, to associated RGBA.",mutates:false,schema:stack_flat,run:|_,a|deep::stack::run(false,a)},
         Command{name:"merge_deep_exr",description:"Combine deep RGBA,Z[,ZBack] EXRs in optical depth, split overlapping volumes and write a tidy float32 deep scanline or one-level tiled EXR. No flat-layer approximation.",mutates:false,schema:obj(two,&["source_path","other_path","path"]),run:|_,a|deep::run(Op::Merge,a)},
+        Command{name:"flatten_deep_chromatic",description:"Composite original deep samples with independently colored transmission. Preserve R/AR, G/AG and B/AB associated optical sweeps and separate general A into a tagged seven-channel FLOAT EXR, not scalar RGBA.",mutates:false,schema:chromatic,run:|_,a|deep::flatten_chromatic(a)},
         Command{name:"flatten_deep_exr",description:"Tidy and composite the depth samples of a deep EXR to an associated float32 RGBA scanline EXR. Retains signed HDR and zero-alpha emission.",mutates:false,schema:obj(one(),&["source_path","path"]),run:|_,a|deep::run(Op::Flatten,a)},
         Command{name:"holdout_deep_exr",description:"Composite a deep beauty through a deep holdout. Matte contributes extinction, not emitted light or beauty alpha; output is flat associated float32 RGBA EXR.",mutates:false,schema:obj(mask,&["source_path","holdout_path","path"]),run:|_,a|deep::run(Op::Holdout,a)},
     ]
