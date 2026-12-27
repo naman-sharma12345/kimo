@@ -603,3 +603,4 @@ rust scene_aux_channels fast
 
 rust verified_otio fast
 rust verified_exr_sequence fast
+rust verified_proxy fast
