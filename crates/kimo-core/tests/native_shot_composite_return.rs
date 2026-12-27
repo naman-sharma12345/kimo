@@ -655,3 +655,112 @@ fn reviewed_textured_held_exposure_matches_three_independent_native_plan2_contro
     call(&mut s,"ingest_native_shot_return",json!({"plate_directory":plate,"plate_manifest_sha256":pd,"return_directory":portable,"return_manifest_sha256":again["return_manifest_sha256"],"output_dir":rec2,"max_output_mib":16}));
     for r in rows{let name=format!("media/frame-{:06}.kimopx",r["plate_frame"].as_i64().unwrap());assert_eq!(fs::read(record.join(&name)).unwrap(),fs::read(rec2.join(&name)).unwrap());}
 }
+
+// Plan.5 maps are typed raw two-channel foreground visibility, not beauty
+// alpha or an inferred depth field. Exact native source and camera binding.
+fn write_foreground_holdout(path:&Path,size:(usize,usize),origin:[i32;2],sample:impl Fn(usize,usize)->(f32,f32)+Sync){
+    use exr::prelude::*;
+    let channels=SpecificChannels::build().with_channel("Z").with_channel("M");
+    let layer=Layer::new(size,LayerAttributes::named("foreground").with_position(Vec2(origin[0],origin[1])),
+        Encoding::FAST_LOSSLESS,channels.with_pixel_fn(|p:Vec2<usize>|sample(p.x(),p.y())));
+    Image::from_layer(layer).write().non_parallel().to_file(path).unwrap();
+}
+fn holdout_member(path:&Path,row:&Value,camera:&Value)->Value{
+    // The receipt deliberately serializes the same typed camera; normalize
+    // JSON integer/floating number variants without changing any f64 bits.
+    let camera:kimo_core::camera_projection::Camera=serde_json::from_value(camera.clone()).unwrap();
+    json!({"file":path.file_name().unwrap().to_str().unwrap(),"bytes":fs::metadata(path).unwrap().len(),"sha256":sha(path),
+        "plate_frame":row["plate_frame"],"source_ordinal":row["source_ordinal"],"source_pts":row["source_pts"],"source_interval_end_pts":row["source_interval_end_pts"],
+        "source_decoded_sha256":row["decoded_sha256"],"camera":camera})
+}
+#[test]
+fn native_foreground_holdout_joint_visibility_preserves_exact_source_and_record_clock(){
+    let t=Temp::new();let mut s=Session::new();let film=t.p("foreground-source.mov");
+    let(num,den)=(24000,1001);let fps=num as f64/den as f64;
+    exact_cfr_source(&film,num,den);call(&mut s,"new_project",json!({"width":32,"height":32,"fps":fps}));
+    let a=call(&mut s,"import_media",json!({"path":film}))["asset_id"].clone();call(&mut s,"pin_original_media",json!({"asset_ids":[a]}));
+    let tr=call(&mut s,"add_track",json!({}))["track_id"].clone();let c=call(&mut s,"add_clip",json!({"track_id":tr,"source_type":"media","asset_id":a,"start":0.,"in_point":3./fps,"duration":2./fps}))["clip_id"].clone();
+    let plate=t.p("holdout-plate");let pt=call(&mut s,"export_native_shot_plate",json!({"clip_id":c,"output_dir":plate,"handle_frames_before":1,"handle_frames_after":1,"raw_source_only":true,"max_output_mib":16}));
+    let pd=pt["manifest_sha256"].as_str().unwrap().to_owned();let p:Value=serde_json::from_slice(&fs::read(plate.join("plate-map.json")).unwrap()).unwrap();let rows=p["plate_frames"].as_array().unwrap();assert_eq!(rows.len(),4);
+    let qd=t.p("holdout-plan");fs::create_dir(&qd).unwrap();
+    // Native sharp controls: visible CG, receiver shadow, clear and CG.
+    let mut sharp=held_sharp(&p,&pd,0);
+    for (i,f) in sharp["frames"].as_array_mut().unwrap().iter_mut().enumerate(){
+        *f=held_sharp(&p,&pd,i%3)["frames"][i].clone();
+    }
+    let mut source=sharp.clone();
+    source["scene"]["nodes"][0]["world"]=world(100.);
+    for f in source["frames"].as_array_mut().unwrap(){f["node_worlds"]=json!([world(100.)]);}
+    let qh=write_plan(&qd,&sharp);let sharp_dest=t.p("sharp-control");
+    call(&mut s,"render_native_shot_composite_return",op_request(&plate,&pd,&qd,&qh,&sharp_dest));
+    let qh=write_plan(&qd,&source);let source_dest=t.p("source-control");
+    call(&mut s,"render_native_shot_composite_return",op_request(&plate,&pd,&qd,&qh,&source_dest));
+    let mut q=sharp.clone();q["schema"]=json!("kimo.native-shot-composite-plan.5");q["plate_holdout_policy"]=json!("foreground_camera_axis_z_binary_v1");
+    for (i,row) in rows.iter().enumerate(){
+        let path=qd.join(format!("holdout-{i:06}.exr"));
+        write_foreground_holdout(&path,(32,32),[0,0],|x,_|{
+            if i==0&&x<=16{(1.,1.)}else if i==1&&x<=16{(4.,1.)}
+            else if i==3{(10.,1.)}else{(0.,0.)}
+        });
+        let cam=q["frames"][i]["camera"].clone();
+        q["frames"][i]["holdout"]=holdout_member(&path,row,&cam);
+    }
+    let before=serde_json::to_vec(&s.project).unwrap();let undo=s.undo.len();let orig_sha=sha(&film);let plate_sha=sha(&plate.join("plate.mov"));
+    let mut bad=q.clone();bad["schema"]=json!("kimo.native-shot-composite-plan.1");let bh=write_plan(&qd,&bad);fail(&mut s,&op_request(&plate,&pd,&qd,&bh,&t.p("legacy-fields")),"foreground holdout fields require explicit plan.5");
+    let mut bad=q.clone();bad["frames"][3].as_object_mut().unwrap().remove("holdout");let bh=write_plan(&qd,&bad);fail(&mut s,&op_request(&plate,&pd,&qd,&bh,&t.p("missing-holdout")),"every original picture and handle");
+    let mut bad=q.clone();bad["frames"][0]["holdout"]["source_pts"]=json!(123456);let bh=write_plan(&qd,&bad);fail(&mut s,&op_request(&plate,&pd,&qd,&bh,&t.p("wrong-clock")),"ordinal, PTS interval");
+    let mut bad=q.clone();bad["frames"][0]["holdout"]["camera"]=camera();bad["frames"][0]["holdout"]["camera"]["eye"][0]=json!(0.125);
+    let bh=write_plan(&qd,&bad);fail(&mut s,&op_request(&plate,&pd,&qd,&bh,&t.p("wrong-camera")),"exact camera binding");
+    let mut bad=q.clone();bad["options"]["pixel_grid"]=json!(2);let bh=write_plan(&qd,&bad);fail(&mut s,&op_request(&plate,&pd,&qd,&bh,&t.p("unsupported-coverage-grid")),"pixel_grid=1");
+    let member=qd.join("holdout-000000.exr");let original=fs::read(&member).unwrap();
+    let mut altered=original.clone();altered[0]^=1;fs::write(&member,&altered).unwrap();let bh=write_plan(&qd,&q);
+    fail(&mut s,&op_request(&plate,&pd,&qd,&bh,&t.p("changed-map")),"member content identity mismatch");fs::write(&member,&original).unwrap();
+    // Valid EXR bytes cannot substitute semantically invalid fractional
+    // coverage or a differently sized registered raster, even if rehashed.
+    write_foreground_holdout(&member,(32,32),[0,0],|_,_|(1.,0.5));let mut bad=q.clone();let cam=bad["frames"][0]["camera"].clone();bad["frames"][0]["holdout"]=holdout_member(&member,&rows[0],&cam);
+    let bh=write_plan(&qd,&bad);fail(&mut s,&op_request(&plate,&pd,&qd,&bh,&t.p("fractional-mask")),"binary +0/1 M");
+    write_foreground_holdout(&member,(16,32),[0,0],|_,_|(1.,1.));let mut bad=q.clone();bad["frames"][0]["holdout"]=holdout_member(&member,&rows[0],&cam);let bh=write_plan(&qd,&bad);
+    fail(&mut s,&op_request(&plate,&pd,&qd,&bh,&t.p("wrong-raster")),"must match source canvas");
+    write_foreground_holdout(&member,(32,32),[2,0],|_,_|(1.,1.));let mut bad=q.clone();bad["frames"][0]["holdout"]=holdout_member(&member,&rows[0],&cam);let bh=write_plan(&qd,&bad);
+    fail(&mut s,&op_request(&plate,&pd,&qd,&bh,&t.p("shifted-raster")),"full origin-zero Z/M");
+    write_foreground_holdout(&member,(32,32),[0,0],|_,_|(-1.,1.));let mut bad=q.clone();bad["frames"][0]["holdout"]=holdout_member(&member,&rows[0],&cam);let bh=write_plan(&qd,&bad);
+    fail(&mut s,&op_request(&plate,&pd,&qd,&bh,&t.p("negative-covered-Z")),"covered finite positive Z");
+    fs::write(&member,&original).unwrap();
+    let qh=write_plan(&qd,&q);let dest=t.p("foreground-native-return");let result=call(&mut s,"render_native_shot_composite_return",op_request(&plate,&pd,&qd,&qh,&dest));
+    assert_eq!(result["plate_holdout_policy"],"foreground_camera_axis_z_binary_v1");assert_eq!(result["reviewed_foreground_holdout_count"],4);
+    assert_eq!(result["stage_workspace"]["foreground_holdout_resident_bytes_per_picture"],32*32*16);
+    let receipt:Value=serde_json::from_slice(&fs::read(dest.join("native-composite-receipt.json")).unwrap()).unwrap();
+    assert_eq!(receipt["schema"],"kimo.native-shot-composite-receipt.5");assert_eq!(receipt["scene_plan_sha256"],qh);
+    let mut changed=0usize;let mut signed=0usize;let center=16*32+16;
+    for (i,row) in rows.iter().enumerate(){
+        let f=row["plate_frame"].as_i64().unwrap();let file=format!("frame-{f:06}.exr");
+        let src=read_held_exr(&source_dest.join(&file));let baseline=read_held_exr(&sharp_dest.join(&file));let actual=read_held_exr(&dest.join(&file));
+        let hm=&q["frames"][i]["holdout"];let name=hm["file"].as_str().unwrap();
+        assert_eq!(sha(&dest.join(name)),hm["sha256"]);assert_eq!(receipt["frames"][i]["reviewed_foreground_holdout"],hm.clone());
+        for (j,value) in actual.iter().enumerate(){
+            let expected=if i<2&&j%32<=16{src[j]}else{baseline[j]};
+            assert_eq!(value.map(f32::to_bits),expected.map(f32::to_bits),"ordinal {i} pixel {j}");
+            if *value!=baseline[j]{changed+=1;}
+            signed+=value[..3].iter().filter(|x|**x<0.).count();
+        }
+        let h=&receipt["frames"][i]["stats"]["plate_holdout"];
+        assert_eq!(h["winning_holdout_subsamples"],if i<2{17*32}else{0});
+        if i==0{assert!(h["suppressed_cg_subsamples"].as_u64().unwrap()>0);assert_ne!(baseline[center],src[center]);assert_eq!(actual[center],src[center]);}
+        if i==1{
+            assert!(h["suppressed_receiver_subsamples"].as_u64().unwrap()>0);
+            for j in 0..3{assert!((baseline[center][j]-src[center][j]*0.25).abs()<2e-6);}
+            assert_eq!(actual[center],src[center],"foreground exact depth tie keeps real plate rather than receiver shadow");
+        }
+    }
+    assert!(changed>0&&signed>0);
+    let record=t.p("foreground-record");let rr=call(&mut s,"ingest_native_shot_return",json!({"plate_directory":plate,"plate_manifest_sha256":pd,"return_directory":dest,"return_manifest_sha256":result["return_manifest_sha256"],"output_dir":record,"max_output_mib":16}));
+    assert_eq!(rr["native_returned_frames"],4);assert_eq!(rr["record_frames"],2);
+    let map:Value=serde_json::from_slice(&fs::read(record.join("return-map.json")).unwrap()).unwrap();assert_eq!(map["record_frame_map"],p["record_frame_map"]);
+    for row in rows{
+        let f=row["plate_frame"].as_i64().unwrap();let e=read_held_exr(&dest.join(format!("frame-{f:06}.exr")));
+        let work=kimo_core::pixels::read(record.join(format!("media/frame-{f:06}.kimopx")).to_str().unwrap()).unwrap();
+        assert!(work.d.iter().zip(e.iter().flatten()).all(|(a,b)|a.to_bits()==b.to_bits()));
+    }
+    assert_eq!(sha(&film),orig_sha);assert_eq!(sha(&plate.join("plate.mov")),plate_sha);assert_eq!(serde_json::to_vec(&s.project).unwrap(),before);assert_eq!(s.undo.len(),undo);
+    assert!(fs::read_dir(&t.0).unwrap().all(|e|!e.unwrap().file_name().to_string_lossy().starts_with(".kimo-conform-")));
+}

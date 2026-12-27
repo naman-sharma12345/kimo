@@ -165,6 +165,7 @@ fn unregistered_path_fields_fail() {
         ("auto_proxy.rs", "path", "OUTPUT: Job.path / Task.path, a source path already resolved through Project::resolve, held in the background proxy queue's memory and reported in events; never stored in the project"),
         ("analysis_proxy.rs", "path", "OUTPUT: AnalysisProxy.path, a cached short-GOP analysis proxy file path (keyed by source path+size+mtime+fps), not stored in the project; analysis decode only, never export"),
         ("ext/conform_source_media/returned/native_composite.rs", "file", "transient native shot plan.2 verified direct TIFF basename, bounded portable member SHA and no-follow staged copy; never persisted in Project"),
+        ("ext/conform_source_media/returned/native_composite/holdout_plan.rs", "file", "transient plan.5 raw foreground-map direct ordinal member basename: exact reviewed bytes/SHA, no-follow staged copy and verification; never persisted in Project"),
         ("ext/conform_source_media/returned.rs", "output_file", "not Project field: verified original plate manifest member, fixed plate.mov"),
         ("ext/conform_source_media/returned.rs", "working_file", "not Project field: generated relative working frame member in verified return provenance"),
         ("ext/export_edl.rs", "path", "NOT A PROJECT FIELD: ExEvent.path, a clip's media path already resolved through deps, held for one export call, never stored"),

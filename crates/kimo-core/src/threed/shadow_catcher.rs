@@ -217,6 +217,19 @@ impl CameraRays {
             half: [w as f64 / 2., h as f64 / 2.],
         })
     }
+    /// Convert declared positive camera-axis depth to the actual parameter
+    /// of this unnormalized world ray. Ideal Camera-v2 rays have axis speed
+    /// one; use the computed forward basis to account for finite rotations.
+    /// Do NOT normalize direction or compare Euclidean distance.
+    pub(super) fn ray_parameter_from_camera_z(&self,direction:V3,z:f64)->Result<f64,String>{
+        let axis=dot(direction,self.forward);
+        if !z.is_finite()||z<=0.||!axis.is_finite()||axis<=0.{
+            return Err("invalid foreground holdout camera-axis ray depth".into());
+        }
+        let t=z/axis;
+        if !t.is_finite()||t<=0.{return Err("invalid foreground holdout ray parameter".into())}
+        Ok(t)
+    }
     /// World ray-direction derivative per full output pixel, shared with
     /// the primary-ray UV footprint.
     pub(super) fn differential(&self) -> [V3; 2] {

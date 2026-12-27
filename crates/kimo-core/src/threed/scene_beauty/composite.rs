@@ -7,6 +7,8 @@ use crate::{camera_projection::Camera, effects::Frame};
 use shadow_catcher::{Options as CompositeOptions, Plane};
 pub(crate) mod exposure;
 mod parallel;
+pub(crate) mod holdout;
+pub use holdout::Stats as PlateHoldoutStats;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct CompositeStats {
@@ -15,6 +17,8 @@ pub struct CompositeStats {
     pub plate_subsamples: u64,
     pub receiver_hidden_cg_subsamples: u64,
     pub traversal_work: u64,
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub plate_holdout: Option<PlateHoldoutStats>,
     /// Only emitted on explicit opt-in, including a serial-only fallback.
     /// All visibility/sample/actual traversal counters above are unchanged.
     #[serde(skip_serializing_if="Option::is_none")]
@@ -231,6 +235,16 @@ impl Sequence {
     // the remaining shared traversal ledger. Legacy single-tap render always
     // calls with one tap and the original full per-frame allowance.
     fn render_bounded(&mut self,plate:Frame,camera:Camera,world_override:Option<&[[[f64;4];4]]>,temporal_taps:u64,work_limit:u64)->Result<CompositeOutput,String>{
+        self.render_bounded_with_holdout(plate,camera,world_override,temporal_taps,work_limit,None)
+    }
+    /// Sharp scalar native foreground occlusion; the map is borrowed only
+    /// for this exact picture and never cached or used for light rays.
+    pub(crate) fn render_holdout(&mut self,plate:Frame,camera:Camera,world_override:Option<&[[[f64;4];4]]>,map:&holdout::Map)->Result<CompositeOutput,String>{
+        if !self.textures.is_empty(){return Err("foreground holdout first profile requires scalar opaque materials".into())}
+        map.validate(plate.w,plate.h,&self.opts)?;
+        self.render_bounded_with_holdout(plate,camera,world_override,1,MAX_TRAVERSAL,Some(map))
+    }
+    fn render_bounded_with_holdout(&mut self,plate:Frame,camera:Camera,world_override:Option<&[[[f64;4];4]]>,temporal_taps:u64,work_limit:u64,holdout:Option<&holdout::Map>)->Result<CompositeOutput,String>{
         self.release_for_workspace(plate.w.saturating_mul(plate.h).saturating_mul(64));
         let worlds=world_override.unwrap_or(&self.base_worlds);
         if worlds.len()!=self.scene.nodes.len(){return Err("native composite frame node worlds must exactly match scene node count".into());}
@@ -248,7 +262,7 @@ impl Sequence {
         let samples=check_rays(pixels,&self.opts,lights,temporal_taps)?;
         if let Some(cached)=&self.cached{
             self.stats.geometry_reuses+=1;
-            return render_prepared(plate,&self.opts,&self.textures,&camera,lights,&cached.geometry,samples,work_limit);
+            return render_prepared_with_holdout(plate,&self.opts,&self.textures,&camera,lights,&cached.geometry,samples,work_limit,holdout);
         }
         let geometry=Geometry::compile(&self.scene,&self.textures)?;
         self.stats.geometry_compilations+=1;
@@ -261,11 +275,11 @@ impl Sequence {
         let retain_cap=Self::retention_cap();
         if (bound.saturating_add(light_bytes) as u64)<=retain_cap&&crate::resource_limits::reserve(pixels.saturating_mul(64)).is_ok(){
             self.cached=Some(CachedGeometry {worlds:worlds.to_vec(),geometry,accounted_bytes:bound});
-            render_prepared(plate,&self.opts,&self.textures,&camera,lights,&self.cached.as_ref().unwrap().geometry,samples,work_limit)
+            render_prepared_with_holdout(plate,&self.opts,&self.textures,&camera,lights,&self.cached.as_ref().unwrap().geometry,samples,work_limit,holdout)
         }else{
             self.stats.geometry_not_retained+=1;
             // Large geometry remains ephemeral, as in the original one-frame path.
-            let out=render_prepared(plate,&self.opts,&self.textures,&camera,lights,&geometry,samples,work_limit);
+            let out=render_prepared_with_holdout(plate,&self.opts,&self.textures,&camera,lights,&geometry,samples,work_limit,holdout);
             if light_bytes as u64>retain_cap { self.lights=None; }
             out
         }
@@ -276,7 +290,7 @@ fn empty_band_stats()->CompositeStats{
         beauty:Stats::default(),
         receiver:shadow_catcher::Stats{receiver_pixels:0,changed_pixels:0,receiver_subsamples:0,
             shadow_rays:0,blocked_rays:0,area_samples:0,traversal_work:0,caster_triangles:0},
-        plate_subsamples:0,receiver_hidden_cg_subsamples:0,traversal_work:0,parallel_execution:None,
+        plate_subsamples:0,receiver_hidden_cg_subsamples:0,traversal_work:0,parallel_execution:None,plate_holdout:None,
     }
 }
 fn merge_dynamic(dst:&mut CompositeStats,src:&CompositeStats)->Result<(),String>{
@@ -306,11 +320,33 @@ fn render_prepared(
 )->Result<CompositeOutput,String>{
     render_prepared_policy(plate,opts,textures,camera,lights,geometry,samples,work_limit,parallel::Policy::requested())
 }
+fn render_prepared_with_holdout(
+    plate:Frame,opts:&CompositeOptions,textures:&TextureSet,camera:&CameraRays,
+    lights:&Lighting,geometry:&Option<Geometry>,samples:u64,work_limit:u64,
+    holdout:Option<&holdout::Map>,
+)->Result<CompositeOutput,String>{
+    if let Some(map)=holdout{
+        // Foreground depth v1 deliberately uses the serial renderer. Its
+        // visibility and counters are never sent to the parallel stripe
+        // reduction, even if the legacy band opt-in is set.
+        render_prepared_policy_and_holdout(plate,opts,textures,camera,lights,geometry,samples,work_limit,None,Some(map))
+    }else{
+        render_prepared(plate,opts,textures,camera,lights,geometry,samples,work_limit)
+    }
+}
 fn render_prepared_policy(
-    mut plate:Frame,opts:&CompositeOptions,textures:&TextureSet,camera:&CameraRays,
+    plate:Frame,opts:&CompositeOptions,textures:&TextureSet,camera:&CameraRays,
     lights:&Lighting,geometry:&Option<Geometry>,samples:u64,work_limit:u64,
     policy:Option<parallel::Policy>,
 )->Result<CompositeOutput,String>{
+    render_prepared_policy_and_holdout(plate,opts,textures,camera,lights,geometry,samples,work_limit,policy,None)
+}
+fn render_prepared_policy_and_holdout(
+    mut plate:Frame,opts:&CompositeOptions,textures:&TextureSet,camera:&CameraRays,
+    lights:&Lighting,geometry:&Option<Geometry>,samples:u64,work_limit:u64,
+    policy:Option<parallel::Policy>,holdout:Option<&holdout::Map>,
+)->Result<CompositeOutput,String>{
+    if holdout.is_some()&&policy.is_some(){return Err("foreground holdout v1 is serial-only".into());}
     let (w,h)=(plate.w,plate.h);
     let beauty_beams=&lights.beauty_beams;
     let receiver_beams=&lights.receiver_beams;
@@ -329,6 +365,7 @@ fn render_prepared_policy(
             traversal_work: 0, caster_triangles,
         },
         plate_subsamples: 0, receiver_hidden_cg_subsamples: 0, traversal_work: 0, parallel_execution:None,
+        plate_holdout:holdout.map(|_|holdout::Stats::default()),
     };
     let mut work=work_limit;
     let mut start=0;
@@ -347,7 +384,7 @@ fn render_prepared_policy(
                 let end=start+wave.pixels;
                 let results=parallel::run(&mut plate.d[start*4..end*4],start,wave,cost,|at,data,credit|{
                     let mut local=empty_band_stats();let mut left=credit;
-                    render_band(data,w,at,opts,textures,camera,lights,geometry,samples,differential,&mut local,&mut left)?;
+                    render_band(data,w,at,opts,textures,camera,lights,geometry,samples,differential,&mut local,&mut left,None)?;
                     let spent=credit-left;
                     if local.beauty.traversal_work.checked_add(local.receiver.traversal_work)!=Some(spent){
                         return Err("internal: native composite stripe charge accounting".into());
@@ -375,7 +412,7 @@ fn render_prepared_policy(
         execution.serial_pixels=total-start;
         stats.parallel_execution=Some(execution);
     }
-    render_band(&mut plate.d[start*4..],w,start,opts,textures,camera,lights,geometry,samples,differential,&mut stats,&mut work)?;
+    render_band(&mut plate.d[start*4..],w,start,opts,textures,camera,lights,geometry,samples,differential,&mut stats,&mut work,holdout)?;
     stats.traversal_work=work_limit-work;
     Ok(CompositeOutput{frame:plate,stats})
 }
@@ -386,7 +423,7 @@ fn render_band(
     data:&mut[f32],w:usize,start_pixel:usize,
     opts:&CompositeOptions,textures:&TextureSet,camera:&CameraRays,
     lights:&Lighting,geometry:&Option<Geometry>,samples:u64,differential:[V3;2],
-    stats:&mut CompositeStats,work:&mut u64,
+    stats:&mut CompositeStats,work:&mut u64,holdout:Option<&holdout::Map>,
 )->Result<(),String>{
     let plane=&lights.plane;
     let beauty_beams=&lights.beauty_beams;
@@ -417,6 +454,26 @@ fn render_band(
                         Some(g) if camera.near <= ray.t_max => g.closest(&ray, work)?,
                         _ => None,
                     };
+                    // A native foreground holdout participates only in
+                    // primary visibility. Keep the old full ray query and
+                    // numeric tie policy for CG/receiver; do not use the
+                    // photographed map as a light caster or multiply a
+                    // second shadow into original foreground pixels.
+                    if let Some(z)=holdout.and_then(|m|m.depth(y*w+x)){
+                        let t=camera.ray_parameter_from_camera_z(direction,z)?;
+                        let cg=hit.as_ref().map(|h|h.t);
+                        let recv=receiver.map(|(t,_)|t);
+                        if holdout::wins(t,cg,recv){
+                            let st=stats.plate_holdout.as_mut().ok_or("foreground holdout statistics missing")?;
+                            st.winning_holdout_subsamples+=1;
+                            if cg.is_some_and(|t|recv.is_none_or(|r|t<r)){st.suppressed_cg_subsamples+=1;}
+                            else if recv.is_some(){st.suppressed_receiver_subsamples+=1;}
+                            stats.beauty.traversal_work+=start_work-*work;
+                            for j in 0..3{plate_weight[j]+=1.;}
+                            stats.plate_subsamples+=1;
+                            continue;
+                        }
+                    }
                     if let (Some(g), Some(hit)) = (geometry, &hit) {
                         if receiver.is_none_or(|(z, _)| hit.t < z) {
                             let p = g.surface(hit, &ray, differential, opts.pixel_grid, textures)?;
@@ -543,6 +600,27 @@ mod sequence_tests {
             assert_eq!(a,b);assert!(b.contains("traversal work budget"));
         }
         assert!(tight_tail,"actual strict budget test must exercise parallel-to-serial suffix");
+    }
+    #[test]
+    fn foreground_holdout_v1_never_enters_parallel_stripe_reduction(){
+        let (scene,mut opts)=fixture();opts.pixel_grid=1;
+        let textures=TextureSet::prepare(&[],0).unwrap();
+        let geometry=Geometry::compile(&scene,&textures).unwrap();
+        let lights=Lighting::new(&scene,&opts,Plane::new(&opts.receiver).unwrap()).unwrap();
+        let camera=CameraRays::new(&scene.camera,17,13).unwrap();
+        let samples=check_rays(17*13,&opts,&lights,1).unwrap();
+        let no_foreground=holdout::Map::from_registered(17,13,vec![[0.;4];17*13]).unwrap();
+        let both=render_prepared_policy_and_holdout(plate(0),&opts,&textures,&camera,&lights,&geometry,samples,
+            MAX_TRAVERSAL,Some(parallel::Policy{workers:2,min_pixels:1,target_pixels:7}),Some(&no_foreground));
+        assert!(both.err().unwrap().contains("serial-only"));
+        let sharp=render_prepared_policy(plate(0),&opts,&textures,&camera,&lights,&geometry,samples,MAX_TRAVERSAL,None).unwrap();
+        let actual=render_prepared_with_holdout(plate(0),&opts,&textures,&camera,&lights,&geometry,samples,MAX_TRAVERSAL,Some(&no_foreground)).unwrap();
+        assert!(actual.frame.d.iter().zip(&sharp.frame.d).all(|(x,y)|x.to_bits()==y.to_bits()));
+        assert!(actual.stats.parallel_execution.is_none());
+        assert_eq!(actual.stats.plate_holdout.as_ref().unwrap().winning_holdout_subsamples,0);
+        let mut comparable=serde_json::to_value(&actual.stats).unwrap();
+        comparable.as_object_mut().unwrap().remove("plate_holdout");
+        assert_eq!(comparable,serde_json::to_value(&sharp.stats).unwrap());
     }
     #[test]
     fn parallel_bands_stack_refusal_serial_fallback_and_cumulative_tap_allowance(){

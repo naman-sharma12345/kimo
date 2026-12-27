@@ -100,6 +100,7 @@ enum Profile {
     NativeStill(usize),
     StMap((usize, usize)),
     AuxDepth((usize, usize)),
+    HoldoutDepth { dims: (usize, usize), concurrent_bytes: usize },
     AuxNormal((usize, usize)),
     AuxMotion((usize, usize)),
     AuxBeauty((usize, usize), bool, Alpha),
@@ -118,7 +119,7 @@ impl Profile {
         match self {
             Self::Extraction | Self::NativeStill(_) => None,
             Self::StMap(d) | Self::AuxDepth(d) | Self::AuxNormal(d) | Self::AuxMotion(d) | Self::AuxBeauty(d, _, _) | Self::Crypto(d) => Some(d),
-            Self::ReturnBeauty { dims, .. } => Some(dims),
+            Self::ReturnBeauty { dims, .. } | Self::HoldoutDepth { dims, .. } => Some(dims),
         }
     }
     fn depth_inf(self, mask: u8, v: f32) -> bool {
@@ -205,6 +206,18 @@ fn load_registered(r: &Request, src: &Path, profile: Profile) -> Result<Loaded, 
         Profile::AuxDepth(_) | Profile::AuxNormal(_) | Profile::AuxMotion(_) => {
             validate_aux_header(part, &r.channels, false, false)?
         }
+        Profile::HoldoutDepth { .. } => {
+            // This native profile is a complete two-channel raw data raster,
+            // not a beauty image, an inferred crop or a lens transform.
+            if meta.headers.len()!=1 || part.channels.list.len()!=2
+                || part.data_window()!=display || display.position!=Vec2(0,0)
+                || part.own_attributes.world_to_camera.is_some()
+                || part.own_attributes.world_to_normalized_device.is_some()
+                || explicit_kimo_alpha(part)?.is_some() {
+                return Err("registered foreground holdout requires one full origin-zero Z/M FLOAT32 raster with no embedded camera matrices or alpha association".into());
+            }
+            validate_aux_header(part,&r.channels,true,false)?;
+        }
         Profile::Crypto(_) => validate_aux_header(part, &r.channels, false, true)?,
         Profile::AuxBeauty(_, crypto, declared_alpha) => {
             if meta.headers.len() != 1 {
@@ -260,7 +273,8 @@ fn load_registered(r: &Request, src: &Path, profile: Profile) -> Result<Loaded, 
             return Err(format!("ordinary EXR needs {bytes} bytes for bounded native decoding; cache budget is {budget}"));
         }
     }
-    crate::resource_limits::reserve(bytes)?;
+    let margin=match profile { Profile::HoldoutDepth{concurrent_bytes,..}=>concurrent_bytes,_=>0 };
+    crate::resource_limits::reserve(bytes.checked_add(margin).ok_or("registered holdout decode workspace overflow")?)?;
 
     let alpha_name = if native {
         part.channels.list.iter().any(|c| c.name.eq("A")).then_some("A")
@@ -1202,6 +1216,23 @@ pub(crate) fn registered_shadow_plate(
         return Err("shadow plate must contain exactly R,G,B,A: extract other data passes separately".into());
     }
     Ok(crate::effects::Frame { w:dims.0, h:dims.1, d:x.pixels.into_flattened() })
+}
+
+/// Strict raw native foreground holdout from a private verified stage member.
+/// Exactly Z/M channels, full display/data raster, no transfer, color matrix,
+/// alpha association, crop fill, guessed registration or channel normalization.
+/// The caller verifies byte identity and explicitly validates coverage/depth.
+pub(crate) fn registered_holdout(
+    src:&Path,dims:(usize,usize),concurrent_bytes:usize
+)->Result<Vec<[f32;4]>,String>{
+    let r=Request{source_path:String::new(),path:String::new(),part_index:0,
+        channels:Channels{r:"Z".into(),g:"Z".into(),b:"Z".into(),a:Some("M".into())},
+        domain:Domain::Data,alpha_mode:Some(Alpha::Straight)};
+    let loaded=load_registered(&r,src,Profile::HoldoutDepth{dims,concurrent_bytes})?;
+    if loaded.mapped!=dims.0.checked_mul(dims.1).ok_or("registered holdout raster size overflow")?{
+        return Err("registered foreground holdout must decode every Z/M sample".into());
+    }
+    Ok(loaded.pixels)
 }
 
 pub(crate) fn registered_aux(
