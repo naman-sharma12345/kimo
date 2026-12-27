@@ -96,7 +96,7 @@ if __name__=='__main__':
             shims=d/'shims';shims.mkdir();shim=shims/'ffprobe';fault=d/'fault';fault.write_text('ok')
             shim.write_text("""#!/bin/sh
 for arg do
-  case "$arg" in frame=best_effort_timestamp,nb_samples)
+  case "$arg" in frame=pts,nb_samples)
     if [ "$(cat "$KIMO_MOVIE_FAULT")" = bad ]; then printf '0,1\n'; exit 0; fi;;
   esac
 done
