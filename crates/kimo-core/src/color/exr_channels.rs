@@ -818,7 +818,7 @@ fn validate_registered_camera_marker(h: &exr::meta::header::Header) -> Result<()
     for (key, value) in ["kimoCameraModel", "kimoFocusDistanceSceneUnits",
                          "kimoApertureRadiusSceneUnits", "kimoLensSamples"]
         .into_iter()
-        .flat_map(|field| attributes().filter(move |(key, _)| key.eq(field)))
+        .flat_map(|field| attributes().filter(move |(key, _)| (*key).eq(field)))
     {
         if key.eq("kimoCameraModel") {
             match value {
