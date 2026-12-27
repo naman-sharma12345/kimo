@@ -3050,3 +3050,34 @@ mod analytic_held_index_guard_tests{
         assert_eq!(super::media_total(c,24.),usize::MAX);
     }
 }
+
+#[cfg(test)]
+mod independent_rate_scope_tests {
+    use super::{independent_rate_active,IndependentRateScope};
+    #[test]
+    fn nested_same_rate_inherits_independent_scope_and_unwind_restores_it() {
+        assert!(!independent_rate_active());
+        {
+            let _base=IndependentRateScope::enter(false);
+            assert!(!independent_rate_active());
+            let _mixed=IndependentRateScope::enter(true);
+            assert!(independent_rate_active());
+            {
+                // A child returning to the outer record rate is still
+                // within an independently authored branch.
+                let _same=IndependentRateScope::enter(false);
+                assert!(independent_rate_active());
+                std::thread::scope(|s|s.spawn(||assert!(!independent_rate_active())).join().unwrap());
+            }
+            assert!(independent_rate_active());
+        }
+        assert!(!independent_rate_active());
+        let err=std::panic::catch_unwind(||{
+            let _mixed=IndependentRateScope::enter(true);
+            assert!(independent_rate_active());
+            panic!("test scope unwind");
+        });
+        assert!(err.is_err());
+        assert!(!independent_rate_active());
+    }
+}
