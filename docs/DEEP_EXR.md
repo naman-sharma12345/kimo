@@ -754,3 +754,12 @@ chunks and 512M charged math work also apply. Scanline or optional one-level
 `tile_size` output, NONE or lossless ZIPS. Keep the source for another revision
 of gains; repeated edits on stored FLOAT groups naturally carry previous
 rounding, not hidden original precision.
+
+Independent proof: `tools/validation/deep_light_groups_reference.py --mcp
+KIMO_MCP --out NEW_DIR` uses official OpenEXR SDK-authored scanline and tiled
+fixtures, compares every native sample word and exact standard paired-ID
+manifest, then separately integrates the changed original deep radiance in
+optical depth. The real-stock driver `tools/validation/deep_light_groups_stock.py`
+compares a native CC0 camera-plate composite before/after reweighting with
+independent Beer–Lambert integration and checks exact original/unedited words.
+Depth volumes/lighting groups are explicitly authored, not captured or inferred.
