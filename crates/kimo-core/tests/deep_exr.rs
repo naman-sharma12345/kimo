@@ -4971,3 +4971,256 @@ fn reviewed_chromatic_deep_merge_refuses_overlap_hidden_invalid_stale_inputs_and
         .to_string_lossy()
         .starts_with(".kimo-render-")));
 }
+
+fn chromatic_stack_args(sources: &[PathBuf], path: &Path) -> Value {
+    json!({
+        "plates":sources.iter().map(|p|reviewed_chromatic_plate(p)).collect::<Vec<_>>(),
+        "path":path,"association":"component_associated_scene_linear",
+        "overlap_model":"homogeneous_optical_depth","coincident_points":"simultaneous_optical_samples"
+    })
+}
+
+#[test]
+fn sdk_chromatic_stack_overlapping_volumes_interior_points_and_opaque_ties_match_independent_oracle(
+) {
+    let d = Dir::new();
+    let src: Vec<_> = (0..3)
+        .map(|i| fixture(&format!("chromatic_stack_{i}.exr")))
+        .collect();
+    let before: Vec<_> = src.iter().map(|p| fs::read(p).unwrap()).collect();
+    let mut previous = None;
+    // The analytic expected columns were independently calculated from
+    // homogeneous Beer–Lambert interval integrals of the SDK fixture's
+    // stored HALF/FLOAT original values. No tidy/flat intermediate oracle.
+    for (i, order) in [vec![0, 1, 2], vec![2, 1, 0], vec![1, 2, 0]]
+        .iter()
+        .enumerate()
+    {
+        let inputs: Vec<_> = order.iter().map(|&j| src[j].clone()).collect();
+        let path = d.path(&format!("stack-{i}.exr"));
+        let result = call(
+            "flatten_deep_chromatic_stack",
+            chromatic_stack_args(&inputs, &path),
+        )
+        .unwrap();
+        assert_eq!(result["source_samples"], 23);
+        assert_eq!(result["volume_samples"], 8);
+        assert_eq!(result["point_samples"], 15);
+        assert_eq!(result["max_combined_pixel_samples"], 4);
+        assert_eq!(result["intermediate_flat_or_tidy_rounding"], false);
+        assert_eq!(
+            result["reviewed_snapshot_and_final_source_sha_verified"],
+            true
+        );
+        assert_eq!(result["standard_scalar_rgba_over_compatible"], false);
+        assert_eq!(result["data_window"], json!([-2, 3, 3, 4]));
+        let raw = fs::read(&path).unwrap();
+        assert_eq!(result["sha256"], kimo_core::deps::sha256_hex(&raw));
+        for n in [
+            "colorInteropID",
+            "ocioColorSpace",
+            "chromaticities",
+            "whiteLuminance",
+            "adoptedNeutral",
+            "worldToCamera",
+            "dataWindow",
+            "displayWindow",
+            "kimoDeepChromatic",
+            "kimoAlphaMode",
+        ] {
+            let (a, k) = attr(&before[0], n);
+            let (b, j) = attr(&raw, n);
+            assert_eq!(&before[0][a..a + k], &raw[b..b + j], "{n}");
+        }
+        let (m, flags) = named_flat_planes(&path, 6, 2, 3);
+        for n in ["A", "AB", "AG", "AR"] {
+            assert_eq!(flags[n], 1);
+        }
+        for (n, want) in [
+            (
+                "R",
+                [
+                    1.1995784, 3., 1., 0., 3., 0.625, 0.5, 1.0203134, 0., 0., 0., 0.,
+                ],
+            ),
+            (
+                "G",
+                [
+                    0.89646423, 0.5, 0., 0., 1.1399333, 0.625, 0.25, 1.34375, 0., 0., 0., 0.25,
+                ],
+            ),
+            (
+                "B",
+                [
+                    1.4128157, 0.875, 0., 0., 0.92388207, 0.625, 1., 1.0688769, 0., 0., 0., 0.5,
+                ],
+            ),
+            (
+                "A",
+                [
+                    1.,
+                    0.671875,
+                    0.,
+                    0.,
+                    0.671875,
+                    f32::from_bits(2),
+                    1.,
+                    0.8125,
+                    0.,
+                    0.,
+                    0.,
+                    0.25,
+                ],
+            ),
+            (
+                "AR",
+                [
+                    1.,
+                    1.,
+                    0.,
+                    0.,
+                    1.,
+                    f32::from_bits(2),
+                    1.,
+                    0.90625,
+                    0.,
+                    0.,
+                    0.,
+                    0.,
+                ],
+            ),
+            (
+                "AG",
+                [1., 1., 0., 0., 0.71875, 0., 1., 0.671875, 0., 0., 0., 0.5],
+            ),
+            (
+                "AB",
+                [
+                    1.,
+                    1.,
+                    0.,
+                    0.,
+                    0.625,
+                    f32::from_bits(2),
+                    1.,
+                    0.78125,
+                    0.,
+                    0.,
+                    0.,
+                    0.,
+                ],
+            ),
+        ] {
+            for (&got, want) in m[n].iter().zip(want) {
+                assert!(
+                    (got - want).abs() <= 2e-7 * want.abs().max(1.),
+                    "{n}: {got} != {want}"
+                );
+            }
+        }
+        // Preserve tiny FLOAT alpha, signed HDR cancellation and per-color
+        // coincident opaque multiplicity exactly, including independent A.
+        assert_eq!(m["A"][5].to_bits(), 2);
+        assert_eq!(m["AB"][5].to_bits(), 2);
+        assert_eq!(m["AR"][5].to_bits(), 2);
+        assert_eq!(m["R"][2], 1.);
+        assert_eq!(m["R"][1], 3.);
+        assert_eq!(m["G"][1], 0.5);
+        assert_eq!(m["B"][1], 0.875);
+        assert_eq!(m["A"][1], 0.671875);
+        if let Some(old) = &previous {
+            assert_eq!(&raw, old)
+        } else {
+            previous = Some(raw)
+        }
+        let rejected = d.path(&format!("scalar-{i}.exr"));
+        let err = call(
+            "extract_exr_channels",
+            json!({"source_path":path,"path":rejected,"part_index":0,
+            "channels":{"r":"R","g":"G","b":"B","a":"A"},"domain":"color","alpha_mode":"straight"}),
+        )
+        .unwrap_err();
+        assert!(err.contains("component-alpha"), "{err}");
+        assert!(!rejected.exists());
+    }
+    let union = d.path("unsupported-native-union.exr");
+    assert!(call(
+        "merge_deep_chromatic",
+        chromatic_deep_merge_args(&src, &union)
+    )
+    .unwrap_err()
+    .contains("overlap"));
+    assert!(!union.exists());
+    assert_eq!(
+        src.iter().map(|p| fs::read(p).unwrap()).collect::<Vec<_>>(),
+        before
+    );
+}
+
+#[test]
+fn reviewed_chromatic_stack_limits_source_pins_and_invalid_optics_fail_transactionally() {
+    let d = Dir::new();
+    let first = fixture("chromatic_stack_0.exr");
+    let copy = d.path("copy.exr");
+    fs::copy(&first, &copy).unwrap();
+    let paths = vec![
+        copy.clone(),
+        fixture("chromatic_stack_1.exr"),
+        fixture("chromatic_stack_2.exr"),
+    ];
+    let prior = d.path("prior.exr");
+    let q = chromatic_stack_args(&paths, &prior);
+    call("flatten_deep_chromatic_stack", q.clone()).unwrap();
+    let original = fs::read(&prior).unwrap();
+    assert!(call("flatten_deep_chromatic_stack", q.clone()).is_err());
+    let reject = d.path("reject.exr");
+    let mut pending = q;
+    pending["path"] = json!(reject);
+    for which in 0..3 {
+        let mut session = Session::new();
+        match which {
+            0 => session.resource_limits.max_samples = 22, // each source fits; aggregate does not
+            1 => session.resource_limits.max_pixels = 11,
+            _ => session.resource_limits.memory_bytes = 1 << 20,
+        }
+        assert!(dispatch(&mut session, "flatten_deep_chromatic_stack", &pending).is_err());
+        assert!(!reject.exists());
+    }
+    let stamp = fs::metadata(&copy).unwrap().modified().unwrap();
+    let mut bytes = fs::read(&copy).unwrap();
+    let n = bytes.len();
+    bytes[n - 1] ^= 1;
+    fs::write(&copy, &bytes).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&copy)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    assert!(call("flatten_deep_chromatic_stack", pending)
+        .unwrap_err()
+        .contains("SHA256"));
+    assert!(!reject.exists());
+    for (channel, word, error) in [
+        ("AR", 1.5f32.to_le_bytes(), "opacity"),
+        ("B", f32::NAN.to_le_bytes(), "nonfinite"),
+        ("ZBack", 0.5f32.to_le_bytes(), "ZBack"),
+    ] {
+        let b = corrupt_first_native_word(&first, channel, &word, 6, 2);
+        fs::write(&copy, &b).unwrap();
+        assert!(call(
+            "flatten_deep_chromatic_stack",
+            chromatic_stack_args(&paths, &reject)
+        )
+        .unwrap_err()
+        .contains(error));
+        assert!(!reject.exists());
+        assert_eq!(fs::read(&copy).unwrap(), b);
+    }
+    assert_eq!(fs::read(&prior).unwrap(), original);
+    assert!(fs::read_dir(&d.0).unwrap().all(|e| !e
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .starts_with(".kimo-render-")));
+}

@@ -537,3 +537,65 @@ optical result.
 Independent SDK fixture generation, full native-bit/source-order
 verification, coincident-point optical oracle, and transaction negatives:
 `tools/validation/chromatic_deep_merge.py --mcp KIMO_MCP --out NEW_DIR`.
+
+### Direct reviewed multi-plate component-alpha optical overlap
+
+Use `flatten_deep_chromatic_stack` when independently rendered colored
+volumes overlap in physical depth or an original point sample lies **inside**
+another plate's volume. The strict native lossless merge above deliberately
+refuses these intersections; whole-flat-plate OVER cannot recover the
+original depth order inside them. This command directly produces the final
+seven-channel FLOAT optical result from all original records without a tidy
+deep rewrite or independent flat intermediate. It retains no editable deep
+samples in the **flat output**; the original reviewed deep files stay intact.
+
+```json
+{"plates":[{"source_path":"colored_fog.exr","sha256":"<reviewed file SHA256>"},
+           {"source_path":"glass_and_emission.exr","sha256":"<reviewed file SHA256>"}],
+ "path":"overlapping_comp.exr",
+ "association":"component_associated_scene_linear",
+ "overlap_model":"homogeneous_optical_depth",
+ "coincident_points":"simultaneous_optical_samples"}
+```
+
+Admission is the same strict 2–8 single-part registered native HALF/FLOAT
+`A/AB/AG/AR/B/G/R/Z[,ZBack]` profile as the reviewed lossless merge. All
+color/camera/view/time metadata and native channel declarations must match;
+an explicit recognized scene-linear Color Interop ID is required. Unknown
+metadata, mismatched registrations, missing alpha/depth channels, nonfinite
+hidden samples, contradictory alpha/color tags and unverified file digests
+are refused. The profile requires the caller to affirm the original
+associated, homogeneous optical-depth and simultaneous-point conventions.
+This is the standard per-component RGB optical model, not a general
+spectral renderer, automatic scattering model, unknown medium reconstruction
+or per-source color-space transform.
+
+The engine gathers all original samples in a ray before it computes optical
+depth. For each independent R/AR, G/AG and B/AB pair and general A, four
+bounded compensated f64 endpoint sweeps combine the optical density of
+every active volume over each physical segment. Points are inserted at
+their exact depth, with simultaneous point groups sharing the existing
+explicit equal-weight opaque limit for fully opaque components. Signed HDR
+and zero-opacity associated emission remain legal. Compute all original
+volume/point multiplicities before one final FLOAT conversion; an
+out-of-range result fails, not clips. Canonical ordering by the reviewed
+source SHA256 makes accumulation deterministic across permutations of those
+same input files, not a user-assigned flat layer order.
+
+The same bounded private-snapshot and uncached source verification used
+for native deep merge protect every original consumed source. A single
+atomic no-clobber transaction emits `A/AB/AG/AR/B/G/R` with canonical native
+FLOAT flags, original registered metadata and the explicit non-scalar
+profile markers (plus exact output SHA256 in the receipt). The result can
+enter reviewed flat component-alpha OVER, but is refused as ordinary
+scalar RGBA color. The combined ray limit is 4096 samples; source/decoded
+bytes are bounded to 4 GiB, all four event sort/active-overlap computations
+share a 512 million work-unit budget, and aggregate memory/sample/chunk
+session bounds apply.
+
+Independent SDK-authored mixed HALF/FLOAT fixtures cover intersecting
+slabs, points inside volumes, coincident opaque multiplicity, separate
+general/component opacity, tiny alpha, sparse pixels and signed HDR
+cancellation. The independent Beer–Lambert interval reference evaluates
+stored samples without relying on the production event sweep:
+`tools/validation/chromatic_stack_reference.py --mcp KIMO_MCP --out NEW_DIR`.

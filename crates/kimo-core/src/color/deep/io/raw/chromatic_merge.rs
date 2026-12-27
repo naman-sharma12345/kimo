@@ -12,15 +12,15 @@ use super::*;
 use crate::deps::Sha256;
 use std::cmp::Ordering as Cmp;
 
-const MAX_INPUTS: usize = 8;
+pub(super) const MAX_INPUTS: usize = 8;
 const MAX_SOURCE_BYTES: u64 = 4 << 30;
 const MAX_WORK: u64 = 512_000_000;
 const MAX_CHUNK_VALIDATIONS: usize = 262_144;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Plate {
-    source_path: PathBuf,
-    sha256: String,
+pub(super) struct Plate {
+    pub(super) source_path: PathBuf,
+    pub(super) sha256: String,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -98,7 +98,7 @@ fn valid_profile(r: &RawReader) -> Res<()> {
         || names.iter().any(|c| !matches!(c.kind, 1 | 2))
     {
         return err(
-            "chromatic deep merge requires exactly native HALF/FLOAT A/AB/AG/AR/B/G/R/Z[,ZBack]",
+            "reviewed chromatic deep plates require exactly native HALF/FLOAT A/AB/AG/AR/B/G/R/Z[,ZBack]",
         );
     }
     for (key, value) in [(TAG, PROFILE), (ALPHA_TAG, ALPHA_VALUE)] {
@@ -124,10 +124,24 @@ fn valid_profile(r: &RawReader) -> Res<()> {
         )
     ) {
         return err(
-            "chromatic deep merge requires explicit supported scene-linear Color Interop ID",
+            "reviewed chromatic deep plates require explicit supported scene-linear Color Interop ID",
         );
     }
     transform::verify_contribution_linear(layout, r.source.aces_container)?;
+    // Exact matching invalid registration/color markers are still invalid;
+    // the common layout validator has already checked types, lengths and
+    // finiteness, not all of these field-specific physical constraints.
+    let screen = fixed(&r.attrs, b"screenWindowWidth", b"float", 4)?;
+    if f32::from_le_bytes(screen.try_into()?) <= 0. {
+        return err("reviewed chromatic deep screenWindowWidth must be positive");
+    }
+    if let Some((_, neutral)) = layout.meta.get(b"adoptedNeutral".as_slice()) {
+        let x = f64::from(f32::from_le_bytes(neutral[..4].try_into()?));
+        let y = f64::from(f32::from_le_bytes(neutral[4..].try_into()?));
+        if x <= 0. || y <= 0. || x + y >= 1. {
+            return err("reviewed chromatic deep adoptedNeutral is not a physical xy chromaticity");
+        }
+    }
     // Preserve exactly registered metadata. Do not silently discard color,
     // deep state, IDManifest or unknown semantic fields. A part's storage-only
     // name/chunk table/compression may differ, because output is a new part.
@@ -149,7 +163,7 @@ fn valid_profile(r: &RawReader) -> Res<()> {
             ]
             .contains(&key.as_slice())
         {
-            return err("chromatic deep merge source has unsupported extra header metadata");
+            return err("reviewed chromatic deep source has unsupported extra header metadata");
         }
     }
     Ok(())
@@ -160,6 +174,165 @@ fn same_channels(a: &[Channel], b: &[Channel]) -> bool {
             a.name == b.name && a.kind == b.kind && a.size == b.size && a.p_linear == b.p_linear
         })
 }
+/// Shared strict admission for a reviewed stack of original component-alpha
+/// deep plates. Optical commands may use different depth policies, but never
+/// different source-integrity, channel or registration semantics.
+pub(super) fn validate_plates(plates: &[Plate]) -> Res<()> {
+    let mut paths = BTreeSet::new();
+    for p in plates {
+        if !path_ok(&p.source_path)
+            || !hash_ok(&p.sha256)
+            || !paths.insert(p.source_path.canonicalize()?)
+        {
+            return err("reviewed chromatic deep plates require distinct .exr sources with lowercase SHA256");
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Bounds {
+    pub(super) fixed: u64,
+    pub(super) available: u64,
+    pub(super) cap: usize,
+    pub(super) band: usize,
+    pub(super) bytes: usize,
+    total_limit: usize,
+    max_pixels: u64,
+}
+impl Bounds {
+    pub(super) fn new(count: usize) -> Res<Self> {
+        let limits = crate::resource_limits::current();
+        let fixed = (10u64 << 20) + count as u64 * (2 << 20);
+        let available = limits
+            .memory_bytes
+            .min(crate::guard::BUDGET.load(Ordering::Relaxed) as u64)
+            .checked_sub(fixed)
+            .filter(|v| *v > 0)
+            .ok_or("insufficient memory for reviewed chromatic deep plates")?;
+        crate::resource_limits::reserve(fixed as usize)?;
+        Ok(Self {
+            fixed,
+            available,
+            cap: (available / 256).min(524_288) as usize,
+            band: (available / 192).min(4_194_304) as usize,
+            bytes: (available / 4).min(128 << 20) as usize,
+            total_limit: limits.max_samples.min(256_000_000) as usize,
+            max_pixels: limits.max_pixels,
+        })
+    }
+}
+
+pub(super) struct ReviewedInputs {
+    pub(super) readers: Vec<RawReader>,
+    pub(super) total_samples: u64,
+    pub(super) retained: u64,
+    snapshots: Vec<Snapshot>,
+}
+impl ReviewedInputs {
+    pub(super) fn open(stage: &str, plates: &[Plate], b: &Bounds) -> Res<Self> {
+        let inputs_dir = Path::new(stage)
+            .parent()
+            .ok_or("missing reviewed deep staging directory")?
+            .join("inputs");
+        std::fs::create_dir(&inputs_dir)?;
+        let mut readers = Vec::<RawReader>::with_capacity(plates.len());
+        let mut snapshots = Vec::with_capacity(plates.len());
+        let mut budget = MAX_SOURCE_BYTES;
+        let mut total_samples = 0u64;
+        let mut total_bytes = 0u64;
+        let mut chunks = 0usize;
+        let mut retained = 0u64;
+        for (i, p) in plates.iter().enumerate() {
+            crate::guard::check();
+            let snapshot =
+                Snapshot::copy(p, inputs_dir.join(format!("plate-{i}.exr")), &mut budget)?;
+            // This profile deliberately binds a complete single-part optical
+            // source; ambiguous multipart and extra metadata are unsupported.
+            // The selected source's transient index/validation memory must
+            // fit beside earlier retained indexes and fixed stack overhead.
+            // A per-source reserve against the entire session is insufficient
+            // when several large tables are already resident.
+            let mut admission = crate::resource_limits::current();
+            admission.memory_bytes = b
+                .available
+                .checked_sub(retained)
+                .filter(|v| *v > 0)
+                .ok_or("insufficient aggregate reviewed deep index memory")?;
+            let restore = crate::resource_limits::install(admission);
+            let source = Reader::open_impl(
+                &snapshot.path,
+                None,
+                false,
+                None,
+                b.max_pixels,
+                b.total_limit,
+                b.cap,
+                b.band,
+                b.bytes,
+                true,
+            )?;
+            drop(restore);
+            total_samples = total_samples
+                .checked_add(source.declared_samples())
+                .ok_or("aggregate sample overflow")?;
+            total_bytes = total_bytes
+                .checked_add(source.declared_bytes())
+                .ok_or("aggregate byte overflow")?;
+            chunks = chunks
+                .checked_add(source.chunk_count())
+                .ok_or("aggregate chunk overflow")?;
+            retained = retained
+                .checked_add(source.retained_chunks_bytes() as u64)
+                .ok_or("aggregate memory overflow")?;
+            if total_samples > b.total_limit as u64
+                || total_bytes > MAX_SOURCE_BYTES
+                || chunks > MAX_CHUNK_VALIDATIONS
+                || retained > b.available
+            {
+                return err(
+                    "reviewed chromatic deep aggregate sample/byte/chunk or memory limit exceeded",
+                );
+            }
+            let reader = RawReader::new(source, None)?;
+            valid_profile(&reader)?;
+            if let Some(first) = readers.first() {
+                if reader.source.lay != first.source.lay
+                    || !same_channels(&reader.output_channels, &first.output_channels)
+                {
+                    return err("reviewed chromatic deep registered window, metadata or native channel declaration differs");
+                }
+            }
+            readers.push(reader);
+            snapshots.push(snapshot);
+        }
+        Ok(Self {
+            readers,
+            total_samples,
+            retained,
+            snapshots,
+        })
+    }
+    pub(super) fn finish(self, plates: &[Plate]) -> Res<()> {
+        // Do not publish even a valid-looking output unless every selected
+        // original record was decoded and the snapshots/originals still hash
+        // to the exact reviewed content.
+        for reader in &self.readers {
+            if reader.source.samples as u64 != reader.source.declared_samples() {
+                return err(
+                    "reviewed chromatic deep operation did not consume every original sample",
+                );
+            }
+            reader.source.unchanged()?;
+        }
+        drop(self.readers);
+        for (snap, plate) in self.snapshots.iter().zip(plates) {
+            snap.verify(plate)?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Ref {
     z: f32,
@@ -297,65 +470,16 @@ fn inner(a: &Value) -> Res<Value> {
     {
         return err("chromatic deep merge requires 2..8 reviewed .exr plates, explicit component association, simultaneous-point policy and new .exr destination");
     }
-    let mut paths = BTreeSet::new();
-    for p in &r.plates {
-        if !path_ok(&p.source_path)
-            || !hash_ok(&p.sha256)
-            || !paths.insert(p.source_path.canonicalize()?)
-        {
-            return err(
-                "chromatic deep merge requires distinct .exr sources with lowercase SHA256",
-            );
-        }
-    }
-    let limits = crate::resource_limits::current();
-    let fixed = (10u64 << 20) + count as u64 * (2 << 20);
-    let available = limits
-        .memory_bytes
-        .min(crate::guard::BUDGET.load(Ordering::Relaxed) as u64)
-        .checked_sub(fixed)
-        .filter(|v| *v > 0)
-        .ok_or("insufficient memory for chromatic deep merge")?;
-    crate::resource_limits::reserve(fixed as usize)?;
-    let cap = (available / 256).min(524_288) as usize;
-    let band = (available / 192).min(4_194_304) as usize;
-    let bytes = (available / 4).min(128 << 20) as usize;
-    let total_limit = limits.max_samples.min(256_000_000) as usize;
+    validate_plates(&r.plates)?;
+    let bounds = Bounds::new(count)?;
     let dst = r.path.to_str().ok_or("invalid deep destination path")?;
     crate::render::staged_output::publish_new(dst, |stage| {
         let process = || -> Res<Value> {
-            let inputs_dir = Path::new(stage).parent().ok_or("missing merge staging directory")?.join("inputs");
-            std::fs::create_dir(&inputs_dir)?;
-            let mut readers = Vec::<RawReader>::with_capacity(count);
-            let mut snapshots = Vec::with_capacity(count);
-            let mut budget = MAX_SOURCE_BYTES;
-            let mut total_samples = 0u64;
-            let mut total_bytes = 0u64;
-            let mut chunks = 0usize;
-            let mut retained = 0u64;
-            for (i,p) in r.plates.iter().enumerate() {
-                crate::guard::check();
-                let snapshot = Snapshot::copy(p, inputs_dir.join(format!("plate-{i}.exr")), &mut budget)?;
-                // None deliberately rejects multipart source selection: this
-                // profile binds complete single-part optical source files.
-                let source = Reader::open_impl(&snapshot.path,None,false,None,limits.max_pixels,total_limit,cap,band,bytes,true)?;
-                total_samples = total_samples.checked_add(source.declared_samples()).ok_or("aggregate sample overflow")?;
-                total_bytes = total_bytes.checked_add(source.declared_bytes()).ok_or("aggregate byte overflow")?;
-                chunks = chunks.checked_add(source.chunk_count()).ok_or("aggregate chunk overflow")?;
-                retained = retained.checked_add(source.retained_chunks_bytes() as u64).ok_or("aggregate memory overflow")?;
-                if total_samples > total_limit as u64 || total_bytes > MAX_SOURCE_BYTES || chunks > MAX_CHUNK_VALIDATIONS || retained > available {
-                    return err("chromatic deep merge aggregate sample/byte/chunk or memory limit exceeded");
-                }
-                let reader = RawReader::new(source,None)?;
-                valid_profile(&reader)?;
-                if let Some(first) = readers.first() {
-                    if reader.source.lay != first.source.lay || !same_channels(&reader.output_channels, &first.output_channels) {
-                        return err("chromatic deep merge registered window, metadata or native channel declaration differs");
-                    }
-                }
-                readers.push(reader);
-                snapshots.push(snapshot);
-            }
+            let mut reviewed = ReviewedInputs::open(stage, &r.plates, &bounds)?;
+            let readers = &mut reviewed.readers;
+            let total_samples = reviewed.total_samples;
+            let retained = reviewed.retained;
+            let Bounds { fixed, available, cap, band, bytes, .. } = bounds;
             let layout = readers[0].source.lay.clone();
             let channels = readers[0].output_channels.clone();
             let stride: usize = channels.iter().map(|c| c.size).sum();
@@ -392,18 +516,9 @@ fn inner(a: &Value) -> Res<Value> {
             if emitted as u64 != total_samples {
                 return err("chromatic deep merge did not preserve aggregate sample count");
             }
-            for reader in &readers {
-                if reader.source.samples as u64 != reader.source.declared_samples() {
-                    return err("chromatic deep merge did not consume every original sample");
-                }
-                reader.source.unchanged()?;
-            }
             writer.finish()?;
             let (_, output_sha) = digest_file(Path::new(stage), None)?;
-            drop(readers);
-            for (snap,p) in snapshots.iter().zip(&r.plates) {
-                snap.verify(p)?;
-            }
+            reviewed.finish(&r.plates)?;
             // All snapshots live within the output transaction's private
             // stage and are removed by its guard on success/error/cancel.
             Ok(json!({
