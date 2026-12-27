@@ -2,7 +2,7 @@
 """Actual measured projective vector matte on authorized CC0 stock.
 
 Usage: PYTHONPATH=<OpenEXR SDK+numpy> KIMO_THREADS=2 python3
-       projective_roto_stock_proof.py <actual-W15-or-later-MCP> <prepared-stock> <out> [--compound] [--feather]
+       projective_roto_stock_proof.py <actual-W15-or-later-MCP> <prepared-stock> <out> [--compound] [--feather] [--shape-keys]
 The input is the clean lossless RGB16 derivative of the previous controlled
 denoising benchmark (not naturally noisy or measured scene radiance). This
 short tracked island ROI is a planar local approximation, NOT ground-truth
@@ -81,6 +81,24 @@ def dense_area(poly):
         q=q-[x,y];r=np.roll(q,1,axis=0)
         result[y,x]=abs(np.sum(q[:,0]*r[:,1]-q[:,1]*r[:,0]))*.5
     return result,len(cells)
+def artist_refinement(vertices, kind):
+    # Deliberate manual local changes, not estimated by the planar fit.
+    # Different centers/scales mean the outer and hole are not carried by
+    # one global transform. Transform handle *vectors* without translation.
+    sx,sy,dx,dy,cx,cy={
+        "outer":(1.008,1.12,-.15,-.4,180.,54.),
+        "hole":(.87,.85,.8,.4,166.,49.),
+        "island":(1.065,.95,-.5,.35,110.,34.)
+    }[kind]
+    out=[]
+    for v in vertices:
+        z=dict(v);z["x"]=((v["x"]*W-cx)*sx+cx+dx)/W;z["y"]=((v["y"]*H-cy)*sy+cy+dy)/H
+        for key,scale in [("ix",sx),("ox",sx),("iy",sy),("oy",sy)]:
+            if key in z:z[key]*=scale
+        out.append(z)
+    return out
+def lerp_shape(a,b,t):
+    return [{key:float(v+(z[key]-v)*t) for key,v in q.items()} for q,z in zip(a,b)]
 def read_exr(path):
     with OpenEXR.File(str(path),separate_channels=True) as f:
         v=np.stack([f.channels()[n].pixels for n in "RGBA"],axis=-1)
@@ -93,7 +111,7 @@ def visual(out,rows,compound=False):
         if gray:a=np.repeat(a[:,:,None],3,axis=-1)
         else:a=np.where(a<=.0031308,12.92*a,1.055*a**(1/2.4)-.055)
         return Image.fromarray(np.uint8(np.round(a*255)))
-    im=Image.new("RGB",(1008,500),(16,21,31));d=ImageDraw.Draw(im)
+    im=Image.new("RGB",(1008,90+205*len(rows)),(16,21,31));d=ImageDraw.Draw(im)
     title=ImageFont.load_default(size=22);label=ImageFont.load_default(size=17)
     d.text((16,10),"KIMO / Measured compound roto: islands, exclusion hole, grade" if compound else "KIMO / Measured planar-vector roto and selective grading",font=title,fill=(232,242,252))
     for i,(frame,source,matte,grade) in enumerate(rows):
@@ -104,7 +122,7 @@ def visual(out,rows,compound=False):
             im.paste(display(data,gray),(x,y))
         d.text((16,y+181),f"Frame {frame} | same authored contour, actual measured fit",font=label,fill=(160,183,206))
     im.save(out/"comparison.png")
-def run(binary,prepared,out,compound=False,feather=False):
+def run(binary,prepared,out,compound=False,feather=False,shape_keys=False):
     sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"examples"))
     from mcp_client import Kimo
     info=json.loads((prepared/"prepared.json").read_text())
@@ -112,7 +130,7 @@ def run(binary,prepared,out,compound=False,feather=False):
     out.mkdir(parents=True,exist_ok=True)
     if any(out.iterdir()):raise FileExistsError(out)
     os.environ["KIMO_INLINE_IMAGES"]="0";os.environ["KIMO_OBSERVE"]="off"
-    times=[0,6];author=points();extras=extra_contours() if compound else []
+    times=[0,3,6] if shape_keys else [0,6];author=points();extras=extra_contours() if compound else []
     with Kimo(exe=str(binary),timeout=120) as k:
         c=k.call;c("new_project",width=W,height=H,fps=FPS);c("project_set",render_quality="current")
         c("set_color_pipeline",settings={"enabled":True,"input_gamut":0,"input_transfer":0,"working_gamut":0,"tone_map":False,"gamut_compress":False})
@@ -130,19 +148,24 @@ def run(binary,prepared,out,compound=False,feather=False):
         req=dict(fit_id=fit["fit_id"],target_clip_id=clip,output="matte",points=author,tolerance_px=.001,min_heldout=6,max_heldout_p95_px=.25,include_rows=True)
         if compound:req["contours"]=extras
         if feather:req["feather"]={"inner_px":3.,"outer_px":4.,"samples_per_axis":16}
+        if shape_keys:
+            refined=artist_refinement(author,"outer")
+            refined_extras=[{"role":q["role"],"points":artist_refinement(q["points"],q["role"])} for q in extras]
+            req["shape_keys"]=[{"t":5/FPS,"points":refined}]
+            if extras:req["shape_keys"][0]["contours"]=refined_extras
         plan=c("apply_track_fit_matte",**req);assert plan["ready"],plan
         result=c("apply_track_fit_matte",**req,dry_run=False,expect_revision=plan["revision"],expect_plan_sha256=plan["plan_sha256"])
         assert result["applied"] and result["keys_written"]==N
         c("save_project",path=str(out/"roto-matte.kimo.json"));render("matte")
         if compound:
             assert plan["graph"]["nodes"][0]["params"]["contours"]==extras
-            assert json.loads((out/"roto-matte.kimo.json").read_text())["kimo"]["schema_version"]==(18 if feather else 17)
+            assert json.loads((out/"roto-matte.kimo.json").read_text())["kimo"]["schema_version"]==(19 if shape_keys else 18 if feather else 17)
         g=json.loads(json.dumps(plan["graph"]));g["nodes"].append({"id":"island-grade","type":"grade","inputs":{"source":"__frame__","mask":"tracked-roto"},"params":{"gain_rgb":GAIN.tolist()}});g["output"]="island-grade"
         c("add_vfx_graph",clip_id=clip,effect_id=result["effect_id"],graph=g,fade=0)
         c("save_project",path=str(out/"roto-grade.kimo.json"));render("grade")
     report={"binary":binary.name,"input_sha256":sha(source),"source_provenance":info["source_provenance"]["speedboat.webm"],"license":info["license"],
       "scope":"short real CC0 ROI, measured fit is not ground truth; manually authored " + ("same-plane island and hole contours (not independently tracked objects)" if compound else "contour") + ", not automatic segmentation",
-      "compound":compound,"feather":req.get("feather"),"additional_authored_contours":extras,
+      "compound":compound,"shape_keys":shape_keys,"feather":req.get("feather"),"additional_authored_contours":extras,
       "features":track["features"],"fit_summary":fit["summary"],"graph_plan_sha256":plan["plan_sha256"],"frames":{}}
     rows=[]
     for frame,hdata in zip(times,f["frames_data"]):
@@ -151,22 +174,27 @@ def run(binary,prepared,out,compound=False,feather=False):
         m=read_exr(out/f"matte-{frame}.exr");grade=read_exr(out/f"grade-{frame}.exr")[:,:,:3].astype(np.float64)
         assert np.all(m[:,:,0]==m[:,:,1]) and np.all(m[:,:,1]==m[:,:,2])
         actual=m[:,:,0].astype(np.float64)
+        at_author,at_extras=author,extras
+        if shape_keys:
+            u=min(1.,frame/5.)
+            at_author=lerp_shape(author,refined,u)
+            at_extras=[{"role":q["role"],"points":lerp_shape(q["points"],z["points"],u)} for q,z in zip(extras,refined_extras)]
         if feather:
             from roto_feather_oracle import selected_cells,pixel_oracle
-            polygons=[projected_dense(v,hdata["H_px"]) for v in [author]+[contour["points"] for contour in extras]]
+            polygons=[projected_dense(v,hdata["H_px"]) for v in [at_author]+[contour["points"] for contour in at_extras]]
             cells=selected_cells(polygons,W,H)
             truth=pixel_oracle(polygons,cells)
             err=float(max(abs(actual[y,x]-t) for (x,y),t in zip(cells,truth)))
             n=len(cells)
             assert err<.002,(frame,err)
         else:
-            oracle,n= dense_area(projected_dense(author,hdata["H_px"]))
+            oracle,n= dense_area(projected_dense(at_author,hdata["H_px"]))
             if compound:
                 # Independently clip every authored path in its actual projected
                 # destination. Sum signed polygon-cell areas, never multiply
                 # the independently antialiased masks. Bounds ensure the chosen
                 # authored region topology is valid before comparing to Kimo.
-                for contour in extras:
+                for contour in at_extras:
                     area,m=dense_area(projected_dense(contour["points"],hdata["H_px"]))
                     oracle+=area*(-1 if contour["role"]=="hole" else 1);n+=m
                 assert oracle.min()>-1e-8 and oracle.max()<1+1e-8
@@ -188,4 +216,5 @@ if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__);p.add_argument("binary",type=Path);p.add_argument("prepared",type=Path);p.add_argument("out",type=Path)
     p.add_argument("--compound",action="store_true")
     p.add_argument("--feather",action="store_true",help="Use recovered schema18 compact-support feather; verify with independent distance oracle.")
-    a=p.parse_args();run(a.binary.resolve(),a.prepared.resolve(),a.out.resolve(),a.compound,a.feather)
+    p.add_argument("--shape-keys",action="store_true",help="Exercise base, interpolated and held artist shape corrections under the measured plane.")
+    a=p.parse_args();run(a.binary.resolve(),a.prepared.resolve(),a.out.resolve(),a.compound,a.feather,a.shape_keys)
