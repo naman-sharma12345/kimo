@@ -599,3 +599,4 @@ rust native_ltc fast
 rust scene_aux_channels fast
 
 rust verified_otio fast
+rust verified_exr_sequence fast

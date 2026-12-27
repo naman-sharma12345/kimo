@@ -131,6 +131,7 @@ fn resolve_path_rules() {
 fn unregistered_path_fields_fail() {
     // (file, field) -> why
     let registered: &[(&str, &str, &str)] = &[
+        ("ext/verified_exr_sequence.rs", "file", "verified sequence manifest member is a canonical numbered filename within explicitly admitted source directory; not a persisted project path"),
         ("ext/verified_project_package/resources.rs", "path", "verified package manifest relative license notice member; validated within package, never persisted in Project"),
         ("ext/verified_project_package/resources.rs", "license_path", "transient caller-supplied redistribution notice path bound to exact font SHA; not a project field"),
         ("sequence/merge.rs", "path", "merge conflict logical JSON property locator, never a filesystem path"),
@@ -230,6 +231,7 @@ fn open_sites_are_classified() {
         ("ext/captions_io.rs", 1, "explicit caller captions SRT/ASS/etc import file; cue data is copied, not a project input path"),
         ("ext/caption_engine.rs", 2, "both detector-frame and voice prescan FFmpeg reads use VisibleMedia whose path is resolved via Project::resolve"),
         ("ext/lottie.rs", 3, "PROJECT-DERIVED ordinary still embed resolves asset.path; pinned embedded still reads fully verified native canonical file with a bounded read and checks actual bytes; imported Lottie JSON is explicit caller input"),
+        ("ext/verified_exr_sequence.rs", 1, "explicit manifest.json within caller-admitted sequence directory; regular open with exact reviewed SHA, each numbered original is registered as normal pinned Asset.path"),
         ("ext/conform_source_media/returned.rs", 1, "explicit reviewed caller input directories; single regular input opener (Unix nofollow/nonblocking), fixed member names, full SHA verification before private staging"),
         ("ext/conform_source_media.rs", 1, "PROJECT-DERIVED original asset resolved through Project::resolve; decoder/hash/encode all share that input helper, verification uses its own private staged MOV"),
         ("ext/reel_edl.rs", 1, "explicit caller CMX EDL document checked regular and bounded; reel video evidence resolves Project::resolve or an explicit document-relative original before probing/import"),
