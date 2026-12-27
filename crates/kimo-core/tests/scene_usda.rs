@@ -136,7 +136,11 @@ fn invalid_scenes_do_not_publish_or_stage_partial_output() {
         ),
         ("/scene/nodes/1/skeleton", json!({}), "unknown field"),
         ("/meters_per_unit", json!(0), "physical scales"),
-        ("/meters_per_scene_unit", json!(1e100), "outside the allowed range"),
+        (
+            "/meters_per_scene_unit",
+            json!(1e100),
+            "outside the allowed range",
+        ),
         ("/far", json!(0.15), "near/far"),
         ("/width", json!(0), "raster"),
     ] {
@@ -155,7 +159,10 @@ fn invalid_scenes_do_not_publish_or_stage_partial_output() {
             // before the scene exporter runs; that is also atomic rejection.
             assert_eq!(code, "sandbox_rejected", "{pointer}: {err}");
         } else {
-            assert!(matches!(code, "invalid_source" | "invalid_value" | "limit_exceeded"), "{pointer}: {err}");
+            assert!(
+                matches!(code, "invalid_source" | "invalid_value" | "limit_exceeded"),
+                "{pointer}: {err}"
+            );
         }
         assert!(!path.exists());
     }
@@ -310,10 +317,17 @@ fn foreign_standard_usd_sdk_editable_ingest_geometry_and_render() {
     assert_eq!(compiled.draws.len(), 2);
     let close = |actual: &[f64], want: &Value, tol: f64| {
         for (got, v) in actual.iter().zip(want.as_array().unwrap()) {
-            assert!((got - v.as_f64().unwrap()).abs() <= tol, "actual {got} expected {v}");
+            assert!(
+                (got - v.as_f64().unwrap()).abs() <= tol,
+                "actual {got} expected {v}"
+            );
         }
     };
-    for (draw, check) in compiled.draws.iter().zip(oracle["meshes"].as_array().unwrap()) {
+    for (draw, check) in compiled
+        .draws
+        .iter()
+        .zip(oracle["meshes"].as_array().unwrap())
+    {
         let world = node_ingest::transform(&draw.stream, draw.world).unwrap();
         for c in check["corners"].as_array().unwrap() {
             let vi = c["vertex_index"].as_u64().unwrap() as usize;
@@ -322,7 +336,11 @@ fn foreign_standard_usd_sdk_editable_ingest_geometry_and_render() {
             close(&v.normal.map(f64::from), &c["normal"], 2e-7);
             close(&v.uv.map(f64::from), &c["uv"], 1e-9);
             close(
-                &source.camera.project(v.position.map(f64::from), 160, 90).unwrap().unwrap(),
+                &source
+                    .camera
+                    .project(v.position.map(f64::from), 160, 90)
+                    .unwrap()
+                    .unwrap(),
                 &c["pixel"],
                 3e-5,
             );

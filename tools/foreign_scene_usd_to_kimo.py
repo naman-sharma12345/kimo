@@ -33,6 +33,8 @@ MAX_CORNERS = 100_000
 MAX_TRIANGLES = 150_000
 MAX_POINTS = 100_000
 MAX_VALUES = 300_000
+ALLOWED_PRIM_TYPES = {"", "Xform", "Scope", "Mesh", "Material", "Shader",
+                      "DistantLight", "Camera", "RenderSettings"}
 MAX_ENTITIES = 64
 REPARSE = 0x400
 SCHEMA = "kimo.foreign-usd-lookdev.1"
@@ -86,9 +88,13 @@ def nofollow_fd(path):
     return fd
 
 
+def local_absolute_usda(path):
+    return (path.is_absolute() and path.suffix.lower() == ".usda"
+            and (sys.platform != "win32" or re.fullmatch(r"[A-Za-z]:", path.drive)))
+
+
 def reviewed_snapshot(path, digest):
-    require(path.is_absolute() and path.suffix.lower() == ".usda",
-            "reviewed source must be an absolute local .usda path")
+    require(local_absolute_usda(path), "reviewed source must be an absolute local .usda path")
     require(re.fullmatch(r"[0-9a-f]{64}", digest), "reviewed lowercase SHA256 required")
     # Reject symlink/reparse final components even before opening them. The
     # regular-handle read remains independently bounded against source races.
@@ -132,7 +138,15 @@ def admitted_layer(data):
             prims += 1
             require(prims <= MAX_PRIMS and obj.specifier == Sdf.SpecifierDef,
                     "foreign scene needs bounded concrete def prims")
+            require(obj.typeName in ALLOWED_PRIM_TYPES,
+                    f"unsupported uncomposed prim type {obj.typeName!r} at {path}")
             allowed = {"specifier", "typeName", "apiSchemas", "kind", "documentation", "comment"}
+            if "apiSchemas" in fields:
+                schemas = obj.GetInfo("apiSchemas")
+                require(not schemas.deletedItems and not schemas.orderedItems
+                        and set(schemas.GetAddedOrExplicitItems()) <=
+                        ({"MaterialBindingAPI"} if obj.typeName == "Mesh" else set()),
+                        f"unsupported uncomposed applied schemas at {path}")
             # No authored reference/payload/variant/inherit/clip/active/instance
             # arcs are admitted, including internal arcs. Do not compose first.
         elif isinstance(obj, Sdf.AttributeSpec):
@@ -149,6 +163,13 @@ def admitted_layer(data):
         else:
             raise Unsupported(f"unsupported uncomposed spec at {path}")
         require(fields <= allowed, f"unsupported uncomposed field(s) {sorted(fields-allowed)} at {path}")
+        for field in ("connectionPaths", "targetPaths"):
+            if field in fields:
+                paths = obj.GetInfo(field)
+                require(not paths.deletedItems and not paths.orderedItems and
+                        all(t.IsAbsolutePath() and (t.IsPropertyPath() if field == "connectionPaths"
+                            else t.IsPrimPath()) for t in paths.GetAddedOrExplicitItems()),
+                        f"unsupported uncomposed target/connection list at {path}")
 
     layer.Traverse(Sdf.Path.absoluteRootPath, inspect)
     require(not layer.GetExternalReferences(), "external references unsupported")
@@ -248,6 +269,11 @@ def mesh_stream(p, scale, world, world_gf, camera_inverse, far_stage, remaining)
                            "primvars:st", "primvars:st:indices", "material:binding"], transforms=True)
     children(p, [])
     mesh = UsdGeom.Mesh(p)
+    require(mesh.GetDoubleSidedAttr().GetTypeName() == Sdf.ValueTypeNames.Bool
+            and mesh.GetOrientationAttr().GetTypeName() == Sdf.ValueTypeNames.Token
+            and mesh.GetSubdivisionSchemeAttr().GetTypeName() == Sdf.ValueTypeNames.Token
+            and mesh.GetExtentAttr().GetTypeName() == Sdf.ValueTypeNames.Float3Array,
+            "standard mesh style attribute types required")
     require(mesh.GetSubdivisionSchemeAttr().Get() == "none"
             and mesh.GetOrientationAttr().Get() == "rightHanded",
             "explicit right-handed polygonal triangles (subdivisionScheme=none) required")
@@ -307,8 +333,9 @@ def mesh_stream(p, scale, world, world_gf, camera_inverse, far_stage, remaining)
                 "standard vertex/faceVarying texCoord2f st required")
         st_values = pv.Get()
         wanted = n if interp == "vertex" else corners
-        require(st_values is not None and 0 < len(st_values) <= MAX_VALUES
-                and all(finite(v) for v in st_values), "invalid st value cardinality")
+        require(st_values is not None and 0 < len(st_values) <= remaining[3]
+                and all(finite(v) for v in st_values), "invalid st value cardinality/budget")
+        remaining[3] -= len(st_values)
         sti = pv.GetIndices() if pv.IsIndexed() else None
         require((sti is None and len(st_values) == wanted) or
                 (sti is not None and len(sti) == wanted and all(0 <= k < len(st_values) for k in sti)),
@@ -387,7 +414,9 @@ def convert_stage(layer, meters, target, gamut, white):
     cfg = UsdRender.Settings(check_prim(buckets["RenderSettings"][0], "RenderSettings",
                             ["resolution", "pixelAspectRatio", "camera"]))
     children(cfg.GetPrim(), [])
-    require(cfg.GetCameraRel().GetTargets() == [cam.GetPath()]
+    require(cfg.GetResolutionAttr().GetTypeName() == Sdf.ValueTypeNames.Int2
+            and cfg.GetPixelAspectRatioAttr().GetTypeName() == Sdf.ValueTypeNames.Float
+            and cfg.GetCameraRel().GetTargets() == [cam.GetPath()]
             and cfg.GetPixelAspectRatioAttr().Get() == 1
             and stage.GetMetadata("renderSettingsPrimPath") == str(cfg.GetPath())
             and cfg.GetResolutionAttr().HasAuthoredValueOpinion(),
@@ -398,6 +427,12 @@ def convert_stage(layer, meters, target, gamut, white):
     check_prim(cam.GetPrim(), "Camera",
                ["projection", "verticalAperture", "horizontalAperture", "focalLength",
                 "clippingRange", "horizontalApertureOffset", "verticalApertureOffset"], transforms=True)
+    require(cam.GetProjectionAttr().GetTypeName() == Sdf.ValueTypeNames.Token
+            and all(a.GetTypeName() == Sdf.ValueTypeNames.Float for a in
+                    [cam.GetHorizontalApertureAttr(), cam.GetVerticalApertureAttr(), cam.GetFocalLengthAttr(),
+                     cam.GetHorizontalApertureOffsetAttr(), cam.GetVerticalApertureOffsetAttr()])
+            and cam.GetClippingRangeAttr().GetTypeName() == Sdf.ValueTypeNames.Float2,
+            "standard typed camera lens required")
     camera, far = lens_data(cam, cache, w, h, mpu, scale)
     require(max(map(abs, camera["eye"])) <= 1e9 and finite(list(camera["eye"]) +
             [camera["near"], camera["sensor_height"], camera["focal_length"], far]),
@@ -421,7 +456,7 @@ def convert_stage(layer, meters, target, gamut, white):
         ids["materials"].append(id_)
         scene["materials"].append(scalar_surface(p))
         provenance["materials"].append(dict(source_path=path, native_id=id_))
-    remaining = [MAX_POINTS, MAX_TRIANGLES, MAX_CORNERS]
+    remaining = [MAX_POINTS, MAX_TRIANGLES, MAX_CORNERS, MAX_VALUES]
     for p in buckets["Mesh"]:
         path = str(p.GetPath())
         world_gf = cache.GetLocalToWorldTransform(p)
@@ -448,6 +483,11 @@ def convert_stage(layer, meters, target, gamut, white):
                                       "inputs:color", "inputs:exposure"], transforms=True)
         children(p, [])
         l = UsdLux.DistantLight(p)
+        require(l.GetNormalizeAttr().GetTypeName() == Sdf.ValueTypeNames.Bool
+                and l.GetColorAttr().GetTypeName() == Sdf.ValueTypeNames.Color3f
+                and all(a.GetTypeName() == Sdf.ValueTypeNames.Float for a in
+                        [l.GetAngleAttr(), l.GetIntensityAttr(), l.GetExposureAttr()]),
+                "standard typed distant light inputs required")
         require(l.GetAngleAttr().Get() == 0 and l.GetNormalizeAttr().Get()
                 and l.GetIntensityAttr().HasAuthoredValueOpinion(), "normalized zero-angle distant light required")
         xf = cache.GetLocalToWorldTransform(p)
@@ -481,7 +521,7 @@ def convert(path, digest, meters, target, gamut, white):
     require(type(gamut) is int and 0 <= gamut <= 7 and math.isfinite(white) and 1 <= white <= 10000,
             "explicit native gamut 0..7 and reference white nits 1..10000")
     target = Path(target)
-    require(target.is_absolute() and target.suffix.lower() == ".usda" and target != path and not target.exists() and not target.is_symlink(),
+    require(local_absolute_usda(target) and target != path and not target.exists() and not target.is_symlink(),
             "new absolute USDA re-export target (descriptor only)")
     data, identity = reviewed_snapshot(path, digest)
     result = convert_stage(admitted_layer(data), meters, target, gamut, white)

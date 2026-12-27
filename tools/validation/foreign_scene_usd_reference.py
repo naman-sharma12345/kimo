@@ -314,6 +314,9 @@ def negative_fixtures(src, out):
     invalid("external-payload", lambda l: setattr(l.GetPrimAtPath(MESH).payloadList,"prependedItems",[Sdf.Payload("/do-not-resolve-foreign-payload.usda")]), "payload", True)
     invalid("external-sublayer", lambda l: l.subLayerPaths.append("/do-not-open-foreign-sublayer.usda"), "external sublayers", True)
     invalid("asset-property", lambda l: Sdf.AttributeSpec(l.GetPrimAtPath(MATERIAL+"/StandardSurface"),"inputs:asset",Sdf.ValueTypeNames.Asset).SetInfo("default",Sdf.AssetPath("/do-not-open-image.exr")), "asset-valued", True)
+    invalid("unknown-uncomposed-type", lambda l: setattr(l.GetPrimAtPath(MESH),"typeName","ExternalSchemaType"), "uncomposed prim type", True)
+    invalid("unknown-uncomposed-api", lambda l: l.GetPrimAtPath(MESH).SetInfo("apiSchemas",Sdf.TokenListOp.CreateExplicit(["MaterialBindingAPI","SkelBindingAPI"])), "uncomposed applied", True)
+    invalid("target-delete-list", lambda l: setattr(l.GetRelationshipAtPath(MESH+".material:binding").targetPathList,"deletedItems",[Sdf.Path("/Shot/Looks/Ceramic")]), "uncomposed target", True)
     invalid("animated", lambda s: UsdGeom.Xformable(s.GetPrimAtPath("/Shot/Layout")).GetOrderedXformOps()[0].Set(Gf.Vec3d(0.),1.), "timeSamples")
     invalid("quad", lambda s: UsdGeom.Mesh.Get(s,MESH).GetFaceVertexCountsAttr().Set([4,2]), "triangle topology")
     invalid("st-index", lambda s: UsdGeom.PrimvarsAPI(s.GetPrimAtPath(MESH)).GetPrimvar("st").SetIndices([0,1,2,999,2,3]), "indexed st")
@@ -324,10 +327,17 @@ def negative_fixtures(src, out):
     invalid("visibility", lambda s: UsdGeom.Imageable(s.GetPrimAtPath(MESH)).CreateVisibilityAttr("invisible"), "visibility")
     invalid("far-clip", lambda s: UsdGeom.Camera.Get(s,CAMERA).GetClippingRangeAttr().Set(Gf.Vec2f(.1,1.)), "far clip")
     invalid("off-axis", lambda s: UsdGeom.Camera.Get(s,CAMERA).CreateHorizontalApertureOffsetAttr(.1), "centered perspective")
+    invalid("nonsquare-raster", lambda s: UsdRender.Settings.Get(s,"/Shot/Settings").GetPixelAspectRatioAttr().Set(1.2), "square pixels")
     invalid("light-angle", lambda s: UsdLux.DistantLight.Get(s,LIGHT).GetAngleAttr().Set(.5), "zero-angle")
     invalid("singular", lambda s: UsdGeom.Xformable(s.GetPrimAtPath("/Shot/Layout/Mirror")).GetOrderedXformOps()[2].Set(Gf.Vec3f(0.,1.,1.)), "singular")
     invalid("left-handed", lambda s: UsdGeom.Mesh.Get(s,MESH).GetOrientationAttr().Set("leftHanded"), "right-handed")
     report["wrong-sha"] = convert_cli(src,out/"wrong-sha-target.usda",digest="0"*64,ok=False)
+    oversized=out/"oversized.usda"
+    with oversized.open("wb") as f:
+        f.truncate(importer.MAX_BYTES+1)
+    report["oversized-source"]=convert_cli(oversized,out/"oversized-target.usda",digest="0"*64,ok=False)
+    assert "byte budget" in report["oversized-source"]
+    oversized.unlink()
     # No destination write by this bridge; already occupied target refused.
     occupied = out/"occupied.usda"
     occupied.write_bytes(b"existing")
