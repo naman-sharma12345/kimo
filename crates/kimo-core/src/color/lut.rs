@@ -23,7 +23,7 @@ impl Lut{
 pub fn apply(pr:&Params,strings:&BTreeMap<String,String>,f:&mut Frame,t:f64)->Result<(),String>{
     super::frame::validate(f)?;
     if let Some(path)=strings.get("path"){
-        if let Some(l)=crate::sequence::pins::lut(path).or_else(||crate::sequence::pins::lut(&crate::deps::resolve_str(path))){
+        if let Some(l)=crate::sequence::pins::lut(path){
             if strings.contains_key("cube_text"){return Err("LUT requires path OR cube_text, not both".into())}
             let amount=p(pr,"intensity",1.,t);
             if !amount.is_finite(){return Err("invalid LUT intensity".into())}
@@ -35,7 +35,7 @@ pub fn apply(pr:&Params,strings:&BTreeMap<String,String>,f:&mut Frame,t:f64)->Re
         if strings.contains_key("path"){return Err("LUT requires path OR cube_text, not both".into())}
         // Generated/persisted data is source evidence, no file dependency or timestamp cache.
         Arc::new(CubeTransform::parse(text)?)
-    }else{let path_owned=crate::deps::resolve_str(strings.get("path").ok_or("lut needs strings.path or cube_text")?);let path=&path_owned;let meta=std::fs::metadata(path).map_err(|e|e.to_string())?;if !meta.is_file()||meta.len()>32*1024*1024{return Err("LUT requires regular file <=32MiB".into())}
+    }else{let path_owned=crate::sequence::pins::resolve_scoped(strings.get("path").ok_or("lut needs strings.path or cube_text")?);let path=&path_owned;let meta=std::fs::metadata(path).map_err(|e|e.to_string())?;if !meta.is_file()||meta.len()>32*1024*1024{return Err("LUT requires regular file <=32MiB".into())}
         let key=format!("{path}:{}:{:?}",meta.len(),meta.modified().ok());let cache=CACHE.get_or_init(Default::default);// Never hold the process-wide mutex while doing I/O or cancellable parsing.
         let hit = cache.lock().map_err(|_| "LUT cache poisoned")?.get(&key).cloned();
         if let Some(l) = hit { l } else {
