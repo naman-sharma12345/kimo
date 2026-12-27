@@ -230,6 +230,7 @@ fn open_sites_are_classified() {
         ("ext/st_map.rs", 1, "PROJECT-DERIVED raw map stamp receives Project::resolve in actual host and authoring, or deps::resolve_str for direct effect API"),
         ("color/exr_channels/crypto.rs", 2, "PROJECT-DERIVED Cryptomatte companion path canonicalized via Project::resolve and verified by pinned original pair; metadata inspection checks regular file and uses 1MiB header cap, rank blocks use shared bounded EXR reader"),
         ("color/deep/io/raw/manifest.rs", 1, "explicit caller-selected regular deep EXR, bounded header-only manifest resolver without sample reads or persisted project path"),
+        ("color/deep/io/raw/chromatic_finish.rs", 1, "header inspection reads engine-owned bounded SHA-verified private backdrop snapshot; not a mutable original or Project path"),
         ("color/exr_channels.rs", 4, "caller extraction or header-probe path, or PROJECT-DERIVED native EXR media path supplied by project resolver and original media pin preflight (registered AOV/STMap through exact host resolver); bounded regular-file header and block reads; extraction destination is staged caller output"),
         ("color/deep/io.rs", 1, "deep EXR reader receives explicit caller source, other or holdout path; checked regular and parsed with bounded row/offset tables (multipart selects a part, not another path); no persisted project path"),
         ("ext/roto_subject.rs", 1, "PROJECT-DERIVED scene-cut detector resolves selected clip asset via Project::resolve before FFmpeg"),
