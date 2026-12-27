@@ -706,6 +706,80 @@ pub fn render_transport(
     env: Option<&super::scene_environment::Prepared>,
     transport: Option<&Transport>,
 ) -> Result<Output, String> {
+    let plan = prepare_plan(scene, w, h, opts, textures, env, transport)?;
+    admit_total_rays(plan.planned)?;
+    let pixels = checked_pixels(w, h)?;
+    let samples = plan.samples;
+    crate::resource_limits::reserve(pixels * 16)?;
+    let mut d = Vec::new();
+    d.try_reserve_exact(pixels * 4)
+        .map_err(|e| format!("native scene beauty allocation: {e}"))?;
+    d.resize(pixels * 4, 0.);
+    let mut work = MAX_TRAVERSAL;
+    let stats = render_raw(
+        scene,
+        w,
+        h,
+        opts,
+        textures,
+        env,
+        plan,
+        &mut work,
+        |i, sum, alpha| {
+            // Old static FLOAT32 path: exactly the original operations.
+            for j in 0..3 {
+                d[i * 4 + j] = (sum[j] / samples as f64) as f32;
+            }
+            d[i * 4 + 3] = alpha as f32 / samples as f32;
+        },
+    )?;
+    Ok(Output {
+        width: w,
+        height: h,
+        associated_rgba: d,
+        stats,
+    })
+}
+
+fn checked_pixels(w: usize, h: usize) -> Result<usize, String> {
+    let pixels = w
+        .checked_mul(h)
+        .ok_or("limit_exceeded: scene beauty pixel count")?;
+    if w == 0
+        || h == 0
+        || w > 4096
+        || h > 4096
+        || pixels as u64 > crate::resource_limits::current().max_pixels
+    {
+        return Err(
+            "limit_exceeded: native scene beauty target 1..4096 and session max_pixels".into(),
+        );
+    }
+    Ok(pixels)
+}
+fn admit_total_rays(planned: u64) -> Result<(), String> {
+    if planned > MAX_RAYS.min(crate::resource_limits::current().max_samples) {
+        return Err("limit_exceeded: native scene beauty planned camera/light rays exceed 48000000 (including optional mirror or temporal rays) or session max_samples".into());
+    }
+    Ok(())
+}
+struct RenderPlan {
+    camera: CameraRays,
+    lens: Vec<LensSample>,
+    beams: Vec<Beam>,
+    roles: Vec<Role>,
+    samples: u64,
+    planned: u64,
+}
+fn prepare_plan(
+    scene: &Scene,
+    w: usize,
+    h: usize,
+    opts: &Options,
+    textures: &TextureSet,
+    env: Option<&super::scene_environment::Prepared>,
+    transport: Option<&Transport>,
+) -> Result<RenderPlan, String> {
     let environment: &[Beam] = env.map_or(&[], |env| env.beams.as_slice());
     super::scene::validate(scene)?;
     let roles = transport
@@ -713,15 +787,7 @@ pub fn render_transport(
         .transpose()?
         .unwrap_or_default();
     let mirror_ray = u64::from(transport.is_some_and(Transport::has_mirror));
-    let limit = crate::resource_limits::current();
-    let pixels = w
-        .checked_mul(h)
-        .ok_or("limit_exceeded: scene beauty pixel count")?;
-    if w == 0 || h == 0 || w > 4096 || h > 4096 || pixels as u64 > limit.max_pixels {
-        return Err(
-            "limit_exceeded: native scene beauty target 1..4096 and session max_pixels".into(),
-        );
-    }
+    let pixels = checked_pixels(w, h)?;
     if !matches!(opts.pixel_grid, 1 | 2 | 4)
         || opts
             .ambient_irradiance
@@ -738,23 +804,46 @@ pub fn render_transport(
         .checked_mul(samples)
         .and_then(|n| n.checked_mul(1 + mirror_ray + beams.len() as u64 + environment.len() as u64))
         .ok_or("limit_exceeded: native scene beauty planned rays")?;
-    if planned > MAX_RAYS.min(limit.max_samples) {
-        return Err("limit_exceeded: native scene beauty planned camera/light rays exceed 48000000 (including optional mirror rays) or session max_samples".into());
-    }
+    Ok(RenderPlan {
+        camera,
+        lens,
+        beams,
+        roles,
+        samples,
+        planned,
+    })
+}
+/// Accumulate each exact per-pixel spatial radiance sum and integer primary
+/// hit count without resolving either to FLOAT32. A shutter owns an aggregate
+/// traversal budget; static callers pass their original single-frame budget.
+fn render_raw(
+    scene: &Scene,
+    w: usize,
+    h: usize,
+    opts: &Options,
+    textures: &TextureSet,
+    env: Option<&super::scene_environment::Prepared>,
+    plan: RenderPlan,
+    work: &mut u64,
+    mut resolve: impl FnMut(usize, V3, u64),
+) -> Result<Stats, String> {
+    let RenderPlan {
+        camera,
+        lens,
+        beams,
+        roles,
+        ..
+    } = plan;
+    let environment: &[Beam] = env.map_or(&[], |e| e.beams.as_slice());
     let geometry = Geometry::compile(scene, textures, &roles)?;
     let differential = camera.differential();
-    crate::resource_limits::reserve(pixels * 16)?;
-    let mut d = Vec::new();
-    d.try_reserve_exact(pixels * 4)
-        .map_err(|e| format!("native scene beauty allocation: {e}"))?;
-    d.resize(pixels * 4, 0.);
     let mut stats = Stats {
         aperture_samples: lens.len(),
         environment_samples: environment.len(),
         area_samples: beams.iter().filter(|b| matches!(b, Beam::Area(_))).count(),
         ..Stats::default()
     };
-    let mut work = MAX_TRAVERSAL;
+    let start_work = *work;
     if let Some(geometry) = geometry {
         stats.triangles = geometry.index.triangles();
         if camera.near <= 4e9 {
@@ -774,7 +863,7 @@ pub fn render_transport(
                             for sample in &lens {
                                 let ray = sample.ray(&camera, dir);
                                 stats.primary_rays += 1;
-                                if let Some(hit) = geometry.closest(&ray, &mut work)? {
+                                if let Some(hit) = geometry.closest(&ray, work)? {
                                     let p = geometry.surface(
                                         &hit,
                                         &ray,
@@ -793,7 +882,7 @@ pub fn render_transport(
                                             environment,
                                             opts.ambient_irradiance,
                                             &mut stats,
-                                            &mut work,
+                                            work,
                                         )?,
                                         Role::IdealMirror(reflectance) => reflect_once(
                                             &p,
@@ -805,7 +894,7 @@ pub fn render_transport(
                                             opts.ambient_irradiance,
                                             textures,
                                             &mut stats,
-                                            &mut work,
+                                            work,
                                         )?,
                                         Role::Emission(rgb) => {
                                             stats.primary_emissive_hits += 1;
@@ -820,11 +909,7 @@ pub fn render_transport(
                             }
                         }
                     }
-                    let i = (y * w + x) * 4;
-                    for j in 0..3 {
-                        d[i + j] = (sum[j] / samples as f64) as f32;
-                    }
-                    d[i + 3] = alpha as f32 / samples as f32;
+                    resolve(y * w + x, sum, alpha);
                     stats.covered_subsamples += alpha;
                     if alpha > 0 {
                         stats.covered_pixels += 1;
@@ -833,12 +918,331 @@ pub fn render_transport(
             }
         }
     }
-    stats.traversal_work = MAX_TRAVERSAL - work;
-    Ok(Output {
-        width: w,
-        height: h,
-        associated_rgba: d,
-        stats,
+    stats.traversal_work = start_work - *work;
+    Ok(stats)
+}
+
+/// A deterministic uniform box shutter, expressed in the same seconds as
+/// the native scene animation rails (not a UI angle, frame index or blur radius).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Shutter {
+    pub open_seconds: f64,
+    pub close_seconds: f64,
+    pub samples: usize,
+}
+impl Shutter {
+    pub fn taps(&self) -> Result<Vec<f64>, String> {
+        let a = self.open_seconds;
+        let b = self.close_seconds;
+        if !a.is_finite()
+            || !b.is_finite()
+            || a.abs() > MAX_WORLD
+            || b.abs() > MAX_WORLD
+            || b <= a
+            || b - a > 60.
+            || !matches!(self.samples, 2 | 4 | 8 | 16 | 32 | 64)
+        {
+            return Err("invalid_shutter: finite increasing open/close seconds within +/-1e9, duration <=60 sec and 2/4/8/16/32/64 samples required".into());
+        }
+        let mut v = Vec::with_capacity(self.samples);
+        for i in 0..self.samples {
+            let t = a + (b - a) * ((i as f64 + 0.5) / self.samples as f64);
+            if !(a < t && t < b) || v.last().is_some_and(|last| *last >= t) {
+                return Err("invalid_shutter: temporal midpoint samples not strictly representable within shutter interval".into());
+            }
+            v.push(t);
+        }
+        Ok(v)
+    }
+}
+pub struct ShutterOutput {
+    pub output: Output,
+    pub tap_times_seconds: Vec<f64>,
+    pub samples_per_pixel: u64,
+    pub planned_rays: u64,
+    pub compiled_triangle_samples: u64,
+}
+fn bounded_track<T>(track: &Option<super::animate::Keys<T>>, value: impl Fn(&T) -> bool) -> bool {
+    track
+        .as_ref()
+        .is_none_or(|k| k.times.iter().all(|t| t.abs() <= MAX_WORLD) && k.values.iter().all(value))
+}
+/// Validate every authored key in this strict shutter profile, not merely
+/// those that happen to coincide with the selected temporal sample centers.
+fn validate_shutter_animation(
+    scene: &Scene,
+    animation: &super::animate::Animation,
+) -> Result<(), String> {
+    super::animate::validate(scene, animation)?;
+    for node in &animation.nodes {
+        if node.translation.is_none() && node.rotation.is_none() && node.scale.is_none() {
+            return Err(
+                "invalid_shutter: a node animation must explicitly author at least one TRS track"
+                    .into(),
+            );
+        }
+        if !bounded_track(&node.translation, |v| bounded_vec(*v))
+            || !bounded_track(&node.rotation, |q| {
+                let norm = q.iter().map(|x| x * x).sum::<f64>().sqrt();
+                norm.is_finite() && norm >= 1e-12
+            })
+            || !bounded_track(&node.scale, |v| {
+                v.iter().all(|x| (1e-6..=1e6).contains(&x.abs()))
+            })
+            || node.scale.as_ref().is_some_and(|k| {
+                k.values.windows(2).any(|v| {
+                    (0..3).any(|j| v[0][j].is_sign_negative() != v[1][j].is_sign_negative())
+                })
+            })
+        {
+            return Err("invalid_shutter: bounded node translation/quaternion keys and nonsingular scale tracks (no zero/sign crossings) required".into());
+        }
+    }
+    if let Some(c) = &animation.camera {
+        if !bounded_track(&c.eye, |v| bounded_vec(*v))
+            || !bounded_track(&c.pan, |v| v.abs() <= 360_000.)
+            || !bounded_track(&c.tilt, |v| v.abs() <= 360_000.)
+            || !bounded_track(&c.roll, |v| v.abs() <= 360_000.)
+        {
+            return Err(
+                "invalid_shutter: bounded camera eye and authored Euler degree keys required"
+                    .into(),
+            );
+        }
+    }
+    let nonnegative = |v: &V3| v.iter().all(|x| (0. ..=MAX_WORLD).contains(x));
+    for l in &animation.lights {
+        if !bounded_track(&l.radiance, nonnegative)
+            || !bounded_track(&l.intensity, nonnegative)
+            || !bounded_track(&l.position, |v| bounded_vec(*v))
+            || !bounded_track(&l.min_distance, |v| (1e-6..=1e6).contains(v))
+            || !bounded_track(&l.travel_direction, |v| bounded_vec(*v) && unit(*v).is_ok())
+        {
+            return Err("invalid_shutter: bounded nonnegative light radiance/intensity and valid position/direction/min_distance keys required".into());
+        }
+        if let Some(k) = &l.travel_direction {
+            for pair in k.values.windows(2) {
+                // Existing light rail interpolation is component-linear.
+                // Antipodal directions have a singular intermediate zero;
+                // require intermediate authored keys rather than infer an arc.
+                if dot(unit(pair[0])?, unit(pair[1])?) <= -1. + 1e-12 {
+                    return Err("invalid_shutter: directional light keys interpolate through an undefined antipodal direction".into());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn shutter_clone_budget(scene: &Scene, taps: usize) -> Result<(usize, u64), String> {
+    use super::{primitives::Primitive, scene::Source};
+    let mut counts = Vec::with_capacity(scene.sources.len());
+    let mut bytes = std::mem::size_of::<Scene>();
+    let add = |n: usize, b: usize| {
+        n.checked_add(b)
+            .ok_or("limit_exceeded: shutter scene clone bytes")
+    };
+    for source in &scene.sources {
+        let (count,clone_bytes)=match source{
+            Source::Primitive{primitive}=>{
+                let extra=match primitive{
+                    Primitive::Lathe{profile,..}|Primitive::ExtrudePath{profile,..}=>std::mem::size_of_val(profile.as_slice()),
+                    _=>0,
+                };
+                (primitive.counts()?,extra)
+            }
+            Source::Stream{stream}=>{
+                ((stream.vertices.len(),stream.indices.len()),
+                  add(std::mem::size_of_val(stream.vertices.as_slice()),std::mem::size_of_val(stream.indices.as_slice()))?)
+            }
+            _=>return Err("unsupported_shutter: explicit opaque static-topology primitive/stream geometry and native node TRS animation required; skin, implicit contours and embedded glTF are not this profile".into())
+        };
+        bytes = add(bytes, add(clone_bytes, std::mem::size_of::<Source>())?)?;
+        counts.push(count);
+    }
+    let (mut vertices, mut triangles) = (0u64, 0u64);
+    for n in &scene.nodes {
+        let (v, t) = counts[n.source];
+        vertices = vertices
+            .checked_add(v as u64)
+            .ok_or("limit_exceeded: shutter vertices")?;
+        triangles = triangles
+            .checked_add(t as u64)
+            .ok_or("limit_exceeded: shutter triangles")?;
+    }
+    if vertices > 500_000
+        || triangles > 250_000
+        || vertices.saturating_mul(taps as u64) > 4_000_000
+        || triangles.saturating_mul(taps as u64) > 2_000_000
+    {
+        return Err("limit_exceeded: shutter per-tap 500000 vertices/250000 triangles or aggregate rebuilt 4000000 vertices/2000000 triangles".into());
+    }
+    // Node/matrix, light, material and temporary sampled contexts. Scene
+    // descriptors are already bounded by scene::validate.
+    bytes = add(bytes, 2 * std::mem::size_of_val(scene.nodes.as_slice()))?;
+    bytes = add(bytes, 2 * std::mem::size_of_val(scene.lights.as_slice()))?;
+    bytes = add(bytes, std::mem::size_of_val(scene.materials.as_slice()))?;
+    Ok((bytes, triangles * taps as u64))
+}
+#[derive(Clone, Copy, Default)]
+struct ExposurePixel {
+    rgb: V3,
+    hits: u64,
+}
+fn add_tap_stats(total: &mut Stats, tap: Stats) {
+    total.covered_subsamples += tap.covered_subsamples;
+    total.primary_rays += tap.primary_rays;
+    total.aperture_samples = tap.aperture_samples;
+    total.area_samples = total.area_samples.max(tap.area_samples);
+    total.environment_samples = total.environment_samples.max(tap.environment_samples);
+    total.environment_shadow_rays += tap.environment_shadow_rays;
+    total.environment_blocked_rays += tap.environment_blocked_rays;
+    total.mirror_rays += tap.mirror_rays;
+    total.mirror_geometry_hits += tap.mirror_geometry_hits;
+    total.mirror_environment_hits += tap.mirror_environment_hits;
+    total.mirror_emissive_hits += tap.mirror_emissive_hits;
+    total.primary_emissive_hits += tap.primary_emissive_hits;
+    total.shadow_rays += tap.shadow_rays;
+    total.blocked_rays += tap.blocked_rays;
+    total.textured_subsamples += tap.textured_subsamples;
+    total.triangles = total.triangles.max(tap.triangles);
+    total.traversal_work += tap.traversal_work;
+}
+
+/// Truly time-sampled camera rays and opaque geometry. No post-resolve blur,
+/// vector extrapolation, screen-space fill or averaging independently rounded
+/// output frames. One accumulator and one global traversal/ray admission.
+pub fn render_shutter(
+    scene: &Scene,
+    animation: &super::animate::Animation,
+    w: usize,
+    h: usize,
+    opts: &Options,
+    env: Option<&super::scene_environment::Prepared>,
+    transport: Option<&Transport>,
+    shutter: &Shutter,
+) -> Result<ShutterOutput, String> {
+    let taps = shutter.taps()?;
+    let pixels = checked_pixels(w, h)?;
+    if opts.lens.is_some() || transport.is_some_and(Transport::has_mirror) {
+        return Err("unsupported_shutter: strictly pinhole shutter with no lens tuple or ideal mirror transport; use static beauty for those profiles".into());
+    }
+    if !matches!(opts.pixel_grid, 1 | 2 | 4) {
+        return Err("invalid_shutter: pixel_grid must be 1, 2 or 4".into());
+    }
+    let samples = (opts.pixel_grid * opts.pixel_grid * taps.len()) as u64;
+    admit_total_rays(
+        (pixels as u64)
+            .checked_mul(samples)
+            .ok_or("limit_exceeded: shutter camera rays")?,
+    )?;
+    super::scene::validate(scene)?;
+    validate_shutter_animation(scene, animation)?;
+    if scene.nodes.iter().any(|n| {
+        let m = &scene.materials[n.material];
+        [&m.base, &m.metal_rough, &m.occlusion, &m.normal]
+            .iter()
+            .any(|s| s.is_some())
+    }) {
+        return Err("unsupported_shutter: this geometric shutter profile is explicitly untextured; no inferred temporal texture motion".into());
+    }
+    let (clone_bytes, compiled_triangle_samples) = shutter_clone_budget(scene, taps.len())?;
+    let buffers = pixels
+        .checked_mul(std::mem::size_of::<ExposurePixel>() + 16)
+        .and_then(|b| b.checked_add(clone_bytes))
+        .ok_or("limit_exceeded: shutter accumulator memory")?;
+    crate::resource_limits::reserve(buffers)?;
+    let textures = TextureSet::prepare(&[], 0)?;
+    let mut sampled = scene.clone();
+    let apply = |s: &mut Scene, time: f64| -> Result<(), String> {
+        let context = super::animate::sample_context(scene, animation, time)?;
+        s.nodes = context.nodes;
+        s.camera = context.camera;
+        s.lights = context.lights;
+        Ok(())
+    };
+    // Pre-plan EVERY sample before output allocation or geometric rebuild.
+    // Active beam counts can differ when a keyed light switches on/off.
+    let mut planned = 0u64;
+    let mut plans = Vec::with_capacity(taps.len());
+    for &time in &taps {
+        crate::guard::check();
+        apply(&mut sampled, time)?;
+        let p = prepare_plan(&sampled, w, h, opts, &textures, env, transport)?;
+        planned = planned
+            .checked_add(p.planned)
+            .ok_or("limit_exceeded: aggregate shutter rays")?;
+        admit_total_rays(planned)?;
+        plans.push(p.planned);
+    }
+    crate::resource_limits::reserve(pixels * std::mem::size_of::<ExposurePixel>())?;
+    let mut accum = Vec::new();
+    accum
+        .try_reserve_exact(pixels)
+        .map_err(|e| format!("shutter accumulation memory: {e}"))?;
+    accum.resize(pixels, ExposurePixel::default());
+    let mut stats = Stats::default();
+    let mut work = MAX_TRAVERSAL;
+    for (&time, expected) in taps.iter().zip(plans) {
+        crate::guard::check();
+        apply(&mut sampled, time)?;
+        let p = prepare_plan(&sampled, w, h, opts, &textures, env, transport)?;
+        if p.planned != expected {
+            return Err("internal: shutter sampled ray plan changed".into());
+        }
+        let tap = render_raw(
+            &sampled,
+            w,
+            h,
+            opts,
+            &textures,
+            env,
+            p,
+            &mut work,
+            |i, rgb, hits| {
+                let a = &mut accum[i];
+                for j in 0..3 {
+                    a.rgb[j] += rgb[j];
+                }
+                a.hits += hits;
+            },
+        )?;
+        add_tap_stats(&mut stats, tap);
+    }
+    crate::resource_limits::reserve(pixels * 16)?;
+    let mut result = Vec::new();
+    result
+        .try_reserve_exact(pixels * 4)
+        .map_err(|e| format!("shutter output memory: {e}"))?;
+    for a in accum {
+        // One FLOAT32 cast AFTER averaging all spatial and temporal raw f64
+        // radiance sums. Hits are counted before any coverage rounding.
+        let rgb = a.rgb.map(|x| x / samples as f64);
+        if a.hits > samples
+            || rgb
+                .iter()
+                .any(|x| !x.is_finite() || *x < 0. || *x > f32::MAX as f64)
+        {
+            return Err(
+                "invalid_shutter: resolved exposure radiance/coverage out of bounds".into(),
+            );
+        }
+        result.extend(rgb.map(|x| x as f32));
+        result.push((a.hits as f64 / samples as f64) as f32);
+        stats.covered_pixels += usize::from(a.hits != 0);
+    }
+    Ok(ShutterOutput {
+        output: Output {
+            width: w,
+            height: h,
+            associated_rgba: result,
+            stats,
+        },
+        tap_times_seconds: taps,
+        samples_per_pixel: samples,
+        planned_rays: planned,
+        compiled_triangle_samples,
     })
 }
 

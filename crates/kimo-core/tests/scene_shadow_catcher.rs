@@ -575,3 +575,37 @@ fn legacy_zero_lens_tuple_requires_consistent_declared_pinhole_registration() {
         assert_eq!(Path::new(&dest).exists(), ok, "case {i}");
     }
 }
+
+#[test]
+fn geometric_box_shutter_is_not_scalar_pinhole_registration() {
+    let d = FixtureDir::new("geometric-shutter-registration");
+    let mut beauty = args();
+    beauty["options"]
+        .as_object_mut()
+        .unwrap()
+        .remove("receiver");
+    let mut s = Session::new();
+    let path = d.file("resolved-shutter.exr");
+    beauty["path"] = json!(path);
+    beauty["animation"] = json!({});
+    beauty["shutter"] = json!({"open_seconds":0.,"close_seconds":0.04,"samples":2});
+    let r = dispatch(&mut s, "render_scene3d_shutter_beauty", &beauty).unwrap();
+    assert_eq!(r["camera_model"], "geometric_box_shutter");
+    assert_eq!(r["scalar_pinhole_registration"], false);
+    // Static rails still produce exactly the old pixels, but the explicitly
+    // temporal output profile must not pose as a single pinhole AOV.
+    let mut still = beauty.clone();
+    still.as_object_mut().unwrap().remove("animation");
+    still.as_object_mut().unwrap().remove("shutter");
+    let old = d.file("static-pinhole.exr");
+    still["path"] = json!(old);
+    dispatch(&mut s, "render_scene3d_linear_beauty", &still).unwrap();
+    assert_eq!(read_rgba(&path), read_rgba(&old));
+    let mut a = args();
+    let out = d.file("bad-registered.exr");
+    a["path"] = json!(out);
+    a["plate"] = json!({"path":path,"camera_registered":true,"alpha_mode":"associated"});
+    let err = run(&mut s, &a).unwrap_err();
+    assert!(err.contains("pinhole"), "{err}");
+    assert!(!Path::new(&out).exists());
+}

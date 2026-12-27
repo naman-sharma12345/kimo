@@ -881,7 +881,8 @@ fn ideal_mirror_fail_closed_recursive_texture_and_preflight() {
     assert!(run(&mut s, &a).unwrap_err().contains("recursive"));
     assert!(!std::path::Path::new(&dst).exists());
     a["transport"]["surfaces"].as_array_mut().unwrap().pop();
-    a["scene"]["materials"][1]["base"] = json!({"image":0,"wrap_s":"clamp","wrap_t":"clamp","linear":true});
+    a["scene"]["materials"][1]["base"] =
+        json!({"image":0,"wrap_s":"clamp","wrap_t":"clamp","linear":true});
     let err = run(&mut s, &a).unwrap_err();
     assert!(err.contains("untextured"), "{err}");
     assert!(!std::path::Path::new(&dst).exists());
@@ -893,4 +894,187 @@ fn ideal_mirror_fail_closed_recursive_texture_and_preflight() {
     assert!(err.contains("planned camera/light rays"), "{err}");
     assert!(!std::path::Path::new(&dst).exists());
     assert_eq!(before, serde_json::to_vec(&s.project).unwrap());
+}
+
+fn shutter_call(s: &mut Session, a: &Value) -> std::result::Result<Value, String> {
+    dispatch(s, "render_scene3d_shutter_beauty", a)
+}
+fn read_all(path: &str, w: usize, h: usize) -> Vec<[f32; 4]> {
+    read_first_rgba_layer_from_file(
+        path,
+        |sz, _| vec![[0f32; 4]; sz.area()],
+        move |p, pos, (r, g, b, a): (f32, f32, f32, f32)| p[pos.y() * w + pos.x()] = [r, g, b, a],
+    )
+    .map(|i| {
+        assert_eq!(i.layer_data.size, Vec2(w, h));
+        i.layer_data.channel_data.pixels
+    })
+    .unwrap()
+}
+
+#[test]
+fn geometric_shutter_joint_camera_and_moving_rectangle_matches_all_pixel_coverage() {
+    let dir = FixtureDir::new("geometric-shutter-moving");
+    let mut a = args();
+    let (w, h) = (9, 5);
+    a["width"] = json!(w);
+    a["height"] = json!(h);
+    a["scene"]["sources"][0] = quad(-0.37, 0.37, -10., 10.);
+    a["scene"]["lights"] = json!([]);
+    a["transport"] = json!({"surfaces":[{"kind":"emission","material":0,"radiance":[12.,6.,3.]}]});
+    a["animation"] = json!({"nodes":[{"node":0,"translation":{"times":[0.,1.],"values":[[-0.81,0.,4.],[0.93,0.,4.]]}}],
+        "camera":{"eye":{"times":[0.,1.],"values":[[0.1,0.,0.],[-0.2,0.,0.]]}}});
+    a["shutter"] = json!({"open_seconds":0.,"close_seconds":1.,"samples":8});
+    a["options"]["pixel_grid"] = json!(2);
+    let out = dir.file("moving.exr");
+    a["path"] = json!(out);
+    let mut s = Session::new();
+    let r = shutter_call(&mut s, &a).unwrap();
+    let pix = read_all(&out, w, h);
+    let mut total = 0u64;
+    for y in 0..h {
+        for x in 0..w {
+            let mut hits = 0;
+            // Independent authored planar geometry / pinhole equations. Each
+            // x sample occurs twice at the two y samples; no raster/shutter
+            // production helper is used to author expected coverage.
+            for i in 0..8 {
+                let t = (i as f64 + 0.5) / 8.;
+                let center = -0.81 + 1.74 * t;
+                let eye = 0.1 - 0.3 * t;
+                for offset in [0.25, 0.75] {
+                    let world_x = eye + 4. * (x as f64 + offset - w as f64 * 0.5) / h as f64;
+                    let d = (world_x - center).abs();
+                    assert!((d - 0.37).abs() > 1e-4);
+                    if d < 0.37 {
+                        hits += 2;
+                    }
+                }
+            }
+            let f = hits as f32 / 32.;
+            assert_eq!(pix[y * w + x], [12. * f, 6. * f, 3. * f, f], "{x},{y}");
+            total += hits;
+        }
+    }
+    assert_eq!(r["stats"]["covered_subsamples"], total);
+    assert_eq!(r["stats"]["primary_rays"], (w * h * 32) as u64);
+    assert_eq!(r["samples_per_pixel"], 32);
+    assert_eq!(r["planned_rays"], (w * h * 32) as u64);
+    assert!(pix.iter().any(|p| p[3] > 0. && p[3] < 1.));
+    assert_eq!(r["camera_model"], "geometric_box_shutter");
+    let meta = MetaData::read_from_file(&out, true).unwrap();
+    let tag = |key: &str| {
+        meta.headers[0]
+            .own_attributes
+            .other
+            .iter()
+            .chain(meta.headers[0].shared_attributes.other.iter())
+            .find_map(|(k, v)| k.eq(key).then_some(v))
+    };
+    assert!(
+        matches!(tag("kimoCameraModel"),Some(AttributeValue::Text(v)) if v.eq("geometric_box_shutter"))
+    );
+    assert!(matches!(
+        tag("kimoShutterSamples"),
+        Some(AttributeValue::I32(8))
+    ));
+    assert!(matches!(tag("kimoShutterCloseSeconds"),Some(AttributeValue::F64(v)) if *v==1.));
+}
+
+#[test]
+fn geometric_shutter_integrates_correlated_moving_occluder_and_animated_light() {
+    let dir = FixtureDir::new("geometric-shutter-shadow");
+    let mut a = args();
+    a["width"] = json!(1);
+    a["height"] = json!(1);
+    a["scene"]["sources"]
+        .as_array_mut()
+        .unwrap()
+        .push(quad(-0.12, 0.12, -0.2, 0.2));
+    a["scene"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(node(1, 0, 0.6, 3.));
+    a["scene"]["materials"][0] = mat([0.6, 0.3, 0.1], 0.5, 0.7);
+    a["scene"]["lights"] = json!([{"kind":"point","position":[1.5,0.,2.5],"intensity":[4.,2.,1.],"min_distance":0.01}]);
+    a["animation"] = json!({"nodes":[{"node":1,"translation":{"times":[0.,1.],"values":[[0.6,0.,3.],[1.1,0.,3.]]}}],
+        "lights":[{"light":0,"intensity":{"times":[0.,1.],"values":[[4.,2.,1.],[12.,6.,3.]]}}]});
+    a["shutter"] = json!({"open_seconds":0.,"close_seconds":1.,"samples":4});
+    let out = dir.file("animated-light-caster.exr");
+    a["path"] = json!(out);
+    let mut s = Session::new();
+    let stats = shutter_call(&mut s, &a).unwrap();
+    assert_eq!(stats["stats"]["shadow_rays"], 4);
+    assert_eq!(stats["stats"]["blocked_rays"], 2);
+    assert_eq!(stats["planned_rays"], 8);
+    // Actual point ray crosses z=3 at x=1.0; caster is off the center camera
+    // ray. Last two (brighter light) taps are blocked. Closed GGX at 45°
+    // incident, coaxial view; no independent averaging of shadow & light.
+    let nl = std::f64::consts::FRAC_1_SQRT_2;
+    let nh = ((1. + nl) / 2.).sqrt();
+    let a2 = 0.7f64.powi(4);
+    let d = a2 / (std::f64::consts::PI * (nh * nh * (a2 - 1.) + 1.).powi(2));
+    let vis = 0.5 / (nl + (nl * nl * (1. - a2) + a2).sqrt());
+    let actual = read_one(&out);
+    for j in 0..3 {
+        let alb = [0.6, 0.3, 0.1][j];
+        let f0 = 0.02 + 0.5 * alb;
+        let f = f0 + (1. - f0) * (1. - nh).powi(5);
+        let brdf = 0.5 * (1. - f) * alb / std::f64::consts::PI + f * d * vis;
+        let expect = brdf * nl * [3., 1.5, 0.75][j] / 4.5;
+        close(actual[j], expect, 1e-7);
+    }
+    assert_eq!(actual[3], 1.);
+}
+
+#[test]
+fn geometric_shutter_preserves_raw_f64_until_final_cast_and_atomic_refusals() {
+    let dir = FixtureDir::new("geometric-shutter-precision");
+    let mut a = args();
+    a["width"] = json!(1);
+    a["height"] = json!(1);
+    a["scene"]["sources"] = json!([quad(-10., 0., -10., 10.), quad(0., 10., -10., 10.)]);
+    a["scene"]["nodes"] = json!([node(0, 0, 0., 4.), node(1, 1, 0., 4.)]);
+    a["scene"]["materials"] = json!([mat([0.5; 3], 0., 0.5), mat([0.5; 3], 0., 0.5)]);
+    a["scene"]["lights"] = json!([]);
+    a["transport"] = json!({"surfaces":[{"kind":"emission","material":0,"radiance":[1.00000004,0.,0.]},
+                                      {"kind":"emission","material":1,"radiance":[1.0000001,0.,0.]}]});
+    a["animation"] = json!({"camera":{"eye":{"times":[0.,1.],"values":[[-1.,0.,0.],[1.,0.,0.]]}}});
+    a["shutter"] = json!({"open_seconds":0.,"close_seconds":1.,"samples":2});
+    let out = dir.file("raw-precision.exr");
+    a["path"] = json!(out);
+    let mut s = Session::new();
+    shutter_call(&mut s, &a).unwrap();
+    let exact = ((1.00000004f64 + 1.0000001) / 2.) as f32;
+    let double_rounded = ((1.00000004f32 as f64 + 1.0000001f32 as f64) / 2.) as f32;
+    assert_ne!(exact.to_bits(), double_rounded.to_bits());
+    assert_eq!(read_one(&out), [exact, 0., 0., 1.]);
+    let rejected = dir.file("rejected.exr");
+    a["path"] = json!(rejected);
+    let mut b = a.clone();
+    b["options"]["lens"] = json!({"focus_distance":4.,"aperture_radius":0.,"samples":1});
+    assert!(shutter_call(&mut s, &b)
+        .unwrap_err()
+        .contains("unsupported_shutter"));
+    b = a.clone();
+    b["animation"]["nodes"] =
+        json!([{"node":0,"scale":{"times":[0.,1.],"values":[[1.,1.,1.],[-1.,1.,1.]]}}]);
+    assert!(shutter_call(&mut s, &b)
+        .unwrap_err()
+        .contains("sign crossings"));
+    b = a.clone();
+    b["width"] = json!(4096);
+    b["height"] = json!(4096);
+    b["shutter"]["samples"] = json!(64);
+    assert!(shutter_call(&mut s, &b)
+        .unwrap_err()
+        .contains("planned camera/light rays"));
+    b = a;
+    b["shutter"]["open_seconds"] = json!(1000000.);
+    b["shutter"]["close_seconds"] = json!(1000000f64.next_up());
+    b["shutter"]["samples"] = json!(64);
+    assert!(shutter_call(&mut s, &b)
+        .unwrap_err()
+        .contains("not strictly representable"));
+    assert!(!std::path::Path::new(&rejected).exists());
 }
