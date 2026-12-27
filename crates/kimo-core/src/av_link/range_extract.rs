@@ -1,6 +1,7 @@
-//! Whole-material, exact-frame mixed-track range extraction. Reuse the
+//! Exact-frame mixed-track range extraction, with opt-in cut-through boundaries. Reuse the
 //! persistent A/V member clock; no parallel time model or implicit sync scope.
 use super::*;
+mod partial;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -19,6 +20,13 @@ struct Request {
     end_frame: i64,
     track_ids: BTreeSet<String>,
     marker_mode: MarkerMode,
+    // Omit the default in the old plan-state digest (whole-mode request and
+    // receipt semantics remain exactly the same as before).
+    #[serde(skip_serializing_if = "is_false")]
+    split_boundaries: bool,
+}
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 fn request(p: &Project, a: &Value) -> Result<Request, String> {
     let start_frame = a["start_frame"]
@@ -51,11 +59,18 @@ fn request(p: &Project, a: &Value) -> Result<Request, String> {
         Some("ripple") => MarkerMode::Ripple,
         _ => return Err("explicitly choose marker_mode preserve or ripple".into()),
     };
+    let split_boundaries = match a.get("boundary_mode") {
+        None => false,
+        Some(v) if v.as_str() == Some("whole") => false,
+        Some(v) if v.as_str() == Some("split") => true,
+        _ => return Err("boundary_mode must be whole (default) or split".into()),
+    };
     Ok(Request {
         start_frame,
         end_frame,
         track_ids,
         marker_mode,
+        split_boundaries,
     })
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -98,10 +113,18 @@ struct Changes {
     caption_memberships_removed: Vec<Value>,
     grade_bindings_removed: Vec<Value>,
     group_origins_removed: Vec<String>,
+    // Extra right remainders sit immediately after their original left slot;
+    // the original still exists when the dependency auditor runs.
+    extra: BTreeMap<String, std::sync::Arc<Clip>>,
+    split_rows: Vec<Value>,
+    modified_groups: Vec<String>,
+    created_groups: Vec<String>,
+    verified_extents: BTreeMap<source_patch::ProofKey, i64>,
+    verified_assets: BTreeSet<String>,
 }
 impl Changes {
     fn push(&mut self, id: &str, movement: Option<Move>, row: Value) -> Result<(), String> {
-        if self.rows.len() >= MAX_CHANGES {
+        if self.rows.len() + self.extra.len() >= MAX_CHANGES {
             return Err("range extract exceeds bounded affected clip count".into());
         }
         if self.removed.contains(id) || self.moved.contains_key(id) {
@@ -123,6 +146,15 @@ impl Changes {
     }
     fn report(&self) -> Value {
         json!({"clips":self.rows,"removed_group_ids":self.removed_groups,"moved_group_ids":self.moved_groups,"markers":self.markers,"removed_clips":self.removed.len(),"moved_clips":self.moved.len(),"marker_changes":self.markers.len(),"caption_memberships_removed":self.caption_memberships_removed,"grade_bindings_removed":self.grade_bindings_removed,"group_origins_removed":self.group_origins_removed})
+    }
+    fn split_report(&self) -> Value {
+        let mut out = self.report();
+        out["retained_boundary_pieces"] = json!(self.split_rows);
+        out["modified_group_ids"] = json!(self.modified_groups);
+        out["created_group_ids"] = json!(self.created_groups);
+        out["created_clips"] = json!(self.extra.len());
+        out["verified_asset_ids"] = json!(self.verified_assets);
+        out
     }
 }
 fn picture_or_audio(p: &Project, c: &Clip) -> Result<bool, String> {
@@ -146,7 +178,10 @@ fn picture_or_audio(p: &Project, c: &Clip) -> Result<bool, String> {
         } else if a.width == 0 && a.height == 0 && a.fps == 0. {
             Ok(false)
         } else {
-            Err(format!("clip '{}' has ambiguous media stream geometry; declare its audio-only role explicitly",c.id))
+            Err(format!(
+                "clip '{}' has ambiguous media stream geometry; declare its audio-only role explicitly",
+                c.id
+            ))
         }
     } else if audio_only {
         Err(format!(
@@ -239,18 +274,36 @@ fn groups(
         }
         let mut touched = false;
         for m in &selected {
-            let c = class(m.start, m.end, lo, hi)
-                .map_err(|e| format!("linked group '{id}', member '{}': {e}", m.clip_id))?;
-            touched |= c != Class::Before;
+            if r.split_boundaries {
+                touched |= m.end > lo;
+            } else {
+                let c = class(m.start, m.end, lo, hi)
+                    .map_err(|e| format!("linked group '{id}', member '{}': {e}", m.clip_id))?;
+                touched |= c != Class::Before;
+            }
         }
         if !touched {
             continue;
         }
         if selected.len() != g.members.len() {
-            return Err(format!("linked group '{id}' crosses the explicit sync track scope; select every member track"));
+            return Err(format!(
+                "linked group '{id}' crosses the explicit sync track scope; select every member track"
+            ));
         }
         if g.clock(p)? != k {
             return Err("linked group clock mismatch".into());
+        }
+        if r.split_boundaries {
+            for m in &g.members {
+                changes.verified_assets.insert(m.asset_id.clone());
+            }
+            if g.members
+                .iter()
+                .any(|m| partial::crosses(m.start, m.end, lo, hi))
+            {
+                partial::linked(p, id, g, &by, k, lo, hi, candidate, changes)?;
+                continue;
+            }
         }
         let action = class(g.picture().start, g.picture().end, lo, hi)?;
         if action == Class::Before
@@ -258,7 +311,9 @@ fn groups(
                 .iter()
                 .any(|m| class(m.start, m.end, lo, hi) != Ok(action))
         {
-            return Err(format!("linked group '{id}' has interleaved sound handles across the range; split or align the whole group first"));
+            return Err(format!(
+                "linked group '{id}' has interleaved sound handles across the range; split or align the whole group first"
+            ));
         }
         match action {
             Class::Remove => {
@@ -283,11 +338,17 @@ fn groups(
                         let old_count = k.nearest_sample(old.end) - k.nearest_sample(old.start);
                         let new_count = k.nearest_sample(m.end) - k.nearest_sample(m.start);
                         if old_count != new_count {
-                            return Err(format!("range extract would change projected sound sample count for linked member '{}'; choose a sample-integral range or explicitly align sound",m.clip_id));
+                            return Err(format!(
+                                "range extract would change projected sound sample count for linked member '{}'; choose a sample-integral range or explicitly align sound",
+                                m.clip_id
+                            ));
                         }
                         if k.nearest_sample(m.start) - k.nearest_sample(old.start) != picture_shift
                         {
-                            return Err(format!("range extract would change projected sound synchronization for linked member '{}'; choose a sample-integral range or explicitly align sound",m.clip_id));
+                            return Err(format!(
+                                "range extract would change projected sound synchronization for linked member '{}'; choose a sample-integral range or explicitly align sound",
+                                m.clip_id
+                            ));
                         }
                     }
                     lock_and_check(p, &by, m, k)?;
@@ -316,6 +377,7 @@ fn ordinary(
     k: Clock,
     lo: i64,
     hi: i64,
+    candidate: &mut Project,
     changes: &mut Changes,
 ) -> Result<(), String> {
     let linked = ids_value(&p.editorial.av_links);
@@ -342,14 +404,20 @@ fn ordinary(
                 {
                     continue;
                 }
-                return Err(format!("unlinked clip '{}' has split audio edges touching the extract scope; link/align or print its sound first",c.id));
+                return Err(format!(
+                    "unlinked clip '{}' has split audio edges touching the extract scope; link/align or print its sound first",
+                    c.id
+                ));
             }
             if end <= k.seconds(lo) {
                 // A nested exact half-open audio view can ceil to a sample
                 // past the rounded NTSC cut even if nominal picture ends
                 // earlier. Retaining it would let shifted sound double-mix.
                 if !earlier_sound {
-                    return Err(format!("unlinked clip '{}' has an earlier audible sample extent crossing the range boundary; align or print that sound first",c.id));
+                    return Err(format!(
+                        "unlinked clip '{}' has an earlier audible sample extent crossing the range boundary; align or print that sound first",
+                        c.id
+                    ));
                 }
                 continue;
             }
@@ -361,7 +429,24 @@ fn ordinary(
             let b = k
                 .admit(end, step)
                 .map_err(|e| format!("ordinary clip '{}' end: {e}", c.id))?;
-            let op = class(a, b, lo, hi).map_err(|e| format!("ordinary clip '{}': {e}", c.id))?;
+            // Opt-in cutting uses the actual native half-open sample bounds
+            // on ordinary sound, not ideal fractional picture ticks.
+            let (cut_lo, cut_hi) = if r.split_boundaries && !picture {
+                (
+                    k.nearest_sample(lo) * k.sample,
+                    k.nearest_sample(hi) * k.sample,
+                )
+            } else {
+                (lo, hi)
+            };
+            if r.split_boundaries && partial::crosses(a, b, cut_lo, cut_hi) {
+                partial::ordinary(
+                    p, t, c, picture, k, a, b, cut_lo, cut_hi, candidate, changes,
+                )?;
+                continue;
+            }
+            let op = class(a, b, cut_lo, cut_hi)
+                .map_err(|e| format!("ordinary clip '{}': {e}", c.id))?;
             // A nominal whole picture/sound window must also be whole
             // on the actual native PCM lattice. In particular flat audio
             // floors its start but nested audio ceils its exclusive end.
@@ -369,17 +454,39 @@ fn ordinary(
                 let sound_class = class(a, b, k.nearest_sample(lo), k.nearest_sample(hi))
                     .map_err(|e| format!("ordinary clip '{}' audible samples: {e}", c.id))?;
                 if sound_class != op {
-                    return Err(format!("ordinary clip '{}' nominal geometry and audible sample extent disagree at the range boundary; align or print that sound first",c.id));
+                    return Err(format!(
+                        "ordinary clip '{}' nominal geometry and audible sample extent disagree at the range boundary; align or print that sound first",
+                        c.id
+                    ));
                 }
             }
             if op == Class::Before {
                 continue;
             }
+            if r.split_boundaries {
+                if let Source::Media { asset } = &c.source {
+                    changes.verified_assets.insert(asset.clone());
+                } else if !matches!(
+                    &c.source,
+                    Source::Solid { .. } | Source::Gradient { .. } | Source::Shape { .. }
+                ) {
+                    return Err(format!(
+                        "split extract cannot verify source identity for '{}' in its affected scope; print native media first",
+                        c.id
+                    ));
+                }
+            }
             if !known_source(c)? {
-                return Err(format!("clip '{}' has unsupported source/backdrop semantics for whole-range extract; print a local plate first",c.id));
+                return Err(format!(
+                    "clip '{}' has unsupported source/backdrop semantics for whole-range extract; print a local plate first",
+                    c.id
+                ));
             }
             if op == Class::Shift && (!picture || may_sound(p, c)) && (hi - lo) % k.sample != 0 {
-                return Err(format!("unlinked sound on '{}' requires an integral 48 kHz sample displacement; link sound or choose a sample-aligned frame range",c.id));
+                return Err(format!(
+                    "unlinked sound on '{}' requires an integral 48 kHz sample displacement; link sound or choose a sample-aligned frame range",
+                    c.id
+                ));
             }
             // Verify source origin for an ordinary audio-only clip is on the
             // native sample lattice; picture content is unchanged and its
@@ -515,7 +622,9 @@ fn bindings(
         for target in refs {
             let other = affected.get(target.as_str());
             if (who.is_some() || other.is_some()) && who != other {
-                return Err(format!("range extract crosses live clip binding '{id}' -> '{target}'; bake or remove the binding first"));
+                return Err(format!(
+                    "range extract crosses live clip binding '{id}' -> '{target}'; bake or remove the binding first"
+                ));
             }
         }
     }
@@ -610,14 +719,30 @@ fn bindings(
 }
 /// Apply the same complete cross-track, embedded and transcript dependency
 /// audit to an addressed linked source patch. No layers are being removed.
-pub(super) fn audit_source_patch(p: &Project, g: &Group, candidate: &mut Project) -> Result<(), String> {
+pub(super) fn audit_source_patch(
+    p: &Project,
+    g: &Group,
+    candidate: &mut Project,
+) -> Result<(), String> {
     audit_member_scope(p, g.members.iter(), candidate)
 }
 
-pub(super) fn audit_member_scope<'a>(p: &Project, members: impl Iterator<Item = &'a Member>, candidate: &mut Project) -> Result<(), String> {
+pub(super) fn audit_member_scope<'a>(
+    p: &Project,
+    members: impl Iterator<Item = &'a Member>,
+    candidate: &mut Project,
+) -> Result<(), String> {
     let mut changes = Changes::default();
     for m in members {
-        changes.push(&m.clip_id, Some(Move { start: 0., duration: None, source_in: None }), Value::Null)?;
+        changes.push(
+            &m.clip_id,
+            Some(Move {
+                start: 0.,
+                duration: None,
+                source_in: None,
+            }),
+            Value::Null,
+        )?;
     }
     bindings(p, &mut changes, candidate)?;
     Ok(())
@@ -698,7 +823,10 @@ fn build(p: &Project, r: &Request, k: Clock) -> Result<(Project, Changes), Strin
             .iter()
             .any(|c| c.transition_in.is_some() && c.start + c.duration > k.seconds(lo) - 1e-8)
         {
-            return Err(format!("range extract encounters transition on '{}' at/after the cut; remove or print it first",t.id));
+            return Err(format!(
+                "range extract encounters transition on '{}' at/after the cut; remove or print it first",
+                t.id
+            ));
         }
         if t.clips
             .iter()
@@ -711,10 +839,13 @@ fn build(p: &Project, r: &Request, k: Clock) -> Result<(Project, Changes), Strin
             ));
         }
     }
+    if r.split_boundaries {
+        partial::preflight(p, k, lo, hi)?;
+    }
     let mut candidate = p.clone();
     let mut changes = Changes::default();
     groups(p, r, k, lo, hi, &mut candidate, &mut changes)?;
-    ordinary(p, r, k, lo, hi, &mut changes)?;
+    ordinary(p, r, k, lo, hi, &mut candidate, &mut changes)?;
     let removed_layers = bindings(p, &mut changes, &mut candidate)?;
     markers(p, r, k, lo, hi, &mut candidate, &mut changes)?;
     for t in &mut candidate.tracks {
@@ -730,6 +861,22 @@ fn build(p: &Project, r: &Request, k: Clock) -> Result<(Project, Changes), Strin
                     q.in_point = ip;
                 }
             }
+        }
+    }
+    // Insert new right remainders in the same stacking positions, after old
+    // left pieces. Use the original slot identity, never sort by record time.
+    if !changes.extra.is_empty() {
+        let mut inserted = 0;
+        for t in &mut candidate.tracks {
+            for i in (0..t.clips.len()).rev() {
+                if let Some(right) = changes.extra.get(&t.clips[i].id) {
+                    t.clips.insert(i + 1, right.clone());
+                    inserted += 1;
+                }
+            }
+        }
+        if inserted != changes.extra.len() {
+            return Err("split extract lost an incumbent track slot".into());
         }
     }
     // Recompute and check real project scopes without global tracker cleanup
@@ -760,6 +907,20 @@ fn build(p: &Project, r: &Request, k: Clock) -> Result<(Project, Changes), Strin
             bad.removed_id
         ));
     }
+    if r.split_boundaries {
+        partial::verify_sources(p, k, &changes)?;
+        // No implicit changes outside the explicit sync scope.
+        if p.tracks.len() != candidate.tracks.len()
+            || p.tracks.iter().zip(&candidate.tracks).any(|(old, new)| {
+                old.id != new.id
+                    || (!r.track_ids.contains(&old.id)
+                        && serde_json::to_vec(old).ok() != serde_json::to_vec(new).ok())
+            })
+        {
+            return Err("split extract would silently change an unselected track".into());
+        }
+        validate(&candidate)?;
+    }
     crate::guard::check_project(&candidate, crate::guard::limits())?;
     Ok((candidate, changes))
 }
@@ -777,7 +938,17 @@ fn response(
     changes: Option<&Changes>,
     blocker: Option<&str>,
 ) -> Value {
-    json!({"admissible":blocker.is_none(),"plan_sha256":h,"start_frame":r.start_frame,"end_frame":r.end_frame,"removed_frames":r.end_frame-r.start_frame,"rate_num":k.num,"rate_den":k.den,"ticks_per_second":k.hz,"track_ids":r.track_ids,"marker_mode":r.marker_mode,"automation_policy":"track/master automation remains anchored on the timeline; clip-local controls travel with clips","changes":changes.map(Changes::report),"blocker":blocker})
+    let mut out = json!({"admissible":blocker.is_none(),"plan_sha256":h,"start_frame":r.start_frame,"end_frame":r.end_frame,"removed_frames":r.end_frame-r.start_frame,"rate_num":k.num,"rate_den":k.den,"ticks_per_second":k.hz,"track_ids":r.track_ids,"marker_mode":r.marker_mode,"automation_policy":"track/master automation remains anchored on the timeline; clip-local controls travel with clips","changes":changes.map(|c| if r.split_boundaries {c.split_report()} else {c.report()}),"blocker":blocker});
+    if r.split_boundaries {
+        out["boundary_mode"] = json!("split");
+        out["removed_samples"] = json!(
+            k.delta(r.end_frame)
+                .ok()
+                .zip(k.delta(r.start_frame).ok())
+                .map(|(hi, lo)| k.nearest_sample(hi) - k.nearest_sample(lo))
+        );
+    }
+    out
 }
 fn plan(s: &mut Session, a: &Value) -> Result<Value, String> {
     let r = request(&s.project, a)?;
@@ -799,6 +970,11 @@ fn apply(s: &mut Session, a: &Value) -> Result<Value, String> {
     let changed = changes.changed();
     if changed {
         s.project = candidate;
+        if r.split_boundaries {
+            s.cache = crate::render::Cache::new();
+            s.fcache.clear();
+            s.audio_decode_cache.clear();
+        }
     }
     let mut out = response(&r, k, &h, Some(&changes), None);
     out["applied"] = json!(changed);
@@ -818,6 +994,10 @@ pub(super) fn commands() -> Vec<Command> {
                 json!({"type":"array","minItems":1,"maxItems":64,"items":{"type":"string"},"description":"explicit complete sync track scope"}),
             ),
             (
+                "boundary_mode",
+                json!({"type":"string","enum":["whole","split"],"description":"whole (default) refuses partial material; split verifies native cut-only sources, retains both exterior windows and requires an integral native sample displacement"}),
+            ),
+            (
                 "marker_mode",
                 json!({"type":"string","enum":["preserve","ripple"],"description":"explicit global timeline marker policy"}),
             ),
@@ -826,7 +1006,31 @@ pub(super) fn commands() -> Vec<Command> {
     let mut commit = fields();
     commit.push(("expected_plan_sha256", s("exact reviewed plan digest")));
     vec![
-        Command{name:"plan_linked_range_extract",description:"Plan an exact-frame mixed-track extraction of whole A/V link groups and ordinary clips. Explicit sync tracks and marker policy; refuses partial clips, incomplete linked scopes or untreatable clocks.",mutates:false,schema:obj(fields(),&["start_frame","end_frame","track_ids","marker_mode"]),run:plan},
-        Command{name:"apply_linked_range_extract",description:"Apply a reviewed mixed linked/unlinked range extract atomically, closing gaps on explicitly selected sync tracks. Retains exact source windows, downstream IDs and stable linked sample clocks; requires plan digest.",mutates:true,schema:obj(commit,&["start_frame","end_frame","track_ids","marker_mode","expected_plan_sha256"]),run:apply},
+        Command {
+            name: "plan_linked_range_extract",
+            description: "Plan an exact-frame mixed-track range extraction. Whole (default) refuses cut-through clips; boundary_mode split verifies pinned source windows and plans retained boundary pieces atomically. Explicit sync scope and marker policy.",
+            mutates: false,
+            schema: obj(
+                fields(),
+                &["start_frame", "end_frame", "track_ids", "marker_mode"],
+            ),
+            run: plan,
+        },
+        Command {
+            name: "apply_linked_range_extract",
+            description: "Apply a reviewed mixed linked/unlinked range extract atomically, closing gaps on selected sync tracks. Explicit split mode retains exterior boundary pieces, exact source/sample windows and downstream IDs; requires plan digest.",
+            mutates: true,
+            schema: obj(
+                commit,
+                &[
+                    "start_frame",
+                    "end_frame",
+                    "track_ids",
+                    "marker_mode",
+                    "expected_plan_sha256",
+                ],
+            ),
+            run: apply,
+        },
     ]
 }

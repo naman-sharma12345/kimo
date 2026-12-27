@@ -155,6 +155,17 @@ pub(super) fn preflight_ids(p: &Project, extra_pieces: usize, members: usize) ->
                 .ok_or("source patch ID counter overflow")?;
         }
     }
+    preflight_clip_names(p, &names)
+}
+
+/// A single new ordinary clip obeys the same live/historical identity scan
+/// as a split linked group. Preflight before touching the candidate counter.
+pub(super) fn preflight_clip_id(p: &Project) -> Result<(), String> {
+    p.next_id.checked_add(1).ok_or("linked edit ID counter overflow")?;
+    preflight_clip_names(p, &HashSet::from([format!("clip{}", p.next_id)]))
+}
+
+fn preflight_clip_names(p: &Project, names: &HashSet<String>) -> Result<(), String> {
     fn check(
         tracks: &[crate::model::Track],
         names: &HashSet<String>,
@@ -174,7 +185,7 @@ pub(super) fn preflight_ids(p: &Project, extra_pieces: usize, members: usize) ->
         }
         Ok(())
     }
-    check(&p.tracks, &names, 0)?;
+    check(&p.tracks, names, 0)?;
     for g in p.editorial.multicams.values() {
         if g.angles.iter().any(|c| names.contains(&c.id))
             || g.generated_ids.values().any(|id| names.contains(id)) {
@@ -182,12 +193,12 @@ pub(super) fn preflight_ids(p: &Project, extra_pieces: usize, members: usize) ->
         }
     }
     for seq in p.editorial.sequences.values() {
-        check(&seq.tracks, &names, 0)?;
+        check(&seq.tracks, names, 0)?;
     }
     for versions in p.editorial.sequence_versions.values() {
         for rev in versions.values() {
             for seq in rev.sources.values() {
-                check(&seq.tracks, &names, 0)?;
+                check(&seq.tracks, names, 0)?;
             }
         }
     }
