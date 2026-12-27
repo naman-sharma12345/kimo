@@ -8,6 +8,7 @@ mod range_extract;
 mod structure;
 mod source_patch;
 mod sound_roll;
+mod multicam_range;
 use crate::commands::Session;
 use crate::ext::kit::*;
 use crate::model::{Clip, Project, Source, TimeMode};
@@ -653,5 +654,6 @@ pub fn commands() -> Vec<Command> {
     commands.extend(range_extract::commands());
     commands.extend(source_patch::commands());
     commands.extend(sound_roll::commands());
+    commands.extend(multicam_range::commands());
     commands
 }

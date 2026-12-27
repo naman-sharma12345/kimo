@@ -259,6 +259,7 @@ rust reverse_picture_audio_pts fast
 rust av_links fast
 rust linked_source_patch full
 rust linked_sound_roll full
+rust multicam_picture_range full
 rust aaf_audio_post fast
 rust conform_source_media fast
 rust native_shot_plate fast

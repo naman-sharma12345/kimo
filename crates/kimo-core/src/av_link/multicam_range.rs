@@ -1,0 +1,582 @@
+//! Reviewed half-open multicamera picture-only replacement. The existing
+//! multicam recipe remains editable; its actual audio strip is never rebuilt.
+use super::*;
+use crate::editorial::Multicam;
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::Arc,
+};
+
+const MAX_SWITCHES: usize = 4096;
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    multicam_id: String,
+    record_in_frame: i64,
+    record_out_frame: i64,
+    angle: usize,
+}
+fn request(a: &Value, apply: bool) -> Result<Request, String> {
+    let mut v = a.clone();
+    if apply {
+        v.as_object_mut()
+            .ok_or("multicam range requires an object")?
+            .remove("expected_plan_sha256");
+    }
+    let r: Request =
+        serde_json::from_value(v).map_err(|e| format!("invalid multicam picture range: {e}"))?;
+    if r.record_in_frame < 0 || r.record_out_frame <= r.record_in_frame {
+        return Err(
+            "multicam picture range needs a nonempty half-open record frame interval".into(),
+        );
+    }
+    Ok(r)
+}
+fn digest(clips: &[Arc<Clip>]) -> Result<String, String> {
+    Ok(crate::deps::sha256_hex(
+        &serde_json::to_vec(clips).map_err(|e| e.to_string())?,
+    ))
+}
+fn key(t: f64, angle: usize) -> String {
+    format!("{:016x}:{angle}", t.to_bits())
+}
+fn af(k: Clock, t: f64) -> Result<i64, String> {
+    Ok(k.admit(t, k.frame)? / k.frame)
+}
+fn normal(p: &Project, c: &Clip) -> Result<String, String> {
+    let Source::Media { asset } = &c.source else {
+        return Err("verified multicam range requires original media recipes".into());
+    };
+    if c.speed != 1.
+        || c.retimed()
+        || !matches!(c.time_mode, TimeMode::Normal)
+        || c.transition_in.is_some()
+        || c.audio.lead != 0.
+        || c.audio.tail != 0.
+        || c.audio.reverse
+        || c.parent.is_some()
+        || !crate::model::clip_refs(c).is_empty()
+        || c.tags.iter().any(|x| x.starts_with("blur_fill:"))
+    {
+        return Err("verified multicam range requires forward unbound static media without transitions or split edits".into());
+    }
+    source_patch::static_appearance(p, c)?;
+    Ok(asset.clone())
+}
+fn picture_clip(
+    p: &Project,
+    g: &Multicam,
+    k: Clock,
+    angle: usize,
+    id: &str,
+    start: i64,
+    end: i64,
+) -> Result<(Clip, i64), String> {
+    let r = g
+        .angles
+        .get(angle)
+        .ok_or("unknown multicam picture angle")?;
+    let asset = normal(p, r)?;
+    let a = p
+        .assets
+        .get(&asset)
+        .ok_or("missing multicam picture asset")?;
+    if a.width == 0
+        || a.height == 0
+        || !a.fps.is_finite()
+        || (a.fps - p.fps).abs() > 1e-10
+        || r.props.get("audio_only").is_some_and(|v| v.base >= 0.5)
+    {
+        return Err("selected multicam angle must be native matching-rate picture, not an audio-only recorder".into());
+    }
+    let left = af(k, r.start)?;
+    let right = af(k, r.start + r.duration)?;
+    if start < left || end > right || end <= start {
+        return Err("multicam range exceeds original picture angle handles".into());
+    }
+    let origin = af(k, r.in_point)?
+        .checked_add(start - left)
+        .ok_or("multicam source frame overflow")?;
+    let stop = origin
+        .checked_add(end - start)
+        .ok_or("multicam source exclusive frame overflow")?;
+    let mut c = r.clone();
+    c.id = id.into();
+    c.name = None;
+    c.audio.mute = true;
+    c.start = k.seconds(Clock::checked(k.delta(start)?)?);
+    c.duration = k.seconds(Clock::checked(k.delta(end - start)?)?);
+    c.in_point = k.seconds(Clock::checked(k.delta(origin)?)?);
+    Ok((c, stop))
+}
+fn same_picture(actual: &Clip, mut want: Clip, k: Clock) -> Result<(), String> {
+    if af(k, actual.start)? != af(k, want.start)?
+        || af(k, actual.start + actual.duration)? != af(k, want.start + want.duration)?
+        || af(k, actual.in_point)? != af(k, want.in_point)?
+    {
+        return Err(
+            "generated multicam picture source/record clock disagrees with its recipe".into(),
+        );
+    }
+    // Preserve prior floating projection bits for unchanged pieces; the
+    // authoritative frame ordinals already matched exactly above.
+    (want.start, want.duration, want.in_point) = (actual.start, actual.duration, actual.in_point);
+    if serde_json::to_vec(&want).map_err(|e| e.to_string())?
+        != serde_json::to_vec(actual).map_err(|e| e.to_string())?
+    {
+        return Err(
+            "generated multicam picture appearance or role differs from static recipe".into(),
+        );
+    }
+    Ok(())
+}
+fn audio_extent(
+    p: &Project,
+    g: &Multicam,
+    k: Clock,
+    c: &Clip,
+    start: i64,
+    end: i64,
+) -> Result<(String, i64), String> {
+    let recipe = g
+        .angles
+        .get(g.audio_angle)
+        .ok_or("missing fixed multicam audio recipe")?;
+    let asset = normal(p, recipe)?;
+    if normal(p, c)? != asset
+        || c.audio.mute
+        || c.props.get("audio_only").is_none_or(|v| v.base < 0.5)
+    {
+        return Err(
+            "verified multicam range requires the original continuous generated sound-only bed"
+                .into(),
+        );
+    }
+    let a = p.assets.get(&asset).ok_or("missing fixed audio original")?;
+    if a.width != 0 || a.height != 0 || a.fps != 0. {
+        return Err("fixed multicam bed must be a separate native PCM recorder asset".into());
+    }
+    let rec_in = k.admit(c.start, k.sample)?;
+    let rec_out = k.admit(c.start + c.duration, k.sample)?;
+    let src = k.admit(c.in_point, k.sample)?;
+    if rec_in != k.delta(start)? || rec_out != k.delta(end)? || rec_out <= rec_in {
+        return Err("fixed audio bed must span the exact group on native 48 kHz samples".into());
+    }
+    let orig_start = k.admit(recipe.start, k.sample)?;
+    let orig_end = k.admit(recipe.start + recipe.duration, k.sample)?;
+    let orig_src = k.admit(recipe.in_point, k.sample)?;
+    if orig_start > rec_in
+        || orig_end < rec_out
+        || Clock::add(orig_src, rec_in - orig_start)? != src
+    {
+        return Err("fixed audio bed source sample origin disagrees with its recipe".into());
+    }
+    Ok((asset, Clock::add(src, rec_out - rec_in)? / k.sample))
+}
+#[derive(Clone)]
+struct Old {
+    start: i64,
+    end: i64,
+    angle: usize,
+    relative: f64,
+    id: String,
+    c: Arc<Clip>,
+}
+fn record_source(ext: &mut BTreeMap<source_patch::ProofKey, i64>, c: &Clip, exclusive: i64) {
+    let Source::Media { asset } = &c.source else {
+        unreachable!()
+    };
+    let e = ext.entry((asset.clone(), true)).or_default();
+    *e = (*e).max(exclusive);
+}
+fn reserve_ids(p: &Project) -> Result<HashSet<String>, String> {
+    fn tracks(
+        t: &[crate::model::Track],
+        ids: &mut HashSet<String>,
+        depth: usize,
+    ) -> Result<(), String> {
+        if depth > 32 {
+            return Err("multicam ID scope exceeds nested depth bound".into());
+        }
+        for c in t.iter().flat_map(|t| &t.clips) {
+            crate::guard::check();
+            ids.insert(c.id.clone());
+            if let Source::Precomp { tracks: t, .. } = &c.source {
+                tracks(t, ids, depth + 1)?;
+            }
+        }
+        Ok(())
+    }
+    let mut ids = HashSet::new();
+    tracks(&p.tracks, &mut ids, 0)?;
+    for s in p.editorial.sequences.values() {
+        tracks(&s.tracks, &mut ids, 0)?;
+    }
+    for vs in p.editorial.sequence_versions.values() {
+        for v in vs.values() {
+            for s in v.sources.values() {
+                tracks(&s.tracks, &mut ids, 0)?;
+            }
+        }
+    }
+    for g in p.editorial.multicams.values() {
+        ids.extend(g.angles.iter().map(|c| c.id.clone()));
+        ids.extend(g.generated_ids.values().cloned());
+    }
+    Ok(ids)
+}
+fn allocate(p: &mut Project, ids: &mut HashSet<String>) -> Result<String, String> {
+    let n = p.next_id;
+    let id = format!("clip{n}");
+    if !ids.insert(id.clone()) {
+        return Err(format!("multicam generated ID collision: {id}"));
+    }
+    p.next_id = n
+        .checked_add(1)
+        .ok_or("multicam generated ID counter overflow")?;
+    Ok(id)
+}
+fn audit(
+    p: &Project,
+    gid: &str,
+    affected: &[Old],
+    candidate: &mut Project,
+    k: Clock,
+) -> Result<(), String> {
+    if affected.is_empty() {
+        return Ok(());
+    }
+    let ids = affected
+        .iter()
+        .map(|o| o.id.as_str())
+        .collect::<HashSet<_>>();
+    if !p.hooks.is_empty()
+        || p.grade_scopes
+            .clip_bindings
+            .keys()
+            .any(|id| ids.contains(id.as_str()))
+        || p.grade_scopes
+            .groups
+            .iter()
+            .any(|g| g.clips.iter().any(|id| ids.contains(id.as_str())))
+        || p.editorial
+            .captions
+            .values()
+            .any(|g| g.clips.iter().any(|c| ids.contains(c.as_str())))
+        || p.editorial.group_origins.iter().any(|(id, g)| {
+            ids.contains(id.as_str())
+                || g.before
+                    .iter()
+                    .any(|(a, b)| ids.contains(a.as_str()) || ids.contains(b.as_str()))
+        })
+        || p.tracks.iter().flat_map(|t| &t.clips).any(|c| {
+            c.tags.iter().any(|t| t.starts_with("blur_fill:"))
+                || c.effects
+                    .iter()
+                    .any(|e| e.strings.get("fill").is_some_and(|s| s == "1"))
+        })
+    {
+        return Err("verified multicam range refuses live hook, caption, ungroup-order or linked blur-fill state".into());
+    }
+    // Use the full ordinary source-edit binding audit. Only this explicitly
+    // reviewed multicam owner is exempted from the generic managed-track guard.
+    let mut scope = p.clone();
+    scope.editorial.multicams.remove(gid);
+    let members = affected
+        .iter()
+        .map(|o| {
+            let Source::Media { asset } = &o.c.source else {
+                unreachable!()
+            };
+            Member {
+                clip_id: o.id.clone(),
+                track_id: String::new(),
+                asset_id: asset.clone(),
+                picture: true,
+                start: o.start * k.frame,
+                end: o.end * k.frame,
+                source_in: 0,
+            }
+        })
+        .collect::<Vec<_>>();
+    range_extract::audit_member_scope(&scope, members.iter(), candidate)
+}
+fn run(s: &mut Session, a: &Value, apply: bool) -> Result<Value, String> {
+    let r = request(a, apply)?;
+    let p = &s.project;
+    validate(p)?;
+    crate::sequence::validate_snapshot(p)?;
+    crate::guard::check_project(p, crate::guard::limits())?;
+    let h = crate::sequence::plan_state::digest(p, &r, b"kimo-multicam-picture-range-v1")?;
+    if apply && str_arg(a, "expected_plan_sha256")? != h {
+        return Err("stale verified multicam range plan; preview again".into());
+    }
+    let k = Clock::from_fps(p.fps)?;
+    let g = p
+        .editorial
+        .multicams
+        .get(&r.multicam_id)
+        .ok_or("unknown multicam recipe")?;
+    let start = af(k, g.start)?;
+    let end = af(k, g.start + g.duration)?;
+    if g.grid_fps != Some(p.fps)
+        || !(2..=16).contains(&g.angles.len())
+        || !(1..=MAX_SWITCHES).contains(&g.switches.len())
+        || g.audio_angle >= g.angles.len()
+        || r.angle >= g.angles.len()
+        || r.angle == g.audio_angle
+        || r.record_in_frame < start
+        || r.record_out_frame > end
+    {
+        return Err("verified multicam range needs a modern exact-grid picture group, a picture angle and contained record range".into());
+    }
+    if p.editorial
+        .multicams
+        .iter()
+        .any(|(id, o)| id != &r.multicam_id && o.track_id == g.track_id)
+    {
+        return Err("ambiguous multicam track ownership".into());
+    }
+    let index = p
+        .tracks
+        .iter()
+        .position(|t| t.id == g.track_id)
+        .ok_or("missing generated multicam track")?;
+    let track = &p.tracks[index];
+    if p.tracks.iter().filter(|t| t.id == g.track_id).count() != 1 {
+        return Err("ambiguous multicam track identity".into());
+    }
+    if track.locked {
+        return Err("generated multicam track is locked".into());
+    }
+    super::index(p)?;
+    if g.generated_ids.len() != g.switches.len() + 1
+        || track.clips.len() != g.switches.len() + 1
+        || g.generated_digest.as_deref() != Some(digest(&track.clips)?.as_str())
+    {
+        return Err("generated multicam track was manually modified or lacks a complete committed recipe; flatten or restore it first".into());
+    }
+    let mut extents = BTreeMap::new();
+    let mut old = BTreeMap::new();
+    for (i, (relative, angle)) in g.switches.iter().enumerate() {
+        crate::guard::check();
+        let a = af(k, g.start + relative)?;
+        let b = g
+            .switches
+            .get(i + 1)
+            .map(|v| af(k, g.start + v.0))
+            .transpose()?
+            .unwrap_or(end);
+        if (i == 0 && a != start) || a < start || b > end || b <= a || *angle == g.audio_angle {
+            return Err("malformed exact multicam switch geometry".into());
+        }
+        let id = g
+            .generated_ids
+            .get(&key(*relative, *angle))
+            .ok_or("missing stable generated multicam picture ID")?;
+        let c = &track.clips[i];
+        if c.id != *id || is_member(p, id) {
+            return Err(
+                "multicam generated picture identities or linked ownership disagree".into(),
+            );
+        }
+        let (want, stop) = picture_clip(p, g, k, *angle, id, a, b)?;
+        same_picture(c, want, k)?;
+        record_source(&mut extents, c, stop);
+        old.insert(
+            a,
+            Old {
+                start: a,
+                end: b,
+                angle: *angle,
+                relative: *relative,
+                id: id.clone(),
+                c: c.clone(),
+            },
+        );
+    }
+    let audio = track.clips.last().ok_or("missing fixed audio clip")?;
+    if g.generated_ids.get("audio") != Some(&audio.id) || is_member(p, &audio.id) {
+        return Err("fixed multicam audio identity disagrees".into());
+    }
+    let (asset, end_audio) = audio_extent(p, g, k, audio, start, end)?;
+    extents.insert((asset, false), end_audio);
+    let lo = r.record_in_frame;
+    let hi = r.record_out_frame;
+    let angle_at = |f: i64| {
+        old.range(..=f)
+            .next_back()
+            .map(|(_, o)| o.angle)
+            .ok_or("no prior multicam switch")
+    };
+    let changed = old
+        .values()
+        .any(|o| o.start < hi && o.end > lo && o.angle != r.angle);
+    // Even a no-op plan checks the explicit requested original's handles.
+    let (want, stop) = picture_clip(p, g, k, r.angle, "", lo, hi)?;
+    record_source(&mut extents, &want, stop);
+    let mut switches = old
+        .iter()
+        .map(|(f, o)| (*f, o.angle))
+        .collect::<BTreeMap<_, _>>();
+    if changed {
+        switches.retain(|f, _| *f < lo || *f >= hi);
+        if lo == start || angle_at(lo - 1)? != r.angle {
+            switches.insert(lo, r.angle);
+        }
+        if hi < end && !switches.contains_key(&hi) && angle_at(hi)? != r.angle {
+            switches.insert(hi, angle_at(hi)?);
+        }
+    }
+    if switches.len() > MAX_SWITCHES {
+        return Err("verified multicam switch limit exceeded".into());
+    }
+    let affected = old
+        .values()
+        .filter(|o| {
+            switches.get(&o.start) != Some(&o.angle)
+                || switches
+                    .range((
+                        std::ops::Bound::Excluded(o.start),
+                        std::ops::Bound::Unbounded,
+                    ))
+                    .next()
+                    .map(|(f, _)| *f)
+                    .unwrap_or(end)
+                    != o.end
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut candidate = p.clone();
+    audit(p, &r.multicam_id, &affected, &mut candidate, k)?;
+    let mut ids = reserve_ids(p)?;
+    let mut generated = BTreeMap::new();
+    let mut recipe = g.clone();
+    let mut new_clips = vec![];
+    let mut rows = vec![];
+    recipe.switches.clear();
+    for (&st, &angle) in &switches {
+        crate::guard::check();
+        let en = switches
+            .range((std::ops::Bound::Excluded(st), std::ops::Bound::Unbounded))
+            .next()
+            .map(|(f, _)| *f)
+            .unwrap_or(end);
+        let prior = old.get(&st).filter(|o| o.angle == angle);
+        let relative = old
+            .get(&st)
+            .map(|o| o.relative)
+            .unwrap_or_else(|| st as f64 / p.fps - g.start);
+        let id = if let Some(o) = prior {
+            o.id.clone()
+        } else {
+            allocate(&mut candidate, &mut ids)?
+        };
+        let c = if let Some(o) = prior.filter(|o| o.end == en) {
+            o.c.clone()
+        } else {
+            let (c, stop) = picture_clip(p, g, k, angle, &id, st, en)?;
+            record_source(&mut extents, &c, stop);
+            Arc::new(c)
+        };
+        recipe.switches.push((relative, angle));
+        generated.insert(key(relative, angle), id.clone());
+        rows.push(json!({"clip_id":id,"angle":angle,"record_in_frame":st,"record_out_frame":en,"source_in_frame":af(k,c.in_point)?,"unchanged":prior.is_some_and(|o|o.end==en)}));
+        new_clips.push(c);
+    }
+    // The real audio strip is carried unchanged, rather than reconstructed
+    // from source recipe or mapped into the new picture segments.
+    new_clips.push(audio.clone());
+    generated.insert("audio".into(), audio.id.clone());
+    recipe.generated_ids = generated;
+    recipe.generated_digest = Some(digest(&new_clips)?);
+    candidate.tracks[index].clips = new_clips;
+    candidate
+        .editorial
+        .multicams
+        .insert(r.multicam_id.clone(), recipe);
+    // No removed target may cause the enclosing dispatcher to clear a
+    // reference elsewhere, and sequence reconciliation cannot rewrite an
+    // outside track on behalf of this strict picture-only operation.
+    let removed = affected
+        .iter()
+        .filter(|o| candidate.find_clip(&o.id).is_none())
+        .map(|o| o.id.as_str())
+        .collect::<HashSet<_>>();
+    if candidate
+        .dangling_refs()
+        .iter()
+        .any(|r| removed.contains(r.removed_id.as_str()))
+    {
+        return Err("multicam range would discard an external binding".into());
+    }
+    crate::sequence::reconcile(p, &mut candidate, "apply_multicam_picture_range")?;
+    crate::sequence::revisions::check_discarded_bindings(p, &candidate)?;
+    if candidate.tracks.len() != p.tracks.len()
+        || candidate
+            .tracks
+            .iter()
+            .zip(&p.tracks)
+            .enumerate()
+            .any(|(i, (a, b))| {
+                i != index && serde_json::to_vec(a).ok() != serde_json::to_vec(b).ok()
+            })
+        || candidate.tracks[index]
+            .clips
+            .last()
+            .is_none_or(|c| !Arc::ptr_eq(c, audio))
+    {
+        return Err("multicam range would alter the fixed audio bed or an external track".into());
+    }
+    validate(&candidate)?;
+    crate::guard::check_project(&candidate, crate::guard::limits())?;
+    source_patch::check_sources(p, &extents, k)?;
+    for (id, _) in extents.keys() {
+        crate::guard::check();
+        crate::media_pins::verify_asset(p, id)?;
+    }
+    let report = json!({"applied":apply&&changed,"no_history":!apply||!changed,"plan_sha256":h,"multicam_id":r.multicam_id,"track_id":g.track_id,
+        "record_in_frame":lo,"record_out_frame":hi,"picture_angle":r.angle,"rate_num":k.num,"rate_den":k.den,"segments":rows,
+        "fixed_audio_clip_id":audio.id,"fixed_audio_sha256":crate::deps::sha256_hex(&serde_json::to_vec(audio).map_err(|e|e.to_string())?),
+        "fixed_audio_unchanged":true,"other_tracks_unchanged":true});
+    if apply && changed {
+        s.project = candidate;
+        s.cache = crate::render::Cache::new();
+        s.fcache.clear();
+        s.audio_decode_cache.clear();
+    }
+    Ok(report)
+}
+pub(super) fn commands() -> Vec<Command> {
+    let names = [
+        "multicam_id",
+        "record_in_frame",
+        "record_out_frame",
+        "angle",
+    ];
+    let fields = || {
+        vec![
+            (
+                "multicam_id",
+                s("existing exact-grid multicam recipe with committed generated track"),
+            ),
+            ("record_in_frame", json!({"type":"integer","minimum":0})),
+            (
+                "record_out_frame",
+                json!({"type":"integer","minimum":1,"description":"exclusive record frame"}),
+            ),
+            (
+                "angle",
+                json!({"type":"integer","minimum":0,"description":"zero-based native picture angle; not audio recorder"}),
+            ),
+        ]
+    };
+    let mut req = names.to_vec();
+    req.push("expected_plan_sha256");
+    let mut output = fields();
+    output.push(("expected_plan_sha256", s("digest of reviewed exact range")));
+    vec![
+        Command{name:"plan_multicam_picture_range",description:"Preview an exact half-open picture angle replacement in an existing multicam. Checks pinned native CFR pictures, original fixed PCM sound bed, handles and stable generated identities.",mutates:false,schema:obj(fields(),&names),run:|s,a|run(s,a,false)},
+        Command{name:"apply_multicam_picture_range",description:"Apply reviewed multicamera picture re-angle without rebuilding sound or changing other tracks. Keeps picture outside the selected range and downstream switches, retains exact audio strip, one undo step.",mutates:true,schema:obj(output,&req),run:|s,a|run(s,a,true)},
+    ]
+}
