@@ -13,7 +13,7 @@ occluders and holdouts.
 ## Native measurement / authoring
 
 1. Import an untrimmed native-size, native-rate RGB/gray video-only lossless
-   FFV1 Matroska shot, 2..120 contiguous original CFR frames. The strict
+   FFV1 Matroska shot (≤256 MiB original), 2..120 contiguous original CFR frames. The strict
    `track_features_masked` source/clock/profile applies. Pin its original
    media pool asset using `pin_original_media`; review the actual full
    original SHA256. Use current scene-linear managed compositing, with
@@ -58,8 +58,19 @@ quad and frame-accurate quad keys have a persisted canonical digest together
 with fit/track and visibility-mask provenance. Editing a measured quad key
 without rebuilding its recorded digest is refused. The digest is metadata
 integrity, not a signature proving physical accuracy. The measured original
-SHA must match the existing original-media pin, which is verified by native
-source consumption; source-clock drift, retime, replacement, unpin or
+SHA must match the existing original-media pin. Every preparation (even a
+warm cache hit) performs a fresh bounded full SHA256 check; a new decode
+window uses only a private read-only snapshot copied from a bounded regular
+original file, explicitly checked against the reviewed pin. Re-probe the
+native single-video FFV1 RGB/gray clock on that sealed member, decode from it
+without proxy, direct seek or fallback, verify snapshot and live original
+again, then publish complete frames with a distinct strict-cache provenance.
+An ordinary previously warmed decode cannot supply this node. A same-stat
+replacement is not a valid new decode or warm preparation. Sparse temporal
+source bypasses are refused rather than claiming unverified provenance.
+This does not lock the external artist file indefinitely: actual cached
+pixels remain from the sealed reviewed source, and subsequent preparation
+revalidates the live original. Thus source-clock drift, retime, replacement, unpin or
 incompatible resampling are refused. The project stores native geometry, not
 mutable session fit IDs or mask file references. The real visibility mask
 bytes are verified during rehearsal/apply, not reloaded by later renders.
@@ -91,8 +102,12 @@ integrate pixel-clipped interval widths, summing actual set area before the
 single FLOAT32 coverage conversion. Coincident and complementary shapes
 retain exact subpixel area. Offscreen edges remain in the parity sweep;
 physical canvas clipping is applied to integrated intervals, not to the
-independent input mattes. Strict numerical ordering and physical range
-checks refuse unresolved crossings, not a fallback alpha combine.
+independent input mattes. A crossing keeps the explicit edge-pair identity and a single common x
+computed using the better-conditioned affine edge; this avoids exaggerating
+y-ordinate roundoff on nearly horizontal edges. The total absolute analytic
+area perturbation from endpoint correction is bounded at 1e-9 per row or
+refused. Strict ordering and physical range checks refuse unresolved
+crossings, not a fallback alpha combine.
 
 Bounds: 8,388,608 pixels per frame/session pixel limit, 2..120 measured
 native frames, ≤256 million raster pixel-frames in full joint rehearsal,

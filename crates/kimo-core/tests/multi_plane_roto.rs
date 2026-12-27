@@ -307,6 +307,12 @@ fn full_native_measured_boolean_coverage_and_reader_guards() {
     assert_eq!(plan["measured_geometry_frames"], FRAMES);
     assert_eq!(history, s.undo.len());
     assert_eq!(before, serde_json::to_vec(&s.project).unwrap());
+    // Deliberately warm an ordinary pinned-original export cache before
+    // installing the joint graph. It must not count as immutable-source
+    // provenance, even though its pixels and content hash are correct.
+    let mut warm = render::Cache::new_export();
+    render::prepare_original_scrub_frame(&s.project, &mut warm, 0.).unwrap();
+    let misses = warm.decode_window_miss_count();
     let mut apply = req.clone();
     apply["dry_run"] = json!(false);
     apply["expect_revision"] = plan["revision"].clone();
@@ -319,6 +325,55 @@ fn full_native_measured_boolean_coverage_and_reader_guards() {
     let result = c(&mut s, "apply_track_fit_roto_set", apply);
     assert_eq!(result["applied"], true);
     assert_eq!(s.undo.len(), history + 1);
+    assert!(render::render_frame_opts(&s.project, 0., &warm, true)
+        .err()
+        .unwrap()
+        .contains("immutable SHA256 snapshot picture"));
+    render::prepare_original_scrub_frame(&s.project, &mut warm, 0.).unwrap();
+    assert!(
+        warm.decode_window_miss_count() > misses,
+        "ordinary warmed decode was reused"
+    );
+    let warm_words = render::render_frame_opts(&s.project, 0., &warm, true)
+        .unwrap()
+        .d;
+    // A warm export scope deliberately retains ordinary pin proofs. Replace
+    // the prepared original with different same-size bytes and restore its
+    // precise mtime. Both a later window and a warm frame hit must recheck
+    // content; the failed preparation cannot leave a qualifying frame.
+    let original = std::fs::read(&path).unwrap();
+    let mut decoy = original.clone();
+    let n = decoy.len();
+    decoy[n - 1] ^= 1;
+    let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let stamp = kimo_core::proxy::stamp(&path).unwrap();
+    let replace = |bytes: &[u8]| {
+        std::fs::write(&path, bytes).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(mtime))
+            .unwrap();
+        assert_eq!(kimo_core::proxy::stamp(&path).unwrap(), stamp);
+    };
+    for requested in [1. / FPS, 0.] {
+        replace(&decoy);
+        assert!(
+            render::prepare_original_scrub_frame(&s.project, &mut warm, requested)
+                .unwrap_err()
+                .contains("original SHA256 verification")
+        );
+        assert!(render::render_frame_opts(&s.project, 0., &warm, true).is_err());
+        replace(&original);
+        render::prepare_original_scrub_frame(&s.project, &mut warm, 0.).unwrap();
+        assert_eq!(
+            render::render_frame_opts(&s.project, 0., &warm, true)
+                .unwrap()
+                .d,
+            warm_words
+        );
+    }
     let mut render_words = Vec::new();
     let mut max: f64 = 0.;
     for i in 0..FRAMES {

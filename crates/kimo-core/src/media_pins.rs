@@ -325,6 +325,38 @@ pub(crate) fn prepare_asset(p: &Project, id: &str, proofs: &mut Proofs) -> Resul
     );
     Ok(())
 }
+/// Adopt the bounded full fingerprint produced by the private immutable
+/// snapshot consumer. No second unbounded pathname hash; verify the exact
+/// canonical path and live preparation stamp before sharing the ordinary
+/// media-scope proof. Only the separately marked snapshot route can use this
+/// for decoded-source provenance.
+pub(crate) fn prepare_verified_snapshot_fingerprint(
+    p: &Project,
+    id: &str,
+    path: &Path,
+    fp: &crate::proxy::Fingerprint,
+    proofs: &mut Proofs,
+) -> Result<(), String> {
+    let pin = p
+        .editorial
+        .pinned_media
+        .get(id)
+        .ok_or("verified snapshot requires its original pin")?;
+    let a = p
+        .assets
+        .get(id)
+        .ok_or("verified snapshot original asset missing")?;
+    metadata(pin, a)?;
+    check_fingerprint(pin, fp, id)?;
+    let proof = Proof {
+        path: path.to_owned(),
+        stamp: fp.stamp.clone(),
+        sha256: fp.sha256.clone(),
+    };
+    checked_proof(p, id, &proof)?;
+    proofs.insert(id.into(), proof);
+    Ok(())
+}
 pub(crate) fn require_prepared(p: &Project, id: &str, proofs: &Proofs) -> Result<(), String> {
     if !p.editorial.pinned_media.contains_key(id) {
         return Ok(());

@@ -338,6 +338,11 @@ pub(super) fn check_bound(p: &Project, c: &Clip, e: &Effect, params: &Value) -> 
         .filter(|s| sha_ok(s))
         .ok_or("multi-plane roto missing reviewed original SHA256")?;
     let pin=p.editorial.pinned_media.get(asset).filter(|pin|pin.sha256==sha).ok_or("multi-plane roto requires its unchanged reviewed original-media SHA256 pin; re-pin exact source or re-track")?;
+    if pin.extension != "mkv" || pin.bytes > (256u64 << 20) {
+        return Err(
+            "multi-plane roto requires bounded <=256MiB immutable FFV1 Matroska original".into(),
+        );
+    }
     if pin.width != p.width
         || pin.height != p.height
         || pin.fps != p.fps
@@ -415,11 +420,13 @@ pub(super) fn declares(v: &Value) -> bool {
 pub(crate) fn graph_has_typed(g: &Graph) -> bool {
     g.nodes.iter().any(|n| n.kind == KIND)
 }
+pub(crate) fn clip_has(c: &Clip) -> bool {
+    super::graphs(c).any(|(v, _)| graph_has(&v))
+}
 fn tracks_have(t: &[Track]) -> bool {
-    t.iter().flat_map(|t| &t.clips).any(|c| {
-        super::graphs(c).any(|(v, _)| graph_has(&v))
-            || matches!(&c.source,Source::Precomp{tracks:n,..} if tracks_have(n))
-    })
+    t.iter()
+        .flat_map(|t| &t.clips)
+        .any(|c| clip_has(c) || matches!(&c.source,Source::Precomp{tracks:n,..} if tracks_have(n)))
 }
 pub(crate) fn project_has(p: &Project) -> bool {
     tracks_have(&p.tracks)

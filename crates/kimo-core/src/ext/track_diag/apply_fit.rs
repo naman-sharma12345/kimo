@@ -440,6 +440,7 @@ fn run_roto_set(ss:&mut Session,a:&Value)->Result<Value,String>{
     let n=aligned_frame(target.duration,p.fps,"multi-plane roto measured duration")?;
     if !(2..=120).contains(&n)||(p.width as usize).checked_mul(p.height as usize).and_then(|v|v.checked_mul(n)).is_none_or(|n|n>256_000_000){return Err("multi-plane roto requires 2..120 measured source frames within 256 million pixel-frame rehearsal budget".into());}
     let pin=p.editorial.pinned_media.get(asset).filter(|q|q.sha256==requested_sha&&q.width==p.width&&q.height==p.height&&q.fps==p.fps).ok_or("multi-plane roto requires matching original SHA256 pin (pin_original_media) on native registered source")?;
+    if pin.extension!="mkv"||pin.bytes>(256u64<<20){return Err("multi-plane roto requires bounded <=256MiB immutable FFV1 Matroska original".into());}
     let pin_hash=pin.sha256.clone();let w=p.width;let h=p.height;let fps=p.fps;let duration=target.duration;
     let mut ids=std::collections::BTreeSet::new();let mut tracks=std::collections::BTreeSet::new();let mut fits=std::collections::BTreeSet::new();let mut rois=Vec::new();let mut specs=Vec::new();let mut reports=Vec::new();let mut bound:Option<Value>=None;
     for plane in planes{

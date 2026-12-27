@@ -814,8 +814,18 @@ pub(crate) fn host_frame_clock(
     if !local.is_finite() || local < 0. || local >= c.duration {
         return Err("projective roto owning clip time outside its half-open source span".into());
     }
-    let total = crate::render::media_total(c, p.fps);
+    let mut total = crate::render::media_total(c, p.fps);
+    if params.get("planes").is_some() {
+        let frames=c.duration*p.fps;let rounded=frames.round();
+        if (frames-rounded).abs()<1e-6{total=(rounded as usize).max(1);}
+    }
     let index = crate::render::media_index(c, local, p.fps).min(total - 1);
+    if params.get("planes").is_some() {
+        let sha=params.get("source_sha256").and_then(Value::as_str).ok_or("multi-plane roto missing reviewed source SHA256")?;
+        if exact_source || !cache.multi_plane_snapshot_verified(&c.id,sha,index) {
+            return Err("multi-plane roto requires exact prepared immutable SHA256 snapshot picture; sparse/temporal source bypass is not admitted".into());
+        }
+    }
     // A normal media draw must really have the requested picture; older
     // generic media paths can clamp against a shorter decode window. The
     // temporal resolver separately checks exact coverage before returning
