@@ -129,3 +129,103 @@ fn render_1080p_camera_poses(){
   file.write_all(&rgb).unwrap();
  }
 }
+
+// Native Plan8 forward/projection interoperability. The public raw math
+// tool must agree with the exact reviewed optical gate, not a centered alias.
+fn optical_gate(w:u32,h:u32,f:f64,cx:f64,cy:f64)->serde_json::Value{
+ serde_json::json!({"width":w,"height":h,"focal_px":f,"cx_px":cx,"cy_px":cy,
+  "coordinate_convention":"origin_zero_edges_centers_half","k1":0.,"k2":0.,"p1":0.,"p2":0.})
+}
+fn optical_call(s:&mut kimo_core::commands::Session,args:&serde_json::Value)->Result<serde_json::Value,String>{
+ kimo_core::commands::dispatch(s,"camera_project_points",args)
+}
+#[test]
+fn native_optical_gate_public_axis_witness_and_legacy_parity(){
+ use kimo_core::commands::Session;
+ use serde_json::{json,Value};
+ let mut s=Session::new();let before=serde_json::to_vec(&s.project).unwrap();
+ let camera=Camera{eye:[0.;3],pan:0.,tilt:0.,roll:0.,sensor_height:1.,focal_length:0.75,near:0.125};
+ // Exact independent optical fixture from native Plan8's authored gate.
+ let points=[[0.,0.,5.],[1.,-0.5,4.],[0.,0.,0.125],[0.,0.,0.0625],[-10.,12.,1.]];
+ let plain=json!({"camera":camera,"points":points,"width":32,"height":32});
+ let legacy=optical_call(&mut s,&plain).unwrap();
+ let expected=json!({"projected":points.map(|p|camera.project(p,32,32).unwrap()),
+     "vertical_fov_degrees":camera.vertical_fov().unwrap(),"eye":camera.eye});
+ assert_eq!(serde_json::to_vec(&legacy).unwrap(),serde_json::to_vec(&expected).unwrap());
+ let gate=optical_gate(32,32,24.,10.125,18.625);let mut reviewed=plain.clone();reviewed["optical_gate"]=gate.clone();
+ let out=optical_call(&mut s,&reviewed).unwrap();
+ assert_eq!(legacy["projected"][0],json!([16.,16.,5.]));
+ assert_eq!(out["projected"][0],json!([10.125,18.625,5.]));
+ assert_eq!(out["projected"][1],json!([16.125,15.625,4.]));
+ assert_eq!(out["projected"][2],json!([10.125,18.625,0.125]));
+ assert_eq!(out["projected"][3],Value::Null);
+ // Do not silently clip legitimate projected points when outside the raster.
+ assert_eq!(out["projected"][4],json!([-229.875,306.625,1.]));
+ let angular=(18.625f64.atan2(24.)+13.375f64.atan2(24.)).to_degrees();
+ assert!((out["vertical_fov_degrees"].as_f64().unwrap()-angular).abs()<1e-12);
+ assert!(out["vertical_fov_degrees"].as_f64().unwrap()<legacy["vertical_fov_degrees"].as_f64().unwrap());
+ assert_eq!(out["optical_gate"],gate);assert_eq!(out["scope"],"explicit_optical_gate_math_only");
+ // When the explicit center and focal are truly identical to legacy, the
+ // forward projections themselves remain bit-identical, including nulls and Z.
+ reviewed["optical_gate"]=optical_gate(32,32,24.,16.,16.);
+ let centered=optical_call(&mut s,&reviewed).unwrap();
+ assert_eq!(serde_json::to_vec(&centered["projected"]).unwrap(),serde_json::to_vec(&legacy["projected"]).unwrap());
+ assert_eq!(serde_json::to_vec(&s.project).unwrap(),before);
+}
+#[test]
+fn native_optical_gate_fractional_focal_and_rotated_pixel_center_oracle(){
+ use kimo_core::commands::Session;
+ use serde_json::json;
+ let mut s=Session::new();let (w,h,f)=(211u32,137u32,100.01f64);
+ let camera=Camera{eye:[0.;3],pan:0.,tilt:0.,roll:0.,sensor_height:1.,focal_length:f/h as f64,near:0.125};
+ // Deliberate f/h floating-roundtrip mismatch: gate at raster edge gives an
+ // exact focal output witness, not just a small tolerance against legacy.
+ assert_ne!((h as f64*camera.focal_length).to_bits(),f.to_bits());
+ let direct=optical_call(&mut s,&json!({"camera":camera,"points":[[1.,1.,1.]],"width":w,"height":h,
+  "optical_gate":optical_gate(w,h,f,0.,0.)})).unwrap();
+ for axis in 0..2{assert_eq!(direct["projected"][0][axis].as_f64().unwrap().to_bits(),f.to_bits());}
+ // Independent inverse chart from elementary rotation matrices: world =
+ // eye + Ry*Rx*Rz*[ (x-cx)*Z/f, (y-cy)*Z/f, Z ]. Never call native ray or
+ // Camera::project to manufacture the expected image coordinates here.
+ let camera=Camera{eye:[3.4,-2.1,0.7],pan:37.,tilt:-23.,roll:16.,..camera};
+ let (cx,cy)=(17.125,111.75);let (sp,cp)=camera.pan.to_radians().sin_cos();
+ let (st,ct)=camera.tilt.to_radians().sin_cos();let (sr,cr)=camera.roll.to_radians().sin_cos();
+ let ry=[[cp,0.,sp],[0.,1.,0.],[-sp,0.,cp]];
+ let rx=[[1.,0.,0.],[0.,ct,-st],[0.,st,ct]];
+ let rz=[[cr,-sr,0.],[sr,cr,0.],[0.,0.,1.]];
+ let apply=|m:[[f64;3];3],v:[f64;3]|m.map(|r|r.into_iter().zip(v).map(|(a,b)|a*b).sum::<f64>());
+ let mut points=vec![];let mut expected=vec![];
+ for [x,y] in [[0.,0.],[0.5,0.5],[100.5,11.5],[210.5,136.5],[211.,137.],[cx,cy],[-20.,160.]]{
+  for z in [0.25,1.,9.,300.]{
+   let world=apply(ry,apply(rx,apply(rz,[(x-cx)*z/f,(y-cy)*z/f,z])));
+   points.push(std::array::from_fn::<_,3,_>(|i|camera.eye[i]+world[i]));expected.push([x,y,z]);
+  }
+ }
+ let out=optical_call(&mut s,&json!({"camera":camera,"points":points,"width":w,"height":h,
+   "optical_gate":optical_gate(w,h,f,cx,cy)})).unwrap();
+ assert_eq!(out["projected"].as_array().unwrap().len(),expected.len());
+ for (row,want) in out["projected"].as_array().unwrap().iter().zip(expected){
+  for (v,e) in row.as_array().unwrap().iter().zip(want){assert!((v.as_f64().unwrap()-e).abs()<1e-10,"{v} versus independent {e}");}
+ }
+}
+#[test]
+fn native_optical_gate_bad_registration_refuses_even_without_points(){
+ use kimo_core::commands::Session;
+ use serde_json::{json,Value};
+ let mut s=Session::new();let before=serde_json::to_vec(&s.project).unwrap();
+ let camera=Camera{eye:[0.;3],pan:0.,tilt:0.,roll:0.,sensor_height:1.,focal_length:0.75,near:0.125};
+ let good=json!({"camera":camera,"points":[],"width":32,"height":32,"optical_gate":optical_gate(32,32,24.,10.125,18.625)});
+ assert_eq!(optical_call(&mut s,&good).unwrap()["projected"],json!([]));
+ let mut bad=vec![];
+ for (key,value) in [("width",json!(33)),("height",json!(31)),("focal_px",json!(24.1)),
+   ("cx_px",json!(32.001)),("cy_px",json!(-0.1)),("coordinate_convention",json!("integer_pixel_centers")),
+   ("k1",json!(-0.0)),("k2",json!(0.001)),("p1",json!(0.01)),("p2",Value::Null),
+   ("unknown",json!(1))]{let mut b=good.clone();b["optical_gate"][key]=value;bad.push(b);}
+ let mut b=good.clone();b["optical_gate"].as_object_mut().unwrap().remove("p2");bad.push(b);
+ let mut b=good.clone();b["optical_gate"]=Value::Null;bad.push(b);
+ for (key,value) in [("sensor_height",json!(2.)),("focal_length",json!(1.)),("eye",json!([2e9,0.,0.])),("near",json!(0.))]{
+  let mut b=good.clone();b["camera"][key]=value;bad.push(b);
+ }
+ for arg in bad{assert!(optical_call(&mut s,&arg).is_err(),"invalid gate/camera accepted: {arg}");}
+ assert_eq!(serde_json::to_vec(&s.project).unwrap(),before);
+}

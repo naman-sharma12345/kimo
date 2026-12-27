@@ -41,6 +41,23 @@ impl NativePinholeGate {
         }
         Ok(())
     }
+    /// Forward projection for the same explicit optical gate consumed by
+    /// native ray generation. Do not reconstruct focal pixels from the
+    /// normalized Camera alias. The returned Z is camera-axis depth, not ray
+    /// length. Off-viewport points are intentionally not clipped to the image.
+    pub(crate) fn project(&self,c:&Camera,world:[f64;3],w:u32,h:u32)->Result<Option<[f64;3]>,String>{
+        self.validate(c,w as usize,h as usize)?;
+        let q=c.view(world)?;
+        if q[2]<c.near{return Ok(None)}
+        let out=[self.cx_px+self.focal_px*(q[0]/q[2]),self.cy_px+self.focal_px*(q[1]/q[2]),q[2]];
+        if out.iter().any(|v|!v.is_finite()){return Err("reviewed native pinhole projection overflow".into())}
+        Ok(Some(out))
+    }
+    /// Angular coverage from the two actual vertical raster edges. Off-axis
+    /// gates do not have the centered-equivalent Camera vertical field of view.
+    pub(crate) fn vertical_coverage_degrees(&self)->f64{
+        ((self.cy_px/self.focal_px).atan()+((self.height as f64-self.cy_px)/self.focal_px).atan()).to_degrees()
+    }
 }
 #[derive(Clone,Debug,Serialize,Deserialize,PartialEq)]
 #[serde(deny_unknown_fields)]

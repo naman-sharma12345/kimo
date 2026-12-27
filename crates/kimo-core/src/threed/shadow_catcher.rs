@@ -877,7 +877,11 @@ mod tests {
                 // explicit edge-origin pinhole, not CameraRays projection.
                 let q=camera.view(at(camera.eye,d,z)).unwrap();
                 let want=[gate.cx_px+gate.focal_px*q[0]/q[2],gate.cy_px+gate.focal_px*q[1]/q[2],q[2]];
-                for (g,e) in want.into_iter().zip([x,y,z]){assert!((g-e).abs()<1e-10,"{g} vs {e}")}
+                let projected=gate.project(&camera,at(camera.eye,d,z),211,137).unwrap().unwrap();
+                for ((g,e),actual) in want.into_iter().zip([x,y,z]).zip(projected){
+                    assert!((g-e).abs()<1e-10,"{g} vs {e}");
+                    assert!((actual-e).abs()<1e-10,"actual forward projection {actual} vs native ray {e}");
+                }
                 assert!((rays.ray_parameter_from_camera_z(d,z).unwrap()-z).abs()<1e-10);
             }
             let dd=rays.differential();
