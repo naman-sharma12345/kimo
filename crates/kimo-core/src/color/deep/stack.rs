@@ -499,7 +499,6 @@ fn contributions_inner(args: &Value) -> Res<Value> {
         let process = || -> Res<()> {
             let mut writer = FlatAovWriter::create(stage, &layout, &channels, attrs)?;
             let mut row_indices = vec![None; count];
-            let mut pixel = Vec::with_capacity(count);
             let mut values = Vec::<[f64; 4]>::with_capacity(count);
             let mut encoded = Vec::<[f32; 4]>::with_capacity(count);
             for y in 0..layout.h {
@@ -515,6 +514,9 @@ fn contributions_inner(args: &Value) -> Res<Value> {
                     layout.w as u64 * channels.len() as u64 * 8 + 4096,
                 )?;
                 let mut planes = vec![vec![0f32; layout.w]; channels.len()];
+                // Pixel views borrow this row's decoded sample storage. Allocate once
+                // per row, then reuse for its pixels; no borrow crosses a row checkout.
+                let mut pixel = Vec::with_capacity(count);
                 for x in 0..layout.w {
                     if x % 256 == 0 {
                         crate::guard::check();
