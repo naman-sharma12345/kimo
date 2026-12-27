@@ -881,6 +881,24 @@ pub(crate) fn nested_is_premultiplied(p: &Project, tracks: &[Track]) -> bool {
     p.v10() || tracks.iter().any(|t| p.editorial.group_origins.contains_key(&t.id) || t.id.starts_with("seqscope@"))
 }
 
+thread_local! { static INDEPENDENT_SOURCE_RATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+struct IndependentRateScope(bool);
+impl IndependentRateScope {
+    fn enter(changed:bool)->Self {
+        let old=independent_rate_active();
+        INDEPENDENT_SOURCE_RATE.with(|v|v.set(old||changed));
+        Self(old)
+    }
+}
+impl Drop for IndependentRateScope {fn drop(&mut self){INDEPENDENT_SOURCE_RATE.with(|v|v.set(self.0));}}
+fn independent_rate_active()->bool{INDEPENDENT_SOURCE_RATE.with(|v|v.get())}
+fn independent_grid(c:&Clip,cache:&Cache)->bool{
+    independent_rate_active()||cache.independent_rate_scope||cache.frames.get(&c.id).is_some_and(|(_,_,o)|o.is_independent())
+}
+fn actual_picture(p:&Project,c:&Clip)->bool{
+    matches!(&c.source,Source::Media{asset} if p.assets.get(asset).is_some_and(|a|a.width>0))
+        &&!c.props.get("audio_only").is_some_and(|q|q.at(0.)>=0.5)
+}
 pub(crate) fn nested_project(p: &Project,c:&Clip,tracks:&[Track]) -> Result<Project,String> {
     Ok(Project { surround_mix:None, track_mix: Default::default(), links: vec![], proxies: p.proxies.clone(), grade_scopes: p.grade_scopes.subset(tracks), lights: p.lights.clone(), materials: p.materials.clone(), editorial: p.editorial.clone(), ocio_view_delivery: None, display_finish: None, occluders: p.occluders.clone(), color_pipeline: p.color_pipeline.clone(), linear_blend: p.linear_blend, render_quality: p.render_quality, auto_motion_blur: p.auto_motion_blur, x264_preset: p.x264_preset.clone(), color_tag_sanity: p.color_tag_sanity, frame_blend_conform: p.frame_blend_conform, adaptive_denoise: p.adaptive_denoise, hdr_tonemap: p.hdr_tonemap, hooks: Default::default(), expr_scripts: Default::default(), tracks: tracks.to_vec(), assets: p.assets.clone(), bins: p.bins.clone(), subclips: p.subclips.clone(), camera: p.camera.clone(), comp3d: p.comp3d.clone(), markers: vec![], name: c.id.clone(), width: p.width, height: p.height, fps: crate::sequence::rate::instance_fps(p,c)?, next_id: 0, deps: p.deps.clone(), templates: vec![], base_dir: p.base_dir.clone(), master_speech_level: 0.0, master_speech_level_scope_end: 0.0 })
 }
@@ -912,7 +930,7 @@ fn source_frame_with_media(p: &Project, c: &Clip, lt_in: f64, cache: &Cache, med
         Source::Adjustment => {}
         Source::Precomp { tracks, .. } => {
             match crate::nested_clock::picture_at_for_scope(p,c,lt_in)
-                .and_then(|time| nested_project(p,c,tracks).and_then(|sub|render_frame_opts(&sub,time,cache,true))) {
+                .and_then(|time| nested_project(p,c,tracks).and_then(|sub|{let _rate=IndependentRateScope::enter(sub.fps!=p.fps);render_frame_opts(&sub,time,cache,true)})) {
                 Ok(mut fr) => { if nested_is_premultiplied(p, tracks) { unpremultiply(&mut fr); } f = fr; }
                 Err(_) => f.d.fill(f32::NAN),
             }
@@ -994,6 +1012,7 @@ fn source_frame_with_media(p: &Project, c: &Clip, lt_in: f64, cache: &Cache, med
         Source::Media { .. } => if let Some(fr) = media.or_else(||cache.frames_of(&c.id)) {
             source_linear=fr.working_linear;
             let idx = media_index(c,lt,p.fps);
+            if independent_grid(c,cache)&&actual_picture(p,c)&&!fr.covers(idx,idx){f.d.fill(f32::NAN);return (f,None)}
             if let Some(b)=fr.get_float(idx){f.d.copy_from_slice(b)}else if let Some(b) = fr.get(idx) { let l = u8f(); for (d, v) in f.d.iter_mut().zip(b) { *d = l[*v as usize]; } }
             // Time remap between two source frames: frame mix or optical-flow interpolation, in linear light.
             // A speed ramp with Time Interpolation (speed_blend) blends the same way between the two source frames around its source time.
@@ -1021,7 +1040,7 @@ fn source_frame_with_media(p: &Project, c: &Clip, lt_in: f64, cache: &Cache, med
                     if p.color_pipeline.enabled && !fr.working_linear {let a=if source_linear { Ok(()) } else { crate::color::pipeline::input(p,c,&mut f) };let b=crate::color::pipeline::input(p,c,&mut g2);source_linear=true;if a.is_err()||b.is_err(){f.d.fill(f32::NAN);}}
                     let q = (prop(c, "flow_quality", lt) as usize).clamp(3,6);
                     let src = Frame { w, h, d: f.d.clone() }; f = crate::flow::flow_blur(&src, &g2, fb.clamp(0.,2.), q); } }
-        },
+        } else if independent_grid(c,cache)&&actual_picture(p,c){f.d.fill(f32::NAN);},
     }
     if p.color_pipeline.enabled && !source_linear && !matches!(c.source, Source::Precomp{..}|Source::Adjustment) {
         if crate::color::pipeline::input(p,c,&mut f).is_err(){f.d.fill(f32::NAN);}
@@ -1497,7 +1516,13 @@ pub fn render_frame_opts(p_in: &Project, t: f64, cache: &Cache, transparent: boo
         if t < c.start - 1e-9 || t >= c.start + c.duration - 1e-9 || (hidden.contains(c.id.as_str()) && MATTE_DEPTH.with(|d| d.get()) == 0) || tr.id == ALONE_SRC_TRACK { continue; }
         crate::guard::check();
         if let Source::Media{asset}=&c.source {
-            if p.assets.get(asset).is_some_and(|a|a.width>0)&&!c.props.get("audio_only").is_some_and(|q|q.at(0.)>=0.5){crate::media_pins::require_prepared(p,asset,&cache.media_verified)?;}
+            if actual_picture(p,c){
+                crate::media_pins::require_prepared(p,asset,&cache.media_verified)?;
+                if independent_grid(c,cache){
+                    let idx=media_index(c,c.display_time_at_fps(clip_local_time(c,t),p.fps),p.fps);
+                    if !cache.frames_of(&c.id).is_some_and(|fr|fr.covers(idx,idx)){return Err(format!("clip '{}': independently rated source frame {idx} unavailable; prepare this exact original window",c.id));}
+                }
+            }
         }
         if matches!(&c.source, Source::Precomp {..}) {crate::nested_clock::picture_at_for_scope(p,c,0.)?;}
         let first = !drew_any; drew_any = true;

@@ -250,6 +250,14 @@ fn mixed_native_sequences_keep_picture_cadence_and_continuous_ntsc_pcm() {
     );
     exact_picture(&mut s, [&a, &b]);
     exact_pcm(&s, &pcm);
+    // A short scrub at authored ordinal 5 must not supply that stale
+    // source picture to a later record frame in the same mixed instance.
+    let mut short = render::Cache::new();
+    render::prepare_original_scrub_frame(&s.project, &mut short, t(5)).unwrap();
+    assert!(
+        render::render_frame(&s.project, t(24), &short).is_err(),
+        "independent source must not substitute the previous buffer's edge"
+    );
     bad(
         &mut s,
         "replace_sequence_instance",
