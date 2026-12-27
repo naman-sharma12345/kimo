@@ -1259,7 +1259,18 @@ fn mixed_range_extract_refuses_audible_nested_sample_before_fractional_picture_c
         .as_str()
         .unwrap()
         .to_owned();
-    let (g, _, _) = pair(&mut s, &v, &a, "P", &aa, 30000, 1001, 7, 12, 0, 12000);
+    // Author on record frame five (exact picture/PCM alignment) and
+    // move the persistent group by two frames. Directly linking already
+    // rounded sound at frame seven instead stores its ideal start one
+    // tick before the cut; the preexisting nominal group-boundary guard
+    // would refuse before the actual nested-sample guard is exercised.
+    let (g, _, _) = pair(&mut s, &v, &a, "P", &aa, 30000, 1001, 5, 10, 0, 12000);
+    edit(&mut s, &g, "move", 2, "");
+    let linked = op(&mut s, "inspect_av_links", json!({"group_id":g}));
+    for m in linked["groups"][0]["members"].as_array().unwrap() {
+        assert_eq!(m["start_tick"], 7 * 8008);
+        assert_eq!(m["end_tick"], 12 * 8008);
+    }
     assert!(s.project.find_clip(&nested).unwrap().duration < 2. * 1001. / 30000.);
     assert_eq!(sample(2, 30000, 1001), 3203);
     assert_eq!(sample(7, 30000, 1001) - sample(5, 30000, 1001), 3203);
