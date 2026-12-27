@@ -496,7 +496,19 @@ fn spec(p: &Project, j: &DecodeJob<'_>) -> Result<Spec, String> {
     {
         return Err("continuation requires local regular MOV/MP4 original".into());
     }
-    let original = source.canonicalize().map_err(|e| e.to_string())?;
+    // Keep the absolute authored pathname, not just the canonical target
+    // reached today. A changed parent symlink/junction must be observed by
+    // each bounded full-content recheck, including the final delivery.
+    let original = if source.is_absolute() {
+        source.to_owned()
+    } else {
+        std::env::current_dir()
+            .map_err(|e| e.to_string())?
+            .join(source)
+    };
+    if !original.is_absolute() {
+        return Err("continuation requires unambiguous absolute original route".into());
+    }
     let total = media_total(c, p.fps);
     if total == 0
         || total > MAX_TOTAL

@@ -326,3 +326,70 @@ fn incomplete_native_continuation_is_discarded_before_legacy_source_tail_fallbac
     assert_eq!(a.buf, b.buf);
     assert!(a.len() < 24 && a.len() > 0);
 }
+
+#[cfg(unix)]
+#[test]
+fn authored_parent_symlink_retarget_invalidates_warm_review_and_final_delivery() {
+    use std::os::unix::fs::symlink;
+    let t = Temp::new();
+    let a = t.path("a");
+    let b = t.path("b");
+    let alias = t.path("review");
+    fs::create_dir(&a).unwrap();
+    fs::create_dir(&b).unwrap();
+    let original = a.join("clip.mp4");
+    let replacement = b.join("clip.mp4");
+    fixture(&original, false);
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&original)
+        .unwrap()
+        .write_all(b"\0\0\0\x0cfree1234")
+        .unwrap();
+    let mut changed = fs::read(&original).unwrap();
+    let last = changed.len() - 1;
+    changed[last] ^= 1;
+    fs::write(&replacement, changed).unwrap();
+    let mt = fs::metadata(&original).unwrap().modified().unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&replacement)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(mt))
+        .unwrap();
+    assert_eq!(
+        fs::metadata(&original).unwrap().len(),
+        fs::metadata(&replacement).unwrap().len()
+    );
+    symlink(&a, &alias).unwrap();
+    let logical = alias.join("clip.mp4");
+    let (mut p, id) = project(&original, 25., 0., 8.0);
+    let Source::Media { asset } = &p.tracks[0].clips[0].source else {
+        panic!("test original missing")
+    };
+    p.assets.get_mut(asset).unwrap().path = logical.to_str().unwrap().to_owned();
+    if crate::hw::nvdec_for(logical.to_str().unwrap()) {
+        return;
+    }
+    let mut review = Cache::new();
+    let mut delivery = Cache::new_export();
+    enable(&mut review);
+    enable(&mut delivery);
+    assert_range(&p, &id, &mut review, &mut Cache::new(), 0, 4);
+    prepare_window(&p, &mut delivery, 0., 0., 7, false, false).unwrap();
+    let private = member(&mut review).expect("live reviewed source");
+    let delivered = member(&mut delivery).expect("live delivery source");
+    assert_eq!(delivery.continuation.get_mut().unwrap().delivery.len(), 1);
+    // Keep the original canonical target byte-identical and accessible,
+    // changing only the actual authored parent route to same-stat B.
+    fs::remove_file(&alias).unwrap();
+    symlink(&b, &alias).unwrap();
+    assert_range(&p, &id, &mut review, &mut Cache::new(), 5, 9);
+    assert!(member(&mut review).is_none());
+    assert!(!private.parent().unwrap().exists());
+    assert!(delivery
+        .finish_original_continuation_delivery()
+        .unwrap_err()
+        .contains("original source changed"));
+    assert!(!delivered.parent().unwrap().exists());
+}
