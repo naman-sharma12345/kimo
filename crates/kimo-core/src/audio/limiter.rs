@@ -4,6 +4,42 @@ use std::collections::VecDeque;
 
 pub(super) const LOOKAHEAD: usize = SR * 5 / 1000;
 
+/// Same coefficients and same f32 operation order for ordinary and disjoint
+/// processing. A gap may advance this release recurrence, not reset it.
+#[derive(Clone, Copy)]
+pub(super) struct Law { ceil: f32, release: f32, attack: f32 }
+impl Law {
+    pub(super) fn new(ceiling_db: f64) -> Self {
+        Self { ceil: 10f32.powf(ceiling_db as f32 / 20.0),
+            release: (-1.0 / (SR as f32 * 0.08)).exp(),
+            attack: 1.0 - (-3.0 / LOOKAHEAD.max(1) as f32).exp() }
+    }
+    #[inline]
+    fn step(self, gain: f32, target: f32) -> f32 {
+        if target < gain { gain + (target - gain) * self.attack }
+        else { target + (gain - target) * self.release }
+    }
+    /// Guaranteed zero target window: advance exactly as the serial limiter
+    /// until the floating state is unchanged. Skipping the rest at a *true*
+    /// same-bit fixed point is lossless; no tolerance or analytic shortcut.
+    /// The finite loop cap is a refusal, not a guessed terminal state.
+    pub(super) fn silent(self, gain: &mut f32, frames: usize, mut check: impl FnMut()) -> Result<(),String> {
+        if !gain.is_finite() || !(0.0..=1.0).contains(gain) {
+            return Err("sparse limiter requires a finite unit-range gain state".into());
+        }
+        const MAX_STEPS: usize = 65536;
+        for i in 0..frames.min(MAX_STEPS) {
+            if i % 4096==0 {check();}
+            let next=self.step(*gain,1.0);
+            if next.to_bits()==gain.to_bits() {return Ok(());}
+            *gain=next;
+        }
+        if frames>MAX_STEPS {return Err("sparse limiter silent release did not reach an exact fixed point within bounded work".into());}
+        Ok(())
+    }
+}
+
+
 /// 5 ms lookahead, linked stereo peaks, 80 ms release. The smoothing and hard
 /// ceiling are unchanged; only the way we obtain each lookahead minimum differs.
 pub fn limit(pcm: &mut [f32], ceiling_db: f64) {
@@ -14,14 +50,21 @@ pub fn limit(pcm: &mut [f32], ceiling_db: f64) {
 // hooks. The legacy and preview paths compile the empty closures away.
 pub(super) fn limit_with(
     pcm: &mut [f32], ceiling_db: f64,
+    reserve: impl FnOnce(usize), check: impl FnMut(),
+) {
+    let mut gain=1.0_f32;
+    limit_chunk_with(pcm,Law::new(ceiling_db),&mut gain,reserve,check);
+}
+/// One independently lookahead-complete region with the caller's exact
+/// incoming/outgoing gain state. Only the ordinary sparse planner may join
+/// such regions; it proves missing future input beyond each edge is zero.
+pub(super) fn limit_chunk_with(
+    pcm:&mut [f32], law:Law, gain:&mut f32,
     reserve: impl FnOnce(usize), mut check: impl FnMut(),
 ) {
-    let ceil = 10f32.powf(ceiling_db as f32 / 20.0);
-    let lookahead = LOOKAHEAD;
-    let release = (-1.0 / (SR as f32 * 0.08)).exp();
-    let attack = 1.0 - (-3.0 / lookahead.max(1) as f32).exp();
+    let ceil=law.ceil;
+    let lookahead=LOOKAHEAD;
     let frames = pcm.len() / 2;
-    let mut gain = 1.0_f32;
     let mut next = 0;
 
     // Each input frame enters once, before its PCM is changed. Keep increasing
@@ -47,12 +90,8 @@ pub(super) fn limit_with(
             next += 1;
         }
         let target = minima.front().expect("current frame is in the window").1;
-        if target < gain {
-            gain += (target - gain) * attack;
-        } else {
-            gain = target + (gain - target) * release;
-        }
-        let applied = gain.min(1.0).max(0.0);
+        *gain=law.step(*gain,target);
+        let applied = (*gain).min(1.0).max(0.0);
         pcm[2 * i] *= applied;
         pcm[2 * i + 1] *= applied;
     }
@@ -113,6 +152,42 @@ mod tests {
             assert_bit_exact(&samples);
             samples.push(-4.0);
             assert_bit_exact(&samples);
+        }
+    }
+
+    #[test]
+    fn same_bit_silent_release_matches_iterating_and_never_guesses_unity() {
+        let law=Law::new(-1.5);
+        let rel=(-1.0/(SR as f32*0.08)).exp();
+        for initial in [0.0f32,0.000001,0.1,0.5,0.9,0.99999,1.0]{
+            for count in [0,1,LOOKAHEAD-1,LOOKAHEAD,LOOKAHEAD+1,5000,65536,100_000]{
+                let mut expected=initial;for _ in 0..count{expected=1.0+(expected-1.0)*rel;}
+                let mut got=initial;law.silent(&mut got,count,||{}).unwrap();
+                assert_eq!(got.to_bits(),expected.to_bits(),"{initial}, {count}");
+            }
+        }
+        let mut got=0.0;law.silent(&mut got,2*3600*SR,||{}).unwrap();
+        assert!(got<1.0&&got>0.99,"actual bounded float32 fixed point is not unity: {got}");
+        let mut bad=f32::NAN;assert!(law.silent(&mut bad,100,||{}).is_err());
+    }
+    #[test]
+    fn independent_island_carry_matches_contiguous_including_inclusive_future_peak() {
+        let law=Law::new(-1.5);
+        for gap in [1,LOOKAHEAD-1,LOOKAHEAD,LOOKAHEAD+1,4000,100_000]{
+            // The first island ends after its last actual audible sample;
+            // the next island begins LOOKAHEAD before its own first peak.
+            // Thus even one frame between expanded islands is truly silent
+            // for all inclusive lookahead windows in the omitted interval.
+            let a=[2.5f32,-1.9].repeat(600);let mut b=vec![0f32;LOOKAHEAD*2];
+            b.extend([0.015,-0.02].repeat(500));b.extend([8.0,-7.0].repeat(2));
+            let mut full=a.clone();full.resize(full.len()+2*gap,0.);full.extend_from_slice(&b);
+            let expected=reference(&full,-1.5);
+            let mut x=a;let mut y=b;let mut gain=1.0;
+            limit_chunk_with(&mut x,law,&mut gain,|_|{},||{});
+            law.silent(&mut gain,gap,||{}).unwrap();
+            limit_chunk_with(&mut y,law,&mut gain,|_|{},||{});
+            x.resize(x.len()+2*gap,0.);x.extend(y);
+            assert!(x.iter().zip(expected).all(|(a,b)|a.to_bits()==b.to_bits()),"gap {gap}");
         }
     }
 

@@ -6,6 +6,7 @@ use super::{audio_view, conform, filter_chain, limiter, mix_validated, validate_
 use super::{mix,mix_checked};
 use crate::model::{effective_mute, Clip, Project, Source};
 use std::{collections::HashSet, ops::Range, process::Command};
+mod islands;
 
 fn bytes(frames: usize) -> Result<usize, String> {
     frames
@@ -192,6 +193,16 @@ fn reference(
     crate::guard::reserve(need);
     Ok(trim(mix_validated(p,plan,false).map_err(|e|e.to_string())?, 0, wanted))
 }
+// Preserve all previously admitted reference paths, not just the existing
+// successful contiguous range path. The initial disjoint alternative is
+// attempted only when the full reference's raw output alone cannot fit.
+fn reference_or_islands(p:&Project,total:usize,wanted:Range<usize>,end:usize,available:usize,
+    plan:&super::nested::Plan,silent:&HashSet<&str>,ordinary_over_budget:bool)->Result<Vec<f32>,String>{
+    if ordinary_over_budget&&bytes(total.max(wanted.len()))?>available{
+        if let Some(pcm)=islands::try_mix(p,wanted.clone(),end,total,silent,available)?{return Ok(pcm);}
+    }
+    reference(p,total,wanted,available,plan)
+}
 #[cfg(test)]
 fn mix_export_range(p: &Project, wanted: Range<usize>) -> Result<Vec<f32>, String> {
     let plan=validate_project_audio(p).map_err(|e|e.to_string())?;
@@ -274,8 +285,9 @@ fn mix_range_validated(p: &Project, wanted: Range<usize>,plan:&super::nested::Pl
         {
             break (origin, reserve);
         }
+        let ordinary_over_budget=supported && max_decode<=crate::color::process::decode_capture_cap() && reserve>available;
         if probed {
-            return reference(p, total, wanted, available,plan);
+            return reference_or_islands(p,total,wanted,end,available,plan,&silent,ordinary_over_budget);
         }
         probed = true;
         let mut seen = HashSet::new();
@@ -292,7 +304,7 @@ fn mix_range_validated(p: &Project, wanted: Range<usize>,plan:&super::nested::Pl
             }
         }
         if silent.is_empty() {
-            return reference(p, total, wanted, available,plan);
+            return reference_or_islands(p,total,wanted,end,available,plan,&silent,ordinary_over_budget);
         }
     };
     crate::guard::reserve(reserve);
@@ -633,6 +645,53 @@ mod tests {
         p.assets.get_mut(id).unwrap().path=bad.to_string_lossy().into_owned();
         assert!(audible(p).any(|(_,path)|path.ends_with(".mkv")));
         assert!(mix_export_range(p,want).unwrap_err().contains("audio range decode failed"));
+    }
+    #[test]
+    fn disjoint_ordinary_cues_near_two_hours_preserve_exact_limiter_and_sample_clock(){
+        struct Dir(PathBuf);impl Drop for Dir{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+        let root=std::env::temp_dir().join(format!("kimo-island-cues-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&root).unwrap();let dir=Dir(root);
+        let words=|path:&std::path::Path,loud:bool|{
+            let frames=12000;let n=frames as u32*4;let mut b=vec![];
+            b.extend(b"RIFF");b.extend((36+n).to_le_bytes());b.extend(b"WAVEfmt ");b.extend(16u32.to_le_bytes());b.extend(1u16.to_le_bytes());b.extend(2u16.to_le_bytes());
+            b.extend((SR as u32).to_le_bytes());b.extend((SR as u32*4).to_le_bytes());b.extend(4u16.to_le_bytes());b.extend(16u16.to_le_bytes());b.extend(b"data");b.extend(n.to_le_bytes());
+            for i in 0..frames{let vals=if loud{[if i%11==0{-16384i16}else{16384},if i%13==0{14336i16}else{-14336}]}
+                else{[((i*137+777)%2001) as i16-1000,((i*173+313)%3001) as i16-1500]};for v in vals{b.extend(v.to_le_bytes());}}
+            std::fs::write(path,b).unwrap();
+        };
+        let early=dir.0.join("early.wav");let tail=dir.0.join("tail.wav");words(&early,true);words(&tail,false);
+        let mut s=Session::new();let mut ids=vec![];
+        for(i,path)in [&early,&tail].into_iter().enumerate(){
+            let a=dispatch(&mut s,"import_media",&json!({"path":path})).unwrap()["asset_id"].clone();
+            ids.push(dispatch(&mut s,"add_audio_clip",&json!({"asset_id":a,"start":if i==0{0.125}else{2.},"duration":0.25,"volume":if i==0{4.}else{1.}})).unwrap()["clip_id"].as_str().unwrap().to_owned());
+        }
+        let short=s.project.clone();let full=mix_checked(&short).unwrap();let old=2*SR;
+        let expected=&full[old*2..(old+12000)*2];
+        // Short contiguous path keeps the exact same result as the full mix.
+        same(&mix_export_range(&short,old..old+12000).unwrap(),expected);
+        let mut l=crate::resource_limits::current();l.memory_bytes=360*1024*1024;let _g=crate::resource_limits::install(l);
+        let late=7199*SR+30000;let p=&mut s.project;
+        p.find_clip_mut(&ids[1]).unwrap().start=late as f64/SR as f64;
+        let actual=mix_export_range(p,late..late+12000).unwrap();same(&actual,expected);
+        // The old false unity reset is measurably wrong for this quiet tail.
+        let mut reset=short.clone();reset.find_clip_mut(&ids[0]).unwrap().audio.mute=true;
+        let wrong=mix_checked(&reset).unwrap();assert!(wrong[old*2..(old+12000)*2].iter().zip(&actual).any(|(a,b)|a.to_bits()!=b.to_bits()));
+        let mut joined=mix_export_range(p,late..late+5999).unwrap();joined.extend(mix_export_range(p,late+5999..late+12000).unwrap());same(&joined,&actual);
+        let padded=mix_export_range(p,late..late+12011).unwrap();same(&padded[..actual.len()],&actual);assert!(padded[actual.len()..].iter().all(|v|v.to_bits()==0));
+        // A short J/L view with nonzero source in-point and automation uses
+        // the exact same absolute sample lattice/key offset in both paths.
+        let configure=|p:&mut Project|{let c=p.find_clip_mut(&ids[1]).unwrap();c.in_point=0.025;c.duration=0.2;c.audio.lead=0.01;c.audio.tail=0.01;
+            c.audio.fade_in=0.02;c.audio.fade_out=0.015;c.audio.volume.set_key(0.04,0.9,Ease::Linear);c.audio.pan.set_key(0.13,0.25,Ease::Linear);};
+        let mut local=short;configure(&mut local);configure(p);
+        let a=old-480;let b=old+9600;let full=mix_checked(&local).unwrap();
+        same(&mix_export_range(p,late-480..late+9600).unwrap(),&full[a*2..b*2]);
+        // Unsupported clip processing remains reference/refusal, rather
+        // than resetting its history or dropping an earlier invalid source.
+        p.find_clip_mut(&ids[0]).unwrap().audio.compress=true;
+        let err=mix_export_range(p,late..late+1000).unwrap_err();assert!(err.contains("continuous reference mix"),"{err}");
+        p.find_clip_mut(&ids[0]).unwrap().audio.compress=false;
+        std::fs::write(&early,b"bad unpinned early source").unwrap();
+        let err=mix_export_range(p,late..late+1000).unwrap_err();assert!(err.contains("audio range decode failed"),"{err}");
     }
     #[test]
     fn stateful_processing_uses_full_reference_or_an_explicit_budget_error() {
