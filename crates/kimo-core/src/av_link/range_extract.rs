@@ -271,8 +271,25 @@ fn groups(
             }
             Class::Shift => {
                 let mut moved = g.clone();
+                let picture_shift = k.nearest_sample(Clock::add(g.picture().start, lo - hi)?)
+                    - k.nearest_sample(g.picture().start);
                 for (old, m) in g.members.iter().zip(&mut moved.members) {
                     m.change("move", lo - hi, k)?;
+                    if !m.picture {
+                        // Whole-material extraction promises the retained
+                        // sound unchanged. Projecting a fractional NTSC
+                        // displacement onto absolute sample edges must not
+                        // add/drop a sample or alter its actual picture sync.
+                        let old_count = k.nearest_sample(old.end) - k.nearest_sample(old.start);
+                        let new_count = k.nearest_sample(m.end) - k.nearest_sample(m.start);
+                        if old_count != new_count {
+                            return Err(format!("range extract would change projected sound sample count for linked member '{}'; choose a sample-integral range or explicitly align sound",m.clip_id));
+                        }
+                        if k.nearest_sample(m.start) - k.nearest_sample(old.start) != picture_shift
+                        {
+                            return Err(format!("range extract would change projected sound synchronization for linked member '{}'; choose a sample-integral range or explicitly align sound",m.clip_id));
+                        }
+                    }
                     lock_and_check(p, &by, m, k)?;
                     let (start, duration, source_in) = m.projected(k)?;
                     changes.push(

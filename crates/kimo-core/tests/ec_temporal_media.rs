@@ -14,16 +14,40 @@ use std::{
 const W: usize = 64;
 const H: usize = 48;
 const BYTES: usize = W * H * 4;
-struct File(PathBuf);
-impl Drop for File {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+// Windows' SystemTime can repeat across concurrently started tests. Own an
+// atomically reserved directory per fixture, including source, proxy and
+// renamed offline file, rather than using a timestamp as a unique filename.
+struct Fixture(PathBuf, PathBuf);
+impl Fixture {
+    fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        loop {
+            let dir = std::env::temp_dir().join(format!(
+                "kimo-ec-media-{}-{stamp}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => return Self(dir.join("source.mp4"), dir),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("reserve independent temporal media fixture: {e}"),
+            }
+        }
     }
 }
-fn fixture() -> File {
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.1);
+    }
+}
+fn fixture() -> Fixture {
     fixture_with_gap(true)
 }
-fn fixture_with_gap(long_hold: bool) -> File {
+fn fixture_with_gap(long_hold: bool) -> Fixture {
     // The proxy validator intentionally refuses stalls longer than one second.
     // Keep a shorter VFR gap for that workflow, not for the original tests.
     let select = if long_hold {
@@ -32,14 +56,7 @@ fn fixture_with_gap(long_hold: bool) -> File {
         "select='not(between(n,36,45))*not(eq(mod(n,11),8))'"
     };
 
-    let file = File(std::env::temp_dir().join(format!(
-            "kimo-ec-media-{}-{}.mp4",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        )));
+    let file = Fixture::new();
     let out = Command::new("ffmpeg")
         .args([
             "-v",
@@ -245,14 +262,14 @@ fn nested_temporal_preview_stays_on_selected_proxy_with_original_offline() {
         kimo_core::model::Source::Media { asset } => asset.clone(),
         _ => unreachable!(),
     };
-    let proxy = File(file.0.with_extension("proxy.mp4"));
+    let proxy = file.0.with_extension("proxy.mp4");
     call(
         &mut s,
         "proxy_generate",
-        json!({"asset_id":asset,"max_side":64,"path":proxy.0}),
+        json!({"asset_id":asset,"max_side":64,"path":proxy}),
     );
     call(&mut s, "proxy_set_enabled", json!({"enabled":true}));
-    let oracle = reference(&proxy.0);
+    let oracle = reference(&proxy);
     let nest = call(&mut s, "group_clips", json!({"clip_ids":[c]}))["clip_id"]
         .as_str()
         .unwrap()
@@ -262,8 +279,8 @@ fn nested_temporal_preview_stays_on_selected_proxy_with_original_offline() {
     cache.decode_budget = Some(BYTES * 4);
     render::prepare_preview_range(&s.project, &mut cache, 5., 5.).unwrap();
     assert_eq!(cache.proxy_assets(), vec![asset]);
-    let offline = File(file.0.with_extension("offline"));
-    std::fs::rename(&file.0, &offline.0).unwrap();
+    let offline = file.0.with_extension("offline");
+    std::fs::rename(&file.0, &offline).unwrap();
     assert_frame(
         &render::export_frame_rgba8(&s.project, 5., &cache).unwrap(),
         &oracle,
