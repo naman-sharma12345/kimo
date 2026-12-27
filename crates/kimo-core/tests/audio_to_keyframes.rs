@@ -3,15 +3,37 @@
 //! lag the envelope the way they promise; bands and channels must select what they name; keys outside the span survive.
 use kimo_core::commands::{dispatch, Session};
 use serde_json::{json, Value};
+use std::{path::PathBuf, sync::atomic::{AtomicU64, Ordering}};
 
 const SR: usize = 48000;
 fn c(s: &mut Session, n: &str, a: Value) -> Value { dispatch(s, n, &a).unwrap_or_else(|e| panic!("{n}: {e}")) }
 fn id(v: &Value, k: &str) -> String { v[k].as_str().unwrap().to_string() }
+/// Each fixture owns a unique directory for the full lifetime of its Session.
+/// Multiple parallel tests (and the nested raw-reference scene) otherwise
+/// wrote the same `std.wav`; renaming onto a file another decoder has open
+/// fails with Windows ERROR_ACCESS_DENIED. Never replace a shared fixture.
+struct TestWav { dir: PathBuf, path: String }
+impl TestWav { fn path(&self) -> &str { &self.path } }
+impl Drop for TestWav { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.dir); } }
+fn fixture(name: &str) -> TestWav {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let dir = (0..1024).find_map(|_| {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("kimo-a2k-{}-{n}", std::process::id()));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => Some(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => None,
+            Err(e) => panic!("create audio keyframe fixture directory: {e}"),
+        }
+    }).expect("allocate unique audio keyframe fixture directory");
+    let path = dir.join(format!("{name}.wav")).to_str().unwrap().to_owned();
+    TestWav { dir, path }
+}
 /// 4 s stereo: per second segment (left amp, right amp, Hz).
-fn wav(name: &str, segs: [(f32, f32, f32); 4]) -> String {
-    let path = std::env::temp_dir().join(format!("kimo-a2k-{}-{name}.wav", std::process::id())); let mut pcm = Vec::with_capacity(SR * 8);
+fn wav(name: &str, segs: [(f32, f32, f32); 4]) -> TestWav {
+    let fixture = fixture(name); let mut pcm = Vec::with_capacity(SR * 8);
     for i in 0..SR * 4 { let (l, r, hz) = segs[i / SR]; let v = (std::f32::consts::TAU * hz * i as f32 / SR as f32).sin(); pcm.push(l * v); pcm.push(r * v); }
-    kimo_core::audio::write_wav(path.to_str().unwrap(), &pcm).unwrap(); path.to_str().unwrap().to_string()
+    kimo_core::audio::write_wav(fixture.path(), &pcm).unwrap(); fixture
 }
 /// A 4 s solid on track 1 (the keyed clip) and the WAV as an audio clip at 0 s.
 fn scene(path: &str) -> (Session, String, String) {
@@ -22,11 +44,11 @@ fn scene(path: &str) -> (Session, String, String) {
     (s, v, au)
 }
 fn val(s: &Session, clip: &str, prop: &str, t: f64) -> f64 { let c = s.project.find_clip(clip).unwrap(); let p = c.props.get(prop).unwrap_or_else(|| panic!("{prop} not keyed")); p.at(t) }
-fn standard() -> String { wav("std", [(0.0, 0.0, 440.0), (0.8, 0.8, 440.0), (0.08, 0.08, 440.0), (0.0, 0.0, 440.0)]) }
+fn standard() -> TestWav { wav("std", [(0.0, 0.0, 440.0), (0.8, 0.8, 440.0), (0.08, 0.08, 440.0), (0.0, 0.0, 440.0)]) }
 
 #[test]
 fn loudness_maps_silence_to_min_loud_to_max_and_quiet_in_between_by_db() {
-    let (mut s, v, au) = scene(&standard());
+    let source = standard(); let (mut s, v, au) = scene(source.path());
     let r = c(&mut s, "audio_to_keyframes", json!({"clip_id": v, "source_clip_id": au, "property": "scale", "min": 1.0, "max": 1.5, "floor_db": -60}));
     assert_eq!(r["keys"], 41, "{r}");
     let (sil, loud, quiet, end) = (val(&s, &v, "scale", 0.5), val(&s, &v, "scale", 1.5), val(&s, &v, "scale", 2.5), val(&s, &v, "scale", 3.5));
@@ -40,7 +62,7 @@ fn loudness_maps_silence_to_min_loud_to_max_and_quiet_in_between_by_db() {
 
 #[test]
 fn attack_release_and_smoothing_lag_the_envelope() {
-    let (mut s, v, au) = scene(&standard());
+    let source = standard(); let (mut s, v, au) = scene(source.path());
     c(&mut s, "audio_to_keyframes", json!({"clip_id": v, "source_clip_id": au, "property": "scale", "min": 1.0, "max": 1.5, "floor_db": -60}));
     let (raw_rise, raw_fall, raw_edge) = (val(&s, &v, "scale", 1.1), val(&s, &v, "scale", 2.1), val(&s, &v, "scale", 1.05));
     c(&mut s, "audio_to_keyframes", json!({"clip_id": v, "source_clip_id": au, "property": "scale", "min": 1.0, "max": 1.5, "floor_db": -60, "attack": 0.3}));
@@ -49,7 +71,7 @@ fn attack_release_and_smoothing_lag_the_envelope() {
     c(&mut s, "audio_to_keyframes", json!({"clip_id": v, "source_clip_id": au, "property": "scale", "min": 1.0, "max": 1.5, "floor_db": -60, "release": 0.3}));
     let rel = val(&s, &v, "scale", 2.1); assert!(raw_fall < 1.36 && rel > 1.40, "release 0.3 s must hold the level as it falls: raw {raw_fall}, with release {rel}");
     c(&mut s, "audio_to_keyframes", json!({"clip_id": v, "source_clip_id": au, "property": "scale", "min": 1.0, "max": 1.5, "floor_db": -60, "smoothing": 0.5}));
-    let sm = val(&s, &v, "scale", 1.0); let raw_at_1 = { let (mut s2, v2, au2) = scene(&standard()); c(&mut s2, "audio_to_keyframes", json!({"clip_id": v2, "source_clip_id": au2, "property": "scale", "min": 1.0, "max": 1.5, "floor_db": -60})); val(&s2, &v2, "scale", 0.8) };
+    let sm = val(&s, &v, "scale", 1.0); let raw_at_1 = { let raw_source = standard(); let (mut s2, v2, au2) = scene(raw_source.path()); c(&mut s2, "audio_to_keyframes", json!({"clip_id": v2, "source_clip_id": au2, "property": "scale", "min": 1.0, "max": 1.5, "floor_db": -60})); val(&s2, &v2, "scale", 0.8) };
     assert!(sm > 1.1 && sm < 1.42 && raw_at_1 < 1.01, "smoothing 0.5 s must average across the onset: smoothed at 1.0 s {sm}, raw at 0.8 s {raw_at_1}");
     let _ = raw_edge;
 }
@@ -57,7 +79,7 @@ fn attack_release_and_smoothing_lag_the_envelope() {
 #[test]
 fn bands_and_channels_select_what_they_name() {
     let p = wav("bands", [(0.6, 0.6, 80.0), (0.6, 0.6, 6000.0), (0.0, 0.6, 440.0), (0.0, 0.0, 440.0)]);
-    let (mut s, v, au) = scene(&p);
+    let (mut s, v, au) = scene(p.path());
     c(&mut s, "audio_to_keyframes", json!({"clip_id": v, "source_clip_id": au, "property": "scale", "min": 1.0, "max": 1.5, "band": "low", "end": 2.0}));
     let (bass, treble) = (val(&s, &v, "scale", 0.5), val(&s, &v, "scale", 1.5)); assert!(bass > 1.45 && treble < 1.1, "band low: the 80 Hz second {bass}, the 6 kHz second {treble}");
     c(&mut s, "audio_to_keyframes", json!({"clip_id": v, "source_clip_id": au, "property": "scale", "min": 1.0, "max": 1.5, "band": "high", "end": 2.0}));
@@ -70,7 +92,7 @@ fn bands_and_channels_select_what_they_name() {
 
 #[test]
 fn effect_params_are_keyed_and_keys_outside_the_span_survive() {
-    let (mut s, v, au) = scene(&standard());
+    let source = standard(); let (mut s, v, au) = scene(source.path());
     let e = id(&c(&mut s, "add_effect", json!({"clip_id": v, "kind": "blur"})), "effect_id");
     c(&mut s, "set_keyframe", json!({"clip_id": v, "property": "scale", "time": 3.9, "value": 2.0}));
     c(&mut s, "audio_to_keyframes", json!({"clip_id": v, "source_clip_id": au, "property": "radius", "effect_id": e, "max": 30.0}));
@@ -84,7 +106,7 @@ fn effect_params_are_keyed_and_keys_outside_the_span_survive() {
 
 #[test]
 fn bad_input_is_refused_without_changing_the_project() {
-    let (mut s, v, au) = scene(&standard()); let before = serde_json::to_string(&s.project).unwrap();
+    let source = standard(); let (mut s, v, au) = scene(source.path()); let before = serde_json::to_string(&s.project).unwrap();
     for (args, want) in [
         (json!({"clip_id": v, "property": "scale"}), "needs max"),
         (json!({"clip_id": v, "source_clip_id": au, "property": "wobble", "max": 1.0}), "unknown clip property"),
