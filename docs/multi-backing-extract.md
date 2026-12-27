@@ -123,3 +123,25 @@ extra full-frame coefficient storage. It is a distinct reader-schema 22
 feature including stored/nested graphs and literal template/hook data. A
 project with this feature must not claim a lower schema, and invalid
 color-domain/graph wrappers and adjustment/transition hosts refuse.
+
+## Independent native real-stock proof
+
+`python3 tools/validation/multi_backing_stock_proof.py KIMO_MCP STOCK_DIR NEW_OUT`
+requires FFmpeg, NumPy, Pillow and official OpenEXR SDK. `STOCK_DIR` contains
+the reviewed original CC0 `speedboat.webm` and `mthood.webm`; both exact SHA1
+and SHA256 are required. The independently decoded SDR stock textures have
+explicit authored sRGB-to-linear interpretation, not measured camera
+radiometry. A controlled irregular soft oval/wisp shape and HDR foreground
+texture are authored on three clean backing variants plus separate heldout;
+a separate diagonal RGB transport element contains no displaced backdrop
+sampling. Native graph extraction generates actual full-float matte,
+associated transparent cutout, P diagnostic, RGB transmission, and novel
+stock recomposites. All complete RGBA pixels are compared against independent
+known coefficients; clear exterior exact. Native direct still renders of
+target and selected captures compare to exact authored FLOAT words. A
+small heldout-only perturbation leaves fit output bit-identical, two-pair
+admission is checked, and independent bad captured/backing/opacity/model/
+role cases refuse without publishing output. `comparison.png` shows actual
+native graph outputs and the authored inputs; do not infer real captured
+set geometry, natural transparency, optical refraction or universal keying
+quality from this controlled fixture.
