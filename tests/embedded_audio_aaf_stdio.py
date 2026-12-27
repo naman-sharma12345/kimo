@@ -26,7 +26,7 @@ END = 0xFFFFFFFE
 
 def aaf_class(n):
     # SMPTE AAF object class UL in GUID field byte order.
-    return bytes.fromhex("0101010d0101") + bytes([n, 0]) + bytes.fromhex("060e2b3402060101")
+    return bytes.fromhex("0101010d0101") + bytes([0, n]) + bytes.fromhex("060e2b3402060101")
 
 
 class Compound:
@@ -335,12 +335,12 @@ def proof(k,d):
     assert all(Path(path).read_bytes()==originals[aid] for aid,(path,*_) in files.items())
     # Force the selected essence cap independently of source duration.
     c("new_project",width=64,height=64,fps=25)
-    huge=d/"oversized.wav";big=bytes((16<<20)+8)
+    huge=d/"oversized.wav";big=bytes((16<<20)+32)
     fmt=struct.pack("<HHIIHH",1,2,96000,768000,8,32)
     body=b"WAVE"+chunk(b"fmt ",fmt)+chunk(b"data",big)
     huge.write_bytes(b"RIFF"+struct.pack("<I",len(body))+body)
     aid=c("import_media",path=str(huge))["asset_id"]
-    c("add_audio_clip",asset_id=aid,start=0,duration=(len(big)//8-1)/96000)
+    c("add_audio_clip",asset_id=aid,start=0,duration=(len(big)//8)/96000)
     c("pin_original_media",asset_ids=[aid]);largeproj=c("get_project")
     refused(lambda:c("export_aaf",path=str(bad),audio_post=True,embedded_handles=0),"exceeds 16 MiB")
     assert c("get_project")==largeproj and not bad.exists() and out.read_bytes()==prior
