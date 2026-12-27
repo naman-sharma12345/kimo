@@ -1,0 +1,146 @@
+{
+  "author": "pyaaf2 1.7.1",
+  "fixture_sha256": "a401d355f7c33976df1b3ec349e45004929f28eedc3a1054b3f8fad1faffee8d",
+  "composition_mob_id": "060a2b340101010501010f20130000003e610e56bcda8a4abd00c83fa448fb29",
+  "name": "FOREIGN 48k independent production sound",
+  "rate": 48000,
+  "picture_rate": [
+    25,
+    1
+  ],
+  "timecode_start_frames": 90000,
+  "sequence_end": 19200,
+  "sources": [
+    {
+      "name": "../escape-radio",
+      "ch": 2,
+      "bits": 16,
+      "n": 12001,
+      "salt": 3,
+      "aaf_name": "../escape-radio.PHYS",
+      "file_mob_id": "060a2b340101010501010f20130000009259c7b95c171c4989e014e619939198",
+      "file_slot_id": 1,
+      "pcm_sha256": "b4cf0af4a89704bd230f032223114a7866d2ba4f658e1289a213e7d65c0ced46",
+      "pcm_bytes": 48004,
+      "master_mob_id": "060a2b340101010501010f2013000000cd9e2bc80c29504dbe00b764d3f3391b",
+      "master_slot_id": 1
+    },
+    {
+      "name": "boom",
+      "ch": 1,
+      "bits": 24,
+      "n": 16001,
+      "salt": 7,
+      "aaf_name": "boom.PHYS",
+      "file_mob_id": "060a2b340101010501010f201300000064c98d403239304ca61bf8404025daed",
+      "file_slot_id": 1,
+      "pcm_sha256": "128f672a58f3a78026b7e77308ee5b9b331d3392890c42d5decbb3e4f83d3d02",
+      "pcm_bytes": 48003,
+      "master_mob_id": "060a2b340101010501010f20130000007c61f0929a9d6b48a6d65c34e22dde9b",
+      "master_slot_id": 1
+    },
+    {
+      "name": "room",
+      "ch": 2,
+      "bits": 32,
+      "n": 10003,
+      "salt": 11,
+      "aaf_name": "room.PHYS",
+      "file_mob_id": "060a2b340101010501010f201300000069a77b7478c48b4ba1f752b4a29dc039",
+      "file_slot_id": 1,
+      "pcm_sha256": "adf51e1d061c7507b0387fc346bcff3cc5cc468908b3e70d1b2d94756340f132",
+      "pcm_bytes": 80024,
+      "master_mob_id": "060a2b340101010501010f20130000006284ba76289aec4ebc3083c796e4770b",
+      "master_slot_id": 1
+    }
+  ],
+  "lanes": [
+    {
+      "name": "Production radio",
+      "physical": 1,
+      "slot_id": 2,
+      "edits": [
+        {
+          "source": 0,
+          "at": 17,
+          "length": 4801,
+          "start": 401,
+          "gain": {
+            "constant": 0.5
+          },
+          "item_index": 1
+        },
+        {
+          "source": 0,
+          "at": 5325,
+          "length": 3001,
+          "start": 3011,
+          "gain": {
+            "linear": true,
+            "sample_gain_points": [
+              [
+                0,
+                0.25
+              ],
+              [
+                1001,
+                0.75
+              ],
+              [
+                3001,
+                0.5
+              ]
+            ]
+          },
+          "item_index": 3
+        }
+      ]
+    },
+    {
+      "name": "Production boom",
+      "physical": 2,
+      "slot_id": 3,
+      "edits": [
+        {
+          "source": 1,
+          "at": 101,
+          "length": 6001,
+          "start": 713,
+          "gain": {
+            "linear": false,
+            "sample_gain_points": [
+              [
+                0,
+                0.5
+              ],
+              [
+                3001,
+                0.25
+              ],
+              [
+                6001,
+                0.25
+              ]
+            ]
+          },
+          "item_index": 1
+        }
+      ]
+    },
+    {
+      "name": "Room tone",
+      "physical": 3,
+      "slot_id": 4,
+      "edits": [
+        {
+          "source": 2,
+          "at": 7001,
+          "length": 4097,
+          "start": 1234,
+          "gain": null,
+          "item_index": 1
+        }
+      ]
+    }
+  ]
+}

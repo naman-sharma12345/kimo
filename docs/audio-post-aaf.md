@@ -117,3 +117,88 @@ composition-to-master-to-file Mob graph. With optional external test-only
 MIT-licensed `pyaaf2` 1.7.1 installed, `KIMO_VERIFY_PYAAF2=1` additionally
 requires that independent library to resolve the same edit, gain and essence
 data while every original WAV path is offline. No new runtime dependency.
+
+## Verified embedded AAF return into an editable sound project
+
+The separate `ingest_verified_embedded_sound_aaf` command handles a
+reviewed, self-contained sound-only AAF without changing the current project:
+
+```json
+{"path":"/work/facility-return.aaf","expected_sha256":"<reviewed full SHA-256>","dest_dir":"/work/verified-sound-return","canvas_width":1920,"canvas_height":1080}
+```
+
+Its first production import profile is deliberately limited to **native
+48,000 Hz mono/stereo integer PCM16/24/32**, one flat composition, exact
+48,000/1 zero-origin sound lane slots with explicit track numbers, raw
+embedded `EssenceData` and explicit `PCMDescriptor`, a complete zero-origin
+file SourceMob and whole-file MasterMob reference, and positive, exact
+sample Clip/Filler ranges. It independently validates the actual object
+classes, dictionary definitions, MobIDs and both source-slot hops instead
+of using default values from the general AAF interchange reader. The
+optional standard clip gain is restricted to constant or linear/hold
+amplitudes on the exact 1/65536 lattice in 0…4, with exact absolute
+normalized control-point sample positions. No pan, transitions, nested
+compositions, markers, arbitrary metadata, external locators, missing or
+unreferenced essence, unequal track extents, ambiguous descriptor fields,
+big-endian streams, or higher sample rates are silently flattened.
+In particular, a 96 kHz source with an odd native handle can land between
+48 kHz mixer samples. Import refuses this rate/phase rather than adding,
+dropping or rounding a sample; its original embedded export remains useful
+for external native-rate editing facilities.
+
+A successful new package contains:
+
+- `source.aaf`: the original reviewed AAF byte-for-byte.
+- `media/source-NNNN.wav`: each complete raw embedded stream in a normal
+  RIFF PCM header, all native integer words, channels and handles untouched.
+  Source filenames are deterministic ordinal names, **never** derived as
+  paths from arbitrary Mob names.
+- `sound.kimo`: a normal editable project with separate sound lanes, exact
+  48 kHz source/record positions, relative WAV paths and complete media
+  pins. `canvas_width/height` is a blank working canvas, not claimed source
+  picture data. If AAF terminal filler extends beyond the final sound clip,
+  a clearly named locked, muted, invisible audio-only extent carrier
+  preserves runtime without synthesizing PCM or picture. Its identity and
+  precise silence length are explicitly reported.
+- `sound-map.json`: actual Mob and slot identities, original AAF hash,
+  native WAV and PCM hashes, exact source and record ranges, supported
+  gain, original labels, and explicit composition timecode/rate/drop flag.
+  The editable project's record samples stay relative to sequence zero;
+  source timecode, recorder metadata and project picture are not invented.
+
+The command checks the reviewed SHA and all source/clock/length contracts
+before creating a private staging directory. Every actual staged member
+is reopened and compared, extracted PCM sample bytes are verified, project
+serialization is reopened, every relative pin/range/gain and terminal
+extent is revalidated, and the input AAF full hash is checked again before
+atomic Windows/Linux create-only publication. A failed input cannot
+replace an existing package or change an open project. Move the complete
+folder and load `sound.kimo` to work; no input AAF or original workstation
+recording path is needed for playback. Limits: 32 MiB input AAF, 16 MiB
+complete embedded PCM, 256 source files, 256 sound lanes, 2,048 edits and
+bounded gain points, plus normal session resource limits.
+
+**Standard gain identity correction:** per [AMWA AS-01 §§12.17–12.18](https://static.amwa.tv/as-01-aaf-edit-protocol-spec.pdf), gain and pan
+are different operations. The `MonoAudioGain` standard identifier is
+`9D2EA894-0968-11D3-8A38-0050040EF7D2`; the previous vendored writer used
+`…893`, which is `MonoAudioPan`. This narrow correction follows upstream
+craft-aaf's documented fix (craft-libs #4335). Newly written gain-bearing
+AAF bytes intentionally change to the correct identifier. Historical old
+files remain readable **only** if their actual dictionary explicitly
+labels that identity `Mono Audio Gain`, declares one non-timewarp sound
+input and exactly Amplitude, and the group has just that Amplitude
+parameter. Standard Pan, including genuine `ParameterDef_Pan`, is not
+converted to gain. This is interchange integrity, not DAW certification.
+
+The gated `tests/verified_embedded_sound_aaf_stdio.py` uses the independently
+pyaaf2-authored files in `tests/data/foreign_embedded_sound.aaf` and
+`foreign_embedded_pan.aaf`; the source and edit oracle is in
+`foreign_embedded_sound.json`, with reproduction helper
+`tests/embedded_aaf_foreign_fixture.py`. The MIT-licensed pyaaf2 1.7.1
+writer created standard PCMDescriptor/EssenceData and standard gain/Pan
+objects from original deterministic nonmusical technical words. The
+fixture is not a Kimo-export round trip, and no pyaaf2 dependency is needed
+to run the native gate. Independent CFB inspection, native PCM source
+byte and actual playback verification, relocation, edit/undo/reload and
+re-export, malformed metadata, correct standard Pan refusal and old
+labelled gain compatibility are checked separately.

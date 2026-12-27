@@ -411,6 +411,9 @@ fn pcm_source(m: &Obj, e: &Obj, dict: &Obj, id: Mob) -> Result<EmbeddedSource> {
     if d.class != cls::PCM_DESCRIPTOR {
         return Err(bad("embedded essence must have explicit PCMDescriptor"));
     }
+    if d.get(pid::LOCATOR).is_some() {
+        return Err(bad("linked/mixed AAF media not accepted"));
+    }
     allow(
         d,
         &[
@@ -426,9 +429,6 @@ fn pcm_source(m: &Obj, e: &Obj, dict: &Obj, id: Mob) -> Result<EmbeddedSource> {
         ],
         "PCM descriptor",
     )?;
-    if d.get(pid::LOCATOR).is_some() {
-        return Err(bad("linked/mixed AAF media not accepted"));
-    }
     if d.get(pid::CONTAINER_FORMAT).is_some()
         && weak_def(
             d,
