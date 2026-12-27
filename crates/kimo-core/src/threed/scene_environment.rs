@@ -34,6 +34,7 @@ pub struct Prepared {
 struct Escape {
     pixels: Vec<[f32; 4]>,
     rotation_radians: f64,
+    max_radiance: [f64; 3],
 }
 impl Prepared {
     pub fn load(env: &Environment, gamut: usize, white: f64) -> Result<Self, String> {
@@ -65,13 +66,29 @@ impl Prepared {
             size: [w, h],
             polar_bins: env.polar_bins,
             escape: if retain_source {
+                let mut max_radiance = [0f64; 3];
+                for (i, p) in pixels.iter().enumerate() {
+                    if i % 65536 == 0 {
+                        crate::guard::check();
+                    }
+                    for j in 0..3 {
+                        max_radiance[j] = max_radiance[j].max(f64::from(p[j]));
+                    }
+                }
                 Some(Escape {
                     pixels,
                     rotation_radians: env.rotation_degrees.rem_euclid(360.).to_radians(),
+                    max_radiance,
                 })
             } else {
                 None
             },
+        })
+    }
+    pub(super) fn max_escape_radiance(&self) -> Result<[f64; 3], String> {
+        self.escape.as_ref().map(|e| e.max_radiance).ok_or_else(|| {
+            "invalid_environment: bounded dielectric requires retained original radiance cells"
+                .into()
         })
     }
     pub(super) fn escape_radiance(&self, dir: [f64; 3]) -> Result<[f64; 3], String> {
@@ -182,6 +199,7 @@ mod tests {
             escape: Some(Escape {
                 pixels: (0..8).map(|i| [i as f32, 16. + i as f32, 0., 1.]).collect(),
                 rotation_radians,
+                max_radiance: [7., 23., 0.],
             }),
         };
         let a = env(0.);

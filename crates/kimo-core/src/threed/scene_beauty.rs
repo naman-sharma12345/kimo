@@ -14,6 +14,9 @@ use super::{
     vertex_stream::unit,
 };
 use serde::{Deserialize, Serialize};
+#[path = "scene_dielectric.rs"]
+mod dielectric;
+use dielectric::Glass;
 
 fn default_grid() -> usize {
     2
@@ -48,8 +51,21 @@ pub struct Options {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TransportSurface {
-    IdealMirror { material: usize, reflectance: V3 },
-    Emission { material: usize, radiance: V3 },
+    IdealMirror {
+        material: usize,
+        reflectance: V3,
+    },
+    Emission {
+        material: usize,
+        radiance: V3,
+    },
+    ClosedConvexDielectric {
+        material: usize,
+        ior: f64,
+        absorption_per_scene_unit: V3,
+        max_segments: usize,
+        max_absolute_error: f64,
+    },
 }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -61,12 +77,21 @@ enum Role {
     Ordinary,
     IdealMirror(V3),
     Emission(V3),
+    Dielectric(Glass),
 }
 impl Transport {
     pub fn has_mirror(&self) -> bool {
         self.surfaces
             .iter()
             .any(|s| matches!(s, TransportSurface::IdealMirror { .. }))
+    }
+    pub fn has_dielectric(&self) -> bool {
+        self.surfaces
+            .iter()
+            .any(|s| matches!(s, TransportSurface::ClosedConvexDielectric { .. }))
+    }
+    pub fn retains_escape(&self) -> bool {
+        self.has_mirror() || self.has_dielectric()
     }
     fn roles(&self, scene: &Scene, textures: &TextureSet) -> Result<Vec<Role>, String> {
         if self.surfaces.is_empty() || self.surfaces.len() > scene.materials.len() {
@@ -79,7 +104,7 @@ impl Transport {
                 .any(|s| s.is_some())
         });
         if textured || !textures.is_empty() {
-            return Err("unsupported_transport: ideal mirror/emission profile requires untextured opaque geometry; secondary texture derivatives are not supported".into());
+            return Err("unsupported_transport: explicit mirror/emission/dielectric profile requires untextured geometry; secondary texture derivatives are not supported".into());
         }
         crate::resource_limits::reserve(scene.materials.len() * std::mem::size_of::<Role>())?;
         let mut out = vec![Role::Ordinary; scene.materials.len()];
@@ -108,6 +133,24 @@ impl Transport {
                     }
                     (material, Role::Emission(radiance))
                 }
+                TransportSurface::ClosedConvexDielectric {
+                    material,
+                    ior,
+                    absorption_per_scene_unit,
+                    max_segments,
+                    max_absolute_error,
+                } => (
+                    material,
+                    Role::Dielectric(
+                        Glass {
+                            ior,
+                            absorption: absorption_per_scene_unit,
+                            max_segments,
+                            max_absolute_error,
+                        }
+                        .validate()?,
+                    ),
+                ),
             };
             let role = out
                 .get_mut(id)
@@ -116,6 +159,42 @@ impl Transport {
                 return Err("invalid_transport: duplicate material override".into());
             }
             *role = value;
+        }
+        if self.has_dielectric() {
+            if self.has_mirror()
+                || out
+                    .iter()
+                    .filter(|r| matches!(r, Role::Dielectric(_)))
+                    .count()
+                    != 1
+            {
+                return Err("unsupported_dielectric: exactly one closed convex dielectric material; no mirror combinations".into());
+            }
+            if scene
+                .nodes
+                .iter()
+                .filter(|n| matches!(out[n.material], Role::Dielectric(_)))
+                .count()
+                != 1
+            {
+                return Err(
+                    "unsupported_dielectric: exactly one closed convex glass node required".into(),
+                );
+            }
+            for node in &scene.nodes {
+                match out[node.material] {
+                    Role::Dielectric(_)=>{
+                        if scene.materials[node.material].double_sided {
+                            return Err("invalid_dielectric: closed outward-oriented glass requires one-sided primary surface".into());
+                        }
+                        if !matches!(scene.sources[node.source],super::scene::Source::Primitive{..}|super::scene::Source::Stream{..}){
+                            return Err("unsupported_dielectric: explicit primitive or stream glass mesh required".into());
+                        }
+                    }
+                    Role::Emission(_)=>{}
+                    _=>return Err("unsupported_dielectric: exterior geometry must explicitly terminate with emission or zero-radiance absorption; no direct-lit or other transport".into()),
+                }
+            }
         }
         Ok(out)
     }
@@ -136,6 +215,11 @@ pub struct Stats {
     pub mirror_environment_hits: u64,
     pub mirror_emissive_hits: u64,
     pub primary_emissive_hits: u64,
+    pub dielectric_primary_hits: u64,
+    pub dielectric_exterior_rays: u64,
+    pub dielectric_internal_segments: u64,
+    pub dielectric_tir_events: u64,
+    pub dielectric_max_omitted_radiance: f64,
     pub shadow_rays: u64,
     pub blocked_rays: u64,
     pub traversal_work: u64,
@@ -616,6 +700,7 @@ fn reflect_once(
                 stats.mirror_emissive_hits+=1;
                 rgb
             }
+            Role::Dielectric(_)=>return Err("unsupported_dielectric: cannot mix mirror and dielectric pathways".into()),
             Role::Ordinary=>{
                 let q=geometry.surface(&hit,&ray,[[0.;3];2],1,textures)?;
                 if q.textured {return Err("unsupported_transport: secondary textured material".into());}
@@ -759,7 +844,7 @@ fn checked_pixels(w: usize, h: usize) -> Result<usize, String> {
 }
 fn admit_total_rays(planned: u64) -> Result<(), String> {
     if planned > MAX_RAYS.min(crate::resource_limits::current().max_samples) {
-        return Err("limit_exceeded: native scene beauty planned camera/light rays exceed 48000000 (including optional mirror or temporal rays) or session max_samples".into());
+        return Err("limit_exceeded: native scene beauty planned camera/light rays exceed 48000000 (including optional mirror, temporal or dielectric rays) or session max_samples".into());
     }
     Ok(())
 }
@@ -787,6 +872,27 @@ fn prepare_plan(
         .transpose()?
         .unwrap_or_default();
     let mirror_ray = u64::from(transport.is_some_and(Transport::has_mirror));
+    let glass = roles.iter().find_map(|r| {
+        if let Role::Dielectric(g) = r {
+            Some(*g)
+        } else {
+            None
+        }
+    });
+    if glass.is_some()
+        && (opts.lens.is_some()
+            || opts.ambient_irradiance != [0.; 3]
+            || !scene.lights.is_empty()
+            || !opts.suns.is_empty()
+            || !opts.area_lights.is_empty())
+    {
+        return Err("unsupported_dielectric: closed convex dielectric requires pinhole, zero ambient and no direct/sun/area lights; explicit exterior emission or HDRI only".into());
+    }
+    if glass.is_some() {
+        if let Some(env) = env {
+            env.max_escape_radiance()?;
+        }
+    }
     let pixels = checked_pixels(w, h)?;
     if !matches!(opts.pixel_grid, 1 | 2 | 4)
         || opts
@@ -800,9 +906,14 @@ fn prepare_plan(
     let lens = lens_samples(&camera, opts.lens.as_ref())?;
     let beams = shadow_catcher::beams(&scene.lights, &opts.suns, &opts.area_lights, None)?;
     let samples = (opts.pixel_grid * opts.pixel_grid) as u64 * lens.len() as u64;
+    let rays_per_sample = if let Some(g) = glass {
+        2 + 2 * g.max_segments as u64
+    } else {
+        1 + mirror_ray + beams.len() as u64 + environment.len() as u64
+    };
     let planned = (pixels as u64)
         .checked_mul(samples)
-        .and_then(|n| n.checked_mul(1 + mirror_ray + beams.len() as u64 + environment.len() as u64))
+        .and_then(|n| n.checked_mul(rays_per_sample))
         .ok_or("limit_exceeded: native scene beauty planned rays")?;
     Ok(RenderPlan {
         camera,
@@ -836,6 +947,9 @@ fn render_raw(
     } = plan;
     let environment: &[Beam] = env.map_or(&[], |e| e.beams.as_slice());
     let geometry = Geometry::compile(scene, textures, &roles)?;
+    if geometry.is_none() && roles.iter().any(|r| matches!(r, Role::Dielectric(_))) {
+        return Err("invalid_dielectric: empty closed convex mesh".into());
+    }
     let differential = camera.differential();
     let mut stats = Stats {
         aperture_samples: lens.len(),
@@ -845,6 +959,14 @@ fn render_raw(
     };
     let start_work = *work;
     if let Some(geometry) = geometry {
+        let glass = if roles.iter().any(|r| matches!(r, Role::Dielectric(_))) {
+            let c = dielectric::Certified::certify(&geometry, scene, env)?
+                .ok_or("invalid_dielectric: empty convex boundary")?;
+            stats.environment_samples = 0;
+            Some(c)
+        } else {
+            None
+        };
         stats.triangles = geometry.index.triangles();
         if camera.near <= 4e9 {
             for y in 0..h {
@@ -864,41 +986,50 @@ fn render_raw(
                                 let ray = sample.ray(&camera, dir);
                                 stats.primary_rays += 1;
                                 if let Some(hit) = geometry.closest(&ray, work)? {
-                                    let p = geometry.surface(
-                                        &hit,
-                                        &ray,
-                                        differential,
-                                        opts.pixel_grid,
-                                        textures,
-                                    )?;
-                                    if p.textured {
-                                        stats.textured_subsamples += 1;
-                                    }
-                                    let lin = match geometry.role(hit.triangle) {
-                                        Role::Ordinary => shade(
-                                            &p,
-                                            &geometry,
-                                            &beams,
-                                            environment,
-                                            opts.ambient_irradiance,
-                                            &mut stats,
-                                            work,
-                                        )?,
-                                        Role::IdealMirror(reflectance) => reflect_once(
-                                            &p,
-                                            reflectance,
-                                            &geometry,
-                                            &beams,
-                                            environment,
-                                            env,
-                                            opts.ambient_irradiance,
+                                    let role = geometry.role(hit.triangle);
+                                    let lin = if matches!(role, Role::Dielectric(_)) {
+                                        glass
+                                            .as_ref()
+                                            .ok_or("internal: missing dielectric certification")?
+                                            .trace(&geometry, &hit, &ray, env, &mut stats, work)?
+                                    } else {
+                                        let p = geometry.surface(
+                                            &hit,
+                                            &ray,
+                                            differential,
+                                            opts.pixel_grid,
                                             textures,
-                                            &mut stats,
-                                            work,
-                                        )?,
-                                        Role::Emission(rgb) => {
-                                            stats.primary_emissive_hits += 1;
-                                            rgb
+                                        )?;
+                                        if p.textured {
+                                            stats.textured_subsamples += 1;
+                                        }
+                                        match role {
+                                            Role::Ordinary => shade(
+                                                &p,
+                                                &geometry,
+                                                &beams,
+                                                environment,
+                                                opts.ambient_irradiance,
+                                                &mut stats,
+                                                work,
+                                            )?,
+                                            Role::IdealMirror(reflectance) => reflect_once(
+                                                &p,
+                                                reflectance,
+                                                &geometry,
+                                                &beams,
+                                                environment,
+                                                env,
+                                                opts.ambient_irradiance,
+                                                textures,
+                                                &mut stats,
+                                                work,
+                                            )?,
+                                            Role::Emission(rgb) => {
+                                                stats.primary_emissive_hits += 1;
+                                                rgb
+                                            }
+                                            Role::Dielectric(_) => unreachable!(),
                                         }
                                     };
                                     for j in 0..3 {
@@ -1136,8 +1267,8 @@ pub fn render_shutter(
 ) -> Result<ShutterOutput, String> {
     let taps = shutter.taps()?;
     let pixels = checked_pixels(w, h)?;
-    if opts.lens.is_some() || transport.is_some_and(Transport::has_mirror) {
-        return Err("unsupported_shutter: strictly pinhole shutter with no lens tuple or ideal mirror transport; use static beauty for those profiles".into());
+    if opts.lens.is_some() || transport.is_some_and(Transport::retains_escape) {
+        return Err("unsupported_shutter: strictly pinhole shutter with no lens tuple, ideal mirror or dielectric transport; use static beauty for those profiles".into());
     }
     if !matches!(opts.pixel_grid, 1 | 2 | 4) {
         return Err("invalid_shutter: pixel_grid must be 1, 2 or 4".into());

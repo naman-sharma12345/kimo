@@ -1120,3 +1120,178 @@ fn geometric_shutter_native_quaternion_rotation_matches_independent_inverse_plan
     }
     assert!(actual.iter().any(|p| p[3] > 0. && p[3] < 1.));
 }
+
+fn glass_args(size: [f64; 3]) -> Value {
+    let mut a = args();
+    a["width"] = json!(1);
+    a["height"] = json!(1);
+    a["scene"]["sources"] =
+        json!([{"kind":"primitive","primitive":{"kind":"cube","size":size,"subdivisions":1}}]);
+    a["scene"]["nodes"] = json!([node(0, 0, 0., 3.)]);
+    a["scene"]["lights"] = json!([]);
+    a["transport"] = json!({"surfaces":[{"kind":"closed_convex_dielectric","material":0,"ior":1.5,
+        "absorption_per_scene_unit":[0.2,0.5,1.],"max_segments":32,"max_absolute_error":1e-6}]});
+    a
+}
+#[test]
+fn closed_convex_glass_uniform_hdr_fresnel_beer_infinite_series() {
+    let dir = FixtureDir::new("native-closed-glass-slab");
+    let src = dir.file("uniform-dome.exr");
+    write_rgb_file(&src, 8, 4, |_, _| (4f32, 2f32, 1f32)).unwrap();
+    let mut a = glass_args([4., 4., 1.]);
+    a["environment"] = json!({"source_path":src,"projection":"cell_latlong_y_up","rotation_degrees":0.,"polar_bins":4});
+    let out = dir.file("glass.exr");
+    a["path"] = json!(out);
+    let mut s = Session::new();
+    let r = run(&mut s, &a).unwrap();
+    let actual = read_one(&out);
+    let fresnel = 0.04f64;
+    for c in 0..3 {
+        let beer = (-[0.2f64, 0.5, 1.][c]).exp();
+        let truth =
+            [4., 2., 1.][c] * (fresnel + (1. - fresnel).powi(2) * beer / (1. - fresnel * beer));
+        assert!(
+            (actual[c] as f64 - truth).abs() < 1.3e-6,
+            "{actual:?} {truth}"
+        );
+    }
+    assert_eq!(actual[3], 1.);
+    assert_eq!(r["stats"]["dielectric_primary_hits"], 1);
+    assert!(r["stats"]["dielectric_internal_segments"].as_u64().unwrap() > 1);
+    assert!(
+        r["stats"]["dielectric_max_omitted_radiance"]
+            .as_f64()
+            .unwrap()
+            <= 1e-6
+    );
+    let meta = MetaData::read_from_file(&out, true).unwrap();
+    assert!(meta.headers[0]
+        .own_attributes
+        .other
+        .iter()
+        .chain(meta.headers[0].shared_attributes.other.iter())
+        .any(|(k, v)| k.eq("kimoDielectricTransport")
+            && matches!(v,AttributeValue::Text(t) if t.eq("closed_convex_fresnel_beer_bounded"))));
+}
+#[test]
+fn closed_convex_glass_true_snell_refraction_hits_offaxis_narrow_emitter() {
+    let d = FixtureDir::new("native-closed-glass-refract");
+    let mut a = glass_args([4., 4., 1.]);
+    let theta = (1f64 / 3.).atan();
+    let ci = theta.cos();
+    let st = theta.sin() / 1.5;
+    let ct = (1. - st * st).sqrt();
+    let x = 2.5 / 3. + st / ct + 1. / 3.;
+    assert!((x - 4.5 / 3.).abs() > 0.1);
+    let sources = a["scene"]["sources"].as_array_mut().unwrap();
+    sources.push(quad(x - 0.025, x + 0.025, -0.1, 0.1));
+    a["scene"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(node(1, 1, 0., 4.5));
+    a["scene"]["materials"]
+        .as_array_mut()
+        .unwrap()
+        .push(mat([0., 0., 0.], 0., 0.5));
+    a["scene"]["camera"]["pan"] = json!(theta.to_degrees());
+    a["transport"]["surfaces"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"emission","material":1,"radiance":[4.,2.,1.]}));
+    let out = d.file("refracted.exr");
+    a["path"] = json!(out);
+    let mut s = Session::new();
+    let r = run(&mut s, &a).unwrap();
+    let px = read_one(&out);
+    let rs = (ci - 1.5 * ct) / (ci + 1.5 * ct);
+    let rp = (1.5 * ci - ct) / (1.5 * ci + ct);
+    let f = 0.5 * (rs * rs + rp * rp);
+    for j in 0..3 {
+        let expect = [4., 2., 1.][j] * (1. - f).powi(2) * (-[0.2, 0.5, 1.][j] / ct).exp();
+        assert!((px[j] as f64 - expect).abs() < 1e-6, "{px:?} {expect}");
+    }
+    assert_eq!(px[3], 1.);
+    assert_eq!(r["stats"]["primary_emissive_hits"], 0);
+}
+#[test]
+fn closed_convex_glass_internal_tir_preserves_uniform_environment_energy() {
+    let dir = FixtureDir::new("native-closed-glass-tir");
+    let src = dir.file("uniform-tir.exr");
+    write_rgb_file(&src, 8, 4, |_, _| (2f32, 3f32, 4f32)).unwrap();
+    let mut a = glass_args([2., 4., 1.]);
+    a["scene"]["camera"]["eye"] = json!([-1.7, 0., 0.]);
+    a["scene"]["camera"]["pan"] = json!(45.);
+    a["transport"]["surfaces"][0]["absorption_per_scene_unit"] = json!([0., 0., 0.]);
+    a["transport"]["surfaces"][0]["max_segments"] = json!(64);
+    a["environment"] = json!({"source_path":src,"projection":"cell_latlong_y_up","rotation_degrees":0.,"polar_bins":4});
+    let out = dir.file("tir.exr");
+    a["path"] = json!(out);
+    let mut s = Session::new();
+    let r = run(&mut s, &a).unwrap();
+    let got = read_one(&out);
+    assert!(r["stats"]["dielectric_tir_events"].as_u64().unwrap() > 0);
+    for j in 0..3 {
+        assert!((got[j] - [2., 3., 4.][j]).abs() <= 1.3e-6, "{got:?}");
+    }
+    assert_eq!(got[3], 1.);
+}
+#[test]
+fn closed_convex_glass_refuses_open_clipped_intersecting_direct_or_insufficient_paths_atomically() {
+    let dir = FixtureDir::new("native-closed-glass-refusal");
+    let src = dir.file("uniform-refusal.exr");
+    write_rgb_file(&src, 8, 4, |_, _| (4f32, 2f32, 1f32)).unwrap();
+    let mut a = glass_args([4., 4., 1.]);
+    a["environment"] = json!({"source_path":src,"projection":"cell_latlong_y_up","rotation_degrees":0.,"polar_bins":4});
+    let rejected = dir.file("unpublished.exr");
+    a["path"] = json!(rejected);
+    let mut s = Session::new();
+    let before = serde_json::to_vec(&s.project).unwrap();
+    let mut b = a.clone();
+    b["transport"]["surfaces"][0]["max_segments"] = json!(1);
+    b["transport"]["surfaces"][0]["max_absolute_error"] = json!(1e-12);
+    assert!(run(&mut s, &b)
+        .unwrap_err()
+        .contains("remaining absolute HDR radiance bound"));
+    b = a.clone();
+    b["scene"]["sources"][0] = quad(-1., 1., -1., 1.);
+    assert!(run(&mut s, &b).unwrap_err().contains("closed convex"));
+    b = a.clone();
+    b["scene"]["sources"][0] = json!({"kind":"primitive","primitive":{"kind":"torus","major_radius":1.,"minor_radius":0.3,"radial_segments":12,"tubular_segments":8}});
+    assert!(run(&mut s, &b).unwrap_err().contains("genus-zero"));
+    b = a.clone();
+    b["scene"]["camera"]["near"] = json!(3.);
+    assert!(run(&mut s, &b).unwrap_err().contains("near plane clips"));
+    b = a.clone();
+    b["scene"]["sources"]
+        .as_array_mut()
+        .unwrap()
+        .push(quad(-0.3, 0.3, -0.3, 0.3));
+    b["scene"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(node(1, 1, 0., 3.));
+    b["scene"]["materials"]
+        .as_array_mut()
+        .unwrap()
+        .push(mat([0., 0., 0.], 0., 0.5));
+    b["transport"]["surfaces"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"emission","material":1,"radiance":[4.,2.,1.]}));
+    assert!(run(&mut s, &b)
+        .unwrap_err()
+        .contains("not strictly separated"));
+    b = a.clone();
+    b["scene"]["lights"] =
+        json!([{"kind":"directional","travel_direction":[0,0,1],"radiance":[1,1,1]}]);
+    assert!(run(&mut s, &b).unwrap_err().contains("no direct"));
+    b = a;
+    b["width"] = json!(4096);
+    b["height"] = json!(4096);
+    b["options"]["pixel_grid"] = json!(4);
+    assert!(run(&mut s, &b)
+        .unwrap_err()
+        .contains("planned camera/light rays"));
+    assert!(!std::path::Path::new(&rejected).exists());
+    assert_eq!(before, serde_json::to_vec(&s.project).unwrap());
+}
