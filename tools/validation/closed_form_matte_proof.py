@@ -111,7 +111,7 @@ def visual(out,src,tri,matte,comp):
     for i,(n,img) in enumerate(panels):
         x=20+(W*4+32)*(i%2);y=75+(H*4+37)*(i//2)
         d.text((x,y-24),n,font=label,fill=(210,226,248));result.paste(img,(x,y))
-    d.text((20,H*8+124),"Synthetic input; actual native Kimo outputs 3–4. Signed FLOAT preserved in EXR.",font=label,fill=(162,180,198))
+    d.text((20,H*8+124),"Synthetic input; actual native Kimo outputs 3 and 4. Signed FLOAT preserved in EXR.",font=label,fill=(162,180,198))
     result.save(out/"comparison.png")
 
 def run(binary,out):
