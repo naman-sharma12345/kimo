@@ -136,13 +136,30 @@ def proof(k, d):
     deny("content identity mismatch")
     src.write_bytes(original)
     project(src,.96,pinned=False);deny("reviewed full original-media pin")
+    # Genuine F32 source, including its fact chunk and reviewed negative
+    # headroom sample; use an exact unity bypass to distinguish accidental
+    # conversion to integer/normalized PCM.
+    floating=d/"float-source.wav"
+    frames=SR+1920
+    raw=struct.pack("<6f",1.5,-1.5,.375,-.375,.125,-.125)*frames
+    fmt=struct.pack("<HHIIHHHHI16s",0xfffe,6,SR,SR*24,24,32,22,32,0x60f,
+                    bytes.fromhex("0300000000001000800000aa00389b71"))
+    body=b"WAVEfmt "+struct.pack("<I",40)+fmt+b"fact"+struct.pack("<II",4,frames)+b"data"+struct.pack("<I",len(raw))+raw
+    floating.write_bytes(b"RIFF"+struct.pack("<I",len(body))+body)
+    project(floating,1.)
+    floats,_=master("unity-float-headroom")
+    assert floats==raw[:SR*24]
+    corrupt=bytearray(floating.read_bytes());off=corrupt.index(b"data")+8
+    struct.pack_into("<f",corrupt,off,float("nan"))
+    damaged=d/"nonfinite.wav";damaged.write_bytes(corrupt)
+    project(damaged,1.);deny("nonfinite")
     pulse=d/"isolated-pulse.wav";fixture(pulse,48000,impulse=True)
     project(pulse,.96);deny("isolated hard transient")
     c("set_surround_mix",graph=None)
     refused(lambda:c("export_surround_master",path=str(prior),overwrite=True,routes=graph["routes"]),"requires a saved surround graph")
     assert prior.read_bytes()==prior_bytes
     print(json.dumps({"synthetic_tone_hz":200,"frames_per_fixture":SR,"fixtures":results,
-                      "unity_exact":True,"refusals_preserve_prior":True,"isolated_transient_refused":True}))
+                      "unity_exact":True,"float_source_headroom_exact":True,"refusals_preserve_prior":True,"isolated_transient_refused":True}))
 
 
 if __name__=="__main__":
