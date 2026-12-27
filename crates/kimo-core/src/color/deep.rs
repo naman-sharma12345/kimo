@@ -9,6 +9,9 @@ pub(crate) mod stack;
 pub(crate) mod subset;
 #[path = "deep/transform.rs"]
 pub(crate) mod transform;
+pub(crate) fn reweight_light_groups(a: &serde_json::Value) -> Result<serde_json::Value, String> {
+    io::raw::reweight_light_groups(a)
+}
 pub(crate) fn finish_chromatic_sequence(a: &serde_json::Value) -> Result<serde_json::Value, String> {
     io::raw::finish_chromatic_sequence(a)
 }

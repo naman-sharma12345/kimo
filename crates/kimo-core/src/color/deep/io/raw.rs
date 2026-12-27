@@ -6,6 +6,11 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+#[path = "raw/light_groups.rs"]
+mod light_groups;
+pub fn reweight_light_groups(a: &Value) -> Result<Value, String> {
+    light_groups::run(a)
+}
 #[path = "raw/chromatic_finish.rs"]
 mod chromatic_finish;
 pub fn finish_chromatic_sequence(a: &Value) -> Result<Value, String> {

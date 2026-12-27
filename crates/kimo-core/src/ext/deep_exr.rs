@@ -227,6 +227,57 @@ pub fn commands() -> Vec<Command> {
         ("metadata_keys",json!({"type":"array","maxItems":64,"uniqueItems":true,"items":{"type":"string"}})),
         ("tile_size",json!({"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1,"maximum":1024}})),
     ], &["source_path","path","id_channel","id_domain","ids","mode","opacity_channel"]);
+    let light_group_rgb = || json!({"type":"object","properties":{"r":{"type":"string"},"g":{"type":"string"},"b":{"type":"string"}},"required":["r","g","b"],"additionalProperties":false});
+    let light_groups = obj(
+        vec![
+            (
+                "source_path",
+                s("Absolute reviewed native scalar-associated deep EXR original"),
+            ),
+            (
+                "sha256",
+                json!({"type":"string","pattern":"^[0-9a-f]{64}$"}),
+            ),
+            (
+                "source_part_index",
+                json!({"type":"integer","minimum":0,"description":"Explicit selected deep part, required for multipart"}),
+            ),
+            ("path", s("New absolute deep EXR, no clobber")),
+            (
+                "association",
+                json!({"type":"string","enum":["scalar_associated_scene_linear"]}),
+            ),
+            (
+                "additive_group_contract",
+                json!({"type":"string","enum":["reviewed_disjoint_additive_contributions_in_beauty"],"description":"Caller confirms every explicitly routed group is a disjoint additive light contribution already included once in the beauty and shares its original scalar A"}),
+            ),
+            ("opacity_channel", json!({"type":"string","enum":["A"]})),
+            ("beauty", light_group_rgb()),
+            (
+                "groups",
+                json!({"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","properties":{"channels":light_group_rgb(),"gain":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":0,"maximum":64}}},"required":["channels","gain"],"additionalProperties":false}}),
+            ),
+            (
+                "metadata_keys",
+                json!({"type":"array","maxItems":64,"uniqueItems":true,"items":{"type":"string","pattern":"^studio\\."},"description":"Explicit reviewed opaque studio.* custom metadata; standard IDManifest automatically validated and preserved"}),
+            ),
+            (
+                "tile_size",
+                json!({"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1,"maximum":1024}}),
+            ),
+            ("compression", compression()),
+        ],
+        &[
+            "source_path",
+            "sha256",
+            "path",
+            "association",
+            "additive_group_contract",
+            "opacity_channel",
+            "beauty",
+            "groups",
+        ],
+    );
     let chromatic_finish = obj(vec![
         ("output_dir",s("New absolute verified ordinary opaque EXR sequence package directory")),
         ("width",json!({"type":"integer","minimum":1,"maximum":8192})),
@@ -294,6 +345,7 @@ pub fn commands() -> Vec<Command> {
         Command{name:"merge_deep_stack",description:"Merge up to 16 original deep plates in one optical-depth sweep, preserving coincident opaque multiplicity before one tidy EXR write.",mutates:false,schema:stack_merge,run:|_,a|deep::stack::run(true,a)},
         Command{name:"flatten_deep_stack",description:"Composite original deep beauty and optional holdout plates together in depth, without intermediate deep-write rounding, to associated RGBA.",mutates:false,schema:stack_flat,run:|_,a|deep::stack::run(false,a)},
         Command{name:"merge_deep_exr",description:"Combine deep RGBA,Z[,ZBack] EXRs in optical depth, split overlapping volumes and write a tidy float32 deep scanline or one-level tiled EXR. No flat-layer approximation.",mutates:false,schema:obj(two,&["source_path","other_path","path"]),run:|_,a|deep::run(Op::Merge,a)},
+        Command{name:"reweight_deep_light_groups",description:"Adjust reviewed additive native FLOAT deep light-group contributions inside each existing scalar-associated sample. Apply signed HDR beauty deltas with compensated f64, update the selected groups, and retain original opacity, depths, IDs/manifest, sample order and unedited words. Exact source SHA, new native deep output only. Not new lighting or inferred renderer AOV semantics.",mutates:false,schema:light_groups,run:|_,a|deep::reweight_light_groups(a)},
         Command{name:"finish_chromatic_exr_sequence",description:"Finish reviewed component-alpha optical planes to a verified opaque scene-linear FLOAT32 EXR sequence for exact native timeline ingest. Require all four original alphas to be one or explicitly resolve each color against a reviewed ordinary opaque matching backing. Preserve original opaque/clear channel words; no resampling, scalar transparency guess or color conversion. Atomic canonical sequence manifest and provenance, new package only.",mutates:false,schema:chromatic_finish,run:|_,a|deep::finish_chromatic_sequence(a)},
         Command{name:"flatten_deep_chromatic_stack",description:"Solve overlapping registered chromatic deep plates directly in optical depth. Handles homogeneous volumes and simultaneous point samples. Four independent per-component/general alpha sweeps, one tagged FLOAT output, no intermediate scalarization or tidy rounding.",mutates:false,schema:chromatic_stack,run:|_,a|deep::flatten_chromatic_stack(a)},
         Command{name:"merge_deep_chromatic",description:"Depth-sort and preserve every native optical/depth sample of reviewed registered component-associated deep plates. No scalar alpha, density splitting or resampling; refuse ambiguous intersecting intervals, stable simultaneous point ties.",mutates:false,schema:chromatic_merge,run:|_,a|deep::merge_chromatic(a)},

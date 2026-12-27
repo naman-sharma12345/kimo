@@ -680,3 +680,77 @@ Independent SDK proof: `tools/validation/chromatic_finish_reference.py
 --mcp KIMO_MCP --out NEW_DIR`; real-stock and exact native editorial replay:
 `tools/validation/chromatic_finish_stock.py` (actual native binary and
 reviewed CC0 image source required).
+
+### Review and reweight native deep light-group contributions
+
+A renderer can record the actual additive light contributions in the same
+original deep sample as its beauty and extinction. `reweight_deep_light_groups`
+changes selected, explicitly reviewed contributions *before* optical flattening,
+without changing the original opacity, depth intervals, identity or other native
+AOVs. This is additive light-group finishing, **not** a new geometry/BRDF lighting
+solution or a way to infer an arbitrary renderer's AOV conventions.
+
+```json
+{"source_path":"/absolute/studio-deep.exr","sha256":"<reviewed original SHA256>",
+ "path":"/absolute/reweighted.exr","association":"scalar_associated_scene_linear",
+ "additive_group_contract":"reviewed_disjoint_additive_contributions_in_beauty",
+ "opacity_channel":"A","beauty":{"r":"R","g":"G","b":"B"},
+ "groups":[{"channels":{"r":"key.R","g":"key.G","b":"key.B"},"gain":[1.5,1.2,0.75]},
+           {"channels":{"r":"fill.R","g":"fill.G","b":"fill.B"},"gain":[0,0,0]}],
+ "compression":"zips"}
+```
+
+The reviewer declares that each selected group is a **disjoint additive
+contribution already included exactly once in the original beauty**, with
+identical scalar association, depth, linear color and exposure units. This is
+a mathematical contract, not something the engine can infer from pixel
+values. The exact conventional RGB triples are distinct native FLOAT32 color
+channels (no HALF promotion or integer interpretation); all inherit the same
+base native HALF/FLOAT `A`. A nearer sibling/enclosing alpha, any component
+opacity `AR/AG/AB`, nonassociated tag, duplicate channel, hidden component
+profile or missing/mismatched declared known scene-linear Color Interop ID,
+chromaticities, white luminance and registration is refused. Native HALF/FLOAT
+`Z` and optional `ZBack` remain unchanged. Explicit selected part index is
+required for a multipart input; the output is that one selected deep part,
+not an entire multipart clone.
+
+For every original sample and color component independently, the new group
+value is `g_i P_i`, and the original beauty is corrected by
+`P' = P + sum_i(g_i P_i - P_i)`. Use nonnegative independent gains `[0,64]`
+for R/G/B. The implementation adds the old contribution's negative and the
+new f64 product as separate terms (including its low product residual) with
+a bounded compensated expansion so small remaining light survives even when
+large signed values cancel or a tiny gain nearly removes a large contribution.
+Each resulting FLOAT word is rounded independently; the stored rounded group
+AOVs are not used as the beauty accumulator. Unity is a true no-op for the
+selected original words including signed zero; a zero gain writes canonical
++0 to that group's words. Alpha-zero additive emission is still a legal
+source of light, never divided by A. Invalid/nonfinite selected words, opacity
+outside [0,1], negative depth and nonfinite FLOAT output refuse. Unselected
+utility channels, including raw NaN/signed-zero words, are preserved exactly,
+not numerically interpreted. Any independently derived unselected AOV may now
+be stale; do not treat this command as recomputing those data.
+
+Every original sample, including unsorted/coincident/overlapping records,
+and every original channel declaration/type is retained. Known registration
+and declared color metadata are carried byte-exact; the output explicitly
+marks associated opacity, records a new light-group provenance attribute, and
+does not reassert ACES container compliance. If present, the bounded standard
+`idManifest` decoder validates all identity groups; exact compressed bytes
+survive when every original group is retained. Extra unknown header attributes
+refuse unless named as reviewed opaque `studio.*` custom fields; structural
+headers are regenerated. There is no inferred transparency, depth sorting,
+resampling, clipping, display transform, shading, new shadows or recalculated
+lighting geometry. The original is unchanged. Use the native `flatten_deep_exr`
+with the selected explicit beauty RGB and `A` route for optical compositing
+through other existing samples or holdouts.
+
+Input is an absolute regular non-link/reparse original, copied and fully hashed
+into private bounded scratch before decoding. Recheck the original and snapshot
+exact SHA before atomic no-clobber publication, not a warm mtime-only cache.
+Native input, decoded sample bytes and conservative encoded output are each
+limited to 4 GiB; session sample/raster/memory limits and bounded native strips,
+chunks and 512M charged math work also apply. Scanline or optional one-level
+`tile_size` output, NONE or lossless ZIPS. Keep the source for another revision
+of gains; repeated edits on stored FLOAT groups naturally carry previous
+rounding, not hidden original precision.
