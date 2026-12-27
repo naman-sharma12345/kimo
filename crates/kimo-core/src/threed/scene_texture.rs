@@ -73,31 +73,46 @@ impl Transform {
         }
         Ok(())
     }
+    pub(crate) fn normal_compatible(&self) -> bool {
+        (self.scale[0].abs() - self.scale[1].abs()).abs()
+            <= 1e-12 * self.scale[0].abs().max(self.scale[1].abs())
+    }
+}
+/// One immutable transform per prepared image. Reuse only the exact original
+/// sin_cos result, not a fused matrix or approximate identity shortcut: the
+/// multiplication/addition order below deliberately matches the old sampler,
+/// including signed zero and non-finite UV derivative fallback at silhouettes.
+#[derive(Clone, Copy)]
+struct PreparedTransform {
+    authored: Transform,
+    sin: f64,
+    cos: f64,
+}
+impl PreparedTransform {
+    fn new(authored: Transform) -> Self {
+        let (sin, cos) = authored.rotation_deg.to_radians().sin_cos();
+        Self { authored, sin, cos }
+    }
     fn derivative(&self, uv: [f64; 2]) -> [f64; 2] {
-        let (s, c) = self.rotation_deg.to_radians().sin_cos();
-        let (x, y) = (uv[0] * self.scale[0], uv[1] * self.scale[1]);
+        let (s, c) = (self.sin, self.cos);
+        let (x, y) = (uv[0] * self.authored.scale[0], uv[1] * self.authored.scale[1]);
         [c * x - s * y, s * x + c * y]
     }
     fn uv(&self, p: [f64; 2]) -> Result<[f64; 2], String> {
         let q = self.derivative(p);
-        let q = [q[0] + self.offset[0], q[1] + self.offset[1]];
+        let q = [q[0] + self.authored.offset[0], q[1] + self.authored.offset[1]];
         if q.iter().any(|v| !v.is_finite() || v.abs() > 1e9) {
             return Err("invalid_texture_uv: transformed UV outside finite abs<=1e9".into());
         }
         Ok(q)
     }
     fn normal_orthogonal(&self, p: [f64; 2]) -> [f64; 2] {
-        let (s, c) = self.rotation_deg.to_radians().sin_cos();
-        // For direction data, apply orthogonal UV pullback, not the scale of a
-        // fictional height map. Normal map supports signed equal-magnitude scale only.
+        let (s, c) = (self.sin, self.cos);
+        // Direction data uses orthogonal UV pullback, not fictional height scale.
         [
-            (c * p[0] + s * p[1]) * self.scale[0].signum(),
-            (-s * p[0] + c * p[1]) * self.scale[1].signum(),
+            (c * p[0] + s * p[1]) * self.authored.scale[0].signum(),
+            (-s * p[0] + c * p[1]) * self.authored.scale[1].signum(),
         ]
-    }
-    pub(crate) fn normal_compatible(&self) -> bool {
-        (self.scale[0].abs() - self.scale[1].abs()).abs()
-            <= 1e-12 * self.scale[0].abs().max(self.scale[1].abs())
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -116,7 +131,7 @@ struct Level {
 }
 struct Texture {
     domain: Domain,
-    transform: Transform,
+    transform: PreparedTransform,
     levels: Vec<Level>,
     normal_ok: bool,
 }
@@ -624,6 +639,13 @@ impl Texture {
         Ok(std::array::from_fn(|j| a[j] * (1. - t) + b[j] * t))
     }
 }
+// Slot identity must include both wrap axes and filtering choice; equal file
+// content under different slots is not sufficient. Image index already names
+// one immutable typed image/transform, and these two callers use raw data.
+fn same_raw_sampler(a: &Slot, b: &Slot) -> bool {
+    let wrap_eq = |x, y| std::mem::discriminant(&x) == std::mem::discriminant(&y);
+    a.image == b.image && a.linear == b.linear && wrap_eq(a.wrap_s, b.wrap_s) && wrap_eq(a.wrap_t, b.wrap_t)
+}
 impl TextureSet {
     pub fn prepare(inputs: &[TextureInput], working_gamut: usize) -> Result<Self, String> {
         if inputs.len() > MAX_TEXTURES || working_gamut > 7 {
@@ -650,7 +672,7 @@ impl TextureSet {
             }
             textures.push(Texture {
                 domain: input.domain,
-                transform: input.transform,
+                transform: PreparedTransform::new(input.transform),
                 levels,
                 normal_ok,
             });
@@ -699,7 +721,7 @@ impl TextureSet {
                 if matches!(role, Role::Normal) && !image.normal_ok {
                     return Err("invalid_normal_map: every source texel must encode a nonzero outward tangent vector".into());
                 }
-                if matches!(role, Role::Normal) && !image.transform.normal_compatible() {
+                if matches!(role, Role::Normal) && !image.transform.authored.normal_compatible() {
                     return Err("unsupported_normal_transform: normal UV signed scales must have equal magnitude; rederive/bake nonuniform transformed tangent frames".into());
                 }
             }
@@ -713,7 +735,17 @@ impl TextureSet {
         n: V3,
         t: [f64; 4],
     ) -> Result<(Material, V3, f64), String> {
-        let sample = |slot: &Slot, normal: bool| self.textures[slot.image].sample(slot, f, normal);
+        self.evaluate_with_sampler(s, n, t, |slot, normal| {
+            self.textures[slot.image].sample(slot, f, normal)
+        })
+    }
+    fn evaluate_with_sampler(
+        &self,
+        s: &Surface,
+        n: V3,
+        t: [f64; 4],
+        mut sample: impl FnMut(&Slot, bool) -> Result<[f64; 3], String>,
+    ) -> Result<(Material, V3, f64), String> {
         let base = if let Some(slot) = &s.base {
             sample(slot, false)?
         } else {
@@ -725,7 +757,16 @@ impl TextureSet {
             [1.; 3]
         };
         let ao = if let Some(slot) = &s.occlusion {
-            1. + s.ao_strength * (sample(slot, false)?[0] - 1.)
+            // Packed AO/roughness/metal often share the exact data image and
+            // sampling state. At this single hit the UV, derivative and mip
+            // selection are identical. Reuse only exact identical raw slots;
+            // never share a normal-map sample with its mirrored-sign rules.
+            let q = if s.metal_rough.as_ref().is_some_and(|m| same_raw_sampler(m, slot)) {
+                mr
+            } else {
+                sample(slot, false)?
+            };
+            1. + s.ao_strength * (q[0] - 1.)
         } else {
             1.
         };
@@ -1044,6 +1085,127 @@ mod tests {
         let _scope=crate::resource_limits::install(limit);
         let err=TextureSet::prepare(&inputs,0).err().expect("aggregate mandatory mips must refuse");
         assert!(err.contains("mandatory material texture mips"),"{err}");
+    }
+
+    // Previous sampler arithmetic, independent of the new PreparedTransform
+    // or packed-slot coalescing. Pin all returned finite bits rather than
+    // comparing two call sites through the same optimized transform.
+    fn legacy_derivative(t: &Transform, uv: [f64; 2]) -> [f64; 2] {
+        let (s,c)=t.rotation_deg.to_radians().sin_cos();
+        let (x,y)=(uv[0]*t.scale[0],uv[1]*t.scale[1]);
+        [c*x-s*y,s*x+c*y]
+    }
+    fn legacy_uv(t:&Transform, p:[f64;2])->Result<[f64;2],String>{
+        let q=legacy_derivative(t,p);
+        let q=[q[0]+t.offset[0],q[1]+t.offset[1]];
+        if q.iter().any(|v|!v.is_finite()||v.abs()>1e9){return Err("invalid_texture_uv: transformed UV outside finite abs<=1e9".into());}
+        Ok(q)
+    }
+    fn legacy_pullback(t:&Transform,p:[f64;2])->[f64;2]{
+        let(s,c)=t.rotation_deg.to_radians().sin_cos();
+        [(c*p[0]+s*p[1])*t.scale[0].signum(),(-s*p[0]+c*p[1])*t.scale[1].signum()]
+    }
+    fn legacy_sample(image:&Texture,slot:&Slot,f:Footprint,normal:bool)->Result<[f64;3],String>{
+        let t=&image.transform.authored;
+        let uv=legacy_uv(t,f.uv)?;
+        let(dx,dy)=(legacy_derivative(t,f.dx),legacy_derivative(t,f.dy));
+        let(w,h)=(image.levels[0].w as f64,image.levels[0].h as f64);
+        let rho=(dx[0]*w).hypot(dx[1]*h).max((dy[0]*w).hypot(dy[1]*h));
+        let extent=std::array::from_fn(|j|dx[j].abs()+dy[j].abs());
+        let max=(image.levels.len()-1) as f64;
+        let lod=if dx.iter().chain(&dy).all(|v|v.is_finite())&&rho.is_finite(){rho.max(1.).log2().clamp(0.,max)}else{max};
+        if !slot.linear{return Ok(sample_level(&image.levels[lod.round() as usize],slot,uv,normal,extent));}
+        let lo=lod.floor() as usize;let hi=(lo+1).min(image.levels.len()-1);let t=lod-lo as f64;
+        let a=sample_level(&image.levels[lo],slot,uv,normal,extent);
+        if hi==lo||t==0.{return Ok(a);}
+        let b=sample_level(&image.levels[hi],slot,uv,normal,extent);
+        Ok(std::array::from_fn(|j|a[j]*(1.-t)+b[j]*t))
+    }
+    #[test]
+    fn prepared_texture_transform_and_filter_match_previous_sampler_bits(){
+        let pixels:Vec<u8>=(0..15u8).flat_map(|i|[i*17,255-i*13,190+i*3,255]).collect();
+        let footprints=[
+            Footprint{uv:[-0.,0.],dx:[-0.,0.],dy:[0.,-0.]},
+            Footprint{uv:[-0.37,1.22],dx:[0.31,-0.04],dy:[-0.16,0.71]},
+            Footprint{uv:[3.4,-2.38],dx:[14.,-9.],dy:[3.,11.]},
+            Footprint{uv:[0.19,0.87],dx:[f64::INFINITY,0.],dy:[0.,1.]},
+            Footprint{uv:[0.19,0.87],dx:[f64::NAN,0.],dy:[0.,-1.]},
+            Footprint{uv:[0.19,0.87],dx:[1e300,-1e300],dy:[2e300,3e300]},
+            Footprint{uv:[f64::INFINITY,0.],dx:[0.;2],dy:[0.;2]},
+            Footprint{uv:[1.1e12,-3.],dx:[0.;2],dy:[0.;2]},
+        ];
+        let mut compared=0usize;
+        for rotation in [-0.,0.,-90.,27.3,179.999,3600.] {
+            for scale in [[1.,1.],[-1.,1.],[1.,-1.],[-2.,-2.],[2.,0.7]] {
+                let tr=Transform{offset:[-0.,0.23],scale,rotation_deg:rotation};
+                let mut source=input(3,5,pixels.clone(),Domain::Data);source.transform=tr;
+                let set=TextureSet::prepare(&[source],0).unwrap();let image=&set.textures[0];
+                for vec in [[-0.,0.],[0.,-0.],[-0.31,0.63],[0.8,-0.2]] {
+                    assert_eq!(image.transform.derivative(vec).map(f64::to_bits),legacy_derivative(&tr,vec).map(f64::to_bits));
+                    assert_eq!(image.transform.normal_orthogonal(vec).map(f64::to_bits),legacy_pullback(&tr,vec).map(f64::to_bits));
+                }
+                for f in footprints {for ws in [Wrap::Clamp,Wrap::Repeat,Wrap::Mirror]{for wt in [Wrap::Clamp,Wrap::Repeat,Wrap::Mirror]{for linear in [false,true]{for norm in [false,true]{
+                    let slot=Slot{image:0,wrap_s:ws,wrap_t:wt,linear};
+                    let a=image.sample(&slot,f,norm).map(|v|v.map(f64::to_bits));
+                    let b=legacy_sample(image,&slot,f,norm).map(|v|v.map(f64::to_bits));
+                    assert_eq!(a,b,"rotation {rotation}; scale {scale:?}; linear {linear}; normal {norm}");compared+=1;
+                }}}}}
+            }
+        }
+        assert_eq!(compared,8640);
+    }
+    fn legacy_evaluate(set:&TextureSet,s:&Surface,f:Footprint,n:V3,t:[f64;4])->Result<(Material,V3,f64),String>{
+        let sample=|slot:&Slot,normal:bool|legacy_sample(&set.textures[slot.image],slot,f,normal);
+        let base=if let Some(slot)=&s.base{sample(slot,false)?}else{[1.;3]};
+        let mr=if let Some(slot)=&s.metal_rough{sample(slot,false)?}else{[1.;3]};
+        let ao=if let Some(slot)=&s.occlusion{1.+s.ao_strength*(sample(slot,false)?[0]-1.)}else{1.};
+        let map_n=if let Some(slot)=&s.normal{
+            let q=sample(slot,true)?;
+            if q[2]<0.5{return Err("invalid_normal_map: tangent-space Z must be nonnegative".into());}
+            let xy=legacy_pullback(&set.textures[slot.image].transform.authored,[(2.*q[0]-1.)*s.normal_scale,(2.*q[1]-1.)*s.normal_scale]);
+            let local=unit([xy[0],xy[1],2.*q[2]-1.])?;
+            let txyz=[t[0],t[1],t[2]];
+            let tangent=unit(sub(txyz,n.map(|v|v*dot(n,txyz))))?;
+            let bitangent=cross(n,tangent).map(|v|v*t[3]);
+            unit(std::array::from_fn(|j|local[0]*tangent[j]+local[1]*bitangent[j]+local[2]*n[j]))?
+        }else{n};
+        Ok((Material{albedo:std::array::from_fn(|j|s.albedo[j]*base[j]),metallic:s.metallic*mr[2],roughness:(s.roughness*mr[1]).max(0.001)},map_n,ao))
+    }
+    fn material_bits(q:(Material,V3,f64))->[u64;9]{
+        let(m,n,ao)=q;[m.albedo[0],m.albedo[1],m.albedo[2],m.metallic,m.roughness,n[0],n[1],n[2],ao].map(f64::to_bits)
+    }
+    #[test]
+    fn packed_arm_exact_raw_sampler_reduces_one_filter_call_not_normal_or_differing_slots(){
+        let base=vec![128,64,192,255,200,50,20,255,30,220,90,255,220,200,60,255];
+        let data=vec![5,64,160,255,255,192,210,255,80,64,255,255,220,140,191,255];
+        let mut color=input(2,2,base,Domain::Color{gamut_id:0,transfer:Transfer::Srgb});color.transform.rotation_deg=-27.3;
+        let mut arm=input(2,2,data.clone(),Domain::Data);arm.transform=Transform{offset:[-0.,1.23],scale:[-2.,2.],rotation_deg:90.};
+        // Same raw image deliberately used as a normal also: where both
+        // channels satisfy normal role, mirror-sign sampling must remain separate.
+        let norm=input(2,2,data,Domain::Data);
+        let set=TextureSet::prepare(&[color,arm,norm],0).unwrap();
+        let mut s=surface();s.albedo=[0.82,0.6,0.9];s.metallic=0.73;s.roughness=0.652;s.ao_strength=0.77;s.normal_scale=0.81;
+        let arm_slot=Slot{image:1,wrap_s:Wrap::Mirror,wrap_t:Wrap::Repeat,linear:true};
+        s.base=Some(Slot{image:0,wrap_s:Wrap::Clamp,wrap_t:Wrap::Repeat,linear:true});s.metal_rough=Some(arm_slot.clone());
+        let footprints=[Footprint{uv:[-0.57,1.29],dx:[0.093,0.07],dy:[0.19,-0.07]},Footprint{uv:[-0.,0.],dx:[0.,-0.],dy:[-0.,0.]},Footprint{uv:[0.32,-1.6],dx:[3.19,-4.8],dy:[-1.3,6.3]}];
+        let variants=[arm_slot.clone(),Slot{wrap_s:Wrap::Clamp,..arm_slot.clone()},Slot{wrap_t:Wrap::Mirror,..arm_slot.clone()},Slot{linear:false,..arm_slot.clone()},Slot{image:2,..arm_slot.clone()}];
+        for (variant,occ) in variants.into_iter().enumerate(){for normal_image in [1,2]{
+            s.occlusion=Some(occ.clone());s.normal=Some(Slot{image:normal_image,..arm_slot.clone()});set.validate_surface(&s).unwrap();
+            for f in footprints {for t in [[1.,0.,0.,-1.],[1.,0.,0.,1.]]{
+                let n=[0.,0.,1.];let mut calls=Vec::new();
+                let got=set.evaluate_with_sampler(&s,n,t,|slot,is_normal|{calls.push((slot.image,is_normal));set.textures[slot.image].sample(slot,f,is_normal)}).unwrap();
+                let expected=legacy_evaluate(&set,&s,f,n,t).unwrap();
+                assert_eq!(material_bits(got),material_bits(expected));
+                assert_eq!(material_bits(set.evaluate(&s,f,n,t).unwrap()),material_bits(legacy_evaluate(&set,&s,f,n,t).unwrap()));
+                assert_eq!(calls.len(),if variant==0{3}else{4});
+                assert_eq!(calls.iter().filter(|(_,is_normal)|*is_normal).count(),1);
+                assert_eq!(*calls.last().unwrap(),(normal_image,true),"normal role cannot reuse raw MR or AO sample");
+            }}
+        }}
+        // No metallic-roughness slot: AO must still read its data image.
+        s.metal_rough=None;s.occlusion=Some(arm_slot);s.normal=None;let f=footprints[0];let n=[0.,0.,1.];let t=[1.,0.,0.,1.];let mut reads=0;
+        let a=set.evaluate_with_sampler(&s,n,t,|slot,is_normal|{reads+=1;set.textures[slot.image].sample(slot,f,is_normal)}).unwrap();
+        assert_eq!(material_bits(a),material_bits(legacy_evaluate(&set,&s,f,n,t).unwrap()));assert_eq!(reads,2);
     }
 
 }

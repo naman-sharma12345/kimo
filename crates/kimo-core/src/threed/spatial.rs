@@ -30,23 +30,73 @@ impl Occluders {
  pub(super) fn closest(&self,r:&Ray,work:&mut u64,accept:impl Fn(usize)->bool)->Result<Option<Hit>,String>{self.query(r,work,false,accept)}
  fn query(&self,r:&Ray,work:&mut u64,any:bool,accept:impl Fn(usize)->bool)->Result<Option<Hit>,String>{
   valid_ray(r)?;
+  // No basis work for rays reaching zero accepted triangles.
+  let mut kernel=RayKernel::new(r);
   fn charge(work:&mut u64)->Result<(),String>{*work=work.checked_sub(1).ok_or("limit_exceeded: native opaque ray traversal work budget")?;if *work%4096==0{crate::guard::check();}Ok(())}
   // Median-split tree over <=1M triangles has depth <=20. Fixed stack avoids
   // allocations per ray. Traversal budget charges empty branches and triangle tests.
   let mut stack=[0usize;32];let mut count=1;let mut best:Option<Hit>=None;
   while count>0{count-=1;let i=stack[count];charge(work)?;let n=&self.bvh.nodes[i];if !slab(n.bounds,r,best.as_ref().map(|h|h.t).unwrap_or(r.t_max)){continue;}
    if let Some([a,b])=n.children{if count+2>stack.len(){return Err("internal: native opaque ray BVH depth exceeded".into());}stack[count]=a;stack[count+1]=b;count+=2;}
-   for &id in &n.triangles{charge(work)?;if !accept(id){continue;}if let Some((t,barycentric))=watertight_segment(self.triangle_points(id),r){
+   for &id in &n.triangles{charge(work)?;if !accept(id){continue;}if let Some((t,barycentric))=kernel.intersect(self.triangle_points(id)){
+    let h=Hit{triangle:id,t,barycentric};if any{return Ok(Some(h));}
+    if best.as_ref().map(|b|t<b.t||(t==b.t&&id<b.triangle)).unwrap_or(true){best=Some(h);}
+   }}
+  }Ok(best)
+ }
+ // Pre-change traversal and intersection, compiled only for bitwise oracle.
+ #[cfg(test)]
+ fn query_original(&self,r:&Ray,work:&mut u64,any:bool,accept:impl Fn(usize)->bool)->Result<Option<Hit>,String>{
+  valid_ray(r)?;
+  fn charge(work:&mut u64)->Result<(),String>{*work=work.checked_sub(1).ok_or("limit_exceeded: native opaque ray traversal work budget")?;if *work%4096==0{crate::guard::check();}Ok(())}
+  // Median-split tree over <=1M triangles has depth <=20. Fixed stack avoids
+  // allocations per ray. Traversal budget charges empty branches and triangle tests.
+  let mut stack=[0usize;32];let mut count=1;let mut best:Option<Hit>=None;
+  while count>0{count-=1;let i=stack[count];charge(work)?;let n=&self.bvh.nodes[i];if !slab(n.bounds,r,best.as_ref().map(|h|h.t).unwrap_or(r.t_max)){continue;}
+   if let Some([a,b])=n.children{if count+2>stack.len(){return Err("internal: native opaque ray BVH depth exceeded".into());}stack[count]=a;stack[count+1]=b;count+=2;}
+   for &id in &n.triangles{charge(work)?;if !accept(id){continue;}if let Some((t,barycentric))=watertight_segment_original(self.triangle_points(id),r){
     let h=Hit{triangle:id,t,barycentric};if any{return Ok(Some(h));}
     if best.as_ref().map(|b|t<b.t||(t==b.t&&id<b.triangle)).unwrap_or(true){best=Some(h);}
    }}
   }Ok(best)
  }
 }
+/// The dominant ray axis, handedness, and two shear coefficients depend
+/// only on the ray direction. Reuse exactly these values across all tested
+/// triangles, without replacing per-vertex division by multiplication by a
+/// reciprocal (that changes rounding on closed shared edges).
+#[derive(Clone,Copy)]
+struct RayShear{ kx:usize,ky:usize,kz:usize,sx:f64,sy:f64 }
+impl RayShear{
+ fn prepare(r:&Ray)->Self{
+  let kz=(0..3).max_by(|&a,&b|r.direction[a].abs().total_cmp(&r.direction[b].abs())).unwrap();
+  let(mut kx,mut ky)=((kz+1)%3,(kz+2)%3);if r.direction[kz]<0.{std::mem::swap(&mut kx,&mut ky);}
+  let sx=r.direction[kx]/r.direction[kz];let sy=r.direction[ky]/r.direction[kz];
+  Self{kx,ky,kz,sx,sy}
+ }
+}
+struct RayKernel<'a>{ray:&'a Ray,shear:Option<RayShear>}
+impl<'a> RayKernel<'a>{
+ fn new(ray:&'a Ray)->Self{Self{ray,shear:None}}
+ /// Same original watertight segment arithmetic; the only hoist is the
+ /// direction-only basis. No heap allocation or work-budget reclassification.
+ fn intersect(&mut self,p:[[f64;3];3])->Option<(f64,[f64;3])>{
+  let r=self.ray;
+  let RayShear{kx,ky,kz,sx,sy}=*self.shear.get_or_insert_with(||RayShear::prepare(r));
+  let q=p.map(|v|{let a=sub(v,r.origin);[a[kx]-sx*a[kz],a[ky]-sy*a[kz],a[kz]/r.direction[kz]]});
+  let e=[q[1][0]*q[2][1]-q[1][1]*q[2][0],q[2][0]*q[0][1]-q[2][1]*q[0][0],q[0][0]*q[1][1]-q[0][1]*q[1][0]];
+  if e.iter().any(|v|*v<0.)&&e.iter().any(|v|*v>0.){return None;}
+  let det=e.iter().sum::<f64>();if det==0.||!det.is_finite(){return None;}
+  let t=(e[0]*q[0][2]+e[1]*q[1][2]+e[2]*q[2][2])/det;
+  if t.is_finite()&&t>=r.t_min&&t<=r.t_max{Some((t,e.map(|v|v/det)))}else{None}
+ }
+}
 /// Shear along the dominant ray axis (Woop/Benthin/Wald ray-space formulation).
 /// The edge equations are two-sided, use no scene-scale-dependent determinant epsilon,
 /// and accept shared boundaries. Input mesh/ray validated by the caller.
-fn watertight_segment(p:[[f64;3];3],r:&Ray)->Option<(f64,[f64;3])>{
+/// Exact pre-hoist oracle; intentionally does not call RayShear or RayKernel.
+#[cfg(test)]
+fn watertight_segment_original(p:[[f64;3];3],r:&Ray)->Option<(f64,[f64;3])>{
  let kz=(0..3).max_by(|&a,&b|r.direction[a].abs().total_cmp(&r.direction[b].abs())).unwrap();
  let(mut kx,mut ky)=((kz+1)%3,(kz+2)%3);if r.direction[kz]<0.{std::mem::swap(&mut kx,&mut ky);}
  let sx=r.direction[kx]/r.direction[kz];let sy=r.direction[ky]/r.direction[kz];
@@ -140,6 +190,133 @@ mod shadow_segments {
     assert!(!g.blocked(&ray([1.01,0.5],1.5),&mut budget).unwrap());
    }
    assert!(g.blocked(&Ray{origin:[0.,0.,scale],direction:[0.,0.,-1.],t_min:0.,t_max:2.*scale},&mut 0).is_err());
+  }
+ }
+}
+
+#[cfg(test)]
+mod prepared_ray_oracle {
+ use super::*;
+ use std::cell::Cell;
+
+ fn segment_bits(x:Option<(f64,[f64;3])>)->Option<(u64,[u64;3])>{
+  x.map(|(t,b)|(t.to_bits(),b.map(f64::to_bits)))
+ }
+ fn hit_bits(x:Result<Option<Hit>,String>)->Result<Option<(usize,u64,[u64;3])>,String>{
+  x.map(|h|h.map(|v|(v.triangle,v.t.to_bits(),v.barycentric.map(f64::to_bits))))
+ }
+
+ #[test]
+ fn original_triangle_math_is_bit_exact_on_signed_zero_ties_and_degenerate_scales(){
+  // Shared closed edges, duplicated vertices, zero-area faces, dominant-axis
+  // ties, both signs, nonunit rays and extremely small finite components.
+  let mut compared=0usize;
+  for s in [1e-12,1e-7,1.,1e6] {
+   let a=[-0.0,0.0,0.0];
+   let b=[s,-0.0,0.0];
+   let c=[s,s,0.0];
+   let d=[0.0,s,-0.0];
+   let tris=[[a,b,c],[a,c,d],[a,a,d],[c,b,a],[a,a,a]];
+   for xy in [[0.,0.],[0.25,0.25],[0.5,0.5],[1.,1.],[0.75,0.25],[1.01,0.5]] {
+    for direction in [[-0.0,0.,-1.],[0.,-0.,1.],[0.,0.,-2.],[1.,1.,-1.],
+                      [-1.,1.,-1.],[1.,-1.,1.],[f64::from_bits(1),-0.,-1.],
+                      [0.,0.,-f64::MIN_POSITIVE],[0.,0.,-f64::from_bits(1)]] {
+     let ray=Ray{origin:[xy[0]*s,xy[1]*s,-direction[2].signum()*s],
+      direction,t_min:0.,t_max:2.*s};
+     valid_ray(&ray).unwrap();
+     let mut kernel=RayKernel::new(&ray);
+     assert!(kernel.shear.is_none());
+     for p in tris{
+      assert_eq!(segment_bits(kernel.intersect(p)),segment_bits(watertight_segment_original(p,&ray)),
+                 "scale {s} origin {:?} direction {:?}",ray.origin,ray.direction);
+      assert!(kernel.shear.is_some());
+      compared+=1;
+     }
+    }
+   }
+  }
+  assert_eq!(compared,1080);
+ }
+
+ fn layers()->Mesh{
+  let mut m=Mesh{positions:vec![],indices:vec![]};
+  for layer in 0..24{
+   let z=1.+layer as f64/3.;
+   let n=m.positions.len() as u32;
+   m.positions.extend([[0.,0.,z],[2.,0.,z],[2.,2.,z],[0.,2.,z]]);
+   // Shared diagonal, equal-time duplicates, and degenerate triangle.
+   m.indices.extend([[n,n+1,n+2],[n,n+2,n+3],[n,n+1,n+2],[n,n,n]]);
+  }
+  m
+ }
+ struct Xor(u64);
+ impl Xor{
+  fn f(&mut self)->f64{let mut x=self.0;x^=x<<13;x^=x>>7;x^=x<<17;self.0=x;
+   (x>>11) as f64/(1u64<<53) as f64}
+ }
+
+ #[test]
+ fn prepared_ray_preserves_old_traversal_visibility_ties_filters_and_budget(){
+  let g=Occluders::build(layers()).unwrap();
+  let mut rays=Vec::new();
+  for xy in [[0.,0.],[0.2,0.4],[1.,1.],[2.,2.],[2.01,1.],[0.,2.]]{
+   for (oz,d) in [(0.,[-0.0,0.,1.]),(12.,[0.,-0.,-2.]),(0.,[0.3,0.2,1.]),
+                  (0.,[1.,1.,1.]),(12.,[-1.,1.,-1.]),(1.,[0.,0.,1.])]{
+    for hi in [0.9,1.,2.,12.]{
+     rays.push(Ray{origin:[xy[0],xy[1],oz],direction:d,t_min:0.,t_max:hi});
+    }
+   }
+  }
+  let mut rng=Xor(0x513845a9ba78edc1);
+  for _ in 0..256{
+   rays.push(Ray{origin:[rng.f()*4.-1.,rng.f()*4.-1.,if rng.f()<0.5{0.}else{12.}],
+    direction:[rng.f()-0.5,rng.f()-0.5,2.*rng.f()-1.],t_min:0.,t_max:16.});
+  }
+  let mut old_triangle_bases=0usize;
+  let mut prepared_ray_bases=0usize;
+  let mut compared=0usize;
+  for r in &rays{
+   for any in [false,true]{
+    for filter in 0..3{
+     let allowed=|i|match filter{0=>true,1=>i%3!=1,_=>false};
+     let old_calls=Cell::new(0usize);let new_calls=Cell::new(0usize);
+     let mut a=10000;let mut b=a;
+     let old=g.query_original(r,&mut a,any,|i|{
+      let ok=allowed(i);if ok{old_calls.set(old_calls.get()+1)}ok
+     });
+     let new=g.query(r,&mut b,any,|i|{
+      let ok=allowed(i);if ok{new_calls.set(new_calls.get()+1)}ok
+     });
+     assert_eq!(hit_bits(old),hit_bits(new),"ray {:?}, any {any}, filter {filter}",r);
+     assert_eq!(a,b,"charged traversal work changed");
+     assert_eq!(old_calls.get(),new_calls.get(),"accepted candidates changed");
+     // Actual accepted-primitive counts from the old and current traversal;
+     // production kernel's lazy Option can construct exactly one basis per
+     // non-empty sequence. These are basis counts, not throughput timings.
+     old_triangle_bases+=old_calls.get();
+     prepared_ray_bases+=usize::from(new_calls.get()>0);
+     compared+=1;
+    }
+   }
+  }
+  assert!(old_triangle_bases>prepared_ray_bases*2,
+          "exercise repeated primitives: old {old_triangle_bases}, new {prepared_ray_bases}");
+  println!("exact native BVH comparisons={compared}; accepted primitives={old_triangle_bases}, nonempty rays={prepared_ray_bases}; source-derived shear preparations={old_triangle_bases}->{prepared_ray_bases}");
+  let r=&rays[0];
+  for work in [0,1,2,3,8,17]{
+   for any in [false,true]{
+    let mut a=work;let mut b=work;
+    assert_eq!(hit_bits(g.query_original(r,&mut a,any,|_|true)),
+               hit_bits(g.query(r,&mut b,any,|_|true)));
+    assert_eq!(a,b,"exhausted/short budget accounting differs");
+   }
+  }
+  for invalid in [Ray{origin:[0.;3],direction:[-0.,0.,0.],t_min:0.,t_max:1.},
+                  Ray{origin:[0.;3],direction:[f64::NAN,0.,1.],t_min:0.,t_max:1.}]{
+   let mut a=100;let mut b=a;
+   assert_eq!(hit_bits(g.query_original(&invalid,&mut a,false,|_|true)),
+              hit_bits(g.query(&invalid,&mut b,false,|_|true)));
+   assert_eq!(a,b);
   }
  }
 }
