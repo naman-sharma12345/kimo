@@ -90,7 +90,7 @@ pub struct Options {
     #[serde(default = "default_grid")]
     pub pixel_grid: usize,
 }
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct Stats {
     pub receiver_pixels: usize,
     pub changed_pixels: usize,
@@ -107,15 +107,15 @@ pub struct Output {
     pub stats: Stats,
 }
 
-struct Plane {
+pub(super) struct Plane {
     center: V3,
-    n: V3,
+    pub(super) n: V3,
     u: V3,
     v: V3,
     half: [f64; 2],
 }
 impl Plane {
-    fn new(r: &Receiver) -> Result<Self, String> {
+    pub(super) fn new(r: &Receiver) -> Result<Self, String> {
         if !bounded_vec(r.center)
             || !bounded_vec(r.normal)
             || !bounded_vec(r.u_axis)
@@ -154,6 +154,11 @@ impl Plane {
     }
     /// Ray parameter = camera-axis positive depth, not Euclidean distance.
     fn hit(&self, eye: V3, direction: V3, near: f64) -> Option<V3> {
+        self.hit_depth(eye, direction, near).map(|(_, p)| p)
+    }
+    /// Keep the native camera-axis parameter for joint foreground/receiver
+    /// visibility. The independent catcher uses exactly the same point math.
+    pub(super) fn hit_depth(&self, eye: V3, direction: V3, near: f64) -> Option<(f64, V3)> {
         let den = dot(self.n, direction);
         if den >= 0. {
             return None;
@@ -170,7 +175,7 @@ impl Plane {
         {
             return None;
         }
-        Some(p)
+        Some((z, p))
     }
 }
 /// Exact inverse of the camera-v2 rotation order: R_y(pan) R_x(tilt) R_z(roll).
@@ -589,7 +594,7 @@ fn caster_geometry(scene: &Scene) -> Result<Option<Occluders>, String> {
     Ok(Some(Occluders::build(mesh)?))
 }
 
-fn transfer_at(
+pub(super) fn transfer_at(
     p: V3,
     n: V3,
     beams: &[Beam],

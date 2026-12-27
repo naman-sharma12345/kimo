@@ -24,6 +24,9 @@ use mesh_emitter::{Emitter as MeshEmitter, MeshLights};
 mod indirect;
 use indirect::Quadrature as IndirectQuadrature;
 pub use indirect::{Indirect, IndirectKind};
+#[path = "scene_registered_composite.rs"]
+mod registered_composite;
+pub use registered_composite::{render_registered_composite, CompositeOutput, CompositeStats};
 
 fn default_grid() -> usize {
     2
