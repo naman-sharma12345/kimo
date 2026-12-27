@@ -764,6 +764,67 @@ fn registration(h: &exr::meta::header::Header) -> Registration {
         world_to_ndc: h.own_attributes.world_to_normalized_device,
     }
 }
+/// Recognize the native camera-model declaration only for the registered
+/// pinhole workflows. A resolved finite-aperture image is a perfectly valid
+/// ordinary picture, but its pixel footprints/visibility cannot be paired
+/// with a single pinhole depth/ID/normal/motion ray or planar shadow map.
+fn validate_registered_camera_marker(h: &exr::meta::header::Header) -> Result<(), String> {
+    let mut pinhole = false;
+    let mut focus = None;
+    let mut radius = None;
+    let mut samples = None;
+    for (key, value) in h
+        .own_attributes
+        .other
+        .iter()
+        .chain(h.shared_attributes.other.iter())
+    {
+        if key.eq("kimoCameraModel") {
+            match value {
+                AttributeValue::Text(t) if t.eq("pinhole") => pinhole = true,
+                AttributeValue::Text(t) if t.eq("thin_lens_uniform_disk") => return Err("registered EXR requires pinhole projection; an explicitly finite-aperture resolved image cannot be paired with pinhole geometry or shadow registration".into()),
+                _ => return Err("registered EXR kimoCameraModel must be the recognized pinhole declaration".into()),
+            }
+        } else if key.eq("kimoFocusDistanceSceneUnits") {
+            let v = match value {
+                AttributeValue::F64(v) if v.is_finite() && *v > 0. && *v <= 1e9 => *v,
+                _ => {
+                    return Err(
+                        "registered EXR has invalid explicit focus-distance metadata".into(),
+                    )
+                }
+            };
+            if focus.replace(v).is_some_and(|old| old != v) {
+                return Err("registered EXR has conflicting focus metadata".into());
+            }
+        } else if key.eq("kimoApertureRadiusSceneUnits") {
+            let v = match value {
+                AttributeValue::F64(v) if v.is_finite() && *v == 0. => *v,
+                _ => return Err("registered EXR requires pinhole projection; nonzero or invalid explicit aperture radius".into()),
+            };
+            if radius.replace(v).is_some_and(|old| old != v) {
+                return Err("registered EXR has conflicting aperture metadata".into());
+            }
+        } else if key.eq("kimoLensSamples") {
+            let v = match value {
+                AttributeValue::I32(v) if *v == 1 => *v,
+                _ => return Err("registered EXR requires one pinhole aperture sample".into()),
+            };
+            if samples.replace(v).is_some_and(|old| old != v) {
+                return Err("registered EXR has conflicting lens sample metadata".into());
+            }
+        }
+    }
+    // Backwards compatibility for the original W16 producer's explicit
+    // zero-radius lens tuple. Never erase partial/conflicting optics fields
+    // or infer a pinhole purely from a zero-valued radius.
+    if (focus.is_some() || radius.is_some() || samples.is_some())
+        && !(pinhole && focus.is_some() && radius == Some(0.) && samples == Some(1))
+    {
+        return Err("registered EXR requires complete coherent zero-aperture pinhole metadata or no lens fields".into());
+    }
+    Ok(())
+}
 fn validate_aux_header(
     h: &exr::meta::header::Header,
     c: &Channels,
@@ -785,11 +846,14 @@ fn validate_aux_header(
     {
         return Err("registered external plate requires static, square-pixel, centered, single-view display registration".into());
     }
-    // Recognized color/alpha convention metadata is harmless to typed raw
-    // auxiliary channels. Full RGBA callers check explicit alpha separately.
+    validate_registered_camera_marker(h)?;
+    // Recognized color/alpha and coherent pinhole convention metadata is
+    // harmless to typed raw auxiliary channels. Full RGBA callers check
+    // explicit alpha separately.
     // Unknown timing/projection/warp fields require normalization upstream.
     let known = |key: &Text| {
-        ["colorInteropID", "ocioColorSpace", "oiio:ColorSpace", "kimoAlphaMode"]
+        ["colorInteropID", "ocioColorSpace", "oiio:ColorSpace", "kimoAlphaMode", "kimoCameraModel",
+         "kimoFocusDistanceSceneUnits", "kimoApertureRadiusSceneUnits", "kimoLensSamples"]
             .iter()
             .any(|k| key.eq(*k))
     };
