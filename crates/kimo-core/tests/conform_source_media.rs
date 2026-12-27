@@ -13,27 +13,15 @@ use std::{
 const W: usize = 64;
 const H: usize = 48;
 const YUV: usize = W * H * 3 / 2;
-struct Fixture(PathBuf);
+#[path = "support/fixture_temp.rs"]
+mod fixture_temp;
+struct Fixture(fixture_temp::FixtureDir);
 impl Fixture {
     fn new() -> Self {
-        let p = std::env::temp_dir().join(format!(
-            "kimo-source-conform-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir(&p).unwrap();
-        Self(p)
+        Self(fixture_temp::FixtureDir::new("source-conform"))
     }
     fn path(&self, s: &str) -> PathBuf {
-        self.0.join(s)
-    }
-}
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        PathBuf::from(self.0.file(s))
     }
 }
 fn ff(cmd: &mut Command) -> Vec<u8> {
