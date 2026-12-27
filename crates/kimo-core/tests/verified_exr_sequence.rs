@@ -79,7 +79,7 @@ fn write(path: &Path, n: i64, rgba: bool, gamut: usize, tag: &str, mark: i64) {
         Text::from("kimoPlateFrame"),
         AttributeValue::I32(mark as i32),
     );
-    let chrom = Chromaticities {
+    let chrom = exr::meta::attribute::Chromaticities {
         red: xy(p[0]),
         green: xy(p[1]),
         blue: xy(p[2]),
