@@ -636,3 +636,331 @@ fn dielectric_radiance_is_not_arbitrary_background_registered_beauty() {
     assert!(err.contains("unsupported custom metadata"), "{err}");
     assert!(!Path::new(&out).exists());
 }
+
+// W24: nearest foreground or explicitly registered receiver per subpixel.
+// This is a physical joint integral, not reconstructed from resolved passes.
+fn joint_args() -> Value {
+    let mut a = args();
+    a["width"] = json!(1);
+    a["height"] = json!(1);
+    a["options"]["pixel_grid"] = json!(2);
+    a
+}
+fn joint_render(
+    a: &Value,
+    plate: Frame,
+) -> Result<kimo_core::threed::scene_beauty::CompositeOutput, String> {
+    let s: Scene = serde_json::from_value(a["scene"].clone()).unwrap();
+    let o: Options = serde_json::from_value(a["options"].clone()).unwrap();
+    kimo_core::threed::scene_beauty::render_registered_composite(&s, &o, plate)
+}
+fn one_plate(rgba: [f32; 4]) -> Frame {
+    Frame {
+        w: 1,
+        h: 1,
+        d: rgba.to_vec(),
+    }
+}
+
+#[test]
+fn registered_joint_visibility_resolves_before_coverage_and_shadow() {
+    let a = joint_args();
+    let p = [4., -2., 1.5, 1.];
+    let out = joint_render(&a, one_plate(p)).unwrap();
+    // Both left subpixels hit the front quad at z2 and both right ones see
+    // the explicitly registered plane at z4. Directional light from -Z
+    // shadows only the left plane points already hidden by the CG quad.
+    // Independent closed-form GGX for the symmetric view angles and light
+    // parallel to normal; only the view zenith dot product is needed.
+    let nv = 1. / (1f64 + 2. * 0.25f64.powi(2)).sqrt();
+    let nh = ((1. + nv) * 0.5).sqrt();
+    let a2 = 0.5f64.powi(4);
+    let f = 0.04 + 0.96 * (1. - nh).powi(5);
+    let d = a2 / (std::f64::consts::PI * (1. + nh * nh * (a2 - 1.)).powi(2));
+    let vis = 0.5 / ((nv * nv * (1. - a2) + a2).sqrt() + nv);
+    let brdf = 0.5 * (1. - f) / std::f64::consts::PI + f * d * vis;
+    for j in 0..3 {
+        let amb = [1., 2., 0.][j];
+        let rad = [3., 2., 4.][j];
+        let cg = amb * 0.5 / std::f64::consts::PI + rad * brdf;
+        let want = (cg + p[j] as f64) * 0.5;
+        close(out.picture.d[j], want, 2e-7);
+        // Wrong: resolved half foreground OVER independently resolved shadow
+        // transfer would darken a genuinely fully-lit visible background.
+        let old_transfer = (1. + amb / (amb + rad)) * 0.5;
+        let wrong = (cg + p[j] as f64 * old_transfer) * 0.5;
+        assert!((out.picture.d[j] as f64 - wrong).abs() > 0.1);
+    }
+    assert_eq!(out.picture.d[3], 1.);
+    assert_eq!(out.stats.primary_rays, 4);
+    assert_eq!(out.stats.foreground_subsamples, 2);
+    assert_eq!(out.stats.receiver_subsamples, 2);
+    assert_eq!(out.stats.receiver_shadow_rays, 2);
+    assert_eq!(out.stats.receiver_blocked_rays, 0);
+    assert_eq!(out.stats.foreground_shadow_rays, 2);
+    assert_eq!(out.stats.foreground_blocked_rays, 0);
+    assert_eq!(out.stats.planned_rays, 12);
+    assert_eq!(
+        out.picture.d,
+        joint_render(&a, one_plate(p)).unwrap().picture.d
+    );
+}
+
+#[test]
+fn registered_finite_plane_holdout_and_untouched_words() {
+    let mut a = joint_args();
+    let p = [-0.0f32, -f32::MAX, f32::MAX, 1.];
+    // The nearer real plane lies in front of the visible left CGI half.
+    // CGI behind plane can't cast a shadow toward a light on the eye side.
+    a["options"]["receiver"]["center"] = json!([0, 0, 1]);
+    let out = joint_render(&a, one_plate(p)).unwrap();
+    assert_eq!(out.stats.receiver_holdout_subsamples, 2);
+    assert_eq!(out.stats.foreground_subsamples, 0);
+    assert_eq!(out.stats.receiver_subsamples, 4);
+    assert_eq!(out.stats.unchanged_pixels, 1);
+    assert_eq!(out.stats.unchanged_channel_words, 3);
+    assert_eq!(
+        out.picture
+            .d
+            .iter()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>(),
+        p.map(f32::to_bits)
+    );
+    // For an exact primary-depth tie the authored receiver wins; the
+    // opaque contact policy can still shadow that very receiver point.
+    a["options"]["receiver"]["center"] = json!([0, 0, 2]);
+    let tied = joint_render(&a, one_plate([4., -2., 1.5, 1.])).unwrap();
+    assert_eq!(tied.stats.receiver_depth_ties, 2);
+    assert_eq!(tied.stats.receiver_holdout_subsamples, 2);
+    assert_eq!(tied.stats.foreground_subsamples, 0);
+    // Camera roll changes which real subpixels are held out without
+    // reordering the source pixels or pretending the plate contains depth.
+    a["options"]["receiver"]["center"] = json!([0, 0, 1]);
+    a["scene"]["camera"]["roll"] = json!(90.);
+    let out = joint_render(&a, one_plate(p)).unwrap();
+    assert_eq!(out.stats.receiver_holdout_subsamples, 2);
+    assert_eq!(
+        out.picture
+            .d
+            .iter()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>(),
+        p.map(f32::to_bits)
+    );
+    // Receiver outside the authored finite window: exact background except
+    // explicitly modeled foreground. No hidden extrapolated receiver.
+    a["scene"]["nodes"] = json!([]);
+    a["options"]["receiver"]["half_size"] = json!([0.01, 0.01]);
+    let out = joint_render(&a, one_plate(p)).unwrap();
+    assert_eq!(out.stats.outside_receiver_subsamples, 4);
+    assert_eq!(out.stats.unchanged_channel_words, 3);
+    assert_eq!(
+        out.picture
+            .d
+            .iter()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>(),
+        p.map(f32::to_bits)
+    );
+}
+
+#[test]
+fn registered_actual_finite_light_occlusion_and_exact_endpoints() {
+    let mut a = joint_args();
+    a["options"]["pixel_grid"] = json!(1);
+    // Off-camera actual blocker centered at x=.5, z3. The center camera
+    // ray does not hit it; finite rays from (0,0,4) to (1,0,2) do.
+    let v = |p: [f64; 3]| json!({"position":p,"normal":[0,0,-1],"uv":[0,0],"tangent":[1,0,0,-1]});
+    a["scene"]["sources"][0]["stream"]["vertices"] = json!([
+        v([0.25, -0.25, 0.]),
+        v([0.75, -0.25, 0.]),
+        v([0.75, 0.25, 0.]),
+        v([0.25, 0.25, 0.])
+    ]);
+    a["scene"]["nodes"][0]["world"][2][3] = json!(3.);
+    a["scene"]["lights"] =
+        json!([{"kind":"point","position":[1,0,2],"intensity":[10,20,30],"min_distance":0.001}]);
+    a["options"]["ambient_irradiance"] = json!([1, 2, 3]);
+    let p = [4., -2., 1.5, 1.];
+    let out = joint_render(&a, one_plate(p)).unwrap();
+    let weight = 2. / 5f64.powf(1.5);
+    assert_eq!(out.stats.foreground_subsamples, 0);
+    assert_eq!(out.stats.receiver_blocked_rays, 1);
+    for j in 0..3 {
+        close(out.picture.d[j], p[j] as f64 / (1. + 10. * weight), 2e-7);
+    }
+    // Same actual geometry moved past the finite source endpoint.
+    a["scene"]["nodes"][0]["world"][2][3] = json!(1.);
+    a["scene"]["nodes"][0]["world"][0][3] = json!(1.);
+    let out = joint_render(&a, one_plate(p)).unwrap();
+    assert_eq!(out.stats.receiver_blocked_rays, 0);
+    assert_eq!(out.picture.d, p);
+
+    // Restore the blocker between receiver and a real finite area emitter.
+    // All four centroid connections intersect it. Independently integrate
+    // their projected finite area/cosine/distance contribution.
+    a["scene"]["nodes"][0]["world"][2][3] = json!(3.);
+    a["scene"]["nodes"][0]["world"][0][3] = json!(0.);
+    a["scene"]["lights"] = json!([]);
+    a["options"]["area_lights"] = json!([{"center":[1,0,2],"normal":[0,0,1],"u_axis":[1,0,0],"half_size":[0.2,0.2],"radiance":[10,20,30],"samples_per_axis":2}]);
+    let mut integral = 0.;
+    for sx in [0.9f64, 1.1] {
+        for sy in [-0.1f64, 0.1] {
+            let r2 = sx * sx + sy * sy + 4.;
+            integral += 0.04 * 4. / (r2 * r2);
+        }
+    }
+    let out = joint_render(&a, one_plate(p)).unwrap();
+    assert_eq!(out.stats.area_samples, 4);
+    assert_eq!(out.stats.receiver_shadow_rays, 4);
+    assert_eq!(out.stats.receiver_blocked_rays, 4);
+    for j in 0..3 {
+        close(out.picture.d[j], p[j] as f64 / (1. + 10. * integral), 2e-7);
+    }
+}
+
+fn write_joint_plate(path: &str, width: usize, height: usize, rgba: [f32; 4]) {
+    let mut attr = LayerAttributes::named("calibrated-plate");
+    attr.white_luminance = Some(100.);
+    attr.other.insert(
+        Text::from("kimoAlphaMode"),
+        AttributeValue::Text(Text::from("straight")),
+    );
+    let layer = Layer::new(
+        (width, height),
+        attr,
+        Encoding::SMALL_FAST_LOSSLESS,
+        SpecificChannels::rgba(|_: Vec2<usize>| (rgba[0], rgba[1], rgba[2], rgba[3])),
+    );
+    Image::from_layer(layer)
+        .write()
+        .non_parallel()
+        .to_file(path)
+        .unwrap();
+}
+
+#[test]
+fn registered_composite_real_exr_atomic_and_strict_profile() {
+    let dir = FixtureDir::new("registered-cg-plate");
+    let input = dir.file("opaque.exr");
+    let partial = dir.file("nonopaque.exr");
+    let output = dir.file("joint.exr");
+    let bad = dir.file("refused.exr");
+    write_joint_plate(&input, 1, 1, [4., -2., 1.5, 1.]);
+    write_joint_plate(&partial, 1, 1, [4., -2., 1.5, 0.999]);
+    let mut a = joint_args();
+    a["plate"] = json!({"path":input,"camera_registered":true,"alpha_mode":"straight"});
+    a["path"] = json!(output);
+    let mut ss = Session::new();
+    let before = serde_json::to_vec(&ss.project).unwrap();
+    let original = std::fs::read(&input).unwrap();
+    let r = dispatch(&mut ss, "render_scene3d_registered_composite", &a).unwrap();
+    assert_eq!(r["joint_before_resolve"], true);
+    assert_eq!(r["stats"]["foreground_subsamples"], 2);
+    let got = read_first_rgba_layer_from_file(
+        &output,
+        |_, _| vec![[0f32; 4]; 1],
+        |p, _, (r, g, b, a): (f32, f32, f32, f32)| p[0] = [r, g, b, a],
+    )
+    .unwrap()
+    .layer_data
+    .channel_data
+    .pixels;
+    assert_eq!(
+        got[0].as_slice(),
+        joint_render(&a, one_plate([4., -2., 1.5, 1.]))
+            .unwrap()
+            .picture
+            .d
+            .as_slice()
+    );
+    let metadata = kimo_core::color::interchange::exr_info(&output).unwrap();
+    assert_eq!(metadata["layers"][0]["matching_gamut_ids"], json!([3]));
+    assert_eq!(metadata["layers"][0]["declared_white_luminance"], 100.);
+    assert!(metadata["layers"][0]["channels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|c| c["sample_type"] == "F32"));
+    let saved = std::fs::read(&output).unwrap();
+    assert!(dispatch(&mut ss, "render_scene3d_registered_composite", &a)
+        .unwrap_err()
+        .contains("output exists"));
+    assert_eq!(std::fs::read(&output).unwrap(), saved);
+
+    a["path"] = json!(bad);
+    for (label, rejected) in [
+        ("nonopaque", {
+            let mut b = a.clone();
+            b["plate"]["path"] = json!(partial);
+            b
+        }),
+        ("unregistered", {
+            let mut b = a.clone();
+            b["plate"]["camera_registered"] = json!(false);
+            b
+        }),
+        ("wrong association", {
+            let mut b = a.clone();
+            b["plate"]["alpha_mode"] = json!("associated");
+            b
+        }),
+        ("wrong white", {
+            let mut b = a.clone();
+            b["reference_white_nits"] = json!(200);
+            b
+        }),
+        ("raster mismatch", {
+            let mut b = a.clone();
+            b["width"] = json!(2);
+            b
+        }),
+        ("receiver axes", {
+            let mut b = a.clone();
+            b["options"]["receiver"]["u_axis"] = json!([0, 0, 1]);
+            b
+        }),
+        ("texture", {
+            let mut b = a.clone();
+            b["scene"]["materials"][0]["base"] =
+                json!({"image":0,"wrap_s":"clamp","wrap_t":"clamp","linear":true});
+            b
+        }),
+        ("transport", {
+            let mut b = a.clone();
+            b["transport"] = json!({"surfaces":[]});
+            b
+        }),
+        ("lens", {
+            let mut b = a.clone();
+            b["options"]["lens"] = json!({"focus_distance":4,"aperture_radius":1,"samples":16});
+            b
+        }),
+    ] {
+        assert!(
+            dispatch(&mut ss, "render_scene3d_registered_composite", &rejected).is_err(),
+            "{label}"
+        );
+        assert!(!Path::new(&bad).exists(), "{label}");
+    }
+    // A valid bounded source raster, but declared light/sample work exceeds
+    // the aggregate ray budget before generating geometry.
+    let large = dir.file("large.exr");
+    write_joint_plate(&large, 256, 256, [4., -2., 1.5, 1.]);
+    a["width"] = json!(256);
+    a["height"] = json!(256);
+    a["plate"]["path"] = json!(large);
+    a["options"]["area_lights"] = json!([{"center":[1,0,2],"normal":[0,0,1],"u_axis":[1,0,0],"half_size":[0.2,0.2],"radiance":[10,20,30],"samples_per_axis":32}]);
+    let e = dispatch(&mut ss, "render_scene3d_registered_composite", &a).unwrap_err();
+    assert!(e.contains("planned camera/light rays"), "{e}");
+    assert!(!Path::new(&bad).exists());
+    assert_eq!(std::fs::read(&input).unwrap(), original);
+    assert_eq!(serde_json::to_vec(&ss.project).unwrap(), before);
+    assert_eq!(
+        std::fs::read_dir(Path::new(&bad).parent().unwrap())
+            .unwrap()
+            .count(),
+        4
+    );
+}
