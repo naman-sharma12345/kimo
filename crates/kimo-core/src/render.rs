@@ -669,11 +669,14 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
         cache.statics.write().unwrap_or_else(|e| e.into_inner()).retain(|k, _| active.contains(k));
     }
     let (adapted_limit, media_count) = decode_budget::active_budget(p, &flat, &active, cache.export_mode);
-    let continuation_allowed=!all&&!preview&&!analysis&&!cache.temporal_scope&&!cache.independent_rate_scope&&media_count==1&&cache.continuation.get_mut().unwrap_or_else(|e|e.into_inner()).enabled;
+    let mut continuation_allowed=!all&&!preview&&!analysis&&!cache.temporal_scope&&!cache.independent_rate_scope&&media_count==1&&cache.continuation.get_mut().unwrap_or_else(|e|e.into_inner()).enabled;
     let stale_cursor=cache.continuation.get_mut().unwrap_or_else(|e|e.into_inner()).id().is_some_and(|id|!active.contains(id));
-    if !continuation_allowed||stale_cursor||cache.original_continuation_expired(){cache.clear_original_continuation();}
-    else if let Err(e)=cache.continuation.get_mut().unwrap_or_else(|e|e.into_inner()).refresh(){
+    if !continuation_allowed||stale_cursor||cache.original_continuation_expired(){
         cache.clear_original_continuation();
+        if stale_cursor {continuation_allowed=false;}
+    }
+    else if let Err(e)=cache.continuation.get_mut().unwrap_or_else(|e|e.into_inner()).refresh(){
+        cache.clear_original_continuation();continuation_allowed=false;
         if cache.export_mode{return Err(format!("original sequential delivery identity changed: {e}"));}
     }
 
@@ -809,8 +812,14 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
         let wave_limit=jobs[first..].iter().position(|j|j.alias.is_none() &&
             [j.apath.as_str(),j.orig.as_str()].iter().any(|p|p.to_ascii_lowercase().ends_with(".exr")))
             .map_or(jobs.len(),|offset|first+offset.max(1));
-        let end = memory_plan::decode_wave(&costs[..wave_limit], first, export_cpu_cap(),
+        let mut end = memory_plan::decode_wave(&costs[..wave_limit], first, export_cpu_cap(),
             m.budget.saturating_sub(m.live), m.available.unwrap_or(usize::MAX));
+        if end==first && cache.continuation.get_mut().unwrap_or_else(|e|e.into_inner()).id().is_some(){
+            // A retained old canonical tail or live child must never make a
+            // window fail if the ordinary decoder could fit after release.
+            cache.clear_original_continuation();continuation_allowed=false;
+            let available=crate::guard::MemProfile::host();end=memory_plan::decode_wave(&costs[..wave_limit],first,export_cpu_cap(),available.budget.saturating_sub(available.live),available.available.unwrap_or(usize::MAX));
+        }
         if end == first {
             return Err("decode working set exceeds bounded cache admission; reduce resolution or memory pressure".into());
         }
