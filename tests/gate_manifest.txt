@@ -180,6 +180,7 @@ rust preview_stream full
 rust pro_batch full
 rust project_format_v2 full
 rust project_merge full
+rust verified_editorial_merge full
 rust project_stats full
 rust project_template full
 rust psf_deconvolve fast
