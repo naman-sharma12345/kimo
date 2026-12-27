@@ -1759,9 +1759,25 @@ pub fn render_frame_opts(p_in: &Project, t: f64, cache: &Cache, transparent: boo
 
 /// The compositor keeps premultiplied color on a transparent canvas (rgb = sum of src*a over below); alpha deliveries need straight alpha.
 pub(crate) fn unpremultiply(f: &mut Frame) { for px in f.d.chunks_exact_mut(4) { let a = px[3]; if a > 0.0 && a < 1.0 { for j in 0..3 { px[j] /= a; } } } }
-/// One export-equivalent RGBA8 frame (opaque canvas): render_frame_opts, the colour pipeline output stage, then to_rgba8, exactly the steps of the export loop.
-pub fn export_frame_rgba8(p: &Project, t: f64, cache: &Cache) -> Result<Vec<u8>, String> { crate::color::pipeline::reject_reference_route(p,"8-bit RGBA preview")?; render_frame_opts(p, t, cache, false).and_then(|mut f| { crate::color::pipeline::output(p, &mut f)?; Ok(to_rgba8(&f)) }) }
-pub(crate) fn export_frame_rgba8_prepared(p:&Project,t:f64,cache:&Cache,finish:Option<&crate::color::display_finish::Prepared>)->Result<Vec<u8>,String>{render_frame_opts(p,t,cache,false).and_then(|mut f|{crate::color::display_finish::output(p,&mut f,(t*p.fps).round() as u64,finish)?;Ok(to_rgba8(&f))})}
+/// Opaque, display-ready pixels. The streaming and export routes share
+/// the same color transform, even when preview quantization is fused.
+pub(crate) fn display_frame(p: &Project, t: f64, cache: &Cache) -> Result<Frame, String> {
+    crate::color::pipeline::reject_reference_route(p, "8-bit RGBA preview")?;
+    let mut frame = render_frame_opts(p, t, cache, false)?;
+    crate::color::pipeline::output(p, &mut frame)?;
+    Ok(frame)
+}
+
+pub fn export_frame_rgba8(p: &Project, t: f64, cache: &Cache) -> Result<Vec<u8>, String> {
+    display_frame(p, t, cache).map(|f| to_rgba8(&f))
+}
+
+pub(crate) fn display_frame_prepared(p: &Project, t: f64, cache: &Cache,
+    finish: Option<&crate::color::display_finish::Prepared>) -> Result<Frame, String> {
+    let mut frame = render_frame_opts(p, t, cache, false)?;
+    crate::color::display_finish::output(p, &mut frame, (t * p.fps).round() as u64, finish)?;
+    Ok(frame)
+}
 pub fn to_rgba8(f: &Frame) -> Vec<u8> { f.d.iter().map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8).collect() }
 
 /// Deterministic TPDF dither (sum of two uniforms, +/-1 LSB triangular PDF) applied in

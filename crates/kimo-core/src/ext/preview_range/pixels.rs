@@ -1,6 +1,9 @@
 //! CPU draft resampling for the stream and the range preview. Both routes
 //! use the same nearest-rounded box filter. The stream writes BGRA directly
 //! into the BMP payload; it never materializes a draft-sized RGBA image.
+#[path = "pack.rs"]
+mod pack;
+
 #[inline]
 fn store<const BGRA: bool>(dst: &mut [u8], rgba: [u8; 4]) {
     let [r, g, b, a] = rgba;
@@ -106,16 +109,96 @@ pub fn bmp(rgba: &[u8], w: usize, h: usize) -> Vec<u8> {
     b
 }
 
-pub(crate) fn draft_bmp(src: &[u8], w: usize, h: usize, nw: usize, nh: usize) -> Vec<u8> {
+#[cfg(test)]
+fn draft_bmp(src: &[u8], w: usize, h: usize, nw: usize, nh: usize) -> Vec<u8> {
     let mut file = bmp_header(nw, nh);
     file.resize(HEADER + nw * nh * 4, 0);
     resample::<true>(src, w, h, &mut file[HEADER..], nw, nh);
     file
 }
 
+/// Quantize before averaging, exactly as the 8-bit export route does.
+/// At normal playback scales the only allocation is the final output.
+fn from_float<const BGRA: bool>(src: &[f32], w: usize, h: usize, nw: usize, nh: usize) -> Vec<u8> {
+    assert_eq!(src.len(), w * h * 4);
+    let (mut file, offset) = if BGRA { (bmp_header(nw, nh), HEADER) } else { (Vec::new(), 0) };
+    file.resize(offset + nw * nh * 4, 0);
+    let dst = &mut file[offset..];
+    if w == nw && h == nh {
+        pack::square::<1, BGRA>(src, w, dst, nw);
+    } else if w == nw * 2 && h == nh * 2 {
+        pack::square::<2, BGRA>(src, w, dst, nw);
+    } else if w == nw * 4 && h == nh * 4 {
+        pack::square::<4, BGRA>(src, w, dst, nw);
+    } else {
+        // Keep the same f64 area weights and rounding for fractional ratios.
+        let rgba = src.iter().map(|&v| pack::channel(v)).collect::<Vec<_>>();
+        resample::<BGRA>(&rgba, w, h, dst, nw, nh);
+    }
+    file
+}
+
+pub(crate) fn stream_bmp(src: &[f32], w: usize, h: usize, nw: usize, nh: usize) -> Vec<u8> {
+    from_float::<true>(src, w, h, nw, nh)
+}
+
+pub(crate) fn range_rgba(src: &[f32], w: usize, h: usize, nw: usize, nh: usize) -> Vec<u8> {
+    from_float::<false>(src, w, h, nw, nh)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn quantize(src: &[f32]) -> Vec<u8> {
+        src.iter().map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8).collect()
+    }
+
+    #[test]
+    fn quantization_matches_export_before_box_filtering() {
+        let mut values = vec![f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0., 0., -1., 2., 1.];
+        for i in 0..255 {
+            let bits = ((i as f32 + 0.5) / 255.).to_bits();
+            values.extend([f32::from_bits(bits - 1), f32::from_bits(bits), f32::from_bits(bits + 1)]);
+        }
+        for nw in 1..=19 {
+            for k in [1,2,3,4] {
+                let (w,h,nh) = (nw*k, 13*k, 13);
+                let src:Vec<_>=(0..w*h*4).map(|i| values[(i*137+nw) % values.len()]).collect();
+                let bytes = quantize(&src);
+                for dims in [(nw,nh), (nw+1,nh+1)] {
+                    let (x,y)=dims;
+                    assert_eq!(stream_bmp(&src,w,h,x,y), draft_bmp(&bytes,w,h,x,y));
+                    assert_eq!(range_rgba(&src,w,h,x,y), reference(&bytes,w,h,x,y));
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "isolated packing benchmark, no decode, effects or IO"]
+    fn bench_float_pack() {
+        use std::{hint::black_box, time::Instant};
+        for (w,h,k) in [(1920usize,1080usize,2usize),(3840,2160,4),(3840,2160,2),(1920,1080,1)] {
+            let (nw,nh)=(w/k,h/k);
+            let src:Vec<f32>=(0..w*h*4).map(|i| (((i^i>>5)*73%311) as f32-23.) / 255.).collect();
+            assert_eq!(draft_bmp(&quantize(&src),w,h,nw,nh),stream_bmp(&src,w,h,nw,nh));
+            let mut times=[vec![],vec![]];
+            for trial in 0..11 {
+                for path in [trial%2, 1-trial%2] {
+                    let start=Instant::now();
+                    if path==0 {
+                        black_box(draft_bmp(&quantize(black_box(&src)),w,h,nw,nh));
+                    } else {
+                        black_box(stream_bmp(black_box(&src),w,h,nw,nh));
+                    }
+                    if trial>=2 { times[path].push(start.elapsed()); }
+                }
+            }
+            let [a,b]=times.map(|mut t| { t.sort(); t[4].as_secs_f64()*1000.0 });
+            println!("{w}x{h} to {nw}x{nh}: {a:.3} ms -> {b:.3} ms ({:.2}x)",a/b);
+        }
+    }
 
     // Independent pre-fusion contract, in output-pixel/channel order. Keep
     // integer and fractional reference arithmetic separate: using float

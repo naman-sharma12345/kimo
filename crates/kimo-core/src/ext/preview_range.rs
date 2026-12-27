@@ -46,7 +46,7 @@ fn preview(ss: &mut Session, a: &Value) -> Result<Value, String> {
         proxy_assets.extend(cache.proxy_assets());
         let next = std::sync::atomic::AtomicUsize::new(i); let slots: Vec<std::sync::Mutex<Option<Result<Vec<u8>, String>>>> = (i..end_i).map(|_| std::sync::Mutex::new(None)).collect();
         std::thread::scope(|sc| { for _ in 0..nt.min(end_i - i) { let (cache, next, slots, idxs) = (&cache, &next, &slots, &idxs); crate::guard::scope_spawn(sc, move || loop { let k = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst); if k >= end_i { break; }
-            let r = crate::render::export_frame_rgba8_prepared(p, idxs[k] as f64 / fps, cache, finish).map(|f| box_downscale(&f, w, h, nw, nh)); *slots[k - i].lock().unwrap() = Some(r); }); } });
+            let r = crate::render::display_frame_prepared(p, idxs[k] as f64 / fps, cache, finish).map(|f| pixels::range_rgba(&f.d, w, h, nw, nh)); *slots[k - i].lock().unwrap() = Some(r); }); } });
         if i == 0 { first_ms = t_all.elapsed().as_secs_f64() * 1000.0; }
         for s in slots { match s.into_inner().unwrap().unwrap() { Ok(f) => { if want_hashes && hashes.len() < 4000 { hashes.push(sha256_hex(&f)); } if werr.is_none() { if let Err(e) = stdin.write_all(&f) { werr = Some(e.to_string()); } } } Err(e) => { werr = Some(e); break; } } }
         i = end_i;

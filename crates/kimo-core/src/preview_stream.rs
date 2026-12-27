@@ -247,14 +247,16 @@ pub fn draft_size(w: u32, h: u32, scale: f64) -> (usize, usize) {
 }
 
 fn render_draft_bmp(p: &Project, t: f64, cache: &crate::render::Cache, nw: usize, nh: usize) -> Result<Vec<u8>, String> {
-    let f = crate::render::export_frame_rgba8(p, t, cache)?;
-    Ok(crate::ext::preview_range::pixels::draft_bmp(&f, p.width as usize, p.height as usize, nw, nh))
+    let f = crate::render::display_frame(p, t, cache)?;
+    Ok(crate::ext::preview_range::pixels::stream_bmp(&f.d, f.w, f.h, nw, nh))
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let tmp = path.with_extension("part");
-    std::fs::write(&tmp, bytes).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("cannot write {}: {e}", path.display()))
+    std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, path)).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("cannot write {}: {e}", path.display())
+    })
 }
 
 /// Content fingerprint of a project (what decides the pixels and the sound).
@@ -274,7 +276,7 @@ pub struct FrameOut { pub seq: u64, pub index: i64, pub time: f64, pub name: Str
 pub struct ChunkOut { pub chunk: u64, pub start: f64, pub end: f64, pub name: String, pub audible: bool, pub ms: f64 }
 
 struct State {
-    project: Arc<Project>, rev: u64, gen: u64, arev: u64, run: Run, ring: Ring<FrameOut>, busy: Vec<u64>,
+    project: Arc<Project>, rev: u64, gen: u64, arev: u64, run: Run, ring: Ring<FrameOut>,
     playing: bool, audio_on: bool, playhead: f64, audio: BTreeMap<u64, ChunkOut>, audio_busy: Option<u64>,
     rate: f64, skip: i64, run_rendered: u64,
     error: Option<String>, audio_error: Option<String>, rendered: u64, render_ms: f64, fps_made: f64, first_ms: Option<f64>, started: std::time::Instant, run_started: std::time::Instant,
@@ -344,6 +346,37 @@ impl Stream {
         self.restart(st, t, rate);
     }
 
+    /// Publish one completed frame. Holding the same lock as stop and
+    /// restart keeps the on-disk files and the ring in sync. An obsolete
+    /// result (including an error) must not reach the next generation.
+    fn publish_video(&self, gen: u64, seq: u64, time: f64, frame: Result<Vec<u8>, String>, ms: f64) {
+        let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
+        if st.gen != gen || self.stop.load(Ordering::Relaxed) || st.error.is_some()
+            || !st.ring.in_window(seq) {
+            return;
+        }
+        let index = st.run.frame(seq);
+        let name = frame_name(gen, index);
+        if let Err(e) = frame.and_then(|bytes| write_atomic(&self.dir.join(&name), &bytes)) {
+            st.error = Some(e);
+            self.cv.notify_all();
+            return;
+        }
+        let item = FrameOut { seq, index, time, name, ms };
+        // Each worker claims a distinct sequence. The read window cannot
+        // move between the check above and insertion under this lock.
+        if let Ok(Some((_, old))) = st.ring.put(seq, item) {
+            if old.index != index { rm(&self.dir, &old.name); }
+        }
+        st.rendered += 1;
+        st.run_rendered += 1;
+        st.render_ms = if st.rendered == 1 { ms } else { st.render_ms * 0.9 + ms * 0.1 };
+        if st.first_ms.is_none() {
+            st.first_ms = Some(st.run_started.elapsed().as_secs_f64() * 1000.0);
+        }
+        self.cv.notify_all();
+    }
+
     fn video_loop(self: Arc<Self>) {
         let mut cache = crate::render::Cache::new();
         let mut media_proof_generation=None;
@@ -353,21 +386,19 @@ impl Stream {
         let mut max_batch = threads * 2;
         while !self.stop.load(Ordering::Relaxed) {
             // what to render next: a batch of consecutive missing seqs, small right after a seek so the first frame is quick
-            let (p, run, gen, seqs) = {
+            let (p, run, gen, seqs, rendered_before) = {
                 let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
                 loop {
                     if self.stop.load(Ordering::Relaxed) { return; }
                     let ahead = if st.playing { st.ring.cap() - BEHIND } else { PRIME };
                     let last = self.last_index(); let run = st.run;
-                    let busy = st.busy.clone();
                     let in_range = |s: u64| { let f = run.frame(s); f >= 0 && f <= last };
-                    let first = st.ring.next_missing(ahead, |s| busy.contains(&s) || !in_range(s));
+                    let first = st.ring.next_missing(ahead, |s| !in_range(s));
                     if let (Some(s0), None) = (first, st.error.as_ref()) {
                         let want = if st.ring.ready_ahead() == 0 { 1 } else { max_batch };
                         let mut v = vec![s0]; let mut s = s0 + 1;
-                        while v.len() < want && s < st.ring.read() + ahead as u64 && st.ring.in_window(s) && in_range(s) { if !st.ring.contains(s) && !busy.contains(&s) { v.push(s); } s += 1; }
-                        st.busy.extend(v.iter().copied());
-                        break (st.project.clone(), run, st.gen, v);
+                        while v.len() < want && s < st.ring.read() + ahead as u64 && st.ring.in_window(s) && in_range(s) { if !st.ring.contains(s) { v.push(s); } s += 1; }
+                        break (st.project.clone(), run, st.gen, v, st.rendered);
                     }
                     st = self.cv.wait_timeout(st, std::time::Duration::from_millis(250)).unwrap_or_else(|e| e.into_inner()).0;
                 }
@@ -376,46 +407,66 @@ impl Stream {
             let (w, h, batch_t) = (self.w, self.h, std::time::Instant::now());
             let times: Vec<f64> = seqs.iter().map(|&s| run.frame(s) as f64 / self.fps()).collect();
             let (t0, t1) = (times.iter().cloned().fold(f64::MAX, f64::min), times.iter().cloned().fold(f64::MIN, f64::max));
-            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<Vec<Result<(Vec<u8>, f64), String>>, String> {
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), String> {
                 let _nb = crate::analysis_proxy::NonBlocking::new();
                 self.media_mode.prepare(&p, &mut cache, t0, t1, false)?;
-                let cache = &cache; let slots: Vec<Mutex<Option<Result<(Vec<u8>, f64), String>>>> = times.iter().map(|_| Mutex::new(None)).collect();
-                let next = std::sync::atomic::AtomicUsize::new(0);
-                std::thread::scope(|sc| { for _ in 0..threads.min(times.len()) { let (p, slots, next, times) = (&p, &slots, &next, &times); crate::guard::scope_spawn(sc, move || loop {
-                    let k = next.fetch_add(1, Ordering::SeqCst); if k >= times.len() { break; }
-                    let t = std::time::Instant::now();
-                    let r = render_draft_bmp(p, times[k], cache, w, h).map(|file| (file, t.elapsed().as_secs_f64() * 1000.0));
-                    *slots[k].lock().unwrap() = Some(r);
-                }); } });
-                Ok(slots.into_iter().map(|s| s.into_inner().unwrap().unwrap_or_else(|| Err("not rendered".into()))).collect())
-            }));
-            let proxies = cache.proxy_assets();
-            let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
-            st.busy.retain(|s| !seqs.contains(s));
-            if self.stop.load(Ordering::Relaxed) { return; }
-            if st.gen != gen { continue; } // a seek or an edit made this batch stale
-            st.proxies = proxies;
-            let out = match res { Ok(Ok(v)) => v,
-                Ok(Err(e)) if e.contains("exceeds cache budget") && seqs.len() > 1 => { max_batch = (seqs.len() / 2).max(1); continue; }
-                Ok(Err(e)) => { st.error = Some(e); continue; } Err(_) => { st.error = Some("the preview render stopped (cancelled or out of memory)".into()); continue; } };
-            for ((s, r), t) in seqs.iter().zip(out).zip(&times) {
-                match r {
-                    Ok((bytes, ms)) => {
-                        let index = run.frame(*s); let name = frame_name(gen, index);
-                        if let Err(e) = write_atomic(&self.dir.join(&name), &bytes) { st.error = Some(e); break; }
-                        st.rendered += 1; st.run_rendered += 1; st.render_ms = if st.rendered == 1 { ms } else { st.render_ms * 0.9 + ms * 0.1 };
-                        if st.first_ms.is_none() { st.first_ms = Some(st.run_started.elapsed().as_secs_f64() * 1000.0); }
-                        match st.ring.put(*s, FrameOut { seq: *s, index, time: *t, name: name.clone(), ms }) {
-                            Ok(Some((_, old))) if old.name != name => rm(&self.dir, &old.name),
-                            Ok(_) => {}
-                            Err(_) => rm(&self.dir, &name), // the playhead moved past it meanwhile
-                        }
-                    }
-                    Err(e) => { st.error = Some(e); break; }
+                let proxies = cache.proxy_assets();
+                {
+                    let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
+                    if st.gen != gen || self.stop.load(Ordering::Relaxed) { return Ok(()); }
+                    st.proxies = proxies;
                 }
+
+                // Publish each completed frame directly to its sequence slot.
+                // One slow composition no longer holds back an entire batch.
+                // Recheck the generation before claiming work and publishing it.
+                let workers = threads.min(times.len());
+                let next = std::sync::atomic::AtomicUsize::new(0);
+                let cache = &cache;
+                std::thread::scope(|sc| {
+                    for _ in 0..workers {
+                        let (stream, p, next, times, seqs) = (&self, &p, &next, &times, &seqs);
+                        crate::guard::scope_spawn(sc, move || {
+                            // These scoped threads exit with the batch. Share the
+                            // CPU budget between frames and per-effect row jobs.
+                            crate::par::set_thread_cap(threads / workers);
+                            loop {
+                                let k = next.fetch_add(1, Ordering::Relaxed);
+                                if k >= times.len() { break; }
+                                let seq = seqs[k];
+                                {
+                                    let st = stream.st.lock().unwrap_or_else(|e| e.into_inner());
+                                    if st.gen != gen || st.error.is_some() || stream.stop.load(Ordering::Relaxed) { break; }
+                                    if !st.ring.in_window(seq) { continue; }
+                                }
+                                let start = std::time::Instant::now();
+                                let frame = render_draft_bmp(p, times[k], cache, w, h);
+                                let ms = start.elapsed().as_secs_f64() * 1000.0;
+                                stream.publish_video(gen, seq, times[k], frame, ms);
+                            }
+                        });
+                    }
+                });
+                Ok(())
+            }));
+            let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
+            if self.stop.load(Ordering::Relaxed) { return; }
+            if st.gen != gen { continue; }
+            match res {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) if e.contains("exceeds cache budget") && seqs.len() > 1 => {
+                    max_batch = (seqs.len() / 2).max(1);
+                    continue;
+                }
+                Ok(Err(e)) => { st.error = Some(e); continue; }
+                Err(_) => { st.error = Some("the preview render stopped (cancelled or out of memory)".into()); continue; }
             }
             let secs = batch_t.elapsed().as_secs_f64();
-            if secs > 0.0 && seqs.len() > 1 { let f = seqs.len() as f64 / secs; st.fps_made = if st.fps_made == 0.0 { f } else { st.fps_made * 0.7 + f * 0.3 }; }
+            let published = st.rendered - rendered_before;
+            if secs > 0.0 && published > 1 && st.error.is_none() {
+                let f = published as f64 / secs;
+                st.fps_made = if st.fps_made == 0.0 { f } else { st.fps_made * 0.7 + f * 0.3 };
+            }
             self.cv.notify_all();
         }
     }
@@ -525,7 +576,7 @@ pub fn start_with_media(p: &Project, dir: &Path, scale: f64, t: f64, rate: f64, 
     let (w, h) = draft_size(p.width, p.height, scale);
     let now = std::time::Instant::now();
     let session = next_epoch();
-    let st = State { project: Arc::new(p.clone()), rev: project_rev(p), gen: 0, arev: session, run: Run::for_rate(0, 1.0), ring: Ring::new(RING_CAP, BEHIND), busy: vec![],
+    let st = State { project: Arc::new(p.clone()), rev: project_rev(p), gen: 0, arev: session, run: Run::for_rate(0, 1.0), ring: Ring::new(RING_CAP, BEHIND),
         playing, audio_on: true, rate: 1.0, skip: 1, run_rendered: 0, playhead: t, audio: BTreeMap::new(), audio_busy: None, error: None, audio_error: None, rendered: 0, render_ms: 0.0, fps_made: 0.0, first_ms: None, started: now, run_started: now, proxies: vec![], scrub: vec![] };
     let tok = crate::guard::new_token();
     let s = Arc::new(Stream { media_mode, session, dir: dir.to_path_buf(), scale, w, h, fps, end, st: Mutex::new(st), cv: Condvar::new(), stop: Arc::new(AtomicBool::new(false)), tok: tok.clone(), scrub_cache: Mutex::new(crate::render::Cache::new()) });
