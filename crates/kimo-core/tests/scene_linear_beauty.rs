@@ -613,83 +613,284 @@ fn area_source_profile_rejects_near_field_bad_axes_aggregate_and_joint_lens_budg
 /// view. Does not use the engine's pixel grid, coordinate mapping or pbr::sample.
 #[test]
 fn native_hdri_exr_matches_dense_hemisphere_ggx_and_refuses_wrong_domain() {
-    let dir=FixtureDir::new("hdr-dome-ggx");
-    let src=dir.file("radiance.exr");
-    let dst=dir.file("out.exr");
-    write_rgb_file(&src,14,7,|_,_|(4.0f32,2.0f32,0.5f32)).unwrap();
-    let mut a=args();
-    a["width"]=json!(1); a["height"]=json!(1);
-    a["path"]=json!(dst);
-    a["scene"]["lights"]=json!([]);
-    a["scene"]["materials"][0]=mat([0.6,0.3,0.1],0.5,0.7);
-    a["environment"]=json!({"source_path":src,"projection":"cell_latlong_y_up",
+    let dir = FixtureDir::new("hdr-dome-ggx");
+    let src = dir.file("radiance.exr");
+    let dst = dir.file("out.exr");
+    write_rgb_file(&src, 14, 7, |_, _| (4.0f32, 2.0f32, 0.5f32)).unwrap();
+    let mut a = args();
+    a["width"] = json!(1);
+    a["height"] = json!(1);
+    a["path"] = json!(dst);
+    a["scene"]["lights"] = json!([]);
+    a["scene"]["materials"][0] = mat([0.6, 0.3, 0.1], 0.5, 0.7);
+    a["environment"] = json!({"source_path":src,"projection":"cell_latlong_y_up",
         "rotation_degrees":0,"polar_bins":64});
-    let mut ss=Session::new();
-    let stats=run(&mut ss,&a).unwrap();
-    assert_eq!(stats["stats"]["environment_samples"],8192);
-    assert_eq!(stats["stats"]["environment_shadow_rays"],4096);
-    let read=|path:&str|read_first_rgba_layer_from_file(path,|_,_| [0f32;4],
-        |p,_,(r,g,b,a):(f32,f32,f32,f32)|*p=[r,g,b,a]).unwrap().layer_data.channel_data.pixels;
-    let got=read(&dst);
+    let mut ss = Session::new();
+    let stats = run(&mut ss, &a).unwrap();
+    assert_eq!(stats["stats"]["environment_samples"], 8192);
+    assert_eq!(stats["stats"]["environment_shadow_rays"], 4096);
+    let read = |path: &str| {
+        read_first_rgba_layer_from_file(
+            path,
+            |_, _| [0f32; 4],
+            |p, _, (r, g, b, a): (f32, f32, f32, f32)| *p = [r, g, b, a],
+        )
+        .unwrap()
+        .layer_data
+        .channel_data
+        .pixels
+    };
+    let got = read(&dst);
     // sun_reference normalizes mean dome irradiance to unity at its axis;
     // a hemisphere of constant radiance carries pi times that irradiance.
-    let truth=sun_reference(90.,0.7,0.5,[0.6,0.3,0.1],[4.,2.,0.5]).map(|v|v*std::f64::consts::PI);
-    for c in 0..3 { assert!((got[c] as f64/truth[c]-1.).abs()<0.002,"{got:?} vs {truth:?}"); }
-    assert_eq!(got[3],1.);
-    let negative=dir.file("bad.exr");
-    write_rgb_file(&negative,4,2,|_,_|(-0.125f32,1f32,2f32)).unwrap();
-    let rejected=dir.file("rejected.exr");
-    a["path"]=json!(rejected);
-    a["environment"]["source_path"]=json!(negative);
-    assert!(run(&mut ss,&a).unwrap_err().contains("nonnegative"));
+    let truth = sun_reference(90., 0.7, 0.5, [0.6, 0.3, 0.1], [4., 2., 0.5])
+        .map(|v| v * std::f64::consts::PI);
+    for c in 0..3 {
+        assert!(
+            (got[c] as f64 / truth[c] - 1.).abs() < 0.002,
+            "{got:?} vs {truth:?}"
+        );
+    }
+    assert_eq!(got[3], 1.);
+    let negative = dir.file("bad.exr");
+    write_rgb_file(&negative, 4, 2, |_, _| (-0.125f32, 1f32, 2f32)).unwrap();
+    let rejected = dir.file("rejected.exr");
+    a["path"] = json!(rejected);
+    a["environment"]["source_path"] = json!(negative);
+    assert!(run(&mut ss, &a).unwrap_err().contains("nonnegative"));
     assert!(!std::path::Path::new(&rejected).exists());
     // A 2:1 perspective projection must not quietly become a dome.
-    let camera=dir.file("camera.exr");
-    let mut attrs=LayerAttributes::default();
-    attrs.horizontal_field_of_view=Some(90.);
-    Image::from_layer(Layer::new((4,2),attrs,Encoding::SMALL_FAST_LOSSLESS,
-        SpecificChannels::rgb(|_:Vec2<usize>|(1f32,1f32,1f32))))
-        .write().non_parallel().to_file(&camera).unwrap();
-    a["environment"]["source_path"]=json!(camera);
-    assert!(run(&mut ss,&a).unwrap_err().contains("invalid_environment"));
+    let camera = dir.file("camera.exr");
+    let mut attrs = LayerAttributes::default();
+    attrs.horizontal_field_of_view = Some(90.);
+    Image::from_layer(Layer::new(
+        (4, 2),
+        attrs,
+        Encoding::SMALL_FAST_LOSSLESS,
+        SpecificChannels::rgb(|_: Vec2<usize>| (1f32, 1f32, 1f32)),
+    ))
+    .write()
+    .non_parallel()
+    .to_file(&camera)
+    .unwrap();
+    a["environment"]["source_path"] = json!(camera);
+    assert!(run(&mut ss, &a)
+        .unwrap_err()
+        .contains("invalid_environment"));
     assert!(!std::path::Path::new(&rejected).exists());
-    a["environment"]["source_path"]=json!(src);
-    a["width"]=json!(512); a["height"]=json!(512);
-    assert!(run(&mut ss,&a).unwrap_err().contains("planned camera/light rays"));
+    a["environment"]["source_path"] = json!(src);
+    a["width"] = json!(512);
+    a["height"] = json!(512);
+    assert!(run(&mut ss, &a)
+        .unwrap_err()
+        .contains("planned camera/light rays"));
     assert!(!std::path::Path::new(&rejected).exists());
 }
 
 #[test]
 fn native_hdri_rotation_and_real_geometry_shadow_no_fake_ambient() {
-    let dir=FixtureDir::new("hdr-dome-shadow");
-    let src=dir.file("small-emitter.exr");
+    let dir = FixtureDir::new("hdr-dome-shadow");
+    let src = dir.file("small-emitter.exr");
     // Emission about +X,-Z, away from the primary camera ray.
-    write_rgb_file(&src,64,32,|x,y|if x==39 && (y==15 || y==16) {
-        (1200f32,900f32,400f32)
-    } else {(0f32,0f32,0f32)}).unwrap();
-    let mut a=args(); a["width"]=json!(1); a["height"]=json!(1);
-    a["scene"]["lights"]=json!([]);
-    a["environment"]=json!({"source_path":src,"projection":"cell_latlong_y_up",
+    write_rgb_file(&src, 64, 32, |x, y| {
+        if x == 39 && (y == 15 || y == 16) {
+            (1200f32, 900f32, 400f32)
+        } else {
+            (0f32, 0f32, 0f32)
+        }
+    })
+    .unwrap();
+    let mut a = args();
+    a["width"] = json!(1);
+    a["height"] = json!(1);
+    a["scene"]["lights"] = json!([]);
+    a["environment"] = json!({"source_path":src,"projection":"cell_latlong_y_up",
         "rotation_degrees":0,"polar_bins":32});
-    let mut ss=Session::new();
-    let mut go=|a:&mut Value,name:&str| {
-        let path=dir.file(name);
-        a["path"]=json!(path);
-        let stats=run(&mut ss,a).unwrap();
-        let p=read_first_rgba_layer_from_file(path,|_,_|[0f32;4],
-            |p,_,(r,g,b,a):(f32,f32,f32,f32)|*p=[r,g,b,a]).unwrap().layer_data.channel_data.pixels;
-        (stats,p)
+    let mut ss = Session::new();
+    let mut go = |a: &mut Value, name: &str| {
+        let path = dir.file(name);
+        a["path"] = json!(path);
+        let stats = run(&mut ss, a).unwrap();
+        let p = read_first_rgba_layer_from_file(
+            path,
+            |_, _| [0f32; 4],
+            |p, _, (r, g, b, a): (f32, f32, f32, f32)| *p = [r, g, b, a],
+        )
+        .unwrap()
+        .layer_data
+        .channel_data
+        .pixels;
+        (stats, p)
     };
-    let (before,lit)=go(&mut a,"lit.exr"); assert!(lit[0]>0. && lit[3]==1.);
-    assert_eq!(before["stats"]["environment_shadow_rays"],2);
-    a["environment"]["rotation_degrees"]=json!(180.);
-    let (back,dark)=go(&mut a,"back.exr"); assert_eq!(dark,[0.,0.,0.,1.]);
-    assert_eq!(back["stats"]["environment_shadow_rays"],0);
-    a["environment"]["rotation_degrees"]=json!(0.);
-    a["scene"]["sources"].as_array_mut().unwrap().push(quad(-0.2,0.2,-0.2,0.2));
+    let (before, lit) = go(&mut a, "lit.exr");
+    assert!(lit[0] > 0. && lit[3] == 1.);
+    assert_eq!(before["stats"]["environment_shadow_rays"], 2);
+    a["environment"]["rotation_degrees"] = json!(180.);
+    let (back, dark) = go(&mut a, "back.exr");
+    assert_eq!(dark, [0., 0., 0., 1.]);
+    assert_eq!(back["stats"]["environment_shadow_rays"], 0);
+    a["environment"]["rotation_degrees"] = json!(0.);
+    a["scene"]["sources"]
+        .as_array_mut()
+        .unwrap()
+        .push(quad(-0.2, 0.2, -0.2, 0.2));
     // tan(7.5 * 2pi/64) = 0.906, blocker at z=3 cuts both directions.
-    a["scene"]["nodes"].as_array_mut().unwrap().push(node(1,0,0.91,3.));
-    let (shadow,blocked)=go(&mut a,"blocked.exr");
-    assert_eq!(blocked,[0.,0.,0.,1.]);
-    assert_eq!(shadow["stats"]["environment_blocked_rays"],2);
+    a["scene"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(node(1, 0, 0.91, 3.));
+    let (shadow, blocked) = go(&mut a, "blocked.exr");
+    assert_eq!(blocked, [0., 0., 0., 1.]);
+    assert_eq!(shadow["stats"]["environment_blocked_rays"], 2);
+}
+
+fn mirror_fixture() -> Value {
+    let mut a = args();
+    let n = std::f64::consts::FRAC_1_SQRT_2;
+    let mirror = |x: f64, y: f64| json!({"position":[x,y,x],"normal":[n,0.,-n],"uv":[0,0],"tangent":[n,0,n,-1]});
+    // The center +Z camera ray reflects into +X. This plane intersects
+    // z=4 at x=0, and its winding faces the pinhole.
+    let mirror = json!({"kind":"stream","stream":{"vertices":[mirror(-0.5,-0.5),mirror(0.5,-0.5),mirror(0.5,0.5),mirror(-0.5,0.5)],
+        "indices":[[0,2,1],[0,3,2]]}});
+    let target = |z: f64, y: f64| json!({"position":[0.,y,z],"normal":[-1,0,0],"uv":[0,0],"tangent":[0,0,1,1]});
+    let target = json!({"kind":"stream","stream":{"vertices":[target(-0.5,-0.5),target(0.5,-0.5),target(0.5,0.5),target(-0.5,0.5)],
+        "indices":[[0,1,2],[0,2,3]]}});
+    a["scene"]["sources"] = json!([mirror, target]);
+    a["scene"]["nodes"] = json!([node(0, 0, 0., 4.), node(1, 1, 2., 4.)]);
+    a["scene"]["materials"] = json!([
+        mat([0.9, 0.2, 0.9], 0., 0.5),
+        mat([0.6, 0.3, 0.1], 0.5, 0.7),
+        mat([0., 0., 0.], 0., 0.5)
+    ]);
+    a["scene"]["camera"]["sensor_height"] = json!(0.2);
+    a["scene"]["lights"] = json!([]);
+    a["width"] = json!(1);
+    a["height"] = json!(1);
+    a["transport"] = json!({"surfaces":[{"kind":"ideal_mirror","material":0,"reflectance":[0.5,0.25,1.]},{"kind":"emission","material":1,"radiance":[8.,6.,1.]}]});
+    a
+}
+fn read_one(path: &str) -> [f32; 4] {
+    read_first_rgba_layer_from_file(
+        path,
+        |_, _| [0f32; 4],
+        |p, _, (r, g, b, a): (f32, f32, f32, f32)| *p = [r, g, b, a],
+    )
+    .unwrap()
+    .layer_data
+    .channel_data
+    .pixels
+}
+#[test]
+fn ideal_mirror_true_off_camera_emission_nearest_occlusion_and_secondary_ggx() {
+    let dir = FixtureDir::new("native-ideal-mirror");
+    let mut a = mirror_fixture();
+    let mut s = Session::new();
+    let out = dir.file("emission.exr");
+    a["path"] = json!(out);
+    let r = run(&mut s, &a).unwrap();
+    assert_eq!(read_one(&out), [4., 1.5, 1., 1.]);
+    assert_eq!(r["stats"]["mirror_emissive_hits"], 1);
+    assert_eq!(r["stats"]["primary_emissive_hits"], 0);
+    // Add a nearer black ordinary plane: reflection must NOT see through it.
+    a["scene"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(node(1, 2, 1., 4.));
+    let out = dir.file("occluded.exr");
+    a["path"] = json!(out);
+    let r = run(&mut s, &a).unwrap();
+    assert_eq!(read_one(&out), [0., 0., 0., 1.]);
+    assert_eq!(r["stats"]["mirror_geometry_hits"], 1);
+    assert_eq!(r["stats"]["mirror_emissive_hits"], 0);
+    a["scene"]["nodes"].as_array_mut().unwrap().pop();
+    a["transport"]["surfaces"].as_array_mut().unwrap().pop();
+    // Actual secondary normal/view/light are co-axial along -X. Point
+    // emitter terminates before the mirror, so no fictitious infinite shadow.
+    a["scene"]["lights"] =
+        json!([{"kind":"point","position":[1.,0.,4.],"intensity":[4.,2.,1.],"min_distance":0.1}]);
+    let out = dir.file("secondary-ggx.exr");
+    a["path"] = json!(out);
+    let r = run(&mut s, &a).unwrap();
+    let p = read_one(&out);
+    let pi = std::f64::consts::PI;
+    for j in 0..3 {
+        let alb = [0.6, 0.3, 0.1][j];
+        let f0 = 0.02 + 0.5 * alb;
+        let brdf = 0.5 * (1. - f0) * alb / pi + f0 / (4. * pi * 0.7f64.powi(4));
+        let expected = brdf * [4., 2., 1.][j] * [0.5, 0.25, 1.][j];
+        close(p[j], expected, 1e-6);
+    }
+    assert_eq!(p[3], 1.);
+    assert_eq!(r["stats"]["shadow_rays"], 1);
+    assert_eq!(r["stats"]["blocked_rays"], 0);
+}
+#[test]
+fn ideal_mirror_rotated_hdri_original_cells_and_joint_aperture_coverage() {
+    let dir = FixtureDir::new("native-ideal-mirror-dome");
+    let src = dir.file("dome.exr");
+    // Native reflection direction -Z is the original longitude center.
+    // Choose two complete center columns so seam boundary roundoff doesn't
+    // masquerade as physical light. Black seam must rotate onto that ray.
+    write_rgb_file(&src, 8, 4, |x, _| {
+        if x == 3 || x == 4 {
+            (8f32, 6f32, 4f32)
+        } else {
+            (0f32, 0f32, 0f32)
+        }
+    })
+    .unwrap();
+    let mut a = args();
+    a["width"] = json!(1);
+    a["height"] = json!(1);
+    a["scene"]["lights"] = json!([]);
+    a["transport"] =
+        json!({"surfaces":[{"kind":"ideal_mirror","material":0,"reflectance":[0.5,0.5,0.5]}]});
+    a["environment"] = json!({"source_path":src,"projection":"cell_latlong_y_up","rotation_degrees":0.,"polar_bins":4});
+    let mut s = Session::new();
+    let out = dir.file("dome-mirror.exr");
+    a["path"] = json!(out);
+    let r = run(&mut s, &a).unwrap();
+    assert_eq!(read_one(&out), [4., 3., 2., 1.]);
+    assert_eq!(r["stats"]["mirror_environment_hits"], 1);
+    assert_eq!(r["stats"]["environment_shadow_rays"], 0);
+    a["environment"]["rotation_degrees"] = json!(180.);
+    let out = dir.file("dome-turned.exr");
+    a["path"] = json!(out);
+    run(&mut s, &a).unwrap();
+    assert_eq!(read_one(&out), [0., 0., 0., 1.]);
+    a["environment"]["rotation_degrees"] = json!(0.);
+    a["scene"]["sources"][0] = quad(-10., 0., -10., 10.);
+    a["options"]["lens"] = json!({"focus_distance":8.,"aperture_radius":0.8,"samples":16});
+    let out = dir.file("aperture.exr");
+    a["path"] = json!(out);
+    let r = run(&mut s, &a).unwrap();
+    assert_eq!(read_one(&out), [2., 1.5, 1., 0.5]);
+    assert_eq!(r["stats"]["mirror_rays"], 8);
+    assert_eq!(r["stats"]["covered_subsamples"], 8);
+}
+#[test]
+fn ideal_mirror_fail_closed_recursive_texture_and_preflight() {
+    let dir = FixtureDir::new("native-ideal-mirror-refusal");
+    let dst = dir.file("rejected.exr");
+    let mut a = mirror_fixture();
+    a["path"] = json!(dst);
+    let mut s = Session::new();
+    let before = serde_json::to_vec(&s.project).unwrap();
+    a["transport"]["surfaces"][1] =
+        json!({"kind":"ideal_mirror","material":1,"reflectance":[1.,1.,1.]});
+    assert!(run(&mut s, &a).unwrap_err().contains("recursive"));
+    assert!(!std::path::Path::new(&dst).exists());
+    a["transport"]["surfaces"].as_array_mut().unwrap().pop();
+    a["scene"]["materials"][1]["base"] = json!({"image":0,"wrap_s":"clamp","wrap_t":"clamp","linear":true});
+    let err = run(&mut s, &a).unwrap_err();
+    assert!(err.contains("untextured"), "{err}");
+    assert!(!std::path::Path::new(&dst).exists());
+    a["scene"]["materials"][1]["base"] = json!(null);
+    a["width"] = json!(4096);
+    a["height"] = json!(4096);
+    a["options"]["pixel_grid"] = json!(2);
+    let err = run(&mut s, &a).unwrap_err();
+    assert!(err.contains("planned camera/light rays"), "{err}");
+    assert!(!std::path::Path::new(&dst).exists());
+    assert_eq!(before, serde_json::to_vec(&s.project).unwrap());
 }

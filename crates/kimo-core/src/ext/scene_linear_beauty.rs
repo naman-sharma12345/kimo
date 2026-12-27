@@ -3,8 +3,8 @@
 use super::kit::*;
 use crate::threed::{
     scene::Scene,
+    scene_beauty::{self, Lens, Options, Output, Transport},
     scene_environment::{Environment, Prepared},
-    scene_beauty::{self, Lens, Options, Output},
     scene_texture::{TextureInput, TextureSet},
 };
 fn read<T: serde::de::DeserializeOwned>(a: &Value, k: &str) -> Result<T, String> {
@@ -20,6 +20,7 @@ fn write(
     gamut: usize,
     white: f64,
     lens: Option<&Lens>,
+    transport: bool,
 ) -> Result<(), String> {
     use exr::{meta::attribute::Chromaticities, prelude::*};
     let (p, w) = crate::color::managed::chroma(gamut);
@@ -28,6 +29,11 @@ fn write(
     attr.white_luminance = Some(white as f32);
     attr.adopted_neutral = Some(xy(w));
     attr.comments=Some(Text::from("Native opaque scene-linear GGX direct-light beauty; associated (premultiplied) RGBA; no view or tone transform; alpha is pixel-sample geometric coverage."));
+    if transport {
+        // Keep the recognized associated-alpha provenance prefix for
+        // registered beauty; document deliberate bounded one-bounce scope.
+        attr.comments=Some(Text::from("Native opaque scene-linear GGX direct-light beauty; associated (premultiplied) RGBA; optional explicit ideal mirror single-bounce and emissive termination; no view/tone transform or recursive transport; alpha is primary geometric coverage."));
+    }
     attr.other.insert(
         Text::from("kimoAlphaMode"),
         AttributeValue::Text(Text::from("associated")),
@@ -87,7 +93,7 @@ fn write(
 pub fn commands() -> Vec<Command> {
     vec![Command{
     name:"render_scene3d_linear_beauty",
-    description:"Render native opaque CGI to scene-linear associated float32 EXR. Default pinhole matches the planar catcher camera; optional geometric circular thin-lens aperture uses actual per-ray visibility/radiance, scene-unit focus/radius and bounded 4/16/64/256 samples; no defocused catcher registration claim. Uses directional/point/sun and explicit finite rectangular area emitters, projected emitter area/cosine and exact finite segment shadows, nearest exact triangle visibility, smooth world normals, GGX direct radiance with geometric ray shadows, and fixed 1/2/4 pixel sample grid. Explicit unoccluded diffuse RGB ambient, 8/32/128 samples for angular sun. Optional typed opaque TIFF/inline material maps: working-linear base color, raw rough/metal/AO/normal, explicit UV transforms, area-correct mip pyramid and projected-UV footprint filtering. Optional cell-centered latlong scene-linear EXR illuminates direct GGX through actual geometry; rotation is right-handed about +Y, map center faces -Z, upper edge +Y. No translucency, indirect bounces, tone map or foreground compositing. One-sided/double-sided native materials govern camera visibility; opaque casters are two-sided. A is geometric coverage; RGB is already associated. New output only, atomically published.",
+    description:"Render native opaque CGI to scene-linear associated float32 EXR. Default pinhole matches the planar catcher camera; optional geometric circular thin-lens aperture uses actual per-ray visibility/radiance, scene-unit focus/radius and bounded 4/16/64/256 samples; no defocused catcher registration claim. Uses directional/point/sun and explicit finite rectangular area emitters, projected emitter area/cosine and exact finite segment shadows, nearest exact triangle visibility, smooth world normals, GGX direct radiance with geometric ray shadows, and fixed 1/2/4 pixel sample grid. Explicit unoccluded diffuse RGB ambient, 8/32/128 samples for angular sun. Optional typed opaque TIFF/inline material maps: working-linear base color, raw rough/metal/AO/normal, explicit UV transforms, area-correct mip pyramid and projected-UV footprint filtering. Optional cell-centered latlong scene-linear EXR illuminates direct GGX through actual geometry; rotation is right-handed about +Y, map center faces -Z, upper edge +Y. Optional explicit ideal mirror RGB reflectance traces one real geometric bounce to nearest ordinary direct-lit or emissive opaque hit, or original rotated HDRI cell on escape; no recursive/texture secondary, emissive area-light inference, general GI, translucency, tone map or foreground compositing. One-sided/double-sided native materials govern camera visibility; opaque casters are two-sided. A is geometric coverage; RGB is already associated. New output only, atomically published.",
     mutates:false,
     schema:obj(vec![("scene",json!({"type":"object"})),("options",json!({"type":"object","properties":{"ambient_irradiance":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"pixel_grid":{"type":"integer","enum":[1,2,4]},"suns":{"type":"array","items":{"type":"object"}},"area_lights":super::scene_shadow_catcher::area_light_array_schema(),"lens":{"type":"object","properties":{"focus_distance":{"type":"number","description":"positive camera-axis Z in scene units, beyond near"},"aperture_radius":{"type":"number","minimum":0,"description":"scene-unit aperture radius, <=focus/4; not lens millimeters or exposure"},"samples":{"type":"integer","enum":[1,4,16,64,256]}},"required":["focus_distance","aperture_radius","samples"],"additionalProperties":false}},"required":["ambient_irradiance"],"additionalProperties":false})),
         ("width",json!({"type":"integer"})),("height",json!({"type":"integer"})),("path",s("new scene-linear beauty EXR")),
@@ -97,7 +103,12 @@ pub fn commands() -> Vec<Command> {
                           "projection":{"enum":["cell_latlong_y_up"]},
                           "rotation_degrees":{"type":"number","minimum":-360,"maximum":360},
                           "polar_bins":{"type":"integer","enum":[4,8,16,32,64,128],"description":"2r by r spherical quadrature; energy-preserving angular integration, midpoint visibility/BRDF."}},
-            "required":["source_path","projection","rotation_degrees","polar_bins"]}))],
+            "required":["source_path","projection","rotation_degrees","polar_bins"]})),
+        ("transport",json!({"type":"object","additionalProperties":false,
+            "properties":{"surfaces":{"type":"array","minItems":1,"items":{"oneOf":[
+                {"type":"object","additionalProperties":false,"properties":{"kind":{"const":"ideal_mirror"},"material":{"type":"integer","minimum":0},"reflectance":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":0,"maximum":1}}},"required":["kind","material","reflectance"]},
+                {"type":"object","additionalProperties":false,"properties":{"kind":{"const":"emission"},"material":{"type":"integer","minimum":0},"radiance":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":0}}},"required":["kind","material","radiance"]}]}}},
+            "required":["surfaces"]}))],
         &["scene","options","width","height","path","gamut_id","reference_white_nits"]),
     run:|_,a|{
         let scene:Scene=read(a,"scene")?;let options:Options=read(a,"options")?;
@@ -111,17 +122,21 @@ pub fn commands() -> Vec<Command> {
         }
         crate::render::staged_output::publish_new(path,|draft|{
             let inputs:Vec<TextureInput>=if a.get("textures").is_some(){read(a,"textures")?}else{Vec::new()};
+            let transport:Option<Transport>=if a.get("transport").is_some(){Some(read(a,"transport")?)}else{None};
+            if transport.is_some() && !inputs.is_empty(){
+                return Err("unsupported_transport: ideal mirror/emission profile requires untextured opaque geometry".into());
+            }
             let textures=TextureSet::prepare(&inputs,gamut)?;
             let environment=if a.get("environment").is_some() {
                 let input:Environment=read(a,"environment")?;
-                Some(Prepared::load(&input,gamut,white)?)
+                Some(Prepared::load_for_mirror(&input,gamut,white,transport.as_ref().is_some_and(Transport::has_mirror))?)
             } else { None };
-            let out=scene_beauty::render_environment(&scene,w,h,&options,&textures,environment.as_ref())?;
-            write(&out,draft,gamut,white,options.lens.as_ref())?;
+            let out=scene_beauty::render_transport(&scene,w,h,&options,&textures,environment.as_ref(),transport.as_ref())?;
+            write(&out,draft,gamut,white,options.lens.as_ref(),transport.is_some())?;
             Ok(json!({"path":path,"size":[w,h],"gamut_id":gamut,"reference_white_nits":white,
                 "alpha_mode":"associated","alpha_policy":if options.lens.as_ref().is_some_and(|l|l.aperture_radius>0.){"joint geometric pixel/aperture sample coverage"}else{"geometric pixel-sample coverage"},"camera_model":if options.lens.as_ref().is_some_and(|l|l.aperture_radius>0.){"thin_lens_uniform_disk"}else{"pinhole"},"lens":options.lens,
                 "domain":"scene_linear","output":"lossless float32 RGBA EXR","tone_map":false,
-                "backend":"cpu_bvh_opaque_direct_ggx","environment":environment.as_ref().map(|e|json!({"source_size":e.size,"grid":[e.polar_bins*2,e.polar_bins],"projection":"cell_latlong_y_up","visibility":"opaque_geometry","background":"transparent"})),"area_light_count":options.area_lights.len(),"texture_count":textures.len(),"texture_mip_bytes":textures.mip_bytes(), "stats":out.stats}))
+                "backend":if transport.is_some(){"cpu_bvh_opaque_one_bounce_mirror"}else{"cpu_bvh_opaque_direct_ggx"},"transport":transport.as_ref().map(|t|json!({"mirror_max_bounces":u64::from(t.has_mirror()),"emission_casts_light":false,"primary_coverage":true})),"environment":environment.as_ref().map(|e|json!({"source_size":e.size,"grid":[e.polar_bins*2,e.polar_bins],"projection":"cell_latlong_y_up","visibility":"opaque_geometry","background":"transparent"})),"area_light_count":options.area_lights.len(),"texture_count":textures.len(),"texture_mip_bytes":textures.mip_bytes(), "stats":out.stats}))
         })
     }
 }]

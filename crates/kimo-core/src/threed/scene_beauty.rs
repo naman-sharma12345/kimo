@@ -42,6 +42,84 @@ pub struct Options {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lens: Option<Lens>,
 }
+/// Per-material, explicit delta mirror and luminous termination overrides.
+/// They replace, never blend with, the material's ordinary GGX response.
+/// A luminous surface does not become a direct area emitter automatically.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TransportSurface {
+    IdealMirror { material: usize, reflectance: V3 },
+    Emission { material: usize, radiance: V3 },
+}
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Transport {
+    pub surfaces: Vec<TransportSurface>,
+}
+#[derive(Clone, Copy, Debug)]
+enum Role {
+    Ordinary,
+    IdealMirror(V3),
+    Emission(V3),
+}
+impl Transport {
+    pub fn has_mirror(&self) -> bool {
+        self.surfaces
+            .iter()
+            .any(|s| matches!(s, TransportSurface::IdealMirror { .. }))
+    }
+    fn roles(&self, scene: &Scene, textures: &TextureSet) -> Result<Vec<Role>, String> {
+        if self.surfaces.is_empty() || self.surfaces.len() > scene.materials.len() {
+            return Err("invalid_transport: provide one or more unique material overrides".into());
+        }
+        let textured = scene.nodes.iter().any(|node| {
+            let m = &scene.materials[node.material];
+            [&m.base, &m.metal_rough, &m.occlusion, &m.normal]
+                .iter()
+                .any(|s| s.is_some())
+        });
+        if textured || !textures.is_empty() {
+            return Err("unsupported_transport: ideal mirror/emission profile requires untextured opaque geometry; secondary texture derivatives are not supported".into());
+        }
+        crate::resource_limits::reserve(scene.materials.len() * std::mem::size_of::<Role>())?;
+        let mut out = vec![Role::Ordinary; scene.materials.len()];
+        for s in &self.surfaces {
+            let (id, value) = match *s {
+                TransportSurface::IdealMirror {
+                    material,
+                    reflectance,
+                } => {
+                    if reflectance
+                        .iter()
+                        .any(|x| !x.is_finite() || !(0. ..=1.).contains(x))
+                    {
+                        return Err(
+                            "invalid_transport: mirror RGB reflectance must be finite 0..1".into(),
+                        );
+                    }
+                    (material, Role::IdealMirror(reflectance))
+                }
+                TransportSurface::Emission { material, radiance } => {
+                    if radiance
+                        .iter()
+                        .any(|x| !x.is_finite() || !(0. ..=f32::MAX as f64).contains(x))
+                    {
+                        return Err("invalid_transport: emission RGB must be finite nonnegative FLOAT32 radiance".into());
+                    }
+                    (material, Role::Emission(radiance))
+                }
+            };
+            let role = out
+                .get_mut(id)
+                .ok_or("invalid_transport: material override index out of range")?;
+            if !matches!(role, Role::Ordinary) {
+                return Err("invalid_transport: duplicate material override".into());
+            }
+            *role = value;
+        }
+        Ok(out)
+    }
+}
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Stats {
     pub covered_pixels: usize,
@@ -53,6 +131,11 @@ pub struct Stats {
     pub environment_samples: usize,
     pub environment_shadow_rays: u64,
     pub environment_blocked_rays: u64,
+    pub mirror_rays: u64,
+    pub mirror_geometry_hits: u64,
+    pub mirror_environment_hits: u64,
+    pub mirror_emissive_hits: u64,
+    pub primary_emissive_hits: u64,
     pub shadow_rays: u64,
     pub blocked_rays: u64,
     pub traversal_work: u64,
@@ -185,15 +268,25 @@ struct Geometry {
     tangents: Vec<[f64; 4]>,
     triangles: Vec<Triangle>,
     surfaces: Vec<Surface>,
+    roles: Vec<Role>,
 }
 impl Geometry {
-    fn compile(scene: &Scene, textures: &TextureSet) -> Result<Option<Self>, String> {
+    fn compile(
+        scene: &Scene,
+        textures: &TextureSet,
+        roles: &[Role],
+    ) -> Result<Option<Self>, String> {
         for node in &scene.nodes {
             textures.validate_surface(&scene.materials[node.material])?;
         }
         let compiled = shadow_catcher::opaque_geometry(scene, !textures.is_empty())?;
         if compiled.draws.is_empty() {
             return Ok(None);
+        }
+        // Opaque geometry rejects embedded multi-draw glTF; each supported
+        // native node emits exactly one draw in scene-node order.
+        if compiled.draws.len() != scene.nodes.len() {
+            return Err("internal: opaque scene draw/material correspondence failed".into());
         }
         let (v, t) = (compiled.stats.vertices, compiled.stats.triangles);
         crate::resource_limits::reserve(v * 224 + t * 480)?;
@@ -243,13 +336,35 @@ impl Geometry {
             tangents,
             triangles,
             surfaces,
+            roles: if roles.is_empty() {
+                Vec::new()
+            } else {
+                scene.nodes.iter().map(|n| roles[n.material]).collect()
+            },
         }))
     }
     fn closest(&self, ray: &Ray, work: &mut u64) -> Result<Option<Hit>, String> {
+        self.closest_except(ray, work, None)
+    }
+    fn closest_except(
+        &self,
+        ray: &Ray,
+        work: &mut u64,
+        except: Option<usize>,
+    ) -> Result<Option<Hit>, String> {
         self.index.closest(ray, work, |id| {
+            if Some(id) == except {
+                return false;
+            }
             let t = &self.triangles[id];
             self.surfaces[t.surface].double_sided || dot(t.geometric, ray.direction) < 0.
         })
+    }
+    fn role(&self, triangle: usize) -> Role {
+        self.roles
+            .get(self.triangles[triangle].surface)
+            .copied()
+            .unwrap_or(Role::Ordinary)
     }
     fn surface(
         &self,
@@ -461,6 +576,65 @@ fn shade(
     Ok(rgb)
 }
 
+/// Exactly one explicit ideal reflection per covered mirror sample. A
+/// secondary ordinary hit evaluates the same GGX/direct visibility kernel
+/// from the true reflected view, not the original camera direction.
+fn reflect_once(
+    p: &ShadingPoint,
+    reflectance: V3,
+    geometry: &Geometry,
+    beams: &[Beam],
+    environment: &[Beam],
+    env: Option<&super::scene_environment::Prepared>,
+    ambient: V3,
+    textures: &TextureSet,
+    stats: &mut Stats,
+    work: &mut u64,
+) -> Result<V3, String> {
+    let nv = dot(p.n, p.view);
+    if nv <= 0. {
+        return Err(
+            "unsupported_transport: ideal mirror shading normal faces away from view".into(),
+        );
+    }
+    let dir = unit(std::array::from_fn(|j| 2. * nv * p.n[j] - p.view[j]))?;
+    if dot(p.g, dir) <= 0. {
+        return Err("unsupported_transport: ideal mirror shading normal reflects through its own geometric surface".into());
+    }
+    let ray = Ray {
+        origin: p.origin,
+        direction: dir,
+        t_min: 0.,
+        t_max: 4e9,
+    };
+    stats.mirror_rays += 1;
+    let radiance = if let Some(hit) = geometry.closest_except(&ray, work, Some(p.triangle))? {
+        stats.mirror_geometry_hits += 1;
+        match geometry.role(hit.triangle) {
+            Role::IdealMirror(_)=>return Err("unsupported_transport: ideal mirror ray hit another mirror; recursive reflection is not supported".into()),
+            Role::Emission(rgb)=>{
+                stats.mirror_emissive_hits+=1;
+                rgb
+            }
+            Role::Ordinary=>{
+                let q=geometry.surface(&hit,&ray,[[0.;3];2],1,textures)?;
+                if q.textured {return Err("unsupported_transport: secondary textured material".into());}
+                shade(&q,geometry,beams,environment,ambient,stats,work)?
+            }
+        }
+    } else if let Some(env) = env {
+        stats.mirror_environment_hits += 1;
+        env.escape_radiance(dir)?
+    } else {
+        // Missing surroundings is explicitly black, not an inferred sky.
+        [0.; 3]
+    };
+    // Delta BSDF already integrates its cosine/Jacobian. No extra N.L or
+    // inverse square for reflected directional radiance. Each output sample
+    // is associated by primary coverage exactly once by the common resolver.
+    Ok(std::array::from_fn(|j| reflectance[j] * radiance[j]))
+}
+
 /// Differential of the exact camera ray/triangle-plane intersection.
 /// Compute the UV derivatives in its dominant-coordinate plane so neither
 /// normalized edge length nor orientation is guessed. At numerical silhouette
@@ -514,11 +688,31 @@ pub fn render_textured(
 /// HDRI contributes only incident direct light; uncovered primary rays remain
 /// transparent. No screen-space environment visibility or reflection shortcut.
 pub fn render_environment(
-    scene: &Scene, w: usize, h: usize, opts: &Options, textures: &TextureSet,
+    scene: &Scene,
+    w: usize,
+    h: usize,
+    opts: &Options,
+    textures: &TextureSet,
     env: Option<&super::scene_environment::Prepared>,
+) -> Result<Output, String> {
+    render_transport(scene, w, h, opts, textures, env, None)
+}
+pub fn render_transport(
+    scene: &Scene,
+    w: usize,
+    h: usize,
+    opts: &Options,
+    textures: &TextureSet,
+    env: Option<&super::scene_environment::Prepared>,
+    transport: Option<&Transport>,
 ) -> Result<Output, String> {
     let environment: &[Beam] = env.map_or(&[], |env| env.beams.as_slice());
     super::scene::validate(scene)?;
+    let roles = transport
+        .map(|t| t.roles(scene, textures))
+        .transpose()?
+        .unwrap_or_default();
+    let mirror_ray = u64::from(transport.is_some_and(Transport::has_mirror));
     let limit = crate::resource_limits::current();
     let pixels = w
         .checked_mul(h)
@@ -542,12 +736,12 @@ pub fn render_environment(
     let samples = (opts.pixel_grid * opts.pixel_grid) as u64 * lens.len() as u64;
     let planned = (pixels as u64)
         .checked_mul(samples)
-        .and_then(|n| n.checked_mul(1 + beams.len() as u64 + environment.len() as u64))
+        .and_then(|n| n.checked_mul(1 + mirror_ray + beams.len() as u64 + environment.len() as u64))
         .ok_or("limit_exceeded: native scene beauty planned rays")?;
     if planned > MAX_RAYS.min(limit.max_samples) {
-        return Err("limit_exceeded: native scene beauty planned camera/light rays exceed 48000000 or session max_samples".into());
+        return Err("limit_exceeded: native scene beauty planned camera/light rays exceed 48000000 (including optional mirror rays) or session max_samples".into());
     }
-    let geometry = Geometry::compile(scene, textures)?;
+    let geometry = Geometry::compile(scene, textures, &roles)?;
     let differential = camera.differential();
     crate::resource_limits::reserve(pixels * 16)?;
     let mut d = Vec::new();
@@ -591,15 +785,33 @@ pub fn render_environment(
                                     if p.textured {
                                         stats.textured_subsamples += 1;
                                     }
-                                    let lin = shade(
-                                        &p,
-                                        &geometry,
-                                        &beams,
-                                        environment,
-                                        opts.ambient_irradiance,
-                                        &mut stats,
-                                        &mut work,
-                                    )?;
+                                    let lin = match geometry.role(hit.triangle) {
+                                        Role::Ordinary => shade(
+                                            &p,
+                                            &geometry,
+                                            &beams,
+                                            environment,
+                                            opts.ambient_irradiance,
+                                            &mut stats,
+                                            &mut work,
+                                        )?,
+                                        Role::IdealMirror(reflectance) => reflect_once(
+                                            &p,
+                                            reflectance,
+                                            &geometry,
+                                            &beams,
+                                            environment,
+                                            env,
+                                            opts.ambient_irradiance,
+                                            textures,
+                                            &mut stats,
+                                            &mut work,
+                                        )?,
+                                        Role::Emission(rgb) => {
+                                            stats.primary_emissive_hits += 1;
+                                            rgb
+                                        }
+                                    };
                                     for j in 0..3 {
                                         sum[j] += lin[j];
                                     }

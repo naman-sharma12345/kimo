@@ -27,9 +27,24 @@ pub struct Prepared {
     pub(super) beams: Vec<Beam>,
     pub size: [usize; 2],
     pub polar_bins: usize,
+    escape: Option<Escape>,
+}
+/// Retain the original precision map only for explicitly enabled ideal
+/// escape rays. The W18 quadrature path does not retain decoded pixels.
+struct Escape {
+    pixels: Vec<[f32; 4]>,
+    rotation_radians: f64,
 }
 impl Prepared {
     pub fn load(env: &Environment, gamut: usize, white: f64) -> Result<Self, String> {
+        Self::load_for_mirror(env, gamut, white, false)
+    }
+    pub fn load_for_mirror(
+        env: &Environment,
+        gamut: usize,
+        white: f64,
+        retain_source: bool,
+    ) -> Result<Self, String> {
         if !matches!(env.polar_bins, 4 | 8 | 16 | 32 | 64 | 128)
             || !env.rotation_degrees.is_finite()
             || env.rotation_degrees.abs() > 360.
@@ -49,7 +64,35 @@ impl Prepared {
             beams,
             size: [w, h],
             polar_bins: env.polar_bins,
+            escape: if retain_source {
+                Some(Escape {
+                    pixels,
+                    rotation_radians: env.rotation_degrees.to_radians(),
+                })
+            } else {
+                None
+            },
         })
+    }
+    pub(super) fn escape_radiance(&self, dir: [f64; 3]) -> Result<[f64; 3], String> {
+        let e = self
+            .escape
+            .as_ref()
+            .ok_or("invalid_environment: ideal mirror requires retained original radiance cells")?;
+        let [w, h] = self.size;
+        // Inverse of the direct dome's positive Y rotation. At the exact
+        // pole longitude is undefined: canonical column zero, independent
+        // of rotation. Else periodic azimuth, never clamp across the seam.
+        let u = if dir[0] == 0. && dir[2] == 0. {
+            0.
+        } else {
+            ((dir[0].atan2(-dir[2]) + e.rotation_radians) / TAU + 0.5).rem_euclid(1.)
+        };
+        let v = dir[1].clamp(-1., 1.).acos() / PI;
+        let x = ((w as f64 * u).floor() as usize).min(w - 1);
+        let y = ((h as f64 * v).floor() as usize).min(h - 1);
+        let c = e.pixels[y * w + x];
+        Ok([f64::from(c[0]), f64::from(c[1]), f64::from(c[2])])
     }
 }
 
