@@ -715,7 +715,7 @@ pub(super) fn import(ss: &mut Session, a: &Value) -> Result<Value, String> {
                 effects: vec![],
                 blend: "normal".into(),
                 mask: None,
-                time_mode: TimeMode::Normal,
+                time_mode: TimeMode::Normal, reverse_picture: None,
                 corners: None,
                 audio: Audio::default(),
                 motion_blur: 0.,

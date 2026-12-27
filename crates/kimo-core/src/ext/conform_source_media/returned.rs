@@ -554,7 +554,7 @@ fn clip(p: &mut Project, asset: String, row: &RecordRow, count: usize, rate: Rat
         grade_graph: None,
         blend: "normal".into(),
         mask: None,
-        time_mode: TimeMode::Normal,
+        time_mode: TimeMode::Normal, reverse_picture: None,
         corners: None,
         audio: Audio::default(),
         motion_blur: 0.,

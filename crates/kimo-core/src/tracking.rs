@@ -26,6 +26,7 @@ fn clip_gray(p: &Project, cache: &mut Cache, c: &Clip, i: usize) -> Result<Vec<f
     let fr = cache.frames_of(&c.id).ok_or_else(|| if matches!(c.source, Source::Media { .. }) { format!("clip {} has no decoded frame at {t:.4} s (frame {i} of a {:.4} s clip from {:.4} s); is it hidden, or past its end?", c.id, c.duration, c.start) } else { format!("clip {} is not a media clip", c.id) })?;
     let lt=c.display_time_at_fps(i as f64 / p.fps,p.fps);
     let gi=crate::render::media_index(c,lt,p.fps);
+    if c.reverse_picture.is_some()&&!fr.covers(gi,gi){return Err(format!("half-open reverse tracking frame {gi} not prepared"));}
     let b = fr.get(gi).ok_or_else(||format!("no decoded source frame {gi} for tracking frame {i}"))?;
     Ok(gray(b, p.width as usize, p.height as usize))
 }

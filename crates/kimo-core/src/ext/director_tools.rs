@@ -1298,7 +1298,7 @@ fn lint_luma(ss:&mut Session,t:f64,clean:Option<&super::export_hybrid::PicMap>)-
             if m.simple.contains(id) {
                 if let Some(c)=p.tracks.iter().filter(|tr|!tr.muted).flat_map(|tr| &tr.clips)
                     .find(|c|&c.id==id && c.start<=t && t<c.start+c.duration) {
-                    let index=crate::render::media_index(c,t-c.start,p.fps);
+                    let local=t-c.start;let index=crate::render::media_index(c,if c.reverse_picture.is_some(){c.display_time_at_fps(local,p.fps)}else{local},p.fps);
                     if let Some(bytes)=ss.cache.frames_of(id).filter(|f|f.linear_buf.is_none()&&f.covers(index,index)).and_then(|f|f.get(index)) {
                         if bytes.len()==(p.width as usize)*(p.height as usize)*4 {
                             let mut sum=0f64; let mut binary_alpha=true;

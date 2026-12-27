@@ -191,11 +191,12 @@ fn native_track(
         // drops the first on an aligned clip, while this native tape signal
         // correctly reverses every half-open PCM sample. Do not silently
         // publish that A/V mismatch. Explicit audio-only clips keep support;
-        // a future verified half-open picture profile may lift this guard.
+        // the explicit verified half-open profile lifts this guard.
         let audio_only=c.props.get("audio_only").is_some_and(|q|q.base.is_finite()&&q.base>=0.5&&q.keys.is_empty()&&q.expr.is_empty());
-        if tape.is_some_and(|clock|clock.reverse)&&asset.width>0&&!audio_only{
+        if tape.is_some_and(|clock|clock.reverse)&&asset.width>0&&!audio_only&&c.reverse_picture.is_none(){
             return Err(format!("clip {}: reverse native tape on picture-bearing media requires a verified half-open reverse picture clock; use an explicit audio-only clip or print a corrected A/V source first",c.id))
         }
+        if c.reverse_picture.is_some(){crate::reverse_picture::validate_clip(p,c)?;}
         let file = p.resolve(&asset.path);
         let hdr = capture(
             Process::new("ffprobe")

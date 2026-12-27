@@ -163,6 +163,7 @@ pub fn check_project(p: &crate::model::Project, l: &Limits) -> Result<(), String
     crate::vfx_graph::validate_projective_roto_project(p)?;
     crate::vfx_graph::validate_poisson_patch_project(p)?;
     p.validate_analytic_speed_clocks()?;
+    crate::reverse_picture::validate_project(p)?;
     crate::color::pipeline::validate_hlg_reference_input_project(p)?;
     crate::ext::camera_tracker::validate_calibrated_lens_project(p)?;
     if (p.width as u64) * (p.height as u64) > l.max_pixels { return Err(format!("canvas {}x{} is over the {} pixel limit (KIMO_MAX_PIXELS)", p.width, p.height, l.max_pixels)); }

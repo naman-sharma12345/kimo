@@ -103,8 +103,8 @@ def proof(k,d):
     c('set_surround_mix',graph=None);refused(lambda:c('export_surround_master',path=str(good),routes=graph['routes'],overwrite=True),'requires a saved surround graph');assert good.read_bytes()==prior
     # Existing direct picture reverse has a real diagnosed endpoint defect:
     # old actual six-frame picture [5,5,4,3,2,1] vs correct audio [5,4,3,2,1,0].
-    # Until a verified half-open picture clock is admitted, native tape must
-    # refuse picture-bearing reverse rather than publish a synced-looking lie.
+    # Legacy serialized reverse must still refuse picture-bearing native
+    # tape; the new explicit half-open clock is verified on the same source.
     F=6;NF=F*1920;video_wav=d/'av-marker.wav'
     av_marks=[(j*1920+960,ch,(j+1)*BASE//32) for j in range(F) for ch in (0,1)]
     source(video_wav,6,av_marks);rgb=b''.join(bytes([25+j*35,30+j*5,5+j*17])*(32*32) for j in range(F));video=d/'picture-audio.mov'
@@ -115,12 +115,28 @@ def proof(k,d):
     refused(lambda:c('export_surround_master',path=str(oldpcm),overwrite=True),'verified half-open reverse picture clock')
     refused(lambda:c('export_surround_movie',path=str(oldmovie),profile='png_pcm_mov',overwrite=True),'verified half-open reverse picture clock')
     assert oldpcm.read_bytes()==b'prior PCM master' and oldmovie.read_bytes()==b'prior movie master'
+    c('set_time_mode',clip_id=pic,mode='reverse',picture_clock='half_open')
+    fixed=d/'fixed-av.mov'
+    c('export_surround_movie',path=str(fixed),profile='png_pcm_mov')
+    got=subprocess.check_output(['ffmpeg','-v','error','-i',str(fixed),'-map','0:v:0','-c:v','rawvideo','-pix_fmt','rgb24','-f','rawvideo','-'])
+    assert got==reverse(rgb,32*32*3), 'half-open reverse picture must read 5,4,3,2,1,0 exactly once'
+    assert audio(fixed)==pcm(NF,6,[(NF-1-i,ch,val) for i,ch,val in av_marks])
+    crop=d/'fixed-av-crop.mov'
+    c('export_surround_movie',path=str(crop),profile='png_pcm_mov',start_frame=1,end_frame=5)
+    got_crop=subprocess.check_output(['ffmpeg','-v','error','-i',str(crop),'-map','0:v:0','-c:v','rawvideo','-pix_fmt','rgb24','-f','rawvideo','-'])
+    assert got_crop==got[32*32*3:5*32*32*3]
+    assert audio(crop)==audio(fixed)[1920*18:5*1920*18]
+    saved=d/'half-open-reverse.kimo';c('save_project',path=str(saved))
+    assert json.loads(saved.read_text())['kimo']['schema_version']==17
+    c('load_project',path=str(saved))
+    _,linked_rev=master('half-open-reloaded')
+    assert linked_rev==audio(fixed)
     # The identical source file remains legal when explicitly used as audio
     # only; this no longer implies that its reversed picture is synchronized.
     project(video,0,F/25,0,1,True,'reverse');_,aud_only=master('reverse-explicit-audio-only-movie')
     assert aud_only==pcm(NF,6,[(NF-1-i,ch,val) for i,ch,val in av_marks])
     print(json.dumps({'exact_unity_reverse_and_crop_reload':True,'unity_forward_legacy_unchanged':True,
-        'direct_picture_bearing_reverse_refused_before_master_or_movie_replacement':True,'explicit_audio_only_reverse_native_movie_source_exact':True,
+        'direct_picture_bearing_reverse_refused_before_master_or_movie_replacement':True,'explicit_audio_only_reverse_native_movie_source_exact':True,'explicit_half_open_reverse_native_av_and_crop_exact':True,
         'native96k_slow_direct_preserves_32khz_source_samples':True,'fast_low_band_max_abs_error':err,
         'fast_alias_rejection_db':db,'exact_fast_forward_reverse_crop_float32_identity':True,
         'unsupported_clock_keeps_prior_master':True,'minimum_schema':16}))

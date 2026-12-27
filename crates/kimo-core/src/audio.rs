@@ -176,6 +176,7 @@ pub fn mix(p: &Project) -> Vec<f32> {
 }
 /// Propagate errors from picture-linked reverse audio; normal legacy decoding is unchanged.
 pub(crate) fn validate_project_audio(p:&Project)->Result<nested::Plan,AudioError>{
+    crate::reverse_picture::validate_project(p).map_err(AudioError::InvalidInput)?;
     crate::media_pins::verify_used_audio(p)?;
     let plan=nested::Plan::build(p,&p.tracks,false)?;
     for t in &p.tracks{for clip in &t.clips{

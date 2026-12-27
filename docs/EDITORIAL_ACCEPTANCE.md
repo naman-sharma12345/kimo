@@ -614,3 +614,31 @@ layout or native multichannel nested routing. The regression
 25/24 Hz references against a 30000/1001 Hz record timeline with an integer
 picture-address oracle, and compares the continuous stereo sample payload
 against independently authored signed 16-bit codes before/after persistence.
+
+### Explicit half-open reverse picture clock (schema 17)
+
+The previous media reverse mode is retained for compatibility. To obtain
+the correct half-open picture interval, choose
+`set_time_mode(mode="reverse", picture_clock="half_open")`. Source frame
+addresses are on the exact authored record cadence, decoded from source-zero
+rather than re-seeking to a new in-point. A six-frame source interval displays
+5,4,3,2,1,0 once each, not 5,5,4,3,2,1. Reverse is defined on Kimo's
+original-media rational conformed grid (not a native-camera ordinal when the
+camera rate differs). Missing source frames fail rather than clamping to a
+short decode window. Preview/seek/cache use the same original grid.
+Audible clips additionally admit an exact 48k sample start/in/duration
+interval. Stereo and explicit native discrete tape routes reverse that
+complete half-open sample interval. No implicit schema upgrade or reverse
+profile transition occurs for old projects.
+
+Initial profile: direct top-level video media, unity speed, no competing
+retime/optical flow/posterize/echo/registered source clock, source bounds
+and exact frame lattice, no unverified transition handles. Mute sound or
+use exact sample-aligned edits; unsupported audio processors, J/L offsets,
+and nesting the reverse profile fail closed. Split and reverse head/tail
+trim maintain the original source-zero phase. Unreviewed automated source-window changes fail closed instead of reinterpreting the reverse trim. The regression
+`reverse_picture_clock` renders original distinct lossless picture ordinals,
+asserts exact signed stereo PCM independently, and checks scrub windows,
+split/trim, undo, schema/reload, and the unchanged legacy endpoint behavior.
+The existing actual `surround_native_tape_stdio.py` movie fixture also
+compares the complete reversed 6-picture/6-channel PCM interval and crop.

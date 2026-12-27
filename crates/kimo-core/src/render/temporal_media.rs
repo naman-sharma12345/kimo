@@ -190,7 +190,7 @@ pub(crate) fn temporal_source_frame(
     let original = p.resolve(&a.path);
     crate::media_pins::spare_or_prepared(p, asset, &cache.media_verified)?;
     let path = origin.map(|o| o.path.as_str()).unwrap_or(&original);
-    let independent = cache.independent_rate_scope
+    let independent = c.reverse_picture.is_some() || cache.independent_rate_scope
         || (cache.size.2 > 0. && p.fps != cache.size.2)
         || origin.is_some_and(|o| o.independent);
     if (p.editorial.pinned_media.contains_key(asset) || independent) && path != original {

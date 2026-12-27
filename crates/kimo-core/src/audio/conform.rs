@@ -55,10 +55,12 @@ impl ReversePlan {
             if !aligned(c.start)||!aligned(c.duration){return Err(AudioError::InvalidInput("analytic_v2 audible clips require sample-aligned start and duration; fractional-sample edit seams are not implemented (mute/unlink the clip or align at 48 kHz)".into()))}
 
         }
-        let count=sample_index(c.duration*SR as f64)?;
-        let source_start=c.in_point*SR as f64;
-        let first_sample=sample_index(source_start)?;
-        let end_sample=if count==0{first_sample}else{
+        let exact=c.reverse_picture.is_some();
+        let (count,source_start,first_sample)=if exact {
+            let (_,a,n)=crate::reverse_picture::sample_span(c).map_err(AudioError::InvalidInput)?;
+            (n,a as f64,a)
+        }else{let start=c.in_point*SR as f64;(sample_index(c.duration*SR as f64)?,start,sample_index(start)?)};
+        let end_sample=if exact{first_sample.checked_add(count).ok_or_else(||AudioError::ResourceLimit("half-open reverse sample end overflow".into()))?}else if count==0{first_sample}else{
             let relative=if let Some(clock)=&analytic{clock.source_time((count-1)as f64/SR as f64)*SR as f64}else{(count-1)as f64*c.speed};
             sample_index(source_start+relative)?.checked_add(if analytic.is_some(){3}else{2}).ok_or_else(||AudioError::ResourceLimit("reverse source clock overflow".into()))?
         };
@@ -91,6 +93,7 @@ impl ReversePcm{
         let raw=crate::color::process::decode_capture(Command::new("ffmpeg").args(["-v","error","-nostdin","-t",&end.to_string(),"-i",path,"-vn","-af",&filter,
             "-f","f32le","-ac","2","-ar",&SR.to_string(),"-"]),cap,crate::color::process::decode_deadline((end*24.).ceil()as usize)).map_err(AudioError::DecodeFailed)?;
         if raw.len()%8!=0{return Err(AudioError::DecodeFailed("partial reverse PCM stereo frame".into()))}
+        if c.reverse_picture.is_some()&&raw.len()!=cap{return Err(AudioError::DecodeFailed("half-open reverse source PCM interval is incomplete".into()))}
         for(i,b)in raw.chunks_exact(4).enumerate(){
             if i%65536==0{crate::guard::check()}
             if !f32::from_le_bytes(b.try_into().unwrap()).is_finite(){return Err(AudioError::DecodeFailed("nonfinite reverse PCM".into()))}

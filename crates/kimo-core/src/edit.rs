@@ -130,14 +130,14 @@ pub fn commands() -> Vec<Command> { vec![
         run: |ss, a| { let id = sa(a, "clip_id")?; let fps = ss.project.fps; let d = delta_arg(a, "delta", fps)?; let (ti, ci) = loc(&ss.project, id)?; unlocked(&ss.project, ti)?;
             let c = ss.project.tracks[ti].cm(ci); if c.analytic_speed_curve.is_some()&&matches!(c.time_mode,TimeMode::Reverse){return Err("reverse analytic_v2 ripple trim is not yet supported; use split_clip then ripple_delete".into())} let old_end = c.start + c.duration;
             if !at_least_frame(c.duration + d, fps) { return Err("clip would be shorter than 1 frame".into()); }
-            match sa(a, "edge")? { "tail" => { c.duration += d; } "head" => { slices::head(c,-d); c.duration += d; } o => return Err(format!("bad edge {o}")) }
+            match sa(a, "edge")? { "tail" => { crate::reverse_picture::tail_delta(c,d)?; c.duration += d; } "head" => { slices::head(c,-d); c.duration += d; } o => return Err(format!("bad edge {o}")) }
             shift_after(&mut ss.project.tracks[ti], old_end, d, id); Ok(json!({"duration": ss.project.tracks[ti].clips[ci].duration})) } },
     Command { name: "roll_edit", description: "Rolling edit: move the cut between two adjacent clips by `delta` seconds; total length is unchanged.", mutates: true,
         schema: obj(vec![("left_clip_id", s("clip before the cut")), ("right_clip_id", s("clip after the cut")), ("delta", delta_schema("seconds, + moves cut later"))], &["left_clip_id","right_clip_id","delta"]),
         run: |ss, a| { let fps = ss.project.fps; let d = delta_arg(a, "delta", fps)?; let (t1, i1) = loc(&ss.project, sa(a, "left_clip_id")?)?; let (t2, i2) = loc(&ss.project, sa(a, "right_clip_id")?)?; if t1 != t2 { return Err("clips must be on the same track".into()); } unlocked(&ss.project, t1)?;
             let tr = &mut ss.project.tracks[t1]; if !adjacent(tr.clips[i1].start + tr.clips[i1].duration, tr.clips[i2].start, fps) { return Err("clips are not adjacent".into()); }
             if !at_least_frame(tr.clips[i1].duration + d, fps) || !at_least_frame(tr.clips[i2].duration - d, fps) { return Err("roll too large".into()); }
-            tr.cm(i1).duration += d; let r = tr.cm(i2); r.start += d; r.duration -= d; slices::head(r,d); Ok(json!({"ok":true})) } },
+            {let l=tr.cm(i1);crate::reverse_picture::tail_delta(l,d)?;l.duration+=d;} let r = tr.cm(i2); r.start += d; r.duration -= d; slices::head(r,d); Ok(json!({"ok":true})) } },
     Command { name: "slip_clip", description: "Slip: shift which part of the source shows inside the clip (in-point += delta) without moving or resizing it.", mutates: true,
         schema: obj(vec![("clip_id", s("clip")), ("delta", delta_schema("source seconds"))], &["clip_id","delta"]),
         run: |ss, a| { let fps = ss.project.fps; let d = delta_arg(a, "delta", fps)?; let (ti, ci) = loc(&ss.project, sa(a, "clip_id")?)?; unlocked(&ss.project, ti)?; let c = ss.project.tracks[ti].cm(ci); c.in_point = (c.in_point + d).max(0.0); Ok(json!({"in_point":c.in_point})) } },
@@ -175,7 +175,7 @@ pub fn commands() -> Vec<Command> { vec![
             if prev.is_some_and(|p| !at_least_frame(tr.clips[p].duration + d, fps)) { return Err("previous clip too short".into()); }
             if next.is_some_and(|x| !at_least_frame(tr.clips[x].duration - d, fps)) { return Err("next clip too short".into()); }
             if st + d < 0.0 { return Err("slide would start before the timeline".into()); }
-            if let Some(p) = prev { tr.cm(p).duration += d; }
+            if let Some(p) = prev { let l=tr.cm(p);crate::reverse_picture::tail_delta(l,d)?;l.duration+=d; }
             if let Some(x) = next { let r = tr.cm(x); r.start += d; r.duration -= d; slices::head(r,d); }
             tr.cm(ci).start += d; Ok(json!({"ok":true})) } },
     Command { name: "insert_gap", description: "Insert empty time on a track at `at`: clips starting at/after it shift later by `duration` (a clip spanning `at` is split).", mutates: true,

@@ -252,6 +252,7 @@ rust sequence_controls fast
 rust sequence_conform fast
 rust sequence_revision_merge fast
 rust sequence_rates fast
+rust reverse_picture_clock fast
 rust av_links fast
 rust aaf_audio_post fast
 rust conform_source_media fast

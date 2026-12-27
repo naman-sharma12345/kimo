@@ -89,6 +89,9 @@ pub struct Clip {
     pub mask: Option<Mask>,
     #[serde(default)]
     pub time_mode: TimeMode,
+    /// Explicit half-open reverse picture profile, authoring rate preserved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reverse_picture: Option<ReversePictureClock>,
     #[serde(default)]
     pub corners: Option<[[f64; 2]; 4]>,
     #[serde(default)]
@@ -126,6 +129,11 @@ impl Inherit { pub fn is_default(&self) -> bool { *self == Inherit::default() } 
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum TimeMode { #[default] Normal, Reverse, /// hold the frame at clip-local time `at`
     Freeze { at: f64 } }
+
+/// A retained exact record-rate lattice for media reverse.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ReversePictureClock { pub num: u32, pub den: u32 }
 
 /// How a time remap shows source times that fall between frames.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, Default, PartialEq)]
@@ -425,6 +433,7 @@ impl Clip {
     /// V2 reverse traverses the half-open OUTPUT frame lattice, not duration-t.
     /// The guard admits frame-aligned start/duration for v2 reverse.
     pub fn display_time_at_fps(&self,lt:f64,fps:f64)->f64{
+        if let Some(clock)=self.reverse_picture {return crate::reverse_picture::display_time(self,clock,lt,fps).unwrap_or(f64::NAN);}
         if self.analytic_speed_curve.is_some()&&self.time_remap.is_none()&&matches!(self.time_mode,TimeMode::Reverse)&&fps>0.{
             ((self.duration*fps).round().max(1.)/fps-1./fps-lt).max(0.)
         }else{self.display_time(lt)}

@@ -58,6 +58,7 @@ pub mod glass;
 pub mod model;
 pub mod analytic_speed;
 pub(crate) mod nested_clock;
+pub(crate) mod reverse_picture;
 pub mod sequence;
 pub mod commands;
 pub mod render;

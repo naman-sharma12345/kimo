@@ -429,7 +429,7 @@ fn decode_grid_at(p: &Project,c: &Clip,path:&str,a:usize,n:usize,seek_base:Optio
       let d=crate::color::interchange::fit(&src,w as usize,h as usize,fit)?;
       return Ok(Frames{still:true,working_linear:true,quantized:Default::default(),linear_buf:Some(d),buf:vec![],fs:w as usize*h as usize*4,first:0})
     } let is_img0 = is_still_path(path); let (a, n) = if is_img0 { (0, 1) } else { (a, n) };
-    let (in_pt, speed, span, a_rel) = if let Some((st, fbase)) = seek_base { let rel = (a as i64 - fbase).max(0) as usize; (st, 1.0, (rel+n) as f64 / fps, rel) } else if c.retimed() { (c.picture_decode_in(fps), 1.0, (a+n) as f64 / fps, a) } else { (c.in_point, c.speed, (a+n) as f64 / fps * c.speed, a) };
+    let (in_pt, speed, span, a_rel) = if c.reverse_picture.is_some(){(0.0,1.0,(a+n) as f64/fps,a)}else if let Some((st, fbase)) = seek_base { let rel = (a as i64 - fbase).max(0) as usize; (st, 1.0, (rel+n) as f64 / fps, rel) } else if c.retimed() { (c.picture_decode_in(fps), 1.0, (a+n) as f64 / fps, a) } else { (c.in_point, c.speed, (a+n) as f64 / fps * c.speed, a) };
     let fit = c.props.get("fit").map(|q| q.at(0.0)).unwrap_or(0.0);
     let fitf = if crate::reframe::active(c) { crate::reframe::ffmpeg_fit(c, w, h, fps, a, n) } else { clip_fit_filter(w, h, fit, p.linear()) };
     // V8.6.1/8.6.2: in-process libav decode, opt-in via KIMO_DECODER=libav AND the "libav" cargo feature
@@ -556,8 +556,9 @@ fn decode_grid_at(p: &Project,c: &Clip,path:&str,a:usize,n:usize,seek_base:Optio
     Ok(Frames { still:is_img,working_linear:native_fit,quantized:Default::default(),linear_buf, buf, fs, first: a })
 }
 
-pub(crate) fn media_index(c:&Clip,lt:f64,fps:f64)->usize{if let Some((a,_,_))=c.remap_pos(lt.max(0.),fps){return a}if c.has_speed_ramp(){return c.source_index(lt,fps)}(lt.max(0.)*fps+1e-6).floor() as usize}
+pub(crate) fn media_index(c:&Clip,lt:f64,fps:f64)->usize{if c.reverse_picture.is_some(){return crate::reverse_picture::source_index(c,lt,fps).unwrap_or(usize::MAX)}if let Some((a,_,_))=c.remap_pos(lt.max(0.),fps){return a}if c.has_speed_ramp(){return c.source_index(lt,fps)}(lt.max(0.)*fps+1e-6).floor() as usize}
 pub(crate) fn media_total(c:&Clip,fps:f64)->usize{
+    if c.reverse_picture.is_some(){return crate::reverse_picture::span(c,fps).map(|(_,end)|end).unwrap_or(1);}
     if c.time_remap.is_none(){if let Some(clock)=&c.analytic_speed_curve{
         let (local,held)=match c.time_mode{TimeMode::Freeze{at}=>(at.max(0.),true),_=>(c.duration,clock.rate_at((c.duration-1e-9).max(0.))==0.)};
         let x=(c.source_time(local)+c.picture_source_phase(fps))*fps;
@@ -661,6 +662,7 @@ fn decode_cost(p:&Project, a:&Asset, path:&str, count:usize)->memory_plan::Decod
 struct DecodeJob<'a> { c: &'a Clip, apath: String, orig: String, start: usize, count: usize, seek_base: Option<(f64, i64)>, sig: String, ia: usize, ib: usize, selected: bool, using_preview_proxy: bool, alias: Option<usize>, via_file: bool, fps:f64, independent:bool }
 fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize, preview:bool, analysis:bool) -> Result<(), String> {
     crate::sequence::validate_snapshot(p)?;
+    crate::reverse_picture::validate_project(p)?;
     cache.sequence_inputs=crate::sequence::pins::prepare(p,&cache.sequence_inputs,cache.export_mode)?;
     if !cache.export_mode&&!cache.temporal_scope&&!cache.media_scope {cache.media_verified.clear();}
     crate::color::pipeline::validate_hlg_reference_input_project(p)?;
@@ -692,14 +694,21 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
     for c in &flat {
         let Source::Media { asset } = &c.source else { continue };
         if !active.contains(&c.id) || c.props.get("audio_only").map(|q| q.at(0.0)).unwrap_or(0.0) >= 0.5 { continue; }
-        let owner=owners[&c.id];let fps=owner.fps;let independent=owner.independent;
+        let owner=owners[&c.id];let fps=owner.fps;let exact_reverse=c.reverse_picture.is_some();let independent=owner.independent||exact_reverse;
         c.validate_analytic_picture_span(fps)?;
         let total = media_total(c,fps);
         let (t0,t1) = times[&c.id];
         let temporal_instant = (cache.temporal_scope && !all && t0==t1).then(||clip_local_time(c,t0));
-        let (ta, tb) = match c.time_mode { _ if c.time_remap.is_some() => (t0, t1), TimeMode::Normal => (t0, t1), TimeMode::Reverse if c.analytic_speed_curve.is_some() => (c.start+c.display_time_at_fps(t1-c.start,fps),c.start+c.display_time_at_fps(t0-c.start,fps)), TimeMode::Reverse => (c.start + c.duration - (t1 - c.start), c.start + c.duration - (t0 - c.start)), TimeMode::Freeze { at } => (c.start + at, c.start + at) };
+        let (ta, tb) = match c.time_mode { _ if c.time_remap.is_some() => (t0, t1), TimeMode::Normal => (t0, t1), TimeMode::Reverse if exact_reverse => (t0,t1), TimeMode::Reverse if c.analytic_speed_curve.is_some() => (c.start+c.display_time_at_fps(t1-c.start,fps),c.start+c.display_time_at_fps(t0-c.start,fps)), TimeMode::Reverse => (c.start + c.duration - (t1 - c.start), c.start + c.duration - (t0 - c.start)), TimeMode::Freeze { at } => (c.start + at, c.start + at) };
         let (t0, t1) = (ta, tb);
-        let (ia, mut ib) = if all {
+        let (ia, mut ib) = if exact_reverse {
+            let (first,end)=crate::reverse_picture::span(c,fps)?;
+            if all{(first,end-1)}else{
+                let x=media_index(c,c.display_time_at_fps((tb-c.start).max(0.),fps),fps);
+                let y=media_index(c,c.display_time_at_fps((ta-c.start).max(0.),fps),fps);
+                (x.min(y),x.max(y))
+            }
+        } else if all {
             let first=if c.analytic_speed_curve.is_some()&&c.time_remap.is_none(){let local=if let TimeMode::Freeze{at}=c.time_mode{at.max(0.)}else{0.};c.source_index(local,fps).min(total-1)}else{0};
             (first,total-1)
         } else if let Some(r)=&c.time_remap{let (lo,hi)=c.remap_span((t0-c.start).clamp(0.,c.duration),(t1-c.start).clamp(0.,c.duration));(((lo*fps).floor() as usize).min(total-1),((hi*fps).ceil() as usize+usize::from(r.blend!=crate::model::FrameBlend::Off)).min(total-1))} else if c.has_speed_ramp(){let clock_end=if c.analytic_speed_curve.is_some(){match c.time_mode{TimeMode::Freeze{at}=>c.duration.max(at),_=>c.duration}}else{c.duration};(media_index(c,(t0-c.start).min(clock_end),fps).min(total-1),(media_index(c,(t1-c.start).min(clock_end),fps)+usize::from(!c.speed_blend.is_off())).min(total-1))}else { (media_index(c, (t0-c.start).max(0.), fps).min(total-1), (((t1 - c.start).max(0.0) * fps).ceil() as usize).min(total - 1)) };
@@ -735,7 +744,7 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
         let using_analysis_proxy = selected.is_some() && !using_preview_proxy;
         if using_preview_proxy{cache.proxy_clips.insert(c.id.clone(),asset.clone());}
         let sig = format!("{asset}|{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{}|{:?}", c.in_point, c.duration, c.speed, c.speed_curve.as_ref().map(|p| serde_json::to_string(p).unwrap_or_default()), p.color_pipeline,c.props.get("input_gamut"),c.props.get("input_transfer"),c.props.get("fit"),apath,stat.len(),stat.modified().ok());
-        let sig=format!("{sig}|rate={:016x}|independent={independent}",fps.to_bits());
+        let sig=format!("{sig}|rate={:016x}|independent={independent}|reverse={:?}",fps.to_bits(),c.reverse_picture);
         let sig=if crate::ext::flat_exr_aux::bound(c){format!("{sig}|registered-exr|{:?}",c.effects[0].strings)}else{sig};
         let sig = if let Some(media_pin)=original_pin {format!("{sig}|pinned_original|{}",media_pin.sha256)} else {sig};
         let sig = if let Some(clock)=&c.analytic_speed_curve{format!("{sig}|analytic_v2|{}",clock.signature())}else{sig};
@@ -994,6 +1003,7 @@ fn source_frame_with_media(p: &Project, c: &Clip, lt_in: f64, cache: &Cache, med
         Source::Media { .. } => if let Some(fr) = media.or_else(||cache.frames_of(&c.id)) {
             source_linear=fr.working_linear;
             let idx = media_index(c,lt,p.fps);
+            if c.reverse_picture.is_some()&&!fr.covers(idx,idx){f.d.fill(f32::NAN);return (f,None)}
             if let Some(b)=fr.get_float(idx){f.d.copy_from_slice(b)}else if let Some(b) = fr.get(idx) { let l = u8f(); for (d, v) in f.d.iter_mut().zip(b) { *d = l[*v as usize]; } }
             // Time remap between two source frames: frame mix or optical-flow interpolation, in linear light.
             // A speed ramp with Time Interpolation (speed_blend) blends the same way between the two source frames around its source time.
@@ -1021,7 +1031,7 @@ fn source_frame_with_media(p: &Project, c: &Clip, lt_in: f64, cache: &Cache, med
                     if p.color_pipeline.enabled && !fr.working_linear {let a=if source_linear { Ok(()) } else { crate::color::pipeline::input(p,c,&mut f) };let b=crate::color::pipeline::input(p,c,&mut g2);source_linear=true;if a.is_err()||b.is_err(){f.d.fill(f32::NAN);}}
                     let q = (prop(c, "flow_quality", lt) as usize).clamp(3,6);
                     let src = Frame { w, h, d: f.d.clone() }; f = crate::flow::flow_blur(&src, &g2, fb.clamp(0.,2.), q); } }
-        },
+        } else if c.reverse_picture.is_some(){f.d.fill(f32::NAN);},
     }
     if p.color_pipeline.enabled && !source_linear && !matches!(c.source, Source::Precomp{..}|Source::Adjustment) {
         if crate::color::pipeline::input(p,c,&mut f).is_err(){f.d.fill(f32::NAN);}
@@ -1496,6 +1506,11 @@ pub fn render_frame_opts(p_in: &Project, t: f64, cache: &Cache, transparent: boo
         if !crate::editorial::caption_visible(p, &c.id) { continue; }
         if t < c.start - 1e-9 || t >= c.start + c.duration - 1e-9 || (hidden.contains(c.id.as_str()) && MATTE_DEPTH.with(|d| d.get()) == 0) || tr.id == ALONE_SRC_TRACK { continue; }
         crate::guard::check();
+        crate::reverse_picture::validate_clip(p,c)?;
+        if c.reverse_picture.is_some(){
+            let idx=media_index(c,c.display_time_at_fps(clip_local_time(c,t),p.fps),p.fps);
+            if !cache.frames_of(&c.id).is_some_and(|fr|fr.covers(idx,idx)){return Err(format!("clip '{}': half-open reverse source frame {idx} unavailable; prepare the exact original window",c.id));}
+        }
         if let Source::Media{asset}=&c.source {
             if p.assets.get(asset).is_some_and(|a|a.width>0)&&!c.props.get("audio_only").is_some_and(|q|q.at(0.)>=0.5){crate::media_pins::require_prepared(p,asset,&cache.media_verified)?;}
         }
