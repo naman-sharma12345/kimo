@@ -15,16 +15,27 @@ use std::{
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
-        let p = std::env::temp_dir().join(format!(
-            "kimo-dailies-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir(&p).unwrap();
-        Self(p)
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        // Windows can return the same wall-time tick for concurrent tests.
+        // Reserve this fixture's directory atomically and never reuse or
+        // delete another test/process's preexisting directory.
+        let epoch = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        loop {
+            let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+            let p = std::env::temp_dir().join(format!(
+                "kimo-dailies-{}-{epoch}-{serial}",
+                std::process::id(),
+            ));
+            match std::fs::create_dir(&p) {
+                Ok(()) => return Self(p),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("reserve dailies fixture {}: {e}", p.display()),
+            }
+        }
     }
     fn path(&self, name: &str) -> PathBuf {
         self.0.join(name)
@@ -34,6 +45,25 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+#[test]
+fn concurrent_fixture_directories_are_distinct_and_owned() {
+    let fixtures = std::thread::scope(|scope| {
+        (0..16)
+            .map(|_| scope.spawn(Fixture::new))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    let paths = fixtures
+        .iter()
+        .map(|f| f.0.clone())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(paths.len(), fixtures.len());
+    assert!(paths.iter().all(|p| p.is_dir()));
+    drop(fixtures);
+    assert!(paths.iter().all(|p| !p.exists()));
 }
 fn call(s: &mut Session, n: &str, v: Value) -> Value {
     dispatch(s, n, &v).unwrap_or_else(|e| panic!("{n}: {e}"))
