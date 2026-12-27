@@ -1,6 +1,6 @@
 //! Kimo-exclusive motion tools (FEATURES.md L242): bind_beats, track_beats, motion_extract, motion_diff --
 //! all four already shipped pre-v7 (tools_4.rs / beatcut_tools.rs), uncredited and untested by a dedicated
-//! file until this pass. A real trackable video is a static noise field (deterministic LCG, written as a
+//! file until this pass. A real trackable video is a static noise field (deterministic xorshift, written as a
 //! P6 PPM, no external fixture) panned by ffmpeg's `crop` filter -- a whole-frame tracker needs real texture,
 //! which a flat colour or a pure ramp does not give it.
 use kimo_core::commands::{dispatch, Session};
@@ -29,13 +29,34 @@ fn panning_clip(name: &str, x0: i32, y0: i32, vx: f64, vy: f64, frames: usize, f
     // a fresh noise file per call (not shared across the parallel test threads in this binary -- a shared
     // path with a racy exists()-then-write let one thread's ffmpeg read another's still-being-written file).
     let noise = std::env::temp_dir().join(format!("kimo-motion-{}-{name}-noise.ppm", std::process::id()));
-    write_noise_ppm(&noise, 400, 300, 0xC0FFEE ^ std::process::id() as u64 ^ hash_seed(name));
+    // The PID isolates filenames only. Changing texture bytes per process
+    // makes this nonlinear tracker regression sample a different problem in
+    // every CI run, making a tracking failure difficult to reproduce.
+    write_noise_ppm(&noise, 400, 300, 0xC0FFEE ^ hash_seed(name));
     let out = std::env::temp_dir().join(format!("kimo-motion-{}-{name}.mp4", std::process::id()));
     let vf = format!("crop=160:90:x='{x0}+{vx}*t':y='{y0}+{vy}*t'");
     let st = std::process::Command::new("ffmpeg").args(["-v", "error", "-y", "-loop", "1", "-i", noise.to_str().unwrap(),
         "-vf", &vf, "-pix_fmt", "yuv444p", "-c:v", "libx264", "-qp", "0", "-r", &fps.to_string(), "-frames:v", &frames.to_string(), out.to_str().unwrap()])
         .status().expect("ffmpeg"); assert!(st.success(), "ffmpeg pan render failed");
     out
+}
+
+/// Recover actual integer x crop shifts from exact overlapping decoded luma
+/// rows, independently of the tracker. The looped PPM's source clock and
+/// ffmpeg's output frame selection can quantize the nominal 8px/s pan: test
+/// real moving pictures, not a claimed theoretical frame offset.
+fn decoded_x_offsets(path: &std::path::Path) -> Vec<usize> {
+    const W: usize=160; const H: usize=90; const N: usize=20;
+    let o=std::process::Command::new("ffmpeg").args(["-v","error","-threads","1","-i",path.to_str().unwrap(),
+        "-pix_fmt","yuv444p","-threads","1","-f","rawvideo","-"]).output().expect("decode actual pan fixture");
+    assert!(o.status.success(),"pan fixture decode failed: {}",String::from_utf8_lossy(&o.stderr));
+    assert_eq!(o.stdout.len(),N*W*H*3,"exact source picture count");
+    let anchor=&o.stdout[..W*H];
+    o.stdout.chunks_exact(W*H*3).map(|frame|{
+        let shifts:Vec<usize>=(0..=20).filter(|&dx|(0..H).all(|y|frame[y*W..y*W+W-dx]==anchor[y*W+dx..(y+1)*W])).collect();
+        assert_eq!(shifts.len(),1,"actual crop must have one exact luma overlap, got {shifts:?}");
+        shifts[0]
+    }).collect()
 }
 
 fn media_clip(s: &mut Session, t: &str, path: &std::path::Path, dur: f64) -> String {
@@ -79,12 +100,19 @@ fn session(fps: f64) -> (Session, String) { let mut s = Session::new(); c(&mut s
 #[test] fn motion_diff_is_near_zero_for_identical_motion_and_large_for_different_motion() {
     let path_a = panning_clip("diffa", 60, 60, 8.0, 0.0, 20, 10.0);
     let path_static = panning_clip("diffstatic", 100, 60, 0.0, 0.0, 20, 10.0);
+    let observed=decoded_x_offsets(&path_a);
+    assert_eq!(decoded_x_offsets(&path_static),vec![0;20],"static fixture must really be static");
+    assert_eq!(observed[0],0);
+    assert!(observed.windows(2).all(|w|w[1]>=w[0])&&(13..=16).contains(&observed[19]),"real source must pan monotonically by about 15px: {observed:?}");
+    let physical_rms=(observed.iter().map(|&d|(d*d) as f64).sum::<f64>()/observed.len() as f64).sqrt();
+    assert!((7.0..=10.0).contains(&physical_rms),"decoded source must exhibit substantial pan: {physical_rms}");
     let (mut s, t) = session(10.0);
     let clip_a1 = media_clip(&mut s, &t, &path_a, 2.0);
     let clip_a2 = media_clip(&mut s, &t, &path_a, 2.0); // same panning footage imported twice: motion should match itself
     let clip_static = media_clip(&mut s, &t, &path_static, 2.0);
     let same = c(&mut s, "motion_diff", json!({"clip_a": clip_a1, "clip_b": clip_a2}));
     let diff = c(&mut s, "motion_diff", json!({"clip_a": clip_a1, "clip_b": clip_static}));
+    assert_eq!(same["frames"],20); assert_eq!(diff["frames"],20);
     let same_dx_rms = same["channels"]["dx_px"]["rms_diff"].as_f64().unwrap();
     let diff_dx_rms = diff["channels"]["dx_px"]["rms_diff"].as_f64().unwrap();
     assert!(same_dx_rms < 1.0, "the same panning footage compared to itself should read ~0 dx RMS diff, got {same_dx_rms}");

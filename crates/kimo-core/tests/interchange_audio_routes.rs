@@ -2,7 +2,10 @@
 //! routes. Generated marked test material is only an engineering waveform.
 use kimo_core::{audio::mix_strict, commands::{dispatch, Session}};
 use serde_json::{json,Value};
-use std::path::{Path,PathBuf};
+use std::path::Path;
+#[path = "support/fixture_temp.rs"]
+mod fixture_temp;
+use fixture_temp::FixtureDir;
 
 fn call(s:&mut Session,n:&str,a:Value)->Value{
     dispatch(s,n,&a).unwrap_or_else(|e|panic!("{n}: {e}"))
@@ -13,15 +16,6 @@ fn session()->Session{
     call(&mut s,"project_set",json!({"width":32,"height":16,"fps":25}));
     s
 }
-struct Temp(PathBuf);
-impl Temp {
-    fn new()->Self{
-        let p=std::env::temp_dir().join(format!("kimo-interchange-audio-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-        std::fs::create_dir(&p).unwrap();
-        Self(p)
-    }
-}
-impl Drop for Temp {fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
 fn fixture(path:&Path,sound:bool){
     let mut ff=std::process::Command::new("ffmpeg");
     ff.args(["-v","error","-y","-f","lavfi","-i","testsrc=size=32x16:rate=25:duration=3"]);
@@ -80,7 +74,7 @@ fn check_roundtrip(s:&mut Session,d:&Path,case:&str,expect_independent:usize,exp
 #[test]
 fn active_audio_route_roundtrips_actual_pcm_without_duplicate_camera_sound(){
     if std::process::Command::new("ffmpeg").arg("-version").output().is_err(){eprintln!("ffmpeg unavailable: skipped");return;}
-    let d=Temp::new(); let media=d.0.join("camera.mkv"); let quiet=d.0.join("silent.mkv");
+    let d=FixtureDir::new("interchange-audio-routes"); let media=d.as_ref().join("camera.mkv"); let quiet=d.as_ref().join("silent.mkv");
     fixture(&media,true);fixture(&quiet,false);
     let mut s=session();let a=asset(&mut s,&media);let q=asset(&mut s,&quiet);
     let v=track(&mut s);let w=track(&mut s);let ignored=track(&mut s);
@@ -95,22 +89,22 @@ fn active_audio_route_roundtrips_actual_pcm_without_duplicate_camera_sound(){
     pic(&mut s,&v,&q,1.2,0.4,0.);  // actual silent camera
     snd(&mut s,&ignored,&a,0.,1.2,0.,1.);
     call(&mut s,"set_track",json!({"track_id":ignored,"muted":true}));
-    check_roundtrip(&mut s,&d.0,"muted",2,1);
+    check_roundtrip(&mut s,d.as_ref(),"muted",2,1);
     // Solo overrides mute. The only sounding source is the same ignored
     // track, even though it is explicitly muted; all picture sound is off.
     call(&mut s,"set_track",json!({"track_id":ignored,"solo":true}));
-    check_roundtrip(&mut s,&d.0,"solo",1,0);
+    check_roundtrip(&mut s,d.as_ref(),"solo",1,0);
 }
 #[test]
 fn audible_nested_mix_refuses_legacy_exchange_before_overwrite(){
     if std::process::Command::new("ffmpeg").arg("-version").output().is_err(){eprintln!("ffmpeg unavailable: skipped");return;}
-    let d=Temp::new();let media=d.0.join("camera.mkv");fixture(&media,true);
+    let d=FixtureDir::new("interchange-audio-routes");let media=d.as_ref().join("camera.mkv");fixture(&media,true);
     let mut s=session();let a=asset(&mut s,&media);let t=track(&mut s);
     let c=pic(&mut s,&t,&a,0.,0.4,0.);
     let group=id(call(&mut s,"group_clips",json!({"clip_ids":[c]})),"clip_id");
     assert!(mix_strict(&s.project).unwrap().iter().any(|v|v.abs()>0.001));
     for (file,tool) in [("edit.otio","export_timeline"),("edit.aaf","export_aaf")]{
-        let p=d.0.join(file);std::fs::write(&p,b"previous master").unwrap();
+        let p=d.as_ref().join(file);std::fs::write(&p,b"previous master").unwrap();
         let e=dispatch(&mut s,tool,&json!({"path":p,"overwrite":true})).unwrap_err();
         assert!(e.contains("audible nested audio"),"{e}");
         assert_eq!(std::fs::read(p).unwrap(),b"previous master");
@@ -118,7 +112,7 @@ fn audible_nested_mix_refuses_legacy_exchange_before_overwrite(){
     // Muting the group makes the unsupported audio path silent; its visual
     // placeholder can still be exchanged (the ordinary visual loss notes).
     mute(&mut s,&group);
-    let r=call(&mut s,"export_timeline",json!({"path":d.0.join("silent.otio")}));
+    let r=call(&mut s,"export_timeline",json!({"path":d.as_ref().join("silent.otio")}));
     assert!(r["notes"].as_array().unwrap().iter().any(|n|n.as_str().is_some_and(|s|s.contains("placeholder"))));
 }
 
@@ -126,12 +120,12 @@ fn audible_nested_mix_refuses_legacy_exchange_before_overwrite(){
 fn third_party_link_with_different_source_offset_imports_independent_sound(){
     use craft_timeline::{otio,fx::Standard,ImportOptions,ExportOptions,Report,time::{Tick,TICKS_PER_SECOND}};
     if std::process::Command::new("ffmpeg").arg("-version").output().is_err(){eprintln!("ffmpeg unavailable: skipped");return;}
-    let d=Temp::new();let media=d.0.join("camera.mkv");fixture(&media,true);
+    let d=FixtureDir::new("interchange-audio-routes");let media=d.as_ref().join("camera.mkv");fixture(&media,true);
     let mut s=session();let a=asset(&mut s,&media);let v=track(&mut s);let w=track(&mut s);
     let p=pic(&mut s,&v,&a,0.,0.4,0.);mute(&mut s,&p);
     snd(&mut s,&w,&a,0.,0.4,0.8,0.5);
     let want=mix_strict(&s.project).unwrap();
-    let file=d.0.join("edit.otio");call(&mut s,"export_timeline",json!({"path":file}));
+    let file=d.as_ref().join("edit.otio");call(&mut s,"export_timeline",json!({"path":file}));
     let text=std::fs::read_to_string(&file).unwrap();
     let mut rep=Report::default();
     let mut m=otio::import(&text,&ImportOptions{base_dir:None,name:None,catalog:&Standard,namespace:"kimo"},&mut rep).unwrap();
@@ -164,12 +158,12 @@ fn third_party_link_with_different_source_offset_imports_independent_sound(){
 fn disabled_xml_gain_does_not_change_pcm_and_animated_db_refuses(){
     use craft_timeline::{fcp7,otio,fx::Standard,ImportOptions,ExportOptions,Report,time::Tick,model::{Keyframe,ParamValue}};
     if std::process::Command::new("ffmpeg").arg("-version").output().is_err(){eprintln!("ffmpeg unavailable: skipped");return;}
-    let d=Temp::new();let media=d.0.join("camera.mkv");fixture(&media,true);
+    let d=FixtureDir::new("interchange-audio-routes");let media=d.as_ref().join("camera.mkv");fixture(&media,true);
     let mut s=session();let a=asset(&mut s,&media);let v=track(&mut s);
     let c=pic(&mut s,&v,&a,0.,0.4,0.);
     let unity=mix_strict(&s.project).unwrap();
     call(&mut s,"set_audio",json!({"clip_id":c,"volume":0.5}));
-    let file=d.0.join("edit.xml");call(&mut s,"export_timeline",json!({"path":file}));
+    let file=d.as_ref().join("edit.xml");call(&mut s,"export_timeline",json!({"path":file}));
     let xml=std::fs::read_to_string(&file).unwrap();
     let effect=xml.find("<effectid>audiolevels</effectid>").unwrap();
     let filter=xml[..effect].rfind("<filter>").unwrap();
@@ -190,7 +184,7 @@ fn disabled_xml_gain_does_not_change_pcm_and_animated_db_refuses(){
     let sid=m.sequences[0];let p=m.project.sequence_mut(sid).unwrap().audio_tracks[0].items[0].effect_mut("volume").unwrap().param_mut("level").unwrap();
     p.keyframes=vec![Keyframe::new(Tick::ZERO,ParamValue::Float(-3.)),Keyframe::new(Tick(10000),ParamValue::Float(-9.))];
     let text=otio::export(&m.project,sid,&ExportOptions{relative_to:None,name:None,catalog:&Standard,namespace:"kimo",xmeml_version:4,fcpxml_version:Default::default()},&mut rep).unwrap();
-    let ot=d.0.join("animated.otio");std::fs::write(&ot,text).unwrap();
+    let ot=d.as_ref().join("animated.otio");std::fs::write(&ot,text).unwrap();
     let mut new=session();let before=serde_json::to_vec(&new.project).unwrap();
     let err=dispatch(&mut new,"import_timeline",&json!({"path":ot})).unwrap_err();
     assert!(err.contains("animated dB levels"),"{err}");
