@@ -339,4 +339,5 @@ pub fn commands() -> Vec<Command> { vec![
     apply_fit::roto_set_command(),
     donor_plate::command(),
     masked_tracking::command(),
+    masked_tracking::sealed_command(),
 ] }

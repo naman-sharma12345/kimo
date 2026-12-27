@@ -10,7 +10,7 @@ pub(in crate::ext) struct SourceBinding {
     state_sha: String, file_sha: String, path: String, stat: crate::deps::FileStat,
 }
 impl SourceBinding {
-    pub(in crate::ext) fn capture(p: &Project, c: &Clip) -> Result<Self, String> {
+    fn state(p:&Project,c:&Clip)->Result<(String,String),String>{
         let Source::Media { asset } = &c.source else { return Err("only a media clip can be bound".into()); };
         let a=p.assets.get(asset).ok_or("tracking asset is missing")?;
         let path=p.resolve(&a.path);
@@ -19,6 +19,10 @@ impl SourceBinding {
             "linear_blend":p.linear_blend,"color_pipeline":p.color_pipeline,
             "frame_blend_conform":p.frame_blend_conform,"hdr_tonemap":p.hdr_tonemap,"color_tag_sanity":p.color_tag_sanity}))
             .map_err(|e|format!("cannot bind source state: {e}"))?;
+        Ok((path,crate::deps::sha256_hex(&state)))
+    }
+    pub(in crate::ext) fn capture(p: &Project, c: &Clip) -> Result<Self, String> {
+        let (path,state_sha)=Self::state(p,c)?;
         let stat=crate::deps::stat(Path::new(&path)).ok_or("source is not an accessible regular file; sequence/remote media is not bindable")?;
         // Uncached full-file hash, unlike a metadata-only freshness check.
         let mut f=std::fs::File::open(&path).map_err(|e|format!("cannot bind media bytes: {e}"))?;
@@ -26,7 +30,17 @@ impl SourceBinding {
         loop { crate::guard::check();let n=f.read(&mut b).map_err(|e|format!("cannot hash source media: {e}"))?;
             if n==0{break;}sha.update(&b[..n]); }
         if crate::deps::stat(Path::new(&path)).as_ref()!=Some(&stat){return Err("source changed while hashing; re-track the shot".into());}
-        Ok(Self{state_sha:crate::deps::sha256_hex(&state),file_sha:sha.finish_hex(),path,stat})
+        Ok(Self{state_sha,file_sha:sha.finish_hex(),path,stat})
+    }
+    /// The sealed reader already cryptographically checked its actual
+    /// consumed snapshot and the original after measurement. Bind the same
+    /// source state as legacy measurements without a second unbounded read.
+    pub(super) fn capture_from_sealed(p:&Project,c:&Clip,canonical:&Path,fp:&crate::proxy::Fingerprint)->Result<Self,String>{
+        let (path,state_sha)=Self::state(p,c)?;
+        let live=Path::new(&path).canonicalize().map_err(|e|format!("sealed measurement source unavailable: {e}"))?;
+        let stat=crate::deps::stat(Path::new(&path)).ok_or("sealed measurement source missing")?;
+        if live!=canonical||stat.size!=fp.stamp.bytes||stat.mtime_ns.to_string()!=fp.stamp.modified_ns||crate::proxy::stamp(canonical)?!=fp.stamp{return Err("sealed measurement original path/stamp changed".into());}
+        Ok(Self{state_sha,file_sha:fp.sha256.clone(),path,stat})
     }
     pub(super) fn stat_unchanged(&self)->Result<(),String>{
         if crate::deps::stat(Path::new(&self.path)).as_ref()!=Some(&self.stat){return Err("tracked source file changed during analysis; re-run track_features".into());}Ok(())
@@ -415,19 +429,19 @@ pub(super) fn roto_set_command()->Command{
     let plane=json!({"type":"object","additionalProperties":false,"required":["id","fit_id","points"],"properties":{"id":{"type":"string"},"fit_id":{"type":"string"},"points":{"type":"array","minItems":3,"maxItems":256,"items":point},"contours":{"type":"array","minItems":1,"maxItems":31,"items":contour},"shape_keys":{"type":"array","minItems":1,"maxItems":32,"items":shape_key},"tolerance_px":{"type":"number","minimum":0.0001,"maximum":0.05}}});
     let mut schema=obj(vec![("target_clip_id",s("same original raw picture clip used by every visibility-masked fit (must already have original-media SHA pin)")),("expect_source_sha256",s("reviewed original full SHA256, must match pin and every fit binding")),
         ("planes",json!({"type":"array","minItems":2,"maxItems":4,"items":plane})),("expression",json!({"description":"Boolean tree: plane id string or {op:union|intersect|subtract|xor,args:[left,right]}, use each plane", "oneOf":[{"type":"string"},{"type":"object"}]})),
-        ("output",json!({"type":"string","enum":["matte","cutout"]})),("min_heldout",json!({"type":"integer","minimum":6,"maximum":1000})),("max_heldout_p95_px",json!({"type":"number","minimum":0.01,"maximum":1.0})),("dry_run",json!({"type":"boolean","default":true})),("expect_revision",s("required for applying dry-run plan")),("expect_plan_sha256",s("required for applying exact measured Boolean graph plan")),("include_rows",json!({"type":"boolean","default":false}))],&["target_clip_id","expect_source_sha256","planes","expression","output","min_heldout","max_heldout_p95_px"]);
+        ("output",json!({"type":"string","enum":["matte","cutout"]})),("min_heldout",json!({"type":"integer","minimum":6,"maximum":1000})),("max_heldout_p95_px",json!({"type":"number","minimum":0.01,"maximum":1.0})),("dry_run",json!({"type":"boolean","default":true})),("expect_revision",s("required for applying dry-run plan")),("expect_plan_sha256",s("required for applying exact measured Boolean graph plan")),("include_rows",json!({"type":"boolean","default":false})),("require_sealed_measurement",json!({"type":"boolean","default":false,"description":"admit only same immutable shared acquisition and matching authored role IDs from track_features_masked_set; prior track sets not upgraded"}))],&["target_clip_id","expect_source_sha256","planes","expression","output","min_heldout","max_heldout_p95_px"]);
     schema["additionalProperties"]=json!(false);
     Command{name:"apply_track_fit_roto_set",description:"Bake 2..4 independently visibility-masked robust planar fits of the SAME pinned original shot into one editable hard Boolean vector roto set. Exact rational-projective paths per plane, union/intersect/subtract/xor jointly before analytic pixel coverage, optional editable compound holes and shape keys. Explicit heldout gates, distinct track/fit/ROI roles, unchanged source SHA and visibility masks; no carried/failed frame, detached host, feather, extrapolation or raster-alpha approximation. Dry-run checks every measured common-pixel geometry frame and returns revision+exact graph hash; explicit apply appends one undoable native graph. Existing original-media pin rechecked by actual source rendering; no inferred geometry or physical tracker accuracy guarantee.",mutates:true,schema,run:run_roto_set}
 }
 fn run_roto_set(ss:&mut Session,a:&Value)->Result<Value,String>{
-    keys(a,&["target_clip_id","expect_source_sha256","planes","expression","output","min_heldout","max_heldout_p95_px","dry_run","expect_revision","expect_plan_sha256","include_rows"])?;
+    keys(a,&["target_clip_id","expect_source_sha256","planes","expression","output","min_heldout","max_heldout_p95_px","dry_run","expect_revision","expect_plan_sha256","include_rows","require_sealed_measurement"])?;
     let target_id=required_id(a,"target_clip_id")?.to_owned();let requested_sha=required_id(a,"expect_source_sha256")?.to_owned();
     if requested_sha.len()!=64||!requested_sha.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){return Err("multi-plane roto requires reviewed lowercase full source SHA256".into());}
     let output=required_id(a,"output")?;if !matches!(output,"matte"|"cutout"){return Err("multi-plane roto output must be matte or cutout".into());}
     let minimum=a.get("min_heldout").and_then(Value::as_u64).filter(|n|(6..=1000).contains(n)).ok_or("multi-plane roto requires explicit min_heldout6..1000")?;
     let max_p95=a.get("max_heldout_p95_px").and_then(Value::as_f64).filter(|x|(0.01..=1.).contains(x)).ok_or("multi-plane roto requires explicit max_heldout_p95_px .01..1")?;
     let expression=a.get("expression").ok_or("multi-plane roto requires explicit Boolean expression")?.clone();
-    let dry=boolean(a,"dry_run",true)?;let include_rows=boolean(a,"include_rows",false)?;
+    let dry=boolean(a,"dry_run",true)?;let include_rows=boolean(a,"include_rows",false)?;let sealed_required=boolean(a,"require_sealed_measurement",false)?;
     let rev=crate::ext::batch::revision(ss);
     if !dry&&a.get("expect_revision").and_then(Value::as_str).is_none(){return Err("multi-plane roto apply requires successful dry-run expect_revision".into());}
     if let Some(x)=a.get("expect_revision"){if x.as_str()!=Some(rev.as_str()){return Err("multi-plane roto project_drift since reviewed rehearsal".into());}}
@@ -442,7 +456,7 @@ fn run_roto_set(ss:&mut Session,a:&Value)->Result<Value,String>{
     let pin=p.editorial.pinned_media.get(asset).filter(|q|q.sha256==requested_sha&&q.width==p.width&&q.height==p.height&&q.fps==p.fps).ok_or("multi-plane roto requires matching original SHA256 pin (pin_original_media) on native registered source")?;
     if pin.extension!="mkv"||pin.bytes>(256u64<<20){return Err("multi-plane roto requires bounded <=256MiB immutable FFV1 Matroska original".into());}
     let pin_hash=pin.sha256.clone();let w=p.width;let h=p.height;let fps=p.fps;let duration=target.duration;
-    let mut ids=std::collections::BTreeSet::new();let mut tracks=std::collections::BTreeSet::new();let mut fits=std::collections::BTreeSet::new();let mut rois=Vec::new();let mut specs=Vec::new();let mut reports=Vec::new();let mut bound:Option<Value>=None;
+    let mut ids=std::collections::BTreeSet::new();let mut tracks=std::collections::BTreeSet::new();let mut fits=std::collections::BTreeSet::new();let mut rois=Vec::new();let mut specs=Vec::new();let mut reports=Vec::new();let mut bound:Option<Value>=None;let mut sealed_batch:Option<(String,String)>=None;
     for plane in planes{
         crate::guard::check();keys(plane,&["id","fit_id","points","contours","shape_keys","tolerance_px"])?;
         let id=required_id(plane,"id")?;let fid=required_id(plane,"fit_id")?;
@@ -451,6 +465,13 @@ fn run_roto_set(ss:&mut Session,a:&Value)->Result<Value,String>{
             let fm=lock_f();let fit=fm.get(fid).ok_or("multi-plane roto unknown measured fit ID")?;
             let tm=lock_t();let ts=tm.get(&fit.track_id).ok_or("multi-plane roto measured track set missing")?;
             let visible=ts.masked.as_ref().ok_or("multi-plane roto requires actual visibility-masked planar track sets")?;
+            if sealed_required {
+                let e=visible.sealed_measurement().ok_or("multi-plane roto sealed measurement required; legacy tracks cannot be upgraded")?;
+                if e.plane_id!=id||e.source_sha256!=pin_hash||e.profile!="immutable_ffv1_sha256_shared_v1"{return Err("multi-plane roto sealed role/source/profile mismatch".into());}
+                let b=(e.batch_id.clone(),e.acquisition_sha256.clone());
+                if sealed_batch.as_ref().is_some_and(|q|q!=&b){return Err("multi-plane roto sealed measurement requires one common acquisition batch".into());}
+                sealed_batch=Some(b);
+            }
             if fit.kind!="robust_soft_l1_masked"||fit.parent.is_some()||!fit.carried.is_empty()||ts.clip_id!=target_id||ts.first!=0||ts.tr.len()!=n||fit.h.len()!=n||ts.fps!=fps||ts.w!=w as usize||ts.h!=h as usize||ts.binding.as_ref().ok().map(|b|b.file_sha.as_str())!=Some(pin_hash.as_str()) {return Err("multi-plane roto each independent measured fit must share exact pinned source, complete native clock and no carried/refined or unmasked rows".into());}
             let info=visible.info();let sha=info["mask_binding_sha256"].as_str().ok_or("multi-plane roto mask evidence digest unavailable")?.to_owned();
             (fit.track_id.clone(),sha,ts.roi)
@@ -474,8 +495,9 @@ fn run_roto_set(ss:&mut Session,a:&Value)->Result<Value,String>{
     let graph=json!({"nodes":[{"id":"joint-roto","type":"multi_plane_roto_matte","inputs":{"source":crate::vfx_graph::SOURCE_FRAME},"params":params}],"output":"joint-roto"});
     let parsed=crate::vfx_graph::parse_graph(&graph)?;crate::vfx_graph::validate(&parsed)?;
     let coverage=crate::vfx_graph::projective_roto::joint::rehearse(&graph["nodes"][0]["params"])?;
-    let sha=crate::deps::sha256_hex(graph.to_string().as_bytes());
+    let sha=if let Some((batch,acquisition))=&sealed_batch{crate::deps::sha256_hex(json!({"graph":graph,"require_sealed_measurement":true,"batch_id":batch,"acquisition_sha256":acquisition}).to_string().as_bytes())}else{crate::deps::sha256_hex(graph.to_string().as_bytes())};
     let mut report=json!({"ready":true,"dry_run":dry,"applied":false,"revision":rev,"plan_sha256":sha,"source_media_sha256":pin_hash,"source_clip_id":target_id,"source_frame_range":[0,n],"planes":reports,"measured_geometry_frames":n,"coverage_rows":coverage,"caveat":"Each fit uses independently measured visible features of the same raw source; held-out agreement is not physical ground truth. The native original pin is enforced on consumption; visibility-mask evidence checked during the bake, saved exact projected quad keys and editable reference paths persist thereafter."});
+    if let Some((batch,acquisition))=&sealed_batch{report["measurement_source"]=json!({"profile":"immutable_ffv1_sha256_shared_v1","batch_id":batch,"acquisition_sha256":acquisition,"authoring_receipt_only":true});}
     if include_rows{report["graph"]=graph.clone();}
     if dry{report["no_history"]=json!(true);return Ok(report);}
     if a.get("expect_plan_sha256").and_then(Value::as_str)!=Some(sha.as_str()){return Err("multi-plane roto plan_drift: exact Boolean graph differs from successful rehearsal".into());}

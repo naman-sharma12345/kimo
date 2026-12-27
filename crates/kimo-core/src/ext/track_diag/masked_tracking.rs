@@ -6,7 +6,10 @@ use super::*;
 use crate::model::Source;
 #[path = "masked_tracking/kernel.rs"]
 mod kernel;
+#[path = "masked_tracking/sealed.rs"]
+mod sealed;
 use kernel::Pyramid;
+pub(super) use sealed::command as sealed_command;
 
 const MAX_PREFIX: usize = 512;
 const MAX_FRAMES: usize = 120;
@@ -69,8 +72,12 @@ pub(super) struct Profile {
     min_train_hull_fraction: f64,
     min_heldout_hull_fraction: f64,
     max_heldout_p95_px: f64,
+    sealed: Option<sealed::Evidence>,
 }
 impl Profile {
+    pub(super) fn sealed_measurement(&self) -> Option<&sealed::Evidence> {
+        self.sealed.as_ref()
+    }
     pub(super) fn verify_masks(&self, w: usize, h: usize) -> Result<(), String> {
         for r in &self.masks {
             crate::guard::check();
@@ -84,13 +91,17 @@ impl Profile {
         Ok(())
     }
     pub(super) fn info(&self) -> Value {
-        json!({"algorithm":"strict_visibility_klt_v1","mask_binding_sha256":self.mask_digest,
+        let mut out = json!({"algorithm":"strict_visibility_klt_v1","mask_binding_sha256":self.mask_digest,
             "mask_frames":self.masks.len(),"ready_for_fit":self.rows.iter().all(|r|r.admitted),
             "minimum_train":self.min_train,"minimum_heldout":self.min_heldout,
             "minimum_train_reference_hull_fraction":self.min_train_hull_fraction,
             "minimum_heldout_reference_hull_fraction":self.min_heldout_hull_fraction,
             "max_heldout_p95_px":self.max_heldout_p95_px,
-            "rows":self.rows,"permanent_losses":self.losses})
+            "rows":self.rows,"permanent_losses":self.losses});
+        if let Some(e) = &self.sealed {
+            out["measurement_source"] = json!(e);
+        }
+        out
     }
     pub(super) fn loss_reason(&self, j: usize) -> Option<&'static str> {
         self.losses
@@ -112,6 +123,9 @@ impl Profile {
         }
         let c = media_clip(ss, &ts.clip_id)?;
         source_geometry(&ss.project, &c)?;
+        if self.sealed.is_some() && ss.project.adaptive_denoise {
+            return Err("sealed tracking source decode controls changed; remeasure".into());
+        }
         ts.binding
             .as_ref()
             .map_err(|e| format!("masked tracking source unbound: {e}"))?
@@ -427,8 +441,7 @@ pub(super) fn command() -> Command {
     schema["additionalProperties"] = json!(false);
     Command{name:"track_features_masked",description:"Measure planar features while excluding explicitly hidden pixels from every KLT operation. Exact SHA-bound original native CFR FFV1 plate and one reviewed binary KIMOPX01 visibility mask per consecutive frame. Hidden pixels zeroed before AND-reduced pyramids; full gradient and bilinear footprint required at each LK iteration, no clamping or renormalizing hidden samples. Permanent loss reasons and reference train/held-out hull admission; later fitting refuses inadequate coverage, carried rows, stale masks and excessive held-out residual. Fits are measured, not physical ground truth. No project edits.",mutates:false,schema,run}
 }
-fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
-    let t0 = Instant::now();
+fn parse_request(a: &Value) -> Result<Request, String> {
     if a.get("masks")
         .and_then(Value::as_array)
         .is_none_or(|m| !(2..=MAX_FRAMES).contains(&m.len()))
@@ -439,6 +452,18 @@ fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
     }
     let r: Request =
         serde_json::from_value(a.clone()).map_err(|e| format!("masked tracking request: {e}"))?;
+    Ok(r)
+}
+struct Prepared {
+    clip: crate::model::Clip,
+    original: String,
+    roi: [P; 4],
+    area: f64,
+    w: usize,
+    h: usize,
+    n: usize,
+}
+fn prepare_request(ss: &Session, r: &Request) -> Result<Prepared, String> {
     if r.start >= r.end
         || r.end >= MAX_PREFIX
         || r.end - r.start + 1 != r.masks.len()
@@ -533,6 +558,63 @@ fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
     if (0..4).any(|i| cross(q[i], q[(i + 1) % 4], q[(i + 2) % 4]) <= 0.) {
         return Err("masked tracking ROI must have positive TL/TR/BR/BL order".into());
     }
+    Ok(Prepared {
+        clip: c,
+        original,
+        roi: q,
+        area,
+        w,
+        h,
+        n,
+    })
+}
+fn pyramid_from(
+    mask: Vec<u8>,
+    b: &[u8],
+    float: Option<&[f32]>,
+    w: usize,
+    h: usize,
+    n: usize,
+    i: usize,
+    levels: usize,
+) -> Result<Pyramid, String> {
+    if b.len() != n * 4 || mask.len() != n {
+        return Err("masked tracking registered decode size mismatch".into());
+    }
+    crate::resource_limits::reserve(n * 4)?;
+    let mut gray = vec![0.; n];
+    for (j, m) in mask.iter().enumerate() {
+        if j % 65536 == 0 {
+            crate::guard::check()
+        }
+        if *m == 1 {
+            let k = j * 4;
+            // Do not track invisible RGB under an allegedly visible
+            // transparent pixel, or accept alpha rounded up in RGBA8.
+            if float.map_or(b[k + 3] != 255, |v| v.len() != n * 4 || v[k + 3] != 1.0) {
+                return Err(format!(
+                    "masked tracking visible pixel {j} at frame {i} is not exactly opaque"
+                ));
+            }
+            gray[j] = (0.299 * b[k] as f32 + 0.587 * b[k + 1] as f32 + 0.114 * b[k + 2] as f32)
+                .clamp(0., 255.);
+        }
+    }
+    Pyramid::new(gray, mask, w, h, levels)
+}
+fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
+    let t0 = Instant::now();
+    let r = parse_request(a)?;
+    let Prepared {
+        clip: c,
+        original,
+        roi: q,
+        area,
+        w,
+        h,
+        n,
+    } = prepare_request(ss, &r)?;
+    let p = &ss.project;
     let binding = apply_fit::SourceBinding::capture(p, &c)?;
     let summary = apply_fit::SourceBinding::summary(&Ok(binding.clone()));
     if summary["file_sha256"].as_str() != Some(r.expect_source_sha256.as_str()) {
@@ -553,27 +635,7 @@ fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
             .get(i)
             .filter(|b| b.len() == n * 4)
             .ok_or("masked tracking registered decode size mismatch")?;
-        let float = f.get_float(i);
-        crate::resource_limits::reserve(n * 4)?;
-        let mut gray = vec![0.; n];
-        for (j, m) in mask.iter().enumerate() {
-            if j % 65536 == 0 {
-                crate::guard::check()
-            }
-            if *m == 1 {
-                let k = j * 4;
-                // Do not track invisible RGB under an allegedly visible
-                // transparent pixel, or accept alpha rounded up in RGBA8.
-                if float.map_or(b[k + 3] != 255, |v| v.len() != n * 4 || v[k + 3] != 1.0) {
-                    return Err(format!(
-                        "masked tracking visible pixel {j} at frame {i} is not exactly opaque"
-                    ));
-                }
-                gray[j] = (0.299 * b[k] as f32 + 0.587 * b[k + 1] as f32 + 0.114 * b[k + 2] as f32)
-                    .clamp(0., 255.);
-            }
-        }
-        Pyramid::new(gray, mask, w, h, r.levels)
+        pyramid_from(mask, b, f.get_float(i), w, h, n, i, r.levels)
     };
     let mut prev = load(r.start)?;
     let p0 = kernel::detect(&prev, &q, r.max_features, r.min_distance, r.window)?;
@@ -634,6 +696,7 @@ fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
         min_train_hull_fraction: r.min_train_hull_fraction,
         min_heldout_hull_fraction: r.min_heldout_hull_fraction,
         max_heldout_p95_px: r.max_heldout_p95_px,
+        sealed: None,
     };
     profile.verify_masks(w, h)?;
     let seconds = t0.elapsed().as_secs_f64();
