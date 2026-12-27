@@ -573,6 +573,12 @@ the picture anchor remain unchanged. The integer oracle includes both
 a one-sample sync drift (picture shift -1601, sound shift -1602) and a
 one-sample length increase (3203 to 3204 samples), which are refused
 without touching source geometry or history.
+The ordinary-clip early shortcut also checks actual PCM placement. A
+nested sound ending nominally at sample 3203.1 is earlier than record
+frame 2 (3203.2), yet its exact ceil interval contains sample 3203. A
+five-frame extract from frame 2 would move later linked sound onto that
+audible sample; native PCM marker fixture verifies the collision is
+refused instead of silently double-mixing it.
 
 #### Linked edit audible occupancy
 

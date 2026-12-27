@@ -12,7 +12,9 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 const W: usize = 18;
-const H: usize = 14;
+// Public project_set admits dimensions >=16. The extra unselected rows
+// remain part of the independently checked exact Dirichlet complement.
+const H: usize = 16;
 struct Temp(PathBuf);
 impl Temp {
     fn new() -> Self {

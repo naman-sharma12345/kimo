@@ -1212,6 +1212,97 @@ fn mixed_range_extract_refuses_earlier_unlinked_l_tail_crossing_cut() {
 }
 
 #[test]
+fn mixed_range_extract_refuses_audible_nested_sample_before_fractional_picture_cut() {
+    // NTSC record frame 2 falls at 3203.2 PCM samples and projects to
+    // 3203. Existing nested sound ending at 3203.1 samples is nominally
+    // earlier but includes the actual sample 3203. Moving later linked
+    // sound from frame 7 (11211) back by five frames (8008) would collide.
+    let wav = std::env::temp_dir().join(format!(
+        "kimo-mixed-nested-sample-{}-{}.wav",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _files = Files(vec![wav.clone()]);
+    let mut pcm = vec![0f32; 2 * 48000];
+    pcm[2 * 3203] = 0.25;
+    pcm[2 * 3203 + 1] = -0.125;
+    pcm[2 * 12000] = 0.125;
+    pcm[2 * 12000 + 1] = 0.25;
+    kimo_core::audio::write_wav(wav.to_str().unwrap(), &pcm).unwrap();
+    let raw = std::fs::read(&wav).unwrap();
+    let code = |i: usize| i16::from_le_bytes([raw[44 + 2 * i], raw[45 + 2 * i]]) as f32 / 32768.;
+    let mut s = Session::new();
+    op(
+        &mut s,
+        "project_set",
+        json!({"width":64,"height":64,"fps":30000./1001.}),
+    );
+    let v = track(&mut s);
+    let a = track(&mut s);
+    mock(&mut s, "P", 30000. / 1001.);
+    let aa = op(&mut s, "import_media", json!({"path":wav}))["asset_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let earlier = op(
+        &mut s,
+        "add_audio_clip",
+        json!({"track_id":a,"asset_id":aa,"start":0.,"duration":3203.1/48000.,"in_point":0.}),
+    )["clip_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let nested = op(&mut s, "group_clips", json!({"clip_ids":[earlier]}))["clip_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // Author on record frame five (exact picture/PCM alignment) and
+    // move the persistent group by two frames. Directly linking already
+    // rounded sound at frame seven instead stores its ideal start one
+    // tick before the cut; the preexisting nominal group-boundary guard
+    // would refuse before the actual nested-sample guard is exercised.
+    let (g, _, _) = pair(&mut s, &v, &a, "P", &aa, 30000, 1001, 5, 10, 0, 12000);
+    edit(&mut s, &g, "move", 2, "");
+    let linked = op(&mut s, "inspect_av_links", json!({"group_id":g}));
+    for m in linked["groups"][0]["members"].as_array().unwrap() {
+        assert_eq!(m["start_tick"], 7 * 8008);
+        assert_eq!(m["end_tick"], 12 * 8008);
+    }
+    assert!(s.project.find_clip(&nested).unwrap().duration < 2. * 1001. / 30000.);
+    assert_eq!(sample(2, 30000, 1001), 3203);
+    assert_eq!(sample(7, 30000, 1001) - sample(5, 30000, 1001), 3203);
+    let old = kimo_core::audio::mix_strict(&s.project).unwrap();
+    assert_eq!(old[2 * 3203].to_bits(), code(2 * 3203).to_bits());
+    assert_eq!(old[2 * 11211].to_bits(), code(2 * 12000).to_bits());
+    assert_ne!(old[2 * 3203], 0.);
+    assert_ne!(old[2 * 11211], 0.);
+    let req = json!({"start_frame":2,"end_frame":7,"track_ids":[v,a],"marker_mode":"preserve"});
+    let before = serde_json::to_vec(&s.project).unwrap();
+    let h = (s.undo.len(), s.redo.len(), s.project.next_id);
+    let p = op(&mut s, "plan_linked_range_extract", req.clone());
+    assert_eq!(p["admissible"], false, "{p}");
+    assert!(
+        p["blocker"]
+            .as_str()
+            .unwrap()
+            .contains("earlier audible sample extent"),
+        "{p}"
+    );
+    let mut apply = req;
+    apply["expected_plan_sha256"] = p["plan_sha256"].clone();
+    assert!(dispatch(&mut s, "apply_linked_range_extract", &apply)
+        .unwrap_err()
+        .contains("earlier audible sample extent"));
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
+    assert_eq!((s.undo.len(), s.redo.len(), s.project.next_id), h);
+    assert_eq!(sound(&mut s, &g).0, 11211);
+    assert_eq!(kimo_core::audio::mix_strict(&s.project).unwrap(), old);
+}
+
+#[test]
 fn mixed_range_extract_preserves_nearby_earlier_off_grid_clip_and_marker() {
     let mut s = Session::new();
     op(

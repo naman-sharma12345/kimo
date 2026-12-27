@@ -890,8 +890,58 @@ pub(crate) fn nested_is_premultiplied(p: &Project, tracks: &[Track]) -> bool {
     p.v10() || tracks.iter().any(|t| p.editorial.group_origins.contains_key(&t.id) || t.id.starts_with("seqscope@"))
 }
 
+// thread-local-ok: same-thread nested picture ancestry only; IndependentRateScope retains parent strictness, restores the prior flag on Drop (including errors/unwind), and its unit test verifies nested restoration and independent threads.
+thread_local! { static INDEPENDENT_SOURCE_RATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+// Keep the RAII token on the installing thread, even if a future caller
+// refactors nested rendering across worker boundaries.
+struct IndependentRateScope(bool, std::marker::PhantomData<std::rc::Rc<()>>);
+impl IndependentRateScope {
+    fn enter(changed:bool)->Self {
+        let old=independent_rate_active();
+        INDEPENDENT_SOURCE_RATE.with(|v|v.set(old||changed));
+        Self(old,std::marker::PhantomData)
+    }
+}
+impl Drop for IndependentRateScope {fn drop(&mut self){INDEPENDENT_SOURCE_RATE.with(|v|v.set(self.0));}}
+fn independent_rate_active()->bool{INDEPENDENT_SOURCE_RATE.with(|v|v.get())}
+fn independent_grid(c:&Clip,cache:&Cache)->bool{
+    independent_rate_active()||cache.independent_rate_scope||cache.frames.get(&c.id).is_some_and(|(_,_,o)|o.is_independent())
+}
+fn actual_picture(p:&Project,c:&Clip)->bool{
+    matches!(&c.source,Source::Media{asset} if p.assets.get(asset).is_some_and(|a|a.width>0))
+        &&!c.props.get("audio_only").is_some_and(|q|q.at(0.)>=0.5)
+}
 pub(crate) fn nested_project(p: &Project,c:&Clip,tracks:&[Track]) -> Result<Project,String> {
     Ok(Project { surround_mix:None, track_mix: Default::default(), links: vec![], proxies: p.proxies.clone(), grade_scopes: p.grade_scopes.subset(tracks), lights: p.lights.clone(), materials: p.materials.clone(), editorial: p.editorial.clone(), ocio_view_delivery: None, display_finish: None, occluders: p.occluders.clone(), color_pipeline: p.color_pipeline.clone(), linear_blend: p.linear_blend, render_quality: p.render_quality, auto_motion_blur: p.auto_motion_blur, x264_preset: p.x264_preset.clone(), color_tag_sanity: p.color_tag_sanity, frame_blend_conform: p.frame_blend_conform, adaptive_denoise: p.adaptive_denoise, hdr_tonemap: p.hdr_tonemap, hooks: Default::default(), expr_scripts: Default::default(), tracks: tracks.to_vec(), assets: p.assets.clone(), bins: p.bins.clone(), subclips: p.subclips.clone(), camera: p.camera.clone(), comp3d: p.comp3d.clone(), markers: vec![], name: c.id.clone(), width: p.width, height: p.height, fps: crate::sequence::rate::instance_fps(p,c)?, next_id: 0, deps: p.deps.clone(), templates: vec![], base_dir: p.base_dir.clone(), master_speech_level: 0.0, master_speech_level_scope_end: 0.0 })
+}
+
+// Share the exact nested-clock and straight-alpha source conversion on both
+// the legacy and the strict paths. In a mixed-rate session, return the child
+// error itself before a blend/opacity/mask can discard its NaN sentinel.
+fn nested_source_frame(p:&Project,c:&Clip,lt:f64,tracks:&[Track],cache:&Cache)->Result<Frame,String>{
+    let time=crate::nested_clock::picture_at_for_scope(p,c,lt)?;
+    let sub=nested_project(p,c,tracks)?;
+    let _rate=IndependentRateScope::enter(sub.fps!=p.fps);
+    let mut f=render_frame_opts(&sub,time,cache,true)?;
+    if nested_is_premultiplied(p,tracks){unpremultiply(&mut f);}
+    Ok(f)
+}
+fn source_frame_h_checked(p:&Project,c:&Clip,lt:f64,cache:&Cache)->Result<(Frame,Option<(usize,usize,usize,usize)>),String>{
+    if let Source::Precomp{tracks,..}=&c.source {
+        // Same-rate wrappers can contain an independently rated child. Do
+        // not swallow its Result merely because the wrapper shares our FPS.
+        if independent_rate_active()||cache.independent_rate_scope||p.editorial.sequences.values().any(|s|s.fps!=p.fps){
+            return nested_source_frame(p,c,lt,tracks,cache).map(|f|(f,None));
+        }
+    }
+    if c.reverse_picture.is_some()||independent_grid(c,cache)&&actual_picture(p,c){
+        let idx=media_index(c,c.display_time_at_fps(lt,p.fps),p.fps);
+        if !cache.frames_of(&c.id).is_some_and(|fr|fr.covers(idx,idx)){
+            let kind=if c.reverse_picture.is_some(){"half-open reverse"}else{"independently rated"};
+            return Err(format!("clip '{}': {kind} source frame {idx} unavailable; prepare this exact original window",c.id));
+        }
+    }
+    Ok(source_frame_h(p,c,lt,cache))
 }
 
 fn source_frame(p: &Project, c: &Clip, lt_in: f64, cache: &Cache) -> Frame { source_frame_h(p, c, lt_in, cache).0 }
@@ -920,9 +970,8 @@ fn source_frame_with_media(p: &Project, c: &Clip, lt_in: f64, cache: &Cache, med
                 for j in 0..3 { f.d[i+j] = if al > 0.0 { ((c1[j]*a1*(1.0-k)+c2[j]*a2*k)/al) as f32 } else { (c1[j]*(1.0-k)+c2[j]*k) as f32 }; } f.d[i+3]=(al*fa) as f32; } } },
         Source::Adjustment => {}
         Source::Precomp { tracks, .. } => {
-            match crate::nested_clock::picture_at_for_scope(p,c,lt_in)
-                .and_then(|time| nested_project(p,c,tracks).and_then(|sub|render_frame_opts(&sub,time,cache,true))) {
-                Ok(mut fr) => { if nested_is_premultiplied(p, tracks) { unpremultiply(&mut fr); } f = fr; }
+            match nested_source_frame(p,c,lt_in,tracks,cache) {
+                Ok(fr) => f=fr,
                 Err(_) => f.d.fill(f32::NAN),
             }
         }
@@ -1003,7 +1052,7 @@ fn source_frame_with_media(p: &Project, c: &Clip, lt_in: f64, cache: &Cache, med
         Source::Media { .. } => if let Some(fr) = media.or_else(||cache.frames_of(&c.id)) {
             source_linear=fr.working_linear;
             let idx = media_index(c,lt,p.fps);
-            if c.reverse_picture.is_some()&&!fr.covers(idx,idx){f.d.fill(f32::NAN);return (f,None)}
+            if (c.reverse_picture.is_some()||independent_grid(c,cache)&&actual_picture(p,c))&&!fr.covers(idx,idx){f.d.fill(f32::NAN);return (f,None)}
             if let Some(b)=fr.get_float(idx){f.d.copy_from_slice(b)}else if let Some(b) = fr.get(idx) { let l = u8f(); for (d, v) in f.d.iter_mut().zip(b) { *d = l[*v as usize]; } }
             // Time remap between two source frames: frame mix or optical-flow interpolation, in linear light.
             // A speed ramp with Time Interpolation (speed_blend) blends the same way between the two source frames around its source time.
@@ -1031,7 +1080,7 @@ fn source_frame_with_media(p: &Project, c: &Clip, lt_in: f64, cache: &Cache, med
                     if p.color_pipeline.enabled && !fr.working_linear {let a=if source_linear { Ok(()) } else { crate::color::pipeline::input(p,c,&mut f) };let b=crate::color::pipeline::input(p,c,&mut g2);source_linear=true;if a.is_err()||b.is_err(){f.d.fill(f32::NAN);}}
                     let q = (prop(c, "flow_quality", lt) as usize).clamp(3,6);
                     let src = Frame { w, h, d: f.d.clone() }; f = crate::flow::flow_blur(&src, &g2, fb.clamp(0.,2.), q); } }
-        } else if c.reverse_picture.is_some(){f.d.fill(f32::NAN);},
+        } else if c.reverse_picture.is_some()||independent_grid(c,cache)&&actual_picture(p,c){f.d.fill(f32::NAN);},
     }
     if p.color_pipeline.enabled && !source_linear && !matches!(c.source, Source::Precomp{..}|Source::Adjustment) {
         if crate::color::pipeline::input(p,c,&mut f).is_err(){f.d.fill(f32::NAN);}
@@ -1512,7 +1561,13 @@ pub fn render_frame_opts(p_in: &Project, t: f64, cache: &Cache, transparent: boo
             if !cache.frames_of(&c.id).is_some_and(|fr|fr.covers(idx,idx)){return Err(format!("clip '{}': half-open reverse source frame {idx} unavailable; prepare the exact original window",c.id));}
         }
         if let Source::Media{asset}=&c.source {
-            if p.assets.get(asset).is_some_and(|a|a.width>0)&&!c.props.get("audio_only").is_some_and(|q|q.at(0.)>=0.5){crate::media_pins::require_prepared(p,asset,&cache.media_verified)?;}
+            if actual_picture(p,c){
+                crate::media_pins::require_prepared(p,asset,&cache.media_verified)?;
+                if c.reverse_picture.is_none()&&independent_grid(c,cache){
+                    let idx=media_index(c,c.display_time_at_fps(clip_local_time(c,t),p.fps),p.fps);
+                    if !cache.frames_of(&c.id).is_some_and(|fr|fr.covers(idx,idx)){return Err(format!("clip '{}': independently rated source frame {idx} unavailable; prepare this exact original window",c.id));}
+                }
+            }
         }
         if matches!(&c.source, Source::Precomp {..}) {crate::nested_clock::picture_at_for_scope(p,c,0.)?;}
         let first = !drew_any; drew_any = true;
@@ -1570,7 +1625,7 @@ pub fn render_frame_opts(p_in: &Project, t: f64, cache: &Cache, transparent: boo
         }
         let mut src_hint: Option<(usize, usize, usize, usize)> = None;
         let mut f = if let Some(fr) = static_layer(p, c, lt, seed, t, cache)? { fr } else {
-        let tp=std::time::Instant::now(); let (mut f, sh_) = source_frame_h(p, c, lt, cache); src_hint = sh_; prof("source", tp);
+        let tp=std::time::Instant::now(); let (mut f, sh_) = source_frame_h_checked(p, c, lt, cache)?; src_hint = sh_; prof("source", tp);
         // set only now: nested precomp children render inside source_frame and would otherwise clear it
         if c.effects.iter().any(|e| crate::effects2::needs_backdrop(&e.kind)) { crate::comp3d::flush(&mut out, &mut g3, p, t); BACKDROP.with(|b| *b.borrow_mut() = Some(std::rc::Rc::new(Frame { w, h, d: out.d.clone() }))); }
         if c.effects.iter().any(|e| e.kind == "relight" || e.kind == "fracture_glass") { crate::lighting::set_scene(Some(std::rc::Rc::new(crate::lighting::build_scene(&p.lights, &p.materials, t)))); }
@@ -2719,7 +2774,7 @@ pub fn render_mask_png(p: &Project, clip_id: &str, mask_id: Option<&str>, t: f64
     prepare_at(p, cache, Some(t))?;
     let c = p.tracks.iter().flat_map(|tr| tr.clips.iter()).find(|c| c.id == clip_id).ok_or("no such clip")?; let lt = t - c.start; let seed = (t * p.fps).round() as u64;
     let (w, h) = (p.width as usize, p.height as usize);
-    let mut f = source_frame(p, c, lt, cache); apply_effects_masked(p, c, &mut f, lt, seed, t, cache, false)?;
+    let (mut f,_) = source_frame_h_checked(p,c,lt,cache)?; apply_effects_masked(p, c, &mut f, lt, seed, t, cache, false)?;
     if let Some(m) = &c.mask { let mut tmp = Frame { w, h, d: f.d.clone() }; apply_mask(&mut tmp, m, lt); if m.shape != "stack" { for i in 0..w * h { f.d[i * 4 + 3] = tmp.d[i * 4 + 3]; } } }
     let cache_ref: &Cache = cache; let refs = |id: &str| render_clip_alone(p, id, t, cache_ref); let ctx = crate::masks::Ctx { refs: &refs, fps: p.fps };
     let layers = c.mask.as_ref().map(|m| m.layers.clone()).unwrap_or_default();
@@ -3038,5 +3093,36 @@ mod analytic_held_index_guard_tests{
         c.analytic_speed_curve=Some(crate::analytic_speed::AnalyticSpeedCurve::new(Prop::new(1.)).unwrap());
         c.in_point=1e308;c.time_mode=TimeMode::Freeze{at:1.};
         assert_eq!(super::media_total(c,24.),usize::MAX);
+    }
+}
+
+#[cfg(test)]
+mod independent_rate_scope_tests {
+    use super::{independent_rate_active,IndependentRateScope};
+    #[test]
+    fn nested_same_rate_inherits_independent_scope_and_unwind_restores_it() {
+        assert!(!independent_rate_active());
+        {
+            let _base=IndependentRateScope::enter(false);
+            assert!(!independent_rate_active());
+            let _mixed=IndependentRateScope::enter(true);
+            assert!(independent_rate_active());
+            {
+                // A child returning to the outer record rate is still
+                // within an independently authored branch.
+                let _same=IndependentRateScope::enter(false);
+                assert!(independent_rate_active());
+                std::thread::scope(|s|s.spawn(||assert!(!independent_rate_active())).join().unwrap());
+            }
+            assert!(independent_rate_active());
+        }
+        assert!(!independent_rate_active());
+        let err=std::panic::catch_unwind(||{
+            let _mixed=IndependentRateScope::enter(true);
+            assert!(independent_rate_active());
+            panic!("test scope unwind");
+        });
+        assert!(err.is_err());
+        assert!(!independent_rate_active());
     }
 }

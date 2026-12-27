@@ -37,8 +37,16 @@ def continuous(z):
 def image(path):
     with exr.File(str(path),separate_channels=True) as q:
         h=q.header();assert h['kimoAlphaMode']=='associated'
+        # OpenEXR 3.5.5 clears its header dictionary when the File context
+        # closes; snapshot required values while live. Custom F64 attributes
+        # are one-element NumPy arrays in the official Python SDK.
+        metadata={}
+        for key in ('kimoCameraModel','kimoFocusDistanceSceneUnits','kimoApertureRadiusSceneUnits','kimoLensSamples'):
+            if key in h:
+                value=h[key]
+                metadata[key]=value.item() if isinstance(value,np.ndarray) else value
         channels=q.channels();assert set(channels)==set('RGBA') and all(channels[k].pixels.dtype==np.float32 for k in 'RGBA')
-        return np.stack([channels[k].pixels for k in 'RGBA'],axis=-1),h
+        return np.stack([channels[k].pixels for k in 'RGBA'],axis=-1),metadata
 
 def main():
     ap=argparse.ArgumentParser();ap.add_argument('--exe',required=True,type=Path);ap.add_argument('--out',required=True,type=Path);a=ap.parse_args()

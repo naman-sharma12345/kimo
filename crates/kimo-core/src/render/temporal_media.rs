@@ -20,6 +20,9 @@ fn stamp(path: &str) -> Option<(u64, SystemTime)> {
 }
 
 impl Origin {
+    pub(super) fn is_independent(&self) -> bool {
+        self.independent
+    }
     pub(super) fn verify(&self, id: &str) -> Result<(), String> {
         if self.stamp.is_some() && stamp(&self.path) != self.stamp {
             return Err(format!(
@@ -113,7 +116,9 @@ pub(crate) fn temporal_source_frame(
             let sub = super::nested_project(p, c, tracks)?;
             let windows = scoped(&sub, when, cache, sub.fps != p.fps)?;
             let mut fr = render_frame_opts(&sub, when, &windows, true)?;
-            if p.v10() {
+            if p.v10()
+                || windows.independent_rate_scope && super::nested_is_premultiplied(p, tracks)
+            {
                 unpremultiply(&mut fr);
             }
             return Ok(fr);
@@ -174,7 +179,7 @@ pub(crate) fn temporal_source_frame(
         }
     }
     let Source::Media { asset } = &c.source else {
-        return Ok(source_frame(p, c, lt, cache));
+        return source_frame_h_checked(p, c, lt, cache).map(|(f, _)| f);
     };
     let a = p
         .assets
@@ -190,7 +195,9 @@ pub(crate) fn temporal_source_frame(
     let original = p.resolve(&a.path);
     crate::media_pins::spare_or_prepared(p, asset, &cache.media_verified)?;
     let path = origin.map(|o| o.path.as_str()).unwrap_or(&original);
-    let independent = c.reverse_picture.is_some() || cache.independent_rate_scope
+    let independent = c.reverse_picture.is_some()
+        || super::independent_rate_active()
+        || cache.independent_rate_scope
         || (cache.size.2 > 0. && p.fps != cache.size.2)
         || origin.is_some_and(|o| o.independent);
     if (p.editorial.pinned_media.contains_key(asset) || independent) && path != original {
@@ -336,8 +343,10 @@ fn scoped(p: &Project, t: f64, cache: &Cache, independent: bool) -> Result<Cache
     );
     windows.decode_budget = cache.decode_budget;
     windows.temporal_scope = true;
-    windows.independent_rate_scope =
-        independent || cache.independent_rate_scope || (cache.size.2 > 0. && p.fps != cache.size.2);
+    windows.independent_rate_scope = independent
+        || super::independent_rate_active()
+        || cache.independent_rate_scope
+        || (cache.size.2 > 0. && p.fps != cache.size.2);
     windows.export_mode = cache.export_mode;
     let _permit = DECODER.lock().unwrap_or_else(|e| e.into_inner());
     prepare_window(p, &mut windows, t, t, 1, false, false)?;
