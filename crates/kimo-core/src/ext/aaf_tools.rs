@@ -68,6 +68,16 @@ fn to_doc(p: &crate::model::Project, out: &mut Vec<String>) -> Document {
 fn export_aaf(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let path = str_arg(a, "path")?.to_string(); let lower = path.to_lowercase();
     let fmt = a.get("format").and_then(|v| v.as_str()).map(String::from).unwrap_or_else(|| if lower.ends_with(".omf") { "omf".into() } else { "aaf".into() });
+    if let Some(v)=a.get("embedded_handles") {
+        if a.get("audio_post").and_then(Value::as_bool)!=Some(true) || fmt!="aaf" {
+            return Err("embedded_handles requires audio_post:true and AAF format".into());
+        }
+        if a.get("overwrite").is_some_and(|v|v.as_bool()!=Some(false)) {
+            return Err("embedded sound-post AAF is create-only; overwrite must be false or omitted".into());
+        }
+        let n=v.as_u64().filter(|n|*n<=384000).ok_or("embedded_handles must be 0..384000 native sample frames on each side")?;
+        return audio_post::export_embedded(ss,&path,n as i64);
+    }
     if let Some(v)=a.get("audio_post") { if v.as_bool().ok_or("audio_post must be a boolean")? {
         if fmt!="aaf" {return Err("audio_post requires AAF, not OMF".into());}
         return audio_post::export(ss,&path,a.get("overwrite").and_then(|v|v.as_bool()).unwrap_or(false));
@@ -128,8 +138,8 @@ fn import_aaf(ss: &mut Session, a: &Value) -> Result<Value, String> {
 }
 
 pub fn commands() -> Vec<Command> { vec![
-    Command { name: "export_aaf", description: "Export the edit as AAF (Edit Protocol: Avid Media Composer, Pro Tools, Premiere, Resolve) or OMF 2.0 (sound only, for audio post). Media clips with in points, linked sound, clip gain, dissolves and markers; media referenced by path. Format from the extension (.aaf/.omf) unless given. audio_post:true writes a strictly validated 48 kHz sound-only linked PCM WAV AAF with native rates, J/L spans, independent overlap lanes and linear/hold gain; refuses unsupported processing.", mutates: false,
-        schema: obj(vec![("path", s(".aaf or .omf file")), ("format", json!({"type":"string","enum":["aaf","omf"]})), ("overwrite", json!({"type":"boolean"})), ("audio_post", json!({"type":"boolean","description":"strict linked PCM WAV sound edit handoff, AAF only"}))], &["path"]),
+    Command { name: "export_aaf", description: "Export the edit as AAF (Edit Protocol: Avid Media Composer, Pro Tools, Premiere, Resolve) or OMF 2.0 (sound only, for audio post). Media clips with in points, linked sound, clip gain, dissolves and markers; media referenced by path. Format from the extension (.aaf/.omf) unless given. audio_post:true writes a strictly validated 48 kHz sound-only linked PCM WAV AAF with native rates, J/L spans, independent overlap lanes and linear/hold gain; refuses unsupported processing. Optional embedded_handles prints pinned exact PCM essence and requested symmetric native sample handles into one new AAF, without external locators.", mutates: false,
+        schema: obj(vec![("path", s(".aaf or .omf file")), ("format", json!({"type":"string","enum":["aaf","omf"]})), ("overwrite", json!({"type":"boolean"})), ("audio_post", json!({"type":"boolean","description":"strict linked PCM WAV sound edit handoff, AAF only"})), ("embedded_handles", json!({"type":"integer","minimum":0,"maximum":384000,"description":"With audio_post:true, create-only AAF: exact embedded PCM essence with this many additional native sample frames on both sides of every edit. Require full reviewed original pins and every requested handle; no clipping or replacement."}))], &["path"]),
         run: export_aaf },
     Command { name: "import_aaf", description: "Import an AAF or OMF document's first composition onto new kimo tracks. Imports picture clips (with their linked sound), unlinked sound on audio tracks with clip gain, dissolves, markers. Media found by path (or next to the document); embedded media, nested sequences and effects are listed in notes. audio_post:true strictly restores linked PCM sound edits and gain automation without guessing picture/audio linkage.", mutates: true,
         schema: obj(vec![("path", s(".aaf or .omf file")), ("start", n("timeline seconds to place it at, default 0")), ("audio_post", json!({"type":"boolean","description":"strict 48 kHz linked PCM sound AAF import; reject unsupported data"}))], &["path"]),

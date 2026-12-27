@@ -23,6 +23,12 @@ const MAX_SOURCES: usize = 4_096;
 const MAX_LANES: usize = 1024;
 const MAX_GAIN_POINTS: usize = 200_000;
 
+#[path = "audio_embedded.rs"]
+mod embedded;
+pub(super) fn export_embedded(ss: &Session, path: &str, handles: i64) -> Result<Value, String> {
+    embedded::export(ss, path, handles)
+}
+
 // ULP-only conversion: reject actual off-grid edit choices rather than move
 // them to a nearby sample and claim that the handoff is exact.
 fn samples(seconds: f64, rate: u32, field: &str) -> Result<i64, String> {
@@ -145,6 +151,47 @@ impl Wave {
     }
 }
 
+// Shared native sample geometry; embedded export rechecks this on the
+// authoritative full-hash byte stream, not on an earlier probe alone.
+fn parse_wave_fmt(f: &[u8]) -> Result<(u32, u32, u16, u32), String> {
+    if !(16..=4096).contains(&f.len()) {
+        return Err("invalid WAV fmt length".into());
+    }
+    let u16at = |i: usize| u16::from_le_bytes(f[i..i + 2].try_into().unwrap());
+    let u32at = |i: usize| u32::from_le_bytes(f[i..i + 4].try_into().unwrap());
+    let tag = u16at(0);
+    let ch = u16at(2) as u32;
+    let sr = u32at(4);
+    let avg = u32at(8);
+    let align = u16at(12) as u32;
+    let bits = u16at(14);
+    if tag == 0xfffe {
+        const PCM_GUID: [u8; 16] = [1, 0, 0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113];
+        if f.len() < 40
+            || u16at(16) < 22
+            || u16at(18) != bits
+            || f[24..40] != PCM_GUID
+            || !matches!((ch, u32at(20)), (1, 0 | 4) | (2, 0 | 3))
+        {
+            return Err("unsupported WAV extensible PCM precision/channel layout".into());
+        }
+    } else if tag != 1 {
+        return Err("sound-post AAF requires integer PCM WAV (not compressed or float WAV)".into());
+    }
+    if !matches!(ch, 1 | 2)
+        || !matches!(bits, 16 | 24 | 32)
+        || !(8_000..=192_000).contains(&sr)
+        || TICKS_PER_SECOND % sr as i64 != 0
+        || align != ch * (bits as u32 / 8)
+        || avg != sr.checked_mul(align).ok_or("WAV byte-rate overflow")?
+    {
+        return Err(
+            "unsupported WAV PCM sample rate, bit depth, channel count, or block geometry".into(),
+        );
+    }
+    Ok((ch, sr, bits, align))
+}
+
 // Read the actual RIFF directory and PCM block geometry, not the container's
 // decimal duration or guessed defaults. Non-audio chunks (BWF bext, iXML,
 // JUNK, LIST, etc.) are skipped without allocating their bodies.
@@ -187,43 +234,7 @@ fn wave(path: &Path) -> Result<Wave, String> {
                 }
                 let mut f = vec![0; len as usize];
                 file.read_exact(&mut f).map_err(|e| e.to_string())?;
-                let u16at = |i: usize| u16::from_le_bytes(f[i..i + 2].try_into().unwrap());
-                let u32at = |i: usize| u32::from_le_bytes(f[i..i + 4].try_into().unwrap());
-                let tag = u16at(0);
-                let ch = u16at(2) as u32;
-                let sr = u32at(4);
-                let avg = u32at(8);
-                let align = u16at(12) as u32;
-                let bits = u16at(14);
-                if tag == 0xfffe {
-                    const PCM_GUID: [u8; 16] =
-                        [1, 0, 0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113];
-                    if f.len() < 40
-                        || u16at(16) < 22
-                        || u16at(18) != bits
-                        || f[24..40] != PCM_GUID
-                        || !matches!((ch, u32at(20)), (1, 0 | 4) | (2, 0 | 3))
-                    {
-                        return Err(
-                            "unsupported WAV extensible PCM precision/channel layout".into()
-                        );
-                    }
-                } else if tag != 1 {
-                    return Err(
-                        "sound-post AAF requires integer PCM WAV (not compressed or float WAV)"
-                            .into(),
-                    );
-                }
-                if !matches!(ch, 1 | 2)
-                    || !matches!(bits, 16 | 24 | 32)
-                    || !(8_000..=192_000).contains(&sr)
-                    || TICKS_PER_SECOND % sr as i64 != 0
-                    || align != ch * (bits as u32 / 8)
-                    || avg != sr.checked_mul(align).ok_or("WAV byte-rate overflow")?
-                {
-                    return Err("unsupported WAV PCM sample rate, bit depth, channel count, or block geometry".into());
-                }
-                fmt = Some((ch, sr, bits, align));
+                fmt = Some(parse_wave_fmt(&f)?);
             }
             b"data" => {
                 if data.replace(len).is_some() {
@@ -370,8 +381,10 @@ struct Planned {
     max_end: Tick,
     sequence_end: Tick,
     edit_map: Vec<Value>,
+    source_assets: BTreeMap<PathBuf, BTreeSet<String>>,
+    edit_rows: BTreeMap<(u32, usize), usize>,
 }
-fn plan(p: &Project) -> Result<Planned, String> {
+fn plan(p: &Project, embedded: bool) -> Result<Planned, String> {
     // Read-only tools normally skip project admission. A direct library
     // caller can supply stale linked metadata, so prove the authoritative
     // integer A/V geometry before projecting sound clips onto the AAF lattice.
@@ -385,6 +398,9 @@ fn plan(p: &Project) -> Result<Planned, String> {
     let rate = FrameRate::from_f64(p.fps);
     let mut doc = Document::default();
     let mut waves = BTreeMap::new();
+    let mut source_assets = BTreeMap::<PathBuf, BTreeSet<String>>::new();
+    let mut verified_assets = BTreeSet::<String>::new();
+    let mut edit_rows = BTreeMap::new();
     let mut indices = BTreeMap::<PathBuf, usize>::new();
     let mut silent = BTreeSet::<PathBuf>::new();
     let mut edits = 0;
@@ -433,7 +449,9 @@ fn plan(p: &Project) -> Result<Planned, String> {
                 }
                 continue;
             };
-            crate::media_pins::verify_asset(p,asset)?;
+            if !embedded || verified_assets.insert(asset.clone()) {
+                crate::media_pins::verify_asset(p, asset)?;
+            }
             let a = p.assets.get(asset).ok_or("missing original source asset")?;
             let source = p.resolve(&a.path);
             if crate::render::is_still_path(&source) || source.ends_with(".kimopx") {
@@ -460,6 +478,19 @@ fn plan(p: &Project) -> Result<Planned, String> {
                 indices.insert(path.clone(), i);
                 i
             };
+            if embedded {
+                let pin = p.editorial.pinned_media.get(asset)
+                    .ok_or_else(|| format!("embedded sound-post AAF requires a reviewed complete original pin for asset {asset}"))?;
+                if pin.bytes != waves[&path].stamp.bytes
+                    || crate::media_pins::resolved_original(p, a)? != path
+                {
+                    return Err("embedded sound-post AAF pinned original path/size differs from planned source".into());
+                }
+                source_assets
+                    .entry(path.clone())
+                    .or_default()
+                    .insert(asset.clone());
+            }
             let w = &waves[&path];
             if p.links.iter().any(|l| l.clip_id == c.id)
                 || p.expr_scripts.iter().any(|e| e.clip_id == c.id)
@@ -513,6 +544,9 @@ fn plan(p: &Project) -> Result<Planned, String> {
                 "source_rate":w.rate,"requested_audio_lead_seconds":c.audio.lead,
                 "effective_audio_lead_seconds":lead,"requested_audio_tail_seconds":c.audio.tail,
                 "effective_audio_tail_seconds":view.start+view.duration-c.start-c.duration}));
+            if embedded {
+                edit_map.last_mut().unwrap()["source_asset_id"] = json!(asset);
+            }
             events.push((
                 start,
                 end,
@@ -524,6 +558,7 @@ fn plan(p: &Project) -> Result<Planned, String> {
                     gain: g,
                     name: c.name.clone().unwrap_or_else(|| c.id.clone()),
                 },
+                edits,
             ));
             edits += 1;
             if edits > MAX_EDITS {
@@ -535,11 +570,11 @@ fn plan(p: &Project) -> Result<Planned, String> {
         // transition. Kimo's sound overlaps are actual simultaneous stems,
         // so put them on separate lanes, not a guessed dissolve or trim.
         events.sort_by_key(|e| e.0);
-        let mut lanes: Vec<(Tick, CTrack)> = vec![];
-        for (start, end, ch, c) in events {
+        let mut lanes: Vec<(Tick, CTrack, Vec<(usize, usize)>)> = vec![];
+        for (start, end, ch, c, row) in events {
             let available = lanes
                 .iter()
-                .position(|(cur, t)| *cur <= start && t.channels == ch);
+                .position(|(cur, t, _)| *cur <= start && t.channels == ch);
             if available.is_none() && comp.tracks.len() + lanes.len() >= MAX_LANES {
                 return Err("sound-post AAF overlap/track limit exceeded".into());
             }
@@ -558,18 +593,25 @@ fn plan(p: &Project) -> Result<Planned, String> {
                         channels: ch,
                         items: vec![],
                     },
+                    vec![],
                 ));
                 lanes.len() - 1
             });
-            let (cursor, t) = &mut lanes[i];
+            let (cursor, t, rows) = &mut lanes[i];
             if start > *cursor {
                 t.items.push(CItem::Filler(start - *cursor));
+            }
+            if embedded {
+                rows.push((t.items.len(), row));
             }
             t.items.push(CItem::Clip(c));
             *cursor = end;
         }
-        for (_, mut lane) in lanes {
+        for (_, mut lane, rows) in lanes {
             lane.number = comp.tracks.len() as u32 + 1;
+            for (item, row) in rows {
+                edit_rows.insert((lane.number, item), row);
+            }
             comp.tracks.push(lane);
         }
     }
@@ -625,6 +667,8 @@ fn plan(p: &Project) -> Result<Planned, String> {
         max_end,
         sequence_end,
         edit_map,
+        source_assets,
+        edit_rows,
     })
 }
 
@@ -685,7 +729,7 @@ pub(super) fn export(ss: &Session, path: &str, overwrite: bool) -> Result<Value,
     if dest.exists() && !overwrite {
         return Err("AAF destination exists; pass overwrite:true".into());
     }
-    let q = plan(&ss.project)?;
+    let q = plan(&ss.project, false)?;
     if let Ok(existing) = std::fs::canonicalize(dest) {
         if q.waves.contains_key(&existing) {
             return Err("AAF destination aliases an original sound file".into());
@@ -786,12 +830,26 @@ fn verify_roundtrip(expected: &Document, actual: &Document) -> Result<(), String
                             "AAF sound edit timing or gain changed during serialization".into()
                         );
                     }
-                    let s = &expected.sources[x.source];
-                    let t = &actual.sources[y.source];
-                    let a = s.path.as_ref().and_then(|p| std::fs::canonicalize(p).ok());
-                    let b = t.path.as_ref().and_then(|p| std::fs::canonicalize(p).ok());
-                    if a.is_none()
-                        || a != b
+                    let s = expected
+                        .sources
+                        .get(x.source)
+                        .ok_or("AAF expected source index")?;
+                    let t = actual
+                        .sources
+                        .get(y.source)
+                        .ok_or("AAF verified source index")?;
+                    let identity = if let Some(pcm) = &s.embedded {
+                        s.path.is_none()
+                            && t.path.is_none()
+                            && t.name == s.name
+                            && t.embedded.as_ref() == Some(pcm)
+                            && t.start_tc.is_none()
+                    } else {
+                        let a = s.path.as_ref().and_then(|p| std::fs::canonicalize(p).ok());
+                        let b = t.path.as_ref().and_then(|p| std::fs::canonicalize(p).ok());
+                        a.is_some() && a == b && t.embedded.is_none()
+                    };
+                    if !identity
                         || s.kind != t.kind
                         || s.sample_rate != t.sample_rate
                         || s.bits != t.bits
@@ -800,8 +858,11 @@ fn verify_roundtrip(expected: &Document, actual: &Document) -> Result<(), String
                         || s.length != t.length
                         || s.offset != t.offset
                         || t.channel.is_some()
+                        || t.nested.is_some()
                     {
-                        return Err("AAF changed a linked PCM descriptor or locator".into());
+                        return Err(
+                            "AAF changed a PCM descriptor, locator or embedded essence".into()
+                        );
                     }
                 }
                 _ => return Err("AAF sound item changed during serialization".into()),

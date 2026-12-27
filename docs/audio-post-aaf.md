@@ -42,3 +42,60 @@ positions must be on the picture grid; the timecode slot's duration may round a
 terminal subframe sample, while sound edit units are verified exactly. Original
 media must remain available. The general-purpose legacy AAF/OMF path is
 unchanged without `audio_post:true`.
+
+## Self-contained embedded sound editorial handoff
+
+For a small reel, ADR/dialogue scene or editorial selection that must open on
+another workstation without the original WAV paths, use the same sound-only
+plan and **explicitly** request actual embedded essence:
+
+```json
+{"path":"shot-sound.aaf","audio_post":true,"embedded_handles":2401}
+```
+
+Before exporting, `pin_original_media` on every used original WAV asset
+and review its reported complete SHA-256. `embedded_handles` is the count
+of additional **native sample frames on each side of every effective sound
+edit**, not a duration in seconds, picture frames, or 48 kHz record units.
+At 48 kHz, 2,401 samples is about 50 ms; at 96 kHz the same count is about
+25 ms. Zero is an explicit choice to retain only used audio. If any
+requested handle falls outside the original native recording, export fails
+rather than quietly shortening it. The ordinary linked AAF behavior is
+unchanged when this option is omitted.
+
+The exporter merges overlapping or immediately neighboring selected source
+intervals (per original, not by filename similarity). Separate intervals
+become distinct AAF PCM sources. Each actual essence stream contains the
+original interleaved integer sample words at native sample rate, channel
+count and bit depth, unconverted. Each source clip's offset is rebased to
+its own embedded interval; record placement, duration, lanes, fillers,
+effective J/L edits and existing supported gain curves retain the linked
+sound-post contract. The AAF contains actual `PCMDescriptor`, `SourceMob`,
+`SourceClip` and `EssenceData` objects in compound storage, not WAV paths
+or proprietary Kimo media pointers. The returned `embedded_sources` and
+`edit_map` record source asset IDs, original full-file SHA-256, original
+and embedded sample endpoints, available handles, and exact embedded PCM
+SHA-256. The on-disk AAF's SHA-256 is also returned. These are export
+provenance records, not additional arbitrary AAF metadata properties.
+
+Every original is verified from the same full-hash RIFF stream that
+provides the selected raw sample bytes; the original clock and sample
+geometry are checked again on that stream. The staged AAF is reopened and
+compared byte-for-byte, then parsed to verify actual embedded PCM, source
+links, descriptor and all editorial geometry/gain before publication. All
+source pins are verified again. The result is create-only, with existing
+outputs and original/project content untouched on failure.
+
+The bounded profile accepts complete RIFF PCM mono/stereo 16/24/32-bit WAV
+on the linked sound-post sample lattices, canonical PCM/extensible PCM fmt
+and a single fmt-before-data chunk. Common recorder metadata chunks (bext,
+iXML, axml, cue, INFO/adtl LIST), padding and odd chunk sizes are accepted
+but are **not** cloned to the AAF. Unclassified or playback-changing RIFF
+chunks, RF64, float/compressed and unsupported source formats are refused.
+Limits: at most 2,048 edits, 256 consolidated PCM sources, 4 GiB aggregate
+original-file bytes, 16 MiB exact selected PCM and 32 MiB final AAF, subject
+to session resource limits; 0–384,000 requested native handle samples per
+side. There is no implicit resampling, gain application, fades, arbitrary
+transition handling, source timecode translation, BWF/iXML transport or
+DAW certification claim. Strict Kimo AAF import remains linked-only;
+embedded extraction into a verified media package is a separate workflow.
