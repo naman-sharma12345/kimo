@@ -112,13 +112,10 @@ pub(crate) fn validate_clip(p: &Project, c: &Clip) -> Result<(), String> {
         || crate::reframe::active(c)
         || crate::ext::flat_exr_aux::bound(c)
         || c.transition_in.is_some()
-        || c.effects.iter().any(|e| {
-            e.kind == crate::tracked_temporal_denoise::KIND
-                || e.kind == "vfx_graph"
-                    && e.strings.get("graph").is_some_and(|v| {
-                        v.contains("projective_roto_matte") && v.contains("bound_target")
-                    })
-        })
+        || crate::sequence::rate::has_bound_roto(c)?
+        || c.effects
+            .iter()
+            .any(|e| e.kind == crate::tracked_temporal_denoise::KIND)
         || c.props
             .get("audio_only")
             .is_some_and(|v| v.base >= 0.5 || !v.keys.is_empty() || !v.expr.is_empty())
@@ -211,7 +208,7 @@ pub(crate) fn validate_project(p: &Project) -> Result<(), String> {
         starts.sort_by(f64::total_cmp);
         for c in tr.clips.iter().filter(|c| c.reverse_picture.is_some()) {
             let end = c.start + c.duration;
-            let half = 0.5 / p.fps;
+            let half = 1.5 / p.fps;
             let pos = starts.partition_point(|x| *x < end - half);
             if starts.get(pos).is_some_and(|x| *x <= end + half) {
                 return Err("half-open reverse picture cannot lend transition handles; print the reversed source first".into());

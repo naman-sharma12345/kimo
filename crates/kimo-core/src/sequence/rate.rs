@@ -68,6 +68,35 @@ pub(crate) fn settings(p: &Project, bin: &Bin) -> Result<(), String> {
     }
     Ok(())
 }
+/// Only a persisted non-null measured target binds a projective matte to an
+/// external picture clock. Pure authored/unbound contours remain admissible.
+pub(crate) fn has_bound_roto(c: &Clip) -> Result<bool, String> {
+    for e in c.effects.iter().filter(|e| e.kind == "vfx_graph") {
+        let Some(raw) = e
+            .strings
+            .get("graph")
+            .filter(|v| v.contains("projective_roto_matte") && v.contains("bound_target"))
+        else {
+            continue;
+        };
+        let graph: serde_json::Value =
+            serde_json::from_str(raw).map_err(|e| format!("invalid projective roto graph: {e}"))?;
+        if graph
+            .get("nodes")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            .any(|n| {
+                n.get("type").and_then(|v| v.as_str()) == Some("projective_roto_matte")
+                    && n.pointer("/params/bound_target")
+                        .is_some_and(|v| !v.is_null())
+            })
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
 pub(crate) fn validate_definitions(p: &Project, bin: &Bin) -> Result<(), String> {
     let mixed = bin.values().any(|s| s.fps != p.fps);
     if !mixed {
@@ -96,12 +125,10 @@ pub(crate) fn validate_definitions(p: &Project, bin: &Bin) -> Result<(), String>
                     || (matches!(c.source, Source::Media { .. }) && c.speed != 1.)
                     || crate::reframe::active(c)
                     || crate::ext::flat_exr_aux::bound(c)
-                    || c.effects.iter().any(|e| {
-                        e.kind == crate::tracked_temporal_denoise::KIND
-                            || e.strings.values().any(|v| {
-                                v.contains("projective_roto_matte") && v.contains("bound_target")
-                            })
-                    })
+                    || has_bound_roto(c)?
+                    || c.effects
+                        .iter()
+                        .any(|e| e.kind == crate::tracked_temporal_denoise::KIND)
                 {
                     return Err(format!("mixed-rate sequence clip '{}' has a source-clock-specific retime/reframe/registered temporal contract; print a local source first",c.id));
                 }
