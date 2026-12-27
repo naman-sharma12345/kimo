@@ -12,6 +12,7 @@ use std::{
     process::{Command, Stdio},
     sync::atomic::{AtomicU64, Ordering},
 };
+static SHOT_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 const W: usize = 256;
 const H: usize = 192;
 const FPS: f64 = 25.;
@@ -291,6 +292,7 @@ fn area(p: &[[f64; 2]]) -> f64 {
 }
 #[test]
 fn full_native_measured_boolean_coverage_and_reader_guards() {
+    let _serial = SHOT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
     let d = Temp::new();
     let (path, masks) = prepare(&d.0);
     let (mut s, clip_id, asset, req, hs) = setup(&path, &masks);
@@ -441,4 +443,162 @@ fn full_native_measured_boolean_coverage_and_reader_guards() {
     assert!(dispatch(&mut loaded, "load_project", &json!({"path":bad}))
         .unwrap_err()
         .contains("schema_version 23"));
+}
+
+#[test]
+fn sealed_shared_measurement_exact_per_plane_tracks_fit_and_atomic_authoring() {
+    let _serial = SHOT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let d = Temp::new();
+    let (path, masks) = prepare(&d.0);
+    let (mut s, clip, _asset, mut req, hs) = setup(&path, &masks);
+    let before = serde_json::to_vec(&s.project).unwrap();
+    let history = s.undo.len();
+    let count = |s: &mut Session| {
+        c(s, "track_set_info", json!({}))["track_sets"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    let initial = count(&mut s);
+    let roles = ["screen", "holdout"];
+    let batch = json!({"clip_id":clip,"expect_source_sha256":req["expect_source_sha256"],"start":0,"end":3,"planes":(0..2).map(|j|json!({"id":roles[j],"roi":roi(j),"masks":masks[j],"max_features":220,"min_distance":4.,"window":5,"levels":2,"fb_threshold_px":0.12,"holdout_every":4,"min_train":12,"min_heldout":6,"min_train_hull_fraction":0.05,"min_heldout_hull_fraction":0.03,"max_heldout_p95_px":0.25})).collect::<Vec<_>>()});
+    let mut bad = batch.clone();
+    bad["planes"][1]["masks"][3]["visibility"]["sha256"] = json!("0".repeat(64));
+    assert!(dispatch(&mut s, "track_features_masked_set", &bad)
+        .unwrap_err()
+        .contains("reviewed SHA256"));
+    assert_eq!(count(&mut s), initial);
+    let mut bad = batch.clone();
+    bad["planes"][1]["id"] = json!("screen");
+    assert!(dispatch(&mut s, "track_features_masked_set", &bad)
+        .unwrap_err()
+        .contains("distinct"));
+    assert_eq!(count(&mut s), initial);
+    let mut bad = batch.clone();
+    bad["expect_source_sha256"] = json!("0".repeat(64));
+    assert!(dispatch(&mut s, "track_features_masked_set", &bad)
+        .unwrap_err()
+        .contains("snapshot SHA256"));
+    assert_eq!(count(&mut s), initial);
+    let out = c(&mut s, "track_features_masked_set", batch.clone());
+    assert_eq!(out["published"], true);
+    assert_eq!(out["native_decode_launches"], 1);
+    assert_eq!(out["decoded_frames"].as_array().unwrap().len(), FRAMES);
+    assert_eq!(count(&mut s), initial + 2);
+    assert_eq!(before, serde_json::to_vec(&s.project).unwrap());
+    assert_eq!(history, s.undo.len());
+    // Compare the entire independently decoded registered raster digest,
+    // all feature words/losses/roles/statuses and subsequent measured fits.
+    let mut cache = render::Cache::new();
+    render::prepare_range(&s.project, &mut cache, 0., 3. / FPS).unwrap();
+    let fr = cache.frames_of(clip.as_str().unwrap()).unwrap();
+    for i in 0..FRAMES {
+        let mut sh = kimo_core::deps::Sha256::new();
+        for v in fr.get_float(i).unwrap() {
+            sh.update(&v.to_bits().to_le_bytes());
+        }
+        assert_eq!(
+            out["decoded_frames"][i]["rgba_f32le_sha256"],
+            sh.finish_hex()
+        );
+        assert_eq!(
+            out["decoded_frames"][i]["rgba8_sha256"],
+            kimo_core::deps::sha256_hex(fr.get(i).unwrap())
+        );
+    }
+    let mut sealed = req.clone();
+    sealed["require_sealed_measurement"] = json!(true);
+    assert!(dispatch(&mut s, "apply_track_fit_roto_set", &sealed)
+        .unwrap_err()
+        .contains("legacy tracks cannot be upgraded"));
+    for j in 0..2 {
+        let oldfit = c(
+            &mut s,
+            "fit_info",
+            json!({"fit_id":req["planes"][j]["fit_id"]}),
+        );
+        let old = c(
+            &mut s,
+            "track_set_info",
+            json!({"track_id":oldfit["track_id"],"frames":[0,1,2,3],"include_status":true}),
+        );
+        let new = c(
+            &mut s,
+            "track_set_info",
+            json!({"track_id":out["planes"][j]["track_id"],"frames":[0,1,2,3],"include_status":true}),
+        );
+        assert_eq!(old["feature_data"], new["feature_data"]);
+        assert_eq!(old["source_binding"], new["source_binding"]);
+        assert!(old["visibility"].get("measurement_source").is_none());
+        assert_eq!(
+            new["visibility"]["measurement_source"]["batch_id"],
+            out["batch_id"]
+        );
+        assert_eq!(
+            new["visibility"]["measurement_source"]["plane_id"],
+            roles[j]
+        );
+        assert_eq!(new["visibility"]["rows"], old["visibility"]["rows"]);
+        assert_eq!(
+            new["visibility"]["permanent_losses"],
+            old["visibility"]["permanent_losses"]
+        );
+        let fit = c(
+            &mut s,
+            "fit_track_homography",
+            json!({"track_id":out["planes"][j]["track_id"],"corners":roi(j),"smooth":0,"f_scale_px":0.05,"ransac_threshold_px":0.10,"min_train":12}),
+        );
+        let info = c(
+            &mut s,
+            "fit_info",
+            json!({"fit_id":fit["fit_id"],"frames":[0,1,2,3]}),
+        );
+        for i in 0..FRAMES {
+            assert_eq!(info["frames_data"][i]["H_px"], json!(hs[j][i]));
+        }
+        sealed["planes"][j]["fit_id"] = fit["fit_id"].clone();
+    }
+    let mut wrong = sealed.clone();
+    wrong["planes"][1]["id"] = json!("wrong-role");
+    assert!(dispatch(&mut s, "apply_track_fit_roto_set", &wrong)
+        .unwrap_err()
+        .contains("sealed role/source/profile mismatch"));
+    // Separate acquisition of the same bytes is not the same reviewed batch.
+    let other = c(&mut s, "track_features_masked_set", batch);
+    let f = c(
+        &mut s,
+        "fit_track_homography",
+        json!({"track_id":other["planes"][1]["track_id"],"corners":roi(1),"smooth":0,"f_scale_px":0.05,"ransac_threshold_px":0.10,"min_train":12}),
+    );
+    let mut mix = sealed.clone();
+    mix["planes"][1]["fit_id"] = f["fit_id"].clone();
+    assert!(dispatch(&mut s, "apply_track_fit_roto_set", &mix)
+        .unwrap_err()
+        .contains("one common acquisition batch"));
+    // Native W25 geometry from legacy independently measured references.
+    let plan = c(&mut s, "apply_track_fit_roto_set", req.clone());
+    req["dry_run"] = json!(false);
+    req["expect_revision"] = plan["revision"].clone();
+    req["expect_plan_sha256"] = plan["plan_sha256"].clone();
+    let applied = c(&mut s, "apply_track_fit_roto_set", req);
+    let reference = (0..FRAMES).map(|i| frame(&mut s, i).d).collect::<Vec<_>>();
+    c(
+        &mut s,
+        "remove_effect",
+        json!({"clip_id":clip,"effect_id":applied["effect_id"]}),
+    );
+    let plan = c(&mut s, "apply_track_fit_roto_set", sealed.clone());
+    assert_eq!(plan["measurement_source"]["batch_id"], out["batch_id"]);
+    sealed["dry_run"] = json!(false);
+    sealed["expect_revision"] = plan["revision"].clone();
+    sealed["expect_plan_sha256"] = plan["plan_sha256"].clone();
+    let mut downgraded = sealed.clone();
+    downgraded["require_sealed_measurement"] = json!(false);
+    assert!(dispatch(&mut s, "apply_track_fit_roto_set", &downgraded)
+        .unwrap_err()
+        .contains("plan_drift"));
+    c(&mut s, "apply_track_fit_roto_set", sealed);
+    for i in 0..FRAMES {
+        assert_eq!(frame(&mut s, i).d, reference[i]);
+    }
 }

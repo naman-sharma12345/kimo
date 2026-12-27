@@ -249,3 +249,162 @@ impl SealedShot {
         crate::media_pins::verify_fingerprint(p, asset, self.fingerprint())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::{io::Write, process::Stdio};
+    struct Temp(PathBuf);
+    impl Temp {
+        fn new() -> Self {
+            static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            loop {
+                let p = std::env::temp_dir().join(format!(
+                    "kimo-sealed-shot-{}-{}",
+                    std::process::id(),
+                    N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                ));
+                match std::fs::create_dir(&p) {
+                    Ok(()) => return Self(p),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => panic!("{e}"),
+                }
+            }
+        }
+    }
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    fn encode(path: &Path, seed: u8) {
+        let mut child = Command::new("ffmpeg")
+            .args([
+                "-v", "error", "-f", "rawvideo", "-pix_fmt", "gray", "-s", "32x32", "-r", "25",
+                "-i", "pipe:0", "-an", "-c:v", "ffv1", "-threads", "1", "-n",
+            ])
+            .arg(path)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut pipe = child.stdin.take().unwrap();
+        for i in 0..4 {
+            let f = (0..1024)
+                .map(|j| seed.wrapping_add((j % 31) as u8).wrapping_add(i * 13))
+                .collect::<Vec<_>>();
+            pipe.write_all(&f).unwrap();
+        }
+        drop(pipe);
+        assert!(child.wait().unwrap().success());
+    }
+    fn append_void(mut a: Vec<u8>, len: usize) -> Vec<u8> {
+        let n = len - a.len() - 9;
+        a.push(0xec);
+        a.push(0x01);
+        a.extend_from_slice(&(n as u64).to_be_bytes()[1..]);
+        a.resize(len, 0);
+        a
+    }
+    fn raw(path: &Path) -> Vec<u8> {
+        let out = Command::new("ffmpeg")
+            .args(["-v", "error", "-threads", "1", "-i"])
+            .arg(path)
+            .args(["-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        out.stdout
+    }
+    fn fixture(path: &Path) -> (crate::commands::Session, String) {
+        let mut s = crate::commands::Session::new();
+        let run = |s: &mut crate::commands::Session, n: &str, a| {
+            crate::commands::dispatch(s, n, &a).unwrap_or_else(|e| panic!("{n}: {e}"))
+        };
+        run(
+            &mut s,
+            "project_set",
+            json!({"width":32,"height":32,"fps":25.,"render_quality":"current","hdr_tonemap":false,"color_tag_sanity":false,"frame_blend_conform":false,"adaptive_denoise":false}),
+        );
+        run(
+            &mut s,
+            "set_color_pipeline",
+            json!({"settings":{"enabled":true,"input_transfer":0,"input_gamut":0,"working_gamut":0}}),
+        );
+        let asset = run(&mut s, "import_media", json!({"path":path}))["asset_id"].clone();
+        let track = run(&mut s, "add_track", json!({}))["track_id"].clone();
+        let id=run(&mut s,"add_clip",json!({"track_id":track,"asset_id":asset,"source_type":"media","start":0.,"duration":4./25.,"fit":"stretch"}))["clip_id"].as_str().unwrap().to_owned();
+        (s, id)
+    }
+    #[test]
+    fn actual_native_sealed_stream_ignores_transient_same_stat_original_swap_and_refuses_sustained_swap(
+    ) {
+        let t = Temp::new();
+        let a = t.0.join("original.mkv");
+        let b = t.0.join("decoy.mkv");
+        encode(&a, 20);
+        encode(&b, 150);
+        let aa = std::fs::read(&a).unwrap();
+        let bb = std::fs::read(&b).unwrap();
+        let len = aa.len().max(bb.len()) + 32;
+        let aa = append_void(aa, len);
+        let bb = append_void(bb, len);
+        std::fs::write(&a, &aa).unwrap();
+        std::fs::write(&b, &bb).unwrap();
+        let ar = raw(&a);
+        let br = raw(&b);
+        assert_eq!(ar.len(), 4 * 32 * 32);
+        assert_eq!(ar.len(), br.len());
+        assert!(
+            ar.iter().zip(&br).all(|(a, b)| a != b),
+            "decoy must be a genuinely different valid stream, not a metadata change"
+        );
+        let mtime = std::fs::metadata(&a).unwrap().modified().unwrap();
+        let stamp = crate::proxy::stamp(&a).unwrap();
+        let replace = |bytes: &[u8]| {
+            std::fs::write(&a, bytes).unwrap();
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&a)
+                .unwrap()
+                .set_times(std::fs::FileTimes::new().set_modified(mtime))
+                .unwrap();
+            assert_eq!(crate::proxy::stamp(&a).unwrap(), stamp);
+        };
+        let (mut s, id) = fixture(&a);
+        let sha = crate::deps::sha256_hex(&aa);
+        // Prove the exact streamed FLOAT and quantized registered decode in
+        // BOTH ordinary managed resampling modes, including nonzero prefix.
+        for native in [false, true] {
+            s.project.color_pipeline.linear_resample = native;
+            let clip = s.project.find_clip(&id).unwrap().clone();
+            let mut cache = super::super::Cache::new();
+            super::super::prepare_range(&s.project, &mut cache, 0., 3. / 25.).unwrap();
+            let ordinary = cache.frames_of(&id).unwrap();
+            let mut shot = SealedShot::open(&s.project, &clip, &sha, 1, 3).unwrap();
+            for i in 1..=3 {
+                if i == 2 {
+                    replace(&bb);
+                }
+                let f = shot.next().unwrap();
+                assert_eq!(f.get(i).unwrap(), ordinary.get(i).unwrap());
+                assert_eq!(f.get_float(i).unwrap(), ordinary.get_float(i).unwrap());
+            }
+            replace(&aa);
+            shot.finish(&s.project, &clip).unwrap();
+            let mut shot = SealedShot::open(&s.project, &clip, &sha, 1, 3).unwrap();
+            let _ = shot.next().unwrap();
+            replace(&bb);
+            for i in 2..=3 {
+                let f = shot.next().unwrap();
+                assert_eq!(f.get_float(i).unwrap(), ordinary.get_float(i).unwrap());
+            }
+            assert!(shot
+                .finish(&s.project, &clip)
+                .unwrap_err()
+                .contains("original changed"));
+            replace(&aa);
+        }
+        assert_eq!(std::fs::read(&a).unwrap(), aa);
+    }
+}
