@@ -43,7 +43,7 @@ fn exact_frame(seconds: f64, fps: f64, name: &str) -> Result<usize,String> {
     Ok(f.round() as usize)
 }
 
-fn scene_camera(p: &sfm::Pose, focal_ratio: f64, scale: f64, near: f64)
+pub(crate) fn scene_camera(p: &sfm::Pose, focal_ratio: f64, scale: f64, near: f64)
     -> Result<Camera,String>
 {
     if p.r.iter().flatten().chain(&p.t).any(|v| !v.is_finite()) {

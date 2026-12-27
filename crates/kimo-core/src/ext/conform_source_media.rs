@@ -6,6 +6,8 @@ use super::kit::*;
 mod plate;
 #[path="conform_source_media/returned.rs"]
 mod returned;
+// Stateless source-ordinal solve route; keep the reviewed MOV and member readers private.
+pub(crate) use returned::native_solve::{run as solve_native_plate,schema as solve_native_plate_schema};
 use serde::Serialize;
 use std::{
     path::{Path, PathBuf},

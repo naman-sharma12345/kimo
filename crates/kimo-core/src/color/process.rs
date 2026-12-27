@@ -46,23 +46,43 @@ fn capture_bounded(cmd:&mut Command,max:usize,timeout:Duration)->Result<Vec<u8>,
 }
 
 /// Rendezvous reader keeps at most main-held + worker-held raw frames.
-pub(crate) struct DecodeStream{child:OwnedChild,rx:Option<mpsc::Receiver<Result<Option<Vec<u8>>,String>>>,reader:Option<thread::JoinHandle<()>>,deadline:Instant}
+pub(crate) struct DecodeStream{child:OwnedChild,rx:Option<mpsc::Receiver<Result<Option<Vec<u8>>,String>>>,reader:Option<thread::JoinHandle<()>>,deadline:Instant,exact_eof:bool,eof_verified:bool}
 impl DecodeStream{
  pub(crate) fn new(cmd:&mut Command,frame_bytes:usize,frames:usize,timeout:Duration)->Result<Self,String>{
+  Self::new_with_eof(cmd,frame_bytes,frames,timeout,false)
+ }
+ /// Native source measurements additionally require actual stdout EOF after
+ /// the reviewed last picture, never silently accept an unexpected extra byte.
+ pub(crate) fn new_exact(cmd:&mut Command,frame_bytes:usize,frames:usize,timeout:Duration)->Result<Self,String>{
+  Self::new_with_eof(cmd,frame_bytes,frames,timeout,true)
+ }
+ fn new_with_eof(cmd:&mut Command,frame_bytes:usize,frames:usize,timeout:Duration,exact_eof:bool)->Result<Self,String>{
   if frame_bytes==0||frames==0||timeout.is_zero()||frame_bytes.checked_mul(frames).filter(|n|*n<=256*1024*1024).is_none(){return Err("invalid native stream bounds".into())}
   let deadline=Instant::now().checked_add(timeout).ok_or("native deadline overflow")?;
   crate::guard::reserve(frame_bytes.checked_mul(2).ok_or("native queue allocation overflow")?);
   let mut child=OwnedChild::spawn(cmd.stdout(Stdio::piped()).stderr(Stdio::null())).map_err(|e|e.to_string())?;
   let mut output=child.take_stdout().ok_or("native stdout missing")?;let(tx,rx)=mpsc::sync_channel(0);
-  let reader=crate::guard::spawn_with_token(move||{for _ in 0..frames{let mut frame=vec![0u8;frame_bytes];let mut have=0;while have<frame_bytes{match output.read(&mut frame[have..]){Ok(0)=>break,Ok(n)=>have+=n,Err(e)=>{let _=tx.send(Err(e.to_string()));return}}}if have==0{let _=tx.send(Ok(None));return}if have!=frame_bytes{let _=tx.send(Err("truncated native decode".into()));return}if tx.send(Ok(Some(frame))).is_err(){return}}let _=tx.send(Ok(None));});
-  Ok(Self{child,rx:Some(rx),reader:Some(reader),deadline})
+  let reader=crate::guard::spawn_with_token(move||{for _ in 0..frames{let mut frame=vec![0u8;frame_bytes];let mut have=0;while have<frame_bytes{match output.read(&mut frame[have..]){Ok(0)=>break,Ok(n)=>have+=n,Err(e)=>{let _=tx.send(Err(e.to_string()));return}}}if have==0{let _=tx.send(if exact_eof{Err("native decode ended before exact span".into())}else{Ok(None)});return}if have!=frame_bytes{let _=tx.send(Err("truncated native decode".into()));return}if tx.send(Ok(Some(frame))).is_err(){return}}
+   if exact_eof{let mut extra=[0u8;1];match output.read(&mut extra){Ok(0)=>{},Ok(_)=>{let _=tx.send(Err("unexpected bytes after exact native decode span".into()));return},Err(e)=>{let _=tx.send(Err(e.to_string()));return}}}
+   let _=tx.send(Ok(None));});
+  Ok(Self{child,rx:Some(rx),reader:Some(reader),deadline,exact_eof,eof_verified:false})
  }
- pub(crate) fn next(&mut self)->Result<Option<Vec<u8>>,String>{loop{crate::guard::check();let remaining=self.deadline.saturating_duration_since(Instant::now());if remaining.is_zero(){return Err("native decode deadline exceeded".into())}match self.rx.as_ref().ok_or("native reader closed")?.recv_timeout(remaining.min(Duration::from_millis(100))){Ok(v)=>return v,Err(mpsc::RecvTimeoutError::Timeout)=>{self.child.try_wait().map_err(|e|e.to_string())?;continue},Err(_)=>return Err("native reader disconnected".into())}}}
- pub(crate) fn finish(&mut self)->Result<(),String>{self.rx.take();loop{crate::guard::check();if let Some(status)=self.child.try_wait().map_err(|e|e.to_string())?{return if status.success(){Ok(())}else{Err("native media decode failed".into())}}let remaining=self.deadline.saturating_duration_since(Instant::now());if remaining.is_zero(){return Err("native decode deadline exceeded after stdout".into())}thread::sleep(remaining.min(Duration::from_millis(20)));}}
+ pub(crate) fn next(&mut self)->Result<Option<Vec<u8>>,String>{loop{crate::guard::check();let remaining=self.deadline.saturating_duration_since(Instant::now());if remaining.is_zero(){return Err("native decode deadline exceeded".into())}match self.rx.as_ref().ok_or("native reader closed")?.recv_timeout(remaining.min(Duration::from_millis(100))){Ok(v)=>{if self.exact_eof&&matches!(&v,Ok(None)){self.eof_verified=true;}return v},Err(mpsc::RecvTimeoutError::Timeout)=>{self.child.try_wait().map_err(|e|e.to_string())?;continue},Err(_)=>return Err("native reader disconnected".into())}}}
+ pub(crate) fn finish(&mut self)->Result<(),String>{if self.exact_eof&&!self.eof_verified{return Err("exact native decode EOF must be consumed before finish".into())}self.rx.take();loop{crate::guard::check();if let Some(status)=self.child.try_wait().map_err(|e|e.to_string())?{return if status.success(){Ok(())}else{Err("native media decode failed".into())}}let remaining=self.deadline.saturating_duration_since(Instant::now());if remaining.is_zero(){return Err("native decode deadline exceeded after stdout".into())}thread::sleep(remaining.min(Duration::from_millis(20)));}}
 }
 impl Drop for DecodeStream{fn drop(&mut self){self.rx.take();self.child.stop();if let Some(reader)=self.reader.take(){let _=reader.join();}}}
 #[cfg(test)]mod stream_tests{use super::*;
 #[test]fn stream_exact_frames_and_partial_rejection(){let mut s=DecodeStream::new(test_child::command("print").arg("abcdefgh"),4,2,Duration::from_secs(2)).unwrap();assert_eq!(s.next().unwrap().unwrap(),b"abcd");assert_eq!(s.next().unwrap().unwrap(),b"efgh");assert!(s.next().unwrap().is_none());s.finish().unwrap();let mut s=DecodeStream::new(test_child::command("print").arg("abc"),4,1,Duration::from_secs(2)).unwrap();assert!(s.next().unwrap_err().contains("truncated"));}
+#[test]fn exact_native_stream_checks_actual_eof(){let mut s=DecodeStream::new_exact(test_child::command("print").arg("abcdefgh"),4,2,Duration::from_secs(2)).unwrap();assert_eq!(s.next().unwrap().unwrap(),b"abcd");assert_eq!(s.next().unwrap().unwrap(),b"efgh");assert!(s.next().unwrap().is_none());s.finish().unwrap();
+ let mut s=DecodeStream::new_exact(test_child::command("print").arg("abcdefghi"),4,2,Duration::from_secs(2)).unwrap();assert!(s.next().unwrap().is_some());assert!(s.next().unwrap().is_some());assert!(s.next().unwrap_err().contains("unexpected bytes"));}
+#[test]fn exact_native_stream_refuses_short_or_unconsumed_terminal_and_failed_child(){
+ let mut s=DecodeStream::new_exact(test_child::command("print").arg("abcd"),4,2,Duration::from_secs(2)).unwrap();assert!(s.next().unwrap().is_some());assert!(s.next().unwrap_err().contains("ended before exact span"));
+ let mut s=DecodeStream::new_exact(test_child::command("print").arg("abcd"),4,1,Duration::from_secs(2)).unwrap();assert!(s.next().unwrap().is_some());assert!(s.finish().unwrap_err().contains("EOF must be consumed"));assert!(s.next().unwrap().is_none());s.finish().unwrap();
+ let mut s=DecodeStream::new_exact(&mut test_child::command("print-fail"),4,1,Duration::from_secs(2)).unwrap();assert!(s.next().unwrap().is_some());assert!(s.next().unwrap().is_none());assert!(s.finish().unwrap_err().contains("native media decode failed"));
+}
+#[test]fn exact_native_stream_stalled_terminal_is_reaped(){
+ let mut s=DecodeStream::new_exact(&mut test_child::command("print-sleep"),4,1,test_child::STALL_DEADLINE).unwrap();let id=s.child.id();let start=Instant::now();assert_eq!(s.next().unwrap().unwrap(),b"abcd");assert!(s.next().unwrap_err().contains("deadline"));drop(s);assert!(start.elapsed()<test_child::MAX_REAP);test_child::assert_reaped(id);
+}
 #[test]fn stalled_stream_killed_reaped_and_joined(){let mut s=DecodeStream::new(&mut test_child::command("sleep"),4,1,test_child::STALL_DEADLINE).unwrap();let id=s.child.id();let start=Instant::now();assert!(s.next().unwrap_err().contains("deadline"));drop(s);assert!(start.elapsed()<test_child::MAX_REAP);test_child::assert_reaped(id);}
 #[test]fn blocked_channel_drop_joins(){let s=DecodeStream::new(test_child::command("print").arg("abcdefgh"),4,2,Duration::from_secs(2)).unwrap();let id=s.child.id();thread::sleep(Duration::from_millis(40));let start=Instant::now();drop(s);assert!(start.elapsed()<test_child::MAX_REAP);test_child::assert_reaped(id);}
 #[test]fn normal_native_stream_matches_previous_read(){for pix in ["rgba64le","gbrapf32le"]{let args=["-v","error","-f","lavfi","-i","testsrc2=s=32x16:r=25:d=0.4","-frames:v","10","-f","rawvideo","-pix_fmt",pix,"-"];let prior=Command::new("ffmpeg").args(args).output().unwrap();assert!(prior.status.success());let frame_bytes=32*16*if pix=="rgba64le"{8}else{16};let mut s=DecodeStream::new(Command::new("ffmpeg").args(args),frame_bytes,10,decode_deadline(10)).unwrap();let mut after=Vec::new();while let Some(frame)=s.next().unwrap(){after.extend(frame)}s.finish().unwrap();assert_eq!(after,prior.stdout);}}

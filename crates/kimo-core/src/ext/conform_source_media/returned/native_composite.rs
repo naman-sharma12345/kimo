@@ -96,7 +96,7 @@ fn color_tag<'a>(p: &'a OriginalPlate, key: &str) -> Result<&'a str, String> {
     if found.next().is_some(){return Err(format!("ambiguous original plate {key} tag"));}
     Ok(tag)
 }
-fn profile(p:&OriginalPlate) -> Result<usize,String> {
+pub(super) fn profile(p:&OriginalPlate) -> Result<usize,String> {
     // No swscale, YUV upsample, primaries guessing, display gamma or PQ/HLG.
     // This matched native profile is linear Rec.709 relative to declared white.
     for (k,v) in [("color_range","tv"),("color_space","bt709"),("color_primaries","bt709"),("color_transfer","bt709")] {

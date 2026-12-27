@@ -642,7 +642,7 @@ slip_synced_clips cf986da64f50280b
 smooth_curve 76c3081df1b15c57
 smooth_keyframes 9b114bd502136505
 snap_time 724db0acdc620969
-solve_camera c398e9b9bd221f4d
+solve_camera f5649cae92911944
 solve_constraints 3ea242b079bf2ed1
 solve_scene3d_two_bone_ik d1bbd00aab5b3181
 split_all_at 846f25f325036668

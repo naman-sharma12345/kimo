@@ -162,7 +162,7 @@ pub fn two_view(pairs: &[((f64, f64), (f64, f64))], k: &Intr, thresh_px: f64, it
     let n = pairs.len(); if n < 12 { return None; }
     let np: Vec<_> = pairs.iter().map(|(a, b)| (norm_obs(*a, k), norm_obs(*b, k))).collect(); let th = (thresh_px / k.f).powi(2);
     let mut best: Option<(usize, M3)> = None;
-    for _ in 0..iters { let s = rng.pick(n, 8); let sp: Vec<_> = s.iter().map(|&i| np[i]).collect();
+    for _ in 0..iters { crate::guard::check();let s = rng.pick(n, 8); let sp: Vec<_> = s.iter().map(|&i| np[i]).collect();
         if let Some(e) = essential_8pt(&sp) { let c = np.iter().filter(|(a, b)| sampson(&e, *a, *b) < th).count(); if best.as_ref().map(|b| c > b.0).unwrap_or(true) { best = Some((c, e)); } } }
     let (_, e0) = best?; let inl: Vec<usize> = (0..n).filter(|&i| sampson(&e0, np[i].0, np[i].1) < th).collect(); if inl.len() < 10 { return None; }
     let sp: Vec<_> = inl.iter().map(|&i| np[i]).collect(); let e = essential_8pt(&sp).unwrap_or(e0);
@@ -214,7 +214,7 @@ pub fn refine_pose(mut pose: Pose, xs: &[V3], obs: &[(f64, f64)], k: &Intr) -> P
 }
 pub fn pnp_ransac(xs: &[V3], obs: &[(f64, f64)], k: &Intr, thresh: f64, iters: usize, rng: &mut Rng) -> Option<(Pose, Vec<usize>)> {
     let n = xs.len(); if n < 8 { return None; } let mut best: Option<(usize, Pose)> = None;
-    for _ in 0..iters { let s = rng.pick(n, 6); let sx: Vec<V3> = s.iter().map(|&i| xs[i]).collect(); let so: Vec<_> = s.iter().map(|&i| norm_obs(obs[i], k)).collect();
+    for _ in 0..iters { crate::guard::check();let s = rng.pick(n, 6); let sx: Vec<V3> = s.iter().map(|&i| xs[i]).collect(); let so: Vec<_> = s.iter().map(|&i| norm_obs(obs[i], k)).collect();
         if let Some(p) = pnp_dlt(&sx, &so) { let c = (0..n).filter(|&i| reproj_err(&p, &xs[i], k, obs[i]) < thresh).count(); if best.as_ref().map(|b| c > b.0).unwrap_or(true) { best = Some((c, p)); } } }
     let (c, mut p) = best?; if c < 8 { return None; }
     for _ in 0..3 { let inl: Vec<usize> = (0..n).filter(|&i| reproj_err(&p, &xs[i], k, obs[i]) < thresh).collect(); if inl.len() < 6 { break; }
@@ -239,8 +239,10 @@ pub fn bundle_adjust(poses: &mut [Pose], pts: &mut [V3], obs: &[BaObs], k: &mut 
     let cost = |poses: &[Pose], pts: &[V3], k: &Intr| -> f64 { let mut s = 0.0; for o in obs { let r = res_fn(&poses[o.cam].r, &poses[o.cam].t, &pts[o.pt], k, o); let n = (r[0] * r[0] + r[1] * r[1]).sqrt(); s += if n < 2.0 { n * n } else { 4.0 * n - 4.0 }; } s };
     let r0 = rms(poses, pts, k); let mut lambda = 1e-3; let mut cur = cost(poses, pts, k);
     for _ in 0..iters {
+        crate::guard::check();
         let mut hcc = vec![0.0f64; d * d]; let mut bc = vec![0.0f64; d]; let mut hpp = vec![[[0.0f64; 3]; 3]; np]; let mut bp = vec![[0.0f64; 3]; np]; let mut hcp: Vec<BTreeMap<usize, [f64; 3]>> = vec![BTreeMap::new(); np];
-        for o in obs {
+        for (oi,o) in obs.iter().enumerate() {
+            if oi%64==0{crate::guard::check();}
             let p = &poses[o.cam]; let x = pts[o.pt]; let r = res_fn(&p.r, &p.t, &x, k, o); let rn = (r[0] * r[0] + r[1] * r[1]).sqrt(); let w = if rn < 2.0 { 1.0 } else { 2.0 / rn };
             let c = p.apply(&x); let z = c[2].max(1e-9); let iz = 1.0 / z; let (xa, xb) = (c[0] * iz, c[1] * iz); let r2 = xa * xa + xb * xb; let sc = 1.0 + k.k1 * r2 + k.k2 * r2 * r2; let dsc = 2.0 * k.k1 + 4.0 * k.k2 * r2;
             let jd = [[sc + xa * dsc * xa, xa * dsc * xb], [xb * dsc * xa, sc + xb * dsc * xb]]; let dxn = [[iz, 0.0, -c[0] * iz * iz], [0.0, iz, -c[1] * iz * iz]];
@@ -258,11 +260,12 @@ pub fn bundle_adjust(poses: &mut [Pose], pts: &mut [V3], obs: &[BaObs], k: &mut 
         }
         let mut improved = false;
         for _try in 0..8 {
+            crate::guard::check();
             let mut s = hcc.clone(); let mut g = bc.clone(); for i in 0..d { s[i * d + i] += lambda * (hcc[i * d + i] + 1e-6); }
             // translation columns in rot_only mode: pin to zero via a stiff prior
             if fl.rot_only { for c in 1..nc { for j in 3..6 { let i = 6 * (c - 1) + j; s[i * d + i] += 1e12; } } }
             let mut pinv: Vec<Option<M3>> = Vec::with_capacity(np);
-            for j in 0..np { let mut h = hpp[j]; for a in 0..3 { h[a][a] += lambda * (hpp[j][a][a] + 1e-9) + 1e-12; } let hi = inv3(&h); pinv.push(hi);
+            for j in 0..np { if j%16==0{crate::guard::check();}let mut h = hpp[j]; for a in 0..3 { h[a][a] += lambda * (hpp[j][a][a] + 1e-9) + 1e-12; } let hi = inv3(&h); pinv.push(hi);
                 if let Some(hi) = &hi { let rows: Vec<(&usize, &[f64; 3])> = hcp[j].iter().collect();
                     for (ra, ea) in &rows { let t = mv(hi, ea); g[**ra] -= dot(&t, &bp[j]); for (rb, eb) in &rows { s[**ra * d + **rb] -= dot(&t, eb); } } } }
             if d > 0 && !solve_spd(&mut s, &mut g, d) { lambda *= 10.0; continue; }
@@ -292,9 +295,12 @@ fn obs_at(tr: &Track, frame: usize) -> Option<(f64, f64)> { let i = tr.obs.parti
 fn parallax_angle(c1: &V3, c2: &V3, x: &V3) -> f64 { let a = [x[0] - c1[0], x[1] - c1[1], x[2] - c1[2]]; let b = [x[0] - c2[0], x[1] - c2[1], x[2] - c2[2]]; (dot(&a, &b) / (norm(&a) * norm(&b)).max(1e-18)).clamp(-1.0, 1.0).acos().to_degrees() }
 
 pub fn solve(tracks: &[Track], nframes: usize, w: f64, h: f64, o: &SolveOpts) -> Result<Solution, String> {
+    solve_full_seeded(tracks,nframes,w,h,o,None)
+}
+fn solve_full_seeded(tracks:&[Track],nframes:usize,w:f64,h:f64,o:&SolveOpts,known:Option<Intr>)->Result<Solution,String>{
     if nframes < 3 { return Err("need at least 3 frames".into()); }
     let mut notes = vec![]; let mut rng = Rng(o.seed | 1);
-    let mut k = Intr { f: o.focal_px.unwrap_or(w.max(h) * 0.9), cx: w / 2.0, cy: h / 2.0, k1: 0.0, k2: 0.0, p1: 0.0, p2: 0.0 };
+    let mut k = known.unwrap_or_else(||Intr { f: o.focal_px.unwrap_or(w.max(h) * 0.9), cx: w / 2.0, cy: h / 2.0, k1: 0.0, k2: 0.0, p1: 0.0, p2: 0.0 });
     let nk = o.max_keyframes.clamp(3, nframes); let kf: Vec<usize> = (0..nk).map(|i| (i * (nframes - 1)) / (nk - 1)).collect::<Vec<_>>(); let mut kf = kf; kf.dedup();
     // ---- init pair: first keyframe vs the candidate with best inliers x parallax
     let pair_data = |a: usize, b: usize| -> Vec<(usize, (f64, f64), (f64, f64))> { tracks.iter().enumerate().filter_map(|(i, t)| Some((i, obs_at(t, a)?, obs_at(t, b)?))).collect() };
@@ -454,18 +460,19 @@ pub fn pyramid(img: &[f32], w: usize, h: usize, n: usize) -> Pyr { let mut lv = 
 pub fn detect(img: &[f32], w: usize, h: usize, max: usize, min_dist: f32, avoid: &[(f64, f64)]) -> Vec<(f64, f64)> {
     let r = 3i32; let mut score = vec![0f32; w * h];
     let mut ix = vec![0f32; w * h]; let mut iy = vec![0f32; w * h];
-    for y in 1..h - 1 { for x in 1..w - 1 { ix[y * w + x] = (img[y * w + x + 1] - img[y * w + x - 1]) * 0.5; iy[y * w + x] = (img[(y + 1) * w + x] - img[(y - 1) * w + x]) * 0.5; } }
+    for y in 1..h - 1 { crate::guard::check();for x in 1..w - 1 { ix[y * w + x] = (img[y * w + x + 1] - img[y * w + x - 1]) * 0.5; iy[y * w + x] = (img[(y + 1) * w + x] - img[(y - 1) * w + x]) * 0.5; } }
     let m = (r + 1) as usize; if w <= 2 * m + 2 || h <= 2 * m + 2 { return vec![]; }
-    for y in m..h - m { for x in m..w - m { let (mut a, mut b, mut c) = (0f32, 0f32, 0f32);
+    for y in m..h - m { crate::guard::check();for x in m..w - m { let (mut a, mut b, mut c) = (0f32, 0f32, 0f32);
         for dy in -r..=r { for dx in -r..=r { let i = ((y as i32 + dy) as usize) * w + (x as i32 + dx) as usize; a += ix[i] * ix[i]; b += ix[i] * iy[i]; c += iy[i] * iy[i]; } }
         let tr_ = a + c; let det = a * c - b * b; score[y * w + x] = tr_ / 2.0 - ((tr_ * tr_ / 4.0 - det).max(0.0)).sqrt(); } }
     let mut cand: Vec<(f32, usize, usize)> = vec![]; let mx = score.iter().cloned().fold(0f32, f32::max); let th = mx * 0.01;
-    for y in m..h - m { for x in m..w - m { let s = score[y * w + x]; if s > th && s >= score[y * w + x - 1] && s >= score[y * w + x + 1] && s >= score[(y - 1) * w + x] && s >= score[(y + 1) * w + x] { cand.push((s, x, y)); } } }
-    cand.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
+    for y in m..h - m { crate::guard::check();for x in m..w - m { let s = score[y * w + x]; if s > th && s >= score[y * w + x - 1] && s >= score[y * w + x + 1] && s >= score[(y - 1) * w + x] && s >= score[(y + 1) * w + x] { cand.push((s, x, y)); } } }
+    let mut comparisons=0usize;
+    cand.sort_by(|a,b|{comparisons+=1;if comparisons%4096==0{crate::guard::check();}b.0.partial_cmp(&a.0).unwrap()});
     let cell = min_dist.max(2.0); let gw = (w as f32 / cell) as usize + 1; let gh = (h as f32 / cell) as usize + 1; let mut grid: Vec<Vec<(f32, f32)>> = vec![vec![]; gw * gh];
     for &(px, py) in avoid { let (gx, gy) = ((px as f32 / cell) as usize, (py as f32 / cell) as usize); if gx < gw && gy < gh { grid[gy * gw + gx].push((px as f32, py as f32)); } }
     let mut out = vec![];
-    for (_, x, y) in cand { if out.len() >= max { break; } let (gx, gy) = ((x as f32 / cell) as usize, (y as f32 / cell) as usize); let mut ok = true;
+    for (ci,(_, x, y)) in cand.into_iter().enumerate() { if ci%1024==0{crate::guard::check();}if out.len() >= max { break; } let (gx, gy) = ((x as f32 / cell) as usize, (y as f32 / cell) as usize); let mut ok = true;
         'g: for yy in gy.saturating_sub(1)..(gy + 2).min(gh) { for xx in gx.saturating_sub(1)..(gx + 2).min(gw) { for &(px, py) in &grid[yy * gw + xx] { if (px - x as f32).powi(2) + (py - y as f32).powi(2) < min_dist * min_dist { ok = false; break 'g; } } } }
         if ok { grid[gy * gw + gx].push((x as f32, y as f32)); out.push((x as f64, y as f64)); } }
     out
@@ -483,7 +490,7 @@ pub fn lk_level(p: &(Vec<f32>, usize, usize), c: &(Vec<f32>, usize, usize), pt: 
 pub fn klt(pp: &Pyr, cp: &Pyr, pts: &[(f64, f64)], win: i32) -> Vec<Option<(f64, f64)>> {
     let nl = pp.lv.len().min(cp.lv.len());
     let run = |a: &Pyr, b: &Pyr, p: (f64, f64)| -> Option<(f64, f64, f32)> { let mut g = (0f32, 0f32); let mut e = 0.0; for l in (0..nl).rev() { let s = (1u32 << l) as f32; let pt = (p.0 as f32 / s, p.1 as f32 / s); let r = lk_level(&a.lv[l], &b.lv[l], pt, g, win)?; g = if l > 0 { (r.0 * 2.0, r.1 * 2.0) } else { (r.0, r.1) }; e = r.2; } Some((p.0 + g.0 as f64, p.1 + g.1 as f64, e)) };
-    pts.iter().map(|&p| { let (w, h) = (pp.lv[0].1 as f64, pp.lv[0].2 as f64); let (x, y, e) = run(pp, cp, p)?; if x < 4.0 || y < 4.0 || x > w - 5.0 || y > h - 5.0 || e > 18.0 { return None; } let (bx, by, _) = run(cp, pp, (x, y))?; if (bx - p.0).powi(2) + (by - p.1).powi(2) > 1.0 { return None; } Some((x, y)) }).collect()
+    pts.iter().map(|&p| { crate::guard::check();let (w, h) = (pp.lv[0].1 as f64, pp.lv[0].2 as f64); let (x, y, e) = run(pp, cp, p)?; if x < 4.0 || y < 4.0 || x > w - 5.0 || y > h - 5.0 || e > 18.0 { return None; } let (bx, by, _) = run(cp, pp, (x, y))?; if (bx - p.0).powi(2) + (by - p.1).powi(2) > 1.0 { return None; } Some((x, y)) }).collect()
 }
 /// Build feature tracks over a sequence of gray frames (each w*h, 0..255).
 pub fn build_tracks(frames: &mut dyn FnMut(usize) -> Result<Vec<f32>, String>, nframes: usize, w: usize, h: usize, max_feat: usize) -> Result<Vec<Track>, String> {
@@ -492,7 +499,7 @@ pub fn build_tracks(frames: &mut dyn FnMut(usize) -> Result<Vec<f32>, String>, n
     let md = (w.min(h) as f32 / 40.0).max(8.0);
     for (x, y) in detect(&prev, w, h, max_feat, md, &[]) { active.push((Track { obs: vec![(0, x, y)] }, (x, y))); }
     for f in 1..nframes {
-        let cur = frames(f)?; let cur_p = pyramid(&cur, w, h, 4); let pts: Vec<_> = active.iter().map(|a| a.1).collect(); let res = klt(&prev_p, &cur_p, &pts, 7);
+        crate::guard::check();let cur = frames(f)?; let cur_p = pyramid(&cur, w, h, 4); let pts: Vec<_> = active.iter().map(|a| a.1).collect(); let res = klt(&prev_p, &cur_p, &pts, 7);
         let mut next = vec![]; for ((mut t, _), r) in active.into_iter().zip(res) { match r { Some((x, y)) => { t.obs.push((f, x, y)); next.push((t, (x, y))); } None => done.push(t) } }
         active = next;
         if active.len() < max_feat * 7 / 10 { let av: Vec<_> = active.iter().map(|a| a.1).collect(); for (x, y) in detect(&cur, w, h, max_feat - active.len(), md, &av) { active.push((Track { obs: vec![(f, x, y)] }, (x, y))); } }
@@ -512,7 +519,7 @@ fn rot_ransac(pairs: &[((f64, f64), (f64, f64))], k: &Intr, thr: f64, rng: &mut 
     let n = pairs.len(); if n < 8 { return None; } let b1: Vec<V3> = pairs.iter().map(|p| bearing(p.0, k)).collect(); let b2: Vec<V3> = pairs.iter().map(|p| bearing(p.1, k)).collect();
     let pose_of = |r: &M3| Pose { r: *r, t: [0.0; 3] }; let err = |r: &M3, i: usize| -> f64 { let x = mv(&tp(r), &b2[i]); let _ = x; reproj_err(&pose_of(r), &b1[i], k, pairs[i].1) };
     let mut best: Option<(usize, M3)> = None;
-    for _ in 0..150 { let sidx = rng.pick(n, 3); let s1: Vec<V3> = sidx.iter().map(|&i| b1[i]).collect(); let s2: Vec<V3> = sidx.iter().map(|&i| b2[i]).collect();
+    for _ in 0..150 { crate::guard::check();let sidx = rng.pick(n, 3); let s1: Vec<V3> = sidx.iter().map(|&i| b1[i]).collect(); let s2: Vec<V3> = sidx.iter().map(|&i| b2[i]).collect();
         if let Some(r) = kabsch(&s1, &s2) { let c = (0..n).filter(|&i| err(&r, i) < thr).count(); if best.as_ref().map(|b| c > b.0).unwrap_or(true) { best = Some((c, r)); } } }
     let (_, mut r) = best?; for _ in 0..3 { let inl: Vec<usize> = (0..n).filter(|&i| err(&r, i) < thr).collect(); if inl.len() < 6 { break; } if let Some(r2) = kabsch(&inl.iter().map(|&i| b1[i]).collect::<Vec<_>>(), &inl.iter().map(|&i| b2[i]).collect::<Vec<_>>()) { r = r2; } }
     let inl: Vec<usize> = (0..n).filter(|&i| err(&r, i) < thr).collect(); if inl.len() < 8 { None } else { Some((r, inl)) }
@@ -520,9 +527,12 @@ fn rot_ransac(pairs: &[((f64, f64), (f64, f64))], k: &Intr, thr: f64, rng: &mut 
 /// Rotation-only camera solve. Recovers per-frame orientation, focal (and optionally radial distortion / principal point) from tracks;
 /// translation and scene depth are NOT recoverable from a nodal pan, so `points` are unit view directions and every camera centre is the origin.
 pub fn solve_rotation(tracks: &[Track], nframes: usize, w: f64, h: f64, o: &SolveOpts) -> Result<Solution, String> {
+    solve_rotation_seeded(tracks,nframes,w,h,o,None)
+}
+fn solve_rotation_seeded(tracks:&[Track],nframes:usize,w:f64,h:f64,o:&SolveOpts,known:Option<Intr>)->Result<Solution,String>{
     if nframes < 2 { return Err("need at least 2 frames".into()); } let mut rng = Rng(o.seed | 5); let mut notes = vec!["rotation-only solve: orientation per frame and focal length; no translation or depth exists in a nodal pan".to_string()];
     let nk = o.max_keyframes.clamp(3, nframes); let mut kf: Vec<usize> = (0..nk).map(|i| (i * (nframes - 1)) / (nk - 1)).collect(); kf.dedup();
-    let mut k = Intr { f: o.focal_px.unwrap_or(w.max(h) * 0.9), cx: w / 2.0, cy: h / 2.0, k1: 0.0, k2: 0.0, p1: 0.0, p2: 0.0 };
+    let mut k = known.unwrap_or_else(||Intr { f: o.focal_px.unwrap_or(w.max(h) * 0.9), cx: w / 2.0, cy: h / 2.0, k1: 0.0, k2: 0.0, p1: 0.0, p2: 0.0 });
     let chain = |k: &Intr, rng: &mut Rng| -> Option<(Vec<M3>, f64)> { let mut rs = vec![ID3]; let mut tot = 0.0; let mut cnt = 0;
         for wnd in kf.windows(2) { let pairs: Vec<_> = tracks.iter().filter_map(|t| Some((obs_at(t, wnd[0])?, obs_at(t, wnd[1])?))).collect(); let (r, inl) = rot_ransac(&pairs, k, o.reproj_thresh, rng)?; rs.push(mm(&r, rs.last().unwrap()));
             let pose = Pose { r, t: [0.0; 3] }; for &i in &inl { let b = bearing(pairs[i].0, k); tot += reproj_err(&pose, &b, k, pairs[i].1); cnt += 1; } }
@@ -552,6 +562,25 @@ pub fn solve_rotation(tracks: &[Track], nframes: usize, w: f64, h: f64, o: &Solv
     for f in 0..nframes { if let Some(p) = &poses[f] { let (mut s2, mut n) = (0.0, 0); for (t, x) in ids_sorted.iter().zip(&points) { if let Some(ob) = obs_at(&tracks[*t], f) { let e = reproj_err(p, x, &k, ob); if e < cut { s2 += e * e; n += 1; } else { out_obs += 1; } } } if n > 0 { frame_rms[f] = (s2 / n as f64).sqrt(); tot += s2; cnt += n; } } }
     let registered = poses.iter().filter(|p| p.is_some()).count(); notes.push(format!("{registered}/{nframes} frames registered; rms over inlier observations (<{cut:.1}px), {out_obs} outliers rejected"));
     Ok(Solution { mode: "rotation_only", k1k2: [k.k1, k.k2], poses, intr: k, points, point_track: ids_sorted, rms: if cnt > 0 { (tot / cnt as f64).sqrt() } else { f64::NAN }, frame_rms, registered, notes })
+}
+/// Native ordinal observations are already expressed in the reviewed
+/// pixel-edge convention. Use one immutable known pinhole, no intrinsic
+/// refinement or automatic hypothesis fallback. Legacy callers retain their
+/// centered initializer and existing unrestricted options.
+pub(crate) fn solve_known_pinhole(tracks:&[Track],nframes:usize,w:f64,h:f64,k:Intr,o:&SolveOpts,mode:&str)->Result<Solution,String>{
+    if !w.is_finite()||!h.is_finite()||w<=0.||h<=0.||!k.f.is_finite()||k.f<1.
+        ||!(0. ..=w).contains(&k.cx)||!(0. ..=h).contains(&k.cy)
+        ||[k.k1,k.k2,k.p1,k.p2].iter().any(|x|x.to_bits()!=0f64.to_bits())
+        ||o.focal_px.map(f64::to_bits)!=Some(k.f.to_bits())
+        ||o.refine_dist||o.refine_focal||o.refine_pp||o.tangential{
+        return Err("known native pinhole requires fixed finite reviewed intrinsics and positive-zero distortion".into())
+    }
+    crate::guard::check();
+    match mode{
+        "full"=>solve_full_seeded(tracks,nframes,w,h,o,Some(k)),
+        "rotation"=>solve_rotation_seeded(tracks,nframes,w,h,o,Some(k)),
+        _=>Err("native camera solve requires explicit full or rotation hypothesis".into()),
+    }
 }
 /// Solve with automatic fallback: full 3D when the camera translates, rotation-only otherwise.
 pub fn solve_auto(tracks: &[Track], nframes: usize, w: f64, h: f64, o: &SolveOpts, mode: &str) -> Result<Solution, String> {

@@ -4,6 +4,8 @@
 use super::*;
 #[path = "returned/native_composite.rs"]
 pub(super) mod native_composite;
+#[path = "returned/native_solve.rs"]
+pub(super) mod native_solve;
 use crate::{
     deps::{DepRecord, Sha256},
     media_pins::Pin,
