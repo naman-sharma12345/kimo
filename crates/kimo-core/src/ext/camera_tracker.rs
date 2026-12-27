@@ -96,6 +96,33 @@ pub fn lens_effect(kind: &str, params: &Params, strings: &BTreeMap<String, Strin
     Ok(())
 }
 
+// The exact static lens data written by attach_camera_lens. Keep the
+// source-to-scene bridge on the same normalization and provenance contract.
+fn saved_calibration_params(k: sfm::Intr, w: usize, h: usize) -> Params {
+    [("focal_px", k.f), ("cx", k.cx / w as f64), ("cy", k.cy / h as f64),
+        ("k1", k.k1), ("k2", k.k2), ("p1", k.p1), ("p2", k.p2),
+        (CAL_W, w as f64), (CAL_H, h as f64)]
+        .into_iter().map(|(n,v)| (n.to_string(), Prop::new(v))).collect()
+}
+/// Validate the actual single calibrated lens effect, not merely a caller
+/// assertion that a plate has been corrected. No dependency reads here.
+pub(super) fn matches_attached_lens(
+    e: &crate::model::Effect, k: sfm::Intr, w: usize, h: usize, sha: &str,
+) -> Result<(), String> {
+    let expected = saved_calibration_params(k, w, h);
+    if e.kind != "lens_undistort" || e.strings.len() != 1
+        || e.strings.get(CAL_SHA).map(String::as_str) != Some(sha)
+        || e.params.len() != expected.len()
+        || expected.iter().any(|(n,p)| !e.params.get(n).is_some_and(|v|
+            v.base == p.base && v.keys.is_empty() && v.expr.is_empty()))
+    {
+        return Err("plate must carry exactly the unchanged attached calibration from this solve".into());
+    }
+    calibrated_lens(&e.kind, &e.params, &e.strings, w, h, 0.)?
+        .ok_or("attached lens lacks calibration dimensions")?;
+    Ok(())
+}
+
 // ---------- Persist a bound solved lens as a non-destructive plate effect ----------
 fn attach_camera_lens(ss:&mut Session,a:&Value)->Result<Value,String> {
     let args=a.as_object().ok_or("arguments must be an object")?;
@@ -126,8 +153,7 @@ fn attach_camera_lens(ss:&mut Session,a:&Value)->Result<Value,String> {
     if rw!=p.width as usize||rh!=p.height as usize||rw==0||rh==0{return Err("source canvas changed since solve".into());}
     if registered<3||!rms.is_finite(){return Err("camera solve has insufficient finite registered-frame evidence".into());}
     lens_check("attach_camera_lens",&k)?;
-    let params:Params=[("focal_px",k.f),("cx",k.cx/rw as f64),("cy",k.cy/rh as f64),("k1",k.k1),("k2",k.k2),("p1",k.p1),("p2",k.p2),(CAL_W,rw as f64),(CAL_H,rh as f64)]
-        .into_iter().map(|(n,v)|(n.to_string(),Prop::new(v))).collect();
+    let params = saved_calibration_params(k, rw, rh);
     let proof=SourceBinding::summary(&binding);
     let sha=proof["file_sha256"].as_str().ok_or("missing bound source hash")?.to_string();
     let strings=BTreeMap::from([(CAL_SHA.to_string(),sha.clone())]);

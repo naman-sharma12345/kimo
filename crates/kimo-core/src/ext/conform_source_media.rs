@@ -369,8 +369,11 @@ fn ffmpeg(path: &Path) -> Process {
     c
 }
 fn hashes(path: &Path, pix: &str, deadline: Instant) -> Result<(Rat, Vec<HashEntry>), String> {
+    hashes_with_input(ffmpeg(path), pix, deadline)
+}
+fn hashes_with_input(mut input: Process, pix: &str, deadline: Instant) -> Result<(Rat, Vec<HashEntry>), String> {
     let bytes = capture_bounded(
-        ffmpeg(path).args([
+        input.args([
             "-map",
             "0:v:0",
             "-an",
@@ -890,5 +893,5 @@ pub fn commands() -> Vec<Command> {
         ("fps_num",n("exact output rate numerator; omit both for exact project rate")),("fps_den",n("exact rate denominator")),
         ("audio_mode",json!({"type":"string","enum":["keep","omit"],"default":"keep"})),
         ("max_output_mib",json!({"type":"integer","minimum":16,"maximum":32768,"default":4096}))],
-        &["asset_id","output_dir"]),run},plate::command(),returned::command()]
+        &["asset_id","output_dir"]),run},plate::command(),returned::command(),returned::native_composite::command()]
 }

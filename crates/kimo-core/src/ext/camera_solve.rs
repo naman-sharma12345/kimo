@@ -5,6 +5,8 @@ use super::track_diag::{SourceBinding,source_geometry};
 use crate::model::{Project,Clip,Source};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
+#[path = "camera_solve/scene_packet.rs"]
+mod scene_packet;
 
 /// tangential: the solve was asked for p1/p2 (reported as lens.p1/p2). applied: (scale_px, fov) of the last apply_camera_solve, so set_ground_plane
 /// can re-apply. placed: (clip_id, point index, scale_px, depth-sized) of layers place_at_track created, moved (and for solids/text re-sized) along when the solve is re-oriented.
@@ -96,9 +98,10 @@ pub fn commands() -> Vec<Command> { vec![
             let mut m = STORE.lock().unwrap(); let id = format!("solve{}", m.len() + 1); let j = summary(&id, &rec); m.insert(id, rec); Ok(j) } },
     Command { name: "list_camera_solves", description: "List camera solves made this session with their quality summaries.", mutates: false, schema: obj(vec![], &[]),
         run: |_, _| { let m = STORE.lock().unwrap(); Ok(json!({"solves": m.iter().map(|(k, r)| summary(k, r)).collect::<Vec<_>>()})) } },
-    Command { name: "camera_solve_info", description: "Details of a camera solve: quality summary and per-frame solved camera (cam_* values in Kimo convention) with per-frame reprojection error. Use frames=[i,...] or every=N to subsample; default returns first/last 5 frames.", mutates: false,
-        schema: obj(vec![("solve_id", s("default: latest")), ("scale_px", n("pixels per solver unit, default 1000")), ("every", n("return every Nth solved frame")), ("frames", json!({"type":"array","items":{"type":"number"},"description":"solve-relative frame indices"}))], &[]),
-        run: |_, a| { let m = STORE.lock().unwrap(); let (id, r) = getrec(&m, a)?; let sc = opt_num(a, "scale_px", 1000.0); let n = r.sol.poses.len();
+    Command { name: "camera_solve_info", description: "Camera solve measurements and per-frame poses. Legacy fields include cam_* controls and reprojection error; use frames or every to subsample. Optional scene_packet provides bounded explicit optical-eye Camera-v2 samples for native scene rendering, with exact source binding, measured frame labels and pinned paging. Only centered square-pixel solves with unchanged raw zero-distortion or exactly attached corrected lens; no interpolated or missing poses, no off-axis support. Scene coordinates are scaled solver-world coordinates, not the legacy focal-offset timeline space.", mutates: false,
+        schema: obj(vec![("solve_id", s("default: latest; explicit required with scene_packet")), ("scale_px", n("legacy pixels per solver unit, default 1000")), ("every", n("legacy return every Nth solved sample")), ("frames", json!({"type":"array","items":{"type":"number"},"description":"legacy solve-relative sample indices"})),
+            ("scene_packet", scene_packet::schema())], &[]),
+        run: |ss, a| { if a.get("scene_packet").is_some() { return scene_packet::run(ss, a); } let m = STORE.lock().unwrap(); let (id, r) = getrec(&m, a)?; let sc = opt_num(a, "scale_px", 1000.0); let n = r.sol.poses.len();
             let sel: Vec<usize> = if let Some(v) = a.get("frames").and_then(|v| v.as_array()) { v.iter().filter_map(|x| x.as_u64()).map(|x| x as usize).filter(|&x| x < n).collect() } else if let Some(e) = a.get("every").and_then(|v| v.as_f64()) { (0..n).step_by(e.max(1.0) as usize).collect() } else { (0..n.min(5)).chain(n.saturating_sub(5).max(5)..n).collect() };
             let mut j = summary(&id, r); j["frames_data"] = json!(sel.iter().map(|&i| frame_json(r, i, sc)).collect::<Vec<_>>()); Ok(j) } },
     Command { name: "apply_camera_solve", description: "Write a solved camera into the project camera as keyframes, so 3D layers track the footage. Write the solved camera into the project camera as linear cam_x/cam_y/cam_z/cam_pan/cam_tilt/cam_roll/cam_fov keyframes at timeline times (clip start + frame time), so scene3d/3D layers and shard bursts track the footage. World units: frame 0 sits at the default camera; scene point at solver depth d lies at z = d*scale_px - focal_px... (see export_camera_solve points_kimo). scale_px sets pixels per solver unit. Replaces existing keys for those camera properties in the solved time span. Project camera is centered; off-axis principal point remains a lens calibration only and returns a projection warning. Undoable.", mutates: true,

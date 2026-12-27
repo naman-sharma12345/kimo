@@ -20,11 +20,12 @@ fn write(
     white: f64,
     lens: Option<&Lens>,
 ) -> Result<(), String> {
-    write_picture((out.width, out.height), &out.associated_rgba, path, gamut, white, lens, false)
+    write_picture((out.width, out.height), &out.associated_rgba, path, gamut, white, lens, false, None)
 }
 fn write_picture(
     (width, height): (usize, usize), rgba: &[f32], path: &str,
     gamut: usize, white: f64, lens: Option<&Lens>, composite: bool,
+    plate_stamp: Option<(i32, i32, i32)>,
 ) -> Result<(), String> {
     use exr::{meta::attribute::Chromaticities, prelude::*};
     let (p, w) = crate::color::managed::chroma(gamut);
@@ -66,6 +67,11 @@ fn write_picture(
             AttributeValue::I32(lens.samples as i32),
         );
     }
+    if let Some((frame, numerator, denominator)) = plate_stamp {
+        for (name, value) in [("kimoPlateFrame", frame), ("kimoPlateRateNum", numerator), ("kimoPlateRateDen", denominator)] {
+            attr.other.insert(Text::from(name), AttributeValue::I32(value));
+        }
+    }
     let layer = Layer::new(
         (width, height),
         attr,
@@ -87,6 +93,17 @@ fn write_picture(
         .non_parallel()
         .to_file(path)
         .map_err(|e| e.to_string())
+}
+/// Native facility return producer. Ordinal and rate stamps come only from the
+/// verified original plate manifest. Existing single-frame outputs are unchanged.
+pub(in crate::ext) fn write_stamped_composite(
+    frame: &crate::effects::Frame, path: &str, white: f64,
+    plate_frame: i64, rate: (i64, i64),
+) -> Result<(), String> {
+    let stamp = (i32::try_from(plate_frame).map_err(|_| "plate frame marker overflow")?,
+        i32::try_from(rate.0).map_err(|_| "plate rate numerator overflow")?,
+        i32::try_from(rate.1).map_err(|_| "plate rate denominator overflow")?);
+    write_picture((frame.w, frame.h), &frame.d, path, 0, white, None, true, Some(stamp))
 }
 pub fn commands() -> Vec<Command> {
     vec![Command{
@@ -165,7 +182,7 @@ fn composite_command() -> Command {
                 let inputs: Vec<TextureInput> = if a.get("textures").is_some() { read(a, "textures")? } else { Vec::new() };
                 let textures = TextureSet::prepare(&inputs, gamut)?;
                 let out = composite::render_textured(&scene, frame, &options, &textures)?;
-                write_picture((w, h), &out.frame.d, draft, gamut, white, None, true)?;
+                write_picture((w, h), &out.frame.d, draft, gamut, white, None, true, None)?;
                 Ok(json!({"path":path,"size":[w,h],"gamut_id":gamut,"reference_white_nits":white,
                     "domain":"scene_linear","alpha_mode":"associated","alpha_policy":"opaque A=1 everywhere",
                     "camera_model":"pinhole","registration":"caller asserted matching origin-zero square-pixel undistorted plate; no warp/tracking",

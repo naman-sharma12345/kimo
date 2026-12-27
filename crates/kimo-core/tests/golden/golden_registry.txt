@@ -125,7 +125,7 @@ cache_set_budget 422160a7f6a95562
 cache_stats fda818c878e0e6dc
 camera_clip_triangle bb5e8ec86c11e72f
 camera_project_points 9925e0b55b1c4af3
-camera_solve_info 68eba83a999378cc
+camera_solve_info 64e65f0cc9354146
 cancel_job 71597b2319b6d6cf
 caption_engine_compose d7164f5490da9218
 caption_from_words d4af19d3caa9173c
@@ -178,6 +178,7 @@ delete_subclip 226368377cade575
 delete_track e83a622c3e4b81fe
 derive_vertex_tangents 9f133ebacc301575
 describe_frame 485099af7f7b4b5e
+detach_audio 55c972560526e78f
 detach_sequence_instance 0731db71a86b77c0
 detect 5087f297ca58b2da
 detect_beats 0a305ba852c6ffd1
@@ -486,6 +487,7 @@ render_high_bit_still 87b1c22d2b9d033e
 render_mask 09df0b1a29eac383
 render_mesh_camera_pass b8c3fb682443996e
 render_mesh_cpu_reference 106df2b961354147
+render_native_shot_composite_return 014be35784063fea
 render_ocio_display_view 413392dc0f5e7a7b
 render_offscreen_mesh_normal e5810f0e1140caa9
 render_particle_flow 95a456d9c677b106
