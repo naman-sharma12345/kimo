@@ -386,6 +386,7 @@ impl State {
             }
         }
         let bound_delivery = delivery && self.has_delivery_evidence();
+        let expected = bound_delivery.then(|| self.delivery[0].1.clone());
         let c = self
             .current
             .as_mut()
@@ -400,6 +401,24 @@ impl State {
                 return Ok(None);
             }
         };
+        if let Some(expected) = expected {
+            // Warm in-memory delivery frames need no repeated content read.
+            // This branch is only reached to decode a new native window;
+            // compare its private checkout against the accepted receipt
+            // and verify snapshot + authored original BEFORE any more read.
+            let fp = c.snapshot.original_fingerprint();
+            let check = if fp.stamp != expected.stamp || fp.sha256 != expected.sha256 {
+                Err("original changed between sequential delivery windows".into())
+            } else {
+                c.check_source(deadline)
+            };
+            if let Err(e) = check {
+                self.clear();
+                return Err(format!(
+                    "original sequential delivery identity changed: {e}"
+                ));
+            }
+        }
         match c.window(j.start, j.count, limit, deadline) {
             Ok(fr) => {
                 if delivery && !self.remember_delivery()? {

@@ -393,3 +393,50 @@ fn authored_parent_symlink_retarget_invalidates_warm_review_and_final_delivery()
         .contains("original source changed"));
     assert!(!delivered.parent().unwrap().exists());
 }
+
+#[test]
+fn bound_delivery_reuses_immutable_warm_pixels_but_refuses_stale_final_publication() {
+    let t = Temp::new();
+    let source = t.path("warm-delivery.mp4");
+    fixture(&source, false);
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&source)
+        .unwrap()
+        .write_all(b"\0\0\0\x0cfree1234")
+        .unwrap();
+    let (p, id) = project(&source, 25., 0., 8.0);
+    if crate::hw::nvdec_for(source.to_str().unwrap()) {
+        return;
+    }
+    let mut delivery = Cache::new_export();
+    enable(&mut delivery);
+    prepare_window(&p, &mut delivery, 0., 0., 7, false, false).unwrap();
+    let snap = member(&mut delivery).unwrap();
+    let original = delivery.frames_of(&id).unwrap().buf.clone();
+    assert_eq!(next(&mut delivery), Some(7));
+    let mt = fs::metadata(&source).unwrap().modified().unwrap();
+    let mut b = fs::read(&source).unwrap();
+    let last = b.len() - 1;
+    b[last] ^= 1;
+    fs::write(&source, b).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&source)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(mt))
+        .unwrap();
+    // No native reader is asked for another byte. The immutable raw cache
+    // can safely render an already accepted frame despite a same-stat live
+    // pathname mutation; a delivery may never publish that stale source.
+    let at = 2. / p.fps;
+    prepare_window(&p, &mut delivery, at, at, 7, false, false).unwrap();
+    assert_eq!(next(&mut delivery), Some(7));
+    assert_eq!(member(&mut delivery).unwrap(), snap);
+    assert_eq!(delivery.frames_of(&id).unwrap().buf, original);
+    assert!(delivery
+        .finish_original_continuation_delivery()
+        .unwrap_err()
+        .contains("original source changed"));
+    assert!(!snap.parent().unwrap().exists());
+}

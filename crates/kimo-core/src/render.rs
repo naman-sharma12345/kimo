@@ -675,9 +675,19 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
         cache.clear_original_continuation();
         if stale_cursor {continuation_allowed=false;}
     }
-    else if let Err(e)=cache.continuation.get_mut().unwrap_or_else(|e|e.into_inner()).refresh(){
-        cache.clear_original_continuation();continuation_allowed=false;
-        if cache.export_mode{return Err(format!("original sequential delivery identity changed: {e}"));}
+    else {
+        // A one-source sequential delivery's already accepted in-memory
+        // pixels cannot change when the pathname changes. Do not rehash a
+        // complete original on every tiny compose batch that reuses them.
+        // Actual new native decode/replay windows verify full source identity
+        // before and after reading; final movie publication checks it again.
+        let bound_delivery=cache.export_mode&&cache.continuation.get_mut().unwrap_or_else(|e|e.into_inner()).has_delivery_evidence();
+        if !bound_delivery {
+            if let Err(e)=cache.continuation.get_mut().unwrap_or_else(|e|e.into_inner()).refresh(){
+                cache.clear_original_continuation();continuation_allowed=false;
+                if cache.export_mode{return Err(format!("original sequential delivery identity changed: {e}"));}
+            }
+        }
     }
 
     // Explicit preview/stream callers retain control of their decode budget.
