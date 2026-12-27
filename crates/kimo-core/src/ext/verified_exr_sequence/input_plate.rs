@@ -3,8 +3,7 @@
 //! mutable original path reopened after an unrelated identity check.
 use super::output_package::SequencePackageSpec;
 use super::{
-    canonical_dir, check_identity, hash_ok, member, reviewed_manifest, Alpha, Manifest, Row,
-    Storage,
+    canonical_dir, hash_ok, member, parse_manifest, Alpha, Manifest, Row, Storage, MAX_JSON,
 };
 use crate::{deps::Sha256, effects::Frame};
 use serde_json::Value;
@@ -17,6 +16,135 @@ use std::{
 const MAX_PLATE_BYTES: u64 = 4 << 30;
 pub(crate) const MAX_SHOT_FRAMES: usize = 16;
 
+// Equivalent bounded regular-handle discipline to certified native media
+// seek. No pathname rehash may follow a swapped FIFO or Windows reparse
+// point, and no byte read can extend beyond the reviewed extent plus one.
+fn reject_reparse(meta: &fs::Metadata) -> Result<(), String> {
+    if meta.file_type().is_symlink() {
+        return Err("registered shot refuses symlink inputs".into());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return Err("registered shot refuses reparse-point inputs".into());
+        }
+    }
+    Ok(())
+}
+fn regular_stamp(meta: &fs::Metadata, limit: u64) -> Result<crate::proxy::Stamp, String> {
+    reject_reparse(meta)?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > limit {
+        return Err("registered shot requires a bounded regular nonsymlink input".into());
+    }
+    let t = meta
+        .modified()
+        .map_err(|e| e.to_string())?
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?;
+    Ok(crate::proxy::Stamp {
+        bytes: meta.len(),
+        modified_ns: t.as_nanos().to_string(),
+    })
+}
+fn path_stamp(path: &Path, limit: u64) -> Result<crate::proxy::Stamp, String> {
+    regular_stamp(
+        &fs::symlink_metadata(path).map_err(|e| e.to_string())?,
+        limit,
+    )
+}
+fn reviewed_member(root: &Path, name: &str, limit: u64) -> Result<PathBuf, String> {
+    let raw = root.join(name);
+    path_stamp(&raw, limit)?;
+    // Existing canonical-member validation prevents escaping the reviewed
+    // directory. Open the original name, not a resolved symlink target.
+    member(root, name)?;
+    Ok(raw)
+}
+fn bounded_fingerprint(
+    path: &Path,
+    expected: u64,
+    limit: u64,
+    mut output: Option<&mut dyn Write>,
+) -> Result<crate::proxy::Fingerprint, String> {
+    if expected == 0 || expected > limit {
+        return Err("registered shot bounded source extent is invalid".into());
+    }
+    let before = path_stamp(path, limit)?;
+    if before.bytes != expected {
+        return Err("registered original plate size differs from reviewed extent".into());
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x00200000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
+    let mut file = options.open(path).map_err(|e| e.to_string())?;
+    if regular_stamp(&file.metadata().map_err(|e| e.to_string())?, limit)? != before {
+        return Err("registered shot source changed while opening regular handle".into());
+    }
+    crate::resource_limits::reserve(1 << 20)?;
+    let mut buf = vec![0u8; 1 << 20];
+    let mut hash = Sha256::new();
+    let mut left = expected;
+    while left > 0 {
+        crate::guard::check();
+        let n = file
+            .read(&mut buf[..left.min(1 << 20) as usize])
+            .map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Err("registered shot source truncated during bounded read".into());
+        }
+        hash.update(&buf[..n]);
+        if let Some(dest) = output.as_deref_mut() {
+            dest.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+        }
+        left -= n as u64;
+    }
+    if file.read(&mut [0u8; 1]).map_err(|e| e.to_string())? != 0
+        || regular_stamp(&file.metadata().map_err(|e| e.to_string())?, limit)? != before
+        || path_stamp(path, limit)? != before
+    {
+        return Err("registered shot source grew or changed during bounded read".into());
+    }
+    Ok(crate::proxy::Fingerprint {
+        stamp: before,
+        sha256: hash.finish_hex(),
+    })
+}
+fn check_row(
+    path: &Path,
+    row: &Row,
+    output: Option<&mut dyn Write>,
+) -> Result<crate::proxy::Fingerprint, String> {
+    let f = bounded_fingerprint(path, row.bytes, MAX_PLATE_BYTES, output)?;
+    if f.sha256 != row.sha256 {
+        return Err("registered plate original bytes differ from reviewed SHA256".into());
+    }
+    Ok(f)
+}
+fn read_manifest(root: &Path, digest: &str) -> Result<(u64, Manifest), String> {
+    if !hash_ok(digest) {
+        return Err("manifest_sha256 requires 64 lowercase hex digits".into());
+    }
+    let path = reviewed_member(root, "manifest.json", MAX_JSON as u64)?;
+    let count = path_stamp(&path, MAX_JSON as u64)?.bytes;
+    crate::resource_limits::reserve(count as usize * 6)?;
+    let mut bytes = Vec::with_capacity(count as usize);
+    let f = bounded_fingerprint(&path, count, MAX_JSON as u64, Some(&mut bytes))?;
+    if f.sha256 != digest {
+        return Err("reviewed registered plate manifest SHA256 mismatch".into());
+    }
+    Ok((count, parse_manifest(&bytes)?))
+}
+
 pub(crate) struct ReviewedPlateSequence {
     root: PathBuf,
     digest: String,
@@ -26,12 +154,13 @@ pub(crate) struct ReviewedPlateSequence {
 }
 impl ReviewedPlateSequence {
     pub(crate) fn open(directory: &Path, digest: &str) -> Result<Self, String> {
+        reject_reparse(&fs::symlink_metadata(directory).map_err(|e| e.to_string())?)?;
         let root = canonical_dir(
             directory
                 .to_str()
                 .ok_or("invalid UTF-8 reviewed plate directory")?,
         )?;
-        let (_, bytes, m) = reviewed_manifest(&root, digest)?;
+        let (manifest_len, m) = read_manifest(&root, digest)?;
         let spec = SequencePackageSpec {
             width: m.width,
             height: m.height,
@@ -67,8 +196,8 @@ impl ReviewedPlateSequence {
                 .checked_add(row.bytes)
                 .filter(|v| *v <= MAX_PLATE_BYTES)
                 .ok_or("limit_exceeded: registered shot reviewed original plate bytes (4 GiB)")?;
-            let p = member(&root, &row.file)?;
-            if crate::proxy::stamp(&p)?.bytes != row.bytes {
+            let p = reviewed_member(&root, &row.file, MAX_PLATE_BYTES)?;
+            if path_stamp(&p, MAX_PLATE_BYTES)?.bytes != row.bytes {
                 return Err(
                     "registered plate source byte count differs from reviewed manifest".into(),
                 );
@@ -77,7 +206,7 @@ impl ReviewedPlateSequence {
         Ok(Self {
             root,
             digest: digest.to_owned(),
-            manifest_len: bytes.len() as u64,
+            manifest_len,
             manifest: m,
             spec,
         })
@@ -105,29 +234,7 @@ impl ReviewedPlateSequence {
     /// decode that exact byte identity. Never retain a whole sequence in RAM.
     pub(crate) fn checkout(&self, frame: i64, scratch: &Path) -> Result<Frame, String> {
         let row = self.row(frame)?;
-        let source = member(&self.root, &row.file)?;
-        let before = crate::proxy::stamp(&source)?;
-        if before.bytes != row.bytes {
-            return Err("registered plate changed before snapshot".into());
-        }
-        #[cfg(unix)]
-        let mut original = {
-            use std::os::unix::fs::OpenOptionsExt;
-            fs::OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                .open(&source)
-                .map_err(|e| format!("open registered original plate: {e}"))?
-        };
-        #[cfg(not(unix))]
-        let mut original =
-            fs::File::open(&source).map_err(|e| format!("open registered original plate: {e}"))?;
-        let meta = original.metadata().map_err(|e| e.to_string())?;
-        if !meta.is_file() || meta.len() != row.bytes {
-            return Err(
-                "registered plate source handle does not match reviewed regular file extent".into(),
-            );
-        }
+        let source = reviewed_member(&self.root, &row.file, MAX_PLATE_BYTES)?;
         let snapshot = scratch.join(format!("plate_{frame:08}.exr"));
         // The enclosing private output stage owns this directory and cleanup;
         // explicit create_new means no accidental stale snapshot reuse.
@@ -143,37 +250,10 @@ impl ReviewedPlateSequence {
             }
         }
         let owner = PrivateFile(snapshot.clone());
-        let mut hash = Sha256::new();
-        crate::resource_limits::reserve(1 << 20)?;
-        let mut buf = vec![0u8; 1 << 20];
-        let mut left = row.bytes;
-        while left != 0 {
-            crate::guard::check();
-            let n = original
-                .read(&mut buf[..left.min(1 << 20) as usize])
-                .map_err(|e| e.to_string())?;
-            if n == 0 {
-                return Err("registered original plate truncated during snapshot".into());
-            }
-            hash.update(&buf[..n]);
-            staged.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-            left -= n as u64;
-        }
-        if original.read(&mut [0u8; 1]).map_err(|e| e.to_string())? != 0
-            || member(&self.root, &row.file)? != source
-            || crate::proxy::stamp(&source)? != before
-            || hash.finish_hex() != row.sha256
-        {
-            return Err(
-                "registered plate original bytes differ from reviewed SHA256 during snapshot"
-                    .into(),
-            );
-        }
+        check_row(&source, row, Some(&mut staged))?;
         staged.flush().map_err(|e| e.to_string())?;
         drop(staged);
-        drop(original);
-        drop(buf);
-        let copied = check_identity(&snapshot, row)?;
+        let copied = check_row(&snapshot, row, None)?;
         let spec = crate::color::exr_channels::SequenceFrameSpec {
             dims: (self.spec.width as usize, self.spec.height as usize),
             gamut: self.spec.gamut,
@@ -198,7 +278,7 @@ impl ReviewedPlateSequence {
                 );
             }
         }
-        let after = check_identity(&snapshot, row)?;
+        let after = check_row(&snapshot, row, None)?;
         if copied.stamp != after.stamp {
             return Err("registered private plate snapshot changed during decode".into());
         }
@@ -213,10 +293,14 @@ impl ReviewedPlateSequence {
     pub(crate) fn verify_originals(&self) -> Result<(), String> {
         for row in &self.manifest.frames {
             crate::guard::check();
-            check_identity(&member(&self.root, &row.file)?, row)?;
+            check_row(
+                &reviewed_member(&self.root, &row.file, MAX_PLATE_BYTES)?,
+                row,
+                None,
+            )?;
         }
-        let p = member(&self.root, "manifest.json")?;
-        let h = crate::proxy::fingerprint(&p)?;
+        let p = reviewed_member(&self.root, "manifest.json", MAX_JSON as u64)?;
+        let h = bounded_fingerprint(&p, self.manifest_len, MAX_JSON as u64, None)?;
         if h.sha256 != self.digest || h.stamp.bytes != self.manifest_len {
             return Err("registered shot reviewed manifest changed before publication".into());
         }
