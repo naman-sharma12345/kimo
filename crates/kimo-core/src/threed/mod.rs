@@ -5,6 +5,7 @@ pub mod gltf_export;
 pub mod spatial;
 pub mod shadow_catcher;
 pub mod scene_beauty;
+pub mod scene_environment;
 pub mod scene_texture;
 pub mod flat_sah;
 pub mod sdf_graph;

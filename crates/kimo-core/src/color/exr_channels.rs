@@ -98,6 +98,7 @@ struct Loaded {
 enum Profile {
     Extraction,
     NativeStill(usize),
+    Environment { gamut: usize, white: f64 },
     StMap((usize, usize)),
     AuxDepth((usize, usize)),
     AuxNormal((usize, usize)),
@@ -116,7 +117,7 @@ enum Profile {
 impl Profile {
     fn dims(self) -> Option<(usize, usize)> {
         match self {
-            Self::Extraction | Self::NativeStill(_) => None,
+            Self::Extraction | Self::NativeStill(_) | Self::Environment { .. } => None,
             Self::StMap(d) | Self::AuxDepth(d) | Self::AuxNormal(d) | Self::AuxMotion(d) | Self::AuxBeauty(d, _, _) | Self::Crypto(d) => Some(d),
             Self::ReturnBeauty { dims, .. } => Some(dims),
         }
@@ -126,7 +127,7 @@ impl Profile {
     }
 }
 fn load_registered(r: &Request, src: &Path, profile: Profile) -> Result<Loaded, String> {
-    let native = matches!(profile, Profile::NativeStill(_));
+    let native = matches!(profile, Profile::NativeStill(_) | Profile::Environment { .. });
     let registered = native || profile.dims().is_some();
     // Check before open as well as after: opening a named pipe can block.
     if !std::fs::metadata(&src)
@@ -192,6 +193,24 @@ fn load_registered(r: &Request, src: &Path, profile: Profile) -> Result<Loaded, 
     }
     let display = part.shared_attributes.display_window;
     match profile {
+        Profile::Environment { gamut, white } => {
+            let a = &part.own_attributes;
+            let h = &part.shared_attributes;
+            if part.layer_size.width() != 2 * part.layer_size.height()
+                || part.layer_size.width() > 8192 || part.layer_size.height() > 4096
+                || a.layer_name.as_ref().is_some_and(|v| !v.eq("environment-radiance"))
+                || a.environment_map.is_some() || a.world_to_camera.is_some()
+                || a.world_to_normalized_device.is_some() || a.original_data_window.is_some()
+                || a.frames_per_second.is_some() || h.time_code.is_some()
+                || a.multi_view_names.is_some() || a.view_name.is_some() || a.wrap_mode_name.is_some()
+                || a.screen_window_center != Vec2(0.,0.) || a.screen_window_width != 1.
+                || h.other.keys().chain(a.other.keys()).any(|k|
+                    !["colorInteropID", "ocioColorSpace", "oiio:ColorSpace"].iter().any(|s| k.eq(*s)))
+            {
+                return Err("invalid_environment: expected 2:1 cell-centered latlong static radiance EXR, at most 8192x4096; normalize projection, camera, utility, timing and custom tags first".into());
+            }
+            verify_beauty_color(part, gamut, white)?;
+        }
         Profile::StMap(_) => validate_st_header(part, &r.channels)?,
         Profile::AuxDepth(_) | Profile::AuxNormal(_) | Profile::AuxMotion(_) => {
             validate_aux_header(part, &r.channels, false, false)?
@@ -643,6 +662,17 @@ pub(crate) fn native_still_frame(
         d: loaded.pixels.into_flattened(),
     })
 }
+/// Explicit cell-centered spherical radiance; never read camera beauty or raw
+/// utility maps as a dome based only on the presence of three named channels.
+pub(crate) fn environment_cells(src: &Path, gamut: usize, white: f64)
+    -> Result<(usize, usize, Vec<[f32; 4]>), String> {
+    let r = Request { source_path: String::new(), path: String::new(), part_index: 0,
+        channels: Channels { r:"R".into(), g:"G".into(), b:"B".into(), a:None },
+        domain: Domain::Color, alpha_mode: None };
+    let x = load_registered(&r, src, Profile::Environment { gamut, white })?;
+    Ok((x.part.layer_size.width(), x.part.layer_size.height(), x.pixels))
+}
+
 /// Raw ST maps intentionally do not accept a color encoding or ambiguous
 /// projection/view/timing metadata. Non-semantic standard text fields are
 /// fine; unknown custom attributes must be normalized explicitly upstream.

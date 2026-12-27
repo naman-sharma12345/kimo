@@ -50,6 +50,9 @@ pub struct Stats {
     /// Number of equal-area lens samples per fixed image-plane subpixel.
     pub aperture_samples: usize,
     pub area_samples: usize,
+    pub environment_samples: usize,
+    pub environment_shadow_rays: u64,
+    pub environment_blocked_rays: u64,
     pub shadow_rays: u64,
     pub blocked_rays: u64,
     pub traversal_work: u64,
@@ -371,6 +374,7 @@ fn shade(
     p: &ShadingPoint,
     geometry: &Geometry,
     beams: &[Beam],
+    environment: &[Beam],
     ambient: V3,
     stats: &mut Stats,
     work: &mut u64,
@@ -382,7 +386,7 @@ fn shade(
     if dot(p.n, p.view) <= 0. {
         return Ok(rgb);
     }
-    for beam in beams {
+    for (index, beam) in beams.iter().chain(environment).enumerate() {
         let (dir, incident, endpoint) = match *beam {
             Beam::Directional { dir, irradiance } => (dir, irradiance, None),
             Beam::Point {
@@ -428,6 +432,7 @@ fn shade(
             (dir, 4e9)
         };
         stats.shadow_rays += 1;
+        stats.environment_shadow_rays += u64::from(index >= beams.len());
         if geometry.index.blocked_except(
             &Ray {
                 origin: p.origin,
@@ -439,6 +444,7 @@ fn shade(
             Some(p.triangle),
         )? {
             stats.blocked_rays += 1;
+            stats.environment_blocked_rays += u64::from(index >= beams.len());
             continue;
         }
         let f = pbr::sample(&p.material, p.n, dir, p.view)?;
@@ -503,6 +509,15 @@ pub fn render_textured(
     opts: &Options,
     textures: &TextureSet,
 ) -> Result<Output, String> {
+    render_environment(scene, w, h, opts, textures, None)
+}
+/// HDRI contributes only incident direct light; uncovered primary rays remain
+/// transparent. No screen-space environment visibility or reflection shortcut.
+pub fn render_environment(
+    scene: &Scene, w: usize, h: usize, opts: &Options, textures: &TextureSet,
+    env: Option<&super::scene_environment::Prepared>,
+) -> Result<Output, String> {
+    let environment: &[Beam] = env.map_or(&[], |env| env.beams.as_slice());
     super::scene::validate(scene)?;
     let limit = crate::resource_limits::current();
     let pixels = w
@@ -527,7 +542,7 @@ pub fn render_textured(
     let samples = (opts.pixel_grid * opts.pixel_grid) as u64 * lens.len() as u64;
     let planned = (pixels as u64)
         .checked_mul(samples)
-        .and_then(|n| n.checked_mul(1 + beams.len() as u64))
+        .and_then(|n| n.checked_mul(1 + beams.len() as u64 + environment.len() as u64))
         .ok_or("limit_exceeded: native scene beauty planned rays")?;
     if planned > MAX_RAYS.min(limit.max_samples) {
         return Err("limit_exceeded: native scene beauty planned camera/light rays exceed 48000000 or session max_samples".into());
@@ -541,6 +556,7 @@ pub fn render_textured(
     d.resize(pixels * 4, 0.);
     let mut stats = Stats {
         aperture_samples: lens.len(),
+        environment_samples: environment.len(),
         area_samples: beams.iter().filter(|b| matches!(b, Beam::Area(_))).count(),
         ..Stats::default()
     };
@@ -579,6 +595,7 @@ pub fn render_textured(
                                         &p,
                                         &geometry,
                                         &beams,
+                                        environment,
                                         opts.ambient_irradiance,
                                         &mut stats,
                                         &mut work,

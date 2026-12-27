@@ -1,0 +1,86 @@
+//! Direct spherical environment integration for opaque scene-linear beauty.
+//! Input pixels are finite-area angular cells, not point samples or a
+//! seam-duplicated OpenEXR LATLONG projection. The two conventions differ.
+use super::shadow_catcher::Beam;
+use serde::Deserialize;
+use std::{f64::consts::{PI, TAU}, path::Path};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Projection { CellLatlongYUp }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Environment {
+    pub source_path: String,
+    pub projection: Projection,
+    /// Right-handed world +Y rotation (unrotated center faces -Z).
+    pub rotation_degrees: f64,
+    /// Integration grid is 2*r azimuth cells by r polar cells.
+    pub polar_bins: usize,
+}
+pub struct Prepared {
+    pub(super) beams: Vec<Beam>,
+    pub size: [usize; 2],
+    pub polar_bins: usize,
+}
+impl Prepared {
+    pub fn load(env: &Environment, gamut: usize, white: f64) -> Result<Self, String> {
+        if !matches!(env.polar_bins, 4 | 8 | 16 | 32 | 64 | 128)
+            || !env.rotation_degrees.is_finite() || env.rotation_degrees.abs() > 360.
+            || gamut > 7 || !white.is_finite() || !(1. ..=10000.).contains(&white)
+        { return Err("invalid_environment: polar_bins 4/8/16/32/64/128, rotation_degrees -360..360, matching working gamut and white required".into()); }
+        let (w,h,pixels) = crate::color::exr_channels::environment_cells(
+            Path::new(&env.source_path), gamut, white)?;
+        let beams = integrate(w,h,&pixels,env.polar_bins,env.rotation_degrees)?;
+        Ok(Self { beams, size: [w,h], polar_bins: env.polar_bins })
+    }
+}
+
+// Every overlap uses its actual solid angle, not a nearest bright texel or a
+// planar average. Splitting a source cell among bins conserves integrated RGB
+// even for non-divisible grids, polar lights and sub-bin HDR sparks.
+// Directional visibility and the BRDF are evaluated at each bin's midpoint
+// in azimuth and cos(theta). Increasing polar_bins converges angular detail.
+fn integrate(w: usize,h: usize,pixels: &[[f32;4]],r: usize,rotation: f64) -> Result<Vec<Beam>,String> {
+    let (cols, rows) = (r*2, r);
+    let mut beams = Vec::new();
+    crate::resource_limits::reserve(pixels.len() * 16 + rows*cols*std::mem::size_of::<Beam>())?;
+    beams.try_reserve_exact(rows*cols).map_err(|e|e.to_string())?;
+    // At most (input + output - 1) overlaps per axis.
+    if (w+cols) as u64 * (h+rows) as u64 > crate::resource_limits::current().max_samples {
+        return Err("limit_exceeded: spherical environment integration work exceeds max_samples".into());
+    }
+    let rotation = rotation.to_radians();
+    for by in 0..rows {
+        crate::guard::check();
+        let t0 = PI*by as f64/rows as f64;
+        let t1 = PI*(by+1) as f64/rows as f64;
+        let mu = 0.5*(t0.cos()+t1.cos());
+        let rho = (1.-mu*mu).sqrt();
+        for bx in 0..cols {
+            let mut li = [0.;3];
+            for y in by*h/rows .. ((by+1)*h).div_ceil(rows) {
+                // Integer endpoints in a common denominator make every boundary exact.
+                let a = PI*(y*rows).max(by*h) as f64/(h*rows) as f64;
+                let b = PI*((y+1)*rows).min((by+1)*h) as f64/(h*rows) as f64;
+                let dmu = 2.*((a+b)*0.5).sin()*((b-a)*0.5).sin();
+                for x in bx*w/cols .. ((bx+1)*w).div_ceil(cols) {
+                    let x0=(bx*w).max(x*cols);
+                    let x1=((bx+1)*w).min((x+1)*cols);
+                    let omega=TAU*(x1-x0) as f64/(w*cols) as f64*dmu;
+                    let p=pixels[y*w+x];
+                    if p[3] != 1. || p[..3].iter().any(|v|!v.is_finite() || *v<0.) {
+                        return Err("invalid_environment: every pixel must be opaque finite nonnegative scene-linear radiance".into());
+                    }
+                    for j in 0..3 { li[j] += f64::from(p[j])*omega; }
+                }
+            }
+            if li != [0.;3] {
+                let phi=TAU*((bx as f64+0.5)/cols as f64-0.5)-rotation;
+                let (s,c)=phi.sin_cos();
+                beams.push(Beam::Directional{dir:[rho*s,mu,-rho*c],irradiance:li});
+            }
+        }
+    }
+    Ok(beams)
+}

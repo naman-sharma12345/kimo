@@ -3,6 +3,7 @@
 use super::kit::*;
 use crate::threed::{
     scene::Scene,
+    scene_environment::{Environment, Prepared},
     scene_beauty::{self, Lens, Options, Output},
     scene_texture::{TextureInput, TextureSet},
 };
@@ -86,11 +87,17 @@ fn write(
 pub fn commands() -> Vec<Command> {
     vec![Command{
     name:"render_scene3d_linear_beauty",
-    description:"Render native opaque CGI to scene-linear associated float32 EXR. Default pinhole matches the planar catcher camera; optional geometric circular thin-lens aperture uses actual per-ray visibility/radiance, scene-unit focus/radius and bounded 4/16/64/256 samples; no defocused catcher registration claim. Uses directional/point/sun and explicit finite rectangular area emitters, projected emitter area/cosine and exact finite segment shadows, nearest exact triangle visibility, smooth world normals, GGX direct radiance with geometric ray shadows, and fixed 1/2/4 pixel sample grid. Explicit unoccluded diffuse RGB ambient, 8/32/128 samples for angular sun. Optional typed opaque TIFF/inline material maps: working-linear base color, raw rough/metal/AO/normal, explicit UV transforms, area-correct mip pyramid and projected-UV footprint filtering. No translucency, GI, environment reflection, tone map or foreground compositing. One-sided/double-sided native materials govern camera visibility; opaque casters are two-sided. A is geometric coverage; RGB is already associated. New output only, atomically published.",
+    description:"Render native opaque CGI to scene-linear associated float32 EXR. Default pinhole matches the planar catcher camera; optional geometric circular thin-lens aperture uses actual per-ray visibility/radiance, scene-unit focus/radius and bounded 4/16/64/256 samples; no defocused catcher registration claim. Uses directional/point/sun and explicit finite rectangular area emitters, projected emitter area/cosine and exact finite segment shadows, nearest exact triangle visibility, smooth world normals, GGX direct radiance with geometric ray shadows, and fixed 1/2/4 pixel sample grid. Explicit unoccluded diffuse RGB ambient, 8/32/128 samples for angular sun. Optional typed opaque TIFF/inline material maps: working-linear base color, raw rough/metal/AO/normal, explicit UV transforms, area-correct mip pyramid and projected-UV footprint filtering. Optional cell-centered latlong scene-linear EXR illuminates direct GGX through actual geometry; rotation is right-handed about +Y, map center faces -Z, upper edge +Y. No translucency, indirect bounces, tone map or foreground compositing. One-sided/double-sided native materials govern camera visibility; opaque casters are two-sided. A is geometric coverage; RGB is already associated. New output only, atomically published.",
     mutates:false,
     schema:obj(vec![("scene",json!({"type":"object"})),("options",json!({"type":"object","properties":{"ambient_irradiance":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"pixel_grid":{"type":"integer","enum":[1,2,4]},"suns":{"type":"array","items":{"type":"object"}},"area_lights":super::scene_shadow_catcher::area_light_array_schema(),"lens":{"type":"object","properties":{"focus_distance":{"type":"number","description":"positive camera-axis Z in scene units, beyond near"},"aperture_radius":{"type":"number","minimum":0,"description":"scene-unit aperture radius, <=focus/4; not lens millimeters or exposure"},"samples":{"type":"integer","enum":[1,4,16,64,256]}},"required":["focus_distance","aperture_radius","samples"],"additionalProperties":false}},"required":["ambient_irradiance"],"additionalProperties":false})),
         ("width",json!({"type":"integer"})),("height",json!({"type":"integer"})),("path",s("new scene-linear beauty EXR")),
-        ("gamut_id",json!({"type":"integer"})),("reference_white_nits",json!({"type":"number"})),("textures",json!({"type":"array"}))],
+        ("gamut_id",json!({"type":"integer"})),("reference_white_nits",json!({"type":"number"})),("textures",json!({"type":"array"})),
+        ("environment",json!({"type":"object","additionalProperties":false,
+            "properties":{"source_path":{"type":"string","description":"Single static lossless 2:1 cell-centered EXR, RGB(A) HALF/FLOAT, opaque nonnegative radiance in declared working gamut and white. No edge-duplicated envmap or camera/utility metadata."},
+                          "projection":{"enum":["cell_latlong_y_up"]},
+                          "rotation_degrees":{"type":"number","minimum":-360,"maximum":360},
+                          "polar_bins":{"type":"integer","enum":[4,8,16,32,64,128],"description":"2r by r spherical quadrature; energy-preserving angular integration, midpoint visibility/BRDF."}},
+            "required":["source_path","projection","rotation_degrees","polar_bins"]}))],
         &["scene","options","width","height","path","gamut_id","reference_white_nits"]),
     run:|_,a|{
         let scene:Scene=read(a,"scene")?;let options:Options=read(a,"options")?;
@@ -105,12 +112,16 @@ pub fn commands() -> Vec<Command> {
         crate::render::staged_output::publish_new(path,|draft|{
             let inputs:Vec<TextureInput>=if a.get("textures").is_some(){read(a,"textures")?}else{Vec::new()};
             let textures=TextureSet::prepare(&inputs,gamut)?;
-            let out=scene_beauty::render_textured(&scene,w,h,&options,&textures)?;
+            let environment=if a.get("environment").is_some() {
+                let input:Environment=read(a,"environment")?;
+                Some(Prepared::load(&input,gamut,white)?)
+            } else { None };
+            let out=scene_beauty::render_environment(&scene,w,h,&options,&textures,environment.as_ref())?;
             write(&out,draft,gamut,white,options.lens.as_ref())?;
             Ok(json!({"path":path,"size":[w,h],"gamut_id":gamut,"reference_white_nits":white,
                 "alpha_mode":"associated","alpha_policy":if options.lens.as_ref().is_some_and(|l|l.aperture_radius>0.){"joint geometric pixel/aperture sample coverage"}else{"geometric pixel-sample coverage"},"camera_model":if options.lens.as_ref().is_some_and(|l|l.aperture_radius>0.){"thin_lens_uniform_disk"}else{"pinhole"},"lens":options.lens,
                 "domain":"scene_linear","output":"lossless float32 RGBA EXR","tone_map":false,
-                "backend":"cpu_bvh_opaque_direct_ggx","area_light_count":options.area_lights.len(),"texture_count":textures.len(),"texture_mip_bytes":textures.mip_bytes(), "stats":out.stats}))
+                "backend":"cpu_bvh_opaque_direct_ggx","environment":environment.as_ref().map(|e|json!({"source_size":e.size,"grid":[e.polar_bins*2,e.polar_bins],"projection":"cell_latlong_y_up","visibility":"opaque_geometry","background":"transparent"})),"area_light_count":options.area_lights.len(),"texture_count":textures.len(),"texture_mip_bytes":textures.mip_bytes(), "stats":out.stats}))
         })
     }
 }]

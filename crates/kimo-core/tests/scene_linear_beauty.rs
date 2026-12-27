@@ -608,3 +608,78 @@ fn area_source_profile_rejects_near_field_bad_axes_aggregate_and_joint_lens_budg
         .contains("planned camera/light rays"));
     assert!(!std::path::Path::new(&path).exists());
 }
+
+/// Independent continuous spherical integral for a constant dome and coaxial
+/// view. Does not use the engine's pixel grid, coordinate mapping or pbr::sample.
+#[test]
+fn native_hdri_exr_matches_dense_hemisphere_ggx_and_refuses_wrong_domain() {
+    let dir=FixtureDir::new("hdr-dome-ggx");
+    let src=dir.file("radiance.exr");
+    let dst=dir.file("out.exr");
+    write_rgb_file(&src,14,7,|_,_|(4.0f32,2.0f32,0.5f32)).unwrap();
+    let mut a=args();
+    a["width"]=json!(1); a["height"]=json!(1);
+    a["path"]=json!(dst);
+    a["scene"]["lights"]=json!([]);
+    a["scene"]["materials"][0]=mat([0.6,0.3,0.1],0.5,0.7);
+    a["environment"]=json!({"source_path":src,"projection":"cell_latlong_y_up",
+        "rotation_degrees":0,"polar_bins":64});
+    let mut ss=Session::new();
+    let stats=run(&mut ss,&a).unwrap();
+    assert_eq!(stats["stats"]["environment_samples"],8192);
+    assert_eq!(stats["stats"]["environment_shadow_rays"],4096);
+    let read=|path:&str|read_first_rgba_layer_from_file(path,|_,_| [0f32;4],
+        |p,_,(r,g,b,a):(f32,f32,f32,f32)|*p=[r,g,b,a]).unwrap().layer_data.channel_data.pixels;
+    let got=read(&dst);
+    // sun_reference normalizes mean dome irradiance to unity at its axis;
+    // a hemisphere of constant radiance carries pi times that irradiance.
+    let truth=sun_reference(90.,0.7,0.5,[0.6,0.3,0.1],[4.,2.,0.5]).map(|v|v*std::f64::consts::PI);
+    for c in 0..3 { assert!((got[c] as f64/truth[c]-1.).abs()<0.002,"{got:?} vs {truth:?}"); }
+    assert_eq!(got[3],1.);
+    let negative=dir.file("bad.exr");
+    write_rgb_file(&negative,4,2,|_,_|(-0.125f32,1f32,2f32)).unwrap();
+    let rejected=dir.file("rejected.exr");
+    a["path"]=json!(rejected);
+    a["environment"]["source_path"]=json!(negative);
+    assert!(run(&mut ss,&a).unwrap_err().contains("nonnegative"));
+    assert!(!std::path::Path::new(&rejected).exists());
+    a["environment"]["source_path"]=json!(src);
+    a["width"]=json!(512); a["height"]=json!(512);
+    assert!(run(&mut ss,&a).unwrap_err().contains("planned camera/light rays"));
+    assert!(!std::path::Path::new(&rejected).exists());
+}
+
+#[test]
+fn native_hdri_rotation_and_real_geometry_shadow_no_fake_ambient() {
+    let dir=FixtureDir::new("hdr-dome-shadow");
+    let src=dir.file("small-emitter.exr");
+    // Emission about +X,-Z, away from the primary camera ray.
+    write_rgb_file(&src,64,32,|x,y|if x==39 && (y==15 || y==16) {
+        (1200f32,900f32,400f32)
+    } else {(0f32,0f32,0f32)}).unwrap();
+    let mut a=args(); a["width"]=json!(1); a["height"]=json!(1);
+    a["scene"]["lights"]=json!([]);
+    a["environment"]=json!({"source_path":src,"projection":"cell_latlong_y_up",
+        "rotation_degrees":0,"polar_bins":32});
+    let mut ss=Session::new();
+    let mut go=|a:&mut Value,name:&str| {
+        let path=dir.file(name);
+        a["path"]=json!(path);
+        let stats=run(&mut ss,a).unwrap();
+        let p=read_first_rgba_layer_from_file(path,|_,_|[0f32;4],
+            |p,_,(r,g,b,a):(f32,f32,f32,f32)|*p=[r,g,b,a]).unwrap().layer_data.channel_data.pixels;
+        (stats,p)
+    };
+    let (before,lit)=go(&mut a,"lit.exr"); assert!(lit[0]>0. && lit[3]==1.);
+    assert_eq!(before["stats"]["environment_shadow_rays"],2);
+    a["environment"]["rotation_degrees"]=json!(180.);
+    let (back,dark)=go(&mut a,"back.exr"); assert_eq!(dark,[0.,0.,0.,1.]);
+    assert_eq!(back["stats"]["environment_shadow_rays"],0);
+    a["environment"]["rotation_degrees"]=json!(0.);
+    a["scene"]["sources"].as_array_mut().unwrap().push(quad(-0.2,0.2,-0.2,0.2));
+    // tan(7.5 * 2pi/64) = 0.906, blocker at z=3 cuts both directions.
+    a["scene"]["nodes"].as_array_mut().unwrap().push(node(1,0,0.91,3.));
+    let (shadow,blocked)=go(&mut a,"blocked.exr");
+    assert_eq!(blocked,[0.,0.,0.,1.]);
+    assert_eq!(shadow["stats"]["environment_blocked_rays"],2);
+}
