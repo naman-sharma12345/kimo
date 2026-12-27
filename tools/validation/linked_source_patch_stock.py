@@ -115,6 +115,7 @@ def main():
         with Kimo(exe=binpath, timeout=180) as k:
             c = k.call
             c("new_project", width=W, height=H, fps=FPS)
+            c("set_color_pipeline", settings={"enabled":True,"input_gamut":0,"input_transfer":0,"working_gamut":0,"tone_map":False,"gamut_compress":False})
             tr=c("add_track")["track_id"]
             a=c("import_media",path=str(reels[idx]))["asset_id"]
             c("add_clip",track_id=tr,source_type="media",asset_id=a,start=0,duration=9/FPS,in_point=first/FPS)
@@ -123,6 +124,7 @@ def main():
     with Kimo(exe=binpath, timeout=180) as k:
         c=k.call
         c("new_project",width=W,height=H,fps=FPS)
+        c("set_color_pipeline",settings={"enabled":True,"input_gamut":0,"input_transfer":0,"working_gamut":0,"tone_map":False,"gamut_compress":False})
         v,a=[c("add_track")["track_id"] for _ in range(2)]
         v0,v1,m0,m1=[c("import_media",path=str(p))["asset_id"] for p in [*reels,*sounds]]
         c("pin_original_media",asset_ids=[v0,v1,m0,m1])
