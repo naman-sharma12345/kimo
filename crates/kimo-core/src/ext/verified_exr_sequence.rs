@@ -80,6 +80,88 @@ struct Manifest {
     storage: Storage,
     frames: Vec<Row>,
 }
+// The existing native sequence writer already emits a complete reviewed
+// manifest. Preserve its exact bytes/digest and normalize only the validated
+// wire shape; the internal geometry below remains canonical.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NativeRow {
+    frame: i64,
+    time_seconds: f64,
+    file: String,
+    bytes: u64,
+    sha256: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NativeManifest {
+    format: String,
+    width: u32,
+    height: u32,
+    start_frame: i64,
+    frame_count: usize,
+    end_frame_exclusive: i64,
+    fps: f64,
+    frame_clock: String,
+    working_gamut: usize,
+    reference_white_nits: f64,
+    reference_white_measured: bool,
+    working_domain: String,
+    sample_type: String,
+    alpha_mode: Alpha,
+    transparent_canvas: bool,
+    output_transform_applied: bool,
+    audio: bool,
+    codec: String,
+    source_policy: String,
+    frames: Vec<NativeRow>,
+}
+fn parse_manifest(bytes: &[u8]) -> Result<Manifest, String> {
+    // The shape probe chooses a typed parser only. The real deserializer
+    // re-reads original bytes and rejects duplicate fields / unknown keys.
+    let probe: Value =
+        serde_json::from_slice(bytes).map_err(|e| format!("invalid EXR sequence manifest: {e}"))?;
+    if probe.get("format").is_none() {
+        return serde_json::from_slice(bytes)
+            .map_err(|e| format!("invalid EXR sequence manifest: {e}"));
+    }
+    let n: NativeManifest = serde_json::from_slice(bytes)
+        .map_err(|e| format!("invalid native EXR export manifest: {e}"))?;
+    let r = reel_edl::exact_rate(n.fps)?;
+    if n.format!="kimo_scene_linear_exr_sequence_v1"||n.frame_clock!="zero-based timeline frame / exact project fps value"||
+        n.fps!=r.num as f64/r.den as f64||n.working_domain!="scene_linear"||n.reference_white_measured||
+        n.sample_type!="FLOAT32"||n.alpha_mode==Alpha::Opaque||!n.transparent_canvas||n.output_transform_applied||n.audio||
+        n.codec!="PIZ lossless"||n.source_policy!="original export mode; existing media pins enforced by native rendering; unpinned sources not certified"||
+        n.frame_count!=n.frames.len()||n.start_frame.checked_add(n.frame_count as i64)!=Some(n.end_frame_exclusive)||
+        n.frames.iter().any(|row|row.time_seconds!=row.frame as f64/n.fps) {
+        return Err("native EXR export manifest contains contradictory or unsupported scope/clock fields".into());
+    }
+    Ok(Manifest {
+        schema: "kimo.verified-exr-sequence.1".into(),
+        width: n.width,
+        height: n.height,
+        first_frame: n.start_frame,
+        rate: Rate {
+            num: r.num,
+            den: r.den,
+        },
+        transfer: "scene_linear".into(),
+        gamut: n.working_gamut,
+        reference_white_nits: n.reference_white_nits,
+        alpha: n.alpha_mode,
+        storage: Storage::Float32,
+        frames: n
+            .frames
+            .into_iter()
+            .map(|row| Row {
+                frame: row.frame,
+                file: row.file,
+                bytes: row.bytes,
+                sha256: row.sha256,
+            })
+            .collect(),
+    })
+}
 fn hash_ok(h: &str) -> bool {
     h.len() == 64
         && h.bytes()
@@ -154,8 +236,7 @@ fn reviewed_manifest(root: &Path, digest: &str) -> Result<(PathBuf, Vec<u8>, Man
     }
     // Every struct rejects unknown and duplicate fields; numbers are
     // explicit integer/rational fields, not overloaded human timecode.
-    let m: Manifest = serde_json::from_slice(&bytes)
-        .map_err(|e| format!("invalid EXR sequence manifest: {e}"))?;
+    let m = parse_manifest(&bytes)?;
     Ok((p, bytes, m))
 }
 fn admit(p: &Project, m: &Manifest, start: i64, tid: &str) -> Result<(), String> {
@@ -452,7 +533,7 @@ fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
     }
     Ok(
         json!({"dry_run":dry,"no_history":dry,"track_id":tid,"record_start_frame":start,"record_out_exclusive_frame":start+m.frames.len() as i64,
-        "verified_manifest_sha256":digest,"manifest":m,"frames":receipts,"decoded_storage":"straight_rgba_f32le",
+        "verified_manifest_sha256":digest,"manifest":m,"original_manifest_utf8":std::str::from_utf8(&manifest_bytes).map_err(|e|e.to_string())?,"frames":receipts,"decoded_storage":"straight_rgba_f32le",
         "note":"original EXRs are individually pinned ordinary native still assets; no source writes, transforms or decoded derivatives"}),
     )
 }
