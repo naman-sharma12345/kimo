@@ -170,7 +170,7 @@ impl Sequence {
         // typed callers own validated immutable mips in the same Sequence.
         // Reject the mandatory aggregate even without counting allocation;
         // charge only additional actual scratch to the live-process reserve.
-        if !self.textures.is_empty(){check_mandatory_held_texture_workspace(self.textures.mip_bytes(),pixels)?;}
+        if !self.textures.is_empty(){check_mandatory_held_texture_workspace(self.mandatory_immutable_asset_bytes()?,pixels)?;}
         grid.validate_samples(samples,&self.scene,plate.w,plate.h)?;
         // Native plan has already preflighted all rows before opening its
         // output. render_bounded also rechecks the full tap count against

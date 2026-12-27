@@ -26,6 +26,7 @@ pub mod pbr_offscreen;
 pub mod sdf;
 pub mod pbr;
 pub mod ibl;
+pub(crate) mod environment_probe;
 pub mod cpu;
 pub mod backend;
 pub mod import;

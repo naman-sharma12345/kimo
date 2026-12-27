@@ -5,6 +5,7 @@
 use super::*;
 use crate::{camera_projection::Camera, effects::Frame};
 use shadow_catcher::{Options as CompositeOptions, Plane};
+use super::super::environment_probe::PreparedProbe;
 pub(crate) mod exposure;
 mod parallel;
 pub(crate) mod holdout;
@@ -19,6 +20,9 @@ pub struct CompositeStats {
     pub traversal_work: u64,
     #[serde(skip_serializing_if="Option::is_none")]
     pub plate_holdout: Option<PlateHoldoutStats>,
+    /// Actual environment lookups on selected visible CG subsamples.
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub environment_shaded_subsamples: Option<u64>,
     /// Only emitted on explicit opt-in, including a serial-only fallback.
     /// All visibility/sample/actual traversal counters above are unchanged.
     #[serde(skip_serializing_if="Option::is_none")]
@@ -90,6 +94,21 @@ fn validate_options(opts:&CompositeOptions)->Result<(),String>{
     }
     Ok(())
 }
+/// Mandatory immutable lighting separate from optional geometry/direct
+/// light retention. A pressure eviction can never reload or rebake it.
+struct EnvironmentLighting {
+    probe:PreparedProbe,
+    receiver_irradiance:V3,
+}
+impl EnvironmentLighting {
+    fn new(probe:PreparedProbe,opts:&CompositeOptions)->Result<Self,String>{
+        if opts.ambient_irradiance.iter().any(|v|v.to_bits()!=0f64.to_bits()){
+            return Err("reviewed environment probe requires explicit +0 constant ambient irradiance; no double-counted lighting".into());
+        }
+        let receiver_irradiance=probe.receiver_irradiance(Plane::new(&opts.receiver)?.n)?;
+        Ok(Self{probe,receiver_irradiance})
+    }
+}
 struct Lighting {
     plane: Plane,
     beauty_beams: Vec<Beam>,
@@ -150,6 +169,7 @@ pub struct Sequence {
     opts: CompositeOptions,
     base_worlds: Worlds,
     textures: TextureSet,
+    environment: Option<EnvironmentLighting>,
     lights: Option<Lighting>,
     cached: Option<CachedGeometry>,
     stats: SequenceStats,
@@ -162,7 +182,7 @@ impl Sequence {
             return Err("native composite sequence requires immutable opaque scalar materials".into());
         }
         let base_worlds=scene.nodes.iter().map(|n|n.world).collect();
-        Ok(Self {scene,opts,base_worlds,textures:TextureSet::prepare(&[],0)?,lights:None,cached:None,stats:SequenceStats::default()})
+        Ok(Self {scene,opts,base_worlds,textures:TextureSet::prepare(&[],0)?,environment:None,lights:None,cached:None,stats:SequenceStats::default()})
     }
     /// Own one already prepared immutable texture set for a whole native
     /// sequence. The supplied plate/scene colors must be in the explicitly
@@ -182,8 +202,21 @@ impl Sequence {
         }
         for material in &scene.materials { textures.validate_surface(material)?; }
         let base_worlds=scene.nodes.iter().map(|n|n.world).collect();
-        Ok(Self {scene,opts,base_worlds,textures,lights:None,cached:None,stats:SequenceStats::default()})
+        Ok(Self {scene,opts,base_worlds,textures,environment:None,lights:None,cached:None,stats:SequenceStats::default()})
     }
+    /// Own the one prepared reviewed environment alongside immutable PBR
+    /// mips for the entire sharp or held-exposure sequence. No external
+    /// file/profile parsing belongs inside this backend.
+    pub(crate) fn new_with_environment(scene:Scene,opts:CompositeOptions,textures:TextureSet,working_gamut:usize,probe:PreparedProbe)->Result<Self,String>{
+        if working_gamut!=0{return Err("reviewed environment probe requires scene-linear Rec.709 working gamut".into());}
+        let environment=EnvironmentLighting::new(probe,&opts)?;
+        let mut s=Self::new_with_textures(scene,opts,textures,working_gamut)?;
+        s.environment=Some(environment);Ok(s)
+    }
+    pub(crate) fn mandatory_immutable_asset_bytes(&self)->Result<usize,String>{
+        self.textures.mip_bytes().checked_add(self.environment.as_ref().map_or(0,|e|e.probe.retained_bytes())).ok_or_else(||"mandatory texture and environment storage overflow".into())
+    }
+    pub(crate) fn environment_receiver_irradiance(&self)->Option<V3>{self.environment.as_ref().map(|e|e.receiver_irradiance)}
     /// Drop owned acceleration resources and return exact preparation counts.
     pub fn finish(self)->SequenceStats { self.stats }
     /// Optional retained acceleration data must never be the reason that
@@ -240,7 +273,7 @@ impl Sequence {
     /// Sharp scalar native foreground occlusion; the map is borrowed only
     /// for this exact picture and never cached or used for light rays.
     pub(crate) fn render_holdout(&mut self,plate:Frame,camera:Camera,world_override:Option<&[[[f64;4];4]]>,map:&holdout::Map)->Result<CompositeOutput,String>{
-        if !self.textures.is_empty(){return Err("foreground holdout first profile requires scalar opaque materials".into())}
+        if !self.textures.is_empty()||self.environment.is_some(){return Err("foreground holdout first profile requires scalar opaque materials without environment probe".into())}
         map.validate(plate.w,plate.h,&self.opts)?;
         self.render_bounded_with_holdout(plate,camera,world_override,1,MAX_TRAVERSAL,Some(map))
     }
@@ -252,6 +285,11 @@ impl Sequence {
         self.scene.camera=camera;
         for (node,world) in self.scene.nodes.iter_mut().zip(worlds){node.world=*world;}
         let pixels=validate_frame(&self.scene,&plate,&self.opts)?;
+        if self.environment.is_some(){
+            let mandatory=self.mandatory_immutable_asset_bytes()?.checked_add(pixels.checked_mul(16).ok_or("native environment plate bytes overflow")?).ok_or("native environment and plate workspace overflow")?;
+            let limit=crate::resource_limits::current().memory_bytes.min(crate::guard::BUDGET.load(std::sync::atomic::Ordering::Relaxed) as u64);
+            if mandatory as u64>limit{return Err("limit_exceeded: immutable texture/environment and opaque plate workspace exceed session memory budget".into());}
+        }
         let new_plane=if self.lights.is_none(){Some(Plane::new(&self.opts.receiver)?)}else{None};
         let camera=CameraRays::new(&self.scene.camera,plate.w,plate.h)?;
         if let Some(plane)=new_plane{
@@ -262,7 +300,7 @@ impl Sequence {
         let samples=check_rays(pixels,&self.opts,lights,temporal_taps)?;
         if let Some(cached)=&self.cached{
             self.stats.geometry_reuses+=1;
-            return render_prepared_with_holdout(plate,&self.opts,&self.textures,&camera,lights,&cached.geometry,samples,work_limit,holdout);
+            return render_prepared_with_holdout(plate,&self.opts,&self.textures,&camera,lights,&cached.geometry,samples,work_limit,holdout,self.environment.as_ref());
         }
         let geometry=Geometry::compile(&self.scene,&self.textures)?;
         self.stats.geometry_compilations+=1;
@@ -275,22 +313,22 @@ impl Sequence {
         let retain_cap=Self::retention_cap();
         if (bound.saturating_add(light_bytes) as u64)<=retain_cap&&crate::resource_limits::reserve(pixels.saturating_mul(64)).is_ok(){
             self.cached=Some(CachedGeometry {worlds:worlds.to_vec(),geometry,accounted_bytes:bound});
-            render_prepared_with_holdout(plate,&self.opts,&self.textures,&camera,lights,&self.cached.as_ref().unwrap().geometry,samples,work_limit,holdout)
+            render_prepared_with_holdout(plate,&self.opts,&self.textures,&camera,lights,&self.cached.as_ref().unwrap().geometry,samples,work_limit,holdout,self.environment.as_ref())
         }else{
             self.stats.geometry_not_retained+=1;
             // Large geometry remains ephemeral, as in the original one-frame path.
-            let out=render_prepared_with_holdout(plate,&self.opts,&self.textures,&camera,lights,&geometry,samples,work_limit,holdout);
+            let out=render_prepared_with_holdout(plate,&self.opts,&self.textures,&camera,lights,&geometry,samples,work_limit,holdout,self.environment.as_ref());
             if light_bytes as u64>retain_cap { self.lights=None; }
             out
         }
     }
 }
-fn empty_band_stats()->CompositeStats{
+fn empty_band_stats(environment:bool)->CompositeStats{
     CompositeStats{
         beauty:Stats::default(),
         receiver:shadow_catcher::Stats{receiver_pixels:0,changed_pixels:0,receiver_subsamples:0,
             shadow_rays:0,blocked_rays:0,area_samples:0,traversal_work:0,caster_triangles:0},
-        plate_subsamples:0,receiver_hidden_cg_subsamples:0,traversal_work:0,parallel_execution:None,plate_holdout:None,
+        plate_subsamples:0,receiver_hidden_cg_subsamples:0,traversal_work:0,parallel_execution:None,plate_holdout:None,environment_shaded_subsamples:environment.then_some(0),
     }
 }
 fn merge_dynamic(dst:&mut CompositeStats,src:&CompositeStats)->Result<(),String>{
@@ -312,6 +350,11 @@ fn merge_dynamic(dst:&mut CompositeStats,src:&CompositeStats)->Result<(),String>
     sum!(dst.receiver.traversal_work,src.receiver.traversal_work);
     sum!(dst.plate_subsamples,src.plate_subsamples);
     sum!(dst.receiver_hidden_cg_subsamples,src.receiver_hidden_cg_subsamples);
+    match (&mut dst.environment_shaded_subsamples,src.environment_shaded_subsamples){
+        (Some(dst),Some(n))=>{sum!(*dst,n);},
+        (None,None)=>{},
+        _=>return Err("internal: native environment stripe statistics missing".into()),
+    }
     Ok(())
 }
 fn render_prepared(
@@ -323,13 +366,16 @@ fn render_prepared(
 fn render_prepared_with_holdout(
     plate:Frame,opts:&CompositeOptions,textures:&TextureSet,camera:&CameraRays,
     lights:&Lighting,geometry:&Option<Geometry>,samples:u64,work_limit:u64,
-    holdout:Option<&holdout::Map>,
+    holdout:Option<&holdout::Map>,environment:Option<&EnvironmentLighting>,
 )->Result<CompositeOutput,String>{
     if let Some(map)=holdout{
+        if environment.is_some(){return Err("foreground holdout v1 does not accept environment lighting".into());}
         // Foreground depth v1 deliberately uses the serial renderer. Its
         // visibility and counters are never sent to the parallel stripe
         // reduction, even if the legacy band opt-in is set.
-        render_prepared_policy_and_holdout(plate,opts,textures,camera,lights,geometry,samples,work_limit,None,Some(map))
+        render_prepared_policy_and_holdout(plate,opts,textures,camera,lights,geometry,samples,work_limit,None,Some(map),None)
+    }else if environment.is_some(){
+        render_prepared_policy_and_holdout(plate,opts,textures,camera,lights,geometry,samples,work_limit,parallel::Policy::requested(),None,environment)
     }else{
         render_prepared(plate,opts,textures,camera,lights,geometry,samples,work_limit)
     }
@@ -339,14 +385,14 @@ fn render_prepared_policy(
     lights:&Lighting,geometry:&Option<Geometry>,samples:u64,work_limit:u64,
     policy:Option<parallel::Policy>,
 )->Result<CompositeOutput,String>{
-    render_prepared_policy_and_holdout(plate,opts,textures,camera,lights,geometry,samples,work_limit,policy,None)
+    render_prepared_policy_and_holdout(plate,opts,textures,camera,lights,geometry,samples,work_limit,policy,None,None)
 }
 fn render_prepared_policy_and_holdout(
     mut plate:Frame,opts:&CompositeOptions,textures:&TextureSet,camera:&CameraRays,
     lights:&Lighting,geometry:&Option<Geometry>,samples:u64,work_limit:u64,
-    policy:Option<parallel::Policy>,holdout:Option<&holdout::Map>,
+    policy:Option<parallel::Policy>,holdout:Option<&holdout::Map>,environment:Option<&EnvironmentLighting>,
 )->Result<CompositeOutput,String>{
-    if holdout.is_some()&&policy.is_some(){return Err("foreground holdout v1 is serial-only".into());}
+    if holdout.is_some()&&(policy.is_some()||environment.is_some()){return Err("foreground holdout v1 is serial-only without environment lighting".into());}
     let (w,h)=(plate.w,plate.h);
     let beauty_beams=&lights.beauty_beams;
     let receiver_beams=&lights.receiver_beams;
@@ -366,6 +412,7 @@ fn render_prepared_policy_and_holdout(
         },
         plate_subsamples: 0, receiver_hidden_cg_subsamples: 0, traversal_work: 0, parallel_execution:None,
         plate_holdout:holdout.map(|_|holdout::Stats::default()),
+        environment_shaded_subsamples:environment.map(|_|0),
     };
     let mut work=work_limit;
     let mut start=0;
@@ -383,8 +430,8 @@ fn render_prepared_policy_and_holdout(
                 crate::guard::check();
                 let end=start+wave.pixels;
                 let results=parallel::run(&mut plate.d[start*4..end*4],start,wave,cost,|at,data,credit|{
-                    let mut local=empty_band_stats();let mut left=credit;
-                    render_band(data,w,at,opts,textures,camera,lights,geometry,samples,differential,&mut local,&mut left,None)?;
+                    let mut local=empty_band_stats(environment.is_some());let mut left=credit;
+                    render_band(data,w,at,opts,textures,camera,lights,geometry,samples,differential,&mut local,&mut left,None,environment)?;
                     let spent=credit-left;
                     if local.beauty.traversal_work.checked_add(local.receiver.traversal_work)!=Some(spent){
                         return Err("internal: native composite stripe charge accounting".into());
@@ -412,7 +459,7 @@ fn render_prepared_policy_and_holdout(
         execution.serial_pixels=total-start;
         stats.parallel_execution=Some(execution);
     }
-    render_band(&mut plate.d[start*4..],w,start,opts,textures,camera,lights,geometry,samples,differential,&mut stats,&mut work,holdout)?;
+    render_band(&mut plate.d[start*4..],w,start,opts,textures,camera,lights,geometry,samples,differential,&mut stats,&mut work,holdout,environment)?;
     stats.traversal_work=work_limit-work;
     Ok(CompositeOutput{frame:plate,stats})
 }
@@ -423,11 +470,12 @@ fn render_band(
     data:&mut[f32],w:usize,start_pixel:usize,
     opts:&CompositeOptions,textures:&TextureSet,camera:&CameraRays,
     lights:&Lighting,geometry:&Option<Geometry>,samples:u64,differential:[V3;2],
-    stats:&mut CompositeStats,work:&mut u64,holdout:Option<&holdout::Map>,
+    stats:&mut CompositeStats,work:&mut u64,holdout:Option<&holdout::Map>,environment:Option<&EnvironmentLighting>,
 )->Result<(),String>{
     let plane=&lights.plane;
     let beauty_beams=&lights.beauty_beams;
     let receiver_beams=&lights.receiver_beams;
+    let receiver_ambient=environment.map_or(opts.ambient_irradiance,|e|e.receiver_irradiance);
     if data.is_empty(){return Ok(())}
     let end=start_pixel+data.len()/4;
     for y in start_pixel/w..=(end-1)/w {
@@ -478,7 +526,17 @@ fn render_band(
                         if receiver.is_none_or(|(z, _)| hit.t < z) {
                             let p = g.surface(hit, &ray, differential, opts.pixel_grid, textures)?;
                             if p.textured { stats.beauty.textured_subsamples += 1; }
-                            let value = shade(&p, g, beauty_beams, opts.ambient_irradiance, &mut stats.beauty, work)?;
+                            let mut value = shade(&p, g, beauty_beams, opts.ambient_irradiance, &mut stats.beauty, work)?;
+                            if let Some(e)=environment{
+                                // Direct beams already evaluated with their
+                                // exact BVH visibility and zero ambient. Add
+                                // one distant probe contribution at this
+                                // actual sampled texture/normal/view. No
+                                // separate background/alpha or ray pass.
+                                let indirect=e.probe.radiance(&p.material,p.n,p.view,p.ao)?.total();
+                                for j in 0..3{value[j]+=indirect[j];}
+                                *stats.environment_shaded_subsamples.as_mut().ok_or("native environment statistics missing")?+=1;
+                            }
                             for j in 0..3 { rgb[j] += value[j]; }
                             cg_count += 1;
                             stats.beauty.traversal_work += start_work - *work;
@@ -493,7 +551,7 @@ fn render_band(
                         }
                         recv_count += 1;
                         let start = *work;
-                        let value = shadow_catcher::transfer_at(p, plane.n, receiver_beams, opts.ambient_irradiance,
+                        let value = shadow_catcher::transfer_at(p, plane.n, receiver_beams, receiver_ambient,
                             geometry.as_ref().map(|g| &g.index), &mut stats.receiver, work)?;
                         stats.receiver.traversal_work += start - *work;
                         receiver_changed |= value.iter().any(|v| *v < 1.);
@@ -550,6 +608,34 @@ mod sequence_tests {
         sa.as_object_mut().unwrap().remove("parallel_execution");
         sb.as_object_mut().unwrap().remove("parallel_execution");
         assert_eq!(sa,sb,"parallel ray/visibility/actual work counters changed");
+    }
+    #[test]
+    fn parallel_closed_probe_matches_serial_and_preserves_actual_integer_work(){
+        use super::super::super::environment_probe::{Bake,Config,Encoding,Orientation};
+        let (mut scene,mut opts)=fixture();opts.ambient_irradiance=[0.;3];opts.pixel_grid=2;
+        scene.materials[0].metallic=1.;scene.materials[0].roughness=0.5;
+        let mut hdr=Frame::new(16,8);for px in hdr.d.chunks_exact_mut(4){px.copy_from_slice(&[2.,4.,8.,1.]);}
+        let config=Config{encoding:Encoding::SceneLinearRec709RelativeRadiance,orientation:Orientation::NorthMinusWorldY,
+            reference_white_nits:100.,intensity:1.,yaw_degrees:37.,bake:Bake{irradiance_width:16,prefilter_width:32,levels:4,brdf_lut_size:16,samples:64}};
+        let env=EnvironmentLighting::new(PreparedProbe::prepare(hdr,config,0,100.).unwrap(),&opts).unwrap();
+        let textures=TextureSet::prepare(&[],0).unwrap();let geometry=Geometry::compile(&scene,&textures).unwrap();
+        let lights=Lighting::new(&scene,&opts,Plane::new(&opts.receiver).unwrap()).unwrap();let camera=CameraRays::new(&scene.camera,17,13).unwrap();
+        let samples=check_rays(17*13,&opts,&lights,1).unwrap();
+        let serial=render_prepared_policy_and_holdout(plate(0),&opts,&textures,&camera,&lights,&geometry,samples,MAX_TRAVERSAL,None,None,Some(&env)).unwrap();
+        let parallel=render_prepared_policy_and_holdout(plate(0),&opts,&textures,&camera,&lights,&geometry,samples,MAX_TRAVERSAL,Some(parallel::Policy{workers:3,min_pixels:1,target_pixels:7}),None,Some(&env)).unwrap();
+        exact_dynamic(&serial,&parallel);
+        assert!(serial.stats.beauty.covered_subsamples>0);
+        assert_eq!(serial.stats.environment_shaded_subsamples,Some(serial.stats.beauty.covered_subsamples));
+        assert!(parallel.stats.parallel_execution.as_ref().unwrap().parallel_pixels>0);
+        // The existing matched receiver-fill control has identical direct
+        // visibility and transfer; only actual CG receiver shading changes.
+        let mut control=opts.clone();control.ambient_irradiance=env.receiver_irradiance;
+        let without=render_prepared_policy(plate(0),&control,&textures,&camera,&lights,&geometry,samples,MAX_TRAVERSAL,None).unwrap();
+        assert_eq!(serial.stats.traversal_work,without.stats.traversal_work);
+        assert_eq!(serial.stats.receiver.changed_pixels,without.stats.receiver.changed_pixels);
+        assert!(serial.frame.d.iter().zip(&without.frame.d).any(|(a,b)|a.to_bits()!=b.to_bits()));
+        assert!(serde_json::to_value(&without.stats).unwrap().get("environment_shaded_subsamples").is_none());
+        assert!(EnvironmentLighting::new(env.probe,&control).err().unwrap().contains("double-counted"));
     }
     #[test]
     fn parallel_bands_exact_textured_signed_hdr_and_shared_work_limit(){
@@ -611,10 +697,10 @@ mod sequence_tests {
         let samples=check_rays(17*13,&opts,&lights,1).unwrap();
         let no_foreground=holdout::Map::from_registered(17,13,vec![[0.;4];17*13]).unwrap();
         let both=render_prepared_policy_and_holdout(plate(0),&opts,&textures,&camera,&lights,&geometry,samples,
-            MAX_TRAVERSAL,Some(parallel::Policy{workers:2,min_pixels:1,target_pixels:7}),Some(&no_foreground));
+            MAX_TRAVERSAL,Some(parallel::Policy{workers:2,min_pixels:1,target_pixels:7}),Some(&no_foreground),None);
         assert!(both.err().unwrap().contains("serial-only"));
         let sharp=render_prepared_policy(plate(0),&opts,&textures,&camera,&lights,&geometry,samples,MAX_TRAVERSAL,None).unwrap();
-        let actual=render_prepared_with_holdout(plate(0),&opts,&textures,&camera,&lights,&geometry,samples,MAX_TRAVERSAL,Some(&no_foreground)).unwrap();
+        let actual=render_prepared_with_holdout(plate(0),&opts,&textures,&camera,&lights,&geometry,samples,MAX_TRAVERSAL,Some(&no_foreground),None).unwrap();
         assert!(actual.frame.d.iter().zip(&sharp.frame.d).all(|(x,y)|x.to_bits()==y.to_bits()));
         assert!(actual.stats.parallel_execution.is_none());
         assert_eq!(actual.stats.plate_holdout.as_ref().unwrap().winning_holdout_subsamples,0);

@@ -764,3 +764,102 @@ fn native_foreground_holdout_joint_visibility_preserves_exact_source_and_record_
     assert_eq!(sha(&film),orig_sha);assert_eq!(sha(&plate.join("plate.mov")),plate_sha);assert_eq!(serde_json::to_vec(&s.project).unwrap(),before);assert_eq!(s.undo.len(),undo);
     assert!(fs::read_dir(&t.0).unwrap().all(|e|!e.unwrap().file_name().to_string_lossy().starts_with(".kimo-conform-")));
 }
+
+fn bind_environment_probe(q:&mut Value,asset:&Value,mode:&str){
+    q["schema"]=json!("kimo.native-shot-composite-plan.6");
+    q["environment_probe"]=asset.clone();q["render_sampling"]=json!(mode);
+    q["options"]["ambient_irradiance"]=json!([0.,0.,0.]);
+}
+#[test]
+fn reviewed_hdr_probe_native_typed_sharp_and_held_have_exact_visibility_and_color(){
+    let t=Temp::new();let mut s=Session::new();let film=t.p("probe-source.mov");let(num,den)=(24000,1001);let fps=num as f64/den as f64;
+    exact_cfr_source(&film,num,den);call(&mut s,"new_project",json!({"width":32,"height":32,"fps":fps}));
+    let a=call(&mut s,"import_media",json!({"path":film}))["asset_id"].clone();call(&mut s,"pin_original_media",json!({"asset_ids":[a]}));
+    let tr=call(&mut s,"add_track",json!({}))["track_id"].clone();let c=call(&mut s,"add_clip",json!({"track_id":tr,"source_type":"media","asset_id":a,"start":0.,"in_point":3./fps,"duration":2./fps}))["clip_id"].clone();
+    let plate=t.p("plate");let pt=call(&mut s,"export_native_shot_plate",json!({"clip_id":c,"output_dir":plate,"handle_frames_before":1,"handle_frames_after":1,"raw_source_only":true,"max_output_mib":16}));
+    let pd=pt["manifest_sha256"].as_str().unwrap().to_owned();let p:Value=serde_json::from_slice(&fs::read(plate.join("plate-map.json")).unwrap()).unwrap();let rows=p["plate_frames"].as_array().unwrap();assert_eq!(rows.len(),4);
+    let qd=t.p("reviewed-probe-plan");fs::create_dir(&qd).unwrap();let base=qd.join("base.tif");let arm=qd.join("arm.tif");let normal=qd.join("normal.tif");
+    rgb_tiff(&base,&[128,64,192,200,50,20,30,220,90,220,200,60]);rgb_tiff(&arm,&[128,64,160,255,192,20,80,64,255,220,140,96]);rgb_tiff(&normal,&[128,128,255,160,128,250,95,128,250,128,161,250]);
+    let assets=vec![texture_asset(&base,json!({"kind":"color","gamut_id":0,"transfer":"srgb"})),texture_asset(&arm,json!({"kind":"data"})),texture_asset(&normal,json!({"kind":"data"}))];
+    let probe_path=qd.join("woodland.kimopx");let mut hdr=kimo_core::effects::Frame::new(16,8);
+    for px in hdr.d.chunks_exact_mut(4){px.copy_from_slice(&[2.,4.,8.,1.]);}
+    let raw_probe=kimo_core::pixels::encode(&hdr).unwrap();fs::write(&probe_path,&raw_probe).unwrap();
+    let probe=json!({"file":"woodland.kimopx","bytes":raw_probe.len(),"sha256":sha(&probe_path),"width":16,"height":8,
+        "encoding":"scene_linear_rec709_relative_radiance","orientation":"north_minus_world_y","yaw_degrees":37.,"reference_white_nits":100.,"intensity":1.,
+        "bake":{"irradiance_width":16,"prefilter_width":32,"levels":4,"brdf_lut_size":16,"samples":64}});
+    let mut sharp=held_sharp(&p,&pd,0);bind_held_texture_bundle(&mut sharp,&assets,"kimo.native-shot-composite-plan.2");bind_environment_probe(&mut sharp,&probe,"sharp");
+    let mut held=held_plan(&p,&pd);bind_held_texture_bundle(&mut held,&assets,"kimo.native-shot-composite-plan.4");bind_environment_probe(&mut held,&probe,"held_exposure");
+    let before=serde_json::to_vec(&s.project).unwrap();let undo=s.undo.len();let film_before=sha(&film);let plate_before=sha(&plate.join("plate.mov"));
+    // Strict profile/data/file identity preflight. No best-effort ambient,
+    // alpha interpretation, disguised dimensions or legacy field acceptance.
+    let mut bad=sharp.clone();bad["schema"]=json!("kimo.native-shot-composite-plan.2");let bh=write_plan(&qd,&bad);fail(&mut s,&op_request(&plate,&pd,&qd,&bh,&t.p("legacy-env")),"require explicit plan.6");
+    let mut bad=sharp.clone();bad.as_object_mut().unwrap().remove("render_sampling");let bh=write_plan(&qd,&bad);fail(&mut s,&op_request(&plate,&pd,&qd,&bh,&t.p("mode")),"explicit sharp or held_exposure");
+    let mut bad=sharp.clone();bad.as_object_mut().unwrap().remove("environment_probe");let bh=write_plan(&qd,&bad);fail(&mut s,&op_request(&plate,&pd,&qd,&bh,&t.p("missing-env")),"one reviewed environment_probe");
+    let mut bad=sharp.clone();bad["options"]["ambient_irradiance"]=json!([1,1,1]);let bh=write_plan(&qd,&bad);fail(&mut s,&op_request(&plate,&pd,&qd,&bh,&t.p("double-ambient")),"explicit +0 constant ambient");
+    for (key,value,needle) in [("encoding",json!("srgb"),"scene_linear_rec709_relative_radiance"),("reference_white_nits",json!(203),"reference-white"),("orientation",json!("unknown"),"north_minus_world_y"),("file",json!("../woodland.kimopx"),"portable direct KIMOPX"),("bytes",json!(1),"exact KIMOPX01"),("width",json!(4096),"2:1 equirectangular")]{
+        let mut bad=sharp.clone();bad["environment_probe"][key]=value;let bh=write_plan(&qd,&bad);fail(&mut s,&op_request(&plate,&pd,&qd,&bh,&t.p(&format!("bad-{key}"))),needle);
+    }
+    let mut bad=held.clone();bad["render_sampling"]=json!("sharp");let bh=write_plan(&qd,&bad);fail(&mut s,&op_request(&plate,&pd,&qd,&bh,&t.p("bad-sampling")),"held plate exposure fields");
+    let qh=write_plan(&qd,&sharp);let modtime=fs::metadata(&probe_path).unwrap().modified().unwrap();let mut tamper=raw_probe.clone();tamper[24]^=1;fs::write(&probe_path,&tamper).unwrap();fs::OpenOptions::new().write(true).open(&probe_path).unwrap().set_times(fs::FileTimes::new().set_modified(modtime)).unwrap();
+    fail(&mut s,&op_request(&plate,&pd,&qd,&qh,&t.p("stale-probe")),"content identity mismatch");fs::write(&probe_path,&raw_probe).unwrap();
+    let mut invalid=raw_probe.clone();invalid[28..32].copy_from_slice(&0.5f32.to_le_bytes());fs::write(&probe_path,&invalid).unwrap();
+    let mut bad=sharp.clone();bad["environment_probe"]["sha256"]=json!(sha(&probe_path));let bh=write_plan(&qd,&bad);fail(&mut s,&op_request(&plate,&pd,&qd,&bh,&t.p("invalid-alpha")),"opaque alpha1");fs::write(&probe_path,&raw_probe).unwrap();
+    assert_eq!(write_plan(&qd,&sharp),qh);
+    // Independent sharp physical controls (CG at center, a directly shadowed
+    // receiver at center, then clear source) and one exact held output.
+    let mut dirs=Vec::new();let mut control_receipts=Vec::new();
+    for j in 0..3{
+        let mut q=held_sharp(&p,&pd,j);bind_held_texture_bundle(&mut q,&assets,"kimo.native-shot-composite-plan.2");bind_environment_probe(&mut q,&probe,"sharp");let h=write_plan(&qd,&q);let d=t.p(&format!("probe-sharp-{j}"));
+        let result=call(&mut s,"render_native_shot_composite_return",op_request(&plate,&pd,&qd,&h,&d));assert_eq!(result["environment"]["prepared_environment_probe_count"],1);assert_eq!(result["environment"]["prepared_texture_set_count"],1);
+        let receipt:Value=serde_json::from_slice(&fs::read(d.join("native-composite-receipt.json")).unwrap()).unwrap();assert_eq!(receipt["schema"],"kimo.native-shot-composite-receipt.6");assert_eq!(receipt["environment"]["render_sampling"],"sharp");control_receipts.push(receipt);dirs.push(d);
+    }
+    let h=write_plan(&qd,&held);let dest=t.p("probe-held-return");let result=call(&mut s,"render_native_shot_composite_return",op_request(&plate,&pd,&qd,&h,&dest));
+    let r:Value=serde_json::from_slice(&fs::read(dest.join("native-composite-receipt.json")).unwrap()).unwrap();assert_eq!(r["schema"],"kimo.native-shot-composite-receipt.6");
+    let env=&r["environment"];assert_eq!(env["render_sampling"],"held_exposure");assert_eq!(env["reviewed_environment_probe"],probe);assert_eq!(env["prepared_environment_probe_count"],1);assert_eq!(env["prepared_texture_set_count"],1);assert_eq!(env["bake_integration_terms"],155648);assert_eq!(env["baked_payload_bytes"],28160);
+    assert_eq!(sha(&dest.join("woodland.kimopx")),probe["sha256"]);assert_eq!(fs::read(dest.join("woodland.kimopx")).unwrap(),raw_probe);
+    let resident=env["retained_bytes"].as_u64().unwrap();assert!(resident>=28160);
+    assert_eq!(env["native_copy_verify_workspace_bytes"],(2<<20)+(64<<10));
+    assert_eq!(env["native_preparation_workspace_bytes"],env["native_copy_verify_workspace_bytes"]);
+    assert_eq!(result["stage_workspace"]["mandatory_mips_probe_held_plate_and_temporal_render_bytes"],resident+180+32*32*57);
+    assert!(result["stage_workspace"]["mandatory_mips_probe_and_native_frame_workspace_bytes"].as_u64().unwrap()>=resident+180+32*32*57);
+    let irradiance=[2.*std::f64::consts::PI,4.*std::f64::consts::PI,8.*std::f64::consts::PI];
+    for j in 0..3{assert!((env["receiver_irradiance"][j].as_f64().unwrap()-irradiance[j]).abs()<irradiance[j]*2e-6);}
+    let mut control=held_sharp(&p,&pd,0);bind_held_texture_bundle(&mut control,&assets,"kimo.native-shot-composite-plan.2");control["options"]["ambient_irradiance"]=env["receiver_irradiance"].clone();
+    let ch=write_plan(&qd,&control);let baseline=t.p("matched-constant-ambient");call(&mut s,"render_native_shot_composite_return",op_request(&plate,&pd,&qd,&ch,&baseline));
+    let baseline_receipt:Value=serde_json::from_slice(&fs::read(baseline.join("native-composite-receipt.json")).unwrap()).unwrap();assert_eq!(baseline_receipt["schema"],"kimo.native-shot-composite-receipt.2");
+    let record=t.p("probe-held-record");let rr=call(&mut s,"ingest_native_shot_return",json!({"plate_directory":plate,"plate_manifest_sha256":pd,"return_directory":dest,"return_manifest_sha256":result["return_manifest_sha256"],"output_dir":record,"max_output_mib":16}));
+    assert_eq!(rr["native_returned_frames"],4);assert_eq!(rr["record_frames"],2);
+    let map:Value=serde_json::from_slice(&fs::read(record.join("return-map.json")).unwrap()).unwrap();assert_eq!(map["record_frame_map"],p["record_frame_map"]);
+    let raw=decode(&plate.join("plate.mov"),"yuv444p");let fb=32*32*3;let center=16*32+16;let mut changed=0usize;let mut kept=0usize;let mut typed=0u64;let mut hdr_witness=0usize;
+    for (i,row) in rows.iter().enumerate(){
+        let frame=row["plate_frame"].as_i64().unwrap();let name=format!("frame-{frame:06}.exr");
+        let sharp:Vec<_>=dirs.iter().map(|d|read_held_exr(&d.join(&name))).collect();let matched=read_held_exr(&baseline.join(&name));
+        let f=kimo_core::pixels::read(record.join(format!("media/frame-{frame:06}.kimopx")).to_str().unwrap()).unwrap();
+        let src=&raw[i*fb..(i+1)*fb];let pm=oracle(src,8,center);
+        // No environment shadow-ray creation: center tap1 is existing known
+        // fully shadowed direct beam E=3 plus unoccluded pi*L, tap2 is clear.
+        for j in 0..3{let want=f64::from(pm[j])*irradiance[j]/(irradiance[j]+3.);assert!((f64::from(sharp[1][center][j])-want).abs()<3e-6);assert!((sharp[2][center][j]-pm[j]).abs()<2e-6);}
+        assert!((0..3).any(|j|(sharp[0][center][j]-pm[j]).abs()>0.01));
+        let stats=&r["frames"][i]["held_plate_exposure"];let taps=stats["samples"].as_array().unwrap();assert_eq!(taps.len(),3);
+        for (j,tap) in taps.iter().enumerate(){let st=&tap["stats"];assert_eq!(st,&control_receipts[j]["frames"][i]["stats"]);assert_eq!(st["environment_shaded_subsamples"],st["beauty"]["covered_subsamples"]);typed+=st["beauty"]["textured_subsamples"].as_u64().unwrap();}
+        let used=taps.iter().map(|x|x["stats"]["traversal_work"].as_u64().unwrap()).sum::<u64>();assert_eq!(stats["cumulative_traversal_work"],used);assert!(used<=stats["traversal_work_limit"].as_u64().unwrap());
+        assert_eq!(baseline_receipt["frames"][i]["stats"]["traversal_work"],control_receipts[0]["frames"][i]["stats"]["traversal_work"]);
+        for k in 0..32*32{
+            let original=oracle(src,8,k);
+            for j in 0..4{
+                let a=sharp[0][k][j];let b=sharp[1][k][j];let c=sharp[2][k][j];let want=if a.to_bits()==b.to_bits()&&b.to_bits()==c.to_bits(){a}else{((f64::from(a)+3.*f64::from(b)+f64::from(c))/5.)as f32};
+                let got=f.d[k*4+j];assert_eq!(got.to_bits(),want.to_bits(),"native IBL held ordinal {frame} pixel {k} ch{j}");if j==3{assert_eq!(got,1.);continue;}
+                if a.to_bits()!=matched[k][j].to_bits(){changed+=1;}
+                // Existing clear plate or matched direct receiver transfer
+                // must never be changed by painting probe colors into it.
+                if [a,b,c].iter().all(|x|(*x-original[j]).abs()<2e-6){assert!((got-original[j]).abs()<2e-6);kept+=1;}
+                if (a-matched[k][j]).abs()>1e-3&&a>1.{hdr_witness+=1;}
+            }
+        }
+    }
+    assert!(changed>0&&kept>0&&typed>0&&hdr_witness>0,"actual typed probe source, visibility, and HDR witnesses missing");
+    // A baked return remains editable/portable at exact native clock. No
+    // original project, original media, or reviewed turnover modified.
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(),before);assert_eq!(s.undo.len(),undo);assert_eq!(sha(&film),film_before);assert_eq!(sha(&plate.join("plate.mov")),plate_before);
+    assert!(fs::read_dir(&t.0).unwrap().all(|e|!e.unwrap().file_name().to_string_lossy().starts_with(".kimo-conform-")));
+}
