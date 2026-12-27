@@ -6,7 +6,7 @@ use kimo_core::{
     render,
 };
 use serde_json::{json, Value};
-use std::{fs, path::PathBuf};
+use std::fs;
 fn op(s: &mut Session, n: &str, a: Value) -> Value {
     dispatch(s, n, &a).unwrap_or_else(|e| panic!("{n}: {e}"))
 }
@@ -44,24 +44,15 @@ fn bad(s: &mut Session, n: &str, a: Value, needle: &str) {
     assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
     assert_eq!((s.undo.len(), s.redo.len(), s.project.next_id), history);
 }
-struct Temp(PathBuf);
+#[path = "support/fixture_temp.rs"]
+mod fixture_temp;
+struct Temp(fixture_temp::FixtureDir);
 impl Temp {
     fn new() -> Self {
-        let d = std::env::temp_dir().join(format!(
-            "kimo-sequence-versions-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&d).unwrap();
-        Self(d)
+        Self(fixture_temp::FixtureDir::new("sequence-versions"))
     }
-}
-impl Drop for Temp {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+    fn root(&self) -> &std::path::Path {
+        self.0.as_ref()
     }
 }
 fn projections(s: &Session, id: &str) -> Vec<String> {
@@ -81,8 +72,8 @@ fn projections(s: &Session, id: &str) -> Vec<String> {
 #[test]
 fn restore_isolates_shared_descendants_and_recovers_every_picture_and_pcm_sample() {
     let d = Temp::new();
-    let wav = d.0.join("impulses.wav");
-    let saved = d.0.join("versions.kimo");
+    let wav = d.root().join("impulses.wav");
+    let saved = d.root().join("versions.kimo");
     let mut tone = vec![0f32; 96000];
     for i in [12000usize, 30000] {
         tone[2 * i] = 0.125;
@@ -259,7 +250,7 @@ fn restore_isolates_shared_descendants_and_recovers_every_picture_and_pcm_sample
     );
     let file: Value = serde_json::from_slice(&fs::read(&saved).unwrap()).unwrap();
     assert_eq!(file["kimo"]["schema_version"], 10);
-    let older = d.0.join("downgraded.kimo");
+    let older = d.root().join("downgraded.kimo");
     let mut invalid = file.clone();
     invalid["kimo"]["schema_version"] = json!(9);
     fs::write(&older, serde_json::to_vec(&invalid).unwrap()).unwrap();
@@ -313,7 +304,7 @@ fn restore_isolates_shared_descendants_and_recovers_every_picture_and_pcm_sample
 #[test]
 fn version_admission_preserves_locked_canonical_tracks_and_historical_media() {
     let d = Temp::new();
-    let wav = d.0.join("sample.wav");
+    let wav = d.root().join("sample.wav");
     kimo_core::audio::write_wav(wav.to_str().unwrap(), &vec![0.; 192000]).unwrap();
     let mut s = session();
     let t = tr(&mut s);
@@ -391,12 +382,12 @@ fn version_admission_preserves_locked_canonical_tracks_and_historical_media() {
         "edit_sequence_source",
         json!({"sequence_id":hist,"edits":[{"tool":"delete_clip","args":{"clip_id":media}}]}),
     );
-    let p = d.0.join("archive.kimo");
+    let p = d.root().join("archive.kimo");
     op(&mut s, "save_project", json!({"path":p}));
     let file: Value = serde_json::from_slice(&fs::read(&p).unwrap()).unwrap();
     let mut missing = file.clone();
     missing["assets"].as_object_mut().unwrap().remove(&asset);
-    let bad_media = d.0.join("missing-asset.kimo");
+    let bad_media = d.root().join("missing-asset.kimo");
     fs::write(&bad_media, serde_json::to_vec(&missing).unwrap()).unwrap();
     let mut reopened = session();
     bad(
@@ -409,7 +400,7 @@ fn version_admission_preserves_locked_canonical_tracks_and_historical_media() {
     let q =
         unrelated["editorial"]["sequence_versions"][&hist]["With audio"]["sources"][&hist].clone();
     unrelated["editorial"]["sequence_versions"][&hist]["With audio"]["sources"]["extra"] = q;
-    let extra = d.0.join("extra-source.kimo");
+    let extra = d.root().join("extra-source.kimo");
     fs::write(&extra, serde_json::to_vec(&unrelated).unwrap()).unwrap();
     bad(
         &mut reopened,
