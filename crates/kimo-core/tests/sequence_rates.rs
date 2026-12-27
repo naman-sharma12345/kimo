@@ -130,13 +130,19 @@ fn source(s: &mut Session, name: &str, fps: f64, vid: &str, pcm: &str) -> String
         "edit_sequence_source",
         json!({"sequence_id":seq,"expected_revision":1,"edits":[
             {"tool":"add_clip","args":{"track_id":q["track_ids"][0],"source_type":"media","asset_id":vid,"start":0,"duration":2}},
-            {"tool":"add_audio_clip","args":{"track_id":q["track_ids"][1],"asset_id":pcm,"start":0,"duration":2}}
+            {"tool":"add_clip","args":{"track_id":q["track_ids"][1],"source_type":"media","asset_id":pcm,"start":0,"duration":2}}
         ]}),
     );
     op(
         s,
         "edit_sequence_source",
-        json!({"sequence_id":seq,"expected_revision":2,"edits":[{"tool":"set_audio","args":{"clip_id":edited["results"][0]["clip_id"],"mute":true}}]}),
+        // The canonical editor accepts ordinary imported-media placement.
+        // A native audio-only WAV has no picture; explicitly hide its layer
+        // and independently mute the picture source, not the sound source.
+        json!({"sequence_id":seq,"expected_revision":2,"edits":[
+            {"tool":"set_audio","args":{"clip_id":edited["results"][0]["clip_id"],"mute":true}},
+            {"tool":"set_property","args":{"clip_id":edited["results"][1]["clip_id"],"property":"opacity","value":0}}
+        ]}),
     );
     seq
 }

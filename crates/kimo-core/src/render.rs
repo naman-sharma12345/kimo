@@ -881,6 +881,7 @@ pub(crate) fn nested_is_premultiplied(p: &Project, tracks: &[Track]) -> bool {
     p.v10() || tracks.iter().any(|t| p.editorial.group_origins.contains_key(&t.id) || t.id.starts_with("seqscope@"))
 }
 
+// thread-local-ok: same-thread nested picture ancestry only; IndependentRateScope retains parent strictness, restores the prior flag on Drop (including errors/unwind), and its unit test verifies nested restoration and independent threads.
 thread_local! { static INDEPENDENT_SOURCE_RATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 struct IndependentRateScope(bool);
 impl IndependentRateScope {
