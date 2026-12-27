@@ -146,6 +146,16 @@ fn copy_hash_exact(
     }
     Ok(hash.finish_hex())
 }
+pub(super) fn verify_original_fingerprint(
+    path: &Path,
+    expected: &crate::proxy::Fingerprint,
+    deadline: Instant,
+) -> Result<(), String> {
+    if !same(expected, &bounded_fingerprint(path, None, deadline)?) {
+        return Err("original source changed since continuation binding".into());
+    }
+    Ok(())
+}
 fn bounded_fingerprint(
     path: &Path,
     output: Option<&mut dyn Write>,
@@ -246,6 +256,9 @@ impl Snapshot {
     }
     pub(super) fn member(&self) -> &Path {
         &self.member
+    }
+    pub(super) fn original_fingerprint(&self) -> &crate::proxy::Fingerprint {
+        &self.original_fp
     }
     pub(super) fn verify_snapshot(&self, deadline: Instant) -> Result<(), String> {
         if !same(

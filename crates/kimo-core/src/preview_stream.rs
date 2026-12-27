@@ -346,6 +346,7 @@ impl Stream {
 
     fn video_loop(self: Arc<Self>) {
         let mut cache = crate::render::Cache::new();
+        if self.media_mode==MediaMode::Originals {cache.enable_original_continuation();}
         let mut media_proof_generation=None;
         cache.decode_budget = Some(stream_decode_budget());
         let threads = std::thread::available_parallelism().map(|x| x.get()).unwrap_or(2).saturating_sub(1).clamp(1, 8);
@@ -370,6 +371,10 @@ impl Stream {
                         break (st.project.clone(), run, st.gen, v);
                     }
                     st = self.cv.wait_timeout(st, std::time::Duration::from_millis(250)).unwrap_or_else(|e| e.into_inner()).0;
+                    // A paused or idle originals producer must not retain
+                    // an indefinitely blocked decoder child. Reap outside
+                    // the transport mutex at its bounded idle/lifetime limit.
+                    if cache.original_continuation_expired(){drop(st);cache.expire_original_continuation();st=self.st.lock().unwrap_or_else(|e|e.into_inner());}
                 }
             };
             if media_proof_generation!=Some(gen){cache.begin_media_preview_scope();media_proof_generation=Some(gen);}

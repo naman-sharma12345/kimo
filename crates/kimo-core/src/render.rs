@@ -19,22 +19,30 @@ impl std::ops::Index<usize> for Frames { type Output = [u8]; fn index(&self, i: 
 pub struct Cache { frames: HashMap<String, (String, std::sync::Arc<Frames>, temporal_media::Origin)>, /// Code clip frames per clip id: (signature, last slot asked for, slot -> canvas-size RGBA8). See codeclip.rs.
     code: HashMap<String, CodeSlots>, pub size: (u32, u32, f64), /// Export-only static layer cache (project is immutable for the cache's lifetime).
     pub export_mode: bool, proxy_clips: std::collections::BTreeMap<String,String>, /// Decode cache byte budget for this cache (None = the default `decode_cache_limit`); the real-time preview raises it so playback decodes in full windows.
-    pub decode_budget: Option<usize>, decode_window_misses:u64, temporal: std::sync::Mutex<temporal_media::Recent>, temporal_scope: bool, independent_rate_scope: bool, temporal_pins: HashMap<String,temporal_media::Origin>, static_insert_enabled: bool, sequence_inputs: std::sync::Arc<crate::sequence::pins::Prepared>, media_verified: crate::media_pins::Proofs, media_scope: bool, statics: std::sync::RwLock<HashMap<String, std::sync::Arc<StaticCrop>>> }
+    pub decode_budget: Option<usize>, decode_window_misses:u64, continuation:std::sync::Mutex<continuation::State>, temporal: std::sync::Mutex<temporal_media::Recent>, temporal_scope: bool, independent_rate_scope: bool, temporal_pins: HashMap<String,temporal_media::Origin>, static_insert_enabled: bool, sequence_inputs: std::sync::Arc<crate::sequence::pins::Prepared>, media_verified: crate::media_pins::Proofs, media_scope: bool, statics: std::sync::RwLock<HashMap<String, std::sync::Arc<StaticCrop>>> }
 /// Rendered frames of one code clip: (signature, last slot prepared, slot -> canvas-size straight-alpha RGBA8).
 type CodeSlots = (String, usize, std::collections::BTreeMap<usize, std::sync::Arc<Vec<u8>>>);
 pub struct StaticCrop { x0: usize, y0: usize, x1: usize, y1: usize, d: Vec<f32> }
-impl Cache { pub fn new() -> Self { Cache { frames: HashMap::new(), code: HashMap::new(), size: (0, 0, 0.0), export_mode: false, proxy_clips: Default::default(), decode_budget: None, decode_window_misses:0, temporal: Default::default(), temporal_scope: false, independent_rate_scope: false, temporal_pins: Default::default(), static_insert_enabled: true, sequence_inputs: Default::default(), media_verified: Default::default(), media_scope: false, statics: std::sync::RwLock::new(HashMap::new()) } } pub fn new_export() -> Self { let mut c = Cache::new(); c.export_mode = true; c } pub fn frames_of(&self, id: &str) -> Option<&Frames> { self.frames.get(id).map(|x| x.1.as_ref()) }
+impl Cache { pub fn new() -> Self { Cache { frames: HashMap::new(), code: HashMap::new(), size: (0, 0, 0.0), export_mode: false, proxy_clips: Default::default(), decode_budget: None, decode_window_misses:0, continuation:Default::default(), temporal: Default::default(), temporal_scope: false, independent_rate_scope: false, temporal_pins: Default::default(), static_insert_enabled: true, sequence_inputs: Default::default(), media_verified: Default::default(), media_scope: false, statics: std::sync::RwLock::new(HashMap::new()) } } pub fn new_export() -> Self { let mut c = Cache::new(); c.export_mode = true; c } pub fn frames_of(&self, id: &str) -> Option<&Frames> { self.frames.get(id).map(|x| x.1.as_ref()) }
     /// Real uncached decode-window jobs admitted by this Cache. Alias reuse
     /// is free; each actual alias fallback is counted. Unlike elapsed time,
     /// this exposes a scan's algorithmic decode work under concurrent CI load.
     pub fn decode_window_miss_count(&self)->u64{self.decode_window_misses}
     /// A preview playback generation hashes each pinned original once;
     /// seeks/edits/restarts create new proof scopes, all windows recheck stamps.
-    pub(crate) fn begin_media_preview_scope(&mut self){self.media_verified.clear();self.media_scope=true;}
+    pub(crate) fn begin_media_preview_scope(&mut self){self.clear_original_continuation();self.media_verified.clear();self.media_scope=true;}
+    /// Exclusive originals producer only. Cache snapshots never inherit a
+    /// live continuation or its opt-in state.
+    pub(crate) fn enable_original_continuation(&mut self){self.continuation.get_mut().unwrap_or_else(|e|e.into_inner()).enabled=std::env::var("KIMO_ORIGINAL_CONTINUATION").ok().as_deref()==Some("on");}
+    fn clear_original_continuation(&mut self){if let Some(id)=self.continuation.get_mut().unwrap_or_else(|e|e.into_inner()).clear(){self.frames.remove(&id);}}
+    pub(crate) fn original_continuation_expired(&mut self)->bool{self.continuation.get_mut().unwrap_or_else(|e|e.into_inner()).expired()}
+    pub(crate) fn expire_original_continuation(&mut self){if self.original_continuation_expired(){self.clear_original_continuation();}}
+    fn finish_original_continuation_delivery(&mut self)->Result<(),String>{self.continuation.get_mut().unwrap_or_else(|e|e.into_inner()).finish_delivery()}
+
     /// A cheap point-in-time copy for overlapping export: shares every decoded frame/code-slot buffer by
     /// Arc (no pixel data is duplicated), so a prefetch thread can decode the next window into its own
     /// `Cache` instance without aliasing the one the current batch's compose threads are reading.
-    pub fn snapshot(&self) -> Cache { Cache { frames: self.frames.clone(), code: self.code.clone(), size: self.size, export_mode: self.export_mode, proxy_clips: self.proxy_clips.clone(), decode_budget: self.decode_budget, decode_window_misses:self.decode_window_misses, temporal: Default::default(), temporal_scope: self.temporal_scope, independent_rate_scope: self.independent_rate_scope, temporal_pins: self.temporal_pins.clone(), static_insert_enabled:self.static_insert_enabled, sequence_inputs:self.sequence_inputs.clone(), media_verified:self.media_verified.clone(), media_scope:self.media_scope, statics: std::sync::RwLock::new(self.statics.read().map(|g| g.clone()).unwrap_or_default()) } }
+    pub fn snapshot(&self) -> Cache { Cache { frames: self.frames.clone(), code: self.code.clone(), size: self.size, export_mode: self.export_mode, proxy_clips: self.proxy_clips.clone(), decode_budget: self.decode_budget, decode_window_misses:self.decode_window_misses, continuation:Default::default(), temporal: Default::default(), temporal_scope: self.temporal_scope, independent_rate_scope: self.independent_rate_scope, temporal_pins: self.temporal_pins.clone(), static_insert_enabled:self.static_insert_enabled, sequence_inputs:self.sequence_inputs.clone(), media_verified:self.media_verified.clone(), media_scope:self.media_scope, statics: std::sync::RwLock::new(self.statics.read().map(|g| g.clone()).unwrap_or_default()) } }
 }
 
 /// Still-image extensions the decoder holds as one looped frame (ffmpeg `-loop 1`). One list, read by
@@ -543,6 +551,7 @@ pub(crate) fn media_total(c:&Clip,fps:f64)->usize{
     let span=if c.time_remap.is_some(){c.remap_span(0.,c.duration).1+1./fps}else if c.has_speed_ramp(){c.source_time(c.duration)}else{c.duration};((span*fps).ceil() as usize).max(1)
 }
 mod certified_seek;
+mod continuation;
 mod decode_budget;
 mod nested_inputs;
 mod temporal_media;
@@ -644,6 +653,7 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
     *cache.temporal.get_mut().unwrap_or_else(|e| e.into_inner()) = Default::default();
     if !t0.is_finite()||!t1.is_finite()||t1<t0{return Err("decode range requires finite ordered times".into())}
     if cache.size != (p.width, p.height, p.fps) {
+        cache.clear_original_continuation();
         cache.frames.clear(); cache.code.clear();
         cache.statics.write().unwrap_or_else(|e| e.into_inner()).clear();
         cache.size = (p.width, p.height, p.fps);
@@ -659,6 +669,14 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
         cache.statics.write().unwrap_or_else(|e| e.into_inner()).retain(|k, _| active.contains(k));
     }
     let (adapted_limit, media_count) = decode_budget::active_budget(p, &flat, &active, cache.export_mode);
+    let continuation_allowed=!all&&!preview&&!analysis&&!cache.temporal_scope&&!cache.independent_rate_scope&&media_count==1&&cache.continuation.get_mut().unwrap_or_else(|e|e.into_inner()).enabled;
+    let stale_cursor=cache.continuation.get_mut().unwrap_or_else(|e|e.into_inner()).id().is_some_and(|id|!active.contains(id));
+    if !continuation_allowed||stale_cursor||cache.original_continuation_expired(){cache.clear_original_continuation();}
+    else if let Err(e)=cache.continuation.get_mut().unwrap_or_else(|e|e.into_inner()).refresh(){
+        cache.clear_original_continuation();
+        if cache.export_mode{return Err(format!("original sequential delivery identity changed: {e}"));}
+    }
+
     // Explicit preview/stream callers retain control of their decode budget.
     let limit = cache.decode_budget.unwrap_or(adapted_limit);
     if !all{let budget=limit/media_count;cache.frames.retain(|_,(_,fr,_)|fr.buf.len()+fr.linear_buf.as_ref().map(|b|b.len()*5).unwrap_or(0)<=budget);}
@@ -799,6 +817,18 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
         let wave = &jobs[first..end];
         let own = wave.iter().filter(|j| j.alias.is_none()).count();
         cache.decode_window_misses=cache.decode_window_misses.saturating_add(own as u64);
+        if continuation_allowed&&jobs.len()==1&&first==0&&end==1&&own==1 {
+            let j=&jobs[0];
+            let continued=cache.continuation.get_mut().unwrap_or_else(|e|e.into_inner()).window(p,j,limit,cache.export_mode)?;
+            if let Some(fr)=continued {
+                if !fr.covers(j.ia,j.ib){cache.clear_original_continuation();return Err("canonical continuation did not cover admitted decode window".into());}
+                // One exclusive admitted original job; no selected proxy,
+                // nested host, aliases or other live media decode workers.
+                cache.frames.insert(j.c.id.clone(),(j.sig.clone(),fr,temporal_media::Origin::new(&j.apath,true)));
+                first=end;continue;
+            }
+        }
+
         let mut results: Vec<Option<Result<(Frames, String, bool), String>>> = if own < 2 {
             wave.iter().map(|j| if j.alias.is_some() { None } else { Some(run(j)) }).collect()
         } else {
@@ -1883,11 +1913,11 @@ fn export_alpha_at(p: &Project, path: &str, format: &str, t_in: f64, t_out: f64,
     }
     let frame_bytes = (p.width as usize).checked_mul(p.height as usize).and_then(|v| v.checked_mul(if high { 8 } else { 4 })).ok_or("frame overflow")?;
     let mut encoder = crate::color::process::EncodeStream::new_rendered(&mut cmd, frame_bytes, n)?;
-    let mut cache = Cache::new_export(); let buffers=frame_buffers(p); let has_static=has_static_sources(p);
+    let mut cache = Cache::new_export(); cache.enable_original_continuation(); let buffers=frame_buffers(p); let has_static=has_static_sources(p);
     let nt = crate::guard::export_threads_n(p.width,p.height,export_cpu_cap(),buffers.saturating_add(if high{2}else{1})); let mut i=0;
     while i<n {
         crate::guard::check(); let mut end=(i+nt*4).min(n);
-        loop { let last = (f0 + end - 1) as f64 / p.fps; match prepare_export_range(p, &mut cache, (f0 + i) as f64 / p.fps, last) { Ok(()) => break, Err(e) if end - i > 1 && (e.contains("cache budget") || e.contains("memory cap") || e.contains("bounded cache")) => { end = i + (end - i).div_ceil(2); cache = Cache::new_export(); }, Err(e) => return Err(e) } }
+        loop { let last = (f0 + end - 1) as f64 / p.fps; match prepare_export_range(p, &mut cache, (f0 + i) as f64 / p.fps, last) { Ok(()) => break, Err(e) if end - i > 1 && (e.contains("cache budget") || e.contains("memory cap") || e.contains("bounded cache")) => { end = i + (end - i).div_ceil(2); let mut delivery_evidence=std::mem::take(cache.continuation.get_mut().unwrap_or_else(|e|e.into_inner()));delivery_evidence.clear();delivery_evidence.enabled=false;cache = Cache::new_export();*cache.continuation.get_mut().unwrap_or_else(|e|e.into_inner())=delivery_evidence; }, Err(e) => return Err(e) } }
         let bpp=if high{8}else{4};
         let mut admitted=compose_plan(p,&cache,has_static,buffers,bpp,end-i,nt);
         if admitted.1==0 {
@@ -1906,7 +1936,7 @@ fn export_alpha_at(p: &Project, path: &str, format: &str, t_in: f64, t_out: f64,
         for m in slots { encoder.write(m.into_inner().unwrap().unwrap()?)?; }
         i = end;
     }
-    encoder.finish()?; Ok(n as f64 / p.fps)
+    encoder.finish()?; cache.finish_original_continuation_delivery()?; Ok(n as f64 / p.fps)
 }
 
 /// Join picture-only range exports (`export` with `audio:false`) in order with a stream copy, then mux ONE continuous audio stream for the same
