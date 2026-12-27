@@ -964,3 +964,92 @@ fn registered_composite_real_exr_atomic_and_strict_profile() {
         4
     );
 }
+
+#[test]
+fn registered_composite_refuses_semantically_mismatched_flat_plate_headers() {
+    let dir = FixtureDir::new("registered-cg-plate-metadata");
+    let bad = dir.file("no-publish.exr");
+    let mut a = joint_args();
+    a["gamut_id"] = json!(0);
+    a["path"] = json!(bad);
+    let mut ss = Session::new();
+    let before = serde_json::to_vec(&ss.project).unwrap();
+
+    // All are valid flat FLOAT RGBA EXRs, and numeric pixels are opaque.
+    // No false rejection from a corrupt compression or wrong raster.
+    let mut near = LayerAttributes::named("registered-plate");
+    near.near_clip_plane = Some(0.25);
+    let mut fov = LayerAttributes::named("registered-plate");
+    fov.horizontal_field_of_view = Some(75.);
+    let mut far = LayerAttributes::named("registered-plate");
+    far.far_clip_plane = Some(123.);
+    let mut vfov = LayerAttributes::named("registered-plate");
+    vfov.vertical_field_of_view = Some(45.);
+    let mut state = LayerAttributes::named("registered-plate");
+    state.deep_image_state = Some((1, 1));
+    for (name, mut attributes, why) in [
+        ("near", near, "unsupported embedded projection"),
+        ("far", far, "unsupported embedded projection"),
+        ("hfov", fov, "unsupported embedded projection"),
+        ("vfov", vfov, "unsupported embedded projection"),
+        ("deep-state", state, "unsupported embedded projection"),
+        (
+            "st-map",
+            LayerAttributes::named("STMap"),
+            "known utility or display-master",
+        ),
+        (
+            "transfer",
+            LayerAttributes::named("shadow-transfer"),
+            "known utility or display-master",
+        ),
+        (
+            "environment",
+            LayerAttributes::named("environment-radiance"),
+            "known utility or display-master",
+        ),
+        (
+            "data",
+            LayerAttributes::named("data-aov"),
+            "known utility or display-master",
+        ),
+        (
+            "display",
+            LayerAttributes::named("display-linear-master"),
+            "known utility or display-master",
+        ),
+    ] {
+        attributes.white_luminance = Some(100.);
+        let layer = Layer::new(
+            (1, 1),
+            attributes,
+            Encoding::SMALL_FAST_LOSSLESS,
+            SpecificChannels::rgba(|_: Vec2<usize>| (-0.0f32, -4f32, 8f32, 1f32)),
+        );
+        let src = dir.file(&format!("{name}.exr"));
+        Image::from_layer(layer)
+            .write()
+            .non_parallel()
+            .to_file(&src)
+            .unwrap();
+        a["plate"] = json!({"path":src,"camera_registered":true,"alpha_mode":"straight"});
+        let previous = std::fs::read(&src).unwrap();
+        let e = dispatch(&mut ss, "render_scene3d_registered_composite", &a).unwrap_err();
+        assert!(e.contains(why), "{name}: {e}");
+        assert!(!Path::new(&bad).exists());
+        assert_eq!(std::fs::read(&src).unwrap(), previous);
+    }
+    // ASWF OpenEXR SDK 3.5.5 authored the complete seven-integer keyCode
+    // attribute. The vendored writer cannot make that valid fixture itself.
+    let sdk = include_bytes!("fixtures/exr/sdk-registered-composite-keycode.exr");
+    let meta = exr::meta::MetaData::read_from_unbuffered(std::io::Cursor::new(sdk), true).unwrap();
+    assert!(meta.headers[0].own_attributes.film_key_code.is_some());
+    let src = dir.file("sdk-keycode.exr");
+    std::fs::write(&src, sdk).unwrap();
+    a["plate"] = json!({"path":src,"camera_registered":true,"alpha_mode":"straight"});
+    let e = dispatch(&mut ss, "render_scene3d_registered_composite", &a).unwrap_err();
+    assert!(e.contains("unsupported embedded projection"), "{e}");
+    assert!(!Path::new(&bad).exists());
+    assert_eq!(std::fs::read(&src).unwrap(), sdk);
+    assert_eq!(serde_json::to_vec(&ss.project).unwrap(), before);
+}

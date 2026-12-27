@@ -44,7 +44,11 @@ square-pixel static pinhole camera and a full-frame lossless FLOAT32 RGBA EXR.
 The existing bounded registered shadow plate decoder checks the exact
 origin-zero raster, complete display/data window, single part/view,
 lossless compression, FLOAT32 channels, camera/projection and alpha markers,
-and matching any present color/white metadata. No crop, reframing, color
+and matching any present color/white metadata. The new profile additionally
+refuses embedded near/far and horizontal/vertical field-of-view declarations,
+camera matrices, deep-state and film-keycode metadata, and known utility /
+display-master layer names even if their channel names superficially match
+ordinary RGBA. No crop, reframing, color
 conversion, view transform, embedded unverified camera or other custom
 projection/timing declarations are applied. Missing color metadata is still
 an explicit caller declaration, not an inferred gamut. The new profile also
@@ -134,7 +138,8 @@ The `scene_shadow_catcher` native integration target adds:
   non-occlusion and independent projected-area/irradiance weights.
 - Actual EXR dispatch and metadata, no-clobber, nonopaque and mismatched
   registration refusal, malformed receiver, unsupported texture/transport
-  and lens, and aggregate ray budget.
+  and lens, standard projection/depth/keycode and known utility/display layer
+  refusals, and aggregate ray budget.
 
 `tools/validation/scene_registered_composite_reference.py --exe PATH --out DIR`
 uses the official OpenEXR SDK to author a complete signed/HDR registered plate,

@@ -25,7 +25,7 @@ CHROMA = (.64, .33, .30, .60, .15, .06, .3127, .329)
 AMBIENT = np.array([1., 2., .2])
 ALBEDO = np.array([.6, .3, .1])
 RADIANCE = np.array([5., 3., 7.])
-LIGHT_TRAVEL = np.array([.3, .15, 1.])
+LIGHT_TRAVEL = np.array([.1, .05, 1.])
 RECT = (-1., .25, -1.25, 1.125)
 QUAD_Z = 2.5
 RECEIVER_Z = 4.5
@@ -303,6 +303,23 @@ def prove(exe,out):
         oversized['plate']=write_plate(out/'budget-input.exr',source_pixels(256,256))
         oversized['options']['area_lights']=[dict(area['options']['area_lights'][0],samples_per_axis=32)]
         negatives['ray-budget']=oversized
+        # These are valid standard metadata fields, not malformed files.
+        # The initial W24 native peer review reproduced their acceptance by
+        # the inherited AuxBeauty path; only the new composite profile now
+        # refuses such ambiguous camera/utility sources before decoding.
+        for label,extra in [
+            ('standard-near',{'near':.25}),
+            ('standard-far',{'far':123.}),
+            ('standard-hfov',{'fieldOfViewHorizontal':75.}),
+            ('standard-vfov',{'fieldOfViewVertical':45.}),
+            ('standard-keycode',{'keyCode':exr.KeyCode(1,2,3,4,0,4,64)}),
+            ('utility-stmap',{'name':'STMap'}),
+            ('utility-transfer',{'name':'shadow-transfer'}),
+            ('utility-environment',{'name':'environment-radiance'}),
+            ('utility-data',{'name':'data-aov'}),
+            ('utility-display-master',{'name':'display-linear-master'}),
+        ]:
+            negatives[label]=dict(a,plate=write_plate(out/(label+'.exr'),p,**extra))
         report['refused']={}
         for name,req in negatives.items():
             try:
@@ -311,6 +328,8 @@ def prove(exe,out):
                 assert not (out/('refused-'+name+'.exr')).exists()
                 report['refused'][name]=str(e)
                 if name=='ray-budget':assert 'planned camera/light rays' in str(e)
+                if name.startswith('standard-'):assert 'unsupported embedded projection' in str(e)
+                if name.startswith('utility-'):assert 'known utility or display-master' in str(e)
             else:
                 raise AssertionError(name+' unexpectedly admitted')
         try:
