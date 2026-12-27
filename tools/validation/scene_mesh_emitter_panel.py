@@ -39,7 +39,7 @@ t(721,764,f"{r['mesh-world-authored']['exact_rgba_words']} actual FLOAT32 words:
 b=r['same-emitter-blocker']['stats'];t(721,798,f"{b['mesh_blocked_rays']}/{b['mesh_shadow_rays']} same-emitter rays blocked; zero direct RGB",19,soft)
 t(721,827,'Unsupported near field / ray budgets fail atomically',18,soft)
 st=s['stats']
-t(48,872,f"Studio witness: {st['mesh_emitter_triangles']} real emitter triangles · {st['mesh_emitter_samples']} quadrature directions · {st['mesh_shadow_rays']:,} finite rays",22)
+t(48,872,f"Studio witness: {st['mesh_emitter_triangles']} real emitter triangles · {st['mesh_emitter_samples']} quadrature points · {st['mesh_shadow_rays']:,} finite rays",22)
 t(48,908,f"Actual geometry blocked {st['mesh_blocked_rays']:,} light connections; peak scene-linear RGB {s['peak_lit']:.2f}.",20,soft)
 d.line((48,948,1392,948),fill=line,width=2)
 t(48,963,'Original authored native geometry; Reinhard + sRGB display mapping only. No indirect bounce or competitor-parity claim.',18,soft)
