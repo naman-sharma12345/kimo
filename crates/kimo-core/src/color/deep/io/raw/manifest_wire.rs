@@ -2,7 +2,8 @@
 //! attribute. No image decoding, name hashing, SDK requirement or fallback.
 //! Format reference: ASWF OpenEXR 3.5.5, ImfIDManifest.cpp, IDManifest::serialize.
 use super::*;
-use flate2::{Decompress, FlushDecompress, Status};
+use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status};
+use std::ops::Range;
 
 const MAX_PLAIN: usize = 4 << 20;
 const MAX_STRINGS: usize = 16_384;
@@ -22,6 +23,10 @@ pub(super) struct Group {
 pub(super) struct Manifest {
     pub strings: Vec<String>,
     pub groups: Vec<Group>,
+    // Original wire locations allow exact pruning without reserializing the
+    // dictionary or the retained groups (including their delta encoding).
+    group_count_at: usize,
+    group_spans: Vec<Range<usize>>,
 }
 
 struct Wire<'a>(&'a [u8]);
@@ -102,6 +107,15 @@ fn text(b: &[u8]) -> Res<&str> {
     Ok(s)
 }
 pub(super) fn decode(encoded: &[u8]) -> Res<Manifest> {
+    let plain = inflate(encoded)?;
+    parse(&plain)
+}
+pub(super) fn decode_with_plain(encoded: &[u8]) -> Res<(Vec<u8>, Manifest)> {
+    let plain = inflate(encoded)?;
+    let manifest = parse(&plain)?;
+    Ok((plain, manifest))
+}
+fn inflate(encoded: &[u8]) -> Res<Vec<u8>> {
     let (prefix, z) = encoded
         .split_at_checked(8)
         .ok_or("missing ID manifest decoded length")?;
@@ -119,7 +133,8 @@ pub(super) fn decode(encoded: &[u8]) -> Res<Manifest> {
     {
         return err("ID manifest must contain one exact zlib stream matching its declared length");
     }
-    parse(&plain[..n])
+    plain.truncate(n);
+    Ok(plain)
 }
 fn parse(plain: &[u8]) -> Res<Manifest> {
     let mut w = Wire(plain);
@@ -188,10 +203,13 @@ fn parse(plain: &[u8]) -> Res<Manifest> {
     if perm.len() != n {
         return err("incomplete manifest dictionary permutation");
     }
+    let group_count_at = plain.len() - w.0.len();
     let mut groups = Vec::new();
+    let mut group_spans = Vec::new();
     let mut remaining_rows = MAX_ROWS;
     let mut remaining_fields = MAX_FIELDS;
     for _ in 0..w.count(64)? {
+        let start = plain.len() - w.0.len();
         let channels = w.names(64)?;
         let components = w.names(16)?;
         if channels.is_empty() || components.is_empty() || !channels.windows(2).all(|p| p[0] < p[1])
@@ -244,6 +262,7 @@ fn parse(plain: &[u8]) -> Res<Manifest> {
             }
             entries.push((id, fields));
         }
+        group_spans.push(start..plain.len() - w.0.len());
         groups.push(Group {
             channels,
             components,
@@ -257,5 +276,56 @@ fn parse(plain: &[u8]) -> Res<Manifest> {
     if !w.0.is_empty() {
         return err("trailing manifest bytes");
     }
-    Ok(Manifest { strings, groups })
+    Ok(Manifest {
+        strings,
+        groups,
+        group_count_at,
+        group_spans,
+    })
+}
+
+/// Prune whole group records only. The original dictionary/permutation remains
+/// intact and retained groups keep exactly their original wire representation.
+/// The result deliberately does NOT sanitize names referenced by omitted groups.
+pub(super) fn prune_groups(plain: &[u8], manifest: &Manifest, retained: &[usize]) -> Res<Vec<u8>> {
+    if retained.is_empty() || !retained.windows(2).all(|p| p[0] < p[1]) {
+        return err("manifest pruning requires nonempty ordered distinct groups");
+    }
+    let mut next = Vec::with_capacity(plain.len());
+    next.extend_from_slice(
+        plain
+            .get(..manifest.group_count_at)
+            .ok_or("invalid manifest count location")?,
+    );
+    next.extend_from_slice(&u32::try_from(retained.len())?.to_le_bytes());
+    for &i in retained {
+        crate::guard::check();
+        let span = manifest
+            .group_spans
+            .get(i)
+            .ok_or("invalid retained manifest group")?;
+        next.extend_from_slice(
+            plain
+                .get(span.clone())
+                .ok_or("invalid manifest group span")?,
+        );
+    }
+    if next.len() > MAX_PLAIN {
+        return err("pruned manifest exceeds decoded limit");
+    }
+    // Size-bound zlib output: the surrounding EXR header is at most 1 MiB.
+    // No unbounded Vec extension on compression; refuse rather than write an
+    // attribute this engine (or any following extraction) cannot reopen.
+    let mut encoded = vec![0; HEADER_MAX];
+    encoded[..8].copy_from_slice(&(next.len() as u64).to_le_bytes());
+    let mut c = Compress::new(Compression::default(), true);
+    if c.compress(&next, &mut encoded[8..], FlushCompress::Finish)? != Status::StreamEnd
+        || c.total_in() != next.len() as u64
+        || c.total_out() > (HEADER_MAX - 8) as u64
+    {
+        return err("pruned ID manifest exceeds EXR header capacity");
+    }
+    encoded.truncate(8 + c.total_out() as usize);
+    crate::guard::check();
+    Ok(encoded)
 }

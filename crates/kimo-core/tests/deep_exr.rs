@@ -4357,3 +4357,157 @@ fn standard_deep_manifest_header_only_query_rejects_wrong_types_groups_and_filte
     assert!(call("resolve_deep_ids", query).is_err());
     assert_eq!(fs::read(path).unwrap(), original);
 }
+
+#[test]
+fn standard_deep_manifest_preserves_exact_attribute_and_prunes_only_complete_groups() {
+    let d = Dir::new();
+    let src = fixture("id_manifest.exr");
+    let source = fs::read(&src).unwrap();
+    let (at, size) = attr(&source, "idManifest");
+    let exact = &source[at..at + size];
+    let out = d.path("preserve.exr");
+    let q = json!({"source_path":src,"path":out,"id_manifest_policy":"preserve","data_window":[1,0,2,0],"compression":"zips"});
+    let r = call("extract_deep_channels", q.clone()).unwrap();
+    assert_eq!(r["id_manifest"]["retained_entries"], 145);
+    assert_eq!(r["id_manifest"]["original_attribute_bytes_preserved"], true);
+    assert_eq!(r["id_manifest"]["sample_presence_examined"], false);
+    let got = fs::read(&out).unwrap();
+    let (pos, n) = attr(&got, "idManifest");
+    assert_eq!(&got[pos..pos + n], exact);
+    assert_eq!(
+        call(
+            "resolve_deep_ids",
+            json!({"source_path":out,"id_channel":"objectid0","id_high_channel":"objectid1"})
+        )
+        .unwrap()["group_entry_count"],
+        141
+    );
+    let mut prune = q.clone();
+    prune["id_manifest_policy"] = json!("prune");
+    prune["channels"] = json!([
+        "A",
+        "B",
+        "G",
+        "R",
+        "Z",
+        "objectid0",
+        "objectid1",
+        "materialid"
+    ]);
+    prune["tile_size"] = json!([2, 1]);
+    let r = call("extract_deep_channels", prune.clone()).unwrap();
+    assert_eq!(
+        r["id_manifest"]["retained_groups"],
+        json!([["objectid0", "objectid1"], ["materialid"]])
+    );
+    assert_eq!(
+        r["id_manifest"]["omitted_groups"],
+        json!([["particleid0", "particleid1"]])
+    );
+    assert_eq!(r["id_manifest"]["retained_entries"], 143);
+    assert_eq!(r["id_manifest"]["omitted_entries"], 2);
+    assert_eq!(
+        r["id_manifest"]["original_attribute_bytes_preserved"],
+        false
+    );
+    assert_eq!(r["id_manifest"]["original_dictionary_kept_in_output"], true);
+    assert_eq!(r["id_manifest"]["privacy_sanitization"], false);
+    let r = call(
+        "resolve_deep_ids",
+        json!({"source_path":out,"id_channel":"materialid"}),
+    )
+    .unwrap();
+    assert_eq!(r["entries"][0]["id"], "0x70000000");
+    assert_eq!(r["entries"][1]["components"]["material"], "wood");
+    assert!(call(
+        "resolve_deep_ids",
+        json!({"source_path":out,"id_channel":"particleid0","id_high_channel":"particleid1"})
+    )
+    .is_err());
+    prune["channels"] = json!(["A", "B", "G", "R", "Z"]);
+    let r = call("extract_deep_channels", prune).unwrap();
+    assert_eq!(r["id_manifest"]["output_present"], false);
+    assert_eq!(r["id_manifest"]["omitted_entries"], 145);
+    let got = fs::read(&out).unwrap();
+    assert!(!got
+        .windows(b"idManifest\0".len())
+        .any(|w| w == b"idManifest\0"));
+    let r = call(
+        "extract_deep_channels",
+        json!({"source_path":src,"path":out}),
+    )
+    .unwrap();
+    assert_eq!(r["id_manifest"]["policy"], "drop");
+    assert_eq!(r["id_manifest"]["parsed"], false);
+    assert_eq!(fs::read(&src).unwrap(), source);
+}
+
+#[test]
+fn standard_deep_manifest_rejects_half_groups_opaque_copy_and_malformed_data_without_clobber() {
+    let d = Dir::new();
+    let src = fixture("id_manifest.exr");
+    let source = fs::read(&src).unwrap();
+    let out = d.path("prior.exr");
+    fs::write(&out, b"previous master").unwrap();
+    let base = json!({"source_path":src,"path":out,"id_manifest_policy":"preserve"});
+    for (policy, channels) in [
+        ("preserve", json!(["A", "objectid0", "objectid1"])),
+        ("prune", json!(["A", "objectid0"])),
+        ("preserve", json!(["A", "particleid1"])),
+        ("prune", json!(["objectid0", "objectid1", "particleid0"])),
+    ] {
+        let mut q = base.clone();
+        q["id_manifest_policy"] = json!(policy);
+        q["channels"] = channels;
+        assert!(call("extract_deep_channels", q).is_err());
+        assert_eq!(fs::read(&out).unwrap(), b"previous master");
+    }
+    let mut q = base.clone();
+    q["metadata_keys"] = json!(["idManifest"]);
+    assert!(call("extract_deep_channels", q.clone()).is_err());
+    q.as_object_mut().unwrap().remove("id_manifest_policy");
+    assert!(call("extract_deep_channels", q).is_err());
+    let mut q = base.clone();
+    q["source_path"] = json!(fixture("id_64_pair.exr"));
+    assert!(call("extract_deep_channels", q).is_err());
+    let bad = d.path("bad.exr");
+    let (at, n) = attr(&source, "idManifest");
+    for corruption in 0..4 {
+        let mut malformed = source.clone();
+        match corruption {
+            0 => malformed[at..at + 8].copy_from_slice(&u64::MAX.to_le_bytes()),
+            1 => malformed[at + n - 1] ^= 0x55,
+            2 => {
+                let name = malformed
+                    .windows(b"idManifest\0idmanifest\0".len())
+                    .position(|b| b == b"idManifest\0idmanifest\0")
+                    .unwrap();
+                malformed[name + 11..name + 21].copy_from_slice(b"wrong_type");
+            }
+            _ => {
+                // An actual UINT declaration changed to equal-width FLOAT
+                // in the complete source. Its group is omitted in our output
+                // but the original binding still must be validated.
+                let (start, n) = attr(&malformed, "channels");
+                let offset = malformed[start..start + n]
+                    .windows(b"particleid1\0".len())
+                    .position(|b| b == b"particleid1\0")
+                    .unwrap();
+                let kind = start + offset + b"particleid1\0".len();
+                malformed[kind..kind + 4].copy_from_slice(&2u32.to_le_bytes());
+            }
+        }
+        fs::write(&bad, &malformed).unwrap();
+        let mut q = base.clone();
+        q["source_path"] = json!(bad);
+        q["id_manifest_policy"] = json!("prune");
+        q["channels"] = json!(["A", "objectid0", "objectid1"]);
+        assert!(
+            call("extract_deep_channels", q).is_err(),
+            "corruption {corruption}"
+        );
+        assert_eq!(fs::read(&out).unwrap(), b"previous master");
+        assert_eq!(fs::read(&bad).unwrap(), malformed);
+    }
+    assert_eq!(fs::read(&src).unwrap(), source);
+}

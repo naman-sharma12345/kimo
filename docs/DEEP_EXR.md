@@ -343,3 +343,40 @@ Use one actual UINT channel for the standard single-channel `id` encoding. For `
 This bounded version-0 profile supports all three standard delta encodings, common-prefix strings, overlapping dictionary permutation intervals, Unicode component text and multiple named components. Limits include a 1-MiB combined EXR header, 4-MiB decoded manifest, 16,384 strings, 2 MiB of expanded dictionary text, 64 groups, 65,536 total entries and 131,072 field references. Requests admit a conservative 40-MiB working budget before opening the file; page size is 1–128 entries and expanded page text is limited. Oversized/ambiguous data fails explicitly.
 
 Reference format: [ASWF OpenEXR Deep IDs](https://openexr.com/en/latest/DeepIDsSpecification.html). The independent SDK fixture includes 145 name records and all three native ID-delta storage forms. `tools/validation/deep_manifest_reference.py` generates it and can compare paginated native result rows against the official SDK's own reopened records.
+
+### Preserve or prune a standard ID manifest during native extraction
+
+`extract_deep_channels` defaults to `id_manifest_policy:"drop"`. Because
+the standard manifest binds actual ID channels, `metadata_keys:["idManifest"]`
+(or copying an opaque `idmanifest`-typed custom attribute) is refused by this
+command. Use an explicit policy instead:
+
+* **preserve** requires a valid embedded standard manifest and retains its exact
+  original attribute bytes only if every declared native ID group is kept.
+  Unrelated utility/color channels may be omitted and pixel crops are allowed.
+* **prune** permits wholly omitted groups and never splits a pair. It validates
+  the full source manifest and the native UINT channel declarations, even for
+  omitted groups. It retains exact original dictionary/permutation and kept
+  group records, recompressing that validated subset with bounded zlib. If
+  every group stays, the complete original attribute bytes stay. If all groups
+  are omitted, no standard manifest is published.
+
+```json
+{"source_path":"shot_deep.exr","path":"hero_ids.exr","channels":["A","Z","objectid0","objectid1"],"id_manifest_policy":"prune","tile_size":[64,64],"compression":"zips"}
+```
+
+Both policies require unambiguous complete native UINT `id` or `id2` groups
+and a supported bounded version-0 manifest. An absent attribute, invalid
+compressed payload, unsupported group or missing/disagreeing declaration is an
+error before staged publication. The shared original dictionary can still
+contain names referenced by omitted groups, and the retained name table can
+include IDs which no longer occur after a crop. **This is not privacy
+sanitization, sample-presence analysis, name invention, or name relabelling.**
+An explicit manifest policy adds a bounded 40-MiB temporary working allowance;
+output retains the original native sample/channel transport guarantees.
+
+The independently SDK-authored `id_manifest.exr` fixture provides 145 object,
+material and particle entries in three groups. Read back the results with the
+official OpenEXR SDK via `tools/validation/deep_manifest_copy.py`, against a
+fresh output directory and actual `kimo-mcp`, to test full preservation,
+whole-group pruning, crop/pad, and previous-master transactional refusals.

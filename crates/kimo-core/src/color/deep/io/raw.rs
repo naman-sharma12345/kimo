@@ -10,6 +10,8 @@ use std::sync::atomic::Ordering;
 mod id_matte;
 #[path = "raw/manifest.rs"]
 mod manifest;
+#[path = "raw/manifest_copy.rs"]
+mod manifest_copy;
 #[path = "raw/manifest_wire.rs"]
 mod manifest_wire;
 pub fn resolve_ids(a: &Value) -> Result<Value, String> {
@@ -53,6 +55,8 @@ struct Request {
     path: PathBuf,
     data_window: Option<[i32; 4]>,
     preserve_color_metadata: Option<bool>,
+    #[serde(default)]
+    id_manifest_policy: manifest_copy::Policy,
     #[serde(default)]
     metadata_keys: Vec<String>,
     tile_size: Option<[usize; 2]>,
@@ -658,7 +662,7 @@ fn inner(a: &Value) -> Res<Value> {
     let memory = limits
         .memory_bytes
         .min(crate::guard::BUDGET.load(Ordering::Relaxed) as u64);
-    let fixed = 8u64 << 20;
+    let fixed = (8u64 << 20) + r.id_manifest_policy.reserve_bytes();
     let available = memory
         .checked_sub(fixed)
         .ok_or("insufficient raw deep memory")?;
@@ -689,7 +693,11 @@ fn inner(a: &Value) -> Res<Value> {
     )?;
     let all = reader.input_channels.len() == reader.output_channels.len();
     let color = r.preserve_color_metadata.unwrap_or(all);
-    let attrs = metadata(&reader, color, &r.metadata_keys)?;
+    // The standard manifest must never hitchhike through unvalidated custom
+    // attributes, regardless of whether its canonical name or type is used.
+    manifest_copy::reject_opaque_keys(&reader, &r.metadata_keys)?;
+    let mut attrs = metadata(&reader, color, &r.metadata_keys)?;
+    let manifest_report = manifest_copy::apply(&reader, &mut attrs, r.id_manifest_policy)?;
     let retained_color_keys: Vec<_> = COLOR_KEYS
         .iter()
         .filter(|k| attrs.contains_key(**k))
@@ -766,6 +774,6 @@ fn inner(a: &Value) -> Res<Value> {
         "source_samples":reader.source.samples,"output_deep_samples":emitted,"native_sample_bits_preserved":true,
         "sample_order_preserved":true,"optical_values_validated":false,"channels":channels,"source_channel_count":reader.input_channels.len(),
         "omitted_channel_count":reader.input_channels.len()-reader.output_channels.len(),"preserved_original_color_metadata":color,"preserved_color_metadata_keys":retained_color_keys,
-        "copied_custom_metadata":r.metadata_keys,"sample_interpretation":"opaque_native_bytes"}),
+        "copied_custom_metadata":r.metadata_keys,"id_manifest":manifest_report,"sample_interpretation":"opaque_native_bytes"}),
     )
 }

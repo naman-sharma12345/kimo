@@ -82,7 +82,8 @@ pub fn commands() -> Vec<Command> {
     raw.push(("channels",json!({"type":"array","description":"Exact case-sensitive source channel names; default all native channels in file order, no renaming or numeric conversion","minItems":1,"maxItems":256,"uniqueItems":true,"items":{"type":"string"}})));
     raw.push(("data_window",json!({"type":"array","description":"Optional inclusive absolute registered EXR crop/pad [xmin,ymin,xmax,ymax]","minItems":4,"maxItems":4,"items":{"type":"integer","minimum":-2147483648i64,"maximum":2147483647i64}})));
     raw.push(("preserve_color_metadata",json!({"type":"boolean","description":"Retain original part-wide color tags; defaults true for all-channel copy, false for channel subset"})));
-    raw.push(("metadata_keys",json!({"type":"array","description":"Explicit custom nonstructural header attributes to copy as opaque original bytes; no semantic verification","maxItems":64,"uniqueItems":true,"items":{"type":"string"}})));
+    raw.push(("metadata_keys",json!({"type":"array","description":"Explicit custom nonstructural header attributes to copy as opaque original bytes; excludes standard idManifest","maxItems":64,"uniqueItems":true,"items":{"type":"string"}})));
+    raw.push(("id_manifest_policy",json!({"type":"string","enum":["drop","preserve","prune"],"description":"Default drop. Preserve requires all validated ID channel groups; prune removes only fully omitted groups, refuses half-pairs, retains original dictionary (not a privacy scrub). Both require a valid embedded standard manifest."})));
     raw.push(("compression", compression()));
     raw.push(("tile_size",json!({"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1,"maximum":1024}})));
     let join = obj(
