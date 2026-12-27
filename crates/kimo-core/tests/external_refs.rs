@@ -337,6 +337,7 @@ fn open_sites_are_classified() {
         ("threed/perspective.rs", 1, "no project path: an ffmpeg stdin pipe (-i -) fed with raw RGBA frames inside a #[cfg(test)] #[ignore] frame-dump harness; output goes to a test-supplied directory (KIMO_*_FRAMES env), nothing is read from or stored in the project (here: KIMO_PRIMITIVE_FRAMES)"),
         ("threed/textured_fixture.rs", 1, "no project path: an ffmpeg stdin pipe (-i -) fed with raw RGBA frames inside a #[cfg(test)] #[ignore] frame-dump harness; output goes to a test-supplied directory (KIMO_*_FRAMES env), nothing is read from or stored in the project (here: KIMO_TEXTURE_FRAMES)"),
         ("preview_stream.rs", 1, "no project path: the lavfi test tone (-i sine=...) its windowed-mix unit test generates; the stream itself decodes through audio::decode_clip and writes only into the caller's dir"),
+        ("ext/ltc_recorder_conform.rs", 1, "PROJECT-DERIVED original BWF path only through media_pins::resolved_original; consumed byte snapshot fully checked against the original pin"),
         ("ext/import_edl.rs", 1, "caller path (the EDL/OTIO file named by import_edl's own `path` argument), not resolved through Project::resolve and not stored in the project"),
     ];
     let pat = ["\"-i\"", "File::open", "fs::read(", "read_to_string", "fs::metadata", "image::open", "from_file("];

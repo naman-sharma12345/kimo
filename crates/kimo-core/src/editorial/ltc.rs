@@ -305,6 +305,12 @@ pub(crate) fn measure(
         first_sample: first,
     })
 }
+/// Reuse the same strict BMC decoder for a caller that has already
+/// independently established a contiguous native PCM file/sample lattice.
+pub(crate) fn measure_contiguous_pcm(samples: &[f32], rate: Rate) -> Result<Lock, String> {
+    decode::decode(samples, 0, rate)
+}
+
 pub(crate) fn parse_rate(a: &Value, num: &str, den: &str, drop: &str) -> Result<Rate, String> {
     Rate::new(
         a.get(num)

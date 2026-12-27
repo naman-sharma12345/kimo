@@ -598,6 +598,7 @@ rust ec_temporal_media fast
 
 rust dailies_sync fast
 rust native_ltc fast
+rust ltc_recorder_conform full
 rust scene_aux_channels fast
 
 rust verified_otio fast

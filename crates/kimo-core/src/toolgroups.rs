@@ -47,7 +47,7 @@ pub fn group_of(n: &str) -> &'static str {
     if n.starts_with("transcript_") { return "text"; }
     // batches 5-12: tools whose names the keyword rules below would misplace or miss
     match n {
-        "link_av_clips" | "inspect_av_links" | "unlink_av_clips" | "edit_linked_av" | "split_linked_av" | "duplicate_linked_av" | "delete_linked_av" | "plan_linked_range_extract" | "apply_linked_range_extract" | "plan_linked_source_patch" | "apply_linked_source_patch" | "plan_linked_sound_roll" | "apply_linked_sound_roll" => return "timeline",
+        "link_av_clips" | "inspect_av_links" | "unlink_av_clips" | "edit_linked_av" | "split_linked_av" | "duplicate_linked_av" | "delete_linked_av" | "plan_linked_range_extract" | "apply_linked_range_extract" | "plan_linked_source_patch" | "apply_linked_source_patch" | "plan_linked_sound_roll" | "apply_linked_sound_roll" | "plan_ltc_recorder_conform" | "export_ltc_recorder_conform" => return "timeline",
         "publish_sequence_source" | "place_sequence_instance" | "edit_sequence_source" |
         "inspect_sequence_sources" | "detach_sequence_instance" | "create_sequence_source" | "clone_sequence_source" |
         "import_sequence_source" | "delete_sequence_source" | "replace_sequence_instance" |
