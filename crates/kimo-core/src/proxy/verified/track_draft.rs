@@ -363,6 +363,14 @@ pub(crate) fn preview_vfr_track(
         &format!("{}x{}", raster.0, raster.1),
         "-framerate",
         &format!("{}/{}", rate.num, rate.den),
+    ]);
+    // The raw pipe has no embedded color metadata. Declare the *input*
+    // explicitly as well as output; otherwise FFmpeg may remap native YUV
+    // limited-range codes and x264 may omit the primaries/transfer VUI.
+    for (i, tag) in tags.iter().enumerate() {
+        cmd.args([TAG_ARGS[i], tag]);
+    }
+    cmd.args([
         "-i",
         "pipe:0",
         "-map",
@@ -391,6 +399,11 @@ pub(crate) fn preview_vfr_track(
         cmd.args([TAG_ARGS[i], tag]);
     }
     cmd.args([
+        "-x264-params",
+        &format!(
+            "colorprim={}:transfer={}:colormatrix={}",
+            tags[2], tags[3], tags[1]
+        ),
         "-enc_time_base",
         &format!("{}:{}", rate.den, rate.num),
         "-video_track_timescale",
