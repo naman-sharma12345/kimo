@@ -261,6 +261,7 @@ fn open_sites_are_classified() {
         ("color/cdl_file.rs", 1, "caller path (tool argument / output / temp file / test), not stored in the project"),
         ("color/cdl_xml.rs", 2, "caller path (tool argument / output / temp file / test), not stored in the project"),
         ("color/delivery.rs", 1, "caller path (tool argument / output / temp file / test), not stored in the project"),
+        ("color/metadata.rs", 1, "test-only private staged HDR10 destination: verifies prior bytes when actual SEI comparison refuses"),
         ("color/effect_domain.rs", 1, "caller path (tool argument / output / temp file / test), not stored in the project"),
         ("color/film_fast_proof.rs", 1, "caller path (tool argument / output / temp file / test), not stored in the project"),
         ("color/interchange.rs", 4, "caller path (tool argument / output / temp file / test), not stored in the project"),

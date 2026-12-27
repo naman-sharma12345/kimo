@@ -394,3 +394,85 @@ cargo test -p kimo-core --lib pinned_hlg_units_multipeak_luma_and_atomic_saturat
 python examples/pinned_ocio_hlg_proof.py /path/native-mcp NEW_OUT \
     --baseline /path/pre-HLG-schema20-mcp --default /path/default-schema21-mcp
 ```
+
+### Explicit per-export pinned PQ static HDR10 metadata
+
+For a pinned PQ19 view with a known mastering display and separately
+obtained content-light declaration, use `export_pinned_ocio_pq_hdr10`.
+The existing `export_ocio_view_video` remains metadata-free for a pinned
+view. This new **read-only export** does not modify the saved selection,
+ordinary project's Mastering, any schema version or either still route.
+
+```json
+{
+  "path": "master-hdr10.mp4",
+  "crf": 16,
+  "metadata": {
+    "red": [0.68, 0.32],
+    "green": [0.265, 0.69],
+    "blue": [0.15, 0.06],
+    "white": [0.3127, 0.329],
+    "min_nits": 0.005,
+    "max_nits": 1000,
+    "max_cll": 1000,
+    "max_fall": 400
+  }
+}
+```
+
+This is an example declaration, not measured mastering values. Caller
+must supply the actual display primaries, white and luminance limits, and
+separately supply nonzero MaxCLL and MaxFALL from their known content
+measurement/declaration. These quantities are not inferred from the pin,
+tone map, source header, or from the display peak. The display maximum
+must equal the pinned PQ target peak after quantization to the static SEI
+precision. Valid colors are quantized to 0.00002 xy and luminance to
+0.0001 cd/m², then the quantized physical triangle, nonzero primary y,
+white-inside-triangle and luminance range are checked again. The existing
+ordinary project metadata route is unmodified.
+
+The pinned OCIO2.5.2 view still produces explicitly declared Rec2020
+display-linear values and the native inverse ST2084 EOTF once.
+This operation only admits HEVC10 MP4, Rec2020/PQ limited-range BT2020nc
+YUV42010, opaque output and existing stereo audio. SDR, reference HLG,
+legacy or unbound view, incompatible scene declarations, stale pinned
+config/white, implicit output finish, or surround delivery are refused.
+The encoder receives the explicit static mastering and content light SEI
+fields; no inherited ordinary project metadata, dynamic metadata, Dolby
+Vision, or additional tone mapping is applied. See
+[official x265 options](https://x265.readthedocs.io/en/master/cli.html)
+and [FFmpeg mastering display metadata](https://ffmpeg.org/doxygen/trunk/structAVMasteringDisplayMetadata.html).
+
+The complete video and optional audio mux are written into the existing
+transactional stage. Before any replacement of the requested output, a
+forced local MP4 demuxer verifies video codec, high-bit sampling, dimensions
+and all color tags; a bounded first-32-packet decode verifies each returned
+frame's pixel format, dimensions and color tags, plus both mastering
+display and content light SEI on the **first decoded video frame**.
+Exact rational comparison accepts equivalent representations of the
+quantized values; malformed side-data structures, duplicate or changed
+fields, differing decoded-frame tags and missing first-frame SEI refuse. Metadata on subsequent decoded frames in the bounded interval,
+if present, must agree. This checks actual published-intent bytes, not
+only encoder options; it is not an all-frame decoding/conformance scan.
+The receipt records the actual decoder-reported tags and SEI, exact
+quantized expected values and the limited verification scope. Any
+verification failure leaves an existing completed output untouched and
+does not publish a new file.
+
+```sh
+cargo test -p kimo-core --lib pinned_mastering_
+cargo test -p kimo-core --test pinned_ocio_hdr10
+cargo test -p kimo-core --features native-ocio --test pinned_ocio_hdr10
+python examples/pinned_ocio_hdr10_proof.py /path/native-mcp NEW_OUT \
+    --baseline /path/previous-native-mcp --default /path/default-mcp
+```
+
+The proof uses the same original independent matrix/PQ fixture, two tiny
+frames and an original non-musical PCM pulse to exercise actual audio
+mux. It independently reads stream tags and exact SEI rationals from the
+completed file, checks metadata-free ordinary pinned export, unchanged
+schema19 and stills, and invalid/stale/late-frame transaction refusal.
+Synthetic probe tests deliberately reject missing, wrong, duplicated or
+malformed decoded metadata and verify that failed staging preserves the
+prior destination. Metadata is caller-declared signal information, not
+measured MaxCLL/FALL, calibrated HDR viewing or blanket HDR10 certification.

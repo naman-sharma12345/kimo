@@ -8,6 +8,17 @@ Command{name:"export_ocio_view_video",description:"Encode through stored explici
 #[cfg(not(feature="native-ocio"))]{let _=a;if ss.project.ocio_view_delivery.as_ref().is_some_and(|s|s.is_pinned()){Err("pinned view requires native-ocio feature and exact patched OCIO2.5.2".into())}else{Err("requires native-ocio feature and OCIO2.5.1".into())}}
 #[cfg(feature="native-ocio")]{let crf=match a.get("crf"){None=>20,Some(v)=>v.as_u64().filter(|v|*v<=51).ok_or("integer crf0..51 required")? as u32};crate::color::view_video::export(&ss.project,str_arg(a,"path")?,str_arg(a,"format")?,crf)}
 }},
+Command{name:"export_pinned_ocio_pq_hdr10",description:"Export pinned PQ HEVC10 MP4 with explicit caller mastering and content declarations, verified in actual staged file before publish. Exact 0.00002 xy and 0.0001nit quantization, peak must match pin. No inherited metadata or measured light/calibration claim. No project mutation.",mutates:false,
+schema:obj(vec![("path",s("HEVC10 .mp4 output")),("crf",json!({"type":"integer","minimum":0,"maximum":51})),("metadata",json!({"type":"object","properties":{"red":{"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2},"green":{"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2},"blue":{"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2},"white":{"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2},"min_nits":{"type":"number","minimum":0},"max_nits":{"type":"number","minimum":100,"maximum":10000},"max_cll":{"type":"integer","minimum":1,"maximum":10000},"max_fall":{"type":"integer","minimum":1,"maximum":10000}},"required":["red","green","blue","white","min_nits","max_nits","max_cll","max_fall"],"additionalProperties":false}))],&["path","metadata"]),
+run:|ss,a|{
+    if a.as_object().is_none_or(|o|o.keys().any(|k|!["path","metadata","crf"].contains(&k.as_str()))){return Err("unknown explicit pinned PQ HDR10 argument".into())}
+    #[cfg(not(feature="native-ocio"))]{let _=ss;Err("explicit pinned PQ HDR10 requires native-ocio feature and exact patched OCIO2.5.2".into())}
+    #[cfg(feature="native-ocio")]{
+        let crf=match a.get("crf"){None=>20,Some(v)=>v.as_u64().filter(|v|*v<=51).ok_or("integer crf0..51 required")? as u32};
+        let mastering:crate::color::metadata::Mastering=serde_json::from_value(a.get("metadata").ok_or("explicit mastering metadata required")?.clone()).map_err(|e|e.to_string())?;
+        crate::color::view_video::export_pinned_pq_hdr10(&ss.project,str_arg(a,"path")?,crf,&mastering)
+    }
+}},
 Command{name:"set_pinned_ocio_view_delivery",description:"Store explicit forward Rec709/sRGB (gamut0 transfer1) native OCIO2.5.2 display/view with looks. Binds exact self-contained UTF8 config SHA256, declared current working gamut and reference_white_nits; no context variables/external files, no output transform layering. clear:true removes only the pinned selection. Ordinary export unchanged.",mutates:true,
 schema:obj(vec![("selection",json!({"type":"object","properties":{"config_path":{"type":"string"},"source":{"type":"string"},"display":{"type":"string"},"view":{"type":"string"},"input_gamut":{"type":"integer","minimum":0,"maximum":7},"output_gamut":{"type":"integer","const":0},"output_transfer":{"type":"integer","const":1}},"required":["config_path","source","display","view","input_gamut","output_gamut","output_transfer"],"additionalProperties":false})),("reference_white_nits",n("Explicit source reference white identical to project")),("clear",json!({"type":"boolean"}))],&[]),
 run:|ss,a|{

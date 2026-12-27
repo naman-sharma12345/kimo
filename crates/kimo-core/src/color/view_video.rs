@@ -377,3 +377,26 @@ pub fn export(p:&crate::model::Project,path:&str,format:&str,crf:u32)->Result<se
  }else{super::pipeline::export_high_with(p,path,format,crf,&d,|f,_|{processor.apply(f)?;excursions+=f.d.chunks_exact(4).filter(|v|v[..3].iter().any(|v|*v<0.||*v>1.)).count();Ok(())})?};
  Ok(serde_json::json!({"path":path,"duration":duration,"selection":s,"delivery":super::encode_contract::high(&d,format)?,"ocio_version":super::ocio_config::version(),"configured_project_output_applied":false,"looks_bypassed":false,"out_of_range_pixels":excursions,"note":if s.is_pinned_pq(){"Pinned scene-to-display-linear Rec2020 view, caller-declared physical output units/peak; strict peak preflight and exactly one native ST2084 encode. No ordinary output transform, inherited mastering metadata, HLG, or display certification."}else if s.is_pinned_hlg(){"Pinned Rec2020 display-linear view; caller-declared physical units and zero-black reference target, strict nominal inverse BT.2100 OOTF then OETF once. No ordinary output transform, inherited mastering metadata, extended range or calibrated display claim."}else if s.is_pinned(){"Pinned config bytes and source reference white verified at start; strict nominal encoded output, immutable native processor, no implicit gamut/transfer/output transform. Caller declaration, not calibrated display evidence."}else{"Caller declares source gamut/white and actual view output encoding. Tags do not verify that declaration. Integer encoding clips0..1; no display/mastering certification. Stored view does not affect ordinary export. Existing project mastering metadata not inherited."}}))
 }
+
+/// The caller explicitly declares actual mastering-display and content
+/// metadata for this one pinned PQ HEVC export. No persistent settings or
+/// ordinary export behavior change; validate the real staged mux before
+/// publishing, not merely the x265 command-line arguments.
+#[cfg(feature="native-ocio")]
+pub fn export_pinned_pq_hdr10(p:&Project,path:&str,crf:u32,mastering:&super::metadata::Mastering)->Result<Value,String>{
+    super::display_finish::reject_unsupported(p,"pinned PQ HDR10 metadata export")?;
+    let selection=p.ocio_view_delivery.as_ref().ok_or("bind pinned PQ view before explicit HDR10 export")?;
+    let pq=selection.pinned_pq().ok_or("explicit HDR10 metadata requires pinned PQ delivery (not SDR, HLG or legacy view)")?;
+    if !path.to_ascii_lowercase().ends_with(".mp4")||crf>51{return Err("explicit HDR10 metadata export requires HEVC10 .mp4 and integer crf0..51".into())}
+    if p.surround_mix.is_some(){return Err("pinned PQ HDR10 currently supports stereo master only; export surround separately".into())}
+    let expected=super::metadata::SignaledMastering::for_pinned_pq(mastering,pq.target_peak_nits)?;
+    let mut delivery=selection.delivery(p)?;
+    delivery.mastering=Some(mastering.clone());delivery.validate()?;
+    let processor=selection.processor(p)?;
+    let (duration,verified)=super::pipeline::export_high_with_postverify(p,path,"hevc10",crf,&delivery,
+        |f,_|apply_pinned(selection,&processor,f),|stage|expected.verify_staged(stage,p.width,p.height))?;
+    Ok(serde_json::json!({"path":path,"duration":duration,"selection":selection,"delivery":super::encode_contract::high(&delivery,"hevc10")?,
+        "mastering_declaration":mastering,"verified_signaling":verified,"mastering_metadata_inherited":false,
+        "configured_project_output_applied":false,"ordinary_export_unchanged":true,"ocio_version":super::ocio_config::version(),
+        "note":"Caller-declared static mastering display and content metadata verified in staged HEVC output; no measured content values, calibration, whole-stream conformance or HDR10 certification."}))
+}

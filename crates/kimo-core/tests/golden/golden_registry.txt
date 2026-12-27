@@ -230,6 +230,7 @@ export_manifest f769f20fa3ac1300
 export_markers c5f19c725a715d76
 export_native_shot_plate ebf7e1d9b8227efa
 export_ocio_view_video 2a713459ff204398
+export_pinned_ocio_pq_hdr10 50799a67e3372e0b
 export_preset 2584e278d8b503ad
 export_reel_edl 12f38f6b4622d707
 export_scene3d_point_cache_usda 5ef03be3fa18414f
