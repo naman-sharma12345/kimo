@@ -40,7 +40,25 @@ fn local_project(p: &Project, scene: &Sequence) -> Project {
         comp3d: p.comp3d.clone(),
         ..Default::default()
     };
-    local.editorial.pinned_media = p.editorial.pinned_media.clone();
+    // Only authored leaf media participate in the temporary source proof.
+    // The source authoring context may know the parent media bin, but its
+    // proof registry must not import unrelated project dependency state.
+    let source_assets = scene
+        .tracks
+        .iter()
+        .flat_map(|t| &t.clips)
+        .filter_map(|c| match &c.source {
+            Source::Media { asset } => Some(asset.as_str()),
+            _ => None,
+        })
+        .collect::<BTreeSet<_>>();
+    local.editorial.pinned_media = p
+        .editorial
+        .pinned_media
+        .iter()
+        .filter(|(id, _)| source_assets.contains(id.as_str()))
+        .map(|(id, pin)| (id.clone(), pin.clone()))
+        .collect();
     // A reviewed original pin is authoritative only together with its
     // matching full dependency record. Stage the real original-media records,
     // not unrelated project-local font/LUT/graph dependency state.
