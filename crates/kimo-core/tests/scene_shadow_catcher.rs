@@ -649,7 +649,7 @@ fn joint_args() -> Value {
 fn joint_render(
     a: &Value,
     plate: Frame,
-) -> Result<kimo_core::threed::scene_beauty::CompositeOutput, String> {
+) -> std::result::Result<kimo_core::threed::scene_beauty::CompositeOutput, String> {
     let s: Scene = serde_json::from_value(a["scene"].clone()).unwrap();
     let o: Options = serde_json::from_value(a["options"].clone()).unwrap();
     kimo_core::threed::scene_beauty::render_registered_composite(&s, &o, plate)
