@@ -594,11 +594,11 @@ fn area_source_profile_rejects_near_field_bad_axes_aggregate_and_joint_lens_budg
         a["options"]["area_lights"] = json!([light]);
         let err = run(&mut s, &a).unwrap_err();
         assert!(err.contains("invalid_area_light"), "{err}");
-        assert!(!path.exists());
+        assert!(!std::path::Path::new(&path).exists());
     }
     a["options"]["area_lights"] = json!(vec![good.clone(); 5]);
     assert!(run(&mut s, &a).unwrap_err().contains("4096"));
-    assert!(!path.exists());
+    assert!(!std::path::Path::new(&path).exists());
     a["options"]["area_lights"] = json!([good]);
     a["width"] = json!(64);
     a["height"] = json!(64);
@@ -606,5 +606,5 @@ fn area_source_profile_rejects_near_field_bad_axes_aggregate_and_joint_lens_budg
     assert!(run(&mut s, &a)
         .unwrap_err()
         .contains("planned camera/light rays"));
-    assert!(!path.exists());
+    assert!(!std::path::Path::new(&path).exists());
 }
