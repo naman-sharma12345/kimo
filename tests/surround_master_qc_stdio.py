@@ -90,7 +90,7 @@ def check_stats(result,rows,floating=False):
         assert (found is None) if wanted is None else abs(found-wanted)<1e-9,(r,wanted)
 
 
-def proof(k,d):
+def proof(k,d,native_roundtrip=True):
     c=k.call
     c("new_project",width=64,height=64,fps=25)
     state=c("get_project")
@@ -169,12 +169,46 @@ def proof(k,d):
     src.write_bytes(original)
     assert src.read_bytes()==original and flot.read_bytes()==fwhole
     assert c("get_project")==state
+    native_packages=None
+    if native_roundtrip:
+        # Real authored Kimo masters/stem package, not only independently
+        # written inputs: the standalone direct QC must verify the outputs
+        # of different native delivery tools at the same BWF sample clock.
+        import tarfile
+        asset=c("import_media",path=str(src))["asset_id"]
+        c("pin_original_media",asset_ids=[asset])
+        tid=c("add_audio_clip",asset_id=asset,start=0,duration=1.)["track_id"]
+        c("set_surround_mix",graph={"routes":[{"track_id":tid,"source":"native_5_1"}]})
+        before=c("get_project")
+        direct=d/"native-master.wav";flo=d/"native-float.wav"
+        c("export_surround_master",path=str(direct))
+        fr=c("export_surround_float_master",path=str(flo),timeline_origin_samples=str(REF))
+        expected_flo=b"".join(struct.pack("<6f",*row) for row in rows)
+        direct_q=qc(direct,expected_sha256=sha(direct.read_bytes()),expected_sample_frames=N)
+        float_q=qc(flo,expected_sha256=sha(flo.read_bytes()),expected_sample_frames=N,expected_time_reference_samples=REF)
+        assert direct_q["pcm_sha256"]==sha(raw) and direct_q["bwf"] is None
+        assert float_q["pcm_sha256"]==fr["pcm_f32le_sha256"]==sha(expected_flo)
+        package=d/"native-surround-package.tar"
+        c("export_surround_stems",path=str(package),master_input=True,timeline_origin_samples=str(REF))
+        inspected=c("inspect_surround_stems",path=str(package))
+        # Fixed engine-controlled member names only; no general TAR extraction.
+        native_packages={}
+        with tarfile.open(package,"r:") as t:
+            for name,payload in [("master.wav",raw),("master-input.wav",expected_flo)]:
+                b=t.extractfile(name).read()
+                file=d/("verified-"+name);file.write_bytes(b)
+                q=qc(file,expected_sha256=sha(b),expected_sample_frames=N,
+                     expected_time_reference_samples=REF,require_bwf=True)
+                assert q["bwf"]["time_reference_samples"]==REF and q["pcm_sha256"]==sha(payload)
+                native_packages[name]={"frames":N,"reference":REF,"pcm_sha256":q["pcm_sha256"],
+                                       "file_sha256":q["file_sha256"]}
+        assert inspected and c("get_project")==before
     print(json.dumps({"pcm24_frames":N,"float32_frames":N,"pcm24_file_sha256":sha(original),
                       "float32_file_sha256":sha(fwhole),"verified_checks":len(verified["checks"]),
                       "pcm24_bwf_reference":REF,"float32_bwf_reference":REF,"all_15_correlations_exact":True,
                       "pcm24_integrated_lufs":m["integrated_lufs"],"pcm24_true_peak_dbtp":m["true_peak_dbtp"],
                       "independent_ffmpeg_lufs":li,"independent_ffmpeg_dbtp":tp,
-                      "float_over_unity_words":2*N,"refusals_preserved_originals":True}))
+                      "float_over_unity_words":2*N,"refusals_preserved_originals":True,"actual_native_synchronized_package":native_packages}))
 
 if __name__=="__main__":
     exe=Path(os.environ.get("KIMO_BIN",ROOT/"target/release/kimo-mcp")).resolve()
