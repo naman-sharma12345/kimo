@@ -98,6 +98,18 @@ def main():
             vi=info(default);step=int(vi["streams"][0]["duration_ts"])//frames;assert sorted(p["pts"]for p in vi["packets"])==[i*step for i in range(frames)]
             reports[name]={"mode":d["path_used"]["mode"],"why_not_fast":d["path_used"]["why_not_fast"],"canonical_native_yuv420p_bytes":len(x),"equal_raw_sha256":hashlib.sha256(x).hexdigest(),"record_frames":frames,"seconds_default":td,"seconds_explicit_canonical":tc}
             masters.append((name.replace("_"," ")+" canonical",default))
+            if name=="same_average_VFR":
+                ip=Path(str(default)+".chunks")/"index.json";index=json.loads(ip.read_text());entries=list(index["chunks"].values());assert len(entries)==2 and all(e["producer"]=="canonical_v1" for e in entries)
+                # Identical previously indexed media bytes/dependency hashes,
+                # but absent/legacy producer proof: default fallback must
+                # re-render, never bless the old cache as canonical.
+                entries[0].pop("producer");entries[1]["producer"]="legacy_hybrid";ip.write_text(json.dumps(index))
+                mr,_=actual_job(k,default);assert_rendered(mr);result=mr["status"]["result"]
+                assert not result["reused"] and all(r["reason"]=="unverified_prior_route" for r in result["rendered"]),result
+                assert native_raw(default)==x
+                rr,_=actual_job(k,default);r=rr["status"]["result"];assert rr["status"]["state"]=="done" and sorted(r["reused"])==[0,1] and not r["rendered"],rr
+                assert native_raw(default)==x and all(e["producer"]=="canonical_v1" for e in json.loads(ip.read_text())["chunks"].values())
+                reports[name]["prior_unknown_and_hybrid_re_rendered_then_canonical_reused"]=True
     # Real copy subprocess completes against immutable original A, then the
     # authored original name changes to same-size/mtime B before final proof.
     if os.name=="posix":

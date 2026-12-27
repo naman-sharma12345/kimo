@@ -35,8 +35,11 @@ snapshots use existing owned-process/RAII cleanup.
 Unsupported initial qualification uses canonical rendering, rather than the
 old average-rate stream-copy or optimistic one-pass direct encode. The
 legacy hybrid chunk optimization is not implicitly used for that refusal.
-An explicit `fast:false`/resume follows the established render path; set
-`hybrid:false` to disable its legacy plain-chunk optimization too. Every
+A canonical fallback does not reuse a chunk with unknown or legacy hybrid
+producer provenance. Old unlabelled indexes migrate once by rendering; newly
+recorded `canonical_v1` chunks retain incremental hash/key-verified reuse.
+An explicit `fast:false`/resume follows the canonical render path too; set
+`hybrid:true` explicitly to select its legacy plain-chunk optimization. Every
 ordinary supported edit remains renderable; the narrow lossless path simply
 never substitutes an unproven cut or clock.
 
