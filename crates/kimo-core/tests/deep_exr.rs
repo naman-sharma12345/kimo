@@ -17,17 +17,29 @@ struct Dir(PathBuf);
 impl Dir {
     fn new() -> Self {
         static N: AtomicUsize = AtomicUsize::new(0);
-        let p = std::env::temp_dir().join(format!(
-            "kimo-deep-{}-{}-{}",
-            std::process::id(),
-            N.fetch_add(1, Ordering::Relaxed),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&p).unwrap();
-        Self(p)
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        Self::claim(&std::env::temp_dir(), stamp, &N)
+    }
+    fn claim(root: &Path, stamp: u128, sequence: &AtomicUsize) -> Self {
+        // The sequence distinguishes concurrent calls in one process; the
+        // exclusive create/retry also handles stale paths after PID/clock reuse.
+        // Never open or remove a candidate directory we did not create.
+        for _ in 0..64 {
+            let p = root.join(format!(
+                "kimo-deep-{}-{}-{stamp}",
+                std::process::id(),
+                sequence.fetch_add(1, Ordering::Relaxed)
+            ));
+            match fs::create_dir(&p) {
+                Ok(()) => return Self(p),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("create deep EXR fixture directory: {e}"),
+            }
+        }
+        panic!("cannot allocate unique deep EXR fixture directory")
     }
     fn path(&self, s: &str) -> PathBuf {
         self.0.join(s)
@@ -37,6 +49,23 @@ impl Drop for Dir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+#[test]
+fn fixture_directory_claim_never_reuses_or_removes_existing_path() {
+    let outer = Dir::new();
+    let stamp = 7u128;
+    let sequence = AtomicUsize::new(0);
+    let stale = outer.path(&format!("kimo-deep-{}-0-{stamp}", std::process::id()));
+    fs::create_dir(&stale).unwrap();
+    let original = stale.join("existing.exr");
+    fs::write(&original, b"untouched fixture").unwrap();
+    {
+        let next = Dir::claim(&outer.0, stamp, &sequence);
+        assert_ne!(next.0, stale);
+        assert!(next.0.is_dir());
+        assert_eq!(fs::read(&original).unwrap(), b"untouched fixture");
+    }
+    assert_eq!(fs::read(&original).unwrap(), b"untouched fixture");
 }
 fn call(op: &str, args: Value) -> Result<Value, String> {
     dispatch(&mut Session::new(), op, &args)
