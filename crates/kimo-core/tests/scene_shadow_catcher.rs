@@ -1053,3 +1053,404 @@ fn registered_composite_refuses_semantically_mismatched_flat_plate_headers() {
     assert_eq!(std::fs::read(&src).unwrap(), sdk);
     assert_eq!(serde_json::to_vec(&ss.project).unwrap(), before);
 }
+
+// W25 authored rational plate clock, actual shared CG/light visibility
+// over shutter taps, one final FLOAT32 cast, verified native timeline replay.
+fn shot_value(frame: i64, x: usize, y: usize) -> [f32; 4] {
+    [
+        2. + (frame - 101) as f32 * 0.25 + x as f32 * 0.125,
+        -0.5 - y as f32 * 0.125,
+        if x == 0 && y == 2 {
+            -0.0
+        } else {
+            0.5 + x as f32 * 0.25
+        },
+        1.,
+    ]
+}
+fn write_shot_sequence(
+    folder: &Path,
+    w: usize,
+    h: usize,
+    count: i64,
+    make: impl Fn(i64, usize, usize) -> [f32; 4],
+) -> (Value, String) {
+    std::fs::create_dir(folder).unwrap();
+    let (p, white) = kimo_core::color::managed::chroma(0);
+    let xy = |q: [f64; 2]| Vec2(q[0] as f32, q[1] as f32);
+    let mut rows = vec![];
+    for frame in 101..101 + count {
+        let file = format!("frame_{frame:08}.exr");
+        let path = folder.join(&file);
+        let mut attr = LayerAttributes::named("reviewed-authored-plate");
+        attr.white_luminance = Some(100.);
+        attr.other.insert(
+            Text::from("kimoAlphaMode"),
+            AttributeValue::Text(Text::from("straight")),
+        );
+        attr.other.insert(
+            Text::from("kimoPlateFrame"),
+            AttributeValue::I32(frame as i32),
+        );
+        attr.other
+            .insert(Text::from("kimoPlateRateNum"), AttributeValue::I32(24000));
+        attr.other
+            .insert(Text::from("kimoPlateRateDen"), AttributeValue::I32(1001));
+        let layer = Layer::new(
+            (w, h),
+            attr,
+            Encoding::SMALL_FAST_LOSSLESS,
+            SpecificChannels::rgba(|p: Vec2<usize>| {
+                let [r, g, b, a] = make(frame, p.x(), p.y());
+                (r, g, b, a)
+            }),
+        );
+        let mut im = Image::from_layer(layer);
+        im.attributes.chromaticities = Some(exr::meta::attribute::Chromaticities {
+            red: xy(p[0]),
+            green: xy(p[1]),
+            blue: xy(p[2]),
+            white: xy(white),
+        });
+        im.write().non_parallel().to_file(&path).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        rows.push(json!({"frame":frame,"file":file,"bytes":bytes.len(),"sha256":kimo_core::deps::sha256_hex(&bytes)}));
+    }
+    let m = json!({"schema":"kimo.verified-exr-sequence.1","width":w,"height":h,"first_frame":101,"rate":{"num":24000,"den":1001},"transfer":"scene_linear","gamut":0,"reference_white_nits":100.,"alpha":"straight","storage":"float32","frames":rows});
+    let bytes = serde_json::to_vec(&m).unwrap();
+    std::fs::write(folder.join("manifest.json"), &bytes).unwrap();
+    (m, kimo_core::deps::sha256_hex(&bytes))
+}
+fn read_shot_frame(path: &Path) -> Vec<[f32; 4]> {
+    let image = read_first_rgba_layer_from_file(
+        path,
+        |res, _| vec![[0f32; 4]; res.area()],
+        |out, pos, (r, g, b, a): (f32, f32, f32, f32)| {
+            // tests below use square 3x3 or 1x1 fixtures.
+            let w = (out.len() as f64).sqrt() as usize;
+            out[pos.y() * w + pos.x()] = [r, g, b, a];
+        },
+    )
+    .unwrap();
+    image.layer_data.channel_data.pixels
+}
+fn shot_args(folder: &Path, digest: &str, dest: &Path) -> Value {
+    let mut a = joint_args();
+    let v = |p: [f64; 3]| json!({"position":p,"normal":[0,0,-1],"uv":[0,0],"tangent":[1,0,0,-1]});
+    a["scene"]["sources"][0]["stream"]["vertices"] = json!([
+        v([-1.125, -0.75, 0.]),
+        v([0.125, -0.75, 0.]),
+        v([0.125, 0.75, 0.]),
+        v([-1.125, 0.75, 0.])
+    ]);
+    a["scene"]["lights"] =
+        json!([{"kind":"directional","travel_direction":[0.35,0,1],"radiance":[2,4,1]}]);
+    let s = a["scene"].clone();
+    let mut opts = a["options"].clone();
+    opts["receiver"]["half_size"] = json!([3, 3]);
+    opts["ambient_irradiance"] = json!([1, 2, 0.5]);
+    let times = [100f64 * 1001. / 24000., 104f64 * 1001. / 24000.];
+    json!({"scene":s,"options":opts,
+        "animation":{
+            "nodes":[{"node":0,"translation":{"times":times,"values":[[-0.2,0,2],[0.6,0,2]]}}],
+            "camera":{"eye":{"times":times,"values":[[-0.18,0,0],[0.31,0,0]]}},
+            "lights":[{"light":0,"radiance":{"times":times,"values":[[2,4,1],[6,1,3]]}}]
+        },
+        "plate_directory":folder,"manifest_sha256":digest,
+        "registration":"per_frame_frozen_pinhole",
+        "shutter":{"open_offset":-1,"close_offset":1,"denominator":2,"samples":4},
+        "output_dir":dest})
+}
+fn analytic_shot(frame: i64, x: usize, y: usize) -> ([f32; 4], u64, u64) {
+    let pi = std::f64::consts::PI;
+    let mut sum = [0.; 3];
+    let mut unchanged = [true; 3];
+    let p = shot_value(frame, x, y);
+    let mut hits = 0u64;
+    let mut blocked = 0u64;
+    let cam = -0.18 + 0.49 * (frame as f64 - 100.) / 4.;
+    let l_len = (1. + 0.35f64.powi(2)).sqrt();
+    let light = [-0.35 / l_len, 0., -1. / l_len];
+    let nl = -light[2];
+    let amb = [1., 2., 0.5];
+    let inside = |x: f64, y: f64, tx: f64| x >= -1.125 + tx && x <= 0.125 + tx && y.abs() <= 0.75;
+    for off in [-0.375, -0.125, 0.125, 0.375] {
+        let f = (frame as f64 + off - 100.) / 4.;
+        let tx = -0.2 + 0.8 * f;
+        let radiance = [2. + 4. * f, 4. - 3. * f, 1. + 2. * f];
+        for v in 0..2 {
+            for u in 0..2 {
+                let dx = (x as f64 + (u as f64 + 0.5) / 2. - 1.5) / 3.;
+                let dy = (y as f64 + (v as f64 + 0.5) / 2. - 1.5) / 3.;
+                if inside(cam + 2. * dx, 2. * dy, tx) {
+                    hits += 1;
+                    unchanged = [false; 3];
+                    // Independent correlated Smith GGX from exact rectangle ray
+                    // normal/view/light geometry. Camera stays at frame center.
+                    let vlen = (1. + dx * dx + dy * dy).sqrt();
+                    let view = [-dx / vlen, -dy / vlen, -1. / vlen];
+                    let h: [f64; 3] = std::array::from_fn(|j| light[j] + view[j]);
+                    let hl = (h.iter().map(|q| q * q).sum::<f64>()).sqrt();
+                    let nh = -h[2] / hl;
+                    let nv = -view[2];
+                    let vh = (0..3).map(|j| view[j] * h[j] / hl).sum::<f64>();
+                    let a2 = 0.5f64.powi(4);
+                    let fd = 0.04 + 0.96 * (1. - vh).powi(5);
+                    let d = a2 / (pi * (1. + nh * nh * (a2 - 1.)).powi(2));
+                    let vis = 0.5
+                        / (nl * (nv * nv * (1. - a2) + a2).sqrt()
+                            + nv * (nl * nl * (1. - a2) + a2).sqrt());
+                    let f = 0.5 * (1. - fd) / pi + fd * d * vis;
+                    for j in 0..3 {
+                        sum[j] += amb[j] * 0.5 / pi + radiance[j] * nl * f;
+                    }
+                } else if inside(cam + 4. * dx - 0.7, 4. * dy, tx) {
+                    blocked += 1;
+                    unchanged = [false; 3];
+                    for j in 0..3 {
+                        sum[j] += p[j] as f64 * amb[j] / (amb[j] + radiance[j] * nl);
+                    }
+                } else {
+                    for j in 0..3 {
+                        sum[j] += p[j] as f64;
+                    }
+                }
+            }
+        }
+    }
+    let mut out = p;
+    for j in 0..3 {
+        if !unchanged[j] {
+            out[j] = (sum[j] / 16.) as f32;
+        }
+    }
+    (out, hits, blocked)
+}
+#[test]
+fn registered_animated_shot_exact_ntsc_camera_freeze_and_ingest_replay() {
+    let d = FixtureDir::new("registered-animated-shot");
+    let plates = Path::new(d.as_ref()).join("plates");
+    let dest = Path::new(d.as_ref()).join("finished");
+    let (manifest, digest) = write_shot_sequence(&plates, 3, 3, 3, shot_value);
+    let a = shot_args(&plates, &digest, &dest);
+    let mut s = Session::new();
+    let original = serde_json::to_vec(&s.project).unwrap();
+    let undo = s.undo.len();
+    let r = dispatch(&mut s, "render_scene3d_registered_composite_sequence", &a).unwrap();
+    assert_eq!(r["rate"], json!({"num":24000,"den":1001}));
+    assert_eq!(r["samples_per_pixel"], 16);
+    assert_eq!(r["frame_count"], 3);
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(), original);
+    assert_eq!(s.undo.len(), undo);
+    assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 5);
+    let stored: Value =
+        serde_json::from_slice(&std::fs::read(dest.join("manifest.json")).unwrap()).unwrap();
+    let provenance: Value =
+        serde_json::from_slice(&std::fs::read(dest.join("provenance.json")).unwrap()).unwrap();
+    assert_eq!(provenance["registration"], "per_frame_frozen_pinhole");
+    assert_eq!(provenance["animation"], a["animation"]);
+    assert_eq!(stored["rate"], json!({"num":24000,"den":1001}));
+    assert_eq!(stored["first_frame"], 101);
+    let mut finished = Vec::new();
+    for i in 0..3 {
+        let frame = 101 + i as i64;
+        let plan = &r["frame_plan"][i];
+        assert_eq!(plan["frame"], frame);
+        assert_eq!(plan["center_seconds"], (frame * 1001) as f64 / 24000.);
+        for (j, off) in [-3, -1, 1, 3].iter().enumerate() {
+            assert_eq!(
+                plan["tap_times_seconds"][j],
+                ((frame * 8 + off) * 1001) as f64 / (8. * 24000.)
+            );
+        }
+        let path = dest.join(format!("frame_{frame:08}.exr"));
+        let got = read_shot_frame(&path);
+        let mut hits = 0;
+        let mut blocked = 0;
+        for y in 0..3 {
+            for x in 0..3 {
+                let (want, h, b) = analytic_shot(frame, x, y);
+                hits += h;
+                blocked += b;
+                for c in 0..4 {
+                    close(got[y * 3 + x][c], want[c] as f64, 2e-7);
+                }
+                if want
+                    .iter()
+                    .zip(shot_value(frame, x, y))
+                    .all(|(v, p)| v.to_bits() == p.to_bits())
+                {
+                    assert_eq!(got[y * 3 + x].map(f32::to_bits), want.map(f32::to_bits));
+                }
+            }
+        }
+        assert_eq!(r["frame_stats"][i]["stats"]["foreground_subsamples"], hits);
+        assert_eq!(
+            r["frame_stats"][i]["stats"]["receiver_blocked_rays"],
+            blocked
+        );
+        assert_eq!(hits, [56, 64, 64][i]);
+        assert_eq!(blocked, [4, 2, 6][i]);
+        let bytes: Vec<u8> = got.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
+        assert_eq!(
+            r["package"]["frames"][i]["straight_rgba_f32le_sha256"],
+            kimo_core::deps::sha256_hex(&bytes)
+        );
+        assert_eq!(
+            manifest["frames"][i]["sha256"],
+            kimo_core::deps::sha256_hex(
+                &std::fs::read(plates.join(format!("frame_{frame:08}.exr"))).unwrap()
+            )
+        );
+        finished.push(got.into_iter().flatten().collect::<Vec<f32>>());
+    }
+    let fps = 24000. / 1001.;
+    dispatch(
+        &mut s,
+        "new_project",
+        &json!({"fps":fps,"width":3,"height":3,"render_quality":"current"}),
+    )
+    .unwrap();
+    dispatch(
+        &mut s,
+        "set_color_pipeline",
+        &json!({"settings":{"enabled":true,"working_gamut":0,"input_gamut":0,"input_transfer":1}}),
+    )
+    .unwrap();
+    let track = dispatch(&mut s, "add_track", &json!({})).unwrap()["track_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let ingest=dispatch(&mut s,"ingest_verified_exr_sequence",&json!({"directory":dest,"manifest_sha256":r["package"]["manifest_sha256"],"track_id":track,"record_start_frame":7})).unwrap();
+    for i in 0..3 {
+        let tf = (7 + i) as f64 / fps;
+        let row = &ingest["frames"][i];
+        assert_eq!(row["source_frame"], 101 + i);
+        assert_eq!(row["record_frame"], 7 + i);
+        let id = row["clip_id"].as_str().unwrap();
+        assert_eq!(s.project.find_clip(id).unwrap().start, tf);
+        assert_eq!(
+            row["decoded_straight_rgba_f32le_sha256"],
+            r["package"]["frames"][i]["straight_rgba_f32le_sha256"]
+        );
+        kimo_core::render::prepare_at(&s.project, &mut s.cache, Some(tf)).unwrap();
+        let raw = s.cache.frames_of(id).unwrap().get_float(0).unwrap();
+        assert_eq!(
+            raw.iter().map(|p| p.to_bits()).collect::<Vec<_>>(),
+            finished[i].iter().map(|p| p.to_bits()).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            kimo_core::render::render_frame_opts(&s.project, tf, &s.cache, true)
+                .unwrap()
+                .d,
+            finished[i]
+        );
+    }
+}
+#[test]
+fn registered_animated_shot_raw_average_and_temporal_holdout_adversary() {
+    let d = FixtureDir::new("registered-shot-rounding");
+    let plates = d.as_ref().join("plates");
+    let dest = d.as_ref().join("finished");
+    let (_, digest) = write_shot_sequence(&plates, 1, 1, 1, |_, _, _| [1., 1., 1., 1.]);
+    let mut a = shot_args(&plates, &digest, &dest);
+    let v = |p: [f64; 3]| json!({"position":p,"normal":[0,0,-1],"uv":[0,0],"tangent":[1,0,0,-1]});
+    a["scene"]["sources"][0]["stream"]["vertices"] = json!([
+        v([-1., -1., 0.]),
+        v([1., -1., 0.]),
+        v([1., 1., 0.]),
+        v([-1., 1., 0.])
+    ]);
+    a["scene"]["lights"] = json!([]);
+    a["options"]["receiver"]["center"] = json!([0, 0, 4]);
+    a["options"]["pixel_grid"] = json!(1);
+    let eps = f32::EPSILON as f64;
+    let cg = 1. + 1.25 * eps;
+    a["options"]["ambient_irradiance"] = json!([
+        cg * 2. * std::f64::consts::PI,
+        cg * 2. * std::f64::consts::PI,
+        cg * 2. * std::f64::consts::PI
+    ]);
+    // The first tap sees lit foreground z2; the second sees plate held out
+    // by the nearer real receiver z4 while the identical quad moves to z6.
+    let t = [
+        (101 * 4 - 1) as f64 * 1001. / (4. * 24000.),
+        (101 * 4 + 1) as f64 * 1001. / (4. * 24000.),
+    ];
+    a["animation"] =
+        json!({"nodes":[{"node":0,"translation":{"times":t,"values":[[0,0,2],[0,0,6]]}}]});
+    a["shutter"]["samples"] = json!(2);
+    let mut s = Session::new();
+    let r = dispatch(&mut s, "render_scene3d_registered_composite_sequence", &a).unwrap();
+    let got = read_shot_frame(&dest.join("frame_00000101.exr"))[0];
+    let exact = ((cg + 1.) / 2.) as f32;
+    let wrong = ((cg as f32 as f64 + 1.) / 2.) as f32;
+    assert_eq!(exact.to_bits(), 0x3f800001);
+    assert_eq!(wrong.to_bits(), 0x3f800000);
+    assert_eq!(got, [exact, exact, exact, 1.]);
+    assert_eq!(
+        r["frame_stats"][0]["stats"]["receiver_holdout_subsamples"],
+        1
+    );
+    assert_eq!(r["frame_stats"][0]["stats"]["foreground_subsamples"], 1);
+}
+#[test]
+fn registered_shot_fail_closed_same_stat_source_and_private_stage() {
+    let d = FixtureDir::new("registered-shot-refuse");
+    let plates = d.as_ref().join("plates");
+    let dest = d.as_ref().join("none");
+    let (_, digest) = write_shot_sequence(&plates, 3, 3, 3, shot_value);
+    let source = plates.join("frame_00000103.exr");
+    let original = std::fs::read(&source).unwrap();
+    let old = std::fs::metadata(&source).unwrap().modified().unwrap();
+    let mut altered = original.clone();
+    let last = altered.len() - 1;
+    altered[last] ^= 1;
+    std::fs::write(&source, &altered).unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&source)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(old))
+        .unwrap();
+    let a = shot_args(&plates, &digest, &dest);
+    let mut s = Session::new();
+    let before = serde_json::to_vec(&s.project).unwrap();
+    let e = dispatch(&mut s, "render_scene3d_registered_composite_sequence", &a).unwrap_err();
+    assert!(e.contains("SHA256"), "{e}");
+    assert!(!dest.exists());
+    assert_eq!(
+        std::fs::read_dir(d.as_ref()).unwrap().count(),
+        1,
+        "private partial stage removed"
+    );
+    assert_eq!(std::fs::read(&source).unwrap(), altered);
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
+    std::fs::write(&source, &original).unwrap();
+    for bad in [
+        {
+            let mut b = a.clone();
+            b["registration"] = json!("camera-motion-reconstruction");
+            b
+        },
+        {
+            let mut b = a.clone();
+            b["shutter"]["samples"] = json!(1);
+            b
+        },
+        {
+            let mut b = a.clone();
+            b["manifest_sha256"] = json!("0".repeat(64));
+            b
+        },
+        {
+            let mut b = a.clone();
+            b["options"]["lens"] = json!({});
+            b
+        },
+    ] {
+        assert!(dispatch(&mut s, "render_scene3d_registered_composite_sequence", &bad).is_err());
+        assert!(!dest.exists());
+    }
+    assert_eq!(std::fs::read_dir(d.as_ref()).unwrap().count(), 1);
+}
