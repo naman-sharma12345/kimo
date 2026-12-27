@@ -79,6 +79,7 @@ pub(crate) fn apply_timeline(
 ) -> Result<(), String> {
     super::closed_form_matte::validate_wrapper(&e.strings)?;
     super::projective_roto::validate_wrapper(&e.strings)?;
+    super::poisson_patch::validate_wrapper(&e.strings)?;
     let mix = e.params.get("mix").map_or(1., |p| p.at(lt));
     if mix <= 0. {
         return Ok(());

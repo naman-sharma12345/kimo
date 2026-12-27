@@ -161,6 +161,7 @@ pub fn check_project(p: &crate::model::Project, l: &Limits) -> Result<(), String
     crate::tracked_temporal_denoise::validate_project(p)?;
     crate::vfx_graph::validate_closed_form_matte_project(p)?;
     crate::vfx_graph::validate_projective_roto_project(p)?;
+    crate::vfx_graph::validate_poisson_patch_project(p)?;
     p.validate_analytic_speed_clocks()?;
     crate::color::pipeline::validate_hlg_reference_input_project(p)?;
     crate::ext::camera_tracker::validate_calibrated_lens_project(p)?;

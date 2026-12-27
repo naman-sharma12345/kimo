@@ -81,7 +81,7 @@ impl Program {
             }
             // Closed-form matte retains active window covariance records,
             // constraint labels, and f64 PCG vectors in addition to images.
-            let scratch=match n.kind.as_str(){"closed_form_matte"=>16,"projective_roto_matte"=>4,_=>0};
+            let scratch=match n.kind.as_str(){"closed_form_matte"=>16,"projective_roto_matte"=>4,"poisson_patch"=>6,_=>0};
             peak = peak.max(live.len().saturating_add(1).saturating_add(exposure).saturating_add(scratch));
             for dep in n.inputs.values() {
                 if let Some(remaining) = uses.get_mut(dep) {

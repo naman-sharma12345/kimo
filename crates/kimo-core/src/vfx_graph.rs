@@ -14,6 +14,8 @@ mod depth_merge;
 mod alpha_composite;
 mod edge_extend;
 mod closed_form_matte;
+mod poisson_patch;
+pub(crate) use poisson_patch::{project_has as project_has_poisson_patch, validate_project as validate_poisson_patch_project, validate_render_project as validate_poisson_patch_render_project};
 pub(crate) mod projective_roto;
 pub(crate) use projective_roto::{project_has as project_has_projective_roto, validate_project as validate_projective_roto_project, validate_render_project as validate_projective_roto_render_project};
 pub(crate) use closed_form_matte::{project_has as project_has_closed_form_matte, validate_project as validate_closed_form_matte_project, validate_render_project as validate_closed_form_matte_render_project};
@@ -52,6 +54,7 @@ pub const NODE_CATALOG: &[(&str, &str, &[&str])] = &[
     ("displace", "Distort source through a map. kind vector (RG), height (surface gradients) or uv (absolute RG). x/y pixel amplitudes, dispersion, mix, edge transparent/clamp/repeat/mirror.", &["source","map"]),
     ("affine", "Animated signed scale_x/scale_y, skew_x and rotation (degrees), normalized pivot_x/pivot_y, pixel x/y and edge transparent/clamp/repeat/mirror. Optional SVG path offsets in pixels with progress 0..1 by length, step_progress, wrap, auto_orient and normal_offset.", &["source"]),
     ("repeater", "Instance a layer with animated count 1..256, offset, delay in graph time per copy, step_x/step_y pixels, step_rotation degrees, step_scale ratio, opacity, decay, mode. Supports all affine controls. Delay samples placement and opacity, not the source.", &["source"]),
+    ("poisson_patch", "Gradient-domain registered donor patch compositing on opaque scene-linear source/donor pictures. Explicit region input (mask_channel alpha or opaque red, threshold inside (0,1), default 0.5, selects values >= threshold). guidance donor or mixed (stronger whole RGB edge vector; ties donor), tolerance 1e-10..1e-4 (1e-8), iterations 1..2048 (1024). Matrix-free f64 Dirichlet solve with incomplete Cholesky PCG and true residual; exact unchanged complement, signed/HDR preserved, selected region <=524288 pixels and cannot touch canvas border. Explicit refusal on nonconvergence or overflow. Not automatic inpainting; requires a real aligned donor plate.", &["source","donor","region"]),
     ("projective_roto_matte", "Editable plane-bound roto with true rational-projective cubic curves and analytical pixel-area AA. Current managed canvas width,height; reference_quad in normalized TL/TR/BR/BL coordinates, points [{x,y,ix,iy,ox,oy}] all anchors/control offsets inside it, one simple closed contour; keys [{t,quad}] increasing clip-local seconds starting at zero, destination normalized quad coordinates, explicit half-open end (linear corner interpolation and final held quad). tolerance_px 0.0001..0.05 (default 0.001). Output matte opaque scalar or cutout (multiply existing alpha, preserve straight HDR RGB). Folds, horizon, self-intersections, out-of-span and resize refused. Measured fit authoring via apply_track_fit_matte; this node is not automatic tracking.", &["source"]),
     ("closed_form_matte", "Global closed-form RGB matting from an opaque scene-linear source and explicit registered trimap. Hard foreground/background constraints, matrix-free regularized local color-line Laplacian solved by preconditioned CG; refuses nonconvergence, then clips the unconstrained alpha to physical [0,1]. trimap_channel alpha|red (red reads actual working RGB; use alpha for color-independent labels), background_max 0..0.25 (0.01), foreground_min 0.75..1 (0.99), epsilon 1e-8..1 (1e-6), guide_scale 1e-6..1e6 (1), tolerance 1e-8..0.01 (1e-6), iterations 1..1024 (512). output matte or cutout (observed RGB not unmixed), or clean_plate_cutout with exact opaque background input and algebraic foreground recovery. At zero delivered alpha, observed and background RGB must agree within 1e-5 * max(1, abs(observed), abs(background)) or the operation refuses impossible recomposition. No ML, no guarantee in indistinguishable FG/BG; finite bounded unknown band.", &["source","trimap"]),
     ("edge_extend", "Repair cutout edge RGB from the nearest trusted foreground pixel within radius 0..4096 in rendered pixels (8), core_alpha 0.000001..1 (0.95), strength 0..1 (1), target fringe (visible only) or fringe_and_padding (also writes hidden straight RGB). Alpha is never changed. Static controls, exact Euclidean distance, ties pick lowest x then y; signed/HDR in linear light.", &["source"]),
@@ -86,7 +89,7 @@ pub fn parse_graph(v: &Value) -> Result<Graph, String> {
         let kind = nv.get("type").and_then(|x| x.as_str()).ok_or_else(|| format!("node '{id}': needs a string 'type'"))?.to_string();
         // Preserve older graph-node compatibility, but don't silently discard
         // an authored field on strict nodes (e.g. "parameters").
-        if matches!(kind.as_str(), "volume_scatter" | "edge_extend" | "alpha_composite" | "closed_form_matte" | "projective_roto_matte") {
+        if matches!(kind.as_str(), "volume_scatter" | "edge_extend" | "alpha_composite" | "closed_form_matte" | "projective_roto_matte" | "poisson_patch") {
             if let Some(key) = nv.as_object().and_then(|o| o.keys().find(|k| !["id", "type", "inputs", "params"].contains(&k.as_str()))) {
                 return Err(format!("node '{id}': unknown {kind} field '{key}'"));
             }
@@ -112,6 +115,7 @@ fn check_ec_graph_wires(n: &GNode) -> Result<(), String> {
     if n.kind != "effect" { return Ok(()); }
     let Some(kind) = n.params.get("effect_kind").and_then(Value::as_str) else { return Ok(()); };
     if kind=="flat_exr_aux" {return Err(format!("node '{}' requires an explicitly registered flat EXR picture before its consumer, not a hidden graph binding",n.id));}
+    if poisson_patch::nested_patch(n) {return Err(format!("node '{}': poisson_patch must be an explicit graph node, not a nested generic vfx_graph effect",n.id));}
     if projective_roto::nested_matte(n) {return Err(format!("node '{}': projective_roto_matte must be an explicit graph node, not a nested generic vfx_graph effect",n.id));}
     if closed_form_matte::nested_matte(n) {return Err(format!("node '{}': closed_form_matte must be an explicit graph node, not a nested generic vfx_graph effect",n.id));}
     if kind=="st_map" {return Err(format!("node '{}': STMap requires a registered independent layer effect and external map dependency; use attach_st_map",n.id));}
@@ -135,6 +139,7 @@ pub fn validate(g: &Graph) -> Result<Vec<String>, String> {
     for n in &g.nodes {
         check_ec_graph_wires(n)?;
         studio::validate(n).and_then(|_|finishing::validate(n)).map_err(|e| format!("node '{}': {e}", n.id))?;
+        if n.kind == "poisson_patch" { poisson_patch::validate(n).map_err(|e|format!("node '{}': {e}",n.id))?; }
         if n.kind == "projective_roto_matte" { projective_roto::validate(n).map_err(|e|format!("node '{}': {e}",n.id))?; }
         if n.kind == "closed_form_matte" { closed_form_matte::validate(n).map_err(|e|format!("node '{}': {e}",n.id))?; }
         if n.kind == "edge_extend" { edge_extend::validate(n).map_err(|e| format!("node '{}': {e}", n.id))?; }
@@ -500,6 +505,7 @@ fn evaluate<'a>(plan: &'a [GNode], mut uses: HashMap<&'a str, usize>, output: &s
             "field" => studio::field(source.w, source.h, &n.params, t)?,
             "displace" => spatial::displace(get_input("source")?, get_input("map")?, &n.params, t)?,
             "affine" | "repeater" => spatial::instances(get_input("source")?, n, t)?,
+            "poisson_patch" => poisson_patch::apply(get_input("source")?,get_input("donor")?,get_input("region")?,&n.params)?,
             "projective_roto_matte" => projective_roto::apply(get_input("source")?,&n.params,t)?,
             "closed_form_matte" => closed_form_matte::apply(get_input("source")?,get_input("trimap")?,n.inputs.contains_key("background").then(||get_input("background")).transpose()?,&n.params)?,
             "edge_extend" => edge_extend::apply(get_input("source")?, &n.params)?,
@@ -583,6 +589,7 @@ pub fn run_graph(graph_json: &str, source: &Frame, mask_clip: Option<&Frame>, t:
 pub fn apply_effect(params: &Params, strings: &BTreeMap<String, String>, f: &mut Frame, t: f64, seed: u64) -> Result<(), String> {
     closed_form_matte::validate_wrapper(strings)?;
     projective_roto::validate_wrapper(strings)?;
+    poisson_patch::validate_wrapper(strings)?;
     let graph_json = strings.get("graph").ok_or("vfx_graph: strings.graph (the node graph JSON) is required")?;
     let mix = params.get("mix").map(|p| p.at(t)).unwrap_or(1.0);
     if mix <= 0.0 { return Ok(()); }
@@ -596,6 +603,7 @@ pub fn apply_effect(params: &Params, strings: &BTreeMap<String, String>, f: &mut
 pub(crate) fn try_apply_driven(e: &crate::model::Effect, f: &mut Frame, mask_src: &Frame, t: f64, seed: u64) -> Result<(),String> {
     closed_form_matte::validate_wrapper(&e.strings)?;
     projective_roto::validate_wrapper(&e.strings)?;
+    poisson_patch::validate_wrapper(&e.strings)?;
     let graph_json = e.strings.get("graph").ok_or("vfx_graph needs strings.graph")?;
     let mix = e.params.get("mix").map(|p| p.at(t)).unwrap_or(1.0);
     if mix <= 0.0 { return Ok(()); }
