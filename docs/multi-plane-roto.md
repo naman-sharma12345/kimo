@@ -31,6 +31,10 @@ occluders and holdouts.
    therefore not cryptographic proof against transient external replacement
    during that earlier measurement. The joint reader's immutable-source
    rule below applies to actual new-node picture consumption.
+   For new shared sealed measurements, use `track_features_masked_set` and
+   optional `apply_track_fit_roto_set require_sealed_measurement:true`; see
+   [sealed multi-plane acquisition](sealed-multiplane-acquisition.md). This
+   does not upgrade earlier track or saved graph provenance.
 3. Provide each plane's independent reference Bézier paths in its measured
    reference quad, optional disjoint islands/holes, optionally interpolated
    fixed-correspondence artist shape keys, and an explicit Boolean tree.
