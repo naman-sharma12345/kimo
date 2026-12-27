@@ -115,7 +115,7 @@ def panel(path,src,result,wrong,diff,metrics):
     heat[...,0]=v;heat[...,1]=v*.65
     im.paste(Image.fromarray(np.uint8(np.round(heat*255))).resize((184,104)),(20,410))
     label(220,408,f"{metrics['source_samples']:,} original deep samples. {metrics['analytical_flat_channel_pixels']:,} channel-pixels checked against independent oracle.",19,"#b1d5d2")
-    label(220,441,f"Wrong flat ordering differs at {metrics['different_from_flat_order_pixels']:,} pixels. Inset: absolute RGB difference ×5 (display only).",16)
+    label(220,441,f"Wrong flat ordering differs at {metrics['different_from_flat_order_pixels']:,} pixels. Inset: absolute RGB difference x5 (display only).",16)
     label(220,478,"CC0 bellergy footage. Optical depths, absorption and interior emission authored; no recovered scene geometry or refraction.",15,"#aab9c5")
     im.save(path)
 
