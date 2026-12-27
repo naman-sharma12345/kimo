@@ -19,6 +19,7 @@ mod dynamics;
 mod fold_down;
 mod float_master;
 mod multiband;
+mod master_qc;
 mod movie;
 mod native_src;
 mod native_pitch;
@@ -869,6 +870,7 @@ pub fn commands() -> Vec<Command> {
     },
     split_mono::command(),
     float_master::command(),
+    master_qc::command(),
     Command{
         name:"inspect_surround_stems",
         description:"Inspect an authored Kimo surround stem TAR and validate its actual WAVE/BWF headers. Reports sample-reference alignment and every named tap; no files imported, and PCM payloads are checked only upon selected import.",
