@@ -8,7 +8,10 @@ each donor to be incomplete so long as at least two agree wherever the
 target selection and its one-pixel clean collar require coverage.
 
 1. Prepare a zero-origin, project-rate, native-size, video-only FFV1 MKV.
-   Use a current managed scene-linear project and disable frame blending.
+   Use a current managed scene-linear project and disable frame blending,
+   legacy decoder HDR tone mapping and automatic color retagging
+   (`frame_blend_conform=false`, `hdr_tonemap=false`,
+   `color_tag_sanity=false`). Declare the source gamut and transfer explicitly.
    Place its head untrimmed, at unit speed, without any effects or drivers.
 2. Measure a positively oriented planar region with `track_features` and
    `fit_track_homography`. Review raw feature identity, plane validity and

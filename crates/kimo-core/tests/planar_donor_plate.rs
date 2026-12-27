@@ -247,3 +247,50 @@ fn actual_measured_plate_join_uses_incomplete_donors_and_refuses_bad_proof() {
         .contains("source"));
     assert!(!refused.exists());
 }
+
+#[test]
+fn donor_plate_refuses_legacy_decoder_color_controls_before_fit_or_file_checkout() {
+    let d = Temp::new();
+    let mut s = Session::new();
+    call(
+        &mut s,
+        "project_set",
+        json!({"width":W,"height":H,"fps":FPS,"render_quality":"current"}),
+    );
+    call(
+        &mut s,
+        "set_color_pipeline",
+        json!({"settings":{"enabled":true,"input_transfer":0,"input_gamut":0,"working_gamut":0}}),
+    );
+    let path = d.0.join("never-created.exr");
+    // Deliberately missing fit and masks: active legacy transforms must be
+    // rejected for the radiometric reason first, not after any I/O.
+    let req = json!({"fit_id":"missing-review-fit","expect_source_sha256":"0".repeat(64),"target_frame":0,
+        "region":{"path":d.0.join("missing-region.kimopx"),"sha256":"0".repeat(64)},
+        "donors":[{"frame":1,"visibility":{"path":d.0.join("missing-visible-1.kimopx"),"sha256":"0".repeat(64)}},
+                  {"frame":2,"visibility":{"path":d.0.join("missing-visible-2.kimopx"),"sha256":"0".repeat(64)}}],
+        "min_visible_donors":2,"max_disagreement":0.15,"min_heldout":6,"max_heldout_p95_px":0.25,"path":path});
+    for (hdr, tag, reason) in [
+        (true, false, "hdr_tonemap=false"),
+        (false, true, "color_tag_sanity=false"),
+    ] {
+        s.project.hdr_tonemap = hdr;
+        s.project.color_tag_sanity = tag;
+        let before = serde_json::to_vec(&s.project).unwrap();
+        let undo = s.undo.len();
+        let e = dispatch(&mut s, "assemble_planar_donor_plate", &req).unwrap_err();
+        assert!(
+            e.contains("scene-linear radiometry") && e.contains(reason),
+            "{e}"
+        );
+        assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
+        assert_eq!(s.undo.len(), undo);
+        assert!(!path.exists());
+    }
+    s.project.hdr_tonemap = false;
+    s.project.color_tag_sanity = false;
+    assert!(dispatch(&mut s, "assemble_planar_donor_plate", &req)
+        .unwrap_err()
+        .contains("unknown explicit donor fit"));
+    assert!(!path.exists());
+}

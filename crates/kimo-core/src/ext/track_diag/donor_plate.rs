@@ -315,6 +315,15 @@ impl Stage {
     }
 }
 fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
+    // A matching source-state hash cannot certify linear radiometry if
+    // the legacy decoder was allowed to tone-map or retag the encoded
+    // source first. Refuse these controls before fit or media checkout.
+    if ss.project.hdr_tonemap {
+        return Err("donor plate scene-linear radiometry requires hdr_tonemap=false; use the explicitly declared managed input gamut and transfer, not legacy decoder HDR tone mapping".into());
+    }
+    if ss.project.color_tag_sanity {
+        return Err("donor plate scene-linear radiometry requires color_tag_sanity=false; declare the actual managed input gamut and transfer, not legacy decoder BT.709 retagging".into());
+    }
     if a.get("donors")
         .and_then(Value::as_array)
         .is_none_or(|v| !(2..=8).contains(&v.len()))
