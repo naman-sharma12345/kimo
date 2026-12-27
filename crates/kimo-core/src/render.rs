@@ -673,7 +673,8 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
         cache.statics.write().unwrap_or_else(|e| e.into_inner()).retain(|k, _| active.contains(k));
     }
     let (adapted_limit, media_count) = decode_budget::active_budget(p, &flat, &active, cache.export_mode);
-    let mut continuation_allowed=!all&&!preview&&!analysis&&!cache.temporal_scope&&!cache.independent_rate_scope&&media_count==1&&cache.continuation.get_mut().unwrap_or_else(|e|e.into_inner()).enabled;
+    let joint_active=flat.iter().any(|c| active.contains(&c.id)&&crate::vfx_graph::projective_roto::joint::clip_has(c));
+    let mut continuation_allowed=!joint_active&&!all&&!preview&&!analysis&&!cache.temporal_scope&&!cache.independent_rate_scope&&media_count==1&&cache.continuation.get_mut().unwrap_or_else(|e|e.into_inner()).enabled;
     let stale_cursor=cache.continuation.get_mut().unwrap_or_else(|e|e.into_inner()).id().is_some_and(|id|!active.contains(id));
     if !continuation_allowed||stale_cursor||cache.original_continuation_expired(){
         cache.clear_original_continuation();

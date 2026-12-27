@@ -468,7 +468,8 @@ fn spec(p: &Project, j: &DecodeJob<'_>) -> Result<Spec, String> {
         return Err("continuation requires original media".into());
     };
     let a = p.assets.get(asset).ok_or("missing original asset")?;
-    if j.selected
+    if j.joint_snapshot.is_some()
+        || j.selected
         || j.independent
         || j.seek_base.is_some()
         || j.alias.is_some()
