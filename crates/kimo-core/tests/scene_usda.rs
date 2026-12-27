@@ -277,3 +277,78 @@ fn optional_sdk_return_path_recovers_editable_meshes_and_real_dcc_edits() {
         "DCC edits must change actual Kimo frame"
     );
 }
+
+#[test]
+fn foreign_standard_usd_sdk_editable_ingest_geometry_and_render() {
+    let Some(python) = std::env::var_os("KIMO_OPENUSD_PYTHON") else {
+        eprintln!("Set KIMO_OPENUSD_PYTHON for independent foreign USD import assertions");
+        return;
+    };
+    let d = Scratch::new();
+    let out = d.0.join("foreign");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tools/validation/foreign_scene_usd_reference.py");
+    assert!(std::process::Command::new(python)
+        .arg(script)
+        .arg("--out")
+        .arg(&out)
+        .status()
+        .unwrap()
+        .success());
+    let load = |name: &str| -> Value {
+        serde_json::from_slice(&std::fs::read(out.join(name)).unwrap()).unwrap()
+    };
+    let imported = load("imported.json");
+    let edited = load("edited-imported.json");
+    let oracle = load("oracle.json");
+    let a = &imported["export_args"];
+    let e = &edited["export_args"];
+    assert_eq!(a["ids"], e["ids"]);
+    assert_eq!(oracle["corners"], 12);
+    let source: scene::Scene = serde_json::from_value(a["scene"].clone()).unwrap();
+    let compiled = scene::compile(&source, &mut scene::Cache::new()).unwrap();
+    assert_eq!(compiled.draws.len(), 2);
+    let close = |actual: &[f64], want: &Value, tol: f64| {
+        for (got, v) in actual.iter().zip(want.as_array().unwrap()) {
+            assert!((got - v.as_f64().unwrap()).abs() <= tol, "actual {got} expected {v}");
+        }
+    };
+    for (draw, check) in compiled.draws.iter().zip(oracle["meshes"].as_array().unwrap()) {
+        let world = node_ingest::transform(&draw.stream, draw.world).unwrap();
+        for c in check["corners"].as_array().unwrap() {
+            let vi = c["vertex_index"].as_u64().unwrap() as usize;
+            let v = &world.vertices[vi];
+            close(&v.position.map(f64::from), &c["world"], 4e-7);
+            close(&v.normal.map(f64::from), &c["normal"], 2e-7);
+            close(&v.uv.map(f64::from), &c["uv"], 1e-9);
+            close(
+                &source.camera.project(v.position.map(f64::from), 160, 90).unwrap().unwrap(),
+                &c["pixel"],
+                3e-5,
+            );
+        }
+        for (before, after) in draw.stream.indices.iter().zip(&world.indices) {
+            assert_eq!(
+                if check["flipped"].as_bool().unwrap() {
+                    [before[0], before[2], before[1]]
+                } else {
+                    *before
+                },
+                *after
+            );
+        }
+    }
+    let before = scene::render_cpu(&compiled, 160, 90).unwrap();
+    let edited_scene: scene::Scene = serde_json::from_value(e["scene"].clone()).unwrap();
+    let edited_compiled = scene::compile(&edited_scene, &mut scene::Cache::new()).unwrap();
+    let after = scene::render_cpu(&edited_compiled, 160, 90).unwrap();
+    assert!(before.covered > 100 && after.covered > 100);
+    assert_ne!(before.frame.d, after.frame.d);
+    // The independently loaded foreign stage also returns an ordinary scene
+    // usable by the unchanged, native Kimo static exporter.
+    let mut session = Session::new();
+    let original = serde_json::to_vec(&session.project).unwrap();
+    assert_eq!(run(&mut session, a).unwrap()["instances"], 2);
+    assert_eq!(serde_json::to_vec(&session.project).unwrap(), original);
+    assert!(Path::new(a["path"].as_str().unwrap()).is_file());
+}
