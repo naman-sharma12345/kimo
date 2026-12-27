@@ -322,3 +322,35 @@ fn warm_preview_cannot_reuse_a_same_size_same_mtime_mutated_original() {
     let e = render::prepare_at(&s.project, &mut s.cache, Some(time)).unwrap_err();
     assert!(e.contains("identity mismatch"), "{e}");
 }
+
+#[test]
+fn native_scene_linear_sequence_export_manifest_is_directly_reusable() {
+    let temp = Temp::new();
+    let input = temp.p("facility");
+    fs::create_dir(&input).unwrap();
+    let m = manifest(&input, true);
+    let (mut s, t) = setup();
+    op(&mut s, "ingest_verified_exr_sequence", args(&input, &t, &m));
+    let out = temp.p("native-frames");
+    let delivered = op(
+        &mut s,
+        "export_scene_linear_exr_sequence",
+        json!({"dest_dir":out,"start_frame":7,"frame_count":3,"alpha_mode":"straight"}),
+    );
+    let (mut r, rt) = setup();
+    let made = op(
+        &mut r,
+        "ingest_verified_exr_sequence",
+        json!({"directory":out,"track_id":rt,"record_start_frame":7,"manifest_sha256":delivered["manifest_sha256"]}),
+    );
+    assert_eq!(made["manifest"]["first_frame"], 7);
+    assert_eq!(
+        made["verified_manifest_sha256"],
+        delivered["manifest_sha256"]
+    );
+    assert_eq!(
+        hash(made["original_manifest_utf8"].as_str().unwrap().as_bytes()),
+        delivered["manifest_sha256"]
+    );
+    verify_frames(&mut r, &rt, &made, true);
+}
