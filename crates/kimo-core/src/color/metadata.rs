@@ -13,21 +13,23 @@ impl Mastering{
         let bx=(self.white[0]-self.red[0])*(self.blue[1]-self.red[1])-(self.white[1]-self.red[1])*(self.blue[0]-self.red[0]);let by=(self.green[0]-self.red[0])*(self.white[1]-self.red[1])-(self.green[1]-self.red[1])*(self.white[0]-self.red[0]);let weights=[1.-bx/area-by/area,bx/area,by/area];if weights.iter().any(|v|*v< -1e-8){return Err("mastering white must lie within primary triangle".into())}
         if !self.min_nits.is_finite()||!self.max_nits.is_finite()||self.min_nits<0.||self.max_nits<=self.min_nits||self.max_nits>10000.||self.max_cll>10000||self.max_fall>self.max_cll{return Err("invalid mastering luminance / MaxCLL / MaxFALL".into())}if (self.max_nits*10000.).round()<=(self.min_nits*10000.).round(){return Err("mastering min/max collapse at0.0001nit metadata precision".into())}Ok(())
     }
-    pub fn x265(&self)->Result<String,String>{self.validate()?;let xy=|v:[f64;2]|format!("{},{}",(v[0]*50000.).round() as u32,(v[1]*50000.).round() as u32);Ok(format!("hdr10=1:master-display=G({})B({})R({})WP({})L({},{}):max-cll={},{}",xy(self.green),xy(self.blue),xy(self.red),xy(self.white),(self.max_nits*10000.).round() as u32,(self.min_nits*10000.).round() as u32,self.max_cll,self.max_fall))}
+    /// Explicit new declarations and the encoder validate the *signaled*
+    /// integers. Keep validate() unchanged for historical project loading.
+    pub(crate) fn validate_signal(&self)->Result<(),String>{SignaledMastering::for_declared_pq(self).map(|_|())}
+    pub fn x265(&self)->Result<String,String>{Ok(SignaledMastering::for_declared_pq(self)?.x265())}
 }
 
-// The pinned PQ export requires exact post-quantization metadata. The
-// original Mastering::x265 path keeps its legacy validation/bytes unchanged.
-#[cfg(any(feature="native-ocio",test))]
+// Both explicitly declared PQ delivery routes serialize these exact integer
+// chromaticities and luminances. Pinned export has additional target-peak
+// and mandatory content-light constraints and verifies the staged SEI.
 #[derive(Clone,Debug,PartialEq,Eq,Serialize)]
 pub(crate) struct SignaledMastering {
     pub red:[u32;2],pub green:[u32;2],pub blue:[u32;2],pub white:[u32;2],
     pub min_luminance:u32,pub max_luminance:u32,pub max_cll:u16,pub max_fall:u16,
 }
 
-#[cfg(any(feature="native-ocio",test))]
 impl SignaledMastering {
-    pub(crate) fn for_pinned_pq(m:&Mastering,peak:f64)->Result<Self,String>{
+    fn for_declared_pq(m:&Mastering)->Result<Self,String>{
         m.validate()?;
         let xy=|v:[f64;2]|v.map(|x|(x*50000.).round() as u32);
         let s=Self{red:xy(m.red),green:xy(m.green),blue:xy(m.blue),white:xy(m.white),
@@ -44,6 +46,20 @@ impl SignaledMastering {
         if area==0||[cross(s.red,s.green,s.white),cross(s.green,s.blue,s.white),cross(s.blue,s.red,s.white)].into_iter().any(|v|v!=0&&v.signum()!=area.signum()){
             return Err("mastering primary triangle or white invalid after SEI quantization".into())
         }
+        // Exact inclusive integer predicates accept either primary winding
+        // and representable white points on an edge. Never nudge coordinates,
+        // expand the primary triangle, or silently alter caller metadata.
+        Ok(s)
+    }
+    fn x265(&self)->String{
+        let xy=|v:[u32;2]|format!("{},{}",v[0],v[1]);
+        format!("hdr10=1:master-display=G({})B({})R({})WP({})L({},{}):max-cll={},{}",xy(self.green),xy(self.blue),xy(self.red),xy(self.white),self.max_luminance,self.min_luminance,self.max_cll,self.max_fall)
+    }
+}
+#[cfg(any(feature="native-ocio",test))]
+impl SignaledMastering {
+    pub(crate) fn for_pinned_pq(m:&Mastering,peak:f64)->Result<Self,String>{
+        let s=Self::for_declared_pq(m)?;
         if !peak.is_finite()||!(100. ..=10000.).contains(&peak)||s.max_luminance!=(peak*10000.).round() as u32{
             return Err("mastering maximum must equal the pinned PQ target peak at 0.0001nit SEI precision".into())
         }
