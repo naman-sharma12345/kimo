@@ -67,6 +67,8 @@ def proof(k,d):
     graph={"routes":[{"track_id":track,"source":"native_5_1"}],"limiter_ceiling_db":CEILING}
     c("set_surround_mix",graph=graph)
     saved=c("get_project")
+    saved_graph=c("inspect_surround_mix")["graph"]
+    save=d/"master.kimo";c("save_project",path=str(save))
     old=d/"prior-master.wav";old.write_bytes(b"previous")
     prior=old.read_bytes()
     # Every integer sample is already below -3 dBFS, but the intersample
@@ -122,10 +124,48 @@ def proof(k,d):
     result=c("export_surround_master",path=str(quiet),delivery=contract)
     assert result["delivery"]["peak_safe"]["common_gain"]==1. and result["delivery"]["gain_db"]==0.
     assert src.read_bytes()==original
+
+    # The main adversarial fixture passed the sample limiter unchanged.
+    # Separately exercise real linked lookahead/release history: a loud block
+    # immediately before/across the crop boundary drives the authored limiter.
+    # The full-programme peak-safe scalar must remain identical when cropping.
+    moving=d/"stateful-limiter.wav"
+    varying=b"".join(round(v* (1.4 if 5*1920 <= i < 11*1920 else .2)).to_bytes(3,"little",signed=True)
+                     for i in range(SR) for v in signal(i))
+    wave(moving,SR,varying)
+    c("new_project",width=64,height=64,fps=25)
+    aid=c("import_media",path=str(moving))["asset_id"]
+    tid=c("add_audio_clip",asset_id=aid,start=0,duration=1)["track_id"]
+    c("set_surround_mix",graph={"routes":[{"track_id":tid,"source":"native_5_1"}],"limiter_ceiling_db":-6})
+    limit_contract={"mode":"peak_safe","max_true_peak_dbtp":-12}
+    lm=d/"limited-full.wav";lc=d/"limited-crop.wav"
+    lr=c("export_surround_float_master",path=str(lm),delivery=limit_contract)
+    lcr=c("export_surround_float_master",path=str(lc),delivery=limit_contract,start_frame=7,end_frame=14)
+    ld=read(lm)[0];cd=read(lc)[0]
+    assert cd==ld[7*1920*24:14*1920*24]
+    assert lr["delivery"]["peak_safe"]["common_gain"]==lcr["delivery"]["peak_safe"]["common_gain"] < 1.
+    assert lr["delivery"]["measurements"]["true_peak_dbtp"]<=-12
+    assert lcr["delivery"]["measurements"]["true_peak_dbtp"]<=-12
+
+    # A real finite IEEE FLOAT32 source that would require >96 dB of common
+    # attenuation is not silently clipped or published.
+    huge=d/"huge-finite.wav"
+    data=struct.pack("<6f",1e7,-1e7,0.,0.,0.,0.)*SR
+    fmt=struct.pack("<HHIIHHHHI16s",0xfffe,6,SR,SR*24,24,32,22,32,0x60f,
+                    bytes.fromhex("0300000000001000800000aa00389b71"))
+    body=b"WAVEfmt "+struct.pack("<I",40)+fmt+b"fact"+struct.pack("<II",4,SR)+b"data"+struct.pack("<I",len(data))+data
+    huge.write_bytes(b"RIFF"+struct.pack("<I",len(body))+body)
+    c("new_project",width=64,height=64,fps=25)
+    aid=c("import_media",path=str(huge))["asset_id"]
+    c("pin_original_media",asset_ids=[aid])
+    tid=c("add_audio_clip",asset_id=aid,start=0,duration=1)["track_id"]
+    c("set_surround_mix",graph={"routes":[{"track_id":tid,"source":"native_5_1","pitch_conform":True}]})
+    refused(lambda:c("export_surround_master",path=str(old),overwrite=True,delivery=contract),"more than 96 dB")
+    assert old.read_bytes()==prior
+
     # Save/reload of the unchanged input graph and exact asset pin.
-    c("set_surround_mix",graph=graph)
-    assert c("get_project")==saved
-    save=d/"master.kimo";c("save_project",path=str(save));c("load_project",path=str(save))
+    c("load_project",path=str(save))
+    assert c("inspect_surround_mix")["graph"]==saved_graph
     _,reloaded,gg,_=safe("reloaded")
     assert gg==g and reloaded==pcm
     print(json.dumps({"baseline_peak_dbfs":m["sample_peak_dbfs"],"baseline_true_peak_dbtp":m["true_peak_dbtp"],
@@ -133,7 +173,7 @@ def proof(k,d):
         "delivered_true_peak_dbtp":r["measurements"]["true_peak_dbtp"],"ffmpeg_true_peak_dbtp":ff_peak,
         "ffmpeg_integrated_lufs":ff_lufs,"frames":SR,"pcm24_sha256":hashlib.sha256(pcm).hexdigest(),
         "float32_sha256":hashlib.sha256(f).hexdigest(),"exact_crop_and_reload":True,"six_channel_common_scalar":True,
-        "refusals_preserved_old":True,"no_boost_on_quiet_source":True}))
+        "refusals_preserved_old":True,"no_boost_on_quiet_source":True,"active_limiter_crop_exact":True,"over_96db_refused":True}))
 
 if __name__=="__main__":
     exe=Path(os.environ.get("KIMO_BIN",ROOT/"target/release/kimo-mcp")).resolve()
