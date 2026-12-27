@@ -231,7 +231,9 @@ pub(crate) struct Measurement {
 impl Measurement {
     pub(crate) fn summary(&self, words: bool) -> Value {
         let l = &self.lock;
-        let mut v = json!({"asset_id":self.asset_id,"original_sha256":self.source_sha256,"native_audio_sample_rate":SR,"native_channels":self.channels,"channel":self.channel,"first_requested_sample":self.first_sample,"measured_samples":l.measured_samples,"ltc_rate":l.rate,"first_codeword":l.words.first(),"last_codeword":l.words.last(),"decoded_codewords":l.words.len(),"run_coverage":l.coverage,"peak_to_peak":l.peak_to_peak,"measured_clock_drift_ppm":l.measured_clock_drift_ppm,"max_phase_residual_samples":l.max_phase_residual_samples,"sample_stable":l.sample_stable,"midnight_wraps":l.midnight_wraps,"phase_sample_numerator":l.phase_sample_numerator,"phase_sample_denominator":l.phase_sample_denominator,"clock_basis":"observed forward LTC codeword start samples, not inferred camera video genlock","user_bits_interpreted":false});
+        let mut v = json!({"asset_id":self.asset_id,"original_sha256":self.source_sha256,"native_audio_sample_rate":SR,"native_channels":self.channels,"channel":self.channel,"first_requested_sample":self.first_sample,"measured_samples":l.measured_samples,"ltc_rate":l.rate});
+        v.as_object_mut().unwrap().extend(json!({"first_codeword":l.words.first(),"last_codeword":l.words.last(),"decoded_codewords":l.words.len(),"run_coverage":l.coverage,"peak_to_peak":l.peak_to_peak,"measured_clock_drift_ppm":l.measured_clock_drift_ppm,"max_phase_residual_samples":l.max_phase_residual_samples,"sample_stable":l.sample_stable}).as_object().unwrap().clone());
+        v.as_object_mut().unwrap().extend(json!({"midnight_wraps":l.midnight_wraps,"phase_sample_numerator":l.phase_sample_numerator,"phase_sample_denominator":l.phase_sample_denominator,"clock_basis":"observed forward LTC codeword start samples, not inferred camera video genlock","user_bits_interpreted":false}).as_object().unwrap().clone());
         if words {
             v["codewords"] = json!(l.words)
         }
