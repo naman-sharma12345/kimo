@@ -65,3 +65,15 @@ Raster dimensions, curve topology/precision, sample count, allocations and
 edge queries are bounded; exhaustion refuses the render. The operation
 changes coverage, not straight RGB. Rehearsal hashes include the feather
 profile, and a saved project carrying it requires reader schema 18.
+
+When the pinned clean RGB16 prepared speedboat derivative is available, run
+`python3 tools/validation/projective_roto_stock_proof.py KIMO_MCP PREPARED OUT --compound --feather`
+with the OpenEXR Python SDK, NumPy and Pillow installed. The driver uses
+two actual tracked frames, a manually authored coastline, hole and island.
+It compares geometry-selected pixels (including curved edges, both sides
+of the band and exact plateaus) against a 64×64 quadrature oracle over
+independently projected dense Béziers. It checks the masked grade on every
+pixel and bit-identical source RGB wherever the actual matte is zero.
+The report records the native executable name, input/output hashes,
+rendered EXRs and independent errors; this is a scoped conformance test,
+not a claim of ground-truth tracking or universal feather accuracy.

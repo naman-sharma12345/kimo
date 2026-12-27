@@ -2,7 +2,7 @@
 """Actual measured projective vector matte on authorized CC0 stock.
 
 Usage: PYTHONPATH=<OpenEXR SDK+numpy> KIMO_THREADS=2 python3
-       projective_roto_stock_proof.py <actual-W15-or-later-MCP> <prepared-W13-stock> <out> [--compound]
+       projective_roto_stock_proof.py <actual-W15-or-later-MCP> <prepared-stock> <out> [--compound] [--feather]
 The input is the clean lossless RGB16 derivative of the previous controlled
 denoising benchmark (not naturally noisy or measured scene radiance). This
 short tracked island ROI is a planar local approximation, NOT ground-truth
@@ -104,7 +104,7 @@ def visual(out,rows,compound=False):
             im.paste(display(data,gray),(x,y))
         d.text((16,y+181),f"Frame {frame} | same authored contour, actual measured fit",font=label,fill=(160,183,206))
     im.save(out/"comparison.png")
-def run(binary,prepared,out,compound=False):
+def run(binary,prepared,out,compound=False,feather=False):
     sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"examples"))
     from mcp_client import Kimo
     info=json.loads((prepared/"prepared.json").read_text())
@@ -129,19 +129,20 @@ def run(binary,prepared,out,compound=False):
         f=c("fit_info",fit_id=fit["fit_id"],frames=times)
         req=dict(fit_id=fit["fit_id"],target_clip_id=clip,output="matte",points=author,tolerance_px=.001,min_heldout=6,max_heldout_p95_px=.25,include_rows=True)
         if compound:req["contours"]=extras
+        if feather:req["feather"]={"inner_px":3.,"outer_px":4.,"samples_per_axis":16}
         plan=c("apply_track_fit_matte",**req);assert plan["ready"],plan
         result=c("apply_track_fit_matte",**req,dry_run=False,expect_revision=plan["revision"],expect_plan_sha256=plan["plan_sha256"])
         assert result["applied"] and result["keys_written"]==N
         c("save_project",path=str(out/"roto-matte.kimo.json"));render("matte")
         if compound:
             assert plan["graph"]["nodes"][0]["params"]["contours"]==extras
-            assert json.loads((out/"roto-matte.kimo.json").read_text())["kimo"]["schema_version"]==17
+            assert json.loads((out/"roto-matte.kimo.json").read_text())["kimo"]["schema_version"]==(18 if feather else 17)
         g=json.loads(json.dumps(plan["graph"]));g["nodes"].append({"id":"island-grade","type":"grade","inputs":{"source":"__frame__","mask":"tracked-roto"},"params":{"gain_rgb":GAIN.tolist()}});g["output"]="island-grade"
         c("add_vfx_graph",clip_id=clip,effect_id=result["effect_id"],graph=g,fade=0)
         c("save_project",path=str(out/"roto-grade.kimo.json"));render("grade")
     report={"binary":binary.name,"input_sha256":sha(source),"source_provenance":info["source_provenance"]["speedboat.webm"],"license":info["license"],
       "scope":"short real CC0 ROI, measured fit is not ground truth; manually authored " + ("same-plane island and hole contours (not independently tracked objects)" if compound else "contour") + ", not automatic segmentation",
-      "compound":compound,"additional_authored_contours":extras,
+      "compound":compound,"feather":req.get("feather"),"additional_authored_contours":extras,
       "features":track["features"],"fit_summary":fit["summary"],"graph_plan_sha256":plan["plan_sha256"],"frames":{}}
     rows=[]
     for frame,hdata in zip(times,f["frames_data"]):
@@ -150,21 +151,31 @@ def run(binary,prepared,out,compound=False):
         m=read_exr(out/f"matte-{frame}.exr");grade=read_exr(out/f"grade-{frame}.exr")[:,:,:3].astype(np.float64)
         assert np.all(m[:,:,0]==m[:,:,1]) and np.all(m[:,:,1]==m[:,:,2])
         actual=m[:,:,0].astype(np.float64)
-        oracle,n= dense_area(projected_dense(author,hdata["H_px"]))
-        if compound:
-            # Independently clip every authored path in its actual projected
-            # destination. Sum signed polygon-cell areas, never multiply
-            # the independently antialiased masks. Bounds ensure the chosen
-            # authored region topology is valid before comparing to Kimo.
-            for contour in extras:
-                area,m=dense_area(projected_dense(contour["points"],hdata["H_px"]))
-                oracle+=area*(-1 if contour["role"]=="hole" else 1);n+=m
-            assert oracle.min()>-1e-8 and oracle.max()<1+1e-8
-        err=float(np.max(np.abs(actual-oracle)));assert err<.005,(frame,err)
+        if feather:
+            from roto_feather_oracle import selected_cells,pixel_oracle
+            polygons=[projected_dense(v,hdata["H_px"]) for v in [author]+[contour["points"] for contour in extras]]
+            cells=selected_cells(polygons,W,H)
+            truth=pixel_oracle(polygons,cells)
+            err=float(max(abs(actual[y,x]-t) for (x,y),t in zip(cells,truth)))
+            n=len(cells)
+            assert err<.002,(frame,err)
+        else:
+            oracle,n= dense_area(projected_dense(author,hdata["H_px"]))
+            if compound:
+                # Independently clip every authored path in its actual projected
+                # destination. Sum signed polygon-cell areas, never multiply
+                # the independently antialiased masks. Bounds ensure the chosen
+                # authored region topology is valid before comparing to Kimo.
+                for contour in extras:
+                    area,m=dense_area(projected_dense(contour["points"],hdata["H_px"]))
+                    oracle+=area*(-1 if contour["role"]=="hole" else 1);n+=m
+                assert oracle.min()>-1e-8 and oracle.max()<1+1e-8
+            err=float(np.max(np.abs(actual-oracle)));assert err<.005,(frame,err)
         color_truth=src*(1+actual[:,:,None]*(GAIN-1))
         grade_err=float(np.max(np.abs(grade-color_truth)));assert grade_err<3e-6,(frame,grade_err)
         assert np.array_equal(grade[actual==0],src[actual==0])
-        report["frames"][str(frame)]={"pixels":W*H,"independent_edge_cells":n,"matte_max_abs_error_vs_dense_fit":err,
+        report["frames"][str(frame)]={"pixels":W*H,"independent_edge_cells":n,
+              "oracle":"64x64 cell quadrature over dense reference Beziers at geometry-selected pixels" if feather else "independent dense clipping","matte_max_abs_error_vs_dense_fit":err,
               "grade_max_abs_error_vs_masked_gain":grade_err,"fractional_pixels":int(((actual>0)&(actual<1)).sum()),
               "outside_mask_unchanged_pixels":int((actual==0).sum())}
         rows.append((frame,src,actual,grade))
@@ -176,4 +187,5 @@ def run(binary,prepared,out,compound=False):
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__);p.add_argument("binary",type=Path);p.add_argument("prepared",type=Path);p.add_argument("out",type=Path)
     p.add_argument("--compound",action="store_true")
-    a=p.parse_args();run(a.binary.resolve(),a.prepared.resolve(),a.out.resolve(),a.compound)
+    p.add_argument("--feather",action="store_true",help="Use recovered schema18 compact-support feather; verify with independent distance oracle.")
+    a=p.parse_args();run(a.binary.resolve(),a.prepared.resolve(),a.out.resolve(),a.compound,a.feather)
