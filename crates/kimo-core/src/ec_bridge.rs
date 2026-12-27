@@ -124,7 +124,7 @@ pub fn catalog(existing: &BTreeSet<String>) -> Vec<Entry> { table(existing).0.cl
 
 /// What the renderer is drawing while a clip's effects run: lets bridged effects read other clips and this clip at other times.
 #[derive(Clone, Copy)]
-struct HostCtx { p: *const crate::model::Project, c: *const crate::model::Clip, t: f64, cache: *const crate::render::Cache, thread: std::thread::ThreadId, depth: usize }
+struct HostCtx { p: *const crate::model::Project, c: *const crate::model::Clip, t: f64, cache: *const crate::render::Cache, thread: std::thread::ThreadId, depth: usize, exact_source: bool }
 // thread-local-ok: HostGuard restores the previous render context when a nested effect finishes or unwinds.
 thread_local! { static HOST: std::cell::Cell<Option<HostCtx>> = const { std::cell::Cell::new(None) }; }
 /// Restores the previous host context during normal return and unwinding.
@@ -135,9 +135,21 @@ impl Drop for HostGuard { fn drop(&mut self) { HOST.with(|h| h.set(self.0)); } }
 /// Execute a renderer call with this borrowed clip as its effect host. The private guard cannot
 /// be moved, leaked or dropped out of sequence by a caller. All reads stay on this thread.
 pub(crate) fn with_host<R>(p: &crate::model::Project, c: &crate::model::Clip, t: f64, cache: &crate::render::Cache, run: impl FnOnce() -> R) -> R {
+    with_host_source(p,c,t,cache,false,run)
+}
+/// Used only after the exact temporal source resolver returned a picture.
+/// Its checked sparse frame need not reside in the normal current-time cache.
+pub(crate) fn with_host_source<R>(p: &crate::model::Project, c: &crate::model::Clip, t: f64, cache: &crate::render::Cache, exact_source: bool, run: impl FnOnce() -> R) -> R {
     let prev = HOST.with(|h| h.get());
-    let ctx = HostCtx { p, c, t, cache, thread: std::thread::current().id(), depth: prev.map_or(0, |h| h.depth.saturating_add(1)) };
+    let ctx = HostCtx { p, c, t, cache, thread: std::thread::current().id(), depth: prev.map_or(0, |h| h.depth.saturating_add(1)), exact_source };
     let _guard = HostGuard(HOST.with(|h| h.replace(Some(ctx))));
+    run()
+}
+
+/// Mark the current borrowed host after exact source checkout, without
+/// increasing host recursion depth or changing the existing source scope.
+pub(crate) fn with_exact_host_source<R>(run:impl FnOnce()->R)->R{
+    let _guard=HostGuard(HOST.with(|h|{let old=h.get();h.set(old.map(|mut c|{c.exact_source=true;c}));old}));
     run()
 }
 
@@ -362,6 +374,18 @@ pub(crate) fn apply_crypto(params:&Params,strings:&std::collections::BTreeMap<St
     let (p,c)=unsafe{(&*ctx.p,&*ctx.c)};
     let i=effect_index(c,crate::ext::flat_exr_aux::CRYPTO_EFFECT,params);
     crate::ext::flat_exr_aux::apply_crypto(p,c,i,params,strings,f)
+}
+
+/// Bound projective roto is an exact owning effect instance, not a standalone
+/// or graph-wrapped RGB operation. Reuse the same scoped host lifetime and
+/// pointer identity as other typed checkout consumers.
+pub(crate) fn projective_roto_bound_clock(params:&Params,node_params:&serde_json::Value,local:f64)->Result<f64,String>{
+    let ctx=HOST.with(|h|h.get()).filter(|h|h.thread==std::thread::current().id())
+        .ok_or("projective roto fitted source contract requires exact timeline host")?;
+    // Scoped borrows do not escape HostGuard.
+    let(p,c,cache)=unsafe{(&*ctx.p,&*ctx.c,&*ctx.cache)};
+    let i=effect_index(c,"vfx_graph",params).ok_or("projective roto fitted source contract requires actual owning graph effect")?;
+    crate::vfx_graph::projective_roto::host_frame_clock(p,c,&c.effects[i],node_params,local,cache,ctx.exact_source)
 }
 
 /// Direct tracked temporal denoise must sample adjacent ordered source

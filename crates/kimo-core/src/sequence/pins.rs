@@ -323,7 +323,13 @@ pub(crate) fn enter(p: &Project, prepared: &Arc<Prepared>) -> Result<Scope, Stri
         // A genuinely unpinned nested project must not inherit another
         // project's path aliases or file bytes by accident.
         return Ok(if active.is_some() {
-            Scope::replace(None)
+            // Keep independent nested relative-path interpretation even when
+            // the child has no pins. Legacy unscoped root readers are unchanged.
+            Scope::replace(Some(Active {
+                prepared: Arc::new(Prepared::default()),
+                registry: Arc::new(Registry::new()),
+                base_dir: p.base_dir.clone(),
+            }))
         } else {
             Scope::unchanged()
         });
@@ -357,12 +363,32 @@ pub(crate) fn enter(p: &Project, prepared: &Arc<Prepared>) -> Result<Scope, Stri
 fn current(path: &str) -> Option<Loaded> {
     CURRENT.with(|v| {
         let slot = v.borrow();
-        let p = &slot.as_ref()?.prepared;
+        let active = slot.as_ref()?;
+        let p = &active.prepared;
         p.files
             .get(path)
             .or_else(|| p.aliases.get(path).and_then(|native| p.files.get(native)))
+            .or_else(|| {
+                let native = crate::deps::resolve_path(active.base_dir.as_deref(), path).path;
+                p.files.get(native.to_string_lossy().as_ref())
+            })
             .cloned()
     })
+}
+/// Deep font/LUT path readers must use the owning project's directory
+/// while an admitted pin scope is active. A process-global base from a
+/// concurrently loaded project is never an alias for scoped pin identity.
+/// Outside a pin scope, ordinary legacy resolution behavior is unchanged.
+pub(crate) fn resolve_scoped(path: &str) -> String {
+    let local = CURRENT.with(|slot| {
+        slot.borrow().as_ref().map(|ctx| {
+            crate::deps::resolve_path(ctx.base_dir.as_deref(), path)
+                .path
+                .to_string_lossy()
+                .into_owned()
+        })
+    });
+    local.unwrap_or_else(|| crate::deps::resolve_str(path))
 }
 pub(crate) fn font(path: &str) -> Option<(String, Arc<Vec<u8>>)> {
     let x = current(path)?;
