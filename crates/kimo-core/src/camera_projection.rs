@@ -4,6 +4,44 @@ use serde::{Deserialize,Serialize};
 #[derive(Clone,Copy,Debug,Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Camera {pub eye:[f64;3],pub pan:f64,pub tilt:f64,pub roll:f64,pub sensor_height:f64,pub focal_length:f64,pub near:f64}
+/// Explicit reviewed square-pixel optical gate for native sharp shot return.
+/// Never a persisted Camera field or an instruction to rewarp source pixels.
+#[derive(Clone,Copy,Debug,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NativePinholeGate {
+    pub width:u32,
+    pub height:u32,
+    pub focal_px:f64,
+    pub cx_px:f64,
+    pub cy_px:f64,
+    pub coordinate_convention:NativePixelConvention,
+    pub k1:f64,
+    pub k2:f64,
+    pub p1:f64,
+    pub p2:f64,
+}
+#[derive(Clone,Copy,Debug,Serialize,Deserialize)]
+pub(crate) enum NativePixelConvention {
+    #[serde(rename="origin_zero_edges_centers_half")]
+    OriginZeroEdgesCentersHalf,
+}
+impl NativePinholeGate {
+    pub(crate) fn validate(&self,c:&Camera,w:usize,h:usize)->Result<(),String>{
+        if w==0||h==0||w>4096||h>4096||self.width as usize!=w||self.height as usize!=h
+            || !self.focal_px.is_finite()||!(1. ..=1e6).contains(&self.focal_px)
+            || !self.cx_px.is_finite()||!(0. ..=w as f64).contains(&self.cx_px)
+            || !self.cy_px.is_finite()||!(0. ..=h as f64).contains(&self.cy_px)
+        {return Err("reviewed native pinhole requires exact bounded plate raster, focal_px 1..1000000 and principal point within pixel edges".into())}
+        if [self.k1,self.k2,self.p1,self.p2].iter().any(|x|x.to_bits()!=0f64.to_bits()){
+            return Err("reviewed native pinhole requires explicit positive-zero distortion; no radial/tangential rectification".into())
+        }
+        c.validate()?;
+        if c.sensor_height.to_bits()!=1f64.to_bits()||c.focal_length.to_bits()!=(self.focal_px/h as f64).to_bits(){
+            return Err("reviewed native pinhole Camera focal alias requires sensor_height=1 and exact focal_length=focal_px/height".into())
+        }
+        Ok(())
+    }
+}
 #[derive(Clone,Debug,Serialize,Deserialize,PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Vertex {pub position:[f64;3],pub attributes:Vec<f64>}

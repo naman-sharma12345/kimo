@@ -140,8 +140,6 @@ fn reviewed_non_mov_playlist_cannot_enter_native_plate_demux_for_either_return_t
 // independent ffprobe packet ticks and raw bytes, not a rounded duration,
 // make the native turnover/return regression suitable for CI.
 fn exact_cfr_source(path: &Path, num: i64, den: i64) {
-    let rate = format!("{num}/{den}");
-    let tb = format!("{den}/{num}");
     // Native planar 444 input, no lavfi/geq graph format negotiation. Each of
     // 12 frames has a different valid luma code and known chroma, so a lost
     // or duplicated ordinal fails an independent byte oracle immediately.
@@ -151,8 +149,13 @@ fn exact_cfr_source(path: &Path, num: i64, den: i64) {
         raw.extend(std::iter::repeat_n(90, 32 * 32));
         raw.extend(std::iter::repeat_n(166, 32 * 32));
     }
+    encode_exact_cfr_source(path,num,den,&raw);
+}
+fn encode_exact_cfr_source(path:&Path,num:i64,den:i64,raw:&[u8]){
+    let rate = format!("{num}/{den}");
+    let tb = format!("{den}/{num}");
     let raw_path = path.with_extension("yuv");
-    fs::write(&raw_path, &raw).unwrap();
+    fs::write(&raw_path, raw).unwrap();
     let out = Command::new("ffmpeg")
         .args([
             "-v", "error", "-nostdin", "-f", "rawvideo", "-pixel_format", "yuv444p",
@@ -175,7 +178,7 @@ fn exact_cfr_source(path: &Path, num: i64, den: i64) {
         ])
         .arg(path).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(decode(path, "yuv444p"), raw, "fixture itself must be lossless");
+    assert_eq!(decode(path, "yuv444p").as_slice(), raw, "fixture itself must be lossless");
 }
 
 fn assert_exact_packet_lattice(path: &Path, num: i64, den: i64, count: usize) {
@@ -1013,4 +1016,179 @@ fn integrated_reviewed_foreground_environment_native_exposure_matches_sharp_cont
     }
     assert_eq!(serde_json::to_vec(&s.project).unwrap(),before);assert_eq!(s.undo.len(),undo);assert_eq!(sha(&film),film_before);assert_eq!(sha(&plate.join("plate.mov")),plate_before);
     assert!(fs::read_dir(&t.0).unwrap().all(|e|!e.unwrap().file_name().to_string_lossy().starts_with(".kimo-conform-")));
+}
+
+// Known, caller-reviewed optical metadata on a verified marked CFR turnover.
+// The source itself was not camera-solved. Independent rectangle projection
+// and disjoint directional shadow footprint give exact analytic coverage,
+// not a comparison against another implementation of CameraRays.
+fn offaxis_sharp(p:&Value,pd:&str,cx:f64,cy:f64)->Value{
+    let mut q=plan(p,pd);
+    q["schema"]=json!("kimo.native-shot-composite-plan.8");
+    q["camera_registration"]=json!("reviewed_zero_distortion_offaxis_pinhole_v1");
+    let c=json!({"eye":[0.,0.,0.],"pan":0.,"tilt":0.,"roll":0.,"sensor_height":1.,"focal_length":0.75,"near":0.1});
+    let v=|x:f64,y:f64|json!({"position":[x,y,0.],"normal":[0,0,-1],"uv":[0,0],"tangent":[1,0,0,-1]});
+    q["scene"]["sources"]=json!([{"kind":"stream","stream":{"vertices":[v(-0.5625,-0.3125),v(0.1875,-0.3125),v(0.1875,0.4375),v(-0.5625,0.4375)],"indices":[[0,2,1],[0,3,2]]}}]);
+    q["scene"]["nodes"][0]["world"]=held_world(0.);
+    q["scene"]["camera"]=c.clone();
+    let e=3.*2f64.sqrt();
+    q["scene"]["lights"]=json!([{"kind":"directional","travel_direction":[1,0,1],"radiance":[e,e,e]}]);
+    q["options"]=json!({"receiver":{"center":[0,0,4],"normal":[0,0,-1],"u_axis":[1,0,0],"half_size":[4,4]},"ambient_irradiance":[1,1,1],"pixel_grid":1});
+    for frame in q["frames"].as_array_mut().unwrap(){
+        frame["camera"]=c.clone();
+        frame.as_object_mut().unwrap().remove("node_worlds");
+    }
+    let rows:Vec<_>=p["plate_frames"].as_array().unwrap().iter().map(|r|json!({
+        "plate_index":r["plate_index"],"plate_frame":r["plate_frame"],"source_ordinal":r["source_ordinal"],
+        "source_pts":r["source_pts"],"source_interval_end_pts":r["source_interval_end_pts"],
+        "source_decoded_sha256":r["decoded_sha256"],"camera":c
+    })).collect();
+    q["reviewed_camera_packet"]=json!({"schema":"kimo.reviewed-native-pinhole.1","provenance":"caller_reviewed",
+        "plate_manifest_sha256":pd,"plate_movie_sha256":p["output_sha256"],"source_original_sha256":p["original_sha256"],
+        "plate_rate":p["plate_rate"],"source_time_base":p["source_time_base"],
+        "gate":{"width":32,"height":32,"focal_px":24.,"cx_px":cx,"cy_px":cy,
+            "coordinate_convention":"origin_zero_edges_centers_half","k1":0.,"k2":0.,"p1":0.,"p2":0.},"rows":rows});
+    q
+}
+#[test]
+fn reviewed_offaxis_native_sharp_preserves_ordinal_identity_and_analytic_coverage(){
+    let t=Temp::new();let mut s=Session::new();let film=t.p("reviewed-optical-source.mov");
+    let (num,den)=(24000,1001);let fps=num as f64/den as f64;
+    // Distinct per-pixel chroma coordinates and changing ordinal luma.
+    // A source warp, transposition, shifted sample or wrong ordinal cannot
+    // satisfy the independent full-raster RGB oracle by uniformity.
+    let mut marked=Vec::with_capacity(12*32*32*3);
+    for i in 0..12u8{
+        for y in 0..32u8{for x in 0..32u8{marked.push(16+i*14+((3*u16::from(x)+5*u16::from(y))%45) as u8);}}
+        for _ in 0..32{for x in 0..32u8{marked.push(80+x);}}
+        for y in 0..32u8{for _ in 0..32{marked.push(150+y);}}
+    }
+    encode_exact_cfr_source(&film,num,den,&marked);
+    call(&mut s,"new_project",json!({"width":32,"height":32,"fps":fps}));
+    let a=call(&mut s,"import_media",json!({"path":film}))["asset_id"].clone();
+    call(&mut s,"pin_original_media",json!({"asset_ids":[a]}));let tr=call(&mut s,"add_track",json!({}))["track_id"].clone();
+    let c=call(&mut s,"add_clip",json!({"track_id":tr,"source_type":"media","asset_id":a,"start":0.,"in_point":3./fps,"duration":2./fps}))["clip_id"].clone();
+    let plate=t.p("plate");let out=call(&mut s,"export_native_shot_plate",json!({"clip_id":c,"output_dir":plate,"handle_frames_before":1,"handle_frames_after":1,"raw_source_only":true,"max_output_mib":16}));
+    let pd=out["manifest_sha256"].as_str().unwrap().to_owned();let p:Value=serde_json::from_slice(&fs::read(plate.join("plate-map.json")).unwrap()).unwrap();
+    let rows=p["plate_frames"].as_array().unwrap();assert_eq!(rows.len(),4);assert_eq!(rows[0]["source_ordinal"],2);assert_eq!(rows[0]["plate_index"],0);
+    let raw=decode(&plate.join("plate.mov"),"yuv444p");let fb=32*32*3;assert_eq!(raw.as_slice(),&marked[2*fb..6*fb]);
+    let before=serde_json::to_vec(&s.project).unwrap();let undo=s.undo.len();let source_sha=sha(&film);let mov_sha=sha(&plate.join("plate.mov"));
+    let qd=t.p("reviewed-plan");fs::create_dir(&qd).unwrap();
+    let q=offaxis_sharp(&p,&pd,10.125,18.625);
+    // Exact structural/provenance refusals. Each plan is individually reviewed
+    // by its new SHA; none may silently become the centered legacy path.
+    let reject=|s:&mut Session,name:&str,bad:&Value,err:&str|{
+        let hash=write_plan(&qd,bad);fail(s,&op_request(&plate,&pd,&qd,&hash,&t.p(name)),err);
+    };
+    let mut bad=q.clone();bad.as_object_mut().unwrap().remove("reviewed_camera_packet");reject(&mut s,"missing",&bad,"requires complete reviewed_camera_packet");
+    let mut bad=q.clone();bad["schema"]=json!("kimo.native-shot-composite-plan.1");bad["camera_registration"]=json!("authored_undistorted_centered_pinhole");reject(&mut s,"legacy",&bad,"legacy native plans do not accept optical gates");
+    let mut bad=q.clone();bad["reviewed_camera_packet"]=Value::Null;reject(&mut s,"null-packet",&bad,"invalid native composite plan");
+    let mut bad=q.clone();bad["reviewed_camera_packet"]["provenance"]=json!("measured_camera_solve");reject(&mut s,"fake-solve",&bad,"caller provenance");
+    let mut bad=q.clone();bad["reviewed_camera_packet"]["solve_id"]=json!("not-a-real-solve");reject(&mut s,"unknown-solve",&bad,"invalid native composite plan");
+    let mut bad=q.clone();bad["reviewed_camera_packet"]["source_original_sha256"]=json!("0".repeat(64));reject(&mut s,"stale-source",&bad,"source identity");
+    let mut bad=q.clone();bad["reviewed_camera_packet"]["plate_movie_sha256"]=json!("0".repeat(64));reject(&mut s,"stale-mov",&bad,"source identity");
+    let mut bad=q.clone();bad["reviewed_camera_packet"]["plate_manifest_sha256"]=json!("0".repeat(64));reject(&mut s,"stale-map",&bad,"source identity");
+    let mut bad=q.clone();bad["reviewed_camera_packet"]["plate_rate"]=json!({"num":48000,"den":2002});reject(&mut s,"clock",&bad,"exact rational clock");
+    let mut bad=q.clone();bad["reviewed_camera_packet"]["source_time_base"]["den"]=json!(123);reject(&mut s,"timebase",&bad,"exact rational clock");
+    let mut bad=q.clone();bad["reviewed_camera_packet"]["rows"].as_array_mut().unwrap().pop();reject(&mut s,"missing-handle",&bad,"every ordered original picture and handle");
+    let mut bad=q.clone();let row=bad["reviewed_camera_packet"]["rows"][0].clone();bad["reviewed_camera_packet"]["rows"][1]=row;reject(&mut s,"duplicate-row",&bad,"ordinal, PTS interval");
+    for (field,val) in [("plate_index",json!(99)),("source_ordinal",json!(0)),("source_pts",json!(0)),("source_interval_end_pts",json!(0)),("source_decoded_sha256",json!("0".repeat(64)))]{
+        let mut bad=q.clone();bad["reviewed_camera_packet"]["rows"][0][field]=val;reject(&mut s,&format!("stale-{field}"),&bad,"ordinal, PTS interval");
+    }
+    let mut bad=q.clone();bad["reviewed_camera_packet"]["rows"][0]["camera"]["eye"][0]=json!(-0.0);reject(&mut s,"pose-signed-zero",&bad,"exact camera alias");
+    let mut bad=q.clone();bad["scene"]["camera"]["eye"][0]=json!(-0.0);reject(&mut s,"scene-signed-zero",&bad,"base scene camera");
+    for (field,val) in [("width",json!(31)),("height",json!(33)),("focal_px",json!(0)),("cx_px",json!(-0.125)),("cy_px",json!(32.125))]{
+        let mut bad=q.clone();bad["reviewed_camera_packet"]["gate"][field]=val;reject(&mut s,&format!("bad-gate-{field}"),&bad,"bounded plate raster");
+    }
+    let mut bad=q.clone();bad["reviewed_camera_packet"]["gate"]["focal_px"]=json!(25.);reject(&mut s,"focal-alias",&bad,"Camera focal alias");
+    for (field,val) in [("k1",json!(-0.0)),("k2",json!(0.001)),("p1",json!(0.001)),("p2",json!(0.001))]{
+        let mut bad=q.clone();bad["reviewed_camera_packet"]["gate"][field]=val;reject(&mut s,&format!("distortion-{field}"),&bad,"positive-zero distortion");
+    }
+    let mut bad=q.clone();bad["reviewed_camera_packet"]["gate"]["coordinate_convention"]=json!("center_origin_index_zero");reject(&mut s,"pixel-origin",&bad,"invalid native composite plan");
+    let mut bad=q.clone();bad["options"]["pixel_grid"]=json!(2);reject(&mut s,"multisample",&bad,"sharp scalar pixel_grid=1");
+    let mut bad=q.clone();bad["plate_temporal_policy"]=json!("held_observed_picture");reject(&mut s,"temporal",&bad,"held plate exposure fields");
+    let mut bad=q.clone();bad["texture_bundle"]=json!([]);reject(&mut s,"textures",&bad,"scalar opaque materials");
+    let mut bad=q.clone();bad["plate_holdout_policy"]=json!("foreground_camera_axis_z_binary_v1");reject(&mut s,"holdout",&bad,"foreground holdout fields");
+    let mut bad=q.clone();bad["render_sampling"]=json!("sharp");reject(&mut s,"environment",&bad,"environment_probe/render_sampling");
+
+    let qh=write_plan(&qd,&q);
+    let dest=t.p("offaxis-native");let made=call(&mut s,"render_native_shot_composite_return",op_request(&plate,&pd,&qd,&qh,&dest));
+    assert_eq!(made["native_returned_frames"],4);assert_eq!(made["record_frames"],2);
+    let receipt:Value=serde_json::from_slice(&fs::read(dest.join("native-composite-receipt.json")).unwrap()).unwrap();
+    assert_eq!(receipt["schema"],"kimo.native-shot-composite-receipt.8");assert_eq!(receipt["camera_packet_provenance"],"caller_reviewed");
+    assert_eq!(receipt["source_original_sha256"],source_sha);assert_eq!(receipt["reviewed_optical_gate"],q["reviewed_camera_packet"]["gate"]);
+    assert_eq!(receipt["reviewed_camera_packet_sha256"],made["reviewed_camera_packet_sha256"]);
+    assert_eq!(made["reviewed_camera_packet_sha256"].as_str().unwrap().len(),64);
+    // Same known exact focal ratio, centered control in new profile and old
+    // profile. This is an exact representable ratio (24/32), not an assertion
+    // that every reviewed focal rounds through the old normalized multiply.
+    let cent=offaxis_sharp(&p,&pd,16.,16.);let ch=write_plan(&qd,&cent);
+    let centered=t.p("centered-reviewed");call(&mut s,"render_native_shot_composite_return",op_request(&plate,&pd,&qd,&ch,&centered));
+    let mut legacy=cent.clone();legacy["schema"]=json!("kimo.native-shot-composite-plan.1");
+    legacy["camera_registration"]=json!("authored_undistorted_centered_pinhole");legacy.as_object_mut().unwrap().remove("reviewed_camera_packet");
+    let lh=write_plan(&qd,&legacy);let old=t.p("centered-legacy");call(&mut s,"render_native_shot_composite_return",op_request(&plate,&pd,&qd,&lh,&old));
+    // Empty geometry control supplies exact scene-linear source bits at every
+    // distinct spatial marker. Independently check those values against the
+    // actual native raw 444 source, then require exact bits at every untouched
+    // output location (including signed source excursions).
+    let mut clean=legacy.clone();clean["scene"]["nodes"]=json!([]);
+    let sh=write_plan(&qd,&clean);let source=t.p("source-only-native");call(&mut s,"render_native_shot_composite_return",op_request(&plate,&pd,&qd,&sh,&source));
+
+    let inside=|x:f64,y:f64|(-0.5625..=0.1875).contains(&x)&&(-0.3125..=0.4375).contains(&y);
+    let mut moved=0;
+    for (i,r) in rows.iter().enumerate(){
+        let name=format!("frame-{:06}.exr",r["plate_frame"].as_i64().unwrap());
+        let a=read_held_exr(&dest.join(&name));let b=read_held_exr(&centered.join(&name));let c=read_held_exr(&old.join(&name));
+        assert!(b.iter().zip(&c).all(|(x,y)|x.map(f32::to_bits)==y.map(f32::to_bits)),"legacy centered sample bits changed");
+        let base=read_held_exr(&source.join(&name));
+        for (at,got) in base.iter().enumerate(){
+            let expected=oracle(&raw[i*fb..(i+1)*fb],8,at);
+            for j in 0..4{assert!((got[j]-expected[j]).abs()<2e-6,"source conform oracle frame {i} pixel {at} channel {j}");}
+        }
+        for (pixels,cx,cy,check_stats) in [(&a,10.125,18.625,true),(&b,16.,16.,false)]{
+            let mut beauty=0usize;let mut shadow=0usize;
+            for y in 0..32 {for x in 0..32{
+                let dx=(x as f64+0.5-cx)/24.;let dy=(y as f64+0.5-cy)/24.;
+                let fg=inside(2.*dx,2.*dy);
+                // Directional travel (+1,0,+1): receiver z=4 ray to
+                // caster z=2 intersects world (4dx-2,4dy), not CG's
+                // primary ray position. Receiver half extent4 covers both.
+                let sh=!fg&&inside(4.*dx-2.,4.*dy);
+                let px=pixels[y*32+x];let base=base[y*32+x];
+                assert_eq!(px[3].to_bits(),1f32.to_bits());
+                if fg{beauty+=1;assert_ne!(px.map(f32::to_bits),base.map(f32::to_bits),"missing CG at {x},{y}");}
+                else if sh{shadow+=1;for j in 0..3{assert!((px[j]-base[j]*0.25).abs()<2e-6,"analytic shadow {x},{y} channel{j}");}}
+                else{assert_eq!(px.map(f32::to_bits),base.map(f32::to_bits),"unmodified registered source bits changed at {x},{y}");}
+            }}
+            assert_eq!(beauty,81);assert_eq!(shadow,if check_stats{16}else{20});
+            if check_stats{
+                let st=&receipt["frames"][i]["stats"];
+                assert_eq!(st["beauty"]["covered_pixels"],beauty);assert_eq!(st["receiver"]["changed_pixels"],shadow);
+                assert_eq!(st["beauty"]["primary_rays"],1024);
+                assert_eq!(st["traversal_work"].as_u64().unwrap(),st["beauty"]["traversal_work"].as_u64().unwrap()+st["receiver"]["traversal_work"].as_u64().unwrap());
+                assert!(st.get("parallel_execution").is_none());
+            }
+        }
+        moved+=a.iter().zip(&b).filter(|(x,y)|x.map(f32::to_bits)!=y.map(f32::to_bits)).count();
+        assert_eq!(receipt["frames"][i]["source_ordinal"],r["source_ordinal"]);assert_eq!(receipt["frames"][i]["source_decoded_sha256"],r["decoded_sha256"]);
+    }
+    assert!(moved>100,"center-fitted old camera must differ visibly from off-axis gate");
+    let record=t.p("record");let rr=call(&mut s,"ingest_native_shot_return",json!({"plate_directory":plate,"plate_manifest_sha256":pd,"return_directory":dest,"return_manifest_sha256":made["return_manifest_sha256"],"output_dir":record,"max_output_mib":16}));
+    assert_eq!(rr["native_returned_frames"],4);assert_eq!(rr["record_frames"],2);
+    let map:Value=serde_json::from_slice(&fs::read(record.join("return-map.json")).unwrap()).unwrap();assert_eq!(map["record_frame_map"],p["record_frame_map"]);
+    let replay=t.p("portable-replay");let mut fresh=Session::new();
+    let replay_result=call(&mut fresh,"render_native_shot_composite_return",op_request(&plate,&pd,&dest,&qh,&replay));
+    assert_eq!(replay_result["reviewed_camera_packet_sha256"],made["reviewed_camera_packet_sha256"]);
+    for r in rows{
+        let name=format!("frame-{:06}.exr",r["plate_frame"].as_i64().unwrap());
+        assert!(read_held_exr(&replay.join(&name)).iter().zip(read_held_exr(&dest.join(&name))).all(|(a,b)|a.map(f32::to_bits)==b.map(f32::to_bits)),"fresh-session reviewed gate sample bits");
+        let pixels=kimo_core::pixels::read(record.join(format!("media/frame-{:06}.kimopx",r["plate_frame"].as_i64().unwrap())).to_str().unwrap()).unwrap();
+        assert!(pixels.d.chunks_exact(4).zip(read_held_exr(&dest.join(&name))).all(|(a,b)|a.iter().zip(b).all(|(x,y)|x.to_bits()==y.to_bits())));
+    }
+    assert_eq!(sha(&dest.join("scene-plan.json")),qh);assert_eq!(sha(&film),source_sha);assert_eq!(sha(&plate.join("plate.mov")),mov_sha);
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(),before);assert_eq!(s.undo.len(),undo);
+    // Same size modified native movie with untouched reviewed packet/manifest.
+    // Actual byte check must reject the new source before any native output.
+    let mov=plate.join("plate.mov");let mut corrupt=fs::read(&mov).unwrap();let last=corrupt.last_mut().unwrap();*last^=1;fs::write(&mov,corrupt).unwrap();
+    fail(&mut s,&op_request(&plate,&pd,&dest,&qh,&t.p("tampered-native-movie")),"content identity mismatch while copying");
 }

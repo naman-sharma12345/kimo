@@ -3,7 +3,7 @@
 //! E[(1-coverage)*T] != (1-E[coverage])*E[T]. Instead select the nearest
 //! visible layer and evaluate its own radiance at each shared subpixel.
 use super::*;
-use crate::{camera_projection::Camera, effects::Frame};
+use crate::{camera_projection::{Camera,NativePinholeGate}, effects::Frame};
 use shadow_catcher::{Options as CompositeOptions, Plane};
 use super::super::environment_probe::PreparedProbe;
 pub(crate) mod exposure;
@@ -174,6 +174,11 @@ pub struct Sequence {
     cached: Option<CachedGeometry>,
     stats: SequenceStats,
 }
+/// Use the actual ray constructor to preflight every reviewed pose before
+/// native return directory staging; no duplicate camera math/eye limits.
+pub(crate) fn validate_offaxis_camera(camera:&Camera,w:usize,h:usize,gate:&NativePinholeGate)->Result<(),String>{
+    CameraRays::new_with_gate(camera,w,h,gate).map(|_|())
+}
 impl Sequence {
     /// Validate and take ownership of one immutable scalar-material scene.
     pub fn new(scene:Scene,opts:CompositeOptions)->Result<Self,String>{
@@ -296,6 +301,21 @@ impl Sequence {
         self.render_bounded_with_holdout(plate,camera,world_override,1,MAX_TRAVERSAL,Some(map))
     }
     fn render_bounded_with_holdout(&mut self,plate:Frame,camera:Camera,world_override:Option<&[[[f64;4];4]]>,temporal_taps:u64,work_limit:u64,holdout:Option<&holdout::Map>)->Result<CompositeOutput,String>{
+        self.render_bounded_with_projection(plate,camera,world_override,temporal_taps,work_limit,holdout,None)
+    }
+    /// Transient reviewed off-axis gate: no gate stored on Sequence or Scene.
+    /// Explicit sharp scalar-only first profile; use the existing serial
+    /// renderer and identical primary/shadow query/work accounting.
+    pub(crate) fn render_offaxis_sharp(&mut self,plate:Frame,camera:Camera,world_override:Option<&[[[f64;4];4]]>,gate:&NativePinholeGate)->Result<CompositeOutput,String>{
+        self.render_bounded_with_projection(plate,camera,world_override,1,MAX_TRAVERSAL,None,Some(gate))
+    }
+    fn render_bounded_with_projection(&mut self,plate:Frame,camera:Camera,world_override:Option<&[[[f64;4];4]]>,temporal_taps:u64,work_limit:u64,holdout:Option<&holdout::Map>,gate:Option<&NativePinholeGate>)->Result<CompositeOutput,String>{
+        let reviewed_rays=if let Some(gate)=gate{
+            if temporal_taps!=1||holdout.is_some()||self.opts.pixel_grid!=1||!self.textures.is_empty()||self.environment.is_some(){
+                return Err("reviewed off-axis native render requires sharp scalar pixel_grid=1, no temporal taps, foreground holdout, textures or environment".into())
+            }
+            Some(CameraRays::new_with_gate(&camera,plate.w,plate.h,gate)?)
+        }else{None};
         self.release_for_workspace(plate.w.saturating_mul(plate.h).saturating_mul(64));
         let worlds=world_override.unwrap_or(&self.base_worlds);
         if worlds.len()!=self.scene.nodes.len(){return Err("native composite frame node worlds must exactly match scene node count".into());}
@@ -309,7 +329,10 @@ impl Sequence {
             if mandatory as u64>limit{return Err("limit_exceeded: immutable texture/environment and opaque plate workspace exceed session memory budget".into());}
         }
         let new_plane=if self.lights.is_none(){Some(Plane::new(&self.opts.receiver)?)}else{None};
-        let camera=CameraRays::new(&self.scene.camera,plate.w,plate.h)?;
+        let camera=match reviewed_rays{
+            Some(rays)=>rays,
+            None=>CameraRays::new(&self.scene.camera,plate.w,plate.h)?,
+        };
         if let Some(plane)=new_plane{
             self.lights=Some(Lighting::new(&self.scene,&self.opts,plane)?);
             self.stats.lighting_builds+=1;
@@ -318,7 +341,7 @@ impl Sequence {
         let samples=check_rays(pixels,&self.opts,lights,temporal_taps)?;
         if let Some(cached)=&self.cached{
             self.stats.geometry_reuses+=1;
-            return render_prepared_with_holdout(plate,&self.opts,&self.textures,&camera,lights,&cached.geometry,samples,work_limit,holdout,self.environment.as_ref());
+            return render_prepared_with_holdout(plate,&self.opts,&self.textures,&camera,lights,&cached.geometry,samples,work_limit,holdout,self.environment.as_ref(),gate.is_some());
         }
         let geometry=Geometry::compile(&self.scene,&self.textures)?;
         self.stats.geometry_compilations+=1;
@@ -331,11 +354,11 @@ impl Sequence {
         let retain_cap=Self::retention_cap();
         if (bound.saturating_add(light_bytes) as u64)<=retain_cap&&crate::resource_limits::reserve(pixels.saturating_mul(64)).is_ok(){
             self.cached=Some(CachedGeometry {worlds:worlds.to_vec(),geometry,accounted_bytes:bound});
-            render_prepared_with_holdout(plate,&self.opts,&self.textures,&camera,lights,&self.cached.as_ref().unwrap().geometry,samples,work_limit,holdout,self.environment.as_ref())
+            render_prepared_with_holdout(plate,&self.opts,&self.textures,&camera,lights,&self.cached.as_ref().unwrap().geometry,samples,work_limit,holdout,self.environment.as_ref(),gate.is_some())
         }else{
             self.stats.geometry_not_retained+=1;
             // Large geometry remains ephemeral, as in the original one-frame path.
-            let out=render_prepared_with_holdout(plate,&self.opts,&self.textures,&camera,lights,&geometry,samples,work_limit,holdout,self.environment.as_ref());
+            let out=render_prepared_with_holdout(plate,&self.opts,&self.textures,&camera,lights,&geometry,samples,work_limit,holdout,self.environment.as_ref(),gate.is_some());
             if light_bytes as u64>retain_cap { self.lights=None; }
             out
         }
@@ -384,13 +407,12 @@ fn render_prepared(
 fn render_prepared_with_holdout(
     plate:Frame,opts:&CompositeOptions,textures:&TextureSet,camera:&CameraRays,
     lights:&Lighting,geometry:&Option<Geometry>,samples:u64,work_limit:u64,
-    holdout:Option<&holdout::Map>,environment:Option<&EnvironmentLighting>,
+    holdout:Option<&holdout::Map>,environment:Option<&EnvironmentLighting>,force_serial:bool,
 )->Result<CompositeOutput,String>{
-    if let Some(map)=holdout{
-        // Foreground depth deliberately uses the existing serial renderer,
-        // including the explicit integrated typed/probe path. Its visibility
-        // and counters never enter the parallel stripe reduction.
-        render_prepared_policy_and_holdout(plate,opts,textures,camera,lights,geometry,samples,work_limit,None,Some(map),environment)
+    if holdout.is_some()||force_serial{
+        // Registered foreground and initial reviewed off-axis sharp profiles
+        // deliberately bypass opt-in bands; they use the same serial math.
+        render_prepared_policy_and_holdout(plate,opts,textures,camera,lights,geometry,samples,work_limit,None,holdout,environment)
     }else if environment.is_some(){
         render_prepared_policy_and_holdout(plate,opts,textures,camera,lights,geometry,samples,work_limit,parallel::Policy::requested(),None,environment)
     }else{
@@ -717,7 +739,7 @@ mod sequence_tests {
             MAX_TRAVERSAL,Some(parallel::Policy{workers:2,min_pixels:1,target_pixels:7}),Some(&no_foreground),None);
         assert!(both.err().unwrap().contains("serial-only"));
         let sharp=render_prepared_policy(plate(0),&opts,&textures,&camera,&lights,&geometry,samples,MAX_TRAVERSAL,None).unwrap();
-        let actual=render_prepared_with_holdout(plate(0),&opts,&textures,&camera,&lights,&geometry,samples,MAX_TRAVERSAL,Some(&no_foreground),None).unwrap();
+        let actual=render_prepared_with_holdout(plate(0),&opts,&textures,&camera,&lights,&geometry,samples,MAX_TRAVERSAL,Some(&no_foreground),None,false).unwrap();
         assert!(actual.frame.d.iter().zip(&sharp.frame.d).all(|(x,y)|x.to_bits()==y.to_bits()));
         assert!(actual.stats.parallel_execution.is_none());
         assert_eq!(actual.stats.plate_holdout.as_ref().unwrap().winning_holdout_subsamples,0);
