@@ -1,5 +1,7 @@
 //! A process-wide legacy base may be changed by another project. Its relative
 //! names must not select a scoped absolute pin belonging to another directory.
+#[path = "support/owned_media_temp.rs"]
+mod owned_media_temp;
 use kimo_core::{
     commands::{dispatch, Session},
     model::Source,
@@ -14,16 +16,7 @@ use std::{
 struct Temp(PathBuf);
 impl Temp {
     fn new() -> Self {
-        let p = std::env::temp_dir().join(format!(
-            "kimo-pin-alias-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&p).unwrap();
-        Self(p)
+        Self(owned_media_temp::reserve("kimo-pin-alias"))
     }
 }
 impl Drop for Temp {

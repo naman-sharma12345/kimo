@@ -6,23 +6,37 @@ use kimo_core::{
     model::Asset,
 };
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicUsize, Ordering},
+};
 fn op(s: &mut Session, n: &str, a: Value) -> Value {
     dispatch(s, n, &a).unwrap_or_else(|e| panic!("{n}: {e}"))
 }
 struct Dir(PathBuf);
 impl Dir {
     fn new() -> Self {
-        let d = std::env::temp_dir().join(format!(
-            "kimo-journal-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir(&d).unwrap();
-        Self(d)
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        // Several tests create journals simultaneously, including two
+        // subprocess-crash cases. Windows wall-clock precision is not a
+        // uniqueness guarantee; claim one path exclusively before any writes.
+        for _ in 0..64 {
+            let d = std::env::temp_dir().join(format!(
+                "kimo-journal-{}-{stamp}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match std::fs::create_dir(&d) {
+                Ok(()) => return Self(d),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("create journal fixture directory: {e}"),
+            }
+        }
+        panic!("cannot allocate unique journal fixture directory")
     }
 }
 impl Drop for Dir {

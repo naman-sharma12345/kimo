@@ -1517,13 +1517,42 @@ fn write_samples(f: &mut (impl Write + ?Sized), samples: &[Sample], matte: bool)
 #[cfg(test)]
 mod tile_budget_tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Scratch(std::path::PathBuf);
+    impl Scratch {
+        fn new() -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            for _ in 0..64 {
+                let path = std::env::temp_dir().join(format!(
+                    "kimo-tile-end-budget-{}-{stamp}-{}",
+                    std::process::id(),
+                    NEXT.fetch_add(1, Ordering::Relaxed)
+                ));
+                match std::fs::create_dir(&path) {
+                    Ok(()) => return Self(path),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => panic!("create deep EXR budget fixture directory: {e}"),
+                }
+            }
+            panic!("cannot allocate unique deep EXR budget fixture directory");
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
     #[test]
     fn nearly_empty_large_output_strip_admission_accounts_for_pixel_ends() {
         let mut limits = crate::resource_limits::current();
         limits.memory_bytes = 16 << 20;
         let _scope = crate::resource_limits::install(limits);
-        let path =
-            std::env::temp_dir().join(format!("kimo-tile-end-budget-{}.exr", std::process::id()));
+        let scratch = Scratch::new();
+        let path = scratch.0.join("must-not-publish.exr");
         let lay = Layout {
             data: [0, 0, 4095, 1023],
             display: [0, 0, 4095, 1023],

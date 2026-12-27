@@ -139,6 +139,39 @@ pub(crate) fn resolved_original(p: &Project, a: &Asset) -> Result<PathBuf, Strin
     }
     Ok(path)
 }
+// An actual single-image demuxer can report a synthetic one-frame
+// duration (e.g. 0.04s at 25fps), or no timed duration at all, depending
+// on FFmpeg version and native/verbatim path interpretation. Neither is
+// the timeline duration of a held still. Match the real media codec AND
+// demuxer rather than trusting the filename when admitting that alias.
+fn still_demuxer(ext: &str, format: &str, probe: &serde_json::Value) -> bool {
+    let Some((pipe, codec)) = (match ext {
+        "png" => Some(("png_pipe", "png")),
+        "jpg" | "jpeg" => Some(("jpeg_pipe", "mjpeg")),
+        "webp" => Some(("webp_pipe", "webp")),
+        "bmp" => Some(("bmp_pipe", "bmp")),
+        _ => None,
+    }) else {
+        return false;
+    };
+    if format != pipe && format != "image2" {
+        return false;
+    }
+    probe["streams"].as_array().is_some_and(|s| {
+        s.len() == 1 && s[0]["codec_type"] == "video" && s[0]["codec_name"] == codec
+    })
+}
+fn untimed_still_duration_alias(still: bool, pool: f64, actual: f64, fps: f64) -> bool {
+    if !still || !fps.is_finite() || fps <= 0. {
+        return false;
+    }
+    // Only zero versus exactly one nominal frame. Do not accept arbitrary
+    // changes to a nonzero duration, and separately require matching fps,
+    // dimensions, extension and exact original bytes/full SHA.
+    let one = 1. / fps;
+    (pool == 0. && actual > 0. && (actual - one).abs() <= 1e-6)
+        || (actual == 0. && pool > 0. && (pool - one).abs() <= 1e-6)
+}
 // Probe the exact imported geometry instead of replacing any clock fields.
 // Duration metadata can carry FFprobe's microsecond formatting while a
 // PCM-derived pool record uses an exact sample count. Identity is proven by
@@ -153,11 +186,12 @@ pub(crate) fn inspect(a: &Asset, path: &Path) -> Result<(), String> {
     }
     // Native single-file codecs validate their actual binary headers. EXR
     // no longer depends on an external decoder to prove file interpretation.
-    if ext != "kimopx" && !matches!(ext.to_ascii_lowercase().as_str(), "tif" | "tiff" | "exr") {
+    let mut still = matches!(ext.as_str(), "kimopx" | "tif" | "tiff" | "exr");
+    if !still {
         // Do not let a media file masquerade as a playlist/concat descriptor
         // that would make a single file digest stand in for external reads.
         let mut cmd = std::process::Command::new("ffprobe");
-        cmd.args(["-v","error","-protocol_whitelist","file,pipe","-format_whitelist","wav,aiff,flac,mp3,aac,ogg,mov,matroska,avi,mxf,nut,mpeg,mpegts,image2,png_pipe,jpeg_pipe,webp_pipe,bmp_pipe,exr_pipe","-show_entries","format=format_name","-of","json"]).arg(path);
+        cmd.args(["-v","error","-protocol_whitelist","file,pipe","-format_whitelist","wav,aiff,flac,mp3,aac,ogg,mov,matroska,avi,mxf,nut,mpeg,mpegts,image2,png_pipe,jpeg_pipe,webp_pipe,bmp_pipe,exr_pipe","-show_entries","stream=codec_type,codec_name:format=format_name","-of","json"]).arg(path);
         let bytes = crate::color::process::decode_capture(
             &mut cmd,
             1 << 20,
@@ -172,6 +206,7 @@ pub(crate) fn inspect(a: &Asset, path: &Path) -> Result<(), String> {
                 "reference/playlist media cannot be pinned as a single original file".into(),
             );
         }
+        still = still_demuxer(&ext, fmt, &v);
     }
     crate::render::check_importable(native)?;
     let (w, h, d, f) = crate::render::probe(native)?;
@@ -180,7 +215,8 @@ pub(crate) fn inspect(a: &Asset, path: &Path) -> Result<(), String> {
         || !f.is_finite()
         || !a.duration.is_finite()
         || !a.fps.is_finite()
-        || (d - a.duration).abs() > 1e-6
+        || ((d - a.duration).abs() > 1e-6
+            && !untimed_still_duration_alias(still, a.duration, d, f))
         || (f - a.fps).abs() > 1e-9
     {
         return Err(format!("original '{}' geometry or source-clock metadata disagrees: pool {}x{} duration={} fps={}, actual {}x{} duration={} fps={}",a.id,a.width,a.height,a.duration,a.fps,w,h,d,f));

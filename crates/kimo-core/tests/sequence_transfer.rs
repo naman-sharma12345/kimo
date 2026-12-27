@@ -63,32 +63,23 @@ fn bad(s: &mut Session, n: &str, a: Value, needle: &str) {
     assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
     assert_eq!((s.undo.len(), s.redo.len(), s.project.next_id), history);
 }
-struct Temp(PathBuf);
+#[path = "support/fixture_temp.rs"]
+mod fixture_temp;
+struct Temp(fixture_temp::FixtureDir);
 impl Temp {
     fn new() -> Self {
-        let d = std::env::temp_dir().join(format!(
-            "kimo-source-transfer-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&d).unwrap();
-        Self(d)
+        Self(fixture_temp::FixtureDir::new("source-transfer"))
     }
-}
-impl Drop for Temp {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+    fn root(&self) -> &std::path::Path {
+        self.0.as_ref()
     }
 }
 
 #[test]
 fn imported_dependency_dag_preserves_actual_picture_pcm_and_original_path() {
     let d = Temp::new();
-    let src_dir = d.0.join("origin");
-    let dst_dir = d.0.join("destination");
+    let src_dir = d.root().join("origin");
+    let dst_dir = d.root().join("destination");
     fs::create_dir_all(&src_dir).unwrap();
     fs::create_dir_all(&dst_dir).unwrap();
     let src_path = src_dir.join("sound.wav");
@@ -394,7 +385,7 @@ fn lifecycle_fails_atomically_on_stale_relink_short_source_lock_and_external_fon
     op(&mut s, "delete_sequence_source", json!({"sequence_id":src}));
 
     let d = Temp::new();
-    let save = d.0.join("text.kimo");
+    let save = d.root().join("text.kimo");
     let (text, tracks) = blank(&mut s, "Text", 1);
     op(
         &mut s,

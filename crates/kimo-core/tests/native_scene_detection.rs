@@ -22,16 +22,26 @@ const RAZOR_DROPPED: [usize; 6] = [2, 9, 24, 30, 39, 48];
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
-        let p = std::env::temp_dir().join(format!(
-            "kimo-native-scenes-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir(&p).unwrap();
-        Self(p)
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        // Windows clock ticks may be shared by simultaneous test threads.
+        // Only the successful exclusive creator owns/cleans this tree.
+        loop {
+            let p = std::env::temp_dir().join(format!(
+                "kimo-native-scenes-{}-{stamp}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match std::fs::create_dir(&p) {
+                Ok(()) => return Self(p),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("create native-scene fixture directory: {e}"),
+            }
+        }
     }
     fn path(&self, s: &str) -> PathBuf {
         self.0.join(s)

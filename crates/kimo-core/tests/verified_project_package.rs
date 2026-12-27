@@ -1,6 +1,8 @@
 //! Actual original media package roundtrip, complete canonical historical
 //! assets, no source edits or derivative substitution, actual frame and PCM
 //! identity after originals disappear and package moves to a new directory.
+#[path = "support/owned_media_temp.rs"]
+mod owned_media_temp;
 use kimo_core::{
     audio,
     commands::{dispatch, Session},
@@ -26,16 +28,7 @@ fn fixture_scope() -> std::sync::MutexGuard<'static, ()> {
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
-        let d = std::env::temp_dir().join(format!(
-            "kimo-verified-package-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir(&d).unwrap();
-        Self(d)
+        Self(owned_media_temp::reserve("kimo-verified-package"))
     }
     fn p(&self, n: &str) -> PathBuf {
         self.0.join(n)

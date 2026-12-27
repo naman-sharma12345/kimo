@@ -1,6 +1,8 @@
 //! Native VFX plate turnover: exact source ordinal and project-clock mapping,
 //! not a synthetic resample. Real VFR B-frame source, lossless decoded byte
 //! oracle, explicit handle/retime/pin refusal and atomic output publication.
+#[path = "support/owned_media_temp.rs"]
+mod owned_media_temp;
 use kimo_core::commands::{dispatch, Session};
 use serde_json::{json, Value};
 use std::{
@@ -11,16 +13,7 @@ use std::{
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
-        let p = std::env::temp_dir().join(format!(
-            "kimo-native-plate-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir(&p).unwrap();
-        Self(p)
+        Self(owned_media_temp::reserve("kimo-native-plate"))
     }
     fn p(&self, n: &str) -> PathBuf {
         self.0.join(n)

@@ -16,16 +16,27 @@ use std::{
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
-        let p = std::env::temp_dir().join(format!(
-            "kimo-picture-pins-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir(&p).unwrap();
-        Self(p)
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        // A coarse Windows clock can return the same instant for parallel
+        // tests. Reserve a unique directory atomically and only delete the
+        // directory this fixture actually created.
+        loop {
+            let p = std::env::temp_dir().join(format!(
+                "kimo-picture-pins-{}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match std::fs::create_dir(&p) {
+                Ok(()) => return Self(p),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("cannot reserve unique media test directory: {e}"),
+            }
+        }
     }
     fn p(&self, n: &str) -> PathBuf {
         self.0.join(n)
@@ -433,4 +444,83 @@ fn resource_pins_survive_lottie_outline_reads_and_unsupported_legacy_transfers_r
         json!({"base":"current","theirs":source}),
         "differing content-pinned font/LUT",
     );
+}
+
+#[test]
+fn pin_accepts_only_real_still_zero_or_single_frame_metadata_alias_without_retiming() {
+    let f = Fixture::new();
+    let still = f.p("timeless real image.png");
+    std::fs::write(&still, png([19, 37, 59, 255])).unwrap();
+    let mut s = Session::new();
+    small(&mut s);
+    let a = asset(&mut s, &still);
+    // Exercise the opposite representation from the actual canonical-path
+    // FFprobe response on *this* host. Windows can expose 0 vs 0.04 for the
+    // same still on different path spellings; Linux generally reports zero.
+    let canonical = still.canonicalize().unwrap();
+    let (_, _, d, rate) = kimo_core::render::probe(canonical.to_str().unwrap()).unwrap();
+    assert!(d == 0. || (d - 1. / rate).abs() <= 1e-6);
+    let stored = if d == 0. { 1. / rate } else { 0. };
+    s.project.assets.get_mut(&a).unwrap().duration = stored;
+    pin(&mut s, &a);
+    assert_eq!(s.project.assets[&a].duration, stored);
+    assert_eq!(s.project.editorial.pinned_media[&a].duration, stored);
+    assert_eq!(s.project.editorial.pinned_media[&a].sha256, sha(&still));
+    assert_eq!(
+        op(&mut s, "verify_original_media", json!({}))["verified"],
+        1
+    );
+
+    // A real one-frame MOV has the same apparent duration/fps pair but is
+    // timed media. The special still representation must never relax its
+    // source clock, even if the filename is misleading.
+    let mov = f.p("one timed frame.mov");
+    let q = Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-nostdin",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=red:size=16x16:rate=25:duration=0.04",
+            "-frames:v",
+            "1",
+            "-c:v",
+            "libx264",
+            "-threads:v",
+            "1",
+            "-pix_fmt",
+            "yuv420p",
+            "-video_track_timescale",
+            "25000",
+        ])
+        .arg(&mov)
+        .output()
+        .unwrap();
+    assert!(q.status.success(), "{}", String::from_utf8_lossy(&q.stderr));
+    let (mw, mh, md, mr) = kimo_core::render::probe(mov.to_str().unwrap()).unwrap();
+    assert_eq!((mw, mh, mr), (16, 16, 25.));
+    assert!((md - 0.04).abs() < 1e-6);
+    let m = asset(&mut s, &mov);
+    s.project.assets.get_mut(&m).unwrap().duration = 0.;
+    reject(
+        &mut s,
+        "pin_original_media",
+        json!({"asset_ids":[m]}),
+        "source-clock metadata disagrees",
+    );
+    // Emulate a validated-looking old project entry; original bytes are
+    // still a MOV even if the user gave the asset a .png suffix. This may
+    // fail during actual format probing or the timed-clock comparison.
+    let masquerade = f.p("not a still.png");
+    std::fs::copy(&mov, &masquerade).unwrap();
+    let id = s.project.gen_id("asset");
+    let mut asset = s.project.assets[&m].clone();
+    asset.id = id.clone();
+    asset.path = masquerade.to_string_lossy().into_owned();
+    s.project.assets.insert(id.clone(), asset);
+    let before = serde_json::to_vec(&s.project).unwrap();
+    assert!(dispatch(&mut s, "pin_original_media", &json!({"asset_ids":[id]})).is_err());
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
 }

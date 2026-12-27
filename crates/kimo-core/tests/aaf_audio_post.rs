@@ -15,16 +15,20 @@ use std::{
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
-        let p = std::env::temp_dir().join(format!(
-            "kimo-aaf-post-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir(&p).unwrap();
-        Self(p)
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        // Three test bodies can start within one Windows wall-clock tick.
+        // Reserve an owned directory atomically, including stale PID reuse.
+        for _ in 0..1024 {
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let p = std::env::temp_dir().join(format!("kimo-aaf-post-{}-{n}", std::process::id()));
+            match std::fs::create_dir(&p) {
+                Ok(()) => return Self(p),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("reserve AAF audio post fixture {}: {e}", p.display()),
+            }
+        }
+        panic!("allocate unique AAF audio post fixture directory")
     }
     fn path(&self, s: &str) -> PathBuf {
         self.0.join(s)

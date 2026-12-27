@@ -6,7 +6,7 @@ use kimo_core::{
     render,
 };
 use serde_json::{json, Value};
-use std::{fs, path::PathBuf};
+use std::fs;
 fn op(s: &mut Session, n: &str, a: Value) -> Value {
     dispatch(s, n, &a).unwrap_or_else(|e| panic!("{n}: {e}"))
 }
@@ -44,24 +44,15 @@ fn bad(s: &mut Session, n: &str, a: Value, needle: &str) {
     assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
     assert_eq!((s.undo.len(), s.redo.len(), s.project.next_id), h);
 }
-struct Temp(PathBuf);
+#[path = "support/fixture_temp.rs"]
+mod fixture_temp;
+struct Temp(fixture_temp::FixtureDir);
 impl Temp {
     fn new() -> Self {
-        let d = std::env::temp_dir().join(format!(
-            "kimo-revision-merge-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&d).unwrap();
-        Self(d)
+        Self(fixture_temp::FixtureDir::new("revision-merge"))
     }
-}
-impl Drop for Temp {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+    fn root(&self) -> &std::path::Path {
+        self.0.as_ref()
     }
 }
 fn save(s: &mut Session, seq: &str, label: &str) {
@@ -168,7 +159,7 @@ fn check_pcm_bits(pcm: &[f32], expected: &[f32], stage: &str) {
 #[test]
 fn merge_combines_disjoint_nested_picture_and_audio_edits_across_historical_forks() {
     let d = Temp::new();
-    let wav = d.0.join("original.wav");
+    let wav = d.root().join("original.wav");
     let mut tone = vec![0f32; 96000];
     for i in [12000usize, 30000] {
         tone[2 * i] = 0.125;
@@ -350,7 +341,7 @@ fn merge_combines_disjoint_nested_picture_and_audio_edits_across_historical_fork
     assert_eq!(kimo_core::audio::mix_strict(&s.project).unwrap(), before);
     op(&mut s, "redo", json!({}));
     assert_eq!(kimo_core::audio::mix_strict(&s.project).unwrap(), after);
-    let saved = d.0.join("merged.kimo");
+    let saved = d.root().join("merged.kimo");
     op(
         &mut s,
         "save_project",
@@ -477,7 +468,7 @@ fn conflict_report_refuses_same_property_new_overlap_order_media_and_link_topolo
     let (med, mt) = blank(&mut s, "Media conflicts");
     let mut assets = vec![];
     for name in ["old", "new"] {
-        let wav = d.0.join(format!("{name}.wav"));
+        let wav = d.root().join(format!("{name}.wav"));
         let mut waveform = vec![0.; 192000];
         if name == "new" {
             for sample in waveform.chunks_exact_mut(2) {
@@ -557,7 +548,7 @@ fn conflict_report_refuses_same_property_new_overlap_order_media_and_link_topolo
         json!([{"tool":"set_split_edit","args":{"clip_id":middle,"kind":"l","seconds":0.6}}]),
     );
     let current_audio = kimo_core::audio::mix_strict(&s.project).unwrap();
-    let raw = fs::read(d.0.join("new.wav")).unwrap();
+    let raw = fs::read(d.root().join("new.wav")).unwrap();
     assert_eq!(&raw[36..40], b"data");
     assert_eq!(u16::from_le_bytes(raw[34..36].try_into().unwrap()), 16);
     // Normalize actual signed PCM16 codes independently; the engine never

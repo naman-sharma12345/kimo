@@ -2,8 +2,7 @@ use kimo_core::{commands::{dispatch,Session}, toolgroups};
 use serde_json::{json,Value};
 use std::{path::{Path,PathBuf},process::Command};
 
-struct Temp(PathBuf);
-impl Drop for Temp { fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);} }
+#[path="support/fixture_temp.rs"] mod fixture_temp;
 fn call(s:&mut Session,n:&str,a:Value)->Value { dispatch(s,n,&a).unwrap_or_else(|e|panic!("{n}: {e}")) }
 fn clip(s:&mut Session,tr:&Value,asset:&Value,start:f64,duration:f64,in_point:f64)->Value {
     call(s,"add_clip",json!({"track_id":tr,"source_type":"media","asset_id":asset,"start":start,"duration":duration,"in_point":in_point}))["clip_id"].clone()
@@ -18,8 +17,8 @@ fn source_pixels(p:&Path)->Vec<u8>{
 
 #[test]
 fn vfr_four_up_trim_monitor_selects_decoded_picture_ordinals_without_editing(){
-    let d=std::env::temp_dir().join(format!("kimo-trim-monitor-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-    std::fs::create_dir(&d).unwrap(); let _temp=Temp(d.clone());
+    let temp=fixture_temp::FixtureDir::new("trim-monitor");
+    let d=PathBuf::from(temp.file(""));
     let src=d.join("camera.mp4");
     // Uniform but uniquely valued frames; omit native 0.5 s. B-frames
     // ensure packets are not mistaken for presentation order.
@@ -95,8 +94,8 @@ fn vfr_four_up_trim_monitor_selects_decoded_picture_ordinals_without_editing(){
 
 #[test]
 fn monitor_preserves_anamorphic_display_geometry(){
-    let d=std::env::temp_dir().join(format!("kimo-trim-sar-{}",std::process::id()));
-    std::fs::create_dir(&d).unwrap(); let _temp=Temp(d.clone());
+    let temp=fixture_temp::FixtureDir::new("trim-sar");
+    let d=PathBuf::from(temp.file(""));
     let src=d.join("anamorphic.mp4");
     ff(&["-f","lavfi","-i","color=white:s=64x64:r=10:d=1","-vf","setsar=2/1",
          "-c:v","libx264","-pix_fmt","yuv420p","-threads","1",src.to_str().unwrap()]);
