@@ -70,28 +70,26 @@ impl Certified {
         scene: &Scene,
         env: Option<&Prepared>,
     ) -> Result<Option<Self>, String> {
-        let ids: Vec<_> = g
-            .triangles
-            .iter()
-            .enumerate()
-            .filter_map(|(i, _)| matches!(g.role(i), Role::Dielectric(_)).then_some(i))
-            .collect();
-        if ids.is_empty() {
+        let count = (0..g.triangles.len())
+            .filter(|&i| matches!(g.role(i), Role::Dielectric(_)))
+            .count();
+        if count == 0 {
             return Ok(None);
         }
-        let Role::Dielectric(profile) = g.role(ids[0]) else {
-            unreachable!()
-        };
-        if ids.len() < 4 || ids.len() > 4096 {
+        if !(4..=4096).contains(&count) {
             return Err(
                 "limit_exceeded: closed convex dielectric needs 4..4096 actual triangles".into(),
             );
         }
-        let other = g.triangles.len() - ids.len();
-        // Bound topology proof and conservative exterior separation before
-        // pairwise work. Unique vertex count never exceeds 3*faces, checked
-        // again after exact welding.
-        crate::resource_limits::reserve(ids.len() * 1024 + g.triangles.len() * 4)?;
+        let other = g.triangles.len() - count;
+        // Bound topology proof memory before collecting any glass index list.
+        crate::resource_limits::reserve(count * 1024 + g.triangles.len() * 4)?;
+        let ids: Vec<_> = (0..g.triangles.len())
+            .filter(|&i| matches!(g.role(i), Role::Dielectric(_)))
+            .collect();
+        let Role::Dielectric(profile) = g.role(ids[0]) else {
+            unreachable!()
+        };
         let mut welded = BTreeMap::<[u64; 3], usize>::new();
         let mut verts = Vec::<V3>::new();
         let mut edges = BTreeMap::<(usize, usize), Vec<EdgeUse>>::new();

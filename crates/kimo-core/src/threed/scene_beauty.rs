@@ -187,8 +187,15 @@ impl Transport {
                         if scene.materials[node.material].double_sided {
                             return Err("invalid_dielectric: closed outward-oriented glass requires one-sided primary surface".into());
                         }
-                        if !matches!(scene.sources[node.source],super::scene::Source::Primitive{..}|super::scene::Source::Stream{..}){
-                            return Err("unsupported_dielectric: explicit primitive or stream glass mesh required".into());
+                        let faces=match &scene.sources[node.source] {
+                            super::scene::Source::Primitive{primitive}=>primitive.counts()?.1,
+                            super::scene::Source::Stream{stream}=>stream.indices.len(),
+                            _=>return Err("unsupported_dielectric: explicit primitive or stream glass mesh required".into()),
+                        };
+                        // Reject before primitive tessellation or world
+                        // geometry allocation, then certify actual faces.
+                        if !(4..=4096).contains(&faces){
+                            return Err("limit_exceeded: closed convex dielectric needs 4..4096 actual triangles".into());
                         }
                     }
                     Role::Emission(_)=>{}
