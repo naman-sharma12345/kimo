@@ -16,6 +16,7 @@ use std::{
 mod bus;
 mod convolution;
 mod dynamics;
+mod fold_down;
 mod multiband;
 mod movie;
 mod native_src;
@@ -769,6 +770,24 @@ pub fn commands() -> Vec<Command> {
             ("overwrite",json!({"type":"boolean"})),
         ],&["path","profile"]),
         run:movie::run
+    },
+    Command{
+        name:"export_surround_fold_down",
+        description:"Print an explicit stereo or mono compatibility master from the authored final 5.1 PCM24. ITU-R BS.775-3 Table 2 matrix, no LFE, no legacy stereo mixer or automatic limiter. Exact sample range, source and delivered PCM SHA256, measured actual output loudness/true peak, optional strict verification and explicit gain. Fail closed on overload or unmet verified targets; source delivery can normalize the native master separately.",
+        mutates:false,
+        schema:{let mut schema=obj(vec![
+            ("path",s("output .wav file")),
+            ("layout",json!({"type":"string","enum":["stereo","mono"]})),
+            ("start_frame",json!({"type":"integer","minimum":0})),
+            ("end_frame",json!({"type":"integer","minimum":1})),
+            ("source_gain_db",json!({"type":"number","minimum":-96,"maximum":0,"description":"gain applied to the native 5.1 master"})),
+            ("source_delivery",delivery_schema()),
+            ("output_gain_db",json!({"type":"number","minimum":-96,"maximum":0,"description":"common post-fold-down gain; refuse clipping"})),
+            ("delivery",{let mut rule=delivery_schema();rule["properties"]["mode"]=json!({"enum":["analyze","verify"]});rule["description"]=json!("Measure the actual mono/stereo PCM24, or strictly verify requested limits. Explicit output_gain_db only; no automatic normalization.");rule}),
+            ("allow_unrouted",json!({"type":"boolean"})),
+            ("overwrite",json!({"type":"boolean"})),
+        ],&["path","layout"]);schema["additionalProperties"]=json!(false);schema},
+        run:fold_down::run
     },
     Command{
         name:"export_surround_stems",
