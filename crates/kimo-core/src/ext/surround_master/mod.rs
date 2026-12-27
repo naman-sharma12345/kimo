@@ -185,6 +185,16 @@ fn native_track(
             return Err(format!("clip {}: native 5.1 requires unity-speed unless explicit tape_conform, neutral pan and no stereo processors; print unsupported remaps and effects to a 5.1 stem first",c.id));
         }
         let asset = p.assets.get(asset).ok_or("missing native surround asset")?;
+        // The old direct picture reverse clock samples duration-local and
+        // clamps the excluded endpoint. It duplicates the last picture and
+        // drops the first on an aligned clip, while this native tape signal
+        // correctly reverses every half-open PCM sample. Do not silently
+        // publish that A/V mismatch. Explicit audio-only clips keep support;
+        // a future verified half-open picture profile may lift this guard.
+        let audio_only=c.props.get("audio_only").is_some_and(|q|q.base.is_finite()&&q.base>=0.5&&q.keys.is_empty()&&q.expr.is_empty());
+        if tape.is_some_and(|clock|clock.reverse)&&asset.width>0&&!audio_only{
+            return Err(format!("clip {}: reverse native tape on picture-bearing media requires a verified half-open reverse picture clock; use an explicit audio-only clip or print a corrected A/V source first",c.id))
+        }
         let file = p.resolve(&asset.path);
         let hdr = capture(
             Process::new("ffprobe")
