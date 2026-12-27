@@ -20,6 +20,10 @@ use dielectric::Glass;
 #[path = "scene_mesh_emitter.rs"]
 mod mesh_emitter;
 use mesh_emitter::{Emitter as MeshEmitter, MeshLights};
+#[path = "scene_indirect.rs"]
+mod indirect;
+use indirect::Quadrature as IndirectQuadrature;
+pub use indirect::{Indirect, IndirectKind};
 
 fn default_grid() -> usize {
     2
@@ -273,6 +277,15 @@ pub struct Stats {
     pub primary_mesh_emissive_hits: u64,
     pub mesh_shadow_rays: u64,
     pub mesh_blocked_rays: u64,
+    pub indirect_sample_directions: usize,
+    pub indirect_rays: u64,
+    pub indirect_geometry_hits: u64,
+    pub indirect_ordinary_hits: u64,
+    pub indirect_backface_blocks: u64,
+    pub indirect_emitter_terminations: u64,
+    pub indirect_misses: u64,
+    pub indirect_hemisphere_clips: u64,
+    pub indirect_secondary_shadow_rays: u64,
     pub shadow_rays: u64,
     pub blocked_rays: u64,
     pub traversal_work: u64,
@@ -847,7 +860,21 @@ pub fn render_transport(
     env: Option<&super::scene_environment::Prepared>,
     transport: Option<&Transport>,
 ) -> Result<Output, String> {
-    let plan = prepare_plan(scene, w, h, opts, textures, env, transport)?;
+    render_indirect_transport(scene, w, h, opts, textures, env, transport, None)
+}
+/// Static opt-in single diffuse interreflection. All previous callers keep
+/// the same direct-only path via render_transport.
+pub fn render_indirect_transport(
+    scene: &Scene,
+    w: usize,
+    h: usize,
+    opts: &Options,
+    textures: &TextureSet,
+    env: Option<&super::scene_environment::Prepared>,
+    transport: Option<&Transport>,
+    indirect: Option<&Indirect>,
+) -> Result<Output, String> {
+    let plan = prepare_plan(scene, w, h, opts, textures, env, transport, indirect)?;
     admit_total_rays(plan.planned)?;
     let pixels = checked_pixels(w, h)?;
     let samples = plan.samples;
@@ -900,7 +927,7 @@ fn checked_pixels(w: usize, h: usize) -> Result<usize, String> {
 }
 fn admit_total_rays(planned: u64) -> Result<(), String> {
     if planned > MAX_RAYS.min(crate::resource_limits::current().max_samples) {
-        return Err("limit_exceeded: native scene beauty planned camera/light rays exceed 48000000 (including optional mirror, temporal or dielectric rays) or session max_samples".into());
+        return Err("limit_exceeded: native scene beauty planned camera/light rays exceed 48000000 (including optional mirror, temporal, dielectric or indirect rays) or session max_samples".into());
     }
     Ok(())
 }
@@ -912,6 +939,7 @@ struct RenderPlan {
     samples: u64,
     planned: u64,
     mesh_samples: usize,
+    indirect: Option<IndirectQuadrature>,
 }
 fn prepare_plan(
     scene: &Scene,
@@ -921,6 +949,7 @@ fn prepare_plan(
     textures: &TextureSet,
     env: Option<&super::scene_environment::Prepared>,
     transport: Option<&Transport>,
+    indirect: Option<&Indirect>,
 ) -> Result<RenderPlan, String> {
     let environment: &[Beam] = env.map_or(&[], |env| env.beams.as_slice());
     super::scene::validate(scene)?;
@@ -928,6 +957,27 @@ fn prepare_plan(
         .map(|t| t.roles(scene, textures))
         .transpose()?
         .unwrap_or_default();
+    let indirect = if let Some(profile) = indirect {
+        if opts.ambient_irradiance != [0.; 3] {
+            return Err("unsupported_indirect: explicit diffuse interreflection requires zero unoccluded ambient fill; use direct light sources or HDRI".into());
+        }
+        if transport.is_some_and(Transport::retains_escape) {
+            return Err("unsupported_indirect: diffuse interreflection does not combine with ideal mirror or dielectric transport".into());
+        }
+        if !textures.is_empty()
+            || scene.nodes.iter().any(|n| {
+                let m = &scene.materials[n.material];
+                [&m.base, &m.metal_rough, &m.occlusion, &m.normal]
+                    .iter()
+                    .any(|s| s.is_some())
+            })
+        {
+            return Err("unsupported_indirect: untextured secondary geometry required, no inferred secondary texture differentials".into());
+        }
+        Some(IndirectQuadrature::prepare(profile)?)
+    } else {
+        None
+    };
     let mirror_ray = u64::from(transport.is_some_and(Transport::has_mirror));
     let mesh_samples = if transport.is_some_and(Transport::has_mesh_emitter) {
         mesh_emitter::planned_samples(scene, &roles)?
@@ -973,6 +1023,12 @@ fn prepare_plan(
     } else {
         1 + mirror_ray + beams.len() as u64 + environment.len() as u64 + mesh_samples as u64
     };
+    // Each indirect direction can hit a secondary and require every
+    // admitted direct source's visibility ray. Include this worst-case
+    // full secondary direct plan even when a sample actually misses.
+    let rays_per_sample = rays_per_sample
+        .checked_mul(1 + indirect.as_ref().map_or(0, |i| i.samples as u64))
+        .ok_or("limit_exceeded: native indirect ray plan")?;
     let planned = (pixels as u64)
         .checked_mul(samples)
         .and_then(|n| n.checked_mul(rays_per_sample))
@@ -985,6 +1041,7 @@ fn prepare_plan(
         samples,
         planned,
         mesh_samples,
+        indirect,
     })
 }
 /// Accumulate each exact per-pixel spatial radiance sum and integer primary
@@ -1007,6 +1064,7 @@ fn render_raw(
         beams,
         roles,
         mesh_samples,
+        indirect,
         ..
     } = plan;
     let environment: &[Beam] = env.map_or(&[], |e| e.beams.as_slice());
@@ -1020,6 +1078,7 @@ fn render_raw(
     let differential = camera.differential();
     let mut stats = Stats {
         aperture_samples: lens.len(),
+        indirect_sample_directions: indirect.as_ref().map_or(0, |i| i.samples),
         environment_samples: environment.len(),
         area_samples: beams.iter().filter(|b| matches!(b, Beam::Area(_))).count(),
         ..Stats::default()
@@ -1079,16 +1138,43 @@ fn render_raw(
                                             stats.textured_subsamples += 1;
                                         }
                                         match role {
-                                            Role::Ordinary => shade(
-                                                &p,
-                                                &geometry,
-                                                &beams,
-                                                environment,
-                                                &mesh,
-                                                opts.ambient_irradiance,
-                                                &mut stats,
-                                                work,
-                                            )?,
+                                            Role::Ordinary => {
+                                                let direct = shade(
+                                                    &p,
+                                                    &geometry,
+                                                    &beams,
+                                                    environment,
+                                                    &mesh,
+                                                    opts.ambient_irradiance,
+                                                    &mut stats,
+                                                    work,
+                                                )?;
+                                                if let Some(q) = &indirect {
+                                                    let diffuse = q.diffuse(
+                                                        &p,
+                                                        &geometry,
+                                                        &beams,
+                                                        environment,
+                                                        &mesh,
+                                                        textures,
+                                                        &mut stats,
+                                                        work,
+                                                    )?;
+                                                    let sum = std::array::from_fn(|j| {
+                                                        direct[j] + diffuse[j]
+                                                    });
+                                                    if sum.iter().any(|x| {
+                                                        !x.is_finite()
+                                                            || *x < 0.
+                                                            || *x > f32::MAX as f64
+                                                    }) {
+                                                        return Err("native direct plus diffuse interreflection radiance overflow".into());
+                                                    }
+                                                    sum
+                                                } else {
+                                                    direct
+                                                }
+                                            }
                                             Role::IdealMirror(reflectance) => reflect_once(
                                                 &p,
                                                 reflectance,
@@ -1393,7 +1479,7 @@ pub fn render_shutter(
     for &time in &taps {
         crate::guard::check();
         apply(&mut sampled, time)?;
-        let p = prepare_plan(&sampled, w, h, opts, &textures, env, transport)?;
+        let p = prepare_plan(&sampled, w, h, opts, &textures, env, transport, None)?;
         planned = planned
             .checked_add(p.planned)
             .ok_or("limit_exceeded: aggregate shutter rays")?;
@@ -1411,7 +1497,7 @@ pub fn render_shutter(
     for (&time, expected) in taps.iter().zip(plans) {
         crate::guard::check();
         apply(&mut sampled, time)?;
-        let p = prepare_plan(&sampled, w, h, opts, &textures, env, transport)?;
+        let p = prepare_plan(&sampled, w, h, opts, &textures, env, transport, None)?;
         if p.planned != expected {
             return Err("internal: shutter sampled ray plan changed".into());
         }

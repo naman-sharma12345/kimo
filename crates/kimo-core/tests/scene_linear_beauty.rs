@@ -1468,3 +1468,266 @@ fn mesh_emitter_visible_radiance_one_sided_and_invalid_near_field_and_ray_budget
     assert!(run(&mut s, &b).unwrap_err().contains("does not combine"));
     assert!(!std::path::Path::new(&rejected).exists());
 }
+
+fn indirect_args() -> Value {
+    let mut a = args();
+    a["width"] = json!(1);
+    a["height"] = json!(1);
+    a["scene"]["sources"] = json!([
+        quad(-0.001, 0.001, -0.001, 0.001),
+        emitting_quad(-1000., 1000., -1000., 1000.)
+    ]);
+    a["scene"]["nodes"] = json!([node(0, 0, 0., 4.), node(1, 1, 0., 2.)]);
+    a["scene"]["materials"] = json!([
+        mat([0.8, 0.6, 0.4], 0., 0.5),
+        mat([0.6, 0.3, 0.1], 0.2, 0.85)
+    ]);
+    a["scene"]["lights"] =
+        json!([{"kind":"directional","travel_direction":[0,0,-1],"radiance":[4.,2.,1.]}]);
+    a["indirect"] = json!({"kind":"single_diffuse_interreflection","samples":1024});
+    a
+}
+/// Fraction of the circle of projected radius r contained in a square of
+/// half-size h. A small coaxial primary patch blocks the secondary source's
+/// vertical direct illumination; the finite secondary square clips the tail.
+fn square_angular_fraction(r: f64, h: f64) -> f64 {
+    if r <= h {
+        1.
+    } else if r >= 2f64.sqrt() * h {
+        0.
+    } else {
+        1. - 4. / std::f64::consts::PI * (h / r).acos()
+    }
+}
+fn independent_parallel_bounce() -> [f64; 3] {
+    let (a, b, d) = (0.001f64, 1000f64, 2f64);
+    let cut = |r: f64| r * r / (r * r + d * d);
+    let bounds = [
+        0.,
+        cut(a),
+        cut(a * 2f64.sqrt()),
+        cut(b),
+        cut(b * 2f64.sqrt()),
+        1.,
+    ];
+    let mut rgb = [0.; 3];
+    let a2 = 0.85f64.powi(4);
+    let pi = std::f64::consts::PI;
+    let n = 65536;
+    for interval in bounds.windows(2) {
+        // Uniform in u=sin²(theta) is the analytic cosine measure. Resolve
+        // exact finite-square transitions instead of undersampling endpoint
+        // cones. Derive all BRDF terms separately from the production code.
+        let du = (interval[1] - interval[0]) / n as f64;
+        for i in 0..n {
+            let u = interval[0] + du * (i as f64 + 0.5);
+            let nv = (1. - u).sqrt();
+            let nh = ((1. + nv) / 2.).sqrt();
+            let r = d * (u / (1. - u)).sqrt();
+            let visible = square_angular_fraction(r, b) - square_angular_fraction(r, a);
+            let d_term = a2 / (pi * (nh * nh * (a2 - 1.) + 1.).powi(2));
+            let v_term = 0.5 / ((nv * nv * (1. - a2) + a2).sqrt() + nv);
+            let fp = 0.04 + 0.96 * (1. - nh).powi(5);
+            for j in 0..3 {
+                let alb = [0.6, 0.3, 0.1][j];
+                let fs0 = 0.04 * 0.8 + 0.2 * alb;
+                let fs = fs0 + (1. - fs0) * (1. - nh).powi(5);
+                let secondary =
+                    (0.8 * (1. - fs) * alb / pi + fs * d_term * v_term) * [4., 2., 1.][j];
+                rgb[j] += (1. - fp) * [0.8, 0.6, 0.4][j] * secondary * visible * du;
+            }
+        }
+    }
+    rgb
+}
+#[test]
+fn true_single_diffuse_interreflection_matches_independent_continuous_parallel_bounce() {
+    let dir = FixtureDir::new("native-indirect-parallel");
+    let mut a = indirect_args();
+    let mut s = Session::new();
+    let out = dir.file("direct-only.exr");
+    a["path"] = json!(out);
+    let mut baseline = a.clone();
+    baseline.as_object_mut().unwrap().remove("indirect");
+    run(&mut s, &baseline).unwrap();
+    assert_eq!(read_one(&out), [0., 0., 0., 1.]); // direct light faces the WRONG way
+    let out = dir.file("one-bounce.exr");
+    a["path"] = json!(out);
+    let r = run(&mut s, &a).unwrap();
+    let got = read_one(&out);
+    let expected = independent_parallel_bounce();
+    for j in 0..3 {
+        assert!(
+            (got[j] as f64 / expected[j] - 1.).abs() < 0.0006,
+            "{got:?} vs {expected:?}"
+        );
+    }
+    assert_eq!(got[3], 1.);
+    assert_eq!(r["stats"]["indirect_rays"], 1024);
+    assert_eq!(r["stats"]["indirect_ordinary_hits"], 1024);
+    assert_eq!(r["stats"]["indirect_secondary_shadow_rays"], 1024);
+    assert_eq!(r["stats"]["blocked_rays"], 0);
+    assert_eq!(r["indirect"]["max_indirect_bounces"], 1);
+}
+#[test]
+fn indirect_real_backface_geometry_blocks_nearest_secondary_without_light_leak() {
+    let dir = FixtureDir::new("native-indirect-backface");
+    let mut a = indirect_args();
+    let mut s = Session::new();
+    let out = dir.file("lit.exr");
+    a["path"] = json!(out);
+    run(&mut s, &a).unwrap();
+    let lit = read_one(&out);
+    // One-sided n=-Z sheet between primary and lit secondary. It is off the
+    // camera's center ray. It faces the primary camera but the actual
+    // diffuse transport approaches its BACK; it must block, not be culled.
+    a["scene"]["sources"]
+        .as_array_mut()
+        .unwrap()
+        .push(quad(0.01, 100., -100., 100.));
+    a["scene"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(node(2, 1, 0., 3.));
+    let out = dir.file("blocked.exr");
+    a["path"] = json!(out);
+    let r = run(&mut s, &a).unwrap();
+    let shadow = read_one(&out);
+    assert_eq!(shadow[3], 1.);
+    for j in 0..3 {
+        assert!(
+            shadow[j] > 0.35 * lit[j] && shadow[j] < 0.65 * lit[j],
+            "{shadow:?} vs {lit:?}"
+        );
+    }
+    let blocks = r["stats"]["indirect_backface_blocks"].as_u64().unwrap();
+    assert!((400..600).contains(&blocks));
+    assert_eq!(
+        r["stats"]["indirect_ordinary_hits"].as_u64().unwrap() + blocks,
+        1024
+    );
+}
+#[test]
+fn indirect_hdr_source_actual_secondary_and_no_double_counting_direct_dome() {
+    let dir = FixtureDir::new("native-indirect-hdri");
+    let source = dir.file("behind-dome.exr");
+    write_rgb_file(&source, 8, 4, |x, _| {
+        if x == 0 || x == 7 {
+            (4f32, 2f32, 1f32)
+        } else {
+            (0f32, 0f32, 0f32)
+        }
+    })
+    .unwrap();
+    let mut a = indirect_args();
+    a["scene"]["lights"] = json!([]);
+    a["indirect"]["samples"] = json!(256);
+    a["environment"] = json!({"source_path":source,"projection":"cell_latlong_y_up","rotation_degrees":0.,"polar_bins":4});
+    let mut s = Session::new();
+    let out = dir.file("environment-bounce.exr");
+    a["path"] = json!(out);
+    let r = run(&mut s, &a).unwrap();
+    let lit = read_one(&out);
+    assert!(lit[0] > 0. && lit[3] == 1.);
+    assert!(
+        r["stats"]["indirect_secondary_shadow_rays"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    assert_eq!(
+        r["stats"]["indirect_secondary_shadow_rays"],
+        r["stats"]["environment_shadow_rays"]
+    );
+    // One plain surface, all transport rays miss. Native direct HDRI still
+    // contributes exactly once: no extra environmental direct diffuse.
+    let src = dir.file("front-dome.exr");
+    write_rgb_file(&src, 8, 4, |x, _| {
+        if x == 3 || x == 4 {
+            (4f32, 2f32, 1f32)
+        } else {
+            (0f32, 0f32, 0f32)
+        }
+    })
+    .unwrap();
+    let mut b = args();
+    b["scene"]["lights"] = json!([]);
+    b["width"] = json!(1);
+    b["height"] = json!(1);
+    b["environment"] = json!({"source_path":src,"projection":"cell_latlong_y_up","rotation_degrees":0.,"polar_bins":4});
+    let out = dir.file("plain-direct.exr");
+    b["path"] = json!(out);
+    run(&mut s, &b).unwrap();
+    let expect = read_one(&out);
+    assert!(expect[0] > 0.);
+    b["indirect"] = json!({"kind":"single_diffuse_interreflection","samples":64});
+    let out = dir.file("plain-with-bounce.exr");
+    b["path"] = json!(out);
+    let r = run(&mut s, &b).unwrap();
+    assert_eq!(read_one(&out), expect);
+    assert_eq!(r["stats"]["indirect_misses"], 64);
+}
+#[test]
+fn indirect_actual_secondary_mesh_direct_transport_and_strict_refusals() {
+    let dir = FixtureDir::new("native-indirect-mesh");
+    let mut a = indirect_args();
+    a["scene"]["lights"] = json!([]);
+    a["scene"]["sources"]
+        .as_array_mut()
+        .unwrap()
+        .push(quad(0.8, 1.2, -0.2, 0.2));
+    a["scene"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(node(2, 2, 0., 3.));
+    a["scene"]["materials"]
+        .as_array_mut()
+        .unwrap()
+        .push(mat([0., 0., 0.], 0., 0.5));
+    a["transport"] = json!({"surfaces":[{"kind":"mesh_emitter","material":2,"radiance":[16.,8.,4.],"subdivisions":4}]});
+    a["indirect"]["samples"] = json!(256);
+    let mut s = Session::new();
+    let out = dir.file("only-direct-mesh.exr");
+    a["path"] = json!(out);
+    let mut base = a.clone();
+    base.as_object_mut().unwrap().remove("indirect");
+    run(&mut s, &base).unwrap();
+    assert_eq!(read_one(&out), [0., 0., 0., 1.]);
+    let out = dir.file("mesh-bounce.exr");
+    a["path"] = json!(out);
+    let r = run(&mut s, &a).unwrap();
+    let q = read_one(&out);
+    assert!(q[0] > 0. && q[3] == 1.);
+    assert!(r["stats"]["mesh_shadow_rays"].as_u64().unwrap() > 0);
+    assert_eq!(
+        r["stats"]["mesh_shadow_rays"],
+        r["stats"]["indirect_secondary_shadow_rays"]
+    );
+    // No unsupported source silently becomes a rough recursive or fake fill.
+    let rejected = dir.file("must-not-publish.exr");
+    a["path"] = json!(rejected);
+    let mut b = a.clone();
+    b["options"]["ambient_irradiance"] = json!([0.1, 0., 0.]);
+    assert!(run(&mut s, &b)
+        .unwrap_err()
+        .contains("zero unoccluded ambient"));
+    b = a.clone();
+    b["scene"]["materials"][1]["base"] =
+        json!({"image":0,"wrap_s":"clamp","wrap_t":"clamp","linear":true});
+    assert!(run(&mut s, &b).unwrap_err().contains("untextured"));
+    b = a.clone();
+    b["indirect"]["samples"] = json!(8);
+    assert!(run(&mut s, &b).unwrap_err().contains("16/64/256/1024"));
+    b = a.clone();
+    b["width"] = json!(1024);
+    b["height"] = json!(1024);
+    assert!(run(&mut s, &b)
+        .unwrap_err()
+        .contains("planned camera/light rays"));
+    b = a;
+    b.as_object_mut().unwrap().remove("transport");
+    b["transport"] =
+        json!({"surfaces":[{"kind":"ideal_mirror","material":0,"reflectance":[1.,1.,1.]}]});
+    assert!(run(&mut s, &b).unwrap_err().contains("does not combine"));
+    assert!(!std::path::Path::new(&rejected).exists());
+}
