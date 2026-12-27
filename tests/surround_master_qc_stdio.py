@@ -125,7 +125,7 @@ def proof(k,d,native_roundtrip=True):
     fraw,frows=float_fixture()
     flot=d/"float rf64 master.wav";fwhole=fixture(fraw,floating=True,rf64=True)
     flot.write_bytes(fwhole)
-    f=qc(flot,expected_sha256=sha(fwhole),expected_sample_frames=N,expected_time_reference_samples=REF)
+    f=qc(flot,expected_sha256=sha(fwhole),expected_sample_frames=N,expected_time_reference_samples=str(REF))
     assert f["container"]=="RF64" and f["encoding"]=="float32" and f["pcm_sha256"]==sha(fraw)
     assert f["speakers"][0]["over_unity_samples"]==N and f["speakers"][1]["over_unity_samples"]==N
     check_stats(f,frows,floating=True)
@@ -146,7 +146,7 @@ def proof(k,d,native_roundtrip=True):
     refused(lambda:qc(src,pair_checks=[{"first":"FR","second":"FL","min":0}]),"centered correlation")
     refused(lambda:qc(src,pair_checks=[{"first":"LFE","second":"FL","min":-1}]),"null")
     refused(lambda:qc(src,expected_sample_frames=N+1),"sample_frames")
-    refused(lambda:qc(src,expected_time_reference_samples=REF+1),"bwf_time_reference_samples")
+    refused(lambda:qc(src,expected_time_reference_samples=str(REF+1)),"bwf_time_reference_samples")
     refused(lambda:qc(src,delivery={"mode":"verify","max_true_peak_dbtp":-24}),"delivery loudness/true peak")
     refused(lambda:qc(src,delivery={"mode":"peak_safe","max_true_peak_dbtp":-3}),"read-only")
     refused(lambda:qc(src,pair_checks=[{"first":"FL","second":"FR","min":-1},{"first":"FR","second":"FL","max":1}]),"nonduplicate")
@@ -185,7 +185,7 @@ def proof(k,d,native_roundtrip=True):
         fr=c("export_surround_float_master",path=str(flo),timeline_origin_samples=str(REF))
         expected_flo=b"".join(struct.pack("<6f",*row) for row in rows)
         direct_q=qc(direct,expected_sha256=sha(direct.read_bytes()),expected_sample_frames=N)
-        float_q=qc(flo,expected_sha256=sha(flo.read_bytes()),expected_sample_frames=N,expected_time_reference_samples=REF)
+        float_q=qc(flo,expected_sha256=sha(flo.read_bytes()),expected_sample_frames=N,expected_time_reference_samples=str(REF))
         assert direct_q["pcm_sha256"]==sha(raw) and direct_q["bwf"] is None
         assert float_q["pcm_sha256"]==fr["pcm_f32le_sha256"]==sha(expected_flo)
         package=d/"native-surround-package.tar"
@@ -198,7 +198,7 @@ def proof(k,d,native_roundtrip=True):
                 b=t.extractfile(name).read()
                 file=d/("verified-"+name);file.write_bytes(b)
                 q=qc(file,expected_sha256=sha(b),expected_sample_frames=N,
-                     expected_time_reference_samples=REF,require_bwf=True)
+                     expected_time_reference_samples=str(REF),require_bwf=True)
                 assert q["bwf"]["time_reference_samples"]==REF and q["pcm_sha256"]==sha(payload)
                 native_packages[name]={"frames":N,"reference":REF,"pcm_sha256":q["pcm_sha256"],
                                        "file_sha256":q["file_sha256"]}
