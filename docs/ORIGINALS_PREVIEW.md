@@ -22,3 +22,35 @@ FFmpeg with libx264). The fixture uses VFR source timestamps, a non-grid clip in
 point, a 25 fps project and an enabled reduced-resolution proxy. It compares the
 actual BMP bytes for asynchronous playback and nonsequential scrubs against the
 original-media export compositor.
+
+## Certified original deep windows
+
+A fast seek is optional, not a different conform algorithm. The ordinary
+original-media decoder no longer uses an unqualified path/in-point keyed
+anchor or an assumed one-second pre-roll. When the current original is a
+bounded locally resolved regular AVC1 MP4/MOV, progressive square-pixel
+8-bit limited-range tagged SDR, zero-origin exact native CFR matching the
+project rate, with a normal unity-speed **native frame-aligned,
+microsecond-representable** source in, a software-only route may admit a
+complete integer packet timestamp inventory. It checks every native picture
+interval, exclusive extent and actual preceding AVC IDR packet bytes. The
+small proof cache is keyed by the full current original SHA-256 and file
+stamp, not merely the pathname; bounded probes and current full-file checks
+surround each candidate. The candidate trims by original integer PTS and
+runs the same spatial fit/output format. A second framehash stream from the
+same native decode must prove the complete requested PTS, duration, byte
+count and per-picture RGBA digest before a fast buffer is used.
+
+All unsupported or uncertain clocks (including VFR, mixed rates, nonzero
+stream origin, incompatible trim, managed inputs, configured NVDEC and
+noneligible sources) or failed/missing candidates retain the canonical
+in-point decode. Once the complete window was positively admitted, even
+that fallback must cover the requested whole buffer; an incomplete fallback
+is not re-labelled or clamped as an exact candidate. The existing explicit
+draft proxy/media paths, original pins, effects and final color processing
+are unchanged. `KIMO_DECODE_SEEK=off` disables the optional certified
+optimization for comparison. Limits: 256 MiB original, 216,000 packets,
+four cached content proofs, four checked sync packets, max 600-frame IDR
+preroll and 256-frame candidate. No universal latency or hardware
+performance promise is implied. Ordinary unpinned media does not become a
+persistent immutable project source pin merely by using a certified seek.
