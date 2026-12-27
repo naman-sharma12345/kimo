@@ -125,6 +125,7 @@ pub(crate) mod pid {
     pub const OPDEF_NUMBER_INPUTS: u16 = 0x1E07;
     pub const OPDEF_PARAMETERS_DEFINED: u16 = 0x1E09;
     // ParameterDefinition
+    pub const PARAMDEF_TYPE: u16 = 0x1F01;
     pub const PARAMDEF_DISPLAY_UNITS: u16 = 0x1F03;
     // Mob
     pub const MOB_ID: u16 = 0x4401;

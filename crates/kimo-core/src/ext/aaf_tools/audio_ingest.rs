@@ -58,51 +58,69 @@ fn lower_hash(v: &str) -> bool {
         && v.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
-fn input(path: &Path) -> Result<File, String> {
-    if !fs::symlink_metadata(path)
-        .map_err(|e| e.to_string())?
-        .file_type()
-        .is_file()
-    {
+// Match the native certified-seek regular handle contract: the path's
+// metadata alone cannot admit a swapped Windows reparse point or Unix FIFO.
+fn regular_stamp(meta: &fs::Metadata, cap: usize) -> Result<(u64, std::time::SystemTime), String> {
+    if !meta.is_file() || meta.file_type().is_symlink() {
         return Err("AAF source must be a regular non-symlink file".into());
     }
-    #[cfg(unix)]
-    let f = {
-        use std::os::unix::fs::OpenOptionsExt;
-        OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)
-            .map_err(|e| e.to_string())?
-    };
-    #[cfg(not(unix))]
-    let f = File::open(path).map_err(|e| e.to_string())?;
-    if !f.metadata().map_err(|e| e.to_string())?.is_file() {
-        return Err("AAF input handle must be a regular file".into());
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err("AAF source refuses reparse-point input".into());
+        }
     }
-    Ok(f)
-}
-fn read(path: &Path, cap: usize) -> Result<Vec<u8>, String> {
-    let mut f = input(path)?;
-    let size = f.metadata().map_err(|e| e.to_string())?.len();
-    if size == 0 || size > cap as u64 {
+    if meta.len() == 0 || meta.len() > cap as u64 {
         return Err("input file empty or exceeds bounded byte limit".into());
     }
-    let mut result = Vec::with_capacity(size as usize);
+    Ok((meta.len(), meta.modified().map_err(|e| e.to_string())?))
+}
+fn input(path: &Path, cap: usize) -> Result<(File, (u64, std::time::SystemTime)), String> {
+    let before = regular_stamp(&fs::symlink_metadata(path).map_err(|e| e.to_string())?, cap)?;
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x00200000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let f = options.open(path).map_err(|e| e.to_string())?;
+    if regular_stamp(&f.metadata().map_err(|e| e.to_string())?, cap)? != before {
+        return Err("AAF regular input changed while opening".into());
+    }
+    Ok((f, before))
+}
+fn read(path: &Path, cap: usize) -> Result<Vec<u8>, String> {
+    let (mut f, stamp) = input(path, cap)?;
+    let size = stamp.0 as usize;
+    let mut result = Vec::with_capacity(size);
     let mut block = vec![0; 64 << 10];
     loop {
         crate::guard::check();
-        let n = f.read(&mut block).map_err(|e| e.to_string())?;
+        // Read at most the admitted extent plus one byte, even if a regular
+        // file grows while this reviewed-domain stream is open.
+        let want = (size + 1 - result.len()).min(block.len());
+        let n = f.read(&mut block[..want]).map_err(|e| e.to_string())?;
         if n == 0 {
             break;
         }
-        if result.len().checked_add(n).is_none_or(|n| n > cap) {
-            return Err("input grew beyond bounded byte limit".into());
+        if result.len().checked_add(n).is_none_or(|n| n > size) {
+            return Err("input grew beyond admitted byte extent".into());
         }
         result.extend_from_slice(&block[..n]);
     }
-    if result.len() as u64 != size {
-        return Err("input byte count changed during verification".into());
+    if result.len() != size
+        || regular_stamp(&f.metadata().map_err(|e| e.to_string())?, cap)? != stamp
+    {
+        return Err("input byte count or regular handle changed during verification".into());
     }
     Ok(result)
 }

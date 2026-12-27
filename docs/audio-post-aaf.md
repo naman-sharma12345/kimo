@@ -203,3 +203,14 @@ to run the native gate. Independent CFB inspection, native PCM source
 byte and actual playback verification, relocation, edit/undo/reload and
 re-export, malformed metadata, correct standard Pan refusal and old
 labelled gain compatibility are checked separately.
+
+The verified return additionally rejects an actual standard gain dictionary
+that explicitly declares timewarp, non-sound data, anything other than one
+input, other-than-Amplitude parameters or a non-Rational Amplitude type.
+Optional omitted declarations do not override the actual typed Rational
+values and exact edit geometry. Reviewed input reads require a bounded
+regular file handle, not just a pathname check: Unix opens do not follow
+symlinks or wait on special pipes; Windows opens the reparse object itself
+and rejects reparse attributes on the returned handle. The input is
+rechecked before publication. No change to the PCM source payload or
+standard gain export identity is introduced by these admission checks.

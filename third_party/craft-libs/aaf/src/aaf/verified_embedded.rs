@@ -282,6 +282,77 @@ fn gain_value(o: &Obj, p: u16) -> Result<f64> {
     }
     Ok((n * 65536 / d) as f64 / 65536.)
 }
+fn gain_definition(dict: &Obj, operation: Auid) -> Result<()> {
+    // The standard UID is not a license to ignore contradictory dictionary
+    // semantics. Validate optional declarations whenever present; historical
+    // Kimo documents without a ParameterDefinition Type still carry an
+    // explicit typed Rational in every actual amplitude property.
+    let mut ops = vec(dict, pid::OPERATION_DEFINITIONS, true)?
+        .iter()
+        .filter(|d| {
+            d.class == cls::OPERATION_DEFINITION
+                && d.data(pid::IDENTIFICATION) == Some(operation.as_slice())
+        });
+    let d = ops
+        .next()
+        .ok_or_else(|| bad("missing actual gain dictionary definition"))?;
+    if ops.next().is_some() {
+        return Err(bad("ambiguous gain dictionary definition"));
+    }
+    if d.get(pid::OPDEF_IS_TIME_WARP).is_some() && data::<1>(d, pid::OPDEF_IS_TIME_WARP)? != [0] {
+        return Err(bad(
+            "gain operation dictionary declares unsupported timewarp",
+        ));
+    }
+    if d.get(pid::OPDEF_NUMBER_INPUTS).is_some() && u32p(d, pid::OPDEF_NUMBER_INPUTS)? != 1 {
+        return Err(bad(
+            "gain operation dictionary declares other than one input",
+        ));
+    }
+    if d.get(pid::OPDEF_DATA_DEFINITION).is_some() {
+        let k = weak_def(
+            d,
+            pid::OPDEF_DATA_DEFINITION,
+            &path::DATA_DEFS,
+            cls::DATA_DEFINITION,
+            dict,
+        )?;
+        if k != ddef::SOUND && k != ddef::LEGACY_SOUND {
+            return Err(bad(
+                "gain operation dictionary declares non-sound data definition",
+            ));
+        }
+    }
+    if let Some(v) = d.get(pid::OPDEF_PARAMETERS_DEFINED) {
+        if !matches!(v,Value::WeakVec(p,k,keys) if p.as_slice()==path::PARAMETER_DEFS && *k==pid::IDENTIFICATION && keys.len()==1 && keys[0]==def::PARAM_AMPLITUDE)
+        {
+            return Err(bad(
+                "gain operation dictionary declares non-Amplitude parameters",
+            ));
+        }
+    }
+    let mut params = vec(dict, pid::PARAMETER_DEFINITIONS, true)?
+        .iter()
+        .filter(|p| {
+            p.class == cls::PARAMETER_DEFINITION
+                && p.data(pid::IDENTIFICATION) == Some(def::PARAM_AMPLITUDE.as_slice())
+        });
+    let p = params
+        .next()
+        .ok_or_else(|| bad("missing Amplitude parameter definition"))?;
+    if params.next().is_some() {
+        return Err(bad("ambiguous Amplitude parameter definition"));
+    }
+    if let Some(v) = p.get(pid::PARAMDEF_TYPE) {
+        if !matches!(v,Value::Weak(p,k,key) if p.as_slice()==[pid::ROOT_META_DICTIONARY,pid::META_TYPE_DEFINITIONS] && *k==pid::META_IDENTIFICATION && key.as_slice()==def::TYPE_RATIONAL)
+        {
+            return Err(bad(
+                "gain Amplitude parameter definition declares non-Rational type",
+            ));
+        }
+    }
+    Ok(())
+}
 fn gain_group<'a>(o: &'a Obj, dict: &Obj, points: &mut usize) -> Result<(&'a Obj, EmbeddedGain)> {
     is_sound(o, dict)?;
     allow(
@@ -309,6 +380,7 @@ fn gain_group<'a>(o: &'a Obj, dict: &Obj, points: &mut usize) -> Result<(&'a Obj
             "unsupported sound operation; genuine MonoAudioPan is not gain",
         ));
     }
+    gain_definition(dict, operation)?;
     let inputs = vec(o, pid::INPUT_SEGMENTS, false)?;
     let pars = vec(o, pid::PARAMETERS, true)?;
     if inputs.len() != 1 || pars.len() != 1 || inputs[0].class != cls::SOURCE_CLIP {
