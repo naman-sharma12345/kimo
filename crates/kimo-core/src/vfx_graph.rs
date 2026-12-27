@@ -434,12 +434,18 @@ pub fn interpret(g: &Graph, order: &[String], source: &Frame, mask_clip: Option<
 fn render_plan(g: &program::Program, source: &Frame, mask_clip: Option<&Frame>, time: f64, seed: u64, clock: program::Clock<'_>) -> Result<Frame, String> {
 
     let t = clock.at(time)?;
-    if matches!(&clock, program::Clock::Local) && g.plan.iter().any(projective_roto::has_bound){
-        return Err("projective roto fitted source contract needs its actual clip host, not a standalone graph".into());
+    let mut fitted_sample=None;
+    for n in g.plan.iter().filter(|n|projective_roto::has_bound(n)){
+        let params=match &clock{
+            program::Clock::Effect(p)|program::Clock::Bound(p,_)=>*p,
+            _=>return Err("projective roto fitted source contract needs its actual clip host, not a standalone graph".into()),
+        };
+        let sampled=crate::ec_bridge::projective_roto_bound_clock(params,&n.params,time)?;
+        fitted_sample=Some(sampled);
     }
     if mask_clip.is_some_and(|m| (m.w, m.h) != (source.w,source.h)) { return Err("mask clip size mismatch".into()); }
     let external = match &clock { program::Clock::Bound(_, frames) => Some(*frames), _ => None };
-    let evaluate = |time| evaluate(&g.plan, g.uses.iter().map(|(k,v)| (k.as_str(), *v)).collect(), &g.output, source, mask_clip, external, time, seed, true);
+    let evaluate = |time| evaluate(&g.plan, g.uses.iter().map(|(k,v)| (k.as_str(), *v)).collect(), &g.output, source, mask_clip, external, time, fitted_sample, seed, true);
     let Some(last) = g.plan.last().filter(|n| n.kind == "exposure") else { return evaluate(t); };
     let samples = exposure(&last.params, t)?;
     let encoded = crate::quality::encoded();
@@ -462,7 +468,7 @@ fn render_plan(g: &program::Program, source: &Frame, mask_clip: Option<&Frame>, 
 }
 
 fn evaluate<'a>(plan: &'a [GNode], mut uses: HashMap<&'a str, usize>, output: &str,
-    source: &Frame, mask_clip: Option<&Frame>, external: Option<&inputs::Pictures>, t: f64, seed: u64, reuse_last_use: bool) -> Result<Frame, String> {
+    source: &Frame, mask_clip: Option<&Frame>, external: Option<&inputs::Pictures>, t: f64, fitted_sample: Option<f64>, seed: u64, reuse_last_use: bool) -> Result<Frame, String> {
     let mut bufs: HashMap<&str, Frame> = HashMap::new();
     for n in plan {
         crate::guard::check();
@@ -500,7 +506,10 @@ fn evaluate<'a>(plan: &'a [GNode], mut uses: HashMap<&'a str, usize>, output: &s
             "field" => studio::field(source.w, source.h, &n.params, t)?,
             "displace" => spatial::displace(get_input("source")?, get_input("map")?, &n.params, t)?,
             "affine" | "repeater" => spatial::instances(get_input("source")?, n, t)?,
-            "projective_roto_matte" => projective_roto::apply(get_input("source")?,&n.params,t)?,
+            "projective_roto_matte" => {
+                let sample=if projective_roto::has_bound(n){fitted_sample.ok_or("projective roto fitted source lacks its exact host frame")?}else{t};
+                projective_roto::apply(get_input("source")?,&n.params,sample)?
+            },
             "closed_form_matte" => closed_form_matte::apply(get_input("source")?,get_input("trimap")?,n.inputs.contains_key("background").then(||get_input("background")).transpose()?,&n.params)?,
             "edge_extend" => edge_extend::apply(get_input("source")?, &n.params)?,
             "depth_merge" => depth_merge::apply(get_input("a")?, get_input("b")?, get_input("depth_a")?, get_input("depth_b")?, &n.params, t)?,
@@ -680,7 +689,7 @@ mod last_use_tests {
                     let order=validate(&g).unwrap();
                     let plan=program::Program::compile(&g,&order).unwrap();
                     let run=|reuse|evaluate(&plan.plan,plan.uses.iter().map(|(k,v)|(k.as_str(),*v)).collect(),&plan.output,
-                        &source,Some(&mask),Some(&pictures),0.,3,reuse).unwrap();
+                        &source,Some(&mask),Some(&pictures),0.,None,3,reuse).unwrap();
                     let old=run(false);let new=run(true);
                     assert_eq!(bits(&old),bits(&new),"mode {mode}, channel {channel}, current={current}, managed={managed}");
                     assert_eq!(source_bits,bits(&source));assert_eq!(mask_bits,bits(&mask));assert_eq!(external_bits,bits(&external));
