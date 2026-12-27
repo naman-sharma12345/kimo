@@ -153,6 +153,37 @@ void *kimo_ocio_display_processor(const void *p, const char *src, const char *di
       catch(...) { error(err,cap,"unknown OCIO display processor error"); }
     return nullptr;
 }
+// For the explicitly declared PQ view, terminate the OCIO pipeline in an
+// exact, nondata display-reference linear space with no further colorspace
+// transform. This is a structural contract, not an inference of its physical
+// gamut/units or creative ViewTransform math from a name or encoding label.
+void *kimo_ocio_pinned_linear_display_processor(const void *p, const char *src, const char *display, const char *view, const char *output_space, char *err, size_t cap) noexcept {
+    try {
+        auto c=static_cast<const KimoConfig*>(p);
+        if (!c->pinned || context_marker(output_space)) throw std::runtime_error("pinned PQ requires literal display-linear destination");
+        auto input=c->config->getColorSpace(src);
+        if (!input || input->isData() || input->getReferenceSpaceType()!=OCIO::REFERENCE_SPACE_SCENE ||
+            !input->getEncoding() || std::strcmp(input->getEncoding(),"scene-linear")!=0)
+            throw std::runtime_error("pinned PQ requires declared nondata scene-reference scene-linear source space");
+        const char *target=c->config->getDisplayViewColorSpaceName(display,view);
+        if (!target || std::strcmp(target,output_space)!=0) throw std::runtime_error("pinned PQ output space must be the exact selected display/view destination");
+        bool listed=false;
+        for (const auto &name:c->spaces) if(name==output_space){listed=true;break;}
+        auto space=c->config->getColorSpace(output_space);
+        if (!listed || !space || space->isData() || space->getReferenceSpaceType()!=OCIO::REFERENCE_SPACE_DISPLAY ||
+            !space->getEncoding() || std::strcmp(space->getEncoding(),"display-linear")!=0 ||
+            space->getTransform(OCIO::COLORSPACE_DIR_TO_REFERENCE) || space->getTransform(OCIO::COLORSPACE_DIR_FROM_REFERENCE))
+            throw std::runtime_error("pinned PQ requires exact nondata display-reference display-linear identity destination (no destination encoding transform)");
+        const char *view_name=c->config->getDisplayViewTransformName(display,view);
+        auto vt=view_name && *view_name ? c->config->getViewTransform(view_name) : OCIO::ConstViewTransformRcPtr();
+        if (!view_name || !*view_name || context_marker(view_name) || !vt || std::strcmp(vt->getName(),view_name)!=0 ||
+            vt->getReferenceSpaceType()!=OCIO::REFERENCE_SPACE_SCENE || !vt->getTransform(OCIO::VIEWTRANSFORM_DIR_FROM_REFERENCE))
+            throw std::runtime_error("pinned PQ requires an explicit forward scene-to-display ViewTransform");
+        return kimo_ocio_display_processor(p,src,display,view,err,cap);
+    } catch(const std::exception &e) { error(err,cap,e.what()); }
+      catch(...) { error(err,cap,"unknown OCIO linear display processor error"); }
+    return nullptr;
+}
 void *kimo_ocio_cdl(const double *slope,const double *offset,const double *power,double sat,char *err,size_t cap) noexcept {
  try{auto t=OCIO::CDLTransform::Create();t->setSlope(slope);t->setOffset(offset);t->setPower(power);t->setSat(sat);t->setStyle(OCIO::CDL_ASC);auto r=std::make_unique<KimoProcessor>();r->cpu=OCIO::Config::CreateRaw()->getProcessor(t)->getOptimizedCPUProcessor(OCIO::OPTIMIZATION_NONE);return r.release();}
  catch(const std::exception &e){error(err,cap,e.what());}catch(...){error(err,cap,"unknown nativeCDLerror");}return nullptr;

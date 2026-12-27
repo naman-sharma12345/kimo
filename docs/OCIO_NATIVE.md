@@ -227,3 +227,93 @@ FileTransform, late illegal RGB output prior-master preservation, no-profile
 legacy identity, and older-reader schema refusal. This validates a reproducible
 explicit output transform, not ACES certification, creative look quality, or
 arbitrary external config completeness.
+
+## Explicit pinned scene-to-display-linear Rec2020 → PQ signal
+
+This additional opt-in native OCIO 2.5.2 route keeps the original schema18
+Rec709/sRGB view unchanged. It does **not** accept a view that already outputs
+PQ or infer HDR light from an arbitrary config's names. Use
+`set_pinned_ocio_pq_view_delivery` with:
+
+```json
+{
+  "selection": {
+    "config_path": "/project/reviewed-view.ocio",
+    "source": "SceneRec2020",
+    "display": "Reference HDR signal",
+    "view": "Pinned linear output",
+    "input_gamut": 1,
+    "output_gamut": 1,
+    "output_transfer": 6
+  },
+  "reference_white_nits": 203,
+  "pq_display_linear": {
+    "output_space": "DisplayLinearRec2020",
+    "display_linear_unit_nits": 400,
+    "target_peak_nits": 1000
+  }
+}
+```
+
+- The caller declares the working source gamut/white and the **post-view**
+  Rec2020 display-linear signal independently. The value 1.0 after the view
+  represents `display_linear_unit_nits`, which need not equal the scene's
+  `reference_white_nits`. The declared unit is 1..target peak nits; target
+  peak is 100..10000 nits. These are explicit declarations, not measured
+  mastering/display characteristics.
+- The exact source must be a listed, non-data scene-reference colorspace
+  with encoding `scene-linear`. The exact selected destination must be a
+  listed, non-data display-reference colorspace with encoding
+  `display-linear`, **no to/from-display-reference color transform**, and
+  an explicit forward scene-to-display `ViewTransform`. Destination aliases,
+  a scene-reference output, a second display encoding transform, and an
+  already-encoded source/destination are refused. Configuration labels do
+  not prove the physical gamut, units or creative mapping; that remains
+  an author declaration and exact config SHA256 pin.
+- The existing self-contained config and current scene-linear pipeline
+  constraints remain: source white/gamut pin, no environmental lookup or
+  external files, no decoder tone map/retag/encoded FPS blend, no declared
+  display-light PQ input or HLG reference master, no configured SDR finish.
+- Apply the immutable view including looks exactly once. Test each resulting
+  RGB component in the declared physical range 0..target peak nits and reject
+  excursions before encoding (only small floating roundoff tolerance).
+  Encode native ST2084 from absolute light **once**, without another matrix,
+  output view, project transfer, tone map, or gamut compression. Full
+  opaque 16-bit coverage is required by the RGB-only deliverable.
+- Existing `inspect_pinned_ocio_view_delivery`, `render_pinned_ocio_view_still`,
+  and `export_ocio_view_video` select the stored pinned profile explicitly.
+  `render_pinned_ocio_view_still` emits **signal** PNG16 codes, not an HDR
+  display playback file. `export_ocio_view_video` supports full-range
+  Rec2020/PQ RGB16 FFV1 MKV or limited-range Rec2020/PQ BT2020nc YUV42010
+  HEVC MP4. Stereo audio follows the existing explicit export route.
+- No automatic static mastering metadata: the unrelated ordinary project
+  mastering display, MaxCLL and MaxFALL are not inherited. A caller-declared
+  target peak is not a measured mastering report or HDR10 certification.
+  No HLG, dynamic metadata, DV, ACES or calibrated-display claim in this
+  path. Other project exports retain the existing ordinary pipeline.
+- `set_pinned_ocio_view_delivery {"clear":true}` clears either explicit
+  pinned profile. PQ pin/template persistence requires **schema19**; SDR
+  pin alone remains schema18 and ordinary projects retain their previous
+  schema. Readers without native OCIO may load valid declarations; only
+  explicit view processing fails closed.
+
+The authored `tests/data/pinned_rec2020_display_linear.ocio` fixture uses
+an explicit noncommuting scene-to-display matrix and display-linear identity
+output. `examples/pinned_ocio_pq_proof.py` evaluates it using independent
+PyOpenColorIO 2.5.2 and the analytic matrix + ST2084 equations. It checks
+exact still/FFV1 master signal bytes, HEVC10 tags and limited matrix sample,
+absence of inherited mastering metadata, physical peak and opaque coverage,
+stale config/white, refusal of double-encoding output and HLG, atomic late
+failures, old-reader refusal and default/ordinary pixel parity. No external
+assets are downloaded; the tiny charts are code-authored numerical fixtures.
+
+```
+cargo test -p kimo-core --test pinned_ocio_pq
+cargo test -p kimo-core --features native-ocio --test pinned_ocio_pq
+cargo test -p kimo-core --lib pinned_pq_units_peak_and_preflight_are_absolute
+python examples/pinned_ocio_pq_proof.py /path/native-mcp NEW_OUT \
+    --baseline /path/pre-PQ-schema18-mcp --default /path/default-schema19-mcp
+```
+
+The optional build requires the exact matching official OCIO2.5.2 runtime,
+headers and Python module from the existing pinned view prerequisites.

@@ -12,6 +12,7 @@ unsafe extern "C" {
     fn kimo_ocio_name(p:*const c_void,catalog:i32,index:usize)->*const c_char;
     fn kimo_ocio_processor(p:*const c_void,src:*const c_char,dst:*const c_char,err:*mut c_char,cap:usize)->*mut c_void;
     fn kimo_ocio_display_processor(p:*const c_void,src:*const c_char,display:*const c_char,view:*const c_char,err:*mut c_char,cap:usize)->*mut c_void;
+    fn kimo_ocio_pinned_linear_display_processor(p:*const c_void,src:*const c_char,display:*const c_char,view:*const c_char,output_space:*const c_char,err:*mut c_char,cap:usize)->*mut c_void;
     fn kimo_ocio_cdl(slope:*const f64,offset:*const f64,power:*const f64,sat:f64,err:*mut c_char,cap:usize)->*mut c_void;
     fn kimo_ocio_processor_free(p:*mut c_void);
     fn kimo_ocio_noop(p:*const c_void)->i32;
@@ -66,6 +67,14 @@ impl Config {
     pub fn display_processor(&self,src:&str,display:&str,view:&str)->Result<Processor,String>{
         let (src,display,view)=(name(src)?,name(display)?,name(view)?);let mut err=[0;4096];
         let handle=NonNull::new(unsafe{kimo_ocio_display_processor(self.handle.as_ptr(),src.as_ptr(),display.as_ptr(),view.as_ptr(),err.as_mut_ptr(),err.len())}).ok_or_else(||diagnostic(&err))?;
+        Ok(Processor{handle})
+    }
+    /// Terminate the exact pinned forward view in declared display-linear
+    /// identity destination; native ST2084 signal encoding is separate.
+    pub(crate) fn pinned_linear_display_processor(&self,src:&str,display:&str,view:&str,output_space:&str)->Result<Processor,String>{
+        let (src,display,view,output_space)=(name(src)?,name(display)?,name(view)?,name(output_space)?);
+        let mut err=[0;4096];
+        let handle=NonNull::new(unsafe{kimo_ocio_pinned_linear_display_processor(self.handle.as_ptr(),src.as_ptr(),display.as_ptr(),view.as_ptr(),output_space.as_ptr(),err.as_mut_ptr(),err.len())}).ok_or_else(||diagnostic(&err))?;
         Ok(Processor{handle})
     }
     /// Processor owns OCIO's CPU handle and may outlive this Config.

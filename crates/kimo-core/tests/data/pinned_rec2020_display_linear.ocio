@@ -1,0 +1,32 @@
+ocio_profile_version: 2
+environment: {}
+search_path: ""
+strictparsing: true
+luma: [0.2627, 0.6780, 0.0593]
+roles:
+  default: SceneRec2020
+  scene_linear: SceneRec2020
+file_rules:
+  - !<Rule> {name: Default, colorspace: default}
+displays:
+  Reference HDR signal:
+    - !<View> {name: Pinned linear output, view_transform: Proof mapping, display_colorspace: DisplayLinearRec2020}
+active_displays: []
+active_views: []
+default_view_transform: Proof mapping
+view_transforms:
+  - !<ViewTransform>
+    name: Proof mapping
+    from_scene_reference: !<MatrixTransform> {matrix: [0.6,0.2,0.1,0, 0.1,0.7,0.1,0, 0.05,0.1,0.75,0, 0,0,0,1]}
+display_colorspaces:
+  - !<ColorSpace>
+    name: DisplayLinearRec2020
+    encoding: display-linear
+    isdata: false
+    bitdepth: 32f
+colorspaces:
+  - !<ColorSpace>
+    name: SceneRec2020
+    encoding: scene-linear
+    isdata: false
+    bitdepth: 32f
