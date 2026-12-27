@@ -43,7 +43,7 @@ def prep_video(original, dest, first):
     vf = f"select=between(n\\,{first}\\,{first+31}),settb=1/25,setpts=N,scale={W}:{H}:flags=area,setsar=1"
     subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(original),
                     "-map", "0:v:0", "-an", "-vf", vf, "-frames:v", "32",
-                    "-r", "25", "-fps_mode", "passthrough", "-c:v", "png",
+                    "-fps_mode", "passthrough", "-enc_time_base", "1:25", "-c:v", "png",
                     "-pix_fmt", "rgb24", "-threads:v", "1",
                     "-video_track_timescale", "25000", str(dest)], check=True)
     probe = json.loads(subprocess.check_output(["ffprobe", "-v", "error",
