@@ -41,6 +41,7 @@
 
 mod ids;
 pub mod linked_audio;
+pub mod verified_embedded;
 pub mod properties;
 mod read;
 pub(crate) mod store;

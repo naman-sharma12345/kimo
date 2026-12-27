@@ -333,7 +333,7 @@ fn add_file_mobs(doc: &Document, files: Vec<FileMob>, w: &mut W<'_>, output: &mu
         );
         if let Some(data) = &source.embedded {
             output.essence.push(
-                Obj::new(cls::ESSENCE_DATA).data_prop(pid::ESSENCE_MOB_ID, file_id.to_vec()).with(pid::ESSENCE_STREAM, Value::Stream(data.clone())),
+                Obj::new(cls::ESSENCE_DATA).data_prop(pid::ESSENCE_MOB_ID, file_id.to_vec()).with(pid::ESSENCE_STREAM, Value::Stream(data.clone(), store::BYTE_ORDER_UNSPECIFIED)),
             );
         }
     }

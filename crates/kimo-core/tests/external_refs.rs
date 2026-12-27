@@ -250,6 +250,7 @@ fn open_sites_are_classified() {
         ("ext/aaf_tools.rs", 1, "explicit caller AAF import document; imported source media becomes a normal registered Asset.path"),
         ("ext/aaf_tools/audio_post.rs", 2, "explicit caller AAF document and original WAV metadata: project sources resolved via Project::resolve on export, linked locators resolved against caller AAF parent on import and registered as assets"),
         ("ext/aaf_tools/audio_embedded.rs", 2, "PROJECT-DERIVED pinned original WAV canonicalized through Project::resolve and checked full SHA256 on the exact native PCM capture stream; private staged AAF reopened, not an external path reference"),
+        ("ext/aaf_tools/audio_ingest.rs", 1, "explicit caller-reviewed AAF path with bounded regular-file open and full SHA, private staged outputs reopened by same helper; only exact package-relative generated WAV assets persist"),
         ("ext/export_fast.rs", 2, "resolved Pic/Aud paths in temporary plan assembled through Project::resolve (or generated concat list); second site is test-only argv inspection literal"),
         ("ext/chart_tools.rs", 1, "explicit caller CSV input path; chart data and generated text/shape clips are copied into project"),
         ("ext/export_formats.rs", 3, "raw frame stdin input, then completed picture file and generated WAV of the timeline mix for mux; no unresolved project path"),

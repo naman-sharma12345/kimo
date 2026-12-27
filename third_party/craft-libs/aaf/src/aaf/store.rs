@@ -41,7 +41,7 @@ pub(crate) const SF_WEAK_SET: u16 = 0x1A;
 
 const BYTE_ORDER_LE: u8 = 0x4C;
 const BYTE_ORDER_BE: u8 = 0x42;
-const BYTE_ORDER_UNSPECIFIED: u8 = 0x55;
+pub(crate) const BYTE_ORDER_UNSPECIFIED: u8 = 0x55;
 const FORMAT_VERSION: u8 = 0x20;
 
 /// A property value.
@@ -55,7 +55,7 @@ pub(crate) enum Value {
     /// (path of pids from the root to the target collection, key pid, key)
     Weak(Vec<u16>, u16, Vec<u8>),
     WeakVec(Vec<u16>, u16, Vec<Vec<u8>>),
-    Stream(Vec<u8>),
+    Stream(Vec<u8>, u8),
 }
 
 /// An AAF object: its class and properties.
@@ -114,7 +114,7 @@ impl Obj {
     }
     pub fn stream(&self, pid: u16) -> Option<&[u8]> {
         match self.get(pid)? {
-            Value::Stream(d) => Some(d),
+            Value::Stream(d, _) => Some(d),
             _ => None,
         }
     }
@@ -328,7 +328,7 @@ impl W {
                     self.cfb.stream(node, &format!("{name} index"), index).map_err(|e| e.to_string())?;
                     (SF_WEAK_VECTOR, utf16z(&name))
                 }
-                Value::Stream(data) => {
+                Value::Stream(data, _order) => {
                     let name = storage_name(pid);
                     self.cfb.stream(node, &name, data.clone()).map_err(|e| e.to_string())?;
                     // Kimo: AAF Stored Format §1.2.1.10.3 distinguishes
@@ -543,7 +543,7 @@ impl R<'_> {
                     }
                     let name = utf16_of(&v[1..]);
                     if name.is_empty() { return Err(bad("empty data stream name")); }
-                    Value::Stream(self.stream(entry, &name)?)
+                    Value::Stream(self.stream(entry, &name)?, v[0])
                 }
                 _ => Value::Data(v.to_vec()),
             };

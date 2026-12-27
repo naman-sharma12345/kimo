@@ -5,6 +5,8 @@
 use super::kit::*;
 #[path = "aaf_tools/audio_post.rs"]
 mod audio_post;
+#[path = "aaf_tools/audio_ingest.rs"]
+mod audio_ingest;
 use crate::model::Source as KSource;
 use craft_aaf::model::{CClip, CItem, CKind, CMarker, CTrack, CTransition, Composition, Document, Gain, Source};
 use craft_timeline::time::{FrameRate, Tick, TICKS_PER_SECOND};
@@ -144,4 +146,5 @@ pub fn commands() -> Vec<Command> { vec![
     Command { name: "import_aaf", description: "Import an AAF or OMF document's first composition onto new kimo tracks. Imports picture clips (with their linked sound), unlinked sound on audio tracks with clip gain, dissolves, markers. Media found by path (or next to the document); embedded media, nested sequences and effects are listed in notes. audio_post:true strictly restores linked PCM sound edits and gain automation without guessing picture/audio linkage.", mutates: true,
         schema: obj(vec![("path", s(".aaf or .omf file")), ("start", n("timeline seconds to place it at, default 0")), ("audio_post", json!({"type":"boolean","description":"strict 48 kHz linked PCM sound AAF import; reject unsupported data"}))], &["path"]),
         run: import_aaf },
+    audio_ingest::command(),
 ] }
