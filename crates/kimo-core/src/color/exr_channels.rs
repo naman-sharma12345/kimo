@@ -769,6 +769,16 @@ fn registration(h: &exr::meta::header::Header) -> Registration {
 /// ordinary picture, but its pixel footprints/visibility cannot be paired
 /// with a single pinhole depth/ID/normal/motion ray or planar shadow map.
 fn validate_registered_camera_marker(h: &exr::meta::header::Header) -> Result<(), String> {
+    // Classify an explicitly aperture-resolved producer before checking its
+    // dependent lens fields. EXR attributes are hash maps: otherwise a radius
+    // or sample count could be visited before the camera model, leading to
+    // inconsistent, less actionable diagnostics for the same valid image.
+    if h.own_attributes.other.iter().chain(h.shared_attributes.other.iter()).any(
+        |(key, value)| key.eq("kimoCameraModel")
+            && matches!(value, AttributeValue::Text(t) if t.eq("thin_lens_uniform_disk")),
+    ) {
+        return Err("registered EXR requires pinhole projection; an explicitly finite-aperture resolved image cannot be paired with pinhole geometry or shadow registration".into());
+    }
     let mut pinhole = false;
     let mut focus = None;
     let mut radius = None;

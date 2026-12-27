@@ -149,6 +149,7 @@ compare_ranges c56b1ff8d178638e
 compare_reference 6db207fe7ba28321
 compile_scene3d_descriptor 620bbd49ab4deec8
 compute_text_bounds a1e565a4cc3fe0e4
+conform_input_color 2b175cab80b599ff
 conform_source_media 70d687dfa17ddc5a
 connect_nodes b6edfff20b9c6d1f
 contact_sheet 81736e8a9b89e7df
@@ -222,9 +223,9 @@ export_format 7d31a468003ebc51
 export_gif e3829ad88866844c
 export_grade_lut c25c05b9400b97b1
 export_high_bit c67d5e5efd756824
-export_job_start 74344231cadf0cab
+export_job_start 123a522e443af421
 export_lottie 1b50ced76d6d74a7
-export_manifest ba5041cada0f270e
+export_manifest f769f20fa3ac1300
 export_markers c5f19c725a715d76
 export_native_shot_plate ebf7e1d9b8227efa
 export_ocio_view_video 78b47578708559a2
@@ -491,6 +492,7 @@ render_particle_flow 95a456d9c677b106
 render_particle_flow_motion b6298607fed11ab0
 render_scene3d_cpu 50f3d3d5293b26fd
 render_scene3d_linear_beauty 46c76aed0d01231c
+render_scene3d_linear_composite 0c2761b9c24a7d08
 render_scene3d_sequence d5ead1993608f34f
 render_scene3d_shadow_catcher 853d9d4107ca01bd
 render_scene3d_wgpu 4ee85471cd6e77f7

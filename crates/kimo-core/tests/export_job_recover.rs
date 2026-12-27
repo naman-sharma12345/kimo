@@ -47,3 +47,53 @@ fn again(ss: &mut Session, d: &std::path::Path) -> Value { c(ss, "export_job_sta
     let d = tmp("key"); let mut ss = first(&d); let mut i = idx(&d); i["chunks"]["1"]["key"] = json!("0000000000000000"); put_idx(&d, &i);
     let s = again(&mut ss, &d); assert_eq!(rendered(&s), vec![(1, "key_changed".to_string())], "{s}"); std::fs::remove_dir_all(&d).ok();
 }
+
+
+#[test]
+fn same_stamp_chunk_bytes_and_requested_grid_are_independently_verified() {
+    let d=tmp("byte_grid");
+    let mut ss=Session::new();
+    c(&mut ss,"project_set",json!({"width":64,"height":36,"fps":24}));
+    let t=c(&mut ss,"add_track",json!({}))["track_id"].clone();
+    c(&mut ss,"add_shape",json!({"track_id":t,"shape":"rect","width":12,"height":12,"start":0,"duration":1}));
+    let out=d.join("out.mp4");
+    let run=|chunk_s:f64|json!({"path":out.to_str().unwrap(),"chunk_s":chunk_s,"wait":true,"fast":false,"hybrid":false});
+    let call=|s:&mut Session,name:&str,dt:f64| c(s,name,run(dt))["status"].clone();
+    let first=call(&mut ss,"export_job_start",0.5);
+    assert_eq!(first["state"],"done","{first}");assert_eq!(frames(&out),24);
+    let f=chunk(&d,0);
+    let mut original=std::fs::read(&f).unwrap();
+    // A legal ISO BMFF free box produces a valid same-size alternate byte
+    // sequence without changing video packets or decoded pixels.
+    original.extend_from_slice(&12u32.to_be_bytes()); original.extend_from_slice(b"free");original.extend_from_slice(b"orig");
+    std::fs::write(&f,&original).unwrap();
+    let mut i=idx(&d);i["chunks"]["0"]["bytes"]=json!(original.len());i["chunks"]["0"]["sha256"]=json!(kimo_core::deps::sha256_hex(&original));put_idx(&d,&i);
+    let resumed=call(&mut ss,"resume_job",0.5);
+    assert_eq!(resumed["state"],"done","{resumed}");assert_eq!(resumed["result"]["reused"],json!([0,1]));
+    let decode=|p:&std::path::Path|{
+        let x=std::process::Command::new("ffmpeg").args(["-v","error","-threads","1","-i"]).arg(p).args(["-map","0:v:0","-f","rawvideo","-pix_fmt","rgba","-"]).output().unwrap();
+        assert!(x.status.success());x.stdout
+    };
+    let good=decode(&out);let mt=std::fs::metadata(&f).unwrap().modified().unwrap();let mut altered=original.clone();
+    let n=altered.len();altered[n-4..].copy_from_slice(b"edit");std::fs::write(&f,&altered).unwrap();
+    std::fs::OpenOptions::new().write(true).open(&f).unwrap().set_times(std::fs::FileTimes::new().set_modified(mt)).unwrap();
+    let md=std::fs::metadata(&f).unwrap();assert_eq!(md.len(),original.len() as u64);assert_eq!(md.modified().unwrap(),mt);
+    assert_eq!(frames(&f),12);assert_ne!(kimo_core::deps::sha256_hex(&altered),i["chunks"]["0"]["sha256"].as_str().unwrap());
+    let repair=call(&mut ss,"resume_job",0.5);
+    assert_eq!(repair["state"],"done","{repair}");assert_eq!(repair["result"]["reused"],json!([1]));
+    assert_eq!(rendered(&repair),vec![(0,"file_hash_mismatch".into())]);assert_eq!(decode(&out),good);
+    assert_ne!(std::fs::read(&f).unwrap(),altered);
+    // Index range is independently verified, not merely inferred from key.
+    let mut i=idx(&d);i["chunks"]["0"]["range"]=json!([12,24]);put_idx(&d,&i);
+    let range=call(&mut ss,"resume_job",0.5);
+    assert_eq!(range["state"],"done","{range}");assert_eq!(rendered(&range),vec![(0,"range_mismatch".into())]);assert_eq!(decode(&out),good);
+    // Different chunk grid, same project/active clip. Prior code reused
+    // twelve-frame chunks in six-frame slots, publishing too long a master.
+    let grid=call(&mut ss,"export_job_start",0.25);
+    assert_eq!(grid["state"],"done","{grid}");assert!(grid["result"]["reused"].as_array().unwrap().is_empty(),"{grid}");
+    assert_eq!(rendered(&grid).len(),4);assert_eq!(frames(&out),24);
+    let new_index=idx(&d);
+    for i in 0..4{let entry=&new_index["chunks"][i.to_string()];assert_eq!(entry["range"],json!([6*i,6*(i+1)]));assert_eq!(entry["frames"],6);}
+    let stable=call(&mut ss,"resume_job",0.25);assert_eq!(stable["result"]["reused"],json!([0,1,2,3]));assert_eq!(frames(&out),24);
+    std::fs::remove_dir_all(&d).ok();
+}

@@ -18,16 +18,21 @@ impl Frame {
     /// pool at every blend/reduction, even as dead children filled it.
     /// Every pixel is overwritten, so no redundant zero-fill is needed.
     pub(crate) fn clone_using_pool(&self) -> Self {
+        Self::copy_using_pool(self.w,self.h,&self.d)
+    }
+    /// A graph stripe borrows a slice of a full image. Copy directly
+    /// into recyclable storage, without cloning the external full frame.
+    pub(crate) fn copy_using_pool(w:usize,h:usize,pixels:&[f32])->Self {
         crate::guard::check();
-        if let Some(mut d) = pool_take(self.d.len()) {
-            d.copy_from_slice(&self.d);
-            return Self { w:self.w,h:self.h,d };
+        if let Some(mut d) = pool_take(pixels.len()) {
+            d.copy_from_slice(pixels);
+            return Self { w,h,d };
         }
-        crate::guard::reserve(self.d.len().saturating_mul(4));
+        crate::guard::reserve(pixels.len().saturating_mul(4));
         let mut d=Vec::new();
-        d.try_reserve_exact(self.d.len()).unwrap_or_else(|e|panic!("cannot allocate graph frame copy: {e}"));
-        d.extend_from_slice(&self.d);
-        Self { w:self.w,h:self.h,d }
+        d.try_reserve_exact(pixels.len()).unwrap_or_else(|e|panic!("cannot allocate graph frame copy: {e}"));
+        d.extend_from_slice(pixels);
+        Self { w,h,d }
     }
 
 }

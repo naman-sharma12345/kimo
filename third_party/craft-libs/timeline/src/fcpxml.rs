@@ -754,6 +754,7 @@ impl<'a> Imp<'a, '_, '_> {
                 ("adjust-volume", TrackKind::Audio) => {
                     if let Some(p) = self.kparam(a, "amount", &kt, |v| ParamValue::Float(parse_db(v))) {
                         set_param(self.b.catalog, ti, "volume", "level", p);
+                        if let Some(inst)=ti.effect_mut("volume"){inst.enabled=flag(a,"enabled").unwrap_or(true);}
                     }
                 }
                 ("filter-video", TrackKind::Video) | ("filter-audio", TrackKind::Audio) => {

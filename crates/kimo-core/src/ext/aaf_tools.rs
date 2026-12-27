@@ -9,7 +9,8 @@ use crate::model::Source as KSource;
 use craft_aaf::model::{CClip, CItem, CKind, CMarker, CTrack, CTransition, Composition, Document, Gain, Source};
 use craft_timeline::time::{FrameRate, Tick, TICKS_PER_SECOND};
 use craft_timeline::Report;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use super::interchange_tools::{legacy_audio_routes, LegacyAudioRoutes};
 
 fn tk(s: f64) -> Tick { Tick((s * TICKS_PER_SECOND as f64).round() as i64) }
 fn secs(t: Tick) -> f64 { t.0 as f64 / TICKS_PER_SECOND as f64 }
@@ -17,11 +18,13 @@ fn notes(r: &Report, out: &mut Vec<String>) { for e in &r.entries { out.push(if 
 const ID: craft_aaf::Identity<'static> = craft_aaf::Identity { company: "kimo", product: "kimo", version: env!("CARGO_PKG_VERSION"), platform: std::env::consts::OS,
     product_id: [0x6b, 0x69, 0x6d, 0x6f, 0x2d, 0x61, 0x61, 0x66, 0x2d, 0x65, 0x78, 0x70, 0x6f, 0x72, 0x74, 0x31] };
 
-fn to_doc(p: &crate::model::Project, out: &mut Vec<String>) -> Document {
+fn to_doc(p: &crate::model::Project, routes: &LegacyAudioRoutes, out: &mut Vec<String>) -> Document {
     let rate = FrameRate::from_f64(if p.fps > 0.0 { p.fps } else { 30.0 });
-    let mut doc = Document::default(); let mut src: HashMap<(String, bool), usize> = HashMap::new();
-    let mut source = |doc: &mut Document, path: &str, a: &crate::model::Asset, pic: bool| -> usize {
-        *src.entry((path.to_string(), pic)).or_insert_with(|| { doc.sources.push(Source { key: path.to_string(), name: std::path::Path::new(path).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default(),
+    let mut doc = Document::default(); let mut src: HashMap<(String, bool, bool), usize> = HashMap::new();
+    // Distinct source master mobs for independent audio and compound
+    // picture/sound. Same filename and clock are NOT evidence of linkage.
+    let mut source = |doc: &mut Document, path: &str, a: &crate::model::Asset, pic: bool, independent: bool| -> usize {
+        *src.entry((path.to_string(), pic, independent)).or_insert_with(|| { doc.sources.push(Source { key: format!("kimo:{}:{path}",if independent{"independent-audio"}else{"media"}), name: std::path::Path::new(path).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default(),
             kind: if pic { CKind::Picture } else { CKind::Sound }, path: Some(path.to_string()), channel: None, channels: if pic { 0 } else { 2 }, file_channels: if pic { 0 } else { 2 },
             width: a.width, height: a.height, frame_rate: FrameRate::from_f64(if a.fps > 0.0 { a.fps } else { p.fps.max(1.0) }), sample_rate: 48_000, bits: 16,
             length: if crate::render::is_still_path(path) && pic { Tick::ZERO } else { tk(a.duration) }, offset: Tick::ZERO, start_tc: None, tc_rate: rate, embedded: None, markers: vec![], nested: None }); doc.sources.len() - 1 })
@@ -42,7 +45,7 @@ fn to_doc(p: &crate::model::Project, out: &mut Vec<String>) -> Document {
         let (mut tp, mut ts) = (0.0f64, 0.0f64);
         for c in clips {
             let KSource::Media { asset } = &c.source else { out.push(format!("\"{}\" is not media; AAF and OMF carry media clips only", c.name.clone().unwrap_or_else(|| c.id.clone()))); continue };
-            let Some(a) = p.assets.get(asset) else { continue }; let path = p.resolve(&a.path); let audio_only = c.props.get("audio_only").map_or(false, |q| q.base >= 0.5) || a.width == 0; let still = crate::render::is_still_path(&path);
+            let Some(a) = p.assets.get(asset) else { continue }; let path = p.resolve(&a.path); let audio_only = c.props.get("audio_only").map_or(false, |q| q.base >= 0.5) || a.width == 0;
             let name = c.name.clone().unwrap_or_else(|| c.id.clone()); let vol = c.audio.volume.base;
             let tr_in = c.transition_in.as_ref().filter(|t| home.contains_key(c.id.as_str()) || ["crossfade", "dissolve", "dip_black", "dip_white"].contains(&t.kind.as_str())).filter(|t| t.duration > 0.0);
             let mut place = |trk: &mut CTrack, cursor: &mut f64, s: usize, kind_pic: bool| {
@@ -54,8 +57,8 @@ fn to_doc(p: &crate::model::Project, out: &mut Vec<String>) -> Document {
                 trk.items.push(CItem::Clip(CClip { len: tk(c.duration), source: s, start: tk(c.in_point), gain: (!kind_pic && (vol - 1.0).abs() > 1e-6).then(|| Gain::Constant(vol)), name: name.clone() }));
                 *cursor = start + c.duration;
             };
-            if !audio_only { let s = source(&mut doc, &path, a, true); place(&mut pic, &mut tp, s, true); }
-            if !still { let s = source(&mut doc, &path, a, false); place(&mut snd, &mut ts, s, false); }
+            if !audio_only { let s = source(&mut doc, &path, a, true, false); place(&mut pic, &mut tp, s, true); }
+            if routes.heard.contains(&c.id) { let s = source(&mut doc, &path, a, false, audio_only); place(&mut snd, &mut ts, s, false); }
             if (c.speed - 1.0).abs() > 1e-6 { out.push(format!("\"{name}\": speed {} is written at normal speed (AAF motion effects are not written)", c.speed)); }
         }
         if !pic.items.is_empty() { vn += 1; pic.number = vn; comp.tracks.push(pic); }
@@ -74,8 +77,9 @@ fn export_aaf(ss: &mut Session, a: &Value) -> Result<Value, String> {
     }}
     if std::path::Path::new(&path).exists() && !a.get("overwrite").and_then(|v| v.as_bool()).unwrap_or(false) { return Err(format!("{path} exists; pass overwrite: true to replace it")); }
     let mut out = vec![];
-    let audio_losses = crate::audio::crossfade::legacy_interchange_audio_losses(&ss.project, &mut out)?;
-    let mut doc = to_doc(&ss.project, &mut out);
+    let mut audio_losses = crate::audio::crossfade::legacy_interchange_audio_losses(&ss.project, &mut out)?;
+    let routes = legacy_audio_routes(&ss.project, &mut out, &mut audio_losses)?;
+    let mut doc = to_doc(&ss.project, &routes, &mut out);
     if fmt == "omf" { let n = doc.compositions[0].tracks.len(); doc.compositions[0].tracks.retain(|t| t.kind == CKind::Sound); if doc.compositions[0].tracks.len() < n { out.push("OMF carries sound only: the picture tracks are not written".into()); } }
     if doc.compositions[0].tracks.is_empty() { return Err("no media clips to export".into()); }
     let mut rep = Report::default();
@@ -86,6 +90,35 @@ fn export_aaf(ss: &mut Session, a: &Value) -> Result<Value, String> {
     Ok(json!({"path": path, "format": fmt, "bytes": bytes.len(), "picture_tracks": c.tracks.iter().filter(|t| t.kind == CKind::Picture).count(), "sound_tracks": c.tracks.iter().filter(|t| t.kind == CKind::Sound).count(), "sources": doc.sources.len(), "notes": out, "audio_losses": audio_losses}))
 }
 
+/// One shared exact edit-unit placement pass for both track kinds. Retain
+/// the legacy dissolve overlap conversion, but never use a floating 20ms
+/// "near the picture" heuristic to identify independent sound.
+type Placed<'a> = (Tick, Tick, &'a CClip, Option<(Tick,String)>);
+fn place_segments(t: &CTrack) -> Vec<Placed<'_>> {
+    let mut placed: Vec<Placed<'_>> = Vec::new();
+    let mut cur=Tick::ZERO;
+    let mut pending=None;
+    for it in &t.items {
+        match it {
+            CItem::Filler(l)=>cur=cur+*l,
+            CItem::Transition(tr)=>{
+                if let Some(last)=placed.last_mut(){if last.1>tr.len{last.1=last.1-tr.len;}}
+                cur=cur-tr.len;
+                pending=Some((tr.len,tr.effect.clone()));
+            }
+            CItem::Clip(c)=>{placed.push((cur,c.len,c,pending.take()));cur=cur+c.len;}
+        }
+    }
+    placed
+}
+type SoundKey=(String,String,Tick,Tick,Tick);
+fn sound_key(doc:&Document,start:Tick,len:Tick,c:&CClip)->Option<SoundKey>{
+    let s=doc.sources.get(c.source)?;
+    let path=s.path.as_ref()?;
+    if s.channel.is_some(){return None;}
+    Some((s.key.clone(),path.clone(),start,len,c.start-s.offset))
+}
+
 fn import_aaf(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let path = str_arg(a, "path")?.to_string();
     if let Some(v)=a.get("audio_post") {if v.as_bool().ok_or("audio_post must be a boolean")? {return audio_post::import(ss,&path,a);}}
@@ -94,32 +127,54 @@ fn import_aaf(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let doc = if omf { craft_aaf::omf::read(&bytes, &mut rep) } else { craft_aaf::aaf::read(&bytes, &mut rep) }.map_err(|e| format!("could not read the {} file: {e}", if omf { "OMF" } else { "AAF" }))?;
     let mut out = vec![]; notes(&rep, &mut out);
     let comp = doc.compositions.first().ok_or("the document has no composition")?; let offset = opt_num(a, "start", 0.0); let base = std::path::Path::new(&path).parent().map(|d| d.to_path_buf());
-    let mut assets: HashMap<usize, Option<String>> = HashMap::new(); let mut pictures: Vec<(String, f64)> = vec![]; let (mut tracks, mut n) = (vec![], 0usize);
+    let mut assets: HashMap<usize, Option<String>> = HashMap::new();
+    let placed:Vec<_>=comp.tracks.iter().map(place_segments).collect();
+    // A sound item is consumed at most once, even if several pictures
+    // reference identical source media. Refuse ambiguity and channel folds.
+    let mut sound:HashMap<SoundKey,Vec<(usize,usize)>>=HashMap::new();
+    for (ti,t) in comp.tracks.iter().enumerate().filter(|(_,t)|t.kind==CKind::Sound){
+        let _=t;
+        for (si,(start,len,c,_)) in placed[ti].iter().enumerate(){
+            if doc.sources.get(c.source).is_some_and(|s|s.channel.is_some()){
+                return Err(format!("audio '{}' selects a source channel; use audio_post:true or printed stems for exact channel routing",c.name));
+            }
+            if let Some(k)=sound_key(&doc,*start,*len,c){sound.entry(k).or_default().push((ti,si));}
+        }
+    }
+    let mut collapsed=HashSet::new();
+    let (mut tracks, mut n) = (vec![], 0usize);
     let mut asset_of = |ss: &mut Session, i: usize, out: &mut Vec<String>| -> Option<String> {
         assets.entry(i).or_insert_with(|| { let s = doc.sources.get(i)?; if s.nested.is_some() { out.push(format!("nested sequence \"{}\" is not imported", s.name)); return None; }
             let Some(p) = s.path.clone() else { out.push(format!("\"{}\": embedded media is not imported", s.name)); return None };
             let p = if std::path::Path::new(&p).exists() { p } else { base.as_ref().map(|b| b.join(&p).to_string_lossy().to_string()).filter(|q| std::path::Path::new(q).exists()).unwrap_or(p) };
             match crate::commands::dispatch_nested(ss, "import_media", &json!({"path": p})) { Ok(r) => r["asset_id"].as_str().map(String::from), Err(e) => { out.push(format!("media {p} is offline ({e}); its clips are skipped")); None } } }).clone()
     };
-    for kind in [CKind::Picture, CKind::Sound] { for t in comp.tracks.iter().filter(|t| t.kind == kind) {
-        // place segments: a transition overlaps the segments around it (the outgoing one runs on under it)
-        let mut placed: Vec<(f64, f64, &CClip, Option<(f64, String)>)> = vec![]; let mut cur = 0.0; let mut pending: Option<(f64, String)> = None;
-        for it in &t.items { match it {
-            CItem::Filler(l) => cur += secs(*l),
-            CItem::Transition(tr) => { let d = secs(tr.len); if let Some(last) = placed.last_mut() { if last.1 > d { last.1 -= d; } } cur -= d; pending = Some((d, tr.effect.clone())); }
-            CItem::Clip(c) => { placed.push((cur, secs(c.len), c, pending.take())); cur += secs(c.len); }
-        } }
+    for kind in [CKind::Picture, CKind::Sound] { for (ti,t) in comp.tracks.iter().enumerate().filter(|(_,t)| t.kind == kind) {
         let mut tid: Option<String> = None; let mut made: Vec<(String, Option<(f64, String)>)> = vec![];
-        for (start, len, c, tr) in placed {
-            let s = doc.sources.get(c.source); let key = s.map(|s| s.key.clone()).unwrap_or_default();
-            if kind == CKind::Sound && pictures.iter().any(|(k, t0)| *k == key && (t0 - start).abs() < 0.02) { continue; } // its sound plays with the picture clip
+        for (si,(start,len,c,tr)) in placed[ti].iter().enumerate() {
+            let s = doc.sources.get(c.source);
+            if kind == CKind::Sound && collapsed.contains(&(ti,si)) { continue; }
             let Some(asset) = asset_of(ss, c.source, &mut out) else { continue };
             if tid.is_none() { tid = crate::commands::dispatch_nested(ss, "add_track", &json!({"name": t.name}))?["track_id"].as_str().map(String::from); tracks.extend(tid.clone()); }
             let src_in = secs(c.start - s.map_or(Tick::ZERO, |s| s.offset)).max(0.0);
-            let r = if kind == CKind::Picture { pictures.push((key, start)); crate::commands::dispatch_nested(ss, "add_clip", &json!({"track_id": tid, "source_type": "media", "asset_id": asset, "start": start + offset, "duration": len, "in_point": src_in}))? }
-                else { let vol = match &c.gain { Some(Gain::Constant(g)) => *g, _ => 1.0 }; crate::commands::dispatch_nested(ss, "add_audio_clip", &json!({"asset_id": asset, "track_id": tid, "start": start + offset, "duration": len, "in_point": src_in, "volume": vol}))? };
-            if matches!(c.gain, Some(Gain::Varying { .. })) { out.push(format!("\"{}\": gain automation imported as its level only", c.name)); }
-            n += 1; made.push((r["clip_id"].as_str().unwrap_or_default().to_string(), tr));
+            let r=if kind==CKind::Picture{
+                let r=crate::commands::dispatch_nested(ss,"add_clip",&json!({"track_id":tid,"source_type":"media","asset_id":asset,"start":secs(*start)+offset,"duration":secs(*len),"in_point":src_in}))?;
+                let candidate=sound_key(&doc,*start,*len,c).and_then(|k|sound.get(&k))
+                    .filter(|v|v.len()==1).map(|v|v[0]).filter(|v|!collapsed.contains(v));
+                let (mute,vol)=if let Some((ati,asi))=candidate{
+                    collapsed.insert((ati,asi));
+                    let snd=placed[ati][asi].2;
+                    if matches!(snd.gain,Some(Gain::Varying{..})){out.push(format!("audio '{}': gain automation not carried",snd.name));}
+                    (false,match &snd.gain{Some(Gain::Constant(g))=>*g,_=>1.0})
+                }else{(true,1.0)};
+                crate::commands::dispatch_nested(ss,"set_audio",&json!({"clip_id":r["clip_id"],"mute":mute,"volume":vol}))?;
+                r
+            }else{
+                let vol=match &c.gain{Some(Gain::Constant(g))=>*g,_=>1.0};
+                crate::commands::dispatch_nested(ss,"add_audio_clip",&json!({"asset_id":asset,"track_id":tid,"start":secs(*start)+offset,"duration":secs(*len),"in_point":src_in,"volume":vol}))?
+            };
+            if matches!(c.gain, Some(Gain::Varying { .. })) { out.push(format!("audio '{}': gain automation not carried",c.name)); }
+            n+=1; made.push((r["clip_id"].as_str().unwrap_or_default().to_string(),tr.as_ref().map(|(d,k)|(secs(*d),k.clone()))));
         }
         for (cid, tr) in made { if let Some((d, eff)) = tr { if kind == CKind::Picture { let k = if eff.contains("black") { "dip_black" } else { "crossfade" }; let _ = crate::commands::dispatch_nested(ss, "add_transition", &json!({"clip_id": cid, "kind": k, "duration": d})); } } }
     } }

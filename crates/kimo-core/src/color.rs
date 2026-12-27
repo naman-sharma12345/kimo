@@ -26,6 +26,7 @@ pub mod wrapper;
 pub mod metadata;
 pub mod hdr_validation;
 pub mod delivery;
+pub mod source_contract;
 pub(crate) mod process;
 pub(crate) mod mux;
 pub mod interchange;

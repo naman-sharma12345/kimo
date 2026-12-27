@@ -1,4 +1,4 @@
-//! U3a: dependency-hashed export manifests. Pure functions over the project plus asset file hashes (deps::hash_file, mode full):
+//! U3a: dependency-hashed export manifests. Pure functions over the project plus fresh full asset fingerprints:
 //! `clip_dep_hash` covers everything that can change a clip's pixels or audio (canonical JSON of the clip minus its id and any
 //! name/role/tags/label, the sha256 of every file it reads, the dep hash of its transform parent chain, the engine identity).
 //! `chunk_key` hashes the ordered dep hashes of the clips active in a frame range plus the canvas/fps/colour settings.
@@ -22,7 +22,13 @@ impl Ctx {
         let r = deps::resolve_str(stored);
         if let Some(v) = self.files.get(&r) { return v.clone(); }
         let p = std::path::Path::new(&r);
-        let v = match deps::hash_file(p, true) { Ok((h, _)) => (h, deps::stat(p).map(|s| s.size).unwrap_or(0)), Err(_) => ("missing".to_string(), 0) };
+        // Durable export keys must observe actual bytes, not a process-wide
+        // (path,length,mtime) cache entry. This memo lives for this manifest
+        // only, so shared source assets are still scanned just once.
+        let v = match crate::proxy::fingerprint(p) {
+            Ok(fp) => (fp.sha256, fp.stamp.bytes),
+            Err(_) => ("missing".to_string(), 0),
+        };
         self.files.insert(r, v.clone()); v
     }
 }
@@ -84,7 +90,7 @@ pub fn build(p: &Project, f_start: u64, f_end: u64, chunk_frames: u64, include_a
         let act: Vec<&(usize, usize, String, f64, f64)> = order.iter().filter(|o| o.3 < t1 && o.4 > t0).collect(); // already in z-order (track, then position)
         let ids: Vec<&str> = act.iter().map(|o| o.2.as_str()).collect(); let deps_v: Vec<&str> = act.iter().map(|o| clips[&o.2]["dep"].as_str().unwrap_or("")).collect();
         let tracks_of: Vec<usize> = act.iter().map(|o| o.0).collect();
-        let key = deps::sha256_hex(canon(&json!({"clips": deps_v, "z": tracks_of, "settings": sh, "audio": include_audio, "engine": engine()})).as_bytes());
+        let key = deps::sha256_hex(canon(&json!({"range": [f,e], "clips": deps_v, "z": tracks_of, "settings": sh, "audio": include_audio, "engine": engine()})).as_bytes());
         let mut fh: Vec<String> = act.iter().flat_map(|o| clips[&o.2]["files"].as_array().cloned().unwrap_or_default()).filter_map(|x| x["hash"].as_str().map(String::from)).collect(); fh.sort(); fh.dedup();
         chunks.push(json!({"index": idx, "range": [f, e], "key": key, "clips": ids, "deps": fh})); f = e; idx += 1; }
     let assets: Vec<Value> = asset_hashes.iter().map(|(k, v)| json!({"ref": k, "hash": v.0, "bytes": v.1})).collect();
@@ -140,7 +146,7 @@ pub fn explain(prev: &Value, cur: &Value) -> Value {
 
 pub fn commands() -> Vec<Command> { vec![
     Command { name: "export_manifest", mutates: false,
-        description: "Dependency-hashed manifest of what an export would render, in fixed-length chunks. Dependency-hashed manifest of what an export would render, in fixed-length chunks: per clip a dep hash (clip content minus names/ids, the sha256 of every file it reads, its transform-parent chain, the engine version) plus per-part hashes, per chunk a key over the clips active in it and the canvas/fps/render settings. Save the result and later pass it to explain_invalidation to learn exactly which chunks went stale and why, instead of trusting duration or frame count. Read-only; hashes asset files in full (cached by path, size, mtime).",
+        description: "Dependency-hashed manifest of what an export would render, in fixed-length chunks. Dependency-hashed manifest of what an export would render, in fixed-length chunks: per clip a dep hash (clip content minus names/ids, the sha256 of every file it reads, its transform-parent chain, the engine version) plus per-part hashes, per chunk a key over its exact half-open frame range, the clips active in it, and canvas/fps/render settings. Save the result and later pass it to explain_invalidation to learn exactly which chunks went stale and why, instead of trusting duration or frame count. Read-only; freshly hashes each resolved file once per manifest.",
         schema: obj(vec![("range", json!({"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2,"description":"[start_s, end_s]; default the whole timeline"})), ("chunk_s", n("chunk length in seconds, default 4 (rounded to whole frames, at least 1)")), ("include_audio", json!({"type":"boolean","description":"chunk keys cover the audio dependencies too (default true)"}))], &[]),
         run: |ss, a| { let (f0, f1, cf, au) = parse_args(ss, a)?; Ok(build(&ss.project, f0, f1, cf, au)) } },
     Command { name: "explain_invalidation", mutates: false,

@@ -15,6 +15,8 @@ use super::{
 };
 use serde::{Deserialize, Serialize};
 
+pub mod composite;
+
 fn default_grid() -> usize {
     2
 }

@@ -89,3 +89,36 @@ fn stale(ss: &mut Session, prev: &Value) -> (Vec<u64>, Value) { let r = c(ss, "e
     assert_eq!(before["project_hash"], after["project_hash"]); assert_eq!(before["chunks"], after["chunks"]);
     let ex = c(&mut ss, "explain_invalidation", json!({"previous": before})); assert_eq!(ex["stale"], 0, "{ex}");
 }
+
+
+#[test]
+fn identical_metadata_source_replacement_changes_only_its_chunks_and_keys_bind_ranges() {
+    let dir=std::env::temp_dir().join(format!("kimo_manifest_bytes_{}",std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();let src=dir.join("original.bmp");
+    // Original exact-size 8x8 uncompressed BGR BMP fixture.
+    let bmp=|rgb:[u8;3]|{
+        let mut v=b"BM".to_vec();
+        for x in [246u32,0,54,40,8,8]{v.extend_from_slice(&x.to_le_bytes());}
+        v.extend_from_slice(&1u16.to_le_bytes());v.extend_from_slice(&24u16.to_le_bytes());
+        for x in [0u32,192,2835,2835,0,0]{v.extend_from_slice(&x.to_le_bytes());}
+        for _ in 0..64{v.extend_from_slice(&[rgb[2],rgb[1],rgb[0]]);}v
+    };
+    let a=bmp([255,0,0]);let b=bmp([0,0,255]);std::fs::write(&src,&a).unwrap();
+    let mtime=std::fs::metadata(&src).unwrap().modified().unwrap();
+    let (mut ss,..)=scene();
+    let t=c(&mut ss,"add_track",json!({}))["track_id"].clone();
+    let asset=c(&mut ss,"import_media",json!({"path":src.to_str().unwrap()}))["asset_id"].clone();
+    let clip=id(&c(&mut ss,"add_clip",json!({"track_id":t,"source_type":"media","asset_id":asset,"start":24,"duration":2})));
+    let before=man(&mut ss);assert_eq!(before,man(&mut ss));
+    assert_ne!(before["chunks"][0]["key"],before["chunks"][1]["key"],"same active shapes at distinct frame intervals");
+    std::fs::write(&src,&b).unwrap();
+    std::fs::OpenOptions::new().write(true).open(&src).unwrap().set_times(std::fs::FileTimes::new().set_modified(mtime)).unwrap();
+    let m=std::fs::metadata(&src).unwrap();assert_eq!(m.len(),a.len() as u64);assert_eq!(m.modified().unwrap(),mtime);
+    let after=man(&mut ss);
+    assert_eq!(before["clips"][&clip]["files"][0]["hash"],kimo_core::deps::sha256_hex(&a));
+    assert_eq!(after["clips"][&clip]["files"][0]["hash"],kimo_core::deps::sha256_hex(&b));
+    assert_eq!(after,man(&mut ss));
+    let (ids,why)=stale(&mut ss,&before);
+    assert_eq!(ids,vec![6]);assert_eq!(why["chunks"][6]["reason"][0]["kind"],"asset_changed");
+    std::fs::remove_dir_all(&dir).ok();
+}

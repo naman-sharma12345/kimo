@@ -1998,7 +1998,7 @@ pub fn frame_buffers(p: &Project) -> usize {
         if clip.effects.iter().any(|e|e.kind==crate::tracked_temporal_denoise::KIND){peak=peak.max(10);}
         for e in clip.effects.iter().filter(|e| e.kind == "vfx_graph") {
             let parsed = e.strings.get("graph")
-                .and_then(|json| crate::vfx_graph::graph_workspace(json, false).ok());
+                .and_then(|json| crate::vfx_graph::graph_workspace_for_canvas(json, false,w,h).ok());
             let (frontier, ids) = if let Some((frontier, names)) = parsed {
                 let ids: std::collections::HashSet<_> = names.iter()
                     .filter_map(|name| e.strings.get(&format!("input:{name}")))
@@ -2048,7 +2048,7 @@ pub fn frame_buffers(p: &Project) -> usize {
         }
         if let Some(graph) = clip.transition_in.as_ref().filter(|t| t.kind == "vfx_graph")
             .and_then(|t| t.spec.as_ref()).and_then(|s| s.graph.as_ref()) {
-            let frontier = crate::vfx_graph::graph_workspace(&graph.to_string(), true)
+            let frontier = crate::vfx_graph::graph_workspace_for_canvas(&graph.to_string(), true,w,h)
                 .map(|(n, _)| n).unwrap_or(crate::guard::FRAME_BUFFERS_SAFE);
             peak = peak.max(frontier.saturating_add(2));
         }

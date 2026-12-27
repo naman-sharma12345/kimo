@@ -723,6 +723,7 @@ impl<'a> Imp<'a, '_, '_> {
             "audiolevels" => {
                 if let Some(p) = find("level") {
                     set_param(self.b.catalog, ti, "volume", "level", read_param(p, rate, gain_to_db));
+                    if let Some(inst)=ti.effect_mut("volume"){inst.enabled=enabled;}
                 }
             }
             "audiopan" => {

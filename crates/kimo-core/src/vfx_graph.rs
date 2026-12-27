@@ -7,6 +7,8 @@ use crate::keyframe::Prop;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 mod program;
+mod tiles;
+mod islands;
 mod studio;
 mod spatial;
 mod bloom;
@@ -25,7 +27,7 @@ mod finishing;
 mod atmosphere;
 pub(crate) use inputs::{bind, apply_timeline};
 pub(crate) use program::{transition, validate_transition};
-pub(crate) use program::graph_workspace;
+pub(crate) use program::graph_workspace_for_canvas;
 
 pub const SOURCE_FRAME: &str = "__frame__";
 pub const MASK_CLIP: &str = "__mask_clip__";
@@ -325,7 +327,16 @@ fn gen_shape(w: usize, h: usize, params: &Value, t: f64) -> Result<Frame, String
 }
 
 // ---------- composite ----------
-fn blend(mut out: Frame, b: &Frame, params: &Value, t: f64) -> Result<Frame, String> {
+/// A full frame or a contiguous stripe. Color and coverage math is shared.
+#[derive(Clone,Copy)]
+struct PictureView<'a>{w:usize,h:usize,d:&'a [f32]}
+impl<'a> From<&'a Frame> for PictureView<'a>{
+    fn from(f:&'a Frame)->Self{Self{w:f.w,h:f.h,d:&f.d}}
+}
+impl PictureView<'_>{
+    fn owned(self)->Frame{Frame::copy_using_pool(self.w,self.h,self.d)}
+}
+fn blend(mut out: Frame, b: PictureView<'_>, params: &Value, t: f64) -> Result<Frame, String> {
     if out.w != b.w || out.h != b.h { return Err(format!("blend: size mismatch {}x{} vs {}x{}", out.w, out.h, b.w, b.h)); }
     let mode = str_param(params, "mode", "normal").to_string();
     let opacity = num(params, "opacity", 1.0, t)?.clamp(0.0, 1.0) as f32;
@@ -357,7 +368,7 @@ fn blend(mut out: Frame, b: &Frame, params: &Value, t: f64) -> Result<Frame, Str
     }
     Ok(out)
 }
-fn mask_apply(mut out: Frame, mask: &Frame, params: &Value, t: f64) -> Result<Frame, String> {
+fn mask_apply(mut out: Frame, mask: PictureView<'_>, params: &Value, t: f64) -> Result<Frame, String> {
     if out.w != mask.w || out.h != mask.h { return Err(format!("mask_apply: size mismatch {}x{} vs {}x{}", out.w, out.h, mask.w, mask.h)); }
     let invert = num(params, "invert", 0., t)? > 0.5;
     let channel = str_param(params, "channel", "auto");
@@ -450,6 +461,14 @@ fn render_plan(g: &program::Program, source: &Frame, mask_clip: Option<&Frame>, 
     }
     if mask_clip.is_some_and(|m| (m.w, m.h) != (source.w,source.h)) { return Err("mask clip size mismatch".into()); }
     let external = match &clock { program::Clock::Bound(_, frames) => Some(*frames), _ => None };
+    // Shared render/admission decision. Full-domain kernels are never
+    // invoked on a cropped canvas, and a failed tile cannot retry larger.
+    if let Some(rows)=g.tile_rows(source.w,source.h){
+        return tiles::render(g,source,mask_clip,external,t,rows);
+    }
+    if let Some(plan)=islands::plan(g,source.w,source.h,g.live_frames()){
+        return islands::render(g,&plan,source,mask_clip,external,t,fitted_sample,seed);
+    }
     let evaluate = |time| evaluate(&g.plan, g.uses.iter().map(|(k,v)| (k.as_str(), *v)).collect(), &g.output, source, mask_clip, external, time, fitted_sample, seed, true);
     let Some(last) = g.plan.last().filter(|n| n.kind == "exposure") else { return evaluate(t); };
     let samples = exposure(&last.params, t)?;
@@ -476,117 +495,128 @@ fn evaluate<'a>(plan: &'a [GNode], mut uses: HashMap<&'a str, usize>, output: &s
     source: &Frame, mask_clip: Option<&Frame>, external: Option<&inputs::Pictures>, t: f64, fitted_sample: Option<f64>, seed: u64, reuse_last_use: bool) -> Result<Frame, String> {
     let mut bufs: HashMap<&str, Frame> = HashMap::new();
     for n in plan {
-        crate::guard::check();
-        if n.kind == "input" {
-            let src = external.and_then(|m|m.get(&n.id)).ok_or_else(||format!("unbound graph input '{}'", n.id))?;
-            if n.id == output { return Ok(clone_frame(src)); }
-            continue;
+        if let Some(frame)=evaluate_node(n,&mut uses,&mut bufs,output,source,mask_clip,external,t,fitted_sample,seed,reuse_last_use)? {
+            return Ok(frame);
         }
-        let target = |key: &str| n.inputs.get(key).map(String::as_str)
-            .ok_or_else(|| format!("node '{}': missing input '{key}'", n.id));
-        // Only a graph-owned picture with exactly one remaining edge may
-        // become the next output. External pictures are borrowed, and an
-        // input used by both ports (or a later fan-out) has >1 edges.
-        let reusable = match n.kind.as_str() {
-            "blend" => Some("a"),
-            "alpha_composite" => Some("backdrop"),
-            "mask_apply" => Some("source"),
-            _ => None,
-        }.filter(|_| reuse_last_use).and_then(|port| target(port).ok())
-            .filter(|id| uses.get(*id) == Some(&1))
-            .and_then(|id| bufs.remove(id));
-        let get_input = |key: &str| -> Result<&Frame, String> {
-            let id = target(key)?;
-            match id {
-                SOURCE_FRAME => Ok(source),
-                MASK_CLIP => mask_clip.ok_or_else(|| format!("node '{}': no mask_clip_id set", n.id)),
-                _ => bufs.get(id).or_else(|| external?.get(id).map(|v|v.as_ref())).ok_or_else(|| format!("node '{}': input '{id}' not computed", n.id)),
-            }
-        };
-        let out = match n.kind.as_str() {
-            "atmosphere" => atmosphere::Settings::read(&n.params,t)?.apply(get_input("source")?,t),
-            "qualifier" => finishing::qualify(get_input("source")?, &n.params, t)?,
-            "grade" => finishing::grade(get_input("source")?, n.inputs.contains_key("mask").then(|| get_input("mask")).transpose()?, &n.params,t)?,
-            "mix" => studio::mix(get_input("a")?, get_input("b")?, n.inputs.contains_key("map").then(|| get_input("map")).transpose()?, &n.params, t)?,
-            "field" => studio::field(source.w, source.h, &n.params, t)?,
-            "displace" => spatial::displace(get_input("source")?, get_input("map")?, &n.params, t)?,
-            "affine" | "repeater" => spatial::instances(get_input("source")?, n, t)?,
-            "poisson_patch" => poisson_patch::apply(get_input("source")?,get_input("donor")?,get_input("region")?,&n.params)?,
-            "projective_roto_matte" => {
-                let sample=if projective_roto::has_bound(n){fitted_sample.ok_or("projective roto fitted source lacks its exact host frame")?}else{t};
-                projective_roto::apply(get_input("source")?,&n.params,sample)?
-            },
-            "closed_form_matte" => closed_form_matte::apply(get_input("source")?,get_input("trimap")?,n.inputs.contains_key("background").then(||get_input("background")).transpose()?,&n.params)?,
-            "edge_extend" => edge_extend::apply(get_input("source")?, &n.params)?,
-            "depth_merge" => depth_merge::apply(get_input("a")?, get_input("b")?, get_input("depth_a")?, get_input("depth_b")?, &n.params, t)?,
-            "volume_scatter" => volume_scatter::apply(get_input("source")?, get_input("depth")?, if n.inputs.contains_key("density") { Some(get_input("density")?) } else { None }, &n.params, t)?,
-            "bloom" => bloom::apply(get_input("source")?, &n.params, t)?,
-            "transform" => {
-                let scale = num(&n.params, "scale", 1., t)?;
-                let rotation = num(&n.params, "rotation", 0., t)?;
-                let x = num(&n.params, "x", 0., t)?;
-                let y = num(&n.params, "y", 0., t)?;
-                if scale <= 0. || ![scale, rotation, x, y].iter().all(|v| v.is_finite()) {
-                    return Err(format!("node '{}': transform needs finite values and positive scale", n.id));
-                }
-                crate::render::transform(get_input("source")?, scale, rotation, x, y)
-            }
-            "effect" | "exposure" => {
-                let dep = target("source")?;
-                let mut fr = if uses.get(dep) == Some(&1) && bufs.contains_key(dep) {
-                    bufs.remove(dep).unwrap()
-                } else { clone_frame(get_input("source")?) };
-                if n.kind == "exposure" { return Ok(fr); }
-                let kind = n.params.get("effect_kind").and_then(|x| x.as_str()).unwrap_or("");
-                let (props, strings) = effect_args(&n.params)?;
-                crate::effects::apply(kind, &props, &strings, &mut fr, t, seed).map_err(|e| format!("node '{}' (effect {kind}): {e}", n.id))?;
-                fr
-            }
-            "solid" => gen_solid(source.w, source.h, &n.params, t)?,
-            "gradient" => gen_gradient(source.w, source.h, &n.params, t)?,
-            "shape" => gen_shape(source.w, source.h, &n.params, t)?,
-            "blend" => {
-                let b = get_input("b")?;
-                let a = match reusable { Some(frame) => frame, None => clone_frame(get_input("a")?) };
-                blend(a, b, &n.params, t)?
-            }
-            "alpha_composite" => {
-                let src = get_input("source")?;
-                let dst = match reusable { Some(frame) => frame, None => clone_frame(get_input("backdrop")?) };
-                alpha_composite::apply(dst, src, &n.params, t)?
-            }
-            "mask_apply" => {
-                let m = get_input("mask")?;
-                let s = match reusable { Some(frame) => frame, None => clone_frame(get_input("source")?) };
-                mask_apply(s, m, &n.params, t)?
-            }
-            "mask_clip" => mask_clip.map(clone_frame).ok_or_else(|| format!("node '{}' (mask_clip): no strings.mask_clip_id set on this add_vfx_graph call", n.id))?,
-            "particles" => {
-                let emitter = particles_emitter(&n.params, t).map_err(|e| format!("node '{}': {e}", n.id))?;
-                let mut buf = Frame::new(source.w, source.h);
-                let fps = num(&n.params, "fps", 25.0, t)?.max(1.0);
-                let use_mask = n.inputs.contains_key("mask") && emitter.shape == "layer";
-                if use_mask {
-                    let mask_frame = get_input("mask")?;
-                    let alpha: Vec<f32> = (0..mask_frame.w * mask_frame.h).map(|i| mask_frame.d[i * 4 + 3]).collect();
-                    crate::particles::set_emit_mask(Some((mask_frame.w, mask_frame.h, std::sync::Arc::new(alpha))), emitter.emit_edge);
-                }
-                crate::particles::render_fps(&emitter, &mut buf, t, fps);
-                if use_mask { crate::particles::set_emit_mask(None, false); }
-                buf
-            }
-            other => return Err(format!("node '{}': unknown type '{}'", n.id, other)),
-        };
-        for dep in n.inputs.values() {
-            let remaining = uses.get_mut(dep.as_str()).unwrap();
-            *remaining -= 1;
-            if *remaining == 0 {
-                if let Some(frame) = bufs.remove(dep.as_str()) { crate::effects::recycle(frame.d); }
-            }
-        }
-        bufs.insert(n.id.as_str(), out);
     }
-    bufs.remove(output).ok_or_else(|| format!("output node '{output}' did not run"))
+    bufs.remove(output).ok_or_else(||format!("output node '{output}' did not run"))
+}
+
+/// Shared original full-frame instruction, including every solver and
+/// fitted host clock. Mixed stripe execution never duplicates these kernels.
+fn evaluate_node<'a>(n:&'a GNode,uses:&mut HashMap<&'a str,usize>,bufs:&mut HashMap<&'a str,Frame>,output:&str,
+    source:&Frame,mask_clip:Option<&Frame>,external:Option<&inputs::Pictures>,t:f64,fitted_sample:Option<f64>,seed:u64,reuse_last_use:bool)
+    ->Result<Option<Frame>,String>{
+    crate::guard::check();
+    if n.kind == "input" {
+        let src = external.and_then(|m|m.get(&n.id)).ok_or_else(||format!("unbound graph input '{}'", n.id))?;
+        if n.id == output { return Ok(Some(clone_frame(src))); }
+        return Ok(None);
+    }
+    let target = |key: &str| n.inputs.get(key).map(String::as_str)
+        .ok_or_else(|| format!("node '{}': missing input '{key}'", n.id));
+    // Only a graph-owned picture with exactly one remaining edge may
+    // become the next output. External pictures are borrowed, and an
+    // input used by both ports (or a later fan-out) has >1 edges.
+    let reusable = match n.kind.as_str() {
+        "blend" => Some("a"),
+        "alpha_composite" => Some("backdrop"),
+        "mask_apply" => Some("source"),
+        _ => None,
+    }.filter(|_| reuse_last_use).and_then(|port| target(port).ok())
+        .filter(|id| uses.get(*id) == Some(&1))
+        .and_then(|id| bufs.remove(id));
+    let get_input = |key: &str| -> Result<&Frame, String> {
+        let id = target(key)?;
+        match id {
+            SOURCE_FRAME => Ok(source),
+            MASK_CLIP => mask_clip.ok_or_else(|| format!("node '{}': no mask_clip_id set", n.id)),
+            _ => bufs.get(id).or_else(|| external?.get(id).map(|v|v.as_ref())).ok_or_else(|| format!("node '{}': input '{id}' not computed", n.id)),
+        }
+    };
+    let out = match n.kind.as_str() {
+        "atmosphere" => atmosphere::Settings::read(&n.params,t)?.apply(get_input("source")?,t),
+        "qualifier" => finishing::qualify(get_input("source")?, &n.params, t)?,
+        "grade" => finishing::grade(get_input("source")?, n.inputs.contains_key("mask").then(|| get_input("mask")).transpose()?, &n.params,t)?,
+        "mix" => studio::mix(get_input("a")?, get_input("b")?, n.inputs.contains_key("map").then(|| get_input("map")).transpose()?, &n.params, t)?,
+        "field" => studio::field(source.w, source.h, &n.params, t)?,
+        "displace" => spatial::displace(get_input("source")?, get_input("map")?, &n.params, t)?,
+        "affine" | "repeater" => spatial::instances(get_input("source")?, n, t)?,
+        "poisson_patch" => poisson_patch::apply(get_input("source")?,get_input("donor")?,get_input("region")?,&n.params)?,
+        "projective_roto_matte" => {
+            let sample=if projective_roto::has_bound(n){fitted_sample.ok_or("projective roto fitted source lacks its exact host frame")?}else{t};
+            projective_roto::apply(get_input("source")?,&n.params,sample)?
+        },
+        "closed_form_matte" => closed_form_matte::apply(get_input("source")?,get_input("trimap")?,n.inputs.contains_key("background").then(||get_input("background")).transpose()?,&n.params)?,
+        "edge_extend" => edge_extend::apply(get_input("source")?, &n.params)?,
+        "depth_merge" => depth_merge::apply(get_input("a")?, get_input("b")?, get_input("depth_a")?, get_input("depth_b")?, &n.params, t)?,
+        "volume_scatter" => volume_scatter::apply(get_input("source")?, get_input("depth")?, if n.inputs.contains_key("density") { Some(get_input("density")?) } else { None }, &n.params, t)?,
+        "bloom" => bloom::apply(get_input("source")?, &n.params, t)?,
+        "transform" => {
+            let scale = num(&n.params, "scale", 1., t)?;
+            let rotation = num(&n.params, "rotation", 0., t)?;
+            let x = num(&n.params, "x", 0., t)?;
+            let y = num(&n.params, "y", 0., t)?;
+            if scale <= 0. || ![scale, rotation, x, y].iter().all(|v| v.is_finite()) {
+                return Err(format!("node '{}': transform needs finite values and positive scale", n.id));
+            }
+            crate::render::transform(get_input("source")?, scale, rotation, x, y)
+        }
+        "effect" | "exposure" => {
+            let dep = target("source")?;
+            let mut fr = if uses.get(dep) == Some(&1) && bufs.contains_key(dep) {
+                bufs.remove(dep).unwrap()
+            } else { clone_frame(get_input("source")?) };
+            if n.kind == "exposure" { return Ok(Some(fr)); }
+            let kind = n.params.get("effect_kind").and_then(|x| x.as_str()).unwrap_or("");
+            let (props, strings) = effect_args(&n.params)?;
+            crate::effects::apply(kind, &props, &strings, &mut fr, t, seed).map_err(|e| format!("node '{}' (effect {kind}): {e}", n.id))?;
+            fr
+        }
+        "solid" => gen_solid(source.w, source.h, &n.params, t)?,
+        "gradient" => gen_gradient(source.w, source.h, &n.params, t)?,
+        "shape" => gen_shape(source.w, source.h, &n.params, t)?,
+        "blend" => {
+            let b = get_input("b")?;
+            let a = match reusable { Some(frame) => frame, None => clone_frame(get_input("a")?) };
+            blend(a, b.into(), &n.params, t)?
+        }
+        "alpha_composite" => {
+            let src = get_input("source")?;
+            let dst = match reusable { Some(frame) => frame, None => clone_frame(get_input("backdrop")?) };
+            alpha_composite::apply(dst, src, &n.params, t)?
+        }
+        "mask_apply" => {
+            let m = get_input("mask")?;
+            let s = match reusable { Some(frame) => frame, None => clone_frame(get_input("source")?) };
+            mask_apply(s, m.into(), &n.params, t)?
+        }
+        "mask_clip" => mask_clip.map(clone_frame).ok_or_else(|| format!("node '{}' (mask_clip): no strings.mask_clip_id set on this add_vfx_graph call", n.id))?,
+        "particles" => {
+            let emitter = particles_emitter(&n.params, t).map_err(|e| format!("node '{}': {e}", n.id))?;
+            let mut buf = Frame::new(source.w, source.h);
+            let fps = num(&n.params, "fps", 25.0, t)?.max(1.0);
+            let use_mask = n.inputs.contains_key("mask") && emitter.shape == "layer";
+            if use_mask {
+                let mask_frame = get_input("mask")?;
+                let alpha: Vec<f32> = (0..mask_frame.w * mask_frame.h).map(|i| mask_frame.d[i * 4 + 3]).collect();
+                crate::particles::set_emit_mask(Some((mask_frame.w, mask_frame.h, std::sync::Arc::new(alpha))), emitter.emit_edge);
+            }
+            crate::particles::render_fps(&emitter, &mut buf, t, fps);
+            if use_mask { crate::particles::set_emit_mask(None, false); }
+            buf
+        }
+        other => return Err(format!("node '{}': unknown type '{}'", n.id, other)),
+    };
+    for dep in n.inputs.values() {
+        let remaining = uses.get_mut(dep.as_str()).unwrap();
+        *remaining -= 1;
+        if *remaining == 0 {
+            if let Some(frame) = bufs.remove(dep.as_str()) { crate::effects::recycle(frame.d); }
+        }
+    }
+    bufs.insert(n.id.as_str(), out);
+    Ok(None)
 }
 
 /// Parse + validate + interpret, in one call (the normal, non-driven entry point).

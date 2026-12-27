@@ -941,3 +941,72 @@ clear/rollback semantics; cached draft rejection after same-size LUT tampering;
 strict malformed argument rejection; and rejection of the incompatible legacy
 HDR tone map flag. The native proof script and original display_finish unit
 tests cover encoded pixel order, float preservation and chunk consistency.
+
+### Metadata-led original-video color conform
+
+`conform_input_color` prepares a reviewed, atomic batch of existing managed
+input gamut/transfer declarations from **explicit stream color tags**.
+It never chooses a camera IDT from appearance, model name, filename, unknown
+tags, or statistics, and does not change project defaults. This first strict
+path handles top-level video clips from imported original FFV1, H.264, HEVC
+or ProRes media in MKV/MP4/MOV, with explicit supported RGB or YUV format,
+matrix/range and bit depth. Before header inspection, the conform route
+forces the appropriate Matroska or MOV demuxer and permits only the local
+file protocol; MOV external data references and absolute aliases are disabled.
+A playlist disguised as video cannot be autodetected and followed by this
+operation. This does not change generic delivery-header inspection.
+Rec709 BT709 OETF/sRGB or normalized linear
+RGB16, Rec2020 PQ/HLG at ≥10 bits, and P3 D65 sRGB full-range RGB are supported
+declarations. RGB identity matrix and full range, or matching BT709 /
+nonconstant-luminance BT2020 YUV matrix with explicit full/limited range
+are mandatory. Ordinary ProRes MOV files often omit range metadata; unless
+explicit range is present, they are deliberately refused by this tool.
+Untagged, contradictory, multi-picture-stream, still/RAW/log,
+unknown color packing, declared dynamic HDR/Dolby/ICC interpretation are
+blocked rather than approximated. Header tags do not certify frame-by-frame
+metadata or camera color accuracy.
+
+First configure the existing managed pipeline with `linear_resample=true`,
+no legacy decoder tone mapping, retag or encoded-domain FPS blending.
+PQ/HLG additionally require explicit existing Rec2020 PQ or reference HLG
+delivery, no implicit tone/gamut map, and matching caller-supplied
+`reference_white_nits`. HLG specifically requires explicit source reference
+peak (the header cannot determine monitor peak or surround). Set explicit
+manual declarations outside this strict conform for unsupported cases.
+
+```json
+{"clip_ids":["clip1","clip2"],"dry_run":true}
+```
+
+The response reports candidate and original source header/fingerprint per
+clip, current authored declarations, readiness, revision and exact plan token.
+No history entry, decoding defaults or timeline state changes on rehearsal.
+Commit using identical ordered clip IDs/options, `dry_run:false`,
+`expect_revision` and `expect_plan`. Each explicit request re-probes original
+media and computes a fresh full streaming SHA256 once per unique resolved
+source (not proxy, not every frame, no size/mtime shortcut). Existing
+verified-original pins must match; this operation never rewrites media pins
+or replaces sources, unlike a separately approved media/relink operation. A source edit
+preserving metadata changes the plan token just as a timeline edit changes
+revision. Any blocked clip rejects the entire batch; existing static overrides
+different from candidate require explicit `replace_existing:true`. Animated
+input declarations and locked tracks are not overwritten. Exact existing
+static declarations need no new history entry. The successful commit changes
+only existing clip input gamut/transfer properties in one undo entry.
+Source files are not locked for later renders; metadata/byte identity is
+evidence at review/commit, not ongoing calibration.
+
+```
+cargo test -p kimo-core --test source_color_conform
+python examples/source_color_conform_proof.py /path/to/kimo-mcp NEW_OUT
+```
+
+The native proof independently writes actual tagged Rec709 RGB16/limited
+HEVC10/H264, normalized linear RGB16, P3 D65 RGB16 and Rec2020 HLG/PQ sources, asserts explicit declarations
+and source-identity drift rejection, compares native conform output with
+independent transfer/primary matrix equations after the direct FFmpeg source
+decode (not an independently tested YUV decoder), and checks blocked/atomic review.
+ProRes MOV range is also explicitly probed: absent range must block (an
+explicit supported range, if present, takes the same verified transform test).
+This is not proprietary RAW decoding, camera characterization or new HDR
+tone mapping; those require separate actual source-specific evidence.

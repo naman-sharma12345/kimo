@@ -4,7 +4,6 @@
 //! chunk file's sha256 still matches; duration and frame count are never freshness evidence. `force: true` re-renders everything and says so.
 use super::export_manifest as em;
 use super::kit::*;
-use crate::deps;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -96,7 +95,13 @@ fn acquire(dir: &std::path::Path) -> Result<LockGuard, String> {
     Err(format!("job_locked: could not take job.lock in {} (another process is racing for it)", dir.display()))
 }
 fn read_json(path: &std::path::Path) -> Option<Value> { serde_json::from_slice(&std::fs::read(path).ok()?).ok() }
-fn file_sha(p: &std::path::Path) -> Option<String> { deps::hash_file(p, true).ok().map(|x| x.0) }
+/// A durable index must never vouch for an unreadable, unstable or short encode.
+fn completed_fingerprint(p: &std::path::Path, expected_frames: u64) -> Result<crate::proxy::Fingerprint, String> {
+    if packet_count(p) != Some(expected_frames) {
+        return Err(format!("encoder_failed: completed chunk {} has the wrong packet count (expected {expected_frames})", p.display()));
+    }
+    crate::proxy::fingerprint(p).map_err(|e| format!("cannot verify completed chunk {}: {e}", p.display()))
+}
 fn chunk_name(i: u64) -> String { format!("chunk_{i:05}.mp4") }
 /// Rename, retried for about a second: on Windows a file that was just closed can stay locked for a moment (an antivirus
 /// scanning it), and that must not fail a finished chunk or leave an unfinished one looking like an encode in progress.
@@ -129,17 +134,22 @@ fn status_json(j: &Job) -> Value {
 }
 fn set<F: FnOnce(&mut State)>(j: &Job, f: F) { f(&mut j.st.lock().unwrap_or_else(|e| e.into_inner())); }
 
-fn packet_count(p: &std::path::Path) -> Option<u64> { let o = std::process::Command::new("ffprobe").args(["-v", "error", "-count_packets", "-select_streams", "v:0", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0"]).arg(p).output().ok()?; String::from_utf8_lossy(&o.stdout).trim().parse().ok() }
+fn packet_count(p: &std::path::Path) -> Option<u64> { let o = std::process::Command::new("ffprobe").args(["-v", "error", "-count_packets", "-select_streams", "v:0", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0"]).arg(p).output().ok()?; if !o.status.success() {return None} String::from_utf8_lossy(&o.stdout).trim().parse().ok() }
 /// Why a chunk must be rendered, or None when the recorded one is verified: it is indexed, key and crf match, the file exists with the recorded size,
 /// its sha256 matches and ffprobe counts the recorded number of frames. Duration is never evidence.
-fn reuse_check(dir: &std::path::Path, idx: u64, key: &str, crf: u32, old: &Option<Value>, force: bool) -> Option<&'static str> {
+fn reuse_check(dir: &std::path::Path, idx: u64, key: &str, expected: [u64;2], crf: u32, old: &Option<Value>, force: bool) -> Option<&'static str> {
     if force { return Some("forced"); }
     let Some(o) = old.as_ref().and_then(|o| o["chunks"].get(idx.to_string())) else { return Some("no_previous") };
     if o["key"] != json!(key) || o["crf"] != json!(crf) { return Some("key_changed"); }
+    if o["range"] != json!(expected) { return Some("range_mismatch"); }
+    let Some(count) = expected[1].checked_sub(expected[0]).filter(|&n|n>0) else { return Some("range_mismatch") };
     let f = dir.join(chunk_name(idx)); let Ok(md) = std::fs::metadata(&f) else { return Some("file_missing") }; if !md.is_file() { return Some("file_missing"); }
     if Some(md.len()) != o["bytes"].as_u64() { return Some("size_mismatch"); }
-    if file_sha(&f).as_deref() != o["sha256"].as_str() { return Some("file_hash_mismatch"); }
-    if packet_count(&f) != o["frames"].as_u64() { return Some("frame_count_mismatch"); }
+    let Some(recorded) = o["sha256"].as_str().filter(|h| h.len() == 64 && h.bytes().all(|b|b.is_ascii_hexdigit())) else { return Some("file_hash_mismatch") };
+    // Full, uncached fingerprint even if an edited file kept the exact stamp.
+    let Ok(actual) = crate::proxy::fingerprint(&f) else { return Some("file_hash_mismatch") };
+    if actual.sha256 != recorded || actual.stamp.bytes != md.len() { return Some("file_hash_mismatch"); }
+    if o["frames"].as_u64() != Some(count) || packet_count(&f) != Some(count) { return Some("frame_count_mismatch"); }
     None
 }
 /// Crash recovery: anything on disk that the index does not vouch for is untrusted. A `*.partial.mp4` (an encode that never finished) and a finished-looking
@@ -276,15 +286,22 @@ fn check_packet_times(rows: &str, expected: u64) -> Result<(), String> {
 /// RV-20 join: contract check, then concat demuxer -c copy (audio rendered ONCE and muxed in the same ffmpeg step) into `<out>.joining.tmp`, fsync,
 /// verify, atomic rename. A failure leaves nothing at `out` (an earlier good output is not touched) and removes the temp file.
 pub fn join_verified(p: &crate::model::Project, parts: &[String], out: &str) -> Result<Value, String> {
+    // The public join supports arbitrary caller-provided picture spans.
+    join_verified_expected(p,parts,out,None)
+}
+fn join_verified_expected(p: &crate::model::Project, parts: &[String], out: &str, expected: Option<u64>) -> Result<Value, String> {
     crate::media_pins::verify_used(p)?;
-    let result = crate::render::staged_output::publish_completed(out, |draft| join_verified_at(p, parts, draft))?;
+    let result = crate::render::staged_output::publish_completed(out, |draft| join_verified_at(p, parts, draft, expected))?;
     sync_dir(std::path::Path::new(out).parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new(".")));
     Ok(result)
 }
-fn join_verified_at(p: &crate::model::Project, parts: &[String], out: &str) -> Result<Value, String> {
+fn join_verified_at(p: &crate::model::Project, parts: &[String], out: &str, expected: Option<u64>) -> Result<Value, String> {
     if parts.is_empty() { return Err("parts must list at least one picture-only export".into()); }
     chunk_contract(parts)?;
     let fps = if p.fps > 0.0 { p.fps } else { 30.0 }; let mut frames = 0u64; for f in parts { frames += ffprobe(&["-count_packets", "-select_streams", "v:0", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0"], std::path::Path::new(f))?.0.trim().parse::<u64>().map_err(|_| format!("cannot count frames of {f}"))?; }
+    if let Some(wanted) = expected { if frames != wanted {
+        return Err(format!("join_contract: picture chunks contain {frames} frames, export job requires {wanted}"));
+    } }
     let outp = std::path::Path::new(out); let tmp = std::path::PathBuf::from(format!("{out}.joining.tmp")); let wav = std::path::PathBuf::from(format!("{out}.joining.wav")); let list = std::path::PathBuf::from(format!("{out}.joining.txt"));
     let cleanup = |tmp: &std::path::Path| { let _ = std::fs::remove_file(tmp); let _ = std::fs::remove_file(&wav); let _ = std::fs::remove_file(&list); };
     cleanup(&tmp);
@@ -431,7 +448,8 @@ fn run(j: Arc<Job>, p: crate::model::Project, dir: std::path::PathBuf, out: Stri
         std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
         let m = em::build(&p, 0, total, cf, false); write_atomic(&dir.join("manifest.json"), &m)?;
         let mut old = read_json(&dir.join("index.json")); let quarantined = quarantine(&dir, &old); let chunks = m["chunks"].as_array().cloned().unwrap_or_default();
-        let plan: Vec<Option<&'static str>> = chunks.iter().map(|c| reuse_check(&dir, c["index"].as_u64().unwrap_or(0), c["key"].as_str().unwrap_or(""), crf, &old, force)).collect();
+        let plan: Vec<Option<&'static str>> = chunks.iter().map(|c| reuse_check(&dir, c["index"].as_u64().unwrap_or(0), c["key"].as_str().unwrap_or(""),
+            [c["range"][0].as_u64().unwrap_or(0),c["range"][1].as_u64().unwrap_or(0)],crf, &old, force)).collect();
         set(&j, |s| { s.state = "running"; s.frames_total = total; s.chunks_total = chunks.len() as u64; s.to_render = plan.iter().filter(|x| x.is_some()).count() as u64; });
         let mut index = json!({"project_hash": m["project_hash"], "chunk_frames": cf, "chunks": {}}); let (mut reused, mut rendered): (Vec<u64>, Vec<Value>) = (vec![], vec![]);
         // hybrid: clean chunks are encoded by ffmpeg (one process per run of them) on a worker beside the renderer
@@ -465,7 +483,8 @@ fn run(j: Arc<Job>, p: crate::model::Project, dir: std::path::PathBuf, out: Stri
                     match r { Ok(_) => { sync_file(&part)?; rename_retrying(&part, &file).map_err(|e| e.to_string())?; sync_dir(&dir); }
                         Err(e) => { let e = format!("chunk {} ({:.1}-{:.1} s): {e}", idx + 1, range[0] as f64 / fps, range[1] as f64 / fps); mark_unfinished(&dir, &part, &format!("chunk_{idx:05}"), json!({"range": range, "key": c["key"], "error": e})); return Err(e); } }
                     rendered.push(json!({"index": idx, "reason": why, "via": if made { "ffmpeg" } else { "render" }})); set(&j, |s| { s.rendered_secs.push(t0.elapsed().as_secs_f64()); s.frames_rendered += range[1] - range[0]; });
-                    json!({"file": chunk_name(idx), "frames": range[1] - range[0], "key": c["key"], "range": range, "crf": crf, "sha256": file_sha(&file), "bytes": std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0)}) }
+                    let fingerprint = completed_fingerprint(&file,range[1]-range[0])?;
+                    json!({"file": chunk_name(idx), "frames": range[1] - range[0], "key": c["key"], "range": range, "crf": crf, "sha256": fingerprint.sha256, "bytes": fingerprint.stamp.bytes}) }
             };
             index["chunks"][idx.to_string()] = entry; write_atomic(&dir.join("index.json"), &index)?;
             set(&j, |s| { s.chunks_done += 1; s.frames_done += range[1] - range[0]; if why.is_none() { s.chunks_reused += 1; } s.completed.push(range); });
@@ -473,7 +492,7 @@ fn run(j: Arc<Job>, p: crate::model::Project, dir: std::path::PathBuf, out: Stri
         let parts: Vec<String> = (0..chunks.len() as u64).map(|i| dir.join(chunk_name(i)).to_string_lossy().into_owned()).collect();
         set(&j, |s| s.stage = "joining chunks and mixing audio".into());
         if let Some(h) = hworker { h.finish(); }
-        let joined = match join_verified(&p, &parts, &out) {
+        let joined = match join_verified_expected(&p, &parts, &out, Some(total)) {
             Err(e) if e.contains("join_contract") && !by_ffmpeg.is_empty() => {
                 // the ffmpeg-made chunks do not match the rendered ones closely enough to stream-copy together: render them too
                 set(&j, |s| { s.warnings.push(json!(format!("the join refused the ffmpeg-encoded chunks ({e}); rendering them instead"))); s.stage = "rendering the clean chunks after all".into(); });
@@ -483,12 +502,13 @@ fn run(j: Arc<Job>, p: crate::model::Project, dir: std::path::PathBuf, out: Stri
                     crate::render::render_job_chunk(&p, &part, crf, range[0], range[1]).map_err(|e| format!("chunk {}: {e}", idx + 1))?;
                     let _commit = crate::guard::install_token(&crate::guard::new_token());
                     sync_file(&part)?; rename_retrying(&part, &file).map_err(|e| e.to_string())?; sync_dir(&dir);
-                    index["chunks"][idx.to_string()] = json!({"file": chunk_name(idx), "frames": range[1] - range[0], "key": c["key"], "range": range, "crf": crf, "sha256": file_sha(&file), "bytes": std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0)});
+                    let fingerprint = completed_fingerprint(&file,range[1]-range[0])?;
+                    index["chunks"][idx.to_string()] = json!({"file": chunk_name(idx), "frames": range[1] - range[0], "key": c["key"], "range": range, "crf": crf, "sha256": fingerprint.sha256, "bytes": fingerprint.stamp.bytes});
                     write_atomic(&dir.join("index.json"), &index)?;
                     if let Some(r) = rendered.iter_mut().find(|r| r["index"] == json!(idx)) { r["via"] = json!("render"); }
                 }
                 by_ffmpeg.clear();
-                join_verified(&p, &parts, &out)?
+                join_verified_expected(&p, &parts, &out, Some(total))?
             }
             r => r?,
         };
@@ -633,7 +653,7 @@ fn get(a: &Value) -> Result<Arc<Job>, String> { let id = str_arg(a, "job_id")?; 
 
 pub fn commands() -> Vec<Command> { vec![
     Command { name: "export_job_start", mutates: false,
-        description: "Start a chunked export in the background and return a job_id (poll with job_status). Fast path first: a cut-only edit (plain media clips end to end, plain audio, no effects/transforms/text/grades) is exported by ffmpeg alone in one process -- the video stream copied when the clips are whole files encoded the same way (mode stream_copy), else decoded, joined and encoded in one pass (mode direct_encode); path_used says which, or why_not_fast; fast:false forces the render. Picture-only chunks are rendered into <path>.chunks/ with a manifest.json and index.json, then joined with ONE continuous audio stream into path. Incremental: a chunk is reused only when its dependency key matches AND the chunk file's sha256 still verifies; otherwise it is rendered, and the result lists reused/rendered chunks with the reason (no_previous, key_changed, file_missing, file_hash_mismatch, forced). force:true re-renders everything. wait:true blocks until the job ends and returns the final status. The job renders a snapshot of the project taken at start. Durability (RV-20): the directory holds an exclusive job.lock (same host only; a second start or resume is refused with a job-locked error, a lock left by a killed process is reclaimed). Every chunk and index write is fsynced; on start/resume an unfinished or unindexed chunk is quarantined (.partial + marker) and every indexed chunk is verified (size, sha256, frame count, key) before reuse. The join is stream-copied into <path>.joining.tmp, verified (decoded frames, durations, monotonic timestamps) and renamed atomically; a failed join leaves nothing at path. Failures are classified as disk-full or encoder-failed errors (stderr tail kept) and keep finished chunks. Limits: crash safety is chunk-granular (at most the in-flight chunk is lost), the lock is same-host only, and encodes are not guaranteed bytewise identical across runs (decoded frames were equal in tests).",
+        description: "Start a chunked export in the background and return a job_id (poll with job_status). Fast path first: a cut-only edit (plain media clips end to end, plain audio, no effects/transforms/text/grades) is exported by ffmpeg alone in one process -- the video stream copied when the clips are whole files encoded the same way (mode stream_copy), else decoded, joined and encoded in one pass (mode direct_encode); path_used says which, or why_not_fast; fast:false forces the render. Picture-only chunks are rendered into <path>.chunks/ with a manifest.json and index.json, then joined with ONE continuous audio stream into path. Incremental: a chunk is reused only when its exact frame range and dependency key match AND the freshly read chunk file SHA-256 and expected packet count verify; otherwise it is rendered, and the result lists reused/rendered chunks with the reason (no_previous, key_changed, range_mismatch, file_missing, file_hash_mismatch, forced). force:true re-renders everything. wait:true blocks until the job ends and returns the final status. The job renders a snapshot of the project taken at start. Durability (RV-20): the directory holds an exclusive job.lock (same host only; a second start or resume is refused with a job-locked error, a lock left by a killed process is reclaimed). Every chunk and index write is fsynced; on start/resume an unfinished or unindexed chunk is quarantined (.partial + marker) and every indexed chunk is verified (size, sha256, frame count, key) before reuse. The join is stream-copied into <path>.joining.tmp, verified (decoded frames, durations, monotonic timestamps) and renamed atomically; a failed join leaves nothing at path. Failures are classified as disk-full or encoder-failed errors (stderr tail kept) and keep finished chunks. Limits: crash safety is chunk-granular (at most the in-flight chunk is lost), the lock is same-host only, and encodes are not guaranteed bytewise identical across runs (decoded frames were equal in tests).",
         schema: obj(vec![("path", s("output .mp4 path")), ("chunk_s", n("chunk length in seconds, default 4")), ("crf", n("quality 0..51, default 18")), ("dir", s("chunk directory, default <path>.chunks")), ("force", json!({"type":"boolean"})), ("wait", json!({"type":"boolean","description":"block until done (default false)"})), ("fast", json!({"type":"boolean","description":"allow the ffmpeg-only fast path for cut-only edits (default true)"})), ("hybrid", json!({"type":"boolean","description":"encode chunks that hold only plain clips with ffmpeg instead of rendering them (default true)"}))], &["path"]),
         run: |ss, a| start(ss, a, false) },
     Command { name: "job_status", mutates: false,
