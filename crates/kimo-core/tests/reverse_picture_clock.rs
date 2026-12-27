@@ -264,3 +264,46 @@ fn exact_half_open_reverse_has_no_duplicate_endpoint_and_retains_split_source_ph
     );
     compare(&mut s, &refs, &pcm, 2, 3, 4);
 }
+
+/// At one hour on a 25Hz record grid, binary64 subtraction at the
+/// second frame yields 0.9999999999990905, not 1. A source clock must
+/// not repeat its first reverse picture even with a late record placement.
+#[test]
+fn half_open_reverse_respects_exact_hour_mark_and_real_subframes() {
+    let d = Temp::new();
+    let (raw, _) = fixture(&d);
+    let mut reference = project();
+    picture(&mut reference, &raw, 0, 0, 12);
+    let refs = frames(&mut reference, 0, 12);
+    let mut s = project();
+    let start = FPS * 3600;
+    let clip = picture(&mut s, &raw, start, 2, 6);
+    let naive = (t(start + 1) - t(start)) * FPS as f64;
+    assert!(
+        naive < 1. && 1. - naive > 8. * f64::EPSILON,
+        "fixture must expose origin cancellation"
+    );
+    op(
+        &mut s,
+        "set_time_mode",
+        json!({"clip_id":clip,"mode":"reverse","picture_clock":"half_open"}),
+    );
+    for (i, f) in frames(&mut s, start, 6).iter().enumerate() {
+        assert_eq!(*f, refs[7 - i], "source-reverse ordinal {}", 7 - i);
+    }
+    // Snapping the exact arithmetic boundary must not round a real
+    // earlier subframe forward or a later subframe back.
+    for (record, ordinal) in [
+        (t(start + 1) - 1e-6, 7),
+        (t(start + 1), 6),
+        (t(start + 1) + 1e-6, 6),
+    ] {
+        render::prepare_range(&s.project, &mut s.cache, record, record).unwrap();
+        assert_eq!(
+            render::render_frame(&s.project, record, &s.cache)
+                .unwrap()
+                .d,
+            refs[ordinal]
+        );
+    }
+}

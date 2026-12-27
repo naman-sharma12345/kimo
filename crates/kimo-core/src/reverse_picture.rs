@@ -54,7 +54,15 @@ pub(crate) fn display_time(
         return Err("half-open reverse display time is nonfinite".into());
     }
     let near = x.round();
-    let x = if (x - near).abs() <= (8. * f64::EPSILON * x.abs().max(1.)).min(1. / 16.) {
+    // The caller subtracts the clip's absolute record start from the
+    // sample time. At hour-long positions that cancellation is far larger
+    // than a local-frame ULP, even on a mathematically exact record tick.
+    // Include the input operands' uncertainty, not an arbitrary frame bias.
+    let origin_error =
+        4. * f64::EPSILON * (c.start.abs() + (c.start + lt).abs() + 1.) * f64::from(q.num)
+            / f64::from(q.den);
+    let tolerance = (8. * f64::EPSILON * x.abs().max(1.) + origin_error).min(1. / 16.);
+    let x = if (x - near).abs() <= tolerance {
         near
     } else {
         x
