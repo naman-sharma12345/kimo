@@ -134,7 +134,7 @@ pub(super) fn check_sources(
 
 /// Do not trust a caller-constructed Project's next_id. An occupied avlink
 /// key would otherwise replace a separate complete group in the candidate.
-fn preflight_ids(p: &Project, extra_pieces: usize, members: usize) -> Result<(), String> {
+pub(super) fn preflight_ids(p: &Project, extra_pieces: usize, members: usize) -> Result<(), String> {
     if extra_pieces == 0 {
         return Ok(());
     }
@@ -175,6 +175,12 @@ fn preflight_ids(p: &Project, extra_pieces: usize, members: usize) -> Result<(),
         Ok(())
     }
     check(&p.tracks, &names, 0)?;
+    for g in p.editorial.multicams.values() {
+        if g.angles.iter().any(|c| names.contains(&c.id))
+            || g.generated_ids.values().any(|id| names.contains(id)) {
+            return Err("source patch ID collision with a multicam recipe or generated member".into());
+        }
+    }
     for seq in p.editorial.sequences.values() {
         check(&seq.tracks, &names, 0)?;
     }
