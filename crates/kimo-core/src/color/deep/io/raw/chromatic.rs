@@ -5,8 +5,8 @@ use super::super::super::{math, transform, PER_PIXEL};
 use super::super::flat_aov::{FlatAovChannel, FlatAovWriter};
 use super::*;
 
-const TAG: &[u8] = b"kimoDeepChromatic";
-const PROFILE: &[u8] = b"component_associated_scene_linear_v1";
+pub(super) const TAG: &[u8] = b"kimoDeepChromatic";
+pub(super) const PROFILE: &[u8] = b"component_associated_scene_linear_v1";
 const MAX_WORK: usize = 512_000_000;
 
 #[derive(Deserialize)]
@@ -21,7 +21,7 @@ struct Request {
     association: String,
 }
 const CHANNELS: [&str; 7] = ["R", "G", "B", "AR", "AG", "AB", "A"];
-const OUTPUT: [&str; 7] = ["A", "AB", "AG", "AR", "B", "G", "R"];
+pub(super) const OUTPUT: [&str; 7] = ["A", "AB", "AG", "AR", "B", "G", "R"];
 struct Optical {
     slots: [usize; 7],
     z: usize,

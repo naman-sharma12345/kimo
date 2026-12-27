@@ -431,3 +431,50 @@ volumes, signed HDR cancellation and an empty pixel. See
 `tools/validation/deep_chromatic_reference.py`; the analytical checks use
 the component association defined by the ASWF [Interpreting OpenEXR Deep
 Pixels](https://openexr.com/en/latest/InterpretingDeepPixels.html) specification.
+
+### Reviewed flat component-alpha OVER handoff
+
+Use `composite_chromatic_exr` to combine 2–8 explicitly ordered tagged
+native component-alpha flat plates (foreground first). It is an optical
+handoff for `flatten_deep_chromatic` output and for matching external
+facility plates in the same narrow lossless profile. It is not a depth
+merge: independently flattened plates are assigned the declared whole-plate
+order. Different depth-interleaving requires the original deep data.
+
+```json
+{"plates":[{"source_path":"foreground.exr","sha256":"<exact reviewed file SHA256>"},
+           {"source_path":"background.exr","sha256":"<exact reviewed file SHA256>"}],
+ "path":"new_comp.exr"}
+```
+
+The accepted profile is one flat OpenEXR v2 uncompressed increasing-Y
+scanline part with exact unit-sampled FLOAT `A/AB/AG/AR/B/G/R`, canonical
+pLinear flags, explicit `kimoDeepChromatic=component_associated_scene_linear_v1`
+and `kimoAlphaMode=component_associated`. Every plate requires the same
+explicit recognized scene-linear Color Interop ID (Rec.709, Rec.2020,
+P3-D65, ACES AP1 or ACES AP0); all recognized color/camera/view/time metadata
+and data/display windows must agree **exactly**, not just approximately.
+Unsupported extra metadata, layouts, codecs and contradictory tags fail
+closed. The original color and registration attribute bytes are retained;
+there is no resampling, gamut conversion or transfer/color transform.
+
+The command hashes the exact bytes it consumes (including headers/offset
+tables/rows), verifies uncached current-source bytes again before publication,
+and requires exact reviewed digests. For each RGB component it accumulates
+foreground associated radiance plus transmittance-weighted background
+radiance, using that component's own alpha. General A is composited
+independently. Compensated f64 accumulation preserves signed HDR
+cancellation and tiny FLOAT contributions, rounding once at output.
+Every source word is validated even behind an opaque layer. Overflow
+or nonfinite output is an error, never a clamp.
+
+The result preserves the original seven-channel non-scalar marker and
+can be used as another reviewed plate (receipt includes exact output SHA256).
+It cannot silently be extracted as ordinary scalar RGBA color. Native
+scanlines are streamed, bounded to 4 GiB aggregate original input and
+64 million plate-pixel visits (also respecting session limits), with
+no overwrite of an existing destination.
+
+Independent SDK-authored fixtures and order/HDR/tiny-alpha, exact metadata,
+same-stat replacement and transactional-negative proof:
+`tools/validation/chromatic_over_reference.py --mcp KIMO_MCP --out NEW_DIR`.

@@ -4620,3 +4620,162 @@ fn chromatic_deep_and_flat_color_scalarization_refused_but_explicit_data_legal()
     assert_eq!(p[1], [0.875, 0.125, 0., 0.25]);
     assert_eq!(p[3], [0.875, 0.75, 1., 0.625]);
 }
+
+fn reviewed_chromatic_plate(path: &Path) -> Value {
+    json!({"source_path":path,"sha256":kimo_core::deps::sha256_hex(&fs::read(path).unwrap())})
+}
+#[test]
+fn sdk_chromatic_flat_over_exact_order_metadata_tiny_opacity_and_hdr_cancellation() {
+    let d = Dir::new();
+    let src = [
+        fixture("chromatic_over_front.exr"),
+        fixture("chromatic_over_middle.exr"),
+        fixture("chromatic_over_back.exr"),
+    ];
+    let before = src.each_ref().map(|p| fs::read(p).unwrap());
+    let out = d.path("over.exr");
+    let plates: Vec<_> = src.iter().map(|p| reviewed_chromatic_plate(p)).collect();
+    let r = call(
+        "composite_chromatic_exr",
+        json!({"plates":plates,"path":out}),
+    )
+    .unwrap();
+    assert_eq!(
+        r["sha256"],
+        kimo_core::deps::sha256_hex(&fs::read(&out).unwrap())
+    );
+    assert_eq!(r["input_consumed_bytes_and_final_full_sha_verified"], true);
+    assert_eq!(r["standard_scalar_rgba_over_compatible"], false);
+    assert_eq!(r["data_window"], json!([-2, 3, 3, 4]));
+    assert_eq!(r["display_window"], json!([-3, 2, 4, 5]));
+    let (m, flags) = named_flat_planes(&out, 6, 2, 3);
+    for n in ["A", "AB", "AG", "AR"] {
+        assert_eq!(flags[n], 1);
+    }
+    assert_eq!(
+        [m["R"][0], m["G"][0], m["B"][0], m["A"][0]],
+        [0.75, 4.5, 11., 1.]
+    );
+    assert_eq!(m["R"][2], 1.); // MAX + one - MAX, signed HDR
+    assert!(m["A"][3] > 5.99e-35 && m["A"][3] < 6.01e-35);
+    assert!(m["AR"][3] > 5.99e-30 && m["AR"][3] < 6.01e-30);
+    assert_eq!([m["R"][4], m["G"][4], m["B"][4]], [1., 2., 3.]);
+    let raw = fs::read(&out).unwrap();
+    for n in [
+        "colorInteropID",
+        "ocioColorSpace",
+        "chromaticities",
+        "whiteLuminance",
+        "adoptedNeutral",
+        "worldToCamera",
+        "dataWindow",
+        "displayWindow",
+        "kimoDeepChromatic",
+        "kimoAlphaMode",
+    ] {
+        let (a, k) = attr(&before[0], n);
+        let (b, j) = attr(&raw, n);
+        assert_eq!(&before[0][a..a + k], &raw[b..b + j], "{n}");
+    }
+    let rev = d.path("reverse.exr");
+    let mut reverse = plates.clone();
+    reverse.reverse();
+    call(
+        "composite_chromatic_exr",
+        json!({"plates":reverse,"path":rev}),
+    )
+    .unwrap();
+    let (m2, _) = named_flat_planes(&rev, 6, 2, 3);
+    assert_eq!([m2["R"][0], m2["G"][0], m2["B"][0]], [4., 8., 16.]);
+    let chain = d.path("chain.exr");
+    let chained = call(
+        "composite_chromatic_exr",
+        json!({"plates":[plates[0],{"source_path":out,"sha256":r["sha256"]}],"path":chain}),
+    )
+    .unwrap();
+    assert_eq!(
+        chained["sha256"],
+        kimo_core::deps::sha256_hex(&fs::read(&chain).unwrap())
+    );
+    assert_eq!(src.each_ref().map(|p| fs::read(p).unwrap()), before);
+}
+
+#[test]
+fn chromatic_flat_over_refuses_wrong_digest_same_stat_changed_source_hidden_invalid_and_clobber() {
+    let d = Dir::new();
+    let front = fixture("chromatic_over_front.exr");
+    let middle = fixture("chromatic_over_middle.exr");
+    let back = fixture("chromatic_over_back.exr");
+    let warm = d.path("warm.exr");
+    let copy = d.path("copy.exr");
+    fs::copy(&middle, &copy).unwrap();
+    let base = vec![
+        reviewed_chromatic_plate(&front),
+        reviewed_chromatic_plate(&copy),
+        reviewed_chromatic_plate(&back),
+    ];
+    call(
+        "composite_chromatic_exr",
+        json!({"plates":base,"path":warm}),
+    )
+    .unwrap();
+    let prior = fs::read(&warm).unwrap();
+    assert!(call(
+        "composite_chromatic_exr",
+        json!({"plates":base,"path":warm})
+    )
+    .is_err());
+    assert_eq!(fs::read(&warm).unwrap(), prior);
+    let original = fs::read(&copy).unwrap();
+    let modified = fs::metadata(&copy).unwrap().modified().unwrap();
+    let mut changed = original.clone();
+    let n = changed.len();
+    changed[n - 1] ^= 1;
+    fs::write(&copy, &changed).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&copy)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    let rejected = d.path("rejected.exr");
+    assert!(call(
+        "composite_chromatic_exr",
+        json!({"plates":base,"path":rejected})
+    )
+    .unwrap_err()
+    .contains("SHA256"));
+    assert!(!rejected.exists());
+
+    // A well-hashed source with changed declared white luminance is
+    // incompatible, even when pixel words are otherwise byte-identical.
+    let (at, _) = attr(&original, "whiteLuminance");
+    changed = original.clone();
+    changed[at..at + 4].copy_from_slice(&120f32.to_le_bytes());
+    fs::write(&copy, &changed).unwrap();
+    let q = json!({"plates":[reviewed_chromatic_plate(&front),reviewed_chromatic_plate(&copy)],"path":rejected});
+    assert!(call("composite_chromatic_exr", q)
+        .unwrap_err()
+        .contains("metadata"));
+    assert!(!rejected.exists());
+    // The fifth source pixel is hidden by the fully opaque front plate.
+    // Its nonfinite blue word must still be rejected before publication.
+    changed = original.clone();
+    let table = attr(&changed, "").0;
+    let row = u64::from_le_bytes(changed[table..table + 8].try_into().unwrap()) as usize;
+    let pixel = row + 8 + (4 * 6 + 4) * 4; // B is the fifth lexicographic native channel.
+    changed[pixel..pixel + 4].copy_from_slice(&f32::NAN.to_le_bytes());
+    fs::write(&copy, &changed).unwrap();
+    let q = json!({"plates":[reviewed_chromatic_plate(&front),reviewed_chromatic_plate(&copy)],"path":rejected});
+    assert!(call("composite_chromatic_exr", q)
+        .unwrap_err()
+        .contains("finite original"));
+    assert!(!rejected.exists());
+    // Two transparent f32::MAX red emitters overflow the output domain.
+    let q = json!({"plates":[reviewed_chromatic_plate(&front),reviewed_chromatic_plate(&front)],"path":rejected});
+    assert!(call("composite_chromatic_exr", q)
+        .unwrap_err()
+        .contains("FLOAT32 range"));
+    assert!(!rejected.exists());
+    assert_eq!(fs::read(&warm).unwrap(), prior);
+}

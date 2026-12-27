@@ -232,7 +232,10 @@ fn routing(
         }
     }
     let exists = |name: &[u8]| p.chans.iter().any(|c| c.name == name);
-    if selected[..3].iter().flatten().any(|name| super::has_component_alpha(name, exists))
+    if selected[..3]
+        .iter()
+        .flatten()
+        .any(|name| super::has_component_alpha(name, exists))
         || selected[3].is_some_and(|name| super::scalar_opacity_has_components(name, exists))
         || p.attrs.contains_key(b"kimoDeepChromatic".as_slice())
     {
@@ -515,7 +518,15 @@ fn parse_part(attrs: Attrs, max_pixels: u64, multipart: bool, max_name: usize) -
     })
 }
 fn layout(p: &Part) -> Res<Layout> {
-    let attrs = &p.attrs;
+    registered_layout(&p.attrs, p.data, p.display, p.w, p.h)
+}
+fn registered_layout(
+    attrs: &Attrs,
+    data: [i32; 4],
+    display: [i32; 4],
+    w: usize,
+    h: usize,
+) -> Res<Layout> {
     let mut meta = Attrs::new();
     for (name, ty, n, required) in [
         (b"pixelAspectRatio".as_slice(), b"float".as_slice(), 4, true),
@@ -528,7 +539,7 @@ fn layout(p: &Part) -> Res<Layout> {
         (b"worldToNDC", b"m44f", 64, false),
     ] {
         if required || attrs.contains_key(name) {
-            let val = fixed(&attrs, name, ty, n)?;
+            let val = fixed(attrs, name, ty, n)?;
             for v in val.chunks_exact(4) {
                 let x = f32::from_le_bytes(v.try_into()?);
                 if !x.is_finite() || (name == b"pixelAspectRatio" && x <= 0.) {
@@ -565,11 +576,11 @@ fn layout(p: &Part) -> Res<Layout> {
     }
 
     Ok(Layout {
-        data: p.data,
-        display: p.display,
+        data,
+        display,
         meta,
-        w: p.w,
-        h: p.h,
+        w,
+        h,
     })
 }
 impl Layout {
