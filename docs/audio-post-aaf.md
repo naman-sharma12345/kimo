@@ -157,9 +157,10 @@ A successful new package contains:
   48 kHz source/record positions, relative WAV paths and complete media
   pins. `canvas_width/height` is a blank working canvas, not claimed source
   picture data. If AAF terminal filler extends beyond the final sound clip,
-  a clearly named locked, muted, invisible audio-only extent carrier
+  a clearly named muted, invisible audio-only extent carrier
   preserves runtime without synthesizing PCM or picture. Its identity and
-  precise silence length are explicitly reported.
+  precise silence length are explicitly reported. The structural track is
+  unlocked so switching or editing the project behaves normally.
 - `sound-map.json`: actual Mob and slot identities, original AAF hash,
   native WAV and PCM hashes, exact source and record ranges, supported
   gain, original labels, and explicit composition timecode/rate/drop flag.

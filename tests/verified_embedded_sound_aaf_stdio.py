@@ -86,7 +86,7 @@ def proof(k,d):
  moved=d/'different-workstation';dest.rename(moved);source.rename(d/'offline-original.aaf')
  c('load_project',path=str(moved/'sound.kimo'))
  project=c('get_project');assert project['fps']==25 and len(project['tracks'])==4 and len(project['assets'])==3
- extent=project['tracks'][-1];assert extent['locked'] and extent['muted'] and extent['clips'][0]['id']==report['silent_extent_carrier_clip_id']
+ extent=project['tracks'][-1];assert not extent['locked'] and extent['muted'] and extent['clips'][0]['id']==report['silent_extent_carrier_clip_id']
  for s in sources.values():
   asset=project['assets'][s['asset_id']];assert asset['path']==s['wav'] and project['editorial']['pinned_media'][s['asset_id']]['sha256']==s['wav_sha256']
  independent={i:decode(moved/row['wav']) for i,row in sources.items()};want=[0.]*(END*2);edit_words=0

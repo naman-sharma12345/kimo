@@ -362,8 +362,10 @@ fn place(
     }
     // Real AAF terminal filler extends the edit even if no audio plays.
     // Kimo duration is determined by clip geometry. Preserve it explicitly
-    // with an invisible, audio-only muted, locked extent carrier: no audio
+    // with an invisible, audio-only muted extent carrier: no audio
     // samples or picture are invented; it is not an imported source clip.
+    // Keep the structural track unlocked so save/open/new-project and normal
+    // editing do not hit the engine's locked-track replacement guard.
     let extent = if doc.sequence_end > doc.sound_end {
         let tid = p.gen_id("track");
         let c = clip(
@@ -383,7 +385,7 @@ fn place(
             id: tid,
             name: "AAF record extent (silent)".into(),
             clips: vec![Arc::new(c)],
-            locked: true,
+            locked: false,
             muted: true,
             solo: false,
         });
@@ -439,7 +441,7 @@ fn verify_project(
     if let Some(id) = extent {
         let t = p.tracks.last().ok_or("record extent track missing")?;
         let c = t.clips.first().ok_or("record extent carrier missing")?;
-        if !t.locked
+        if t.locked
             || !t.muted
             || t.clips.len() != 1
             || &c.id != id
