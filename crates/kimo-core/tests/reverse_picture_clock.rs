@@ -35,30 +35,21 @@ fn reject(s: &mut Session, n: &str, a: Value, needle: &str) {
     assert_eq!(p, serde_json::to_vec(&s.project).unwrap());
     assert_eq!(h, (s.undo.len(), s.redo.len(), s.project.next_id));
 }
-struct Temp(PathBuf);
+#[path = "support/fixture_temp.rs"]
+mod fixture_temp;
+struct Temp(fixture_temp::FixtureDir);
 impl Temp {
     fn new() -> Self {
-        let p = std::env::temp_dir().join(format!(
-            "kimo-half-open-reverse-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&p).unwrap();
-        Self(p)
+        Self(fixture_temp::FixtureDir::new("half-open-reverse"))
     }
-}
-impl Drop for Temp {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+    fn path(&self, name: &str) -> PathBuf {
+        PathBuf::from(self.0.file(name))
     }
 }
 fn fixture(d: &Temp) -> (PathBuf, Vec<f32>) {
-    let v = d.0.join("ordinals.rgb");
-    let a = d.0.join("clock.s16");
-    let out = d.0.join("original.mov");
+    let v = d.path("ordinals.rgb");
+    let a = d.path("clock.s16");
+    let out = d.path("original.mov");
     let mut raw = Vec::new();
     for i in 0..12u8 {
         for y in 0..64u8 {
@@ -235,7 +226,7 @@ fn exact_half_open_reverse_has_no_duplicate_endpoint_and_retains_split_source_ph
     );
     op(&mut s, "split_clip", json!({"clip_id":clip,"at":t(5)}));
     compare(&mut s, &refs, &pcm, 2, 2, 6);
-    let exchange = d.0.join("unsafe.otio");
+    let exchange = d.path("unsafe.otio");
     reject(
         &mut s,
         "export_timeline",
@@ -243,7 +234,7 @@ fn exact_half_open_reverse_has_no_duplicate_endpoint_and_retains_split_source_ph
         "print the half-open reverse",
     );
     assert!(!exchange.exists());
-    let path = d.0.join("reversed.kimo");
+    let path = d.path("reversed.kimo");
     op(&mut s, "save_project", json!({"path":path}));
     let mut raw_project: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(raw_project["kimo"]["schema_version"], 17);
@@ -251,7 +242,7 @@ fn exact_half_open_reverse_has_no_duplicate_endpoint_and_retains_split_source_ph
     op(&mut loaded, "load_project", json!({"path":path}));
     compare(&mut loaded, &refs, &pcm, 2, 2, 6);
     raw_project["kimo"]["schema_version"] = json!(16);
-    let old = d.0.join("old-reader.kimo");
+    let old = d.path("old-reader.kimo");
     fs::write(&old, serde_json::to_vec(&raw_project).unwrap()).unwrap();
     reject(
         &mut loaded,
