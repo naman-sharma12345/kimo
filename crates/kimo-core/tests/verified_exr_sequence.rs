@@ -375,26 +375,12 @@ fn semantic_projection_utility_and_film_metadata_refuse_even_with_correct_rgb_co
     let (mut s, t) = setup();
     let initial = serde_json::to_value(&s.project).unwrap();
     let id = s.project.next_id;
-    let cases: [(Edit, &str); 11] = [
+    let cases: [(Edit, &str); 10] = [
         (|a| a.near_clip_plane = Some(0.1), "registration"),
         (|a| a.far_clip_plane = Some(1000.), "registration"),
         (|a| a.horizontal_field_of_view = Some(60.), "registration"),
         (|a| a.vertical_field_of_view = Some(40.), "registration"),
         (|a| a.deep_image_state = Some((1, 1)), "registration"),
-        (
-            |a| {
-                a.film_key_code = Some(exr::meta::attribute::KeyCode {
-                    film_manufacturer_code: 1,
-                    film_type: 2,
-                    film_roll_prefix: 3,
-                    count: 4,
-                    perforation_offset: 0,
-                    perforations_per_frame: 4,
-                    perforations_per_count: 64,
-                })
-            },
-            "registration",
-        ),
         (
             |a| a.layer_name = Some(Text::from("display-linear-master")),
             "non-beauty",
@@ -430,4 +416,33 @@ fn semantic_projection_utility_and_film_metadata_refuse_even_with_correct_rgb_co
         assert_eq!(serde_json::to_value(&s.project).unwrap(), initial);
         assert_eq!(s.project.next_id, id);
     }
+    // The vendored Rust EXR writer emits only six of the seven
+    // standard keyCode integers. Its reader rejects that malformed
+    // header before this policy can run. Use an independently authored
+    // valid SDK 3.5.5 EXR with the full standard keyCode structure.
+    let sdk = include_bytes!("fixtures/exr/sdk-keycode-picture.exr");
+    let hdr = MetaData::read_from_unbuffered(std::io::Cursor::new(sdk), true).unwrap();
+    let code = hdr.headers[0].own_attributes.film_key_code.unwrap();
+    assert_eq!(
+        (
+            code.film_manufacturer_code,
+            code.film_type,
+            code.film_roll_prefix,
+            code.count,
+            code.perforation_offset,
+            code.perforations_per_frame,
+            code.perforations_per_count
+        ),
+        (1, 2, 3, 4, 0, 4, 64)
+    );
+    fs::write(temp.p(&frame_name(102)), sdk).unwrap();
+    m["frames"][1] = row(&temp.0, 102);
+    let arg = args(&temp.0, &t, &m);
+    let e = dispatch(&mut s, "ingest_verified_exr_sequence", &arg).unwrap_err();
+    assert!(
+        e.contains("registration"),
+        "valid SDK keyCode must reach explicit policy: {e}"
+    );
+    assert_eq!(serde_json::to_value(&s.project).unwrap(), initial);
+    assert_eq!(s.project.next_id, id);
 }
