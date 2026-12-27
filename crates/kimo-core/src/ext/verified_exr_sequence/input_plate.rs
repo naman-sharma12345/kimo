@@ -307,3 +307,56 @@ impl ReviewedPlateSequence {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    struct Temp(PathBuf);
+    impl Temp {
+        fn new() -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "kimo-bounded-plate-test-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&dir).unwrap();
+            Self(dir)
+        }
+    }
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    #[test]
+    fn bounded_regular_snapshot_hashes_only_reviewed_extent() {
+        let d = Temp::new();
+        let p = d.0.join("source.exr");
+        fs::write(&p, b"registered input bytes").unwrap();
+        let content = b"registered input bytes".to_vec();
+        let mut staged = Vec::new();
+        let f = bounded_fingerprint(&p, content.len() as u64, 1024, Some(&mut staged)).unwrap();
+        assert_eq!(staged, content);
+        assert_eq!(f.sha256, crate::deps::sha256_hex(&content));
+        assert!(bounded_fingerprint(&p, content.len() as u64 - 1, 1024, None).is_err());
+        assert!(bounded_fingerprint(&p, content.len() as u64 + 1, 1024, None).is_err());
+        assert!(bounded_fingerprint(&p, content.len() as u64, 1, None).is_err());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn bounded_plate_source_never_follows_symlink_or_fifo() {
+        use std::os::unix::{ffi::OsStrExt, fs::symlink};
+        let d = Temp::new();
+        let regular = d.0.join("regular.exr");
+        let link = d.0.join("swapped-link.exr");
+        let fifo = d.0.join("swapped-fifo.exr");
+        fs::write(&regular, b"x").unwrap();
+        symlink(&regular, &link).unwrap();
+        let c = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        assert!(bounded_fingerprint(&link, 1, 1024, None).is_err());
+        assert!(bounded_fingerprint(&fifo, 1, 1024, None).is_err());
+    }
+}
