@@ -92,6 +92,7 @@ rust poisson_patch fast
 rust multi_backing_extract fast
 rust planar_donor_plate fast
 rust masked_feature_tracking fast
+rust multi_plane_roto fast
 rust deep_exr fast
 rust fc_audio full
 rust film_burn full
