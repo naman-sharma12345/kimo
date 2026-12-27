@@ -1248,7 +1248,17 @@ fn registered_animated_shot_exact_ntsc_camera_freeze_and_ingest_replay() {
     let provenance: Value =
         serde_json::from_slice(&std::fs::read(dest.join("provenance.json")).unwrap()).unwrap();
     assert_eq!(provenance["registration"], "per_frame_frozen_pinhole");
-    assert_eq!(provenance["animation"], a["animation"]);
+    // Compare the exact editable typed rails, not incidental JSON spelling
+    // (omitted optional tracks serialize as null; integer literals as f64).
+    let canonical_animation = |v: &Value| {
+        let rails: kimo_core::threed::animate::Animation =
+            serde_json::from_value(v.clone()).unwrap();
+        serde_json::to_value(rails).unwrap()
+    };
+    assert_eq!(
+        canonical_animation(&provenance["animation"]),
+        canonical_animation(&a["animation"])
+    );
     assert_eq!(stored["rate"], json!({"num":24000,"den":1001}));
     assert_eq!(stored["first_frame"], 101);
     let mut finished = Vec::new();
