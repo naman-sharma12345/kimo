@@ -84,6 +84,18 @@ struct Tree {
     nodes: Vec<Node>,
 }
 const MAX_VISITS: u64 = 320_000_000;
+fn spend(work: &mut u64, n: u64) -> Result<(), String> {
+    let after = work.checked_sub(n).ok_or(
+        "projective roto feather work budget exceeded; reduce sampling or simplify geometry",
+    )?;
+    // A pathological ray can cross a great many contours within one pixel.
+    // Honor cancellation inside the tree traversal, not just between tiles.
+    if *work >> 15 != after >> 15 {
+        crate::guard::check();
+    }
+    *work = after;
+    Ok(())
+}
 impl Tree {
     fn build(contours: &[CompoundContour]) -> Result<Self, String> {
         let n = contours.iter().map(|c| c.polygon.len()).sum::<usize>();
@@ -156,9 +168,7 @@ impl Tree {
         let n = self.nodes[id];
         let parity = n.hi[0] > p[0] && n.lo[1] <= p[1] && p[1] < n.hi[1];
         let near = n.lower2(p) <= *best;
-        *work = work.checked_sub(1).ok_or(
-            "projective roto feather work budget exceeded; reduce sampling or simplify geometry",
-        )?;
+        spend(work, 1)?;
         if !near && !parity {
             return Ok(());
         }
@@ -166,9 +176,7 @@ impl Tree {
             self.visit(a, p, best, inside, work)?;
             self.visit(b, p, best, inside, work)?;
         } else {
-            *work = work
-                .checked_sub((n.end - n.begin) as u64)
-                .ok_or("projective roto feather edge work budget exceeded")?;
+            spend(work, (n.end - n.begin) as u64)?;
             for e in &self.edges[n.begin..n.end] {
                 if near {
                     *best = best.min(e.dist2(p))
@@ -195,12 +203,13 @@ pub(super) fn raster(
     f: Feather,
 ) -> Result<Vec<f64>, String> {
     f.check()?;
+    // The BVH must already be live when checking the output plane budget.
+    let tree = Tree::build(cs)?;
     let n = w.checked_mul(h).ok_or("feather raster overflow")?;
     crate::resource_limits::reserve(
         n.checked_mul(8)
             .ok_or("feather raster allocation overflow")?,
     )?;
-    let tree = Tree::build(cs)?;
     let mut out = Vec::new();
     out.try_reserve_exact(n)
         .map_err(|e| format!("feather raster allocation: {e}"))?;
