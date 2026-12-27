@@ -1,4 +1,4 @@
-# Planar-fit vector roto mattes (schema 15; optional compound contours schema 17)
+# Planar-fit vector roto mattes (schema 15; compound contours schema 17; feather schema 18)
 
 Use `track_features`, `fit_track_homography` or `ecc_refine_track`, inspect held-out residuals, review the reference shape, then:
 
@@ -6,7 +6,7 @@ Use `track_features`, `fit_track_homography` or `ecc_refine_track`, inspect held
 2. Inspect the reported `ready`, failed ranges, residuals and optional graph/quad rows. A measured fit is not ground truth; repeated texture, drift, occlusion and nonplanar motion can produce an incorrect track.
 3. Apply explicitly with `dry_run:false`, the returned `expect_revision` and `expect_plan_sha256`. This atomically **appends** an editable graph, not raster matte files or destructive replaced effects.
 
-The graph's `projective_roto_matte` node also accepts manually authored matched quad keys. Its `width,height` are the registered raster. `reference_quad` contains four normalized reference-canvas corners in TL,TR,BR,BL order. Every point's `x,y` and the positions of its in/out handle offsets `ix,iy,ox,oy` must be inside this convex quad. The required base `points` is one simple closed outer contour, 3–256 vertices. It does not silently drop feather or other unspecified fields. Use a separate matte-refinement/feather operation if soft-edge art direction is required; this is hard vector coverage with subpixel antialiasing.
+The graph's `projective_roto_matte` node also accepts manually authored matched quad keys. Its `width,height` are the registered raster. `reference_quad` contains four normalized reference-canvas corners in TL,TR,BR,BL order. Every point's `x,y` and the positions of its in/out handle offsets `ix,iy,ox,oy` must be inside this convex quad. The required base `points` is one simple closed outer contour, 3–256 vertices. Unknown fields are rejected. The default is hard vector coverage with subpixel antialiasing. For soft edges, use the explicit feather profile below.
 
 `keys` contain 1–2,000 clip-local `{t,quad}` samples (first t=0, strictly increasing) with normalized destination coordinates. Four measured corner trajectories are interpolated linearly, never the homography coefficients. `end` is explicit and half-open. Only the final sampled quad is held through that authored final interval. Outside the span the operation refuses instead of clamping arbitrary time. All quad winding tests include the exact extrema of quadratic cross products and enclosed area between keys. A normalization chart near a projective horizon, folded quad, self-intersecting/touching flattened contour, degenerate path, unknown input, out-of-raster registration, or bounded work exhaustion fails explicitly. Source and destination canvas registration is not silently resized.
 
@@ -24,7 +24,7 @@ The compound path adds conservative topology certification. Each accepted subdiv
 
 Pixel-area coverage for the common approximation is a single signed integration: add exact area of disjoint islands and subtract exact cell area of their holes before the final physical clamp. **Do not** multiply independently antialiased alpha images; a hole and island can share a fractional pixel where that multiplication is wrong. Signed HDR source RGB and existing coverage semantics are unchanged.
 
-The optional field is validated and included in the exact dry-run/apply graph hash, and persisted history/template/hook reader minimum is schema17. When absent, the old single-contour schema15 and raster path are unchanged. This is hard-edge coverage of the stated rational approximation, not general overlapping Bézier boolean editing or feathered matte topology.
+The optional field is validated and included in the exact dry-run/apply graph hash, and persisted history/template/hook reader minimum is schema17. When absent, the old single-contour schema15 and raster path are unchanged. Without an explicit feather profile this is hard-edge coverage of the stated rational approximation, not arbitrary overlapping Bézier boolean editing.
 
 ## Rational geometry and antialiasing
 
@@ -39,3 +39,29 @@ The same-source authoring route stores the exact source asset ID, in-point, cons
 The isolated native geometry harness uses the actual geometry and pin solver with stub resource/cancellation context. Independent direct per-cell polygon clipping agreed to 2e-12, including offscreen edges; a strong perspective curve compared with a separate dense direct projection had max coverage difference 0.000587403 (naive Cartesian-control-point transformation: 0.183605). Endpoint-valid hidden fold and self-intersection tests refused. These are numerical kernel tests, not tracker or integrated engine certification. Native timeline graph tests independently evaluate fractional rectangle coverage, associated signed-HDR cutout, schema and strict guards. The real FFV1 moving-texture integration test runs KLT then robust fit, applies the exact rehearsed vector graph, evaluates the measured matte translation and refuses a stale slip or a potentially phase-changing compressed-media split without mutation. The fixed native raster fixture verifies a supported split with unchanged actual signed associated RGB and coverage, and held-source subframes. Native results must be reported by the integrated build, not assumed from this document.
 
 Compound numerical evidence (actual geometry and native pin solver in isolated standard-library harness, stubbed resource/cancellation context): 6/6 tests, including orientation reversal, exact hole/island clipped cells, overlapping/touching/near-touching/nested refusal, strong perspective, original single-path regression and hidden fold rejection. Independent direct cell clipping differed by 4.44e-16 for the compound polygon and confirms a shared-edge pixel area of 0.33 (naive fractional alpha multiplication is 0.4392). A separate dense direct projection of three rational compound contours differed by at most 0.000553958 in pixel area at 0.001 px curve tolerance. Native graph, fit authoring, persistence and actual timeline acceptance remain separate integrated tests.
+
+## Inward and outward feather (schema 18)
+
+For a softer or deliberately asymmetric edge, set
+`"feather":{"inner_px":3,"outer_px":4,"samples_per_axis":8}` on the graph
+node or in an `apply_track_fit_matte` rehearsal. The inside and outside
+widths are independent, in **destination pixels** after perspective mapping;
+each ranges from 0 to 256, with a combined width of at least one pixel.
+Omit the field for the original analytic hard-edge coverage. This profile
+uses a constant-width band around the entire selection, not distinct
+per-anchor feather handles or a source-space blur.
+
+Given signed Euclidean distance `d` to the closest boundary (positive inside
+the selected set), the continuous field is cubic smoothstep of
+`clamp((d + outer_px)/(inner_px + outer_px), 0, 1)`. An exclusion hole
+therefore fades in the opposite direction to an island, regardless of
+contour winding. The compound shape is classified *before* feathering, not
+by multiplying separately blurred contours. Beyond the feather band the
+field is exactly zero or one. Whole tiles and pixels known to lie entirely
+there use this exact plateau. Edge pixels use deterministic 4×4, 8×8
+(default), 16×16 or 32×32 midpoint quadrature in f64, not exact analytic
+integration or a promise of a scene-independent approximation error.
+Raster dimensions, curve topology/precision, sample count, allocations and
+edge queries are bounded; exhaustion refuses the render. The operation
+changes coverage, not straight RGB. Rehearsal hashes include the feather
+profile, and a saved project carrying it requires reader schema 18.

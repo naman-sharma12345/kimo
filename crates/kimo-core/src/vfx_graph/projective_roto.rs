@@ -6,10 +6,22 @@ use super::{Frame, GNode, Graph, Value, SOURCE_FRAME};
 use crate::model::{Clip, Effect, Project, Source, TimeMode, Track};
 use serde::Deserialize;
 use std::collections::BTreeMap;
+mod feather;
 mod geometry;
 pub(super) const KIND: &str = "projective_roto_matte";
 type Point = [f64; 2];
 type Quad = [Point; 4];
+#[derive(Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Feather {
+    inner_px: f64,
+    outer_px: f64,
+    #[serde(default = "quality")]
+    samples_per_axis: usize,
+}
+fn quality() -> usize {
+    8
+}
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -103,6 +115,8 @@ struct Spec {
     points: Vec<Vertex>,
     #[serde(default)]
     contours: Vec<ExtraContour>,
+    #[serde(default)]
+    feather: Option<Feather>,
     reference_quad: Quad,
     keys: Vec<Key>,
     end: f64,
@@ -175,6 +189,14 @@ pub(crate) fn validate_author_paths(
     }
     Ok(())
 }
+pub(crate) fn validate_author_feather(v: Option<&Value>) -> Result<(), String> {
+    if let Some(v) = v {
+        Feather::deserialize(v)
+            .map_err(|e| format!("projective roto feather: {e}"))?
+            .check()?;
+    }
+    Ok(())
+}
 impl Spec {
     fn parse(v: &Value) -> Result<Self, String> {
         let n = v
@@ -188,6 +210,7 @@ impl Spec {
             );
         }
         check_contour_counts(n, v.get("contours"))?;
+        validate_author_feather(v.get("feather"))?;
         let s = Self::deserialize(v).map_err(|e| format!("projective roto parameters: {e}"))?;
         if v.pointer("/bound_target/linear_resample")
             .is_some_and(|v| !v.is_boolean())
@@ -335,7 +358,7 @@ pub(super) fn validate(n: &GNode) -> Result<(), String> {
     // all measured instants before authoring. Render rechecks its exact
     // interpolated quad and projected contour at every invocation.
     let reference = geometry::Map::new(&s.reference_quad, &s.reference_quad, s.width, s.height)?;
-    if s.contours.is_empty() {
+    if s.contours.is_empty() && s.feather.is_none() {
         geometry::flatten(&reference, &s.curves(), s.tolerance_px)?;
     } else {
         geometry::flatten_compound(&reference, &s.compound_curves(), s.tolerance_px)?;
@@ -360,7 +383,10 @@ pub(super) fn apply(source: &Frame, params: &Value, t: f64) -> Result<Frame, Str
         return Err("projective roto source no longer matches the registered canvas; re-track or explicitly rebuild the graph".into());
     }
     let map = s.map_at(t)?;
-    let coverage = if s.contours.is_empty() {
+    let coverage = if let Some(f) = s.feather {
+        let cs = geometry::flatten_compound(&map, &s.compound_curves(), s.tolerance_px)?;
+        feather::raster(&cs, s.width, s.height, f)?
+    } else if s.contours.is_empty() {
         let poly = geometry::flatten(&map, &s.curves(), s.tolerance_px)?;
         geometry::raster(&poly, s.width, s.height)?
     } else {
@@ -466,55 +492,58 @@ fn graphs(c: &crate::model::Clip) -> impl Iterator<Item = (Value, Option<&Effect
                 .map(|v| (v, None)),
         )
 }
-fn declares_compound(v: &Value) -> bool {
+fn declares_field(v: &Value, field: &str) -> bool {
     match v {
         Value::String(s) => {
-            s.contains("contours")
+            s.contains(field)
                 && serde_json::from_str::<Value>(s)
                     .ok()
-                    .is_some_and(|x| !x.is_string() && declares_compound(&x))
+                    .is_some_and(|x| !x.is_string() && declares_field(&x, field))
         }
-        Value::Array(a) => a.iter().any(declares_compound),
+        Value::Array(a) => a.iter().any(|v| declares_field(v, field)),
         Value::Object(o) => {
             (o.get("type").and_then(Value::as_str) == Some(KIND)
-                && o.get("params").is_some_and(|p| p.get("contours").is_some()))
+                && o.get("params").is_some_and(|p| p.get(field).is_some()))
                 || (o.contains_key("fit_id")
                     && o.contains_key("target_clip_id")
-                    && o.contains_key("contours"))
-                || o.values().any(declares_compound)
+                    && o.contains_key(field))
+                || o.values().any(|v| declares_field(v, field))
         }
         _ => false,
     }
 }
-fn tracks_have_compound(t: &[Track]) -> bool {
+fn tracks_have_field(t: &[Track], field: &str) -> bool {
     t.iter().flat_map(|t| &t.clips).any(|c| {
-        graphs(c).any(|(v, _)| declares_compound(&v))
-            || matches!(&c.source,Source::Precomp{tracks:n,..} if tracks_have_compound(n))
+        graphs(c).any(|(v, _)| declares_field(&v, field))
+            || matches!(&c.source,Source::Precomp{tracks:n,..} if tracks_have_field(n,field))
     })
 }
-pub(crate) fn project_has_compound(p: &Project) -> bool {
-    tracks_have_compound(&p.tracks)
+fn project_has_field(p: &Project, field: &str) -> bool {
+    tracks_have_field(&p.tracks, field)
         || p.editorial
             .sequences
             .values()
-            .any(|s| tracks_have_compound(&s.tracks))
+            .any(|s| tracks_have_field(&s.tracks, field))
         || p.editorial
             .sequence_versions
             .values()
             .flat_map(|v| v.values())
             .flat_map(|v| v.sources.values())
-            .any(|s| tracks_have_compound(&s.tracks))
+            .any(|s| tracks_have_field(&s.tracks, field))
         || p.templates.iter().any(|t| {
-            t.ops.iter().any(declares_compound)
+            t.ops.iter().any(|v| declares_field(v, field))
                 || t.params
                     .iter()
                     .filter_map(|p| p.default.as_ref())
-                    .any(declares_compound)
+                    .any(|v| declares_field(v, field))
         })
-        || p.hooks
-            .values()
-            .flatten()
-            .any(|h| declares_compound(&h.args))
+        || p.hooks.values().flatten().any(|h| declares_field(&h.args))
+}
+pub(crate) fn project_has_compound(p: &Project) -> bool {
+    project_has_field(p, "contours")
+}
+pub(crate) fn project_has_feather(p: &Project) -> bool {
+    project_has_field(p, "feather")
 }
 fn declares_recorded_resample(v: &Value) -> bool {
     match v {

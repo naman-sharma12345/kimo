@@ -516,3 +516,106 @@ fn recorded_fit_resample_mode_prevents_actual_subpixel_registration_drift() {
     let v: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     assert_eq!(v["kimo"]["schema_version"], 15);
 }
+
+#[test]
+fn feathered_compound_native_render_agrees_with_independent_distance_oracle_and_persists() {
+    // Rectangle signed distance computed analytically per primitive, independent
+    // of native segment tracing, BVH parity, and tile/pixel support shortcuts.
+    fn rectangle(x: f64, y: f64, r: [f64; 4]) -> (bool, f64) {
+        let [x0, y0, x1, y1] = r;
+        let inside = x >= x0 && x <= x1 && y >= y0 && y <= y1;
+        let d = if inside {
+            (x - x0).min(x1 - x).min(y - y0).min(y1 - y)
+        } else {
+            (x0 - x)
+                .max(0.)
+                .max(x - x1)
+                .hypot((y0 - y).max(0.).max(y - y1))
+        };
+        (inside, d)
+    }
+    let d = Temp::new();
+    let (mut s, c) = setup(&d);
+    let mut g = compound_graph("matte");
+    g["nodes"][0]["params"]["feather"] =
+        json!({"inner_px":3.0,"outer_px":4.0,"samples_per_axis":16});
+    attach(&mut s, &c, g.clone()).unwrap();
+    let f = frame(&mut s, 0.25).unwrap();
+    let mut exact_zero = 0;
+    let mut exact_one = 0;
+    let mut soft = 0;
+    for y in 0..H {
+        for x in 0..W {
+            let mut sum = 0.;
+            // Independently evaluate denser area quadrature than the renderer.
+            let n = 32;
+            for dy in 0..n {
+                for dx in 0..n {
+                    let xx = x as f64 + (dx as f64 + 0.5) / n as f64 - 1.25;
+                    let yy = y as f64 + (dy as f64 + 0.5) / n as f64 + 0.625;
+                    let (outer, a) = rectangle(xx, yy, [10.25, 8.5, 24.75, 20.25]);
+                    let (hole, b) = rectangle(xx, yy, [10.5, 8.75, 14.8, 12.4]);
+                    let (island, c) = rectangle(xx, yy, [28.3, 6.5, 37.1, 14.65]);
+                    let dist = a.min(b).min(c);
+                    let t =
+                        ((4. + if (outer && !hole) || island {
+                            dist
+                        } else {
+                            -dist
+                        }) / 7.)
+                            .clamp(0., 1.);
+                    sum += t * t * (3. - 2. * t);
+                }
+            }
+            let want = sum / (n * n) as f64;
+            let actual = f.d[4 * (y * W + x)];
+            assert!(
+                (f64::from(actual) - want).abs() < 0.00045,
+                "{x},{y}: {actual} {want}"
+            );
+            if want == 0. {
+                assert_eq!(actual, 0.);
+                exact_zero += 1;
+            } else if want == 1. {
+                assert_eq!(actual, 1.);
+                exact_one += 1;
+            } else {
+                soft += 1;
+            }
+        }
+    }
+    assert!(exact_zero > 1600 && exact_one > 0 && soft > 300);
+    let path = d.0.join("feather.kimo");
+    call(&mut s, "save_project", json!({"path":path}));
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved["kimo"]["schema_version"], 18);
+    let mut loaded = Session::new();
+    call(&mut loaded, "load_project", json!({"path":path}));
+    assert_eq!(frame(&mut loaded, 0.25).unwrap().d, f.d);
+    saved["kimo"]["schema_version"] = json!(17);
+    std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    assert!(dispatch(&mut loaded, "load_project", &json!({"path":path}))
+        .unwrap_err()
+        .contains("schema_version 18"));
+}
+#[test]
+fn feather_inputs_refuse_ambiguous_or_unbounded_profiles_without_mutation() {
+    let d = Temp::new();
+    let (mut s, c) = setup(&d);
+    let before = serde_json::to_vec(&s.project).unwrap();
+    for bad in [
+        Value::Null,
+        json!(2),
+        json!({"inner_px":0.5}),
+        json!({"inner_px":0.5,"outer_px":0.1}),
+        json!({"inner_px":1,"outer_px":-1}),
+        json!({"inner_px":1,"outer_px":300}),
+        json!({"inner_px":1,"outer_px":1,"foo":1}),
+        json!({"inner_px":1,"outer_px":1,"samples_per_axis":999999}),
+    ] {
+        let mut g = graph("matte");
+        g["nodes"][0]["params"]["feather"] = bad;
+        assert!(attach(&mut s, &c, g).unwrap_err().contains("feather"));
+        assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
+    }
+}

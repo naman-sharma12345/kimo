@@ -123,6 +123,7 @@ pub(super) fn matte_command()->Command{
         ("target_clip_id",s("canvas-aligned layer; its entire frame span is inside the measured fit")),
         ("points",json!({"type":"array","minItems":3,"maxItems":256,"items":point.clone(),"description":"One closed simple outer reference-canvas path. x,y normalized anchors; ix,iy,ox,oy normalized in/out offsets. All anchors and controls inside the fitted reference ROI."})),
         ("contours",json!({"type":"array","minItems":1,"maxItems":31,"items":{"type":"object","properties":{"role":{"type":"string","enum":["island","hole"]},"points":{"type":"array","minItems":3,"maxItems":256,"items":point}},"required":["role","points"],"additionalProperties":false},"description":"Optional additional disjoint outer islands or holes strictly inside one island. No touch, intersection or nested holes/islands; total authored vertices including base <=1024."})),
+        ("feather",json!({"type":"object","additionalProperties":false,"required":["inner_px","outer_px"],"properties":{"inner_px":{"type":"number","minimum":0,"maximum":256},"outer_px":{"type":"number","minimum":0,"maximum":256},"samples_per_axis":{"type":"integer","enum":[4,8,16,32],"default":8}},"description":"Optional compact-support signed-distance smoothstep. Inward and outward widths in destination pixels; total >=1. Deterministic pixel-area quadrature."})),
         ("output",json!({"type":"string","enum":["matte","cutout"],"default":"matte"})),
         ("tolerance_px",n("adaptive rational-curve geometric tolerance in destination pixels 0.0001..0.05; default 0.001")),
         ("dry_run",json!({"type":"boolean","default":true})),
@@ -139,7 +140,7 @@ fn run(ss:&mut Session,a:&Value)->Result<Value,String>{run_mode(ss,a,false)}
 fn run_matte(ss:&mut Session,a:&Value)->Result<Value,String>{run_mode(ss,a,true)}
 fn run_mode(ss:&mut Session,a:&Value,matte:bool)->Result<Value,String>{
     if matte{
-        keys(a,&["fit_id","target_clip_id","points","contours","output","tolerance_px","dry_run","expect_revision","expect_plan_sha256","allow_carried","min_heldout","max_heldout_p95_px","include_rows"])?;
+        keys(a,&["fit_id","target_clip_id","points","contours","feather","output","tolerance_px","dry_run","expect_revision","expect_plan_sha256","allow_carried","min_heldout","max_heldout_p95_px","include_rows"])?;
     }else{
         keys(a,&["fit_id","target_clip_id","dry_run","expect_revision","replace_existing","allow_carried","min_heldout","max_heldout_p95_px","include_rows"])?;
     }
@@ -147,7 +148,7 @@ fn run_mode(ss:&mut Session,a:&Value,matte:bool)->Result<Value,String>{
     // fit lookup or source file hashing, including on malformed requests.
     let matte_output=if matte{Some(choice(a,"output","matte",&["matte","cutout"])?)}else{None};
     let matte_tolerance=if matte{Some(finite_num(a,"tolerance_px",0.001,0.0001,0.05)?)}else{None};
-    if matte{crate::vfx_graph::projective_roto::validate_author_paths(a.get("points"),a.get("contours"))?;}
+    if matte{crate::vfx_graph::projective_roto::validate_author_paths(a.get("points"),a.get("contours"))?;crate::vfx_graph::projective_roto::validate_author_feather(a.get("feather"))?;}
     let fid=required_id(a,"fit_id")?;let target_id=required_id(a,"target_clip_id")?;
     let dry=boolean(a,"dry_run",true)?;let replace=boolean(a,"replace_existing",false)?;
     let allow_carried=boolean(a,"allow_carried",false)?;let include_rows=boolean(a,"include_rows",false)?;
@@ -237,6 +238,7 @@ fn run_mode(ss:&mut Session,a:&Value,matte:bool)->Result<Value,String>{
                 "inputs":{"source":crate::vfx_graph::SOURCE_FRAME},"params":{"width":p.width,"height":p.height,
                 "reference_quad":norm(reference),"points":points,"keys":keyframes,"end":target.duration,"tolerance_px":tolerance,"output":output}}],
                 "output":"tracked-roto"});
+            if let Some(f)=a.get("feather"){graph["nodes"][0]["params"]["feather"]=f.clone();}
             if let Some(contours)=a.get("contours"){graph["nodes"][0]["params"]["contours"]=contours.clone();}
             if target_id==source_id{
                 let Source::Media{asset}=&target.source else{return Err("tracked plate must be media".into());};

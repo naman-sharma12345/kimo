@@ -386,7 +386,7 @@ pub(super) fn flatten_compound(
     contours: &[(bool, Vec<[Point; 4]>)],
     tolerance: f64,
 ) -> Result<Vec<CompoundContour>, String> {
-    if !(2..=32).contains(&contours.len()) || contours[0].0 {
+    if !(1..=32).contains(&contours.len()) || contours[0].0 {
         return Err(
             "projective roto compound requires one outer and at most 31 additional contours".into(),
         );

@@ -10,11 +10,12 @@ pub const CODENAME: &str = "Altair";
 pub const COMMIT: &str = env!("KIMO_GIT_COMMIT");
 /// Highest supported saved project schema. Old engines must refuse files
 /// containing new features they would otherwise silently misrender.
-pub const SCHEMA_VERSION: u32 = 17;
+pub const SCHEMA_VERSION: u32 = 18;
 /// Ordinary files remain v2-compatible. Opt-in features use explicit reader gates.
 pub const BASE_SCHEMA_VERSION: u32 = 2;
 
 pub(crate) fn project_schema_version(project: &crate::model::Project) -> u32 {
+    if crate::vfx_graph::projective_roto::project_has_feather(project) { return 18; }
     if crate::reverse_picture::project_has(project) || crate::vfx_graph::project_has_compound_roto(project) { return 17; }
     if project.surround_mix.as_ref().is_some_and(|g|g.uses_tape_conform()) || crate::vfx_graph::project_has_poisson_patch(project) || crate::sequence::has_mixed_rates(project) || crate::vfx_graph::project_has_roto_resample(project) { return 16; }
     if project.surround_mix.as_ref().is_some_and(|g|g.uses_spatial()) || crate::vfx_graph::project_has_projective_roto(project) { return 15; }
