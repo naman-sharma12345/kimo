@@ -29,7 +29,7 @@ def ff(args):
 def author(stock,dest,b=2,sar="1",tag="bt709"):
     ff(["-stream_loop","10","-i",str(stock),"-an","-vf",f"fps=25,scale={W}:{H}:in_range=tv:out_range=tv:in_color_matrix=bt709:out_color_matrix=bt709,setsar={sar}","-t","4","-filter_threads","1",
         "-c:v","libx264","-preset","veryfast","-crf","17","-g","50","-bf",str(b),"-sc_threshold","0","-threads:v","1","-pix_fmt","yuv420p",
-        "-x264-params",f"colorprim={tag}:transfer={tag}:colormatrix={tag}:open-gop=0","-color_range","tv","-colorspace",tag,"-color_primaries",tag,"-color_trc",tag,"-chroma_sample_location","left","-video_track_timescale","1000","-n",str(dest)])
+        "-x264-params",f"colorprim={tag}:transfer={tag}:colormatrix={tag}:open-gop=0:repeat-headers=1","-color_range","tv","-colorspace",tag,"-color_primaries",tag,"-color_trc",tag,"-chroma_sample_location","left","-video_track_timescale","1000","-n",str(dest)])
 
 
 def info(p):
@@ -78,7 +78,16 @@ def main():
     ff(["-copyts","-i",str(no_b),"-an","-c:v","copy","-bsf:v","setts=pts=PTS-20*eq(mod(N\\,2)\\,1)*lt(N\\,99):dts=DTS-20*eq(mod(N\\,2)\\,1)*lt(N\\,99):duration=DURATION","-video_track_timescale","1000","-n",str(vfr)])
     sar=out/"stock-nonsquare.mp4";author(stock,sar,sar="4/3")
     sd=out/"stock-non709.mp4";author(stock,sd,tag="smpte170m")
-    srcs=[cfr,no_b,vfr,sar,sd];sha={str(p):file_sha(p) for p in srcs};native=info(cfr);vfr_info=info(vfr)
+    sd_no_b=out/"stock-non709-no-bframes.mp4";author(stock,sd_no_b,b=0,tag="smpte170m")
+    concat=out/"mixed_sps_list.txt";concat.write_text("file 'stock-cfr-no-bframes.mp4'\nfile 'stock-non709-no-bframes.mp4'\n")
+    mid_sps=out/"stock-midstream-sps-change.mp4"
+    ff(["-f","concat","-safe","0","-i",str(concat),"-an","-c:v","copy","-video_track_timescale","1000","-n",str(mid_sps)])
+    # The container header still advertises BT.709 with exact native CFR,
+    # while actual decoded SPS interpretation changes halfway through.
+    h=info(mid_sps)["streams"][0];assert h["color_space"]=="bt709" and h["avg_frame_rate"]=="25/1" and h["nb_frames"]==str(N*2)
+    changes=json.loads(subprocess.check_output(["ffprobe","-v","error","-select_streams","v:0","-show_frames","-show_entries","frame=best_effort_timestamp,color_space,color_primaries,color_transfer","-of","json",str(mid_sps)]))["frames"]
+    assert len(changes)==N*2 and changes[N-1]["color_space"]=="bt709" and changes[N]["color_space"]=="smpte170m"
+    srcs=[cfr,no_b,vfr,sar,sd,sd_no_b,mid_sps];sha={str(p):file_sha(p) for p in srcs};native=info(cfr);vfr_info=info(vfr)
     assert native["streams"][0]["nb_frames"]==str(N) and native["streams"][0]["has_b_frames"]>0
     ticks=sorted(p["pts"] for p in vfr_info["packets"]);gaps=sorted(set(y-x for x,y in zip(ticks,ticks[1:])))
     assert gaps==[20,40,60] and vfr_info["streams"][0]["avg_frame_rate"]=="25/1" and vfr_info["streams"][0]["duration_ts"]==4000
@@ -91,11 +100,12 @@ def main():
         p,q=native_raw(cfr),native_raw(master);assert p==q and len(p)==N*W*H*3//2
         reports["whole_B_CFR"]={"native_frames":N,"native_yuv420p_bytes":len(p),"native_decoded_sha256":hashlib.sha256(p).hexdigest(),"entire_packet_payload_and_clock_and_interpretation_equal":True,"seconds":seconds,"mode":res["path_used"]["mode"]}
         masters.append(("Native whole CFR lossless",master))
-        for name,source,dur,frames in [("same_average_VFR",vfr,4,N),("trimmed_B_tail",cfr,99/FPS,99),("non_square_pixel",sar,4,N),("non_BT709",sd,4,N)]:
+        for name,source,dur,frames in [("same_average_VFR",vfr,4,N),("trimmed_B_tail",cfr,99/FPS,99),("non_square_pixel",sar,4,N),("non_BT709",sd,4,N),("midstream_SPS_change",mid_sps,8,N*2)]:
             set_project(k,source,dur);default=out/f"{name}-default.mp4";ordinary=out/f"{name}-canonical.mp4"
             d,td=actual_job(k,default);assert_rendered(d);c,tc=actual_job(k,ordinary,{"fast":False,"hybrid":False});assert_rendered(c)
             x,y=native_raw(default),native_raw(ordinary);assert x==y and len(x)==frames*W*H*3//2,(name,len(x),len(y))
             vi=info(default);step=int(vi["streams"][0]["duration_ts"])//frames;assert sorted(p["pts"]for p in vi["packets"])==[i*step for i in range(frames)]
+            if name=="midstream_SPS_change":assert "decoded source frame interpretation" in d["path_used"]["why_not_fast"],d
             reports[name]={"mode":d["path_used"]["mode"],"why_not_fast":d["path_used"]["why_not_fast"],"canonical_native_yuv420p_bytes":len(x),"equal_raw_sha256":hashlib.sha256(x).hexdigest(),"record_frames":frames,"seconds_default":td,"seconds_explicit_canonical":tc}
             masters.append((name.replace("_"," ")+" canonical",default))
             if name=="same_average_VFR":
