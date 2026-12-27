@@ -132,6 +132,33 @@ def prove(exe,out):
         middle["scene"]["camera"]["eye"]=[-.05,0.,0.]
         draw("center-instant",middle,static=True)
 
+        # Independently invert each actual quaternion-rotated plane pose
+        # analytically; no sampling helper authors the expected coverage.
+        rw,rh,rt=13,9,8
+        rotated=request(rw,rh);rotated["shutter"]["samples"]=rt
+        rotated["scene"]["sources"]=[quad(-.87,.87,-.23,.23)]
+        rotated["transport"]=dict(surfaces=[emission(0,[3,7,11])])
+        qc=math.sqrt(.5)
+        rotated["animation"]=dict(nodes=[dict(node=0,
+            translation=dict(times=[0.],values=[[0.,0.,4.]]),
+            rotation=dict(times=[0.,1.],values=[[1.,0.,0.,0.],[qc,0.,0.,qc]]))])
+        got_rotation=draw("quaternion-rotation",rotated)
+        px=4*(np.arange(rw)[None,:]+.5-rw/2)/rh
+        py=4*(np.arange(rh)[:,None]+.5-rh/2)/rh
+        counts=np.zeros((rh,rw),np.uint8)
+        margin=math.inf
+        for i in range(rt):
+            angle=math.pi*.5*(i+.5)/rt
+            lx=px*math.cos(angle)+py*math.sin(angle)
+            ly=-px*math.sin(angle)+py*math.cos(angle)
+            margin=min(margin,np.min(abs(abs(lx)-.87)),np.min(abs(abs(ly)-.23)))
+            counts+=(abs(lx)<.87)&(abs(ly)<.23)
+        ref_rotation=(counts[...,None].astype(np.float64)/rt*np.array([3.,7.,11.,1.])).astype(np.float32)
+        assert np.array_equal(got_rotation.view("u4"),ref_rotation.view("u4"))
+        assert margin>1e-4
+        report["quaternion-rotation"].update(exact_words=int(ref_rotation.size),
+            source_boundary_margin_scene_units=float(margin),partial_pixels=int(np.sum((counts>0)&(counts<rt))))
+
         b=request(1,1);b["shutter"]["samples"]=4
         b["scene"]["sources"].append(quad(-.12,.12,-.2,.2))
         b["scene"]["nodes"].append(node(1,0,.6,3.))
