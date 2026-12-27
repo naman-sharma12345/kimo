@@ -220,6 +220,7 @@ fn open_sites_are_classified() {
         ("render/temporal_media.rs", 1, "PROJECT-DERIVED Origin stamps the same resolved media/proxy path provided by renderer preparation"),
         ("render/certified_seek.rs", 1, "native FFmpeg reads only the engine-owned bounded hash-verified private original snapshot; original and audit reads use regular-file OpenOptions helper"),
         ("render/continuation.rs", 2, "exclusive canonical continuation and canonical delivery replay FFmpeg read only the W24 bounded private hash-verified original snapshots, never mutable project path"),
+        ("render/certified_copy.rs", 2, "certified original and candidate full-framehash verification and actual lossless stream-copy read only bounded private immutable snapshots"),
         ("render/continuation/tests.rs", 11, "test-only authored AVC CFR/VFR originals, exact fixture copies, same-stat padding replacements and parent-path retarget probes"),
         ("render/certified_seek/tests.rs", 7, "test-only authored lavfi H.264/FFV1 originals, fixture-owned same-stat mutations and immutable snapshot verification"),
         ("audio/wave_window.rs", 7, "PROJECT-DERIVED one bounded regular-file stat/open after audio_crossfade resolves the registered source via Project::resolve; six test-only WaveFile::open calls on generated WAVE/RF64 fixtures"),

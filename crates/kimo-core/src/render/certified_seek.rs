@@ -30,13 +30,13 @@ struct Key {
     size: usize,
 }
 #[derive(Debug)]
-struct Proof {
-    width: u32,
-    height: u32,
-    tb_num: i64,
-    tb_den: i64,
-    step: i64,
-    frames: i64,
+pub(super) struct Proof {
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) tb_num: i64,
+    pub(super) tb_den: i64,
+    pub(super) step: i64,
+    pub(super) frames: i64,
     keys: Vec<Key>,
 }
 struct Entry {
@@ -88,7 +88,7 @@ fn regular_stamp(meta: &std::fs::Metadata) -> Result<crate::proxy::Stamp, String
         modified_ns: time.as_nanos().to_string(),
     })
 }
-fn open_regular(path: &Path) -> Result<std::fs::File, String> {
+pub(super) fn open_regular(path: &Path) -> Result<std::fs::File, String> {
     let before = regular_stamp(&std::fs::symlink_metadata(path).map_err(|e| e.to_string())?)?;
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
@@ -334,7 +334,7 @@ pub(super) fn probe(
     let b = crate::color::process::decode_capture(&mut cmd, cap, remaining(deadline)?)?;
     serde_json::from_slice(&b).map_err(|e| e.to_string())
 }
-fn parse_clock(
+pub(super) fn parse_clock(
     h: &Value,
     packets: &Value,
     rate: craft_timeline::time::FrameRate,
@@ -545,7 +545,7 @@ fn acquire(
     cache.truncate(CACHE_ENTRIES);
     Ok(proof)
 }
-fn is_idr(bytes: &[u8]) -> bool {
+pub(super) fn is_idr(bytes: &[u8]) -> bool {
     let mut i = 0;
     let mut saw = false;
     while i < bytes.len() {

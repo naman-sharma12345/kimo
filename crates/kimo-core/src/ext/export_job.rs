@@ -530,64 +530,30 @@ fn preflight(ss: &Session, dir: &std::path::Path, render_check: bool) -> Result<
     Ok(())
 }
 
-/// The one-ffmpeg export (export_fast): the video copied (stream_copy) or decoded, joined and encoded in one pass
-/// (direct_encode), the audio mixed; progress from `-progress pipe:1`.
-fn run_fast(j: Arc<Job>, mut pl: super::export_fast::Plan, fps: f64, out: String, crf: u32, lock: LockGuard) {
-    use std::io::BufRead;
-    let total = (pl.duration * fps).ceil() as u64;
-    set(&j, |s| { s.state = "running"; s.frames_total = total; s.chunks_total = 1; s.to_render = 1; s.stage = match pl.mode { super::export_fast::Mode::Copy => "copying the video stream and mixing the audio (no re-render needed)", super::export_fast::Mode::Encode => "joining and encoding the clips with ffmpeg in one pass (cut-only edit)" }.into(); });
+/// Certified lossless whole-original delivery. Every native reader consumes
+/// a bounded private snapshot, with complete packet + decoded picture proof
+/// before the existing transactional publication boundary.
+fn run_copy(j: Arc<Job>, plan: crate::render::certified_copy::CertifiedCopy, out: String, lock: LockGuard) {
+    let total = plan.frames;
+    set(&j, |s| { s.state = "running"; s.frames_total = total; s.chunks_total = 1; s.to_render = 1;
+        s.stage = "copying and verifying the original picture stream".into(); });
     let t0 = std::time::Instant::now();
-    // The fast path uses exactly the same publication boundary as the renderer:
-    // scratch lives beside the destination in its own directory and the old
-    // master is never unlinked. Guard cancellation may unwind during publication.
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-      crate::render::staged_output::publish_completed(&out, |draft| {
-        let part = format!("{draft}.partial.mp4");
-        let list = format!("{draft}.concat.txt");
-        if pl.mode == super::export_fast::Mode::Copy && pl.video.len() > 1 {
-            for seg in &mut pl.video { seg.path = list_path(&seg.path)?; }
-            std::fs::write(&list, super::export_fast::concat_list(&pl)).map_err(|e| format!("cannot write the clip list: {e}"))?;
-        }
-        let mut c = std::process::Command::new("ffmpeg");
-        c.args(super::export_fast::argv(&pl, &part, &list, crf)).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-        #[cfg(windows)]
-        { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000); }
-        let mut child = c.spawn().map_err(|e| format!("cannot start ffmpeg: {e}"))?;
-        let err_h = { let e = child.stderr.take(); crate::guard::spawn_with_token(move || { let mut s = String::new(); if let Some(mut e) = e { use std::io::Read; let _ = e.read_to_string(&mut s); } s }) };
-        if let Some(o) = child.stdout.take() {
-            for line in std::io::BufReader::new(o).lines().map_while(Result::ok) {
-                if j.cancel.load(std::sync::atomic::Ordering::Relaxed) { let _ = child.kill(); let _ = child.wait(); let _ = std::fs::remove_file(&part); return Err("cancelled".into()); }
-                if let Some(us) = line.strip_prefix("out_time_us=").or_else(|| line.strip_prefix("out_time_ms=")).and_then(|v| v.trim().parse::<f64>().ok()) {
-                    let done = ((us / 1e6) * fps).min(total as f64) as u64; let el = t0.elapsed().as_secs_f64();
-                    set(&j, |s| { s.frames_done = done; s.frames_rendered = done; s.rendered_secs = vec![el]; s.current_range = Some([0, done]); });
-                }
-            }
-        }
-        let st = child.wait().map_err(|e| e.to_string())?;
-        let err = err_h.join().unwrap_or_default();
-        if !st.success() { let _ = std::fs::remove_file(&part); return Err(format!("ffmpeg {} failed: {}", super::export_fast::mode_name(&pl), err.lines().rev().take(3).collect::<Vec<_>>().join(" | "))); }
-        sync_file(std::path::Path::new(&part))?;
-        // A successful encoder exit is necessary but not sufficient: verify the
-        // private candidate, not the old master or an already published output.
-        set(&j, |s| s.stage = "verifying the encoded file".into());
-        let total = pl.video.iter().map(|s| s.frames).sum::<u64>();
-        let verify = verify_output_opts(std::path::Path::new(&part), total, fps, if pl.audio.is_empty() || pl.audio_copy { None } else { Some(pl.duration) }, false);
-        if verify["verified"] != true { return Err(format!("export_unverified: candidate discarded: {}", verify["problems"])); }
-        // Copied sound can have its own duration but must still be present.
-        if pl.audio_copy {
-            let (codec, _) = ffprobe(&["-select_streams","a:0","-show_entries","stream=codec_name","-of","csv=p=0"], std::path::Path::new(&part))?;
-            if codec.trim().is_empty() { return Err("export_unverified: copied audio stream missing".into()); }
-        }
-        std::fs::rename(&part, draft).map_err(|e| format!("cannot stage verified export: {e}"))?;
-        Ok(json!({"path": out, "duration": pl.duration, "fast_path": super::export_fast::summary(&pl), "verified": true, "verify": verify, "seconds": t0.elapsed().as_secs_f64()}))
-      })
+        crate::render::staged_output::publish_completed(&out, |draft| {
+            let verify=plan.render_and_verify(std::path::Path::new(draft))
+                .map_err(|e|format!("export_unverified: certified copy discarded: {e}"))?;
+            sync_file(std::path::Path::new(draft))?;
+            plan.verify_current().map_err(|e|format!("export_unverified: original copy identity changed: {e}"))?;
+            Ok(json!({"path":out,"duration":plan.duration,"fast_path":plan.summary(),"verified":true,"verify":verify,"seconds":t0.elapsed().as_secs_f64()}))
+        })
     })).unwrap_or_else(|_| Err("export job interrupted".into()));
     if res.is_ok() { sync_dir(std::path::Path::new(&out).parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."))); }
     let cancelled = j.cancel.load(std::sync::atomic::Ordering::Relaxed);
-    drop(lock);
+    drop(plan); drop(lock);
     set(&j, |s| { s.current_range = None; s.stage = "finished".into(); match res {
         Ok(v) => { s.state = "done"; s.frames_done = total; s.chunks_done = 1; s.result = Some(v); }
-        Err(e) => { if cancelled || e == "cancelled" { s.state = "cancelled"; } else { s.state = "failed"; s.error = Some(classify(&e)); } } } });
+        Err(e) => { if cancelled || e == "cancelled" { s.state = "cancelled"; } else { s.state = "failed"; s.error = Some(classify(&e)); } }
+    } });
 }
 
 fn start(ss: &Session, a: &Value, resume: bool) -> Result<Value, String> {
@@ -607,23 +573,22 @@ fn start(ss: &Session, a: &Value, resume: bool) -> Result<Value, String> {
     if !cs.is_finite() || cs <= 0.0 { return Err("chunk_s must be a positive number of seconds".into()); }
     let cf = ((cs * fps).round() as u64).max(1); let force = a.get("force").and_then(|v| v.as_bool()).unwrap_or(false); let hybrid = a.get("hybrid").and_then(|v| v.as_bool()) != Some(false); let wait = a.get("wait").and_then(|v| v.as_bool()).unwrap_or(false);
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    // a cut-only edit (plain clips end to end, plain audio): ffmpeg exports it alone, copying the video when it can (fast: false turns this off)
-    let fast = if resume || a.get("fast").and_then(|v| v.as_bool()) == Some(false) { Err("off".to_string()) } else { super::export_fast::plan(&ss.project) };
+    // The default copy route never guesses from average FPS or file length.
+    // A failed initial admission uses canonical original render, not the
+    // older unqualified direct encode or speculative hybrid cut bypass.
+    let try_copy = !resume && a.get("fast").and_then(|v| v.as_bool()) != Some(false);
+    let fast = if try_copy { crate::render::certified_copy::CertifiedCopy::prepare(&ss.project) } else { Err("off".to_string()) };
+    let hybrid = hybrid && !try_copy;
     preflight(ss, &dir, fast.is_err())?;
     let lock = acquire(&dir)?;
     let id = format!("job{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-    let audio_path = ss.project.surround_mix.as_ref().map(|_| match &fast {
-        Ok(pl) if pl.audio_copy => crate::audio::delivery_notice::LegacyPath::SourceCopy,
-        Ok(pl) if pl.audio.is_empty() => crate::audio::delivery_notice::LegacyPath::NoAudio,
-        Ok(_) => crate::audio::delivery_notice::LegacyPath::DirectMix,
-        Err(_) => crate::audio::delivery_notice::LegacyPath::Stereo,
-    });
+    let audio_path = ss.project.surround_mix.as_ref().map(|_| crate::audio::delivery_notice::LegacyPath::Stereo);
     let j = Arc::new(Job { st: Mutex::new(State { state: "queued", frames_done: 0, frames_total: 0, started: std::time::Instant::now(), current_range: None, chunks_done: 0, chunks_total: 0, chunks_reused: 0, warnings: vec![], rendered_secs: vec![], to_render: 0, completed: vec![], error: None, result: None, stage: "queued".into(), frames_rendered: 0, audio_path, chunks_at: dir.to_string_lossy().into_owned(), out: out.clone() }), cancel: crate::guard::new_token() });
     jobs().lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), j.clone());
     let (p, j2, tok) = (ss.project.clone(), j.clone(), j.cancel.clone());
-    let fast_note = match &fast { Ok(pl) => super::export_fast::summary(pl), Err(why) => json!({"mode": "render", "why_not_fast": why}) };
+    let fast_note = match &fast { Ok(pl) => pl.summary(), Err(why) => json!({"mode": "render", "why_not_fast": why}) };
     let h = match fast {
-        Ok(pl) => crate::guard::spawn_with_token(move || crate::guard::with_token(&tok, || run_fast(j2, pl, fps, out, crf as u32, lock))),
+        Ok(pl) => crate::guard::spawn_with_token(move || crate::guard::with_token(&tok, || run_copy(j2, pl, out, lock))),
         Err(_) => crate::guard::spawn_with_token(move || crate::guard::with_token(&tok, || run(j2, p, dir, out, cf, crf as u32, force, hybrid, lock))),
     };
     if wait { let _ = h.join(); }
@@ -633,8 +598,8 @@ fn get(a: &Value) -> Result<Arc<Job>, String> { let id = str_arg(a, "job_id")?; 
 
 pub fn commands() -> Vec<Command> { vec![
     Command { name: "export_job_start", mutates: false,
-        description: "Start a chunked export in the background and return a job_id (poll with job_status). Fast path first: a cut-only edit (plain media clips end to end, plain audio, no effects/transforms/text/grades) is exported by ffmpeg alone in one process -- the video stream copied when the clips are whole files encoded the same way (mode stream_copy), else decoded, joined and encoded in one pass (mode direct_encode); path_used says which, or why_not_fast; fast:false forces the render. Picture-only chunks are rendered into <path>.chunks/ with a manifest.json and index.json, then joined with ONE continuous audio stream into path. Incremental: a chunk is reused only when its dependency key matches AND the chunk file's sha256 still verifies; otherwise it is rendered, and the result lists reused/rendered chunks with the reason (no_previous, key_changed, file_missing, file_hash_mismatch, forced). force:true re-renders everything. wait:true blocks until the job ends and returns the final status. The job renders a snapshot of the project taken at start. Durability (RV-20): the directory holds an exclusive job.lock (same host only; a second start or resume is refused with a job-locked error, a lock left by a killed process is reclaimed). Every chunk and index write is fsynced; on start/resume an unfinished or unindexed chunk is quarantined (.partial + marker) and every indexed chunk is verified (size, sha256, frame count, key) before reuse. The join is stream-copied into <path>.joining.tmp, verified (decoded frames, durations, monotonic timestamps) and renamed atomically; a failed join leaves nothing at path. Failures are classified as disk-full or encoder-failed errors (stderr tail kept) and keep finished chunks. Limits: crash safety is chunk-granular (at most the in-flight chunk is lost), the lock is same-host only, and encodes are not guaranteed bytewise identical across runs (decoded frames were equal in tests).",
-        schema: obj(vec![("path", s("output .mp4 path")), ("chunk_s", n("chunk length in seconds, default 4")), ("crf", n("quality 0..51, default 18")), ("dir", s("chunk directory, default <path>.chunks")), ("force", json!({"type":"boolean"})), ("wait", json!({"type":"boolean","description":"block until done (default false)"})), ("fast", json!({"type":"boolean","description":"allow the ffmpeg-only fast path for cut-only edits (default true)"})), ("hybrid", json!({"type":"boolean","description":"encode chunks that hold only plain clips with ffmpeg instead of rendering them (default true)"}))], &["path"]),
+        description: "Start a chunked export in the background and return a job_id (poll with job_status). Fast path first: one exact whole, plain, silent native-rate tagged SDR AVC original can be copied without re-encoding (mode stream_copy), only after complete content-bound packet clock and decoded-picture qualification and verification of the actual staged candidate. Unsupported copy admission uses canonical render, not approximate one-pass cut encoding; path_used reports why_not_fast. fast:false also selects render. Picture-only chunks are rendered into <path>.chunks/ with a manifest.json and index.json, then joined with ONE continuous audio stream into path. Incremental: a chunk is reused only when its dependency key matches AND the chunk file's sha256 still verifies; otherwise it is rendered, and the result lists reused/rendered chunks with the reason (no_previous, key_changed, file_missing, file_hash_mismatch, forced). force:true re-renders everything. wait:true blocks until the job ends and returns the final status. The job renders a snapshot of the project taken at start. Durability (RV-20): the directory holds an exclusive job.lock (same host only; a second start or resume is refused with a job-locked error, a lock left by a killed process is reclaimed). Every chunk and index write is fsynced; on start/resume an unfinished or unindexed chunk is quarantined (.partial + marker) and every indexed chunk is verified (size, sha256, frame count, key) before reuse. The join is stream-copied into <path>.joining.tmp, verified (decoded frames, durations, monotonic timestamps) and renamed atomically; a failed join leaves nothing at path. Failures are classified as disk-full or encoder-failed errors (stderr tail kept) and keep finished chunks. Limits: crash safety is chunk-granular (at most the in-flight chunk is lost), the lock is same-host only, and encodes are not guaranteed bytewise identical across runs (decoded frames were equal in tests).",
+        schema: obj(vec![("path", s("output .mp4 path")), ("chunk_s", n("chunk length in seconds, default 4")), ("crf", n("quality 0..51, default 18")), ("dir", s("chunk directory, default <path>.chunks")), ("force", json!({"type":"boolean"})), ("wait", json!({"type":"boolean","description":"block until done (default false)"})), ("fast", json!({"type":"boolean","description":"allow verified lossless copy of one exact whole silent AVC original (default true)"})), ("hybrid", json!({"type":"boolean","description":"legacy plain-clip chunk optimization only with fast:false or resume; default fast-copy refusal uses canonical render"}))], &["path"]),
         run: |ss, a| start(ss, a, false) },
     Command { name: "job_status", mutates: false,
         description: "Status of an export job: state, progress, chunks, warnings and an ETA. Status of an export job: state (queued|running|cancelling|cancelled|failed|done), frames_done/frames_total, elapsed_s, current_range [first,last) frames, chunks {done,total,reused}, warnings, completed_ranges, and eta {seconds, uncertainty low|medium|high} which stays null until 3 chunks have been measured. The final result (path, reused/rendered chunks with reasons) is under result.",

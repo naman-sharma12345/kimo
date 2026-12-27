@@ -555,6 +555,7 @@ pub(crate) fn media_total(c:&Clip,fps:f64)->usize{
     let span=if c.time_remap.is_some(){c.remap_span(0.,c.duration).1+1./fps}else if c.has_speed_ramp(){c.source_time(c.duration)}else{c.duration};((span*fps).ceil() as usize).max(1)
 }
 mod certified_seek;
+pub(crate) mod certified_copy;
 mod continuation;
 mod decode_budget;
 mod nested_inputs;
