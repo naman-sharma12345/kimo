@@ -5224,3 +5224,212 @@ fn reviewed_chromatic_stack_limits_source_pins_and_invalid_optics_fail_transacti
         .to_string_lossy()
         .starts_with(".kimo-render-")));
 }
+
+fn chromatic_finish_row(frame: i64, source: &Path, background: Option<&Path>) -> Value {
+    let mut row = reviewed_chromatic_plate(source);
+    row["frame"] = json!(frame);
+    if let Some(b) = background {
+        row["opaque_background"] =
+            json!({"path":b,"sha256":kimo_core::deps::sha256_hex(&fs::read(b).unwrap())});
+    }
+    row
+}
+fn chromatic_finish_args(out: &Path, rows: Vec<Value>) -> Value {
+    json!({"output_dir":out,"width":18,"height":16,"first_frame":1001,
+        "rate":{"num":24000,"den":1001},"gamut":0,"reference_white_nits":100.,"frames":rows})
+}
+
+#[test]
+fn sdk_chromatic_finish_opaque_native_sequence_exact_words_and_editorial_replay() {
+    let d = Dir::new();
+    let source = fixture("chromatic_finish_translucent.exr");
+    let opaque = fixture("chromatic_finish_opaque.exr");
+    let bg = fixture("chromatic_finish_bg_rgb.exr");
+    let tile = fixture("chromatic_finish_bg_rgba.exr");
+    let before = [&source, &opaque, &bg, &tile].map(|p| fs::read(p).unwrap());
+    let finished = d.path("finished");
+    let q = chromatic_finish_args(
+        &finished,
+        vec![
+            chromatic_finish_row(1001, &source, Some(&bg)),
+            chromatic_finish_row(1002, &opaque, None),
+            chromatic_finish_row(1003, &source, Some(&tile)),
+        ],
+    );
+    let r = call("finish_chromatic_exr_sequence", q).unwrap();
+    assert_eq!(r["ordinary_scene_linear_sequence"], true);
+    assert_eq!(r["opaque_alpha"], 1);
+    let package = &r["package"];
+    let manifest = fs::read(finished.join("manifest.json")).unwrap();
+    assert_eq!(
+        package["manifest_sha256"],
+        kimo_core::deps::sha256_hex(&manifest)
+    );
+    let m: Value = serde_json::from_slice(&manifest).unwrap();
+    assert_eq!(m["schema"], "kimo.verified-exr-sequence.1");
+    assert_eq!(m["rate"], json!({"num":24000,"den":1001}));
+    assert_eq!(m["alpha"], "straight");
+    assert_eq!(m["first_frame"], 1001);
+    assert_eq!(m["frames"].as_array().unwrap().len(), 3);
+    let images: Vec<_> = (1001..=1003)
+        .map(|i| finished.join(format!("frame_{i:08}.exr")))
+        .collect();
+    let decoded: Vec<_> = images.iter().map(|p| pixels(p)).collect();
+    assert_eq!(
+        decoded[0][0].map(f32::to_bits),
+        [-0.0f32, -0.0, 0.5, 1.].map(f32::to_bits)
+    );
+    assert_eq!(decoded[0][1], [0.59375, -0.4375, 2.3125, 1.]);
+    assert_eq!(
+        decoded[0][2].map(f32::to_bits),
+        [-0.0f32, 2., -1., 1.].map(f32::to_bits)
+    );
+    assert_eq!(
+        decoded[1][2].map(f32::to_bits),
+        [-0.0f32, 2., -1., 1.].map(f32::to_bits)
+    );
+    assert_eq!(decoded[2][1], [1.0625, -0.625, 2.875, 1.]);
+    for (i, path) in images.iter().enumerate() {
+        assert!(decoded[i].iter().all(|p| p[3] == 1.));
+        let bytes = fs::read(path).unwrap();
+        assert_eq!(
+            package["frames"][i]["sha256"],
+            kimo_core::deps::sha256_hex(&bytes)
+        );
+        let (a, n) = attr(&bytes, "kimoAlphaMode");
+        assert_eq!(&bytes[a..a + n], b"straight");
+        assert!(!bytes
+            .windows(b"kimoDeepChromatic".len())
+            .any(|v| v == b"kimoDeepChromatic"));
+        let raw: Vec<_> = decoded[i]
+            .iter()
+            .flat_map(|p| p.iter().flat_map(|v| v.to_le_bytes()))
+            .collect();
+        assert_eq!(
+            package["frames"][i]["straight_rgba_f32le_sha256"],
+            kimo_core::deps::sha256_hex(&raw)
+        );
+    }
+    let mut session = Session::new();
+    let fps = 24000.0 / 1001.0;
+    dispatch(
+        &mut session,
+        "new_project",
+        &json!({"width":18,"height":16,"fps":fps,"render_quality":"current"}),
+    )
+    .unwrap();
+    dispatch(
+        &mut session,
+        "set_color_pipeline",
+        &json!({"settings":{"enabled":true,"working_gamut":0,"input_gamut":0,"input_transfer":1}}),
+    )
+    .unwrap();
+    let track = dispatch(&mut session, "add_track", &json!({})).unwrap()["track_id"].clone();
+    let mut q = json!({"directory":finished,"manifest_sha256":package["manifest_sha256"],"track_id":track,"record_start_frame":7,"dry_run":true});
+    let plan = dispatch(&mut session, "ingest_verified_exr_sequence", &q).unwrap();
+    q["dry_run"] = json!(false);
+    let imported = dispatch(&mut session, "ingest_verified_exr_sequence", &q).unwrap();
+    assert_eq!(plan["frames"], imported["frames"]);
+    for i in 0..3 {
+        assert_eq!(imported["frames"][i]["source_frame"], 1001 + i);
+        assert_eq!(imported["frames"][i]["record_frame"], 7 + i);
+        assert_eq!(
+            imported["frames"][i]["decoded_straight_rgba_f32le_sha256"],
+            package["frames"][i]["straight_rgba_f32le_sha256"]
+        );
+    }
+    let replay = d.path("replay");
+    dispatch(
+        &mut session,
+        "export_scene_linear_exr_sequence",
+        &json!({"dest_dir":replay,"start_frame":7,"frame_count":3,"alpha_mode":"associated"}),
+    )
+    .unwrap();
+    for (i, want) in decoded.iter().enumerate() {
+        assert_eq!(
+            &pixels(&replay.join(format!("frame_{:08}.exr", 7 + i))),
+            want
+        );
+    }
+    assert_eq!(
+        [&source, &opaque, &bg, &tile].map(|p| fs::read(p).unwrap()),
+        before
+    );
+}
+
+#[test]
+fn chromatic_opaque_finish_late_unresolved_stale_source_and_bounds_never_publish_partial_package() {
+    let d = Dir::new();
+    let source = fixture("chromatic_finish_translucent.exr");
+    let opaque = fixture("chromatic_finish_opaque.exr");
+    let bg = fixture("chromatic_finish_bg_rgb.exr");
+    let copy = d.path("copy.exr");
+    fs::copy(&source, &copy).unwrap();
+    let finished = d.path("finished");
+    let first = chromatic_finish_row(1001, &copy, Some(&bg));
+    let q = chromatic_finish_args(&finished, vec![first.clone()]);
+    call("finish_chromatic_exr_sequence", q.clone()).unwrap();
+    let prior = fs::read(finished.join("manifest.json")).unwrap();
+    assert!(call("finish_chromatic_exr_sequence", q).is_err());
+    assert_eq!(fs::read(finished.join("manifest.json")).unwrap(), prior);
+    let rejected = d.path("late-unresolved");
+    assert!(call(
+        "finish_chromatic_exr_sequence",
+        chromatic_finish_args(
+            &rejected,
+            vec![first.clone(), chromatic_finish_row(1002, &source, None),]
+        )
+    )
+    .unwrap_err()
+    .contains("not fully opaque"));
+    assert!(!rejected.exists());
+    let wrong = d.path("tagged-background");
+    assert!(call(
+        "finish_chromatic_exr_sequence",
+        chromatic_finish_args(
+            &wrong,
+            vec![chromatic_finish_row(1001, &opaque, Some(&source))]
+        )
+    )
+    .is_err());
+    assert!(!wrong.exists());
+    for which in 0..2 {
+        let mut s = Session::new();
+        if which == 0 {
+            s.resource_limits.max_samples = 575;
+        } else {
+            s.resource_limits.memory_bytes = 1024;
+        }
+        assert!(dispatch(
+            &mut s,
+            "finish_chromatic_exr_sequence",
+            &chromatic_finish_args(&rejected, vec![first.clone()])
+        )
+        .is_err());
+        assert!(!rejected.exists());
+    }
+    let stamp = fs::metadata(&copy).unwrap().modified().unwrap();
+    let mut b = fs::read(&copy).unwrap();
+    let n = b.len();
+    b[n - 1] ^= 1;
+    fs::write(&copy, &b).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&copy)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    assert!(call(
+        "finish_chromatic_exr_sequence",
+        chromatic_finish_args(&rejected, vec![first])
+    )
+    .unwrap_err()
+    .contains("SHA256"));
+    assert!(!rejected.exists());
+    assert_eq!(fs::read(finished.join("manifest.json")).unwrap(), prior);
+    assert!(fs::read_dir(&d.0).unwrap().all(|e| !e
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .starts_with(".kimo-verified-sequence-")));
+}

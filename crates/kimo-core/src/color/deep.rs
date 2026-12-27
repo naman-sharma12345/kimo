@@ -9,6 +9,9 @@ pub(crate) mod stack;
 pub(crate) mod subset;
 #[path = "deep/transform.rs"]
 pub(crate) mod transform;
+pub(crate) fn finish_chromatic_sequence(a: &serde_json::Value) -> Result<serde_json::Value, String> {
+    io::raw::finish_chromatic_sequence(a)
+}
 pub(crate) fn flatten_chromatic_stack(a: &serde_json::Value) -> Result<serde_json::Value, String> {
     io::raw::flatten_chromatic_stack(a)
 }

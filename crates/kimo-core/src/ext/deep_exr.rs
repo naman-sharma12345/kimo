@@ -227,6 +227,16 @@ pub fn commands() -> Vec<Command> {
         ("metadata_keys",json!({"type":"array","maxItems":64,"uniqueItems":true,"items":{"type":"string"}})),
         ("tile_size",json!({"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1,"maximum":1024}})),
     ], &["source_path","path","id_channel","id_domain","ids","mode","opacity_channel"]);
+    let chromatic_finish = obj(vec![
+        ("output_dir",s("New absolute verified ordinary opaque EXR sequence package directory")),
+        ("width",json!({"type":"integer","minimum":1,"maximum":8192})),
+        ("height",json!({"type":"integer","minimum":1,"maximum":8192})),
+        ("first_frame",json!({"type":"integer","minimum":0})),
+        ("rate",json!({"type":"object","properties":{"num":{"type":"integer","minimum":1},"den":{"type":"integer","minimum":1}},"required":["num","den"],"additionalProperties":false})),
+        ("gamut",json!({"type":"integer","minimum":0,"maximum":4})),
+        ("reference_white_nits",json!({"type":"number","minimum":1,"maximum":10000})),
+        ("frames",json!({"type":"array","minItems":1,"maxItems":512,"items":{"type":"object","properties":{"frame":{"type":"integer","minimum":0},"source_path":{"type":"string"},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"opaque_background":{"type":"object","properties":{"path":{"type":"string"},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}},"required":["path","sha256"],"additionalProperties":false}},"required":["frame","source_path","sha256"],"additionalProperties":false}})),
+    ], &["output_dir","width","height","first_frame","rate","gamut","reference_white_nits","frames"]);
     let chromatic_stack = obj(vec![
         ("plates",json!({"type":"array","minItems":2,"maxItems":8,"description":"Distinct single-part reviewed registered component-associated deep EXRs, matching scene-linear basis and native optical/depth declarations","items":{"type":"object","additionalProperties":false,"properties":{"source_path":{"type":"string"},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}},"required":["source_path","sha256"]}})),
         ("path",s("New tagged component-alpha FLOAT EXR; no clobber")),
@@ -284,6 +294,7 @@ pub fn commands() -> Vec<Command> {
         Command{name:"merge_deep_stack",description:"Merge up to 16 original deep plates in one optical-depth sweep, preserving coincident opaque multiplicity before one tidy EXR write.",mutates:false,schema:stack_merge,run:|_,a|deep::stack::run(true,a)},
         Command{name:"flatten_deep_stack",description:"Composite original deep beauty and optional holdout plates together in depth, without intermediate deep-write rounding, to associated RGBA.",mutates:false,schema:stack_flat,run:|_,a|deep::stack::run(false,a)},
         Command{name:"merge_deep_exr",description:"Combine deep RGBA,Z[,ZBack] EXRs in optical depth, split overlapping volumes and write a tidy float32 deep scanline or one-level tiled EXR. No flat-layer approximation.",mutates:false,schema:obj(two,&["source_path","other_path","path"]),run:|_,a|deep::run(Op::Merge,a)},
+        Command{name:"finish_chromatic_exr_sequence",description:"Finish reviewed tagged component-alpha optical planes to a verified ordinary opaque scene-linear FLOAT32 EXR sequence, for exact native timeline ingest. Require all four original alphas to be one or explicitly resolve each color against a reviewed ordinary opaque matching backing. Preserve original opaque/clear channel words; no resampling, scalar transparency guess or color conversion. Atomic canonical sequence manifest and provenance, new package only.",mutates:false,schema:chromatic_finish,run:|_,a|deep::finish_chromatic_sequence(a)},
         Command{name:"flatten_deep_chromatic_stack",description:"Solve overlapping registered chromatic deep plates directly in optical depth. Handles homogeneous volumes and simultaneous point samples. Four independent per-component/general alpha sweeps, one tagged FLOAT output, no intermediate scalarization or tidy rounding.",mutates:false,schema:chromatic_stack,run:|_,a|deep::flatten_chromatic_stack(a)},
         Command{name:"merge_deep_chromatic",description:"Depth-sort and preserve every native optical/depth sample of reviewed registered component-associated deep plates. No scalar alpha, density splitting or resampling; refuse ambiguous intersecting intervals, stable simultaneous point ties.",mutates:false,schema:chromatic_merge,run:|_,a|deep::merge_chromatic(a)},
         Command{name:"composite_chromatic_exr",description:"Composite reviewed tagged component-alpha FLOAT plates in explicit front-to-back order. Independent per-color associated OVER and general A, exact matching scene-linear/color/registration metadata and original-byte hashes; native seven-channel output, no scalar conversion.",mutates:false,schema:chromatic_over,run:|_,a|deep::composite_chromatic(a)},

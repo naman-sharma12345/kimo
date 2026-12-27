@@ -68,12 +68,12 @@ impl Read for CheckedRead {
         Ok(n)
     }
 }
-struct Input {
+pub(super) struct Input {
     path: PathBuf,
     expected_sha: String,
-    stamp: Metadata,
+    pub(super) stamp: Metadata,
     stream: CheckedRead,
-    layout: Layout,
+    pub(super) layout: Layout,
     row_bytes: usize,
 }
 fn channels_exact(attrs: &Attrs) -> Res<()> {
@@ -106,8 +106,40 @@ fn string_attr(attrs: &Attrs, key: &[u8], value: &[u8]) -> bool {
         .get(key)
         .is_some_and(|(t, v)| t == b"string" && v == value)
 }
+/// Bounded raw header reader for single flat EXR inputs. W22 still admits
+/// only its exact uncompressed scanline transport; finishing may inspect a
+/// reviewed ordinary tiled/lossless backdrop header before using the existing
+/// native verified-sequence decoder for its actual pixels.
+pub(super) fn read_single_flat_header(input: &mut impl Read, allow_tiles: bool) -> Res<Attrs> {
+    if bytes::<4>(input)? != MAGIC {
+        return err("reviewed flat input is not an OpenEXR");
+    }
+    let version = u32::from_le_bytes(bytes(input)?);
+    if !matches!(version, 2 | 0x402) && !(allow_tiles && matches!(version, 0x202 | 0x602)) {
+        return err("reviewed flat input requires one v2 scanline (or explicitly admitted one-level tiled) part");
+    }
+    let mut attrs = Attrs::new();
+    let mut hdr = input.take(HEADER_MAX as u64);
+    loop {
+        let name = cstring(&mut hdr, 255)?;
+        if name.is_empty() {
+            break;
+        }
+        let ty = cstring(&mut hdr, 255)?;
+        let n = u32::from_le_bytes(bytes(&mut hdr)?) as usize;
+        if n > hdr.limit() as usize || attrs.len() >= 256 {
+            return err("reviewed flat header exceeds bounds");
+        }
+        let mut value = vec![0; n];
+        hdr.read_exact(&mut value)?;
+        if attrs.insert(name, (ty, value)).is_some() {
+            return err("duplicate reviewed flat header attribute");
+        }
+    }
+    Ok(attrs)
+}
 impl Input {
-    fn open(path: PathBuf, expected_sha: String, max_pixels: u64) -> Res<Self> {
+    pub(super) fn open(path: PathBuf, expected_sha: String, max_pixels: u64) -> Res<Self> {
         let file = open_regular(&path)?;
         let stamp = file.metadata()?;
         if stamp.len() == 0 || stamp.len() > MAX_INPUT_BYTES {
@@ -118,29 +150,7 @@ impl Input {
             hash: Sha256::new(),
             pos: 0,
         };
-        if bytes::<4>(&mut stream)? != MAGIC
-            || !matches!(u32::from_le_bytes(bytes(&mut stream)?), 2 | 0x402)
-        {
-            return err("chromatic OVER requires one flat v2 scanline part");
-        }
-        let mut attrs = Attrs::new();
-        let mut hdr = (&mut stream).take(HEADER_MAX as u64);
-        loop {
-            let name = cstring(&mut hdr, 255)?;
-            if name.is_empty() {
-                break;
-            }
-            let ty = cstring(&mut hdr, 255)?;
-            let n = u32::from_le_bytes(bytes(&mut hdr)?) as usize;
-            if n > hdr.limit() as usize || attrs.len() >= 256 {
-                return err("chromatic flat header exceeds bounds");
-            }
-            let mut value = vec![0; n];
-            hdr.read_exact(&mut value)?;
-            if attrs.insert(name, (ty, value)).is_some() {
-                return err("duplicate chromatic flat header attribute");
-            }
-        }
+        let attrs = read_single_flat_header(&mut stream, false)?;
         if !string_attr(&attrs, TAG, PROFILE) || !string_attr(&attrs, ALPHA_TAG, ALPHA_VALUE) {
             return err("chromatic OVER requires the explicit Kimo component-associated scene-linear profile tags");
         }
@@ -237,7 +247,7 @@ impl Input {
             row_bytes,
         })
     }
-    fn row(&mut self, y: usize, buffer: &mut Vec<u8>) -> Res<()> {
+    pub(super) fn row(&mut self, y: usize, buffer: &mut Vec<u8>) -> Res<()> {
         let absolute = self.layout.data[1]
             .checked_add(i32::try_from(y)?)
             .ok_or("chromatic flat Y overflow")?;
@@ -252,7 +262,7 @@ impl Input {
         self.stream.read_exact(buffer)?;
         Ok(())
     }
-    fn finish(mut self) -> Res<()> {
+    pub(super) fn finish(mut self) -> Res<()> {
         if self.stream.pos != self.stamp.len() || self.stream.read(&mut [0u8; 1])? != 0 {
             return err("chromatic input payload did not consume exact reviewed file");
         }

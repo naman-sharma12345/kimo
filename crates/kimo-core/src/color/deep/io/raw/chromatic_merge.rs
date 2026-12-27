@@ -33,12 +33,12 @@ struct Request {
     compression: OutputCompression,
 }
 
-struct Snapshot {
-    path: PathBuf,
-    stamp: Metadata,
+pub(super) struct Snapshot {
+    pub(super) path: PathBuf,
+    pub(super) stamp: Metadata,
 }
 impl Snapshot {
-    fn copy(plate: &Plate, path: PathBuf, remaining: &mut u64) -> Res<Self> {
+    pub(super) fn copy(plate: &Plate, path: PathBuf, remaining: &mut u64) -> Res<Self> {
         let mut original = open_regular(&plate.source_path)?;
         let stamp = original.metadata()?;
         *remaining = remaining
@@ -75,7 +75,7 @@ impl Snapshot {
         tmp.flush()?;
         Ok(Self { path, stamp })
     }
-    fn verify(&self, p: &Plate) -> Res<()> {
+    pub(super) fn verify(&self, p: &Plate) -> Res<()> {
         let (_, snap_sha) = digest_file(&self.path, Some(self.stamp.len()))?;
         let (now, sha) = digest_file(&p.source_path, Some(self.stamp.len()))?;
         if snap_sha != p.sha256 || sha != p.sha256 || !same_stamp(&self.stamp, &now) {

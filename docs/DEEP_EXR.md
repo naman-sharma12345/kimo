@@ -603,3 +603,77 @@ general/component opacity, tiny alpha, sparse pixels and signed HDR
 cancellation. The independent Beer–Lambert interval reference evaluates
 stored samples without relying on the production event sweep:
 `tools/validation/chromatic_stack_reference.py --mcp KIMO_MCP --out NEW_DIR`.
+
+### Finish a reviewed chromatic transport shot for ordinary editorial playback
+
+The component-alpha handoff above intentionally **cannot** be treated as
+ordinary scalar RGBA color. Even a seven-channel image which happens to be
+opaque cannot enter the ordinary RGB(A) sequence reader without a reviewed
+proof that a standard finished picture is actually representable. Use
+`finish_chromatic_exr_sequence` to produce a new verified scene-linear
+ordinary straight FLOAT32 EXR package:
+
+```json
+{"output_dir":"/absolute/new/finished-shot",
+ "width":1920,"height":1080,"first_frame":1001,
+ "rate":{"num":24000,"den":1001},"gamut":0,"reference_white_nits":100,
+ "frames":[{"frame":1001,"source_path":"/absolute/chromatic-frame.exr",
+            "sha256":"<reviewed full original SHA256>",
+            "opaque_background":{"path":"/absolute/ordinary-plate.exr",
+                                 "sha256":"<reviewed full plate SHA256>"}}]}
+```
+
+A source is the exact W21–24 tagged uncompressed native FLOAT
+`A/AB/AG/AR/B/G/R` scanline profile. Every row has an explicit consecutive
+frame number, the same full origin-zero square-pixel raster, centered
+screen window, supported declared scene-linear Color Interop ID, explicit
+matching chromaticities and reference white, and exact matching retained
+registration/color attribute bytes. No camera/view/time ambiguity or
+unknown projection/color fields are normalized. The supported known bases
+are Rec.709, Rec.2020, P3-D65, ACES AP1 and ACES AP0. No transfer,
+activation of a view transform, gamut conversion, resize or source-time
+inference takes place.
+
+If a frame has no backdrop, **every** original `A/AR/AG/AB` must be exactly
+one at every pixel. Then its original RGB FLOAT words, including signed
+zero, are copied directly as an ordinary opaque picture. Otherwise supply
+an independently reviewed ordinary FLOAT RGB or RGBA opaque backdrop with
+the exact matching color/raster metadata. The backdrop can use lossless
+NONE/RLE/ZIP/ZIPS/PIZ scanline or one-level tiles and the native verified
+sequence decoder; its alpha (if present) must be one everywhere. Every
+color is resolved against its own original component transmittance,
+`C_c=P_c+(1-alpha_c) B_c`, in f64 with one final FLOAT conversion. Preserve
+original opaque channel words and exactly clear zero-contribution target
+words rather than doing avoidable arithmetic. Even hidden source/target
+nonfinite values, invalid alpha and any FLOAT overflow refuse. A general
+A of one does not establish component opacity. No partially transmitted
+result is ever renamed ordinary scalar RGBA.
+
+The chromatic source hashes the exact sequential bytes consumed. An ordinary
+backdrop is copied to bounded private scratch while hashing its actual
+reviewed bytes, decoded via the normal verified native sequence decoder,
+then snapshot and original hashes are rechecked. Reverify all actual source
+paths/digests at the final prepublish boundary, including prior frames.
+Bound aggregate source bytes to 4 GiB and decoded source/background pixel
+visits to 64 million or lower session limit; stream optical rows, retain
+at most one decoded backdrop and use the shared verified package writer's
+raster/output/decoded bounds. Package publication is atomic no-replace
+Windows/Linux: all normal FLOAT RGBA files must be complete, reopened and
+verified against the producer's exact interleaved F32LE word hash before
+the canonical manifest and provenance are committed. No partial deliverable
+is published on an invalid later frame.
+
+The result includes the canonical `kimo.verified-exr-sequence.1`
+`manifest.json` SHA256, exact frame/file/byte/word digests and reviewed
+input provenance. Feed the directory and manifest digest directly to
+`ingest_verified_exr_sequence` on an empty unlocked track with an exact
+matching rational project rate; the finished native still frames are
+individually pinned and editable. This is a resolved opaque editorial/
+finishing plate, **not** editable chromatic transmission encoded as scalar
+alpha. Keep original component-opacity transport/deep plates for further
+optical work.
+
+Independent SDK proof: `tools/validation/chromatic_finish_reference.py
+--mcp KIMO_MCP --out NEW_DIR`; real-stock and exact native editorial replay:
+`tools/validation/chromatic_finish_stock.py` (actual native binary and
+reviewed CC0 image source required).

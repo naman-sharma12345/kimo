@@ -6,6 +6,11 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+#[path = "raw/chromatic_finish.rs"]
+mod chromatic_finish;
+pub fn finish_chromatic_sequence(a: &Value) -> Result<Value, String> {
+    chromatic_finish::run(a)
+}
 #[path = "raw/chromatic_stack.rs"]
 mod chromatic_stack;
 pub fn flatten_chromatic_stack(a: &Value) -> Result<Value, String> {
