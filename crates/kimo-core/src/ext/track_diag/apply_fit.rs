@@ -170,6 +170,7 @@ fn run_mode(ss:&mut Session,a:&Value,matte:bool)->Result<Value,String>{
     let source=media_clip(ss,&ts.clip_id)?;source_geometry(p,&source)?;
     let binding=ts.binding.as_ref().map_err(|why|format!("fit not bound to source media: {why}; re-run track_features with bind_for_apply:true"))?;
     binding.verify(p,&source)?;
+    if let Some(v)=&ts.masked {v.verify_masks(ts.w,ts.h)?;}
     let target=p.find_clip(target_id).ok_or("target clip not found")?;
     if matches!(target.source,Source::Adjustment){return Err("adjustment layers do not support a planar canvas pin".into());}
     canvas_geometry(p,target,"target")?;

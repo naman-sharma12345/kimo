@@ -17,11 +17,11 @@ const MAX_PREFIX: usize = 512;
 const MAX_SPAN: usize = 120;
 const MAX_RETAINED: usize = 1024 * 1024 * 1024;
 
-#[derive(serde::Deserialize)]
+#[derive(Clone,serde::Deserialize,serde::Serialize)]
 #[serde(deny_unknown_fields)]
-struct MaskRef {
-    path: String,
-    sha256: String,
+pub(super) struct MaskRef {
+    pub(super) path: String,
+    pub(super) sha256: String,
 }
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -48,7 +48,7 @@ fn sha_ok(s: &str) -> bool {
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
-fn mask_schema() -> Value {
+pub(super) fn mask_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["path","sha256"],"properties":{"path":{"type":"string"},"sha256":{"type":"string","description":"Lowercase full SHA256 of exact KIMOPX01 mask bytes"}}})
 }
 pub(super) fn command() -> Command {
@@ -108,7 +108,7 @@ pub(super) fn command() -> Command {
     schema["additionalProperties"] = json!(false);
     Command{name:"assemble_planar_donor_plate",description:"Assemble a registered clean plate using only explicitly visible real donor pixels. Same SHA-bound forward native-size CFR FFV1 Matroska shot and reviewed measured plane; explicit binary KIMOPX01 region and donor visibility masks, with original SHA256 for each. Each nonzero bilinear tap must be visible; at least two distinct donors agree per pixel plus untouched target collar. Deterministic whole-RGB medoid, no synthesis or automatic occlusion inference. Writes verified lossless FLOAT RGBA EXR without clobber; no project edits. Held-out residuals and donor agreement are not physical truth.",mutates:false,schema,run}
 }
-fn read_mask(r: &MaskRef, w: usize, h: usize) -> Result<Vec<u8>, String> {
+pub(super) fn read_mask(r: &MaskRef, w: usize, h: usize) -> Result<Vec<u8>, String> {
     if !sha_ok(&r.sha256) || !r.path.to_ascii_lowercase().ends_with(".kimopx") {
         return Err("donor plate masks require .kimopx and lowercase full SHA256".into());
     }
@@ -167,7 +167,7 @@ fn fraction(v: &Value) -> Option<f64> {
     let b = b.parse::<i64>().ok()?;
     (a > 0 && b > 0).then(|| a as f64 / b as f64)
 }
-fn check_native_clock(
+pub(super) fn check_native_clock(
     path: &str,
     w: usize,
     h: usize,
@@ -439,6 +439,7 @@ fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
             "donor source must be native-size/rate FFV1 Matroska; conform explicitly first".into(),
         );
     }
+    if let Some(v)=&ts.masked {v.verify_masks(w,h)?;}
     let q = ts.roi;
     // Fit selected target and donor frame positions only; no carried rows
     // and no pole/flip anywhere on the measured plane.

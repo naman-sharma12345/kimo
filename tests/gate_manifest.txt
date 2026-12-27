@@ -90,6 +90,7 @@ rust vfx_graph_closed_form_matte fast
 rust projective_roto fast
 rust poisson_patch fast
 rust planar_donor_plate fast
+rust masked_feature_tracking fast
 rust deep_exr fast
 rust fc_audio full
 rust film_burn full
