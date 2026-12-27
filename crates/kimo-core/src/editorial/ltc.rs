@@ -12,6 +12,9 @@ pub(crate) const MAX_WINDOW: i64 = 60 * SR;
 const MAX_PREFIX: i64 = 3600 * SR;
 const MAX_PACKETS: usize = 200_000;
 const MAX_CAPTURE: usize = 16 << 20;
+// Only self-contained native PCM-bearing demuxers. In particular, do not
+// let a reviewed digest of a concat/playlist masquerade as original bytes.
+const NATIVE_PCM_DEMUXERS: &str = "wav,aiff,mov,matroska,avi,mxf,nut,mpeg,mpegts";
 fn int(v: &Value) -> Option<i64> {
     v.as_i64().or_else(|| v.as_str()?.parse().ok())
 }
@@ -41,6 +44,8 @@ fn json_probe(path: &Path, args: &[&str], cap: usize) -> Result<Value, String> {
         "1",
         "-protocol_whitelist",
         "file,pipe",
+        "-format_whitelist",
+        NATIVE_PCM_DEMUXERS,
     ])
     .args(args)
     .args(["-of", "json"])
@@ -181,6 +186,8 @@ fn read_slice(
         "1",
         "-protocol_whitelist",
         "file,pipe",
+        "-format_whitelist",
+        NATIVE_PCM_DEMUXERS,
         "-i",
     ])
     .arg(path)
@@ -265,6 +272,10 @@ pub(crate) fn measure(
     let path = crate::media_pins::resolved_original(p, asset)?;
     let before = crate::proxy::fingerprint(&path)?;
     crate::media_pins::verify_fingerprint(p, asset_id, &before)?;
+    // A saved pin is a declared identity, not proof that an arbitrary
+    // external project file actually pinned a single valid native file.
+    crate::media_pins::inspect(asset, &path)
+        .map_err(|e| format!("LTC requires a verified self-contained native original: {e}"))?;
     let n = header(&path, channel)?;
     let pcm = read_slice(&path, n, channel, first, count)?;
     let lock = decode::decode(&pcm, first, rate)?;

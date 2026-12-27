@@ -277,6 +277,45 @@ fn recorded_ltc_exact_native_samples_and_calibrated_dailies_sync_refuse_other_cl
     assert_eq!(s.undo.len(), h + 1);
     op(&mut s, "undo", json!({}));
     assert_eq!(serde_json::to_vec(&s.project).unwrap(), base);
+    // Recreate an externally supplied pin entry whose actual bytes are a
+    // concat manifest disguised as .mov. It has a valid full hash and can
+    // advertise native PCM with exact PTS, but those samples are in another
+    // file whose SHA is not this pin. Never read a referenced external source
+    // simply because the saved project's declared pin passes structural checks.
+    let alias = t.p("masquerading-original.mov");
+    fs::write(&alias, b"ffconcat version 1.0\nfile 'recorder-b.wav'\n").unwrap();
+    let aid = s.project.gen_id("asset");
+    let mut aliased_asset = s.project.assets[&vb].clone();
+    aliased_asset.id = aid.clone();
+    aliased_asset.path = alias.to_string_lossy().into_owned();
+    let fp = kimo_core::proxy::fingerprint(&alias).unwrap();
+    let mut pin = s.project.editorial.pinned_media[&vb].clone();
+    pin.extension = "mov".into();
+    pin.sha256 = fp.sha256;
+    pin.bytes = fp.stamp.bytes;
+    s.project.deps.as_mut().unwrap().insert(
+        aliased_asset.path.clone(),
+        kimo_core::deps::DepRecord {
+            kind: "media".into(),
+            rel_path: aliased_asset.path.clone(),
+            size: pin.bytes,
+            sha256: pin.sha256.clone(),
+            hash_mode: "full".into(),
+            status: "ok".into(),
+            ..Default::default()
+        },
+    );
+    s.project.assets.insert(aid.clone(), aliased_asset);
+    s.project.editorial.pinned_media.insert(aid.clone(), pin);
+    bad(
+        &mut s,
+        "inspect_ltc",
+        inspect(&aid, 0, 96000),
+        "verified self-contained native original",
+    );
+    s.project.editorial.pinned_media.remove(&aid);
+    let a = s.project.assets.remove(&aid).unwrap();
+    s.project.deps.as_mut().unwrap().remove(&a.path);
     // A valid changed PCM byte with the same original file size/mtime must
     // not silently become a different locked clock or a placement.
     let stamp = kimo_core::proxy::stamp(&pb).unwrap();
