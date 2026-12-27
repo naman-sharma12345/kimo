@@ -87,7 +87,9 @@ impl Selection {
         let lists:Vec<_>=self.groups.iter().map(|(name,ids)|json!({"channel":name,"ids":ids.iter().map(|&v|r.id_domain.format(v)).collect::<Vec<_>>() })).collect();
         let mut m = json!({"model":"kimo-original-deep-visible-alpha-v1","source_part_index":stream.primary.source.part_index,"source_part_name":stream.primary.source.part_name,"id_channel":r.id_channel,"id_domain":r.id_domain.label(),"opacity_channel":r.opacity_channel,
             "holdout":r.holdout.as_ref().zip(stream.holdout_identity()).map(|(m,(part,name))|json!({"opacity_channel":m.opacity_channel,"part_index":part,"part_name":name})),"groups":lists});
-        if let Some(high) = &r.id_high_channel { m["id_high_channel"] = json!(high); }
+        if let Some(high) = &r.id_high_channel {
+            m["id_high_channel"] = json!(high);
+        }
         m
     }
 }
@@ -179,7 +181,8 @@ pub fn run(a: &Value) -> Result<Value, String> {
 }
 fn inner(a: &Value) -> Res<Value> {
     let r: Request = serde_json::from_value(a.clone())?;
-    r.id_domain.validate_route(&r.id_channel, r.id_high_channel.as_deref())?;
+    r.id_domain
+        .validate_route(&r.id_channel, r.id_high_channel.as_deref())?;
     let selection = Selection::new(&r.groups, r.id_domain)?;
     let mut stream = OpticalStream::open(StreamSpec {
         source_path: &r.source_path,
@@ -189,7 +192,11 @@ fn inner(a: &Value) -> Res<Value> {
         path: &r.path,
         identity: Some((&r.id_channel, r.id_high_channel.as_deref())),
     })?;
-    let slots = r.id_domain.bind(&stream.primary.output_channels, &r.id_channel, r.id_high_channel.as_deref())?;
+    let slots = r.id_domain.bind(
+        &stream.primary.output_channels,
+        &r.id_channel,
+        r.id_high_channel.as_deref(),
+    )?;
     let manifest = selection.manifest(&r, &stream);
     let layout = stream.layout.clone();
     let mut attrs = metadata(&stream.primary, false, &r.metadata_keys)?;
@@ -239,6 +246,8 @@ fn inner(a: &Value) -> Res<Value> {
     })?;
     let report:Vec<_>=selection.groups.iter().zip(stats).map(|((name,ids),s)|json!({"channel":name,"ids":ids.iter().map(|&v|r.id_domain.format(v)).collect::<Vec<_>>(),"matched_samples":s.matched_samples,"positive_contribution_samples":s.positive_contribution_samples,"nonzero_pixels":s.nonzero_pixels,"maximum":s.maximum})).collect();
     let mut result = json!({"path":dst,"format":"scanlineimage","channel_type":"FLOAT","colorInteropID":"data","source_part_index":stream.primary.source.part_index,"source_part_name":stream.primary.source.part_name,"source_samples":visited,"holdout_samples":stream.holdout_samples(),"original_source_untouched":true,"deep_output":false,"id_channel":r.id_channel,"id_domain":r.id_domain.label(),"opacity_channel":r.opacity_channel,"groups":report,"data_window":layout.data,"display_window":layout.display,"copied_custom_metadata":r.metadata_keys,"model":"sum_of_original_visible_alpha_contributions_for_exact_native_ID_membership","charged_work_units":256_000_000usize-remaining_work});
-    if let Some(high) = &r.id_high_channel { result["id_high_channel"] = json!(high); }
+    if let Some(high) = &r.id_high_channel {
+        result["id_high_channel"] = json!(high);
+    }
     Ok(result)
 }

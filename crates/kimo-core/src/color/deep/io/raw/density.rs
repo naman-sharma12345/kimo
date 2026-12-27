@@ -148,7 +148,10 @@ impl MaskSpec {
     }
     fn bind(&self, ch: &[Channel], edit: &Edit, opacity: &str) -> Res<Slots> {
         let slots = self.domain.bind(ch, &self.channel, self.high.as_deref())?;
-        if slots.contains(edit.z) || edit.back.is_some_and(|i| slots.contains(i)) || edit.indices.iter().any(|&i| slots.contains(i)) {
+        if slots.contains(edit.z)
+            || edit.back.is_some_and(|i| slots.contains(i))
+            || edit.indices.iter().any(|&i| slots.contains(i))
+        {
             return err("deep mask identity channel cannot be selected opacity, associated radiance or physical depth");
         }
         let mut independent_slots = BTreeSet::new();
@@ -459,7 +462,11 @@ fn mask_row(
         let matched = spec.ids.contains(&id);
         let mute = spec.mode.mute(matched);
         *work = work
-            .checked_sub(3 + usize::from(spec.high.is_some()) + edit.indices.len() + if mute { edit.indices.len() } else { 0 })
+            .checked_sub(
+                3 + usize::from(spec.high.is_some())
+                    + edit.indices.len()
+                    + if mute { edit.indices.len() } else { 0 },
+            )
             .ok_or("deep ID mask selection/validation work limit exceeded")?;
         let z = read_float(&row, ch, edit.z, j)?;
         let back = edit
@@ -596,7 +603,9 @@ fn process(r: Request, mask: Option<MaskSpec>) -> Res<Value> {
     let mut attrs = metadata(&reader, true, &r.metadata_keys)?;
     if let Some(spec) = &mask {
         let mut manifest = json!({"model":"kimo-native-ID-optical-mute-v1","source_part_index":reader.source.part_index,"source_part_name":reader.source.part_name,"id_channel":spec.channel,"id_domain":spec.domain.label(),"ids":spec.words(),"mode":spec.mode.label(),"independent_color_channels":spec.independent,"opacity_channel":r.opacity_channel,"role":if r.role==Role::Beauty{"beauty"}else{"holdout"},"color_passes":r.color_passes.iter().map(|p|json!({"r":p.r,"g":p.g,"b":p.b})).collect::<Vec<_>>()});
-        if let Some(high) = &spec.high { manifest["id_high_channel"] = json!(high); }
+        if let Some(high) = &spec.high {
+            manifest["id_high_channel"] = json!(high);
+        }
         if attrs
             .insert(
                 b"kimoDeepIdMask".to_vec(),
@@ -684,7 +693,9 @@ fn process(r: Request, mask: Option<MaskSpec>) -> Res<Value> {
             "id_channel":spec.channel,"id_domain":spec.domain.label(),"ids":spec.words(),"mode":spec.mode.label(),"independent_color_channels":spec.independent,"opacity_channel":r.opacity_channel,"role":if r.role==Role::Beauty{"beauty"}else{"holdout"},"edited_pass_channels":selected,
             "source_channel_count":reader.output_channels.len(),"native_unedited_channels":reader.output_channels.len()-edit.indices.len(),"sample_order_preserved":true,"native_depth_ID_and_auxiliary_bits_preserved":true,"all_original_channel_types_preserved":true,"all_unmuted_native_bits_preserved":true,"muted_optical_channels_native_positive_zero":true,"unselected_derived_aovs_not_recomputed":true,
             "data_window":layout.data,"display_window":layout.display,"copied_custom_metadata":r.metadata_keys,"charged_work_units":256_000_000usize-work,"model":"exact_native_ID_selective_optical_mute_preserving_original_sample_topology"});
-        if let Some(high) = &spec.high { report["id_high_channel"] = json!(high); }
+        if let Some(high) = &spec.high {
+            report["id_high_channel"] = json!(high);
+        }
         return Ok(report);
     }
     Ok(

@@ -36,7 +36,11 @@ impl Domain {
         Ok(u64::from_str_radix(&s[2..], 16)?)
     }
     pub(super) fn format(self, id: u64) -> String {
-        if self == Self::Uint64Pair { format!("0x{id:016x}") } else { format!("0x{id:08x}") }
+        if self == Self::Uint64Pair {
+            format!("0x{id:016x}")
+        } else {
+            format!("0x{id:08x}")
+        }
     }
     pub(super) fn validate_route(self, low: &str, high: Option<&str>) -> Res<()> {
         if low.is_empty() || low.len() > 255 {
@@ -52,14 +56,19 @@ impl Domain {
     pub(super) fn bind(self, channels: &[Channel], low: &str, high: Option<&str>) -> Res<Slots> {
         self.validate_route(low, high)?;
         let resolve = |name: &str| -> Res<usize> {
-            let i = channels.iter().position(|c| c.name == name.as_bytes())
+            let i = channels
+                .iter()
+                .position(|c| c.name == name.as_bytes())
                 .ok_or_else(|| format!("missing selected native deep ID channel {name}"))?;
             if channels[i].size != 4 || channels[i].kind != self.kind() {
                 return err("native EXR identity channel type does not match explicit ID domain");
             }
             Ok(i)
         };
-        Ok(Slots { low: resolve(low)?, high: high.map(resolve).transpose()? })
+        Ok(Slots {
+            low: resolve(low)?,
+            high: high.map(resolve).transpose()?,
+        })
     }
 }
 #[derive(Clone, Copy)]
@@ -68,7 +77,9 @@ pub(super) struct Slots {
     high: Option<usize>,
 }
 impl Slots {
-    pub(super) fn word_count(self) -> usize { 1 + usize::from(self.high.is_some()) }
+    pub(super) fn word_count(self) -> usize {
+        1 + usize::from(self.high.is_some())
+    }
     pub(super) fn contains(self, i: usize) -> bool {
         self.low == i || self.high == Some(i)
     }
@@ -78,10 +89,16 @@ impl Slots {
         let offset = j.checked_mul(4).ok_or("native deep ID offset overflow")?;
         let word = |i| -> Res<u64> {
             let plane: &Vec<u8> = row.planes.get(i).ok_or("missing native deep ID plane")?;
-            let bytes = plane.get(offset..).and_then(|b| b.get(..4)).ok_or("short native deep ID plane")?;
+            let bytes = plane
+                .get(offset..)
+                .and_then(|b| b.get(..4))
+                .ok_or("short native deep ID plane")?;
             Ok(u64::from(u32::from_le_bytes(bytes.try_into()?)))
         };
         let lo = word(self.low)?;
-        Ok(match self.high { Some(i) => (word(i)? << 32) | lo, None => lo })
+        Ok(match self.high {
+            Some(i) => (word(i)? << 32) | lo,
+            None => lo,
+        })
     }
 }

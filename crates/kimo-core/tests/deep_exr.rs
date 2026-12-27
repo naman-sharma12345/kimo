@@ -4178,14 +4178,21 @@ fn paired_uint64_deep_ids_match_both_words_for_mattes_and_optical_cuts() {
     assert_eq!(maps["edge"], vec![0., 1., 0.]);
 
     let (original_channels, original) = native_scan(&src, 3, 1);
-    let hi = original_channels.iter().position(|c| c.name == "id.high").unwrap();
-    let lo = original_channels.iter().position(|c| c.name == "id.low").unwrap();
+    let hi = original_channels
+        .iter()
+        .position(|c| c.name == "id.high")
+        .unwrap();
+    let lo = original_channels
+        .iter()
+        .position(|c| c.name == "id.low")
+        .unwrap();
     for (mode, expected) in [
-        ("keep", [[0.5,0.,0.,0.5],[1.,0.,0.,1.],[0.;4]]),
-        ("remove", [[0.,1.,0.,1.],[0.,0.,1.,1.],[0.;4]]),
+        ("keep", [[0.5, 0., 0., 0.5], [1., 0., 0., 1.], [0.; 4]]),
+        ("remove", [[0., 1., 0., 1.], [0., 0., 1., 1.], [0.; 4]]),
     ] {
         let mut q = route.clone();
-        q["ids"] = json!([hero]); q["mode"] = json!(mode);
+        q["ids"] = json!([hero]);
+        q["mode"] = json!(mode);
         q["color_passes"] = json!([{"r":"R","g":"G","b":"B"}]);
         let r = call("mask_deep_ids", q).unwrap();
         assert_eq!(r["matched_ID_samples"], 2);
@@ -4196,9 +4203,17 @@ fn paired_uint64_deep_ids_match_both_words_for_mattes_and_optical_cuts() {
         for (a, b) in original.iter().zip(ps) {
             assert_eq!(a.len(), b.len());
             for (s, t) in a.iter().zip(b) {
-                let muted = ((u64::from(s[hi]) << 32 | u64::from(s[lo])) == 0x8000_0001_ffff_ffff) == (mode == "remove");
-                for (i,c) in cs.iter().enumerate() {
-                    assert_eq!(t[i], if muted && matches!(c.name.as_str(), "R"|"G"|"B"|"A") { 0 } else { s[i] });
+                let muted = ((u64::from(s[hi]) << 32 | u64::from(s[lo])) == 0x8000_0001_ffff_ffff)
+                    == (mode == "remove");
+                for (i, c) in cs.iter().enumerate() {
+                    assert_eq!(
+                        t[i],
+                        if muted && matches!(c.name.as_str(), "R" | "G" | "B" | "A") {
+                            0
+                        } else {
+                            s[i]
+                        }
+                    );
                 }
             }
         }
@@ -4213,28 +4228,32 @@ fn paired_uint64_deep_ids_reject_ambiguous_routes_and_widths_transactionally() {
     let d = Dir::new();
     let src = fixture("id_64_pair.exr");
     let dst = d.path("previous.exr");
-    fs::write(&dst,b"previous master").unwrap();
-    for op in ["mask_deep_ids","render_deep_id_mattes"] {
+    fs::write(&dst, b"previous master").unwrap();
+    for op in ["mask_deep_ids", "render_deep_id_mattes"] {
         for (domain, high, word) in [
-            ("uint64_pair",None,"0x80000001ffffffff"),
-            ("uint64_pair",Some("id.low"),"0x80000001ffffffff"),
-            ("uint64_pair",Some("R"),"0x80000001ffffffff"),
-            ("uint64_pair",Some("Z"),"0x80000001ffffffff"),
-            ("uint64_pair",Some("missing"),"0x80000001ffffffff"),
-            ("uint64_pair",Some("id.high"),"0xffffffff"),
-            ("uint64_pair",Some("id.high"),"0x80000001fffffffz"),
-            ("uint32",Some("id.high"),"0xffffffff"),
-            ("uint32",None,"0x80000001ffffffff"),
+            ("uint64_pair", None, "0x80000001ffffffff"),
+            ("uint64_pair", Some("id.low"), "0x80000001ffffffff"),
+            ("uint64_pair", Some("R"), "0x80000001ffffffff"),
+            ("uint64_pair", Some("Z"), "0x80000001ffffffff"),
+            ("uint64_pair", Some("missing"), "0x80000001ffffffff"),
+            ("uint64_pair", Some("id.high"), "0xffffffff"),
+            ("uint64_pair", Some("id.high"), "0x80000001fffffffz"),
+            ("uint32", Some("id.high"), "0xffffffff"),
+            ("uint32", None, "0x80000001ffffffff"),
         ] {
             let mut q = json!({"source_path":src,"path":dst,"opacity_channel":"A","id_domain":domain,"id_channel":"id.low"});
-            if let Some(name) = high { q["id_high_channel"] = json!(name); }
-            if op == "mask_deep_ids" {
-                q["ids"]=json!([word]); q["mode"]=json!("keep"); q["color_passes"]=json!([{"r":"R","g":"G","b":"B"}]);
-            } else {
-                q["groups"]=json!([{"channel":"selected","ids":[word]}]);
+            if let Some(name) = high {
+                q["id_high_channel"] = json!(name);
             }
-            assert!(call(op,q).is_err(), "{op} {domain} {high:?} {word}");
-            assert_eq!(fs::read(&dst).unwrap(),b"previous master");
+            if op == "mask_deep_ids" {
+                q["ids"] = json!([word]);
+                q["mode"] = json!("keep");
+                q["color_passes"] = json!([{"r":"R","g":"G","b":"B"}]);
+            } else {
+                q["groups"] = json!([{"channel":"selected","ids":[word]}]);
+            }
+            assert!(call(op, q).is_err(), "{op} {domain} {high:?} {word}");
+            assert_eq!(fs::read(&dst).unwrap(), b"previous master");
         }
     }
 }

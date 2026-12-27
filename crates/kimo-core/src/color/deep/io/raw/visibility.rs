@@ -234,7 +234,11 @@ pub(super) struct OpticalStream {
     pub band: usize,
     pub bytes: usize,
 }
-fn selected(source: Reader, opacity: &str, identity: Option<(&str, Option<&str>)>) -> Res<RawReader> {
+fn selected(
+    source: Reader,
+    opacity: &str,
+    identity: Option<(&str, Option<&str>)>,
+) -> Res<RawReader> {
     let (ch, _) = source
         .raw_info
         .as_ref()
@@ -244,7 +248,10 @@ fn selected(source: Reader, opacity: &str, identity: Option<(&str, Option<&str>)
     if ch.iter().any(|c| c.name == b"ZBack") {
         names.push("ZBack".into());
     }
-    for id in identity.into_iter().flat_map(|(lo, hi)| Some(lo).into_iter().chain(hi)) {
+    for id in identity
+        .into_iter()
+        .flat_map(|(lo, hi)| Some(lo).into_iter().chain(hi))
+    {
         if id == "ZBack" || names.iter().any(|n| n == id) {
             return err("identity channel cannot be physical depth or opacity");
         }
