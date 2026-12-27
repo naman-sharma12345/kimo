@@ -149,7 +149,7 @@ def proof(k,d):
  legacy=d/'legacy-mislabeled-gain.aaf';legacy.write_bytes(newbytes.replace(gain_uid,pan_uid));lr=call(legacy,d/'legacy-compatible');assert lr['edits']==4
  # Refuse actual 96k AAF even when 48k record coordinates are exact; odd
  # native handle phase would otherwise be silently rounded by legacy mixer.
- c('new_project',width=64,height=64,fps=25);hp=d/'high-rate.wav';s=dict(ch=1,bits=24,n=20003,salt=31)
+ c('new_project',width=64,height=64,fps=25);hp=d/'high-rate.wav';s=dict(ch=1,bits=24,n=20004,salt=31)
  with wave.open(str(hp),'wb') as w:w.setnchannels(1);w.setsampwidth(3);w.setframerate(96000);w.writeframes(words(s))
  aid=c('import_media',path=str(hp))['asset_id'];c('add_audio_clip',asset_id=aid,start=0,duration=4801/RATE,in_point=1001/RATE);c('pin_original_media',asset_ids=[aid]);high=d/'mixed-rate.aaf';c('export_aaf',path=str(high),audio_post=True,embedded_handles=401)
  refused(lambda:call(high,bad),'48000/1');assert not bad.exists()
