@@ -6,7 +6,7 @@ a claim that the stock camera had this optical calibration. Two independent
 warps demonstrate raw data interpolation and exact validity; image roundtrip
 identity is neither expected nor asserted.
 """
-import argparse,hashlib,json,os,sys
+import argparse,hashlib,json,os,shutil,sys
 from pathlib import Path
 os.environ.setdefault("OPENBLAS_NUM_THREADS","1")
 import numpy as np
@@ -122,16 +122,27 @@ def run(binary,source,out):
     sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"examples"))
     from mcp_client import Kimo,KimoError
     os.environ["KIMO_INLINE_IMAGES"]="0";os.environ["KIMO_OBSERVE"]="off"
-    pair=out/"pair";refusals={}
+    pair=out/"pair";refusals={};frames={}
+    def transparent(c,name):
+        # Ordinary render_float_exr starts on opaque black by design.
+        # The production full-float sequence path starts truly transparent
+        # and preserves associated samples, including the invalid STMap alpha.
+        dest=out/name
+        reply=c("export_scene_linear_exr_sequence",dest_dir=str(dest),start_frame=0,frame_count=1,alpha_mode="associated")
+        assert reply["transparent_canvas"] and reply["alpha_mode"]=="associated"
+        assert sha(dest/"manifest.json")==reply["manifest_sha256"]
+        record=json.loads((dest/"manifest.json").read_text())["frames"][0]
+        path=dest/record["file"];assert sha(path)==record["sha256"]
+        frames[name]=path
     with Kimo(exe=str(binary),timeout=180) as k:
         c=k.call;clip=setup(c,plate,1)
-        c("render_float_exr",time=0,path=str(out/"source.exr"))
+        transparent(c,"source")
         req=dict(dest_dir=str(pair),width=W,height=H,lens=LENS,certified_radius=RADIUS,max_roundtrip_px=LIMIT)
         exported=c("export_verified_lens_stmap_pair",**req)
         verified=c("verify_lens_stmap_pair",directory=str(pair),expect_manifest_sha256=exported["manifest_sha256"])
         assert verified["exact_raw_st_words"]
         c("attach_st_map",clip_id=clip,path=str(pair/"undistort.exr"),validity_channel="A",filter="bilinear")
-        c("render_float_exr",time=0,path=str(out/"undistort-warp.exr"))
+        transparent(c,"undistort-warp")
         def reject(name,tool,needle,**args):
             try:c(tool,**args)
             except KimoError as e:
@@ -140,15 +151,23 @@ def run(binary,source,out):
         reject("occupied_bundle","export_verified_lens_stmap_pair","already exists",**req)
         reject("folded_profile","export_verified_lens_stmap_pair","Jacobian",**dict(req,dest_dir=str(out/"folded"),lens=dict(LENS,k1=-1.,k2=0.)))
         reject("manifest_digest","verify_lens_stmap_pair","SHA256",directory=str(pair),expect_manifest_sha256="0"*64)
-        assert not (out/"folded").exists()
+        reject("insufficient_domain","export_verified_lens_stmap_pair","canvas",**dict(req,dest_dir=str(out/"small-domain"),certified_radius=.1))
+        assert not (out/"folded").exists() and not (out/"small-domain").exists()
+        # A copied bundle is valid. Same-length map byte tampering must be
+        # caught by the original digest before the modified EXR is interpreted.
+        copy=out/"copied-pair";shutil.copytree(pair,copy)
+        assert c("verify_lens_stmap_pair",directory=str(copy),expect_manifest_sha256=exported["manifest_sha256"])["exact_raw_st_words"]
+        victim=copy/"redistort.exr";data=bytearray(victim.read_bytes());data[-1]^=1;victim.write_bytes(data)
+        reject("altered_map_bytes","verify_lens_stmap_pair","original bytes differ",directory=str(copy),expect_manifest_sha256=exported["manifest_sha256"])
+        assert sha(pair/"redistort.exr")==exported["verified_pair"]["redistort"]["sha256"]
     with Kimo(exe=str(binary),timeout=120) as k:
         clip=setup(k.call,plate,1);k.call("attach_st_map",clip_id=clip,path=str(pair/"redistort.exr"),validity_channel="A",filter="bilinear")
-        k.call("render_float_exr",time=0,path=str(out/"redistort-warp.exr"))
-    src=read_rgba(out/"source.exr");assert np.all(src[:,:,3]==1)
+        transparent(k.call,"redistort-warp")
+    src=read_rgba(frames["source"]);assert np.all(src[:,:,3]==1)
     yy,xx=np.mgrid[:H,:W];p=np.stack([xx+.5,yy+.5],axis=-1)
     maps={};warps={};stats={}
     for name in ("undistort","redistort"):
-        m=maps[name]=read_rgba(pair/f"{name}.exr",True);f=warps[name]=read_rgba(out/f"{name}-warp.exr")
+        m=maps[name]=read_rgba(pair/f"{name}.exr",True);f=warps[name]=read_rgba(frames[f"{name}-warp"])
         expected=forward(p) if name=="undistort" else inverse(p)
         raw=np.stack([m[:,:,0].astype(np.float64)*W,(1-m[:,:,1].astype(np.float64))*H],axis=-1)
         max_coord=float(np.max(np.linalg.norm(raw-expected,axis=-1)));assert max_coord<.00005,(name,max_coord)
@@ -170,7 +189,7 @@ def run(binary,source,out):
         "source_page":"https://commons.wikimedia.org/wiki/File:Aerial_Shot_Of_Sea_With_Speedboat.webm","author":"bellergy","license":"CC0 1.0",
         "scope":"Real stock texture warped with deliberately authored calibration, not measured source lens. Independent raw coordinate and full native render oracle; no image roundtrip identity claim.",
         "export":exported,"verify":verified,"actual":stats,"refusals":refusals,
-        "files_sha256":{p.name:sha(p) for p in out.iterdir() if p.is_file()}}
+        "files_sha256":{str(p.relative_to(out)):sha(p) for p in out.rglob("*") if p.is_file()}}
     (out/"proof.json").write_text(json.dumps(proof,indent=2)+"\n");print(json.dumps(proof,indent=2))
 
 

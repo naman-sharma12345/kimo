@@ -96,6 +96,8 @@ verified original stock SHA1 and lossless RGB16 derivative; a deliberately
 authored static lens is independently evaluated by vectorized
 finite-difference inverse solving. It checks every raw FLOAT ST/validity
 sample and every actual native warped RGBA pixel against an independent
-associated bilinear oracle, both directions, with explicit invalid
-coverage. The proof also exercises occupied destination, folded lens
-and bad manifest digest refusal. No natural camera calibration claim.
+associated bilinear oracle, both directions, using actual associated transparent full-float sequence
+exports with explicit invalid coverage (ordinary still rendering starts
+on opaque black). The proof also exercises occupied destination, folded lens,
+insufficient certified domain, bad manifest digest and same-length tampered
+map refusal; the exact relocated copy is accepted before tampering. No natural camera calibration claim.
