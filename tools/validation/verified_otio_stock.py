@@ -85,6 +85,7 @@ def failure(k,**args):
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
     for key in ("engine","stock","out"):ap.add_argument("--"+key,required=True,type=Path)
+    ap.add_argument("--negative-vfr",type=Path,help="Optional reviewed CC0 speedboat original; nominal 25 fps but native timestamp gaps")
     a=ap.parse_args();out=a.out.resolve();out.mkdir(parents=True,exist_ok=False)
     stock=a.stock.resolve();assert hashlib.sha1(stock.read_bytes()).hexdigest()=="3835d09b8ed499b1f808c39789da5be9c7990381","not the reviewed CC0 Mt Hood original"
     sha=digest(stock);engine=str(a.engine.resolve())
@@ -114,6 +115,16 @@ def main():
         k.call("save_project",path=str(out/"relocated-cut.kimo"))
         actual,files=pictures(k,"conformed",out)
         assert actual==reference
+    vfr_refusal=None
+    if a.negative_vfr:
+        vfr=a.negative_vfr.resolve()
+        assert hashlib.sha1(vfr.read_bytes()).hexdigest()=="c696ff910e3b1f0812b418f39902f472d5be1b8b"
+        with Kimo(engine) as k:
+            _,review=setup(k,vfr,digest(vfr))
+            state=k.call("get_project")
+            vfr_refusal=failure(k,content=document,bindings=review)
+            assert "native picture" in vfr_refusal and "constant frame lattice" in vfr_refusal,vfr_refusal
+            assert state==k.call("get_project")
     assert digest(stock)==sha==digest(moved)
     assert len(set(reference.values()))>=6,"fixed-frame or duplicate-picture false success"
     # Display-only sheet; reference/data comparison above used every RGBA16 code.
@@ -127,7 +138,7 @@ def main():
             "source_frames":173,"source_fps":"25/1","record_fps":"24/1",
             "reference_cuts":CUTS,"sdk_version":otio.__version__,"samples":SAMPLE_FRAMES,
             "rgba16_frame_sha256":actual,"complete_rgba64_bytes_compared":len(actual)*WIDTH*HEIGHT*8,
-            "rejection":refusal,"labels_preserved_in_map":True,"reviewed_native_edit_map":res["edit_map"],
+            "rejection":refusal,"real_speedboat_vfr_refusal":vfr_refusal,"labels_preserved_in_map":True,"reviewed_native_edit_map":res["edit_map"],
             "contract":"single silent picture track; mixed-rate exact geometry, byte-identical relocation, output equivalence on every native record frame; not Adobe parity"}
     (out/"proof.json").write_text(json.dumps(report,indent=2),encoding="utf-8")
     print(json.dumps(report,indent=2))
