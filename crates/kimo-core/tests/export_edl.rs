@@ -137,3 +137,35 @@ fn two_clip_project(dir: &std::path::Path) -> (Session, String, String, String) 
     assert!(e.contains("format must be cmx3600, otio or fcpxml"), "{e}");
 }
 
+
+/// OTIO 0.18 Clip.2 requires the active-reference map. The old singular
+/// media_reference field was self-compatible but rejected by the OTIO SDK.
+#[test]
+fn otio_clip2_carries_and_reads_the_active_reference() {
+    let dir = tmp("otio_reference_map");
+    let (mut source, _, _, _) = two_clip_project(&dir);
+    let out = c(&mut source, "export_edl", json!({"format": "otio"}));
+    let mut doc: Value = serde_json::from_str(out["content"].as_str().unwrap()).unwrap();
+    let mut clips = 0;
+    for item in doc["tracks"]["children"][0]["children"].as_array_mut().unwrap() {
+        if item["OTIO_SCHEMA"] != "Clip.2" { continue; }
+        assert!(item.get("media_reference").is_none());
+        assert_eq!(item["active_media_reference_key"], "DEFAULT_MEDIA");
+        let selected = item["media_references"]["DEFAULT_MEDIA"].clone();
+        assert!(std::path::Path::new(selected["target_url"].as_str().unwrap()).is_file());
+        // The active key is arbitrary. Do not use DEFAULT_MEDIA, the first
+        // map entry or a human label when importing an unnamed clip.
+        item["name"] = json!("");
+        item["active_media_reference_key"] = json!("reviewed/slash~key");
+        item["media_references"] = json!({"AAA": {"OTIO_SCHEMA":"MissingReference.1"},
+            "reviewed/slash~key": selected});
+        clips += 1;
+    }
+    assert_eq!(clips, 2);
+    let file = dir.join("active.otio");
+    std::fs::write(&file, serde_json::to_vec(&doc).unwrap()).unwrap();
+    let mut dest = Session::new();
+    let report = c(&mut dest, "import_edl", json!({"path":file, "dry_run":true}));
+    assert_eq!(report["imported"], 2, "{report}");
+    assert_eq!(report["unresolved"], json!([]));
+}

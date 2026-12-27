@@ -79,7 +79,8 @@ fn to_otio(title: &str, events: &[ExEvent], fps: f64) -> Value {
         if e.record_in > pos + 1e-9 { children.push(json!({"OTIO_SCHEMA": "Gap.1", "source_range": {"OTIO_SCHEMA": "TimeRange.1", "start_time": rt(0.0), "duration": rt(e.record_in - pos)}})); }
         let dur = e.record_out - e.record_in;
         children.push(json!({"OTIO_SCHEMA": "Clip.2", "name": e.name,
-            "media_reference": {"OTIO_SCHEMA": "ExternalReference.1", "target_url": e.path},
+            "media_references": {"DEFAULT_MEDIA": {"OTIO_SCHEMA": "ExternalReference.1", "target_url": e.path}},
+            "active_media_reference_key": "DEFAULT_MEDIA",
             "source_range": {"OTIO_SCHEMA": "TimeRange.1", "start_time": rt(e.source_in), "duration": rt(dur)}}));
         pos = e.record_out;
     }

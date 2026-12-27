@@ -73,8 +73,16 @@ fn parse_otio(root: &Value) -> Result<Vec<Event>, String> {
         let dur = sr.and_then(|r| r.get("duration")).and_then(otio_time).unwrap_or(0.0);
         if schema.starts_with("Clip") {
             let source_in = sr.and_then(|r| r.get("start_time")).and_then(otio_time).unwrap_or(0.0);
-            let name = item.get("name").and_then(|v| v.as_str()).map(String::from)
-                .or_else(|| item.pointer("/media_reference/target_url").and_then(|v| v.as_str()).map(String::from))
+            // Clip.2 stores a map of media references, not the single
+            // Clip.1 reference. Resolve the selected key (never the first map
+            // entry), and retain the old singular field for legacy documents.
+            let reference = match item.get("media_references") {
+                Some(refs) => item.get("active_media_reference_key").and_then(Value::as_str)
+                    .and_then(|key| refs.get(key)),
+                None => item.get("media_reference"),
+            };
+            let name = item.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()).map(String::from)
+                .or_else(|| reference.and_then(|r| r.get("target_url")).and_then(Value::as_str).filter(|s| !s.is_empty()).map(String::from))
                 .ok_or("otio: a Clip has neither a name nor media_reference.target_url to resolve media by")?;
             events.push(Event { clip_name: name, source_in, record_in: pos, record_out: pos + dur });
         }
