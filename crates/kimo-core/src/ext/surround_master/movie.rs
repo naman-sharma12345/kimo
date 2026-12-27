@@ -145,12 +145,14 @@ fn verify_movie(p:&Project,profile:Profile,picture:&Path,wave:&Path,draft:&Path,
         if (atb.n as u128)*SR as u128!=atb.d as u128||u64_field(&audio["duration_ts"])!=Some(samples){return Err("MOV does not carry the exact 48 kHz PCM sample clock and sample duration".into())}
     }else if vtb.value()>0.001||atb.value()>0.001{return Err("Matroska movie timebase is coarser than 1 ms".into())}
     for s in [video,audio]{if s["start_time"].as_str().and_then(|x|x.parse::<f64>().ok())!=Some(0.){return Err("movie streams must both begin at program origin".into())}}
-    let vrows=rows(draft,"v:0","frame=best_effort_timestamp",rows_cap(frames.saturating_add(1)),deadline)?;
+    // Require the decoded frame's actual PTS field. A container with
+    // missing timestamps must not pass using FFmpeg best-effort inference.
+    let vrows=rows(draft,"v:0","frame=pts",rows_cap(frames.saturating_add(1)),deadline)?;
     check_picture_clock(&vrows,frames,rate,vtb,!profile.mov())?;drop(vrows);
     // PCM/MOV usually has 1024 samples per packet, FLAC 4608. Reserve
     // generously, but cap probe text. If a backend emits unexpectedly many
     // rows, fail closed rather than omit timestamp verification.
-    let arows=rows(draft,"a:0","frame=best_effort_timestamp,nb_samples",rows_cap(samples/256+1),deadline)?;
+    let arows=rows(draft,"a:0","frame=pts,nb_samples",rows_cap(samples/256+1),deadline)?;
     check_audio_clock(&arows,samples,atb,!profile.mov())?;drop(arows);
     let source_picture=stream_hash(picture,false,deadline)?;let mux_picture=stream_hash(draft,false,deadline)?;
     if source_picture!=mux_picture{return Err("movie mux changed lossless picture packet bytes".into())}
@@ -216,8 +218,10 @@ mod tests{
         assert!(check_picture_clock(b"0\n33\n68\n100\n",4,rate,mkv,true).is_err());
         assert!(check_picture_clock(b"0\n1001\n2002\n",4,rate,mov,false).is_err());
         assert!(check_picture_clock(b"0\n1001\n1001\n3003\n",4,rate,mov,false).is_err());
+        assert!(check_picture_clock(b"0\nN/A\n2002\n3003\n",4,rate,mov,false).is_err());
         assert!(check_audio_clock(b"0,1024\n1024,1024\n2048,7\n",2055,Ratio{n:1,d:48000},false).is_ok());
         assert!(check_audio_clock(b"0,1024\n1025,1024\n2049,7\n",2055,Ratio{n:1,d:48000},false).is_err());
+        assert!(check_audio_clock(b"0,1024\nN/A,1024\n2048,7\n",2055,Ratio{n:1,d:48000},false).is_err());
         assert!(check_audio_clock(b"0,4608\n96,4608\n192,785\n",10001,mkv,true).is_ok());
         assert!(check_audio_clock(b"0,4608\n97,4608\n192,785\n",10001,mkv,true).is_err());
         assert!(check_audio_clock(b"0,4608\n96,4608\n192,784\n",10001,mkv,true).is_err());
