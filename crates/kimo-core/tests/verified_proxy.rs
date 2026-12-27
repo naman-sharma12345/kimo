@@ -393,3 +393,259 @@ fn prior_full_dependency_identity_precedes_verified_encode() {
     assert!(!target.exists());
     assert_eq!(serde_json::to_value(&s.project).unwrap(), before);
 }
+
+fn raw_native_rgba(path: &Path, ordinal: usize) -> Vec<u8> {
+    let out = Command::new("ffmpeg")
+        .args(["-v", "error", "-threads", "1", "-i"])
+        .arg(path)
+        .args([
+            "-map",
+            "0:v:0",
+            "-an",
+            "-vf",
+            &format!("select=eq(n\\,{ordinal})"),
+            "-frames:v",
+            "1",
+            "-filter_threads",
+            "1",
+            "-threads:v",
+            "1",
+            "-fps_mode",
+            "passthrough",
+            "-pix_fmt",
+            "rgba",
+            "-f",
+            "rawvideo",
+            "-",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.stdout.len(), 96 * 64 * 4);
+    out.stdout
+}
+fn png_rgba(path: &Path) -> Vec<u8> {
+    let out = Command::new("ffmpeg")
+        .args(["-v", "error", "-threads", "1", "-i"])
+        .arg(path)
+        .args(["-frames:v", "1", "-pix_fmt", "rgba", "-f", "rawvideo", "-"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out.stdout
+}
+#[test]
+fn verified_vfr_explicit_pts_inventory_gap_boundary_and_ordinary_renderer_bypass() {
+    let t = Temp::new();
+    let src = t.p("genuine-vfr.mp4");
+    movie(&src, true, true);
+    let (mut s, id) = setup(&src);
+    // Native lookup is independent of the project-rate timeline. A
+    // different record clock must not coerce VFR into a CFR proxy.
+    op(&mut s, "project_set", json!({"fps":25}));
+    let baseline = t.p("ordinary-before.png");
+    op(
+        &mut s,
+        "render_frame",
+        json!({"time":0.24,"path":baseline,"inline":"never"}),
+    );
+    let p = t.p("verified-vfr.mp4");
+    let out = op(
+        &mut s,
+        "proxy_generate_verified_vfr",
+        json!({"asset_id":id,"path":p}),
+    );
+    let q = &out["proxy"];
+    assert_eq!(q["verified_vfr"]["version"], 1);
+    assert_eq!(q["explicit_native_preview_only"], true);
+    assert_eq!(q["eligible"], false);
+    assert_eq!(q["verified_vfr"]["source_time_base_num"], 1);
+    assert_eq!(q["verified_vfr"]["source_time_base_den"], 24000);
+    let ticks: Vec<i64> = (0..24).filter(|n| *n != 5).map(|n| n * 1001).collect();
+    assert_eq!(q["verified_vfr"]["presentation_ticks"], json!(ticks));
+    assert_eq!(q["verified_vfr"]["exclusive_end_tick"], 24024);
+    assert_eq!(
+        q["verified_vfr"]["native_yuv420p_frame_sha256"]
+            .as_array()
+            .unwrap()
+            .len(),
+        23
+    );
+    op(&mut s, "proxy_set_enabled", json!({"enabled":true}));
+    let ordinary = t.p("ordinary-after.png");
+    assert_eq!(
+        op(
+            &mut s,
+            "render_frame",
+            json!({"time":0.24,"path":ordinary,"inline":"never"})
+        )["proxy_assets"],
+        json!([])
+    );
+    assert_eq!(png_rgba(&ordinary), png_rgba(&baseline));
+    // True half-open PTS interval spans the gap left by deleted native
+    // nominal frame 5: both ticks inside select ordinal 4, not the next
+    // nominal CFR frame. Boundary 6006 selects original ordinal 5.
+    for (j, (tick, expect, begin, end)) in [
+        (0, 0, 0, 1001),
+        (4004, 4, 4004, 6006),
+        (5005, 4, 4004, 6006),
+        (6005, 4, 4004, 6006),
+        (6006, 5, 6006, 7007),
+        (24023, 22, 23023, 24024),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dst = t.p(&format!("native-{j}.png"));
+        let got = op(
+            &mut s,
+            "proxy_preview_verified_vfr",
+            json!({"asset_id":id,"source_tick":tick,"path":dst}),
+        );
+        assert_eq!(got["source_ordinal"], expect);
+        assert_eq!(got["source_pts"], begin);
+        assert_eq!(got["source_interval_end_exclusive_pts"], end);
+        let want = raw_native_rgba(&src, expect);
+        assert_eq!(png_rgba(&dst), want);
+        assert_eq!(
+            got["display_rgba8_sha256"],
+            kimo_core::deps::sha256_hex(&want)
+        );
+        assert_eq!(
+            got["original_picture_yuv420p_sha256"],
+            q["verified_vfr"]["native_yuv420p_frame_sha256"][expect]
+        );
+    }
+    let ordinal = t.p("native-ordinal4.png");
+    let got = op(
+        &mut s,
+        "proxy_preview_verified_vfr",
+        json!({"asset_id":id,"ordinal":4,"path":ordinal}),
+    );
+    assert_eq!(got["source_pts"], 4004);
+    assert_eq!(png_rgba(&ordinal), raw_native_rgba(&src, 4));
+    let saved = t.p("native-vfr.kimo");
+    op(&mut s, "save_project", json!({"path":saved}));
+    let mut v: Value = serde_json::from_slice(&fs::read(&saved).unwrap()).unwrap();
+    assert_eq!(v["kimo"]["schema_version"], 21);
+    let mut r = Session::new();
+    op(&mut r, "load_project", json!({"path":saved}));
+    assert_eq!(
+        op(
+            &mut r,
+            "proxy_preview_verified_vfr",
+            json!({"asset_id":id,"ordinal":22,"path":t.p("reopened.png")})
+        )["source_pts"],
+        23023
+    );
+    // Older readers cannot silently reinterpret the explicit VFR proxy as
+    // an ordinary stamp-only timeline proxy.
+    let mut old = v.clone();
+    old["kimo"]["schema_version"] = json!(20);
+    let bad = t.p("old-reader.kimo");
+    fs::write(&bad, serde_json::to_vec(&old).unwrap()).unwrap();
+    assert!(dispatch(&mut r, "load_project", &json!({"path":bad}))
+        .unwrap_err()
+        .contains("schema_version 21"));
+    v["proxies"]["entries"][&id]["verified_vfr"]["presentation_ticks"][5] = json!(4004);
+    let bad = t.p("bad-map.kimo");
+    fs::write(&bad, serde_json::to_vec(&v).unwrap()).unwrap();
+    assert!(dispatch(&mut r, "load_project", &json!({"path":bad})).is_err());
+}
+#[test]
+fn verified_vfr_refuses_bad_requests_prior_changed_identity_and_stale_proxy() {
+    let t = Temp::new();
+    let src = t.p("vfr.mp4");
+    movie(&src, true, true);
+    let (mut s, id) = setup(&src);
+    let p = t.p("verified.mp4");
+    op(
+        &mut s,
+        "proxy_generate_verified_vfr",
+        json!({"asset_id":id,"path":p}),
+    );
+    let reject = t.p("never-write.png");
+    for a in [
+        json!({"asset_id":id,"source_tick":24024,"path":reject}),
+        json!({"asset_id":id,"source_tick":-1,"path":reject}),
+        json!({"asset_id":id,"ordinal":23,"path":reject}),
+        json!({"asset_id":id,"source_tick":0,"ordinal":0,"path":reject}),
+        json!({"asset_id":id,"path":reject}),
+    ] {
+        assert!(dispatch(&mut s, "proxy_preview_verified_vfr", &a).is_err());
+        assert!(!reject.exists());
+    }
+    op(
+        &mut s,
+        "proxy_preview_verified_vfr",
+        json!({"asset_id":id,"ordinal":4,"path":t.p("warm.png")}),
+    );
+    let (original, stamp) = changed(&src);
+    let before = serde_json::to_value(&s.project).unwrap();
+    let e = dispatch(
+        &mut s,
+        "proxy_preview_verified_vfr",
+        &json!({"asset_id":id,"ordinal":4,"path":reject}),
+    )
+    .unwrap_err();
+    assert!(e.contains("original content identity"), "{e}");
+    assert!(!reject.exists());
+    let new = t.p("bad-regenerate.mp4");
+    assert!(dispatch(
+        &mut s,
+        "proxy_generate_verified_vfr",
+        &json!({"asset_id":id,"path":new})
+    )
+    .unwrap_err()
+    .contains("prior registered proxy"));
+    assert!(!new.exists());
+    assert_eq!(before, serde_json::to_value(&s.project).unwrap());
+    restore(&src, &original, stamp);
+    let (proxy_bytes, mt) = changed(&p);
+    assert!(dispatch(
+        &mut s,
+        "proxy_preview_verified_vfr",
+        &json!({"asset_id":id,"ordinal":4,"path":reject})
+    )
+    .unwrap_err()
+    .contains("preview file content identity"));
+    assert!(!reject.exists());
+    // Final render doesn't consult a mutated explicit native VFR proxy.
+    let dir = t.p("final");
+    fs::create_dir(&dir).unwrap();
+    op(
+        &mut s,
+        "export_alpha",
+        json!({"format":"png16","path":dir.join("f_%03d.png"),"start":0.,"end":2./FPS}),
+    );
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
+    restore(&p, &proxy_bytes, mt);
+    let moved = t.p("renamed.mp4");
+    fs::rename(&p, &moved).unwrap();
+    op(&mut s, "proxy_relink", json!({"asset_id":id,"path":moved}));
+    op(
+        &mut s,
+        "proxy_preview_verified_vfr",
+        json!({"asset_id":id,"source_tick":5005,"path":t.p("relocated.png")}),
+    );
+    let cfr = t.p("cfr.mp4");
+    movie(&cfr, false, true);
+    let (mut c, id2) = setup(&cfr);
+    let no = t.p("no-vfr.mp4");
+    let e = dispatch(
+        &mut c,
+        "proxy_generate_verified_vfr",
+        &json!({"asset_id":id2,"path":no}),
+    )
+    .unwrap_err();
+    assert!(e.contains("genuine irregular"), "{e}");
+    assert!(!no.exists());
+}
