@@ -773,16 +773,23 @@ fn validate_registered_camera_marker(h: &exr::meta::header::Header) -> Result<()
     let mut focus = None;
     let mut radius = None;
     let mut samples = None;
-    for (key, value) in h
-        .own_attributes
-        .other
-        .iter()
-        .chain(h.shared_attributes.other.iter())
+    let attributes = || h.own_attributes.other.iter().chain(h.shared_attributes.other.iter());
+    // EXR attributes are an unordered map. Explicitly resolved finite-aperture
+    // images must always report the same incompatibility, regardless of which
+    // of their individually incompatible radius/sample declarations is seen
+    // first. Then validate the remaining fields in a fixed semantic order.
+    if attributes().any(|(key, value)| key.eq("kimoCameraModel")
+        && matches!(value, AttributeValue::Text(t) if t.eq("thin_lens_uniform_disk"))) {
+        return Err("registered EXR requires pinhole projection; an explicitly finite-aperture resolved image cannot be paired with pinhole geometry or shadow registration".into());
+    }
+    for (key, value) in ["kimoCameraModel", "kimoFocusDistanceSceneUnits",
+                         "kimoApertureRadiusSceneUnits", "kimoLensSamples"]
+        .into_iter()
+        .flat_map(|field| attributes().filter(move |(key, _)| key.eq(field)))
     {
         if key.eq("kimoCameraModel") {
             match value {
                 AttributeValue::Text(t) if t.eq("pinhole") => pinhole = true,
-                AttributeValue::Text(t) if t.eq("thin_lens_uniform_disk") => return Err("registered EXR requires pinhole projection; an explicitly finite-aperture resolved image cannot be paired with pinhole geometry or shadow registration".into()),
                 _ => return Err("registered EXR kimoCameraModel must be the recognized pinhole declaration".into()),
             }
         } else if key.eq("kimoFocusDistanceSceneUnits") {
