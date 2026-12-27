@@ -17,16 +17,27 @@ use std::{
 struct Dir(PathBuf);
 impl Dir {
     fn new() -> Self {
-        let d = std::env::temp_dir().join(format!(
-            "kimo-original-pin-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&d).unwrap();
-        Self(d)
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        // A coarse Windows clock can return the same instant for parallel
+        // tests. Reserve a unique directory atomically and only delete the
+        // directory this fixture actually created.
+        loop {
+            let d = std::env::temp_dir().join(format!(
+                "kimo-original-pin-{}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match std::fs::create_dir(&d) {
+                Ok(()) => return Self(d),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("cannot reserve unique media test directory: {e}"),
+            }
+        }
     }
     fn p(&self, name: &str) -> PathBuf {
         self.0.join(name)
