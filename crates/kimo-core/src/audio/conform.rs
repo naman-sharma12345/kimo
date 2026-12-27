@@ -76,19 +76,42 @@ impl ReversePlan {
     }
     fn silent_hold(&self,frame:usize)->bool{self.analytic.as_ref().is_some_and(|clock|clock.rate_at(self.local_frame(frame)as f64/SR as f64)==0.)}
 }
+/// Explicit exact half-open picture reverse uses the real media-relative
+/// source sample lattice, not the decoded packet arrival sequence. A coarse
+/// timebase cannot distinguish one-sample gaps/overlaps, so fail closed for
+/// this profile rather than silently slide subsequent sound relative to
+/// picture. Keep historical reverse/analytic decode behavior unchanged.
+fn exact_reverse_filter(info:&serde_json::Value,first:usize,end:usize)->Result<String,AudioError>{
+    let invalid=||AudioError::InvalidInput("half-open reverse sound requires a sample-accurate native audio timebase and supported exact source rate; conform or mute the sound first".into());
+    let rate=info["native_rate"].as_u64().filter(|r|(8000..=384000).contains(r)).ok_or_else(invalid)?;
+    let (n,d)=info["time_base"].as_str().and_then(|s|s.split_once('/')).ok_or_else(invalid)?;
+    let ticks=n.parse::<u64>().ok().and_then(|n|n.checked_mul(rate)).filter(|n|*n>0).ok_or_else(invalid)?;
+    let denominator=d.parse::<u64>().ok().filter(|d|*d>=ticks&&*d%ticks==0).ok_or_else(invalid)?;
+    let _=denominator;
+    let mut a=rate;let mut b=SR as u64;while b!=0{let r=a%b;a=b;b=r;}
+    if SR as u64/a>4096{return Err(invalid())}
+    // Align/drop/fill native discontinuities BEFORE any rate conversion.
+    // Quarter-native-sample hard tolerance also detects a one-sample gap
+    // at high acquisition rates. async=1 performs timebase repair, not a
+    // variable-rate time stretch. Work from source origin before trimming.
+    let epsilon=0.25/rate as f64;
+    let align=format!("aresample={rate}:async=1:min_comp={epsilon:.12}:min_hard_comp={epsilon:.12}:first_pts=0");
+    let conform=if rate==SR as u64{align}else{format!("{align}:osf=dblp,aresample={SR}:resampler=swr:filter_size=128:phase_shift=12:exact_rational=1:linear_interp=0:cutoff=0.95:filter_type=kaiser:kaiser_beta=10:tsf=dblp:osf=flt:dither_method=none")};
+    Ok(format!("{conform},aformat=sample_fmts=flt:channel_layouts=stereo,atrim=start_sample={first}:end_sample={end}"))
+}
 pub(super) struct ReversePcm {plan:ReversePlan,bytes:Vec<u8>}
 impl ReversePcm{
     pub(super) fn decode(path:&str,c:&Clip)->Result<Self,AudioError>{
         // Silent source camera clips do not become audio errors.
         // Anchor the resampler to media-relative PTS zero, including a delayed
         // audio stream's leading silence. Sample trimming then uses the same clock.
-        super::source_info(path)?;
+        let info=super::source_info(path)?;
         let plan=ReversePlan::new(c)?;
         let cap=plan.decode_bytes()?;
         if cap==0{return Ok(Self{plan,bytes:Vec::new()})}
         if cap>super::strict_audio_cap(){return Err(AudioError::ResourceLimit(format!("reverse source PCM exceeds {} byte cap",super::strict_audio_cap())))}
         super::reserve_audio(cap)?;
-        let filter=format!("aresample={SR}:first_pts=0,aformat=sample_fmts=flt:channel_layouts=stereo,atrim=start_sample={}:end_sample={}",plan.first_sample,plan.end_sample);
+        let filter=if c.reverse_picture.is_some(){exact_reverse_filter(&info,plan.first_sample,plan.end_sample)?}else{format!("aresample={SR}:first_pts=0,aformat=sample_fmts=flt:channel_layouts=stereo,atrim=start_sample={}:end_sample={}",plan.first_sample,plan.end_sample)};
         let end=plan.end_sample as f64 / SR as f64+0.1;
         let raw=crate::color::process::decode_capture(Command::new("ffmpeg").args(["-v","error","-nostdin","-t",&end.to_string(),"-i",path,"-vn","-af",&filter,
             "-f","f32le","-ac","2","-ar",&SR.to_string(),"-"]),cap,crate::color::process::decode_deadline((end*24.).ceil()as usize)).map_err(AudioError::DecodeFailed)?;
@@ -128,6 +151,14 @@ impl ReversePcm{
         let tr=dispatch(&mut s,"add_track",&json!({})).unwrap()["track_id"].clone();
         let id=dispatch(&mut s,"add_clip",&json!({"track_id":tr,"source_type":"solid","color":[0,0,0],"start":0,"duration":1})).unwrap()["clip_id"].as_str().unwrap().to_owned();
         s.project.find_clip(&id).unwrap().clone()
+    }
+    #[test]fn exact_reverse_alignment_precedes_rational_conversion_and_refuses_ambiguous_clocks(){
+        let a=exact_reverse_filter(&json!({"native_rate":48000,"time_base":"1/48000"}),900,1234).unwrap();
+        assert!(a.starts_with("aresample=48000:async=1:"));assert!(a.ends_with("atrim=start_sample=900:end_sample=1234"));
+        let b=exact_reverse_filter(&json!({"native_rate":96000,"time_base":"1/96000"}),1000,2000).unwrap();
+        assert!(b.find("aresample=96000:async=1").unwrap()<b.find("aresample=48000:resampler=swr").unwrap());
+        assert!(b.contains("exact_rational=1:linear_interp=0"));
+        for (rate,tb) in [(48000,"1/1000"),(96000,"1/48000"),(47999,"1/47999"),(0,"1/48000")]{assert!(exact_reverse_filter(&json!({"native_rate":rate,"time_base":tb}),0,10).is_err());}
     }
     #[test]fn exact_stereo_reverse_and_fractional_tape_speed(){
         let mut c=clip();c.time_mode=TimeMode::Reverse;c.in_point=10./SR as f64;c.duration=5./SR as f64;
