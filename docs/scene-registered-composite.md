@@ -153,3 +153,140 @@ an alternate renderer mode. It proves nearer receiver holdout, exact
 unaltered plate words, real finite light links, strict failures and
 no-overwrite. Nothing about arbitrary photographic scene geometry, stereo,
 full studio GI or competing application parity is inferred.
+
+## Animated native registered shot sequence
+
+`render_scene3d_registered_composite_sequence` brings this same joint native
+CG/receiver sampling into an editable production shot and exact timeline
+handoff. It accepts an explicit reviewed input `kimo.verified-exr-sequence.1`
+manifest directory, the native scene and Animation descriptor, and an
+authored rational shutter. The Kimo verified EXR sequence importer can
+directly ingest the resulting reviewed manifest; no retiming, video encoding,
+or manually named PNG intermediates are needed.
+
+```json
+{
+  "scene": "... explicit native scene ...",
+  "animation": "... existing native node TRS, camera pose and light rails ...",
+  "options": {
+    "receiver": {
+      "center": [0, 0, 4],
+      "normal": [0, 0, -1],
+      "u_axis": [1, 0, 0],
+      "half_size": [3, 2]
+    },
+    "ambient_irradiance": [1, 2, 0],
+    "pixel_grid": 2
+  },
+  "plate_directory": "/shots/reviewed-plate",
+  "manifest_sha256": "<reviewed exact input manifest.json SHA256>",
+  "registration": "per_frame_frozen_pinhole",
+  "shutter": {
+    "open_offset": -1,
+    "close_offset": 1,
+    "denominator": 2,
+    "samples": 4
+  },
+  "output_dir": "/shots/finished-native-shot"
+}
+```
+
+The reviewed input manifest declares the complete strict contiguous canonical
+numbered original files, source frame numbers, exact rational frame rate,
+size, scene-linear color, explicit straight/associated alpha and uniform
+FLOAT32 storage. All source pixels must have A=1; RGB-only, translucent,
+crop/padding, lens/projection/deep/utility, untrusted timing and conflicting
+raster/color/alpha metadata are refused. Canonical recognized per-frame
+sequence clock metadata must match the reviewed manifest. An existing
+still sequence with explicitly normalized scene-linear color/white metadata
+may be used directly; no inference of its physical camera or radiance.
+
+**Camera registration across exposure.** The artist explicitly asserts each
+original frame matches the native camera state at that exact rational source
+frame timestamp. Native camera rails may vary between frames. At each
+frame the center camera is frozen for every shutter tap. A photographed frame
+is already a measurement integrated over its own exposure; Kimo does not
+invent how each unobserved subframe camera photograph would look. Native
+geometry and directional/point light rails are evaluated independently at
+each real geometric shutter tap. The exact original plate pixel RGB is held
+constant for its own spatial grid and exposure. This is not camera-motion
+blur of the original plate, optical flow, inferred geometry, retiming,
+material texture/recursive transport, or multi-bounce light reconstruction.
+
+For exact frame number `f` and rate `num/den`, camera time is
+`f*den/num` seconds. With `N` taps and authored rational offset numerators
+`a,b` over denominator `d`, tap `k` is
+
+```
+t_k = (f + (a + (b-a)*(2k+1)/(2N))/d) * den/num
+```
+
+The engine forms these rational coordinates with integer numerators and
+denominators before one conversion to the f64 seconds expected by existing
+authored animation rails. Offsets are bounded to ±1 frame, denominator
+1..4096, and intervals contain the center; 1 center sample requires zero
+offsets, or choose 2/4/8 strictly increasing interior taps. The native TRS
+replacement/Slerp and bounded key rules of geometric shutter beauty apply.
+Each actual CGI/receiver visibility and direct shadow decision is made
+before accumulating raw f64 scene-linear RGB, across all spatial and
+temporal samples; the output is converted to FLOAT32 once. Independent
+averaging of rounded earlier EXRs or of separate beauty and shadow passes
+is not equivalent. Channels never changed at any tap preserve original
+FLOAT32 bits, including signed zero/HDR, exactly.
+
+The one-shot profile admits 1..16 frames, ≤64 total taps, at most 4096
+pixels per axis plus session limits, 4 GiB aggregate original encoded plate
+bytes, the shared 48M **whole-shot** planned ray and 200M actual opaque
+traversal limits, and the native shutter topology/aggregate rebuild budgets.
+All tap geometry/light work is planned before output rendering. Only one
+decoded plate, f64 frame accumulator and geometry BVH is active per tap;
+the native existing geometry and light kernels are used. Static W24
+and the earlier independent shutter beauty path retain their contracts.
+
+Every original frame is streaming copied through a bounded regular handle
+into a private staged snapshot and hashed against the exact reviewed bytes.
+Source reads do not follow swapped symlinks/special files or Windows
+reparse points and consume at most the reviewed extent plus one byte.
+The actual verified native decoder reads that snapshot only; it is checked
+again and deleted before the next frame. All originals and the exact input
+manifest are rechecked immediately before final publication. No source
+snapshot or raw plate bytes are copied into final provenance.
+
+Each output frame is named `frame_00000101.exr`, etc., retaining its original
+rational source frame clock, explicit straight alpha A=1 and supported
+linear ColorInteropID/chromaticities/white. One shared native output package
+writer reopens each actual generated EXR through the same verified sequence
+reader the timeline importer uses, hashes all straight RGBA FLOAT32 words
+and compares with the native producer hash. The complete ordered manifest
+records byte counts and SHA256, and `provenance.json` contains the reviewed
+input manifest identity, editable native scene/animation/options, shutter,
+per-frame center camera/tap times and actual render counts. The canonical
+manifest format is accepted by `ingest_verified_exr_sequence` through its
+existing exact manifest SHA and empty unlocked managed project track
+requirements. The operation itself does not change a project. An atomic
+Windows/Linux same-volume no-replace publication exposes only the complete
+EXR sequence, manifest and provenance; any late refusal leaves originals
+and any existing destination unchanged.
+
+### Animated shot acceptance
+
+The native `scene_shadow_catcher` regression target verifies exact fractional
+NTSC plate frame clocks, moving native geometry/light and per-frame
+camera freeze against an independent analytical rectangle visibility and
+GGX/ratio integration, actual holdout at one shutter tap, a single-final-cast
+adversary, exact timeline ingest and native rendering on record frames,
+and same-stat changed last plate source/unsupported profile/occupied
+destination refusal without any partial output. The common package helper
+unit tests cover verified native reopen, exact signed-zero/HDR words,
+nonopaque and wrong producer hash refusal, modified staged member,
+private scratch leakage and final original recheck refusal.
+
+Run `tools/validation/scene_registered_sequence_reference.py --exe KIMO_MCP
+--out NEW_DIR` for the independent official OpenEXR SDK and actual native
+timeline replay proof. `tools/validation/scene_registered_sequence_stock.py
+--exe KIMO_MCP --stock VERIFIED_CC0_DERIVATIVE --out NEW_DIR` uses three real
+licensed CC0 stock frames, an explicitly authored flat photo-projection
+receiver, native animated CG and shadows, and separate midpoint versus
+actual temporal exposure renders. It verifies the actual shutter package
+by ingesting and re-exporting it at the exact frame clock. The stock
+camera/radiance/sea geometry is not measured by these fixtures.
