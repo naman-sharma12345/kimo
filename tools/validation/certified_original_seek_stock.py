@@ -37,14 +37,18 @@ def wrappers(folder):
     for name in ("ffmpeg","ffprobe"):
         target=shutil.which(name);assert target
         p=folder/name
-        p.write_text(f'''#!{sys.executable}\nimport os,sys,json\nwith open(os.environ["KIMO_SEEK_PROOF_TRACE"],"a",encoding="utf-8") as f:f.write(json.dumps({{"tool":{name!r},"args":sys.argv[1:]}})+"\\n")\nos.execv({target!r},[{target!r}]+sys.argv[1:])\n''')
+        p.write_text(f'''#!{sys.executable}\nimport os,sys,json,hashlib,pathlib\nargs=sys.argv[1:]\nrow={{"tool":{name!r},"args":args}}\nfor part in args:\n    q=pathlib.Path(part)\n    if q.name=="source.mp4" and q.parent.name.startswith("kimo-private-original-seek-"):\n        assert q.is_file() and not q.is_symlink()\n        row["private_snapshot"]={{"member":str(q),"bytes":q.stat().st_size,"sha256":hashlib.sha256(q.read_bytes()).hexdigest()}}\nwith open(os.environ["KIMO_SEEK_PROOF_TRACE"],"a",encoding="utf-8") as f:f.write(json.dumps(row)+"\\n")\nos.execv({target!r},[{target!r}]+args)\n''')
         p.chmod(0o755)
 
 
 @contextlib.contextmanager
 def environment(changes):
     old={k:os.environ.get(k) for k in changes}
-    try:os.environ.update(changes);yield
+    try:
+        for k,v in changes.items():
+            if v is None:os.environ.pop(k,None)
+            else:os.environ[k]=v
+        yield
     finally:
         for k,v in old.items():
             if v is None:os.environ.pop(k,None)
@@ -100,9 +104,22 @@ def main():
             final=folder/"final-deep";final.mkdir();k.call("export_alpha",format="png16",path=str(final/"f_%03d.png"),start=1090/FPS,end=1093/FPS)
             finals=sorted(final.glob("*.png"));assert len(finals)==3 and all(f.read_bytes()[24:26]==b"\x10\x06"for f in finals)
         trace=trace_rows(log);candidates=[r for r in trace if is_candidate(r)];packet_proofs=[r for r in trace if r["tool"]=="ffprobe" and "-show_packets" in r["args"]]
-        if mode=="certified":assert candidates and packet_proofs,"native certified route never attempted"
+        if mode=="certified":
+            assert candidates and packet_proofs,"native certified route never attempted"
+            for row in candidates+packet_proofs:
+                snap=row["private_snapshot"];member=Path(snap["member"])
+                assert member!=source and snap["sha256"]==source_sha and snap["bytes"]==source.stat().st_size
+                assert not member.exists() and not member.parent.exists(),"private snapshot not cleaned"
         else:assert not candidates
         rows[mode]={"milliseconds":times,"files":files,"finals":finals,"candidate_processes":len(candidates),"packet_inventory_probes":len(packet_proofs),"window_routes":window_routes}
+    # Leaving the opt-in switch unset must be the ordinary canonical path,
+    # not a measured slower implicit candidate.
+    log=out/"default-processes.jsonl";default_png=out/"default-original.png"
+    env={"PATH":str(shim)+os.pathsep+os.environ["PATH"],"KIMO_SEEK_PROOF_TRACE":str(log),"KIMO_DECODE_SEEK":None,"KIMO_HWACCEL":"off"}
+    with environment(env),Kimo(engine) as k:
+        k.call("load_project",path=str(project));k.call("render_frame",time=POINTS[0]/FPS,path=str(default_png),inline="never")
+    calls=trace_rows(log);assert not any(is_candidate(r) for r in calls) and any(is_canonical_prefix(r,source) for r in calls)
+    assert Image.open(default_png).convert("RGBA").tobytes()==Image.open(rows["canonical"]["files"][0]).convert("RGBA").tobytes()
     # Each native draft-free preview must match exact canonical project
     # pixels; an independent direct native source ordinal adds a separate
     # check that the legacy opaque identity clip did not select a neighbor.
@@ -119,7 +136,7 @@ def main():
             "complete_native_rgba_bytes_compared":len(POINTS)*W*H*4,"complete_final_rgba16_pixels_compared":3*W*H,
             "stock_derivative":"explicit tagged CFR loop with closed GOP and B pictures; no new captured frames or calibration claim",
             "certified_candidate_processes":rows["certified"]["candidate_processes"],"certified_packet_inventory_probes":rows["certified"]["packet_inventory_probes"],
-            "canonical_candidate_processes":rows["canonical"]["candidate_processes"],"per_request_routes":{"certified":rows["certified"]["window_routes"],"canonical":rows["canonical"]["window_routes"]},"actual_per_request_ms":{"certified":rows["certified"]["milliseconds"],"canonical":rows["canonical"]["milliseconds"]},
+            "canonical_candidate_processes":rows["canonical"]["candidate_processes"],"default_route_canonical_and_exact":True,"all_certified_snapshot_full_hashes_match_and_cleaned":True,"per_request_routes":{"certified":rows["certified"]["window_routes"],"canonical":rows["canonical"]["window_routes"]},"actual_per_request_ms":{"certified":rows["certified"]["milliseconds"],"canonical":rows["canonical"]["milliseconds"]},
             "scope":"actual measured native engine CPU source-window correctness and observed local elapsed times, not universal hardware speed claim"}
     (out/"proof.json").write_text(json.dumps(report,indent=2));print(json.dumps(report,indent=2))
 
