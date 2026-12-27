@@ -68,3 +68,15 @@ exposure correction, moving geometry, transparent foreground/background
 separation, automatic masks, or arbitrary unaligned formats. Validating
 agreement after a shared fit cannot prove true physical correspondence,
 so independently inspect the plate and its surrounding geometry.
+
+For controlled real-stock evidence (official OpenEXR SDK, NumPy, Pillow and
+FFmpeg required), run
+`python3 tools/validation/planar_donor_stock_proof.py KIMO_MCP SPEEDBOAT_WEBM NEW_OUT`.
+The script verifies the CC0 original SHA1, lossless raw RGB16 codec round-trip,
+four actual translated/obstructed source pictures, different incomplete
+donor masks, known plane translation independently measured on the selection,
+unchanged 0.25px fit and 0.15 RGB admission thresholds, actual EXR output and
+exact exterior. A separate native process renders the withheld original
+stock frame, which was never imported into the assembly session. MSE
+improvement is only for this deliberately controlled fixture. Do not cite
+it as arbitrary real-world inpainting accuracy.
