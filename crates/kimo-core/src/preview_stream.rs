@@ -194,6 +194,21 @@ pub fn mix_window(p: &Project, t0: f64, t1: f64) -> Vec<f32> { mix_window_memo(p
 fn mix_window_memo(p: &Project, t0: f64, t1: f64, memo: &mut BTreeMap<String, Arc<Vec<f32>>>) -> Result<Vec<f32>, String> {
     let sr = crate::audio::SR as f64;
     let n = ((t1 - t0).max(0.0) * sr).round() as usize;
+    // A source-window tempo operation must run on its original interval,
+    // never restart in a clip-local streaming window. Share the actual
+    // absolute range mixer (including limiter lookahead and track routing).
+    // No memo of whole tempo clips or programme, and legacy route unchanged.
+    if crate::audio::tempo::has_live(p) {
+        let endpoint=|t:f64|->Result<usize,String>{
+            let x=t*sr;
+            if !x.is_finite()||x<0.||x>=usize::MAX as f64/8.{return Err("tempo preview window outside sample clock".into())}
+            Ok(crate::render::sample_clock::at_seconds(t))
+        };
+        let first=endpoint(t0)?;let end=endpoint(t1)?;
+        if end<first{return Err("reversed tempo preview window".into())}
+        let count=end-first;
+        return Ok(crate::audio::mix_for_studio(p,first..end)?.unwrap_or_else(||vec![0.;count*2]));
+    }
     // A nest has its own source clock and may feed global processors.
     // Never invent an independent chunk limiter or omit its dialogue here.
     // Cache one continuous render only for this audio revision; on timelines
@@ -795,6 +810,19 @@ mod tests {
         assert_eq!(draft_size(1920, 1080, 0.5), (960, 540));
         assert_eq!(draft_size(1920, 1080, 0.25), (480, 270));
         assert_eq!(draft_size(1281, 721, 0.5), (640, 360));
+    }
+
+    #[test]
+    fn malformed_active_tempo_preview_propagates_error_not_silence() {
+        use crate::commands::{dispatch,Session};
+        use serde_json::json;
+        let mut s=Session::new();
+        let t=dispatch(&mut s,"add_track",&json!({})).unwrap()["track_id"].clone();
+        let id=dispatch(&mut s,"add_clip",&json!({"track_id":t,"source_type":"solid","start":0.,"duration":1.})).unwrap()["clip_id"].as_str().unwrap().to_owned();
+        // Direct malformed caller state, not a legal authoring mutation.
+        s.project.find_clip_mut(&id).unwrap().audio.tempo_conform=Some(crate::model::TempoConform::ClipLocalTempoV1{max_tail_pad_samples:0});
+        let e=mix_window_memo(&s.project,0.,1.,&mut BTreeMap::new()).unwrap_err();
+        assert!(e.contains("clip-local tempo"),"{e}");
     }
 
     #[test]

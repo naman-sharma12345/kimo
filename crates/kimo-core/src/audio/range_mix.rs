@@ -41,6 +41,7 @@ fn audible<'a>(p: &'a Project) -> impl Iterator<Item = (&'a Clip, &'a str)> + 'a
         })
 }
 fn ordinary(c: &Clip) -> bool {
+    if c.audio.tempo_conform.is_some(){return super::tempo::Plan::new(c).is_ok()}
     if conform::picture_conform(c) { return conform::ReversePlan::new(c).is_ok(); }
     c.speed == 1.0
         && c.time_remap.is_none()
@@ -159,7 +160,9 @@ fn reference(
         }
         if crate::av_link::sound_member(p,&clip.id) { span += v.in_point+2.; }
         let mut source_need = bytes(clock(span, true)?)?.saturating_mul(4);
-        if conform::picture_conform(&v) {
+        if v.audio.tempo_conform.is_some() {
+            source_need=super::tempo::Plan::new(&v).and_then(|p|p.working_bytes()).map_err(|e|e.to_string())?;
+        } else if conform::picture_conform(&v) {
             if let Ok(plan) = conform::ReversePlan::new(&v) {
                 source_need = plan.decode_bytes().map_err(|e|e.to_string())?
                     .checked_add(bytes(clock(v.duration,true)?)?).ok_or("reverse PCM estimate overflow")?;
@@ -228,7 +231,9 @@ fn mix_range_validated(p: &Project, wanted: Range<usize>,plan:&super::nested::Pl
             intersects |= stop > wanted.start && start < wanted.end;
             first = first.min(start);
             supported &= ordinary(&v);
-            let need = if conform::picture_conform(&v) {
+            let need = if v.audio.tempo_conform.is_some(){
+                super::tempo::Plan::new(&v).and_then(|p|p.working_bytes()).map_err(|e|e.to_string())?
+            } else if conform::picture_conform(&v) {
                 match conform::ReversePlan::new(&v) {
                     Ok(plan) => plan.decode_bytes().map_err(|e|e.to_string())?,
                     Err(_) => bytes(count.saturating_add(SR))?,
@@ -262,7 +267,7 @@ fn mix_range_validated(p: &Project, wanted: Range<usize>,plan:&super::nested::Pl
         for (c, path) in audible(p) {
             crate::guard::check();
             let (v, _) = audio_view(c);
-            if clock(v.start, false)? >= end || !seen.insert(path) {
+            if v.audio.tempo_conform.is_some() || clock(v.start, false)? >= end || !seen.insert(path) {
                 continue;
             }
             // Retain unknown/failing probes: only a verified no-audio result
@@ -286,6 +291,15 @@ fn mix_range_validated(p: &Project, wanted: Range<usize>,plan:&super::nested::Pl
         let off = clock(v.start, false)?;
         let count = clock(v.duration, false)?;
         if off >= end || count == 0 || off.saturating_add(count) <= origin {
+            continue;
+        }
+        if v.audio.tempo_conform.is_some(){
+            let decoded=super::tempo::decode_pinned(p,&v).map_err(|e|e.to_string())?.pcm;
+            for i in origin.saturating_sub(off)..count.min(decoded.len()/2).min(end-off){
+                if i%32768==0{crate::guard::check();}
+                let at=(off+i-origin)*2;
+                super::add_stereo(&v,ko,i,[decoded[2*i],decoded[2*i+1]],&mut out[at..at+2]);
+            }
             continue;
         }
         if conform::picture_conform(&v) {

@@ -105,6 +105,10 @@ impl Plan {
         native: bool,
     ) -> Result<Self> {
         crate::sequence::validate_snapshot(p).map_err(AudioError::InvalidInput)?;
+        super::tempo::validate_project(p).map_err(AudioError::InvalidInput)?;
+        if native&&p.tracks.iter().flat_map(|t|&t.clips).any(|c|c.audio.tempo_conform.is_some()){
+            return Err(AudioError::InvalidInput("clip-local tempo must be printed before native discrete-channel routing".into()));
+        }
         fn visit(
             plan: &mut Plan,
             p: &Project,
@@ -465,6 +469,8 @@ pub(super) fn tracks(
                                 ))
                             })?;
                         decode_child(&path, c, timebase)
+                    } else if c.audio.tempo_conform.is_some(){
+                        super::tempo::decode_pinned(p,c).map(|d|d.pcm)
                     } else if strict || linked_sound {
                         super::strict_decode(&path, c)
                     } else {

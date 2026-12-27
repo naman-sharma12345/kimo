@@ -693,7 +693,7 @@ fn voice_facts(ss: &Session, id: &str) -> Option<VoiceFacts> {
     let c = ss.project.find_clip(id)?; let Source::Media { asset } = &c.source else { return None };
     let path = ss.project.resolve(&ss.project.assets.get(asset)?.path);
     let mut c2 = c.clone(); c2.audio.effects.retain(|e| !is_finish_fx(e));
-    let pcm = crate::audio::strict_decode(&path, &c2).ok()?;
+    let pcm = crate::audio::strict_decode_asset(&ss.project,&path, &c2).ok()?;
     let frames = pcm.len() / 2; if frames < 24000 { return None; } // under half a second: nothing reliable to measure
     let vad = crate::perception::vad::analyze(&pcm, &crate::perception::vad::Params { pad_ms: 0.0, ..Default::default() }).ok()?;
     const WIN: usize = 960; // 20 ms

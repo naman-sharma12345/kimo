@@ -306,6 +306,7 @@ insert_edit 988d4cab347527e5
 insert_gap b236ff202828ce3c
 inspect_asc_cdl 2cad335b491d5690
 inspect_audio_crossfade 2f29e66f4c1985f2
+inspect_audio_tempo 7855c6c745701c96
 inspect_av_links 657e89fa77096677
 inspect_color_delivery 319e512feadfa939
 inspect_color_frame_metadata 66aa04ee5e877637
@@ -546,7 +547,7 @@ set_3d_compositor c3fab2e718ae3113
 set_3d_layer_shadows 872bd4ddb9990918
 set_animator_keyframe 1f7119987f8dc80b
 set_animator_selectors 87722e2b75edc93e
-set_audio 464011929029adb6
+set_audio e5e0d87a7bedc73b
 set_audio_effect_key 02e5c3c88e7432d6
 set_audio_pan f9b02d2054de6500
 set_audio_pan_key 68c1e6eef9c55534

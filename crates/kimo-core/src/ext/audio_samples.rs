@@ -268,7 +268,9 @@ fn read(ss: &mut Session, a: &Value) -> Result<Value, String> {
         origin = 0.;
         if stage == "source" {
             let c = temp.project.find_clip_mut(id).unwrap();
+            let tempo=c.audio.tempo_conform;
             c.audio = crate::model::Audio::default();
+            c.audio.tempo_conform=tempo;
         }
         json!({"clip_id":id})
     } else if let Some(id) = target.strip_prefix("track:") {
@@ -382,10 +384,18 @@ fn read(ss: &mut Session, a: &Value) -> Result<Value, String> {
             crate::audio::source_info(&ss.project.resolve(path)).map_err(|e| e.to_string())?;
     }
     if let Some(id) = target.strip_prefix("clip:") {
-        if let crate::model::Source::Media { asset } = &ss.project.find_clip(id).unwrap().source {
-            out["source_info"] =
+        let clip=ss.project.find_clip(id).unwrap();
+        if let crate::model::Source::Media { asset } = &clip.source {
+            // Active tempo just passed its forced WAVE/file-only input
+            // probe and pre/post pinned decode. Its admitted native metadata
+            // is known exactly; do not reopen the path through a generic
+            // autodetecting probe solely to report those same facts.
+            out["source_info"]=if clip.audio.tempo_conform.is_some(){
+                json!({"native_rate":48000,"native_channels":2,"time_base":"1/48000"})
+            }else{
                 crate::audio::source_info(&ss.project.resolve(&ss.project.assets[asset].path))
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| e.to_string())?
+            };
         }
     }
     if let Some(v) = a.get("peaks") {

@@ -393,6 +393,9 @@ fn run_stems(ss: &mut Session, a: &Value) -> Result<Value, String> {
 }
 fn run_print(ss: &mut Session, a: &Value, stem_package: bool) -> Result<Value, String> {
     let p = &ss.project;
+    if p.tracks.iter().flat_map(|t|&t.clips).any(|c|c.audio.tempo_conform.is_some()){
+        return Err("clip-local tempo must be printed to ordinary audio before surround delivery (including one-shot routes)".into());
+    }
     let dst = str_arg(a, "path")?;
     let ext = if stem_package { "tar" } else { "wav" };
     if !Path::new(dst)

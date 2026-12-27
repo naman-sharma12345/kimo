@@ -54,6 +54,7 @@ pub(super) fn legacy_audio_routes(
             if c.audio.mute || c.duration <= 0. || (c.time_remap.is_none()
                 && matches!(c.time_mode,crate::model::TimeMode::Freeze{..})) { continue; }
             let Source::Media { asset } = &c.source else { continue };
+            if c.audio.tempo_conform.is_some(){return Err("legacy interchange does not carry the clip-local tempo source clock or endpoint policy; print the audio first".into())}
             let a = p.assets.get(asset).ok_or_else(||format!("missing audio asset '{asset}'"))?;
             let path = p.resolve(&a.path);
             if is_still(&path) { continue; }

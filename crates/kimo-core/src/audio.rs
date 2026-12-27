@@ -6,6 +6,7 @@ use std::process::{Command, Stdio};
 pub(crate) mod crossfade;
 pub(crate) mod delivery_notice;
 pub(crate) mod wave_window;
+pub(crate) mod tempo;
 pub const SR: usize = 48000;
 
 pub fn filter_chain(c: &Clip) -> String {
@@ -53,6 +54,7 @@ fn decode_clip_legacy(path: &str, c: &Clip) -> Vec<f32> {
 
 /// Decode picture-linked holds/reversals through the new source clock.
 pub(crate) fn decode_clip_checked(path: &str, c: &Clip) -> Result<Vec<f32>,AudioError> {
+    if c.audio.tempo_conform.is_some(){return Err(AudioError::InvalidInput("clip-local tempo needs the pinned project decoder".into()))}
     if conform::picture_hold(c) { return Ok(Vec::new()); }
     if conform::picture_conform(c) { return conform::ReversePcm::decode(path,c)?.collect(); }
     Ok(decode_clip_legacy(path,c))
@@ -328,7 +330,13 @@ fn strict_samples(seconds:f64)->Result<usize,AudioError>{
     (frames as usize).checked_mul(2).ok_or_else(||AudioError::ResourceLimit("sample count overflow".into()))
 }
 pub(crate) fn source_info(path:&str)->Result<serde_json::Value,AudioError>{let raw=crate::color::process::capture(Command::new("ffprobe").args(["-v","error","-select_streams","a:0","-show_entries","stream=sample_rate,channels,time_base","-of","json",path]),1024*1024,std::time::Duration::from_secs(30)).map_err(AudioError::DecodeFailed)?;let v:serde_json::Value=serde_json::from_slice(&raw).map_err(|e|AudioError::DecodeFailed(e.to_string()))?;let streams=v["streams"].as_array().ok_or_else(||AudioError::DecodeFailed("ffprobe returned no stream list".into()))?;let stream=streams.first().ok_or(AudioError::NoAudioTrack)?;Ok(serde_json::json!({"native_rate":stream["sample_rate"].as_str().and_then(|v|v.parse::<u32>().ok()),"native_channels":stream["channels"],"time_base":stream["time_base"]}))}
+// Project-aware clip inspection. Legacy clips keep their original path.
+pub(crate) fn strict_decode_asset(p:&Project,path:&str,c:&Clip)->Result<Vec<f32>,AudioError>{
+ if c.audio.tempo_conform.is_some(){return Ok(tempo::decode_pinned(p,c)?.pcm)}
+ strict_decode(path,c)
+}
 pub(crate) fn strict_decode(path:&str,c:&Clip)->Result<Vec<f32>,AudioError>{
+ if c.audio.tempo_conform.is_some(){return Err(AudioError::InvalidInput("clip-local tempo needs the pinned project decoder".into()))}
  if conform::picture_hold(c){return Ok(Vec::new())}if conform::picture_conform(c){return conform::ReversePcm::decode(path,c)?.collect()}
  if !c.speed.is_finite()||c.speed<=0.||!c.in_point.is_finite()||c.in_point<0.||!c.duration.is_finite()||c.duration<0.||[c.audio.pitch,c.audio.highpass,c.audio.lowpass,c.audio.denoise,c.audio.echo].iter().any(|v|!v.is_finite()){return Err(AudioError::InvalidInput("finite clip/audio controls required".into()))}
  let probe=crate::color::process::capture(Command::new("ffprobe").args(["-v","error","-select_streams","a:0","-show_entries","stream=index","-of","json",path]),1024*1024,std::time::Duration::from_secs(30)).map_err(AudioError::DecodeFailed)?;

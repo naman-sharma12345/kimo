@@ -264,6 +264,7 @@ fn open_sites_are_classified() {
         ("color/display_finish.rs", 1, "test-only read of its own temporary LUT to verify a same-size replacement invalidates the content pin"),
         ("audio/range_mix.rs", 4, "one project-derived FFmpeg input resolved with Project::resolve before decoding; three lavfi inputs create synthetic unit-test fixtures"),
         ("audio/conform.rs", 1, "project-derived audio source path already resolved by the caller before the bounded reverse PCM decoder"),
+        ("audio/tempo.rs", 8, "PROJECT-DERIVED forced WAV decoder reads the canonical original verified by project media pin before/after; second decode reads engine-owned bounded raw PCM temp; six test-only generated raw PCM, WAVE and saved local fixture reads"),
         ("ext/track_diag/apply_fit.rs", 2, "source binding hashes a project media path already resolved via Project::resolve; test-only fixture metadata read"),
         ("render/staged_output.rs", 8, "eight test-only reads/metadata of the temporary draft, original master and recovery file; cancellation, mode and no-clobber tests"),
         ("color/mux.rs", 9, "caller path (tool argument / output / temp file / test), not stored in the project"),
