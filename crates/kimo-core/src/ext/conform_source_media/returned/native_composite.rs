@@ -654,6 +654,9 @@ mod tests {
         struct Cleanup(std::path::PathBuf);
         impl Drop for Cleanup{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
         let _drop=Cleanup(dir.clone());
+        // Mirror production's admitted canonical root. Windows may add a
+        // verbatim path prefix when member() canonicalizes the child.
+        let dir=input_dir(dir.to_str().expect("UTF-8 reviewed fixture root")).unwrap();
         let path=dir.join("asset.tif");let original=b"reviewed identity check fixture, not a TIFF decode";
         fs::write(&path,original).unwrap();
         let a=ReviewedTexture{file:"asset.tif".into(),bytes:original.len() as u64,sha256:crate::deps::sha256_hex(original),domain:Domain::Data,transform:Transform::default()};
