@@ -89,6 +89,8 @@ def main():
         assert all(f["best_effort_timestamp"]*tb==Fraction(i,25) for i,f in enumerate(native["frames"]))
     for key in TAGS:assert s["streams"][0][key]==p["streams"][0][key]
     raw1,raw2=independent(src),independent(dest);assert raw1==raw2 and len(raw1)==173
+    witness=hashlib.sha256("\n".join(digest for _,digest in raw1).encode()).hexdigest()
+    assert witness==q["verified_cfr"]["native_yuv420p_frame_hashes_sha256"]
     assert sha(src)==original_sha
     canvas=Image.new("RGB",(320*3,2*210),(20,24,30));dr=ImageDraw.Draw(canvas)
     for col,n in enumerate([31,73,172]):
@@ -97,7 +99,7 @@ def main():
     canvas.save(out/"verified-preview-contact.png")
     report={"engine_sha256":sha(Path(engine)),"source_sha256":original_sha,"proxy_sha256":sha(dest),
         "source":"Mt Hood Aerial View / Pastelitodepapa / CC0","source_rate":"25/1",
-        "native_picture_count":173,"all_proxy_pictures_intra":True,"all_native_yuv420p_sha256_equal":True,
+        "native_picture_count":173,"independent_native_yuv420p_frame_hashes_sha256":witness,"all_proxy_pictures_intra":True,"all_native_yuv420p_sha256_equal":True,
         "decoded_native_bytes_compared":sum(n for n,_ in raw1),"actual_preview_frames":FRAMES,
         "actual_preview_rgba_bytes_compared":len(FRAMES)*320*180*4,
         "same_stat_preview_refusal":refusal,"final_native_export_independent_of_proxy":True,
