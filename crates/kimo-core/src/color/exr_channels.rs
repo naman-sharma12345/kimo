@@ -102,6 +102,14 @@ enum Profile {
     AuxNormal((usize, usize)),
     AuxMotion((usize, usize)),
     AuxBeauty((usize, usize), bool),
+    ReturnBeauty {
+        dims: (usize, usize),
+        associated: bool,
+        gamut: usize,
+        white: f64,
+        plate_frame: i64,
+        rate: (i64, i64),
+    },
     Crypto((usize, usize)),
 }
 impl Profile {
@@ -109,6 +117,7 @@ impl Profile {
         match self {
             Self::Extraction => None,
             Self::StMap(d) | Self::AuxDepth(d) | Self::AuxNormal(d) | Self::AuxMotion(d) | Self::AuxBeauty(d, _) | Self::Crypto(d) => Some(d),
+            Self::ReturnBeauty { dims, .. } => Some(dims),
         }
     }
     fn depth_inf(self, mask: u8, v: f32) -> bool {
@@ -190,6 +199,27 @@ fn load_registered(r: &Request, src: &Path, profile: Profile) -> Result<Loaded, 
                 return Err("registered beauty must be one flat RGBA EXR part".into());
             }
             validate_aux_header(part, &r.channels, true, crypto)?;
+        }
+        Profile::ReturnBeauty {
+            associated,
+            gamut,
+            white,
+            plate_frame,
+            rate,
+            ..
+        } => {
+            if meta.headers.len() != 1 {
+                return Err("returned VFX frame must have exactly one flat RGBA EXR part".into());
+            }
+            validate_return_header(
+                part,
+                &r.channels,
+                associated,
+                gamut,
+                white,
+                plate_frame,
+                rate,
+            )?;
         }
         Profile::Extraction => {}
     }
@@ -706,6 +736,143 @@ pub(crate) fn registered_beauty(
         },
         reg,
     ))
+}
+
+/// Facility-return profile: explicit scene-linear FLOAT RGBA with a full,
+/// zero-origin, square-pixel frame. Recognized producer alpha/frame metadata
+/// must agree with the reviewed return manifest; missing optional marker does
+/// not replace the manifest's explicit alpha/transfer declaration.
+fn validate_return_header(
+    h: &exr::meta::header::Header,
+    c: &Channels,
+    associated: bool,
+    gamut: usize,
+    white: f64,
+    plate_frame: i64,
+    rate: (i64, i64),
+) -> Result<(), String> {
+    let a = &h.own_attributes;
+    let shared = &h.shared_attributes;
+    if shared.display_window.position != Vec2(0, 0)
+        || h.data_window() != shared.display_window
+        || h.channels.list.len() != 4
+        || h.channels.list.iter().any(|x| {
+            x.sample_type != SampleType::F32
+                || !["R", "G", "B", "A"].iter().any(|name| x.name.eq(*name))
+        })
+        || ["R", "G", "B", "A"]
+            .iter()
+            .any(|name| h.channels.list.iter().filter(|x| x.name.eq(*name)).count() != 1)
+    {
+        return Err("returned VFX frame requires exactly unlayered FLOAT32 RGBA and full zero-origin display/data window".into());
+    }
+    if shared.chromaticities.is_none()
+        || a.white_luminance.is_none()
+        || a.world_to_camera.is_some()
+        || a.world_to_normalized_device.is_some()
+        || a.layer_name
+            .as_ref()
+            .is_some_and(|name| name.eq("display-linear-master"))
+    {
+        return Err("returned VFX frame needs declared matching scene-linear chromaticities and white; no conflicting display-master/projection metadata".into());
+    }
+    // Older Kimo flat producers used explicit associated/straight named
+    // comments rather than a custom alpha tag. Reject contradictions too.
+    let name=a.layer_name.as_ref().map(ToString::to_string).unwrap_or_default();
+    let comment=a.comments.as_ref().map(ToString::to_string).unwrap_or_default();
+    let marked=if name=="scene-linear-beauty" && comment.starts_with("Native opaque scene-linear GGX direct-light beauty; associated (premultiplied) RGBA") {Some(true)} else if name=="shadowed-plate" && comment.starts_with("Scene-linear shadowed plate, associated alpha storage preserved") {Some(true)} else if name=="shadowed-plate" && comment.starts_with("Scene-linear shadowed plate, straight alpha storage preserved") {Some(false)} else {None};
+    if marked.is_some_and(|x|x!=associated){return Err("returned EXR legacy producer alpha metadata conflicts with facility declaration".into());}
+    // The existing aux profile refuses arbitrary attrs. Remove only known
+    // producer marker keys from a validation clone after checking their values;
+    // no relaxation of registered AOV/beauty semantics.
+    let mut clean = h.clone();
+    for (key, val) in shared.other.iter().chain(a.other.iter()) {
+        if key.eq("kimoAlphaMode") {
+            let mode = if associated { "associated" } else { "straight" };
+            if !matches!(val,AttributeValue::Text(t) if t.eq(mode)) {
+                return Err(
+                    "returned EXR alpha metadata conflicts with facility declaration".into(),
+                );
+            }
+        } else if key.eq("kimoPlateFrame") {
+            if !matches!(val,AttributeValue::I32(v) if i64::from(*v)==plate_frame) {
+                return Err(
+                    "returned EXR plate frame marker conflicts with facility mapping".into(),
+                );
+            }
+        } else if key.eq("kimoPlateRateNum") {
+            if !matches!(val,AttributeValue::I32(v) if i64::from(*v)==rate.0) {
+                return Err(
+                    "returned EXR plate rate marker conflicts with facility mapping".into(),
+                );
+            }
+        } else if key.eq("kimoPlateRateDen") {
+            if !matches!(val,AttributeValue::I32(v) if i64::from(*v)==rate.1) {
+                return Err(
+                    "returned EXR plate rate marker conflicts with facility mapping".into(),
+                );
+            }
+        }
+    }
+    let marker = |key: &Text| {
+        [
+            "kimoAlphaMode",
+            "kimoPlateFrame",
+            "kimoPlateRateNum",
+            "kimoPlateRateDen",
+        ]
+        .iter()
+        .any(|k| key.eq(*k))
+    };
+    clean.shared_attributes.other.retain(|key, _| !marker(key));
+    clean.own_attributes.other.retain(|key, _| !marker(key));
+    validate_aux_header(&clean, c, true, false)?;
+    verify_beauty_color(h, gamut, white)
+}
+
+pub(crate) fn returned_beauty(
+    src: &Path,
+    dims: (usize, usize),
+    associated: bool,
+    gamut: usize,
+    white: f64,
+    plate_frame: i64,
+    rate: (i64, i64),
+) -> Result<crate::effects::Frame, String> {
+    let r = Request {
+        source_path: String::new(),
+        path: String::new(),
+        part_index: 0,
+        channels: Channels {
+            r: "R".into(),
+            g: "G".into(),
+            b: "B".into(),
+            a: Some("A".into()),
+        },
+        domain: Domain::Color,
+        alpha_mode: Some(if associated {
+            Alpha::Associated
+        } else {
+            Alpha::Straight
+        }),
+    };
+    let x = load_registered(
+        &r,
+        src,
+        Profile::ReturnBeauty {
+            dims,
+            associated,
+            gamut,
+            white,
+            plate_frame,
+            rate,
+        },
+    )?;
+    Ok(crate::effects::Frame {
+        w: dims.0,
+        h: dims.1,
+        d: x.pixels.into_flattened(),
+    })
 }
 
 /// Explicit raw motion XY, binary validity and absolute coverage, with

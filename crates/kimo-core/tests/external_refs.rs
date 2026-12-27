@@ -161,6 +161,8 @@ fn unregistered_path_fields_fail() {
         ("color/mux.rs", "dir", "NOT A PROJECT FIELD: temp transaction dir"), ("audio.rs", "path", "NOT A PROJECT FIELD: temp wav"), ("commands.rs", "path", "OUTPUT: Media.path, an image a tool call produced (cleared every dispatch), not stored in the project"),
         ("auto_proxy.rs", "path", "OUTPUT: Job.path / Task.path, a source path already resolved through Project::resolve, held in the background proxy queue's memory and reported in events; never stored in the project"),
         ("analysis_proxy.rs", "path", "OUTPUT: AnalysisProxy.path, a cached short-GOP analysis proxy file path (keyed by source path+size+mtime+fps), not stored in the project; analysis decode only, never export"),
+        ("ext/conform_source_media/returned.rs", "output_file", "not Project field: verified original plate manifest member, fixed plate.mov"),
+        ("ext/conform_source_media/returned.rs", "working_file", "not Project field: generated relative working frame member in verified return provenance"),
         ("ext/export_edl.rs", "path", "NOT A PROJECT FIELD: ExEvent.path, a clip's media path already resolved through deps, held for one export call, never stored"),
     ];
     let reg_keys: &[(&str, &str)] = &[("aux_path", "REF pixel_expr/displace map resolved through deps"), ("path", "REF lut effect"), ("config_path", "REF OCIO config on any effect"), ("dir", "REF matte store on mask layers"), ("cube_text", "inline, not a file"), ("d", "SVG path data, not a file"), ("profile", "inline table"), ("mask_layer", "layer id")];
@@ -224,6 +226,7 @@ fn open_sites_are_classified() {
         ("ext/captions_io.rs", 1, "explicit caller captions SRT/ASS/etc import file; cue data is copied, not a project input path"),
         ("ext/caption_engine.rs", 2, "both detector-frame and voice prescan FFmpeg reads use VisibleMedia whose path is resolved via Project::resolve"),
         ("ext/lottie.rs", 2, "PROJECT-DERIVED still embed uses self.p.resolve(asset.path); imported Lottie JSON file is explicit caller input; no external JSON ref is persisted"),
+        ("ext/conform_source_media/returned.rs", 1, "explicit reviewed caller input directories; single regular input opener (Unix nofollow/nonblocking), fixed member names, full SHA verification before private staging"),
         ("ext/conform_source_media.rs", 1, "PROJECT-DERIVED original asset resolved through Project::resolve; decoder/hash/encode all share that input helper, verification uses its own private staged MOV"),
         ("ext/reel_edl.rs", 1, "explicit caller CMX EDL document checked regular and bounded; reel video evidence resolves Project::resolve or an explicit document-relative original before probing/import"),
         ("ext/detect_source_scenes.rs", 1, "PROJECT-DERIVED original asset resolved via Project::resolve; native source timestamp probe and ordinal decoder share that original path, no persistent analysis path"),
