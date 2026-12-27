@@ -221,8 +221,8 @@ pub(super) struct StreamSpec<'a> {
     pub holdout: Option<&'a Matte>,
     pub path: &'a Path,
     /// None preserves every primary channel. Some selects the optical set
-    /// plus exactly one non-optical identity channel.
-    pub identity: Option<&'a str>,
+    /// plus one or two explicitly named non-optical identity channels.
+    pub identity: Option<(&'a str, Option<&'a str>)>,
 }
 pub(super) struct OpticalStream {
     pub primary: RawReader,
@@ -234,7 +234,7 @@ pub(super) struct OpticalStream {
     pub band: usize,
     pub bytes: usize,
 }
-fn selected(source: Reader, opacity: &str, identity: Option<&str>) -> Res<RawReader> {
+fn selected(source: Reader, opacity: &str, identity: Option<(&str, Option<&str>)>) -> Res<RawReader> {
     let (ch, _) = source
         .raw_info
         .as_ref()
@@ -244,7 +244,7 @@ fn selected(source: Reader, opacity: &str, identity: Option<&str>) -> Res<RawRea
     if ch.iter().any(|c| c.name == b"ZBack") {
         names.push("ZBack".into());
     }
-    if let Some(id) = identity {
+    for id in identity.into_iter().flat_map(|(lo, hi)| Some(lo).into_iter().chain(hi)) {
         if id == "ZBack" || names.iter().any(|n| n == id) {
             return err("identity channel cannot be physical depth or opacity");
         }

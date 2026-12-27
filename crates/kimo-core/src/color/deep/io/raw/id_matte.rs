@@ -4,7 +4,7 @@
 //! cannot be based on stale previously annotated contribution values.
 use super::super::super::math;
 use super::super::flat_aov::{FlatAovChannel, FlatAovWriter};
-use super::id_words::{parse_id, Domain};
+use super::id_words::{Domain, Slots};
 use super::visibility::{matte_pixel, Matte, MatteRow, OpticalStream, StreamSpec};
 use super::*;
 
@@ -25,6 +25,7 @@ struct Request {
     path: PathBuf,
     opacity_channel: String,
     id_channel: String,
+    id_high_channel: Option<String>,
     id_domain: Domain,
     groups: Vec<Group>,
     holdout: Option<Matte>,
@@ -34,8 +35,8 @@ struct Request {
 struct Selection {
     /// Lexicographic OpenEXR channel order; each bit corresponds to one
     /// output matte. Each matching sample contributes once to each group.
-    groups: Vec<(String, Vec<u32>)>,
-    masks: BTreeMap<u32, u32>,
+    groups: Vec<(String, Vec<u64>)>,
+    masks: BTreeMap<u64, u32>,
 }
 fn valid_name(s: &str) -> bool {
     !s.is_empty()
@@ -44,7 +45,7 @@ fn valid_name(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 impl Selection {
-    fn new(request: &[Group]) -> Res<Self> {
+    fn new(request: &[Group], domain: Domain) -> Res<Self> {
         if !(1..=MAX_GROUPS).contains(&request.len()) {
             return err("deep ID matte requires 1..32 named output groups");
         }
@@ -62,7 +63,7 @@ impl Selection {
             if total > MAX_ID_MEMBERSHIPS {
                 return err("deep ID matte requires at most 4096 ID memberships");
             }
-            let ids: BTreeSet<_> = g.ids.iter().map(|v| parse_id(v)).collect::<Res<_>>()?;
+            let ids: BTreeSet<_> = g.ids.iter().map(|v| domain.parse(v)).collect::<Res<_>>()?;
             if ids.len() != g.ids.len() {
                 return err("duplicate exact ID in matte group");
             }
@@ -83,9 +84,11 @@ impl Selection {
         Ok(Self { groups, masks })
     }
     fn manifest(&self, r: &Request, stream: &OpticalStream) -> Value {
-        let lists:Vec<_>=self.groups.iter().map(|(name,ids)|json!({"channel":name,"ids":ids.iter().map(|v|format!("0x{v:08x}")).collect::<Vec<_>>() })).collect();
-        json!({"model":"kimo-original-deep-visible-alpha-v1","source_part_index":stream.primary.source.part_index,"source_part_name":stream.primary.source.part_name,"id_channel":r.id_channel,"id_domain":r.id_domain.label(),"opacity_channel":r.opacity_channel,
-            "holdout":r.holdout.as_ref().zip(stream.holdout_identity()).map(|(m,(part,name))|json!({"opacity_channel":m.opacity_channel,"part_index":part,"part_name":name})),"groups":lists})
+        let lists:Vec<_>=self.groups.iter().map(|(name,ids)|json!({"channel":name,"ids":ids.iter().map(|&v|r.id_domain.format(v)).collect::<Vec<_>>() })).collect();
+        let mut m = json!({"model":"kimo-original-deep-visible-alpha-v1","source_part_index":stream.primary.source.part_index,"source_part_name":stream.primary.source.part_name,"id_channel":r.id_channel,"id_domain":r.id_domain.label(),"opacity_channel":r.opacity_channel,
+            "holdout":r.holdout.as_ref().zip(stream.holdout_identity()).map(|(m,(part,name))|json!({"opacity_channel":m.opacity_channel,"part_index":part,"part_name":name})),"groups":lists});
+        if let Some(high) = &r.id_high_channel { m["id_high_channel"] = json!(high); }
+        m
     }
 }
 #[derive(Default)]
@@ -113,7 +116,7 @@ fn matte_row(
     samples: &[Sample],
     holdout: MatteRow<'_>,
     layout: &Layout,
-    id_slot: usize,
+    slots: Slots,
     selection: &Selection,
     work: &mut usize,
     stats: &mut [Stats],
@@ -122,10 +125,6 @@ fn matte_row(
     let mut output = vec![vec![0f32; layout.w]; count];
     let mut weights = Vec::new();
     let mut from = 0;
-    let ids = &row.planes[id_slot];
-    if ids.len() != row.n() * 4 {
-        return err("invalid native ID row plane length");
-    }
     for (x, &to) in row.ends.iter().enumerate() {
         if x % 256 == 0 {
             crate::guard::check();
@@ -142,10 +141,10 @@ fn matte_row(
             let index = from + local;
             // No FLOAT decode, cast, epsilon, NaN normalization, or equality
             // by numeric value. A FLOAT ID is deliberately an opaque word.
-            let id = u32::from_le_bytes(ids[index * 4..index * 4 + 4].try_into()?);
+            let id = slots.read(row, index)?;
             let mask = selection.masks.get(&id).copied().unwrap_or(0);
             *work = work
-                .checked_sub(1 + mask.count_ones() as usize)
+                .checked_sub(slots.word_count() + mask.count_ones() as usize)
                 .ok_or("deep ID matte contribution work limit exceeded")?;
             let value = w * f64::from(samples[index].rgba[3]);
             let mut pending = mask;
@@ -180,25 +179,17 @@ pub fn run(a: &Value) -> Result<Value, String> {
 }
 fn inner(a: &Value) -> Res<Value> {
     let r: Request = serde_json::from_value(a.clone())?;
-    let selection = Selection::new(&r.groups)?;
+    r.id_domain.validate_route(&r.id_channel, r.id_high_channel.as_deref())?;
+    let selection = Selection::new(&r.groups, r.id_domain)?;
     let mut stream = OpticalStream::open(StreamSpec {
         source_path: &r.source_path,
         source_part_index: r.source_part_index,
         opacity_channel: &r.opacity_channel,
         holdout: r.holdout.as_ref(),
         path: &r.path,
-        identity: Some(&r.id_channel),
+        identity: Some((&r.id_channel, r.id_high_channel.as_deref())),
     })?;
-    let id_slot = stream
-        .primary
-        .output_channels
-        .iter()
-        .position(|c| c.name == r.id_channel.as_bytes())
-        .ok_or("missing selected raw ID channel")?;
-    let ch = &stream.primary.output_channels[id_slot];
-    if ch.size != 4 || ch.kind != r.id_domain.kind() {
-        return err("native EXR identity channel type does not match explicit ID domain");
-    }
+    let slots = r.id_domain.bind(&stream.primary.output_channels, &r.id_channel, r.id_high_channel.as_deref())?;
     let manifest = selection.manifest(&r, &stream);
     let layout = stream.layout.clone();
     let mut attrs = metadata(&stream.primary, false, &r.metadata_keys)?;
@@ -238,7 +229,7 @@ fn inner(a: &Value) -> Res<Value> {
                 |_, w| w as u64 * selection.groups.len() as u64 * 8 + 4096,
                 |writer, row, ps, h, lay, work| {
                     writer.row(&matte_row(
-                        &row, ps, h, lay, id_slot, &selection, work, &mut stats,
+                        &row, ps, h, lay, slots, &selection, work, &mut stats,
                     )?)
                 },
             )?;
@@ -246,8 +237,8 @@ fn inner(a: &Value) -> Res<Value> {
         };
         process().map_err(|e| e.to_string())
     })?;
-    let report:Vec<_>=selection.groups.iter().zip(stats).map(|((name,ids),s)|json!({"channel":name,"ids":ids.iter().map(|v|format!("0x{v:08x}")).collect::<Vec<_>>(),"matched_samples":s.matched_samples,"positive_contribution_samples":s.positive_contribution_samples,"nonzero_pixels":s.nonzero_pixels,"maximum":s.maximum})).collect();
-    Ok(
-        json!({"path":dst,"format":"scanlineimage","channel_type":"FLOAT","colorInteropID":"data","source_part_index":stream.primary.source.part_index,"source_part_name":stream.primary.source.part_name,"source_samples":visited,"holdout_samples":stream.holdout_samples(),"original_source_untouched":true,"deep_output":false,"id_channel":r.id_channel,"id_domain":r.id_domain.label(),"opacity_channel":r.opacity_channel,"groups":report,"data_window":layout.data,"display_window":layout.display,"copied_custom_metadata":r.metadata_keys,"model":"sum_of_original_visible_alpha_contributions_for_exact_native_ID_membership","charged_work_units":256_000_000usize-remaining_work}),
-    )
+    let report:Vec<_>=selection.groups.iter().zip(stats).map(|((name,ids),s)|json!({"channel":name,"ids":ids.iter().map(|&v|r.id_domain.format(v)).collect::<Vec<_>>(),"matched_samples":s.matched_samples,"positive_contribution_samples":s.positive_contribution_samples,"nonzero_pixels":s.nonzero_pixels,"maximum":s.maximum})).collect();
+    let mut result = json!({"path":dst,"format":"scanlineimage","channel_type":"FLOAT","colorInteropID":"data","source_part_index":stream.primary.source.part_index,"source_part_name":stream.primary.source.part_name,"source_samples":visited,"holdout_samples":stream.holdout_samples(),"original_source_untouched":true,"deep_output":false,"id_channel":r.id_channel,"id_domain":r.id_domain.label(),"opacity_channel":r.opacity_channel,"groups":report,"data_window":layout.data,"display_window":layout.display,"copied_custom_metadata":r.metadata_keys,"model":"sum_of_original_visible_alpha_contributions_for_exact_native_ID_membership","charged_work_units":256_000_000usize-remaining_work});
+    if let Some(high) = &r.id_high_channel { result["id_high_channel"] = json!(high); }
+    Ok(result)
 }

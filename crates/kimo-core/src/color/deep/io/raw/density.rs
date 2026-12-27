@@ -1,7 +1,7 @@
 //! Physically defined density/radiance remap of explicitly associated passes.
 //! Keep native per-sample depth, identity and all unedited utility bits.
 //! No unpremultiplication, point coverage inference or opaque-sample removal.
-use super::id_words::{parse_id, Domain};
+use super::id_words::{Domain, Slots};
 use super::*;
 #[derive(Default, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -73,6 +73,7 @@ struct MaskRequest {
     source_part_index: Option<usize>,
     path: PathBuf,
     id_channel: String,
+    id_high_channel: Option<String>,
     id_domain: Domain,
     ids: Vec<String>,
     mode: MaskMode,
@@ -91,8 +92,9 @@ struct MaskRequest {
 }
 struct MaskSpec {
     channel: String,
+    high: Option<String>,
     domain: Domain,
-    ids: BTreeSet<u32>,
+    ids: BTreeSet<u64>,
     independent: BTreeSet<String>,
     mode: MaskMode,
 }
@@ -113,6 +115,7 @@ fn companion_alpha(name: &[u8]) -> Option<Vec<u8>> {
 impl MaskSpec {
     fn new(
         channel: String,
+        high: Option<String>,
         domain: Domain,
         ids: &[String],
         mode: MaskMode,
@@ -121,7 +124,8 @@ impl MaskSpec {
         if !(1..=4096).contains(&ids.len()) {
             return err("deep ID mask requires 1..4096 explicit native ID words");
         }
-        let words: BTreeSet<_> = ids.iter().map(|s| parse_id(s)).collect::<Res<_>>()?;
+        domain.validate_route(&channel, high.as_deref())?;
+        let words: BTreeSet<_> = ids.iter().map(|s| domain.parse(s)).collect::<Res<_>>()?;
         if words.len() != ids.len() {
             return err("duplicate exact ID in deep mask selection");
         }
@@ -135,19 +139,17 @@ impl MaskSpec {
         }
         Ok(Self {
             channel,
+            high,
             domain,
             ids: words,
             independent,
             mode,
         })
     }
-    fn bind(&self, ch: &[Channel], edit: &Edit, opacity: &str) -> Res<usize> {
-        let slot = find(ch, &self.channel)?;
-        if slot == edit.z || edit.back == Some(slot) || edit.indices.contains(&slot) {
+    fn bind(&self, ch: &[Channel], edit: &Edit, opacity: &str) -> Res<Slots> {
+        let slots = self.domain.bind(ch, &self.channel, self.high.as_deref())?;
+        if slots.contains(edit.z) || edit.back.is_some_and(|i| slots.contains(i)) || edit.indices.iter().any(|&i| slots.contains(i)) {
             return err("deep mask identity channel cannot be selected opacity, associated radiance or physical depth");
-        }
-        if ch[slot].kind != self.domain.kind() || ch[slot].size != 4 {
-            return err("native EXR identity channel type does not match explicit ID domain");
         }
         let mut independent_slots = BTreeSet::new();
         for name in &self.independent {
@@ -155,7 +157,7 @@ impl MaskSpec {
             let alpha = companion_alpha(&ch[i].name).ok_or(
                 "independent_color_channels must name a conventional unedited RGB component",
             )?;
-            if i == slot
+            if slots.contains(i)
                 || i == edit.z
                 || edit.back == Some(i)
                 || edit.indices.contains(&i)
@@ -166,7 +168,7 @@ impl MaskSpec {
             independent_slots.insert(i);
         }
         for (i, c) in ch.iter().enumerate() {
-            if i == slot || edit.indices.contains(&i) {
+            if slots.contains(i) || edit.indices.contains(&i) {
                 continue;
             }
             let Some(alpha) = companion_alpha(&c.name) else {
@@ -183,7 +185,7 @@ impl MaskSpec {
             let own_alpha = ch.iter().enumerate().any(|(j, c)| {
                 c.name == alpha
                     && matches!(c.kind, 1 | 2)
-                    && j != slot
+                    && !slots.contains(j)
                     && j != edit.z
                     && edit.back != Some(j)
                     && !edit.indices.contains(&j)
@@ -192,10 +194,10 @@ impl MaskSpec {
                 return err("undeclared RGB pass may share selected opacity; declare the complete associated triple or explicit independent_color_channels");
             }
         }
-        Ok(slot)
+        Ok(slots)
     }
     fn words(&self) -> Vec<String> {
-        self.ids.iter().map(|v| format!("0x{v:08x}")).collect()
+        self.ids.iter().map(|&v| self.domain.format(v)).collect()
     }
 }
 struct Edit {
@@ -443,7 +445,7 @@ fn mask_row(
     ch: &[Channel],
     edit: &Edit,
     spec: &MaskSpec,
-    slot: usize,
+    slots: Slots,
     stats: &mut Stats,
     work: &mut usize,
 ) -> Res<RawRow> {
@@ -453,11 +455,11 @@ fn mask_row(
         }
         // Read UINT/FLOAT identity as an opaque original 32-bit word; do
         // not numerically interpret a NaN payload or either signed zero.
-        let id = u32::from_le_bytes(row.planes[slot][j * 4..(j + 1) * 4].try_into()?);
+        let id = slots.read(&row, j)?;
         let matched = spec.ids.contains(&id);
         let mute = spec.mode.mute(matched);
         *work = work
-            .checked_sub(3 + edit.indices.len() + if mute { edit.indices.len() } else { 0 })
+            .checked_sub(3 + usize::from(spec.high.is_some()) + edit.indices.len() + if mute { edit.indices.len() } else { 0 })
             .ok_or("deep ID mask selection/validation work limit exceeded")?;
         let z = read_float(&row, ch, edit.z, j)?;
         let back = edit
@@ -519,6 +521,7 @@ fn mask_inner(a: &Value) -> Res<Value> {
     let r: MaskRequest = serde_json::from_value(a.clone())?;
     let spec = MaskSpec::new(
         r.id_channel,
+        r.id_high_channel,
         r.id_domain,
         &r.ids,
         r.mode,
@@ -592,7 +595,8 @@ fn process(r: Request, mask: Option<MaskSpec>) -> Res<Value> {
     }
     let mut attrs = metadata(&reader, true, &r.metadata_keys)?;
     if let Some(spec) = &mask {
-        let manifest = json!({"model":"kimo-native-ID-optical-mute-v1","source_part_index":reader.source.part_index,"source_part_name":reader.source.part_name,"id_channel":spec.channel,"id_domain":spec.domain.label(),"ids":spec.words(),"mode":spec.mode.label(),"independent_color_channels":spec.independent,"opacity_channel":r.opacity_channel,"role":if r.role==Role::Beauty{"beauty"}else{"holdout"},"color_passes":r.color_passes.iter().map(|p|json!({"r":p.r,"g":p.g,"b":p.b})).collect::<Vec<_>>()});
+        let mut manifest = json!({"model":"kimo-native-ID-optical-mute-v1","source_part_index":reader.source.part_index,"source_part_name":reader.source.part_name,"id_channel":spec.channel,"id_domain":spec.domain.label(),"ids":spec.words(),"mode":spec.mode.label(),"independent_color_channels":spec.independent,"opacity_channel":r.opacity_channel,"role":if r.role==Role::Beauty{"beauty"}else{"holdout"},"color_passes":r.color_passes.iter().map(|p|json!({"r":p.r,"g":p.g,"b":p.b})).collect::<Vec<_>>()});
+        if let Some(high) = &spec.high { manifest["id_high_channel"] = json!(high); }
         if attrs
             .insert(
                 b"kimoDeepIdMask".to_vec(),
@@ -675,13 +679,13 @@ fn process(r: Request, mask: Option<MaskSpec>) -> Res<Value> {
         .map(|&i| String::from_utf8_lossy(&edit.output[i].name).into_owned())
         .collect();
     if let Some(spec) = mask {
-        return Ok(
-            json!({"path":dst,"format":if r.tile_size.is_some(){"deeptile"}else{"deepscanline"},"tile_size":r.tile_size,"compression":r.compression.label(),"source_part_index":reader.source.part_index,"source_part_name":reader.source.part_name,
+        let mut report = json!({"path":dst,"format":if r.tile_size.is_some(){"deeptile"}else{"deepscanline"},"tile_size":r.tile_size,"compression":r.compression.label(),"source_part_index":reader.source.part_index,"source_part_name":reader.source.part_name,
             "source_samples":reader.source.samples,"output_deep_samples":emitted,"volume_samples":stats.volumes,"point_samples":stats.points,"matched_ID_samples":stats.matched,"muted_samples":stats.affected,"unmuted_samples":emitted-stats.affected,
             "id_channel":spec.channel,"id_domain":spec.domain.label(),"ids":spec.words(),"mode":spec.mode.label(),"independent_color_channels":spec.independent,"opacity_channel":r.opacity_channel,"role":if r.role==Role::Beauty{"beauty"}else{"holdout"},"edited_pass_channels":selected,
             "source_channel_count":reader.output_channels.len(),"native_unedited_channels":reader.output_channels.len()-edit.indices.len(),"sample_order_preserved":true,"native_depth_ID_and_auxiliary_bits_preserved":true,"all_original_channel_types_preserved":true,"all_unmuted_native_bits_preserved":true,"muted_optical_channels_native_positive_zero":true,"unselected_derived_aovs_not_recomputed":true,
-            "data_window":layout.data,"display_window":layout.display,"copied_custom_metadata":r.metadata_keys,"charged_work_units":256_000_000usize-work,"model":"exact_native_ID_selective_optical_mute_preserving_original_sample_topology"}),
-        );
+            "data_window":layout.data,"display_window":layout.display,"copied_custom_metadata":r.metadata_keys,"charged_work_units":256_000_000usize-work,"model":"exact_native_ID_selective_optical_mute_preserving_original_sample_topology"});
+        if let Some(high) = &spec.high { report["id_high_channel"] = json!(high); }
+        return Ok(report);
     }
     Ok(
         json!({"path":dst,"format":if r.tile_size.is_some(){"deeptile"}else{"deepscanline"},"tile_size":r.tile_size,"compression":r.compression.label(),

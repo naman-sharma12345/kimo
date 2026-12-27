@@ -4156,3 +4156,85 @@ fn assemble_selected_corrupt_payload_duplicate_selection_and_limits_fail_atomica
     assert!(dispatch(&mut ss, "assemble_deep_parts", &args).is_err());
     assert_eq!(fs::read(&out).unwrap(), good);
 }
+
+#[test]
+fn paired_uint64_deep_ids_match_both_words_for_mattes_and_optical_cuts() {
+    let d = Dir::new();
+    let src = fixture("id_64_pair.exr");
+    let saved = fs::read(&src).unwrap();
+    let hero = "0x80000001ffffffff";
+    let prop = "0x80000002ffffffff"; // same low word
+    let edge = "0x80000001fffffffe"; // same value as hero if coerced to f64
+    let dst = d.path("selection.exr");
+    let flat = d.path("flat.exr");
+    let route = json!({"source_path":src,"path":dst,"opacity_channel":"A","id_domain":"uint64_pair","id_channel":"id.low","id_high_channel":"id.high"});
+    let mut q = route.clone();
+    q["groups"] = json!([{"channel":"hero","ids":[hero]},{"channel":"prop","ids":[prop]},{"channel":"edge","ids":[edge]}]);
+    let result = call("render_deep_id_mattes", q).unwrap();
+    assert_eq!(result["id_high_channel"], "id.high");
+    let maps = scalar_masks(&dst, 3, 1, 0);
+    assert_eq!(maps["hero"], vec![0.5, 0., 0.]);
+    assert_eq!(maps["prop"], vec![0.5, 0., 0.]);
+    assert_eq!(maps["edge"], vec![0., 1., 0.]);
+
+    let (original_channels, original) = native_scan(&src, 3, 1);
+    let hi = original_channels.iter().position(|c| c.name == "id.high").unwrap();
+    let lo = original_channels.iter().position(|c| c.name == "id.low").unwrap();
+    for (mode, expected) in [
+        ("keep", [[0.5,0.,0.,0.5],[1.,0.,0.,1.],[0.;4]]),
+        ("remove", [[0.,1.,0.,1.],[0.,0.,1.,1.],[0.;4]]),
+    ] {
+        let mut q = route.clone();
+        q["ids"] = json!([hero]); q["mode"] = json!(mode);
+        q["color_passes"] = json!([{"r":"R","g":"G","b":"B"}]);
+        let r = call("mask_deep_ids", q).unwrap();
+        assert_eq!(r["matched_ID_samples"], 2);
+        assert_eq!(r["id_high_channel"], "id.high");
+        let (cs, ps) = native_scan(&dst, 3, 1);
+        assert_eq!(cs, original_channels);
+        assert_eq!(ps.len(), original.len());
+        for (a, b) in original.iter().zip(ps) {
+            assert_eq!(a.len(), b.len());
+            for (s, t) in a.iter().zip(b) {
+                let muted = ((u64::from(s[hi]) << 32 | u64::from(s[lo])) == 0x8000_0001_ffff_ffff) == (mode == "remove");
+                for (i,c) in cs.iter().enumerate() {
+                    assert_eq!(t[i], if muted && matches!(c.name.as_str(), "R"|"G"|"B"|"A") { 0 } else { s[i] });
+                }
+            }
+        }
+        call("flatten_deep_exr", json!({"source_path":dst,"path":flat,"source_channels":{"r":"R","g":"G","b":"B","a":"A"}})).unwrap();
+        assert_eq!(pixels(&flat), expected);
+    }
+    assert_eq!(fs::read(src).unwrap(), saved);
+}
+
+#[test]
+fn paired_uint64_deep_ids_reject_ambiguous_routes_and_widths_transactionally() {
+    let d = Dir::new();
+    let src = fixture("id_64_pair.exr");
+    let dst = d.path("previous.exr");
+    fs::write(&dst,b"previous master").unwrap();
+    for op in ["mask_deep_ids","render_deep_id_mattes"] {
+        for (domain, high, word) in [
+            ("uint64_pair",None,"0x80000001ffffffff"),
+            ("uint64_pair",Some("id.low"),"0x80000001ffffffff"),
+            ("uint64_pair",Some("R"),"0x80000001ffffffff"),
+            ("uint64_pair",Some("Z"),"0x80000001ffffffff"),
+            ("uint64_pair",Some("missing"),"0x80000001ffffffff"),
+            ("uint64_pair",Some("id.high"),"0xffffffff"),
+            ("uint64_pair",Some("id.high"),"0x80000001fffffffz"),
+            ("uint32",Some("id.high"),"0xffffffff"),
+            ("uint32",None,"0x80000001ffffffff"),
+        ] {
+            let mut q = json!({"source_path":src,"path":dst,"opacity_channel":"A","id_domain":domain,"id_channel":"id.low"});
+            if let Some(name) = high { q["id_high_channel"] = json!(name); }
+            if op == "mask_deep_ids" {
+                q["ids"]=json!([word]); q["mode"]=json!("keep"); q["color_passes"]=json!([{"r":"R","g":"G","b":"B"}]);
+            } else {
+                q["groups"]=json!([{"channel":"selected","ids":[word]}]);
+            }
+            assert!(call(op,q).is_err(), "{op} {domain} {high:?} {word}");
+            assert_eq!(fs::read(&dst).unwrap(),b"previous master");
+        }
+    }
+}
