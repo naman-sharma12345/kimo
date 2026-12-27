@@ -220,7 +220,7 @@ fn run_mode(ss:&mut Session,a:&Value,matte:bool)->Result<Value,String>{
     if matte{
         report["apply_kind"]=json!("projective_roto_matte");
         report["binding_note"]=json!(if target_id==source_id {
-            "Same-source fit pins registered source clock/asset identity, holds the measured frame with the decoded plate, and refuses stale slips/retimes/fit changes or compressed-media head shifts that could reset conform phase. Existing original-media pin additionally enforces future byte identity."
+            "Same-source fit pins registered source clock/asset identity and fit resampling mode, holds the measured frame with the decoded plate, and refuses stale slips/retimes/fit changes or compressed-media head shifts that could reset conform phase. Existing original-media pin additionally enforces future byte identity."
         }else{
             "Detached clip-local bake, not a live tracking dependency. Moving/replacing this target does not recompute alignment to the source plate."
         });
@@ -238,7 +238,7 @@ fn run_mode(ss:&mut Session,a:&Value,matte:bool)->Result<Value,String>{
                 let Source::Media{asset}=&target.source else{return Err("tracked plate must be media".into());};
                 graph["nodes"][0]["params"]["bound_target"]=json!({"asset_id":asset,"in_point":target.in_point,
                     "speed":target.speed,"fps":fps,"fit":target.props.get("fit").map_or(0.,|p|p.base),
-                    "frame_blend":p.frame_blend_conform});
+                    "frame_blend":p.frame_blend_conform,"linear_resample":p.color_pipeline.linear_resample});
             }
             let parsed=crate::vfx_graph::parse_graph(&graph)?;crate::vfx_graph::validate(&parsed)?;
             let sha=crate::deps::sha256_hex(graph.to_string().as_bytes());

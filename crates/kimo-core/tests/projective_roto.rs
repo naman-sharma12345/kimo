@@ -269,3 +269,81 @@ fn typed_roto_refuses_adjustment_host_before_mutation_and_render() {
         "{e}"
     );
 }
+
+#[test]
+fn recorded_fit_resample_mode_prevents_actual_subpixel_registration_drift() {
+    let d = Temp::new();
+    // Exactly the same independently authored RGB edge fixture used in
+    // the native cover-fit registration preflight.
+    let path = d.0.join("edge.png");
+    std::fs::write(&path, include_bytes!("fixtures/roto-resample-edge.png")).unwrap();
+    let mut s = Session::new();
+    call(
+        &mut s,
+        "project_set",
+        json!({"width":W,"height":H,"fps":24,"render_quality":"current"}),
+    );
+    let color = |mode| json!({"settings":{"enabled":true,"working_gamut":0,"input_gamut":0,"input_transfer":0,"linear_resample":mode}});
+    call(&mut s, "set_color_pipeline", color(false));
+    let aid = call(&mut s, "import_media", json!({"path":path}))["asset_id"].clone();
+    let track = call(&mut s, "add_track", json!({}))["track_id"].clone();
+    let c=call(&mut s,"add_clip",json!({"track_id":track,"source_type":"media","asset_id":aid,"start":0,"duration":1,"fit":"cover"}))["clip_id"].clone();
+    let ffmpeg = frame(&mut s, 0.5).unwrap();
+    call(&mut s, "set_color_pipeline", color(true));
+    let native = frame(&mut s, 0.5).unwrap();
+    let crossings = |f: &Frame| -> Vec<f64> {
+        let mut out = Vec::new();
+        for x in 0..W - 1 {
+            let a = f.d[(H / 2 * W + x) * 4] as f64;
+            let b = f.d[(H / 2 * W + x + 1) * 4] as f64;
+            if (a < 0.5) != (b < 0.5) {
+                out.push(x as f64 + 0.5 + (0.5 - a) / (b - a));
+            }
+        }
+        out
+    };
+    let (a, b) = (crossings(&ffmpeg), crossings(&native));
+    assert_eq!(a.len(), 2);
+    assert_eq!(b.len(), 2);
+    let shift = a
+        .iter()
+        .zip(&b)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0., f64::max);
+    assert!(
+        shift > 0.05,
+        "mismatched aspect fit really moves the visible edge: {a:?}/{b:?}"
+    );
+    call(&mut s, "set_color_pipeline", color(false));
+    let legacy = bind_source(&s, &c, graph("cutout"));
+    let mut recorded = legacy.clone();
+    recorded["nodes"][0]["params"]["bound_target"]["linear_resample"] = json!(false);
+    attach(&mut s, &c, recorded.clone()).unwrap();
+    let picture = frame(&mut s, 0.25).unwrap();
+    let before = serde_json::to_vec(&s.project).unwrap();
+    let err = dispatch(&mut s, "set_color_pipeline", &color(true)).unwrap_err();
+    assert!(err.contains("fitted source resampling drift"), "{err}");
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
+    assert_eq!(frame(&mut s, 0.25).unwrap().d, picture.d);
+    recorded["nodes"][0]["params"]["bound_target"]["linear_resample"] = Value::Null;
+    assert!(attach(&mut s, &c, recorded)
+        .unwrap_err()
+        .contains("recorded linear_resample must be boolean"));
+    let file = d.0.join("bound-resample.kimo");
+    call(&mut s, "save_project", json!({"path":file}));
+    let mut v: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(v["kimo"]["schema_version"], 16);
+    v["kimo"]["schema_version"] = json!(15);
+    std::fs::write(&file, serde_json::to_vec(&v).unwrap()).unwrap();
+    let mut loaded = Session::new();
+    assert!(dispatch(&mut loaded, "load_project", &json!({"path":file}))
+        .unwrap_err()
+        .contains("schema_version 16"));
+    // Old field-less W15 authored graph remains readable and retains its
+    // original interpretation. It has no historic proof of fit mode.
+    attach(&mut s, &c, legacy).unwrap();
+    call(&mut s, "set_color_pipeline", color(true));
+    call(&mut s, "save_project", json!({"path":file}));
+    let v: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(v["kimo"]["schema_version"], 15);
+}

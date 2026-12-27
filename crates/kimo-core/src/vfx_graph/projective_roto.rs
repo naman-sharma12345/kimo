@@ -65,6 +65,11 @@ struct BoundTarget {
     fps: f64,
     fit: f64,
     frame_blend: bool,
+    // W16 newly fitted graphs record the actual native/FFmpeg fit sampling
+    // algorithm. W15 files lacked this assertion and retain their historical
+    // behavior; they cannot be retroactively certified against mode changes.
+    #[serde(default)]
+    linear_resample: Option<bool>,
 }
 impl BoundTarget {
     fn valid(&self) -> bool {
@@ -107,6 +112,11 @@ impl Spec {
             );
         }
         let s = Self::deserialize(v).map_err(|e| format!("projective roto parameters: {e}"))?;
+        if v.pointer("/bound_target/linear_resample")
+            .is_some_and(|v| !v.is_boolean())
+        {
+            return Err("projective roto recorded linear_resample must be boolean".into());
+        }
         if s.bound_target.as_ref().is_some_and(|b| !b.valid()) {
             return Err("projective roto malformed fitted source-clock contract".into());
         }
@@ -355,6 +365,55 @@ fn graphs(c: &crate::model::Clip) -> impl Iterator<Item = (Value, Option<&Effect
                 .map(|v| (v, None)),
         )
 }
+fn declares_recorded_resample(v: &Value) -> bool {
+    match v {
+        Value::String(s) => {
+            s.contains("linear_resample")
+                && serde_json::from_str::<Value>(s)
+                    .ok()
+                    .is_some_and(|v| !v.is_string() && declares_recorded_resample(&v))
+        }
+        Value::Array(a) => a.iter().any(declares_recorded_resample),
+        Value::Object(o) => {
+            (o.get("type").and_then(Value::as_str) == Some(KIND)
+                && o.get("params")
+                    .and_then(|p| p.get("bound_target"))
+                    .is_some_and(|b| b.get("linear_resample").is_some()))
+                || o.values().any(declares_recorded_resample)
+        }
+        _ => false,
+    }
+}
+fn tracks_have_recorded_resample(t: &[Track]) -> bool {
+    t.iter().flat_map(|t| &t.clips).any(|c| {
+        graphs(c).any(|(v, _)| declares_recorded_resample(&v))
+            || matches!(&c.source,Source::Precomp{tracks:n,..} if tracks_have_recorded_resample(n))
+    })
+}
+pub(crate) fn project_has_recorded_resample(p: &Project) -> bool {
+    tracks_have_recorded_resample(&p.tracks)
+        || p.editorial
+            .sequences
+            .values()
+            .any(|s| tracks_have_recorded_resample(&s.tracks))
+        || p.editorial
+            .sequence_versions
+            .values()
+            .flat_map(|v| v.values())
+            .flat_map(|v| v.sources.values())
+            .any(|s| tracks_have_recorded_resample(&s.tracks))
+        || p.templates.iter().any(|t| {
+            t.ops.iter().any(declares_recorded_resample)
+                || t.params
+                    .iter()
+                    .filter_map(|p| p.default.as_ref())
+                    .any(declares_recorded_resample)
+        })
+        || p.hooks
+            .values()
+            .flatten()
+            .any(|h| declares_recorded_resample(&h.args))
+}
 fn tracks_have(t: &[Track]) -> bool {
     t.iter().flat_map(|t| &t.clips).any(|c| {
         graphs(c).next().is_some()
@@ -428,6 +487,11 @@ fn check_bound_target(p: &Project, c: &Clip, e: &Effect, params: &Value) -> Resu
         || e.params.contains_key("graph_time")
     {
         return Err(fail());
+    }
+    if b.linear_resample
+        .is_some_and(|recorded| recorded != p.color_pipeline.linear_resample)
+    {
+        return Err("projective roto fitted source resampling drift: changing linear_resample may move source features on the registered canvas; restore the recorded mode or re-track".into());
     }
     let offset = match e.params.get("graph_offset") {
         None => 0.,

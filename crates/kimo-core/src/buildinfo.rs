@@ -15,7 +15,7 @@ pub const SCHEMA_VERSION: u32 = 16;
 pub const BASE_SCHEMA_VERSION: u32 = 2;
 
 pub(crate) fn project_schema_version(project: &crate::model::Project) -> u32 {
-    if project.surround_mix.as_ref().is_some_and(|g|g.uses_tape_conform()) || crate::vfx_graph::project_has_poisson_patch(project) || crate::sequence::has_mixed_rates(project) { return 16; }
+    if project.surround_mix.as_ref().is_some_and(|g|g.uses_tape_conform()) || crate::vfx_graph::project_has_poisson_patch(project) || crate::sequence::has_mixed_rates(project) || crate::vfx_graph::project_has_roto_resample(project) { return 16; }
     if project.surround_mix.as_ref().is_some_and(|g|g.uses_spatial()) || crate::vfx_graph::project_has_projective_roto(project) { return 15; }
     if crate::audio::crossfade::project_has_edge_laws(project) || crate::vfx_graph::project_has_closed_form_matte(project) { return 14; }
     if project.surround_mix.as_ref().is_some_and(|g|g.uses_multiband()) || crate::tracked_temporal_denoise::project_has_effect(project) || crate::sequence::pins::has_portable(project) { return 13; }
