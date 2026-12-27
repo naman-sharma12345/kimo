@@ -104,7 +104,8 @@ def rgba(path):
 
 
 def setup(c,source,count):
-    c("new_project",width=W,height=H,fps=FPS);c("project_set",render_quality="current")
+    c("new_project",width=W,height=H,fps=FPS)
+    c("project_set",render_quality="current",hdr_tonemap=False,color_tag_sanity=False,frame_blend_conform=False)
     c("set_color_pipeline",settings={"enabled":True,"input_gamut":0,"input_transfer":0,"working_gamut":0,"tone_map":False,"gamut_compress":False})
     asset=c("import_media",path=str(source))["asset_id"];tr=c("add_track")["track_id"]
     return c("add_clip",track_id=tr,asset_id=asset,source_type="media",start=0,duration=count/FPS,fit="stretch")["clip_id"]
