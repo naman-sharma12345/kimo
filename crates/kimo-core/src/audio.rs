@@ -6,6 +6,7 @@ use std::process::{Command, Stdio};
 pub(crate) mod crossfade;
 pub(crate) mod delivery_notice;
 pub(crate) mod wave_window;
+pub mod native_pcm;
 pub const SR: usize = 48000;
 
 pub fn filter_chain(c: &Clip) -> String {
