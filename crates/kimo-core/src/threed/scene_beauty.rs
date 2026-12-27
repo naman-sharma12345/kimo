@@ -1071,12 +1071,23 @@ fn shutter_clone_budget(scene: &Scene, taps: usize) -> Result<(usize, u64), Stri
             .checked_add(t as u64)
             .ok_or("limit_exceeded: shutter triangles")?;
     }
-    if vertices > 500_000
-        || triangles > 250_000
-        || vertices.saturating_mul(taps as u64) > 4_000_000
-        || triangles.saturating_mul(taps as u64) > 2_000_000
+    // Unreferenced raw descriptors are still copied and shape-validated by
+    // the native scene contract, so they must not bypass the temporal work
+    // bound just because they emit no draw.
+    let (source_vertices, source_triangles) = counts
+        .iter()
+        .try_fold((0u64, 0u64), |(v, t), &(nv, nt)| {
+            Some((v.checked_add(nv as u64)?, t.checked_add(nt as u64)?))
+        })
+        .ok_or("limit_exceeded: shutter source topology")?;
+    let admitted_vertices = vertices.max(source_vertices);
+    let admitted_triangles = triangles.max(source_triangles);
+    if admitted_vertices > 500_000
+        || admitted_triangles > 250_000
+        || admitted_vertices.saturating_mul(taps as u64) > 4_000_000
+        || admitted_triangles.saturating_mul(taps as u64) > 2_000_000
     {
-        return Err("limit_exceeded: shutter per-tap 500000 vertices/250000 triangles or aggregate rebuilt 4000000 vertices/2000000 triangles".into());
+        return Err("limit_exceeded: shutter per-tap 500000 vertices/250000 triangles or aggregate rebuilt or source-validated 4000000 vertices/2000000 triangles".into());
     }
     // Node/matrix, light, material and temporary sampled contexts. Scene
     // descriptors are already bounded by scene::validate.
