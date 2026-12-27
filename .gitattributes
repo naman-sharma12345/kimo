@@ -1,2 +1,6 @@
 # signed bytes: any line-ending conversion would break the signature check
 crates/kimo-gui/tests/updater_key/** -text
+
+# Legacy mixed-CRLF AAF command source: retain CRLF without falsely flagging
+# the carriage return itself as trailing whitespace (spaces/tabs still fail).
+crates/kimo-core/src/ext/aaf_tools.rs whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
