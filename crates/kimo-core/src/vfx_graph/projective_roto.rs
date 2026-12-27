@@ -537,7 +537,7 @@ fn project_has_field(p: &Project, field: &str) -> bool {
                     .filter_map(|p| p.default.as_ref())
                     .any(|v| declares_field(v, field))
         })
-        || p.hooks.values().flatten().any(|h| declares_field(&h.args))
+        || p.hooks.values().flatten().any(|h| declares_field(&h.args, field))
 }
 pub(crate) fn project_has_compound(p: &Project) -> bool {
     project_has_field(p, "contours")
