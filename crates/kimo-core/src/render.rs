@@ -756,6 +756,12 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
         if using_preview_proxy{cache.proxy_clips.insert(c.id.clone(),asset.clone());}
         let sig = format!("{asset}|{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{}|{:?}", c.in_point, c.duration, c.speed, c.speed_curve.as_ref().map(|p| serde_json::to_string(p).unwrap_or_default()), p.color_pipeline,c.props.get("input_gamut"),c.props.get("input_transfer"),c.props.get("fit"),apath,stat.len(),stat.modified().ok());
         let sig=format!("{sig}|rate={:016x}|independent={independent}|reverse={:?}",fps.to_bits(),c.reverse_picture);
+        // These effective source-decoder controls change FFmpeg filter/fit pixels
+        // without changing asset, clip, canvas, or managed pipeline identity.
+        // project_set can edit them while the old decoded window remains resident.
+        // Keep same-policy alias/window reuse, but never reuse pre-edit pixels.
+        let sig=format!("{sig}|source-decode-v1|linear_fit={}|frame_blend={}|tag_sanity={}|legacy_hdr={}",
+            p.linear(),p.frame_blend_conform,p.color_tag_sanity,p.hdr_tonemap);
         let sig=if crate::ext::flat_exr_aux::bound(c){format!("{sig}|registered-exr|{:?}",c.effects[0].strings)}else{sig};
         let sig = if let Some(media_pin)=original_pin {format!("{sig}|pinned_original|{}",media_pin.sha256)} else {sig};
         let sig = if let Some(clock)=&c.analytic_speed_curve{format!("{sig}|analytic_v2|{}",clock.signature())}else{sig};
