@@ -207,7 +207,7 @@ fn align(
         return Ok(fallback);
     }
     let mut best = Vec::<(u64, f64)>::with_capacity(4);
-    for p in (lo..=hi).step_by(2).chain(std::iter::once(hi)) {
+    for p in lo..=hi {
         let off = (p - lo) as usize;
         if let Some(s) = score(template, &candidate[off..off + len], 4) {
             let v = (p, s);
