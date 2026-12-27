@@ -80,7 +80,27 @@ fn read(p:&Project,id:&str,channel:usize,ranges:&[Range<u64>])->Result<NativeWin
     let original=crate::media_pins::resolved_original(p,a)?;
     read_pinned_pcm_windows(&original,pin,channel,ranges)
 }
-fn run(ss:&mut Session,a:&Value)->Result<Value,String>{
+// Kimo's compact JSON receipt digest: recursively sorted UTF-8 object
+// keys, array order and numeric values preserved, excludes only its own
+// top-level digest field. Clients use the engine-returned digest rather
+// than reconstructing floating-point JSON in a different runtime.
+pub(super) fn receipt_digest(v:&Value)->Result<String,String>{
+    fn canonical(v:&Value)->Value{
+        match v{
+            Value::Object(m)=>{
+                let mut keys=m.keys().collect::<Vec<_>>();keys.sort();
+                Value::Object(keys.into_iter().map(|k|(k.clone(),canonical(m.get(k.as_str()).unwrap()))).collect())
+            }
+            Value::Array(a)=>Value::Array(a.iter().map(canonical).collect()),
+            x=>x.clone(),
+        }
+    }
+    let mut body=v.clone();
+    body.as_object_mut().ok_or("recorder receipt must be an object")?.remove("receipt_sha256");
+    let bytes=serde_json::to_vec(&canonical(&body)).map_err(|e|e.to_string())?;
+    Ok(crate::deps::sha256_hex(&bytes))
+}
+pub(super) fn run(ss:&mut Session,a:&Value)->Result<Value,String>{
     let reference=str_arg(a,"reference_asset_id")?;let candidate=str_arg(a,"candidate_asset_id")?;
     if reference==candidate{return Err("recorder clock requires two distinct original recording assets".into())}
     let rc=integer(a,"reference_channel",None,0,31)? as usize;
@@ -132,7 +152,7 @@ fn run(ss:&mut Session,a:&Value)->Result<Value,String>{
         row["fit_residual_numerator"]=json!(v.to_string());
     }
     let drift=(last.candidate as i64-last.reference as i64)-(first.candidate as i64-first.reference as i64);
-    Ok(json!({
+    let mut receipt=json!({
         "clock_model":"candidate sample = anchor candidate + (reference sample - anchor reference) * rate_num / rate_den",
         "reference_asset_id":reference,"candidate_asset_id":candidate,"nominal_sample_rate":SR,
         "reference_source": {"sha256":r.sha256,"native_channels":r.channels,"sample_frames":r.frames,"encoding":r.encoding,"container":r.container,"channel":rc},
@@ -140,13 +160,16 @@ fn run(ss:&mut Session,a:&Value)->Result<Value,String>{
         "anchor_reference_sample":first.reference,"anchor_candidate_sample":first.candidate,
         "rate_num":fit.num,"rate_den":fit.den,"relative_candidate_rate_ppm":(fit.num as f64/fit.den as f64-1.)*1_000_000.,
         "maximum_observed_residual_samples":fit.max_num as f64/fit.den as f64,
-        "max_residual_samples":max_residual,"max_drift_ppm":max_ppm,"min_correlation":threshold,
+        "max_residual_samples":max_residual,"max_drift_ppm":max_ppm,"min_correlation":threshold,"max_lag_samples":lag,
         "reference_anchor_span":[first.reference,last.reference],"candidate_anchor_span":[first.candidate,last.candidate],
         "observed_constant_offset_error_samples_at_last_anchor":drift,"observed_constant_offset_error_ms_at_last_anchor":drift as f64*1000./SR as f64,
         "measurement_resolution_samples":1,"fit_residual_denominator":fit.den,"anchors":rows,
         "polarity":polarity,"automatic_edit":false,"genlock_claimed":false,
         "note":"Relative waveform alignment observed only in these measured source windows. A single affine fit is not evidence of nonlinear drift between anchors, absolute hardware rate, jam-sync, timecode or acoustic propagation differences. Source bytes were hashed in the same native read stream; no downmix, resampling, retime or project mutation."
-    }))
+    });
+    let sha=receipt_digest(&receipt)?;
+    receipt["receipt_sha256"]=json!(sha);
+    Ok(receipt)
 }
 pub fn commands()->Vec<Command>{vec![Command{
     name:"measure_audio_recorder_clock",mutates:false,

@@ -478,6 +478,7 @@ remove_track_matte 66605cc59575b1f4
 remove_transition 3e30257f658c5d9a
 rename_bin 779e2fadc6976716
 render_aces2_reference 1d3eecd4413d9569
+render_audio_recorder_clock_derivative 8db687a3ffe75083
 render_deep_id_mattes 1b4992b75ae5f7af
 render_deep_stack_contributions 266882947ec89dc4
 render_display_scope 1164db38c263b227

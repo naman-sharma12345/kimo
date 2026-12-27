@@ -120,3 +120,99 @@ fn native_measured_nonaffine_clock_refuses_even_three_locally_strong_windows(){
  assert!(e.contains("disagrees with single affine rate"),"must refuse incompatible anchor slope, not a different error: {e}");
  assert_eq!(serde_json::to_vec(&session.project).unwrap(),before);assert_eq!(session.undo.len(),nundo);
 }
+
+// This intentionally identified BWF source remains untouched. The corrected
+// sample clock is a new ordinary WAVE, without fabricated BWF identity/time.
+fn append_identified_rf64_bext(p:&Path){
+ let mut b=std::fs::read(p).unwrap();assert_eq!(&b[..4],b"RF64");assert_eq!(&b[12..16],b"ds64");
+ let mut x=vec![0u8;602];x[..15].copy_from_slice(b"Original sound.");
+ x[256..264].copy_from_slice(b"Recorder");x[288..302].copy_from_slice(b"SOURCE_ROLL_07");
+ x[338..346].copy_from_slice(&0x0123456789abcdefu64.to_le_bytes());
+ x[346..348].copy_from_slice(&1u16.to_le_bytes());x[348..412].fill(0x31);
+ b.extend(b"bext");b.extend((x.len()as u32).to_le_bytes());b.extend(&x);
+ let len=b.len()as u64-8;b[20..28].copy_from_slice(&len.to_le_bytes());
+ std::fs::write(p,b).unwrap();
+}
+fn float_pcm(b:&[u8],expected:usize)->&[u8]{
+ assert_eq!(&b[..4],b"RIFF");assert_eq!(u32::from_le_bytes(b[4..8].try_into().unwrap())as usize,b.len()-8);
+ assert_eq!(&b[8..12],b"WAVE");
+ let mut at=12;let mut found=None;let mut ids=vec![];
+ while at<b.len(){
+  let id=&b[at..at+4];let n=u32::from_le_bytes(b[at+4..at+8].try_into().unwrap())as usize;
+  let x=&b[at+8..at+8+n];ids.push(id);
+  match id{
+   b"fmt "=>{assert_eq!(n,18);assert_eq!(&x[..4],&[3,0,1,0]);assert_eq!(u32::from_le_bytes(x[4..8].try_into().unwrap()),48000);assert_eq!(u16::from_le_bytes(x[14..16].try_into().unwrap()),32);}
+   b"fact"=>assert_eq!(u32::from_le_bytes(x.try_into().unwrap())as usize,expected),
+   b"data"=>{assert_eq!(n,expected*4);found=Some(x);}
+   _=>panic!("source-only metadata copied into corrected clock"),
+  }
+  at+=8+n+(n&1);
+ }
+ assert_eq!(ids,vec![b"fmt ".as_slice(),b"fact".as_slice(),b"data".as_slice()]);
+ assert_eq!(at,b.len());
+ found.unwrap()
+}
+#[test]
+fn native_recorder_derivative_replayed_pin_atomic_range_parity_and_no_bwf_identity_copy(){
+ if std::process::Command::new("ffmpeg").arg("-version").output().is_err(){eprintln!("ffmpeg unavailable: skipped import fixture");return;}
+ let dir=Temp::new();let rpath=dir.0.join("reference.wav");let cpath=dir.0.join("identified.wav");
+ let s=signal();reference(&rpath,&s);candidate(&cpath,&s,false);rf64(&cpath);append_identified_rf64_bext(&cpath);
+ let orig=std::fs::read(&cpath).unwrap();let ref_orig=std::fs::read(&rpath).unwrap();
+ let mut session=Session::new();let r=add(&mut session,&rpath);let c=add(&mut session,&cpath);let req=args(&r,&c);
+ let measured=op(&mut session,"measure_audio_recorder_clock",req.clone());
+ // Real JSON client round-trip must retain the reviewed receipt exactly.
+ let review:Value=serde_json::from_slice(&serde_json::to_vec(&measured).unwrap()).unwrap();
+ assert_eq!(review,measured);
+ let before=serde_json::to_vec(&session.project).unwrap();let undo=session.undo.len();
+ let first=15*SR+123;let end=first+4096;
+ let main=dir.0.join("corrected");
+ let call=|path:&Path,a:usize,b:usize,review:&Value|json!({
+  "measurement_args":req,"measurement_receipt":review,"reference_start_sample":a,"reference_end_sample_exclusive":b,"output_dir":path
+ });
+ let out=op(&mut session,"render_audio_recorder_clock_derivative",call(&main,first,end,&review));
+ assert_eq!(out["sample_count"],4096);assert_eq!(out["channels"],1);assert_eq!(out["automatic_edit"],false);
+ let full=std::fs::read(main.join("conformed.wav")).unwrap();let pcm=float_pcm(&full,4096);
+ assert_eq!(out["sha256"],deps::sha256_hex(&full));assert_eq!(out["pcm_sha256"],deps::sha256_hex(pcm));
+ let manifest:Value=serde_json::from_slice(&std::fs::read(main.join("manifest.json")).unwrap()).unwrap();
+ assert_eq!(manifest["replayed_measurement"],review);
+ assert_eq!(manifest["reference_output_sample_interval"],json!([first,end]));
+ assert_eq!(manifest["pitch_preserved"],false);assert_eq!(manifest["gain_normalized"],false);
+ let bext=manifest["source_chunk_inventory"].as_array().unwrap().iter().find(|x|x["fourcc"]=="bext").unwrap();
+ assert_eq!(bext["bytes"],602);assert_eq!(bext["disposition"],"retained_in_pinned_original_only_not_copied");
+ let part=dir.0.join("subrange");let off=777;let count=1503;
+ let mut digest_call=call(&part,first+off,first+off+count,&review);
+ digest_call.as_object_mut().unwrap().remove("measurement_receipt");
+ digest_call["measurement_receipt_sha256"]=review["receipt_sha256"].clone();
+ let sub=op(&mut session,"render_audio_recorder_clock_derivative",digest_call);
+ let bytes=std::fs::read(part.join("conformed.wav")).unwrap();
+ assert_eq!(sub["sample_count"],count);assert_eq!(float_pcm(&bytes,count),&pcm[off*4..(off+count)*4]);
+ let mut bad=review.clone();bad["rate_num"]=json!(20002);let refused=dir.0.join("changed-receipt");
+ let e=dispatch(&mut session,"render_audio_recorder_clock_derivative",&call(&refused,first,end,&bad)).unwrap_err();
+ assert!(e.contains("differs from reviewed receipt"),"{e}");assert!(!refused.exists());
+ let changed_search=dir.0.join("changed-search");
+ let mut bound=call(&changed_search,first,end,&review);
+ bound.as_object_mut().unwrap().remove("measurement_receipt");
+ bound["measurement_receipt_sha256"]=review["receipt_sha256"].clone();
+ bound["measurement_args"]["max_lag_samples"]=json!(2401);
+ let e=dispatch(&mut session,"render_audio_recorder_clock_derivative",&bound).unwrap_err();
+ assert!(e.contains("differs from reviewed receipt"),"{e}");assert!(!changed_search.exists());
+ let outside=dir.0.join("outside");
+ let e=dispatch(&mut session,"render_audio_recorder_clock_derivative",&call(&outside,SR/2,SR,&review)).unwrap_err();
+ assert!(e.contains("within observed anchors"),"{e}");assert!(!outside.exists());
+ let e=dispatch(&mut session,"render_audio_recorder_clock_derivative",&call(&main,first,end,&review)).unwrap_err();
+ assert!(e.contains("already exists"),"{e}");assert_eq!(std::fs::read(main.join("conformed.wav")).unwrap(),full);
+ // 262100 float samples plus native 58-byte WAVE header fits 1 MiB
+ // by 118 bytes; actual serialized manifest must make total refuse.
+ let total_cap=dir.0.join("over-complete-artifact-cap");
+ let mut cap=call(&total_cap,first,first+262100,&review);cap["max_output_mib"]=json!(1);
+ let e=dispatch(&mut session,"render_audio_recorder_clock_derivative",&cap).unwrap_err();
+ assert!(e.contains("complete WAVE + manifest"),"{e}");assert!(!total_cap.exists());
+ assert!(std::fs::read_dir(&dir.0).unwrap().all(|e|!e.unwrap().file_name().to_string_lossy().starts_with(".kimo-recorder-derivative-")));
+ assert_eq!(std::fs::read(main.join("conformed.wav")).unwrap(),full);
+ assert_eq!(std::fs::read(&rpath).unwrap(),ref_orig);assert_eq!(std::fs::read(&cpath).unwrap(),orig);
+ let mut changed=orig.clone();let n=changed.len()-1;changed[n]^=1;std::fs::write(&cpath,&changed).unwrap();
+ let changed_dir=dir.0.join("changed-pin");
+ let e=dispatch(&mut session,"render_audio_recorder_clock_derivative",&call(&changed_dir,first,end,&review)).unwrap_err();
+ assert!(e.contains("SHA-256"),"{e}");assert!(!changed_dir.exists());assert_eq!(std::fs::read(&cpath).unwrap(),changed);
+ assert_eq!(serde_json::to_vec(&session.project).unwrap(),before);assert_eq!(session.undo.len(),undo);
+}

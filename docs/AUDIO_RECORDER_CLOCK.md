@@ -137,3 +137,137 @@ unselected source bytes and deliberately nonaffine third window refuse.
 A separate sparse independent 20-minute-position diagnostic illustrates
 the larger long-take impact without pretending it is full long-form
 native rendering.
+
+## Explicit measured-clock derivative (ordinary WAVE)
+
+A new opt-in file operation, `render_audio_recorder_clock_derivative`,
+uses an already reviewed measurement to create a **new** ordinary native
+48,000-Hz mono IEEE float32 WAVE and a JSON provenance manifest. It never
+automatically modifies the timeline, replaces originals, changes capture
+metadata, automatically inverts measured polarity, or performs an
+independent pitch-preserving time stretch.
+
+The measurement now also returns additive `receipt_sha256`. This is the
+SHA-256 of Kimo's compact UTF-8 JSON representation of the full measured
+result, recursively sorted object keys, array order and numbers preserved,
+excluding only that top-level digest field. Use the digest returned by
+Kimo; do not regenerate it in another floating-point JSON implementation.
+It binds the complete recorded anchor/lag/peak/residual/source/ordinal
+evidence and the applied maximum lag search bound, not just a supplied slope. For example, after independently
+reviewing the measured result:
+
+```json
+{
+  "measurement_args": {
+    "reference_asset_id": "asset1",
+    "candidate_asset_id": "asset2",
+    "reference_channel": 0,
+    "candidate_channel": 2,
+    "anchors": [
+      {"reference_start_sample": 48000, "candidate_start_sample": 48000},
+      {"reference_start_sample": 528000, "candidate_start_sample": 528000},
+      {"reference_start_sample": 1008000, "candidate_start_sample": 1008000}
+    ]
+  },
+  "measurement_receipt_sha256": "<exact returned reviewed receipt_sha256>",
+  "reference_start_sample": 240000,
+  "reference_end_sample_exclusive": 720000,
+  "output_dir": "/absolute/existing-parent/new-audio-clock-derivative",
+  "max_output_mib": 64
+}
+```
+
+Alternatively pass the exact whole measured result in
+`measurement_receipt` **instead** of the digest. Prior full receipts without the newly additive digest and applied search bound
+are accepted only if every original field exactly matches. The caller must review the measurement first. The derivative
+reruns the same original measurement request against both current pinned
+native recordings and compares the complete authoritative receipt or its
+digest. Changing the slope, omitting evidence, supplying an unrelated
+digest, changing source bytes or changing any measured relationship makes
+the derivative refuse. A digest is convenient for a long recording whose
+full receipt contains large source sample counts; it does not change
+Kimo's global numeric-input guard for explicitly requested native sample
+indices.
+
+The output reference interval is a positive half-open integer sample
+range, at most 57,600,000 samples (20 minutes) per command. Each output
+sample must lie within the first and last observed reference anchor
+(inclusive measured endpoints, so the exclusive bound can be last+1).
+No unobserved extrapolation. The candidate rate must be a nonzero
+measured affine drift with absolute magnitude <=1,000 ppm. This includes
+the proof's +50 ppm rate and noninteger measured rates; a zero-rate-error
+constant alignment is not turned into an unnecessary filtered derivative.
+The explicit selected candidate channel is the same native ordinal used
+in the measurement (one mono output channel in this profile).
+
+For integer reference sample `r`, the candidate source position is
+
+```
+x = candidate_anchor + (r - reference_anchor) * rate_num/rate_den
+```
+
+Kimo computes the exact integer quotient and remainder using integer
+arithmetic, not a repeating floating-point time increment. The PCM
+interpolator uses a finite, normalized 97-tap low-pass sinc kernel,
+radius 48 source samples, a continuous Kaiser-minus-one window (beta 10,
+zero at support edges), 2,048 phase intervals and convex interpolation
+between table rows. A nominal 22 kHz candidate input cutoff is reduced by
+`min(1,rate_den/rate_num)` for rates above one. Each phase is DC-normalized;
+float64 accumulation is in a fixed tap order with a final float32
+conversion. The sample-coordinate arithmetic is exact; reconstruction
+is a finite approximating filter rather than mathematically perfect
+sinc or guaranteed universally transparent analog re-recording. The
+phase table occupies 1,590,024 native bytes and a 97-sample filter ring;
+the source and output stream in bounded blocks. No deep input coordinate
+requires filling a large in-memory lead-in. Each selected source neighborhood
+must really exist and contain finite PCM words; no edge padding or missing
+sample treatment. Integer PCM32 is decoded directly to float64 for this
+filter, not rounded to float32 first. Output count is exactly
+`reference_end_sample_exclusive - reference_start_sample`. Reference-sample
+positions and the same filter kernel are independent of the requested
+interval, so overlapping derivatives from the same confirmed measurement
+and executable agree byte-for-byte in their PCM overlap.
+
+Measurement and derivative processing read original source bytes from
+local regular-file handles, hashing each complete byte stream (including
+unselected channels and ancillary data). After replay, candidate PCM
+for the actual output is read again through this same native verified
+scanner, with no FFmpeg autodetection, remote/indirect references,
+proxy, resampling sidecar, or mixed-stream channel routing. File I/O scales
+with whole original size even when output is short, and CPU work scales
+with requested derivative samples. The source/table/output buffers remain
+bounded; no claim of feature-film export throughput without measurement.
+
+`conformed.wav` contains new ordinary mono float32 WAVE `fmt`, `fact`
+and transformed `data` chunks only. No original BWF `bext`,
+time_reference, OriginatorReference, UMID, loudness, iXML or auxiliary
+metadata is copied or invented: this is a different sample clock, not an
+unchanged recording identity. Retain the pinned original. `manifest.json`
+contains the complete replayed measurement and original identity,
+native chunk inventory/disposition, exact source filter span and
+endpoint quotient/remainder, derivative reference sample interval,
+filter parameters, exact output and PCM hashes, and no automatic-edit/
+genlock/pitch-preservation claim. The output file starts at local sample
+zero: use the explicit manifest reference interval for subsequent
+editorial placement rather than infer source SMPTE or recording time.
+
+Windows/Linux publication requires a new destination directory with an
+existing parent; the explicit output budget covers the total waveform and
+serialized JSON manifest bytes. Data and receipt are complete, synced and independently
+byte-hash verified before the standard no-replace directory publisher
+exposes them together. A failed measurement, source drift, invalid
+range, resource/time limit, incomplete stream, nonfinite output, or
+existing destination never publishes an incomplete derivative or
+overwrites a prior result. Explicit source hashes describe the actual
+observed/read original byte streams, not perpetual immutability of
+the originals after the operation finishes.
+
+Pure source tests include sparse 20-minute-position references at
++/-50, +/-250 and +/-1000 ppm, independent arithmetic and tone probes,
+exact overlap/sample counts, impulse peak timing, filter passband/alias
+probes and refusal of missing support/digest mismatch/invalid intervals.
+Actual native end-to-end tests use the measured 24-second synthetic
+RIFF/RF64 recordings, real ordinary WAVE derivatives, exact overlapping
+PCM and identified original BWF metadata that stays in the original.
+No assumption of nonlinear drift between observations, absolute recorder
+calibration, embedded jam-sync, video genlock or automatic sound edit.

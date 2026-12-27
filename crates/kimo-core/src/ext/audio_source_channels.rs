@@ -391,17 +391,22 @@ fn native_sample(f:Format,b:&[u8])->Result<f32,String>{
     if !x.is_finite(){return Err("nonfinite selected source PCM word".into());}
     Ok(x)
 }
-pub(super) fn read_pinned_pcm_windows(source:&Path,pin:&crate::media_pins::Pin,channel:usize,ranges:&[std::ops::Range<u64>])->Result<NativeWindows,String>{
-    if !(1..=8).contains(&ranges.len())||ranges.windows(2).any(|w|w[0].end>w[1].start){
-        return Err("clock measurement needs 1..8 ordered nonoverlapping source windows".into())
+// Shared one-pass exact native PCM scanner. Consumers see only selected
+// ordinal words from explicit admitted ranges; all source bytes (including
+// skipped words and metadata) still participate in the original pin hash.
+pub(super) struct NativePcmInfo{
+    pub(super) channels:usize,
+    pub(super) frames:u64,
+    pub(super) encoding:&'static str,
+    pub(super) container:&'static str,
+    pub(super) sha256:String,
+    pub(super) chunks:Vec<([u8;4],u64)>,
+}
+fn scan_pinned_pcm_ranges<F>(source:&Path,pin:&crate::media_pins::Pin,channel:usize,ranges:&[std::ops::Range<u64>],mut consume:F)->Result<NativePcmInfo,String>
+where F:FnMut(usize,u64,Format,&[u8])->Result<(),String>{
+    if !(1..=8).contains(&ranges.len())||ranges.iter().any(|r|r.start>=r.end)||ranges.windows(2).any(|w|w[0].end>w[1].start){
+        return Err("native PCM scan requires positive ordered nonoverlapping intervals".into());
     }
-    let mut total=0usize;
-    for r in ranges{
-        let n=r.end.checked_sub(r.start).and_then(|n|usize::try_from(n).ok()).filter(|&n|(24000..=96000).contains(&n))
-            .ok_or("clock measurement window must contain 24000..96000 native samples")?;
-        total=total.checked_add(n).ok_or("native window size overflow")?;
-    }
-    crate::audio::reserve_audio(total.checked_mul(4).and_then(|v|v.checked_add(BLOCK*3+65536)).ok_or("native window memory overflow")?).map_err(|e|e.to_string())?;
     let stamp=crate::proxy::stamp(source)?;
     let mut input=Input::new(source,pin.bytes)?;
     let mut h=[0u8;12];input.take(&mut h)?;
@@ -412,11 +417,12 @@ pub(super) fn read_pinned_pcm_windows(source:&Path,pin:&crate::media_pins::Pin,c
         _=>return Err("invalid RIFF/RF64 declared byte count".into()),
     };
     let mut fmt=None;let mut data_frames=None;let mut fact=None;
-    let mut windows=Vec::with_capacity(ranges.len());let mut buf=vec![0u8;BLOCK];
-    let mut chunks=if ds.is_some(){1usize}else{0};
+    let mut buf=vec![0u8;BLOCK];
+    let mut chunks=Vec::new();
+    if ds.is_some(){chunks.push((*b"ds64",28));}
     while input.pos<input.size{
         crate::guard::check();
-        if chunks>=MAX_CHUNKS{return Err("too many WAVE chunks for native measurement".into());}chunks+=1;
+        if chunks.len()>=MAX_CHUNKS{return Err("too many native WAVE chunks".into());}
         let mut ch=[0u8;8];input.take(&mut ch)?;let id=&ch[..4];
         let n32=u32le(&ch[4..]);
         let n=if id==b"data"&&ds.is_some(){
@@ -425,6 +431,7 @@ pub(super) fn read_pinned_pcm_windows(source:&Path,pin:&crate::media_pins::Pin,c
             if n32==u32::MAX{return Err("unsupported WAVE extended chunk size".into());}u64::from(n32)
         };
         if add(input.pos,padded(n)?)?>input.size{return Err("declared WAVE chunk extends beyond source".into());}
+        chunks.push((id.try_into().unwrap(),n));
         match id{
             b"fmt "=>{
                 if fmt.is_some()||data_frames.is_some()||!(n==16||n==18||n==40){return Err("duplicate/late/unsupported WAVE fmt".into());}
@@ -442,22 +449,20 @@ pub(super) fn read_pinned_pcm_windows(source:&Path,pin:&crate::media_pins::Pin,c
                 if n==0||n%stride as u64!=0{return Err("WAVE data does not contain whole nonempty sample frames".into());}
                 let frames=n/stride as u64;
                 if ds.is_some_and(|v|v.samples!=frames){return Err("RF64 declared sample count differs from actual PCM frames".into());}
-                if ranges.last().is_some_and(|r|r.end>frames){return Err("clock measurement window exceeds actual source PCM interval".into());}
-                let width=f.sample_bytes();let offset=channel*width;
+                if ranges.last().is_some_and(|r|r.end>frames){return Err("native PCM interval exceeds actual source; no edge padding".into());}
                 let mut at=0u64;
-                for r in ranges{
+                for (index,r) in ranges.iter().enumerate(){
                     input.discard(mul(r.start-at,stride as u64)?,&mut buf)?;
-                    let mut left=r.end-r.start;let mut pcm=Vec::with_capacity(left as usize);
-                    while left>0{
+                    let mut pos=r.start;
+                    while pos<r.end{
                         crate::guard::check();
-                        let take=left.min((buf.len()/stride)as u64)as usize;
-                        input.take(&mut buf[..take*stride])?;
-                        for frame in buf[..take*stride].chunks_exact(stride){
-                            pcm.push(native_sample(f,&frame[offset..offset+width])?);
-                        }
-                        left-=take as u64;
+                        let take=(r.end-pos).min((buf.len()/stride)as u64)as usize;
+                        let raw=&mut buf[..take*stride];
+                        input.take(raw)?;
+                        consume(index,pos,f,raw)?;
+                        pos+=take as u64;
                     }
-                    at=r.end;windows.push(pcm);
+                    at=r.end;
                 }
                 input.discard(mul(frames-at,stride as u64)?,&mut buf)?;
                 data_frames=Some(frames);
@@ -477,8 +482,63 @@ pub(super) fn read_pinned_pcm_windows(source:&Path,pin:&crate::media_pins::Pin,c
         !std::fs::symlink_metadata(source).map_err(|e|e.to_string())?.file_type().is_file(){
         return Err("pinned original full SHA-256 or file identity changed during native window read".into());
     }
-    if windows.len()!=ranges.len(){return Err("native window read incomplete".into());}
-    Ok(NativeWindows{windows,channels:f.channels,frames,encoding:f.encoding(),container:if ds.is_some(){"rf64"}else{"riff"},sha256:hash})
+    Ok(NativePcmInfo{channels:f.channels,frames,encoding:f.encoding(),container:if ds.is_some(){"rf64"}else{"riff"},sha256:hash,chunks})
+}
+
+
+pub(super) fn read_pinned_pcm_windows(source:&Path,pin:&crate::media_pins::Pin,channel:usize,ranges:&[std::ops::Range<u64>])->Result<NativeWindows,String>{
+    if !(1..=8).contains(&ranges.len())||ranges.windows(2).any(|w|w[0].end>w[1].start){
+        return Err("clock measurement needs 1..8 ordered nonoverlapping source windows".into())
+    }
+    let mut total=0usize;
+    for r in ranges{
+        let n=r.end.checked_sub(r.start).and_then(|n|usize::try_from(n).ok()).filter(|&n|(24000..=96000).contains(&n))
+            .ok_or("clock measurement window must contain 24000..96000 native samples")?;
+        total=total.checked_add(n).ok_or("native window size overflow")?;
+    }
+    crate::audio::reserve_audio(total.checked_mul(4).and_then(|v|v.checked_add(BLOCK*3+65536)).ok_or("native window memory overflow")?).map_err(|e|e.to_string())?;
+    let mut windows=ranges.iter().map(|r|Vec::with_capacity((r.end-r.start)as usize)).collect::<Vec<_>>();
+    let info=scan_pinned_pcm_ranges(source,pin,channel,ranges,|index,_pos,f,raw|{
+        let width=f.sample_bytes();let offset=channel*width;
+        for frame in raw.chunks_exact(f.stride()){
+            windows[index].push(native_sample(f,&frame[offset..offset+width])?);
+        }
+        Ok(())
+    })?;
+    if windows.iter().zip(ranges).any(|(x,r)|x.len()as u64!=r.end-r.start){return Err("native window read incomplete".into());}
+    Ok(NativeWindows{windows,channels:info.channels,frames:info.frames,encoding:info.encoding,container:info.container,sha256:info.sha256})
+}
+
+// The derivative uses a fixed 97-sample ring and explicitly decoded f64
+// source words (integer PCM32 does not lose its low bits before filtering).
+fn native_sample_f64(f:Format,b:&[u8])->Result<f64,String>{
+    let x=match(f.kind,f.bits){
+        (1,16)=>i16::from_le_bytes(b.try_into().unwrap())as f64/32768.,
+        (1,24)=>{
+            let sign=if b[2]&0x80!=0{255}else{0};
+            i32::from_le_bytes([b[0],b[1],b[2],sign])as f64/8388608.
+        }
+        (1,32)=>i32::from_le_bytes(b.try_into().unwrap())as f64/2147483648.,
+        (3,32)=>f64::from(f32::from_le_bytes(b.try_into().unwrap())),
+        _=>return Err("unsupported native sample word".into()),
+    };
+    if !x.is_finite(){return Err("nonfinite selected source PCM word".into());}
+    Ok(x)
+}
+pub(super) fn visit_pinned_pcm_interval<F>(source:&Path,pin:&crate::media_pins::Pin,channel:usize,range:std::ops::Range<u64>,mut consume:F)->Result<NativePcmInfo,String>
+where F:FnMut(u64,f64)->Result<(),String>{
+    crate::audio::reserve_audio(BLOCK*3+65536).map_err(|e|e.to_string())?;
+    scan_pinned_pcm_ranges(source,pin,channel,&[range],|_,pos,f,raw|{
+        let width=f.sample_bytes();let offset=channel*width;
+        for(i,frame)in raw.chunks_exact(f.stride()).enumerate(){
+            consume(pos+i as u64,native_sample_f64(f,&frame[offset..offset+width])?)?;
+        }
+        Ok(())
+    })
+}
+pub(super) fn mono_float_header(frames:u64)->Result<Vec<u8>,String>{
+    let f=Format{channels:1,kind:3,bits:32,source_mask:None};
+    Ok(out_header(f,1,frames,None)?.bytes)
 }
 
 fn run(ss:&mut Session,a:&Value)->Result<Value,String>{
