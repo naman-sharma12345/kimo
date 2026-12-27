@@ -25,6 +25,7 @@ mod noise_restore;
 mod stem_import;
 mod stems;
 mod spatial;
+mod split_mono;
 mod waveform_repair;
 const NAMES: [&str; 6] = ["FL", "FR", "FC", "LFE", "SL", "SR"];
 type Matrix = [[f32; 6]; 6];
@@ -810,6 +811,7 @@ pub fn commands() -> Vec<Command> {
         ],&["path"]),
         run:run_stems
     },
+    split_mono::command(),
     Command{
         name:"inspect_surround_stems",
         description:"Inspect an authored Kimo surround stem TAR and validate its actual WAVE/BWF headers. Reports sample-reference alignment and every named tap; no files imported, and PCM payloads are checked only upon selected import.",

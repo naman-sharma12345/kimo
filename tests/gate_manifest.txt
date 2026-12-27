@@ -573,6 +573,7 @@ py surround_stem_import_stdio.py fast
 py surround_native_src_stdio.py fast
 py surround_native_tape_stdio.py fast
 py surround_fold_down_stdio.py fast
+py split_mono_bwf_stdio.py fast
 py surround_noise_restore_stdio.py fast
 py surround_convolution_stdio.py fast
 py surround_pinned_sources_stdio.py fast

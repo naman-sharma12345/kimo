@@ -185,7 +185,7 @@ pub(super) fn available_bytes(_: &Path) -> Option<u64> {
 // WAVEFORMATEXTENSIBLE, 5.1(side), optional RF64 sizes and bext version
 // zero time-reference field. Float WAVE is not implied to be the integer
 // BWF exchange profile; its BWF-compatible time-reference is intentional.
-fn wave_header(frames: u64, float: bool, reference: u64) -> Result<(Vec<u8>, bool), String> {
+pub(super) fn wave_header(frames: u64, float: bool, reference: u64) -> Result<(Vec<u8>, bool), String> {
     let bits = if float { 32u16 } else { 24 };
     let align = 6 * bits / 8;
     let data = frames
