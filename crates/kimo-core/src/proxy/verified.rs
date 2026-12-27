@@ -862,12 +862,78 @@ fn generate_mode(
         }),
     };
     metadata(p, id, &q)?;
+    if let Some(v) = &q.verified_vfr {
+        verify_vfr_packet_clock(&tmp.0, v, deadline)?;
+    }
     crate::guard::check();
     std::fs::hard_link(&tmp.0, &dest)
         .map_err(|e| format!("cannot publish verified proxy without overwrite: {e}"))?;
     Ok(q)
 }
 
+/// The persisted map is not itself an access proof. Recheck the actual
+/// immutable all-intra proxy's packet map on every explicit request. Its
+/// packets are presentation ordered and pair one-to-one with decoded
+/// source pictures verified during generation.
+fn verify_vfr_packet_clock(path: &Path, v: &VerifiedVfr, deadline: Instant) -> Result<(), String> {
+    let doc = probe(
+        path,
+        &[
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=time_base,duration_ts:packet=pts,dts,duration,flags",
+            "-show_packets",
+        ],
+        4 << 20,
+        deadline,
+    )?;
+    let stream = doc["streams"]
+        .as_array()
+        .filter(|a| a.len() == 1)
+        .and_then(|a| a.first())
+        .ok_or("verified VFR proxy packet stream missing")?;
+    let rate = ratio(&stream["time_base"])?;
+    let equal = |a: i64, b: i64| {
+        i128::from(a) * i128::from(v.source_time_base_num) * i128::from(rate.1)
+            == i128::from(b) * i128::from(rate.0) * i128::from(v.source_time_base_den)
+    };
+    let packets = doc["packets"]
+        .as_array()
+        .filter(|a| a.len() == v.presentation_ticks.len())
+        .ok_or("verified VFR proxy packet count differs from persisted original PTS map")?;
+    for (i, p) in packets.iter().enumerate() {
+        crate::guard::check();
+        let start = int(&p["pts"]).ok_or("VFR proxy packet PTS missing")?;
+        let end = start
+            .checked_add(
+                int(&p["duration"])
+                    .filter(|n| *n > 0)
+                    .ok_or("VFR proxy packet duration missing")?,
+            )
+            .ok_or("VFR proxy packet extent overflow")?;
+        let out = v
+            .presentation_ticks
+            .get(i + 1)
+            .copied()
+            .unwrap_or(v.exclusive_end_tick);
+        if int(&p["dts"]) != Some(start)
+            || !p["flags"]
+                .as_str()
+                .is_some_and(|s| s.contains('K') && !s.contains('D'))
+            || !equal(v.presentation_ticks[i], start)
+            || !equal(out, end)
+        {
+            return Err(format!("verified VFR proxy native packet clock differs from persisted original PTS map at ordinal {i}"));
+        }
+    }
+    if int(&stream["duration_ts"]).is_none_or(|end| !equal(v.exclusive_end_tick, end)) {
+        return Err(
+            "verified VFR proxy exclusive packet extent differs from persisted original map".into(),
+        );
+    }
+    Ok(())
+}
 /// Explicit native viewer. This never prepares or inserts a project-rate
 /// timeline cache. The native ordinal is selected from the proved PTS map,
 /// decoded without fps/seek interpolation and independently rehashed.
@@ -920,6 +986,7 @@ pub(crate) fn preview_vfr(
     let deadline = Instant::now()
         .checked_add(Duration::from_secs(crate::guard::limits().timeout_s))
         .ok_or("VFR preview deadline overflow")?;
+    verify_vfr_packet_clock(&proxy, v, deadline)?;
     let n = (q.width as usize)
         .checked_mul(q.height as usize)
         .ok_or("VFR preview pixel overflow")?;

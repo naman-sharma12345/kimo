@@ -555,6 +555,20 @@ fn verified_vfr_explicit_pts_inventory_gap_boundary_and_ordinary_renderer_bypass
     assert!(dispatch(&mut r, "load_project", &json!({"path":bad}))
         .unwrap_err()
         .contains("schema_version 21"));
+    let mut plausible = v.clone();
+    plausible["proxies"]["entries"][&id]["verified_vfr"]["presentation_ticks"][5] = json!(6007);
+    let tampered = t.p("plausible-but-wrong-map.kimo");
+    fs::write(&tampered, serde_json::to_vec(&plausible).unwrap()).unwrap();
+    op(&mut r, "load_project", json!({"path":tampered}));
+    let refuse = t.p("map-must-not-render.png");
+    let e = dispatch(
+        &mut r,
+        "proxy_preview_verified_vfr",
+        &json!({"asset_id":id,"source_tick":"6006","path":refuse}),
+    )
+    .unwrap_err();
+    assert!(e.contains("packet clock differs"), "{e}");
+    assert!(!refuse.exists());
     v["proxies"]["entries"][&id]["verified_vfr"]["presentation_ticks"][5] = json!(4004);
     let bad = t.p("bad-map.kimo");
     fs::write(&bad, serde_json::to_vec(&v).unwrap()).unwrap();
