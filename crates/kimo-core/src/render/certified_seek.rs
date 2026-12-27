@@ -637,3 +637,7 @@ pub(super) fn try_decode(
         Err(_) => Attempt::NotAdmitted,
     }
 }
+
+#[cfg(test)]
+#[path = "certified_seek/tests.rs"]
+mod tests;
