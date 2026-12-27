@@ -81,7 +81,7 @@ fn packet_inventory(
         .ok_or("verified copy requires exactly one silent picture stream")?;
     let v = &streams[0];
     if v["codec_type"] != "video"
-        || h["chapters"].as_array().is_some_and(|x| !x.is_empty())
+        || h["chapters"].as_array().is_none_or(|x| !x.is_empty())
         || v["color_space"] != "bt709"
         || v["color_primaries"] != "bt709"
         || v["color_transfer"] != "bt709"
@@ -226,9 +226,46 @@ fn packet_inventory(
         first_size,
     ))
 }
+/// H.264 can carry a later SPS with a different image interpretation even
+/// when the container's first stream header is completely correct. Require
+/// every actually decoded picture to retain the same exact presentation
+/// clock/raster/SAR/SDR interpretation as the admitted project.
+fn validate_frame_interpretation(frames: &Value, inventory: &Inventory) -> Result<(), String> {
+    let rows = frames["frames"]
+        .as_array()
+        .filter(|rows| rows.len() == inventory.packets.len())
+        .ok_or("incomplete decoded frame interpretation inventory")?;
+    for (i, f) in rows.iter().enumerate() {
+        crate::guard::check();
+        if int(&f["best_effort_timestamp"]) != (i as i64).checked_mul(inventory.step)
+            || int(&f["width"]) != Some(i64::from(inventory.width))
+            || int(&f["height"]) != Some(i64::from(inventory.height))
+            || f["pix_fmt"] != "yuv420p"
+            || f["sample_aspect_ratio"] != "1:1"
+            || int(&f["interlaced_frame"]) != Some(0)
+            || int(&f["repeat_pict"]) != Some(0)
+            || f["color_range"] != "tv"
+            || f["color_space"] != "bt709"
+            || f["color_primaries"] != "bt709"
+            || f["color_transfer"] != "bt709"
+            || f["chroma_location"] != "left"
+            || f["side_data_list"].as_array().is_some_and(|rows| {
+                rows.iter().any(|row| {
+                    row["side_data_type"] != "H.26[45] User Data Unregistered SEI message"
+                })
+            })
+        {
+            return Err(format!(
+                "decoded source frame interpretation or native clock changed at frame {i}"
+            ));
+        }
+    }
+    Ok(())
+}
 fn parse_frames(text: &str, inventory: &Inventory) -> Result<Vec<String>, String> {
     let mut timebase = false;
     let mut raster = false;
+    let mut sar = false;
     let mut codec = false;
     let mut dtype = false;
     let mut algorithm = false;
@@ -241,6 +278,9 @@ fn parse_frames(text: &str, inventory: &Inventory) -> Result<Vec<String>, String
             }
             if let Some(dim) = l.strip_prefix("#dimensions 0:") {
                 raster = dim.trim() == format!("{}x{}", inventory.width, inventory.height);
+            }
+            if let Some(c) = l.strip_prefix("#sar 0:") {
+                sar = c.trim() == "1/1";
             }
             if let Some(c) = l.strip_prefix("#codec_id 0:") {
                 codec = c.trim() == "rawvideo";
@@ -277,6 +317,7 @@ fn parse_frames(text: &str, inventory: &Inventory) -> Result<Vec<String>, String
     }
     if !timebase
         || !raster
+        || !sar
         || !codec
         || !dtype
         || !algorithm
@@ -339,6 +380,11 @@ fn observe(snapshot: &Snapshot, rate: FrameRate, end: Instant) -> Result<Invento
     }
     drop(f);
     drop(idr);
+    let frames = certified_seek::probe(snapshot.member(), &["-select_streams","v:0","-show_frames","-show_entries",
+        "frame=best_effort_timestamp,width,height,pix_fmt,sample_aspect_ratio,interlaced_frame,repeat_pict,color_range,color_space,color_primaries,color_transfer,chroma_location:frame_side_data=side_data_type"],
+        count.saturating_mul(768).saturating_add(4096),end)?;
+    validate_frame_interpretation(&frames, &result)?;
+    drop(frames);
     let mut cmd = Command::new("ffmpeg");
     cmd.args([
         "-v",
@@ -567,7 +613,7 @@ impl CertifiedCopy {
         self.snapshot.verify_original(&self.original, end)?;
         Ok(
             json!({"verified":true,"counted_by":"decoded_frames","decoded_frames":self.frames,"frames_total":self.frames,"video_duration":self.duration,
-            "pts_monotonic":true,"audio_duration":null,"problems":[],"exact_packet_pts_dts_duration":true,"all_packet_payload_sha256_equal":true,"complete_native_yuv420p_frame_sha256_equal":true,"decoder_interpretation_equal":true}),
+            "pts_monotonic":true,"audio_duration":null,"problems":[],"exact_packet_pts_dts_duration":true,"all_packet_payload_sha256_equal":true,"complete_native_yuv420p_frame_sha256_equal":true,"decoder_interpretation_equal":true,"all_decoded_frame_interpretations_qualified":true}),
         )
     }
 }

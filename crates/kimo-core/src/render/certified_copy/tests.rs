@@ -33,7 +33,8 @@ impl Drop for Temp {
     }
 }
 fn fixture(path: &Path, b: u32, sar: &str, tag: &str) {
-    let params = format!("colorprim={tag}:transfer={tag}:colormatrix={tag}:open-gop=0");
+    let params =
+        format!("colorprim={tag}:transfer={tag}:colormatrix={tag}:open-gop=0:repeat-headers=1");
     let o = Command::new("ffmpeg")
         .args([
             "-v",
@@ -292,4 +293,56 @@ fn certified_copy_packet_and_decoded_evidence_cannot_be_forged_or_truncated() {
     assert!(packet_inventory(&h, &short, rate, bytes).is_err());
     let fake=format!("#tb 0: 1/1000\n#dimensions 0: 96x64\n#codec_id 0: rawvideo\n#media_type 0: video\n#hash: SHA256\n0,0,0,40,9216,{}\n","0".repeat(64));
     assert!(parse_frames(&fake, &ref_data).is_err());
+}
+
+#[test]
+fn cfr_midstream_sps_color_change_refuses_despite_correct_initial_avc_header() {
+    let t = Temp::new();
+    let a = t.path("a.mp4");
+    let b = t.path("b.mp4");
+    let changed = t.path("midstream.mp4");
+    fixture(&a, 0, "1", "bt709");
+    fixture(&b, 0, "1", "smpte170m");
+    let concat = t.path("concat.txt");
+    fs::write(&concat, "file 'a.mp4'\nfile 'b.mp4'\n").unwrap();
+    let o = Command::new("ffmpeg")
+        .args([
+            "-v", "error", "-nostdin", "-f", "concat", "-safe", "0", "-i",
+        ])
+        .arg(&concat)
+        .args(["-an", "-c:v", "copy", "-video_track_timescale", "1000"])
+        .arg(&changed)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let header = certified_seek::probe(
+        &changed,
+        &["-show_streams", "-show_format"],
+        HEADER_CAP,
+        deadline().unwrap(),
+    )
+    .unwrap();
+    let first = &header["streams"][0];
+    assert_eq!(first["color_space"], "bt709");
+    assert_eq!(first["avg_frame_rate"], "25/1");
+    assert_eq!(first["nb_frames"], "200");
+    let frames = certified_seek::probe(
+        &changed,
+        &[
+            "-select_streams",
+            "v:0",
+            "-show_frames",
+            "-show_entries",
+            "frame=best_effort_timestamp,color_space",
+        ],
+        1 << 20,
+        deadline().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(frames["frames"][99]["color_space"], "bt709");
+    assert_eq!(frames["frames"][100]["color_space"], "smpte170m");
+    let Err(e) = CertifiedCopy::prepare(&project(&changed, 8.)) else {
+        panic!("midstream color interpretation change was misqualified")
+    };
+    assert!(e.contains("decoded source frame interpretation"), "{e}");
 }

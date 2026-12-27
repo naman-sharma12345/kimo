@@ -18,6 +18,9 @@ no other stream, rotation, timecode, chapters, unsupported side data, grade,
 transforms, compositing, audio or color conversion. The native packet lattice
 must cover every unique PTS from zero to the exclusive end, every exact
 DTS and duration tick in decode order, and start with an actual AVC IDR.
+Every actual decoded frame must retain the initial raster, square-pixel
+progressive YUV420p limited-range BT.709 interpretation and exact presentation
+clock; an AVC midstream SPS change cannot evade the first-header check.
 B-pictures are allowed; cutting off their tail is not. A matching average
 frame rate is not evidence of CFR. No VFR, partial clip, mixed-media edit,
 untagged/managed HDR source or approximate clock is eligible.
@@ -48,7 +51,7 @@ Resource limits: 256 MiB regular original/candidate each, 24,000 packets and
 and complete framehash outputs, 60-second proof deadlines capped by the
 engine export timeout. Small/large machine performance depends on source,
 codec, I/O and verification overhead; two complete native decode oracles
-add work by design. This is an output-content correctness and no-reencode
+plus bounded per-frame interpretation audits add work by design. This is an output-content correctness and no-reencode
 capability, not a universal latency claim.
 
 Focused `cargo test --locked -p kimo-core --lib render::certified_copy::tests`
