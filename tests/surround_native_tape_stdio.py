@@ -115,16 +115,33 @@ def proof(k,d):
     refused(lambda:c('export_surround_master',path=str(oldpcm),overwrite=True),'verified half-open reverse picture clock')
     refused(lambda:c('export_surround_movie',path=str(oldmovie),profile='png_pcm_mov',overwrite=True),'verified half-open reverse picture clock')
     assert oldpcm.read_bytes()==b'prior PCM master' and oldmovie.read_bytes()==b'prior movie master'
+    # Compare reverse against the exact same native forward color pipeline.
+    # RGB8 source values are not themselves an RGB48 rendering oracle:
+    # existing color conversion can move a displayed RGB8 code by one.
+    # Verify every source ordinal independently at RGB8, then demand whole
+    # RGB48 frame identity for reverse and crop without rounding away errors.
+    def movie_picture(path,pix_fmt):
+        return subprocess.check_output(['ffmpeg','-v','error','-i',str(path),'-map','0:v:0','-c:v','rawvideo','-pix_fmt',pix_fmt,'-f','rawvideo','-'])
+    assert movie_picture(video,'rgb24')==rgb
+    c('set_time_mode',clip_id=pic,mode='normal')
+    forward=d/'forward-av.mov'
+    c('export_surround_movie',path=str(forward),profile='png_pcm_mov')
+    shown=movie_picture(forward,'rgb24')
+    assert len(shown)==len(rgb) and max(abs(a-b) for a,b in zip(shown,rgb))<=1
+    assert audio(forward)==pcm(NF,6,av_marks)
+    stride=32*32*6
+    forward48=movie_picture(forward,'rgb48le')
+    assert len(forward48)==F*stride
     c('set_time_mode',clip_id=pic,mode='reverse',picture_clock='half_open')
     fixed=d/'fixed-av.mov'
     c('export_surround_movie',path=str(fixed),profile='png_pcm_mov')
-    got=subprocess.check_output(['ffmpeg','-v','error','-i',str(fixed),'-map','0:v:0','-c:v','rawvideo','-pix_fmt','rgb24','-f','rawvideo','-'])
-    assert got==reverse(rgb,32*32*3), 'half-open reverse picture must read 5,4,3,2,1,0 exactly once'
+    got=movie_picture(fixed,'rgb48le')
+    assert got==reverse(forward48,stride), 'half-open reverse picture must read 5,4,3,2,1,0 exactly once'
     assert audio(fixed)==pcm(NF,6,[(NF-1-i,ch,val) for i,ch,val in av_marks])
     crop=d/'fixed-av-crop.mov'
     c('export_surround_movie',path=str(crop),profile='png_pcm_mov',start_frame=1,end_frame=5)
-    got_crop=subprocess.check_output(['ffmpeg','-v','error','-i',str(crop),'-map','0:v:0','-c:v','rawvideo','-pix_fmt','rgb24','-f','rawvideo','-'])
-    assert got_crop==got[32*32*3:5*32*32*3]
+    got_crop=movie_picture(crop,'rgb48le')
+    assert got_crop==got[stride:5*stride]
     assert audio(crop)==audio(fixed)[1920*18:5*1920*18]
     saved=d/'half-open-reverse.kimo';c('save_project',path=str(saved))
     assert json.loads(saved.read_text())['kimo']['schema_version']==17
