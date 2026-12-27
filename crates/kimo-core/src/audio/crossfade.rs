@@ -133,6 +133,9 @@ pub(crate) fn legacy_interchange_audio_losses(
     p: &Project,
     notes: &mut Vec<String>,
 ) -> Result<serde_json::Value, String> {
+    if super::native_pcm::project_has(p) {
+        return Err("legacy interchange cannot preserve the certified native PCM source phase; use the exact embedded sound-post handoff or print the mix".into());
+    }
     fn active(ts: &[Track]) -> Option<&str> {
         for c in ts.iter().flat_map(|t| &t.clips) {
             let a = &c.audio;

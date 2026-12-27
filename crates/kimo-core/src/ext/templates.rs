@@ -42,6 +42,7 @@ fn template_define(ss: &mut Session, a: &Value) -> Result<Value, String> {
 }
 fn find<'a>(ss: &'a Session, name: &str) -> Result<&'a Template, String> { ss.project.templates.iter().find(|t| t.name == name).ok_or_else(|| { let names: Vec<String> = ss.project.templates.iter().map(|t| t.name.clone()).collect(); format!("unknown_template: no template '{name}' (defined: {})", if names.is_empty() { "none".into() } else { names.join(", ") }) }) }
 fn guard_pinned_template_export(p:&crate::model::Project,t:&Template)->Result<(),String>{
+    if crate::audio::native_pcm::template_has_clock(t){return Err("native PCM clock templates require the versioned project container; media-free legacy template packages have no reader gate".into())}
     if p.editorial.pinned_media.is_empty()&&p.editorial.pinned_sequence_inputs.is_empty(){return Ok(())}
     fn contains(v:&Value,paths:&[&str])->bool{match v{Value::String(s)=>paths.iter().any(|path|s.as_str()==*path),Value::Array(a)=>a.iter().any(|v|contains(v,paths)),Value::Object(o)=>o.values().any(|v|contains(v,paths)),_=>false}}
     let v=serde_json::to_value(t).map_err(|e|e.to_string())?;

@@ -229,6 +229,7 @@ fn encode_high_with(p:&Project,path:&str,format:&str,crf:u32,delivery_settings:&
         crate::audio::fit_master_pcm(&mut pcm,n).map_err(|e|e.to_string())?;
     }
     if pcm.iter().any(|v|v.abs()>1e-6){super::mux::audio(path,&pcm,format,count)?}
+    crate::audio::native_pcm::verify_current(p)?;
     Ok(count as f64/p.fps)
 }
 /// Exact integer16 transfer lookup, scoped to one native decode window.

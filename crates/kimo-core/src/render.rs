@@ -2014,7 +2014,7 @@ fn export_alpha_at(p: &Project, path: &str, format: &str, t_in: f64, t_out: f64,
         for m in slots { encoder.write(m.into_inner().unwrap().unwrap()?)?; }
         i = end;
     }
-    encoder.finish()?; cache.finish_original_continuation_delivery()?; Ok(n as f64 / p.fps)
+    encoder.finish()?; cache.finish_original_continuation_delivery()?; if audio { crate::audio::native_pcm::verify_current(p)?; } Ok(n as f64 / p.fps)
 }
 
 /// Join picture-only range exports (`export` with `audio:false`) in order with a stream copy, then mux ONE continuous audio stream for the same
@@ -2038,6 +2038,7 @@ fn join_export_at(p: &Project, parts: &[String], path: &str, start: f64) -> Resu
     if !out.status.success() { return Err(format!("join failed: {}", String::from_utf8_lossy(&out.stderr).trim())); }
     let span = sample_clock::joined_span(p.fps, fps0, start, frames)?;
     if let Some(pcm) = crate::audio::mix_for_mux(p, span)? { crate::color::mux::legacy_audio(path, &pcm, frames)?; }
+    crate::audio::native_pcm::verify_current(p)?;
     Ok(frames as f64 / fps0)
 }
 
@@ -2516,6 +2517,7 @@ fn export_range_cmd_inner(p: &Project, path: &str, f0: usize, f1: usize, mut com
         if let Some(pcm) = crate::audio::mix_for_mux(p, sample_clock::frame_span(f0, f1, p.fps))? {
             crate::color::mux::legacy_audio(path, &pcm, n)?;
         }
+        crate::audio::native_pcm::verify_current(p)?;
         stage(8, ta);
     }
     Ok(n as f64 / p.fps)

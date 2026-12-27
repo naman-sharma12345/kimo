@@ -307,6 +307,7 @@ fn join_verified_at(p: &crate::model::Project, parts: &[String], out: &str) -> R
     if let Err(e) = sync_file(&tmp) { cleanup(&tmp); return Err(e); }
     let v = verify_output(&tmp, frames, fps, if audible { Some(secs) } else { None });
     if v["verified"] != json!(true) { cleanup(&tmp); return Err(format!("join_unverified: the joined file failed verification and was discarded: {}", v["problems"])); }
+    if let Err(e)=crate::audio::native_pcm::verify_current(p){cleanup(&tmp);return Err(e);}
     std::fs::rename(&tmp, outp).map_err(|e| { cleanup(&tmp); format!("cannot move the verified join into place: {e}") })?; sync_dir(outp.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."))); cleanup(&tmp);
     Ok(json!({"duration": secs, "verified": true, "verify": v}))
 }

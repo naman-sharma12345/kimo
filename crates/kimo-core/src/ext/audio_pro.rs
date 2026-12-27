@@ -79,6 +79,7 @@ fn export_audio_as(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let codec: &[&str] = match ext.as_str() { "wav" => &["-c:a", "pcm_s24le"], "flac" => &["-c:a", "flac"], "mp3" => &["-c:a", "libmp3lame", "-b:a", "320k"], "m4a" | "aac" => &["-c:a", "aac", "-b:a", "256k"], "opus" | "ogg" => &["-c:a", "libopus", "-b:a", "192k"],
         o => return Err(format!("the extension must be .wav, .flac, .mp3, .m4a or .opus, got '.{o}'")) };
     let ch = a.get("channels").and_then(|v| v.as_u64()).unwrap_or(2); if ch != 2 && ch != 6 { return Err("channels must be 2 (stereo) or 6 (5.1)".into()); }
+    if ch==6 && crate::audio::native_pcm::project_has(&ss.project) { return Err("certified native PCM clock supports stereo delivery, not surround upmix".into()); }
     if ch==6&&ss.project.surround_mix.is_some(){
         if ext!="wav"{return Err("authored 5.1 prints require WAV/RF64".into());}
         let mut args=json!({"path":path,"overwrite":a.get("overwrite").and_then(Value::as_bool).unwrap_or(false)});
@@ -114,6 +115,7 @@ fn export_audio_as(ss: &mut Session, a: &Value) -> Result<Value, String> {
         cmd.args(["-nostdin","-v","error","-y","-i"]).arg(tmp).args(codec);
         if ch==6 {cmd.args(["-channel_layout","5.1"]);}
         if !cmd.arg(dest).status().map_err(|e|format!("ffmpeg: {e}"))?.success(){return Err(format!("ffmpeg could not write {path}"));}
+        crate::audio::native_pcm::verify_current(&ss.project)?;
         Ok(())
     };
     if a.get("overwrite").and_then(|x|x.as_bool()).unwrap_or(false){

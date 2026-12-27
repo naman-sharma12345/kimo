@@ -87,7 +87,8 @@ impl Wave {
             sha.update(block);
         }
         let mut extra = [0u8; 1];
-        if f.read(&mut extra).map_err(io_err)? != 0 || stamp(&f.metadata().map_err(io_err)?)? != before {
+        if f.read(&mut extra).map_err(io_err)? != 0 || stamp(&f.metadata().map_err(io_err)?)? != before
+            || stamp(&std::fs::symlink_metadata(path).map_err(io_err)?)? != before {
             return Err(err("native PCM source changed during bounded read"));
         }
         if sha.finish_hex() != digest {
@@ -321,6 +322,45 @@ fn canonical(p: &Project) -> bool {
             .flat_map(|v| v.sources.values()).any(|s| any(&s.tracks))
 }
 pub(crate) fn project_has(p: &Project) -> bool { any(&p.tracks) || canonical(p) }
+/// Templates author operations rather than live clips. Still require a reader
+/// that recognizes an explicit native-clock operation when saving them.
+pub(crate) fn template_has_clock(t: &crate::ext::templates::Template) -> bool {
+    fn contains(v: &Value) -> bool {
+        match v {
+            Value::Object(o) => o.get("tool").and_then(Value::as_str) == Some("set_native_pcm_clock")
+                || o.values().any(contains),
+            Value::Array(a) => a.iter().any(contains),
+            _ => false,
+        }
+    }
+    t.ops.iter().any(contains)
+}
+pub(crate) fn schema_has(p: &Project) -> bool { project_has(p) || p.templates.iter().any(template_has_clock) }
+
+/// Confirm the current original pathname still holds every used certified
+/// source after a long encode, before replacing a deliverable. Same regular
+/// bounded handle, full SHA, and actual native header; no cached stat proof.
+pub(crate) fn verify_current(p: &Project) -> Result<(), String> {
+    if !project_has(p) { return Ok(()); }
+    validate_project(p)?;
+    let mut seen = std::collections::BTreeSet::new();
+    for t in &p.tracks {
+        if crate::model::effective_mute(&p.tracks,t) { continue; }
+        for c in &t.clips {
+            if c.audio.mute { continue; }
+            let Some(clock) = &c.audio.native_pcm_clock else { continue; };
+            let Source::Media { asset } = &c.source else { return Err("native PCM source missing".into()); };
+            if !seen.insert(asset) { continue; }
+            let path = p.resolve(&p.assets.get(asset).ok_or("native PCM source asset missing")?.path);
+            let wave = Wave::read(Path::new(&path), clock.bytes, &clock.sha256).map_err(|e| e.to_string())?;
+            if &wave.clock != clock { return Err("native PCM source changed before publication".into()); }
+        }
+    }
+    Ok(())
+}
+pub(crate) fn inspect_source(path: &Path, bytes: u64, sha: &str) -> Result<Clock, String> {
+    Ok(Wave::read(path, bytes, sha).map_err(|e| e.to_string())?.clock)
+}
 fn check_clip(p: &Project, c: &Clip, clock: &Clock) -> Result<(), AudioError> {
     bounds(c, clock)?;
     let Source::Media { asset } = &c.source else { return Err(err("native PCM media clip required")); };

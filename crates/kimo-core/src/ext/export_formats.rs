@@ -66,6 +66,7 @@ fn export_format(ss: &mut Session, a: &Value) -> Result<Value, String> {
         c.arg(dst);
         let d = crate::render::export_range_cmd(p, dst, f0, f1, c, alpha, audio).map_err(|e| if fmt.ends_with("nvenc") { format!("{e} (NVENC needs an NVIDIA GPU and driver)") } else { e })?;
         if let Some(codec) = after { mux_audio(p, dst, codec, t0, t1)?; }
+        if audio || after.is_some(){crate::audio::native_pcm::verify_current(p)?;}
         Ok(d)
     };
     // Never publish picture-only output after a failed audio pass. Sequences
