@@ -329,17 +329,28 @@ fn ordinary(
             // A clip at the boundary is admitted with the same exact ULP
             // allowance as the persistent linked clock.
             let end = c.start + c.duration;
+            let actual_sound = occupancy::audio(p, c, false)?;
+            let earlier_sound = actual_sound.is_none_or(|(_, end)| end <= k.nearest_sample(lo));
             if c.audio.lead != 0. || c.audio.tail != 0. {
                 // The picture can end before the range while its L-cut
                 // sound still crosses it. Inspect the effective audio view
                 // before the early unaffected-picture shortcut.
                 let (audio, _) = crate::audio::audio_view(c);
-                if end <= k.seconds(lo) && audio.start + audio.duration <= k.seconds(lo) {
+                if end <= k.seconds(lo)
+                    && audio.start + audio.duration <= k.seconds(lo)
+                    && earlier_sound
+                {
                     continue;
                 }
                 return Err(format!("unlinked clip '{}' has split audio edges touching the extract scope; link/align or print its sound first",c.id));
             }
             if end <= k.seconds(lo) {
+                // A nested exact half-open audio view can ceil to a sample
+                // past the rounded NTSC cut even if nominal picture ends
+                // earlier. Retaining it would let shifted sound double-mix.
+                if !earlier_sound {
+                    return Err(format!("unlinked clip '{}' has an earlier audible sample extent crossing the range boundary; align or print that sound first",c.id));
+                }
                 continue;
             }
             let picture = picture_or_audio(p, c)?;
@@ -351,6 +362,16 @@ fn ordinary(
                 .admit(end, step)
                 .map_err(|e| format!("ordinary clip '{}' end: {e}", c.id))?;
             let op = class(a, b, lo, hi).map_err(|e| format!("ordinary clip '{}': {e}", c.id))?;
+            // A nominal whole picture/sound window must also be whole
+            // on the actual native PCM lattice. In particular flat audio
+            // floors its start but nested audio ceils its exclusive end.
+            if let Some((a, b)) = actual_sound {
+                let sound_class = class(a, b, k.nearest_sample(lo), k.nearest_sample(hi))
+                    .map_err(|e| format!("ordinary clip '{}' audible samples: {e}", c.id))?;
+                if sound_class != op {
+                    return Err(format!("ordinary clip '{}' nominal geometry and audible sample extent disagree at the range boundary; align or print that sound first",c.id));
+                }
+            }
             if op == Class::Before {
                 continue;
             }
