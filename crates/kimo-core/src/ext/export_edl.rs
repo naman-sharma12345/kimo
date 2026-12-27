@@ -109,6 +109,7 @@ fn to_fcpxml(title: &str, events: &[ExEvent], width: u32, height: u32, fps: f64)
 }
 
 fn export_edl(ss: &mut Session, a: &Value) -> Result<Value, String> {
+    if crate::reverse_picture::project_has(&ss.project){return Err("legacy timeline interchange cannot preserve this authored picture clock; print the half-open reverse source first".into());}
     let format = a.get("format").and_then(|v| v.as_str()).unwrap_or("cmx3600").to_string();
     if !["cmx3600", "otio", "fcpxml"].contains(&format.as_str()) { return Err(format!("format must be cmx3600, otio or fcpxml, got '{format}'")); }
     let fps = opt_num(a, "fps", ss.project.fps);

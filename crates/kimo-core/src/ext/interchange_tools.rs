@@ -91,6 +91,7 @@ fn to_model(p: &crate::model::Project, out: &mut Vec<String>) -> (MProject, Item
 }
 
 fn export_timeline(ss: &mut Session, a: &Value) -> Result<Value, String> {
+    if crate::reverse_picture::project_has(&ss.project){return Err("legacy timeline interchange cannot preserve this authored picture clock; print the half-open reverse source first".into());}
     let path = str_arg(a, "path")?.to_string();
     let fmt = a.get("format").and_then(|v| v.as_str()).map(String::from).unwrap_or_else(|| { let l = path.to_lowercase(); if l.ends_with(".fcpxml") { "fcpxml".into() } else if l.ends_with(".otio") { "otio".into() } else { "fcp7".into() } });
     if std::path::Path::new(&path).exists() && !a.get("overwrite").and_then(|v| v.as_bool()).unwrap_or(false) { return Err(format!("{path} exists; pass overwrite: true to replace it")); }

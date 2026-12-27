@@ -139,7 +139,7 @@ def proof(k,d):
         'direct_picture_bearing_reverse_refused_before_master_or_movie_replacement':True,'explicit_audio_only_reverse_native_movie_source_exact':True,'explicit_half_open_reverse_native_av_and_crop_exact':True,
         'native96k_slow_direct_preserves_32khz_source_samples':True,'fast_low_band_max_abs_error':err,
         'fast_alias_rejection_db':db,'exact_fast_forward_reverse_crop_float32_identity':True,
-        'unsupported_clock_keeps_prior_master':True,'minimum_schema':16}))
+        'unsupported_clock_keeps_prior_master':True,'minimum_schema':16,'exact_picture_minimum_schema':17}))
 
 if __name__=='__main__':
     root=Path(__file__).resolve().parents[1]

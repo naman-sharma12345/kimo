@@ -215,7 +215,7 @@ fn exact_half_open_reverse_has_no_duplicate_endpoint_and_retains_split_source_ph
         &mut s,
         "set_speed",
         json!({"clip_id":clip,"speed":2}),
-        "unity speed",
+        "cannot reinterpret half-open reverse source window",
     );
     reject(
         &mut s,
@@ -225,6 +225,14 @@ fn exact_half_open_reverse_has_no_duplicate_endpoint_and_retains_split_source_ph
     );
     op(&mut s, "split_clip", json!({"clip_id":clip,"at":t(5)}));
     compare(&mut s, &refs, &pcm, 2, 2, 6);
+    let exchange = d.0.join("unsafe.otio");
+    reject(
+        &mut s,
+        "export_timeline",
+        json!({"path":exchange,"format":"otio"}),
+        "print the half-open reverse",
+    );
+    assert!(!exchange.exists());
     let path = d.0.join("reversed.kimo");
     op(&mut s, "save_project", json!({"path":path}));
     let mut raw_project: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();

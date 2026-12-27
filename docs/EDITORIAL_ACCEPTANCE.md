@@ -635,7 +635,7 @@ Initial profile: direct top-level video media, unity speed, no competing
 retime/optical flow/posterize/echo/registered source clock, source bounds
 and exact frame lattice, no unverified transition handles. Mute sound or
 use exact sample-aligned edits; unsupported audio processors, J/L offsets,
-and nesting the reverse profile fail closed. Split and reverse head/tail
+and nesting the reverse profile fail closed. Legacy EDL/FCP/OTIO interchange is refused until the reversed interval is printed, since its reverse flag alone cannot preserve the new picture clock. Split and reverse head/tail
 trim maintain the original source-zero phase. Unreviewed automated source-window changes fail closed instead of reinterpreting the reverse trim. The regression
 `reverse_picture_clock` renders original distinct lossless picture ordinals,
 asserts exact signed stereo PCM independently, and checks scrub windows,
