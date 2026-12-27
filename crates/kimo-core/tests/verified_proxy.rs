@@ -31,6 +31,16 @@ fn op(s: &mut Session, n: &str, a: Value) -> Value {
     dispatch(s, n, &a).unwrap_or_else(|e| panic!("{n}: {e}"))
 }
 fn movie(path: &Path, vfr: bool, tags: bool) {
+    movie_variant(path, vfr, tags, false, false, false)
+}
+fn movie_variant(
+    path: &Path,
+    vfr: bool,
+    tags: bool,
+    flip: bool,
+    alternate_color: bool,
+    alternate_raster: bool,
+) {
     let mut c = Command::new("ffmpeg");
     c.args([
         "-v",
@@ -39,10 +49,23 @@ fn movie(path: &Path, vfr: bool, tags: bool) {
         "-f",
         "lavfi",
         "-i",
-        "testsrc2=s=96x64:r=24000/1001:d=1.001",
+        if alternate_raster {
+            "testsrc2=s=128x64:r=24000/1001:d=1.001"
+        } else {
+            "testsrc2=s=96x64:r=24000/1001:d=1.001"
+        },
     ]);
-    if vfr {
-        c.args(["-vf", "select=not(eq(n\\,5))"]);
+    match (vfr, flip) {
+        (true, true) => {
+            c.args(["-vf", "select=not(eq(n\\,5)),hflip"]);
+        }
+        (true, false) => {
+            c.args(["-vf", "select=not(eq(n\\,5))"]);
+        }
+        (false, true) => {
+            c.args(["-vf", "hflip"]);
+        }
+        _ => {}
     }
     c.args([
         "-an",
@@ -68,19 +91,24 @@ fn movie(path: &Path, vfr: bool, tags: bool) {
         "passthrough",
     ]);
     if tags {
+        let color = if alternate_color {
+            "smpte170m"
+        } else {
+            "bt709"
+        };
         c.args([
             "-x264-params",
-            "colorprim=bt709:transfer=bt709:colormatrix=bt709",
+            &format!("colorprim={color}:transfer={color}:colormatrix={color}"),
         ]);
         c.args([
             "-color_range",
             "tv",
             "-colorspace",
-            "bt709",
+            color,
             "-color_trc",
-            "bt709",
+            color,
             "-color_primaries",
-            "bt709",
+            color,
             "-chroma_sample_location",
             "left",
         ]);
@@ -886,4 +914,256 @@ fn verified_vfr_clip_refuses_ambiguous_authored_timing_transforms_and_stale_file
     .unwrap_err();
     assert!(e.contains("no overwrite"), "{e}");
     assert_eq!(fs::read(refused).unwrap(), b"retain me");
+}
+
+fn native_yuv(path: &Path) -> Vec<u8> {
+    let out = Command::new("ffmpeg")
+        .args(["-v", "error", "-threads", "1", "-i"])
+        .arg(path)
+        .args([
+            "-map",
+            "0:v:0",
+            "-an",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:v",
+            "rawvideo",
+            "-threads:v",
+            "1",
+            "-fps_mode",
+            "passthrough",
+            "-f",
+            "rawvideo",
+            "-",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out.stdout
+}
+fn vfr_track_setup(
+    t: &Temp,
+) -> (
+    Session,
+    String,
+    String,
+    String,
+    String,
+    PathBuf,
+    PathBuf,
+    PathBuf,
+    PathBuf,
+) {
+    let (mut s, id, a, first, proxy_a) = vfr_clip_setup(t);
+    let tr = s.project.tracks[0].id.clone();
+    let second = t.p("second-vfr.mp4");
+    movie_variant(&second, true, true, true, false, false);
+    let id_b = op(&mut s, "import_media", json!({"path":second}))["asset_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let b=op(&mut s,"add_clip",json!({"track_id":tr,"source_type":"media","asset_id":id_b,"start":clip_record_seconds(140),"duration":clip_record_seconds(8),"in_point":5205./24000.}))["clip_id"].as_str().unwrap().to_owned();
+    let proxy_b = t.p("second-proxy.mp4");
+    op(
+        &mut s,
+        "proxy_generate_verified_vfr",
+        json!({"asset_id":id_b,"path":proxy_b}),
+    );
+    (s, tr, a, b, id, first, second, proxy_a, proxy_b)
+}
+#[test]
+fn verified_vfr_track_draft_exact_record_movie_across_two_sources_and_gap_holds() {
+    let t = Temp::new();
+    let (mut s, tr, a, b, _, first, second, _, _) = vfr_track_setup(&t);
+    let before = serde_json::to_value(&s.project).unwrap();
+    let f0 = 123i64;
+    let f1 = 148i64;
+    let out = t.p("draft.mp4");
+    let r = op(
+        &mut s,
+        "proxy_preview_verified_vfr_track",
+        json!({"track_id":tr,"record_in_frame":f0,"record_out_exclusive_frame":f1,"path":out}),
+    );
+    assert_eq!(r["frames"], 25);
+    assert_eq!(r["record_rate_num"], 30000);
+    assert_eq!(r["record_rate_den"], 1001);
+    assert_eq!(r["draft_only"], true);
+    assert_eq!(r["source_monitor_only"], true);
+    assert_eq!(r["timeline_proxy_substitution"], false);
+    assert_eq!(r["audio"], false);
+    let sa = native_yuv(&first);
+    let sb = native_yuv(&second);
+    let count = 96 * 64 * 3 / 2;
+    assert_eq!(sa.len(), 23 * count);
+    assert_eq!(sb.len(), 23 * count);
+    assert_ne!(sa, sb);
+    let pts: Vec<i64> = (0..24).filter(|n| *n != 5).map(|n| n * 1001).collect();
+    let got = native_yuv(&out);
+    assert_eq!(got.len(), 25 * count);
+    let rows = r["record_frames"].as_array().unwrap();
+    assert_eq!(rows.len(), 25);
+    let mut unique = std::collections::BTreeSet::new();
+    for (i, rf) in (f0..f1).enumerate() {
+        let (clip, source, base, start) = if rf < 140 {
+            (&a, &sa, 2002, 120)
+        } else {
+            (&b, &sb, 5205, 140)
+        };
+        let tick_num = base * 5 + (rf - start) * 4004;
+        let ordinal = pts.partition_point(|p| p * 5 <= tick_num) - 1;
+        let expected = &source[ordinal * count..(ordinal + 1) * count];
+        assert_eq!(&got[i * count..(i + 1) * count], expected, "record {rf}");
+        let row = &rows[i];
+        assert_eq!(row["clip_id"], *clip);
+        assert_eq!(row["record_frame"], rf);
+        assert_eq!(row["output_frame"], i);
+        assert_eq!(row["source_ordinal"], ordinal);
+        assert_eq!(row["source_query_tick_floor"], tick_num / 5);
+        assert_eq!(
+            row["original_picture_yuv420p_sha256"],
+            kimo_core::deps::sha256_hex(expected)
+        );
+        unique.insert((clip, ordinal));
+        if rf == 141 {
+            assert_eq!(row["source_query_tick_num"], "30029");
+            assert_eq!(row["source_query_tick_den"], "5");
+            assert_eq!(ordinal, 4);
+        }
+    }
+    assert_eq!(
+        r["native_selected_unique_picture_bytes"],
+        unique.len() * count
+    );
+    assert_eq!(r["native_output_picture_bytes"], got.len());
+    assert_eq!(
+        r["output_sha256"],
+        kimo_core::deps::sha256_hex(&fs::read(&out).unwrap())
+    );
+    assert_eq!(serde_json::to_value(&s.project).unwrap(), before);
+    let probe=Command::new("ffprobe").args(["-v","error","-show_entries","stream=codec_type,codec_name,r_frame_rate,avg_frame_rate,time_base,duration_ts,color_range,color_space,color_primaries,color_transfer,chroma_location:frame=best_effort_timestamp,key_frame,pict_type","-of","json"]).arg(&out).output().unwrap();
+    assert!(probe.status.success());
+    let p: Value = serde_json::from_slice(&probe.stdout).unwrap();
+    let streams = p["streams"].as_array().unwrap();
+    assert_eq!(streams.len(), 1);
+    let st = &streams[0];
+    assert_eq!(st["codec_name"], "h264");
+    assert_eq!(st["r_frame_rate"], "30000/1001");
+    assert_eq!(st["avg_frame_rate"], "30000/1001");
+    assert_eq!(st["time_base"], "1/30000");
+    assert_eq!(st["duration_ts"], 25025);
+    for (k, w) in [
+        ("color_range", "tv"),
+        ("color_space", "bt709"),
+        ("color_primaries", "bt709"),
+        ("color_transfer", "bt709"),
+        ("chroma_location", "left"),
+    ] {
+        assert_eq!(st[k], w);
+    }
+    for (i, frame) in p["frames"].as_array().unwrap().iter().enumerate() {
+        assert_eq!(frame["best_effort_timestamp"], i * 1001);
+        assert_eq!(frame["key_frame"], 1);
+        assert_eq!(frame["pict_type"], "I");
+    }
+    // Ordinary explicit-original path remains independent of the separate draft.
+    op(&mut s, "proxy_set_enabled", json!({"enabled":true}));
+    let ordinary = op(
+        &mut s,
+        "render_frame",
+        json!({"time":clip_record_seconds(141),"path":t.p("ordinary.png"),"inline":"never"}),
+    );
+    assert_eq!(ordinary["proxy_assets"], json!([]));
+}
+#[test]
+fn verified_vfr_track_draft_refuses_stale_or_ambiguous_track_and_color_without_publication() {
+    let t = Temp::new();
+    let (mut s, tr, _a, b, _id, first, second, proxy_a, proxy_b) = vfr_track_setup(&t);
+    let clean = s.project.clone();
+    let refuse = t.p("never.mp4");
+    let deny = |s: &mut Session, why: &str| {
+        let before = serde_json::to_value(&s.project).unwrap();
+        let e=dispatch(s,"proxy_preview_verified_vfr_track",&json!({"track_id":tr,"record_in_frame":123,"record_out_exclusive_frame":148,"path":refuse})).unwrap_err();
+        assert!(e.contains(why), "expected {why}: {e}");
+        assert!(!refuse.exists());
+        assert_eq!(serde_json::to_value(&s.project).unwrap(), before);
+        assert!(
+            !fs::read_dir(&t.0).unwrap().flatten().any(|e| e
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".kimo-vfr-track-draft-")),
+            "leftover staged output"
+        );
+    };
+    s.project.find_clip_mut(&b).unwrap().start = clip_record_seconds(141);
+    deny(&mut s, "uncovered");
+    s.project = clean.clone();
+    s.project.find_clip_mut(&b).unwrap().start = clip_record_seconds(139);
+    deny(&mut s, "overlapping");
+    s.project = clean.clone();
+    s.project
+        .find_clip_mut(&b)
+        .unwrap()
+        .props
+        .get_mut("x")
+        .unwrap()
+        .base = 1.;
+    deny(&mut s, "plain forward");
+    s.project = clean.clone();
+    for path in [&first, &second, &proxy_a, &proxy_b] {
+        let (bytes, mt) = changed(path);
+        deny(&mut s, "content identity mismatch");
+        restore(path, &bytes, mt);
+    }
+    let id_b = match &s.project.find_clip(&b).unwrap().source {
+        kimo_core::model::Source::Media { asset } => asset.clone(),
+        _ => panic!("media"),
+    };
+    s.project
+        .proxies
+        .entries
+        .get_mut(&id_b)
+        .unwrap()
+        .verified_vfr
+        .as_mut()
+        .unwrap()
+        .presentation_ticks[5] += 1;
+    deny(&mut s, "packet clock differs");
+    s.project = clean.clone();
+    for (color, raster, why) in [
+        (true, false, "identical explicit SDR"),
+        (false, true, "common native picture raster"),
+    ] {
+        let src = t.p(if color {
+            "different-color.mp4"
+        } else {
+            "different-raster.mp4"
+        });
+        movie_variant(&src, true, true, true, color, raster);
+        let aid = op(&mut s, "import_media", json!({"path":src}))["asset_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let proxy = t.p(if color {
+            "color-proxy.mp4"
+        } else {
+            "raster-proxy.mp4"
+        });
+        op(
+            &mut s,
+            "proxy_generate_verified_vfr",
+            json!({"asset_id":aid,"path":proxy}),
+        );
+        s.project.find_clip_mut(&b).unwrap().source =
+            kimo_core::model::Source::Media { asset: aid };
+        deny(&mut s, why);
+        s.project = clean.clone();
+    }
+    fs::write(&refuse, b"retain me").unwrap();
+    let e=dispatch(&mut s,"proxy_preview_verified_vfr_track",&json!({"track_id":tr,"record_in_frame":123,"record_out_exclusive_frame":148,"path":refuse})).unwrap_err();
+    assert!(e.contains("no overwrite"), "{e}");
+    assert_eq!(fs::read(&refuse).unwrap(), b"retain me");
 }
