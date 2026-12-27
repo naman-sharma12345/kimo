@@ -74,13 +74,14 @@ apply_asc_cdl 86d1717d70b3605b
 apply_audio_crossfade bf7ee8f3ffc9b97a
 apply_camera_solve 8c5467b72c933c98
 apply_linked_range_extract bf17eb7931b24e94
+apply_linked_source_patch 7305c1b0800e6d8e
 apply_motion_preset 7cfb92221fb1f5d8
 apply_responsive_time cf77602d5eaadee4
 apply_sequence_conform 08fff02c7ad335ff
 apply_sequence_revision_merge ea56626bc80b0b05
 apply_source_scene_razor 950ab33f398fa418
 apply_track_fit 74c6d9729218d521
-apply_track_fit_matte a78c6dbae039921c
+apply_track_fit_matte 21c146020ad3966b
 apply_verified_media_relink 32a30898e3e7eeeb
 apply_vfx_preset d710ba04806b42c4
 assemble_deep_parts 64b8ebe4b6ad9c13
@@ -242,6 +243,7 @@ export_surround_stems 3b279221c409695b
 export_template_package 06beed823cd97eb5
 export_timeline cf06f2eebd2e2759
 export_variants 75ab5e2da6e891db
+export_verified_otio a440939848a2287b
 export_vertex_stream_gltf cb9c0dd901f16703
 export_vertex_stream_obj e4ee4a2a4c9506e2
 export_with_subtitles 824e8be7e0dd374e
@@ -297,6 +299,7 @@ import_surround_stems 0dba71c337675512
 import_svg 338e43b9ca8798fb
 import_template_package 4bddfa764c1bca8a
 import_timeline 2a852abf69ccbadf
+import_verified_otio 003ba76c8bd939cf
 ingest_native_shot_return 45d95063cf874b81
 ingest_vertex_stream ea0e4b037307853d
 insert_edit 988d4cab347527e5
@@ -333,6 +336,7 @@ instantiate_gltf_scene 84530f639eee8159
 job_status ffd018be66e31a3e
 join_deep_channels 9e3992db79d63f7b
 join_export b38ba03540491255
+join_split_mono_bwf df1c548ce5adfdcb
 key_graph 55c9126c27d2abe3
 kimo_info 22a891990956a689
 lift_range 76f97b3850975a47
@@ -373,7 +377,7 @@ loudness_report 7ff89f6e03eec83f
 make_montage_from_folder 23e863d91fb9cc4b
 mark_scene_cuts f8a5604d15845151
 mark_source f05beb0417bee904
-mask_deep_ids 781cbaa67f2dddad
+mask_deep_ids c00a29e7f4a34ee5
 match_color 7826baef90c3deb6
 match_events ccd11b0e9f67e25e
 match_grade d8125018a0c24142
@@ -412,6 +416,7 @@ place_at_track e69bc7f50736dc25
 place_broll 45fd6f96e1a0ffaa
 place_sequence_instance a256e2b229db80f9
 plan_linked_range_extract 9d022d67bc306556
+plan_linked_source_patch c0337f9ffe236583
 plan_sequence_conform 4db694b09b610a6c
 plan_sequence_revision_merge a3de5ff81662c7c3
 plan_source_scene_razor c80329746bab3321
@@ -471,7 +476,7 @@ remove_track_matte 66605cc59575b1f4
 remove_transition 3e30257f658c5d9a
 rename_bin 779e2fadc6976716
 render_aces2_reference 1d3eecd4413d9569
-render_deep_id_mattes 1b4992b75ae5f7af
+render_deep_id_mattes 0bf4b16553b5e258
 render_deep_stack_contributions 266882947ec89dc4
 render_display_scope 1164db38c263b227
 render_error_field b2eaf0865cb98620
@@ -490,7 +495,7 @@ render_offscreen_mesh_normal e5810f0e1140caa9
 render_particle_flow 95a456d9c677b106
 render_particle_flow_motion b6298607fed11ab0
 render_scene3d_cpu 50f3d3d5293b26fd
-render_scene3d_linear_beauty 46c76aed0d01231c
+render_scene3d_linear_beauty 62b44ecb1582fa4d
 render_scene3d_sequence d5ead1993608f34f
 render_scene3d_shadow_catcher 853d9d4107ca01bd
 render_scene3d_wgpu 4ee85471cd6e77f7
