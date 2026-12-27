@@ -609,3 +609,30 @@ fn geometric_box_shutter_is_not_scalar_pinhole_registration() {
     assert!(err.contains("pinhole"), "{err}");
     assert!(!Path::new(&out).exists());
 }
+
+#[test]
+fn dielectric_radiance_is_not_arbitrary_background_registered_beauty() {
+    let d = FixtureDir::new("closed-glass-registration");
+    let mut beauty = args();
+    beauty["width"] = json!(1);
+    beauty["height"] = json!(1);
+    beauty["options"] = json!({"ambient_irradiance":[0.,0.,0.],"pixel_grid":1});
+    beauty["scene"]["sources"] = json!([{"kind":"primitive","primitive":{"kind":"cube","size":[2.,2.,1.],"subdivisions":1}}]);
+    beauty["scene"]["nodes"][0]["world"][2][3] = json!(3.);
+    beauty["scene"]["lights"] = json!([]);
+    beauty["transport"] = json!({"surfaces":[{"kind":"closed_convex_dielectric","material":0,"ior":1.5,"absorption_per_scene_unit":[0.,0.,0.],"max_segments":8,"max_absolute_error":1e-6}]});
+    let glass = d.file("glass-geometry.exr");
+    beauty["path"] = json!(glass);
+    let mut s = Session::new();
+    let info = dispatch(&mut s, "render_scene3d_linear_beauty", &beauty).unwrap();
+    assert_eq!(info["transport"]["arbitrary_background_over"], false);
+    let mut a = args();
+    a["width"] = json!(1);
+    a["height"] = json!(1);
+    let out = d.file("must-not-register.exr");
+    a["path"] = json!(out);
+    a["plate"] = json!({"path":glass,"camera_registered":true,"alpha_mode":"associated"});
+    let err = run(&mut s, &a).unwrap_err();
+    assert!(err.contains("unsupported custom metadata"), "{err}");
+    assert!(!Path::new(&out).exists());
+}
