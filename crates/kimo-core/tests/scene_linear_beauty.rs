@@ -1078,3 +1078,45 @@ fn geometric_shutter_preserves_raw_f64_until_final_cast_and_atomic_refusals() {
         .contains("not strictly representable"));
     assert!(!std::path::Path::new(&rejected).exists());
 }
+
+#[test]
+fn geometric_shutter_native_quaternion_rotation_matches_independent_inverse_plane_test() {
+    let dir = FixtureDir::new("geometric-shutter-rotation");
+    let mut a = args();
+    let (w, h) = (13, 9);
+    a["width"] = json!(w);
+    a["height"] = json!(h);
+    a["scene"]["sources"] = json!([quad(-0.87, 0.87, -0.23, 0.23)]);
+    a["scene"]["lights"] = json!([]);
+    a["transport"] = json!({"surfaces":[{"kind":"emission","material":0,"radiance":[3.,7.,11.]}]});
+    let c = std::f64::consts::FRAC_1_SQRT_2;
+    a["animation"] = json!({"nodes":[{"node":0,
+        "translation":{"times":[0.],"values":[[0.,0.,4.]]},
+        "rotation":{"times":[0.,1.],"values":[[1.,0.,0.,0.],[c,0.,0.,c]]}}]});
+    a["shutter"] = json!({"open_seconds":0.,"close_seconds":1.,"samples":8});
+    let output = dir.file("rotating.exr");
+    a["path"] = json!(output);
+    let mut s = Session::new();
+    shutter_call(&mut s, &a).unwrap();
+    let actual = read_all(&output, w, h);
+    for y in 0..h {
+        for x in 0..w {
+            let px = 4. * (x as f64 + 0.5 - w as f64 * 0.5) / h as f64;
+            let py = 4. * (y as f64 + 0.5 - h as f64 * 0.5) / h as f64;
+            let mut hits = 0;
+            for i in 0..8 {
+                let angle = std::f64::consts::FRAC_PI_2 * (i as f64 + 0.5) / 8.;
+                let (sin, cos) = angle.sin_cos();
+                let lx = px * cos + py * sin;
+                let ly = -px * sin + py * cos;
+                assert!((lx.abs() - 0.87).abs() > 1e-4 && (ly.abs() - 0.23).abs() > 1e-4);
+                if lx.abs() < 0.87 && ly.abs() < 0.23 {
+                    hits += 1;
+                }
+            }
+            let f = hits as f32 / 8.;
+            assert_eq!(actual[y * w + x], [3. * f, 7. * f, 11. * f, f], "{x},{y}");
+        }
+    }
+    assert!(actual.iter().any(|p| p[3] > 0. && p[3] < 1.));
+}
