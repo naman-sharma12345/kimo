@@ -243,6 +243,7 @@ rust nested_sequence_picture fast
 rust shared_sequences fast
 rust sequence_transfer fast
 rust sequence_input_pins fast
+rust pin_scope_alias fast
 rust sequence_revisions fast
 rust sequence_controls fast
 rust sequence_conform fast
