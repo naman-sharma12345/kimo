@@ -10,7 +10,11 @@ and interpolation inputs, and each candidate LK update.
 Input is an isolated single current-managed native-size/rate, untrimmed
 forward unit-speed FFV1 Matroska video-only clip with exact zero-origin
 CFR timestamps. No proxies, legacy HDR tone mapping, automatic retagging,
-frame blending, spatial/temporal effects or source drivers. Provide its
+frame blending, spatial/temporal effects or source drivers. The source
+encoding must use full-resolution gray or RGB samples, not chroma-subsampled
+YUV (which can bleed hidden colors into visible pixels during decode).
+Explicit non-square pixels, display matrices/rotation and interlacing are
+refused. Visible pixels must actually be opaque. Provide its
 reviewed full SHA256 and a positively oriented reference ROI. Each
 consecutive clip-local frame from `start` through inclusive `end` must
 have exactly one original SHA-pinned KIMOPX01 binary visibility mask at

@@ -309,3 +309,26 @@ fn hidden_content_is_metamorphically_invisible_to_real_masked_tracking_and_fit()
     assert_eq!(serde_json::to_vec(&sa.project).unwrap(), before);
     assert_eq!(sa.undo.len(), undo);
 }
+
+#[test]
+fn hidden_visibility_does_not_trust_subsampled_chroma_before_the_mask() {
+    let d = Temp::new();
+    let path = d.0.join("original.mkv");
+    movie(&path, false);
+    let subsampled = d.0.join("chroma420.mkv");
+    assert!(Command::new("ffmpeg")
+        .args(["-v", "error", "-threads", "1", "-i"])
+        .arg(&path)
+        .args(["-an", "-pix_fmt", "yuv420p", "-c:v", "ffv1", "-threads", "1", "-n"])
+        .arg(&subsampled)
+        .status()
+        .unwrap()
+        .success());
+    let masks: Vec<_> = (0..4)
+        .map(|i| mask(&d.0.join(format!("mask-{i}.kimopx")), i))
+        .collect();
+    let (mut s, c) = setup(&subsampled);
+    let req = req(&c, &subsampled, &masks);
+    let e = dispatch(&mut s, "track_features_masked", &req).unwrap_err();
+    assert!(e.contains("subsampled/encoded chroma"), "{e}");
+}

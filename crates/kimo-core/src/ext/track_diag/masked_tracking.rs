@@ -249,6 +249,101 @@ fn audit(
             && ha >= r.min_heldout_hull_fraction,
     }
 }
+// Refuse source encodings whose chroma reconstruction or display transform
+// could mix a hidden original pixel into a visible pixel before masking.
+// Matroska FFV1 is lossless but can still store subsampled YUV.
+fn check_masked_format(path: &str) -> Result<(), String> {
+    let mut cmd = std::process::Command::new("ffprobe");
+    cmd.args([
+        "-v",
+        "error",
+        "-protocol_whitelist",
+        "file,pipe",
+        "-format_whitelist",
+        "matroska",
+        "-show_streams",
+        "-show_entries",
+        "stream=pix_fmt,sample_aspect_ratio,field_order:stream_side_data=side_data_type,rotation",
+        "-of",
+        "json",
+    ])
+    .arg(path);
+    let bytes = crate::color::process::decode_capture(
+        &mut cmd,
+        1 << 20,
+        std::time::Duration::from_secs(30),
+    )?;
+    let v: Value = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("masked tracking native source format JSON: {e}"))?;
+    let ss = v["streams"]
+        .as_array()
+        .filter(|s| s.len() == 1)
+        .ok_or("masked tracking source format requires one native video stream")?;
+    let s = &ss[0];
+    let fmt = s["pix_fmt"].as_str().unwrap_or("");
+    let full = matches!(
+        fmt,
+        "gray"
+            | "gray8"
+            | "gbrp"
+            | "gbrap"
+            | "rgb24"
+            | "bgr24"
+            | "rgb0"
+            | "bgr0"
+            | "rgba"
+            | "bgra"
+            | "argb"
+            | "abgr"
+    ) || ["gray", "gbrp", "gbrap"].iter().any(|prefix| {
+        fmt.strip_prefix(prefix).is_some_and(|tail| {
+            matches!(
+                tail,
+                "9le"
+                    | "9be"
+                    | "10le"
+                    | "10be"
+                    | "12le"
+                    | "12be"
+                    | "14le"
+                    | "14be"
+                    | "16le"
+                    | "16be"
+            )
+        })
+    }) || matches!(
+        fmt,
+        "rgb48le"
+            | "rgb48be"
+            | "bgr48le"
+            | "bgr48be"
+            | "rgba64le"
+            | "rgba64be"
+            | "bgra64le"
+            | "bgra64be"
+    );
+    if !full {
+        return Err(format!("masked tracking requires full-resolution native RGB or gray samples; subsampled/encoded chroma can bleed hidden pixels into visible pixels before masking (got {fmt})"));
+    }
+    if s["sample_aspect_ratio"]
+        .as_str()
+        .is_some_and(|v| !matches!(v, "1:1" | "N/A"))
+        || s["field_order"]
+            .as_str()
+            .is_some_and(|v| !matches!(v, "progressive" | "unknown"))
+        || s["side_data_list"].as_array().is_some_and(|a| {
+            a.iter().any(|v| {
+                v.get("rotation").is_some()
+                    || v["side_data_type"]
+                        .as_str()
+                        .is_some_and(|t| t.to_ascii_lowercase().contains("display matrix"))
+            })
+        })
+    {
+        return Err("masked tracking requires native square-pixel progressive registered pictures without display rotation/matrix".into());
+    }
+    Ok(())
+}
 pub(super) fn command() -> Command {
     let mut schema = obj(
         vec![
@@ -444,6 +539,7 @@ fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
         return Err("masked tracking source SHA256 differs from reviewed file".into());
     }
     check_native_clock(&original, w, h, p.fps, r.end + 1)?;
+    check_masked_format(&original)?;
     let mut cache = crate::render::Cache::new();
     let mut load = |i: usize| -> Result<Pyramid, String> {
         let mask = read_mask(&r.masks[i - r.start].visibility, w, h)?;
@@ -457,6 +553,7 @@ fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
             .get(i)
             .filter(|b| b.len() == n * 4)
             .ok_or("masked tracking registered decode size mismatch")?;
+        let float = f.get_float(i);
         crate::resource_limits::reserve(n * 4)?;
         let mut gray = vec![0.; n];
         for (j, m) in mask.iter().enumerate() {
@@ -465,6 +562,13 @@ fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
             }
             if *m == 1 {
                 let k = j * 4;
+                // Do not track invisible RGB under an allegedly visible
+                // transparent pixel, or accept alpha rounded up in RGBA8.
+                if float.map_or(b[k + 3] != 255, |v| v.len() != n * 4 || v[k + 3] != 1.0) {
+                    return Err(format!(
+                        "masked tracking visible pixel {j} at frame {i} is not exactly opaque"
+                    ));
+                }
                 gray[j] = (0.299 * b[k] as f32 + 0.587 * b[k + 1] as f32 + 0.114 * b[k + 2] as f32)
                     .clamp(0., 255.);
             }
