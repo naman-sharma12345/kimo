@@ -5,7 +5,7 @@ Kimo's writer. All technical sample words deterministic, no music.
 import base64,json,os,shutil,struct,subprocess,tempfile,wave
 from pathlib import Path
 from embedded_aaf_foreign_fixture import RATE,END,SOURCES,LANES,words,sha
-from embedded_audio_aaf_stdio import inspect,Compound,aaf_class
+from embedded_audio_aaf_stdio import inspect,Compound,aaf_class,UTF
 from surround_master_stdio import Kimo,refused,ROOT
 
 FIXTURE=ROOT/'tests'/'data'/'foreign_embedded_sound.aaf'
@@ -44,6 +44,29 @@ def patch_variant(d,raw,old,new,name,count=None):
  if count is not None:assert n==count,(name,n)
  assert n>0 and len(old)==len(new)
  p=d/name;p.write_bytes(raw.replace(old,new,1));return p
+
+def patch_stream(raw,f,node,offset,replacement):
+ # Map actual CFB logical-stream positions to file sectors, including
+ # mini-FAT. No raw PCM search or assumed contiguous property bytes.
+ ent=f.entries[node];old=f.stream(node)[offset:offset+len(replacement)];assert len(old)==len(replacement)
+ corrupt=bytearray(raw)
+ def follow(table,start,skip):
+  for _ in range(skip):start=table[start]
+  return start
+ for i,b in enumerate(replacement):
+  pos=offset+i
+  if ent['size']<f.cutoff:
+   mini=follow(f.minifat,ent['start'],pos//f.ms);mpos=mini*f.ms+pos%f.ms
+   sector=follow(f.fat,f.entries[0]['start'],mpos//f.ss);physical=(sector+1)*f.ss+mpos%f.ss
+  else:
+   sector=follow(f.fat,ent['start'],pos//f.ss);physical=(sector+1)*f.ss+pos%f.ss
+  assert corrupt[physical]==old[i];corrupt[physical]=b
+ return corrupt
+
+def patch_property(raw,f,obj,pid,replacement):
+ keys=list(f.props(obj));assert pid in keys and len(replacement)==len(f.props(obj)[pid][1])
+ offset=4+6*len(keys)+sum(len(f.props(obj)[k][1]) for k in keys[:keys.index(pid)])
+ return patch_stream(raw,f,f.children(obj)['properties'],offset,replacement)
 
 def proof(k,d):
  c=k.call;c('new_project',width=64,height=64,fps=25);prior=c('get_project')
@@ -115,30 +138,44 @@ def proof(k,d):
  refused(lambda:call(raw_path,occupied),'exists');assert list(occupied.iterdir())==[occupied/'sentinel'] and (occupied/'sentinel').read_bytes()==b'prior'
  stream_name=b'U'+('Data-2702\0').encode('utf-16le');variant=patch_variant(d,raw,stream_name,b'B'+stream_name[1:],'big-endian.aaf',3)
  refused(lambda:call(variant,bad),'big-endian');assert not bad.exists()
- # A structurally invalid actual source descriptor: replace exactly one
- # raw PCMDescriptor property's unique 32-bit native byte-rate value with a
- # contradictory number. No malformed media is ever published.
- target=struct.pack('<I',384000);pattern=struct.pack('<HHH',0x3d09,0x82,4)
- # Find the actual full PCMDescriptor raw property stream using independent
- # compound parser; patch its exact bytes in the physical CFB stream.
- f=Compound(raw_path);content=f.child(f.child(0,2),0x3b03)
+ # Malformed actual descriptor and contradictory standard gain dictionary
+ # declarations, each independently patched at its actual CFB property
+ # offset with a newly reviewed full-input SHA.
+ target=struct.pack('<I',384000);f=Compound(raw_path);head=f.child(0,2);content=f.child(head,0x3b03);dictionary=f.child(head,0x3b04)
  m=next(m for m in f.vector(content,0x1901) if f.cls(m)==aaf_class(0x37) and f.data(f.child(m,0x4701),0x3d09)==target)
- ds=f.child(m,0x4701);pb=f.stream(f.children(ds)['properties']);entry=list(f.props(ds));offset=4+6*len(entry)+sum(len(f.props(ds)[k][1]) for k in entry[:entry.index(0x3d09)])
- # The small descriptor property stream is in the mini FAT. Use its actual
- # CFB root mini-stream chain to map the property byte position, not a grep.
- ent=f.entries[f.children(ds)['properties']];mi=ent['start'];skip=offset//f.ms
- for _ in range(skip):mi=f.minifat[mi]
- mpos=mi*f.ms+offset%f.ms;root=f.entries[0];sector=root['start']
- for _ in range(mpos//f.ss):sector=f.fat[sector]
- physical=(sector+1)*f.ss+mpos%f.ss
- corrupt=bytearray(raw);assert corrupt[physical:physical+4]==target;corrupt[physical:physical+4]=struct.pack('<I',383999)
- malformed=d/'bad-descriptor.aaf';malformed.write_bytes(corrupt)
+ descriptor=f.child(m,0x4701)
+ malformed=d/'bad-descriptor.aaf';malformed.write_bytes(patch_property(raw,f,descriptor,0x3d09,struct.pack('<I',383999)))
  refused(lambda:call(malformed,bad),'byte rate mismatch');assert not bad.exists()
- # Genuine standard Pan UUID with its actual label and no compatibility
- # exception cannot be reinterpreted as gain, even with an Amplitude param.
- gain_uid=bytes.fromhex('94a82e9d6809d3118a380050040ef7d2');pan_uid=bytes.fromhex('93a82e9d6809d3118a380050040ef7d2');label='Mono Audio Gain\0'.encode('utf-16le');pan_label='Mono Audio Pan \0'.encode('utf-16le')
- assert raw.count(gain_uid)>=4 and len(label)==len(pan_label)
- pan=d/'genuine-pan-uid.aaf';pan.write_bytes(raw.replace(gain_uid,pan_uid).replace(label,pan_label));refused(lambda:call(pan,bad),'MonoAudioPan');assert not bad.exists()
+ op,=f.vector(dictionary,0x2603);param,=f.vector(dictionary,0x2604)
+ form,v=f.props(op)[0x1e01];assert form==2 and len(v)==21
+ wrong_kind=v[:5]+bytes.fromhex('0202030100010000060e2b3404010101')
+ form,ptype=f.props(param)[0x1f01];assert form==2 and len(ptype)==21
+ wrong_type=ptype[:5]+bytes.fromhex('0002100100000000060e2b3401040101')
+ for label,obj,pid,replacement,phrase in [
+   ('timewarp',op,0x1e02,b'\1','declares unsupported timewarp'),('inputs',op,0x1e07,struct.pack('<I',2),'other than one input'),
+   ('wrong-kind',op,0x1e01,wrong_kind,'non-sound data definition'),('wrong-type',param,0x1f01,wrong_type,'non-Rational type')]:
+  variant=d/(label+'.aaf');variant.write_bytes(patch_property(raw,f,obj,pid,replacement));refused(lambda:call(variant,bad),phrase);assert not bad.exists()
+ prop_form,prop_value=f.props(op)[0x1e09];assert prop_form in (0x12,0x1a)
+ idx=f.children(op)[UTF(prop_value)+' index'];idx_bytes=f.stream(idx);assert len(idx_bytes)==25 and idx_bytes[8]==16
+ pan_parameter=bytes.fromhex('222396e46722d3118a4c0050040ef7d2')
+ variant=d/'non-amplitude-definition.aaf';variant.write_bytes(patch_stream(raw,f,idx,9,pan_parameter));refused(lambda:call(variant,bad),'non-Amplitude parameters');assert not bad.exists()
+ # A regular file name cannot authorize reading a different special/reparse
+ # object. Symlink privilege varies on Windows; exercise where available.
+ extra_refusals=0;fake_dir=d/'directory.aaf';fake_dir.mkdir()
+ refused(lambda:c('ingest_verified_embedded_sound_aaf',path=str(fake_dir),expected_sha256=sha(raw),dest_dir=str(bad)),'regular file');extra_refusals+=1;assert not bad.exists()
+ symlink=d/'linked-input.aaf'
+ try:symlink.symlink_to(raw_path)
+ except (OSError,NotImplementedError):pass
+ else:
+  refused(lambda:c('ingest_verified_embedded_sound_aaf',path=str(symlink),expected_sha256=sha(raw),dest_dir=str(bad)),'regular file');extra_refusals+=1;assert not bad.exists()
+ if hasattr(os,'mkfifo'):
+  fifo=d/'special.aaf';os.mkfifo(fifo)
+  refused(lambda:c('ingest_verified_embedded_sound_aaf',path=str(fifo),expected_sha256=sha(raw),dest_dir=str(bad)),'regular file');extra_refusals+=1;assert not bad.exists()
+ # Actual unmodified pyaaf2-authored standard MonoAudioPan / Pan parameter
+ # (mono production boom). This is not the legacy mislabeled Amplitude.
+ gain_uid=bytes.fromhex('94a82e9d6809d3118a380050040ef7d2');pan_uid=bytes.fromhex('93a82e9d6809d3118a380050040ef7d2')
+ pan=ROOT/'tests'/'data'/'foreign_embedded_pan.aaf';assert sha(pan.read_bytes())=='62d37519d94e7d896ce5191e6ca80313398951347dd0fbf42e24ef97bf5abc12'
+ refused(lambda:call(pan,bad),'MonoAudioPan');assert not bad.exists()
  # Current project unchanged throughout output failures.
  assert c('get_project')==before
  # Legacy mislabeled gain-bearing AAF only when actual dictionary name is
@@ -158,7 +195,7 @@ def proof(k,d):
  try:refused(lambda:samples(c,'mix',END),'content identity mismatch')
  finally:p.write_bytes(original);os.utime(p,ns=(st.st_atime_ns,st.st_mtime_ns))
  assert samples(c,'mix',END)[0]==mix
- print(json.dumps(dict(foreign_fixture_sha256=sha(raw),exact_extracted_pcm_words=sum(s['n']*s['ch'] for s in SOURCES),native_48k_selected_stereo_words=edit_words,exact_edits=4,lanes=3,gain_curves=3,trailing_filler_samples=END-11098,mix_frames=n,max_independent_mix_error=error,source_paths_relocated=True,save_reload_and_reexport=True,legacy_mislabeled_gain_compatible=True,standard_pan_refused=True,refusals=7,package_manifest_sha256=report['manifest_sha256'])))
+ print(json.dumps(dict(foreign_fixture_sha256=sha(raw),exact_extracted_pcm_words=sum(s['n']*s['ch'] for s in SOURCES),native_48k_selected_stereo_words=edit_words,exact_edits=4,lanes=3,gain_curves=3,trailing_filler_samples=END-11098,mix_frames=n,max_independent_mix_error=error,source_paths_relocated=True,save_reload_and_reexport=True,legacy_mislabeled_gain_compatible=True,standard_pan_refused=True,contradictory_gain_dictionary_refusals=5,regular_input_refusals=extra_refusals,refusals=12+extra_refusals,package_manifest_sha256=report['manifest_sha256'])))
  return report,manifest,mix
 
 if __name__=='__main__':
