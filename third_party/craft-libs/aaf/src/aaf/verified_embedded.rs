@@ -34,6 +34,7 @@ pub struct EmbeddedSource {
     pub file_slot_id: u32,
     pub name: String,
     pub channels: u32,
+    pub rate: u32,
     pub bits: u16,
     pub frames: i64,
     pub pcm: Vec<u8>,
@@ -103,9 +104,24 @@ fn rat(o: &Obj, p: u16) -> Result<(i64, i64)> {
 }
 fn rate48(o: &Obj, p: u16) -> Result<()> {
     if rat(o, p)? != (RATE as i64, 1) {
-        return Err(bad("strict embedded import requires exact 48000/1 native PCM and sound edit clocks; unsupported rate or phase"));
+        return Err(bad(
+            "strict embedded import requires exact 48000/1 native PCM and sound edit clocks; unsupported rate or phase",
+        ));
     }
     Ok(())
+}
+fn native_rate(o: &Obj, p: u16, native_phase: bool) -> Result<u32> {
+    if !native_phase {
+        rate48(o, p)?;
+        return Ok(RATE);
+    }
+    match rat(o, p)? {
+        (48000, 1) => Ok(48000),
+        (96000, 1) => Ok(96000),
+        _ => Err(bad(
+            "native-phase embedded source requires exact 48000/1 or 96000/1 native rate",
+        )),
+    }
 }
 fn count(o: &Obj, p: u16) -> Result<i64> {
     let n = i64p(o, p)?;
@@ -138,7 +154,9 @@ fn vec(o: &Obj, p: u16, set_allowed: bool) -> Result<&[Obj]> {
                 _ => *key == pid::IDENTIFICATION,
             };
             if !valid {
-                return Err(bad(format!("invalid identity-indexed object collection {p:04x}")));
+                return Err(bad(format!(
+                    "invalid identity-indexed object collection {p:04x}"
+                )));
             }
             Ok(v)
         }
@@ -483,7 +501,7 @@ fn gain_group<'a>(o: &'a Obj, dict: &Obj, points: &mut usize) -> Result<(&'a Obj
     };
     Ok((&inputs[0], g))
 }
-fn pcm_source(m: &Obj, e: &Obj, dict: &Obj, id: Mob) -> Result<EmbeddedSource> {
+fn pcm_source(m: &Obj, e: &Obj, dict: &Obj, id: Mob, native_phase: bool) -> Result<EmbeddedSource> {
     if e.class != cls::ESSENCE_DATA {
         return Err(bad("invalid EssenceData class"));
     }
@@ -528,8 +546,12 @@ fn pcm_source(m: &Obj, e: &Obj, dict: &Obj, id: Mob) -> Result<EmbeddedSource> {
     if d.get(pid::LOCKED).is_some() && data::<1>(d, pid::LOCKED)? != [1] {
         return Err(bad("unlocked PCM source clock unsupported"));
     }
-    rate48(d, pid::SAMPLE_RATE)?;
-    rate48(d, pid::AUDIO_SAMPLING_RATE)?;
+    let rate = native_rate(d, pid::SAMPLE_RATE, native_phase)?;
+    if native_rate(d, pid::AUDIO_SAMPLING_RATE, native_phase)? != rate {
+        return Err(bad(
+            "native PCM descriptor sample and audio sampling clocks disagree",
+        ));
+    }
     let frames = positive(d, pid::FILE_LENGTH)?;
     let channels = u32p(d, pid::CHANNELS)?;
     let bits = u32p(d, pid::QUANTIZATION_BITS)?;
@@ -539,11 +561,18 @@ fn pcm_source(m: &Obj, e: &Obj, dict: &Obj, id: Mob) -> Result<EmbeddedSource> {
         ));
     }
     let block = channels * (bits / 8);
-    if u32::from(u16p(d, pid::BLOCK_ALIGN)?) != block || u32p(d, pid::AVERAGE_BPS)? != RATE * block
+    if u32::from(u16p(d, pid::BLOCK_ALIGN)?) != block || u32p(d, pid::AVERAGE_BPS)? != rate * block
     {
         return Err(bad("PCMDescriptor block alignment or byte rate mismatch"));
     }
-    let pcm=match e.get(pid::ESSENCE_STREAM){Some(Value::Stream(b,order))if matches!(*order,b'U'|b'L')=>b,_=>return Err(bad("missing raw little-endian/opaque embedded PCM stream; big-endian or external essence refused"))};
+    let pcm = match e.get(pid::ESSENCE_STREAM) {
+        Some(Value::Stream(b, order)) if matches!(*order, b'U' | b'L') => b,
+        _ => {
+            return Err(bad(
+                "missing raw little-endian/opaque embedded PCM stream; big-endian or external essence refused",
+            ));
+        }
+    };
     if frames as u64 * block as u64 != pcm.len() as u64 || pcm.len() > MAX_PCM_BYTES {
         return Err(bad(
             "PCMDescriptor native length does not equal complete raw EssenceData byte count",
@@ -551,16 +580,23 @@ fn pcm_source(m: &Obj, e: &Obj, dict: &Obj, id: Mob) -> Result<EmbeddedSource> {
     }
     let s = one_slot(m)?;
     let seg = slot(s)?;
-    rate48(s, pid::EDIT_RATE)?;
+    if native_rate(s, pid::EDIT_RATE, native_phase)? != rate {
+        return Err(bad(
+            "native file SourceMob slot edit clock differs from PCM descriptor",
+        ));
+    }
     let (mr, sl, st, n) = source_ref(seg, dict)?;
     if mr != [0; 32] || sl != 0 || st != 0 || n != frames {
-        return Err(bad("file source must be a full, zero-origin raw recording without a physical source reference"));
+        return Err(bad(
+            "file source must be a full, zero-origin raw recording without a physical source reference",
+        ));
     }
     Ok(EmbeddedSource {
         file_mob_id: id,
         file_slot_id: u32p(s, pid::SLOT_ID)?,
         name: exact_name(m, pid::MOB_NAME)?,
         channels,
+        rate,
         bits: bits as u16,
         frames,
         pcm: pcm.clone(),
@@ -575,6 +611,14 @@ struct Master {
 /// Parse only the explicitly supported sound-post subset. No legacy reader
 /// heuristics, implicit rounding, missing locators, or synthesized gaps.
 pub fn read(bytes: &[u8]) -> Result<EmbeddedSound> {
+    read_profile(bytes, false)
+}
+/// Opt-in mixed 48k/96k source clocks. Composition record units stay 48k;
+/// SourceClip start is in its referenced MasterMob's native edit units.
+pub fn read_native_phase(bytes: &[u8]) -> Result<EmbeddedSound> {
+    read_profile(bytes, true)
+}
+fn read_profile(bytes: &[u8], native_phase: bool) -> Result<EmbeddedSound> {
     if bytes.is_empty() || bytes.len() > MAX_AAF_BYTES {
         return Err(bad("AAF source exceeds bounded 32 MiB input"));
     }
@@ -626,7 +670,7 @@ pub fn read(bytes: &[u8]) -> Result<EmbeddedSound> {
             let e = essence
                 .get(id)
                 .ok_or_else(|| bad("linked or missing raw EssenceData source"))?;
-            let s = pcm_source(m, e, dict, *id)?;
+            let s = pcm_source(m, e, dict, *id, native_phase)?;
             total = total
                 .checked_add(s.pcm.len())
                 .filter(|n| *n <= MAX_PCM_BYTES)
@@ -643,13 +687,13 @@ pub fn read(bytes: &[u8]) -> Result<EmbeddedSound> {
         if m.class == cls::MASTER_MOB {
             let s = one_slot(m)?;
             let seg = slot(s)?;
-            rate48(s, pid::EDIT_RATE)?;
+            let master_rate = native_rate(s, pid::EDIT_RATE, native_phase)?;
             let (mid, sl, st, n) = source_ref(seg, dict)?;
             let index = *source_ids
                 .get(&mid)
                 .ok_or_else(|| bad("dangling/unsupported MasterMob source"))?;
             let file = &sources[index];
-            if st != 0 || n != file.frames || sl != file.file_slot_id {
+            if master_rate != file.rate || st != 0 || n != file.frames || sl != file.file_slot_id {
                 return Err(bad(
                     "master source reference must address the entire verified native PCM file slot",
                 ));
@@ -723,7 +767,9 @@ pub fn read(bytes: &[u8]) -> Result<EmbeddedSound> {
             continue;
         }
         if seg.class != cls::SEQUENCE {
-            return Err(bad("only flat sound Sequence and one Timecode slot are supported; picture/markers/nested unsupported"));
+            return Err(bad(
+                "only flat sound Sequence and one Timecode slot are supported; picture/markers/nested unsupported",
+            ));
         }
         is_sound(seg, dict)?;
         rate48(s, pid::EDIT_RATE)?;
@@ -769,7 +815,15 @@ pub fn read(bytes: &[u8]) -> Result<EmbeddedSound> {
                 .get(&mid)
                 .ok_or_else(|| bad("missing/dangling MasterMob reference"))?;
             let file = &sources[master.source];
-            if sl != master.slot || n != len || src.checked_add(n).is_none_or(|e| e > file.frames) {
+            let native_count = n
+                .checked_mul(i64::from(file.rate / RATE))
+                .ok_or_else(|| bad("embedded native edit extent overflow"))?;
+            if sl != master.slot
+                || n != len
+                || src
+                    .checked_add(native_count)
+                    .is_none_or(|e| e > file.frames)
+            {
                 return Err(bad(
                     "source clip exceeds verified raw PCM or refers to wrong slot",
                 ));

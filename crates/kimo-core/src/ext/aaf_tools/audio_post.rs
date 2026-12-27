@@ -1,15 +1,15 @@
 //! A strict, sound-only linked-media AAF handoff. Audio edit units are 48 kHz
 //! *samples*, source offsets are native WAV sample units, never picture frames.
 //! It is deliberately not a finished mix or a promise of arbitrary DAW import.
-use super::{notes, ID};
+use super::{ID, notes};
 use crate::ext::kit::*;
 use crate::keyframe::{Ease, Key, Prop};
 use crate::model::{Clip, Project, Source as KSource, TimeMode};
 use craft_aaf::model::{
-    CClip, CItem, CKind, CMarker, CTrack, Composition, Document, Gain, Source, MAX_TIME,
+    CClip, CItem, CKind, CMarker, CTrack, Composition, Document, Gain, MAX_TIME, Source,
 };
-use craft_timeline::time::{FrameRate, Tick, TICKS_PER_SECOND};
 use craft_timeline::Report;
+use craft_timeline::time::{FrameRate, TICKS_PER_SECOND, Tick};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{Read, Seek, SeekFrom, Write},
@@ -319,7 +319,10 @@ fn envelope(
         || a.fade_in != 0.
         || a.fade_out != 0.
     {
-        return Err(format!("clip {} uses unrepresentable audio processing/retiming/fades; bake or remove them before linked sound-post AAF",c.id));
+        return Err(format!(
+            "clip {} uses unrepresentable audio processing/retiming/fades; bake or remove them before linked sound-post AAF",
+            c.id
+        ));
     }
     if !a.volume.expr.is_empty() || a.volume.keys.len() > 4096 {
         return Err("gain expressions or oversized gain curves cannot be exported".into());
@@ -389,6 +392,10 @@ fn plan(p: &Project, embedded: bool) -> Result<Planned, String> {
     // caller can supply stale linked metadata, so prove the authoritative
     // integer A/V geometry before projecting sound clips onto the AAF lattice.
     crate::av_link::validate(p)?;
+    crate::audio::native_pcm::validate_project(p)?;
+    if !embedded && crate::audio::native_pcm::project_has(p) {
+        return Err("certified native PCM source phase requires strict embedded AAF handoff, not legacy linked interchange".into());
+    }
     if p.surround_mix.is_some() || p.master_speech_level != 0. {
         return Err("sound-post AAF is not a finished bus mix; remove active surround/master processing first".into());
     }
@@ -533,7 +540,18 @@ fn plan(p: &Project, embedded: bool) -> Result<Planned, String> {
             let src_in = tick(samples(view.in_point, w.rate, "native source in")?, w.rate)?;
             // Kimo mixes at 48 kHz; the linked source in/out must land on
             // both its actual native clock and the mixer clock.
-            units(src_in, CLOCK, "source in")?;
+            if let Some(native) = &view.audio.native_pcm_clock {
+                if native.rate != w.rate
+                    || native.channels as u32 != w.channels
+                    || native.bits != w.bits
+                    || native.float
+                    || native.frames != w.frames as u64
+                {
+                    return Err("embedded AAF source format differs from certified native integer PCM clock".into());
+                }
+            } else {
+                units(src_in, CLOCK, "source in")?;
+            }
             let src_end = Tick(
                 src_in
                     .0

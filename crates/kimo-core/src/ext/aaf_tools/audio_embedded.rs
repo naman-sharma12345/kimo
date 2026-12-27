@@ -2,7 +2,7 @@
 //! original planning contract is shared with linked AAF. The only difference
 //! is a bounded exact PCM copy and an explicit rebase of each source address.
 use super::*;
-use crate::deps::{sha256_hex, Sha256};
+use crate::deps::{Sha256, sha256_hex};
 
 const MAX_ESSENCE: usize = 16 << 20;
 pub(super) const MAX_EMBEDDED_EDITS: usize = 2048;
@@ -198,7 +198,7 @@ fn capture(w: &Wave, spans: &[Span], expected_sha: &str) -> Result<Vec<Vec<u8>>,
                 return Err(format!(
                     "embedded AAF refuses unsupported original RIFF chunk {:?}",
                     String::from_utf8_lossy(&h[..4])
-                ))
+                ));
             }
         }
         if len & 1 != 0 {
@@ -419,6 +419,16 @@ pub(super) fn export(ss: &Session, path: &str, handles: i64) -> Result<Value, St
     // admission, then again atomically at final publication.
     crate::render::staged_output::publish_new(path, |draft| {
         let mut q = plan(&ss.project, true)?;
+        if handles < 128
+            && ss.project.tracks.iter().flat_map(|t| &t.clips).any(|c| {
+                c.audio
+                    .native_pcm_clock
+                    .as_ref()
+                    .is_some_and(|clock| clock.rate == 96000)
+            })
+        {
+            return Err("certified 96k native PCM AAF requires at least 128 native samples of FIR handles on both sides".into());
+        }
         let (sources, total) = selected(&q, &ss.project, handles)?;
         let reserve = total
             .checked_mul(8)
@@ -566,9 +576,11 @@ mod tests {
         std::fs::write(&path, &bytes).unwrap();
         let decoy = wave(&path).unwrap();
         assert_eq!(w.frames, decoy.frames);
-        assert!(capture(&decoy, &spans, &original)
-            .unwrap_err()
-            .contains("SHA256"));
+        assert!(
+            capture(&decoy, &spans, &original)
+                .unwrap_err()
+                .contains("SHA256")
+        );
     }
 
     #[test]
