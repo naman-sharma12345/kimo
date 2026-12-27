@@ -2,14 +2,21 @@
 //! Offsetting a flattened child's start is insufficient: a trim, reverse,
 //! hold or speed change on *any ancestor* changes its required decode window.
 use super::{nested_project, Clip, Project, Source};
-use crate::nested_clock::picture_at;
+use crate::nested_clock::picture_at_for_scope;
 use std::collections::{HashMap, HashSet};
+
+#[derive(Clone, Copy)]
+pub(super) struct Owner {
+    pub fps: f64,
+    pub independent: bool,
+}
 
 #[derive(Default)]
 pub(super) struct Plan {
     pub clips: Vec<Clip>,
     pub times: HashMap<String, (f64, f64)>,
     index: HashMap<String, usize>,
+    pub owners: HashMap<String, Owner>,
 }
 
 fn extend(m: &mut HashMap<String, (f64, f64)>, id: &str, lo: f64, hi: f64) {
@@ -24,13 +31,19 @@ fn extend(m: &mut HashMap<String, (f64, f64)>, id: &str, lo: f64, hi: f64) {
 }
 
 impl Plan {
-    pub fn build(project: &Project, t0: f64, t1: f64, all: bool) -> Result<Self, String> {
+    pub fn build(
+        project: &Project,
+        t0: f64,
+        t1: f64,
+        all: bool,
+        independent: bool,
+    ) -> Result<Self, String> {
         let mut plan = Self::default();
-        plan.scope(project, t0, t1, all, 0)?;
+        plan.scope(project, t0, t1, all, 0, independent)?;
         Ok(plan)
     }
 
-    fn add(&mut self, c: &Clip, lo: f64, hi: f64) -> Result<(), String> {
+    fn add(&mut self, c: &Clip, lo: f64, hi: f64, owner: Owner) -> Result<(), String> {
         // Split/duplicated precomps may contain the same media clip ID. The
         // cache is keyed by ID. Union its source windows only when decoding
         // the same clip; otherwise explicitly refuse an ambiguous read.
@@ -45,6 +58,17 @@ impl Plan {
             self.index.insert(c.id.clone(), self.clips.len());
             self.clips.push(c.clone());
         }
+        if let Some(prior) = self.owners.get_mut(&c.id) {
+            if prior.fps != owner.fps {
+                return Err(format!(
+                    "nested clip '{}' has ambiguous owning frame rates",
+                    c.id
+                ));
+            }
+            prior.independent |= owner.independent;
+        } else {
+            self.owners.insert(c.id.clone(), owner);
+        }
         extend(&mut self.times, &c.id, lo, hi);
         Ok(())
     }
@@ -56,6 +80,7 @@ impl Plan {
         t1: f64,
         all: bool,
         depth: usize,
+        independent: bool,
     ) -> Result<(), String> {
         if depth > 64 {
             return Err("nested composition depth exceeds 64".into());
@@ -121,7 +146,7 @@ impl Plan {
             match &c.source {
                 Source::Precomp { tracks, .. } => {
                     // Reject malformed duration before passing it as a clamp bound.
-                    picture_at(c, 0., p.fps)?;
+                    picture_at_for_scope(p, c, 0.)?;
                     let local = |t: f64| super::clip_local_time(c, t).clamp(0., c.duration);
                     let mut a = local(lo);
                     let mut b = local(hi);
@@ -132,17 +157,27 @@ impl Plan {
                         a = (a - reach.max(0.)).max(0.);
                         b = (b - reach.min(0.)).min(c.duration);
                     }
-                    let x = picture_at(c, a, p.fps)?;
-                    let y = picture_at(c, b, p.fps)?;
+                    let x = picture_at_for_scope(p, c, a)?;
+                    let y = picture_at_for_scope(p, c, b)?;
+                    let sub = nested_project(p, c, tracks)?;
                     self.scope(
-                        &nested_project(p, c, tracks),
+                        &sub,
                         x.min(y),
                         x.max(y),
                         all,
                         depth + 1,
+                        independent || sub.fps != p.fps,
                     )?;
                 }
-                Source::Code(_) | Source::Media { .. } => self.add(c, lo, hi)?,
+                Source::Code(_) | Source::Media { .. } => self.add(
+                    c,
+                    lo,
+                    hi,
+                    Owner {
+                        fps: p.fps,
+                        independent,
+                    },
+                )?,
                 _ => {}
             }
         }

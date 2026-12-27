@@ -584,3 +584,32 @@ Native regression uses real signed PCM16 impulses and an independent full
 sample placement oracle: linked move/duplicate/ripple into an earlier ordinary
 L-tail refuse atomically; two otherwise identical clips ending 0.1 ns beyond a
 sample boundary demonstrate the distinct actual ordinary/nested occupancy.
+
+### Independent authored canonical picture cadence (schema 16)
+
+The source bin accepts an explicit integer or exact NTSC rational `fps` when
+creating a same-canvas canonical source. A differently rated reusable source
+evaluates its native picture frames by presentation hold: parent-local time
+maps through source in-point/rate, then floors to an authored picture tick.
+Audio remains continuous on the 48 kHz source clock, not snapped to picture
+frames. Nested decode demand and frame-cache identity include each child's
+owning source rate. An independently rated branch uses original media and a
+strict rational FFmpeg grid, not preview proxies, libav/draft seeks or a
+short-buffer last-picture substitution. Same-rate legacy placement is unchanged.
+
+Cross-rate source import, replacement and multi-source conform require explicit
+`allow_cross_rate:true`; the conform plan identifies old/new rates. Changing
+project FPS underneath canonical definitions or detaching a differently rated
+linked DAG is refused. Saved versions and merge correspondence retain authored
+canvas/cadence, and older readers cannot open independently rated projects.
+
+Initial supported profile is same canvas, forward non-retimed media inside
+canonical definitions, no nonlinear source clocks, project frame-blend conform,
+registered reframe/EXR/temporal contracts or bound projective roto, and no
+independently rated code clips. Existing stereo nested audio restrictions apply;
+there is no new audio time stretching, optical-flow rate conversion, cross-canvas
+layout or native multichannel nested routing. The regression
+`sequence_rates` compares original lossless frame ordinals on independent
+25/24 Hz references against a 30000/1001 Hz record timeline with an integer
+picture-address oracle, and compares the continuous stereo sample payload
+against independently authored signed 16-bit codes before/after persistence.

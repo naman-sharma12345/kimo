@@ -19,11 +19,11 @@ impl std::ops::Index<usize> for Frames { type Output = [u8]; fn index(&self, i: 
 pub struct Cache { frames: HashMap<String, (String, std::sync::Arc<Frames>, temporal_media::Origin)>, /// Code clip frames per clip id: (signature, last slot asked for, slot -> canvas-size RGBA8). See codeclip.rs.
     code: HashMap<String, CodeSlots>, pub size: (u32, u32, f64), /// Export-only static layer cache (project is immutable for the cache's lifetime).
     pub export_mode: bool, proxy_clips: std::collections::BTreeMap<String,String>, /// Decode cache byte budget for this cache (None = the default `decode_cache_limit`); the real-time preview raises it so playback decodes in full windows.
-    pub decode_budget: Option<usize>, decode_window_misses:u64, temporal: std::sync::Mutex<temporal_media::Recent>, temporal_scope: bool, temporal_pins: HashMap<String,temporal_media::Origin>, static_insert_enabled: bool, sequence_inputs: std::sync::Arc<crate::sequence::pins::Prepared>, media_verified: crate::media_pins::Proofs, media_scope: bool, statics: std::sync::RwLock<HashMap<String, std::sync::Arc<StaticCrop>>> }
+    pub decode_budget: Option<usize>, decode_window_misses:u64, temporal: std::sync::Mutex<temporal_media::Recent>, temporal_scope: bool, independent_rate_scope: bool, temporal_pins: HashMap<String,temporal_media::Origin>, static_insert_enabled: bool, sequence_inputs: std::sync::Arc<crate::sequence::pins::Prepared>, media_verified: crate::media_pins::Proofs, media_scope: bool, statics: std::sync::RwLock<HashMap<String, std::sync::Arc<StaticCrop>>> }
 /// Rendered frames of one code clip: (signature, last slot prepared, slot -> canvas-size straight-alpha RGBA8).
 type CodeSlots = (String, usize, std::collections::BTreeMap<usize, std::sync::Arc<Vec<u8>>>);
 pub struct StaticCrop { x0: usize, y0: usize, x1: usize, y1: usize, d: Vec<f32> }
-impl Cache { pub fn new() -> Self { Cache { frames: HashMap::new(), code: HashMap::new(), size: (0, 0, 0.0), export_mode: false, proxy_clips: Default::default(), decode_budget: None, decode_window_misses:0, temporal: Default::default(), temporal_scope: false, temporal_pins: Default::default(), static_insert_enabled: true, sequence_inputs: Default::default(), media_verified: Default::default(), media_scope: false, statics: std::sync::RwLock::new(HashMap::new()) } } pub fn new_export() -> Self { let mut c = Cache::new(); c.export_mode = true; c } pub fn frames_of(&self, id: &str) -> Option<&Frames> { self.frames.get(id).map(|x| x.1.as_ref()) }
+impl Cache { pub fn new() -> Self { Cache { frames: HashMap::new(), code: HashMap::new(), size: (0, 0, 0.0), export_mode: false, proxy_clips: Default::default(), decode_budget: None, decode_window_misses:0, temporal: Default::default(), temporal_scope: false, independent_rate_scope: false, temporal_pins: Default::default(), static_insert_enabled: true, sequence_inputs: Default::default(), media_verified: Default::default(), media_scope: false, statics: std::sync::RwLock::new(HashMap::new()) } } pub fn new_export() -> Self { let mut c = Cache::new(); c.export_mode = true; c } pub fn frames_of(&self, id: &str) -> Option<&Frames> { self.frames.get(id).map(|x| x.1.as_ref()) }
     /// Real uncached decode-window jobs admitted by this Cache. Alias reuse
     /// is free; each actual alias fallback is counted. Unlike elapsed time,
     /// this exposes a scan's algorithmic decode work under concurrent CI load.
@@ -34,7 +34,7 @@ impl Cache { pub fn new() -> Self { Cache { frames: HashMap::new(), code: HashMa
     /// A cheap point-in-time copy for overlapping export: shares every decoded frame/code-slot buffer by
     /// Arc (no pixel data is duplicated), so a prefetch thread can decode the next window into its own
     /// `Cache` instance without aliasing the one the current batch's compose threads are reading.
-    pub fn snapshot(&self) -> Cache { Cache { frames: self.frames.clone(), code: self.code.clone(), size: self.size, export_mode: self.export_mode, proxy_clips: self.proxy_clips.clone(), decode_budget: self.decode_budget, decode_window_misses:self.decode_window_misses, temporal: Default::default(), temporal_scope: self.temporal_scope, temporal_pins: self.temporal_pins.clone(), static_insert_enabled:self.static_insert_enabled, sequence_inputs:self.sequence_inputs.clone(), media_verified:self.media_verified.clone(), media_scope:self.media_scope, statics: std::sync::RwLock::new(self.statics.read().map(|g| g.clone()).unwrap_or_default()) } }
+    pub fn snapshot(&self) -> Cache { Cache { frames: self.frames.clone(), code: self.code.clone(), size: self.size, export_mode: self.export_mode, proxy_clips: self.proxy_clips.clone(), decode_budget: self.decode_budget, decode_window_misses:self.decode_window_misses, temporal: Default::default(), temporal_scope: self.temporal_scope, independent_rate_scope: self.independent_rate_scope, temporal_pins: self.temporal_pins.clone(), static_insert_enabled:self.static_insert_enabled, sequence_inputs:self.sequence_inputs.clone(), media_verified:self.media_verified.clone(), media_scope:self.media_scope, statics: std::sync::RwLock::new(self.statics.read().map(|g| g.clone()).unwrap_or_default()) } }
 }
 
 /// Still-image extensions the decoder holds as one looped frame (ffmpeg `-loop 1`). One list, read by
@@ -386,6 +386,9 @@ fn decode(p: &Project, c: &Clip, path: &str, a: usize, n: usize, seek_base: Opti
     decode_grid(p,c,path,a,n,seek_base,via_file,limit,false)
 }
 fn decode_grid(p: &Project, c: &Clip, path: &str, a: usize, n: usize, seek_base: Option<(f64, i64)>, via_file: bool, limit: usize, strict: bool) -> Result<Frames, String> {
+    decode_grid_at(p,c,path,a,n,seek_base,via_file,limit,strict,p.fps,false)
+}
+fn decode_grid_at(p: &Project,c: &Clip,path:&str,a:usize,n:usize,seek_base:Option<(f64,i64)>,via_file:bool,limit:usize,strict:bool,fps:f64,independent:bool)->Result<Frames,String>{
     let (w, h) = (p.width, p.height);
     if crate::ext::flat_exr_aux::bound(c) {
         let f=crate::ext::flat_exr_aux::beauty_frame(p,c,path,limit)?;
@@ -394,7 +397,7 @@ fn decode_grid(p: &Project, c: &Clip, path: &str, a: usize, n: usize, seek_base:
     check_decodable(path)?;
     if path.ends_with(".kimopx") {
       let src=crate::pixels::read(path)?;
-      let src=if crate::reframe::active(c){let(rx,ry)=crate::reframe::pos(c,0,p.fps);crate::reframe::crop_frame(&src,w as usize,h as usize,rx,ry)}else{src};
+      let src=if crate::reframe::active(c){let(rx,ry)=crate::reframe::pos(c,0,fps);crate::reframe::crop_frame(&src,w as usize,h as usize,rx,ry)}else{src};
       let d=if src.w==w as usize && src.h==h as usize {src.d} else {crate::color::interchange::fit(&src,w as usize,h as usize,c.props.get("fit").map(|q|q.at(0.)).unwrap_or(0.))?};
       return Ok(Frames{still:true,working_linear:true,quantized:Default::default(),linear_buf:Some(d),buf:vec![],fs:w as usize*h as usize*4,first:0});
     }
@@ -402,13 +405,13 @@ fn decode_grid(p: &Project, c: &Clip, path: &str, a: usize, n: usize, seek_base:
       let mut src=crate::color::interchange::tiff_frame(path,limit)?;
       let fit=c.props.get("fit").map(|q|q.at(0.)).unwrap_or(0.);
       crate::color::pipeline::input(p,c,&mut src)?;
-      let src=if crate::reframe::active(c){let(rx,ry)=crate::reframe::pos(c,0,p.fps);crate::reframe::crop_frame(&src,w as usize,h as usize,rx,ry)}else{src};
+      let src=if crate::reframe::active(c){let(rx,ry)=crate::reframe::pos(c,0,fps);crate::reframe::crop_frame(&src,w as usize,h as usize,rx,ry)}else{src};
       let d=crate::color::interchange::fit(&src,w as usize,h as usize,fit)?;
       return Ok(Frames{still:true,working_linear:true,quantized:Default::default(),linear_buf:Some(d),buf:vec![],fs:w as usize*h as usize*4,first:0})
     } let is_img0 = is_still_path(path); let (a, n) = if is_img0 { (0, 1) } else { (a, n) };
-    let (in_pt, speed, span, a_rel) = if let Some((st, fbase)) = seek_base { let rel = (a as i64 - fbase).max(0) as usize; (st, 1.0, (rel+n) as f64 / p.fps, rel) } else if c.retimed() { (c.picture_decode_in(p.fps), 1.0, (a+n) as f64 / p.fps, a) } else { (c.in_point, c.speed, (a+n) as f64 / p.fps * c.speed, a) };
+    let (in_pt, speed, span, a_rel) = if let Some((st, fbase)) = seek_base { let rel = (a as i64 - fbase).max(0) as usize; (st, 1.0, (rel+n) as f64 / fps, rel) } else if c.retimed() { (c.picture_decode_in(fps), 1.0, (a+n) as f64 / fps, a) } else { (c.in_point, c.speed, (a+n) as f64 / fps * c.speed, a) };
     let fit = c.props.get("fit").map(|q| q.at(0.0)).unwrap_or(0.0);
-    let fitf = if crate::reframe::active(c) { crate::reframe::ffmpeg_fit(c, w, h, p.fps, a, n) } else { clip_fit_filter(w, h, fit, p.linear()) };
+    let fitf = if crate::reframe::active(c) { crate::reframe::ffmpeg_fit(c, w, h, fps, a, n) } else { clip_fit_filter(w, h, fit, p.linear()) };
     // V8.6.1/8.6.2: in-process libav decode, opt-in via KIMO_DECODER=libav AND the "libav" cargo feature
     // (default stays the ffmpeg pipe below until proven; the feature is also off by default as of 8.6.2,
     // so a default build needs no libav*-dev headers or clang). Only attempted for the scope
@@ -423,7 +426,7 @@ fn decode_grid(p: &Project, c: &Clip, path: &str, a: usize, n: usize, seek_base:
             let fs = (w as usize).checked_mul(h as usize).and_then(|v| v.checked_mul(4));
             if let Some(fs) = fs {
                 crate::guard::reserve(fs.saturating_mul(n.max(1)));
-                if let Ok(buf) = crate::libav_decode::decode_window(path, w, h, fit, in_pt, p.fps, a, n) {
+                if let Ok(buf) = crate::libav_decode::decode_window(path, w, h, fit, in_pt, fps, a, n) {
                     return Ok(Frames { still: is_img0, working_linear: false, quantized: Default::default(), linear_buf: None, buf, fs, first: a });
                 }
             }
@@ -464,7 +467,7 @@ fn decode_grid(p: &Project, c: &Clip, path: &str, a: usize, n: usize, seek_base:
     } else {
         String::new()
     };
-    let fps_filter = conform_fps_filter(p, c, path, speed, is_img0, seek_base);
+    let fps_filter = if independent {let (num,den)=crate::sequence::rate::rational(fps)?;format!("fps={num}/{den}")} else {conform_fps_filter(p,c,path,speed,is_img0,seek_base)};
     let vf = format!("{color_override}setpts=PTS/{},{},trim=start_frame={a_rel}:end_frame={},setpts=PTS-STARTPTS,{},format={pix}",speed.max(0.01),fps_filter,a_rel+n,fitf);
     let is_img = is_still_path(path);
     let loop_args: Vec<&str> = if is_img { vec!["-loop", "1"] } else { vec![] };
@@ -481,14 +484,14 @@ fn decode_grid(p: &Project, c: &Clip, path: &str, a: usize, n: usize, seek_base:
     // export quadratic: each 64-frame batch decoded everything before it). Same frames as the in-point decode: the
     // timestamps are kept (-copyts) and shifted exactly as that decode shifts them, and the fps filter is started on the
     // very output tick the in-point decode reaches at frame `a_rel` (see seek_anchor). Plain playback only.
-    let deep = (!strict && !native_fit && !is_img && seek_base.is_none() && (speed - 1.0).abs() < 1e-9 && !c.retimed() && fps_filter.starts_with("fps=") && a_rel as f64 >= 2.0 * p.fps
+    let deep = (!strict && !native_fit && !is_img && seek_base.is_none() && (speed - 1.0).abs() < 1e-9 && !c.retimed() && fps_filter.starts_with("fps=") && a_rel as f64 >= 2.0 * fps
         && std::env::var("KIMO_DECODE_SEEK").ok().as_deref() != Some("off")).then(|| seek_anchor(path, in_pt)).flatten();
     let deep_args: Option<(String, String, String)> = deep.map(|(zero, first)| {
-        let n0 = (first * p.fps).round();
-        let tick = (n0 + a_rel as f64) / p.fps; // output frame a_rel, in the in-point decode's time
+        let n0 = (first * fps).round();
+        let tick = (n0 + a_rel as f64) / fps; // output frame a_rel, in the in-point decode's time
         let s2 = (in_pt + tick - 1.0).max(in_pt);
         let vf = format!("{color_override}setpts=PTS-{zero}/TB,{fps_filter}:start_time={tick},trim=end_frame={n},setpts=PTS-STARTPTS,{fitf},format={pix}");
-        (format!("{s2}"), format!("{}", tick - (s2 - in_pt) + (n + 2) as f64 / p.fps + 1.0), vf)
+        (format!("{s2}"), format!("{}", tick - (s2 - in_pt) + (n + 2) as f64 / fps + 1.0), vf)
     });
     // NVDEC when this source's codec is one the GPU decodes (h264/hevc; hw.rs probes and caches).
     // `-hwaccel cuda` only changes which decoder runs; filters, timestamps and pixel format all
@@ -519,7 +522,7 @@ fn decode_grid(p: &Project, c: &Clip, path: &str, a: usize, n: usize, seek_base:
         while let Some(frame)=stream.next()?{
          let d=if float_source{crate::color::interchange::unpack(&frame,dw,dh)}else{converter.as_ref().ok_or("missing integer input converter")?.decode(&frame)};
          let fitted=d.and_then(|d|{let mut source=Frame{w:dw,h:dh,d};if float_source{crate::color::pipeline::input(p,c,&mut source)?;}
-          if crate::reframe::active(c){let(rx,ry)=crate::reframe::pos(c,a+fi,p.fps);source=crate::reframe::crop_frame(&source,w as usize,h as usize,rx,ry);}
+          if crate::reframe::active(c){let(rx,ry)=crate::reframe::pos(c,a+fi,fps);source=crate::reframe::crop_frame(&source,w as usize,h as usize,rx,ry);}
           crate::color::interchange::fit(&source,w as usize,h as usize,fit)});values.extend(fitted?);fi+=1;
         }
         stream.finish()?;Some(values)
@@ -634,7 +637,7 @@ fn decode_cost(p:&Project, a:&Asset, path:&str, count:usize)->memory_plan::Decod
         memory_plan::DecodeCost { heap, child }
 }
 /// One clip's decode window, collected by `prepare_window` and decoded after its loop (`alias`: same window as an earlier job).
-struct DecodeJob<'a> { c: &'a Clip, apath: String, orig: String, start: usize, count: usize, seek_base: Option<(f64, i64)>, sig: String, ia: usize, ib: usize, selected: bool, using_preview_proxy: bool, alias: Option<usize>, via_file: bool }
+struct DecodeJob<'a> { c: &'a Clip, apath: String, orig: String, start: usize, count: usize, seek_base: Option<(f64, i64)>, sig: String, ia: usize, ib: usize, selected: bool, using_preview_proxy: bool, alias: Option<usize>, via_file: bool, fps:f64, independent:bool }
 fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize, preview:bool, analysis:bool) -> Result<(), String> {
     crate::sequence::validate_snapshot(p)?;
     cache.sequence_inputs=crate::sequence::pins::prepare(p,&cache.sequence_inputs,cache.export_mode)?;
@@ -649,9 +652,10 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
         cache.size = (p.width, p.height, p.fps);
     }
     let all = t0 == f64::MIN;
-    let plan = nested_inputs::Plan::build(p, t0, t1, all)?;
+    let plan = nested_inputs::Plan::build(p, t0, t1, all,cache.independent_rate_scope)?;
     let flat = plan.clips;
     let times = plan.times;
+    let owners=plan.owners;
     let active: std::collections::HashSet<String> = times.keys().cloned().collect();
     if !all {
         cache.frames.retain(|k, _| active.contains(k)); cache.code.retain(|k, _| active.contains(k));
@@ -667,23 +671,24 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
     for c in &flat {
         let Source::Media { asset } = &c.source else { continue };
         if !active.contains(&c.id) || c.props.get("audio_only").map(|q| q.at(0.0)).unwrap_or(0.0) >= 0.5 { continue; }
-        c.validate_analytic_picture_span(p.fps)?;
-        let total = media_total(c,p.fps);
+        let owner=owners[&c.id];let fps=owner.fps;let independent=owner.independent;
+        c.validate_analytic_picture_span(fps)?;
+        let total = media_total(c,fps);
         let (t0,t1) = times[&c.id];
         let temporal_instant = (cache.temporal_scope && !all && t0==t1).then(||clip_local_time(c,t0));
-        let (ta, tb) = match c.time_mode { _ if c.time_remap.is_some() => (t0, t1), TimeMode::Normal => (t0, t1), TimeMode::Reverse if c.analytic_speed_curve.is_some() => (c.start+c.display_time_at_fps(t1-c.start,p.fps),c.start+c.display_time_at_fps(t0-c.start,p.fps)), TimeMode::Reverse => (c.start + c.duration - (t1 - c.start), c.start + c.duration - (t0 - c.start)), TimeMode::Freeze { at } => (c.start + at, c.start + at) };
+        let (ta, tb) = match c.time_mode { _ if c.time_remap.is_some() => (t0, t1), TimeMode::Normal => (t0, t1), TimeMode::Reverse if c.analytic_speed_curve.is_some() => (c.start+c.display_time_at_fps(t1-c.start,fps),c.start+c.display_time_at_fps(t0-c.start,fps)), TimeMode::Reverse => (c.start + c.duration - (t1 - c.start), c.start + c.duration - (t0 - c.start)), TimeMode::Freeze { at } => (c.start + at, c.start + at) };
         let (t0, t1) = (ta, tb);
         let (ia, mut ib) = if all {
-            let first=if c.analytic_speed_curve.is_some()&&c.time_remap.is_none(){let local=if let TimeMode::Freeze{at}=c.time_mode{at.max(0.)}else{0.};c.source_index(local,p.fps).min(total-1)}else{0};
+            let first=if c.analytic_speed_curve.is_some()&&c.time_remap.is_none(){let local=if let TimeMode::Freeze{at}=c.time_mode{at.max(0.)}else{0.};c.source_index(local,fps).min(total-1)}else{0};
             (first,total-1)
-        } else if let Some(r)=&c.time_remap{let (lo,hi)=c.remap_span((t0-c.start).clamp(0.,c.duration),(t1-c.start).clamp(0.,c.duration));(((lo*p.fps).floor() as usize).min(total-1),((hi*p.fps).ceil() as usize+usize::from(r.blend!=crate::model::FrameBlend::Off)).min(total-1))} else if c.has_speed_ramp(){let clock_end=if c.analytic_speed_curve.is_some(){match c.time_mode{TimeMode::Freeze{at}=>c.duration.max(at),_=>c.duration}}else{c.duration};(media_index(c,(t0-c.start).min(clock_end),p.fps).min(total-1),(media_index(c,(t1-c.start).min(clock_end),p.fps)+usize::from(!c.speed_blend.is_off())).min(total-1))}else { (media_index(c, (t0-c.start).max(0.), p.fps).min(total-1), (((t1 - c.start).max(0.0) * p.fps).ceil() as usize).min(total - 1)) };
+        } else if let Some(r)=&c.time_remap{let (lo,hi)=c.remap_span((t0-c.start).clamp(0.,c.duration),(t1-c.start).clamp(0.,c.duration));(((lo*fps).floor() as usize).min(total-1),((hi*fps).ceil() as usize+usize::from(r.blend!=crate::model::FrameBlend::Off)).min(total-1))} else if c.has_speed_ramp(){let clock_end=if c.analytic_speed_curve.is_some(){match c.time_mode{TimeMode::Freeze{at}=>c.duration.max(at),_=>c.duration}}else{c.duration};(media_index(c,(t0-c.start).min(clock_end),fps).min(total-1),(media_index(c,(t1-c.start).min(clock_end),fps)+usize::from(!c.speed_blend.is_off())).min(total-1))}else { (media_index(c, (t0-c.start).max(0.), fps).min(total-1), (((t1 - c.start).max(0.0) * fps).ceil() as usize).min(total - 1)) };
         // Instant normal playback samples floor(index), except flow needs the next frame.
-        if !all&&c.time_remap.is_none()&&matches!(c.time_mode,TimeMode::Normal)&&t0==t1{let flow=c.props.get("flow_blur").map(|v|v.at((t0-c.start).max(0.))>0.).unwrap_or(false)||c.ramp_pos((t0-c.start).max(0.),p.fps).is_some_and(|q|q.2>0.);ib=if flow{(ia+1).min(total-1)}else{ia};}
+        if !all&&c.time_remap.is_none()&&matches!(c.time_mode,TimeMode::Normal)&&t0==t1{let flow=c.props.get("flow_blur").map(|v|v.at((t0-c.start).max(0.))>0.).unwrap_or(false)||c.ramp_pos((t0-c.start).max(0.),fps).is_some_and(|q|q.2>0.);ib=if flow{(ia+1).min(total-1)}else{ia};}
         // Vector flow blur also needs the previous frame.
         let mut ia=if !all&&c.props.get("flow_mode").map(|v|v.base.round()==1.).unwrap_or(false){ia.saturating_sub(1)}else{ia};
         if let Some(lt)=temporal_instant {
             let still=p.assets.get(asset).is_some_and(|a|is_still_path(&a.path)||a.path.ends_with(".kimopx"));
-            if still {ia=0;ib=0;} else {let (lo,hi,_)=temporal_media::request(c,lt,p.fps)?;ia=lo;ib=hi;}
+            if still {ia=0;ib=0;} else {let (lo,hi,_)=temporal_media::request(c,lt,fps)?;ia=lo;ib=hi;}
         }
         // Stabilize, Synthesize Edges (stab_fill, see synth_edges) reads up to stab_fill frames before and after; other clips decode as before.
         if !all { let nf = c.props.get("stab_fill").map(|q| q.at(0.0)).unwrap_or(0.0); if nf >= 1.0 { let nf = nf.min(30.0) as usize; ia = ia.saturating_sub(nf); ib = (ib + nf).min(total - 1); } }
@@ -692,11 +697,11 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
         let original_pin=p.editorial.pinned_media.get(asset);
         crate::media_pins::prepare_asset(p,asset,&mut cache.media_verified)?;
         let pin=cache.temporal_pins.get(&c.id);
-        if original_pin.is_some()&&pin.is_some_and(|o|o.path!=original_path){return Err("pinned original cannot use a prior proxy temporal path".into())}
+        if (original_pin.is_some()||independent)&&pin.is_some_and(|o|o.path!=original_path){return Err("pinned original cannot use a prior proxy temporal path".into())}
         if let Some(origin) = pin { origin.verify(&c.id)?; }
         let preview_path=if let Some(origin)=pin { (origin.path!=original_path).then(||origin.path.clone()) }
-            else if original_pin.is_none()&&preview&&c.analytic_speed_curve.is_none() {crate::proxy::preview_path(p,asset)}else{None};
-        let analysis_eligible = original_pin.is_none() && pin.is_none() && analysis && preview_path.is_none() && !p.color_pipeline.enabled && c.speed==1.0 && !c.retimed();
+            else if !independent&&original_pin.is_none()&&preview&&c.analytic_speed_curve.is_none() {crate::proxy::preview_path(p,asset)}else{None};
+        let analysis_eligible = !independent && original_pin.is_none() && pin.is_none() && analysis && preview_path.is_none() && !p.color_pipeline.enabled && c.speed==1.0 && !c.retimed();
         let analysis_proxy = if analysis_eligible { crate::analysis_proxy::ensure(p, asset, &original_path) } else { None };
         let mut selected = preview_path.or_else(|| analysis_proxy.as_ref().map(|ap| ap.path.clone()));
         let mut apath=selected.clone().unwrap_or_else(||original_path.clone());
@@ -709,6 +714,7 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
         let using_analysis_proxy = selected.is_some() && !using_preview_proxy;
         if using_preview_proxy{cache.proxy_clips.insert(c.id.clone(),asset.clone());}
         let sig = format!("{asset}|{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{}|{:?}", c.in_point, c.duration, c.speed, c.speed_curve.as_ref().map(|p| serde_json::to_string(p).unwrap_or_default()), p.color_pipeline,c.props.get("input_gamut"),c.props.get("input_transfer"),c.props.get("fit"),apath,stat.len(),stat.modified().ok());
+        let sig=format!("{sig}|rate={:016x}|independent={independent}",fps.to_bits());
         let sig=if crate::ext::flat_exr_aux::bound(c){format!("{sig}|registered-exr|{:?}",c.effects[0].strings)}else{sig};
         let sig = if let Some(media_pin)=original_pin {format!("{sig}|pinned_original|{}",media_pin.sha256)} else {sig};
         let sig = if let Some(clock)=&c.analytic_speed_curve{format!("{sig}|analytic_v2|{}",clock.signature())}else{sig};
@@ -730,18 +736,18 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
         // Real-time preview only (prepare_stream_range asks for both proxy kinds): a plain clip seeks straight to its window
         // (1 ms early, so the seek lands on the window's first frame) instead of decoding from its in point and trimming, so a
         // window deep into a clip costs its own frames, not everything before them. Every other caller decodes exactly as before.
-        let stream_seek = preview && analysis && !all && c.speed == 1.0 && !c.retimed() && matches!(c.time_mode, TimeMode::Normal) && !p.color_pipeline.enabled && !is_still_path(&apath);
+        let stream_seek = !independent && preview && analysis && !all && c.speed == 1.0 && !c.retimed() && matches!(c.time_mode, TimeMode::Normal) && !p.color_pipeline.enabled && !is_still_path(&apath);
         let seek_base = if using_analysis_proxy { analysis_proxy.as_ref().and_then(|ap| crate::analysis_proxy::seek_base_for(ap, c, start)) }
-            else if stream_seek { Some(((c.in_point + start as f64 / p.fps - 0.001).max(0.0), start as i64)) } else { None };
+            else if stream_seek { Some(((c.in_point + start as f64 / fps - 0.001).max(0.0), start as i64)) } else { None };
         // a clip with the very same window as one already queued shares its frames (what the cache lookup above did when decoding was in line)
         // A still holds frame zero across the whole clip, so different local
         // timeline windows with the same decode signature may share it too.
         let alias = jobs.iter().position(|j| j.sig == sig && j.start == start && j.count == count && (still || (j.ia == ia && j.ib == ib)) && j.apath == apath);
-        jobs.push(DecodeJob { c, apath, orig: original_path, start, count, seek_base, sig, ia, ib, selected: selected.is_some(), using_preview_proxy, alias, via_file: preview && analysis });
+        jobs.push(DecodeJob { c, apath, orig: original_path, start, count, seek_base, sig, ia, ib, selected: selected.is_some(), using_preview_proxy, alias, via_file: !independent && preview && analysis, fps, independent });
     }
     let strict_scope = cache.temporal_scope;
     let run = |j: &DecodeJob| -> Result<(Frames, String, bool), String> {
-        match decode_grid(p, j.c, &j.apath, j.start, j.count, j.seek_base, j.via_file, limit, strict_scope) {
+        match decode_grid_at(p,j.c,&j.apath,j.start,j.count,j.seek_base,j.via_file,limit,strict_scope||j.independent,j.fps,j.independent) {
             Ok(fr) if j.selected && !strict_scope && !fr.covers(j.ia, j.ib) => Ok((decode(p, j.c, &j.orig, j.start, j.count, None, j.via_file, limit)?, format!("{}|original-fallback", j.sig), j.using_preview_proxy)),
             Ok(fr) => Ok((fr, j.sig.clone(), false)),
             Err(_) if j.selected && !strict_scope => Ok((decode(p, j.c, &j.orig, j.start, j.count, None, j.via_file, limit)?, format!("{}|original-fallback", j.sig), j.using_preview_proxy)),
@@ -789,7 +795,7 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
             let (fr, sig, dropped) = results[k-first].take().unwrap_or_else(|| Err("decode job lost".into()))?;
             if let Some(pin)=cache.temporal_pins.get(&c.id){pin.verify(&c.id)?;}
             if dropped { cache.proxy_clips.remove(&c.id); }
-            if strict_scope && !fr.covers(ia,ib) { return Err(format!("clip '{}': nested temporal frames {ia}..={ib} unavailable",c.id)); }
+            if (strict_scope||j.independent) && !fr.covers(ia,ib) { return Err(format!("clip '{}': nested temporal frames {ia}..={ib} unavailable",c.id)); }
             if c.retimed()&&!fr.covers(ia,ib){return Err(format!("{} overrun for clip '{}': requested source frames {ia}..={ib}, decoded {} frame(s) starting at {}; shorten the ramp/clip or choose media with enough source duration",if c.time_remap.is_some(){"time remap"}else{"speed ramp"},c.id,fr.len(),fr.first))}
             let bytes=|fr:&Frames|fr.buf.len()+fr.linear_buf.as_ref().map(|b|b.len()*5).unwrap_or(0);
             let mut seen=std::collections::HashSet::new();
@@ -798,9 +804,9 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
             // seek are not proof of the canonical VFR grid for later temporal reads.
             let fallback = j.selected && sig != j.sig;
             let path = if fallback { &j.orig } else { &j.apath };
-            let strict = strict_scope || (fallback || j.seek_base.is_none()) && (j.start as f64) < 2.0*p.fps
+            let strict = strict_scope || j.independent || (fallback || j.seek_base.is_none()) && (j.start as f64) < 2.0*j.fps
                 && std::env::var("KIMO_DECODER").ok().as_deref()!=Some("libav");
-            cache.frames.insert(c.id.clone(), (sig, std::sync::Arc::new(fr), temporal_media::Origin::new(path, strict)));
+            cache.frames.insert(c.id.clone(), (sig, std::sync::Arc::new(fr), temporal_media::Origin::new(path, strict).with_independent(j.independent)));
         }
         first = end;
     }
@@ -810,6 +816,7 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
     for c in &flat {
         let Source::Code(cc) = &c.source else { continue };
         if !active.contains(&c.id) { continue; }
+        if owners[&c.id].independent{return Err("independently rated source code clips require an explicit rendered source".into())}
         let (t0,t1) = times[&c.id];
         let n = crate::codeclip::slot_count(c, p.fps);
         let (ka, kb) = if all { (0, n - 1) } else {
@@ -846,8 +853,8 @@ pub(crate) fn nested_is_premultiplied(p: &Project, tracks: &[Track]) -> bool {
     p.v10() || tracks.iter().any(|t| p.editorial.group_origins.contains_key(&t.id) || t.id.starts_with("seqscope@"))
 }
 
-pub(crate) fn nested_project(p: &Project,c:&Clip,tracks:&[Track]) -> Project {
-    Project { surround_mix:None, track_mix: Default::default(), links: vec![], proxies: p.proxies.clone(), grade_scopes: p.grade_scopes.subset(tracks), lights: p.lights.clone(), materials: p.materials.clone(), editorial: p.editorial.clone(), ocio_view_delivery: None, display_finish: None, occluders: p.occluders.clone(), color_pipeline: p.color_pipeline.clone(), linear_blend: p.linear_blend, render_quality: p.render_quality, auto_motion_blur: p.auto_motion_blur, x264_preset: p.x264_preset.clone(), color_tag_sanity: p.color_tag_sanity, frame_blend_conform: p.frame_blend_conform, adaptive_denoise: p.adaptive_denoise, hdr_tonemap: p.hdr_tonemap, hooks: Default::default(), expr_scripts: Default::default(), tracks: tracks.to_vec(), assets: p.assets.clone(), bins: p.bins.clone(), subclips: p.subclips.clone(), camera: p.camera.clone(), comp3d: p.comp3d.clone(), markers: vec![], name: c.id.clone(), width: p.width, height: p.height, fps: p.fps, next_id: 0, deps: None, templates: vec![], base_dir: p.base_dir.clone(), master_speech_level: 0.0, master_speech_level_scope_end: 0.0 }
+pub(crate) fn nested_project(p: &Project,c:&Clip,tracks:&[Track]) -> Result<Project,String> {
+    Ok(Project { surround_mix:None, track_mix: Default::default(), links: vec![], proxies: p.proxies.clone(), grade_scopes: p.grade_scopes.subset(tracks), lights: p.lights.clone(), materials: p.materials.clone(), editorial: p.editorial.clone(), ocio_view_delivery: None, display_finish: None, occluders: p.occluders.clone(), color_pipeline: p.color_pipeline.clone(), linear_blend: p.linear_blend, render_quality: p.render_quality, auto_motion_blur: p.auto_motion_blur, x264_preset: p.x264_preset.clone(), color_tag_sanity: p.color_tag_sanity, frame_blend_conform: p.frame_blend_conform, adaptive_denoise: p.adaptive_denoise, hdr_tonemap: p.hdr_tonemap, hooks: Default::default(), expr_scripts: Default::default(), tracks: tracks.to_vec(), assets: p.assets.clone(), bins: p.bins.clone(), subclips: p.subclips.clone(), camera: p.camera.clone(), comp3d: p.comp3d.clone(), markers: vec![], name: c.id.clone(), width: p.width, height: p.height, fps: crate::sequence::rate::instance_fps(p,c)?, next_id: 0, deps: p.deps.clone(), templates: vec![], base_dir: p.base_dir.clone(), master_speech_level: 0.0, master_speech_level_scope_end: 0.0 })
 }
 
 fn source_frame(p: &Project, c: &Clip, lt_in: f64, cache: &Cache) -> Frame { source_frame_h(p, c, lt_in, cache).0 }
@@ -876,9 +883,8 @@ fn source_frame_with_media(p: &Project, c: &Clip, lt_in: f64, cache: &Cache, med
                 for j in 0..3 { f.d[i+j] = if al > 0.0 { ((c1[j]*a1*(1.0-k)+c2[j]*a2*k)/al) as f32 } else { (c1[j]*(1.0-k)+c2[j]*k) as f32 }; } f.d[i+3]=(al*fa) as f32; } } },
         Source::Adjustment => {}
         Source::Precomp { tracks, .. } => {
-            let sub = nested_project(p, c, tracks);
-            match crate::nested_clock::picture_at(c, lt_in, p.fps)
-                .and_then(|time| render_frame_opts(&sub, time, cache, true)) {
+            match crate::nested_clock::picture_at_for_scope(p,c,lt_in)
+                .and_then(|time| nested_project(p,c,tracks).and_then(|sub|render_frame_opts(&sub,time,cache,true))) {
                 Ok(mut fr) => { if nested_is_premultiplied(p, tracks) { unpremultiply(&mut fr); } f = fr; }
                 Err(_) => f.d.fill(f32::NAN),
             }
@@ -1465,7 +1471,7 @@ pub fn render_frame_opts(p_in: &Project, t: f64, cache: &Cache, transparent: boo
         if let Source::Media{asset}=&c.source {
             if p.assets.get(asset).is_some_and(|a|a.width>0)&&!c.props.get("audio_only").is_some_and(|q|q.at(0.)>=0.5){crate::media_pins::require_prepared(p,asset,&cache.media_verified)?;}
         }
-        if matches!(&c.source, Source::Precomp {..}) {crate::nested_clock::picture_at(c, 0., p.fps)?;}
+        if matches!(&c.source, Source::Precomp {..}) {crate::nested_clock::picture_at_for_scope(p,c,0.)?;}
         let first = !drew_any; drew_any = true;
         // Capture the actual underlay once, outside the echo loop. Each side
         // includes its own grading, motion, blend modes, mattes and coverage.

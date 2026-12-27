@@ -31,6 +31,11 @@ struct Request {
     mappings: BTreeMap<String, String>,
     scope: Scope,
     instance_ids: Option<BTreeSet<String>>,
+    #[serde(skip_serializing_if = "is_false")]
+    allow_cross_rate: bool,
+}
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 fn parse(p: &Project, a: &Value) -> Result<Request, String> {
     let raw = a
@@ -38,6 +43,11 @@ fn parse(p: &Project, a: &Value) -> Result<Request, String> {
         .and_then(Value::as_array)
         .filter(|v| !v.is_empty() && v.len() <= MAX_MAPPINGS)
         .ok_or("mappings must contain 1..32 source pairs")?;
+    let allow_cross_rate = a
+        .get("allow_cross_rate")
+        .map(|v| v.as_bool().ok_or("allow_cross_rate must be boolean"))
+        .transpose()?
+        .unwrap_or(false);
     let mut mappings = BTreeMap::new();
     for m in raw {
         let pair: Mapping = serde_json::from_value(m.clone())
@@ -52,6 +62,15 @@ fn parse(p: &Project, a: &Value) -> Result<Request, String> {
                 "conform mapping '{}' → '{}' needs two existing canonical sources",
                 pair.old_sequence_id, pair.new_sequence_id
             ));
+        }
+        if !allow_cross_rate
+            && p.editorial.sequences[&pair.old_sequence_id].fps
+                != p.editorial.sequences[&pair.new_sequence_id].fps
+        {
+            return Err(
+                "conform changes authored source cadence; explicit allow_cross_rate=true required"
+                    .into(),
+            );
         }
         if mappings
             .insert(pair.old_sequence_id, pair.new_sequence_id)
@@ -95,6 +114,7 @@ fn parse(p: &Project, a: &Value) -> Result<Request, String> {
         mappings,
         scope,
         instance_ids,
+        allow_cross_rate,
     })
 }
 #[derive(Clone, Debug, Serialize)]
@@ -107,6 +127,8 @@ struct Usage {
     new_sequence_id: String,
     old_revision_before_plan: u64,
     replacement_revision_before_plan: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cadence_change: Option<[f64; 2]>,
     embedded_group_ids: Vec<String>,
     local_timeline_start: f64,
     duration: f64,
@@ -159,6 +181,7 @@ impl Builder<'_> {
             new_sequence_id: to.into(),
             old_revision_before_plan: old.revision,
             replacement_revision_before_plan: new.revision,
+            cadence_change: (old.fps != new.fps).then_some([old.fps, new.fps]),
             embedded_group_ids: containers.to_vec(),
             local_timeline_start: c.start,
             duration: c.duration,
@@ -478,6 +501,10 @@ pub fn commands() -> Vec<Command> {
             (
                 "instance_ids",
                 json!({"type":"array","items":{"type":"string"},"description":"optional selected linked timeline instance IDs; timeline scope only"}),
+            ),
+            (
+                "allow_cross_rate",
+                json!({"type":"boolean","description":"explicitly permit replacement sources on a different authored picture cadence"}),
             ),
         ]
     };

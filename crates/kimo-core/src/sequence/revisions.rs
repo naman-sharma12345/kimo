@@ -527,6 +527,9 @@ fn visit(
         .find(|k| {
             p.editorial.sequences.get(*k).is_some_and(|now| {
                 now.name == q.name
+                    && now.width == q.width
+                    && now.height == q.height
+                    && now.fps == q.fps
                     && now.controls == q.controls
                     && same_tracks(&now.tracks, &tracks)
             })
@@ -577,6 +580,9 @@ pub(crate) fn publish_snapshot(
     }
     let now = p.editorial.sequences.get(root).ok_or("no such sequence")?;
     let old = saved.sources.get(root).ok_or("saved root missing")?;
+    if now.fps != old.fps || now.width != old.width || now.height != old.height {
+        return Err("source revision cannot change its authored canvas/cadence; use explicit source replacement/conform".into());
+    }
     let end = source_duration(&old.tracks);
     check_live_refs(&p.tracks, root, end)?;
     for q in p.editorial.sequences.values() {

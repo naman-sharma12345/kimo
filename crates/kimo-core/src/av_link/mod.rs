@@ -2,7 +2,7 @@
 //! is projected onto ordinary clip fields rather than introducing a second
 //! renderer or timeline. Generic editing fails closed if it would invalidate
 //! a link; one plan validates all changed members before publishing.
-mod clock;
+pub(crate) mod clock;
 mod occupancy;
 mod range_extract;
 mod structure;

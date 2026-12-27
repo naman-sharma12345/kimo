@@ -130,6 +130,9 @@ fn alignment(base: &Bin, other: &Bin, root: &str) -> Result<BTreeMap<String, Str
         }
         let x = base.get(&a).ok_or("base dependency missing")?;
         let y = other.get(&b).ok_or("branch dependency missing")?;
+        if (x.width, x.height, x.fps) != (y.width, y.height, y.fps) {
+            return Err(format!("source '{a}' authored canvas/cadence differs from branch '{b}'; conform explicitly before merging"));
+        }
         if a != b {
             let xt: BTreeSet<_> = x.tracks.iter().map(|t| &t.id).collect();
             let yt: BTreeSet<_> = y.tracks.iter().map(|t| &t.id).collect();

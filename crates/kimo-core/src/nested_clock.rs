@@ -1,6 +1,6 @@
 //! Source position inside an embedded sequence. The parent gates visibility;
 //! its keys, fades and effects remain on the parent-local presentation clock.
-use crate::model::{Clip, TimeMode};
+use crate::model::{Clip, Project, TimeMode};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ForwardClock {
@@ -90,5 +90,17 @@ pub(crate) fn picture_at(c: &Clip, local: f64, fps: f64) -> Result<f64, String> 
         Ok(time)
     } else {
         Err(format!("nested composition {}: source time overflow", c.id))
+    }
+}
+
+/// Only independently rated linked sequences sample-and-hold their authored
+/// presentation clock. PCM deliberately uses ForwardClock without this step.
+pub(crate) fn picture_at_for_scope(p: &Project, c: &Clip, local: f64) -> Result<f64, String> {
+    let t = picture_at(c, local, p.fps)?;
+    let fps = crate::sequence::rate::instance_fps(p, c)?;
+    if fps != p.fps {
+        crate::sequence::rate::held_time(t, fps)
+    } else {
+        Ok(t)
     }
 }

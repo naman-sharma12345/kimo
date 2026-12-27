@@ -10,6 +10,7 @@ use std::time::SystemTime;
 pub(super) struct Origin {
     pub(super) path: String,
     canonical_grid: bool,
+    independent: bool,
     stamp: Option<(u64, SystemTime)>,
 }
 
@@ -31,8 +32,13 @@ impl Origin {
         Self {
             path: path.to_owned(),
             canonical_grid,
+            independent: false,
             stamp: stamp(path),
         }
+    }
+    pub(super) fn with_independent(mut self, independent: bool) -> Self {
+        self.independent = independent;
+        self
     }
 }
 
@@ -103,9 +109,9 @@ pub(crate) fn temporal_source_frame(
         if contains_windowed_source(tracks) {
             // The source may have been trimmed/slowed. Plan children on the
             // sequence clock, never the parent's project time.
-            let when = crate::nested_clock::picture_at(c, lt, p.fps)?;
-            let sub = super::nested_project(p, c, tracks);
-            let windows = temporal_scoped_cache(&sub, when, cache)?;
+            let when = crate::nested_clock::picture_at_for_scope(p, c, lt)?;
+            let sub = super::nested_project(p, c, tracks)?;
+            let windows = scoped(&sub, when, cache, sub.fps != p.fps)?;
             let mut fr = render_frame_opts(&sub, when, &windows, true)?;
             if p.v10() {
                 unpremultiply(&mut fr);
@@ -182,9 +188,14 @@ pub(crate) fn temporal_source_frame(
         .map(|(_, _, o)| o)
         .or_else(|| cache.temporal_pins.get(&c.id));
     let original = p.resolve(&a.path);
-    crate::media_pins::spare_or_prepared(p,asset,&cache.media_verified)?;
+    crate::media_pins::spare_or_prepared(p, asset, &cache.media_verified)?;
     let path = origin.map(|o| o.path.as_str()).unwrap_or(&original);
-    if p.editorial.pinned_media.contains_key(asset)&&path!=original{return Err("pinned original cannot use temporal proxy media".into());}
+    let independent = cache.independent_rate_scope
+        || (cache.size.2 > 0. && p.fps != cache.size.2)
+        || origin.is_some_and(|o| o.independent);
+    if (p.editorial.pinned_media.contains_key(asset) || independent) && path != original {
+        return Err("pinned original cannot use temporal proxy media".into());
+    }
     let still = is_still_path(path) || path.ends_with(".kimopx");
     let (lo, hi, total) = if still {
         (0, 0, 1)
@@ -266,8 +277,20 @@ pub(crate) fn temporal_source_frame(
             c.id
         ));
     }
-    let frames = decode_grid(p, c, path, start, count, None, false, limit, true)
-        .map_err(|e| format!("clip '{}': temporal frames {lo}..={hi}: {e}", c.id))?;
+    let frames = decode_grid_at(
+        p,
+        c,
+        path,
+        start,
+        count,
+        None,
+        false,
+        limit,
+        true,
+        p.fps,
+        independent,
+    )
+    .map_err(|e| format!("clip '{}': temporal frames {lo}..={hi}: {e}", c.id))?;
     if !frames.covers(lo, hi) {
         return Err(format!("clip '{}': temporal frames {lo}..={hi} unavailable (decoded {} starting at {}); no edge-frame substitution",c.id,frames.len(),frames.first));
     }
@@ -296,12 +319,15 @@ pub(super) fn contains_windowed_source(tracks: &[Track]) -> bool {
 /// own dependencies). Use the real sequence planner at the requested instant,
 /// rather than pretending the donor's present-time buffer applies there.
 pub(crate) fn temporal_scoped_cache(p: &Project, t: f64, cache: &Cache) -> Result<Cache, String> {
+    scoped(p, t, cache, false)
+}
+fn scoped(p: &Project, t: f64, cache: &Cache, independent: bool) -> Result<Cache, String> {
     let mut windows = Cache::new();
     // Preserve the exact file selected in the caller, including a draft's
     // validated proxy, or a proxy decode that already fell back to original.
     // No asset substitution/fallback is allowed inside this checkout.
     windows.temporal_pins = cache.temporal_pins.clone();
-    windows.media_verified=cache.media_verified.clone();
+    windows.media_verified = cache.media_verified.clone();
     windows.temporal_pins.extend(
         cache
             .frames
@@ -310,6 +336,8 @@ pub(crate) fn temporal_scoped_cache(p: &Project, t: f64, cache: &Cache) -> Resul
     );
     windows.decode_budget = cache.decode_budget;
     windows.temporal_scope = true;
+    windows.independent_rate_scope =
+        independent || cache.independent_rate_scope || (cache.size.2 > 0. && p.fps != cache.size.2);
     windows.export_mode = cache.export_mode;
     let _permit = DECODER.lock().unwrap_or_else(|e| e.into_inner());
     prepare_window(p, &mut windows, t, t, 1, false, false)?;

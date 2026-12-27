@@ -5,6 +5,7 @@ pub mod controls;
 pub(crate) mod merge;
 pub mod pins;
 pub(crate) mod plan_state;
+pub(crate) mod rate;
 pub mod revisions;
 use crate::model::{Clip, Project, Source, Track};
 use serde::{Deserialize, Serialize};
@@ -184,6 +185,7 @@ pub(crate) fn validate_definitions(p: &Project, bin: &Bin) -> Result<HashSet<Str
         }
         Ok(())
     }
+    rate::validate_definitions(p, bin)?;
     let mut used_assets = HashSet::new();
     if bin.len() > 256 {
         return Err("at most 256 reusable sequence sources".into());
@@ -191,10 +193,13 @@ pub(crate) fn validate_definitions(p: &Project, bin: &Bin) -> Result<HashSet<Str
     let mut edges = HashMap::new();
     let mut budget = MAX_NODES;
     for (id, s) in bin {
-        if id.is_empty() || s.width != p.width || s.height != p.height || s.fps != p.fps {
-            return Err(format!(
-                "sequence '{id}' requires its authored project canvas and frame rate"
-            ));
+        if id.is_empty()
+            || s.width != p.width
+            || s.height != p.height
+            || !s.fps.is_finite()
+            || s.fps <= 0.
+        {
+            return Err(format!("sequence '{id}' requires its authored project canvas and a positive source frame rate"));
         }
         controls::validate_definitions(s)?;
         let mut refs = Vec::new();
@@ -415,6 +420,16 @@ pub(crate) fn reconcile(before: &Project, p: &mut Project, tool: &str) -> Result
     {
         return Ok(());
     }
+    if before.fps != p.fps
+        && !before.editorial.sequences.is_empty()
+        && !p.editorial.sequences.is_empty()
+        && !matches!(
+            tool,
+            "load_project" | "restore" | "open_verified_project_package"
+        )
+    {
+        return Err("project frame rate cannot implicitly retime existing canonical sequences; create or import an explicitly rated source in the desired project".into());
+    }
     let changed = force
         || before.editorial.sequences.len() != p.editorial.sequences.len()
         || p.editorial.sequences.iter().any(|(k, v)| {
@@ -424,6 +439,7 @@ pub(crate) fn reconcile(before: &Project, p: &mut Project, tool: &str) -> Result
                 .get(k)
                 .is_some_and(|s| Arc::ptr_eq(s, v))
         });
+    rate::settings(p, &p.editorial.sequences)?;
     if changed
         || p.assets.keys().ne(before.assets.keys())
         || p.width != before.width
@@ -629,6 +645,16 @@ fn has_links(ts: &[Track]) -> bool {
 pub fn has_sources(p: &Project) -> bool {
     !p.editorial.sequences.is_empty() || has_links(&p.tracks)
 }
+/// Reader gate includes unplaced and historical-only authored cadences.
+pub(crate) fn has_mixed_rates(p: &Project) -> bool {
+    p.editorial.sequences.values().any(|s| s.fps != p.fps)
+        || p.editorial
+            .sequence_versions
+            .values()
+            .flat_map(|labels| labels.values())
+            .flat_map(|v| v.sources.values())
+            .any(|s| s.fps != p.fps)
+}
 /// Verify materialized views **against their canonical definitions**. Called
 /// before save/load (including history) and picture/audio use. A tampered or
 /// stale fallback must never be displayed or published as the current source.
@@ -639,7 +665,8 @@ pub fn validate_snapshot(p: &Project) -> Result<(), String> {
     let mut roots = vec![];
     bound_roots(&p.tracks, &mut roots, 0)?;
     let bin = &p.editorial.sequences;
-    let format = (p.width, p.height, p.fps.to_bits());
+    rate::settings(p, bin)?;
+    let format = (p.width, p.height, rate::proof_rate_key(p.fps, bin));
     if p.track_mix.keys().any(|id| id.starts_with(NS)) {
         return Err("unsupported mixer strip on projected sequence track".into());
     }

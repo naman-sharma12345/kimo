@@ -38,6 +38,17 @@ fn create(s: &mut Session, a: &Value) -> Result<Value, String> {
             .filter(|n| (1..=32).contains(n))
             .ok_or("track_count must be 1..32")?,
     };
+    let fps = match a.get("fps") {
+        None => s.project.fps,
+        Some(v) => v
+            .as_f64()
+            .filter(|x| x.is_finite() && *x > 0.)
+            .ok_or("sequence fps must be finite and positive")?,
+    };
+    if fps != s.project.fps {
+        sequence::rate::rational(s.project.fps)?;
+        sequence::rate::rational(fps)?;
+    }
     let p = &mut s.project;
     let id = p.gen_id("sequence");
     let tracks = (0..n)
@@ -55,11 +66,14 @@ fn create(s: &mut Session, a: &Value) -> Result<Value, String> {
         revision: 1,
         width: p.width,
         height: p.height,
-        fps: p.fps,
+        fps,
         tracks,
         controls: Default::default(),
     };
-    let result = json!({"sequence_id":id,"revision":1,"track_ids":q.tracks.iter().map(|t|&t.id).collect::<Vec<_>>()});
+    let mut result = json!({"sequence_id":id,"revision":1,"track_ids":q.tracks.iter().map(|t|&t.id).collect::<Vec<_>>()});
+    if a.get("fps").is_some() {
+        result["fps"] = json!(fps);
+    }
     p.editorial.sequences.insert(id, Arc::new(q));
     Ok(result)
 }
@@ -306,9 +320,16 @@ fn read_source(path: &str) -> Result<Project, String> {
 /// A canonical copy never inherits the source session's instance overrides.
 /// Require identical settings actually inherited by nested_project. External
 /// fonts, LUTs etc. are rejected until transfer can pin their dependencies.
-fn compatible(a: &Project, b: &Project) -> Result<(), String> {
-    if (a.width, a.height, a.fps) != (b.width, b.height, b.fps) {
-        return Err("source and destination need the same canvas and frame rate".into());
+fn compatible(a: &Project, b: &Project, cross_rate: bool) -> Result<(), String> {
+    if (a.width, a.height) != (b.width, b.height) {
+        return Err("source and destination need the same canvas and frame rate unless an independent source rate is explicitly selected (same canvas always required)".into());
+    }
+    if a.fps != b.fps {
+        if !cross_rate {
+            return Err("source and destination need the same canvas and frame rate unless allow_cross_rate=true".into());
+        }
+        sequence::rate::rational(a.fps)?;
+        sequence::rate::rational(b.fps)?;
     }
     for (field, x, y) in [
         (
@@ -393,7 +414,7 @@ fn exact_media(
     path: &Path,
 ) -> Result<(crate::proxy::Fingerprint, bool), String> {
     let x = crate::proxy::fingerprint(path)?;
-    crate::media_pins::verify_fingerprint(p,&a.id,&x)?;
+    crate::media_pins::verify_fingerprint(p, &a.id, &x)?;
     let native = path.to_str().ok_or("media path is not valid UTF-8")?;
     if crate::render::probe(native)? != metadata(a) {
         return Err(format!(
@@ -420,7 +441,10 @@ fn exact_media(
             a.id
         ));
     }
-    Ok((x, dep.is_some() || proxy.is_some() || p.editorial.pinned_media.contains_key(&a.id)))
+    Ok((
+        x,
+        dep.is_some() || proxy.is_some() || p.editorial.pinned_media.contains_key(&a.id),
+    ))
 }
 /// Generic graph effect parameters can contain hidden path/binding strings
 /// that the flat external_refs locator does not enumerate. Only explicitly
@@ -641,7 +665,12 @@ impl Inputs<'_> {
 fn import_source(s: &mut Session, a: &Value) -> Result<Value, String> {
     let root = str_arg(a, "sequence_id")?;
     let source = read_source(str_arg(a, "path")?)?;
-    compatible(&source, &s.project)?;
+    let cross_rate = a
+        .get("allow_cross_rate")
+        .map(|v| v.as_bool().ok_or("allow_cross_rate must be boolean"))
+        .transpose()?
+        .unwrap_or(false);
+    compatible(&source, &s.project, cross_rate)?;
     let q = source
         .editorial
         .sequences
@@ -650,6 +679,18 @@ fn import_source(s: &mut Session, a: &Value) -> Result<Value, String> {
     checked_revision(a, q)?;
     let title = name(a, &q.name)?;
     let (found, assets) = closure(&source, root)?;
+    if found
+        .iter()
+        .any(|id| source.editorial.sequences[id].fps != s.project.fps)
+    {
+        if !cross_rate {
+            return Err("source DAG requires explicit allow_cross_rate=true for its authored native cadence".into());
+        }
+        sequence::rate::rational(s.project.fps)?;
+        for id in &found {
+            sequence::rate::rational(source.editorial.sequences[id].fps)?;
+        }
+    }
     let mut copied_source = source.clone();
     let external_proof = {
         let mut inputs = Inputs {
@@ -719,8 +760,15 @@ fn import_source(s: &mut Session, a: &Value) -> Result<Value, String> {
                 ..Default::default()
             },
         );
-        if let Some(pin)=source.editorial.pinned_media.get(&id){
-            if s.project.editorial.pinned_media.insert(new_id.clone(),pin.clone()).is_some(){return Err("imported original pin asset ID collision".into())}
+        if let Some(pin) = source.editorial.pinned_media.get(&id) {
+            if s.project
+                .editorial
+                .pinned_media
+                .insert(new_id.clone(), pin.clone())
+                .is_some()
+            {
+                return Err("imported original pin asset ID collision".into());
+            }
         }
         remap.insert(id, new_id.clone());
         s.project.assets.insert(new_id, b);
@@ -830,6 +878,25 @@ fn replace(s: &mut Session, a: &Value) -> Result<Value, String> {
         return Err("instance already uses that source".into());
     }
     let old = old.clone();
+    let old_fps = s
+        .project
+        .editorial
+        .sequences
+        .get(&old)
+        .ok_or("missing old sequence")?
+        .fps;
+    let new_fps = q.fps;
+    let cross_rate = a
+        .get("allow_cross_rate")
+        .map(|v| v.as_bool().ok_or("allow_cross_rate must be boolean"))
+        .transpose()?
+        .unwrap_or(false);
+    if old_fps != new_fps && !cross_rate {
+        return Err(
+            "replacement changes authored source cadence; explicit allow_cross_rate=true required"
+                .into(),
+        );
+    }
     let clk = crate::nested_clock::ForwardClock::from_clip(c)?;
     let (aud, _) = crate::audio::audio_view(c);
     if clk.source_at(c.duration) > end + 1e-9
@@ -862,18 +929,21 @@ fn replace(s: &mut Session, a: &Value) -> Result<Value, String> {
                 .into(),
         );
     }
-    Ok(
-        json!({"clip_id":id,"previous_sequence_id":old,"sequence_id":root,"preserved_instance_geometry":true}),
-    )
+    let mut result = json!({"clip_id":id,"previous_sequence_id":old,"sequence_id":root,"preserved_instance_geometry":true});
+    if old_fps != new_fps {
+        result["old_source_fps"] = json!(old_fps);
+        result["new_source_fps"] = json!(new_fps);
+    }
+    Ok(result)
 }
 
 pub fn commands() -> Vec<Command> {
     let rev = || json!({"type":"integer","minimum":1});
     vec![
-        Command{name:"create_sequence_source",description:"Create an empty reusable same-format source in the sequence bin, ready for source-local editing.",mutates:true,schema:obj(vec![("name",s("source bin name")),("track_count",json!({"type":"integer","minimum":1,"maximum":32}))],&["name"]),run:create},
+        Command{name:"create_sequence_source",description:"Create an empty reusable same-canvas source in the sequence bin, with optional explicit independent integer or NTSC FPS.",mutates:true,schema:obj(vec![("name",s("source bin name")),("track_count",json!({"type":"integer","minimum":1,"maximum":32})),("fps",n("optional authored rational source FPS; defaults to project"))],&["name"]),run:create},
         Command{name:"clone_sequence_source",description:"Fork a source and its reachable nested-source DAG with new canonical identities. Local media stays shared; future source edits are independent.",mutates:true,schema:obj(vec![("sequence_id",s("source")),("name",s("optional new name")),("expected_revision",rev())],&["sequence_id"]),run:clone_source},
-        Command{name:"import_sequence_source",description:"Import one canonical source DAG from another same-format project with remapped identities and verified original media. Explicit font files and .cube LUTs are content-pinned; unresolved families, other external dependencies and differing inherited render settings fail closed. Instance overrides and proxies are not imported.",mutates:true,schema:obj(vec![("path",s("source .kimo project path")),("sequence_id",s("canonical source ID in that project")),("name",s("optional new name")),("expected_revision",rev())],&["path","sequence_id"]),run:import_source},
+        Command{name:"import_sequence_source",description:"Import one canonical source DAG from another same-canvas project with remapped identities and verified original media. Explicit font files and .cube LUTs are content-pinned; unresolved families, other external dependencies and differing inherited render settings fail closed. Instance overrides and proxies are not imported.",mutates:true,schema:obj(vec![("path",s("source .kimo project path")),("sequence_id",s("canonical source ID in that project")),("name",s("optional new name")),("expected_revision",rev()),("allow_cross_rate",json!({"type":"boolean","description":"explicit independent source presentation cadence"}))],&["path","sequence_id"]),run:import_source},
         Command{name:"delete_sequence_source",description:"Delete an unused canonical sequence without deleting its media or dependency sources. Refuses sources still referenced by a timeline or another source.",mutates:true,schema:obj(vec![("sequence_id",s("source")),("expected_revision",rev())],&["sequence_id"]),run:delete},
-        Command{name:"replace_sequence_instance",description:"Replace a linked timeline instance's source while keeping its edit geometry, effects and identity. Requires sufficient source bounds and no discarded inner-layer bindings.",mutates:true,schema:obj(vec![("clip_id",s("top-level linked instance")),("sequence_id",s("replacement source")),("expected_revision",rev())],&["clip_id","sequence_id"]),run:replace},
+        Command{name:"replace_sequence_instance",description:"Replace a linked timeline instance's source while keeping its edit geometry, effects and identity. Requires sufficient source bounds and no discarded inner-layer bindings.",mutates:true,schema:obj(vec![("clip_id",s("top-level linked instance")),("sequence_id",s("replacement source")),("expected_revision",rev()),("allow_cross_rate",json!({"type":"boolean","description":"explicitly permit changing source picture cadence"}))],&["clip_id","sequence_id"]),run:replace},
     ]
 }

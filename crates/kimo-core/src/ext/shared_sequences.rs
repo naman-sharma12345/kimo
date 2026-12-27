@@ -327,6 +327,7 @@ fn inspect(s: &mut Session, a: &Value) -> Result<Value, String> {
 }
 fn detach(s: &mut Session, a: &Value) -> Result<Value, String> {
     let id = str_arg(a, "clip_id")?;
+    sequence::rate::detach_safe(&s.project, s.project.find_clip(id).ok_or("no such clip")?)?;
     let c = s.project.find_clip_mut(id).ok_or("no such clip")?;
     let Source::Precomp {
         sequence_id,
