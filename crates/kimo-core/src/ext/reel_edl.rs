@@ -21,7 +21,7 @@ const MAX_EDL_BYTES: usize = 1 << 20;
 fn integer(v: &Value) -> Option<i64> {
     v.as_i64().or_else(|| v.as_str()?.parse().ok())
 }
-fn exact_rate(fps: f64) -> Result<FrameRate, String> {
+pub(super) fn exact_rate(fps: f64) -> Result<FrameRate, String> {
     for (n, d) in [
         (24000, 1001),
         (24, 1),
@@ -56,7 +56,7 @@ fn timebase(s: &Value) -> Result<FrameRate, String> {
 fn is_frame(t: i64, tb: FrameRate, n: i64, rate: FrameRate) -> bool {
     t as i128 * tb.num as i128 * rate.num as i128 == n as i128 * rate.den as i128 * tb.den as i128
 }
-fn frame(t: f64, rate: FrameRate, what: &str) -> Result<i64, String> {
+pub(super) fn frame(t: f64, rate: FrameRate, what: &str) -> Result<i64, String> {
     let n = t * rate.num as f64 / rate.den as f64;
     let q = n.round();
     let eps = (16. * f64::EPSILON * n.abs().max(1.)).min(1e-5);
@@ -65,7 +65,7 @@ fn frame(t: f64, rate: FrameRate, what: &str) -> Result<i64, String> {
     }
     Ok(q as i64)
 }
-fn sec(n: i64, rate: FrameRate) -> f64 {
+pub(super) fn sec(n: i64, rate: FrameRate) -> f64 {
     n as f64 * rate.den as f64 / rate.num as f64
 }
 fn check_drop(rate: FrameRate, drop: bool) -> Result<(), String> {
@@ -147,10 +147,14 @@ fn remaining(deadline: Instant) -> Result<Duration, String> {
     }
 }
 fn probe(path: &Path, args: &[&str], cap: usize, deadline: Instant) -> Result<Value, String> {
+    probe_mode(path,args,cap,deadline,false)
+}
+fn probe_mode(path: &Path, args: &[&str], cap: usize, deadline: Instant, strict_movie: bool) -> Result<Value, String> {
     crate::resource_limits::reserve(cap.checked_mul(4).ok_or("reel evidence memory overflow")?)?;
     let mut cmd = Process::new("ffprobe");
-    cmd.args(["-v", "error", "-threads", "2"])
-        .args(args)
+    cmd.args(["-v", "error", "-threads", "2"]);
+    if strict_movie { cmd.args(["-protocol_whitelist", "file,pipe", "-format_whitelist", "mov,matroska,avi,mxf,nut,mpeg,mpegts"]); }
+    cmd.args(args)
         .args(["-of", "json"])
         .arg(path);
     let bytes = crate::color::process::decode_capture(&mut cmd, cap, remaining(deadline)?)?;
@@ -274,6 +278,85 @@ impl Reel {
         Ok(())
     }
 }
+/// Shared exact native picture clock, not an average-rate or container-duration guess.
+fn decoded_frames(media: &Path, v: &Value, tb: FrameRate, rate: FrameRate, name: &str, deadline: Instant, strict_movie: bool) -> Result<i64,String> {
+    // Decode the actual presentation timestamps, not just nominal rate tags
+    // or packet counts. An equal average rate is not proof of CFR.
+    let f = probe_mode(
+        media,
+        &[
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "frame=best_effort_timestamp,duration,pkt_duration,width,height",
+        ],
+        32 << 20,
+        deadline, strict_movie,
+    )?;
+    let frames = f["frames"]
+        .as_array()
+        .ok_or("decoded reel frame timestamps missing")?;
+    if frames.is_empty() || frames.len() > MAX_FRAMES_PER_REEL {
+        return Err(format!(
+            "reel {name}: decoded frame count outside 1..={MAX_FRAMES_PER_REEL}"
+        ));
+    }
+    for (i, f) in frames.iter().enumerate() {
+        crate::guard::check();
+        let pts = integer(&f["best_effort_timestamp"]).ok_or("decoded native frame PTS missing")?;
+        if !is_frame(pts, tb, i as i64, rate)
+            || integer(&f["width"]) != integer(&v["width"])
+            || integer(&f["height"]) != integer(&v["height"])
+        {
+            return Err(format!("reel {name}: native picture {i} is not on the declared constant frame lattice (VFR/variable raster)"));
+        }
+        if let Some(d) = integer(&f["duration"])
+            .or_else(|| integer(&f["pkt_duration"]))
+            .filter(|n| *n > 0)
+        {
+            if !is_frame(d, tb, 1, rate) {
+                return Err(format!(
+                    "reel {name}: variable decoded picture interval at {i}"
+                ));
+            }
+        }
+    }
+    let n = frames.len() as i64;
+    let last = &frames[frames.len() - 1];
+    let last_duration = integer(&last["duration"])
+        .or_else(|| integer(&last["pkt_duration"]))
+        .filter(|n| *n > 0);
+    let duration = integer(&v["duration_ts"]).filter(|n| *n > 0);
+    if (last_duration.is_none() && duration.is_none())
+        || duration.is_some_and(|d| !is_frame(d, tb, n, rate))
+    {
+        return Err(format!(
+            "reel {name}: unknown or inconsistent exclusive source picture extent"
+        ));
+    }
+    Ok(n)
+}
+
+/// Verified OTIO carries relative native source time, not reel timecode. A
+/// file identity cannot safely represent external streams or playlists; only
+/// admit a single silent video stream in the bounded native movie profile.
+pub(super) fn silent_movie_clock(media: &Path, rate: FrameRate, deadline: Instant) -> Result<i64,String> {
+    let h = probe_mode(media, &["-show_streams","-show_format"], 1 << 20, deadline, true)?;
+    let streams = h["streams"].as_array().ok_or("missing OTIO original streams")?;
+    if streams.len() != 1 || streams[0]["codec_type"] != "video" {
+        return Err("verified picture OTIO needs a single silent video stream; split sound before turnover".into());
+    }
+    let v = &streams[0];
+    if integer(&v["disposition"]["attached_pic"]).unwrap_or(0) != 0 ||
+        integer(&v["width"]).unwrap_or(0) <= 0 || integer(&v["height"]).unwrap_or(0) <= 0 ||
+        integer(&v["start_pts"]) != Some(0) ||
+        h["format"]["start_time"].as_str().and_then(|s| s.parse::<f64>().ok()) != Some(0.) ||
+        parse_rate(&v["avg_frame_rate"])? != rate || parse_rate(&v["r_frame_rate"])? != rate {
+        return Err("verified picture OTIO needs zero-origin native CFR, not a retimed/VFR/still source".into());
+    }
+    decoded_frames(media, v, timebase(v)?, rate, "OTIO", deadline, true)
+}
+
 fn inspect_reel(
     name: &str,
     spec: &ReelSpec,
@@ -376,60 +459,7 @@ fn inspect_reel(
     let start_tc = embedded.or(explicit).ok_or_else(|| {
         format!("reel {name}: no recorded source timecode; provide explicit source_start_timecode")
     })?;
-    // Decode the actual presentation timestamps, not just nominal rate tags
-    // or packet counts. An equal average rate is not proof of CFR.
-    let f = probe(
-        &media,
-        &[
-            "-select_streams",
-            "v:0",
-            "-show_entries",
-            "frame=best_effort_timestamp,duration,pkt_duration,width,height",
-        ],
-        32 << 20,
-        deadline,
-    )?;
-    let frames = f["frames"]
-        .as_array()
-        .ok_or("decoded reel frame timestamps missing")?;
-    if frames.is_empty() || frames.len() > MAX_FRAMES_PER_REEL {
-        return Err(format!(
-            "reel {name}: decoded frame count outside 1..={MAX_FRAMES_PER_REEL}"
-        ));
-    }
-    for (i, f) in frames.iter().enumerate() {
-        crate::guard::check();
-        let pts = integer(&f["best_effort_timestamp"]).ok_or("decoded native frame PTS missing")?;
-        if !is_frame(pts, tb, i as i64, rate)
-            || integer(&f["width"]) != integer(&v["width"])
-            || integer(&f["height"]) != integer(&v["height"])
-        {
-            return Err(format!("reel {name}: native picture {i} is not on the declared constant frame lattice (VFR/variable raster)"));
-        }
-        if let Some(d) = integer(&f["duration"])
-            .or_else(|| integer(&f["pkt_duration"]))
-            .filter(|n| *n > 0)
-        {
-            if !is_frame(d, tb, 1, rate) {
-                return Err(format!(
-                    "reel {name}: variable decoded picture interval at {i}"
-                ));
-            }
-        }
-    }
-    let n = frames.len() as i64;
-    let last = &frames[frames.len() - 1];
-    let last_duration = integer(&last["duration"])
-        .or_else(|| integer(&last["pkt_duration"]))
-        .filter(|n| *n > 0);
-    let duration = integer(&v["duration_ts"]).filter(|n| *n > 0);
-    if (last_duration.is_none() && duration.is_none())
-        || duration.is_some_and(|d| !is_frame(d, tb, n, rate))
-    {
-        return Err(format!(
-            "reel {name}: unknown or inconsistent exclusive source picture extent"
-        ));
-    }
+    let n = decoded_frames(&media, v, tb, rate, name, deadline, false)?;
     let evidence = if let Some(d) = tmcd_stream {
         // QuickTime timecode media carries signed 32-bit frame-count
         // samples. Admit one continuous, zero-origin sample covering this
@@ -555,7 +585,7 @@ fn verify_events(events: &[Event]) -> Result<(), String> {
     }
     Ok(())
 }
-fn unsupported_picture(p: &Project, c: &Clip) -> bool {
+pub(super) fn unsupported_picture(p: &Project, c: &Clip) -> bool {
     if c.speed != 1.
         || c.retimed()
         || !matches!(c.time_mode, TimeMode::Normal)
