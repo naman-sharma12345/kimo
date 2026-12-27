@@ -222,7 +222,7 @@ fn load(route: &Route, path: &Path, dims: (usize, usize)) -> Result<Arc<RawMap>,
     Ok(map)
 }
 
-fn center(u: f32, n: usize, vertical: bool) -> f64 {
+pub(super) fn center(u: f32, n: usize, vertical: bool) -> f64 {
     let xy = if vertical {
         (1. - f64::from(u)) * n as f64 - 0.5
     } else {

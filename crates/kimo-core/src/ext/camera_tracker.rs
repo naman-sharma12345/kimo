@@ -8,6 +8,8 @@ use crate::keyframe::Prop;
 use crate::effects::{Frame, Params};
 use crate::sfm;
 use std::collections::BTreeMap;
+#[path = "camera_tracker/verified_lens.rs"]
+mod verified_lens;
 
 /// Layer scale that makes a solid/text placed at point `pi` show at its nominal pixel size on the solve's first registered frame: the
 /// layer sits at camera depth z = (R X + t)_z * scale_px px, where kimo's pinhole (focal f) draws it at f / z, so scale = z / f. 1 if the
@@ -366,7 +368,7 @@ fn place_at_track(ss: &mut Session, a: &Value) -> Result<Value, String> {
     Ok(out)
 }
 
-pub fn commands() -> Vec<Command> { vec![
+pub fn commands() -> Vec<Command> { let mut list=vec![
     attach_command(),
     Command { name: "set_ground_plane", description: "Orient a camera solve from >=3 solved ground points: plane fit, normal to up (-y), origin, optional scale. Re-applies cam_* keys if applied.", mutates: true,
         schema: obj(vec![("solve_id", s("default: latest")), ("track_ids", json!({"type":"array","items":{"type":"integer"},"description":">=3 point indices of the solve (export_camera_solve points order)"})), ("origin_track", json!({"type":"integer","description":"point placed at the origin; default first id"})),
@@ -377,7 +379,7 @@ pub fn commands() -> Vec<Command> { vec![
     Command { name: "export_st_map", description: "Export a Brown-Conrady lens as a 16-bit PNG or unclamped float EXR ST map. Use a solved, explicit or saved lens, undistort or redistort; raw .exr uses Nuke STMap R=s,G=t. Select clip_id and effect_id for the persistent lens from attach_camera_lens after reopening the project.", mutates: false,
         schema: obj(vec![("clip_id",s("saved calibration clip; requires effect_id")),("effect_id",s("saved calibrated lens effect; requires clip_id; mutually exclusive with explicit coefficients or solve_id")),("solve_id", s("lens from this solve (default latest)")), ("k1", n("radial k1")), ("k2", n("radial k2")), ("p1", n("tangential p1")), ("p2", n("tangential p2")), ("focal_px", n("focal px, needed with explicit k/p")), ("cx", n("principal point x, fraction of width, default 0.5")), ("cy", n("principal point y, fraction, default 0.5")),
             ("width", n("px, default project width")), ("height", n("px, default project height")), ("direction", json!({"type":"string","enum":["undistort","redistort"],"description":"default undistort"})), ("path", s("output .png path"))], &["path"]), run: export_st_map },
-] }
+]; list.extend(verified_lens::commands()); list }
 
 #[cfg(test)]
 mod persistent_calibration_tests {
