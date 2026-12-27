@@ -448,7 +448,7 @@ fn lens_exr_metadata_and_ray_budget_reject_invalid_profile_without_publication()
         a["options"]["lens"] = lens;
         let err = run(&mut s, &a).unwrap_err();
         assert!(err.contains("invalid_lens"), "{err}");
-        assert!(!absent.exists());
+        assert!(!std::path::Path::new(&absent).exists());
     }
     // A physically nonzero aperture below world-coordinate ULP cannot
     // silently degenerate into a pinhole at extreme camera translation.
@@ -456,7 +456,7 @@ fn lens_exr_metadata_and_ray_budget_reject_invalid_profile_without_publication()
     a["options"]["lens"] = json!({"focus_distance":4.,"aperture_radius":1e-10,"samples":16});
     let error = run(&mut s, &a).unwrap_err();
     assert!(error.contains("representable"), "{error}");
-    assert!(!absent.exists());
+    assert!(!std::path::Path::new(&absent).exists());
     a["scene"]["camera"]["eye"] = json!([0, 0, 0]);
     a["options"]["lens"] = json!({"focus_distance":4.,"aperture_radius":0.8,"samples":256});
     a["width"] = json!(1024);
@@ -465,7 +465,7 @@ fn lens_exr_metadata_and_ray_budget_reject_invalid_profile_without_publication()
     assert!(run(&mut s, &a)
         .unwrap_err()
         .contains("planned camera/light rays"));
-    assert!(!absent.exists());
+    assert!(!std::path::Path::new(&absent).exists());
     let original = std::fs::read(&path).unwrap();
     a["path"] = json!(path);
     assert!(run(&mut s, &a).is_err());
