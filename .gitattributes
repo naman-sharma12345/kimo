@@ -7,3 +7,6 @@ crates/kimo-core/src/ext/aaf_tools.rs whitespace=blank-at-eol,blank-at-eof,space
 
 # Native renderer retains legacy CRLF lines; carriage returns are EOL, not trailing spaces.
 crates/kimo-core/src/render.rs whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+
+# Native project model retains legacy CRLF line endings.
+crates/kimo-core/src/model.rs whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
