@@ -83,12 +83,12 @@ def panel(out,plates,truth,solved,stats,held):
     im=Image.new("RGB",(1320,475),(15,22,32));d=ImageDraw.Draw(im)
     title=ImageFont.load_default(size=22);text=ImageFont.load_default(size=15);sub=ImageFont.load_default(size=17)
     d.text((16,12),"KIMO / Native surveyed camera resection on CC0 stock",font=title,fill="#f0f6fa")
-    d.text((16,42),"Independent authored 3D fiducials on actual stock texture • known camera geometry, not inferred natural scene geometry",font=text,fill="#b9cfdd")
+    d.text((16,42),"Independent authored 3D fiducials on actual stock texture | known camera geometry, not inferred natural scene geometry",font=text,fill="#b9cfdd")
     for j,(raw,tr,fr,st) in enumerate(zip(plates,truth,solved,stats)):
         x=16+j*434;y=94;scale=1.3
         rgb=np.clip(raw[:,:,:3],0,1);rgb=np.where(rgb<=.0031308,12.92*rgb,1.055*np.power(rgb,1/2.4)-.055)
         p=Image.fromarray(np.uint8(np.round(rgb*255))).resize((416,234),Image.Resampling.NEAREST)
-        im.paste(p,(x,y));d.text((x,68),f"Native original frame {j} + independent pose diagnostic",font=sub,fill="#e4eef4")
+        im.paste(p,(x,y));d.text((x,68),f"Native frame {j} / independent pose diagnostic",font=sub,fill="#e4eef4")
         # Mark actual returned position over independent authored ring. Red
         # X shows the intentionally incorrect supplied training observation.
         for k,row in enumerate(fr["observations"]):
@@ -102,7 +102,7 @@ def panel(out,plates,truth,solved,stats,held):
         d.text((x,366),f"Held-out max {st['heldout_max_px']:.3g} px",font=text,fill="#d3e5f0")
         d.text((x,389),f"Unseen world probes max {st['max_unseen_probe_error_px']:.3g} px",font=text,fill="#d3e5f0")
         d.text((x,412),f"Camera-center error {st['camera_center_error_m']:.3g} m",font=text,fill="#d3e5f0")
-    d.text((16,451),"Cyan: training • Gold: frozen holdout • Red X: deliberately incorrect train matches rejected by native fit • Overlay is explanatory",font=text,fill="#b6c9d9")
+    d.text((16,451),"Cyan: training | Gold: frozen holdout | Red X: deliberately wrong training matches rejected | Overlay is explanatory",font=text,fill="#b6c9d9")
     im.save(out/"comparison.png")
 
 
