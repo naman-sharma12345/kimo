@@ -93,8 +93,12 @@ reaped at generation changes, stop, stale sources, incomplete windows,
 bounded deadline and the total admitted extent is capped at 216,000 frames.
 The private original snapshot uses the same bounded regular-handle copy and
 full digest checks as certified seek. No new persistent project pin is created.
-Every accepted decoded window and warm cursor reuse rechecks the immutable
-snapshot and current original identity. The ordinary originals-review path
+Every new accepted decoded window and every warm originals-review cursor
+reuse rechecks the immutable snapshot and current original identity. Already
+bound sequential delivery may reuse its immutable in-memory pixels without
+rehashing both files for each small compose batch; the next native window
+checks the accepted receipt plus snapshot and current original **before**
+reading and again after the complete window. The ordinary originals-review path
 can retry a complete canonical window if a candidate cannot be used.
 
 Single-original alpha delivery remains entirely ordinary if the initial
