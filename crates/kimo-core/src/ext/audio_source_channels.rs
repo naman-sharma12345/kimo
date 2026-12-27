@@ -363,6 +363,124 @@ fn extract(source:&Path,pin:&crate::media_pins::Pin,draft:&Path,selected:&[usize
         "note":if identity.is_some(){"Raw PCM words preserved; explicit externally allocated BWF v0 derivative metadata and coding-history row replace original identifiers, with no UMID and no global uniqueness claim. Original BWF metadata remains in pinned source."}else{"Preserves raw selected PCM words and complete BWF v0/v1 bext with no unique original-source IDs; copied coding history is source provenance, selection provenance is this receipt. Other source-only chunks remain in exact pinned original. Output channel positions are mono or left/right, not inferred speaker/microphone assignments. Existing float32 timeline may not retain all integer32 low bits."}}))
 }
 
+
+/// Read exact native ordinal windows for clock metrology. Reuse the
+/// canonical RIFF/RF64 PCM input contract, but never write, interpret
+/// BWF time reference as a record clock, or duplicate metadata. One
+/// sequential verified byte stream hashes the full original, including
+/// skipped audio/ancillary bytes, and retains only bounded windows.
+pub(super) struct NativeWindows{
+    pub(super) windows:Vec<Vec<f32>>,
+    pub(super) channels:usize,
+    pub(super) frames:u64,
+    pub(super) encoding:&'static str,
+    pub(super) container:&'static str,
+    pub(super) sha256:String,
+}
+fn native_sample(f:Format,b:&[u8])->Result<f32,String>{
+    let x=match(f.kind,f.bits){
+        (1,16)=>i16::from_le_bytes(b.try_into().unwrap())as f32/32768.,
+        (1,24)=>{
+            let sign=if b[2]&0x80!=0{255}else{0};
+            i32::from_le_bytes([b[0],b[1],b[2],sign])as f32/8388608.
+        }
+        (1,32)=>i32::from_le_bytes(b.try_into().unwrap())as f32/2147483648.,
+        (3,32)=>f32::from_le_bytes(b.try_into().unwrap()),
+        _=>return Err("unsupported native sample word".into()),
+    };
+    if !x.is_finite(){return Err("nonfinite selected source PCM word".into());}
+    Ok(x)
+}
+pub(super) fn read_pinned_pcm_windows(source:&Path,pin:&crate::media_pins::Pin,channel:usize,ranges:&[std::ops::Range<u64>])->Result<NativeWindows,String>{
+    if !(1..=8).contains(&ranges.len())||ranges.windows(2).any(|w|w[0].end>w[1].start){
+        return Err("clock measurement needs 1..8 ordered nonoverlapping source windows".into())
+    }
+    let mut total=0usize;
+    for r in ranges{
+        let n=r.end.checked_sub(r.start).and_then(|n|usize::try_from(n).ok()).filter(|&n|(24000..=96000).contains(&n))
+            .ok_or("clock measurement window must contain 24000..96000 native samples")?;
+        total=total.checked_add(n).ok_or("native window size overflow")?;
+    }
+    crate::audio::reserve_audio(total.checked_mul(4).and_then(|v|v.checked_add(BLOCK*3+65536)).ok_or("native window memory overflow")?).map_err(|e|e.to_string())?;
+    let stamp=crate::proxy::stamp(source)?;
+    let mut input=Input::new(source,pin.bytes)?;
+    let mut h=[0u8;12];input.take(&mut h)?;
+    if &h[8..]!=b"WAVE"{return Err("clock measurement requires actual native PCM WAVE/RF64".into());}
+    let ds=match &h[..4]{
+        b"RIFF" if u32le(&h[4..])as u64==input.size-8=>None,
+        b"RF64" if u32le(&h[4..])==u32::MAX=>Some(ds64(&mut input)?),
+        _=>return Err("invalid RIFF/RF64 declared byte count".into()),
+    };
+    let mut fmt=None;let mut data_frames=None;let mut fact=None;
+    let mut windows=Vec::with_capacity(ranges.len());let mut buf=vec![0u8;BLOCK];
+    let mut chunks=if ds.is_some(){1usize}else{0};
+    while input.pos<input.size{
+        crate::guard::check();
+        if chunks>=MAX_CHUNKS{return Err("too many WAVE chunks for native measurement".into());}chunks+=1;
+        let mut ch=[0u8;8];input.take(&mut ch)?;let id=&ch[..4];
+        let n32=u32le(&ch[4..]);
+        let n=if id==b"data"&&ds.is_some(){
+            if n32!=u32::MAX{return Err("RF64 data needs the size sentinel".into());}ds.unwrap().data
+        }else{
+            if n32==u32::MAX{return Err("unsupported WAVE extended chunk size".into());}u64::from(n32)
+        };
+        if add(input.pos,padded(n)?)?>input.size{return Err("declared WAVE chunk extends beyond source".into());}
+        match id{
+            b"fmt "=>{
+                if fmt.is_some()||data_frames.is_some()||!(n==16||n==18||n==40){return Err("duplicate/late/unsupported WAVE fmt".into());}
+                let mut b=vec![0u8;n as usize];input.take(&mut b)?;fmt=Some(parse_format(&b)?);
+            }
+            b"fact"=>{
+                if fact.is_some()||n!=4{return Err("duplicate or unsupported WAVE fact chunk".into());}
+                let mut b=[0u8;4];input.take(&mut b)?;fact=Some(u32le(&b));
+            }
+            b"data"=>{
+                if data_frames.is_some(){return Err("multiple WAVE data chunks unsupported".into());}
+                let f=fmt.ok_or("WAVE fmt must precede data")?;
+                if channel>=f.channels{return Err(format!("native source channel ordinal out of range: {} channels",f.channels));}
+                let stride=f.stride();
+                if n==0||n%stride as u64!=0{return Err("WAVE data does not contain whole nonempty sample frames".into());}
+                let frames=n/stride as u64;
+                if ds.is_some_and(|v|v.samples!=frames){return Err("RF64 declared sample count differs from actual PCM frames".into());}
+                if ranges.last().is_some_and(|r|r.end>frames){return Err("clock measurement window exceeds actual source PCM interval".into());}
+                let width=f.sample_bytes();let offset=channel*width;
+                let mut at=0u64;
+                for r in ranges{
+                    input.discard(mul(r.start-at,stride as u64)?,&mut buf)?;
+                    let mut left=r.end-r.start;let mut pcm=Vec::with_capacity(left as usize);
+                    while left>0{
+                        crate::guard::check();
+                        let take=left.min((buf.len()/stride)as u64)as usize;
+                        input.take(&mut buf[..take*stride])?;
+                        for frame in buf[..take*stride].chunks_exact(stride){
+                            pcm.push(native_sample(f,&frame[offset..offset+width])?);
+                        }
+                        left-=take as u64;
+                    }
+                    at=r.end;windows.push(pcm);
+                }
+                input.discard(mul(frames-at,stride as u64)?,&mut buf)?;
+                data_frames=Some(frames);
+            }
+            b"ds64"=>return Err("unexpected additional RF64 ds64 chunk".into()),
+            _=>input.discard(n,&mut buf)?,
+        }
+        if n&1!=0{let mut pad=[0u8;1];input.take(&mut pad)?;}
+    }
+    let frames=data_frames.ok_or("WAVE data chunk missing")?;
+    let f=fmt.ok_or("WAVE fmt missing")?;
+    if fact.is_some_and(|v|u64::from(v)!=frames&&!(ds.is_some()&&v==u32::MAX&&frames>=u32::MAX as u64)){
+        return Err("WAVE fact count differs from actual PCM frames".into());
+    }
+    let hash=input.hash.finish_hex();
+    if hash!=pin.sha256||crate::proxy::stamp(source)?!=stamp||
+        !std::fs::symlink_metadata(source).map_err(|e|e.to_string())?.file_type().is_file(){
+        return Err("pinned original full SHA-256 or file identity changed during native window read".into());
+    }
+    if windows.len()!=ranges.len(){return Err("native window read incomplete".into());}
+    Ok(NativeWindows{windows,channels:f.channels,frames,encoding:f.encoding(),container:if ds.is_some(){"rf64"}else{"riff"},sha256:hash})
+}
+
 fn run(ss:&mut Session,a:&Value)->Result<Value,String>{
     let asset=str_arg(a,"asset_id")?;
     let identity=parse_identity(a)?;

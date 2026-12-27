@@ -384,6 +384,7 @@ match_events ccd11b0e9f67e25e
 match_grade d8125018a0c24142
 match_shot_look 349b5d18fbc0cffb
 match_shots 12847fb3b4d768ea
+measure_audio_recorder_clock ed4cefae23c1f387
 measure_loudness 232b21f45eecf9b0
 merge_deep_exr 073536e058de11ef
 merge_deep_stack 965b5712066af817
