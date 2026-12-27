@@ -44,6 +44,8 @@ pub struct Proxy {
     pub frames: usize,
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub verified_cfr: Option<verified::VerifiedCfr>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub verified_vfr: Option<verified::VerifiedVfr>,
 }
 pub fn stamp(path: &Path) -> Result<Stamp, String> {
     let m = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -90,7 +92,7 @@ pub fn status(p: &Project, id: &str, deep: bool) -> Value {
     let Some(q) = p.proxies.entries.get(id) else {
         return json!({"asset_id":id,"status":"unregistered"});
     };
-    let verified=q.verified_cfr.is_some();
+    let verified=q.verified_cfr.is_some()||q.verified_vfr.is_some();
     let deep=deep||verified;
     let check = |path: &Path, f: &Fingerprint, missing: &str, changed: &str| -> Option<String> {
         if deep {
@@ -139,7 +141,8 @@ pub fn status(p: &Project, id: &str, deep: bool) -> Value {
         "preview_active":eligible && p.proxies.enabled,"managed_color_bypass":p.color_pipeline.enabled,
         "width":q.width,"height":q.height,"frames":q.frames,"fps_num":q.fps_num,"fps_den":q.fps_den,
         "source_bytes":q.source.stamp.bytes,"proxy_bytes":q.proxy.stamp.bytes});
-    if verified {result["verified_cfr"]=json!(q.verified_cfr);}
+    if q.verified_cfr.is_some() {result["verified_cfr"]=json!(q.verified_cfr);}
+    if let Some(v)=&q.verified_vfr { result["verified_vfr"]=json!(v); result["explicit_native_preview_only"]=json!(true); }
     result
 }
 /// Fast preview checks use stat fingerprints. Export and analysis never call this selector.
@@ -652,5 +655,6 @@ pub fn generate(
         fps_den,
         frames: v.frames,
         verified_cfr: None,
+        verified_vfr: None,
     })
 }

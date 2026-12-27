@@ -12,6 +12,8 @@ use std::{
 };
 
 const MAX_FRAMES: usize = 21600;
+const MAX_VFR_FRAMES: usize = 4096;
+const MAX_VFR_SECONDS: i128 = 3600;
 const MAX_SOURCE_BYTES: u64 = 1 << 30;
 const MAX_PROXY_BYTES: u64 = 2 << 30;
 const MAX_RAW_BYTES: u64 = 128 << 30;
@@ -38,23 +40,89 @@ pub struct VerifiedCfr {
     pub version: u32,
     pub native_yuv420p_frame_hashes_sha256: String,
 }
+/// Native source clock, not project-grid media indices. An input tick
+/// refers to the half-open interval from one original PTS to the next.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VerifiedVfr {
+    pub version: u32,
+    pub source_time_base_num: u32,
+    pub source_time_base_den: u32,
+    pub presentation_ticks: Vec<i64>,
+    pub exclusive_end_tick: i64,
+    pub native_yuv420p_frame_sha256: Vec<String>,
+}
+impl VerifiedVfr {
+    fn validate(&self, frames: usize) -> Result<(), String> {
+        let n = i128::from(self.source_time_base_num);
+        let d = i128::from(self.source_time_base_den);
+        if self.version != PROFILE
+            || n == 0
+            || d == 0
+            || n > i128::from(i32::MAX)
+            || d > i128::from(i32::MAX)
+            || !(3..=MAX_VFR_FRAMES).contains(&frames)
+            || self.presentation_ticks.len() != frames
+            || self.presentation_ticks.first() != Some(&0)
+            || self.native_yuv420p_frame_sha256.len() != frames
+            || self
+                .native_yuv420p_frame_sha256
+                .iter()
+                .any(|h| !good_sha(h))
+            || self.exclusive_end_tick
+                <= *self
+                    .presentation_ticks
+                    .last()
+                    .ok_or("missing VFR final PTS")?
+            || i128::from(self.exclusive_end_tick) * n > MAX_VFR_SECONDS * d
+        {
+            return Err("malformed verified native VFR map or pixel evidence".into());
+        }
+        // All intervals positive and bounded; at least two materially
+        // different adjacent native gaps, not one-tick container rounding.
+        let mut lo = i128::MAX;
+        let mut hi = 0i128;
+        for w in self.presentation_ticks.windows(2) {
+            let gap = i128::from(w[1]) - i128::from(w[0]);
+            if gap <= 0 || gap * n > d {
+                return Err("invalid verified VFR presentation interval".into());
+            }
+            lo = lo.min(gap);
+            hi = hi.max(gap);
+        }
+        let tail = (i128::from(self.exclusive_end_tick)
+            - i128::from(*self.presentation_ticks.last().unwrap()))
+            * n;
+        if hi - lo <= 1 || tail > d {
+            return Err("native VFR proof needs genuine irregular interior PTS gaps and bounded final extent".into());
+        }
+        Ok(())
+    }
+    fn choose(&self, tick: Option<i64>, ordinal: Option<usize>) -> Result<usize, String> {
+        match (tick,ordinal){
+            (Some(t),None) if (0..self.exclusive_end_tick).contains(&t)=>Ok(self.presentation_ticks.partition_point(|p|*p<=t)-1),
+            (None,Some(i)) if i<self.presentation_ticks.len()=>Ok(i),
+            _=>Err("specify exactly one in-range source_tick or native ordinal (exclusive source end refused)".into())
+        }
+    }
+}
 fn good_sha(s: &str) -> bool {
     s.len() == 64
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 fn metadata(p: &Project, id: &str, q: &Proxy) -> Result<(), String> {
-    let v = q
-        .verified_cfr
-        .as_ref()
-        .ok_or("verified proxy profile absent")?;
+    match (&q.verified_cfr, &q.verified_vfr) {
+        (Some(v), None)
+            if v.version == PROFILE && good_sha(&v.native_yuv420p_frame_hashes_sha256) => {}
+        (None, Some(v)) => v.validate(q.frames)?,
+        _ => return Err("missing, malformed or conflicting verified proxy profiles".into()),
+    }
     let a = p
         .assets
         .get(id)
         .ok_or("verified proxy has no native original asset")?;
-    if v.version != PROFILE
-        || !good_sha(&v.native_yuv420p_frame_hashes_sha256)
-        || !good_sha(&q.source.sha256)
+    if !good_sha(&q.source.sha256)
         || !good_sha(&q.proxy.sha256)
         || q.source.stamp.bytes == 0
         || q.source.stamp.bytes > MAX_SOURCE_BYTES
@@ -95,7 +163,7 @@ fn metadata(p: &Project, id: &str, q: &Proxy) -> Result<(), String> {
 }
 pub(crate) fn validate_project(p: &Project) -> Result<(), String> {
     for (id, q) in &p.proxies.entries {
-        if q.verified_cfr.is_some() {
+        if q.verified_cfr.is_some() || q.verified_vfr.is_some() {
             metadata(p, id, q)?;
         }
     }
@@ -104,11 +172,14 @@ pub(crate) fn validate_project(p: &Project) -> Result<(), String> {
 pub(crate) fn has_verified(p: &Project) -> bool {
     p.proxies.entries.values().any(|q| q.verified_cfr.is_some())
 }
+pub(crate) fn has_vfr(p: &Project) -> bool {
+    p.proxies.entries.values().any(|q| q.verified_vfr.is_some())
+}
 pub(crate) fn has_binding(p: &Project, id: &str) -> bool {
     p.proxies
         .entries
         .get(id)
-        .is_some_and(|q| q.verified_cfr.is_some())
+        .is_some_and(|q| q.verified_cfr.is_some() || q.verified_vfr.is_some())
 }
 fn canonical_file(p: &str) -> Result<PathBuf, String> {
     let path = Path::new(p);
@@ -191,7 +262,9 @@ fn paths(p: &Project, id: &str, q: &Proxy) -> Result<(PathBuf, PathBuf), String>
     Ok((source, proxy))
 }
 pub(crate) fn status_qualified(p: &Project, id: &str, q: &Proxy) -> bool {
-    p.fps == q.fps_num as f64 / q.fps_den as f64
+    q.verified_cfr.is_some()
+        && q.verified_vfr.is_none()
+        && p.fps == q.fps_num as f64 / q.fps_den as f64
         && metadata(p, id, q).is_ok()
         && paths(p, id, q).is_ok()
 }
@@ -241,6 +314,10 @@ struct Native {
     den: u32,
     frames: usize,
     tags: [String; 5],
+    vfr: bool,
+    time_base: (i64, i64),
+    ticks: Vec<i64>,
+    exclusive_end: i64,
 }
 fn int(v: &Value) -> Option<i64> {
     v.as_i64().or_else(|| v.as_str()?.parse().ok())
@@ -284,7 +361,7 @@ fn probe(path: &Path, args: &[&str], cap: usize, d: Instant) -> Result<Value, St
     let b = crate::color::process::decode_capture(&mut cmd, cap, remaining(d)?)?;
     serde_json::from_slice(&b).map_err(|e| e.to_string())
 }
-fn native(path: &Path, deadline: Instant, intra: bool) -> Result<Native, String> {
+fn native_mode(path: &Path, deadline: Instant, intra: bool, vfr: bool) -> Result<Native, String> {
     let h = probe(path, &["-show_streams", "-show_format"], 1 << 20, deadline)?;
     let ss = h["streams"]
         .as_array()
@@ -344,10 +421,13 @@ fn native(path: &Path, deadline: Instant, intra: bool) -> Result<Native, String>
     let (n, den) = ratio(&v["r_frame_rate"])?;
     let (an, ad) = ratio(&v["avg_frame_rate"])?;
     let r = crate::ext::reel_edl::exact_rate(n as f64 / den as f64)?;
-    if n * ad != an * den || n * r.den != den * r.num {
+    if (!vfr && n * ad != an * den) || n * r.den != den * r.num {
         return Err("verified proxy refuses VFR or unsupported nominal/average clock".into());
     }
     let (tn, td) = ratio(&v["time_base"])?;
+    if vfr && td > 1_000_000_000 {
+        return Err("native VFR time base too fine for exact supported MP4 track clock".into());
+    }
     let at = |t: i64, k: i64| {
         i128::from(t) * i128::from(tn) * i128::from(r.num)
             == i128::from(k) * i128::from(td) * i128::from(r.den)
@@ -355,18 +435,47 @@ fn native(path: &Path, deadline: Instant, intra: bool) -> Result<Native, String>
     let f=probe(path,&["-select_streams","v:0","-show_entries","frame=best_effort_timestamp,duration,pkt_duration,width,height,key_frame,pict_type,interlaced_frame,pix_fmt,color_range,color_space,color_primaries,color_transfer,chroma_location"],8<<20,deadline)?;
     let frames = f["frames"]
         .as_array()
-        .filter(|f| (1..=MAX_FRAMES).contains(&f.len()))
+        .filter(|f| {
+            if vfr {
+                (3..=MAX_VFR_FRAMES).contains(&f.len())
+            } else {
+                (1..=MAX_FRAMES).contains(&f.len())
+            }
+        })
         .ok_or("native proxy frame clock evidence missing or exceeds 21600 pictures")?;
     let total = frames.len();
     if u64::from(w) * u64::from(he) * (total as u64) * 2 > MAX_RAW_BYTES {
         return Err("verified proxy raw-picture verification budget exceeded".into());
     }
     let mut last = None;
+    let mut ticks = Vec::with_capacity(total);
+    let mut prior_duration: Option<i64> = None;
+    let mut lo = i128::MAX;
+    let mut hi = 0i128;
     for (i, f) in frames.iter().enumerate() {
         crate::guard::check();
         last = int(&f["duration"]).or_else(|| int(&f["pkt_duration"]));
-        if int(&f["best_effort_timestamp"]).is_none_or(|t| !at(t, i as i64))
-            || last.is_some_and(|n| !at(n, 1))
+        let pts =
+            int(&f["best_effort_timestamp"]).ok_or("native presentation timestamp missing")?;
+        if vfr {
+            if i == 0 && pts != 0 || pts < 0 || last.is_some_and(|n| n <= 0) {
+                return Err("invalid VFR picture origin or duration".into());
+            }
+            if let Some(previous) = ticks.last() {
+                let gap = i128::from(pts) - i128::from(*previous);
+                if gap <= 0
+                    || gap * i128::from(tn) > i128::from(td)
+                    || prior_duration.is_some_and(|n| i128::from(n) > gap)
+                {
+                    return Err(format!("VFR original PTS overlap/stall or overlapping declared previous frame duration at ordinal {i}"));
+                }
+                lo = lo.min(gap);
+                hi = hi.max(gap);
+            }
+            prior_duration = last;
+        }
+        ticks.push(pts);
+        if (!vfr && (!at(pts, i as i64) || last.is_some_and(|n| !at(n, 1))))
             || int(&f["width"]) != Some(i64::from(w))
             || int(&f["height"]) != Some(i64::from(he))
             || f["pix_fmt"] != "yuv420p"
@@ -381,11 +490,37 @@ fn native(path: &Path, deadline: Instant, intra: bool) -> Result<Native, String>
         }
     }
     let extent = int(&v["duration_ts"]);
-    if extent.is_some_and(|t| !at(t, total as i64)) || (extent.is_none() && last.is_none()) {
-        return Err(
-            "verified proxy native exclusive picture extent unknown or contradictory".into(),
-        );
-    }
+    let exclusive_end = if vfr {
+        let last_pts = *ticks.last().ok_or("missing final VFR PTS")?;
+        let from_last = last
+            .map(|d| last_pts.checked_add(d).ok_or("VFR final extent overflow"))
+            .transpose()?;
+        if extent.zip(from_last).is_some_and(|(a, b)| a != b) {
+            return Err("VFR exclusive native extent contradicts last decoded frame".into());
+        }
+        let end = extent
+            .or(from_last)
+            .ok_or("VFR exclusive native extent is unknown")?;
+        let tail = i128::from(end) - i128::from(last_pts);
+        if tail <= 0
+            || tail * i128::from(tn) > i128::from(td)
+            || i128::from(end) * i128::from(tn) > MAX_VFR_SECONDS * i128::from(td)
+            || hi - lo <= 1
+        {
+            return Err("native VFR needs genuine irregular interior PTS gaps and known bounded final extent".into());
+        }
+        end
+    } else {
+        if extent.is_some_and(|t| !at(t, total as i64)) || (extent.is_none() && last.is_none()) {
+            return Err(
+                "verified proxy native exclusive picture extent unknown or contradictory".into(),
+            );
+        }
+        // CFR source clock total is exact by the checks above.
+        extent
+            .or_else(|| last.and_then(|d| ticks.last()?.checked_add(d)))
+            .ok_or("missing CFR native extent")?
+    };
     Ok(Native {
         width: w,
         height: he,
@@ -393,9 +528,18 @@ fn native(path: &Path, deadline: Instant, intra: bool) -> Result<Native, String>
         den: r.den as u32,
         frames: total,
         tags,
+        vfr,
+        time_base: (tn, td),
+        ticks,
+        exclusive_end,
     })
 }
 fn native_hashes(path: &Path, v: &Native, d: Instant) -> Result<Vec<String>, String> {
+    let clock = if v.vfr {
+        v.time_base
+    } else {
+        (i64::from(v.den), i64::from(v.num))
+    };
     let mut cmd = Command::new("ffmpeg");
     cmd.args([
         "-v",
@@ -425,7 +569,7 @@ fn native_hashes(path: &Path, v: &Native, d: Instant) -> Result<Vec<String>, Str
         "-threads:v",
         "1",
         "-enc_time_base",
-        &format!("{}:{}", v.den, v.num),
+        &format!("{}:{}", clock.0, clock.1),
         "-fps_mode",
         "passthrough",
         "-f",
@@ -436,7 +580,7 @@ fn native_hashes(path: &Path, v: &Native, d: Instant) -> Result<Vec<String>, Str
     ]);
     let bytes = crate::color::process::decode_capture(&mut cmd, 4 << 20, remaining(d)?)?;
     let text = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
-    let base = format!("#tb 0: {}/{}", v.den, v.num);
+    let base = format!("#tb 0: {}/{}", clock.0, clock.1);
     if !text.lines().any(|l| l == base) || !text.lines().any(|l| l == "#hash: SHA256") {
         return Err("native per-frame hash stream clock/hash type differs".into());
     }
@@ -449,11 +593,23 @@ fn native_hashes(path: &Path, v: &Native, d: Instant) -> Result<Vec<String>, Str
         crate::guard::check();
         let f: Vec<_> = line.split(',').map(str::trim).collect();
         let i = out.len() as i64;
+        let expected = if v.vfr {
+            v.ticks
+                .get(i as usize)
+                .copied()
+                .ok_or("excess VFR decoded frame hashes")?
+        } else {
+            i
+        };
         if f.len() != 6
             || f[0] != "0"
-            || f[1].parse::<i64>().ok() != Some(i)
-            || f[2].parse::<i64>().ok() != Some(i)
-            || f[3] != "1"
+            || f[1].parse::<i64>().ok() != Some(expected)
+            || f[2].parse::<i64>().ok() != Some(expected)
+            || if v.vfr {
+                f[3].parse::<i64>().ok().is_none_or(|n| n <= 0)
+            } else {
+                f[3] != "1"
+            }
             || f[4].parse::<u64>().ok() != Some(size)
             || !good_sha(f[5])
             || out.len() >= v.frames
@@ -495,6 +651,23 @@ pub(crate) fn generate(
     destination: &str,
     timeout: Duration,
 ) -> Result<Proxy, String> {
+    generate_mode(p, id, destination, timeout, false)
+}
+pub(crate) fn generate_vfr(
+    p: &Project,
+    id: &str,
+    destination: &str,
+    timeout: Duration,
+) -> Result<Proxy, String> {
+    generate_mode(p, id, destination, timeout, true)
+}
+fn generate_mode(
+    p: &Project,
+    id: &str,
+    destination: &str,
+    timeout: Duration,
+    vfr: bool,
+) -> Result<Proxy, String> {
     if p.color_pipeline.enabled || p.editorial.pinned_media.contains_key(id) {
         return Err("verified proxy profile is unmanaged preview only; managed and pinned originals stay native".into());
     }
@@ -530,13 +703,13 @@ pub(crate) fn generate(
     if source_fp.stamp.bytes == 0 {
         return Err("empty verified proxy original".into());
     }
-    let v = native(&source, deadline, false)?;
+    let v = native_mode(&source, deadline, false, vfr)?;
     if (v.width, v.height) != (a.width, a.height)
         || v.num as f64 / v.den as f64 != a.fps
-        || p.fps != a.fps
+        || (!vfr && p.fps != a.fps)
     {
         return Err(
-            "verified proxy requires imported native raster and exact matching source/project CFR"
+            "verified proxy requires imported native raster and clock; CFR mode requires matching project rate"
                 .into(),
         );
     }
@@ -603,11 +776,16 @@ pub(crate) fn generate(
     for i in 0..TAGS.len() {
         cmd.args([TAG_ARGS[i], &v.tags[i]]);
     }
+    let encoder_clock = if vfr {
+        (1, v.time_base.1)
+    } else {
+        (i64::from(v.den), i64::from(v.num))
+    };
     cmd.args([
         "-enc_time_base",
-        &format!("{}:{}", v.den, v.num),
+        &format!("{}:{}", encoder_clock.0, encoder_clock.1),
         "-video_track_timescale",
-        &v.num.to_string(),
+        &encoder_clock.1.to_string(),
         "-fps_mode",
         "passthrough",
         "-fs",
@@ -620,7 +798,7 @@ pub(crate) fn generate(
     if super::stamp(&tmp.0)?.bytes > MAX_PROXY_BYTES {
         return Err("verified proxy exceeds output byte limit".into());
     }
-    let target = native(&tmp.0, deadline, true)?;
+    let target = native_mode(&tmp.0, deadline, true, vfr)?;
     if (
         target.width,
         target.height,
@@ -631,6 +809,23 @@ pub(crate) fn generate(
     ) != (v.width, v.height, v.num, v.den, v.frames, &v.tags)
     {
         return Err("verified proxy differs from original raster, exact clock, frame count or color metadata".into());
+    }
+    if vfr {
+        let equal = |a: i64, b: i64| {
+            i128::from(a) * i128::from(v.time_base.0) * i128::from(target.time_base.1)
+                == i128::from(b) * i128::from(target.time_base.0) * i128::from(v.time_base.1)
+        };
+        if v.ticks
+            .iter()
+            .zip(&target.ticks)
+            .any(|(a, b)| !equal(*a, *b))
+            || !equal(v.exclusive_end, target.exclusive_end)
+        {
+            return Err(
+                "lossless VFR proxy changed native presentation PTS or exclusive final extent"
+                    .into(),
+            );
+        }
     }
     let after = native_hashes(&tmp.0, &target, deadline)?;
     if before != after {
@@ -653,9 +848,17 @@ pub(crate) fn generate(
         fps_num: v.num,
         fps_den: v.den,
         frames: v.frames,
-        verified_cfr: Some(VerifiedCfr {
+        verified_cfr: (!vfr).then_some(VerifiedCfr {
             version: PROFILE,
             native_yuv420p_frame_hashes_sha256: digest,
+        }),
+        verified_vfr: vfr.then(|| VerifiedVfr {
+            version: PROFILE,
+            source_time_base_num: v.time_base.0 as u32,
+            source_time_base_den: v.time_base.1 as u32,
+            presentation_ticks: v.ticks,
+            exclusive_end_tick: v.exclusive_end,
+            native_yuv420p_frame_sha256: before,
         }),
     };
     metadata(p, id, &q)?;
@@ -663,4 +866,166 @@ pub(crate) fn generate(
     std::fs::hard_link(&tmp.0, &dest)
         .map_err(|e| format!("cannot publish verified proxy without overwrite: {e}"))?;
     Ok(q)
+}
+
+/// Explicit native viewer. This never prepares or inserts a project-rate
+/// timeline cache. The native ordinal is selected from the proved PTS map,
+/// decoded without fps/seek interpolation and independently rehashed.
+pub(crate) fn preview_vfr(
+    p: &Project,
+    id: &str,
+    tick: Option<i64>,
+    ordinal: Option<usize>,
+    destination: &str,
+) -> Result<serde_json::Value, String> {
+    if p.color_pipeline.enabled || p.editorial.pinned_media.contains_key(id) {
+        return Err("explicit VFR preview uses unmanaged native SDR pictures; managed/pinned originals remain native".into());
+    }
+    let q = p.proxies.entries.get(id).ok_or("no verified VFR binding")?;
+    metadata(p, id, q)?;
+    let v = q
+        .verified_vfr
+        .as_ref()
+        .ok_or("asset has no verified native VFR proxy")?;
+    let i = v.choose(tick, ordinal)?;
+    let (source, proxy) = paths(p, id, q)?;
+    let check = || -> Result<(), String> {
+        let orig = identity(&source, &q.source, "original")?;
+        let prev = identity(&proxy, &q.proxy, "preview file")?;
+        if orig.stamp != q.source.stamp || prev.stamp != q.proxy.stamp {
+            return Err(
+                "verified VFR file stamp changed; explicitly relink reviewed identical files"
+                    .into(),
+            );
+        }
+        Ok(())
+    };
+    check()?;
+    let mut dest = PathBuf::from(p.resolve(destination));
+    if !dest
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("png"))
+        || std::fs::symlink_metadata(&dest).is_ok()
+    {
+        return Err("explicit native VFR preview requires a new .png path (no overwrite)".into());
+    }
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or("VFR preview requires existing output parent")?
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    dest = parent.join(dest.file_name().ok_or("invalid preview output name")?);
+    check_new_destination(p, &dest)?;
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(crate::guard::limits().timeout_s))
+        .ok_or("VFR preview deadline overflow")?;
+    let n = (q.width as usize)
+        .checked_mul(q.height as usize)
+        .ok_or("VFR preview pixel overflow")?;
+    let yuv_size = n.checked_mul(3).ok_or("VFR preview YUV size overflow")? / 2;
+    let rgba_size = n.checked_mul(4).ok_or("VFR preview RGBA size overflow")?;
+    crate::resource_limits::reserve(n.checked_mul(24).ok_or("VFR preview allocation overflow")?)?;
+    let decode = |pixel: &str, size: usize| -> Result<Vec<u8>, String> {
+        let filter = format!("select=eq(n\\,{i})");
+        let mut cmd = Command::new("ffmpeg");
+        cmd.args([
+            "-v",
+            "error",
+            "-xerror",
+            "-nostdin",
+            "-threads",
+            "1",
+            "-noautorotate",
+            "-protocol_whitelist",
+            "file,pipe",
+            "-format_whitelist",
+            "mov",
+            "-i",
+        ])
+        .arg(&proxy)
+        .args([
+            "-map",
+            "0:v:0",
+            "-an",
+            "-sn",
+            "-dn",
+            "-vf",
+            &filter,
+            "-filter_threads",
+            "1",
+            "-frames:v",
+            "1",
+            "-threads:v",
+            "1",
+            "-fps_mode",
+            "passthrough",
+            "-pix_fmt",
+            pixel,
+            "-c:v",
+            "rawvideo",
+            "-f",
+            "rawvideo",
+            "-",
+        ]);
+        let b = crate::color::process::decode_capture(&mut cmd, size, remaining(deadline)?)?;
+        if b.len() != size {
+            return Err("native VFR preview decoded wrong complete picture byte count".into());
+        }
+        Ok(b)
+    };
+    let raw = decode("yuv420p", yuv_size)?;
+    let digest = crate::deps::sha256_hex(&raw);
+    drop(raw);
+    if digest != v.native_yuv420p_frame_sha256[i] {
+        return Err(
+            "native VFR requested ordinal did not reproduce its verified original picture".into(),
+        );
+    }
+    // The same certified immutable all-intra file and identical ordinal
+    // filter produce a normal SDR display decode. No project fps, time
+    // quantization, effects, grade, audio or rescale is applied.
+    let raw = decode("rgba", rgba_size)?;
+    let rgba: Vec<f32> = raw.iter().map(|b| f32::from(*b) / 255.).collect();
+    let display_sha = crate::deps::sha256_hex(&raw);
+    drop(raw);
+    let tmp = loop {
+        let path = parent.join(format!(
+            ".kimo-native-vfr-preview-{}-{}.png",
+            std::process::id(),
+            super::NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(_) => break super::Temp(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                crate::guard::check();
+                remaining(deadline)?;
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    };
+    crate::render::write_image(
+        &crate::effects::Frame {
+            w: q.width as usize,
+            h: q.height as usize,
+            d: rgba,
+        },
+        tmp.0.to_str().ok_or("non-UTF8 VFR preview stage path")?,
+    )?;
+    check()?;
+    crate::guard::check();
+    let path = dest.to_str().ok_or("non-UTF8 VFR preview output path")?;
+    std::fs::hard_link(&tmp.0, &dest)
+        .map_err(|e| format!("cannot publish native VFR preview without overwrite: {e}"))?;
+    Ok(
+        serde_json::json!({"path":path,"width":q.width,"height":q.height,"asset_id":id,"source_ordinal":i,
+        "source_pts":v.presentation_ticks[i],"source_interval_end_exclusive_pts":v.presentation_ticks.get(i+1).copied().unwrap_or(v.exclusive_end_tick),
+        "source_time_base_num":v.source_time_base_num,"source_time_base_den":v.source_time_base_den,
+        "original_picture_yuv420p_sha256":digest,"display_rgba8_sha256":display_sha,
+        "native_source_clock":true,"timeline_proxy_substitution":false}),
+    )
 }
