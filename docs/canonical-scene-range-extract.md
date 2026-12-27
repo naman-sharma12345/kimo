@@ -17,7 +17,7 @@ deletion now has an explicit instance policy:
 }
 ```
 
-Use the actual canonical track IDs from `inspect_sequence_sources`. Review
+Use the actual canonical track IDs from `inspect_sequence_sources`. Canonical source authoring also admits the existing pure `add_audio_clip` operation in `edit_sequence_source`, so independent recorder tracks can be authored directly from already imported media. Review
 the preview and apply the same request plus its `expected_plan_sha256`.
 Routing without a sequence ID retains normal top-level extraction unchanged.
 

@@ -233,6 +233,9 @@ fn edit(s: &mut Session, a: &Value) -> Result<Value, String> {
     // in-memory and have no untracked asset, filesystem, history or bus side effects.
     const TOOLS: &[&str] = &[
         "add_clip",
+        // Audio-only source placement is the same pure local Project edit as
+        // add_clip; no new asset, external decode, bus or history side effect.
+        "add_audio_clip",
         "add_track",
         "add_shape",
         "add_text",
