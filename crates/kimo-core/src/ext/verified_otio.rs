@@ -445,11 +445,12 @@ fn import(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let after = first
         .checked_add(1 + cuts.len() as u64)
         .ok_or("OTIO ID counter overflow")?;
-    if p.tracks
-        .iter()
-        .any(|t| t.solo || t.id == format!("track{first}"))
-        || (first + 1..after).any(|n| p.find_clip(&format!("clip{n}")).is_some())
-    {
+    let new_track = format!("track{first}");
+    let new_clips: Vec<_> = (first + 1..after).map(|n| format!("clip{n}")).collect();
+    let allocated: BTreeSet<_> = new_clips.iter().map(String::as_str).collect();
+    if p.tracks.iter().any(|t| {
+        t.solo || t.id == new_track || t.clips.iter().any(|c| allocated.contains(c.id.as_str()))
+    }) {
         return Err("OTIO destination has solo tracks or a conflicting ID counter".into());
     }
     if p.tracks
@@ -461,31 +462,28 @@ fn import(ss: &mut Session, a: &Value) -> Result<Value, String> {
     {
         return Err("OTIO destination clip limit exceeded".into());
     }
-    let edit_map:Vec<_>=cuts.iter().map(|c|{
-        let s=&sources[&c.url];json!({"target_url":c.url,"asset_id":s.id,"sha256":s.sha,"source_in_frame":c.source,
+    let edit_map:Vec<_>=cuts.iter().zip(&new_clips).map(|(c,id)|{
+        let s=&sources[&c.url];json!({"clip_id":id,"otio_label":c.label,"target_url":c.url,"asset_id":s.id,"sha256":s.sha,"source_in_frame":c.source,
             "source_rate_num":s.rate.num,"source_rate_den":s.rate.den,"record_in_frame":c.start,"record_out_exclusive_frame":c.start+c.length})
     }).collect();
     recheck(p, &sources)?;
-    let mut result = json!({"dry_run":dry,"cuts":cuts.len(),"record_rate_num":rec.num,"record_rate_den":rec.den,"edit_map":edit_map});
+    let mut result = json!({"dry_run":dry,"track_id":new_track,"otio_track_label":label,"label_policy":"report_only_not_native_handles","cuts":cuts.len(),"record_rate_num":rec.num,"record_rate_den":rec.den,"edit_map":edit_map});
     if dry {
         result["no_history"] = json!(true);
         return Ok(result);
     }
     // The outer mutating dispatch owns the project transaction: no partial edits, ID advances,
     // track additions, or undo-related side effects can escape on refusal.
-    let tid = crate::commands::dispatch_nested(ss, "add_track", &json!({"name":label}))?
-        ["track_id"]
+    // Arbitrary OTIO display labels need not be unique or valid @handles.
+    // Keep them in the ID-keyed result; never introduce ambiguous selectors.
+    let tid = crate::commands::dispatch_nested(ss, "add_track", &json!({}))?["track_id"]
         .as_str()
         .ok_or("track creation failed")?
         .to_owned();
-    let tr = ss
-        .project
-        .tracks
-        .iter_mut()
-        .find(|t| t.id == tid)
-        .ok_or("new OTIO track missing")?;
-    tr.name = label;
-    for c in &cuts {
+    if tid != new_track {
+        return Err("OTIO track allocation changed".into());
+    }
+    for (c, expected_id) in cuts.iter().zip(&new_clips) {
         crate::guard::check();
         let s = &sources[&c.url];
         let r = crate::commands::dispatch_nested(
@@ -494,13 +492,14 @@ fn import(ss: &mut Session, a: &Value) -> Result<Value, String> {
             &json!({"source_type":"media","asset_id":s.id,"track_id":tid,
             "start":reel_edl::sec(c.start,rec),"duration":reel_edl::sec(c.length,rec),"in_point":reel_edl::sec(c.source,s.rate)}),
         )?;
+        let got = r["clip_id"].as_str().ok_or("clip creation failed")?;
+        if got != expected_id {
+            return Err("OTIO clip allocation changed".into());
+        }
         let cl = ss
             .project
-            .find_clip_mut(r["clip_id"].as_str().ok_or("clip creation failed")?)
+            .find_clip_mut(got)
             .ok_or("new OTIO clip missing")?;
-        if !c.label.is_empty() {
-            cl.name = Some(c.label.clone());
-        }
         cl.audio.mute = true;
     }
     recheck(&ss.project, &sources)?;
@@ -512,7 +511,7 @@ pub fn commands() -> Vec<Command> {
     vec![
         Command{name:"export_verified_otio",mutates:false,description:"Export one clean silent picture track as verified OpenTimelineIO cuts. Returns the standard document as content with distinct native-source and record frame clocks, full original-media pins and explicit gaps. Effects, audio and overlapping cuts are not carried.",
             schema:obj(vec![("track_id",s("active picture track")),("bindings",binds())],&["track_id","bindings"]),run:export},
-        Command{name:"import_verified_otio",mutates:true,description:"Conform a reviewed OpenTimelineIO picture cut to pinned originals. Reads standard Clip.2, gaps and external references from one silent video track; checks every source clock and digest before adding a new track. Rejects unsupported edits rather than skipping them.",
+        Command{name:"import_verified_otio",mutates:true,description:"Conform a reviewed OpenTimelineIO picture cut to pinned originals. Reads standard Clip.2, gaps and external references from one silent video track; checks every source clock and digest before adding a new track. Returns incoming display labels by new ID without changing native @name handles.",
             schema:obj(vec![("content",s("UTF-8 OTIO JSON (up to 1 MiB), including compatible third-party documents")),("bindings",binds()),("dry_run",json!({"type":"boolean","description":"verify and return the exact edit map without editing"}))],&["content","bindings"]),run:import}
     ]
 }

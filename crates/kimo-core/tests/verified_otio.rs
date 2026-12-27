@@ -127,6 +127,23 @@ fn pinned_mixed_clocks_relocate_and_foreign_edits_are_preserved() {
     let mut dst = fresh();
     let (a, hash) = pinned(&mut dst, &relocated);
     assert_eq!(hash, h);
+    let existing_track = op(&mut dst, "add_track", json!({"name":"Online Picture"}))["track_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let existing_clip = op(
+        &mut dst,
+        "add_clip",
+        json!({"track_id":existing_track,"source_type":"solid","start":0.,"duration":1.}),
+    )["clip_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    op(
+        &mut dst,
+        "set_meta",
+        json!({"id":existing_clip,"name":"shot-01"}),
+    );
     let args = json!({"content":doc.to_string(),"bindings":bind(&a,&h)});
     let mut preview = args.clone();
     preview["dry_run"] = json!(true);
@@ -147,8 +164,25 @@ fn pinned_mixed_clocks_relocate_and_foreign_edits_are_preserved() {
         assert_eq!(c.duration, n as f64 / 25.);
         assert_eq!(c.in_point, si as f64 / 24.);
         assert!(c.audio.mute);
-        assert_eq!(c.name.as_deref(), Some("shot-01"));
+        assert!(c.name.is_none());
+        let row = applied["edit_map"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["clip_id"] == c.id)
+            .unwrap();
+        assert_eq!(row["otio_label"], "shot-01");
     }
+    assert!(t.name.is_empty());
+    assert_eq!(applied["otio_track_label"], "Online Picture");
+    assert_eq!(
+        kimo_core::ext::names::resolve_ref(&dst.project, "clip", "@shot-01").unwrap(),
+        existing_clip
+    );
+    assert_eq!(
+        kimo_core::ext::names::resolve_ref(&dst.project, "track", "@Online Picture").unwrap(),
+        existing_track
+    );
     op(&mut dst, "undo", json!({}));
     assert!(dst
         .project
