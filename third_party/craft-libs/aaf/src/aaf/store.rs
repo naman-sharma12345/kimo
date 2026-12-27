@@ -1,6 +1,6 @@
 // Vendored from craft-libs (https://github.com/storytold/craft-libs, commit 249a41bd9306a1b34330ac94e596a1a8b881378a), crates/aaf,
 // Copyright (c) 2026 ArtCraft Team and the craft-libs contributors, licensed MIT OR Apache-2.0
-// (see third_party/craft-libs/LICENSE-MIT, LICENSE-APACHE and NOTICE). Changes for kimo: test modules removed.
+// (see third_party/craft-libs/LICENSE-MIT, LICENSE-APACHE and NOTICE). Changes for kimo: test modules removed; opaque essence stream marker/interoperability validation.
 //! AAF objects in structured storage (the AAF Low-Level Container Specification): every object
 //! is a storage whose class id is the object's class AUID, holding a `properties` stream; strong
 //! references are child storages, collections have an index stream, weak references name a key
@@ -40,6 +40,8 @@ pub(crate) const SF_WEAK_VECTOR: u16 = 0x12;
 pub(crate) const SF_WEAK_SET: u16 = 0x1A;
 
 const BYTE_ORDER_LE: u8 = 0x4C;
+const BYTE_ORDER_BE: u8 = 0x42;
+const BYTE_ORDER_UNSPECIFIED: u8 = 0x55;
 const FORMAT_VERSION: u8 = 0x20;
 
 /// A property value.
@@ -329,7 +331,13 @@ impl W {
                 Value::Stream(data) => {
                     let name = storage_name(pid);
                     self.cfb.stream(node, &name, data.clone()).map_err(|e| e.to_string())?;
-                    let mut d = vec![BYTE_ORDER_LE];
+                    // Kimo: AAF Stored Format §1.2.1.10.3 distinguishes
+                    // the stream payload's byte order from the property
+                    // index's and stream name's little-endian encoding.
+                    // EssenceData is an opaque, already encoded byte stream;
+                    // use the unspecified stream marker as independent
+                    // AAF implementations (pyaaf2) do. Never swap PCM bytes.
+                    let mut d = vec![BYTE_ORDER_UNSPECIFIED];
                     d.extend_from_slice(&utf16z(&name));
                     (SF_DATA_STREAM, d)
                 }
@@ -525,7 +533,16 @@ impl R<'_> {
                     Value::WeakVec(self.path(tag)?, key_pid, keys)
                 }
                 SF_DATA_STREAM => {
-                    let name = utf16_of(v.get(1..).unwrap_or(&[]));
+                    // A legacy L marker and the standard U/B markers all
+                    // describe opaque stream bytes here, not UTF16 name
+                    // byte order. Keep raw bytes untouched. Do not permit
+                    // malformed or unknown marker/stream name framing.
+                    if !matches!(v.first(), Some(&BYTE_ORDER_UNSPECIFIED) | Some(&BYTE_ORDER_LE) | Some(&BYTE_ORDER_BE))
+                        || v.len() < 3 || (v.len() - 1) % 2 != 0 || !v.ends_with(&[0, 0]) {
+                        return Err(bad("invalid data stream byte order/name"));
+                    }
+                    let name = utf16_of(&v[1..]);
+                    if name.is_empty() { return Err(bad("empty data stream name")); }
                     Value::Stream(self.stream(entry, &name)?)
                 }
                 _ => Value::Data(v.to_vec()),

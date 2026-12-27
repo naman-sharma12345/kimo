@@ -396,10 +396,20 @@ fn plan(p: &Project, embedded: bool) -> Result<Planned, String> {
         return Err("invalid picture timecode rate".into());
     }
     let rate = FrameRate::from_f64(p.fps);
+    if embedded {
+        // This opt-in profile must not silently turn a rounded decimal
+        // timecode label into a subtly different broadcast clock.
+        if rate.num <= 0 || rate.den <= 0 || rate.as_f64() != p.fps {
+            return Err("embedded AAF picture rate must be exactly representable, not a rounded timecode label".into());
+        }
+        // Validate pins' recorded asset/dependency metadata now; their full
+        // content is read only after all bounded ranges are admitted, by
+        // the authoritative hash+selected-byte stream in embedded::capture.
+        crate::media_pins::validate(p)?;
+    }
     let mut doc = Document::default();
     let mut waves = BTreeMap::new();
     let mut source_assets = BTreeMap::<PathBuf, BTreeSet<String>>::new();
-    let mut verified_assets = BTreeSet::<String>::new();
     let mut edit_rows = BTreeMap::new();
     let mut indices = BTreeMap::<PathBuf, usize>::new();
     let mut silent = BTreeSet::<PathBuf>::new();
@@ -449,7 +459,7 @@ fn plan(p: &Project, embedded: bool) -> Result<Planned, String> {
                 }
                 continue;
             };
-            if !embedded || verified_assets.insert(asset.clone()) {
+            if !embedded {
                 crate::media_pins::verify_asset(p, asset)?;
             }
             let a = p.assets.get(asset).ok_or("missing original source asset")?;
@@ -479,6 +489,13 @@ fn plan(p: &Project, embedded: bool) -> Result<Planned, String> {
                 i
             };
             if embedded {
+                if edits >= embedded::MAX_EMBEDDED_EDITS
+                    || waves.len() > embedded::MAX_EMBEDDED_SOURCES
+                {
+                    return Err(
+                        "embedded AAF original source or edit count exceeds bounded profile".into(),
+                    );
+                }
                 let pin = p.editorial.pinned_media.get(asset)
                     .ok_or_else(|| format!("embedded sound-post AAF requires a reviewed complete original pin for asset {asset}"))?;
                 if pin.bytes != waves[&path].stamp.bytes

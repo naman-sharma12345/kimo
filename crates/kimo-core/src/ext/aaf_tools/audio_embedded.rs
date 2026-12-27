@@ -5,8 +5,8 @@ use super::*;
 use crate::deps::{sha256_hex, Sha256};
 
 const MAX_ESSENCE: usize = 16 << 20;
-const MAX_EMBEDDED_EDITS: usize = 2048;
-const MAX_EMBEDDED_SOURCES: usize = 256;
+pub(super) const MAX_EMBEDDED_EDITS: usize = 2048;
+pub(super) const MAX_EMBEDDED_SOURCES: usize = 256;
 const MAX_ORIGINAL_BYTES: u64 = 4 << 30;
 const IO_BLOCK: usize = 64 << 10;
 
@@ -473,12 +473,25 @@ pub(super) fn export(ss: &Session, path: &str, handles: i64) -> Result<Value, St
             ));
         }
         verify_roundtrip(&q.doc, &read)?;
+        let e = &q.doc.compositions[0];
+        let a = &read.compositions[0];
+        if e.rate != a.rate
+            || e.start_tc != a.start_tc
+            || e.drop != a.drop
+            || e.name != a.name
+            || e.width != a.width
+            || e.height != a.height
+        {
+            return Err(
+                "embedded AAF reopened picture timecode or composition metadata changed".into(),
+            );
+        }
         fresh_sources(&ss.project, &q, &sources)?;
         Ok(crate::buildinfo::stamp(
             json!({"path":path,"format":"aaf","audio_post":true,"embedded":true,
             "bytes":actual.len(),"file_sha256":sha256_hex(&actual),"embedded_pcm_bytes":total,
             "original_sources":sources.len(),"sources":manifest.len(),"sound_tracks":q.doc.compositions[0].tracks.len(),"picture_tracks":0,
-            "clips":q.edits,"record_rate":CLOCK,"sound_out_exclusive_sample":units(q.max_end,CLOCK,"sound end")?,
+            "clips":q.edits,"record_rate":CLOCK,"picture_rate_num":e.rate.num,"picture_rate_den":e.rate.den,"composition_start_timecode_frames":e.start_tc,"composition_drop_frame":e.drop,"sound_out_exclusive_sample":units(q.max_end,CLOCK,"sound end")?,
             "sequence_out_exclusive_sample":units(q.sequence_end,CLOCK,"sequence end")?,"max_gain_quantization_error":q.gain_error,
             "requested_handles_native_samples_each_side":handles,"edit_map":q.edit_map,"embedded_sources":manifest,
             "verified_embedded_essence":true,"source_pins_verified":true,"external_media_locators":false,"project_changed":false,

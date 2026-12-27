@@ -140,7 +140,7 @@ class Compound:
         assert len(set(keys))==len(keys)
         return [children[f"{name}{{{key:x}}}"] for key in keys]
     def essence(self,n):
-        form,b=self.props(n)[0x2702];assert form==0x42 and b[:1]==b"L"
+        form,b=self.props(n)[0x2702];assert form==0x42 and b[:1]==b"U"
         return self.stream(self.children(n)[UTF(b[1:])])
 
 
@@ -329,7 +329,7 @@ def proof(k,d):
     refused(lambda:c("export_aaf",path=str(bad),embedded_handles=h),"requires audio_post")
     p=files[a][0];st=p.stat();decoy=bytearray(originals[a]);decoy[decoy.index(b"data")+8+123]^=8
     p.write_bytes(decoy);os.utime(p,ns=(st.st_atime_ns,st.st_mtime_ns))
-    try:refused(lambda:cmd(bad),"identity mismatch")
+    try:refused(lambda:cmd(bad),"SHA256")
     finally:p.write_bytes(originals[a]);os.utime(p,ns=(st.st_atime_ns,st.st_mtime_ns))
     assert not bad.exists() and out.read_bytes()==prior and c("get_project")==before
     assert all(Path(path).read_bytes()==originals[aid] for aid,(path,*_) in files.items())
