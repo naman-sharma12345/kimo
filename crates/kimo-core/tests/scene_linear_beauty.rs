@@ -643,6 +643,16 @@ fn native_hdri_exr_matches_dense_hemisphere_ggx_and_refuses_wrong_domain() {
     a["environment"]["source_path"]=json!(negative);
     assert!(run(&mut ss,&a).unwrap_err().contains("nonnegative"));
     assert!(!std::path::Path::new(&rejected).exists());
+    // A 2:1 perspective projection must not quietly become a dome.
+    let camera=dir.file("camera.exr");
+    let mut attrs=LayerAttributes::default();
+    attrs.horizontal_field_of_view=Some(90.);
+    Image::from_layer(Layer::new((4,2),attrs,Encoding::SMALL_FAST_LOSSLESS,
+        SpecificChannels::rgb(|_:Vec2<usize>|(1f32,1f32,1f32))))
+        .write().non_parallel().to_file(&camera).unwrap();
+    a["environment"]["source_path"]=json!(camera);
+    assert!(run(&mut ss,&a).unwrap_err().contains("invalid_environment"));
+    assert!(!std::path::Path::new(&rejected).exists());
     a["environment"]["source_path"]=json!(src);
     a["width"]=json!(512); a["height"]=json!(512);
     assert!(run(&mut ss,&a).unwrap_err().contains("planned camera/light rays"));

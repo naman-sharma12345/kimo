@@ -199,6 +199,9 @@ fn load_registered(r: &Request, src: &Path, profile: Profile) -> Result<Loaded, 
             if part.layer_size.width() != 2 * part.layer_size.height()
                 || part.layer_size.width() > 8192 || part.layer_size.height() > 4096
                 || a.layer_name.as_ref().is_some_and(|v| !v.eq("environment-radiance"))
+                || a.near_clip_plane.is_some() || a.far_clip_plane.is_some()
+                || a.horizontal_field_of_view.is_some() || a.vertical_field_of_view.is_some()
+                || a.deep_image_state.is_some() || a.film_key_code.is_some()
                 || a.environment_map.is_some() || a.world_to_camera.is_some()
                 || a.world_to_normalized_device.is_some() || a.original_data_window.is_some()
                 || a.frames_per_second.is_some() || h.time_code.is_some()

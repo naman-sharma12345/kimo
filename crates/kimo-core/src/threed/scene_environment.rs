@@ -66,17 +66,26 @@ fn integrate(
     rotation: f64,
 ) -> Result<Vec<Beam>, String> {
     let (cols, rows) = (r * 2, r);
-    let mut beams = Vec::new();
-    crate::resource_limits::reserve(pixels.len() * 16 + rows * cols * std::mem::size_of::<Beam>())?;
-    beams
-        .try_reserve_exact(rows * cols)
-        .map_err(|e| e.to_string())?;
-    // At most (input + output - 1) overlaps per axis.
-    if (w + cols) as u64 * (h + rows) as u64 > crate::resource_limits::current().max_samples {
+    // At most (input + output - 1) overlaps per axis. Check work before
+    // reserving the light list. Loader dimensions and allowed bin sizes bound
+    // every product even on 32-bit hosts.
+    let limits = crate::resource_limits::current();
+    if (w + cols) as u64 * (h + rows) as u64 > limits.max_samples {
         return Err(
             "limit_exceeded: spherical environment integration work exceeds max_samples".into(),
         );
     }
+    let new_bytes = rows * cols * std::mem::size_of::<Beam>();
+    if (pixels.len() * 16 + new_bytes) as u64 > limits.memory_bytes {
+        return Err("limit_exceeded: environment map plus integration directions exceed session memory_bytes".into());
+    }
+    // The decoded pixels already count toward LIVE. Reserve only the
+    // incremental persistent directions against the allocator's current use.
+    crate::resource_limits::reserve(new_bytes)?;
+    let mut beams = Vec::new();
+    beams
+        .try_reserve_exact(rows * cols)
+        .map_err(|e| e.to_string())?;
     let rotation = rotation.to_radians();
     for by in 0..rows {
         crate::guard::check();
@@ -85,6 +94,7 @@ fn integrate(
         let mu = 0.5 * (t0.cos() + t1.cos());
         let rho = (1. - mu * mu).sqrt();
         for bx in 0..cols {
+            crate::guard::check();
             let mut li = [0.; 3];
             for y in by * h / rows..((by + 1) * h).div_ceil(rows) {
                 // Integer endpoints in a common denominator make every boundary exact.
