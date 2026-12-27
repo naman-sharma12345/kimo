@@ -694,6 +694,9 @@ pub struct Route {
     /// Explicitly opt into native tape pitch/rate + reverse playback.
     #[serde(default, skip_serializing_if = "is_false")]
     pub tape_conform: bool,
+    /// Explicit shared six-channel film pitch preservation.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pitch_conform: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub map: Option<Vec<Option<Speaker>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -758,6 +761,7 @@ impl Graph {
         }
         Ok(())
     }
+    pub fn uses_pitch_conform(&self) -> bool { self.routes.iter().any(|r|r.pitch_conform) }
     pub fn uses_tape_conform(&self) -> bool { self.routes.iter().any(|r|r.tape_conform) }
     pub fn uses_spatial(&self) -> bool {
         self.routes.iter().any(|r| r.spatial.is_some())
@@ -896,6 +900,7 @@ impl Graph {
                     r.track_id
                 ));
             }
+            if r.pitch_conform && (r.source != Input::Native5_1 || r.tape_conform) { return Err("native pitch_conform requires native_5_1 and excludes tape_conform".into()); }
             if r.tape_conform && r.source != Input::Native5_1 { return Err("native tape_conform is only supported on native_5_1 routes".into()); }
             r.stage.validate()?;
             if r.stage.key_buses().next().is_some() {

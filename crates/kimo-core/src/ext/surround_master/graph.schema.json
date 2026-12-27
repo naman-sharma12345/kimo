@@ -840,6 +840,11 @@
                 ],
                 "description": "Sample-clock horizontal VBAP moving object(s). Only stereo_mix input; exclusive with map and pan. Mono object uses equal arithmetic mono input, stereo objects retain distinct stereo inputs. No vertical/Atmos claim or implicit LFE. Requires a saved surround graph; not supported by legacy one-shot routes."
               },
+              "pitch_conform": {
+                "type": "boolean",
+                "default": false,
+                "description": "Explicit forward audio-only native_5_1 film conform preserving pitch, exact 24/25 or 25/24 ratios, or unity. Reviewed native 48/96 kHz 5.1(side) PCM24 or F32 WAVE required. Exclusive with tape_conform; saved graph only. Hard-transient/unsupported sources refuse."
+              },
               "tape_conform": {
                 "type": "boolean",
                 "default": false,
