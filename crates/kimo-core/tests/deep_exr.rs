@@ -5512,3 +5512,173 @@ fn reviewed_chromatic_sources_and_backdrops_refuse_linked_files_before_publish()
     assert_eq!(fs::read(&source).unwrap(), source_before);
     assert_eq!(fs::read(&background).unwrap(), background_before);
 }
+
+fn light_group_args(source: &Path, path: &Path) -> Value {
+    json!({"source_path":source,"path":path,"sha256":kimo_core::deps::sha256_hex(&fs::read(source).unwrap()),
+        "association":"scalar_associated_scene_linear","additive_group_contract":"reviewed_disjoint_additive_contributions_in_beauty",
+        "opacity_channel":"A","beauty":{"r":"R","g":"G","b":"B"},
+        "groups":[{"channels":{"r":"key.R","g":"key.G","b":"key.B"},"gain":[0.,1.5,1e-20]},
+                  {"channels":{"r":"fill.R","g":"fill.G","b":"fill.B"},"gain":[0.,0.5,1.]}],
+        "metadata_keys":["studio.note"]})
+}
+#[test]
+fn sdk_deep_light_groups_reweight_native_samples_with_exact_id_and_hdr_residual() {
+    let d = Dir::new();
+    let source = fixture("deep_light_groups_scan.exr");
+    let original = fs::read(&source).unwrap();
+    let (channels, native) = native_scan(&source, 6, 2);
+    let slot = |n: &str| channels.iter().position(|c| c.name == n).unwrap();
+    let output = d.path("reweighted.exr");
+    let q = light_group_args(&source, &output);
+    let r = call("reweight_deep_light_groups", q.clone()).unwrap();
+    assert_eq!(r["source_samples"], 13);
+    assert_eq!(r["output_deep_samples"], 13);
+    assert_eq!(
+        r["native_opacity_depth_ID_and_unedited_bits_preserved"],
+        true
+    );
+    assert_eq!(r["id_manifest"]["original_attribute_bytes_preserved"], true);
+    let (out_ch, got) = native_scan(&output, 6, 2);
+    assert_eq!(out_ch, channels);
+    // Independent SDK-authored sample: original beauty R=1, key R=MAX,
+    // fill R=-MAX, both exact zero gain. One must remain, not 0; the
+    // formerly <f64-epsilon gain of key B=0.5 leaves a representable 5e-21.
+    assert_eq!(got[2][0][slot("R")], 1f32.to_bits());
+    assert_eq!(got[2][0][slot("B")], (5e-21f32).to_bits());
+    assert_eq!(got[2][0][slot("key.R")], 0);
+    assert_eq!(got[2][0][slot("fill.R")], 0);
+    assert_eq!(got[2][0][slot("key.B")], (5e-21f32).to_bits());
+    for (old, new) in native.iter().zip(&got) {
+        assert_eq!(old.len(), new.len());
+        for (a, b) in old.iter().zip(new) {
+            for n in [
+                "A",
+                "Z",
+                "ZBack",
+                "objectid0",
+                "objectid1",
+                "utility.half",
+                "fill.B",
+            ] {
+                assert_eq!(a[slot(n)], b[slot(n)], "unmodified native {n}");
+            }
+            let f = |n: &str| f64::from(f32::from_bits(a[slot(n)]));
+            // Dyadic G values and 0.5/1.5 gains admit an exact small oracle.
+            let g = (f("G") + 0.5 * f("key.G") - 0.5 * f("fill.G")) as f32;
+            if g != 0.0 {
+                assert_eq!(b[slot("G")], g.to_bits());
+            }
+        }
+    }
+    let raw = fs::read(&output).unwrap();
+    for name in [
+        "channels",
+        "idManifest",
+        "dataWindow",
+        "displayWindow",
+        "worldToCamera",
+        "worldToNDC",
+        "chromaticities",
+        "whiteLuminance",
+        "studio.note",
+    ] {
+        let (a, n) = attr(&original, name);
+        let (b, m) = attr(&raw, name);
+        assert_eq!(&original[a..a + n], &raw[b..b + m], "{name}");
+    }
+    let mut reversed = q.clone();
+    reversed["path"] = json!(d.path("reverse.exr"));
+    reversed["groups"].as_array_mut().unwrap().reverse();
+    call("reweight_deep_light_groups", reversed).unwrap();
+    assert_eq!(fs::read(d.path("reverse.exr")).unwrap(), raw);
+    let replay = d.path("flat.exr");
+    call("flatten_deep_exr",json!({"source_path":output,"path":replay,"source_channels":{"r":"R","g":"G","b":"B","a":"A"}})).unwrap();
+    assert!(pixels(&replay).iter().flatten().all(|f| f.is_finite()));
+    let unity = d.path("unity.exr");
+    let mut identical = q;
+    identical["path"] = json!(unity);
+    for group in identical["groups"].as_array_mut().unwrap() {
+        group["gain"] = json!([1.0, 1.0, 1.0]);
+    }
+    let r = call("reweight_deep_light_groups", identical).unwrap();
+    assert_eq!(r["changed_samples"], 0);
+    assert_eq!(native_scan(&unity, 6, 2), (channels, native));
+    assert_eq!(fs::read(&source).unwrap(), original);
+}
+
+#[test]
+fn reviewed_deep_light_group_tiled_and_refusal_leave_originals_intact() {
+    let d = Dir::new();
+    let source = fixture("deep_light_groups_tile.exr");
+    let old = fs::read(&source).unwrap();
+    let dst = d.path("reweighted-tile.exr");
+    let mut q = light_group_args(&source, &dst);
+    q["tile_size"] = json!([4, 1]);
+    q["compression"] = json!("zips");
+    let receipt = call("reweight_deep_light_groups", q.clone()).unwrap();
+    assert_eq!(receipt["format"], "deeptile");
+    let previous = fs::read(&dst).unwrap();
+    assert!(call("reweight_deep_light_groups", q.clone()).is_err());
+    assert_eq!(fs::read(&dst).unwrap(), previous);
+    let normalized = d.path("native-none.exr");
+    call(
+        "extract_deep_channels",
+        json!({"source_path":dst,"path":normalized,"id_manifest_policy":"preserve"}),
+    )
+    .unwrap();
+    let (ch, pixels) = native_scan(&normalized, 6, 2);
+    assert_eq!(pixels.iter().map(Vec::len).sum::<usize>(), 13);
+    let r = ch.iter().position(|c| c.name == "R").unwrap();
+    assert_eq!(pixels[2][0][r], 1f32.to_bits());
+    let rejected = d.path("rejected.exr");
+    q["path"] = json!(rejected);
+    for (k, v) in [
+        ("sha256", json!("0".repeat(64))),
+        ("association", json!("component_associated_scene_linear")),
+        ("additive_group_contract", json!("unreviewed")),
+        ("metadata_keys", json!([])),
+        ("opacity_channel", json!("key.A")),
+        ("beauty", json!({"r":"key.R","g":"key.G","b":"key.B"})),
+    ] {
+        let mut fault = q.clone();
+        fault[k] = v;
+        assert!(call("reweight_deep_light_groups", fault).is_err());
+        assert!(!rejected.exists());
+    }
+    let mut overflow = q.clone();
+    overflow["groups"][0]["gain"] = json!([2., 1., 1.]);
+    assert!(call("reweight_deep_light_groups", overflow)
+        .unwrap_err()
+        .contains("FLOAT range"));
+    assert!(!rejected.exists());
+    for which in 0..2 {
+        let mut s = Session::new();
+        if which == 0 {
+            s.resource_limits.max_samples = 12;
+        } else {
+            s.resource_limits.memory_bytes = 1024;
+        }
+        assert!(dispatch(&mut s, "reweight_deep_light_groups", &q).is_err());
+        assert!(!rejected.exists());
+    }
+    let copy = d.path("copy.exr");
+    fs::copy(&source, &copy).unwrap();
+    let stale = light_group_args(&copy, &rejected);
+    let stamp = fs::metadata(&copy).unwrap().modified().unwrap();
+    let mut b = fs::read(&copy).unwrap();
+    let n = b.len();
+    b[n - 1] ^= 1;
+    fs::write(&copy, b).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&copy)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    assert!(call("reweight_deep_light_groups", stale)
+        .unwrap_err()
+        .contains("SHA256"));
+    assert!(!rejected.exists());
+    assert_eq!(fs::read(&dst).unwrap(), previous);
+    assert_eq!(fs::read(&source).unwrap(), old);
+}
