@@ -265,6 +265,7 @@ rust linked_sound_roll full
 rust multicam_picture_range full
 rust linked_source_range_overwrite full
 rust linked_range_extract_split full
+rust canonical_scene_range_extract full
 rust aaf_audio_post fast
 rust conform_source_media fast
 rust native_shot_plate fast
