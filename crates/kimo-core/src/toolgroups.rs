@@ -69,7 +69,7 @@ pub fn group_of(n: &str) -> &'static str {
     for (g, names) in EXACT { if names.contains(&n) { return g; } }
     // rules for tools added later: the first match wins
     let has = |p: &[&str]| p.iter().any(|x| n.contains(x));
-    if has(&["track_", "_track", "stabiliz", "camera_solve", "solve_camera", "undistort", "homography", "jitter", "residual", "pin_layer", "planar", "corner_disagreement", "error_field", "lk_", "ecc_"]) { return "tracking"; }
+    if has(&["track_", "_track", "stabiliz", "camera_solve", "solve_camera", "solve_surveyed_camera", "undistort", "homography", "jitter", "residual", "pin_layer", "planar", "corner_disagreement", "error_field", "lk_", "ecc_"]) { return "tracking"; }
     if has(&["scope", "exposure", "gamut", "loudness"]) { return "scopes"; }
     if has(&["ocio", "aces", "hdr", "float", "high_bit", "color_pipeline", "color_metadata", "color_delivery", "film_response", "linear", "color_output", "color_frame", "input_color", "delivery_contract"]) { return "color_science"; }
     if has(&["grade", "color", "cdl", "lut", "node", "white_balance", "curve"]) { return "color_grade"; }

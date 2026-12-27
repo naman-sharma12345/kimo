@@ -69,7 +69,7 @@ impl Lens {
             .iter()
             .all(|v| *v == 0.)
     }
-    fn geom(self, p: P) -> (P, [[f64; 2]; 2]) {
+    pub(super) fn geom(self, p: P) -> (P, [[f64; 2]; 2]) {
         let [x, y] = p;
         let u = x * x + y * y;
         let s = 1. + self.k1 * u + self.k2 * u * u;

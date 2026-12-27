@@ -379,7 +379,7 @@ pub fn commands() -> Vec<Command> { let mut list=vec![
     Command { name: "export_st_map", description: "Export a Brown-Conrady lens as a 16-bit PNG or unclamped float EXR ST map. Use a solved, explicit or saved lens, undistort or redistort; raw .exr uses Nuke STMap R=s,G=t. Select clip_id and effect_id for the persistent lens from attach_camera_lens after reopening the project.", mutates: false,
         schema: obj(vec![("clip_id",s("saved calibration clip; requires effect_id")),("effect_id",s("saved calibrated lens effect; requires clip_id; mutually exclusive with explicit coefficients or solve_id")),("solve_id", s("lens from this solve (default latest)")), ("k1", n("radial k1")), ("k2", n("radial k2")), ("p1", n("tangential p1")), ("p2", n("tangential p2")), ("focal_px", n("focal px, needed with explicit k/p")), ("cx", n("principal point x, fraction of width, default 0.5")), ("cy", n("principal point y, fraction, default 0.5")),
             ("width", n("px, default project width")), ("height", n("px, default project height")), ("direction", json!({"type":"string","enum":["undistort","redistort"],"description":"default undistort"})), ("path", s("output .png path"))], &["path"]), run: export_st_map },
-]; list.extend(verified_lens::commands()); list }
+]; list.extend(verified_lens::commands()); list.push(verified_lens::survey_command()); list }
 
 #[cfg(test)]
 mod persistent_calibration_tests {

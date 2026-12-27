@@ -13,6 +13,9 @@ use std::{
 };
 #[path = "verified_lens/kernel.rs"]
 mod kernel;
+#[path = "verified_lens/survey_pose.rs"]
+mod survey_pose;
+pub(super) fn survey_command() -> Command { survey_pose::command() }
 use kernel::{Certificate, Direction, Grid, Lens, Stats};
 const FORMAT: &str = "kimo_verified_brown_conrady_stmap_pair_v1";
 const CONVENTION:&str="R=S=source_x/width, G=T=1-source_y/height, B=0, A=binary full-pixel-center support validity; FLOAT32 raw coordinates, top-origin output raster, bottom-origin T; no color or alpha association";

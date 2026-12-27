@@ -252,7 +252,7 @@ fn audit(
 // Refuse source encodings whose chroma reconstruction or display transform
 // could mix a hidden original pixel into a visible pixel before masking.
 // Matroska FFV1 is lossless but can still store subsampled YUV.
-fn check_masked_format(path: &str) -> Result<(), String> {
+pub(super) fn check_masked_format(path: &str) -> Result<(), String> {
     let mut cmd = std::process::Command::new("ffprobe");
     cmd.args([
         "-v",
