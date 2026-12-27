@@ -73,3 +73,13 @@ feature count near borders/occlusions; narrow the ROI, use fewer levels
 or smaller windows where physically justified. Do not weaken visibility
 gates or infer hidden content to meet coverage. Low residuals remain
 measured agreement, not independently established camera/scene truth.
+
+For controlled real-stock evidence run
+`python3 tools/validation/masked_tracking_stock_proof.py KIMO_MCP SPEEDBOAT_WEBM NEW_OUT`
+with FFmpeg, official OpenEXR SDK, NumPy and Pillow. The script verifies
+the CC0 original, encodes two exact lossless source variants, and proves
+the native decoded visible FLOAT pixels match while hidden RGB differs.
+It requires exact equality of native feature/status/permanent loss
+records and fit homographies, and independently compares the measured
+motion to the authored translations. The panel displays actual source
+EXRs with a display-only overlay of the actual measurements.
