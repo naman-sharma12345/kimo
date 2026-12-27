@@ -29,6 +29,12 @@ pub fn spawn_with_token<F, T>(f: F) -> std::thread::JoinHandle<T> where F: FnOnc
 pub fn spawn_builder_with_token<F, T>(b: std::thread::Builder, f: F) -> std::io::Result<std::thread::JoinHandle<T>> where F: FnOnce() -> T + Send + 'static, T: Send + 'static { let tok = current_token(); b.spawn(move || inherit(tok, f)) }
 /// Scoped spawn whose child inherits the caller's token.
 pub fn scope_spawn<'scope, 'env, F, T>(sc: &'scope std::thread::Scope<'scope, 'env>, f: F) -> std::thread::ScopedJoinHandle<'scope, T> where F: FnOnce() -> T + Send + 'scope, T: Send + 'scope { let tok = current_token(); sc.spawn(move || inherit(tok, f)) }
+/// Fallible scoped spawn with an explicitly admitted stack reservation.
+pub fn scope_spawn_with_stack<'scope,'env,F,T>(sc:&'scope std::thread::Scope<'scope,'env>,stack_bytes:usize,f:F)->std::io::Result<std::thread::ScopedJoinHandle<'scope,T>>
+where F:FnOnce()->T+Send+'scope,T:Send+'scope{
+    let tok=current_token();
+    std::thread::Builder::new().stack_size(stack_bytes).spawn_scoped(sc,move||inherit(tok,f))
+}
 /// Hard allocation ceiling (backstop). Set in `init`: never above 85% of physical RAM, so the guard refuses before the kernel OOM killer fires.
 pub static HARD: AtomicUsize = AtomicUsize::new(usize::MAX);
 

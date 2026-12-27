@@ -6,6 +6,7 @@ use super::*;
 use crate::{camera_projection::Camera, effects::Frame};
 use shadow_catcher::{Options as CompositeOptions, Plane};
 pub(crate) mod exposure;
+mod parallel;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct CompositeStats {
@@ -14,6 +15,21 @@ pub struct CompositeStats {
     pub plate_subsamples: u64,
     pub receiver_hidden_cg_subsamples: u64,
     pub traversal_work: u64,
+    /// Only emitted on explicit opt-in, including a serial-only fallback.
+    /// All visibility/sample/actual traversal counters above are unchanged.
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub parallel_execution: Option<BandExecution>,
+}
+#[derive(Clone,Debug,Default,Serialize)]
+pub struct BandExecution{
+    pub requested_workers:usize,
+    pub max_workers:usize,
+    pub waves:u64,
+    pub parallel_pixels:usize,
+    pub serial_pixels:usize,
+    pub max_wave_admitted_work:u64,
+    pub max_stack_and_overhead_bytes:usize,
+    pub max_estimated_loader_queue_margin_bytes:usize,
 }
 pub struct CompositeOutput {
     pub frame: Frame,
@@ -255,12 +271,47 @@ impl Sequence {
         }
     }
 }
+fn empty_band_stats()->CompositeStats{
+    CompositeStats{
+        beauty:Stats::default(),
+        receiver:shadow_catcher::Stats{receiver_pixels:0,changed_pixels:0,receiver_subsamples:0,
+            shadow_rays:0,blocked_rays:0,area_samples:0,traversal_work:0,caster_triangles:0},
+        plate_subsamples:0,receiver_hidden_cg_subsamples:0,traversal_work:0,parallel_execution:None,
+    }
+}
+fn merge_dynamic(dst:&mut CompositeStats,src:&CompositeStats)->Result<(),String>{
+    // Only integer dynamic counters reduce across stripes. Geometry/sample
+    // metadata (area, aperture, triangle counts) is set once on the parent.
+    macro_rules! sum {($x:expr,$y:expr)=>{$x=$x.checked_add($y).ok_or("native composite counter overflow")?;}}
+    sum!(dst.beauty.covered_pixels,src.beauty.covered_pixels);
+    sum!(dst.beauty.covered_subsamples,src.beauty.covered_subsamples);
+    sum!(dst.beauty.primary_rays,src.beauty.primary_rays);
+    sum!(dst.beauty.shadow_rays,src.beauty.shadow_rays);
+    sum!(dst.beauty.blocked_rays,src.beauty.blocked_rays);
+    sum!(dst.beauty.traversal_work,src.beauty.traversal_work);
+    sum!(dst.beauty.textured_subsamples,src.beauty.textured_subsamples);
+    sum!(dst.receiver.receiver_pixels,src.receiver.receiver_pixels);
+    sum!(dst.receiver.changed_pixels,src.receiver.changed_pixels);
+    sum!(dst.receiver.receiver_subsamples,src.receiver.receiver_subsamples);
+    sum!(dst.receiver.shadow_rays,src.receiver.shadow_rays);
+    sum!(dst.receiver.blocked_rays,src.receiver.blocked_rays);
+    sum!(dst.receiver.traversal_work,src.receiver.traversal_work);
+    sum!(dst.plate_subsamples,src.plate_subsamples);
+    sum!(dst.receiver_hidden_cg_subsamples,src.receiver_hidden_cg_subsamples);
+    Ok(())
+}
 fn render_prepared(
-    mut plate:Frame,opts:&CompositeOptions,textures:&TextureSet,camera:&CameraRays,
+    plate:Frame,opts:&CompositeOptions,textures:&TextureSet,camera:&CameraRays,
     lights:&Lighting,geometry:&Option<Geometry>,samples:u64,work_limit:u64,
 )->Result<CompositeOutput,String>{
+    render_prepared_policy(plate,opts,textures,camera,lights,geometry,samples,work_limit,parallel::Policy::requested())
+}
+fn render_prepared_policy(
+    mut plate:Frame,opts:&CompositeOptions,textures:&TextureSet,camera:&CameraRays,
+    lights:&Lighting,geometry:&Option<Geometry>,samples:u64,work_limit:u64,
+    policy:Option<parallel::Policy>,
+)->Result<CompositeOutput,String>{
     let (w,h)=(plate.w,plate.h);
-    let plane=&lights.plane;
     let beauty_beams=&lights.beauty_beams;
     let receiver_beams=&lights.receiver_beams;
     let caster_triangles = geometry.as_ref().map_or(0, |g| g.index.triangles());
@@ -277,15 +328,78 @@ fn render_prepared(
             area_samples: receiver_beams.iter().filter(|b| matches!(b, Beam::Area(_))).count(),
             traversal_work: 0, caster_triangles,
         },
-        plate_subsamples: 0, receiver_hidden_cg_subsamples: 0, traversal_work: 0,
+        plate_subsamples: 0, receiver_hidden_cg_subsamples: 0, traversal_work: 0, parallel_execution:None,
     };
-    let mut work = work_limit;
-    let differential = camera.differential();
-    for y in 0..h {
+    let mut work=work_limit;
+    let mut start=0;
+    let total=w*h;
+    let differential=camera.differential();
+    if let Some(policy)=policy{
+        let mut execution=BandExecution{requested_workers:policy.workers,max_workers:1,..BandExecution::default()};
+        // One closest query then exactly one exclusive shade OR transfer
+        // branch per subpixel. Every beam can launch at most one any-hit.
+        // Cap each disjoint worker's complete possible charge before it runs.
+        let query=geometry.as_ref().map_or(0,|g|g.index.max_query_work());
+        if let Some(cost)=parallel::per_pixel(query,samples,beauty_beams.len().max(receiver_beams.len())){
+            while let Some(wave)=parallel::plan(total-start,work,cost,policy){
+                if !parallel::admit_stacks(wave.workers,total){break}
+                crate::guard::check();
+                let end=start+wave.pixels;
+                let results=parallel::run(&mut plate.d[start*4..end*4],start,wave,cost,|at,data,credit|{
+                    let mut local=empty_band_stats();let mut left=credit;
+                    render_band(data,w,at,opts,textures,camera,lights,geometry,samples,differential,&mut local,&mut left)?;
+                    let spent=credit-left;
+                    if local.beauty.traversal_work.checked_add(local.receiver.traversal_work)!=Some(spent){
+                        return Err("internal: native composite stripe charge accounting".into());
+                    }
+                    Ok((local,spent))
+                })?;
+                let mut spent=0u64;
+                for (local,actual) in results{
+                    spent=spent.checked_add(actual).ok_or("native composite wave work overflow")?;
+                    merge_dynamic(&mut stats,&local)?;
+                }
+                if spent>wave.credits{return Err("internal: native composite wave exceeded admitted work".into())}
+                work=work.checked_sub(spent).ok_or("internal: native composite wave exceeded remaining work")?;
+                execution.waves+=1;execution.max_workers=execution.max_workers.max(wave.workers);
+                execution.parallel_pixels+=wave.pixels;
+                execution.max_wave_admitted_work=execution.max_wave_admitted_work.max(wave.credits);
+                execution.max_stack_and_overhead_bytes=execution.max_stack_and_overhead_bytes.max(parallel::stack_bytes(wave.workers).unwrap_or(0));
+                execution.max_estimated_loader_queue_margin_bytes=execution.max_estimated_loader_queue_margin_bytes.max(parallel::loader_margin(total).unwrap_or(0));
+                start=end;
+                crate::guard::check();
+            }
+        }
+        // Inadequate worst-case credits or stack headroom: original serial
+        // renderer, full remaining global work, only the untouched suffix.
+        execution.serial_pixels=total-start;
+        stats.parallel_execution=Some(execution);
+    }
+    render_band(&mut plate.d[start*4..],w,start,opts,textures,camera,lights,geometry,samples,differential,&mut stats,&mut work)?;
+    stats.traversal_work=work_limit-work;
+    Ok(CompositeOutput{frame:plate,stats})
+}
+
+/// A contiguous owned pixel slice, with absolute original canvas position.
+/// The original per-pixel arithmetic/ray/sample order is unchanged.
+fn render_band(
+    data:&mut[f32],w:usize,start_pixel:usize,
+    opts:&CompositeOptions,textures:&TextureSet,camera:&CameraRays,
+    lights:&Lighting,geometry:&Option<Geometry>,samples:u64,differential:[V3;2],
+    stats:&mut CompositeStats,work:&mut u64,
+)->Result<(),String>{
+    let plane=&lights.plane;
+    let beauty_beams=&lights.beauty_beams;
+    let receiver_beams=&lights.receiver_beams;
+    if data.is_empty(){return Ok(())}
+    let end=start_pixel+data.len()/4;
+    for y in start_pixel/w..=(end-1)/w {
         crate::guard::check();
-        for x in 0..w {
-            let i = (y * w + x) * 4;
-            let src = [plate.d[i] as f64, plate.d[i + 1] as f64, plate.d[i + 2] as f64];
+        let first_x=start_pixel.saturating_sub(y*w);
+        let last_x=(end-y*w).min(w);
+        for x in first_x..last_x {
+            let i = (y * w + x - start_pixel) * 4;
+            let src = [data[i] as f64, data[i + 1] as f64, data[i + 2] as f64];
             let mut rgb = [0.; 3];
             let mut plate_weight = [0.; 3];
             let mut cg_count = 0u64;
@@ -297,34 +411,34 @@ fn render_prepared(
                     let direction = camera.direction(x as f64 + off(u), y as f64 + off(v));
                     let ray = Ray { origin: camera.origin, direction, t_min: camera.near, t_max: 4e9 };
                     let receiver = plane.hit_with_depth(ray.origin, ray.direction, ray.t_min);
-                    let start_work = work;
+                    let start_work = *work;
                     stats.beauty.primary_rays += 1;
                     let hit = match geometry {
-                        Some(g) if camera.near <= ray.t_max => g.closest(&ray, &mut work)?,
+                        Some(g) if camera.near <= ray.t_max => g.closest(&ray, work)?,
                         _ => None,
                     };
                     if let (Some(g), Some(hit)) = (geometry, &hit) {
                         if receiver.is_none_or(|(z, _)| hit.t < z) {
                             let p = g.surface(hit, &ray, differential, opts.pixel_grid, textures)?;
                             if p.textured { stats.beauty.textured_subsamples += 1; }
-                            let value = shade(&p, g, beauty_beams, opts.ambient_irradiance, &mut stats.beauty, &mut work)?;
+                            let value = shade(&p, g, beauty_beams, opts.ambient_irradiance, &mut stats.beauty, work)?;
                             for j in 0..3 { rgb[j] += value[j]; }
                             cg_count += 1;
-                            stats.beauty.traversal_work += start_work - work;
+                            stats.beauty.traversal_work += start_work - *work;
                             continue;
                         }
                         stats.receiver_hidden_cg_subsamples += 1;
                     }
-                    stats.beauty.traversal_work += start_work - work;
+                    stats.beauty.traversal_work += start_work - *work;
                     let transfer = if let Some((_z, p)) = receiver {
                         if !bounded_vec(p) {
                             return Err("invalid_receiver: projected point outside supported world bounds".into());
                         }
                         recv_count += 1;
-                        let start = work;
+                        let start = *work;
                         let value = shadow_catcher::transfer_at(p, plane.n, receiver_beams, opts.ambient_irradiance,
-                            geometry.as_ref().map(|g| &g.index), &mut stats.receiver, &mut work)?;
-                        stats.receiver.traversal_work += start - work;
+                            geometry.as_ref().map(|g| &g.index), &mut stats.receiver, work)?;
+                        stats.receiver.traversal_work += start - *work;
                         receiver_changed |= value.iter().any(|v| *v < 1.);
                         value
                     } else { [1.; 3] };
@@ -346,12 +460,11 @@ fn render_prepared(
                 if !out.is_finite() || out.abs() > f32::MAX as f64 {
                     return Err("native joint scene-linear radiance overflow".into());
                 }
-                plate.d[i + j] = out as f32;
+                data[i + j] = out as f32;
             }
         }
     }
-    stats.traversal_work = work_limit - work;
-    Ok(CompositeOutput { frame: plate, stats })
+    Ok(())
 }
 
 #[cfg(test)]
@@ -372,6 +485,99 @@ mod sequence_tests {
         let mut p=Frame::new(17,13);
         for (j,x) in p.d.chunks_exact_mut(4).enumerate(){x.copy_from_slice(&[2.+i as f32/32.,-0.25+j as f32/512.,0.8,1.]);}p
     }
+    fn exact_dynamic(a:&CompositeOutput,b:&CompositeOutput){
+        assert_eq!(a.frame.d.len(),b.frame.d.len());
+        assert!(a.frame.d.iter().zip(&b.frame.d).all(|(x,y)|x.to_bits()==y.to_bits()),"parallel float pixels changed");
+        let mut sa=serde_json::to_value(&a.stats).unwrap();
+        let mut sb=serde_json::to_value(&b.stats).unwrap();
+        sa.as_object_mut().unwrap().remove("parallel_execution");
+        sb.as_object_mut().unwrap().remove("parallel_execution");
+        assert_eq!(sa,sb,"parallel ray/visibility/actual work counters changed");
+    }
+    #[test]
+    fn parallel_bands_exact_textured_signed_hdr_and_shared_work_limit(){
+        use crate::threed::{scene_texture::{Domain,Source,TextureInput,Transform,Transfer},texture_material::{Slot,Wrap}};
+        let (mut scene,mut opts)=fixture();
+        let make=|rgba8,domain|TextureInput{source:Source::Rgba8{width:2,height:2,rgba8},domain,transform:Transform::default()};
+        let inputs=vec![
+            make(vec![128,64,192,255,200,50,20,255,30,220,90,255,220,200,60,255],Domain::Color{gamut_id:0,transfer:Transfer::Srgb}),
+            make(vec![128,64,160,255,255,192,20,255,80,64,255,255,220,140,96,255],Domain::Data),
+            make(vec![128,128,255,255,192,128,237,255,64,128,237,255,128,192,237,255],Domain::Data),
+        ];
+        let slot=|image|Slot{image,wrap_s:Wrap::Repeat,wrap_t:Wrap::Clamp,linear:true};
+        scene.materials[0].base=Some(slot(0));scene.materials[0].metal_rough=Some(slot(1));
+        scene.materials[0].occlusion=Some(slot(1));scene.materials[0].normal=Some(slot(2));
+        let prepared=TextureSet::prepare(&inputs,0).unwrap();
+        let geometry=Geometry::compile(&scene,&prepared).unwrap();
+        let make_plate=||{let mut p=plate(0);p.d[0]=-0.;p.d[1]=-0.25;p};
+        let mut tight_tail=false;
+        for grid in [1,2,4]{
+            opts.pixel_grid=grid;
+            let lights=Lighting::new(&scene,&opts,Plane::new(&opts.receiver).unwrap()).unwrap();
+            let camera=CameraRays::new(&scene.camera,17,13).unwrap();
+            let samples=check_rays(17*13,&opts,&lights,1).unwrap();
+            let render=|work,policy|render_prepared_policy(make_plate(),&opts,&prepared,&camera,&lights,&geometry,samples,work,policy);
+            let serial=render(MAX_TRAVERSAL,None).unwrap();
+            assert!(serial.stats.beauty.textured_subsamples>0);
+            assert!(serde_json::to_value(&serial.stats).unwrap().get("parallel_execution").is_none());
+            for workers in [2,3,4]{
+                let policy=parallel::Policy{workers,min_pixels:1,target_pixels:7};
+                let actual=render(MAX_TRAVERSAL,Some(policy)).unwrap();
+                exact_dynamic(&serial,&actual);
+                let x=actual.stats.parallel_execution.as_ref().unwrap();
+                assert!(x.waves>0&&x.max_workers>=2&&x.parallel_pixels>0,"actual band workers required");
+                assert_eq!(x.parallel_pixels+x.serial_pixels,17*13);
+            }
+            // Use exactly the measured serial charge, not an inflated
+            // allowance. Worst-case wave admission may switch to a serial
+            // untouched suffix; no false cap refusal, same actual work.
+            let policy=parallel::Policy{workers:3,min_pixels:1,target_pixels:7};
+            let tight=render(serial.stats.traversal_work,Some(policy)).unwrap();
+            exact_dynamic(&serial,&tight);
+            let x=tight.stats.parallel_execution.as_ref().unwrap();
+            tight_tail|=x.parallel_pixels>0&&x.serial_pixels>0;
+            assert_eq!(x.parallel_pixels+x.serial_pixels,17*13);
+            let cap=serial.stats.traversal_work-1;
+            let a=render(cap,None).err().unwrap();
+            let b=render(cap,Some(policy)).err().unwrap();
+            assert_eq!(a,b);assert!(b.contains("traversal work budget"));
+        }
+        assert!(tight_tail,"actual strict budget test must exercise parallel-to-serial suffix");
+    }
+    #[test]
+    fn parallel_bands_stack_refusal_serial_fallback_and_cumulative_tap_allowance(){
+        let (scene,opts)=fixture();
+        let textures=TextureSet::prepare(&[],0).unwrap();
+        let geometry=Geometry::compile(&scene,&textures).unwrap();
+        let lights=Lighting::new(&scene,&opts,Plane::new(&opts.receiver).unwrap()).unwrap();
+        let camera=CameraRays::new(&scene.camera,17,13).unwrap();
+        let samples=check_rays(17*13,&opts,&lights,2).unwrap();
+        let serial=render_prepared_policy(plate(0),&opts,&textures,&camera,&lights,&geometry,samples,MAX_TRAVERSAL,None).unwrap();
+        let policy=parallel::Policy{workers:4,min_pixels:1,target_pixels:5};
+        // Prepared immutable data and owned plate already exist. An optional
+        // thread stack allowance that won't fit must not reject serial work.
+        let owned=plate(0);
+        let mut lim=crate::resource_limits::current();lim.memory_bytes=0;
+        let refused={
+            let _scope=crate::resource_limits::install(lim);
+            render_prepared_policy(owned,&opts,&textures,&camera,&lights,&geometry,samples,serial.stats.traversal_work,Some(policy)).unwrap()
+        };
+        exact_dynamic(&serial,&refused);
+        let t=refused.stats.parallel_execution.as_ref().unwrap();
+        assert_eq!((t.max_workers,t.parallel_pixels,t.serial_pixels),(1,0,17*13));
+        // Plan3 passes each sequential tap the frame's remaining actual
+        // traversal budget. Independent bands must preserve that contract.
+        let one=serial.stats.traversal_work;assert!(one>0);
+        let mut left=2*one;
+        for _ in 0..2{
+            let tap=render_prepared_policy(plate(0),&opts,&textures,&camera,&lights,&geometry,samples,left,Some(policy)).unwrap();
+            exact_dynamic(&serial,&tap);left-=tap.stats.traversal_work;
+        }
+        assert_eq!(left,0);
+        let denied=render_prepared_policy(plate(0),&opts,&textures,&camera,&lights,&geometry,samples,one-1,Some(policy)).err().unwrap();
+        assert!(denied.contains("traversal work budget"));
+    }
+
     #[test]
     fn immutable_sequence_geometry_and_light_reuse_matches_every_fresh_pixel_and_stat(){
         let (scene,opts)=fixture();let base=vec![scene.nodes[0].world];

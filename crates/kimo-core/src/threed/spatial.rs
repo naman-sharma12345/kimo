@@ -24,6 +24,11 @@ pub(super) struct Occluders { mesh:Mesh, bvh:Bvh }
 impl Occluders {
  pub(super) fn build(mesh:Mesh)->Result<Self,String>{let bvh=Bvh::build(&mesh)?;Ok(Self{mesh,bvh})}
  pub(super) fn triangles(&self)->usize{self.mesh.indices.len()}
+ /// The immutable tree visits/charges each node and each leaf triangle
+ /// at most once in a single query (including all rejected candidates).
+ pub(super) fn max_query_work(&self)->u64{
+  self.bvh.nodes.len() as u64+self.mesh.indices.len() as u64
+ }
  pub(super) fn triangle_points(&self,id:usize)->[[f64;3];3]{self.mesh.indices[id].map(|i|self.mesh.positions[i as usize])}
  pub(super) fn blocked(&self,r:&Ray,work:&mut u64)->Result<bool,String>{self.blocked_except(r,work,None)}
  pub(super) fn blocked_except(&self,r:&Ray,work:&mut u64,skip:Option<usize>)->Result<bool,String>{Ok(self.query(r,work,true,|id|Some(id)!=skip)?.is_some())}
