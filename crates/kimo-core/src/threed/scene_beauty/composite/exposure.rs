@@ -1,6 +1,7 @@
 //! Joint CG + receiver temporal exposure over one explicitly held opaque
 //! source picture. No physical source shutter reconstruction or interpolation.
-//! Existing scalar/pixel shader runs at each caller-authored camera/world pose.
+//! Existing native opaque scalar or typed immutable textured shader runs at
+//! each caller-authored camera/world pose. No per-tap texture reprepare.
 use super::*;
 use serde::{Deserialize, Serialize};
 use crate::threed::mesh::Matrix;
@@ -99,6 +100,21 @@ pub(crate) struct Output {pub(crate) frame:Frame,pub(crate) stats:ExposureStats}
 pub(crate) fn extra_workspace(pixels:usize)->Result<usize,String>{
     pixels.checked_mul(16+24+1).ok_or("held plate exposure workspace overflow".into())
 }
+/// Mandatory resident typed mip storage, held RGBA32F input and all temporal
+/// scratch. Optional retained geometry/light storage is deliberately excluded
+/// so it can be evicted. The native facility also budgets its raw queue and
+/// exact downstream EXR writer/readback workspace separately.
+pub(crate) fn mandatory_held_texture_workspace(mip_bytes:usize,pixels:usize)->Result<usize,String>{
+    let held=pixels.checked_mul(16).ok_or("held plate texture workspace overflow")?;
+    mip_bytes.checked_add(held).and_then(|x|x.checked_add(extra_workspace(pixels).ok()?))
+        .ok_or("held plate texture workspace overflow".into())
+}
+fn check_mandatory_held_texture_workspace(mip_bytes:usize,pixels:usize)->Result<(),String>{
+    let mandatory=mandatory_held_texture_workspace(mip_bytes,pixels)?;
+    let limit=crate::resource_limits::current().memory_bytes.min(crate::guard::BUDGET.load(std::sync::atomic::Ordering::Relaxed) as u64);
+    if mandatory as u64>limit{return Err("limit_exceeded: immutable material mips plus held plate and temporal workspace exceed session memory budget".into())}
+    Ok(())
+}
 struct Accumulator {sum:Vec<[f64;3]>,unchanged:Vec<u8>,total:u32,received:u32}
 impl Accumulator {
     fn new(pixels:usize,total:u32)->Result<Self,String>{
@@ -149,8 +165,12 @@ impl Sequence {
         self.render_exposure_bounded(plate,grid,samples,MAX_TRAVERSAL)
     }
     fn render_exposure_bounded(&mut self,plate:Frame,grid:Grid,samples:&[Sample],work_limit:u64)->Result<Output,String>{
-        if !self.textures.is_empty(){return Err("held plate exposure first profile requires scalar opaque materials".into())}
         let pixels=validate_frame(&self.scene,&plate,&self.opts)?;
+        // Native Plan.3 authoring remains scalar-only. Plan.4 and internal
+        // typed callers own validated immutable mips in the same Sequence.
+        // Reject the mandatory aggregate even without counting allocation;
+        // charge only additional actual scratch to the live-process reserve.
+        if !self.textures.is_empty(){check_mandatory_held_texture_workspace(self.textures.mip_bytes(),pixels)?;}
         grid.validate_samples(samples,&self.scene,plate.w,plate.h)?;
         // Native plan has already preflighted all rows before opening its
         // output. render_bounded also rechecks the full tap count against
@@ -235,6 +255,49 @@ mod tests {
         assert!(err.contains("planned camera/light rays"),"{err}");
         assert!(three.validate_rows(&scene,&opts,32,32,1).is_ok());
         assert!(three.validate_rows(&scene,&opts,32,32,2000).is_err());
+    }
+
+    #[test]
+    fn typed_exposure_owns_one_material_set_and_matches_independent_fresh_spatial_taps(){
+        use crate::threed::{scene_texture::{Domain,Source,TextureInput,Transform,Transfer},texture_material::{Slot,Wrap}};
+        let (mut scene,mut opts)=fixture();opts.pixel_grid=2;
+        let make=|rgba8,domain|TextureInput{source:Source::Rgba8{width:2,height:2,rgba8},domain,transform:Transform::default()};
+        let inputs=vec![
+            make(vec![128,64,192,255,200,50,20,255,30,220,90,255,220,200,60,255],Domain::Color{gamut_id:0,transfer:Transfer::Srgb}),
+            make(vec![128,64,160,255,255,192,20,255,80,64,255,255,220,140,96,255],Domain::Data),
+            make(vec![128,128,255,255,160,128,250,255,95,128,250,255,128,161,250,255],Domain::Data),
+        ];
+        let slot=|image|Slot{image,wrap_s:Wrap::Mirror,wrap_t:Wrap::Clamp,linear:true};
+        let mat=&mut scene.materials[0];mat.base=Some(slot(0));mat.metal_rough=Some(slot(1));mat.occlusion=Some(slot(1));mat.normal=Some(slot(2));mat.albedo=[0.82,0.76,0.9];mat.metallic=0.65;
+        let base=vec![scene.nodes[0].world];let mut shifted=base.clone();shifted[0][0][3]=0.1;
+        let grid=Grid{cells:4,open_cells:0,length_cells:3,curve:Curve::Triangle};
+        let samples=[Sample{cell:0,camera:scene.camera,node_worlds:Some(base.clone())},Sample{cell:1,camera:Camera{eye:[0.08,0.,0.],pan:1.2,..scene.camera},node_worlds:Some(shifted.clone())},Sample{cell:2,camera:Camera{eye:[-0.05,0.,0.],pan:-0.4,..scene.camera},node_worlds:Some(shifted)}];
+        let plate=||{let mut f=Frame::new(17,13);for (i,p) in f.d.chunks_exact_mut(4).enumerate(){p.copy_from_slice(&[1.5+i as f32/32.,-0.,-0.125,1.]);}f};
+        let fresh=TextureSet::prepare(&inputs,0).unwrap();let mip_bytes=fresh.mip_bytes();assert_eq!(mip_bytes,3*5*12);
+        let mut seq=Sequence::new_with_textures(scene.clone(),opts.clone(),TextureSet::prepare(&inputs,0).unwrap(),0).unwrap();
+        let pixels=17*13;let mandatory=mandatory_held_texture_workspace(mip_bytes,pixels).unwrap();assert_eq!(mandatory,mip_bytes+57*pixels);assert!(mandatory_held_texture_workspace(usize::MAX,pixels).is_err());
+        // Direct-call aggregate must fail even without a counting allocator:
+        // already allocated mips and plate are not optional eviction targets.
+        let mut limit=crate::resource_limits::current();limit.memory_bytes=(mandatory-1) as u64;
+        {let _scope=crate::resource_limits::install(limit);let e=seq.render_exposure(plate(),grid,&samples).err().expect("held textured aggregate must refuse");assert!(e.contains("immutable material mips plus held plate"),"{e}");}
+        let mut controls=Vec::new();for sample in &samples{
+            let mut authored=scene.clone();authored.camera=sample.camera;authored.nodes[0].world=sample.node_worlds.as_ref().unwrap()[0];
+            controls.push(super::super::render_textured(&authored,plate(),&opts,&fresh).unwrap());
+        }
+        let total_work=controls.iter().map(|c|c.stats.traversal_work).sum::<u64>();assert!(total_work>0);
+        let mut limited=Sequence::new_with_textures(scene.clone(),opts.clone(),TextureSet::prepare(&inputs,0).unwrap(),0).unwrap();
+        let e=limited.render_exposure_bounded(plate(),grid,&samples,total_work-1).err().expect("typed taps must share one work ledger");assert!(e.contains("traversal work budget"),"{e}");
+        let held=plate();let out=seq.render_exposure(plate(),grid,&samples).unwrap();
+        let mut changed=0;for (i,v) in out.frame.d.iter().enumerate(){
+            if i%4==3{assert_eq!(*v,1.);continue;}
+            let a=controls[0].frame.d[i];let b=controls[1].frame.d[i];let c=controls[2].frame.d[i];
+            let expect=if [a,b,c].iter().all(|x|x.to_bits()==held.d[i].to_bits()){held.d[i]}else{((f64::from(a)+3.*f64::from(b)+f64::from(c))/5.)as f32};
+            assert_eq!(v.to_bits(),expect.to_bits(),"held typed material output sample {i}");if v.to_bits()!=b.to_bits(){changed+=1;}
+        }
+        assert!(changed>0&&out.stats.taps.iter().all(|s|s.stats.beauty.textured_subsamples>0));
+        for(j,t)in out.stats.taps.iter().enumerate(){assert_eq!(serde_json::to_value(&t.stats).unwrap(),serde_json::to_value(&controls[j].stats).unwrap());}
+        assert_eq!(out.stats.cumulative_traversal_work,controls.iter().map(|c|c.stats.traversal_work).sum::<u64>());
+        assert_eq!(seq.textures.mip_bytes(),mip_bytes);assert_eq!(seq.textures.len(),3);let st=seq.finish();assert_eq!((st.geometry_compilations,st.geometry_reuses),(2,1));assert_eq!((st.lighting_builds,st.lighting_reuses),(1,2));
     }
 
 }

@@ -141,3 +141,53 @@ foreground/receiver shadow/clear geometry measurements at center, signed/HDR
 and temporal-change witnesses, exact logical clocks and native ingest, invalid
 pose/legacy schema/VFR/source mutation refusals. These are technical synthetic
 fixtures, not stock film or a native performance benchmark.
+
+## Plan.4: reviewed opaque PBR materials with the same held exposure
+
+Plan.4 explicitly combines the two previously independent contracts: it
+requires the Plan.2 reviewed typed TIFF bundle **and** the complete Plan.3
+held-observed-picture exposure grid and exact sample poses. Start with a valid
+Plan.3 scene and change the schema to `kimo.native-shot-composite-plan.4`,
+then add a `texture_bundle` and actual opaque material bindings as documented
+in `NATIVE_SHOT_COMPOSITE_RETURN.md` for Plan.2. Both are required; an omitted
+or null bundle, a missing exposure, or a legacy Plan.2/3 containing the other
+plan's fields is rejected rather than silently selecting a different profile.
+
+The same strict Plan.2 direct portable TIFF basenames, unique case-folded
+names, exact size/SHA-256 verified private copies, typed Color (base) and Data
+(roughness/metallic, AO, and tangent normal), texture transform/UV/tangent,
+material active-use closure, per-file and aggregate encoded/mip bounds apply.
+No extra color transform or implicit file resolution is added. All reviewed
+material images are decoded once and their immutable mip sets are owned by
+one `Sequence` before the streaming original-picture decoder starts. Every
+subcell pose computes its own exact native ray/geometry, UV footprint, mip
+filter and tangent shading from these same immutable prepared maps. No
+texture re-decode, texture rebuild, frame-result cache, baked texture averaging,
+new effect type, or reuse of another tap's coverage or shadow result occurs.
+Changes in the camera and explicit node worlds still invalidate and rebuild
+only the applicable existing geometry resources; immutable texture identity is
+not inferred from paths or timestamps. Verified original TIFF byte copies
+and exact reviewed source plan accompany the published facility return.
+
+The mandatory texture/held-frame/temporal lower bound is `mip_bytes + 57 *
+output_pixels` bytes: one held RGBA32F picture (16 B/px), one mutable tap
+RGBA32F (16 B/px), one RGB64 weighted accumulator (24 B/px), and one exact
+unchanged-channel mask (1 B/px). Native admission additionally includes the
+existing raw decoder queue and linear/hash/encode/readback workspace; optional
+geometry/light retention can be evicted rather than consuming mandatory
+headroom. Live memory reserves count only additional actual scratch, not a
+second charge for already-resident mips. The complete per-output ray/sample
+and shared 200M traversal caps and global evaluation/deadline/output/storage
+caps remain exactly the Plan.3 bounds. Failure in any typed sample or budget
+refuses the whole staged return; no material/quality downgrade is selected.
+
+Plan.4 uses `kimo.native-shot-composite-receipt.4`: the exact reviewed bundle,
+prepared texture count, working gamut and mip bytes, the extra temporal and
+mandatory combined texture/held-image memory bounds, and the same exact
+camera/world/timing/weight/source and joint per-tap counters as receipt.3.
+Baked `kimo.native-shot-return.1` and strict native return ingestion remain
+unchanged. Plan.1/2 and scalar Plan.3 retain their original interpretation and
+receipt versions. This remains opaque CG-only temporal exposure over an exact
+held observed picture within the reviewed selected CFR span; it does not
+reconstruct actual recorded source shutter, optical calibration, transparent
+materials, global illumination, or physical reflections.

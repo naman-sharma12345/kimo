@@ -103,3 +103,9 @@ as the reviewed plan directory for a later exact rerender, with a different
 new output directory. Any stale source/plan/texture identity, invalid role or
 unsupported format fails atomically without changing the project or publishing
 a partial return.
+
+For exact caller-authored temporal exposure with the same immutable typed
+material bundle, use the separate Plan.4 profile documented in
+`NATIVE_HELD_PLATE_CG_EXPOSURE.md`. Plan.2 remains sharp-only; Plan.4 requires
+both contracts, returns one verified native picture per original ordinal,
+and shares the same prepared maps across all bounded temporal taps.

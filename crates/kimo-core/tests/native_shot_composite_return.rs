@@ -572,3 +572,86 @@ fn held_plate_exposure_refuses_original_vfr_even_when_turnover_movie_is_uniform(
     let plan_dir=t.p("held-plan");fs::create_dir(&plan_dir).unwrap();let qh=write_plan(&plan_dir,&held_plan(&p,&pd));
     fail(&mut s,&op_request(&plate,&pd,&plan_dir,&qh,&t.p("held-vfr-refused")),"reviewed original exact CFR intervals");
 }
+
+// Plan.4 composes the existing reviewed Plan2 source materials with the
+// independently clocked held Plan3 exposure; not a new renderer or codec.
+fn bind_held_texture_bundle(q:&mut Value,assets:&[Value],schema:&str){
+    q["schema"]=json!(schema);q["texture_bundle"]=json!(assets);
+    let slot=|image|json!({"image":image,"wrap_s":"mirror","wrap_t":"repeat","linear":true});
+    let m=&mut q["scene"]["materials"][0];m["albedo"]=json!([0.83,0.7,0.95]);m["metallic"]=json!(0.62);m["roughness"]=json!(0.74);
+    m["base"]=slot(0);m["metal_rough"]=slot(1);m["occlusion"]=slot(1);m["normal"]=slot(2);m["normal_scale"]=json!(0.65);m["ao_strength"]=json!(0.8);
+}
+#[test]
+fn reviewed_textured_held_exposure_matches_three_independent_native_plan2_controls_and_returns_exact_clock(){
+    let t=Temp::new();let mut s=Session::new();let film=t.p("held-textured-source.mov");let(num,den)=(24000,1001);let fps=num as f64/den as f64;
+    exact_cfr_source(&film,num,den);call(&mut s,"new_project",json!({"width":32,"height":32,"fps":fps}));
+    let a=call(&mut s,"import_media",json!({"path":film}))["asset_id"].clone();call(&mut s,"pin_original_media",json!({"asset_ids":[a]}));
+    let tr=call(&mut s,"add_track",json!({}))["track_id"].clone();let c=call(&mut s,"add_clip",json!({"track_id":tr,"source_type":"media","asset_id":a,"start":0.,"in_point":3./fps,"duration":2./fps}))["clip_id"].clone();
+    let plate=t.p("plate");let pt=call(&mut s,"export_native_shot_plate",json!({"clip_id":c,"output_dir":plate,"handle_frames_before":1,"handle_frames_after":1,"raw_source_only":true,"max_output_mib":16}));
+    let pd=pt["manifest_sha256"].as_str().unwrap().to_owned();let p:Value=serde_json::from_slice(&fs::read(plate.join("plate-map.json")).unwrap()).unwrap();let rows=p["plate_frames"].as_array().unwrap();assert_eq!(rows.len(),4);
+    let qd=t.p("reviewed-textured-plan");fs::create_dir(&qd).unwrap();let base=qd.join("base.tif");let arm=qd.join("arm.tif");let normal=qd.join("normal.tif");
+    rgb_tiff(&base,&[128,64,192,200,50,20,30,220,90,220,200,60]);rgb_tiff(&arm,&[128,64,160,255,192,20,80,64,255,220,140,96]);rgb_tiff(&normal,&[128,128,255,160,128,250,95,128,250,128,161,250]);
+    let assets=vec![texture_asset(&base,json!({"kind":"color","gamut_id":0,"transfer":"srgb"})),texture_asset(&arm,json!({"kind":"data"})),texture_asset(&normal,json!({"kind":"data"}))];
+    let mut q=held_plan(&p,&pd);bind_held_texture_bundle(&mut q,&assets,"kimo.native-shot-composite-plan.4");let qh=write_plan(&qd,&q);
+    let before=serde_json::to_vec(&s.project).unwrap();let undo=s.undo.len();let orig_sha=sha(&film);let plate_sha=sha(&plate.join("plate.mov"));
+    // Both independent contracts are mandatory, not optional semantics in
+    // legacy Plan2 or scalar Plan3, nor a permissive null bundle.
+    let mut bad=q.clone();bad["schema"]=json!("kimo.native-shot-composite-plan.3");let bh=write_plan(&qd,&bad);fail(&mut s,&op_request(&plate,&pd,&qd,&bh,&t.p("legacy3-reject-typed")),"scalar opaque materials");
+    let mut bad=q.clone();bad["schema"]=json!("kimo.native-shot-composite-plan.2");let bh=write_plan(&qd,&bad);fail(&mut s,&op_request(&plate,&pd,&qd,&bh,&t.p("legacy2-reject-held")),"fields require plan.3 or plan.4");
+    let mut bad=q.clone();bad.as_object_mut().unwrap().remove("texture_bundle");let bh=write_plan(&qd,&bad);fail(&mut s,&op_request(&plate,&pd,&qd,&bh,&t.p("missing-bundle")),"plan.4 requires 1..64");
+    let mut bad=q.clone();bad.as_object_mut().unwrap().remove("exposure");let bh=write_plan(&qd,&bad);fail(&mut s,&op_request(&plate,&pd,&qd,&bh,&t.p("missing-exposure")),"plan.4 needs exact held plate exposure grid");
+    let mut bad=q.clone();bad["plate_temporal_policy"]=json!("infer_camera_shutter");let bh=write_plan(&qd,&bad);fail(&mut s,&op_request(&plate,&pd,&qd,&bh,&t.p("bad-policy")),"plan.4 requires explicit held_observed_picture");
+    let mut bad=q.clone();bad["frames"][1]["samples"].as_array_mut().unwrap().pop();let bh=write_plan(&qd,&bad);fail(&mut s,&op_request(&plate,&pd,&qd,&bh,&t.p("missing-pose")),"every exact ordered sample");
+    let mut bad=q.clone();bad["texture_bundle"][0]["domain"]=json!({"kind":"data"});let bh=write_plan(&qd,&bad);fail(&mut s,&op_request(&plate,&pd,&qd,&bh,&t.p("wrong-domain")),"color texture only for base");
+    let mut bad=q.clone();bad["texture_bundle"][2]["transform"]=json!({"scale":[2,1]});let bh=write_plan(&qd,&bad);fail(&mut s,&op_request(&plate,&pd,&qd,&bh,&t.p("wrong-normal-transform")),"normal UV signed scales");
+    let mut bad=q.clone();bad["texture_bundle"][0]["file"]=json!("../base.tif");let bh=write_plan(&qd,&bad);fail(&mut s,&op_request(&plate,&pd,&qd,&bh,&t.p("bad-path")),"portable direct TIFF basenames");
+    assert_eq!(write_plan(&qd,&q),qh);
+    // Actual same-size/same-mtime source member drift still refuses the held
+    // renderer before it owns prepared immutable mips or publishes a shot.
+    let original=fs::read(&arm).unwrap();let modified=fs::metadata(&arm).unwrap().modified().unwrap();let mut altered=original.clone();altered[0]^=1;fs::write(&arm,&altered).unwrap();
+    fs::OpenOptions::new().write(true).open(&arm).unwrap().set_times(fs::FileTimes::new().set_modified(modified)).unwrap();
+    fail(&mut s,&op_request(&plate,&pd,&qd,&qh,&t.p("stale-arm")),"content identity mismatch");fs::write(&arm,&original).unwrap();
+    // Three unmodified native Plan2 sharp controls at the exact authored
+    // temporal sample poses, including both handles. Independent exposure
+    // oracle below weights actual decoded EXR pixels instead of calling the
+    // new accumulation routine or evaluating a blurred alpha separately.
+    let mut controls=Vec::new();for j in 0..3{
+        let mut sharp=held_sharp(&p,&pd,j);bind_held_texture_bundle(&mut sharp,&assets,"kimo.native-shot-composite-plan.2");let proof=write_plan(&qd,&sharp);let d=t.p(&format!("typed-sharp-{j}"));
+        call(&mut s,"render_native_shot_composite_return",op_request(&plate,&pd,&qd,&proof,&d));controls.push(d);
+    }
+    assert_eq!(write_plan(&qd,&q),qh);
+    let dest=t.p("held-textured-native");let result=call(&mut s,"render_native_shot_composite_return",op_request(&plate,&pd,&qd,&qh,&dest));
+    assert_eq!(result["prepared_texture_count"],3);assert_eq!(result["prepared_texture_mip_bytes"],180);assert_eq!(result["prepared_texture_set_count"],1);
+    assert_eq!(result["reviewed_texture_bundle"],q["texture_bundle"]);
+    assert_eq!(result["stage_workspace"]["held_plate_exposure_extra_mandatory_bytes"],32*32*41);
+    assert_eq!(result["stage_workspace"]["mandatory_mips_held_plate_and_temporal_render_bytes"],180+32*32*57);
+    assert!(result["stage_workspace"]["mandatory_mips_and_frame_workspace_bytes"].as_u64().unwrap()>=180+32*32*57);
+    let receipt:Value=serde_json::from_slice(&fs::read(dest.join("native-composite-receipt.json")).unwrap()).unwrap();assert_eq!(receipt["schema"],"kimo.native-shot-composite-receipt.4");assert_eq!(receipt["plate_temporal_policy"],"held_observed_picture");assert_eq!(receipt["reviewed_texture_bundle"],q["texture_bundle"]);assert_eq!(receipt["prepared_texture_working_gamut"],0);assert_eq!(receipt["prepared_texture_set_count"],1);
+    let facility:Value=serde_json::from_slice(&fs::read(dest.join("return-manifest.json")).unwrap()).unwrap();assert_eq!(facility["schema"],"kimo.native-shot-return.1");assert_eq!(sha(&dest.join("scene-plan.json")),qh);
+    for a in &assets{let name=a["file"].as_str().unwrap();assert_eq!(sha(&dest.join(name)),a["sha256"]);assert_eq!(fs::read(dest.join(name)).unwrap(),fs::read(qd.join(name)).unwrap());}
+    let record=t.p("held-textured-record");let rr=call(&mut s,"ingest_native_shot_return",json!({"plate_directory":plate,"plate_manifest_sha256":pd,"return_directory":dest,"return_manifest_sha256":result["return_manifest_sha256"],"output_dir":record,"max_output_mib":16}));assert_eq!(rr["native_returned_frames"],4);assert_eq!(rr["record_frames"],2);
+    let map:Value=serde_json::from_slice(&fs::read(record.join("return-map.json")).unwrap()).unwrap();assert_eq!(map["record_frame_map"],p["record_frame_map"]);
+    let raw=decode(&plate.join("plate.mov"),"yuv444p");let mut changed=0;let mut untouched=0;let mut typed=0u64;
+    for (i,row) in rows.iter().enumerate(){
+        let num=row["plate_frame"].as_i64().unwrap();let name=format!("frame-{num:06}.exr");let sharp:Vec<_>=controls.iter().map(|d|read_held_exr(&d.join(&name))).collect();
+        let f=kimo_core::pixels::read(record.join(format!("media/frame-{num:06}.kimopx")).to_str().unwrap()).unwrap();let source=&raw[i*32*32*3..(i+1)*32*32*3];assert_eq!(f.d.len(),32*32*4);
+        for pidx in 0..32*32{
+            let original=oracle(source,8,pidx);for j in 0..4{
+                let a=sharp[0][pidx][j];let b=sharp[1][pidx][j];let c=sharp[2][pidx][j];let e=((f64::from(a)+3.*f64::from(b)+f64::from(c))/5.)as f32;let v=f.d[pidx*4+j];
+                assert_eq!(v.to_bits(),e.to_bits(),"actual native typed exposure ordinal {num} pixel {pidx} channel {j}");
+                if j==3{assert_eq!(v,1.);}else if v.to_bits()!=b.to_bits(){changed+=1;}
+                if j<3&&[a,b,c].iter().all(|x|(*x-original[j]).abs()<2e-6){assert!((v-original[j]).abs()<2e-6);untouched+=1;}
+            }
+        }
+        let exp=&receipt["frames"][i]["held_plate_exposure"];let samples=exp["samples"].as_array().unwrap();assert_eq!(samples.len(),3);
+        let w=samples.iter().map(|t|t["stats"]["traversal_work"].as_u64().unwrap()).sum::<u64>();assert_eq!(exp["cumulative_traversal_work"],w);assert!(w<=exp["traversal_work_limit"].as_u64().unwrap());
+        for (j,tap) in samples.iter().enumerate(){let weight_num=[1,3,1][j];assert_eq!(tap["source_decoded_sha256"],row["decoded_sha256"]);assert_eq!(tap["phase"],json!({"num":2*j+1,"den":8}));assert_eq!(tap["weight"],json!({"num":weight_num,"den":5}));typed+=tap["stats"]["beauty"]["textured_subsamples"].as_u64().unwrap();}
+    }
+    assert!(changed>0&&untouched>0&&typed>0,"typed spatial/temporal/source witnesses missing");
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(),before);assert_eq!(s.undo.len(),undo);assert_eq!(sha(&film),orig_sha);assert_eq!(sha(&plate.join("plate.mov")),plate_sha);
+    // Portable rerender uses exact published Plan4 plus its checked original
+    // TIFFs as a new reviewed input; never reads mutable old authoring paths.
+    let portable=t.p("held-textured-portable");let again=call(&mut s,"render_native_shot_composite_return",op_request(&plate,&pd,&dest,&qh,&portable));let rec2=t.p("held-textured-portable-record");
+    call(&mut s,"ingest_native_shot_return",json!({"plate_directory":plate,"plate_manifest_sha256":pd,"return_directory":portable,"return_manifest_sha256":again["return_manifest_sha256"],"output_dir":rec2,"max_output_mib":16}));
+    for r in rows{let name=format!("media/frame-{:06}.kimopx",r["plate_frame"].as_i64().unwrap());assert_eq!(fs::read(record.join(&name)).unwrap(),fs::read(rec2.join(&name)).unwrap());}
+}
