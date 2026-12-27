@@ -260,10 +260,27 @@ fn mixed_native_sequences_keep_picture_cadence_and_continuous_ntsc_pcm() {
     // source picture to a later record frame in the same mixed instance.
     let mut short = render::Cache::new();
     render::prepare_original_scrub_frame(&s.project, &mut short, t(5)).unwrap();
+    let e = render::render_frame(&s.project, t(24), &short)
+        .err()
+        .expect("independent source must not substitute the previous buffer's edge");
     assert!(
-        render::render_frame(&s.project, t(24), &short).is_err(),
-        "independent source must not substitute the previous buffer's edge"
+        e.contains("independently rated source frame"),
+        "actual rejected source ordinal: {e}"
     );
+    // Even zero layer opacity must not hide an unavailable independent
+    // source behind the compositor's ordinary transparent-pixel arithmetic.
+    let mut hidden = s.project.clone();
+    hidden
+        .find_clip_mut(&inst)
+        .unwrap()
+        .props
+        .get_mut("opacity")
+        .unwrap()
+        .base = 0.;
+    let e = render::render_frame(&hidden, t(24), &short)
+        .err()
+        .expect("zero opacity cannot erase a native source error");
+    assert!(e.contains("independently rated source frame"), "{e}");
     bad(
         &mut s,
         "replace_sequence_instance",
@@ -323,6 +340,38 @@ fn mixed_native_sequences_keep_picture_cadence_and_continuous_ntsc_pcm() {
     );
     let copied = id(&copied, "sequence_id");
     assert_eq!(dst.project.editorial.sequences[&copied].fps, 25.);
+
+    // A wrapper authored at the record rate still contains its child's
+    // independent cadence; its own legacy/same-rate source path cannot
+    // turn the child's exact-window error into transparent pixels.
+    let outer = op(
+        &mut s,
+        "create_sequence_source",
+        json!({"name":"same-rate enclosing source"}),
+    );
+    let parent = id(&outer, "sequence_id");
+    op(
+        &mut s,
+        "place_sequence_instance",
+        json!({"sequence_id":q,"parent_sequence_id":parent,"track_id":outer["track_ids"][0],"start":0.,"duration":t(20),"source_in":0.2}),
+    );
+    op(
+        &mut s,
+        "place_sequence_instance",
+        json!({"sequence_id":parent,"track_id":tr,"start":t(60),"duration":t(20)}),
+    );
+    let mut enclosing = render::Cache::new();
+    render::prepare_original_scrub_frame(&s.project, &mut enclosing, t(60)).unwrap();
+    assert_eq!(
+        render::render_frame(&s.project, t(60), &enclosing)
+            .unwrap()
+            .d,
+        a[5]
+    );
+    let e = render::render_frame(&s.project, t(79), &enclosing)
+        .err()
+        .expect("same-rate enclosing source must propagate the child's missing native ordinal");
+    assert!(e.contains("independently rated source frame"), "{e}");
 }
 
 /// A mathematically exact parent frame can be just below an integer

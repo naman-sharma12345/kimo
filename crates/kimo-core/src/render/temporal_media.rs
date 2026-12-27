@@ -179,7 +179,7 @@ pub(crate) fn temporal_source_frame(
         }
     }
     let Source::Media { asset } = &c.source else {
-        return Ok(source_frame(p, c, lt, cache));
+        return source_frame_h_checked(p, c, lt, cache).map(|(f, _)| f);
     };
     let a = p
         .assets

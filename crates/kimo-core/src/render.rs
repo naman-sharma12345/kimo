@@ -906,6 +906,34 @@ pub(crate) fn nested_project(p: &Project,c:&Clip,tracks:&[Track]) -> Result<Proj
     Ok(Project { surround_mix:None, track_mix: Default::default(), links: vec![], proxies: p.proxies.clone(), grade_scopes: p.grade_scopes.subset(tracks), lights: p.lights.clone(), materials: p.materials.clone(), editorial: p.editorial.clone(), ocio_view_delivery: None, display_finish: None, occluders: p.occluders.clone(), color_pipeline: p.color_pipeline.clone(), linear_blend: p.linear_blend, render_quality: p.render_quality, auto_motion_blur: p.auto_motion_blur, x264_preset: p.x264_preset.clone(), color_tag_sanity: p.color_tag_sanity, frame_blend_conform: p.frame_blend_conform, adaptive_denoise: p.adaptive_denoise, hdr_tonemap: p.hdr_tonemap, hooks: Default::default(), expr_scripts: Default::default(), tracks: tracks.to_vec(), assets: p.assets.clone(), bins: p.bins.clone(), subclips: p.subclips.clone(), camera: p.camera.clone(), comp3d: p.comp3d.clone(), markers: vec![], name: c.id.clone(), width: p.width, height: p.height, fps: crate::sequence::rate::instance_fps(p,c)?, next_id: 0, deps: p.deps.clone(), templates: vec![], base_dir: p.base_dir.clone(), master_speech_level: 0.0, master_speech_level_scope_end: 0.0 })
 }
 
+// Share the exact nested-clock and straight-alpha source conversion on both
+// the legacy and the strict paths. In a mixed-rate session, return the child
+// error itself before a blend/opacity/mask can discard its NaN sentinel.
+fn nested_source_frame(p:&Project,c:&Clip,lt:f64,tracks:&[Track],cache:&Cache)->Result<Frame,String>{
+    let time=crate::nested_clock::picture_at_for_scope(p,c,lt)?;
+    let sub=nested_project(p,c,tracks)?;
+    let _rate=IndependentRateScope::enter(sub.fps!=p.fps);
+    let mut f=render_frame_opts(&sub,time,cache,true)?;
+    if nested_is_premultiplied(p,tracks){unpremultiply(&mut f);}
+    Ok(f)
+}
+fn source_frame_h_checked(p:&Project,c:&Clip,lt:f64,cache:&Cache)->Result<(Frame,Option<(usize,usize,usize,usize)>),String>{
+    if let Source::Precomp{tracks,..}=&c.source {
+        // Same-rate wrappers can contain an independently rated child. Do
+        // not swallow its Result merely because the wrapper shares our FPS.
+        if independent_rate_active()||cache.independent_rate_scope||p.editorial.sequences.values().any(|s|s.fps!=p.fps){
+            return nested_source_frame(p,c,lt,tracks,cache).map(|f|(f,None));
+        }
+    }
+    if independent_grid(c,cache)&&actual_picture(p,c){
+        let idx=media_index(c,c.display_time_at_fps(lt,p.fps),p.fps);
+        if !cache.frames_of(&c.id).is_some_and(|fr|fr.covers(idx,idx)){
+            return Err(format!("clip '{}': independently rated source frame {idx} unavailable; prepare this exact original window",c.id));
+        }
+    }
+    Ok(source_frame_h(p,c,lt,cache))
+}
+
 fn source_frame(p: &Project, c: &Clip, lt_in: f64, cache: &Cache) -> Frame { source_frame_h(p, c, lt_in, cache).0 }
 /// also returns the pixel region (x0,y0,x1,y1 exclusive) outside which the frame is exactly zero, when the source knows it (bounded plain rect)
 fn source_frame_h(p: &Project, c: &Clip, lt_in: f64, cache: &Cache) -> (Frame, Option<(usize, usize, usize, usize)>) {
@@ -932,9 +960,8 @@ fn source_frame_with_media(p: &Project, c: &Clip, lt_in: f64, cache: &Cache, med
                 for j in 0..3 { f.d[i+j] = if al > 0.0 { ((c1[j]*a1*(1.0-k)+c2[j]*a2*k)/al) as f32 } else { (c1[j]*(1.0-k)+c2[j]*k) as f32 }; } f.d[i+3]=(al*fa) as f32; } } },
         Source::Adjustment => {}
         Source::Precomp { tracks, .. } => {
-            match crate::nested_clock::picture_at_for_scope(p,c,lt_in)
-                .and_then(|time| nested_project(p,c,tracks).and_then(|sub|{let _rate=IndependentRateScope::enter(sub.fps!=p.fps);render_frame_opts(&sub,time,cache,true)})) {
-                Ok(mut fr) => { if nested_is_premultiplied(p, tracks) { unpremultiply(&mut fr); } f = fr; }
+            match nested_source_frame(p,c,lt_in,tracks,cache) {
+                Ok(fr) => f=fr,
                 Err(_) => f.d.fill(f32::NAN),
             }
         }
@@ -1583,7 +1610,7 @@ pub fn render_frame_opts(p_in: &Project, t: f64, cache: &Cache, transparent: boo
         }
         let mut src_hint: Option<(usize, usize, usize, usize)> = None;
         let mut f = if let Some(fr) = static_layer(p, c, lt, seed, t, cache)? { fr } else {
-        let tp=std::time::Instant::now(); let (mut f, sh_) = source_frame_h(p, c, lt, cache); src_hint = sh_; prof("source", tp);
+        let tp=std::time::Instant::now(); let (mut f, sh_) = source_frame_h_checked(p, c, lt, cache)?; src_hint = sh_; prof("source", tp);
         // set only now: nested precomp children render inside source_frame and would otherwise clear it
         if c.effects.iter().any(|e| crate::effects2::needs_backdrop(&e.kind)) { crate::comp3d::flush(&mut out, &mut g3, p, t); BACKDROP.with(|b| *b.borrow_mut() = Some(std::rc::Rc::new(Frame { w, h, d: out.d.clone() }))); }
         if c.effects.iter().any(|e| e.kind == "relight" || e.kind == "fracture_glass") { crate::lighting::set_scene(Some(std::rc::Rc::new(crate::lighting::build_scene(&p.lights, &p.materials, t)))); }
@@ -2732,7 +2759,7 @@ pub fn render_mask_png(p: &Project, clip_id: &str, mask_id: Option<&str>, t: f64
     prepare_at(p, cache, Some(t))?;
     let c = p.tracks.iter().flat_map(|tr| tr.clips.iter()).find(|c| c.id == clip_id).ok_or("no such clip")?; let lt = t - c.start; let seed = (t * p.fps).round() as u64;
     let (w, h) = (p.width as usize, p.height as usize);
-    let mut f = source_frame(p, c, lt, cache); apply_effects_masked(p, c, &mut f, lt, seed, t, cache, false)?;
+    let (mut f,_) = source_frame_h_checked(p,c,lt,cache)?; apply_effects_masked(p, c, &mut f, lt, seed, t, cache, false)?;
     if let Some(m) = &c.mask { let mut tmp = Frame { w, h, d: f.d.clone() }; apply_mask(&mut tmp, m, lt); if m.shape != "stack" { for i in 0..w * h { f.d[i * 4 + 3] = tmp.d[i * 4 + 3]; } } }
     let cache_ref: &Cache = cache; let refs = |id: &str| render_clip_alone(p, id, t, cache_ref); let ctx = crate::masks::Ctx { refs: &refs, fps: p.fps };
     let layers = c.mask.as_ref().map(|m| m.layers.clone()).unwrap_or_default();
