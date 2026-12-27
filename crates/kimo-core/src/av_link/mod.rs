@@ -11,6 +11,7 @@ mod sound_roll;
 mod multicam_range;
 mod source_range;
 mod turnover;
+pub(crate) mod revision_merge;
 use crate::commands::Session;
 use crate::ext::kit::*;
 use crate::model::{Clip, Project, Source, TimeMode};

@@ -301,21 +301,23 @@ fn audit(
         .collect::<Vec<_>>();
     range_extract::audit_member_scope(&scope, members.iter(), candidate)
 }
-fn run(s: &mut Session, a: &Value, apply: bool) -> Result<Value, String> {
-    let r = request(a, apply)?;
-    let p = &s.project;
-    validate(p)?;
-    crate::sequence::validate_snapshot(p)?;
-    crate::guard::check_project(p, crate::guard::limits())?;
-    let h = crate::sequence::plan_state::digest(p, &r, b"kimo-multicam-picture-range-v1")?;
-    if apply && str_arg(a, "expected_plan_sha256")? != h {
-        return Err("stale verified multicam range plan; preview again".into());
-    }
-    let k = Clock::from_fps(p.fps)?;
+// Shared strict review of an existing committed recipe. An editorial merge
+// must validate the actual generated native clips, not merely trust a saved
+// recipe digest or re-build the fixed audio strip.
+struct Existing<'a> {
+    g: &'a Multicam,
+    start: i64,
+    end: i64,
+    index: usize,
+    old: BTreeMap<i64, Old>,
+    audio: &'a Arc<Clip>,
+    extents: BTreeMap<source_patch::ProofKey, i64>,
+}
+fn inspect_committed<'a>(p: &'a Project, gid: &str, k: Clock) -> Result<Existing<'a>, String> {
     let g = p
         .editorial
         .multicams
-        .get(&r.multicam_id)
+        .get(gid)
         .ok_or("unknown multicam recipe")?;
     let start = af(k, g.start)?;
     let end = af(k, g.start + g.duration)?;
@@ -323,17 +325,13 @@ fn run(s: &mut Session, a: &Value, apply: bool) -> Result<Value, String> {
         || !(2..=16).contains(&g.angles.len())
         || !(1..=MAX_SWITCHES).contains(&g.switches.len())
         || g.audio_angle >= g.angles.len()
-        || r.angle >= g.angles.len()
-        || r.angle == g.audio_angle
-        || r.record_in_frame < start
-        || r.record_out_frame > end
     {
         return Err("verified multicam range needs a modern exact-grid picture group, a picture angle and contained record range".into());
     }
     if p.editorial
         .multicams
         .iter()
-        .any(|(id, o)| id != &r.multicam_id && o.track_id == g.track_id)
+        .any(|(id, o)| id != gid && o.track_id == g.track_id)
     {
         return Err("ambiguous multicam track ownership".into());
     }
@@ -345,9 +343,6 @@ fn run(s: &mut Session, a: &Value, apply: bool) -> Result<Value, String> {
     let track = &p.tracks[index];
     if p.tracks.iter().filter(|t| t.id == g.track_id).count() != 1 {
         return Err("ambiguous multicam track identity".into());
-    }
-    if track.locked {
-        return Err("generated multicam track is locked".into());
     }
     super::index(p)?;
     if g.generated_ids.len() != g.switches.len() + 1
@@ -401,6 +396,55 @@ fn run(s: &mut Session, a: &Value, apply: bool) -> Result<Value, String> {
     }
     let (asset, end_audio) = audio_extent(p, g, k, audio, start, end)?;
     extents.insert((asset, false), end_audio);
+    Ok(Existing {
+        g,
+        start,
+        end,
+        index,
+        old,
+        audio,
+        extents,
+    })
+}
+pub(super) fn verify_committed(
+    p: &Project,
+    gid: &str,
+    k: Clock,
+) -> Result<BTreeMap<source_patch::ProofKey, i64>, String> {
+    Ok(inspect_committed(p, gid, k)?.extents)
+}
+fn run(s: &mut Session, a: &Value, apply: bool) -> Result<Value, String> {
+    let r = request(a, apply)?;
+    let p = &s.project;
+    validate(p)?;
+    crate::sequence::validate_snapshot(p)?;
+    crate::guard::check_project(p, crate::guard::limits())?;
+    let h = crate::sequence::plan_state::digest(p, &r, b"kimo-multicam-picture-range-v1")?;
+    if apply && str_arg(a, "expected_plan_sha256")? != h {
+        return Err("stale verified multicam range plan; preview again".into());
+    }
+    let k = Clock::from_fps(p.fps)?;
+    let Existing {
+        g,
+        start,
+        end,
+        index,
+        old,
+        audio,
+        mut extents,
+    } = inspect_committed(p, &r.multicam_id, k)?;
+    if p.tracks[index].locked {
+        return Err("generated multicam track is locked".into());
+    }
+    if r.angle >= g.angles.len()
+        || r.angle == g.audio_angle
+        || r.record_in_frame < start
+        || r.record_out_frame > end
+    {
+        return Err(
+            "verified multicam range needs a picture angle and contained record range".into(),
+        );
+    }
     let lo = r.record_in_frame;
     let hi = r.record_out_frame;
     let angle_at = |f: i64| {
@@ -576,7 +620,19 @@ pub(super) fn commands() -> Vec<Command> {
     let mut output = fields();
     output.push(("expected_plan_sha256", s("digest of reviewed exact range")));
     vec![
-        Command{name:"plan_multicam_picture_range",description:"Preview an exact half-open picture angle replacement in an existing multicam. Checks pinned native CFR pictures, original fixed PCM sound bed, handles and stable generated identities.",mutates:false,schema:obj(fields(),&names),run:|s,a|run(s,a,false)},
-        Command{name:"apply_multicam_picture_range",description:"Apply reviewed multicamera picture re-angle without rebuilding sound or changing other tracks. Keeps picture outside the selected range and downstream switches, retains exact audio strip, one undo step.",mutates:true,schema:obj(output,&req),run:|s,a|run(s,a,true)},
+        Command {
+            name: "plan_multicam_picture_range",
+            description: "Preview an exact half-open picture angle replacement in an existing multicam. Checks pinned native CFR pictures, original fixed PCM sound bed, handles and stable generated identities.",
+            mutates: false,
+            schema: obj(fields(), &names),
+            run: |s, a| run(s, a, false),
+        },
+        Command {
+            name: "apply_multicam_picture_range",
+            description: "Apply reviewed multicamera picture re-angle without rebuilding sound or changing other tracks. Keeps picture outside the selected range and downstream switches, retains exact audio strip, one undo step.",
+            mutates: true,
+            schema: obj(output, &req),
+            run: |s, a| run(s, a, true),
+        },
     ]
 }
