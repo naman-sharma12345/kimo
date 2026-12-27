@@ -369,3 +369,140 @@ fn invalid_registration_geometry_sampling_and_limits_leave_no_artifact() {
         "staging must clean up every rejection"
     );
 }
+
+#[test]
+fn native_declared_pinhole_beauty_registers_but_aperture_resolved_picture_must_not() {
+    use kimo_core::render;
+    let d = FixtureDir::new("lens-registration");
+    let mut beauty = args();
+    beauty["options"]
+        .as_object_mut()
+        .unwrap()
+        .remove("receiver");
+    let mut s = Session::new();
+    let native = d.file("actual-pinhole.exr");
+    beauty["path"] = json!(native);
+    let r = dispatch(&mut s, "render_scene3d_linear_beauty", &beauty).unwrap();
+    assert_eq!(r["camera_model"], "pinhole");
+    let zero = d.file("actual-zero-aperture.exr");
+    let mut bz = beauty.clone();
+    bz["path"] = json!(zero);
+    bz["options"]["lens"] = json!({"focus_distance":4.,"aperture_radius":0.,"samples":1});
+    dispatch(&mut s, "render_scene3d_linear_beauty", &bz).unwrap();
+    assert_eq!(read_rgba(&native), read_rgba(&zero));
+    let lens = d.file("actual-finite-aperture.exr");
+    let mut bl = bz;
+    bl["path"] = json!(lens);
+    bl["options"]["lens"] = json!({"focus_distance":4.,"aperture_radius":0.5,"samples":4});
+    dispatch(&mut s, "render_scene3d_linear_beauty", &bl).unwrap();
+    let mut a = args();
+    for (i, path) in [&native, &zero].into_iter().enumerate() {
+        let target = d.file(&format!("registered-{i}.exr"));
+        a["path"] = json!(target);
+        a["plate"] = json!({"path":path,"camera_registered":true,"alpha_mode":"associated"});
+        assert_eq!(run(&mut s, &a).unwrap()["plate_alpha_mode"], "associated");
+        assert!(Path::new(&target).is_file());
+    }
+    let target = d.file("must-not-register.exr");
+    a["path"] = json!(target);
+    a["plate"] = json!({"path":lens,"camera_registered":true,"alpha_mode":"associated"});
+    let err = run(&mut s, &a).unwrap_err();
+    assert!(
+        err.contains("pinhole") && err.contains("finite-aperture"),
+        "{err}"
+    );
+    assert!(!Path::new(&target).exists());
+    // A defocused beauty is still ordinary valid RGBA for visual compositing.
+    // Its associated producer marker is converted once by native ingest; no
+    // claim is made that a single pinhole geometry pass matches its samples.
+    let mut p = Session::new();
+    dispatch(
+        &mut p,
+        "new_project",
+        &json!({"width":N,"height":N,"fps":25}),
+    )
+    .unwrap();
+    dispatch(
+        &mut p,
+        "set_color_pipeline",
+        &json!({"settings":{"enabled":true,"working_gamut":3,"input_gamut":3,"input_transfer":0}}),
+    )
+    .unwrap();
+    let asset =
+        dispatch(&mut p, "import_media", &json!({"path":lens})).unwrap()["asset_id"].clone();
+    let track = dispatch(&mut p, "add_track", &json!({})).unwrap()["track_id"].clone();
+    dispatch(
+        &mut p,
+        "add_clip",
+        &json!({"track_id":track,"source_type":"media","asset_id":asset,"start":0,"duration":1}),
+    )
+    .unwrap();
+    render::prepare_at(&p.project, &mut p.cache, Some(0.)).unwrap();
+    let actual = render::render_frame_opts(&p.project, 0., &p.cache, true).unwrap();
+    for (got, want) in actual.d.chunks_exact(4).zip(read_rgba(&lens)) {
+        for j in 0..4 {
+            assert!(
+                (got[j] - want[j]).abs() < 2e-6 * want[j].abs().max(1.),
+                "native finite-aperture reimport {got:?} vs {want:?}"
+            );
+        }
+    }
+}
+#[test]
+fn legacy_zero_lens_tuple_requires_consistent_declared_pinhole_registration() {
+    let d = FixtureDir::new("strict-lens-marker");
+    let mut s = Session::new();
+    let make = |path: &str, model: Option<&str>, radius: Option<f64>, all: bool| {
+        let mut attr = LayerAttributes::named("declared-pinhole");
+        if let Some(model) = model {
+            attr.other.insert(
+                Text::from("kimoCameraModel"),
+                AttributeValue::Text(Text::from(model)),
+            );
+        }
+        if let Some(radius) = radius {
+            attr.other.insert(
+                Text::from("kimoApertureRadiusSceneUnits"),
+                AttributeValue::F64(radius),
+            );
+        }
+        if all {
+            attr.other.insert(
+                Text::from("kimoFocusDistanceSceneUnits"),
+                AttributeValue::F64(4.),
+            );
+            attr.other
+                .insert(Text::from("kimoLensSamples"), AttributeValue::I32(1));
+        }
+        let layer = Layer::new(
+            (N, N),
+            attr,
+            Encoding::FAST_LOSSLESS,
+            SpecificChannels::rgba(|_| (2f32, 1f32, 0.5f32, 1f32)),
+        );
+        Image::from_layer(layer)
+            .write()
+            .non_parallel()
+            .to_file(path)
+            .unwrap();
+    };
+    for (i, (model, radius, all, ok)) in [
+        (Some("pinhole"), Some(0.), true, true),
+        (Some("pinhole"), Some(0.1), true, false),
+        (Some("pinhole"), Some(0.), false, false),
+        (None, Some(0.), true, false),
+        (Some("unknown"), None, false, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let src = d.file(&format!("metadata-{i}.exr"));
+        let dest = d.file(&format!("out-{i}.exr"));
+        make(&src, model, radius, all);
+        let mut a = args();
+        a["path"] = json!(dest);
+        a["plate"] = json!({"path":src,"camera_registered":true,"alpha_mode":"straight"});
+        assert_eq!(run(&mut s, &a).is_ok(), ok, "case {i}");
+        assert_eq!(Path::new(&dest).exists(), ok, "case {i}");
+    }
+}

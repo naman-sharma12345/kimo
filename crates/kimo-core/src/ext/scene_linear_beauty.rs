@@ -40,7 +40,9 @@ fn write(
         Text::from("kimoCameraModel"),
         AttributeValue::Text(Text::from(model)),
     );
-    if let Some(lens) = lens {
+    // Zero aperture is exactly the pinhole path. Do not attach unused
+    // focus/aperture metadata that would suggest a defocused registration.
+    if let Some(lens) = lens.filter(|l| l.aperture_radius > 0.) {
         attr.other.insert(
             Text::from("kimoFocusDistanceSceneUnits"),
             AttributeValue::F64(lens.focus_distance),
