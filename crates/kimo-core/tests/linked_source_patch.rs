@@ -160,6 +160,11 @@ fn cut_through_matches_every_native_picture_and_pcm_code_then_rejects_stale_edit
         json!({"track_id":v,"source_type":"media","asset_id":old,"start":t(1),"duration":t(8),"in_point":t(2)}),
         "clip_id",
     );
+    cmd(
+        &mut s,
+        "set_meta",
+        json!({"id":p,"target":"clip","name":"cameraA"}),
+    );
     cmd(&mut s, "set_audio", json!({"clip_id":p,"mute":true}));
     let mic = id(
         &mut s,
@@ -175,6 +180,22 @@ fn cut_through_matches_every_native_picture_and_pcm_code_then_rejects_stale_edit
     );
     let mut r = json!({"group_id":g,"record_in_frame":3,"record_out_frame":6,"picture":{"asset_id":new,"source_in_frame":13},"sound":{}});
     r["sound"][&mic] = json!({"asset_id":new_sound,"source_in_sample":777});
+    let normal_next = s.project.next_id;
+    for (counter, reason) in [
+        (
+            g.strip_prefix("avlink").unwrap().parse::<u64>().unwrap(),
+            "collision",
+        ),
+        (
+            p.strip_prefix("clip").unwrap().parse::<u64>().unwrap() - 1,
+            "collision",
+        ),
+        (u64::MAX, "overflow"),
+    ] {
+        s.project.next_id = counter;
+        rejection(&mut s, "plan_linked_source_patch", r.clone(), reason);
+    }
+    s.project.next_id = normal_next;
     rejection(&mut s, "plan_linked_source_patch", r.clone(), "pin");
     cmd(
         &mut s,
@@ -210,6 +231,19 @@ fn cut_through_matches_every_native_picture_and_pcm_code_then_rejects_stale_edit
     assert_eq!(applied["pieces"], planned["pieces"]);
     assert_eq!(s.undo.len(), history + 1);
     assert_eq!(s.project.editorial.av_links.len(), 3);
+    assert_eq!(
+        s.project
+            .tracks
+            .iter()
+            .flat_map(|t| &t.clips)
+            .filter(|c| c.name.as_deref() == Some("cameraA"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        s.project.find_clip(&p).unwrap().name.as_deref(),
+        Some("cameraA")
+    );
     assert_eq!(applied["pieces"][0]["group_id"], g);
     for f in 1..9 {
         let actual = frame(&mut s, f);

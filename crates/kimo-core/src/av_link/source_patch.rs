@@ -132,6 +132,62 @@ fn check_sources(
     Ok(channels)
 }
 
+/// Do not trust a caller-constructed Project's next_id. An occupied avlink
+/// key would otherwise replace a separate complete group in the candidate.
+fn preflight_ids(p: &Project, extra_pieces: usize, members: usize) -> Result<(), String> {
+    if extra_pieces == 0 {
+        return Ok(());
+    }
+    let mut cursor = p.next_id;
+    let mut names = HashSet::new();
+    for _ in 0..extra_pieces {
+        let group_id = format!("avlink{cursor}");
+        if p.editorial.av_links.contains_key(&group_id) {
+            return Err(format!("source patch ID collision: {group_id}"));
+        }
+        cursor = cursor
+            .checked_add(1)
+            .ok_or("source patch ID counter overflow")?;
+        for _ in 0..members {
+            names.insert(format!("clip{cursor}"));
+            cursor = cursor
+                .checked_add(1)
+                .ok_or("source patch ID counter overflow")?;
+        }
+    }
+    fn check(
+        tracks: &[crate::model::Track],
+        names: &HashSet<String>,
+        depth: usize,
+    ) -> Result<(), String> {
+        if depth > 32 {
+            return Err("source patch identity scan exceeds nested depth bound".into());
+        }
+        for clip in tracks.iter().flat_map(|t| &t.clips) {
+            crate::guard::check();
+            if names.contains(&clip.id) {
+                return Err(format!("source patch ID collision: {}", clip.id));
+            }
+            if let Source::Precomp { tracks, .. } = &clip.source {
+                check(tracks, names, depth + 1)?;
+            }
+        }
+        Ok(())
+    }
+    check(&p.tracks, &names, 0)?;
+    for seq in p.editorial.sequences.values() {
+        check(&seq.tracks, &names, 0)?;
+    }
+    for versions in p.editorial.sequence_versions.values() {
+        for rev in versions.values() {
+            for seq in rev.sources.values() {
+                check(&seq.tracks, &names, 0)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 struct Built {
     project: Project,
     pieces: Vec<Value>,
@@ -203,6 +259,7 @@ fn build(p: &Project, r: &Request, k: Clock, expected: Option<&str>) -> Result<B
     if hi < pic.end {
         slots.push(("right", hi, pic.end));
     }
+    preflight_ids(p, slots.len() - 1, g.members.len())?;
     let mut pieces = Vec::new();
     let mut replacements: BTreeMap<String, Vec<Arc<Clip>>> = BTreeMap::new();
     for (i, (part, start, end)) in slots.iter().copied().enumerate() {
