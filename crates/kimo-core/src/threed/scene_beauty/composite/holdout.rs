@@ -42,6 +42,20 @@ impl Map{
     pub(crate) fn resident_bytes(pixels:usize)->Result<usize,String>{
         pixels.checked_mul(std::mem::size_of::<[f32;4]>()).ok_or("foreground holdout workspace overflow".into())
     }
+    // Internal direct callers may supply an owned Vec with spare capacity.
+    // Charge its actual retained allocation, not just the raster payload.
+    pub(super) fn retained_bytes(&self)->Result<usize,String>{Self::resident_bytes(self.pixels.capacity())}
+}
+/// Shared intrinsic lower bound for the explicit integrated typed/probe/map
+/// profile. Native registered decode owns one exact-size map; direct callers
+/// also account any spare Vec capacity. Held input, one mutable tap, RGB64
+/// accumulation and the exact unchanged-bit mask are the existing 57 B/pixel.
+pub(crate) fn mandatory_environment_workspace(immutable:usize,pixels:usize,map_bytes:usize,held:bool)->Result<usize,String>{
+    if map_bytes<Map::resident_bytes(pixels)?{return Err("foreground holdout resident storage below raster payload".into())}
+    let plate=pixels.checked_mul(16).ok_or("environment holdout plate workspace overflow")?;
+    let extra=if held{exposure::extra_workspace(pixels)?}else{0};
+    immutable.checked_add(map_bytes).and_then(|n|n.checked_add(plate)).and_then(|n|n.checked_add(extra))
+        .ok_or("immutable material, probe, foreground holdout and plate workspace overflow".into())
 }
 #[derive(Clone,Debug,Default,Serialize)]
 pub struct Stats{

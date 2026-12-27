@@ -165,7 +165,21 @@ impl Sequence {
         self.render_exposure_bounded(plate,grid,samples,MAX_TRAVERSAL)
     }
     fn render_exposure_bounded(&mut self,plate:Frame,grid:Grid,samples:&[Sample],work_limit:u64)->Result<Output,String>{
+        self.render_exposure_bounded_with_holdout(plate,grid,samples,work_limit,None)
+    }
+    /// The map belongs to the exact held camera, not to a moving subframe
+    /// projection. Only world poses may vary within this native ordinal.
+    pub(crate) fn render_environment_holdout_exposure(&mut self,plate:Frame,grid:Grid,samples:&[Sample],registered_camera:Camera,map:&holdout::Map)->Result<Output,String>{
+        self.render_exposure_bounded_with_holdout(plate,grid,samples,MAX_TRAVERSAL,Some((registered_camera,map)))
+    }
+    fn render_exposure_bounded_with_holdout(&mut self,plate:Frame,grid:Grid,samples:&[Sample],work_limit:u64,registered:Option<(Camera,&holdout::Map)>)->Result<Output,String>{
         let pixels=validate_frame(&self.scene,&plate,&self.opts)?;
+        if let Some((camera,map))=registered{
+            self.validate_environment_holdout(&plate,map,true)?;
+            if samples.iter().any(|s|!same_camera(camera,s.camera)){
+                return Err("held foreground holdout requires bit-identical registered camera at every temporal tap; animate world poses only".into());
+            }
+        }
         // Native Plan.3 authoring remains scalar-only. Plan.4 and internal
         // typed callers own validated immutable mips in the same Sequence.
         // Reject the mandatory aggregate even without counting allocation;
@@ -187,7 +201,7 @@ impl Sequence {
             self.release_for_workspace(pixels.checked_mul(16).ok_or("held plate tap overflow")?);
             let mut tap=Frame::try_new(plate.w,plate.h)?;
             tap.d.copy_from_slice(&plate.d);
-            let out=self.render_bounded(tap,s.camera,s.node_worlds.as_deref(),samples.len() as u64,remaining)?;
+            let out=self.render_bounded_with_holdout(tap,s.camera,s.node_worlds.as_deref(),samples.len() as u64,remaining,registered.map(|(_,map)|map))?;
             remaining=remaining.checked_sub(out.stats.traversal_work).ok_or("held plate exposure cumulative traversal accounting overflow")?;
             acc.add(&plate,&out.frame,w)?;
             stats.push(TapStats{cell:s.cell,weight:w,stats:out.stats});
@@ -298,6 +312,93 @@ mod tests {
         for(j,t)in out.stats.taps.iter().enumerate(){assert_eq!(serde_json::to_value(&t.stats).unwrap(),serde_json::to_value(&controls[j].stats).unwrap());}
         assert_eq!(out.stats.cumulative_traversal_work,controls.iter().map(|c|c.stats.traversal_work).sum::<u64>());
         assert_eq!(seq.textures.mip_bytes(),mip_bytes);assert_eq!(seq.textures.len(),3);let st=seq.finish();assert_eq!((st.geometry_compilations,st.geometry_reuses),(2,1));assert_eq!((st.lighting_builds,st.lighting_reuses),(1,2));
+    }
+
+    #[test]
+    fn integrated_holdout_exposure_uses_one_registered_camera_and_combined_work_budget(){
+        use crate::threed::{
+            environment_probe::{Bake,Config,Encoding,Orientation},
+            scene_texture::{Domain,Source,TextureInput,Transform,Transfer},
+            texture_material::{Slot,Wrap},
+        };
+        let (mut scene,mut opts)=fixture();opts.pixel_grid=1;opts.ambient_irradiance=[0.;3];
+        let inputs=[TextureInput{source:Source::Rgba8{width:2,height:2,rgba8:vec![128,64,192,255,200,50,20,255,30,220,90,255,220,200,60,255]},
+            domain:Domain::Color{gamut_id:0,transfer:Transfer::Srgb},transform:Transform::default()}];
+        scene.materials[0].base=Some(Slot{image:0,wrap_s:Wrap::Mirror,wrap_t:Wrap::Clamp,linear:true});
+        let config=Config{encoding:Encoding::SceneLinearRec709RelativeRadiance,orientation:Orientation::NorthMinusWorldY,
+            reference_white_nits:100.,intensity:1.,yaw_degrees:0.,bake:Bake{irradiance_width:16,prefilter_width:32,levels:4,brdf_lut_size:16,samples:64}};
+        let make=||{let mut hdr=Frame::new(16,8);for p in hdr.d.chunks_exact_mut(4){p.copy_from_slice(&[2.,4.,8.,1.]);}
+            Sequence::new_with_environment(scene.clone(),opts.clone(),TextureSet::prepare(&inputs,0).unwrap(),0,
+                crate::threed::environment_probe::PreparedProbe::prepare(hdr,config,0,100.).unwrap()).unwrap()};
+        let camera=scene.camera;
+        let world=|x:f64|{let mut m=scene.nodes[0].world;m[0][3]=x;vec![m]};
+        let samples=[Sample{cell:0,camera,node_worlds:Some(world(0.))},Sample{cell:1,camera,node_worlds:Some(world(2.))},
+            Sample{cell:2,camera,node_worlds:Some(world(-3.))}];
+        let grid=Grid{cells:4,open_cells:0,length_cells:3,curve:Curve::Triangle};
+        let w=17;let h=13;let pixels=w*h;
+        let plate=||Frame{w,h,d:[2.75,-0.,-0.125,1.].repeat(pixels)};
+        let mut raw=Vec::with_capacity(pixels+17);raw.resize(pixels,[1.,1.,1.,1.]);
+        let front=holdout::Map::from_registered(w,h,raw).unwrap();
+        let far=holdout::Map::from_registered(w,h,vec![[10.,10.,10.,1.];pixels]).unwrap();
+        let mixed=holdout::Map::from_registered(w,h,(0..pixels).map(|i|if i%w<=w/2{[4.,4.,4.,1.]}else{[0.;4]}).collect()).unwrap();
+        let mut seq=make();let immutable=seq.mandatory_immutable_asset_bytes().unwrap();
+        let map_bytes=front.retained_bytes().unwrap();assert!(map_bytes>=16*(pixels+17));
+        let held_bound=holdout::mandatory_environment_workspace(immutable,pixels,map_bytes,true).unwrap();
+        let sharp_bound=holdout::mandatory_environment_workspace(immutable,pixels,map_bytes,false).unwrap();
+        assert_eq!(held_bound,immutable+map_bytes+57*pixels);assert_eq!(sharp_bound,immutable+map_bytes+16*pixels);
+        assert_eq!(holdout::mandatory_environment_workspace(immutable,pixels,16*pixels,true).unwrap(),immutable+73*pixels);
+        assert!(holdout::mandatory_environment_workspace(usize::MAX,pixels,map_bytes,true).is_err());
+        assert!(holdout::mandatory_environment_workspace(immutable,pixels,16*pixels-1,true).is_err());
+        let mut lim=crate::resource_limits::current();lim.memory_bytes=(held_bound-1) as u64;
+        {let _scope=crate::resource_limits::install(lim);let err=seq.render_environment_holdout_exposure(plate(),grid,&samples,camera,&front).err().unwrap();
+            assert!(err.contains("foreground holdout and plate/temporal workspace"),"{err}");}
+        lim.memory_bytes=(sharp_bound-1) as u64;
+        {let _scope=crate::resource_limits::install(lim);let err=seq.render_environment_holdout(plate(),camera,samples[0].node_worlds.as_deref(),&front).err().unwrap();
+            assert!(err.contains("foreground holdout and plate/temporal workspace"),"{err}");}
+        let original=plate();
+        let blocked=seq.render_environment_holdout_exposure(plate(),grid,&samples,camera,&front).unwrap();
+        assert!(blocked.frame.d.iter().zip(&original.d).all(|(a,b)|a.to_bits()==b.to_bits()));
+        for tap in &blocked.stats.taps{
+            assert_eq!(tap.stats.plate_holdout.as_ref().unwrap().winning_holdout_subsamples,pixels as u64);
+            assert_eq!(tap.stats.environment_shaded_subsamples,Some(0));
+            assert_eq!(tap.stats.receiver.shadow_rays,0);assert!(tap.stats.parallel_execution.is_none());
+        }
+        // Far real foreground loses to the nearer receiver/CG. Exact Plan6
+        // held pixels and all non-holdout dynamics remain unchanged.
+        let clear=seq.render_exposure(plate(),grid,&samples).unwrap();
+        let farout=seq.render_environment_holdout_exposure(plate(),grid,&samples,camera,&far).unwrap();
+        assert!(farout.frame.d.iter().zip(&clear.frame.d).all(|(a,b)|a.to_bits()==b.to_bits()));
+        for (a,b) in farout.stats.taps.iter().zip(&clear.stats.taps){
+            assert_eq!(a.stats.plate_holdout.as_ref().unwrap().winning_holdout_subsamples,0);
+            let mut x=serde_json::to_value(&a.stats).unwrap();let mut y=serde_json::to_value(&b.stats).unwrap();
+            x.as_object_mut().unwrap().remove("plate_holdout");
+            x.as_object_mut().unwrap().remove("parallel_execution");y.as_object_mut().unwrap().remove("parallel_execution");
+            assert_eq!(x,y);
+        }
+        let mut exact=Vec::new();for s in &samples{exact.push(seq.render_environment_holdout(plate(),s.camera,s.node_worlds.as_deref(),&mixed).unwrap());}
+        let total=exact.iter().map(|x|x.stats.traversal_work).sum::<u64>();assert!(total>0);
+        let center=(h/2*w+w/2)*4;
+        assert_ne!(&exact[0].frame.d[center..center+3],&original.d[center..center+3]); // CG nearer than tied receiver/map
+        for j in 1..3{assert_eq!(exact[j].frame.d[center..center+4].iter().map(|v|v.to_bits()).collect::<Vec<_>>(),original.d[center..center+4].iter().map(|v|v.to_bits()).collect::<Vec<_>>());}
+        let err=seq.render_exposure_bounded_with_holdout(plate(),grid,&samples,total-1,Some((camera,&mixed))).err().unwrap();
+        assert!(err.contains("traversal work budget"),"{err}");
+        let combined=seq.render_exposure_bounded_with_holdout(plate(),grid,&samples,total,Some((camera,&mixed))).unwrap();
+        assert_eq!(combined.stats.cumulative_traversal_work,total);
+        for (i,v) in combined.frame.d.iter().enumerate(){
+            let taps=[exact[0].frame.d[i],exact[1].frame.d[i],exact[2].frame.d[i]];
+            let want=if taps.iter().all(|a|a.to_bits()==original.d[i].to_bits()){original.d[i]}
+                else{((f64::from(taps[0])+3.*f64::from(taps[1])+f64::from(taps[2]))/5.)as f32};
+            assert_eq!(v.to_bits(),want.to_bits(),"integrated ordered sample {i}");
+        }
+        for (a,b) in combined.stats.taps.iter().zip(&exact){
+            assert_eq!(serde_json::to_value(&a.stats).unwrap(),serde_json::to_value(&b.stats).unwrap());
+            assert_eq!(a.stats.environment_shaded_subsamples,Some(a.stats.beauty.covered_subsamples));
+        }
+        let changed=[Sample{cell:0,camera,node_worlds:Some(world(0.))},Sample{cell:1,camera:Camera{eye:[-0.,0.,0.],..camera},node_worlds:Some(world(2.))},
+            Sample{cell:2,camera,node_worlds:Some(world(-3.))}];
+        assert!(!same_camera(camera,changed[1].camera));
+        let err=seq.render_environment_holdout_exposure(plate(),grid,&changed,camera,&mixed).err().unwrap();
+        assert!(err.contains("bit-identical registered camera"),"{err}");
     }
 
 }

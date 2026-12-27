@@ -277,6 +277,24 @@ impl Sequence {
         map.validate(plate.w,plate.h,&self.opts)?;
         self.render_bounded_with_holdout(plate,camera,world_override,1,MAX_TRAVERSAL,Some(map))
     }
+    /// Plan7-only internal entry. No legacy scalar or ordinary environment
+    /// entry implicitly accepts a reviewed map. Enforce the actual retained
+    /// immutable assets, one borrowed map, and exact plate/temporal floor.
+    fn validate_environment_holdout(&self,plate:&Frame,map:&holdout::Map,held:bool)->Result<(),String>{
+        if self.textures.is_empty()||self.environment.is_none(){
+            return Err("integrated foreground holdout requires immutable typed textures and prepared environment probe".into())
+        }
+        map.validate(plate.w,plate.h,&self.opts)?;
+        let pixels=plate.w.checked_mul(plate.h).ok_or("foreground holdout canvas overflow")?;
+        let mandatory=holdout::mandatory_environment_workspace(self.mandatory_immutable_asset_bytes()?,pixels,map.retained_bytes()?,held)?;
+        let limit=crate::resource_limits::current().memory_bytes.min(crate::guard::BUDGET.load(std::sync::atomic::Ordering::Relaxed) as u64);
+        if mandatory as u64>limit{return Err("limit_exceeded: immutable material mips, environment, foreground holdout and plate/temporal workspace exceed session memory budget".into())}
+        Ok(())
+    }
+    pub(crate) fn render_environment_holdout(&mut self,plate:Frame,camera:Camera,world_override:Option<&[[[f64;4];4]]>,map:&holdout::Map)->Result<CompositeOutput,String>{
+        self.validate_environment_holdout(&plate,map,false)?;
+        self.render_bounded_with_holdout(plate,camera,world_override,1,MAX_TRAVERSAL,Some(map))
+    }
     fn render_bounded_with_holdout(&mut self,plate:Frame,camera:Camera,world_override:Option<&[[[f64;4];4]]>,temporal_taps:u64,work_limit:u64,holdout:Option<&holdout::Map>)->Result<CompositeOutput,String>{
         self.release_for_workspace(plate.w.saturating_mul(plate.h).saturating_mul(64));
         let worlds=world_override.unwrap_or(&self.base_worlds);
@@ -369,11 +387,10 @@ fn render_prepared_with_holdout(
     holdout:Option<&holdout::Map>,environment:Option<&EnvironmentLighting>,
 )->Result<CompositeOutput,String>{
     if let Some(map)=holdout{
-        if environment.is_some(){return Err("foreground holdout v1 does not accept environment lighting".into());}
-        // Foreground depth v1 deliberately uses the serial renderer. Its
-        // visibility and counters are never sent to the parallel stripe
-        // reduction, even if the legacy band opt-in is set.
-        render_prepared_policy_and_holdout(plate,opts,textures,camera,lights,geometry,samples,work_limit,None,Some(map),None)
+        // Foreground depth deliberately uses the existing serial renderer,
+        // including the explicit integrated typed/probe path. Its visibility
+        // and counters never enter the parallel stripe reduction.
+        render_prepared_policy_and_holdout(plate,opts,textures,camera,lights,geometry,samples,work_limit,None,Some(map),environment)
     }else if environment.is_some(){
         render_prepared_policy_and_holdout(plate,opts,textures,camera,lights,geometry,samples,work_limit,parallel::Policy::requested(),None,environment)
     }else{
@@ -392,7 +409,7 @@ fn render_prepared_policy_and_holdout(
     lights:&Lighting,geometry:&Option<Geometry>,samples:u64,work_limit:u64,
     policy:Option<parallel::Policy>,holdout:Option<&holdout::Map>,environment:Option<&EnvironmentLighting>,
 )->Result<CompositeOutput,String>{
-    if holdout.is_some()&&(policy.is_some()||environment.is_some()){return Err("foreground holdout v1 is serial-only without environment lighting".into());}
+    if holdout.is_some()&&policy.is_some(){return Err("foreground holdout is serial-only".into());}
     let (w,h)=(plate.w,plate.h);
     let beauty_beams=&lights.beauty_beams;
     let receiver_beams=&lights.receiver_beams;

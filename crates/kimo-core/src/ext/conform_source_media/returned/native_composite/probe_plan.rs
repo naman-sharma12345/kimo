@@ -4,6 +4,7 @@ use super::*;
 use crate::threed::environment_probe::{self as probe,PreparedProbe,Workspace};
 
 pub(super) const SCHEMA:&str="kimo.native-shot-composite-plan.6";
+pub(super) fn is_environment_profile(schema:&str)->bool{matches!(schema,SCHEMA|INTEGRATED_SCHEMA)}
 // copy_verified keeps a 1 MiB copy buffer live when proxy::fingerprint
 // reads the private copy using a second 1 MiB buffer. This phase precedes
 // snapshot/decode/bake. Admit their maximum, not a sum of disjoint phases,
@@ -63,18 +64,19 @@ fn preparation_workspace_bytes(ws:Workspace)->Result<usize,String>{
 /// the explicit new schema is not authority to auto-interpret or relabel an
 /// ordinary native pixel asset. Existing plans cannot contain either key.
 pub(super) fn validate(q:&Plan)->Result<Option<Validated>,String>{
-    if q.schema!=SCHEMA{
-        if q.environment_probe.is_some()||q.render_sampling.is_some(){return Err("environment_probe/render_sampling fields require explicit plan.6".into())}
+    if !is_environment_profile(&q.schema){
+        if q.environment_probe.is_some()||q.render_sampling.is_some(){return Err("environment_probe/render_sampling fields require explicit plan.6 or integrated plan.7".into())}
         return Ok(None)
     }
-    let h=q.environment_probe.as_ref().ok_or("plan.6 requires one reviewed environment_probe")?;
-    match q.render_sampling.ok_or("plan.6 needs explicit sharp or held_exposure render_sampling")?{
-        Sampling::Sharp if q.exposure.is_some()||q.plate_temporal_policy.is_some()||q.frames.iter().any(|r|r.samples.is_some())=>return Err("plan.6 sharp render_sampling refuses held exposure fields".into()),
-        Sampling::HeldExposure if q.exposure.is_none()=>return Err("plan.6 held_exposure needs exact held plate exposure grid".into()),
+    let profile=if q.schema==INTEGRATED_SCHEMA{"plan.7"}else{"plan.6"};
+    let h=q.environment_probe.as_ref().ok_or_else(||format!("{profile} requires one reviewed environment_probe"))?;
+    match q.render_sampling.ok_or_else(||format!("{profile} needs explicit sharp or held_exposure render_sampling"))?{
+        Sampling::Sharp if q.exposure.is_some()||q.plate_temporal_policy.is_some()||q.frames.iter().any(|r|r.samples.is_some())=>return Err(format!("{profile} sharp render_sampling refuses held exposure fields")),
+        Sampling::HeldExposure if q.exposure.is_none()=>return Err(format!("{profile} held_exposure needs exact held plate exposure grid")),
         _=>{},
     }
     if q.options.ambient_irradiance.iter().any(|v|v.to_bits()!=0f64.to_bits()){
-        return Err("plan.6 requires explicit +0 constant ambient irradiance; probe replaces this fill, not a second ambient source".into())
+        return Err(format!("{profile} requires explicit +0 constant ambient irradiance; probe replaces this fill, not a second ambient source"))
     }
     if !portable_basename(&h.file)||!sha_ok(&h.sha256)||q.texture_bundle.as_ref().is_some_and(|b|b.iter().any(|t|t.file.eq_ignore_ascii_case(&h.file))){
         return Err("reviewed environment probe needs unique portable direct KIMOPX basename and lower-case SHA-256 identity".into())

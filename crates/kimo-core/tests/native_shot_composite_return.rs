@@ -863,3 +863,154 @@ fn reviewed_hdr_probe_native_typed_sharp_and_held_have_exact_visibility_and_colo
     assert_eq!(serde_json::to_vec(&s.project).unwrap(),before);assert_eq!(s.undo.len(),undo);assert_eq!(sha(&film),film_before);assert_eq!(sha(&plate.join("plate.mov")),plate_before);
     assert!(fs::read_dir(&t.0).unwrap().all(|e|!e.unwrap().file_name().to_string_lossy().starts_with(".kimo-conform-")));
 }
+
+#[test]
+fn integrated_reviewed_foreground_environment_native_exposure_matches_sharp_controls_and_source(){
+    let t=Temp::new();let mut s=Session::new();let film=t.p("integrated-source.mov");let(num,den)=(24000,1001);let fps=num as f64/den as f64;
+    exact_cfr_source(&film,num,den);call(&mut s,"new_project",json!({"width":32,"height":32,"fps":fps}));
+    let a=call(&mut s,"import_media",json!({"path":film}))["asset_id"].clone();call(&mut s,"pin_original_media",json!({"asset_ids":[a]}));
+    let tr=call(&mut s,"add_track",json!({}))["track_id"].clone();let c=call(&mut s,"add_clip",json!({"track_id":tr,"source_type":"media","asset_id":a,"start":0.,"in_point":3./fps,"duration":2./fps}))["clip_id"].clone();
+    let plate=t.p("integrated-plate");let pt=call(&mut s,"export_native_shot_plate",json!({"clip_id":c,"output_dir":plate,"handle_frames_before":1,"handle_frames_after":1,"raw_source_only":true,"max_output_mib":16}));
+    let pd=pt["manifest_sha256"].as_str().unwrap().to_owned();let p:Value=serde_json::from_slice(&fs::read(plate.join("plate-map.json")).unwrap()).unwrap();let rows=p["plate_frames"].as_array().unwrap();assert_eq!(rows.len(),4);
+    let qd=t.p("reviewed-integrated-plan");fs::create_dir(&qd).unwrap();let base=qd.join("base.tif");let arm=qd.join("arm.tif");let normal=qd.join("normal.tif");
+    rgb_tiff(&base,&[128,64,192,200,50,20,30,220,90,220,200,60]);rgb_tiff(&arm,&[128,64,160,255,192,20,80,64,255,220,140,96]);rgb_tiff(&normal,&[128,128,255,160,128,250,95,128,250,128,161,250]);
+    let assets=vec![texture_asset(&base,json!({"kind":"color","gamut_id":0,"transfer":"srgb"})),texture_asset(&arm,json!({"kind":"data"})),texture_asset(&normal,json!({"kind":"data"}))];
+    let probe_path=qd.join("woodland.kimopx");let mut hdr=kimo_core::effects::Frame::new(16,8);
+    for px in hdr.d.chunks_exact_mut(4){px.copy_from_slice(&[2.,4.,8.,1.]);}
+    let raw_probe=kimo_core::pixels::encode(&hdr).unwrap();fs::write(&probe_path,&raw_probe).unwrap();
+    // A visible HDR sample carries only 1/5 of the triangular held shutter.
+    // Use a deliberately bright authored fixture so extended CG radiance
+    // remains above display white after the exact weighted average, rather
+    // than relying on a sharp-holdout HDR witness alone.
+    let gain=32.;
+    let probe=json!({"file":"woodland.kimopx","bytes":raw_probe.len(),"sha256":sha(&probe_path),"width":16,"height":8,
+        "encoding":"scene_linear_rec709_relative_radiance","orientation":"north_minus_world_y","yaw_degrees":37.,"reference_white_nits":100.,"intensity":gain,
+        "bake":{"irradiance_width":16,"prefilter_width":32,"levels":4,"brdf_lut_size":16,"samples":64}});
+    let mut held=held_plan(&p,&pd);bind_held_texture_bundle(&mut held,&assets,"kimo.native-shot-composite-plan.4");bind_environment_probe(&mut held,&probe,"held_exposure");
+    // Same reviewed camera in every tap. Keep the known analytically blocked
+    // center receiver at z4 with directional light (-1,0,1): move the small
+    // cube to world X=2 rather than legacy moving-camera X=2.5.
+    for row in held["frames"].as_array_mut().unwrap(){
+        for (j,x) in row["samples"].as_array_mut().unwrap().iter_mut().enumerate(){let wx=[0.,2.,-3.][j];x["camera"]=held_camera(0.);x["node_worlds"]=json!([held_world(wx)]);}
+    }
+    let no_holdout=held.clone();
+    held["schema"]=json!("kimo.native-shot-composite-plan.7");held["plate_holdout_policy"]=json!("foreground_camera_axis_z_binary_v1");
+    for (i,row) in rows.iter().enumerate(){
+        let path=qd.join(format!("holdout-{i:06}.exr"));
+        // Four independent map cases: front left half, exact receiver tie
+        // left half (nearer cube still wins), no foreground, far foreground.
+        write_foreground_holdout(&path,(32,32),[0,0],|x,_|if i==0&&x<=16{(1.,1.)}else if i==1&&x<=16{(4.,1.)}else if i==3{(10.,1.)}else{(0.,0.)});
+        let cam=held["frames"][i]["camera"].clone();held["frames"][i]["holdout"]=holdout_member(&path,row,&cam);
+    }
+    let h=write_plan(&qd,&held);let before=serde_json::to_vec(&s.project).unwrap();let undo=s.undo.len();let film_before=sha(&film);let plate_before=sha(&plate.join("plate.mov"));
+    let reject=|s:&mut Session,bad:Value,name:&str,needle:&str|{
+        let bh=write_plan(&qd,&bad);fail(s,&op_request(&plate,&pd,&qd,&bh,&t.p(name)),needle);
+    };
+    let mut bad=held.clone();bad["schema"]=json!("kimo.native-shot-composite-plan.6");reject(&mut s,bad,"legacy-combination","foreground holdout fields require explicit plan.5");
+    let mut bad=held.clone();bad["schema"]=json!("kimo.native-shot-composite-plan.5");reject(&mut s,bad,"old-scalar-combination","scalar opaque materials");
+    let mut bad=held.clone();bad.as_object_mut().unwrap().remove("environment_probe");reject(&mut s,bad,"missing-probe","one reviewed environment_probe");
+    let mut bad=held.clone();bad.as_object_mut().unwrap().remove("texture_bundle");reject(&mut s,bad,"missing-textures","explicit reviewed TIFF texture assets");
+    let mut bad=held.clone();bad["frames"][3].as_object_mut().unwrap().remove("holdout");reject(&mut s,bad,"missing-map","every original picture and handle");
+    let mut bad=held.clone();bad["frames"][1]["holdout"]["source_pts"]=json!(123456);reject(&mut s,bad,"map-clock","ordinal, PTS interval");
+    let mut bad=held.clone();bad["frames"][2]["samples"][1]["camera"]["eye"][0]=json!(0.125);reject(&mut s,bad,"moving-camera","bit-identical registered camera");
+    let mut bad=held.clone();bad["frames"][2]["samples"][2]["camera"]["eye"][0]=json!(-0.0);reject(&mut s,bad,"signed-zero-camera","bit-identical registered camera");
+    let mut bad=held.clone();bad["frames"][0]["holdout"]["camera"]["eye"][0]=json!(0.125);reject(&mut s,bad,"map-camera","exact camera binding");
+    let mut bad=held.clone();bad["options"]["pixel_grid"]=json!(2);reject(&mut s,bad,"subpixel-mask","pixel_grid=1");
+    let mut bad=held.clone();bad["render_sampling"]=json!("sharp");reject(&mut s,bad,"sharp-held-mix","held plate exposure fields");
+    let first_map=qd.join("holdout-000000.exr");let original_map=fs::read(&first_map).unwrap();
+    let mut changed=original_map.clone();changed[0]^=1;fs::write(&first_map,&changed).unwrap();assert_eq!(write_plan(&qd,&held),h);
+    fail(&mut s,&op_request(&plate,&pd,&qd,&h,&t.p("stale-map")),"member content identity mismatch");
+    write_foreground_holdout(&first_map,(32,32),[0,0],|_,_|(1.,0.5));let mut bad=held.clone();
+    bad["frames"][0]["holdout"]=holdout_member(&first_map,&rows[0],&held["frames"][0]["camera"]);reject(&mut s,bad,"fractional-coverage","binary +0/1 M");
+    fs::write(&first_map,&original_map).unwrap();assert_eq!(write_plan(&qd,&held),h);
+
+    let mut sharp_dirs=Vec::new();let mut sharp_receipts=Vec::new();
+    for j in 0..3{
+        let mut q=held.clone();q["render_sampling"]=json!("sharp");q.as_object_mut().unwrap().remove("exposure");q.as_object_mut().unwrap().remove("plate_temporal_policy");
+        for row in q["frames"].as_array_mut().unwrap(){
+            let x=row["samples"][j].clone();row["camera"]=x["camera"].clone();row["node_worlds"]=x["node_worlds"].clone();row.as_object_mut().unwrap().remove("samples");
+        }
+        let world=q["frames"][0]["node_worlds"][0].clone();q["scene"]["nodes"][0]["world"]=world;
+        let qh=write_plan(&qd,&q);let dest=t.p(&format!("integrated-sharp-{j}"));let r=call(&mut s,"render_native_shot_composite_return",op_request(&plate,&pd,&qd,&qh,&dest));
+        assert_eq!(r["decoded_foreground_holdout_count"],4);let immutable=r["prepared_texture_mip_bytes"].as_u64().unwrap()+r["environment"]["retained_bytes"].as_u64().unwrap();
+        assert_eq!(r["stage_workspace"]["mandatory_integrated_holdout_render_bytes"],immutable+32*32*32);
+        assert_eq!(r["environment"]["prepared_environment_probe_count"],1);assert_eq!(r["environment"]["prepared_texture_set_count"],1);
+        let receipt:Value=serde_json::from_slice(&fs::read(dest.join("native-composite-receipt.json")).unwrap()).unwrap();assert_eq!(receipt["schema"],"kimo.native-shot-composite-receipt.7");
+        sharp_receipts.push(receipt);sharp_dirs.push(dest);
+    }
+    let nqh=write_plan(&qd,&no_holdout);let no_map_dest=t.p("plan6-held-control");call(&mut s,"render_native_shot_composite_return",op_request(&plate,&pd,&qd,&nqh,&no_map_dest));
+    let no_map_receipt:Value=serde_json::from_slice(&fs::read(no_map_dest.join("native-composite-receipt.json")).unwrap()).unwrap();assert_eq!(no_map_receipt["schema"],"kimo.native-shot-composite-receipt.6");
+    assert_eq!(write_plan(&qd,&held),h);let dest=t.p("integrated-held-return");let result=call(&mut s,"render_native_shot_composite_return",op_request(&plate,&pd,&qd,&h,&dest));
+    assert_eq!(result["native_returned_frames"],4);assert_eq!(result["record_frames"],2);assert_eq!(result["decoded_foreground_holdout_count"],4);
+    assert_eq!(result["environment"]["prepared_environment_probe_count"],1);assert_eq!(result["environment"]["prepared_texture_set_count"],1);
+    let immutable=result["prepared_texture_mip_bytes"].as_u64().unwrap()+result["environment"]["retained_bytes"].as_u64().unwrap();
+    assert_eq!(result["stage_workspace"]["mandatory_integrated_holdout_render_bytes"],immutable+32*32*73);
+    assert_eq!(result["stage_workspace"]["foreground_holdout_resident_bytes_per_picture"],16*32*32);
+    assert_eq!(result["stage_workspace"]["integrated_source_copy_verify_workspace_bytes"],(2<<20)+(64<<10));
+    assert_eq!(result["stage_workspace"]["integrated_linear_encode_live_admission_bytes"],32*32*(3+32)+16);
+    assert_eq!(result["stage_workspace"]["integrated_return_readback_raw_queue_header_admission_bytes"],result["stage_workspace"]["readback_eviction_headroom_bytes"]);
+    assert_eq!(result["stage_workspace"]["integrated_writer_and_readback_disjoint_headroom_estimate_bytes"],
+        result["stage_workspace"]["writer_eviction_headroom_bytes"].as_u64().unwrap().max(result["stage_workspace"]["readback_eviction_headroom_bytes"].as_u64().unwrap()));
+    assert!(result["stage_workspace"]["mandatory_mips_probe_and_native_frame_workspace_bytes"].as_u64().unwrap()
+        >=immutable+32*32*16+result["stage_workspace"]["integrated_writer_and_readback_disjoint_headroom_estimate_bytes"].as_u64().unwrap());
+    let receipt:Value=serde_json::from_slice(&fs::read(dest.join("native-composite-receipt.json")).unwrap()).unwrap();
+    assert_eq!(receipt["schema"],"kimo.native-shot-composite-receipt.7");assert_eq!(receipt["decoded_foreground_holdout_count"],4);
+    let manifest:Value=serde_json::from_slice(&fs::read(dest.join("return-manifest.json")).unwrap()).unwrap();assert_eq!(manifest["schema"],"kimo.native-shot-return.1");
+    let raw=decode(&plate.join("plate.mov"),"yuv444p");let fb=32*32*3;let center=16*32+16;let mut hidden=0u64;let mut typed=0u64;let mut signed=0usize;let mut hdr_witness=0usize;
+    let irradiance=[2.*std::f64::consts::PI,4.*std::f64::consts::PI,8.*std::f64::consts::PI].map(|v|v*gain);
+    for (i,row) in rows.iter().enumerate(){
+        let f=row["plate_frame"].as_i64().unwrap();let name=format!("frame-{f:06}.exr");
+        let actual=read_held_exr(&dest.join(&name));let no_map=read_held_exr(&no_map_dest.join(&name));let controls:Vec<_>=sharp_dirs.iter().map(|d|read_held_exr(&d.join(&name))).collect();
+        let pm=oracle(&raw[i*fb..(i+1)*fb],8,center);
+        let frame_receipt=&receipt["frames"][i];let reviewed=&held["frames"][i]["holdout"];
+        assert_eq!(frame_receipt["reviewed_foreground_holdout"],*reviewed);
+        assert_eq!(sha(&dest.join(reviewed["file"].as_str().unwrap())),reviewed["sha256"]);
+        assert_eq!(frame_receipt["linear_plate_sample_sha256"],no_map_receipt["frames"][i]["linear_plate_sample_sha256"]);
+        let temporal=&frame_receipt["held_plate_exposure"];assert_eq!(temporal["held_foreground_map_sha256"],reviewed["sha256"]);assert_eq!(temporal["held_foreground_camera"],reviewed["camera"]);
+        let taps=temporal["samples"].as_array().unwrap();assert_eq!(taps.len(),3);let work=taps.iter().map(|x|x["stats"]["traversal_work"].as_u64().unwrap()).sum::<u64>();assert_eq!(temporal["cumulative_traversal_work"],work);
+        for (j,tap) in taps.iter().enumerate(){
+            let st=&tap["stats"];assert_eq!(st,&sharp_receipts[j]["frames"][i]["stats"]);assert!(st.get("parallel_execution").is_none());
+            assert_eq!(st["environment_shaded_subsamples"],st["beauty"]["covered_subsamples"]);typed+=st["beauty"]["textured_subsamples"].as_u64().unwrap();
+            hidden+=st["plate_holdout"]["suppressed_cg_subsamples"].as_u64().unwrap()+st["plate_holdout"]["suppressed_receiver_subsamples"].as_u64().unwrap();
+        }
+        for (k,got) in actual.iter().enumerate(){
+            let original=oracle(&raw[i*fb..(i+1)*fb],8,k);
+            for j in 0..4{
+                let a=controls[0][k][j];let b=controls[1][k][j];let c=controls[2][k][j];
+                let want=if a.to_bits()==b.to_bits()&&b.to_bits()==c.to_bits(){a}else{((f64::from(a)+3.*f64::from(b)+f64::from(c))/5.)as f32};
+                assert_eq!(got[j].to_bits(),want.to_bits(),"integrated weighted float ordinal {i} pixel {k} channel {j}");
+                if i==0&&k%32<=16{assert!((got[j]-original[j]).abs()<2e-6);}
+                if i>=2||k%32>16{assert_eq!(got[j].to_bits(),no_map[k][j].to_bits());}
+                if j<3&&got[j]<0.{signed+=1;}if j<3&&got[j]>1.&&i>=2{hdr_witness+=1;}
+            }
+            assert_eq!(got[3],1.);
+        }
+        if i==0{for j in 0..3{assert!((actual[center][j]-pm[j]).abs()<2e-6);}}
+        if i==1{
+            assert!((0..3).any(|j|(controls[0][center][j]-pm[j]).abs()>0.01)); // nearer CG survives receiver tie
+            for j in 0..3{
+                assert!((controls[1][center][j]-pm[j]).abs()<2e-6);assert!((controls[2][center][j]-pm[j]).abs()<2e-6);
+                let ratio=irradiance[j]/(irradiance[j]+3.);
+                let expected=3./5.*f64::from(pm[j])*(1.-ratio);
+                assert!((f64::from(actual[center][j])-f64::from(no_map[center][j])-expected).abs()<4e-6,"receiver tie must suppress direct shadow with probe fill");
+            }
+        }
+    }
+    eprintln!("integrated native nontrivial witnesses: hidden={hidden} typed={typed} signed={signed} hdr_over_white={hdr_witness}");
+    assert!(hidden>0&&typed>0&&signed>0&&hdr_witness>0,
+        "integrated native nontrivial witnesses: hidden={hidden} typed={typed} signed={signed} hdr_over_white={hdr_witness}");
+    let record=t.p("integrated-record");let rr=call(&mut s,"ingest_native_shot_return",json!({"plate_directory":plate,"plate_manifest_sha256":pd,"return_directory":dest,"return_manifest_sha256":result["return_manifest_sha256"],"output_dir":record,"max_output_mib":16}));
+    assert_eq!(rr["native_returned_frames"],4);assert_eq!(rr["record_frames"],2);
+    let map:Value=serde_json::from_slice(&fs::read(record.join("return-map.json")).unwrap()).unwrap();assert_eq!(map["record_frame_map"],p["record_frame_map"]);
+    // A native Plan7 output itself contains every exact reviewed member for
+    // a portable rerender without the pre-render authoring directory.
+    let portable=t.p("integrated-portable");let replay=call(&mut s,"render_native_shot_composite_return",op_request(&plate,&pd,&dest,&h,&portable));assert_eq!(replay["decoded_foreground_holdout_count"],4);
+    for row in rows{
+        let f=row["plate_frame"].as_i64().unwrap();let name=format!("frame-{f:06}.exr");
+        let expected=read_held_exr(&dest.join(&name));let rerender=read_held_exr(&portable.join(&name));let actual=kimo_core::pixels::read(record.join(format!("media/frame-{f:06}.kimopx")).to_str().unwrap()).unwrap();
+        assert!(actual.d.iter().zip(expected.iter().flatten()).all(|(a,b)|a.to_bits()==b.to_bits()));
+        assert!(rerender.iter().zip(&expected).all(|(a,b)|a.map(f32::to_bits)==b.map(f32::to_bits)));
+    }
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(),before);assert_eq!(s.undo.len(),undo);assert_eq!(sha(&film),film_before);assert_eq!(sha(&plate.join("plate.mov")),plate_before);
+    assert!(fs::read_dir(&t.0).unwrap().all(|e|!e.unwrap().file_name().to_string_lossy().starts_with(".kimo-conform-")));
+}

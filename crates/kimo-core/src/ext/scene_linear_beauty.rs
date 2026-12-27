@@ -40,8 +40,10 @@ pub(in crate::ext) fn stamped_composite_workspace(width: usize, height: usize) -
     let chunks = width.div_ceil(tw).checked_mul(height.div_ceil(th)).ok_or("native EXR chunk overflow")?;
     let readback = crate::color::exr_channels::registered_workspace_bytes(pixels, raw, chunks)?;
     // Writer scratch is not concurrent with strict readback. Allow ample
-    // single PIZ tile / Huffman and metadata/table storage. This estimate is
-    // only a cache-eviction threshold, NEVER an additional shot refusal.
+    // single PIZ tile / Huffman and metadata/table storage. Legacy profiles
+    // use this estimate only for eviction. Explicit integrated Plan7 also
+    // conservatively admits it as disjoint writer workspace, not an exact
+    // allocator measurement or a quality fallback.
     let writer_headroom = raw.saturating_mul(8)
         .saturating_add(4 << 20)
         .saturating_add(chunks.saturating_mul(128));
