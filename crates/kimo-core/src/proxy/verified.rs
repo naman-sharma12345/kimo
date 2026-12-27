@@ -1163,7 +1163,7 @@ pub(crate) fn preview_vfr_clip(
         || p.editorial
             .multicams
             .values()
-            .any(|m| m.generated_ids.values().any(|id| id == clip_id))
+            .any(|m| m.track_id == tr.id || m.generated_ids.values().any(|id| id == clip_id))
     {
         return Err("VFR clip source monitor requires a plain forward unity-speed picture cut; no retime, transition, effect, transform, matte, interpolation or unflattened multicam".into());
     }

@@ -828,6 +828,24 @@ fn verified_vfr_clip_refuses_ambiguous_authored_timing_transforms_and_stale_file
     s.project.tracks[0].muted = true;
     deny(&mut s, json!(121), "inactive");
     s.project = clean.clone();
+    // The old multicam record predates generated_ids; track identity alone
+    // still prevents treating its synthesized cuts like flattened media.
+    s.project.editorial.multicams.insert(
+        "legacy".into(),
+        kimo_core::editorial::Multicam {
+            grid_fps: None,
+            generated_ids: Default::default(),
+            generated_digest: None,
+            track_id: clean.tracks[0].id.clone(),
+            angles: vec![],
+            switches: vec![],
+            audio_angle: 0,
+            start: 0.,
+            duration: 1.,
+        },
+    );
+    deny(&mut s, json!(121), "unflattened multicam");
+    s.project = clean.clone();
     s.project.fps = 29.97;
     deny(&mut s, json!(121), "exact");
     s.project = clean.clone();
