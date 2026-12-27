@@ -10,6 +10,26 @@ pub(super) fn crosses(a: i64, b: i64, lo: i64, hi: i64) -> bool {
     (a < lo && lo < b) || (a < hi && hi < b)
 }
 
+/// Compare the actual occupied half-open lattice on each member, rather than
+/// classifying a fractional tick roundoff as an orphan audible sample. Keep the
+/// authority itself in original ticks; only the cut-through predicate projects.
+pub(super) fn member_range(m: &Member, k: Clock, lo: i64, hi: i64) -> (i64, i64, i64, i64) {
+    if m.picture {
+        (m.start, m.end, lo, hi)
+    } else {
+        (
+            k.nearest_sample(m.start),
+            k.nearest_sample(m.end),
+            k.nearest_sample(lo),
+            k.nearest_sample(hi),
+        )
+    }
+}
+pub(super) fn member_crosses(m: &Member, k: Clock, lo: i64, hi: i64) -> bool {
+    let (a, b, l, r) = member_range(m, k, lo, hi);
+    crosses(a, b, l, r)
+}
+
 pub(super) fn preflight(p: &Project, k: Clock, lo: i64, hi: i64) -> Result<(), String> {
     // A nonintegral displacement can move a downstream microphone by a
     // different native sample count from its picture. Never interpolate or
@@ -194,10 +214,11 @@ pub(super) fn linked(
     let right = pic.start < hi && hi < pic.end;
     if !(left || right)
         || g.members.iter().any(|m| {
-            (m.start < lo && lo < m.end) != left
-                || (m.start < hi && hi < m.end) != right
-                || (left && !right && m.end > hi)
-                || (right && !left && m.start < lo)
+            let (a, b, l, r) = member_range(m, k, lo, hi);
+            (a < l && l < b) != left
+                || (a < r && r < b) != right
+                || (left && !right && b > r)
+                || (right && !left && a < l)
         })
     {
         return Err(format!(

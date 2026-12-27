@@ -275,7 +275,8 @@ fn groups(
         let mut touched = false;
         for m in &selected {
             if r.split_boundaries {
-                touched |= m.end > lo;
+                let (_, b, l, _) = partial::member_range(m, k, lo, hi);
+                touched |= b > l;
             } else {
                 let c = class(m.start, m.end, lo, hi)
                     .map_err(|e| format!("linked group '{id}', member '{}': {e}", m.clip_id))?;
@@ -299,7 +300,7 @@ fn groups(
             }
             if g.members
                 .iter()
-                .any(|m| partial::crosses(m.start, m.end, lo, hi))
+                .any(|m| partial::member_crosses(m, k, lo, hi))
             {
                 partial::linked(p, id, g, &by, k, lo, hi, candidate, changes)?;
                 continue;
@@ -307,9 +308,14 @@ fn groups(
         }
         let action = class(g.picture().start, g.picture().end, lo, hi)?;
         if action == Class::Before
-            || g.members
-                .iter()
-                .any(|m| class(m.start, m.end, lo, hi) != Ok(action))
+            || g.members.iter().any(|m| {
+                let (a, b, l, r) = if r.split_boundaries {
+                    partial::member_range(m, k, lo, hi)
+                } else {
+                    (m.start, m.end, lo, hi)
+                };
+                class(a, b, l, r) != Ok(action)
+            })
         {
             return Err(format!(
                 "linked group '{id}' has interleaved sound handles across the range; split or align the whole group first"

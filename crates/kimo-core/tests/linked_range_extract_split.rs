@@ -551,3 +551,56 @@ fn both_exteriors_of_one_group_get_guarded_ids_and_exact_independent_sound_exten
     assert_eq!(frames(&mut s, 7), got);
     pcm(&s, source, true);
 }
+
+#[test]
+fn native_equivalent_fractional_ticks_at_exact_boundaries_are_not_orphan_sound() {
+    let dir = Dir::new();
+    let paths = vec![dir.0.join("movie.mov"), dir.0.join("mic.wav")];
+    movie(&paths[0], 2);
+    wav(&paths[1], 11);
+    let mut s = fresh();
+    let v = track(&mut s, "picture");
+    let a = track(&mut s, "recorder");
+    let assets = import(&mut s, &paths, true);
+    let mut groups = vec![];
+    for (lo, hi, src, ip) in [(0, 1, 1, 111), (1, 6, 4, 222), (6, 10, 9, 333)] {
+        let p = picture(&mut s, &v, &assets[0], lo, hi, src);
+        let m = mic(&mut s, &a, &assets[1], sample(lo), sample(hi), ip);
+        groups.push(link(&mut s, &p, &[&m]));
+    }
+    let before_left = member(&mut s, &groups[0], &a);
+    let before_right = member(&mut s, &groups[2], &a);
+    let left_picture = member(&mut s, &groups[0], &v);
+    // frame 1 is 8008 ticks while its nearest sample is 8010 ticks;
+    // literally comparing ticks would incorrectly leave an orphan at In.
+    assert_eq!(
+        field_tick(&before_left, "end_tick"),
+        field_tick(&left_picture, "end_tick") + 2
+    );
+    assert_eq!(before_left["end_sample"], sample(1));
+    let args = json!({"start_frame":1,"end_frame":6,"track_ids":[v,a],"marker_mode":"preserve","boundary_mode":"split"});
+    let out = apply(&mut s, &args);
+    assert_eq!(out["changes"]["created_clips"], 0);
+    assert_eq!(out["changes"]["removed_group_ids"], json!([groups[1]]));
+    assert_eq!(member(&mut s, &groups[0], &a), before_left);
+    let new = member(&mut s, &groups[2], &a);
+    assert_eq!(new["source_in_tick"], before_right["source_in_tick"]);
+    assert_eq!(
+        field_tick(&new, "start_tick"),
+        field_tick(&before_right, "start_tick") - 5 * 8008
+    );
+    assert_eq!(new["start_sample"], sample(1));
+    let pcm = kimo_core::audio::mix_strict(&s.project).unwrap();
+    for (j, v) in pcm.iter().enumerate() {
+        let i = j as i64 / 2;
+        let ch = j as i64 % 2;
+        let expected = if i < sample(1) {
+            val(111 + i, ch, 11)
+        } else if i < sample(5) {
+            val(333 + i - sample(1), ch, 11)
+        } else {
+            0
+        };
+        assert_eq!(*v, expected as f32 / 32768.);
+    }
+}
