@@ -122,14 +122,14 @@ def panel(path,src,before,after,diff,metric):
     def display(a):
         x=np.clip(a[:,:,:3],0,1);v=np.where(x<=.0031308,x*12.92,1.055*x**(1/2.4)-.055)
         return Image.fromarray(np.uint8(np.round(v*255)))
-    canvas=Image.new("RGB",(1320,830),"#111922");draw=ImageDraw.Draw(canvas)
+    canvas=Image.new("RGB",(1320,918),"#111922");draw=ImageDraw.Draw(canvas)
     def text(x,y,s,size=20,col="#e1eaf1"):draw.text((x,y),s,fill=col,font=ImageFont.load_default(size=size))
     text(20,15,"KIMO / REVIEWED DEEP LIGHT GROUPS",18,"#8ed0dc")
     text(20,46,"Change rendered contributions inside overlapping deep samples.",30)
-    for (x,y),title,data in [((20,118),"Original flat CC0 camera plate",src),((670,118),"Original warm key / cool fill",before),((20,484),"Reweighted key / fill (actual native flatten)",after),((670,484),"Amplified change (raster view only)",np.clip(diff*3.,0,1))]:
+    for (x,y),title,data in [((20,118),"Original flat CC0 camera plate",src),((670,118),"Original warm key / cool fill",before),((20,520),"Reweighted key / fill (actual native flatten)",after),((670,520),"Amplified change (raster view only)",np.clip(diff*3.,0,1))]:
         text(x,y-26,title,18,"#f5c674")
-        canvas.paste(display(data).resize((630,320),Image.Resampling.LANCZOS),(x,y))
-    text(20,810,f"{metric['native_words_exact']:,} native words checked; {metric['unchanged_outside_pixels']:,} outside pixels unchanged. Original depth / opacity / IDs retained.",15,"#9dd0d6")
+        canvas.paste(display(data).resize((630,354),Image.Resampling.LANCZOS),(x,y))
+    text(20,888,f"{metric['native_words_exact']:,} native words checked; {metric['unchanged_outside_pixels']:,} outside pixels unchanged. Original depth / opacity / IDs retained.",15,"#9dd0d6")
     canvas.save(path)
 
 def run(call,stock,out):
