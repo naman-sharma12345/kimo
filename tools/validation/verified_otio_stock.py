@@ -89,7 +89,9 @@ def main():
     a=ap.parse_args();out=a.out.resolve();out.mkdir(parents=True,exist_ok=False)
     stock=a.stock.resolve();assert hashlib.sha1(stock.read_bytes()).hexdigest()=="3835d09b8ed499b1f808c39789da5be9c7990381","not the reviewed CC0 Mt Hood original"
     sha=digest(stock);engine=str(a.engine.resolve())
+    binary_sha=digest(Path(engine))
     with Kimo(engine) as k:
+        server=k.server_info
         aid,binding=setup(k,stock,sha);tid=k.call("add_track",name="Online Picture")["track_id"]
         for start,end,source in CUTS:
             k.call("add_clip",source_type="media",asset_id=aid,track_id=tid,start=start/24,
@@ -135,6 +137,7 @@ def main():
             d.text((x+5,y+HEIGHT+6),f"{word} | record frame {n}",fill=(231,235,241))
     canvas.save(out/"stock-otio-conform.png")
     report={"stock":"Mt Hood Aerial View / Pastelitodepapa / CC0","source_sha256":sha,
+            "tested_engine_sha256":binary_sha,"server_info":server,
             "source_frames":173,"source_fps":"25/1","record_fps":"24/1",
             "reference_cuts":CUTS,"sdk_version":otio.__version__,"samples":SAMPLE_FRAMES,
             "rgba16_frame_sha256":actual,"complete_rgba64_bytes_compared":len(actual)*WIDTH*HEIGHT*8,
