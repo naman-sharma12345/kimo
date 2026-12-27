@@ -1,19 +1,9 @@
-//! Fast export for cut-only timelines: plain media clips laid end to end (no effects, transforms, text, grades or
-//! transitions), plus plain audio clips (only volume, fades and position set). Such an edit is exported in ONE ffmpeg
-//! process instead of rendering every frame through kimo's compositor, so it runs as fast as ffmpeg itself:
-//!
-//! - **stream_copy**: every picture clip is a whole file (the last may be cut short), all with the same codec,
-//!   profile, pixel format, codec headers, size and frame rate, matching the project. The files are joined with
-//!   ffmpeg's concat demuxer and the video is COPIED (no re-encode: as fast as reading the files, no quality loss).
-//!   One clip on its own is the same case. The audio is mixed and encoded -- or, when every clip keeps its own sound
-//!   untouched and all files carry the same audio format, copied too: then this is exactly `ffmpeg -f concat -c copy`.
-//! - **direct_encode**: anything else that is still cut-only (trimmed clips, mixed sizes, frame rates or codecs).
-//!   ffmpeg decodes, conforms (the same fps and fit filters the renderer uses), joins and encodes with the same x264
-//!   settings as the normal export, in one pass.
-//!
-//! Eligibility is deliberately strict and checked on the project's own JSON, so any field this module does not know
-//! about that is not at its default (an effect, a mask, a transform, a grade, a speed change, text...) sends the
-//! export down the normal render path, with the reason reported.
+//! Legacy cut-only planning helpers and argument construction. The public
+//! background export command now uses `render::certified_copy` instead of
+//! these older optimistic stream-copy/direct-encode plans. The exact clip
+//! identity predicate is still shared with native render qualification and
+//! the explicitly requested legacy hybrid chunk planner; the lower-level
+//! historical plan/argv regression tests remain as implementation context.
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
