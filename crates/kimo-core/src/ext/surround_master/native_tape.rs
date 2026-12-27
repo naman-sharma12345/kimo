@@ -145,7 +145,7 @@ mod tests{
         let n=BLOCK_FRAMES as u64*2+13;
         let bytes=(0..n).flat_map(|i|(0..6).flat_map(move|ch|((i as f32)*7.+ch as f32).to_le_bytes())).collect::<Vec<_>>();
         let mut f=Cursor::new(bytes.clone());let mut r=Backwards::new(n).unwrap();
-        for i in (0..n as usize).rev(){assert_eq!(&r.read(&mut f).unwrap(),&bytes[i*FRAME_BYTES:(i+1)*FRAME_BYTES]);}
+        for i in (0..n as usize).rev(){assert_eq!(&r.read(&mut f).unwrap(),&bytes[i*FRAME_BYTES..(i+1)*FRAME_BYTES]);}
         assert!(r.read(&mut f).is_err());
         let mut partial=Cursor::new(vec![0u8;23]);assert!(Backwards::new(1).unwrap().read(&mut partial).is_err());
     }
