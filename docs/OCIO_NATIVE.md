@@ -317,3 +317,80 @@ python examples/pinned_ocio_pq_proof.py /path/native-mcp NEW_OUT \
 
 The optional build requires the exact matching official OCIO2.5.2 runtime,
 headers and Python module from the existing pinned view prerequisites.
+
+### Pinned nominal BT.2100 reference HLG output (schema21)
+
+`set_pinned_ocio_hlg_view_delivery` extends the exact same self-contained,
+immutable OCIO2.5.2 view contract. It does **not** reinterpret an already
+encoded HLG or PQ view as scene light. Separate caller declarations are
+required: scene input gamut/reference white, and physical Rec2020
+**display-linear** output space, nits represented by a unit of display
+linear RGB (`display_linear_unit_nits`, 1..target peak) and zero-black
+reference target (`target_peak_nits`, 400..2000). The unit is not inferred
+from the source white, output name, or target monitor. Example:
+
+```json
+{"selection":{"config_path":"view.ocio","source":"SceneRec2020","display":"Reference HDR signal","view":"Pinned linear output","input_gamut":1,"output_gamut":1,"output_transfer":7},"reference_white_nits":203,"hlg_display_linear":{"output_space":"DisplayLinearRec2020","display_linear_unit_nits":400,"target_peak_nits":1000}}
+```
+
+A listed non-data scene-reference `scene-linear` source and an explicit
+forward scene-to-display ViewTransform are required. Its exact listed
+non-data display-reference destination must have encoding `display-linear`
+and no to/from-reference transform. The config and source reference white
+remain SHA256/version/identity pinned. Looks are included once. The
+post-view display-light declaration is trusted only as an explicit contract;
+a config name cannot prove a physical gamut or luminance calibration.
+
+The view result is translated to absolute display Rec2020 nits. The
+[ITU-R BT.2100-3](https://www.itu.int/rec/R-REC-BT.2100-3-202502-I/en)
+Table 5 nominal reference display (Notes 5f/5i) is inverted: normalized
+RGB display light `d = unit_nits * rgb / target_peak_nits`,
+`Yd = dot(d,[0.2627,0.6780,0.0593])`, system gamma
+`g = 1.2 + 0.42 log10(target_peak_nits/1000)`, and scene RGB
+`s = d * Yd^((1-g)/g)` (black maps to black). Apply the HLG OETF once to
+`s`. There is no second output view, gamut matrix, tone map, gamut
+compression, ordinary project output transfer or inherited mastering data.
+The exact whole-frame preflight refuses physical components outside the
+nominal target and saturated highlights where inverse OOTF scene RGB
+would exceed one, even when each physical display component is below the
+peak. Only tiny floating roundoff tolerance is accepted; no hidden clipping
+of headroom. Unlike the production/exchange excursions described in
+BT.2100-3 Note 5h, this is a strict **nominal reference delivery** profile,
+not a general extended-range HLG interchange path.
+
+The existing explicit inspect, 16-bit signal PNG still and video routes
+select the pinned profile. Video supports full-range RGB16
+Rec2020/HLG FFV1 MKV and limited-range YUV42010 Rec2020/HLG BT2020 nonconstant
+luminance HEVC MP4. Both require opaque 16-bit coverage and staged
+transactional output; late invalid frames preserve an existing completed
+master. The selected unit, target, system gamma and zero black are project
+and receipt declarations. No measured mastering, black lift, adaptive
+surround, headroom, calibrated playback, static mastering or dynamic
+metadata claim. The PNG encodes signal samples rather than a calibrated
+HDR preview. Ordinary project delivery is unchanged. Clear with the same
+`set_pinned_ocio_view_delivery {"clear":true}`. A binding cannot be both
+pinned PQ and pinned HLG.
+
+HLG pin or literal HLG templates require schema21. A schema20 reader that
+predates the feature refuses these saves; tempo-only schema20, pinned
+PQ19, SDR18 and ordinary unchanged files retain their prior gates. A valid
+HLG21 declaration can be loaded without the optional native feature, but
+explicit view processing fails closed.
+
+The original noncommuting matrix fixture is exercised independently using
+analytic matrix and BT.2100 equations plus official PyOpenColorIO2.5.2.
+The proof uses original tiny numerical charts: 1000- and 600-nit targets,
+independent scene white203 and display units400/240, exact still/FFV1
+master bytes, HEVC10 tag and limited Y sample, stale pin/destination
+refusal, saturated inverse capacity and overpeak transactional refusal,
+reopen parity, unchanged ordinary output and old/default-reader behavior.
+The Rust numerical reference also covers 400 and 2000 nits. It is signal
+validation, not a visual HDR fidelity or film mastering assessment.
+
+```sh
+cargo test -p kimo-core --test pinned_ocio_hlg
+cargo test -p kimo-core --features native-ocio --test pinned_ocio_hlg
+cargo test -p kimo-core --lib pinned_hlg_units_multipeak_luma_and_atomic_saturation_refusal
+python examples/pinned_ocio_hlg_proof.py /path/native-mcp NEW_OUT \
+    --baseline /path/pre-HLG-schema20-mcp --default /path/default-schema21-mcp
+```

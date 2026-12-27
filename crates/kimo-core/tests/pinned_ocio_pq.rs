@@ -9,7 +9,7 @@ impl Drop for Temp{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
 fn managed()->Project{let mut p=Project::default();p.color_pipeline=Pipeline{enabled:true,linear_resample:true,working_gamut:1,input_gamut:1,input_transfer:8,output_gamut:0,output_transfer:1,reference_white:203.,..Default::default()};p}
 fn selection()->Selection{serde_json::from_value(json!({"config_path":"view.ocio","source":"SceneRec2020","display":"Reference HDR signal","view":"Pinned linear output","input_gamut":1,"output_gamut":1,"output_transfer":6})).unwrap()}
 fn pq()->PqViewBinding{PqViewBinding{output_space:"DisplayLinearRec2020".into(),display_linear_unit_nits:400.,target_peak_nits:1000.}}
-fn bind()->ReferenceBinding{ReferenceBinding{config_sha256:"9".repeat(64),reference_white_nits:203.,ocio_version:"2.5.2".into(),pq_display_linear:Some(pq())}}
+fn bind()->ReferenceBinding{ReferenceBinding{config_sha256:"9".repeat(64),reference_white_nits:203.,ocio_version:"2.5.2".into(),pq_display_linear:Some(pq()),hlg_display_linear:None}}
 #[test]
 fn explicit_pq_units_not_source_white_and_no_inherited_output(){
     let p=managed();let mut s=selection();assert!(!s.is_pinned_pq());s.pinned_reference_binding=Some(bind());

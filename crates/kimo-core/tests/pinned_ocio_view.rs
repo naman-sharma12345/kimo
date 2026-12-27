@@ -10,7 +10,7 @@ fn managed()->Project{
         reference_white:100.,..Default::default()};p
 }
 fn binding()->ReferenceBinding{
-    ReferenceBinding{config_sha256:"9".repeat(64),reference_white_nits:100.,ocio_version:"2.5.2".into(),pq_display_linear:None}
+    ReferenceBinding{config_sha256:"9".repeat(64),reference_white_nits:100.,ocio_version:"2.5.2".into(),pq_display_linear:None,hlg_display_linear:None}
 }
 #[test]
 fn legacy_selection_unchanged_and_pinned_shape_checks(){

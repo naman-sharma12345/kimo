@@ -12,6 +12,9 @@ pub struct ReferenceBinding {
     /// Absent is the original schema18 Rec709/sRGB pinned path.
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub pq_display_linear:Option<PqViewBinding>,
+    /// Separate schema21 nominal BT.2100 reference HLG profile; never PQ.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub hlg_display_linear:Option<HlgViewBinding>,
 }
 /// Physical units of the explicitly declared Rec2020 display-linear result
 /// of the pinned view, NOT inferred from a colorspace name or source white.
@@ -32,6 +35,25 @@ impl PqViewBinding {
         Ok(())
     }
 }
+/// Caller-declared physical Rec2020 display-linear view output, using a
+/// nominal zero-black BT.2100 reference target (no surround/black-lift model).
+#[derive(Clone,Debug,Serialize,Deserialize,PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct HlgViewBinding {
+    pub output_space:String,
+    pub display_linear_unit_nits:f64,
+    pub target_peak_nits:f64,
+}
+impl HlgViewBinding {
+    fn target(&self)->Result<super::hdr_validation::HlgTarget,String>{
+        if !literal_name(&self.output_space){return Err("pinned HLG requires exact literal display-linear output space".into())}
+        let target=super::hdr_validation::HlgTarget::new(self.target_peak_nits)?;
+        if !self.display_linear_unit_nits.is_finite()||!(1. ..=self.target_peak_nits).contains(&self.display_linear_unit_nits){
+            return Err("pinned HLG requires explicit display-linear unit1..target peak nits".into())
+        }
+        Ok(target)
+    }
+}
 fn literal_name(name:&str)->bool{!name.is_empty()&&name.len()<=4096&&!name.contains('\0')&&!name.contains('$')&&!name.contains('%')}
 #[derive(Clone,Debug,Serialize,Deserialize,PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -44,6 +66,8 @@ impl Selection {
     pub fn is_pinned(&self)->bool{self.pinned_reference_binding.is_some()}
     pub fn pinned_pq(&self)->Option<&PqViewBinding>{self.pinned_reference_binding.as_ref()?.pq_display_linear.as_ref()}
     pub fn is_pinned_pq(&self)->bool{self.pinned_pq().is_some()}
+    pub fn pinned_hlg(&self)->Option<&HlgViewBinding>{self.pinned_reference_binding.as_ref()?.hlg_display_linear.as_ref()}
+    pub fn is_pinned_hlg(&self)->bool{self.pinned_hlg().is_some()}
     fn validate_binding_shape(&self)->Result<(),String>{
         let Some(b)=&self.pinned_reference_binding else{return Ok(())};
         if b.ocio_version!=PINNED_OCIO_VERSION||b.config_sha256.len()!=64||!b.config_sha256.bytes().all(|x|x.is_ascii_digit()||(b'a'..=b'f').contains(&x)){
@@ -52,9 +76,13 @@ impl Selection {
         if !b.reference_white_nits.is_finite()||!(1. ..=10000.).contains(&b.reference_white_nits)||self.input_gamut>7{
             return Err("pinned OCIO requires finite source reference white 1..10000 nits and valid source gamut".into())
         }
+        if b.pq_display_linear.is_some()&&b.hlg_display_linear.is_some(){return Err("pinned OCIO HDR delivery must choose exactly one PQ or reference HLG binding".into())}
         if let Some(pq)=&b.pq_display_linear{
             pq.validate()?;
             if self.output_gamut!=1||self.output_transfer!=6{return Err("pinned PQ requires Rec2020 gamut1/ST2084 transfer6 signal".into())}
+        }else if let Some(hlg)=&b.hlg_display_linear{
+            hlg.target()?;
+            if self.output_gamut!=1||self.output_transfer!=7{return Err("pinned reference HLG requires Rec2020 gamut1/HLG transfer7 signal".into())}
         }else if self.output_gamut!=0||self.output_transfer!=1{
             return Err("pinned SDR OCIO requires explicit Rec709 gamut0/sRGB transfer1 output".into())
         }
@@ -67,14 +95,16 @@ impl Selection {
         Ok(())
     }
     #[cfg(feature="native-ocio")]
-    pub fn pin(self,p:&Project,reference_white_nits:f64)->Result<Self,String>{self.pin_with(p,reference_white_nits,None)}
+    pub fn pin(self,p:&Project,reference_white_nits:f64)->Result<Self,String>{self.pin_with(p,reference_white_nits,None,None)}
     #[cfg(feature="native-ocio")]
-    pub fn pin_pq(self,p:&Project,reference_white_nits:f64,pq:PqViewBinding)->Result<Self,String>{self.pin_with(p,reference_white_nits,Some(pq))}
+    pub fn pin_pq(self,p:&Project,reference_white_nits:f64,pq:PqViewBinding)->Result<Self,String>{self.pin_with(p,reference_white_nits,Some(pq),None)}
     #[cfg(feature="native-ocio")]
-    fn pin_with(mut self,p:&Project,reference_white_nits:f64,pq_display_linear:Option<PqViewBinding>)->Result<Self,String>{
+    pub fn pin_hlg(self,p:&Project,reference_white_nits:f64,hlg:HlgViewBinding)->Result<Self,String>{self.pin_with(p,reference_white_nits,None,Some(hlg))}
+    #[cfg(feature="native-ocio")]
+    fn pin_with(mut self,p:&Project,reference_white_nits:f64,pq_display_linear:Option<PqViewBinding>,hlg_display_linear:Option<HlgViewBinding>)->Result<Self,String>{
         if self.is_pinned(){return Err("pin is generated from current config bytes; do not supply a saved binding".into())}
         // Shape and current project declarations before any file access.
-        self.pinned_reference_binding=Some(ReferenceBinding{config_sha256:"0".repeat(64),reference_white_nits,ocio_version:PINNED_OCIO_VERSION.into(),pq_display_linear});
+        self.pinned_reference_binding=Some(ReferenceBinding{config_sha256:"0".repeat(64),reference_white_nits,ocio_version:PINNED_OCIO_VERSION.into(),pq_display_linear,hlg_display_linear});
         self.delivery(p)?;
         if super::ocio_config::version()!=PINNED_OCIO_VERSION{return Err("pinned view requires exact patched OCIO 2.5.2".into())}
         let(bytes,digest)=read_config(p,&self.config_path)?;
@@ -87,7 +117,12 @@ impl Selection {
     fn pinned_processor_from_text(&self,text:&str)->Result<super::ocio_config::Processor,String>{
         let config=super::ocio_config::Config::from_pinned_text(text)?;
         if let Some(pq)=self.pinned_pq(){config.pinned_linear_display_processor(&self.source,&self.display,&self.view,&pq.output_space)}
-        else{config.display_processor(&self.source,&self.display,&self.view)}
+        else if let Some(hlg)=self.pinned_hlg(){
+            // The same structural validator has the historical PQ diagnostic
+            // prefix. Keep that unchanged on the existing PQ19 path.
+            config.pinned_linear_display_processor(&self.source,&self.display,&self.view,&hlg.output_space)
+                .map_err(|e|e.replace("pinned PQ","pinned HLG"))
+        }else{config.display_processor(&self.source,&self.display,&self.view)}
     }
  pub fn delivery(&self,p:&crate::model::Project)->Result<super::pipeline::Pipeline,String>{
  let q=&p.color_pipeline;q.validate()?;self.validate_binding_shape()?;if q.is_reference_display_master(){return Err("clear HLG reference display delivery before using a separate native OCIO view; the view bypasses the configured inverse OOTF".into())}if !q.enabled||self.input_gamut!=q.working_gamut{return Err("view delivery requires enabled scene-linear project and input_gamut matching working_gamut; source space must represent that gamut/white".into())}
@@ -119,6 +154,10 @@ impl Selection {
  // Encoder-only settings describe the actual post-view display-linear signal,
  // not the pre-view editable scene/source encoding, which remains untouched.
  if let Some(pq)=self.pinned_pq(){d.working_gamut=1;d.input_gamut=1;d.input_transfer=0;d.reference_white=pq.display_linear_unit_nits;}
+ if let Some(hlg)=self.pinned_hlg(){
+    d.working_gamut=1;d.input_gamut=1;d.input_transfer=0;d.reference_white=hlg.display_linear_unit_nits;
+    d.hlg_reference_peak_nits=Some(hlg.target_peak_nits);d.hlg_input_reference_peak_nits=None;
+ }
  d.validate()?;super::encode_contract::high(&d,"hevc10")?;Ok(d)
  }
  #[cfg(feature="native-ocio")]
@@ -157,6 +196,17 @@ pub fn project_uses_pinned_ocio_pq(p:&Project)->bool{
         Value::Array(a)=>a.iter().any(literal),Value::String(s)=>s=="set_pinned_ocio_pq_view_delivery",_=>false
     }}
     p.ocio_view_delivery.as_ref().is_some_and(Selection::is_pinned_pq)||
+        p.templates.iter().any(|t|t.ops.iter().any(literal)||t.params.iter().filter_map(|p|p.default.as_ref()).any(literal))||
+        p.hooks.values().flatten().any(|h|literal(&h.args))
+}
+/// Nominal pinned reference HLG is its own reader feature, schema21.
+/// Integrate only after the published schema20 tempo support (no reader gap).
+pub fn project_uses_pinned_ocio_hlg(p:&Project)->bool{
+    fn literal(v:&Value)->bool{match v{
+        Value::Object(o)=>o.get("hlg_display_linear").is_some_and(|v|!v.is_null())||o.values().any(literal),
+        Value::Array(a)=>a.iter().any(literal),Value::String(s)=>s=="set_pinned_ocio_hlg_view_delivery",_=>false
+    }}
+    p.ocio_view_delivery.as_ref().is_some_and(Selection::is_pinned_hlg)||
         p.templates.iter().any(|t|t.ops.iter().any(literal)||t.params.iter().filter_map(|p|p.default.as_ref()).any(literal))||
         p.hooks.values().flatten().any(|h|literal(&h.args))
 }
@@ -214,16 +264,62 @@ fn encode_pinned_pq(pq:&PqViewBinding,f:&mut crate::effects::Frame)->Result<(),S
     }
     Ok(())
 }
+#[cfg(any(feature="native-ocio",test))]
+fn encode_pinned_hlg(hlg:&HlgViewBinding,f:&mut crate::effects::Frame)->Result<(),String>{
+    let target=hlg.target()?;super::frame::validate(f)?;
+    // RGB-only output cannot discard coverage. Check before any transform.
+    for(i,p)in f.d.chunks_exact(4).enumerate(){
+        if i%65536==0{crate::guard::check()}
+        if (p[3]*65535.+0.5) as u16!=u16::MAX{return Err(format!("pinned OCIO RGB-only view requires opaque 16-bit alpha (pixel {i}); composite over an explicit background first"))}
+    }
+    // Existing strict nominal BT.2100 inverse reference OOTF and OETF.
+    // The pinned view has already supplied declared Rec2020 display light;
+    // gamut1 is identity and the view's unit replaces the source white.
+    // HlgTarget checks physical peak AND saturated inverse scene capacity
+    // for the whole frame before any writes. Do not apply another OOTF.
+    target.encode_display_frame(f,1,hlg.display_linear_unit_nits)
+}
 #[cfg(feature="native-ocio")]
 fn apply_pinned(selection:&Selection,processor:&super::ocio_config::Processor,f:&mut crate::effects::Frame)->Result<(),String>{
     // Processor handles finite RGBA/alpha and transactionally applies RGB.
     processor.apply(f)?;
     if let Some(pq)=selection.pinned_pq(){encode_pinned_pq(pq,f)?;}
-    validate_pinned_canvas_codes(f,if selection.is_pinned_pq(){"Rec2020/PQ"}else{"Rec709/sRGB"})
+    else if let Some(hlg)=selection.pinned_hlg(){encode_pinned_hlg(hlg,f)?;}
+    validate_pinned_canvas_codes(f,if selection.is_pinned_pq(){"Rec2020/PQ"}else if selection.is_pinned_hlg(){"Rec2020/HLG"}else{"Rec709/sRGB"})
 }
 #[cfg(test)]
 mod pinned_canvas_tests {
     use super::*;
+    // Independent ITU-R BT.2100-3 Table 5, Notes 5f/5i; use display
+    // luminance coupling, not a per-channel power or scene OETF alone.
+    fn hlg_oracle(nits:[f64;3],peak:f64)->[f64;3]{
+        let gamma=1.2+0.42*(peak/1000.).log10();let d=nits.map(|v|v/peak);
+        let y=d[0]*0.2627+d[1]*0.6780+d[2]*0.0593;
+        let a:f64=0.17883277;let b=1.-4.*a;let c=0.5-a*(4.*a).ln();
+        if y==0.{return [0.;3]}
+        d.map(|v|{let e=v*y.powf((1.-gamma)/gamma);if e<=1./12.{(3.*e).sqrt()}else{a*(12.*e-b).ln()+c}})
+    }
+    #[test]
+    fn pinned_hlg_units_multipeak_luma_and_atomic_saturation_refusal(){
+        for peak in [400.,600.,1000.,2000.]{
+            let hlg=HlgViewBinding{output_space:"DisplayLinearRec2020".into(),display_linear_unit_nits:300.,target_peak_nits:peak};
+            let mut f=crate::effects::Frame{w:4,h:1,d:Vec::new()};
+            for nits in [[0.;3],[203.;3],[peak*0.36,peak*0.26,peak*0.14],[peak;3]]{
+                f.d.extend(nits.map(|v|(v/300.) as f32));f.d.push(1.);
+            }
+            let original=f.d.clone();encode_pinned_hlg(&hlg,&mut f).unwrap();
+            for (before,after) in original.chunks_exact(4).zip(f.d.chunks_exact(4)){
+                let want=hlg_oracle([before[0] as f64*300.,before[1] as f64*300.,before[2] as f64*300.],peak);
+                for j in 0..3{assert!((after[j] as f64-want[j]).abs()<2e-7,"{peak}: {} vs {}",after[j],want[j]);}assert_eq!(after[3],1.);
+            }
+        }
+        let hlg=HlgViewBinding{output_space:"DisplayLinearRec2020".into(),display_linear_unit_nits:400.,target_peak_nits:1000.};
+        // All components are <= peak but inverse scene red >1 (luma coupling).
+        let mut f=crate::effects::Frame{w:2,h:1,d:vec![0.25,0.25,0.25,1.,2.5,0.41666667,0.20833333,1.]};
+        let original=f.d.clone();assert!(encode_pinned_hlg(&hlg,&mut f).unwrap_err().contains("inverse OOTF exceeds nominal scene"));assert_eq!(f.d,original);
+        f.d[4]=2.51;let original=f.d.clone();assert!(encode_pinned_hlg(&hlg,&mut f).unwrap_err().contains("within target peak"));assert_eq!(f.d,original);
+        f.d[4]=0.1;f.d[7]=0.5;let original=f.d.clone();assert!(encode_pinned_hlg(&hlg,&mut f).unwrap_err().contains("opaque 16-bit alpha"));assert_eq!(f.d,original);
+    }
     #[test]
     fn pinned_pq_units_peak_and_preflight_are_absolute(){
         let pq=PqViewBinding{output_space:"DisplayLinearRec2020".into(),display_linear_unit_nits:400.,target_peak_nits:1000.};
@@ -267,7 +363,7 @@ pub fn render_pinned_still(p:&Project,path:&str,time:f64)->Result<Value,String>{
     let mut f=crate::render::render_frame(p,time,&cache)?;
     apply_pinned(s,&processor,&mut f)?;
     crate::render::staged_output::publish_completed(path,|dst|crate::colortools::write_rgba16_png(&f,dst))?;
-    Ok(serde_json::json!({"path":path,"bits":16,"frame_index":frame as u64,"time":time,"selection":s,"delivery":super::encode_contract::high(&delivery,"ffv1_16")?,"configured_project_output_applied":false,"looks_bypassed":false,"note":if s.is_pinned_pq(){"Rec2020/PQ encoded RGB16 signal samples; PNG is not an HDR playback or mastering metadata container. Caller-declared physical view units; ordinary output unchanged."}else{"Rec709/sRGB declared encoded RGB samples; not calibrated display evidence. Ordinary output unchanged."}}))
+    Ok(serde_json::json!({"path":path,"bits":16,"frame_index":frame as u64,"time":time,"selection":s,"delivery":super::encode_contract::high(&delivery,"ffv1_16")?,"configured_project_output_applied":false,"looks_bypassed":false,"note":if s.is_pinned_pq(){"Rec2020/PQ encoded RGB16 signal samples; PNG is not an HDR playback or mastering metadata container. Caller-declared physical view units; ordinary output unchanged."}else if s.is_pinned_hlg(){"Rec2020 reference HLG encoded RGB16 signal samples; declared zero-black target and view units, PNG is not an HDR playback container. Ordinary output unchanged."}else{"Rec709/sRGB declared encoded RGB samples; not calibrated display evidence. Ordinary output unchanged."}}))
 }
 #[cfg(feature="native-ocio")]
 pub fn export(p:&crate::model::Project,path:&str,format:&str,crf:u32)->Result<serde_json::Value,String>{
@@ -279,5 +375,5 @@ pub fn export(p:&crate::model::Project,path:&str,format:&str,crf:u32)->Result<se
     // Do not nest another publish transaction around it.
     super::pipeline::export_high_with(p,path,format,crf,&d,|f,_|apply_pinned(s,&processor,f))?
  }else{super::pipeline::export_high_with(p,path,format,crf,&d,|f,_|{processor.apply(f)?;excursions+=f.d.chunks_exact(4).filter(|v|v[..3].iter().any(|v|*v<0.||*v>1.)).count();Ok(())})?};
- Ok(serde_json::json!({"path":path,"duration":duration,"selection":s,"delivery":super::encode_contract::high(&d,format)?,"ocio_version":super::ocio_config::version(),"configured_project_output_applied":false,"looks_bypassed":false,"out_of_range_pixels":excursions,"note":if s.is_pinned_pq(){"Pinned scene-to-display-linear Rec2020 view, caller-declared physical output units/peak; strict peak preflight and exactly one native ST2084 encode. No ordinary output transform, inherited mastering metadata, HLG, or display certification."}else if s.is_pinned(){"Pinned config bytes and source reference white verified at start; strict nominal encoded output, immutable native processor, no implicit gamut/transfer/output transform. Caller declaration, not calibrated display evidence."}else{"Caller declares source gamut/white and actual view output encoding. Tags do not verify that declaration. Integer encoding clips0..1; no display/mastering certification. Stored view does not affect ordinary export. Existing project mastering metadata not inherited."}}))
+ Ok(serde_json::json!({"path":path,"duration":duration,"selection":s,"delivery":super::encode_contract::high(&d,format)?,"ocio_version":super::ocio_config::version(),"configured_project_output_applied":false,"looks_bypassed":false,"out_of_range_pixels":excursions,"note":if s.is_pinned_pq(){"Pinned scene-to-display-linear Rec2020 view, caller-declared physical output units/peak; strict peak preflight and exactly one native ST2084 encode. No ordinary output transform, inherited mastering metadata, HLG, or display certification."}else if s.is_pinned_hlg(){"Pinned Rec2020 display-linear view; caller-declared physical units and zero-black reference target, strict nominal inverse BT.2100 OOTF then OETF once. No ordinary output transform, inherited mastering metadata, extended range or calibrated display claim."}else if s.is_pinned(){"Pinned config bytes and source reference white verified at start; strict nominal encoded output, immutable native processor, no implicit gamut/transfer/output transform. Caller declaration, not calibrated display evidence."}else{"Caller declares source gamut/white and actual view output encoding. Tags do not verify that declaration. Integer encoding clips0..1; no display/mastering certification. Stored view does not affect ordinary export. Existing project mastering metadata not inherited."}}))
 }
