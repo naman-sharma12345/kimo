@@ -49,7 +49,7 @@ pub(crate) fn bind(
             strings.insert("hide_inputs".into(), "1".into());
         }
     }
-    super::multi_backing::validate_bind_project(project,g,strings)?;
+    super::multi_backing::validate_bind_project(project,g,strings,owner)?;
     // Check every upstream leg before storing the new wiring.
     let mut seen = HashSet::new();
     let mut todo: Vec<_> = strings

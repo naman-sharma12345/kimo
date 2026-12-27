@@ -133,6 +133,127 @@ pub(super) fn validate_clip_bindings(
     }
     Ok(())
 }
+/// Inspect the declared digital input dependency graph, not just distinct
+/// top-level names. A heldout plate that transitively reads a training role
+/// (or vice versa) cannot serve as independent evidence. An isolated clip
+/// renderer strips linked track mattes, so refuse those rather than silently
+/// inspect a different image from the declared capture. This is still not
+/// proof that independent physical captures were actually made.
+fn validate_role_dependencies(
+    p: &Project,
+    tracks: &[Track],
+    owner: &str,
+    g: &Graph,
+    strings: &BTreeMap<String, String>,
+    historical: bool,
+) -> Result<(), String> {
+    validate_clip_bindings(&g.nodes, strings)?;
+    let mut lookup = BTreeMap::new();
+    let mut pending: Vec<&crate::model::Clip> = tracks
+        .iter()
+        .flat_map(|t| t.clips.iter().map(|c| &**c))
+        .collect();
+    while let Some(c) = pending.pop() {
+        crate::guard::check();
+        if lookup.insert(c.id.as_str(), c).is_some() {
+            return Err(
+                "multi_backing_extract ambiguous duplicate clip identity in input scope".into(),
+            );
+        }
+        if lookup.len() > 32768 {
+            return Err("multi_backing_extract input dependency scope exceeds 32768 clips".into());
+        }
+        if let Source::Precomp { tracks, .. } = &c.source {
+            pending.extend(tracks.iter().flat_map(|t| t.clips.iter().map(|c| &**c)));
+        }
+    }
+    for n in g.nodes.iter().filter(|n| n.kind == KIND) {
+        let role_clips = n
+            .inputs
+            .iter()
+            .map(|(role, id)| (role.as_str(), strings[&format!("input:{id}")].as_str()))
+            .collect::<BTreeMap<_, _>>();
+        let train: BTreeSet<_> = role_clips
+            .iter()
+            .filter_map(|(&r, &id)| (r != "target" && !r.starts_with("heldout_")).then_some(id))
+            .collect();
+        let held: BTreeSet<_> = role_clips
+            .iter()
+            .filter_map(|(&r, &id)| r.starts_with("heldout_").then_some(id))
+            .collect();
+        for (&role, &root) in &role_clips {
+            let forbidden = if role.starts_with("heldout_") {
+                Some(&train)
+            } else if role == "target" {
+                None
+            } else {
+                Some(&held)
+            };
+            let mut todo = vec![root.to_string()];
+            let mut seen = BTreeSet::new();
+            while let Some(id) = todo.pop() {
+                crate::guard::check();
+                if !seen.insert(id.clone()) {
+                    continue;
+                }
+                if seen.len() > 32768 {
+                    return Err(
+                        "multi_backing_extract input dependency traversal exceeds scope bound"
+                            .into(),
+                    );
+                }
+                if id == owner {
+                    return Err(
+                        "multi_backing_extract input dependency cycle through graph owner".into(),
+                    );
+                }
+                if forbidden.is_some_and(|f| f.contains(id.as_str())) {
+                    return Err(format!("multi_backing_extract {role} has a transitive training/heldout dependency through clip '{id}'; roles must be independent"));
+                }
+                let c=lookup.get(id.as_str()).ok_or_else(||format!("multi_backing_extract required input/dependency '{id}' is missing from its reviewed timeline scope"))?;
+                if c.mask.as_ref().is_some_and(|m| m.matte.is_some()) {
+                    return Err(format!("multi_backing_extract {role} input/dependency '{id}' is track-matted; bake the actual registered plate explicitly first"));
+                }
+                todo.extend(
+                    crate::model::clip_refs(c)
+                        .into_iter()
+                        .map(|(_, id)| id)
+                        .filter(|id| !id.is_empty()),
+                );
+                if let Some(parent) = &c.parent {
+                    todo.push(parent.clone());
+                }
+                if let Source::Precomp { tracks, .. } = &c.source {
+                    todo.extend(
+                        tracks
+                            .iter()
+                            .flat_map(|t| t.clips.iter().map(|c| c.id.clone())),
+                    );
+                }
+                if !historical {
+                    // An arbitrary expression can dynamically reference other
+                    // clips; no sound/static dependency closure is available.
+                    if p.expr_scripts.iter().any(|x| x.clip_id == id) {
+                        return Err(format!("multi_backing_extract {role} input/dependency has live expression script; bake independently reviewed plates first"));
+                    }
+                    todo.extend(
+                        p.links
+                            .iter()
+                            .filter(|x| x.clip_id == id)
+                            .map(|x| x.driver_clip_id.clone()),
+                    );
+                    if let Some(occ) = p.occluders.get(&id) {
+                        todo.push(occ.src.clone());
+                    }
+                    if let Some((src, _)) = crate::planar::anchor_src(&id) {
+                        todo.push(src);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
 /// Validate actual frames rather than just their metadata. Inputs are
 /// registered by the artist as timeline rasters and sampled at the same
 /// frame time. No resizing, clamping, masking or fill is done in this node.
@@ -262,6 +383,9 @@ pub(super) fn validate_effect(
     if !graph_has(&v) {
         return Ok(());
     }
+    if strings.contains_key("mask_layer") {
+        return Err("multi_backing_extract cannot use an effect-level mask_layer; use explicit downstream graph/layer masking after the verified extraction".into());
+    }
     if strings.contains_key("wrapper_working_gamut") || strings.contains_key("ocio_domain") {
         return Err("multi_backing_extract requires actual scene-linear working inputs; no graph color-domain wrapper".into());
     }
@@ -316,6 +440,7 @@ pub(super) fn validate_bind_project(
     p: &Project,
     g: &Graph,
     strings: &BTreeMap<String, String>,
+    owner: &str,
 ) -> Result<(), String> {
     if !graph_has_typed(g) {
         return Ok(());
@@ -323,7 +448,7 @@ pub(super) fn validate_bind_project(
     if !managed(p) {
         return Err("multi_backing_extract requires current managed scene-linear project; disable legacy hdr_tonemap, color_tag_sanity, frame_blend_conform and adaptive_denoise".into());
     }
-    validate_clip_bindings(&g.nodes, strings)
+    validate_role_dependencies(p, &p.tracks, owner, g, strings, false)
 }
 fn check_host(c: &crate::model::Clip) -> Result<(), String> {
     if matches!(c.source, Source::Adjustment) && actual_graphs(c).next().is_some() {
@@ -340,6 +465,8 @@ fn check_tracks(p: &Project, t: &[Track], historical: bool, compile: bool) -> Re
             let e = effect
                 .ok_or("multi_backing_extract is a timeline input graph node, not a transition")?;
             validate_effect(&e.params, &e.strings)?;
+            let graph = super::parse_graph(&v)?;
+            validate_role_dependencies(p, t, &c.id, &graph, &e.strings, historical)?;
             if !historical {
                 if !managed(p) {
                     return Err("multi_backing_extract requires current managed scene-linear project; disable legacy hdr_tonemap, color_tag_sanity, frame_blend_conform and adaptive_denoise".into());

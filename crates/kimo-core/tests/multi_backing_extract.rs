@@ -332,3 +332,95 @@ fn strict_bindings_heldout_only_admission_and_typed_refusals() {
     s.cache = render::Cache::new();
     assert_eq!(rendered(&mut s).unwrap().d, exact.d);
 }
+
+#[test]
+fn native_declared_role_dependencies_mattes_and_effect_mask_fail_closed() {
+    let d = Temp::new();
+    let (f, _, _, _) = fixture(false, "composite");
+    let (mut s, host, clips) = setup(&d, &f);
+    let g = graph(&clips, "scalar", "composite");
+    // Track-matted plates cannot silently be read as isolated pre-track-
+    // matte images. Use target (not training/heldout) to isolate this gate.
+    call(
+        &mut s,
+        "set_track_matte",
+        json!({"clip_id":clips["backing0"],"matte_clip_id":clips["target"],"mode":"alpha_inverted"}),
+    );
+    let before = serde_json::to_vec(&s.project).unwrap();
+    assert!(attach(&mut s, &host, &clips, g.clone())
+        .unwrap_err()
+        .contains("track-matted"));
+    assert_eq!(before, serde_json::to_vec(&s.project).unwrap());
+    call(
+        &mut s,
+        "remove_track_matte",
+        json!({"clip_id":clips["backing0"]}),
+    );
+    let fx = attach(&mut s, &host, &clips, g.clone()).unwrap()["effect_id"].clone();
+    let before = serde_json::to_vec(&s.project).unwrap();
+    assert!(dispatch(
+        &mut s,
+        "set_track_matte",
+        &json!({"clip_id":clips["heldout_capture"],"matte_clip_id":clips["target"],"mode":"alpha"})
+    )
+    .unwrap_err()
+    .contains("track-matted"));
+    assert_eq!(before, serde_json::to_vec(&s.project).unwrap());
+    // Heldout -> training direct explicit dependency is forbidden.
+    assert!(dispatch(&mut s,"add_set_channels",&json!({"clip_id":clips["heldout_capture"],"ref_clip_id":clips["capture0"],"r_source":"ref","r_channel":"red"})).unwrap_err().contains("transitive training/heldout dependency"));
+    assert_eq!(before, serde_json::to_vec(&s.project).unwrap());
+    // Training -> intermediate -> heldout must fail even though the graph
+    // input slots and clip IDs are all different.
+    let tr = call(&mut s, "add_track", json!({}))["track_id"].clone();
+    let bridge = call(
+        &mut s,
+        "add_clip",
+        json!({"track_id":tr,"source_type":"solid","color":[0.1,0.2,0.3],"start":0,"duration":1.}),
+    )["clip_id"]
+        .clone();
+    call(
+        &mut s,
+        "add_set_channels",
+        json!({"clip_id":clips["capture0"],"ref_clip_id":bridge,"r_source":"ref","r_channel":"red"}),
+    );
+    let before = serde_json::to_vec(&s.project).unwrap();
+    assert!(dispatch(&mut s,"add_set_channels",&json!({"clip_id":bridge,"ref_clip_id":clips["heldout_capture"],"r_source":"ref","r_channel":"red"})).unwrap_err().contains("transitive training/heldout dependency"));
+    assert_eq!(before, serde_json::to_vec(&s.project).unwrap());
+    // A mask layer is fine for intentional downstream use, but the graph
+    // effect itself must not blend its verified result with the carrier.
+    let mask=call(&mut s,"add_mask",json!({"clip_id":host,"kind":"rect","mode":"none","params":{"cx":0.5,"cy":0.5,"w":0.5,"h":0.5}}))["mask_id"].clone();
+    let before = serde_json::to_vec(&s.project).unwrap();
+    assert!(dispatch(
+        &mut s,
+        "set_effect_mask",
+        &json!({"clip_id":host,"effect_id":fx,"mask_id":mask})
+    )
+    .unwrap_err()
+    .contains("effect-level mask_layer"));
+    assert_eq!(before, serde_json::to_vec(&s.project).unwrap());
+}
+
+#[test]
+fn scalar_cutout_intentionally_composes_in_downstream_graph() {
+    let d = Temp::new();
+    let (f, p, _, _) = fixture(false, "cutout");
+    let (mut s, host, clips) = setup(&d, &f);
+    let mut g = graph(&clips, "scalar", "cutout");
+    let nodes = g["nodes"].as_array_mut().unwrap();
+    nodes.push(
+        json!({"id":"creative_backdrop","type":"solid","params":{"color":[0.25,0.5,0.75,1.]}}),
+    );
+    nodes.push(json!({"id":"composite_downstream","type":"alpha_composite","inputs":{"source":"extract","backdrop":"creative_backdrop"},"params":{"op":"source_over"}}));
+    g["output"] = json!("composite_downstream");
+    attach(&mut s, &host, &clips, g).unwrap();
+    let r = rendered(&mut s).unwrap();
+    let mut expected = p;
+    for v in expected.d.chunks_exact_mut(4) {
+        let a = v[3];
+        for j in 0..3 {
+            v[j] += (1. - a) * [0.25, 0.5, 0.75][j];
+        }
+        v[3] = 1.;
+    }
+    compare(&r, &expected);
+}

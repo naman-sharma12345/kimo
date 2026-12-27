@@ -44,7 +44,13 @@ Required direct graph input ports: `capture0`, `backing0`, `capture1`,
 must be independently reviewed, never used to fit the model. `target` is a
 separate opaque backing for output `composite`, required exactly in that
 mode. All input node IDs and actual bound clip IDs for this node must be
-distinct. Ordinary graph inputs are sampled at the actual timeline time;
+distinct. Declared clip-reference, nested-source, parent, and live property
+link dependency closures cannot cross between training and heldout roles;
+arbitrary live expression scripts on role inputs/dependencies must be baked
+first. A linked track-matte input is refused instead of reading the isolated
+pre-track-matte image. The graph effect cannot use an effect-level
+`mask_layer`; intentional downstream graph/layer masking remains available.
+Ordinary graph inputs are sampled at the actual timeline time;
 if a required capture is outside its span, missing or transparent, refuse.
 A removed input is not silently substituted; remove or rebind the graph
 before deleting required inputs. Example node (named input nodes and actual
