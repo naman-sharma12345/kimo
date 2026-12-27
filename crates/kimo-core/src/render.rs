@@ -838,6 +838,14 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
             }
         }
 
+        if cache.export_mode&&own>0&&cache.continuation.get_mut().unwrap_or_else(|e|e.into_inner()).enabled {
+            // Never switch an already ordinary delivery to a newly bound
+            // source version mid-output. Conversely a bound delivery must
+            // never reopen an unverified source in the ordinary job runner.
+            let cont=cache.continuation.get_mut().unwrap_or_else(|e|e.into_inner());
+            if cont.has_delivery_evidence(){return Err("cannot safely replay accepted original delivery".into());}
+            cont.enabled=false;
+        }
         let mut results: Vec<Option<Result<(Frames, String, bool), String>>> = if own < 2 {
             wave.iter().map(|j| if j.alias.is_some() { None } else { Some(run(j)) }).collect()
         } else {

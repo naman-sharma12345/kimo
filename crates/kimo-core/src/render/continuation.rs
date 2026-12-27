@@ -204,13 +204,10 @@ impl State {
             }
             return Ok(true);
         }
-        let sum = self
-            .delivery
-            .iter()
-            .map(|(_, fp)| fp.stamp.bytes)
-            .sum::<u64>();
-        if self.delivery.len() >= 8 || sum.saturating_add(fp.stamp.bytes) > 2 << 30 {
-            return Ok(false);
+        // Current alpha delivery scope admits one immutable original.
+        // A changed path origin is not permission to bind a second version.
+        if !self.delivery.is_empty() {
+            return Err("original path changed during sequential delivery".into());
         }
         self.delivery.push((c.original.clone(), fp.clone()));
         Ok(true)
@@ -360,6 +357,10 @@ impl State {
                 return Ok(None);
             }
         };
+        if delivery && self.delivery.iter().any(|(path, _)| *path != spec.original) {
+            self.clear();
+            return Err("original path changed during sequential delivery".into());
+        }
         if self
             .current
             .as_ref()
