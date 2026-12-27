@@ -19,6 +19,8 @@ use std::{
 
 #[path = "verified_exr_sequence/output_package.rs"]
 pub(crate) mod output_package;
+#[path = "verified_exr_sequence/input_plate.rs"]
+pub(crate) mod input_plate;
 
 const MAX_ROWS: usize = 512;
 const MAX_JSON: usize = 1 << 20;
