@@ -48,7 +48,7 @@ fn movie(p: &Path) {
             "1",
             "-an",
             "-c:v",
-            "ffv1"
+            "qtrle"
         ])
         .arg(p)
         .status()
@@ -103,7 +103,7 @@ fn cut(s: &mut Session, p: &Path) -> (Value, String) {
 #[test]
 fn pinned_mixed_clocks_relocate_and_foreign_edits_are_preserved() {
     let temp = Temp::new();
-    let orig = temp.0.join("plate.mkv");
+    let orig = temp.0.join("plate.mov");
     movie(&orig);
     let mut src = fresh();
     let (mut doc, h) = cut(&mut src, &orig);
@@ -122,7 +122,7 @@ fn pinned_mixed_clocks_relocate_and_foreign_edits_are_preserved() {
             node["name"] = json!("shot-01");
         }
     }
-    let relocated = temp.0.join("different filename.mkv");
+    let relocated = temp.0.join("different filename.mov");
     fs::copy(&orig, &relocated).unwrap();
     let mut dst = fresh();
     let (a, hash) = pinned(&mut dst, &relocated);
@@ -165,7 +165,7 @@ fn pinned_mixed_clocks_relocate_and_foreign_edits_are_preserved() {
 #[test]
 fn refusals_never_advance_destination_or_guess_a_path() {
     let tmp = Temp::new();
-    let path = tmp.0.join("source.mkv");
+    let path = tmp.0.join("source.mov");
     movie(&path);
     let mut src = fresh();
     let (doc, h) = cut(&mut src, &path);
@@ -185,7 +185,7 @@ fn refusals_never_advance_destination_or_guess_a_path() {
     for (ptr,value,reason) in [
       ("/tracks/children/0/children/1/source_range/start_time/value",json!(2.5),"integer"),
       ("/tracks/children/0/children/1/source_range/duration/value",json!(10000),"extent"),
-      ("/tracks/children/0/children/1/media_references/DEFAULT_MEDIA/target_url",json!("/never/opened/source.mkv"),"binding"),
+      ("/tracks/children/0/children/1/media_references/DEFAULT_MEDIA/target_url",json!("/never/opened/source.mov"),"binding"),
       ("/tracks/children/0/children/1/media_references/DEFAULT_MEDIA/metadata/kimo_original_v1/sha256",json!("wrong"),"pin"),
       ("/tracks/children/0/children/1/OTIO_SCHEMA",json!("Transition.1"),"unsupported"),
       ("/tracks/children/0/kind",json!("Audio"),"video track"),
