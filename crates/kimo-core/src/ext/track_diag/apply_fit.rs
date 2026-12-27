@@ -316,7 +316,7 @@ mod tests {
         let hs:Vec<H3>=(0..5).map(|i|[[1.,0.,2.*i as f64],[0.,1.,i as f64],[0.,0.,1.]]).collect();
         let tr=hs.iter().map(|h|p0.iter().map(|p|apply(h,*p).unwrap()).collect()).collect();
         lock_t().insert(tid.clone(),TrackSet{binding:Ok(binding),clip_id:cid.clone(),first:3,fps,w:160,h:100,roi:q,
-            p0,tr,alive:vec![vec![true;8];5],hold_every:2,seconds:0.});
+            p0,tr,alive:vec![vec![true;8];5],hold_every:2,seconds:0.,masked:None});
         lock_f().insert(fid.clone(),Fit{track_id:tid,kind:"unit-known-translation".into(),parent:None,h:hs,corners0:q,
             native_h:None,native_quads:None,lambda:0.,f_scale:0.6,carried:vec![],ecc:None});
         (s,cid,target,fid,file)
