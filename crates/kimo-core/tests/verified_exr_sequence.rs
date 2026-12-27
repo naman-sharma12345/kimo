@@ -63,6 +63,17 @@ fn native(n: i64, x: usize, y: usize, rgba: bool) -> [f32; 4] {
     ]
 }
 fn write(path: &Path, n: i64, rgba: bool, gamut: usize, tag: &str, mark: i64) {
+    write_tagged(path, n, rgba, gamut, tag, mark, |_| {});
+}
+fn write_tagged(
+    path: &Path,
+    n: i64,
+    rgba: bool,
+    gamut: usize,
+    tag: &str,
+    mark: i64,
+    edit: impl FnOnce(&mut LayerAttributes),
+) {
     let (p, w) = kimo_core::color::managed::chroma(gamut);
     let xy = |p: [f64; 2]| Vec2(p[0] as f32, p[1] as f32);
     let mut attr = LayerAttributes::named("sdk-style-review");
@@ -79,6 +90,7 @@ fn write(path: &Path, n: i64, rgba: bool, gamut: usize, tag: &str, mark: i64) {
         Text::from("kimoPlateFrame"),
         AttributeValue::I32(mark as i32),
     );
+    edit(&mut attr);
     let chrom = exr::meta::attribute::Chromaticities {
         red: xy(p[0]),
         green: xy(p[1]),
@@ -353,4 +365,69 @@ fn native_scene_linear_sequence_export_manifest_is_directly_reusable() {
         delivered["manifest_sha256"]
     );
     verify_frames(&mut r, &rt, &made, true);
+}
+
+#[test]
+fn semantic_projection_utility_and_film_metadata_refuse_even_with_correct_rgb_color() {
+    type Edit = fn(&mut LayerAttributes);
+    let temp = Temp::new();
+    let mut m = manifest(&temp.0, true);
+    let (mut s, t) = setup();
+    let initial = serde_json::to_value(&s.project).unwrap();
+    let id = s.project.next_id;
+    let cases: [(Edit, &str); 11] = [
+        (|a| a.near_clip_plane = Some(0.1), "registration"),
+        (|a| a.far_clip_plane = Some(1000.), "registration"),
+        (|a| a.horizontal_field_of_view = Some(60.), "registration"),
+        (|a| a.vertical_field_of_view = Some(40.), "registration"),
+        (|a| a.deep_image_state = Some((1, 1)), "registration"),
+        (
+            |a| {
+                a.film_key_code = Some(exr::meta::attribute::KeyCode {
+                    film_manufacturer_code: 1,
+                    film_type: 2,
+                    film_roll_prefix: 3,
+                    count: 4,
+                    perforation_offset: 0,
+                    perforations_per_frame: 4,
+                    perforations_per_count: 64,
+                })
+            },
+            "registration",
+        ),
+        (
+            |a| a.layer_name = Some(Text::from("display-linear-master")),
+            "non-beauty",
+        ),
+        (
+            |a| a.layer_name = Some(Text::from("data-aov")),
+            "non-beauty",
+        ),
+        (
+            |a| a.layer_name = Some(Text::from("shadow-transfer")),
+            "non-beauty",
+        ),
+        (|a| a.layer_name = Some(Text::from("STMap")), "non-beauty"),
+        (
+            |a| a.layer_name = Some(Text::from("environment-radiance")),
+            "non-beauty",
+        ),
+    ];
+    for (edit, needle) in cases {
+        write_tagged(
+            &temp.p(&frame_name(102)),
+            102,
+            true,
+            3,
+            "straight",
+            102,
+            edit,
+        );
+        m["frames"][1] = row(&temp.0, 102);
+        let arg = args(&temp.0, &t, &m);
+        let e = dispatch(&mut s, "ingest_verified_exr_sequence", &arg).unwrap_err();
+        assert!(e.contains(needle), "{needle}: {e}");
+        assert_eq!(serde_json::to_value(&s.project).unwrap(), initial);
+        assert_eq!(s.project.next_id, id);
+    }
 }

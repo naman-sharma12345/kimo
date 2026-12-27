@@ -74,6 +74,7 @@ apply_asc_cdl 86d1717d70b3605b
 apply_audio_crossfade bf7ee8f3ffc9b97a
 apply_camera_solve 8c5467b72c933c98
 apply_linked_range_extract bf17eb7931b24e94
+apply_linked_sound_roll 55e5d546fd340bb1
 apply_linked_source_patch 7305c1b0800e6d8e
 apply_motion_preset 7cfb92221fb1f5d8
 apply_responsive_time cf77602d5eaadee4
@@ -81,7 +82,7 @@ apply_sequence_conform 08fff02c7ad335ff
 apply_sequence_revision_merge ea56626bc80b0b05
 apply_source_scene_razor 950ab33f398fa418
 apply_track_fit 74c6d9729218d521
-apply_track_fit_matte 21c146020ad3966b
+apply_track_fit_matte a5fcb91eab2326ef
 apply_verified_media_relink 32a30898e3e7eeeb
 apply_vfx_preset d710ba04806b42c4
 assemble_deep_parts 64b8ebe4b6ad9c13
@@ -236,6 +237,7 @@ export_scene3d_skel_usda f8ae1095b8c087bc
 export_scene3d_usda d1b53a23bed0a107
 export_scene_linear_exr_sequence 71e6e4d75f4834cf
 export_st_map 64a26243ed273d24
+export_surround_float_master 7898ba8d046bad86
 export_surround_fold_down 4d325b96b2a4ac87
 export_surround_master e2eb696128e8fa96
 export_surround_movie 7fcb248fc1d84747
@@ -301,6 +303,7 @@ import_template_package 4bddfa764c1bca8a
 import_timeline 2a852abf69ccbadf
 import_verified_otio 003ba76c8bd939cf
 ingest_native_shot_return 45d95063cf874b81
+ingest_verified_exr_sequence d4f0543bcbcceb40
 ingest_vertex_stream ea0e4b037307853d
 insert_edit 988d4cab347527e5
 insert_gap b236ff202828ce3c
@@ -416,6 +419,7 @@ place_at_track e69bc7f50736dc25
 place_broll 45fd6f96e1a0ffaa
 place_sequence_instance a256e2b229db80f9
 plan_linked_range_extract 9d022d67bc306556
+plan_linked_sound_roll fd26231c9efa191e
 plan_linked_source_patch c0337f9ffe236583
 plan_sequence_conform 4db694b09b610a6c
 plan_sequence_revision_merge a3de5ff81662c7c3
@@ -495,7 +499,7 @@ render_offscreen_mesh_normal e5810f0e1140caa9
 render_particle_flow 95a456d9c677b106
 render_particle_flow_motion b6298607fed11ab0
 render_scene3d_cpu 50f3d3d5293b26fd
-render_scene3d_linear_beauty 62b44ecb1582fa4d
+render_scene3d_linear_beauty e693f2b1e3dd0470
 render_scene3d_sequence d5ead1993608f34f
 render_scene3d_shadow_catcher 853d9d4107ca01bd
 render_scene3d_wgpu 4ee85471cd6e77f7
@@ -507,6 +511,7 @@ reorder_mask b182a28a665330c4
 reorder_timeline_sections d5363ed682e209e2
 replace_clip_media 5b0c47bea309e749
 replace_sequence_instance 594bd299116ab48f
+resolve_deep_ids 0eb4b7ecb8ee5a40
 restore dab5b50df493b4be
 restore_sequence_revision 26926b432622900d
 resume_job ddf7317d0c4d5591
