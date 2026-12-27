@@ -610,5 +610,6 @@ rust ltc_recorder_conform full
 rust scene_aux_channels fast
 
 rust verified_otio fast
+rust verified_linked_otio full
 rust verified_exr_sequence fast
 rust verified_proxy fast

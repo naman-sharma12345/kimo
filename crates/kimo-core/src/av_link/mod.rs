@@ -10,6 +10,7 @@ mod source_patch;
 mod sound_roll;
 mod multicam_range;
 mod source_range;
+mod turnover;
 use crate::commands::Session;
 use crate::ext::kit::*;
 use crate::model::{Clip, Project, Source, TimeMode};
@@ -657,5 +658,6 @@ pub fn commands() -> Vec<Command> {
     commands.extend(sound_roll::commands());
     commands.extend(multicam_range::commands());
     commands.extend(source_range::commands());
+    commands.extend(turnover::commands());
     commands
 }

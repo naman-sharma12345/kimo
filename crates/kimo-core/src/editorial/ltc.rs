@@ -172,6 +172,15 @@ pub(crate) fn verify_patch_pcm(path: &Path, end_sample: i64) -> Result<usize, St
     validate_packets(path, n, end_sample)?;
     Ok(n.channels)
 }
+/// Sound-post turnover represents a standalone original PCM WAV. Verify
+/// the actual demux and sole stream before applying the native packet gate.
+pub(crate) fn verify_turnover_wav(path: &Path, end_sample: i64) -> Result<usize, String> {
+    let h=json_probe(path,&["-show_entries","stream=codec_type:format=format_name"],1<<20)?;
+    if h["format"]["format_name"]!="wav" || !h["streams"].as_array().is_some_and(|s|s.len()==1&&s[0]["codec_type"]=="audio"){
+        return Err("linked OTIO microphone requires one self-contained native WAV PCM stream".into());
+    }
+    verify_patch_pcm(path,end_sample)
+}
 fn read_slice(
     path: &Path,
     n: Native,

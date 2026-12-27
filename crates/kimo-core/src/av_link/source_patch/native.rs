@@ -48,12 +48,40 @@ fn probe(path: &Path, args: &[&str], cap: usize, deadline: Instant) -> Result<Va
     serde_json::from_slice(&bytes).map_err(|e| format!("invalid source picture clock: {e}"))
 }
 
-pub(super) fn picture(path: &Path, k: Clock, width: u32, height: u32) -> Result<i64, String> {
+pub(in crate::av_link) fn picture(
+    path: &Path,
+    k: Clock,
+    width: u32,
+    height: u32,
+) -> Result<i64, String> {
+    picture_profile(path, k, width, height, false)
+}
+pub(in crate::av_link) fn silent_picture(
+    path: &Path,
+    k: Clock,
+    width: u32,
+    height: u32,
+) -> Result<i64, String> {
+    picture_profile(path, k, width, height, true)
+}
+fn picture_profile(
+    path: &Path,
+    k: Clock,
+    width: u32,
+    height: u32,
+    silent: bool,
+) -> Result<i64, String> {
     let deadline = Instant::now() + Duration::from_secs(120);
     let h = probe(path, &["-show_streams", "-show_format"], 1 << 20, deadline)?;
     let rows = h["streams"]
         .as_array()
         .ok_or("missing source picture streams")?;
+    if silent && (rows.len() != 1 || rows[0]["codec_type"] != "video") {
+        return Err(
+            "linked OTIO picture original must contain exactly one silent native video stream"
+                .into(),
+        );
+    }
     let mut videos = rows.iter().filter(|s| s["codec_type"] == "video");
     let v = videos.next().ok_or("source patch needs a timed movie")?;
     if videos.next().is_some()

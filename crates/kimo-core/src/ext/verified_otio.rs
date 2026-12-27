@@ -12,6 +12,11 @@ use std::{
 #[path = "verified_otio/json.rs"]
 mod document_json;
 
+/// Shared bounded duplicate-key-rejecting standard OTIO JSON reader.
+pub(crate) fn parse_document(text: &str) -> Result<Value, String> {
+    document_json::parse(text)
+}
+
 const MAX_CUTS: usize = 4096;
 #[derive(Clone)]
 struct Original {
@@ -39,7 +44,7 @@ fn clock(f: f64) -> Result<FrameRate, String> {
     }
     Ok(r)
 }
-fn object<'a>(
+pub(crate) fn object<'a>(
     v: &'a Value,
     fields: &[&str],
     at: &str,
@@ -52,7 +57,7 @@ fn object<'a>(
     }
     Ok(m)
 }
-fn name(v: &Value) -> Result<&str, String> {
+pub(crate) fn name(v: &Value) -> Result<&str, String> {
     match v.get("name") {
         None => Ok(""),
         Some(n) => n
@@ -61,7 +66,7 @@ fn name(v: &Value) -> Result<&str, String> {
             .ok_or_else(|| "invalid OTIO name".into()),
     }
 }
-fn schema(v: &Value, k: &str) -> Result<(), String> {
+pub(crate) fn schema(v: &Value, k: &str) -> Result<(), String> {
     if v["OTIO_SCHEMA"] != k {
         return Err(format!("expected {k}"));
     }

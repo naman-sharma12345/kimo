@@ -2,7 +2,7 @@
 //! Editorial identities, clocks and occupancy remain the native linked model.
 use super::*;
 use std::sync::Arc;
-mod native;
+pub(super) mod native;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
