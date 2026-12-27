@@ -1355,3 +1355,59 @@ pub(crate) fn extract(args: &Value) -> Result<Value, String> {
         "chromaticities_embedded":r.domain==Domain::Color && image.attributes.chromaticities.is_some()}),
     )
 }
+
+#[cfg(test)]
+mod registered_camera_marker_order {
+    use super::*;
+    use exr::meta::header::Header;
+
+    #[test]
+    fn finite_aperture_refusal_is_invariant_of_attribute_insertion_and_scope() {
+        let attributes = [
+            ("kimoCameraModel", AttributeValue::Text(Text::from("thin_lens_uniform_disk"))),
+            ("kimoFocusDistanceSceneUnits", AttributeValue::F64(4.0)),
+            ("kimoApertureRadiusSceneUnits", AttributeValue::F64(0.8)),
+            ("kimoLensSamples", AttributeValue::I32(16)),
+        ];
+        let mut checked = 0;
+        // Every insertion permutation and every own/shared scope assignment.
+        for a in 0..4 {
+            for b in 0..4 {
+                if b == a { continue; }
+                for c in 0..4 {
+                    if c == a || c == b { continue; }
+                    let d = (0..4).find(|i| *i != a && *i != b && *i != c).unwrap();
+                    for scope in 0..16 {
+                        let mut h = Header::new(Text::from("fixture"), (8, 8), Default::default());
+                        for i in [a,b,c,d] {
+                            let (name, value) = &attributes[i];
+                            let map = if scope & (1 << i) == 0 {
+                                &mut h.own_attributes.other
+                            } else {
+                                &mut h.shared_attributes.other
+                            };
+                            map.insert(Text::from(*name), value.clone());
+                        }
+                        let err = validate_registered_camera_marker(&h).unwrap_err();
+                        assert!(err.contains("finite-aperture") && err.contains("pinhole"), "{err}");
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(checked, 384);
+        let mut h = Header::new(Text::from("fixture"), (8, 8), Default::default());
+        assert!(validate_registered_camera_marker(&h).is_ok());
+        for (name, value) in [
+            ("kimoCameraModel", AttributeValue::Text(Text::from("pinhole"))),
+            ("kimoFocusDistanceSceneUnits", AttributeValue::F64(4.0)),
+            ("kimoApertureRadiusSceneUnits", AttributeValue::F64(0.0)),
+            ("kimoLensSamples", AttributeValue::I32(1)),
+        ] {
+            h.own_attributes.other.insert(Text::from(name), value);
+        }
+        assert!(validate_registered_camera_marker(&h).is_ok());
+        h.shared_attributes.other.insert(Text::from("kimoLensSamples"), AttributeValue::I32(16));
+        assert!(validate_registered_camera_marker(&h).is_err());
+    }
+}
