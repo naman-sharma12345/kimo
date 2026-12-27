@@ -73,12 +73,14 @@ annotate_deep_visibility 1599a2eb0ccc9788
 apply_asc_cdl 86d1717d70b3605b
 apply_audio_crossfade bf7ee8f3ffc9b97a
 apply_camera_solve 8c5467b72c933c98
+apply_linked_range_extract bf17eb7931b24e94
 apply_motion_preset 7cfb92221fb1f5d8
 apply_responsive_time cf77602d5eaadee4
 apply_sequence_conform e6b3d1df6c3652b6
 apply_sequence_revision_merge ea56626bc80b0b05
 apply_source_scene_razor 950ab33f398fa418
 apply_track_fit 74c6d9729218d521
+apply_track_fit_matte e5a0fe44f328a8b9
 apply_verified_media_relink 32a30898e3e7eeeb
 apply_vfx_preset d710ba04806b42c4
 attach_camera_lens 173a35ee6c2a8cda
@@ -223,14 +225,17 @@ export_job_start 74344231cadf0cab
 export_lottie 1b50ced76d6d74a7
 export_manifest ba5041cada0f270e
 export_markers c5f19c725a715d76
+export_native_shot_plate ebf7e1d9b8227efa
 export_ocio_view_video 78b47578708559a2
 export_preset 2584e278d8b503ad
 export_reel_edl 12f38f6b4622d707
 export_scene3d_point_cache_usda 5ef03be3fa18414f
 export_scene3d_skel_usda f8ae1095b8c087bc
 export_scene3d_usda d1b53a23bed0a107
+export_scene_linear_exr_sequence 71e6e4d75f4834cf
 export_st_map 64a26243ed273d24
 export_surround_master e2eb696128e8fa96
+export_surround_movie 7fcb248fc1d84747
 export_surround_stems 3b279221c409695b
 export_template_package 06beed823cd97eb5
 export_timeline cf06f2eebd2e2759
@@ -364,6 +369,7 @@ loudness_report 7ff89f6e03eec83f
 make_montage_from_folder 23e863d91fb9cc4b
 mark_scene_cuts f8a5604d15845151
 mark_source f05beb0417bee904
+mask_deep_ids 36742aec0eb0c204
 match_color 7826baef90c3deb6
 match_events ccd11b0e9f67e25e
 match_grade d8125018a0c24142
@@ -401,6 +407,7 @@ pin_project_font_lut_inputs 3774a42461208640
 place_at_track e69bc7f50736dc25
 place_broll 45fd6f96e1a0ffaa
 place_sequence_instance a256e2b229db80f9
+plan_linked_range_extract 9d022d67bc306556
 plan_sequence_conform 4948db7396a05df9
 plan_sequence_revision_merge a3de5ff81662c7c3
 plan_source_scene_razor c80329746bab3321
@@ -595,7 +602,7 @@ set_shape_size f706b2947f49454d
 set_speed 0e5aa672ac57bbd2
 set_speed_ramp 7a38d97338abef9f
 set_split_edit af640587669e23fa
-set_surround_mix b53239eaace13c0a
+set_surround_mix 0811ab7d8c1c89b5
 set_text bf73cb4b26840f22
 set_text_keyframes dda757a560a914da
 set_text_layers 7d9ae8e42beeff8c
