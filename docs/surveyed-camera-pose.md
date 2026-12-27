@@ -89,3 +89,22 @@ minimum train/heldout image hull ≥2.5%/1.5% of full canvas. Session/process
 resource guards and fixed iteration budgets apply. This strict bounded
 workflow is calibrated noncoplanar resection, not rolling-shutter,
 anamorphic, zoom, planar PnP, bundle adjustment or uncalibrated SfM.
+
+## Reproducible native real-stock proof
+
+`python3 tools/validation/surveyed_camera_stock_proof.py KIMO_MCP SPEEDBOAT_WEBM NEW_OUT`
+requires FFmpeg, NumPy, Pillow and official OpenEXR. It checks the original
+CC0 stock SHA1, independently paints known-geometry fiducial rings onto three
+stock frames and losslessly encodes/decodes every RGB16 code. An independently
+authored off-axis camera trajectory and Brown polynomial supply reviewed
+correspondences, including five deliberate false training observations in each
+frame. Native scene-linear FLOAT32 source EXRs are compared against all
+original RGB codes. Returned rotation, metric camera centers, all 40 projected
+landmarks per frame and five additional never-supplied world probes per frame
+are compared to independent known camera truth. A controlled subpixel noisy
+case, heldout-only perturbation and observation ordering metamorphism, bad
+source/geometry/heldout/refusal checks and exact repeated solve follow. The
+panel overlays returned native positions on the actual native plate for
+explanation only; the solver operates on the explicit reviewed coordinates,
+not autodetected source features. No claim is made about the original stock
+camera's true geometry.
