@@ -34,6 +34,7 @@ fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
 
     let source = resolve_rev(ss, source_rev)?;
     if !source.editorial.pinned_media.is_empty()||!ss.project.editorial.pinned_media.is_empty(){return Err("legacy import_clips reuses assets by path without exact content identity; use verified reusable sequence transfer, or duplicate a clip in its original project".into())}
+    if !source.editorial.pinned_sequence_inputs.is_empty()||!ss.project.editorial.pinned_sequence_inputs.is_empty(){return Err("legacy import_clips cannot preserve content-pinned font/LUT resources or their source bases; use verified reusable sequence transfer".into())}
     crate::av_link::validate(&source)?;
     if clip_ids.iter().any(|id|crate::av_link::is_member(&source,id)) {
         return Err("import_clips cannot copy linked A/V members onto a single destination track; unlink in the source revision or import a supported sound handoff".into());

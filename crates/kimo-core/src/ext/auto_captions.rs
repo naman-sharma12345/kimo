@@ -146,6 +146,17 @@ pub(crate) fn sources(ss: &Session, a: &Value, warnings: &mut Vec<String>) -> Re
     out.sort_by(|x, y| x.start.partial_cmp(&y.start).unwrap_or(std::cmp::Ordering::Equal)); Ok(out)
 }
 
+/// Verify the selected decode sources, once per distinct original. Do not
+/// hash unrelated timeline assets or an explicit external path.
+pub(crate) fn verify_sources(ss: &Session, srcs: &[Src]) -> Result<(), String> {
+    let mut seen = std::collections::BTreeSet::new();
+    for s in srcs {
+        if seen.insert(s.asset_id.as_str()) {
+            crate::media_pins::verify_asset(&ss.project, &s.asset_id)?;
+        }
+    }
+    Ok(())
+}
 /// Recognized + refined words of one source (times in source seconds from its in point) and the language used.
 pub(crate) fn recognize(src: &Src, a: &Value, mode: &mut String, lang_seen: &mut Option<String>) -> Result<(Vec<sw::TimedWord>, Vec<f32>), String> {
     let x = audio16k(&src.path, src.in_point, src.dur_src)?;
@@ -216,18 +227,20 @@ fn page_animators(l: &Look, active: [f64; 3], kwc: Option<[f64; 3]>, s: &[f64], 
     v
 }
 
-fn caption_band_for(ss: &Session, srcs: &[Src], position: &str) -> (f64, &'static str) {
+fn caption_band_for(ss: &Session, srcs: &[Src], position: &str) -> Result<(f64, &'static str), String> {
     let (w, h) = (ss.project.width as f64, ss.project.height as f64); let tall = h > w * 1.05;
-    if position != "auto" { return sw::caption_band(tall, &[], position); }
+    if position != "auto" { return Ok(sw::caption_band(tall, &[], position)); }
     let mut faces = vec![];
+    let mut verified = std::collections::BTreeSet::new();
     for s in srcs.iter().take(4) {
         let Some(ast) = ss.project.find_clip(&s.clip_id).and_then(|c| if let Source::Media { asset } = &c.source { ss.project.assets.get(asset) } else { None }) else { continue };
         if ast.width == 0 || ast.height == 0 || ((ast.width as f64 / ast.height as f64) / (w / h) - 1.0).abs() > 0.12 { continue; }
+        if verified.insert(s.asset_id.as_str()) { crate::media_pins::verify_asset(&ss.project, &s.asset_id)?; }
         for k in 1..=3 { let t = s.in_point + s.dur_src * k as f64 / 4.0; let mut cmd = std::process::Command::new("ffmpeg");
             cmd.args(["-v", "error", "-nostdin", "-ss", &format!("{t:.3}"), "-i", &s.path, "-frames:v", "1", "-vf", "scale=72:128", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
             if let Ok(b) = capture(&mut cmd, 72 * 128 * 3 + 16, Duration::from_secs(20)) { if let Some(f) = sw::skin_band(&b, 72, 128) { faces.push(f); } } }
     }
-    sw::caption_band(tall, &faces, "auto")
+    Ok(sw::caption_band(tall, &faces, "auto"))
 }
 
 struct Built { caption_id: String, track_id: String, transcript_id: String, pages: usize, words: usize, band: &'static str, font_fallback: bool }
@@ -343,10 +356,11 @@ fn auto_captions(ss: &mut Session, a: &Value) -> Result<Value, String> {
         }
         let lo = v.iter().map(|w| w.start).fold(f64::MAX, f64::min); let hi = v.iter().map(|w| w.end).fold(0.0, f64::max);
         let take = Take { id: String::new(), source: TakeSource { asset_id: None, clip_id: None, path_key: Some("words".into()) }, src_start: 0.0f64.min(lo), src_end: hi, timeline_start: Some(0.0), speed: 1.0, order: 0, status: TakeStatus::Chosen, note: String::new() };
-        let band = if position == "auto" { let srcs = sources(ss, &json!({}), &mut vec![]).unwrap_or_default(); caption_band_for(ss, &srcs, "auto") } else { caption_band_for(ss, &[], position) };
+        let band = if position == "auto" { let srcs = sources(ss, &json!({}), &mut vec![]).unwrap_or_default(); caption_band_for(ss, &srcs, "auto")? } else { caption_band_for(ss, &[], position)? };
         (vec![(take, v)], band)
     } else {
         let srcs = sources(ss, a, &mut warnings)?; let mut takes = vec![];
+        verify_sources(ss, &srcs)?;
         let mut modes: Vec<String> = vec![];
         for s in &srcs {
             let (ws, _) = recognize(s, a, &mut mode, &mut lang_seen)?;
@@ -359,7 +373,7 @@ fn auto_captions(ss: &mut Session, a: &Value) -> Result<Value, String> {
         if takes.is_empty() { return Err("no speech recognized in the chosen clips".into()); }
         // one mode per clip (a Hindi clip and an English clip in one edit): report each, Hinglish first
         modes.sort_by_key(|m| m != "hinglish"); mode = modes.join("+");
-        let band = caption_band_for(ss, &srcs, position); (takes, band)
+        let band = caption_band_for(ss, &srcs, position)?; (takes, band)
     };
     let all: Vec<&sw::TimedWord> = takes.iter().flat_map(|t| t.1.iter()).collect();
     let conf = all.iter().map(|w| w.conf as f64).sum::<f64>() / all.len().max(1) as f64; let low = all.iter().filter(|w| w.conf < 0.5).count();

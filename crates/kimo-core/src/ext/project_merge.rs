@@ -42,6 +42,9 @@ fn project_merge(ss: &mut Session, a: &Value) -> Result<Value, String> {
     if base.editorial.pinned_media!=theirs.editorial.pinned_media || base.editorial.pinned_media!=ss.project.editorial.pinned_media{
         return Err("clip-only project_merge cannot reconcile differing original-media pin identities; apply verified relink/pin operations first".into())
     }
+    if base.editorial.pinned_sequence_inputs!=theirs.editorial.pinned_sequence_inputs || base.editorial.pinned_sequence_inputs!=ss.project.editorial.pinned_sequence_inputs{
+        return Err("clip-only project_merge cannot reconcile differing content-pinned font/LUT resource identities; use a verified sequence transfer or coordinated resource pin operations first".into())
+    }
     crate::av_link::validate(&base)?;
     crate::av_link::validate(&theirs)?;
     // Clip-only diffs cannot transfer the authoritative link clock. Even

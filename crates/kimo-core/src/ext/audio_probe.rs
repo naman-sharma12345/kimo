@@ -15,6 +15,7 @@ pub fn commands() -> Vec<Command> { vec![
         run: |ss, a| {
             let pcm: Vec<f32> = match a.get("target").and_then(|t| t.get("clip_id")).and_then(|v| v.as_str()) {
                 Some(id) => { let c = ss.project.find_clip(id).ok_or_else(|| format!("no clip '{id}'"))?; let Source::Media { asset } = &c.source else { return Err("no audio: media clip required".into()) };
+                    crate::media_pins::verify_asset(&ss.project, asset)?;
                     let path = ss.project.resolve(&ss.project.assets.get(asset).ok_or("no asset")?.path); crate::audio::strict_decode(&path, c).map_err(|e| e.to_string())? }
                 None => crate::audio::mix_strict(&ss.project).map_err(|e| e.to_string())? };
             if pcm.is_empty() { return Err("no audio in this target".into()); }

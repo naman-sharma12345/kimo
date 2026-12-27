@@ -202,8 +202,11 @@ impl Slot {
 }
 
 fn read_range(p:&Project, clip:&Clip, fps:f64, slip:i64, clocks:&mut BTreeMap<PathBuf,Result<SourceEvidence,String>>,
-              deadline:Instant) -> Result<Range,String> {
+              verified:&mut BTreeSet<String>,deadline:Instant) -> Result<Range,String> {
     let r=picture_range(p,clip,fps,slip)?;
+    // Clock reuse by path must never bypass a distinct asset ID's pin.
+    // Each actual selected or adjacent supported source is verified once.
+    if !verified.contains(&r.asset_id){crate::media_pins::verify_asset(p,&r.asset_id)?;verified.insert(r.asset_id.clone());}
     if !clocks.contains_key(&r.path) {
         let clock = read_clock(&r.path,deadline);
         clocks.insert(r.path.clone(),clock);
@@ -295,8 +298,8 @@ fn run(ss:&mut Session,a:&Value)->Result<Value,String>{
     if clip.transition_in.is_some() || clip.audio.lead!=0. || clip.audio.tail!=0. {
         warnings.push("Incoming transition or J/L audio is present; references show raw source only.");
     }
-    let mut clocks=BTreeMap::new();
-    let original=read_range(p,clip,fps,0,&mut clocks,deadline)?;
+    let mut clocks=BTreeMap::new();let mut verified=BTreeSet::new();
+    let original=read_range(p,clip,fps,0,&mut clocks,&mut verified,deadline)?;
     let clock=clocks[&original.path].as_ref().map_err(Clone::clone)?;
     let original_handles=clock.handles(original.source_in,original.source_out,fps)?;
     let r=picture_range(p,clip,fps,slip)?;
@@ -315,7 +318,7 @@ fn run(ss:&mut Session,a:&Value)->Result<Value,String>{
         if c.transition_in.is_some() || c.audio.lead!=0. || c.audio.tail!=0. {
             warnings.push("Adjacent clip has transition or split audio; source picture only.");
         }
-        let result=read_range(p,c,fps,0,&mut clocks,deadline).and_then(|r| {
+        let result=read_range(p,c,fps,0,&mut clocks,&mut verified,deadline).and_then(|r| {
             let clock=clocks[&r.path].as_ref().map_err(Clone::clone)?;
             Slot::ready(name,&r,clock,fps,before)
         });

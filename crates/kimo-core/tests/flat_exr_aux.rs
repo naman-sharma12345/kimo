@@ -49,9 +49,36 @@ fn frame(s: &mut Session) -> std::result::Result<Frame, String> {
     render::render_frame_opts(&s.project, 0.5, &s.cache, true)
 }
 fn beauty(path: &Path, associated: bool, origin: Vec2<i32>) {
+    beauty_marked(path, associated, origin, None, None)
+}
+fn beauty_marked(
+    path: &Path,
+    associated: bool,
+    origin: Vec2<i32>,
+    marker: Option<&str>,
+    legacy: Option<&str>,
+) {
+    let mut attr = LayerAttributes::named(if legacy.is_some() {
+        "shadowed-plate"
+    } else {
+        "beauty"
+    })
+    .with_position(origin);
+    if let Some(marker) = marker {
+        attr.other.insert(
+            Text::from("kimoAlphaMode"),
+            AttributeValue::Text(Text::from(marker)),
+        );
+    }
+    if let Some(mode) = legacy {
+        attr.comments = Some(Text::from(
+            format!("Scene-linear shadowed plate, {mode} alpha storage preserved; fixture")
+                .as_str(),
+        ));
+    }
     let layer = Layer::new(
         (64, 36),
-        LayerAttributes::named("beauty").with_position(origin),
+        attr,
         Encoding::SMALL_FAST_LOSSLESS,
         SpecificChannels::rgba(|p: Vec2<usize>| {
             let x = p.x();
@@ -325,4 +352,86 @@ fn matching_dependency_and_schema10_round_trip() {
     assert!(dispatch(&mut t, "load_project", &json!({"path":p}))
         .unwrap_err()
         .contains("schema_version 10"));
+}
+
+#[test]
+fn explicit_full_beauty_alpha_marker_refuses_contradictory_binding_but_named_data_route_remains_explicit(
+) {
+    let d = Temp::new();
+    let a = d.file("geometry.exr");
+    aux(&a, Vec2(0, 0), false, false, false, false);
+    for associated in [false, true] {
+        let path = d.file(if associated {
+            "associated.exr"
+        } else {
+            "straight.exr"
+        });
+        let marker = if associated { "associated" } else { "straight" };
+        beauty_marked(&path, associated, Vec2(0, 0), Some(marker), None);
+        let (mut s, c) = setup(&path);
+        let before = serde_json::to_vec(&s.project).unwrap();
+        let err = dispatch(&mut s, "attach_flat_exr_aux", &args(&c, &a, !associated)).unwrap_err();
+        assert!(err.contains("caller alpha declaration conflicts"), "{err}");
+        assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
+        attach(&mut s, &c, &a, associated);
+        let f = frame(&mut s).unwrap();
+        near(pixel(&f, 8, 18), [2., 0., 0., 0.5]);
+        // An explicit arbitrary named DATA route may intentionally select
+        // storage RGB without its beauty alpha. Never unassociate it merely
+        // because the full RGBA source declares associated.
+        let extracted = d.file(if associated {
+            "raw-associated.exr"
+        } else {
+            "raw-straight.exr"
+        });
+        call(
+            &mut s,
+            "extract_exr_channels",
+            json!({"source_path":path,"path":extracted,"part_index":0,
+            "channels":{"r":"R","g":"G","b":"B"},"domain":"data"}),
+        );
+        let p = read_first_rgba_layer_from_file(
+            &extracted,
+            |size, _| vec![[0f32; 4]; size.area()],
+            |pixels, pos, (r, g, b, a): (f32, f32, f32, f32)| {
+                pixels[pos.y() * 64 + pos.x()] = [r, g, b, a]
+            },
+        )
+        .unwrap()
+        .layer_data
+        .channel_data
+        .pixels;
+        assert_eq!(
+            p[18 * 64 + 8],
+            [if associated { 2. } else { 4. }, 0., 0., 1.]
+        );
+    }
+    for (name, marker, legacy, why) in [
+        (
+            "invalid.exr",
+            Some("invented"),
+            None,
+            "kimoAlphaMode must be straight or associated",
+        ),
+        (
+            "conflict.exr",
+            Some("straight"),
+            Some("associated"),
+            "conflicting explicit alpha declarations",
+        ),
+        (
+            "legacy.exr",
+            None,
+            Some("associated"),
+            "caller alpha declaration conflicts",
+        ),
+    ] {
+        let path = d.file(name);
+        beauty_marked(&path, true, Vec2(0, 0), marker, legacy);
+        let (mut s, c) = setup(&path);
+        let before = serde_json::to_vec(&s.project).unwrap();
+        let err = dispatch(&mut s, "attach_flat_exr_aux", &args(&c, &a, false)).unwrap_err();
+        assert!(err.contains(why), "{name}: {err}");
+        assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
+    }
 }

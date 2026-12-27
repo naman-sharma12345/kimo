@@ -166,7 +166,8 @@ fn rough_cut(ss: &mut Session, a: &Value) -> Result<Value, String> {
             drop.push((aid.to_string(), ix as usize));
         }
     }
-    for id in &ids { asset(ss, id)?; }
+    let mut verified = std::collections::BTreeSet::new();
+    for id in &ids { asset(ss, id)?; if verified.insert(id) { crate::media_pins::verify_asset(&ss.project, id)?; } }
     let soft_mode = a.get("soft").and_then(|v| v.as_str()).unwrap_or("trim").to_string();
     if !matches!(soft_mode.as_str(), "trim" | "flag") { return Err(format!("soft: \"trim\" (default: cut blurry or whip-pan edges, drop a mostly blurry segment) or \"flag\" (report only), not '{soft_mode}'")); }
     let dedupe = a.get("dedupe").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -620,7 +621,10 @@ fn caption_from_words(ss: &mut Session, a: &Value) -> Result<Value, String> {
                 ss.project.tracks[ti].clips.iter().filter(|c| matches!(&c.source, Source::Media { asset } if asset == aid)).map(|c| c.id.clone()).collect()
             };
             let key = if aid.is_empty() { "__track__".to_string() } else { aid.clone() };
-            let conf = conf_cache.entry(key).or_insert_with(|| asr_confidence(ss, a, &clip_ids, hint)).clone();
+            let conf = if let Some(v) = conf_cache.get(&key) { *v } else {
+                let v = asr_confidence(ss, a, &clip_ids, hint)?;
+                conf_cache.insert(key, v); v
+            };
             if let Some(c) = conf {
                 confidence_checked = true;
                 if c < 0.5 {
@@ -638,19 +642,20 @@ fn caption_from_words(ss: &mut Session, a: &Value) -> Result<Value, String> {
 
 /// Best-effort ASR confidence for words `caption_from_words` was *given* (not recognized): reuses auto_captions's already-tuned
 /// recognizer (Hinglish prompt, beam search by default, a Hindi pass) to see how confidently it hears the SAME audio, whatever
-/// text it was given. None (never an error) when no recognizer is installed or none of the clips carry usable audio -
+/// text it was given. None when no recognizer is installed or none carry usable audio; changed opted-in original pins are errors, not unknown confidence -
 /// caption_from_words has always worked without a recognizer, and this must not change that. `a` carries through any
 /// whisper_bin/model/language/script overrides the caller already passed to caption_from_words.
-fn asr_confidence(ss: &Session, a: &Value, clip_ids: &[String], hint: &str) -> Option<f32> {
-    if clip_ids.is_empty() { return None; }
+fn asr_confidence(ss: &Session, a: &Value, clip_ids: &[String], hint: &str) -> Result<Option<f32>, String> {
+    if clip_ids.is_empty() { return Ok(None); }
     let mut ca = a.clone(); ca["clip_ids"] = json!(clip_ids); if !hint.trim().is_empty() { ca["hint"] = json!(hint); }
     let mut warn = vec![];
-    let srcs = super::auto_captions::sources(ss, &ca, &mut warn).ok()?;
+    let srcs = match super::auto_captions::sources(ss, &ca, &mut warn) { Ok(v) => v, Err(_) => return Ok(None) };
+    super::auto_captions::verify_sources(ss, &srcs)?;
     let mut mode = String::new(); let mut lang_seen: Option<String> = None;
     let mut all: Vec<f32> = vec![];
     for s in &srcs { if let Ok((ws, _)) = super::auto_captions::recognize(s, &ca, &mut mode, &mut lang_seen) { all.extend(ws.iter().map(|w| w.conf)); } }
-    if all.is_empty() { return None; }
-    Some(all.iter().sum::<f32>() / all.len() as f32)
+    if all.is_empty() { return Ok(None); }
+    Ok(Some(all.iter().sum::<f32>() / all.len() as f32))
 }
 
 // ---------------------------------------------------------------- finish_audio
@@ -815,7 +820,11 @@ fn finish_audio(ss: &mut Session, a: &Value) -> Result<Value, String> {
     // classify every media clip on an unmuted track: dialogue (speech in it), music (audio-only or named), ambience (the rest)
     let music_ids: Vec<String> = a.get("music_clip_ids").and_then(|v| v.as_array()).map(|v| v.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
     let mut list: Vec<(String, bool)> = vec![];
-    for t in &ss.project.tracks { if t.muted { continue; } for c in &t.clips { if let Source::Media { asset } = &c.source { let audio_only = ss.project.assets.get(asset).map(|x| x.width == 0 || x.kind.as_deref() == Some("audio")).unwrap_or(false); list.push((c.id.clone(), audio_only)); } } }
+    let mut verified = std::collections::BTreeSet::new();
+    // This recipe probes each selected clip and treats ordinary analysis
+    // failure as unknown. Reject changed pinned inputs before that fallback
+    // can misclassify and mute a source or author gains from a decoy.
+    for t in &ss.project.tracks { if t.muted { continue; } for c in &t.clips { if let Source::Media { asset } = &c.source { if verified.insert(asset.clone()) { crate::media_pins::verify_asset(&ss.project,asset)?; } let audio_only = ss.project.assets.get(asset).map(|x| x.width == 0 || x.kind.as_deref() == Some("audio")).unwrap_or(false); list.push((c.id.clone(), audio_only)); } } }
     if list.is_empty() { return Err("no media clips with sound on the timeline".into()); }
     let (mut dia, mut mus, mut amb) = (vec![], vec![], vec![]);
     let (mut classes, mut dia_facts): (Vec<Value>, Vec<Option<VoiceFacts>>) = (vec![], vec![]);
@@ -1150,6 +1159,8 @@ fn match_shot_look(ss: &mut Session, a: &Value) -> Result<Value, String> {
 // ---------------------------------------------------------------- cut_to_beat
 fn cut_to_beat(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let music = str_arg(a, "music_asset_id")?.to_string(); let (mpath, mdur) = asset(ss, &music)?;
+    crate::media_pins::verify_asset(&ss.project, &music)?;
+    let mpath = ss.project.resolve(&mpath);
     let ids = str_list(a, "asset_ids")?; for id in &ids { asset(ss, id)?; }
     let fps = fps(ss);
     let n = opt_num(a, "beats_per_shot", 4.0).clamp(1.0, 32.0) as usize;
@@ -1190,6 +1201,8 @@ fn cut_to_beat(ss: &mut Session, a: &Value) -> Result<Value, String> {
 // own VAD-detected speech intervals start (via the `speech()` helper above), not a detected music beat grid.
 fn cut_to_speech(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let dia = str_arg(a, "dialogue_asset_id")?.to_string(); let (dpath, _ddur) = asset(ss, &dia)?;
+    crate::media_pins::verify_asset(&ss.project, &dia)?;
+    let dpath = ss.project.resolve(&dpath);
     let ids = str_list(a, "asset_ids")?; for id in &ids { asset(ss, id)?; }
     let fps = fps(ss);
     let n = opt_num(a, "phrases_per_shot", 1.0).clamp(1.0, 32.0) as usize;

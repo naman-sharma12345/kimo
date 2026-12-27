@@ -53,8 +53,15 @@ pub(super) fn single_decode_request(
     source_width: u32, source_height: u32,
 ) -> usize {
     let path = path.to_ascii_lowercase();
+    // Native EXR always decodes exact float RGB(A), even in legacy mode.
+    // Include a normal tiled block working set; the actual source header
+    // and block dimensions are independently bounded before allocation.
+    if path.ends_with(".exr") {
+        let source=(source_width as usize).saturating_mul(source_height as usize).saturating_mul(4);
+        return source.saturating_mul(8).saturating_add(canvas.saturating_mul(5)).saturating_add(16*MIB);
+    }
     let native = managed && (linear_resample ||
-        [".exr", ".pfm", ".tif", ".tiff"].iter().any(|ext| path.ends_with(ext)));
+        [".pfm", ".tif", ".tiff"].iter().any(|ext| path.ends_with(ext)));
     let native_rgba = if native {
         (source_width as usize).saturating_mul(source_height as usize).saturating_mul(4)
     } else { 0 };
@@ -108,6 +115,14 @@ mod tests {
         assert_eq!(budget_for_need(256 * MIB, 4096 * MIB, true, dci), dci);
     }
 
+    #[test]
+    fn native_exr_includes_float_source_block_and_fit_even_in_legacy_mode() {
+        let canvas=1920*1080*4;
+        let source=4096*2160*4;
+        let need=source*8+canvas*5+16*MIB;
+        assert_eq!(single_decode_request(canvas,true,false,"plate.EXR",4096,2160),need);
+        assert_eq!(single_decode_request(canvas,false,false,"plate.exr",4096,2160),need);
+    }
     #[test]
     fn uhd_managed_minimum_expands_but_overlapping_windows_stay_bounded() {
         let rgba = 3840 * 2160 * 4;

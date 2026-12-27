@@ -97,11 +97,12 @@ struct Loaded {
 #[derive(Clone, Copy)]
 enum Profile {
     Extraction,
+    NativeStill(usize),
     StMap((usize, usize)),
     AuxDepth((usize, usize)),
     AuxNormal((usize, usize)),
     AuxMotion((usize, usize)),
-    AuxBeauty((usize, usize), bool),
+    AuxBeauty((usize, usize), bool, Alpha),
     ReturnBeauty {
         dims: (usize, usize),
         associated: bool,
@@ -115,8 +116,8 @@ enum Profile {
 impl Profile {
     fn dims(self) -> Option<(usize, usize)> {
         match self {
-            Self::Extraction => None,
-            Self::StMap(d) | Self::AuxDepth(d) | Self::AuxNormal(d) | Self::AuxMotion(d) | Self::AuxBeauty(d, _) | Self::Crypto(d) => Some(d),
+            Self::Extraction | Self::NativeStill(_) => None,
+            Self::StMap(d) | Self::AuxDepth(d) | Self::AuxNormal(d) | Self::AuxMotion(d) | Self::AuxBeauty(d, _, _) | Self::Crypto(d) => Some(d),
             Self::ReturnBeauty { dims, .. } => Some(dims),
         }
     }
@@ -125,7 +126,8 @@ impl Profile {
     }
 }
 fn load_registered(r: &Request, src: &Path, profile: Profile) -> Result<Loaded, String> {
-    let registered = profile.dims().is_some();
+    let native = matches!(profile, Profile::NativeStill(_));
+    let registered = native || profile.dims().is_some();
     // Check before open as well as after: opening a named pipe can block.
     if !std::fs::metadata(&src)
         .map_err(|e| e.to_string())?
@@ -143,6 +145,7 @@ fn load_registered(r: &Request, src: &Path, profile: Profile) -> Result<Loaded, 
     // then decode only selected part/level blocks, one at a time.
     let meta = MetaData::read_from_unbuffered((&mut file).take(1 << 20), true)
         .map_err(|e| format!("EXR header (max 1 MiB): {e}"))?;
+    let alpha_mode = if native { Some(validate_native_still(&meta)?) } else { r.alpha_mode };
     if meta.headers.is_empty() || meta.headers.len() > 256 {
         return Err("EXR needs 1..256 parts".into());
     }
@@ -194,11 +197,18 @@ fn load_registered(r: &Request, src: &Path, profile: Profile) -> Result<Loaded, 
             validate_aux_header(part, &r.channels, false, false)?
         }
         Profile::Crypto(_) => validate_aux_header(part, &r.channels, false, true)?,
-        Profile::AuxBeauty(_, crypto) => {
+        Profile::AuxBeauty(_, crypto, declared_alpha) => {
             if meta.headers.len() != 1 {
                 return Err("registered beauty must be one flat RGBA EXR part".into());
             }
             validate_aux_header(part, &r.channels, true, crypto)?;
+            // Enforce the declaration for exact R/G/B/A beauty (including
+            // raw shadow-plate multiplication). Arbitrary named extraction
+            // can intentionally route disjoint channels and keeps its own
+            // caller-selected data/color/association contract.
+            if explicit_kimo_alpha(part)?.is_some_and(|marked| marked != declared_alpha) {
+                return Err("registered beauty caller alpha declaration conflicts with explicit Kimo EXR alpha metadata".into());
+            }
         }
         Profile::ReturnBeauty {
             associated,
@@ -221,7 +231,7 @@ fn load_registered(r: &Request, src: &Path, profile: Profile) -> Result<Loaded, 
                 rate,
             )?;
         }
-        Profile::Extraction => {}
+        Profile::Extraction | Profile::NativeStill(_) => {}
     }
     let data_window = part.data_window();
     let (w, h) = (display.size.width(), display.size.height());
@@ -240,13 +250,23 @@ fn load_registered(r: &Request, src: &Path, profile: Profile) -> Result<Loaded, 
         .and_then(|v| v.checked_add(raw.saturating_mul(6)))
         .and_then(|v| v.checked_add(chunks * 24))
         .ok_or("EXR extraction memory overflow")?;
+    if let Profile::NativeStill(budget) = profile {
+        if bytes > budget {
+            return Err(format!("ordinary EXR needs {bytes} bytes for bounded native decoding; cache budget is {budget}"));
+        }
+    }
     crate::resource_limits::reserve(bytes)?;
 
+    let alpha_name = if native {
+        part.channels.list.iter().any(|c| c.name.eq("A")).then_some("A")
+    } else {
+        r.channels.a.as_deref()
+    };
     let names = [
         Some(r.channels.r.as_str()),
         Some(r.channels.g.as_str()),
         Some(r.channels.b.as_str()),
-        r.channels.a.as_deref(),
+        alpha_name,
     ];
     let mut routes = vec![0u8; part.channels.list.len()];
     let mut required = 0u8;
@@ -397,14 +417,14 @@ fn load_registered(r: &Request, src: &Path, profile: Profile) -> Result<Loaded, 
             return Err("EXR decoded region is missing channel samples".into());
         }
         mapped += 1;
-        if r.channels.a.is_none() {
+        if alpha_name.is_none() {
             p[3] = 1.
         }
         let a = p[3];
         if !(0.0..=1.0).contains(&a) {
             return Err("mapped EXR alpha lies outside 0..1".into());
         }
-        if r.alpha_mode == Some(Alpha::Associated) {
+        if alpha_mode == Some(Alpha::Associated) {
             if a == 0. {
                 if p[..3] != [0.; 3] {
                     return Err("associated EXR has nonzero RGB at zero alpha; cannot represent as straight RGBA without losing emission".into());
@@ -418,6 +438,9 @@ fn load_registered(r: &Request, src: &Path, profile: Profile) -> Result<Loaded, 
                 }
             }
         }
+    }
+    if native && mapped != n {
+        return Err("ordinary EXR did not decode every display pixel".into());
     }
     if mapped == 0 && !registered {
         return Err("selected EXR part does not intersect the display window".into());
@@ -434,6 +457,192 @@ fn load_registered(r: &Request, src: &Path, profile: Profile) -> Result<Loaded, 
     })
 }
 
+/// Parse only explicit Kimo alpha provenance. Unknown ordinary/external
+/// files remain caller-declared; never infer convention from RGB values or a
+/// generic comment. The same check protects native ordinary and registered
+/// full-RGBA handoffs, independently from the conversion mode.
+fn explicit_kimo_alpha(h: &exr::meta::header::Header) -> Result<Option<Alpha>, String> {
+    let name = h
+        .own_attributes
+        .layer_name
+        .as_ref()
+        .map(ToString::to_string)
+        .unwrap_or_default();
+    let comment = h
+        .own_attributes
+        .comments
+        .as_ref()
+        .map(ToString::to_string)
+        .unwrap_or_default();
+    let mut alpha = if name == "scene-linear-beauty"
+        && comment.starts_with(
+            "Native opaque scene-linear GGX direct-light beauty; associated (premultiplied) RGBA",
+        ) {
+        Some(Alpha::Associated)
+    } else if name == "shadowed-plate"
+        && comment.starts_with("Scene-linear shadowed plate, associated alpha storage preserved")
+    {
+        Some(Alpha::Associated)
+    } else if name == "shadowed-plate"
+        && comment.starts_with("Scene-linear shadowed plate, straight alpha storage preserved")
+    {
+        Some(Alpha::Straight)
+    } else {
+        None
+    };
+    for (key, value) in h
+        .own_attributes
+        .other
+        .iter()
+        .chain(h.shared_attributes.other.iter())
+    {
+        if key.eq("kimoAlphaMode") {
+            let explicit = match value {
+                AttributeValue::Text(v) if v.eq("associated") => Alpha::Associated,
+                AttributeValue::Text(v) if v.eq("straight") => Alpha::Straight,
+                _ => return Err("kimoAlphaMode must be straight or associated".into()),
+            };
+            if alpha.is_some_and(|prior| prior != explicit) {
+                return Err("conflicting explicit alpha declarations".into());
+            }
+            alpha = Some(explicit);
+        }
+    }
+    Ok(alpha)
+}
+
+/// Ordinary picture import has an explicit straight-alpha contract. The
+/// standard EXR convention may be associated; arbitrary external files do
+/// not have a reliable alpha-convention tag. Unmarked ordinary files retain
+/// the historical straight contract instead of guessing from pixels.
+fn validate_native_still(meta: &MetaData) -> Result<Alpha, String> {
+    let unsupported = |why: &str| {
+        format!("unsupported ordinary EXR profile: {why}; normalize flat RGB(A) with extract_exr_channels or use an explicitly registered EXR workflow")
+    };
+    if meta.headers.len() != 1 {
+        return Err(unsupported("requires one flat part"));
+    }
+    let h = &meta.headers[0];
+    if h.deep {
+        return Err("unsupported ordinary EXR profile: deep samples must be flattened in a deep-aware workflow first".into());
+    }
+    if h.data_window() != h.shared_attributes.display_window
+        || h.data_window().position != Vec2(0, 0)
+        || h.shared_attributes.pixel_aspect != 1.
+    {
+        return Err(unsupported(
+            "requires equal, origin-zero data/display windows and square pixels",
+        ));
+    }
+    if let exr::meta::BlockDescription::Tiles(t) = h.blocks {
+        if t.level_mode != exr::meta::attribute::LevelMode::Singular {
+            return Err(unsupported(
+                "mip/rip multi-resolution tiles require explicit level normalization",
+            ));
+        }
+    }
+    if !matches!(
+        h.compression,
+        Compression::Uncompressed
+            | Compression::RLE
+            | Compression::ZIP1
+            | Compression::ZIP16
+            | Compression::PIZ
+    ) {
+        return Err(unsupported(
+            "requires lossless NONE/RLE/ZIP/ZIPS/PIZ compression",
+        ));
+    }
+    let list = &h.channels.list;
+    if !(3..=4).contains(&list.len())
+        || ["R", "G", "B"]
+            .iter()
+            .any(|name| list.iter().filter(|c| c.name.eq(*name)).count() != 1)
+        || list.iter().any(|c| {
+            !["R", "G", "B", "A"].iter().any(|name| c.name.eq(*name))
+                || c.sampling != Vec2(1, 1)
+                || !matches!(c.sample_type, SampleType::F16 | SampleType::F32)
+        })
+        || list.iter().filter(|c| c.name.eq("A")).count() > 1
+    {
+        return Err(unsupported(
+            "requires exactly unit-sampled HALF/FLOAT R,G,B and optional A",
+        ));
+    }
+    let alpha = explicit_kimo_alpha(h)
+        .map_err(|e| format!("unsupported ordinary EXR profile: {e}"))?
+        .unwrap_or(Alpha::Straight);
+    if alpha == Alpha::Associated && !list.iter().any(|c| c.name.eq("A")) {
+        return Err(unsupported(
+            "associated alpha declaration requires an A channel",
+        ));
+    }
+    checked_pixels(h.layer_size.width(), h.layer_size.height())?;
+    Ok(alpha)
+}
+
+/// Header probe is deliberately broader than ordinary decoding, so clips
+/// may be imported before binding a registered AOV/beauty workflow. It is
+/// not evidence of successful pixel decode. The native reader checks every
+/// selected pixel and never falls back to a partial external-decoder frame.
+pub(crate) fn native_still_size(path: &str, ordinary: bool) -> Result<(u32, u32), String> {
+    if !std::fs::metadata(path)
+        .map_err(|e| format!("EXR source: {e}"))?
+        .is_file()
+    {
+        return Err("EXR source must be a regular file".into());
+    }
+    let mut file = File::open(path).map_err(|e| format!("EXR source: {e}"))?;
+    let stamp = file.metadata().map_err(|e| e.to_string())?;
+    if !stamp.is_file() {
+        return Err("EXR source must be a regular file".into());
+    }
+    let meta = MetaData::read_from_unbuffered((&mut file).take(1 << 20), true)
+        .map_err(|e| format!("EXR header (max 1 MiB): {e}"))?;
+    if meta.headers.is_empty() || meta.headers.len() > 256 {
+        return Err("EXR needs 1..256 parts".into());
+    }
+    if ordinary {
+        validate_native_still(&meta)?;
+    }
+    MetaData::validate(&meta.headers, true).map_err(|e| format!("EXR metadata: {e}"))?;
+    let first = &meta.headers[0];
+    let display = first.shared_attributes.display_window.size;
+    checked_pixels(display.width(), display.height())?;
+    let now = file.metadata().map_err(|e| e.to_string())?;
+    if stamp.len() != now.len() || stamp.modified().ok() != now.modified().ok() {
+        return Err("EXR source changed during header probe".into());
+    }
+    Ok((display.width() as u32, display.height() as u32))
+}
+
+/// Exact straight float samples of a full ordinary still. Missing A is 1.
+/// Explicitly marked associated RGB is converted to straight without clipping.
+/// No implicit gamma, gamut conversion or 8-bit conversion.
+pub(crate) fn native_still_frame(
+    path: &str,
+    budget: usize,
+) -> Result<crate::effects::Frame, String> {
+    let r = Request {
+        source_path: String::new(),
+        path: String::new(),
+        part_index: 0,
+        channels: Channels {
+            r: "R".into(),
+            g: "G".into(),
+            b: "B".into(),
+            a: None,
+        },
+        domain: Domain::Color,
+        alpha_mode: Some(Alpha::Straight),
+    };
+    let loaded = load_registered(&r, Path::new(path), Profile::NativeStill(budget))?;
+    Ok(crate::effects::Frame {
+        w: loaded.part.layer_size.width(),
+        h: loaded.part.layer_size.height(),
+        d: loaded.pixels.into_flattened(),
+    })
+}
 /// Raw ST maps intentionally do not accept a color encoding or ambiguous
 /// projection/view/timing metadata. Non-semantic standard text fields are
 /// fine; unknown custom attributes must be normalized explicitly upstream.
@@ -576,11 +785,11 @@ fn validate_aux_header(
     {
         return Err("registered external plate requires static, square-pixel, centered, single-view display registration".into());
     }
-    // Only recognized color-tag metadata is allowed: it does not transform
-    // Z, coverage or normal channels. Unknown custom projection/warp fields
-    // must be explicitly normalized upstream.
+    // Recognized color/alpha convention metadata is harmless to typed raw
+    // auxiliary channels. Full RGBA callers check explicit alpha separately.
+    // Unknown timing/projection/warp fields require normalization upstream.
     let known = |key: &Text| {
-        ["colorInteropID", "ocioColorSpace", "oiio:ColorSpace"]
+        ["colorInteropID", "ocioColorSpace", "oiio:ColorSpace", "kimoAlphaMode"]
             .iter()
             .any(|k| key.eq(*k))
     };
@@ -723,7 +932,8 @@ pub(crate) fn registered_beauty(
             Alpha::Straight
         }),
     };
-    let x = load_registered(&r, src, Profile::AuxBeauty(dims, crypto))?;
+    let declared = if associated { Alpha::Associated } else { Alpha::Straight };
+    let x = load_registered(&r, src, Profile::AuxBeauty(dims, crypto, declared))?;
     verify_beauty_color(&x.part, gamut, white)?;
     let reg = registration(&x.part);
     // Preserve original precision and alpha exactly; host input pipeline
@@ -893,14 +1103,15 @@ pub(crate) fn registered_motion(src:&Path,part:usize,xy:[&str;2],validity:&str,c
 /// multiplying storage RGB commutes with alpha association (including emission
 /// at zero alpha), so unassociating before multiplication is unnecessary.
 pub(crate) fn registered_shadow_plate(
-    src: &Path, dims: (usize, usize), gamut: usize, white: f64,
+    src: &Path, dims: (usize, usize), gamut: usize, white: f64, associated: bool,
 ) -> Result<crate::effects::Frame, String> {
     let r = Request {
         source_path: String::new(), path: String::new(), part_index: 0,
         channels: Channels { r:"R".into(), g:"G".into(), b:"B".into(), a:Some("A".into()) },
         domain: Domain::Color, alpha_mode: Some(Alpha::Straight),
     };
-    let x = load_registered(&r, src, Profile::AuxBeauty(dims, false))?;
+    let declared = if associated { Alpha::Associated } else { Alpha::Straight };
+    let x = load_registered(&r, src, Profile::AuxBeauty(dims, false, declared))?;
     verify_beauty_color(&x.part, gamut, white)?;
     let reg = registration(&x.part);
     if reg.display.position != Vec2(0,0)

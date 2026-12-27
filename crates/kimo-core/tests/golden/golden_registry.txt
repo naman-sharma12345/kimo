@@ -19,7 +19,7 @@ add_depth_parallax cc1c6063f0930b13
 add_detection_box e740cc0690940b44
 add_displacement_map be79622940cf29ef
 add_droste_zoom 6613207b378704f2
-add_effect 05d8bd3e9c68846e
+add_effect 7213204724d61a7d
 add_emitter e83d9d11950d01a0
 add_glitch_confetti ea3c9845ccf22d20
 add_glow_text 11957bdb81e0bc57
@@ -75,6 +75,7 @@ apply_camera_solve 8c5467b72c933c98
 apply_motion_preset 7cfb92221fb1f5d8
 apply_responsive_time cf77602d5eaadee4
 apply_sequence_conform e6b3d1df6c3652b6
+apply_sequence_revision_merge ea56626bc80b0b05
 apply_source_scene_razor 950ab33f398fa418
 apply_track_fit 74c6d9729218d521
 apply_verified_media_relink 32a30898e3e7eeeb
@@ -136,7 +137,7 @@ clear_source_marks 6d6920f190cf86fe
 clone_sequence_source 90297e976443c433
 close_gaps 58442d9f3b71d85e
 collect_project 91bcadd45280c914
-collect_verified_original_media 81f880bce9e2e992
+collect_verified_original_media ba0318879e3585b0
 compare_aces2_reference 59ec416ff6c4de21
 compare_linear_exposure afcdd34f6dab8f45
 compare_ranges c56b1ff8d178638e
@@ -397,6 +398,7 @@ place_at_track e69bc7f50736dc25
 place_broll 45fd6f96e1a0ffaa
 place_sequence_instance a256e2b229db80f9
 plan_sequence_conform 4948db7396a05df9
+plan_sequence_revision_merge a3de5ff81662c7c3
 plan_source_scene_razor c80329746bab3321
 plan_verified_media_relink 6f3e348ae070657e
 preview_material f0654be5429689e8
@@ -454,6 +456,7 @@ remove_track_matte 66605cc59575b1f4
 remove_transition 3e30257f658c5d9a
 rename_bin 779e2fadc6976716
 render_aces2_reference 1d3eecd4413d9569
+render_deep_id_mattes 1b4992b75ae5f7af
 render_display_scope 1164db38c263b227
 render_error_field b2eaf0865cb98620
 render_exposure_false_color 4524fdabbd4ed117
@@ -471,6 +474,7 @@ render_offscreen_mesh_normal e5810f0e1140caa9
 render_particle_flow 95a456d9c677b106
 render_particle_flow_motion b6298607fed11ab0
 render_scene3d_cpu 50f3d3d5293b26fd
+render_scene3d_linear_beauty 1fb48a902fa245b8
 render_scene3d_sequence d5ead1993608f34f
 render_scene3d_shadow_catcher 63f4b605c0fde135
 render_scene3d_wgpu 4ee85471cd6e77f7
@@ -586,7 +590,7 @@ set_shape_size f706b2947f49454d
 set_speed 0e5aa672ac57bbd2
 set_speed_ramp 7a38d97338abef9f
 set_split_edit af640587669e23fa
-set_surround_mix 083e2516d64de54a
+set_surround_mix b53239eaace13c0a
 set_text bf73cb4b26840f22
 set_text_keyframes dda757a560a914da
 set_text_layers 7d9ae8e42beeff8c

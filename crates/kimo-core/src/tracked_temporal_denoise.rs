@@ -566,6 +566,27 @@ fn finish(f: &mut Frame, acc: Vec<[f64; 4]>) {
         // Alpha and all untouched/hidden pixels stay bit-identical.
     }
 }
+/// Neighbour times on the same clip-local project-rate sample phase.
+/// The clip is half-open: its duration is never a neighbour sample.
+/// Floating arithmetic (e.g. (4/24)+(1/24) < 5/24 by one ULP)
+/// and subtraction of a distant placement must not request the
+/// exclusive out-picture or lose the exact inclusive first picture.
+fn neighbour_times(lt: f64, duration: f64, start: f64, fps: f64) -> [Option<f64>; 2] {
+    let dt = 1. / fps;
+    let roundoff = 8.
+        * f64::EPSILON
+        * lt.abs()
+            .max(duration.abs())
+            .max(start.abs())
+            .max((start + lt).abs())
+            .max((start + duration).abs())
+            .max(1.);
+    [lt - dt, lt + dt].map(|t| {
+        let t = if t.abs() <= roundoff { 0. } else { t };
+        (t >= 0. && t < duration - roundoff).then_some(t)
+    })
+}
+
 pub(crate) fn apply(
     p: &Project,
     c: &Clip,
@@ -588,9 +609,8 @@ pub(crate) fn apply(
     if !lt.is_finite() || !p.fps.is_finite() || p.fps <= 0. {
         return Err("invalid temporal denoise source clock".into());
     }
-    let dt = 1. / p.fps;
-    let targets = [lt - dt, lt + dt];
-    if !targets.iter().any(|t| (0.0..c.duration).contains(t)) {
+    let targets = neighbour_times(lt, c.duration, c.start, p.fps);
+    if targets.iter().all(Option::is_none) {
         return Ok(());
     }
     let (pw, ph) = (f.w.div_ceil(2) * 2, f.h.div_ceil(2) * 2);
@@ -602,11 +622,8 @@ pub(crate) fn apply(
     let luma = crate::color::managed::luma_weights(p.color_pipeline.working_gamut as usize);
     let g = guide(f, pw, ph, luma);
     let mut acc = initial(f);
-    for target in targets {
+    for target in targets.into_iter().flatten() {
         crate::guard::check();
-        if !(0.0..c.duration).contains(&target) {
-            continue;
-        }
         // Real exact source/grade prefix at neighbouring composition
         // clock. Existing bounded temporal resolver pins the same actual
         // prepared media/proxy and respects original hash pinning.
@@ -620,6 +637,24 @@ pub(crate) fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn exact_half_open_neighbours_keep_real_first_and_never_read_out_point() {
+        for fps in [24., 25., 24000. / 1001., 30000. / 1001., 60.] {
+            let duration = 5. / fps;
+            for start in [0., 1., 86_399.] {
+                let first = (start + 1. / fps) - start;
+                let last = (start + 4. / fps) - start;
+                let first_adjacent = neighbour_times(first, duration, start, fps);
+                assert_eq!(first_adjacent[0], Some(0.), "{fps}, {start}");
+                assert!(first_adjacent[1].is_some());
+                let last_adjacent = neighbour_times(last, duration, start, fps);
+                assert!(last_adjacent[0].is_some());
+                assert_eq!(last_adjacent[1], None, "{fps}, {start}");
+                let sub = neighbour_times(1. / fps + 0.0003, duration, start, fps);
+                assert!((sub[0].unwrap() - 0.0003).abs() < 1e-12);
+            }
+        }
+    }
     fn settings() -> Settings {
         Settings {
             amount: 1.,

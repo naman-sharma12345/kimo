@@ -111,7 +111,7 @@ pub fn analyze(path: &str, t0: f64, dur: f64, beats_per_bar: usize) -> Result<Va
 }
 
 fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
-    let path = if let Some(id) = a.get("asset_id").and_then(|v| v.as_str()) { ss.project.assets.get(id).map(|x| ss.project.resolve(&x.path)).ok_or_else(|| format!("no asset '{id}'"))? }
+    let path = if let Some(id) = a.get("asset_id").and_then(|v| v.as_str()) { crate::media_pins::verify_asset(&ss.project, id)?; ss.project.assets.get(id).map(|x| ss.project.resolve(&x.path)).ok_or_else(|| format!("no asset '{id}'"))? }
         else if let Some(p) = a.get("path").and_then(|v| v.as_str()) { p.to_string() } else { return Err("give asset_id or path".into()) };
     let t0 = a.get("start").and_then(|v| v.as_f64()).unwrap_or(0.0).max(0.0);
     let dur = a.get("duration").and_then(|v| v.as_f64()).unwrap_or(600.0).clamp(4.0, 1800.0);

@@ -23,10 +23,11 @@ fn resolve_input(ss:&Session,a:&Value)->Result<InputSpan,String>{
     Ok(if let Some(cid) = &clip {
         let c = ss.project.find_clip(cid).ok_or_else(|| format!("no clip '{cid}'"))?.clone();
         let crate::model::Source::Media { asset } = &c.source else { return Err(format!("{cid} is not a media clip")) };
+        crate::media_pins::verify_asset(&ss.project, asset)?;
         let p = ss.project.assets.get(asset).map(|x| ss.project.resolve(&x.path)).ok_or("the clip's asset is missing")?;
         (p, c.in_point, c.duration * c.speed.abs().max(1e-6), Some((c.start, c.duration)))
     } else {
-        let p = if let Some(id) = a.get("asset_id").and_then(|v| v.as_str()) { ss.project.assets.get(id).map(|x| ss.project.resolve(&x.path)).ok_or_else(|| format!("no asset '{id}'"))? } else { str_arg(a, "path").map_err(|_| "give clip_id, asset_id or path".to_string())?.to_string() };
+        let p = if let Some(id) = a.get("asset_id").and_then(|v| v.as_str()) { crate::media_pins::verify_asset(&ss.project, id)?; ss.project.assets.get(id).map(|x| ss.project.resolve(&x.path)).ok_or_else(|| format!("no asset '{id}'"))? } else { str_arg(a, "path").map_err(|_| "give clip_id, asset_id or path".to_string())?.to_string() };
         (p, opt_num(a, "start", 0.0).max(0.0), opt_num(a, "duration", 600.0), None)
     })
 }
@@ -80,6 +81,26 @@ pub fn commands() -> Vec<Command> {
 #[cfg(all(test,feature="vision"))]
 mod path_tests {
     use super::*;
+    #[test]
+    fn selected_pinned_source_refuses_changed_pcm_before_model_lookup() {
+        let dir = std::env::temp_dir().join(format!("kimo-stem-pin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("native.wav");
+        let file = path.to_str().unwrap();
+        crate::audio::write_wav(file, &vec![0.125; 9600]).unwrap();
+        let mut ss = Session::new();
+        let asset = crate::commands::dispatch(&mut ss, "import_media", &json!({"path":file})).unwrap()["asset_id"].clone();
+        let clip = crate::commands::dispatch(&mut ss,"add_audio_clip",&json!({"asset_id":asset,"start":0.,"duration":0.1})).unwrap()["clip_id"].clone();
+        crate::commands::dispatch(&mut ss,"pin_original_media",&json!({"asset_ids":[asset]})).unwrap();
+        assert!(resolve_input(&ss,&json!({"asset_id":asset})).is_ok());
+        crate::audio::write_wav(file, &vec![0.25;9600]).unwrap();
+        for target in [json!({"asset_id":asset}),json!({"clip_id":clip})] {
+            assert!(resolve_input(&ss,&target).unwrap_err().contains("content identity mismatch"));
+        }
+        // Literal paths retain their prior read contract, not a project ID.
+        assert_eq!(resolve_input(&ss,&json!({"path":file})).unwrap().0,file);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn relative_clip_and_asset_paths_use_project_base_not_cwd(){
         let mut ss=Session::new();

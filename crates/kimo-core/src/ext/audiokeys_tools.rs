@@ -52,6 +52,7 @@ pub fn commands() -> Vec<Command> { vec![
             let (t_start, t_dur) = (c.start, c.duration);
             let src = ss.project.find_clip(&sid).ok_or_else(|| format!("no such clip {sid} (source_clip_id)"))?;
             let Source::Media { asset } = &src.source else { return Err(format!("source clip {sid} is not a media clip: its audio cannot be read")) };
+            crate::media_pins::verify_asset(&ss.project, asset)?;
             let ast = ss.project.assets.get(asset).ok_or_else(|| format!("asset {asset} missing"))?;
             let pcm = crate::audio::decode_clip(&ss.project.resolve(&ast.path), src);
             if pcm.len() < 2 { return Err(format!("clip {sid} has no audio to read")); }

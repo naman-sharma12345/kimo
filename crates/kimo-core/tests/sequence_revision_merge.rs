@@ -114,6 +114,57 @@ fn all_ids(s: &Session, inst: &str) -> Vec<String> {
     visit(s.project.find_clip(inst).unwrap(), &mut ids);
     ids
 }
+/// Independent native PCM16 reference rather than deriving the answer from
+/// either engine mix. Source frames and outer timeline placements are explicit
+/// integers here; .5 gain operates on the real signed quantized source codes.
+fn exact_merge_pcm(path: &std::path::Path, gains: [f32; 4]) -> Vec<f32> {
+    let raw = fs::read(path).unwrap();
+    assert_eq!(&raw[0..4], b"RIFF");
+    assert_eq!(&raw[8..16], b"WAVEfmt ");
+    assert_eq!(u32::from_le_bytes(raw[16..20].try_into().unwrap()), 16);
+    assert_eq!(u16::from_le_bytes(raw[20..22].try_into().unwrap()), 1);
+    assert_eq!(u16::from_le_bytes(raw[22..24].try_into().unwrap()), 2);
+    assert_eq!(u32::from_le_bytes(raw[24..28].try_into().unwrap()), 48000);
+    assert_eq!(u16::from_le_bytes(raw[34..36].try_into().unwrap()), 16);
+    assert_eq!(&raw[36..40], b"data");
+    assert_eq!(
+        u32::from_le_bytes(raw[40..44].try_into().unwrap()),
+        48000 * 4
+    );
+    assert_eq!(raw.len(), 44 + 48000 * 4);
+    let input = raw[44..]
+        .chunks_exact(2)
+        .map(|x| i16::from_le_bytes([x[0], x[1]]) as f32 / 32768.)
+        .collect::<Vec<_>>();
+    let mut out = vec![0f32; 2 * 336000];
+    for (n, (dst, src, len)) in [
+        (0usize, 0usize, 48000usize),
+        (96000, 0, 48000),
+        (192000, 24000, 24000),
+        (288000, 0, 48000),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (want, sample) in out[2 * dst..2 * (dst + len)]
+            .iter_mut()
+            .zip(&input[2 * src..2 * (src + len)])
+        {
+            *want = *sample * gains[n];
+        }
+    }
+    out
+}
+fn check_pcm_bits(pcm: &[f32], expected: &[f32], stage: &str) {
+    assert_eq!(pcm.len(), expected.len(), "{stage} length");
+    for (i, (actual, want)) in pcm.iter().zip(expected).enumerate() {
+        assert_eq!(
+            actual.to_bits(),
+            want.to_bits(),
+            "{stage} PCM {i}: expected {want}, actual {actual}"
+        );
+    }
+}
 #[test]
 fn merge_combines_disjoint_nested_picture_and_audio_edits_across_historical_forks() {
     let d = Temp::new();
@@ -218,6 +269,11 @@ fn merge_combines_disjoint_nested_picture_and_audio_edits_across_historical_fork
     let before_pic: Vec<_> = times.into_iter().map(|t| pix(&mut s, t)).collect();
     assert_ne!(before_pic[0], before_pic[1]);
     let before = kimo_core::audio::mix_strict(&s.project).unwrap();
+    check_pcm_bits(
+        &before,
+        &exact_merge_pcm(&wav, [0.5, 1., 1., 1.]),
+        "before merge",
+    );
     let req =
         json!({"sequence_id":root,"base_label":"Common base","incoming_label":"Sound department"});
     let preview = plan(&mut s, req.clone());
@@ -266,15 +322,11 @@ fn merge_combines_disjoint_nested_picture_and_audio_edits_across_historical_fork
         assert_eq!(pix(&mut s, t), *b, "picture at {t}");
     }
     let after = kimo_core::audio::mix_strict(&s.project).unwrap();
-    for (i, (x, y)) in before.iter().zip(&after).enumerate() {
-        let n = i / 2;
-        let want = if (96000..144000).contains(&n) || (192000..216000).contains(&n) {
-            x * 0.5
-        } else {
-            *x
-        };
-        assert!((want - y).abs() < 2e-6, "PCM {i}: {want} {y}");
-    }
+    check_pcm_bits(
+        &after,
+        &exact_merge_pcm(&wav, [0.5, 0.5, 0.5, 1.]),
+        "after merge",
+    );
     let Source::Precomp {
         sequence_id: Some(other),
         ..
@@ -531,6 +583,48 @@ fn conflict_report_refuses_same_property_new_overlap_order_media_and_link_topolo
     assert_eq!(
         kimo_core::audio::mix_strict(&s.project).unwrap(),
         current_audio
+    );
+
+    // Two independently moved native PCM clips are individually disjoint.
+    // The merged edges straddle sample 57600 by less than one nanosecond;
+    // the picture tolerance is intentionally larger than this continuous gap,
+    // but the actual nested audio placement duplicates one 48 kHz sample.
+    let (micro, microtr) = blank(&mut s, "Single PCM sample conflict");
+    let delta = 1e-10;
+    let added = edit(
+        &mut s,
+        &micro,
+        json!([
+            {"tool":"add_clip","args":{"track_id":microtr,"source_type":"media","asset_id":assets[1],"start":0,"duration":1}},
+            {"tool":"add_clip","args":{"track_id":microtr,"source_type":"media","asset_id":assets[1],"start":1.2+2.*delta,"duration":1}}
+        ]),
+    );
+    let a = id(&added["results"][0], "clip_id");
+    let b = id(&added["results"][1], "clip_id");
+    save(&mut s, &micro, "Micro base");
+    edit(
+        &mut s,
+        &micro,
+        json!([{"tool":"move_clip","args":{"clip_id":b,"start":1.2-delta}}]),
+    );
+    save(&mut s, &micro, "Incoming sample edge");
+    restore(&mut s, &micro, "Micro base");
+    edit(
+        &mut s,
+        &micro,
+        json!([{"tool":"move_clip","args":{"clip_id":a,"start":0.2+delta}}]),
+    );
+    assert_eq!(((1.2 + delta) * 48000f64).ceil(), 57601.);
+    assert_eq!(((1.2 + 2. * delta) * 48000f64).ceil(), 57601.);
+    assert_eq!(((1.2 - delta) * 48000f64).ceil(), 57600.);
+    let req = json!({"sequence_id":micro,"base_label":"Micro base","incoming_label":"Incoming sample edge"});
+    let p = plan(&mut s, req.clone());
+    assert_eq!(p["admissible"], false);
+    bad(
+        &mut s,
+        "apply_sequence_revision_merge",
+        apply_args(req, &p),
+        "potential same-track audible overlap",
     );
 
     let (outer, ot) = blank(&mut s, "Linked topology");

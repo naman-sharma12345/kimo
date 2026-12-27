@@ -41,7 +41,7 @@ fn load_plate(p: &Plate, w: usize, h: usize, gamut: usize, white: f64) -> Result
     // loader. Keep storage values raw regardless of declared association:
     // T*(A*RGB) == A*(T*RGB), so unassociation would only lose precision or
     // discard associated RGB at A=0. Output explicitly preserves the input mode.
-    crate::color::exr_channels::registered_shadow_plate(Path::new(&p.path), (w, h), gamut, white)
+    crate::color::exr_channels::registered_shadow_plate(Path::new(&p.path), (w, h), gamut, white, matches!(p.alpha_mode, Alpha::Associated))
 }
 fn write_exr(
     frame: &Frame,
