@@ -1,0 +1,607 @@
+//! Optional fast original-only decode window. Admission is complete bounded
+//! integer packet-clock evidence, a real preceding H.264 IDR, and an exact
+//! matching raw RGBA/framehash side stream from the same decoded window.
+//! No proof or a failed candidate is never a cache entry: the caller runs
+//! its unchanged canonical in-point decode instead.
+use super::*;
+use serde_json::Value;
+use std::{
+    collections::VecDeque,
+    io::{Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+const MAX_SOURCE_BYTES: u64 = 256 << 20;
+const MAX_PACKETS: usize = 216_000;
+const MAX_PACKET_PROBE: usize = 32 << 20;
+const MAX_KEY_BYTES: usize = 8 << 20;
+const MAX_KEY_CHECKS: usize = 4;
+const MAX_PREROLL_FRAMES: i64 = 600;
+const CACHE_ENTRIES: usize = 4;
+const MAX_WINDOW_FRAMES: usize = 256;
+const MAX_AUDIT_BYTES: usize = 64 << 10;
+
+#[derive(Debug, Clone, Copy)]
+struct Key {
+    pts: i64,
+    offset: u64,
+    size: usize,
+}
+#[derive(Debug)]
+struct Proof {
+    tb_num: i64,
+    tb_den: i64,
+    step: i64,
+    frames: i64,
+    keys: Vec<Key>,
+}
+struct Entry {
+    canonical: PathBuf,
+    fingerprint: crate::proxy::Fingerprint,
+    proof: Arc<Proof>,
+}
+static PROOFS: std::sync::LazyLock<Mutex<VecDeque<Entry>>> =
+    std::sync::LazyLock::new(|| Mutex::new(VecDeque::new()));
+fn same(a: &crate::proxy::Fingerprint, b: &crate::proxy::Fingerprint) -> bool {
+    a.stamp == b.stamp && a.sha256 == b.sha256
+}
+fn remaining(deadline: Instant) -> Result<Duration, String> {
+    let r = deadline.saturating_duration_since(Instant::now());
+    if r.is_zero() {
+        Err("certified original seek deadline exceeded".into())
+    } else {
+        Ok(r)
+    }
+}
+fn int(v: &Value) -> Option<i64> {
+    v.as_i64().or_else(|| v.as_str()?.parse().ok())
+}
+fn ratio(v: &Value) -> Option<(i64, i64)> {
+    let (a, b) = v.as_str()?.split_once('/')?;
+    let a = a.parse().ok()?;
+    let b = b.parse().ok()?;
+    ((1..=i64::from(i32::MAX)).contains(&a) && (1..=i64::from(i32::MAX)).contains(&b))
+        .then_some((a, b))
+}
+fn probe(path: &Path, args: &[&str], cap: usize, deadline: Instant) -> Result<Value, String> {
+    crate::resource_limits::reserve(cap.saturating_mul(5))?;
+    let mut cmd = Command::new("ffprobe");
+    cmd.args([
+        "-v",
+        "error",
+        "-threads",
+        "1",
+        "-protocol_whitelist",
+        "file,pipe",
+        "-format_whitelist",
+        "mov",
+    ])
+    .args(args)
+    .args(["-of", "json"])
+    .arg(path);
+    let b = crate::color::process::decode_capture(&mut cmd, cap, remaining(deadline)?)?;
+    serde_json::from_slice(&b).map_err(|e| e.to_string())
+}
+fn parse_clock(
+    h: &Value,
+    packets: &Value,
+    rate: craft_timeline::time::FrameRate,
+    file_bytes: u64,
+) -> Result<Proof, String> {
+    let streams = h["streams"].as_array().ok_or("missing source streams")?;
+    let picture: Vec<_> = streams
+        .iter()
+        .filter(|s| s["codec_type"] == "video")
+        .collect();
+    if picture.len() != 1
+        || streams
+            .iter()
+            .any(|s| s["codec_type"] != "video" && s["codec_type"] != "audio")
+    {
+        return Err("not a single original picture stream".into());
+    }
+    let s = picture[0];
+    // The optional native optimization never guesses a codec/color/clock.
+    // An original with an unsupported interpretation keeps its canonical
+    // decoder, including all VFR, managed color and nonzero-origin media.
+    if !h["format"]["format_name"]
+        .as_str()
+        .is_some_and(|f| f.split(',').any(|f| f == "mp4"))
+        || h["format"]["start_time"]
+            .as_str()
+            .and_then(|v| v.parse::<f64>().ok())
+            != Some(0.)
+        || s["codec_name"] != "h264"
+        || s["codec_tag_string"] != "avc1"
+        || int(&s["nal_length_size"]) != Some(4)
+        || s["pix_fmt"] != "yuv420p"
+        || s["sample_aspect_ratio"] != "1:1"
+        || s["field_order"] != "progressive"
+        || int(&s["start_pts"]) != Some(0)
+        || int(&s["disposition"]["attached_pic"]).unwrap_or(0) != 0
+        || s["tags"].get("rotate").is_some()
+        || s["side_data_list"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty())
+        || s["color_range"] != "tv"
+        || !["bt709", "bt470bg", "smpte170m"].contains(&s["color_space"].as_str().unwrap_or(""))
+        || !["bt709", "bt470bg", "smpte170m"].contains(&s["color_primaries"].as_str().unwrap_or(""))
+        || !["bt709", "smpte170m", "iec61966-2-1"]
+            .contains(&s["color_transfer"].as_str().unwrap_or(""))
+        || !["left", "center"].contains(&s["chroma_location"].as_str().unwrap_or(""))
+    {
+        return Err("source interpretation not eligible for certified original seek".into());
+    }
+    for field in ["r_frame_rate", "avg_frame_rate"] {
+        let (n, d) = ratio(&s[field]).ok_or("missing source rate")?;
+        if i128::from(n) * i128::from(rate.den) != i128::from(d) * i128::from(rate.num) {
+            return Err("native/project rates differ".into());
+        }
+    }
+    let (tb_num, tb_den) = ratio(&s["time_base"]).ok_or("missing exact source timebase")?;
+    let step_num = i128::from(tb_den) * i128::from(rate.den);
+    let step_den = i128::from(tb_num) * i128::from(rate.num);
+    if step_num % step_den != 0 {
+        return Err("native timebase cannot represent every record frame".into());
+    }
+    let step = i64::try_from(step_num / step_den)
+        .ok()
+        .filter(|s| *s > 0)
+        .ok_or("invalid packet tick step")?;
+    let frames = int(&s["nb_frames"])
+        .filter(|n| (1..=MAX_PACKETS as i64).contains(n))
+        .ok_or("missing/bounded native frame count")?;
+    if frames.checked_mul(step) != int(&s["duration_ts"]) {
+        return Err("native exclusive extent differs from CFR lattice".into());
+    }
+    let rows = packets["packets"]
+        .as_array()
+        .filter(|a| a.len() == frames as usize)
+        .ok_or("incomplete native packet inventory")?;
+    let mut seen = vec![false; frames as usize];
+    let mut keys = Vec::new();
+    for p in rows {
+        crate::guard::check();
+        let pts = int(&p["pts"])
+            .filter(|n| *n >= 0 && *n % step == 0)
+            .ok_or("non-CFR packet PTS")?;
+        let i = usize::try_from(pts / step)
+            .ok()
+            .filter(|i| *i < seen.len())
+            .ok_or("packet PTS outside CFR extent")?;
+        if seen[i] || int(&p["duration"]) != Some(step) {
+            return Err("duplicate or irregular native packet clock".into());
+        }
+        seen[i] = true;
+        let flags = p["flags"]
+            .as_str()
+            .filter(|f| !f.contains('D') && !f.contains('C'))
+            .ok_or("discard/corrupt native packet")?;
+        if flags.contains('K') {
+            let offset = int(&p["pos"])
+                .and_then(|n| u64::try_from(n).ok())
+                .ok_or("missing sync packet position")?;
+            let size = int(&p["size"])
+                .and_then(|n| usize::try_from(n).ok())
+                .filter(|n| *n > 0 && *n <= MAX_KEY_BYTES)
+                .ok_or("sync packet exceeds bound")?;
+            if offset
+                .checked_add(size as u64)
+                .is_none_or(|end| end > file_bytes)
+            {
+                return Err("sync packet exceeds source extent".into());
+            }
+            keys.push(Key { pts, offset, size });
+        }
+    }
+    keys.sort_by_key(|k| k.pts);
+    if seen.iter().any(|x| !*x) || keys.first().is_none_or(|k| k.pts != 0) {
+        return Err("incomplete native CFR lattice or missing first sync packet".into());
+    }
+    Ok(Proof {
+        tb_num,
+        tb_den,
+        step,
+        frames,
+        keys,
+    })
+}
+fn acquire(
+    path: &Path,
+    fp: &crate::proxy::Fingerprint,
+    rate: craft_timeline::time::FrameRate,
+    deadline: Instant,
+) -> Result<Arc<Proof>, String> {
+    {
+        let mut cache = PROOFS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = cache
+            .iter()
+            .position(|e| e.canonical == path && same(&e.fingerprint, fp))
+        {
+            let e = cache.remove(i).ok_or("seek proof vanished")?;
+            let proof = e.proof.clone();
+            cache.push_front(e);
+            // A compressed original can be reused only on its exact proven
+            // native/project rate; don't reinterpret a cached integer step.
+            if i128::from(proof.step) * i128::from(proof.tb_num) * i128::from(rate.num)
+                != i128::from(proof.tb_den) * i128::from(rate.den)
+            {
+                return Err("cached original clock not record rate".into());
+            }
+            return Ok(proof);
+        }
+    }
+    let h = probe(path, &["-show_streams", "-show_format"], 1 << 20, deadline)?;
+    // Header-only admission before demuxing packets. Refuse unknown/large
+    // counts instead of an unconstrained scan of an arbitrary original.
+    let streams = h["streams"].as_array().ok_or("missing source streams")?;
+    let s = streams
+        .iter()
+        .find(|s| s["codec_type"] == "video")
+        .ok_or("no native source picture")?;
+    if s["codec_name"] != "h264"
+        || int(&s["nb_frames"]).is_none_or(|n| !(1..=MAX_PACKETS as i64).contains(&n))
+    {
+        return Err("source packet admission refused".into());
+    }
+    for field in ["r_frame_rate", "avg_frame_rate"] {
+        let (n, d) = ratio(&s[field]).ok_or("unverified source rate")?;
+        if i128::from(n) * i128::from(rate.den) != i128::from(d) * i128::from(rate.num) {
+            return Err("source is not exact native project-rate CFR".into());
+        }
+    }
+    let packet_cap = (int(&s["nb_frames"]).unwrap_or(0) as usize)
+        .saturating_mul(160)
+        .saturating_add(4096)
+        .min(MAX_PACKET_PROBE);
+    let p = probe(
+        path,
+        &[
+            "-select_streams",
+            "v:0",
+            "-show_packets",
+            "-show_entries",
+            "packet=pts,duration,pos,size,flags",
+        ],
+        packet_cap,
+        deadline,
+    )?;
+    let proof = Arc::new(parse_clock(&h, &p, rate, fp.stamp.bytes)?);
+    if !same(fp, &crate::proxy::fingerprint(path)?) {
+        return Err("source changed while proving seek clock".into());
+    }
+    let mut cache = PROOFS.lock().unwrap_or_else(|e| e.into_inner());
+    cache.retain(|e| e.canonical != path);
+    cache.push_front(Entry {
+        canonical: path.to_owned(),
+        fingerprint: fp.clone(),
+        proof: proof.clone(),
+    });
+    cache.truncate(CACHE_ENTRIES);
+    Ok(proof)
+}
+fn is_idr(bytes: &[u8]) -> bool {
+    let mut i = 0;
+    let mut saw = false;
+    while i < bytes.len() {
+        if bytes.len() - i < 4 {
+            return false;
+        }
+        let len = u32::from_be_bytes(bytes[i..i + 4].try_into().unwrap()) as usize;
+        i += 4;
+        if len == 0 || len > bytes.len() - i {
+            return false;
+        }
+        let header = bytes[i];
+        if header & 0x80 != 0 {
+            return false;
+        }
+        match header & 0x1f {
+            5 => saw = true,
+            6..=12 => {}
+            _ => return false,
+        }
+        i += len;
+    }
+    saw
+}
+fn preceding_idr(path: &Path, proof: &Proof, target: i64) -> Result<i64, String> {
+    let end = proof.keys.partition_point(|k| k.pts <= target);
+    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    for key in proof.keys[..end].iter().rev().take(MAX_KEY_CHECKS) {
+        if key.pts <= 0 || (target - key.pts) / proof.step > MAX_PREROLL_FRAMES {
+            break;
+        }
+        crate::resource_limits::reserve(key.size)?;
+        file.seek(SeekFrom::Start(key.offset))
+            .map_err(|e| e.to_string())?;
+        let mut b = vec![0; key.size];
+        file.read_exact(&mut b).map_err(|e| e.to_string())?;
+        if is_idr(&b) {
+            return Ok(key.pts);
+        }
+    }
+    Err("no bounded preceding actual AVC IDR; use canonical decode".into())
+}
+fn audit(
+    text: &str,
+    raw: &[u8],
+    fs: usize,
+    start: i64,
+    n: usize,
+    proof: &Proof,
+) -> Result<(), String> {
+    let tb = format!("#tb 0: {}/{}", proof.tb_num, proof.tb_den);
+    if !text.lines().any(|l| l == tb)
+        || !text.lines().any(|l| l == "#hash: SHA256")
+        || raw.len() != fs.checked_mul(n).ok_or("candidate byte overflow")?
+    {
+        return Err("candidate framehash/byte/clock proof missing".into());
+    }
+    let mut count = 0usize;
+    for line in text
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.is_empty())
+    {
+        let p: Vec<_> = line.split(',').map(str::trim).collect();
+        if count >= n || p.len() != 6 {
+            return Err("candidate audit frame count differs".into());
+        }
+        let pts = start
+            .checked_add(
+                (count as i64)
+                    .checked_mul(proof.step)
+                    .ok_or("candidate PTS overflow")?,
+            )
+            .ok_or("candidate PTS overflow")?;
+        if p[0] != "0"
+            || p[1].parse::<i64>().ok() != Some(pts)
+            || p[2].parse::<i64>().ok() != Some(pts)
+            || p[3].parse::<i64>().ok() != Some(proof.step)
+            || p[4].parse::<usize>().ok() != Some(fs)
+            || p[5] != crate::deps::sha256_hex(&raw[count * fs..(count + 1) * fs])
+        {
+            return Err("candidate native PTS or complete raw picture hash differs".into());
+        }
+        count += 1;
+    }
+    if count != n {
+        return Err("candidate framehash incomplete".into());
+    }
+    Ok(())
+}
+struct AuditFile(PathBuf);
+impl Drop for AuditFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+fn audit_file(deadline: Instant) -> Result<AuditFile, String> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    loop {
+        let path = std::env::temp_dir().join(format!(
+            "kimo-original-seek-{}-{}.framehash",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(_) => return Ok(AuditFile(path)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                crate::guard::check();
+                remaining(deadline)?;
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+}
+fn candidate(
+    path: &Path,
+    fp: &crate::proxy::Fingerprint,
+    proof: &Proof,
+    first: i64,
+    n: usize,
+    fit: &str,
+    fs: usize,
+    deadline: Instant,
+) -> Result<Vec<u8>, String> {
+    if first < 0
+        || n == 0
+        || n > MAX_WINDOW_FRAMES
+        || first
+            .checked_add(n as i64)
+            .is_none_or(|end| end > proof.frames)
+    {
+        return Err("candidate outside certified source extent".into());
+    }
+    let start = first
+        .checked_mul(proof.step)
+        .ok_or("candidate PTS overflow")?;
+    let end = (first + n as i64)
+        .checked_mul(proof.step)
+        .ok_or("candidate PTS overflow")?;
+    let key = preceding_idr(path, proof, start)?;
+    let us = (i128::from(key) * i128::from(proof.tb_num) * 1_000_000 / i128::from(proof.tb_den))
+        .checked_sub(1)
+        .filter(|u| *u >= 0)
+        .ok_or("invalid IDR seek origin")?;
+    let seek = format!("{}.{:06}", us / 1_000_000, us % 1_000_000);
+    let rate = format!("{}:{}", proof.tb_num, proof.tb_den);
+    let filter = format!(
+        "[0:v:0]trim=start_pts={start}:end_pts={end},{fit},format=rgba,split=2[raw][audit]"
+    );
+    let audit_path = audit_file(deadline)?;
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args([
+        "-v",
+        "error",
+        "-xerror",
+        "-nostdin",
+        "-threads",
+        "1",
+        "-copyts",
+        "-ss",
+        &seek,
+        "-noautorotate",
+        "-protocol_whitelist",
+        "file,pipe",
+        "-format_whitelist",
+        "mov",
+        "-i",
+    ])
+    .arg(path)
+    .args([
+        "-filter_complex_threads",
+        "1",
+        "-filter_complex",
+        &filter,
+        "-map",
+        "[raw]",
+        "-c:v",
+        "rawvideo",
+        "-threads:v",
+        "1",
+        "-pix_fmt",
+        "rgba",
+        "-enc_time_base",
+        &rate,
+        "-fps_mode",
+        "passthrough",
+        "-frames:v",
+        &n.to_string(),
+        "-f",
+        "rawvideo",
+        "pipe:1",
+        "-map",
+        "[audit]",
+        "-c:v",
+        "rawvideo",
+        "-threads:v",
+        "1",
+        "-pix_fmt",
+        "rgba",
+        "-enc_time_base",
+        &rate,
+        "-fps_mode",
+        "passthrough",
+        "-frames:v",
+        &n.to_string(),
+        "-hash",
+        "sha256",
+        "-f",
+        "framehash",
+        "-y",
+    ])
+    .arg(&audit_path.0);
+    let raw = crate::color::process::decode_capture(
+        &mut cmd,
+        fs.checked_mul(n).ok_or("candidate byte overflow")?,
+        remaining(deadline)?,
+    )?;
+    let mut audit_bytes = Vec::new();
+    std::fs::File::open(&audit_path.0)
+        .map_err(|e| e.to_string())?
+        .take((MAX_AUDIT_BYTES + 1) as u64)
+        .read_to_end(&mut audit_bytes)
+        .map_err(|e| e.to_string())?;
+    if audit_bytes.len() > MAX_AUDIT_BYTES {
+        return Err("candidate framehash exceeds audit bound".into());
+    }
+    let text = std::str::from_utf8(&audit_bytes).map_err(|e| e.to_string())?;
+    audit(text, &raw, fs, start, n, proof)?;
+    if !same(fp, &crate::proxy::fingerprint(path)?) {
+        return Err("original changed during candidate decode".into());
+    }
+    remaining(deadline)?;
+    Ok(raw)
+}
+
+pub(super) fn try_decode(
+    p: &Project,
+    c: &Clip,
+    path: &str,
+    a: usize,
+    n: usize,
+    fit: &str,
+    fs: usize,
+    fps: f64,
+) -> Option<Vec<u8>> {
+    let result = (|| -> Result<Vec<u8>, String> {
+        let Source::Media { asset } = &c.source else {
+            return Err("not original media".into());
+        };
+        let original = p.assets.get(asset).ok_or("missing original")?;
+        if p.resolve(&original.path) != path
+            || p.editorial.pinned_media.contains_key(asset)
+            || p.color_pipeline.enabled
+            || p.frame_blend_conform
+            || c.speed != 1.
+            || c.retimed()
+            || !matches!(c.time_mode, TimeMode::Normal)
+            || c.reverse_picture.is_some()
+            || crate::reframe::active(c)
+        {
+            return Err("unsupported original seek profile".into());
+        }
+        let rate = crate::ext::reel_edl::exact_rate(fps)?;
+        if fps != rate.num as f64 / rate.den as f64 || original.fps != fps {
+            return Err("original/project native rate differs".into());
+        }
+        let in_frames = c.in_point * rate.num as f64 / rate.den as f64;
+        let q = in_frames.round();
+        if !in_frames.is_finite()
+            || c.in_point < 0.
+            || q < 0.
+            || q > i64::from(i32::MAX) as f64
+            || c.in_point
+                .to_bits()
+                .abs_diff((q * rate.den as f64 / rate.num as f64).to_bits())
+                > 2
+        {
+            return Err("source in-point is not authored at a whole native frame".into());
+        }
+        let in_frame = q as i64;
+        // The existing canonical input-seek interface is microsecond-based;
+        // only a representable authored seek boundary has a proven equal
+        // phase. Other trims stay on the canonical decoder.
+        if i128::from(in_frame) * i128::from(rate.den) * 1_000_000 % i128::from(rate.num) != 0 {
+            return Err("source in-point not exact on canonical input seek clock".into());
+        }
+        let candidate_first = in_frame
+            .checked_add(i64::try_from(a).map_err(|_| "record offset overflow")?)
+            .ok_or("source ordinal overflow")?;
+        let path = Path::new(path);
+        if !path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("mp4") || e.eq_ignore_ascii_case("mov"))
+            || !std::fs::symlink_metadata(path)
+                .map_err(|e| e.to_string())?
+                .file_type()
+                .is_file()
+        {
+            return Err("not local regular supported original".into());
+        }
+        let path = path.canonicalize().map_err(|e| e.to_string())?;
+        let bytes = crate::proxy::stamp(&path)?.bytes;
+        if bytes == 0 || bytes > MAX_SOURCE_BYTES {
+            return Err("original beyond certified seek source budget".into());
+        }
+        let deadline = Instant::now()
+            .checked_add(Duration::from_secs(
+                30.min(crate::guard::limits().timeout_s),
+            ))
+            .ok_or("seek deadline overflow")?;
+        let fp = crate::proxy::fingerprint(&path)?;
+        let proof = acquire(&path, &fp, rate, deadline)?;
+        candidate(&path, &fp, &proof, candidate_first, n, fit, fs, deadline)
+    })();
+    match result {
+        Ok(raw) => Some(raw),
+        Err(_) => None,
+    }
+}

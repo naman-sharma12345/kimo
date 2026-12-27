@@ -340,30 +340,6 @@ pub(crate) fn hidden_ids(p: &Project) -> std::collections::HashSet<&str> {
         .chain(p.tracks.iter().flat_map(|tr| tr.clips.iter()).filter_map(|c| c.transition_in.as_ref().and_then(|t| t.spec.as_ref()).and_then(|s| s.luma_clip.as_deref()))).collect()
 }
 
-/// Where the in-point decode (`-ss in_pt -i path`) puts time zero and its first frame, for seeking straight to a later
-/// window with the same frames: (the raw stream time of its zero, in seconds = in_pt + container start; the first
-/// decoded frame's time after that zero). ffmpeg shifts input timestamps by the seek point plus the container's start
-/// time and drops frames before zero. Cached per (path, in-point). None on any probe failure (the caller then decodes
-/// from the in-point as before).
-fn seek_anchor(path: &str, in_pt: f64) -> Option<(f64, f64)> {
-    static SEEN: std::sync::OnceLock<std::sync::Mutex<HashMap<(String, u64), Option<(f64, f64)>>>> = std::sync::OnceLock::new();
-    let m = SEEN.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
-    let key = (path.to_string(), in_pt.to_bits());
-    if let Some(r) = m.lock().unwrap().get(&key) { return *r; }
-    let r = (|| {
-        let o = Command::new("ffprobe").args(["-v", "error", "-show_entries", "format=start_time", "-of", "csv=p=0", path]).output().ok()?;
-        let st0: f64 = String::from_utf8_lossy(&o.stdout).trim().parse().ok().filter(|x: &f64| x.is_finite()).unwrap_or(0.0);
-        let zero = in_pt + st0;
-        let o = Command::new("ffprobe").args(["-v", "error", "-select_streams", "v:0", "-read_intervals", &format!("{}%+3", (zero - 1.0).max(0.0)), "-show_entries", "frame=best_effort_timestamp_time", "-of", "csv=p=0", path]).output().ok()?;
-        let mut ts: Vec<f64> = String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| l.trim().trim_end_matches(',').parse().ok()).collect();
-        ts.sort_by(f64::total_cmp);
-        let first = ts.into_iter().find(|t| *t >= zero - 1e-6)?;
-        Some((zero, (first - zero).max(0.0)))
-    })();
-    m.lock().unwrap().insert(key, r);
-    r
-}
-
 /// Decode `n` frames starting at global clip frame `a` (windowed: memory stays bounded for any clip length).
 /// The real-time preview's decode transport: ffmpeg writes the window to a temp file that is read back whole. Several 1080p
 /// layers at playback rate are hundreds of MB/s, which an OS pipe (a few KB per transfer on Windows) cannot carry; the
@@ -499,32 +475,26 @@ fn decode_grid_at(p: &Project,c: &Clip,path:&str,a:usize,n:usize,seek_base:Optio
     if estimate>limit{return Err("decode request exceeds bounded cache; reduce size/duration or use windowed timing".into())}
     crate::guard::reserve(estimate);
     let vf=if native_fit{format!("setpts=PTS/{},{},trim=start_frame={a_rel}:end_frame={},setpts=PTS-STARTPTS,format={pix}",speed.max(0.01),fps_filter,a_rel+n)}else{vf};
-    // Deep windows seek near the window instead of decoding from the clip's in-point every time (which made a long clip's
-    // export quadratic: each 64-frame batch decoded everything before it). Same frames as the in-point decode: the
-    // timestamps are kept (-copyts) and shifted exactly as that decode shifts them, and the fps filter is started on the
-    // very output tick the in-point decode reaches at frame `a_rel` (see seek_anchor). Plain playback only.
-    let deep = (!strict && !native_fit && !is_img && seek_base.is_none() && (speed - 1.0).abs() < 1e-9 && !c.retimed() && fps_filter.starts_with("fps=") && a_rel as f64 >= 2.0 * fps
-        && std::env::var("KIMO_DECODE_SEEK").ok().as_deref() != Some("off")).then(|| seek_anchor(path, in_pt)).flatten();
-    let deep_args: Option<(String, String, String)> = deep.map(|(zero, first)| {
-        let n0 = (first * fps).round();
-        let tick = (n0 + a_rel as f64) / fps; // output frame a_rel, in the in-point decode's time
-        let s2 = (in_pt + tick - 1.0).max(in_pt);
-        let vf = format!("{color_override}setpts=PTS-{zero}/TB,{fps_filter}:start_time={tick},trim=end_frame={n},setpts=PTS-STARTPTS,{fitf},format={pix}");
-        (format!("{s2}"), format!("{}", tick - (s2 - in_pt) + (n + 2) as f64 / fps + 1.0), vf)
-    });
+    // Use the explicit verified original seek only on a narrowly admitted
+    // exact native grid. Unqualified VFR/mixed clocks or a failed raw/PTS
+    // proof retain the canonical decode from the clip's authored in-point.
+    if !strict && !independent && !native_fit && !is_img && !p.color_pipeline.enabled && seek_base.is_none()
+        && color_override.is_empty() && a_rel as f64 >= 2.0 * fps
+        && std::env::var("KIMO_DECODE_SEEK").ok().as_deref()!=Some("off") {
+        if let Some(buf)=certified_seek::try_decode(p,c,path,a_rel,n,&fitf,fs,fps){
+            return Ok(Frames{still:false,working_linear:false,quantized:Default::default(),linear_buf:None,buf,fs,first:a});
+        }
+    }
     // NVDEC when this source's codec is one the GPU decodes (h264/hevc; hw.rs probes and caches).
     // `-hwaccel cuda` only changes which decoder runs; filters, timestamps and pixel format all
     // stay in system memory exactly as before.
     let hwaccel: &[&str] = if crate::hw::nvdec_for(path) { &["-hwaccel", "cuda"] } else { &[] };
     let mut command=Command::new("ffmpeg");
-    match &deep_args {
-        Some((ss, t, dvf)) => { command.args(["-v","error"]).args(hwaccel).args(["-copyts","-ss",ss,"-t",t,"-i",path,"-vf",dvf,"-frames:v",&n.max(1).to_string(),"-fps_mode","passthrough","-f","rawvideo","-pix_fmt",pix,"-"]); }
-        None => { command.args(["-v","error"]).args(&loop_args).args(hwaccel).args(["-ss",&format!("{in_pt}")]);
-            // A VFR picture may be held until a much later PTS. Do not synthesize
-            // EOF at the end of a temporal request. trim + -frames:v bound output.
-            if is_img { command.args(["-t",&format!("{span}")]); }
-            command.args(["-i",path,"-vf",&vf,"-frames:v",&n.max(1).to_string(),"-fps_mode","passthrough","-f","rawvideo","-pix_fmt",pix,"-"]); }
-    }
+    command.args(["-v","error"]).args(&loop_args).args(hwaccel).args(["-ss",&format!("{in_pt}")]);
+    // A VFR picture may be held until a much later PTS. Do not synthesize
+    // EOF at the end of a temporal request. trim + -frames:v bound output.
+    if is_img { command.args(["-t",&format!("{span}")]); }
+    command.args(["-i",path,"-vf",&vf,"-frames:v",&n.max(1).to_string(),"-fps_mode","passthrough","-f","rawvideo","-pix_fmt",pix,"-"]);
     // -fps_mode passthrough: the filter chain already conforms the rate (fps=) and the buffer is indexed frame by frame,
     // so each filtered frame must be written exactly once. Since FFmpeg 7, setpts no longer carries the frame rate to the
     // rawvideo muxer, which then assumes 25 fps and duplicates frames to fill it (wrong frames for retimes, holds, reverse).
@@ -569,6 +539,7 @@ pub(crate) fn media_total(c:&Clip,fps:f64)->usize{
     }}
     let span=if c.time_remap.is_some(){c.remap_span(0.,c.duration).1+1./fps}else if c.has_speed_ramp(){c.source_time(c.duration)}else{c.duration};((span*fps).ceil() as usize).max(1)
 }
+mod certified_seek;
 mod decode_budget;
 mod nested_inputs;
 mod temporal_media;
