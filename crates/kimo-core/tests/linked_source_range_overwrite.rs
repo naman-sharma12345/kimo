@@ -135,7 +135,7 @@ fn fresh() -> Session {
     s
 }
 fn frames(s: &mut Session) -> Vec<Vec<f32>> {
-    (1..13)
+    (1..15)
         .map(|f| {
             let t = t(f);
             render::prepare_range(&s.project, &mut s.cache, t, t).unwrap();
@@ -143,11 +143,11 @@ fn frames(s: &mut Session) -> Vec<Vec<f32>> {
         })
         .collect()
 }
-const ORIGINS: [[i64; 2]; 3] = [[501, 901], [3500, 4500], [8000, 9000]];
-const SEEDS: [[i64; 2]; 4] = [[1, 19], [39, 62], [73, 81], [101, 121]];
+const ORIGINS: [[i64; 2]; 4] = [[501, 901], [3500, 4500], [8000, 9000], [13000, 14000]];
+const SEEDS: [[i64; 2]; 5] = [[1, 19], [39, 62], [73, 81], [101, 121], [137, 151]];
 fn sound(s: &Session, patched: bool) -> Vec<f32> {
     let p = kimo_core::audio::mix_strict(&s.project).unwrap();
-    let (lo, hi) = (sample(1), sample(13));
+    let (lo, hi) = (sample(1), sample(15));
     let (before, after) = (shifted(6, 1), shifted(9, -1));
     assert_eq!(before, sample(7) + 1);
     assert_eq!(after, sample(8) - 1);
@@ -165,13 +165,16 @@ fn sound(s: &Session, patched: bool) -> Vec<f32> {
                     0
                 } else if i < after {
                     1
-                } else {
+                } else if i < sample(13) {
                     2
+                } else {
+                    3
                 };
-                let rec = [1, 6, 9][row];
+                let rec = [1, 6, 9, 13][row];
                 let j = i - sample(rec);
-                i32::from(val(ORIGINS[row][0] + j, ch, SEEDS[row][0]))
-                    + i32::from(val(ORIGINS[row][1] + j, ch, SEEDS[row][1]))
+                let seed_row = if row == 3 { 4 } else { row };
+                i32::from(val(ORIGINS[row][0] + j, ch, SEEDS[seed_row][0]))
+                    + i32::from(val(ORIGINS[row][1] + j, ch, SEEDS[seed_row][1]))
             };
             assert_eq!(
                 p[(2 * i + ch) as usize],
@@ -190,7 +193,7 @@ fn three_inherited_exact_clock_groups_overwrite_two_old_cuts_and_keep_exterior_i
     movie(&old_movie, 3);
     movie(&new_movie, 29);
     let mut paths = vec![];
-    for row in 0..4 {
+    for row in 0..5 {
         for mic in 0..2 {
             let p = dir.0.join(format!("mic-{row}-{mic}.wav"));
             wav(&p, SEEDS[row][mic]);
@@ -231,7 +234,10 @@ fn three_inherited_exact_clock_groups_overwrite_two_old_cuts_and_keep_exterior_i
     let mut groups = vec![];
     let mut pictures = vec![];
     let mut audio_ids = vec![];
-    for (i, (lo, hi, src)) in [(1, 6, 2), (6, 9, 10), (9, 13, 18)].into_iter().enumerate() {
+    for (i, (lo, hi, src)) in [(1, 6, 2), (6, 9, 10), (9, 13, 18), (13, 15, 23)]
+        .into_iter()
+        .enumerate()
+    {
         let pic = id(
             &mut s,
             "add_clip",
@@ -245,8 +251,9 @@ fn three_inherited_exact_clock_groups_overwrite_two_old_cuts_and_keep_exterior_i
             json!({"target":"clip","id":pic,"name":format!("incumbent{i}")}),
         );
         let mut m = vec![];
+        let asset_row = if i == 3 { 4 } else { i };
         for (j, tr) in [&a, &b].into_iter().enumerate() {
-            m.push(id(&mut s,"add_audio_clip",json!({"track_id":tr,"asset_id":assets[2*i+j],"start":sample(lo)as f64/48000.,"duration":(sample(hi)-sample(lo))as f64/48000.,"in_point":ORIGINS[i][j]as f64/48000.}),"clip_id"));
+            m.push(id(&mut s,"add_audio_clip",json!({"track_id":tr,"asset_id":assets[2*asset_row+j],"start":sample(lo)as f64/48000.,"duration":(sample(hi)-sample(lo))as f64/48000.,"in_point":ORIGINS[i][j]as f64/48000.}),"clip_id"));
         }
         audio_ids.push(m.clone());
         if i == 1 {
@@ -272,7 +279,7 @@ fn three_inherited_exact_clock_groups_overwrite_two_old_cuts_and_keep_exterior_i
         "edit_linked_av",
         json!({"group_id":groups[1],"right_group_id":groups[2],"kind":"roll","delta_frames":-1}),
     );
-    let mut req = json!({"group_ids":groups,"template_group_id":groups[1],"record_in_frame":3,"record_out_frame":11,"picture":{"asset_id":new,"source_in_frame":10},"sound_by_track":{}});
+    let mut req = json!({"group_ids":groups[..3],"template_group_id":groups[1],"record_in_frame":3,"record_out_frame":11,"picture":{"asset_id":new,"source_in_frame":10},"sound_by_track":{}});
     req["sound_by_track"][&a] = json!({"asset_id":assets[6],"source_in_sample":777});
     req["sound_by_track"][&b] = json!({"asset_id":assets[7],"source_in_sample":977});
     let mut missing = req.clone();
@@ -306,6 +313,16 @@ fn three_inherited_exact_clock_groups_overwrite_two_old_cuts_and_keep_exterior_i
     op(&mut s, "pin_original_media", json!({"asset_ids":all}));
     let original_unrelated =
         serde_json::to_vec(s.project.tracks.iter().find(|t| t.id == unrelated).unwrap()).unwrap();
+    let future = s.project.editorial.av_links[&groups[3]].clone();
+    let future_ids = [
+        pictures[3].clone(),
+        audio_ids[3][0].clone(),
+        audio_ids[3][1].clone(),
+    ];
+    let future_clips = future_ids
+        .iter()
+        .map(|id| serde_json::to_vec(s.project.find_clip(id).unwrap()).unwrap())
+        .collect::<Vec<_>>();
     let before = frames(&mut s);
     let old_sound = sound(&s, false);
     let mut reference = fresh();
@@ -319,7 +336,7 @@ fn three_inherited_exact_clock_groups_overwrite_two_old_cuts_and_keep_exterior_i
     op(
         &mut reference,
         "add_clip",
-        json!({"track_id":rtrack,"source_type":"media","asset_id":rasset,"start":t(1),"duration":t(12),"in_point":t(8)}),
+        json!({"track_id":rtrack,"source_type":"media","asset_id":rasset,"start":t(1),"duration":t(14),"in_point":t(8)}),
     );
     let expected = frames(&mut reference);
     let normal = s.project.next_id;
@@ -376,7 +393,17 @@ fn three_inherited_exact_clock_groups_overwrite_two_old_cuts_and_keep_exterior_i
         preview["retained_exterior_groups"]
     );
     assert_eq!(s.undo.len(), n + 1);
-    assert_eq!(s.project.editorial.av_links.len(), 3);
+    assert_eq!(s.project.editorial.av_links.len(), 4);
+    assert_eq!(
+        serde_json::to_vec(&s.project.editorial.av_links[&groups[3]]).unwrap(),
+        serde_json::to_vec(&future).unwrap()
+    );
+    for (id, bytes) in future_ids.iter().zip(&future_clips) {
+        assert_eq!(
+            serde_json::to_vec(s.project.find_clip(id).unwrap()).unwrap(),
+            *bytes
+        );
+    }
     assert!(
         s.project.editorial.av_links.contains_key(&groups[0])
             && s.project.editorial.av_links.contains_key(&groups[2])
