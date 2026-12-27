@@ -458,3 +458,117 @@ fn native_plan2_reviewed_tiff_bundle_preserves_roles_uv_and_exact_native_return(
     }
     assert_eq!(serde_json::to_vec(&s.project).unwrap(),before);assert_eq!(s.undo.len(),undo);
 }
+
+// Plan.3 must return one picture per already verified CFR native ordinal.
+// The original recorded plate is held; independently authored camera/CG
+// samples make foreground and shadow visibility correlate across exposure.
+fn held_camera(x:f64)->Value{json!({"eye":[x,0,0],"pan":0,"tilt":0,"roll":0,"sensor_height":1,"focal_length":1,"near":0.1})}
+fn held_world(x:f64)->Value{json!([[1,0,0,x],[0,1,0,0],[0,0,1,2],[0,0,0,1]])}
+fn held_sharp(p:&Value,pd:&str,j:usize)->Value{
+    let mut q=plan(p,pd);
+    let eyes=[0.,0.5,-0.5];let centers=[0.,2.5,-3.];
+    let camera=held_camera(eyes[j]);let world=held_world(centers[j]);
+    q["scene"]["camera"]=camera.clone();q["scene"]["nodes"][0]["world"]=world.clone();
+    q["scene"]["sources"][0]=json!({"kind":"primitive","primitive":{"kind":"cube","size":[0.5,0.5,0.2],"subdivisions":1}});
+    let light=3.*2f64.sqrt();
+    q["scene"]["lights"]=json!([{"kind":"directional","travel_direction":[-1,0,1],"radiance":[light,light,light]}]);
+    q["options"]=json!({"receiver":{"center":[0,0,4],"normal":[0,0,-1],"u_axis":[1,0,0],"half_size":[10,10]},"ambient_irradiance":[1,1,1],"pixel_grid":1});
+    for row in q["frames"].as_array_mut().unwrap(){row["camera"]=camera.clone();row["node_worlds"]=json!([world.clone()]);}
+    q
+}
+fn held_plan(p:&Value,pd:&str)->Value{
+    let mut q=held_sharp(p,pd,0);q["schema"]=json!("kimo.native-shot-composite-plan.3");q["plate_temporal_policy"]=json!("held_observed_picture");
+    q["exposure"]=json!({"cells":4,"open_cells":0,"length_cells":3,"curve":"triangle"});
+    for row in q["frames"].as_array_mut().unwrap(){row["samples"]=json!([
+        {"cell":0,"camera":held_camera(0.),"node_worlds":[held_world(0.)]},
+        {"cell":1,"camera":held_camera(0.5),"node_worlds":[held_world(2.5)]},
+        {"cell":2,"camera":held_camera(-0.5),"node_worlds":[held_world(-3.)]}
+    ]);}
+    q
+}
+fn read_held_exr(path:&Path)->Vec<[f32;4]>{
+    exr::prelude::read_first_rgba_layer_from_file(path,|dim,_|vec![[0.;4];dim.width()*dim.height()],
+        |v,pos,(r,g,b,a):(f32,f32,f32,f32)|v[pos.y()*32+pos.x()]=[r,g,b,a]).unwrap().layer_data.channel_data.pixels
+}
+#[test]
+fn exact_cfr_held_plate_cg_exposure_preserves_native_clock_and_joint_visible_shadow_math(){
+    let t=Temp::new();let mut s=Session::new();let film=t.p("held-source.mov");
+    let (num,den)=(24000,1001);let fps=num as f64/den as f64;
+    exact_cfr_source(&film,num,den);
+    call(&mut s,"new_project",json!({"width":32,"height":32,"fps":fps}));
+    let a=call(&mut s,"import_media",json!({"path":film}))["asset_id"].clone();
+    call(&mut s,"pin_original_media",json!({"asset_ids":[a]}));let tr=call(&mut s,"add_track",json!({}))["track_id"].clone();
+    let c=call(&mut s,"add_clip",json!({"track_id":tr,"source_type":"media","asset_id":a,"start":0.,"in_point":3./fps,"duration":2./fps}))["clip_id"].clone();
+    let plate=t.p("plate");let output=call(&mut s,"export_native_shot_plate",json!({"clip_id":c,"output_dir":plate,"handle_frames_before":1,"handle_frames_after":1,"raw_source_only":true,"max_output_mib":16}));
+    let pd=output["manifest_sha256"].as_str().unwrap().to_owned();let p:Value=serde_json::from_slice(&fs::read(plate.join("plate-map.json")).unwrap()).unwrap();
+    let rows=p["plate_frames"].as_array().unwrap();assert_eq!(rows.len(),4);assert_eq!(rows[0]["source_ordinal"],2);
+    let raw=decode(&plate.join("plate.mov"),"yuv444p");let fb=32*32*3;assert_eq!(raw.len(),4*fb);
+    let plan_dir=t.p("plan");fs::create_dir(&plan_dir).unwrap();
+    let before=serde_json::to_vec(&s.project).unwrap();let undo=s.undo.len();let orig_sha=sha(&film);let plate_sha=sha(&plate.join("plate.mov"));
+    let mut sharp_dirs=Vec::new();
+    for j in 0..3{
+        let q=held_sharp(&p,&pd,j);let qh=write_plan(&plan_dir,&q);let d=t.p(&format!("sharp-{j}"));
+        call(&mut s,"render_native_shot_composite_return",op_request(&plate,&pd,&plan_dir,&qh,&d));sharp_dirs.push(d);
+    }
+    let q=held_plan(&p,&pd);
+    // Complete native poses and aliases must be explicit before staging.
+    let mut bad=q.clone();bad["frames"][2]["samples"].as_array_mut().unwrap().pop();let bh=write_plan(&plan_dir,&bad);
+    fail(&mut s,&op_request(&plate,&pd,&plan_dir,&bh,&t.p("missing-tap")),"every exact ordered sample");
+    let mut bad=q.clone();bad["frames"][0]["samples"][1]["cell"]=json!(0);let bh=write_plan(&plan_dir,&bad);
+    fail(&mut s,&op_request(&plate,&pd,&plan_dir,&bh,&t.p("bad-grid")),"exactly match ordered grid");
+    let mut bad=q.clone();bad["frames"][0]["samples"][1].as_object_mut().unwrap().remove("node_worlds");let bh=write_plan(&plan_dir,&bad);
+    fail(&mut s,&op_request(&plate,&pd,&plan_dir,&bh,&t.p("missing-worlds")),"missing field `node_worlds`");
+    let mut bad=q.clone();bad["frames"][0]["camera"]=held_camera(0.125);let bh=write_plan(&plan_dir,&bad);
+    fail(&mut s,&op_request(&plate,&pd,&plan_dir,&bh,&t.p("bad-alias")),"must exactly alias");
+    let mut bad=q.clone();bad["schema"]=json!("kimo.native-shot-composite-plan.1");let bh=write_plan(&plan_dir,&bad);
+    fail(&mut s,&op_request(&plate,&pd,&plan_dir,&bh,&t.p("legacy-extra-fields")),"fields require plan.3");
+    let qh=write_plan(&plan_dir,&q);let dest=t.p("held-facility");
+    let result=call(&mut s,"render_native_shot_composite_return",op_request(&plate,&pd,&plan_dir,&qh,&dest));
+    assert_eq!(result["native_returned_frames"],4);assert_eq!(result["record_frames"],2);assert_eq!(result["plate_temporal_policy"],"held_observed_picture");
+    let receipt:Value=serde_json::from_slice(&fs::read(dest.join("native-composite-receipt.json")).unwrap()).unwrap();
+    assert_eq!(receipt["schema"],"kimo.native-shot-composite-receipt.3");assert_eq!(receipt["scene_plan_sha256"],qh);
+    let mf:Value=serde_json::from_slice(&fs::read(dest.join("return-manifest.json")).unwrap()).unwrap();assert_eq!(mf["schema"],"kimo.native-shot-return.1");
+    let center=16*32+16;let mut signed=0usize;let mut changed=0usize;
+    for (i,row) in rows.iter().enumerate(){
+        let f=row["plate_frame"].as_i64().unwrap();let file=format!("frame-{f:06}.exr");
+        assert_eq!(mf["frames"][i]["source_ordinal"],row["source_ordinal"]);assert_eq!(mf["frames"][i]["plate_frame"],row["plate_frame"]);assert_eq!(mf["frames"][i]["sha256"],sha(&dest.join(&file)));
+        let sharp:Vec<_>=sharp_dirs.iter().map(|d|read_held_exr(&d.join(&file))).collect();let actual=read_held_exr(&dest.join(&file));
+        let pm=oracle(&raw[i*fb..(i+1)*fb],8,center);
+        // Independent geometry at center: first tap sees opaque front CG,
+        // second sees one quarter irradiance on the plate, third clear plate.
+        assert!((0..3).any(|j|(sharp[0][center][j]-pm[j]).abs()>0.01));
+        for j in 0..3{assert!((sharp[1][center][j]-pm[j]*0.25).abs()<2e-6,"shadow sample {i}/{j}: {} vs {}",sharp[1][center][j],pm[j]*0.25);assert!((sharp[2][center][j]-pm[j]).abs()<2e-6);}
+        for (k,v) in actual.iter().enumerate(){
+            for j in 0..4{
+                let source=[sharp[0][k][j],sharp[1][k][j],sharp[2][k][j]];
+                let want=if source.iter().all(|x|x.to_bits()==source[0].to_bits()){source[0]}else{((f64::from(source[0])+3.*f64::from(source[1])+f64::from(source[2]))/5.)as f32};
+                assert_eq!(v[j].to_bits(),want.to_bits(),"native exposure output frame {f} pixel {k} channel {j}");
+                if j<3&&v[j]<0.{signed+=1;}
+                if j<3&&(v[j]-sharp[0][k][j]).abs()>1e-3{changed+=1;}
+            }
+        }
+        let stats=&receipt["frames"][i]["held_plate_exposure"];let taps=stats["samples"].as_array().unwrap();assert_eq!(taps.len(),3);
+        let used=taps.iter().map(|v|v["stats"]["traversal_work"].as_u64().unwrap()).sum::<u64>();assert_eq!(stats["cumulative_traversal_work"],used);assert!(used<=stats["traversal_work_limit"].as_u64().unwrap());
+        for (j,tap) in taps.iter().enumerate(){let weight_num=[1,3,1][j];assert_eq!(tap["phase"],json!({"num":2*j+1,"den":8}));assert_eq!(tap["weight"],json!({"num":weight_num,"den":5}));assert_eq!(tap["source_ordinal"],row["source_ordinal"]);assert_eq!(tap["source_decoded_sha256"],row["decoded_sha256"]);
+            assert_eq!(tap["plate_movie_logical_sample_seconds"],json!({"num":(8*i+2*j+1)as i64*den,"den":8*num}));
+            assert_eq!(tap["original_source_logical_sample_seconds"],json!({"num":(8*(i+2)+2*j+1)as i64*den,"den":8*num}));
+        }
+    }
+    assert!(signed>0&&changed>0,"nontrivial signed/temporal witnesses missing");
+    let record=t.p("record");let rr=call(&mut s,"ingest_native_shot_return",json!({"plate_directory":plate,"plate_manifest_sha256":pd,"return_directory":dest,"return_manifest_sha256":result["return_manifest_sha256"],"output_dir":record,"max_output_mib":16}));
+    assert_eq!(rr["native_returned_frames"],4);assert_eq!(rr["record_frames"],2);
+    let map:Value=serde_json::from_slice(&fs::read(record.join("return-map.json")).unwrap()).unwrap();assert_eq!(map["record_frame_map"],p["record_frame_map"]);
+    assert_eq!(sha(&film),orig_sha);assert_eq!(sha(&plate.join("plate.mov")),plate_sha);assert_eq!(serde_json::to_vec(&s.project).unwrap(),before);assert_eq!(s.undo.len(),undo);
+    // The held source still passes full private source identity verification
+    // before temporal samples. An identical-size mutation cannot publish.
+    let movie=plate.join("plate.mov");let original=fs::read(&movie).unwrap();let mut edited=original.clone();let last=edited.len()-1;edited[last]^=1;fs::write(&movie,edited).unwrap();
+    fail(&mut s,&op_request(&plate,&pd,&plan_dir,&qh,&t.p("changed-held-plate")),"member content identity mismatch");
+    fs::write(&movie,original).unwrap();assert_eq!(sha(&movie),plate_sha);
+    assert!(fs::read_dir(&t.0).unwrap().all(|e|!e.unwrap().file_name().to_string_lossy().starts_with(".kimo-conform-")));
+}
+#[test]
+fn held_plate_exposure_refuses_original_vfr_even_when_turnover_movie_is_uniform(){
+    let t=Temp::new();let mut s=Session::new();let(plate,p,pd,_)=turnover(&mut s,&t,"yuv444p");
+    let plan_dir=t.p("held-plan");fs::create_dir(&plan_dir).unwrap();let qh=write_plan(&plan_dir,&held_plan(&p,&pd));
+    fail(&mut s,&op_request(&plate,&pd,&plan_dir,&qh,&t.p("held-vfr-refused")),"reviewed original exact CFR intervals");
+}

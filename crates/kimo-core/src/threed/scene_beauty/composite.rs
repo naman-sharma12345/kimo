@@ -5,6 +5,7 @@
 use super::*;
 use crate::{camera_projection::Camera, effects::Frame};
 use shadow_catcher::{Options as CompositeOptions, Plane};
+pub(crate) mod exposure;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct CompositeStats {
@@ -42,25 +43,32 @@ pub fn render_textured(
     let plane = Plane::new(&opts.receiver)?;
     let camera = CameraRays::new(&scene.camera, plate.w, plate.h)?;
     let lights = Lighting::new(scene, opts, plane)?;
-    let samples = check_rays(pixels, opts, &lights)?;
+    let samples = check_rays(pixels, opts, &lights, 1)?;
     let geometry = Geometry::compile(scene, textures)?;
-    render_prepared(plate, opts, textures, &camera, &lights, &geometry, samples)
+    render_prepared(plate, opts, textures, &camera, &lights, &geometry, samples, MAX_TRAVERSAL)
 }
 fn validate_frame(scene: &Scene, plate: &Frame, opts: &CompositeOptions) -> Result<usize,String> {
     super::super::scene::validate(scene)?;
     crate::color::frame::validate(plate)?;
-    let (w,h)=(plate.w,plate.h);
+    let pixels=validate_canvas(plate.w,plate.h)?;
+    if plate.d.chunks_exact(4).any(|p|p[3]!=1.) {
+        return Err("invalid_composite_plate: opaque scene-linear plate required (alpha 1 everywhere)".into());
+    }
+    validate_options(opts)?;
+    Ok(pixels)
+}
+fn validate_canvas(w:usize,h:usize)->Result<usize,String>{
     let pixels=w.checked_mul(h).ok_or("limit_exceeded: joint composite pixel count")?;
     if w==0||h==0||w>4096||h>4096||pixels as u64>crate::resource_limits::current().max_pixels {
         return Err("limit_exceeded: joint scene composite target 1..4096 per axis and session max_pixels".into());
     }
-    if plate.d.chunks_exact(4).any(|p|p[3]!=1.) {
-        return Err("invalid_composite_plate: opaque scene-linear plate required (alpha 1 everywhere)".into());
-    }
+    Ok(pixels)
+}
+fn validate_options(opts:&CompositeOptions)->Result<(),String>{
     if !matches!(opts.pixel_grid,1|2|4)||opts.ambient_irradiance.iter().any(|v|!v.is_finite()||!(0. ..=1e9).contains(v)) {
         return Err("invalid_scene_composite: pixel_grid 1,2,4 and bounded nonnegative ambient irradiance required".into());
     }
-    Ok(pixels)
+    Ok(())
 }
 struct Lighting {
     plane: Plane,
@@ -78,12 +86,13 @@ impl Lighting {
             .saturating_mul(std::mem::size_of::<Beam>())
     }
 }
-fn check_rays(pixels:usize,opts:&CompositeOptions,lights:&Lighting)->Result<u64,String>{
+fn check_rays(pixels:usize,opts:&CompositeOptions,lights:&Lighting,temporal_taps:u64)->Result<u64,String>{
     let samples=(opts.pixel_grid*opts.pixel_grid) as u64;
     // Each camera sample shades CG OR plate, never both. Re-evaluate limits
     // on EVERY frame even when geometry and lights are reused.
     let planned=(pixels as u64).checked_mul(samples)
         .and_then(|n|n.checked_mul(1+lights.beauty_beams.len().max(lights.receiver_beams.len()) as u64))
+        .and_then(|n|n.checked_mul(temporal_taps))
         .ok_or("limit_exceeded: joint scene composite planned rays")?;
     if planned>MAX_RAYS.min(crate::resource_limits::current().max_samples){
         return Err("limit_exceeded: joint scene composite planned camera/light rays exceed 48000000 or session max_samples".into());
@@ -200,6 +209,12 @@ impl Sequence {
     /// The sequence owns its immutable prepared assets; no external path,
     /// texture reload, or cross-scene prepared state can be inserted here.
     pub fn render(&mut self,plate:Frame,camera:Camera,world_override:Option<&[[[f64;4];4]]>)->Result<CompositeOutput,String>{
+        self.render_bounded(plate,camera,world_override,1,MAX_TRAVERSAL)
+    }
+    // The exposure caller admits its entire temporal ray count and supplies
+    // the remaining shared traversal ledger. Legacy single-tap render always
+    // calls with one tap and the original full per-frame allowance.
+    fn render_bounded(&mut self,plate:Frame,camera:Camera,world_override:Option<&[[[f64;4];4]]>,temporal_taps:u64,work_limit:u64)->Result<CompositeOutput,String>{
         self.release_for_workspace(plate.w.saturating_mul(plate.h).saturating_mul(64));
         let worlds=world_override.unwrap_or(&self.base_worlds);
         if worlds.len()!=self.scene.nodes.len(){return Err("native composite frame node worlds must exactly match scene node count".into());}
@@ -214,10 +229,10 @@ impl Sequence {
             self.stats.lighting_builds+=1;
         }else{self.stats.lighting_reuses+=1;}
         let lights=self.lights.as_ref().ok_or("native composite sequence lighting not prepared")?;
-        let samples=check_rays(pixels,&self.opts,lights)?;
+        let samples=check_rays(pixels,&self.opts,lights,temporal_taps)?;
         if let Some(cached)=&self.cached{
             self.stats.geometry_reuses+=1;
-            return render_prepared(plate,&self.opts,&self.textures,&camera,lights,&cached.geometry,samples);
+            return render_prepared(plate,&self.opts,&self.textures,&camera,lights,&cached.geometry,samples,work_limit);
         }
         let geometry=Geometry::compile(&self.scene,&self.textures)?;
         self.stats.geometry_compilations+=1;
@@ -230,11 +245,11 @@ impl Sequence {
         let retain_cap=Self::retention_cap();
         if (bound.saturating_add(light_bytes) as u64)<=retain_cap&&crate::resource_limits::reserve(pixels.saturating_mul(64)).is_ok(){
             self.cached=Some(CachedGeometry {worlds:worlds.to_vec(),geometry,accounted_bytes:bound});
-            render_prepared(plate,&self.opts,&self.textures,&camera,lights,&self.cached.as_ref().unwrap().geometry,samples)
+            render_prepared(plate,&self.opts,&self.textures,&camera,lights,&self.cached.as_ref().unwrap().geometry,samples,work_limit)
         }else{
             self.stats.geometry_not_retained+=1;
             // Large geometry remains ephemeral, as in the original one-frame path.
-            let out=render_prepared(plate,&self.opts,&self.textures,&camera,lights,&geometry,samples);
+            let out=render_prepared(plate,&self.opts,&self.textures,&camera,lights,&geometry,samples,work_limit);
             if light_bytes as u64>retain_cap { self.lights=None; }
             out
         }
@@ -242,7 +257,7 @@ impl Sequence {
 }
 fn render_prepared(
     mut plate:Frame,opts:&CompositeOptions,textures:&TextureSet,camera:&CameraRays,
-    lights:&Lighting,geometry:&Option<Geometry>,samples:u64,
+    lights:&Lighting,geometry:&Option<Geometry>,samples:u64,work_limit:u64,
 )->Result<CompositeOutput,String>{
     let (w,h)=(plate.w,plate.h);
     let plane=&lights.plane;
@@ -264,7 +279,7 @@ fn render_prepared(
         },
         plate_subsamples: 0, receiver_hidden_cg_subsamples: 0, traversal_work: 0,
     };
-    let mut work = MAX_TRAVERSAL;
+    let mut work = work_limit;
     let differential = camera.differential();
     for y in 0..h {
         crate::guard::check();
@@ -335,7 +350,7 @@ fn render_prepared(
             }
         }
     }
-    stats.traversal_work = MAX_TRAVERSAL - work;
+    stats.traversal_work = work_limit - work;
     Ok(CompositeOutput { frame: plate, stats })
 }
 

@@ -8,7 +8,7 @@ use super::*;
 use crate::{
     camera_projection::Camera,
     effects::Frame,
-    threed::{scene::Scene, scene_beauty::composite, scene_texture::{Domain,Source as TextureSource,TextureInput,TextureSet,Transform}, shadow_catcher},
+    threed::{scene::Scene, scene_beauty::composite::{self,exposure::{self,Grid,Sample}}, scene_texture::{Domain,Source as TextureSource,TextureInput,TextureSet,Transform}, shadow_catcher},
 };
 
 #[derive(Deserialize)]
@@ -29,12 +29,21 @@ struct Plan {
     // direct-file TIFF identities. No caller filesystem paths in the list.
     #[serde(default,deserialize_with="parse_texture_bundle")]
     texture_bundle: Option<Vec<ReviewedTexture>>,
+    // Plan.3 is a held recorded plate/CG-only exposure, not an inferred
+    // physical source shutter. Old plans must omit these exact fields.
+    #[serde(default,deserialize_with="parse_grid")]
+    exposure: Option<Grid>,
+    #[serde(default,deserialize_with="parse_policy")]
+    plate_temporal_policy: Option<String>,
 }
 // Omitted is the legacy scalar plan. An explicit null bundle is never an
 // identity-bearing texture list, and must not create a subtler plan.1 mode.
 fn parse_texture_bundle<'de,D:serde::Deserializer<'de>>(d:D)->Result<Option<Vec<ReviewedTexture>>,D::Error>{
     Vec::<ReviewedTexture>::deserialize(d).map(Some)
 }
+fn parse_grid<'de,D:serde::Deserializer<'de>>(d:D)->Result<Option<Grid>,D::Error>{Grid::deserialize(d).map(Some)}
+fn parse_policy<'de,D:serde::Deserializer<'de>>(d:D)->Result<Option<String>,D::Error>{String::deserialize(d).map(Some)}
+fn parse_samples<'de,D:serde::Deserializer<'de>>(d:D)->Result<Option<Vec<Sample>>,D::Error>{Vec::<Sample>::deserialize(d).map(Some)}
 const MAX_REVIEWED_TEXTURES:usize=64;
 const MAX_REVIEWED_TEXTURE_BYTES:u64=64<<20;
 const MAX_REVIEWED_BUNDLE_BYTES:u64=256<<20;
@@ -58,6 +67,8 @@ struct PlanRow {
     /// Complete node-world override or none. No interpolation or guessed pose.
     #[serde(default)]
     node_worlds: Option<Vec<[[f64;4];4]>>,
+    #[serde(default,deserialize_with="parse_samples")]
+    samples: Option<Vec<Sample>>,
 }
 
 fn color_tag<'a>(p: &'a OriginalPlate, key: &str) -> Result<&'a str, String> {
@@ -91,7 +102,7 @@ fn texture_basename_ok(name:&str)->bool {
 }
 fn validate_texture_contract(q:&Plan)->Result<u64,String>{
     let slots = |m:&crate::threed::texture_material::Surface| [m.base.is_some(),m.metal_rough.is_some(),m.occlusion.is_some(),m.normal.is_some()];
-    if q.schema=="kimo.native-shot-composite-plan.1" {
+    if matches!(q.schema.as_str(),"kimo.native-shot-composite-plan.1"|"kimo.native-shot-composite-plan.3") {
         if q.texture_bundle.is_some()||q.scene.materials.iter().any(|m|slots(m).into_iter().any(|x|x)){
             return Err("native composite return currently requires scalar opaque materials; external textures are not silently loaded".into());
         }
@@ -136,7 +147,7 @@ fn validate_texture_contract(q:&Plan)->Result<u64,String>{
     Ok(bytes)
 }
 fn validate_plan(q:&Plan,p:&OriginalPlate,plate_sha:&str,w:u32,h:u32)->Result<u64,String>{
-    if !matches!(q.schema.as_str(),"kimo.native-shot-composite-plan.1"|"kimo.native-shot-composite-plan.2") || q.plate_manifest_sha256!=plate_sha
+    if !matches!(q.schema.as_str(),"kimo.native-shot-composite-plan.1"|"kimo.native-shot-composite-plan.2"|"kimo.native-shot-composite-plan.3") || q.plate_manifest_sha256!=plate_sha
         || q.plate_movie_sha256!=p.output_sha256 || !label_ok(&q.facility_shot_id) || !label_ok(&q.facility_version)
         || q.camera_registration!="authored_undistorted_centered_pinhole" || q.conform!="bt709_limited_444_inverse_oetf"
         || !q.reference_white_nits.is_finite() || !(1. ..=10000.).contains(&q.reference_white_nits) {
@@ -148,6 +159,28 @@ fn validate_plan(q:&Plan,p:&OriginalPlate,plate_sha:&str,w:u32,h:u32)->Result<u6
     // The optional v2 bundle is identity-bound and type-checked before any
     // caller texture file is opened. Existing scalar v1 path remains exact.
     let texture_bytes=validate_texture_contract(q)?;
+    if q.schema=="kimo.native-shot-composite-plan.3"{
+        let grid=q.exposure.ok_or("plan.3 needs exact held plate exposure grid")?;
+        if q.plate_temporal_policy.as_deref()!=Some("held_observed_picture"){
+            return Err("plan.3 requires explicit held_observed_picture (no inferred source subframe exposure)".into())
+        }
+        // The turnover movie uses the authored uniform plate grid even for
+        // VFR original footage. Do not relabel source ordinal as physical
+        // source time: this first profile admits only reviewed original CFR
+        // intervals within the selected turnover span exactly aligned to
+        // this same rational picture grid (not unselected source pictures).
+        let rate=p.plate_rate.rat()?;let tb=p.source_time_base.rat()?;
+        let tick=Rat{num:rate.den,den:rate.num};
+        for r in &p.plate_frames{
+            let i=i64::try_from(r.source_ordinal).map_err(|_|"source ordinal overflow")?;
+            if !tb.equal_ticks(r.source_pts,tick,i)||!tb.equal_ticks(r.source_interval_end_pts,tick,i.checked_add(1).ok_or("source ordinal overflow")?){
+                return Err("held plate exposure requires reviewed original exact CFR intervals at the plate rate; VFR/different-rate original must be conformed separately".into())
+            }
+        }
+        grid.validate_rows(&q.scene,&q.options,w as usize,h as usize,q.frames.len())?;
+    }else if q.exposure.is_some()||q.plate_temporal_policy.is_some()||q.frames.iter().any(|f|f.samples.is_some()){
+        return Err("held plate exposure fields require plan.3; plan.1/2 do not accept temporal poses".into());
+    }
     for (f,original) in q.frames.iter().zip(&p.plate_frames) {
         if f.plate_frame!=original.plate_frame||f.source_ordinal!=original.source_ordinal||f.decoded_sha256!=original.decoded_sha256{
             return Err("native composite plan frame, source ordinal or decoded hash differs from reviewed original map".into());
@@ -159,10 +192,18 @@ fn validate_plan(q:&Plan,p:&OriginalPlate,plate_sha:&str,w:u32,h:u32)->Result<u6
         if f.node_worlds.as_ref().is_some_and(|x|x.iter().any(|m|m.iter().flatten().any(|v|!v.is_finite())||m[3]!=[0.,0.,0.,1.])){
             return Err("native composite frame node worlds must be finite affine matrices".into());
         }
+        if let Some(grid)=q.exposure{
+            let samples=f.samples.as_deref().ok_or("held plate exposure requires all ordered poses for every original frame/handle")?;
+            grid.validate_samples(samples,&q.scene,w as usize,h as usize)?;
+            if !exposure::first_pose_matches(f.camera,f.node_worlds.as_deref(),&samples[0]){
+                return Err("held plate exposure frame camera and node worlds must exactly alias the first evaluated sample".into())
+            }
+        }
     }
     // Do not silently disagree about the start camera. Every frame still uses
     // its explicit per-ordinal camera, including handles.
-    if serde_json::to_value(q.scene.camera).map_err(|e|e.to_string())?!=serde_json::to_value(q.frames[0].camera).map_err(|e|e.to_string())?{
+    if if q.exposure.is_some(){!exposure::same_camera(q.scene.camera,q.frames[0].camera)}
+    else{serde_json::to_value(q.scene.camera).map_err(|e|e.to_string())?!=serde_json::to_value(q.frames[0].camera).map_err(|e|e.to_string())?}{
         return Err("base scene camera must equal first authored native frame camera".into());
     }
     Ok(texture_bytes)
@@ -256,6 +297,32 @@ fn linear_frame(raw:&[u8],w:usize,h:usize,bits:usize,white:f64)->Result<Frame,St
     Ok(f)
 }
 
+fn temporal_receipt(grid:Grid,plan:&PlanRow,row:&PlateRow,rate:Rat,stats:exposure::ExposureStats)->Result<Value,String>{
+    let samples=plan.samples.as_ref().ok_or("held plate exposure poses missing")?;
+    if samples.len()!=stats.taps.len(){return Err("held plate exposure incomplete statistics".into())}
+    let mut records=Vec::with_capacity(samples.len());
+    for (s,tap) in samples.iter().zip(stats.taps){
+        if s.cell!=tap.cell{return Err("held plate exposure sample accounting mismatch".into())}
+        let (num,den)=grid.phase(s.cell)?;
+        // Existing original plate validation bounds all clock/raster values.
+        // Use i128 then serialize checked i64 rationals, with distinct exact
+        // uniform movie-relative and original zero-origin source clocks.
+        let time=|i:usize|->Result<Value,String>{
+            let n=(i as i128*i128::from(den)+i128::from(num))*i128::from(rate.den);
+            let d=i128::from(den)*i128::from(rate.num);
+            Ok(json!({"num":i64::try_from(n).map_err(|_|"held plate exposure clock overflow")?,"den":i64::try_from(d).map_err(|_|"held plate exposure clock overflow")?}))
+        };
+        records.push(json!({"cell":s.cell,"phase":{"num":num,"den":den},"weight":tap.weight,
+            "source_ordinal":row.source_ordinal,"plate_index":row.plate_index,"source_decoded_sha256":row.decoded_sha256,
+            "plate_movie_logical_sample_seconds":time(row.plate_index)?,"original_source_logical_sample_seconds":time(row.source_ordinal)?,
+            "camera":s.camera,"node_world_mode":if s.node_worlds.is_some(){"explicit_override"}else{"immutable_scene_base"},
+            "node_world_argument_sha256":crate::deps::sha256_hex(&serde_json::to_vec(&s.node_worlds).map_err(|e|e.to_string())?),"stats":tap.stats}));
+    }
+    Ok(json!({"plate_temporal_policy":"held_observed_picture","spatial_integration":"existing native joint FLOAT32 foreground/receiver sample per tap; ordered f64 integer weighted accumulation then normalize once",
+        "clock_model":"authored logical sample positions on the verified selected original CFR intervals and turnover movie grid, not measured physical subframe poses or exposure history",
+        "cumulative_traversal_work":stats.cumulative_traversal_work,"traversal_work_limit":stats.traversal_work_limit,"samples":records}))
+}
+
 fn run(_ss:&mut Session,a:&Value)->Result<Value,String>{
     use crate::ext::verified_project_package as package;
     let original=input_dir(str_arg(a,"plate_directory")?)?;
@@ -280,7 +347,8 @@ fn run(_ss:&mut Session,a:&Value)->Result<Value,String>{
     let mut total=0u64;for b in [p.output_bytes,pb.len() as u64,qb.len() as u64,texture_bytes]{add_bytes(&mut total,b,cap)?;}
     let per_frame_est=(pixels as u64).saturating_mul(16).saturating_add(1<<20);
     let mut estimated=total;add_bytes(&mut estimated,per_frame_est.saturating_mul(n as u64),cap)?;
-    crate::resource_limits::reserve(bytes.saturating_mul(2).saturating_add(pixels.saturating_mul(64)))?;
+    let exposure_extra=if q.exposure.is_some(){exposure::extra_workspace(pixels)?}else{0};
+    crate::resource_limits::reserve(bytes.saturating_mul(2).saturating_add(pixels.saturating_mul(64)).saturating_add(exposure_extra))?;
     let st=stage(&target)?;let movie=st.0.join("verified-source.mov");let original_movie=member(&original,"plate.mov")?;
     copy_verified(&original_movie,&movie,p.output_bytes,&p.output_sha256)?;
     verify_original_movie(&movie,&p,rate,deadline)?;
@@ -293,7 +361,7 @@ fn run(_ss:&mut Session,a:&Value)->Result<Value,String>{
     // main-held one. The linear frame and KIMOPX hash encode overlap too.
     let raw_queue=bytes.saturating_mul(2);
     let linear_and_encode=pixels.saturating_mul(32).saturating_add(16);
-    let predecode_headroom=raw_queue.saturating_add(linear_and_encode);
+    let predecode_headroom=raw_queue.saturating_add(linear_and_encode).saturating_add(exposure_extra);
     let (readback_reserve,writer_headroom)=crate::ext::scene_linear_beauty::stamped_composite_workspace(w as usize,h as usize)?;
     // The strict reader's own reserve is exact for our encoding; allow an
     // extra metadata parse and an asynchronously allocated raw queue. The
@@ -305,6 +373,7 @@ fn run(_ss:&mut Session,a:&Value)->Result<Value,String>{
         "strict_exr_readback_bytes":readback_reserve,
         "readback_eviction_headroom_bytes":readback_headroom,
         "writer_eviction_headroom_bytes":writer_headroom});
+    if q.exposure.is_some(){stage_workspace["held_plate_exposure_extra_mandatory_bytes"]=json!(exposure_extra);}
     if textures.is_some(){
         // Unlike optional BVH/light retention, prepared texture mip levels
         // are essential throughout the entire textured shot. Require their
@@ -336,21 +405,35 @@ fn run(_ss:&mut Session,a:&Value)->Result<Value,String>{
         renderer.release_for_workspace(bytes.saturating_add(linear_and_encode));
         let frame=linear_frame(&data,w as usize,h as usize,bits,q.reference_white_nits)?;
         let linear_sha=crate::deps::sha256_hex(&crate::pixels::encode(&frame)?[16..]);drop(data);
-        let result=renderer.render(frame,plan.camera,plan.node_worlds.as_deref())?;
+        let (rendered,stats,temporal)=if let Some(grid)=q.exposure{
+            let poses=plan.samples.as_deref().ok_or("held plate exposure poses missing")?;
+            let held_headroom=raw_queue.saturating_add(exposure_extra);
+            renderer.release_for_workspace(held_headroom);
+            crate::resource_limits::reserve(held_headroom)?;
+            let out=renderer.render_exposure(frame,grid,poses)?;
+            let t=temporal_receipt(grid,plan,row,rate,out.stats)?;
+            let summary=json!({"temporal_taps":poses.len(),"cumulative_traversal_work":t["cumulative_traversal_work"],"traversal_work_limit":t["traversal_work_limit"]});
+            (out.frame,summary,Some(t))
+        }else{
+            let result=renderer.render(frame,plan.camera,plan.node_worlds.as_deref())?;
+            (result.frame,serde_json::to_value(result.stats).map_err(|e|e.to_string())?,None)
+        };
         renderer.release_for_workspace(writer_headroom.max(readback_headroom));
         let name=frame_name(row.plate_frame,"exr");let dest=st.0.join(&name);
-        crate::ext::scene_linear_beauty::write_stamped_composite(&result.frame,dest.to_str().ok_or("native return path not UTF-8")?,q.reference_white_nits,row.plate_frame,(rate.num,rate.den))?;
+        crate::ext::scene_linear_beauty::write_stamped_composite(&rendered,dest.to_str().ok_or("native return path not UTF-8")?,q.reference_white_nits,row.plate_frame,(rate.num,rate.den))?;
         // Prove actual stamped EXR is accepted by the SAME strict existing ingest
         // and preserves every F32 bit. Never make a manifest for a partial file.
         renderer.release_for_workspace(readback_headroom);
         let back=renderer.verify_readback(||crate::color::exr_channels::returned_beauty(&dest,(w as usize,h as usize),true,0,q.reference_white_nits,row.plate_frame,(rate.num,rate.den)))?;
-        if back.d.len()!=result.frame.d.len()||!back.d.iter().zip(&result.frame.d).all(|(x,y)|x.to_bits()==y.to_bits()){
+        if back.d.len()!=rendered.d.len()||!back.d.iter().zip(&rendered.d).all(|(x,y)|x.to_bits()==y.to_bits()){
             return Err("native composite EXR round-trip sample identity mismatch".into());
         }
         let stored=crate::proxy::fingerprint(&dest)?;add_bytes(&mut total,stored.stamp.bytes,cap)?;
         OpenOptions::new().read(true).write(true).open(&dest).map_err(|e|e.to_string())?.sync_all().map_err(|e|e.to_string())?;
         frames.push(json!({"plate_frame":row.plate_frame,"source_ordinal":row.source_ordinal,"sha256":stored.sha256,"bytes":stored.stamp.bytes}));
-        receipts.push(json!({"plate_frame":row.plate_frame,"source_ordinal":row.source_ordinal,"source_decoded_sha256":row.decoded_sha256,"linear_plate_sample_sha256":linear_sha,"camera":plan.camera,"stats":result.stats}));
+        let mut receipt=json!({"plate_frame":row.plate_frame,"source_ordinal":row.source_ordinal,"source_decoded_sha256":row.decoded_sha256,"linear_plate_sample_sha256":linear_sha,"camera":plan.camera,"stats":stats});
+        if let Some(t)=temporal{receipt["held_plate_exposure"]=t;}
+        receipts.push(receipt);
     }
     if stream.next()?.is_some(){return Err("native source decode unexpectedly emitted an extra picture".into());}stream.finish()?;drop(stream);
     // Release retained geometry/lights before manifests, hashing and publication.
@@ -371,6 +454,11 @@ fn run(_ss:&mut Session,a:&Value)->Result<Value,String>{
         receipt["prepared_texture_working_gamut"]=json!(0);
         receipt["prepared_texture_mip_bytes"]=json!(texture_mip_bytes);
     }
+    if let Some(grid)=q.exposure{
+        receipt["schema"]=json!("kimo.native-shot-composite-receipt.3");
+        receipt["plate_temporal_policy"]=json!("held_observed_picture");receipt["exposure_grid"]=json!(grid);
+        receipt["registration"]=json!("caller-authored undistorted centered square-pixel camera/world sample poses on the exact CFR logical grid within the reviewed original-source span; recorded plate held, no measured subframe camera/physical source shutter reconstruction");
+    }
     let rb=serde_json::to_vec_pretty(&receipt).map_err(|e|e.to_string())?;add_bytes(&mut total,rb.len() as u64,cap)?;write_bytes(&st.0.join("native-composite-receipt.json"),&rb)?;
     package::sync_dir(&st.0)?;crate::guard::check();remaining(deadline)?;package::publish(&st.0,&target)?;
     let synced=cfg!(unix)&&target.parent().is_some_and(|p|package::sync_dir(p).is_ok());
@@ -380,10 +468,14 @@ fn run(_ss:&mut Session,a:&Value)->Result<Value,String>{
         result["prepared_texture_count"]=json!(texture_count);
         result["prepared_texture_mip_bytes"]=json!(texture_mip_bytes);
     }
+    if let Some(grid)=q.exposure{
+        result["plate_temporal_policy"]=json!("held_observed_picture");result["exposure_grid"]=json!(grid);
+        result["scope"]=json!("verified exact CFR source/plate ordinals in the reviewed turnover held at every authored centered pinhole camera/world pose; joint scalar CG and receiver shadow exposure, one unchanged return-clock picture per plate ordinal, not source exposure reconstruction or measured subframe tracking");
+    }
     Ok(result)
 }
 pub(in crate::ext::conform_source_media) fn command()->Command{
-    Command{name:"render_native_shot_composite_return",mutates:false,description:"Render a verified native shot's exact picture ordinals through authored CG and shadows into a float EXR facility return. Supply original plate-map plus reviewed scene-plan.json containing every native ordinal/decoded hash, exact authored centered pinhole camera and optional complete node-world overrides. Limited-range tagged BT.709 YUV444 8/10 only, explicit inverse OETF to scene-linear Rec.709; no chroma/lens guessing, opaque CGI, full original raster, bounded 256 MiB raw decode span. Plan.1 scalar; plan.2 admits only direct reviewed TIFF PBR material assets with explicit color/data roles, exact byte identities and bounded immutable mips. Each EXR carries exact plate frame/rate stamps, is bit-verified by existing native ingest reader, and is recorded in the return manifest. Atomic new directory; no source/project change or metric matchmove claim.",schema:obj(vec![("plate_directory",s("absolute verified original native plate directory")),("plate_manifest_sha256",s("reviewed original plate-map.json SHA-256")),("plan_directory",s("separate absolute directory containing reviewed scene-plan.json")),("plan_manifest_sha256",s("reviewed exact scene-plan.json SHA-256")),("output_dir",s("new separate absolute directory")),("max_output_mib",json!({"type":"integer","minimum":16,"maximum":32768,"default":4096}))],&["plate_directory","plate_manifest_sha256","plan_directory","plan_manifest_sha256","output_dir"]),run}
+    Command{name:"render_native_shot_composite_return",mutates:false,description:"Render a verified native shot's exact picture ordinals through authored CG and shadows into a float EXR facility return. Supply original plate-map plus reviewed scene-plan.json containing every native ordinal/decoded hash, exact authored centered pinhole camera and optional complete node-world overrides. Limited-range tagged BT.709 YUV444 8/10 only, explicit inverse OETF to scene-linear Rec.709; no chroma/lens guessing, opaque CGI, full original raster, bounded 256 MiB raw decode span. Plan.1 scalar; plan.2 admits only direct reviewed TIFF PBR material assets with explicit color/data roles, exact byte identities and bounded immutable mips. Plan.3 scalar CG-only exposure over held pictures with exact CFR source intervals in the reviewed turnover: explicit ordered sample cameras/worlds and weights, cumulative per-output ray/work caps; not physical source shutter reconstruction. Each EXR carries exact plate frame/rate stamps, is bit-verified by existing native ingest reader, and is recorded in the return manifest. Atomic new directory; no source/project change or metric matchmove claim.",schema:obj(vec![("plate_directory",s("absolute verified original native plate directory")),("plate_manifest_sha256",s("reviewed original plate-map.json SHA-256")),("plan_directory",s("separate absolute directory containing reviewed scene-plan.json")),("plan_manifest_sha256",s("reviewed exact scene-plan.json SHA-256")),("output_dir",s("new separate absolute directory")),("max_output_mib",json!({"type":"integer","minimum":16,"maximum":32768,"default":4096}))],&["plate_directory","plate_manifest_sha256","plan_directory","plan_manifest_sha256","output_dir"]),run}
 }
 
 #[cfg(test)]
