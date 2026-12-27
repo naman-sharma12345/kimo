@@ -385,6 +385,7 @@ impl State {
                 Err(_) => return Ok(None),
             }
         }
+        let bound_delivery = delivery && self.has_delivery_evidence();
         let c = self
             .current
             .as_mut()
@@ -392,7 +393,7 @@ impl State {
         let deadline = match window_deadline(c.expires) {
             Ok(d) => d,
             Err(_) => {
-                if delivery && self.has_delivery_evidence() {
+                if bound_delivery {
                     return self.replay_delivery(p, j, spec, limit);
                 }
                 self.clear();
@@ -408,7 +409,7 @@ impl State {
                 Ok(Some(fr))
             }
             Err(e) => {
-                if delivery && self.has_delivery_evidence() {
+                if bound_delivery {
                     return self.replay_delivery(p, j, spec, limit);
                 }
                 // Any partial window is discarded. A changed original
