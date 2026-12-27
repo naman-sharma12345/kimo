@@ -27,6 +27,7 @@ pub use indirect::{Indirect, IndirectKind};
 #[path = "scene_registered_composite.rs"]
 mod registered_composite;
 pub use registered_composite::{render_registered_composite, CompositeOutput, CompositeStats};
+pub(crate) use registered_composite::{RegisteredSequenceRunner, RegisteredShutter};
 
 fn default_grid() -> usize {
     2

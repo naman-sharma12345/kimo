@@ -8,6 +8,9 @@ use super::{
 };
 use crate::effects::Frame;
 use serde::Serialize;
+#[path = "scene_registered_sequence.rs"]
+mod registered_sequence;
+pub(crate) use registered_sequence::{RegisteredSequenceRunner, RegisteredShutter};
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct CompositeStats {
