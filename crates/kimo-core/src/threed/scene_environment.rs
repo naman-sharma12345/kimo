@@ -67,7 +67,7 @@ impl Prepared {
             escape: if retain_source {
                 Some(Escape {
                     pixels,
-                    rotation_radians: env.rotation_degrees.to_radians(),
+                    rotation_radians: env.rotation_degrees.rem_euclid(360.).to_radians(),
                 })
             } else {
                 None
@@ -173,6 +173,28 @@ fn integrate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn original_cell_escape_wraps_exact_seam_and_uses_canonical_poles() {
+        let env = |rotation_radians: f64| Prepared {
+            beams: Vec::new(),
+            size: [4, 2],
+            polar_bins: 4,
+            escape: Some(Escape {
+                pixels: (0..8).map(|i| [i as f32, 16. + i as f32, 0., 1.]).collect(),
+                rotation_radians,
+            }),
+        };
+        let a = env(0.);
+        assert_eq!(a.escape_radiance([0., 0., 1.]).unwrap(), [4., 20., 0.]);
+        assert_eq!(a.escape_radiance([-0., 0., 1.]).unwrap(), [4., 20., 0.]);
+        // Exact poles have no longitude; avoid sign-zero and rotation-dependent samples.
+        for e in [a, env(PI)] {
+            assert_eq!(e.escape_radiance([0., 1., -0.]).unwrap(), [0., 16., 0.]);
+            assert_eq!(e.escape_radiance([-0., -1., 0.]).unwrap(), [4., 20., 0.]);
+        }
+        let a = env(PI);
+        assert_eq!(a.escape_radiance([0., 0., -1.]).unwrap(), [4., 20., 0.]);
+    }
     #[test]
     fn nondivisible_radiance_cells_preserve_rgb_spherical_energy_including_tiny_hot_poles() {
         let (w, h) = (38, 19);
