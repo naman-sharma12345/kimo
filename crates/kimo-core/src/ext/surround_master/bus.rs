@@ -609,7 +609,7 @@ impl Bus {
     /// Replay the exact existing programme-master limiter at its absolute
     /// time, then visit only the exported range. No per-chunk reset. This
     /// isolates the common mastering stream from the delivery gain/quantizer.
-    fn visit_final(
+    pub(super) fn visit_final(
         &self,
         gain: f64,
         range: std::ops::Range<u64>,

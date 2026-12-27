@@ -186,6 +186,17 @@ pub(super) fn available_bytes(_: &Path) -> Option<u64> {
 // zero time-reference field. Float WAVE is not implied to be the integer
 // BWF exchange profile; its BWF-compatible time-reference is intentional.
 pub(super) fn wave_header(frames: u64, float: bool, reference: u64) -> Result<(Vec<u8>, bool), String> {
+    let label = if float {
+        &b"Kimo 5.1 float bus tap"[..]
+    } else {
+        &b"Kimo 5.1 PCM24 reference master"[..]
+    };
+    wave_header_label(frames, float, reference, label)
+}
+pub(super) fn float_master_header(frames: u64, reference: u64) -> Result<(Vec<u8>, bool), String> {
+    wave_header_label(frames, true, reference, b"Kimo 5.1 float programme master")
+}
+fn wave_header_label(frames: u64, float: bool, reference: u64, label: &[u8]) -> Result<(Vec<u8>, bool), String> {
     let bits = if float { 32u16 } else { 24 };
     let align = 6 * bits / 8;
     let data = frames
@@ -216,11 +227,6 @@ pub(super) fn wave_header(frames: u64, float: bool, reference: u64) -> Result<(V
     out.extend(b"bext");
     out.extend(602u32.to_le_bytes());
     let mut bext = [0u8; 602];
-    let label = if float {
-        &b"Kimo 5.1 float bus tap"[..]
-    } else {
-        &b"Kimo 5.1 PCM24 reference master"[..]
-    };
     bext[..label.len()].copy_from_slice(label);
     bext[256..260].copy_from_slice(b"Kimo");
     // Origination dates and material IDs are not invented. TimeReference

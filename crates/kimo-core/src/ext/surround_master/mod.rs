@@ -17,6 +17,7 @@ mod bus;
 mod convolution;
 mod dynamics;
 mod fold_down;
+mod float_master;
 mod multiband;
 mod movie;
 mod native_src;
@@ -387,12 +388,15 @@ fn potential_media(c: &model::Clip) -> bool {
     }
 }
 pub(crate) fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
-    run_print(ss, a, false)
+    run_print(ss, a, Print::Pcm24)
 }
 fn run_stems(ss: &mut Session, a: &Value) -> Result<Value, String> {
-    run_print(ss, a, true)
+    run_print(ss, a, Print::StemPackage)
 }
-fn run_print(ss: &mut Session, a: &Value, stem_package: bool) -> Result<Value, String> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Print { Pcm24, StemPackage, Float32 }
+fn run_print(ss: &mut Session, a: &Value, mode: Print) -> Result<Value, String> {
+    let stem_package = mode == Print::StemPackage;
     let p = &ss.project;
     let dst = str_arg(a, "path")?;
     let ext = if stem_package { "tar" } else { "wav" };
@@ -477,6 +481,9 @@ fn run_print(ss: &mut Session, a: &Value, stem_package: bool) -> Result<Value, S
         None
     };
     let include_master = request.as_ref().is_none_or(|r| r.include_master);
+    let float_time = if mode == Print::Float32 {
+        Some(float_master::preflight(a, range.start, &delivery)?)
+    } else { None };
     let mut seen = HashSet::new();
     let mut routes = Vec::new();
     for r in &graph.routes {
@@ -635,6 +642,16 @@ fn run_print(ss: &mut Session, a: &Value, stem_package: bool) -> Result<Value, S
             master.process_project(&graph.master, span.start, dir, &keys, Some(p))?;
             for (_, key) in keys {
                 key.release()?;
+            }
+            if let Some(reference) = float_time {
+                let mut result = float_master::write(master, path, relative, gain_db, graph.limiter_ceiling_db, reference, delivery.as_ref())?;
+                result["path"] = json!(dst);
+                result["start_frame"] = json!(f0);
+                result["end_frame"] = json!(f1);
+                result["start_sample"] = json!(range.start);
+                result["unrouted_media_track_ids"] = json!(unrouted);
+                if let Some(conform) = native_conform { result["native_rate_conform"] = conform; }
+                return Ok(result);
             }
             let output: &Path = if package.is_some() { &reference } else { path };
             let (peak, large, report) = master.finish_delivery(
@@ -812,6 +829,7 @@ pub fn commands() -> Vec<Command> {
         run:run_stems
     },
     split_mono::command(),
+    float_master::command(),
     Command{
         name:"inspect_surround_stems",
         description:"Inspect an authored Kimo surround stem TAR and validate its actual WAVE/BWF headers. Reports sample-reference alignment and every named tap; no files imported, and PCM payloads are checked only upon selected import.",
