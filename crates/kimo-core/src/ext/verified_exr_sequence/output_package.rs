@@ -406,79 +406,133 @@ impl OutputSequence {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use exr::prelude::{Encoding, Image, Layer, LayerAttributes, SpecificChannels, Vec2, WritableImage};
+    use exr::prelude::{
+        Encoding, Image, Layer, LayerAttributes, SpecificChannels, Vec2, WritableImage,
+    };
     struct Temp(PathBuf);
     impl Temp {
         fn new() -> Self {
-            let p=std::env::temp_dir().join(format!("kimo-verified-output-test-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
+            let p = std::env::temp_dir().join(format!(
+                "kimo-verified-output-test-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
             fs::create_dir(&p).unwrap();
             Self(p.canonicalize().unwrap())
         }
     }
-    impl Drop for Temp {fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
-    fn spec() -> SequencePackageSpec {
-        SequencePackageSpec {width:1,height:1,first_frame:101,rate_num:24000,rate_den:1001,gamut:0,reference_white_nits:100.,frame_count:1}
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
     }
-    fn exr(path:&Path,alpha:f32) {
+    fn spec() -> SequencePackageSpec {
+        SequencePackageSpec {
+            width: 1,
+            height: 1,
+            first_frame: 101,
+            rate_num: 24000,
+            rate_den: 1001,
+            gamut: 0,
+            reference_white_nits: 100.,
+            frame_count: 1,
+        }
+    }
+    fn exr(path: &Path, alpha: f32) {
         use exr::meta::attribute::{AttributeValue, Chromaticities, Text};
-        let mut attr=LayerAttributes::named("joint-picture");
-        attr.white_luminance=Some(100.);
-        attr.other.insert(Text::from("kimoAlphaMode"),AttributeValue::Text(Text::from("straight")));
-        let layer=Layer::new((1,1),attr,Encoding::SMALL_FAST_LOSSLESS,SpecificChannels::rgba(|_:Vec2<usize>|(-0.0f32,-2.0f32,8.0f32,alpha)));
-        let mut image=Image::from_layer(layer);
-        image.attributes.chromaticities=Some(Chromaticities {red:Vec2(.64,.33),green:Vec2(.30,.60),blue:Vec2(.15,.06),white:Vec2(.3127,.329)});
+        let mut attr = LayerAttributes::named("joint-picture");
+        attr.white_luminance = Some(100.);
+        attr.other.insert(
+            Text::from("kimoAlphaMode"),
+            AttributeValue::Text(Text::from("straight")),
+        );
+        let layer = Layer::new(
+            (1, 1),
+            attr,
+            Encoding::SMALL_FAST_LOSSLESS,
+            SpecificChannels::rgba(|_: Vec2<usize>| (-0.0f32, -2.0f32, 8.0f32, alpha)),
+        );
+        let mut image = Image::from_layer(layer);
+        image.attributes.chromaticities = Some(Chromaticities {
+            red: Vec2(0.64, 0.33),
+            green: Vec2(0.30, 0.60),
+            blue: Vec2(0.15, 0.06),
+            white: Vec2(0.3127, 0.329),
+        });
         image.write().non_parallel().to_file(path).unwrap();
     }
     #[test]
     fn shared_sequence_package_roundtrips_exact_opaque_words_and_manifest() {
-        let d=Temp::new();
-        let dest=d.0.join("published");
-        let mut o=OutputSequence::new(&dest,spec()).unwrap();
+        let d = Temp::new();
+        let dest = d.0.join("published");
+        let mut o = OutputSequence::new(&dest, spec()).unwrap();
         assert!(o.frame_path(102).is_err());
-        let p=o.frame_path(101).unwrap();
-        exr(&p,1.);
-        let raw=hash_frame(&crate::effects::Frame{w:1,h:1,d:vec![-0.0,-2.,8.,1.]});
-        let row=o.record_frame(101,Some(&raw)).unwrap();
-        assert_eq!(row.straight_rgba_f32le_sha256,raw);
+        let p = o.frame_path(101).unwrap();
+        exr(&p, 1.);
+        let raw = hash_frame(&crate::effects::Frame {
+            w: 1,
+            h: 1,
+            d: vec![-0.0, -2., 8., 1.],
+        });
+        let row = o.record_frame(101, Some(&raw)).unwrap();
+        assert_eq!(row.straight_rgba_f32le_sha256, raw);
         assert!(o.frame_path(101).is_err());
-        let result=o.finish(serde_json::json!({"scope":"unit test"})).unwrap();
-        assert_eq!(result.frames[0].sha256,row.sha256);
-        let (_,_,m)=super::super::reviewed_manifest(&dest,&result.manifest_sha256).unwrap();
-        assert_eq!(m.first_frame,101);
-        assert_eq!((m.rate.num,m.rate.den),(24000,1001));
-        assert_eq!(m.alpha,Alpha::Straight);
-        assert_eq!(m.frames[0].file,"frame_00000101.exr");
-        assert_eq!(fs::read_dir(&dest).unwrap().count(),3);
-        assert!(OutputSequence::new(&dest,spec()).is_err());
+        let result = o.finish(serde_json::json!({"scope":"unit test"})).unwrap();
+        assert_eq!(result.frames[0].sha256, row.sha256);
+        let (_, _, m) = super::super::reviewed_manifest(&dest, &result.manifest_sha256).unwrap();
+        assert_eq!(m.first_frame, 101);
+        assert_eq!((m.rate.num, m.rate.den), (24000, 1001));
+        assert_eq!(m.alpha, Alpha::Straight);
+        assert_eq!(m.frames[0].file, "frame_00000101.exr");
+        assert_eq!(fs::read_dir(&dest).unwrap().count(), 3);
+        assert!(OutputSequence::new(&dest, spec()).is_err());
     }
     #[test]
     fn package_refuses_partial_changed_or_hidden_stage_without_publication() {
-        let d=Temp::new();
-        let dest=d.0.join("refused");
-        for kind in ["partial-alpha","wrong-raw-hash","modified-after-record","private-scratch","original-recheck"] {
-            let mut o=OutputSequence::new(&dest,spec()).unwrap();
-            let stage=o.stage().to_owned();
-            let p=o.frame_path(101).unwrap();
-            exr(&p,if kind=="partial-alpha"{.5}else{1.});
-            if kind=="partial-alpha" || kind=="wrong-raw-hash" {
-                let want=kind.eq("wrong-raw-hash").then_some("0000000000000000000000000000000000000000000000000000000000000000");
-                assert!(o.record_frame(101,want).is_err());
+        let d = Temp::new();
+        let dest = d.0.join("refused");
+        for kind in [
+            "partial-alpha",
+            "wrong-raw-hash",
+            "modified-after-record",
+            "private-scratch",
+            "original-recheck",
+        ] {
+            let mut o = OutputSequence::new(&dest, spec()).unwrap();
+            let stage = o.stage().to_owned();
+            let p = o.frame_path(101).unwrap();
+            exr(&p, if kind == "partial-alpha" { 0.5 } else { 1. });
+            if kind == "partial-alpha" || kind == "wrong-raw-hash" {
+                let want = kind
+                    .eq("wrong-raw-hash")
+                    .then_some("0000000000000000000000000000000000000000000000000000000000000000");
+                assert!(o.record_frame(101, want).is_err());
                 drop(o);
             } else {
-                o.record_frame(101,None).unwrap();
-                if kind=="modified-after-record" {
-                    fs::OpenOptions::new().append(true).open(&p).unwrap().write_all(b"changed").unwrap();
-                } else if kind=="private-scratch" {
+                o.record_frame(101, None).unwrap();
+                if kind == "modified-after-record" {
+                    fs::OpenOptions::new()
+                        .append(true)
+                        .open(&p)
+                        .unwrap()
+                        .write_all(b"changed")
+                        .unwrap();
+                } else if kind == "private-scratch" {
                     fs::create_dir(o.stage().join("scratch")).unwrap();
                 }
-                if kind=="original-recheck" {
-                    assert!(o.finish_checked(serde_json::json!({}),||Err("late original change".into())).is_err());
+                if kind == "original-recheck" {
+                    assert!(o
+                        .finish_checked(
+                            serde_json::json!({}),
+                            || Err("late original change".into())
+                        )
+                        .is_err());
                 } else {
                     assert!(o.finish(serde_json::json!({})).is_err());
                 }
             }
-            assert!(!dest.exists(),"{kind}");
-            assert!(!stage.exists(),"{kind}");
+            assert!(!dest.exists(), "{kind}");
+            assert!(!stage.exists(), "{kind}");
         }
     }
 }
