@@ -1123,17 +1123,63 @@ fn gcd_positive(mut a: i128, mut b: i128) -> i128 {
     a
 }
 
-/// Explicit source monitor addressed by a selected top-level clip and an
-/// exact project record-frame index. Never a composite, time-stretched or
-/// project-rate decode. Intersect the rational source time with the true
-/// native PTS intervals; flooring a positive tick fraction is exact for this
-/// comparison because all native interval boundaries are integers.
-pub(crate) fn preview_vfr_clip(
-    p: &Project,
-    clip_id: &str,
-    record_frame: i64,
-    destination: &str,
-) -> Result<Value, String> {
+// Shared immutable W22/W23 native clip projection. The ordinary renderer
+// deliberately never consumes this record-to-PTS clock.
+struct ClipClock<'a> {
+    clip_id: &'a str,
+    track_id: &'a str,
+    asset: &'a str,
+    q: &'a Proxy,
+    v: &'a VerifiedVfr,
+    rate: craft_timeline::time::FrameRate,
+    begin: i64,
+    end: i64,
+    in_tick: i64,
+    base: i128,
+    den: i128,
+    step: i128,
+    out: i128,
+}
+struct ClipSample {
+    ordinal: usize,
+    floor: i64,
+    at: i128,
+    den: i128,
+}
+impl<'a> ClipClock<'a> {
+    fn at(&self, record_frame: i64) -> Result<ClipSample, String> {
+        if !(self.begin..self.end).contains(&record_frame) {
+            return Err("record frame outside the selected clip's half-open record extent".into());
+        }
+        let at = self.base + i128::from(record_frame - self.begin) * self.step;
+        let floor = i64::try_from(at / self.den).map_err(|_| "source tick coordinate overflow")?;
+        let ordinal = self.v.choose(Some(floor), None)?;
+        Ok(ClipSample {
+            ordinal,
+            floor,
+            at,
+            den: self.den,
+        })
+    }
+    fn receipt(&self, record_frame: i64, sample: &ClipSample) -> Value {
+        let g = gcd_positive(sample.at, sample.den);
+        let out_g = gcd_positive(self.out, self.den);
+        serde_json::json!({
+            "clip_id":self.clip_id,"track_id":self.track_id,"asset_id":self.asset,
+            "record_frame":record_frame,"record_rate_num":self.rate.num,"record_rate_den":self.rate.den,
+            "clip_record_in_frame":self.begin,"clip_record_out_exclusive_frame":self.end,
+            "clip_source_in_tick":self.in_tick,"source_query_tick_floor":sample.floor,
+            "source_query_tick_num":(sample.at/g).to_string(),"source_query_tick_den":(sample.den/g).to_string(),
+            "clip_source_out_tick_num":(self.out/out_g).to_string(),"clip_source_out_tick_den":(self.den/out_g).to_string(),
+            "source_ordinal":sample.ordinal,"source_pts":self.v.presentation_ticks[sample.ordinal],
+            "source_interval_end_exclusive_pts":self.v.presentation_ticks.get(sample.ordinal+1).copied().unwrap_or(self.v.exclusive_end_tick),
+            "source_time_base_num":self.v.source_time_base_num,"source_time_base_den":self.v.source_time_base_den,
+            "original_picture_yuv420p_sha256":self.v.native_yuv420p_frame_sha256[sample.ordinal],
+            "source_monitor_only":true,"timeline_proxy_substitution":false
+        })
+    }
+}
+fn check_monitor_project(p: &Project) -> Result<(), String> {
     if p.color_pipeline.enabled
         || p.ocio_view_delivery.is_some()
         || p.display_finish.is_some()
@@ -1142,18 +1188,36 @@ pub(crate) fn preview_vfr_clip(
     {
         return Err("VFR clip source monitor refuses managed color, display transforms, frame interpolation or 3D compositing".into());
     }
-    let mut matches = p.tracks.iter().flat_map(|t| {
-        t.clips
-            .iter()
-            .filter(move |c| c.id == clip_id)
-            .map(move |c| (t, c))
-    });
-    let (tr, c) = matches
-        .next()
-        .ok_or("select one top-level native media clip by stable ID")?;
-    if matches.next().is_some() || crate::model::effective_mute(&p.tracks, tr) {
-        return Err("ambiguous or inactive VFR picture clip selector".into());
+    Ok(())
+}
+fn monitor_rate(p: &Project) -> Result<craft_timeline::time::FrameRate, String> {
+    let rate = crate::ext::reel_edl::exact_rate(p.fps)?;
+    if p.fps != rate.num as f64 / rate.den as f64 {
+        return Err("VFR clip source monitor requires an exact supported record rate; rounded decimal labels are not clocks".into());
     }
+    Ok(rate)
+}
+fn clip_record_bounds(
+    c: &crate::model::Clip,
+    rate: craft_timeline::time::FrameRate,
+) -> Result<(i64, i64), String> {
+    let max = i64::from(i32::MAX);
+    let begin = authored_lattice(c.start, rate.num, rate.den, max, "clip record start")?;
+    let length = authored_lattice(c.duration, rate.num, rate.den, max, "clip record duration")?;
+    let end = begin
+        .checked_add(length)
+        .filter(|n| *n <= max)
+        .ok_or("clip record extent overflow")?;
+    if begin == end {
+        return Err("clip record duration must be positive".into());
+    }
+    Ok((begin, end))
+}
+fn plan_clip<'a>(
+    p: &'a Project,
+    tr: &'a crate::model::Track,
+    c: &'a crate::model::Clip,
+) -> Result<ClipClock<'a>, String> {
     let crate::model::Source::Media { asset } = &c.source else {
         return Err("VFR clip source monitor requires a native media clip".into());
     };
@@ -1163,7 +1227,7 @@ pub(crate) fn preview_vfr_clip(
         || p.editorial
             .multicams
             .values()
-            .any(|m| m.track_id == tr.id || m.generated_ids.values().any(|id| id == clip_id))
+            .any(|m| m.track_id == tr.id || m.generated_ids.values().any(|id| id == &c.id))
     {
         return Err("VFR clip source monitor requires a plain forward unity-speed picture cut; no retime, transition, effect, transform, matte, interpolation or unflattened multicam".into());
     }
@@ -1183,20 +1247,9 @@ pub(crate) fn preview_vfr_clip(
         );
     }
     check_prior_source(p, asset, &q.source)?;
-    let rate = crate::ext::reel_edl::exact_rate(p.fps)?;
-    if p.fps != rate.num as f64 / rate.den as f64 {
-        return Err("VFR clip source monitor requires an exact supported record rate; rounded decimal labels are not clocks".into());
-    }
-    let max = i64::from(i32::MAX);
-    let begin = authored_lattice(c.start, rate.num, rate.den, max, "clip record start")?;
-    let length = authored_lattice(c.duration, rate.num, rate.den, max, "clip record duration")?;
-    let end = begin
-        .checked_add(length)
-        .filter(|n| *n <= max)
-        .ok_or("clip record extent overflow")?;
-    if !(begin..end).contains(&record_frame) {
-        return Err("record frame outside the selected clip's half-open record extent".into());
-    }
+    let rate = monitor_rate(p)?;
+    let (begin, end) = clip_record_bounds(c, rate)?;
+    let length = end - begin;
     let in_tick = authored_lattice(
         c.in_point,
         i64::from(v.source_time_base_den),
@@ -1217,45 +1270,62 @@ pub(crate) fn preview_vfr_clip(
             "selected clip's complete source trim exceeds verified native exclusive extent".into(),
         );
     }
-    let at = base + i128::from(record_frame - begin) * step;
-    let floor = i64::try_from(at / den).map_err(|_| "source tick coordinate overflow")?;
-    let divisor = gcd_positive(at, den);
-    let out_divisor = gcd_positive(out, den);
-    // The existing verified viewer re-probes immutable packet PTS/extent,
-    // full file identities and the exact selected YUV picture; no cache or
-    // less strict alternate path is introduced here.
-    let mut result = preview_vfr(p, asset, Some(floor), None, destination)?;
-    let r = result
+    Ok(ClipClock {
+        clip_id: &c.id,
+        track_id: &tr.id,
+        asset,
+        q,
+        v,
+        rate,
+        begin,
+        end,
+        in_tick,
+        base,
+        den,
+        step,
+        out,
+    })
+}
+
+/// Explicit source monitor addressed by a selected top-level clip and an
+/// exact project record-frame index. Never a composite, time-stretched or
+/// project-rate decode. Intersect the rational source time with the true
+/// native PTS intervals; flooring a positive tick fraction is exact for this
+/// comparison because all native interval boundaries are integers.
+pub(crate) fn preview_vfr_clip(
+    p: &Project,
+    clip_id: &str,
+    record_frame: i64,
+    destination: &str,
+) -> Result<Value, String> {
+    check_monitor_project(p)?;
+    let mut matches = p.tracks.iter().flat_map(|t| {
+        t.clips
+            .iter()
+            .filter(move |c| c.id == clip_id)
+            .map(move |c| (t, c))
+    });
+    let (tr, c) = matches
+        .next()
+        .ok_or("select one top-level native media clip by stable ID")?;
+    if matches.next().is_some() || crate::model::effective_mute(&p.tracks, tr) {
+        return Err("ambiguous or inactive VFR picture clip selector".into());
+    }
+    let clock = plan_clip(p, tr, c)?;
+    let sample = clock.at(record_frame)?;
+    let mut result = preview_vfr(p, clock.asset, Some(sample.floor), None, destination)?;
+    let rec = clock.receipt(record_frame, &sample);
+    result
         .as_object_mut()
-        .expect("native preview receipt is an object");
-    r.insert("clip_id".into(), serde_json::json!(clip_id));
-    r.insert("track_id".into(), serde_json::json!(tr.id));
-    r.insert("record_frame".into(), serde_json::json!(record_frame));
-    r.insert("record_rate_num".into(), serde_json::json!(rate.num));
-    r.insert("record_rate_den".into(), serde_json::json!(rate.den));
-    r.insert("clip_record_in_frame".into(), serde_json::json!(begin));
-    r.insert(
-        "clip_record_out_exclusive_frame".into(),
-        serde_json::json!(end),
-    );
-    r.insert("clip_source_in_tick".into(), serde_json::json!(in_tick));
-    r.insert("source_query_tick_floor".into(), serde_json::json!(floor));
-    r.insert(
-        "source_query_tick_num".into(),
-        serde_json::json!((at / divisor).to_string()),
-    );
-    r.insert(
-        "source_query_tick_den".into(),
-        serde_json::json!((den / divisor).to_string()),
-    );
-    r.insert(
-        "clip_source_out_tick_num".into(),
-        serde_json::json!((out / out_divisor).to_string()),
-    );
-    r.insert(
-        "clip_source_out_tick_den".into(),
-        serde_json::json!((den / out_divisor).to_string()),
-    );
-    r.insert("source_monitor_only".into(), serde_json::json!(true));
+        .expect("native preview receipt is an object")
+        .extend(
+            rec.as_object()
+                .expect("clip clock receipt is an object")
+                .clone(),
+        );
     Ok(result)
 }
+
+#[path = "verified/track_draft.rs"]
+mod track_draft;
+pub(crate) use track_draft::preview_vfr_track;
