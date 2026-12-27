@@ -141,3 +141,89 @@ A separate1280x720 declared-AP1 float fixture matches Python DisplayViewTransfor
 from the SAME OCIO library exactly (3,686,400 RGBA samples). That is API parity,
 not an independent ACES implementation, full conformance suite or camera proof.
 Configured-look inclusion and wrong names/input rollback are regression-tested.
+
+## Pinned forward SDR view delivery (optional patched OCIO 2.5.2)
+
+The legacy optional 2.5.1 unpinned view remains a compatibility/reference route.
+The new explicitly selected production route requires exact patched OCIO 2.5.2
+and matching build headers. Upstream 2.5.2 fixes a LUT parser security advisory
+([release](https://github.com/AcademySoftwareFoundation/OpenColorIO/releases/tag/v2.5.2)).
+Use only trusted self-contained config files. The native parser is not a sandbox.
+OpenColorIO is BSD-3-Clause licensed; obtain matching headers/library from the
+[official project](https://github.com/AcademySoftwareFoundation/OpenColorIO)
+and the [official Python package](https://pypi.org/project/opencolorio/2.5.2/).
+No new third-party binary or source is vendored by this patch.
+
+Example `set_pinned_ocio_view_delivery` arguments for managed working gamut0
+(Rec709 D65 scene-linear) with `reference_white=100` already configured:
+
+```json
+{"selection":{"config_path":"/project/view.ocio","source":"LinearRec709",
+ "display":"Reference monitor","view":"Pinned sRGB example","input_gamut":0,
+ "output_gamut":0,"output_transfer":1},"reference_white_nits":100}
+```
+
+Kimo hashes the exact UTF8 bytes loaded from a local regular .ocio (max 4MiB)
+and validates the matching declared source names/gamut/reference white and forward
+display/view processor. The pin is generated, never supplied by the setter.
+Source/view encoding is caller-declared, not inferred from config labels or
+footage. The source must be an exact listed non-data colorspace, not a
+default-rule or role alias. No config search paths, context variables, external FileTransforms,
+ambient optimization/view overrides or dynamic context resolution are allowed in
+this narrow route. Rejecting these does not establish universal parser safety.
+Config byte identity is distinct from the independent source media/effect
+references in the project. Matching OCIO version, actual bytes and current
+source declaration are checked whenever inspecting or rendering this route;
+one immutable processor is used during a video export. The ordinary configured
+output transformation and old unpinned selection remain unchanged. Existing
+specialized fast/hybrid exports may reject projects with any OCIO delivery
+selection; the ordinary high-bit renderer itself remains independent.
+
+- `inspect_pinned_ocio_view_delivery`: readiness and exact pin; errors if stale
+  or optional native runtime unavailable.
+- `render_pinned_ocio_view_still`: encoded Rec709/sRGB RGBA16 PNG, same forward
+  processor (including looks) as the explicit video route; does not apply
+  configured project output or additional color finishing.
+- `export_ocio_view_video`: FFV1 RGB16 MKV or HEVC10 MP4, actual Rec709/sRGB
+  signaling (limited range Rec709 matrix for HEVC10; chroma subsampling is not
+  lossless). Audio retained via native export mechanics. Native output outside
+  nominal [0,1] (apart from a tiny floating roundoff tolerance) errors rather than
+  clipping. Both routes also require full opaque coverage at 16-bit precision;
+  the RGB-only movie encoder must not silently discard partial alpha.
+  Still and master destinations are staged, so late invalid samples
+  cannot replace an earlier valid deliverable. PNG contains encoded samples,
+  not calibrated display metadata or HDR.
+- `set_pinned_ocio_view_delivery {"clear":true}` removes an existing pinned
+  selection only; ordinary configured high-bit rendering does not need clearing. Other settings may
+  be edited; explicitly inspect/rebind if reference white or gamut changes.
+  Scene-linear project required, no legacy decoder tone mapping or retagging,
+  no simultaneous configured SDR display-finish profile or HLG display master;
+  require native linear resampling with encoded FPS blending disabled, and
+  refuse declared PQ display-light source clips in this scene-view route.
+  Pinned stills must select exact delivered frame time, not subframe samples.
+  Pinned video explicitly refuses surround-mix projects rather than silently
+  using a separate stereo path; export their surround audio separately.
+
+Pinned project files require schema18. Old readers must not silently apply a
+different view. A new default build without native-ocio can load the declaration,
+report unavailable and still use ordinary output; explicit pinned processing
+fails closed. Old ordinary projects remain compatible.
+
+Proof (requires installed *matching isolated* official 2.5.2 headers/shared
+library and Python wheel; no auto downloads):
+
+```
+cargo test -p kimo-core --test pinned_ocio_view
+OCIO_INCLUDE_DIR=/opt/ocio/include OCIO_LIB_DIR=/opt/ocio/lib \
+LD_LIBRARY_PATH=/opt/ocio/lib cargo test -p kimo-core --features native-ocio --test pinned_ocio_view
+python examples/pinned_ocio_view_proof.py /path/to/native-kimo-mcp NEW_OUT \
+    --baseline /path/to/previous-kimo-mcp --default /path/to/default-kimo-mcp
+```
+
+Independent official PyOpenColorIO 2.5.2 forward CPU comparison, actual two
+different native RGB16 frames, exact still/master parity, real HEVC10 tags,
+same-size-and-mtime byte tamper rejection, stale source white, no external
+FileTransform, late illegal RGB output prior-master preservation, no-profile
+legacy identity, and older-reader schema refusal. This validates a reproducible
+explicit output transform, not ACES certification, creative look quality, or
+arbitrary external config completeness.

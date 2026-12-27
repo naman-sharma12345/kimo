@@ -10,55 +10,69 @@
 #include <cstring>
 #include <stdexcept>
 namespace OCIO = OCIO_NAMESPACE;
-struct KimoConfig { OCIO::ConstConfigRcPtr config; std::vector<std::string> spaces, displays, views; };
+struct KimoConfig { OCIO::ConstConfigRcPtr config; std::vector<std::string> spaces, displays, views; bool pinned=false; };
 struct KimoProcessor { OCIO::ConstCPUProcessorRcPtr cpu; };
 static void error(char *out, size_t cap, const char *message) noexcept {
     if (cap) { std::strncpy(out, message, cap - 1); out[cap - 1] = 0; }
 }
-static void check_transform(const OCIO::ConstTransformRcPtr &t, unsigned depth=0) {
+static bool context_marker(const char *s) {
+    return s && (std::strchr(s,'$') || std::strchr(s,'%'));
+}
+static void check_transform(const OCIO::ConstTransformRcPtr &t, unsigned depth=0, bool pinned=false) {
     if (!t) return;
     if (depth > 32) throw std::runtime_error("OCIO transform nesting limit");
     if (t->getTransformType() == OCIO::TRANSFORM_TYPE_FILE)
         throw std::runtime_error("external FileTransform disabled: self-contained configs only");
+    if (pinned) {
+        auto cs=OCIO_DYNAMIC_POINTER_CAST<const OCIO::ColorSpaceTransform>(t);
+        auto look=OCIO_DYNAMIC_POINTER_CAST<const OCIO::LookTransform>(t);
+        auto view=OCIO_DYNAMIC_POINTER_CAST<const OCIO::DisplayViewTransform>(t);
+        if ((cs && (context_marker(cs->getSrc()) || context_marker(cs->getDst())))
+            || (look && (context_marker(look->getSrc()) || context_marker(look->getDst()) || context_marker(look->getLooks())))
+            || (view && (context_marker(view->getSrc()) || context_marker(view->getDisplay()) || context_marker(view->getView()))))
+            throw std::runtime_error("pinned OCIO requires static transform names; no context substitution");
+    }
     auto group = OCIO_DYNAMIC_POINTER_CAST<const OCIO::GroupTransform>(t);
     if (group) {
         if (group->getNumTransforms() > 4096) throw std::runtime_error("OCIO group size limit");
-        for (int i=0;i<group->getNumTransforms();++i) check_transform(group->getTransform(i), depth+1);
+        for (int i=0;i<group->getNumTransforms();++i) check_transform(group->getTransform(i), depth+1, pinned);
     }
 }
 extern "C" {
 const char *kimo_ocio_version() noexcept { return OCIO::GetVersion(); }
-void *kimo_ocio_load(const char *text, char *err, size_t cap) noexcept {
+static void *kimo_ocio_load_impl(const char *text, char *err, size_t cap, bool pinned) noexcept {
     try {
         std::istringstream stream(text);
         auto c = OCIO::Config::CreateFromStream(stream)->createEditableCopy();
+        if (pinned && (c->getNumEnvironmentVars()!=0 || (c->getSearchPath() && *c->getSearchPath())))
+            throw std::runtime_error("pinned OCIO requires empty environment and search_path; no external context");
         c->clearEnvironmentVars(); c->setSearchPath(""); c->setWorkingDir("");
         // Listing must not depend on OCIO_ACTIVE_DISPLAYS/VIEWS in the process environment.
         c->setActiveDisplays(""); c->setActiveViews("");
         int count = c->getNumColorSpaces(OCIO::SEARCH_REFERENCE_SPACE_ALL, OCIO::COLORSPACE_ALL);
         if (count > 4096 || c->getNumLooks()>4096 || c->getNumNamedTransforms(OCIO::NAMEDTRANSFORM_ALL)>4096 || c->getNumViewTransforms()>4096)
             throw std::runtime_error("OCIO catalog size limit");
-        auto result = std::make_unique<KimoConfig>();
+        auto result = std::make_unique<KimoConfig>(); result->pinned=pinned;
         for (int i=0;i<count;++i) {
             auto name=c->getColorSpaceNameByIndex(OCIO::SEARCH_REFERENCE_SPACE_ALL, OCIO::COLORSPACE_ALL, i);
             auto space=c->getColorSpace(name);
-            check_transform(space->getTransform(OCIO::COLORSPACE_DIR_TO_REFERENCE));
-            check_transform(space->getTransform(OCIO::COLORSPACE_DIR_FROM_REFERENCE));
+            check_transform(space->getTransform(OCIO::COLORSPACE_DIR_TO_REFERENCE), 0, pinned);
+            check_transform(space->getTransform(OCIO::COLORSPACE_DIR_FROM_REFERENCE), 0, pinned);
             result->spaces.emplace_back(name);
         }
         for (int i=0;i<c->getNumLooks();++i) {
             auto look=c->getLook(c->getLookNameByIndex(i));
-            check_transform(look->getTransform()); check_transform(look->getInverseTransform());
+            check_transform(look->getTransform(), 0, pinned); check_transform(look->getInverseTransform(), 0, pinned);
         }
         for (int i=0;i<c->getNumNamedTransforms(OCIO::NAMEDTRANSFORM_ALL);++i) {
             auto t=c->getNamedTransform(c->getNamedTransformNameByIndex(OCIO::NAMEDTRANSFORM_ALL, i));
-            check_transform(t->getTransform(OCIO::TRANSFORM_DIR_FORWARD));
-            check_transform(t->getTransform(OCIO::TRANSFORM_DIR_INVERSE));
+            check_transform(t->getTransform(OCIO::TRANSFORM_DIR_FORWARD), 0, pinned);
+            check_transform(t->getTransform(OCIO::TRANSFORM_DIR_INVERSE), 0, pinned);
         }
         for (int i=0;i<c->getNumViewTransforms();++i) {
             auto t=c->getViewTransform(c->getViewTransformNameByIndex(i));
-            check_transform(t->getTransform(OCIO::VIEWTRANSFORM_DIR_TO_REFERENCE));
-            check_transform(t->getTransform(OCIO::VIEWTRANSFORM_DIR_FROM_REFERENCE));
+            check_transform(t->getTransform(OCIO::VIEWTRANSFORM_DIR_TO_REFERENCE), 0, pinned);
+            check_transform(t->getTransform(OCIO::VIEWTRANSFORM_DIR_FROM_REFERENCE), 0, pinned);
         }
         c->validate();
         if(c->getNumDisplaysAll()>4096) throw std::runtime_error("OCIO display count limit");
@@ -73,6 +87,12 @@ void *kimo_ocio_load(const char *text, char *err, size_t cap) noexcept {
     } catch(const std::exception &e) { error(err,cap,e.what()); }
       catch(...) { error(err,cap,"unknown OCIO load error"); }
     return nullptr;
+}
+void *kimo_ocio_load(const char *text, char *err, size_t cap) noexcept {
+    return kimo_ocio_load_impl(text,err,cap,false);
+}
+void *kimo_ocio_load_pinned(const char *text, char *err, size_t cap) noexcept {
+    return kimo_ocio_load_impl(text,err,cap,true);
 }
 void kimo_ocio_config_free(void *p) noexcept { delete static_cast<KimoConfig*>(p); }
 size_t kimo_ocio_count(const void *p, int catalog) noexcept {
@@ -112,7 +132,22 @@ void *kimo_ocio_display_processor(const void *p, const char *src, const char *di
         transform->setSrc(src); transform->setDisplay(display); transform->setView(view);
         transform->setLooksBypass(false);
         auto result=std::make_unique<KimoProcessor>();
-        result->cpu=c->config->getProcessor(transform)->getOptimizedCPUProcessor(OCIO::OPTIMIZATION_NONE);
+        if (c->pinned) {
+            // Restrict the explicit source to a real listed colorspace,
+            // not a role alias, default-rule fallback or non-color data.
+            bool exact_source=false;
+            for(const auto &space:c->spaces) if(space==src) {exact_source=true;break;}
+            if(!exact_source || c->config->getColorSpace(src)->isData())
+                throw std::runtime_error("pinned OCIO requires exact listed non-data source colorspace");
+            if (context_marker(src)||context_marker(display)||context_marker(view))
+                throw std::runtime_error("pinned OCIO requires literal source/display/view names");
+            auto context=OCIO::Context::Create();
+            context->setEnvironmentMode(OCIO::ENV_ENVIRONMENT_LOAD_PREDEFINED);
+            context->clearStringVars(); context->setSearchPath(""); context->setWorkingDir("");
+            result->cpu=c->config->getProcessor(context, transform, OCIO::TRANSFORM_DIR_FORWARD)->getOptimizedCPUProcessor(OCIO::OPTIMIZATION_NONE);
+        } else {
+            result->cpu=c->config->getProcessor(transform)->getOptimizedCPUProcessor(OCIO::OPTIMIZATION_NONE);
+        }
         return result.release();
     } catch(const std::exception &e) { error(err,cap,e.what()); }
       catch(...) { error(err,cap,"unknown OCIO display processor error"); }

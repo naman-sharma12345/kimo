@@ -1,0 +1,32 @@
+ocio_profile_version: 2
+environment: {}
+search_path: ""
+strictparsing: true
+luma: [0.2126, 0.7152, 0.0722]
+roles:
+  default: LinearRec709
+  scene_linear: LinearRec709
+file_rules:
+  - !<Rule> {name: Default, colorspace: default}
+displays:
+  Reference monitor:
+    - !<View> {name: Pinned sRGB example, colorspace: DisplaySRGB, looks: ProofLook}
+active_displays: []
+active_views: []
+looks:
+  - !<Look>
+    name: ProofLook
+    process_space: LinearRec709
+    transform: !<MatrixTransform> {matrix: [0.5,0,0,0, 0,0.8,0,0, 0,0,0.25,0, 0,0,0,1]}
+colorspaces:
+  - !<ColorSpace>
+    name: LinearRec709
+    isdata: false
+    bitdepth: 32f
+    allocation: uniform
+  - !<ColorSpace>
+    name: DisplaySRGB
+    isdata: false
+    bitdepth: 32f
+    allocation: uniform
+    from_scene_reference: !<ExponentWithLinearTransform> {gamma: [2.4,2.4,2.4,1], offset: [0.055,0.055,0.055,0], direction: inverse}

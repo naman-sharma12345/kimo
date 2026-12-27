@@ -42,6 +42,12 @@ fn add_fx(p: &mut Project, clip_id: &str, kind: &str, vals: &[(&str, f64)]) -> R
 fn scope_encoder_command(w:usize,h:usize,path:&str)->Proc{let mut cmd=Proc::new("ffmpeg");cmd.args(["-v","error","-y","-f","rawvideo","-pix_fmt","rgba","-s",&format!("{w}x{h}"),"-i","-","-frames:v","1",path]);cmd}
 fn high_bit_encoder_command(w:usize,h:usize,path:&str)->Proc{let mut cmd=Proc::new("ffmpeg");cmd.args(["-v","error","-y","-f","rawvideo","-pix_fmt","rgba64le","-s",&format!("{w}x{h}"),"-i","-","-frames:v","1","-pix_fmt","rgba64be",path]);cmd}
 fn encode_still_bytes(cmd:&mut Proc,bytes:Vec<u8>,expected:usize,deadline:std::time::Duration)->Result<(),String>{if bytes.len()!=expected{return Err("still byte count mismatch".into())}let mut encoder=crate::color::process::EncodeStream::new(cmd,expected,deadline)?;encoder.write(bytes)?;encoder.finish()}
+#[cfg(feature="native-ocio")]
+pub(crate) fn write_rgba16_png(f:&Frame,path:&str)->Result<(),String>{
+    let expected=f.w.checked_mul(f.h).and_then(|n|n.checked_mul(8)).filter(|n|*n>0).ok_or("invalid high-bit still shape")?;
+    encode_still_bytes(&mut high_bit_encoder_command(f.w,f.h,path),crate::color::pipeline::rgba16(f)?,expected,crate::color::process::encode_deadline(1))
+}
+
 
 /// Render a scope to a PNG: waveform | parade | vectorscope | histogram.
 pub fn scope_png(f: &Frame, kind: &str, path: &str) -> Result<(), String> {

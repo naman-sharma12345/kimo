@@ -274,7 +274,7 @@ fn open_sites_are_classified() {
         ("color/process/test_child.rs", 3, "test-only PID marker files created by the owned fixture processes"),
         ("color/process/fixture_child.rs", 1, "test-only owned child PID marker"),
         ("color/process/owned_child.rs", 1, "test-only Linux /proc PID state check for owned children"),
-        ("color/view_video.rs", 1, "PROJECT-DERIVED, resolved through deps (resolve / resolve_str) at the call site"),
+        ("color/view_video.rs", 3, "PROJECT-DERIVED: legacy config resolved with resolve_str; pinned regular config stat/open through Project::resolve, hashed before parsing"),
         ("colortools.rs", 4, "caller path (tool argument / output / temp file / test), not stored in the project"),
         ("commands/tools_0.rs", 1, "caller path (tool argument / output / temp file / test), not stored in the project"),
         ("commands/tools_1.rs", 1, "caller path (tool argument / output / temp file / test), not stored in the project"),
