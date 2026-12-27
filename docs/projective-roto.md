@@ -77,3 +77,27 @@ pixel and bit-identical source RGB wherever the actual matte is zero.
 The report records the native executable name, input/output hashes,
 rendered EXRs and independent errors; this is a scoped conformance test,
 not a claim of ground-truth tracking or universal feather accuracy.
+
+## Artist shape refinements (schema 19)
+
+The original `points` and optional `contours` are the time-zero shape.
+Add `shape_keys` to the graph or fitted-matte request to correct deformation
+the measured plane cannot describe. Each key is a complete
+`{"t":0.5,"points":[...],"contours":[...]}` in the **same reference coordinate
+system**; omit `contours` at each key if the base has none. The ordered
+correspondence of vertices and of contours must stay fixed, including
+their roles. Do not rotate a path's vertex numbering when editing it.
+Times must strictly increase after zero and before the half-open end.
+At most 32 shape keys, with 4,096 additional authored vertices in total.
+
+Reference anchors and incoming/outgoing cubic control positions interpolate
+linearly between matching keyframes, then the current projective map is
+applied; separately transforming only the endpoints and cross-fading
+rasters would be incorrect. After the last key, hold that shape while the
+plane can continue moving. Existing source-bound graphs still follow the
+verified source picture clock. Every authored key is checked and every
+rendered instant must pass the strict contour topology/clearance checks.
+Two valid endpoint shapes can produce an invalid in-between; it is refused
+at the requested sample rather than silently painting a self-crossing mask.
+The engine does not prove validity for all unsampled instants, guess shape
+correspondence, or automatically track a deforming silhouette.

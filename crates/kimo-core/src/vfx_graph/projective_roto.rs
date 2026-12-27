@@ -8,6 +8,7 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 mod feather;
 mod geometry;
+mod shapes;
 pub(super) const KIND: &str = "projective_roto_matte";
 type Point = [f64; 2];
 type Quad = [Point; 4];
@@ -117,6 +118,8 @@ struct Spec {
     contours: Vec<ExtraContour>,
     #[serde(default)]
     feather: Option<Feather>,
+    #[serde(default)]
+    shape_keys: Vec<shapes::ShapeKey>,
     reference_quad: Quad,
     keys: Vec<Key>,
     end: f64,
@@ -211,6 +214,7 @@ impl Spec {
         }
         check_contour_counts(n, v.get("contours"))?;
         validate_author_feather(v.get("feather"))?;
+        shapes::check_key_counts(v)?;
         let s = Self::deserialize(v).map_err(|e| format!("projective roto parameters: {e}"))?;
         if v.pointer("/bound_target/linear_resample")
             .is_some_and(|v| !v.is_boolean())
@@ -245,10 +249,22 @@ impl Spec {
         {
             return Err("projective roto reference_quad must be a positive winding convex TL/TR/BR/BL native canvas quad".into());
         }
+        let mut last = 0.;
+        for k in &s.shape_keys {
+            if !k.t.is_finite() || k.t <= last || k.t >= s.end {
+                return Err("projective roto shape_keys require strictly increasing times after base t=0 and before end".into());
+            }
+            last = k.t;
+        }
         for p in s
             .points
             .iter()
             .chain(s.contours.iter().flat_map(|c| c.points.iter()))
+            .chain(s.shape_keys.iter().flat_map(|k| {
+                k.points
+                    .iter()
+                    .chain(k.contours.iter().flat_map(|c| c.points.iter()))
+            }))
         {
             if [p.x, p.y, p.ix, p.iy, p.ox, p.oy]
                 .iter()
@@ -358,10 +374,15 @@ pub(super) fn validate(n: &GNode) -> Result<(), String> {
     // all measured instants before authoring. Render rechecks its exact
     // interpolated quad and projected contour at every invocation.
     let reference = geometry::Map::new(&s.reference_quad, &s.reference_quad, s.width, s.height)?;
-    if s.contours.is_empty() && s.feather.is_none() {
+    if s.contours.is_empty() && s.feather.is_none() && s.shape_keys.is_empty() {
         geometry::flatten(&reference, &s.curves(), s.tolerance_px)?;
     } else {
         geometry::flatten_compound(&reference, &s.compound_curves(), s.tolerance_px)?;
+    }
+    for k in &s.shape_keys {
+        crate::guard::check();
+        let map = s.map_at(k.t)?;
+        geometry::flatten_compound(&map, &s.curves_at(k.t), s.tolerance_px)?;
     }
     for k in &s.keys {
         geometry::Map::new(&s.reference_quad, &k.quad, s.width, s.height)?;
@@ -383,15 +404,16 @@ pub(super) fn apply(source: &Frame, params: &Value, t: f64) -> Result<Frame, Str
         return Err("projective roto source no longer matches the registered canvas; re-track or explicitly rebuild the graph".into());
     }
     let map = s.map_at(t)?;
-    let coverage = if let Some(f) = s.feather {
-        let cs = geometry::flatten_compound(&map, &s.compound_curves(), s.tolerance_px)?;
-        feather::raster(&cs, s.width, s.height, f)?
-    } else if s.contours.is_empty() {
+    let coverage = if s.contours.is_empty() && s.feather.is_none() && s.shape_keys.is_empty() {
         let poly = geometry::flatten(&map, &s.curves(), s.tolerance_px)?;
         geometry::raster(&poly, s.width, s.height)?
     } else {
-        let contours = geometry::flatten_compound(&map, &s.compound_curves(), s.tolerance_px)?;
-        geometry::raster_compound(&contours, s.width, s.height)?
+        let cs = geometry::flatten_compound(&map, &s.curves_at(t), s.tolerance_px)?;
+        if let Some(f) = s.feather {
+            feather::raster(&cs, s.width, s.height, f)?
+        } else {
+            geometry::raster_compound(&cs, s.width, s.height)?
+        }
     };
     // Output allocates with the coverage plane still retained.
     crate::resource_limits::reserve(
@@ -544,6 +566,24 @@ pub(crate) fn project_has_compound(p: &Project) -> bool {
 }
 pub(crate) fn project_has_feather(p: &Project) -> bool {
     project_has_field(p, "feather")
+}
+pub(crate) fn project_has_shapes(p: &Project) -> bool {
+    project_has_field(p, "shape_keys")
+}
+pub(crate) fn validate_author_shape_keys(v: &Value) -> Result<(), String> {
+    shapes::check_key_counts(v)?;
+    if let Some(keys) = v.get("shape_keys").and_then(Value::as_array) {
+        let mut last = 0.;
+        for v in keys {
+            let k = shapes::ShapeKey::deserialize(v)
+                .map_err(|e| format!("projective roto shape_keys: {e}"))?;
+            if !k.t.is_finite() || k.t <= last {
+                return Err("projective roto shape_keys require increasing times after t=0".into());
+            }
+            last = k.t;
+        }
+    }
+    Ok(())
 }
 fn declares_recorded_resample(v: &Value) -> bool {
     match v {

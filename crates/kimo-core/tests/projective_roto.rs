@@ -619,3 +619,83 @@ fn feather_inputs_refuse_ambiguous_or_unbounded_profiles_without_mutation() {
         assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
     }
 }
+
+#[test]
+fn reference_shape_keys_change_geometry_before_the_plane_and_roundtrip_schema19() {
+    let d = Temp::new();
+    let (mut s, c) = setup(&d);
+    let mut g = graph("matte");
+    g["nodes"][0]["params"]["shape_keys"] =
+        json!([{"t":0.5,"points":rectangle_points(13.25,10.5,30.75,23.25)}]);
+    attach(&mut s, &c, g).unwrap();
+    for t in [0., 0.125, 0.25, 0.375, 0.5, 0.875] {
+        let f = frame(&mut s, t).unwrap();
+        let u = (t / 0.5).min(1.);
+        let overlap =
+            |i: usize, l: f64, r: f64| ((i as f64 + 1.).min(r) - (i as f64).max(l)).max(0.);
+        // Independent rectangle: artist deforms four edges by different
+        // amounts, then the tracked plane translates the edited shape.
+        for y in 0..H {
+            for x in 0..W {
+                let expected = overlap(x, 10.25 + (3. + 2.5) * u, 24.75 + (6. + 2.5) * u)
+                    * overlap(y, 8.5 + (2. - 1.25) * u, 20.25 + (3. - 1.25) * u);
+                assert!(
+                    (f.d[(y * W + x) * 4] as f64 - expected).abs() < 2e-6,
+                    "{t},{x},{y}"
+                );
+            }
+        }
+    }
+    let path = d.0.join("keyed-shape.kimo");
+    call(&mut s, "save_project", json!({"path":path}));
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved["kimo"]["schema_version"], 19);
+    let mut load = Session::new();
+    call(&mut load, "load_project", json!({"path":path}));
+    assert_eq!(
+        frame(&mut s, 0.375).unwrap().d,
+        frame(&mut load, 0.375).unwrap().d
+    );
+    saved["kimo"]["schema_version"] = json!(18);
+    std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    assert!(dispatch(&mut load, "load_project", &json!({"path":path}))
+        .unwrap_err()
+        .contains("schema_version 19"));
+}
+
+#[test]
+fn reference_shape_keys_refuse_correspondence_changes_and_collapsed_inbetweens() {
+    let d = Temp::new();
+    let (mut s, c) = setup(&d);
+    let compound = compound_graph("matte");
+    let params = &compound["nodes"][0]["params"];
+    let base = params["points"].clone();
+    let extras = params["contours"].clone();
+    let before = serde_json::to_vec(&s.project).unwrap();
+    for value in [
+        Value::Null,
+        json!([]),
+        json!([{"t":0.5,"points":base}]),
+        json!([{"t":1.,"points":base,"contours":extras}]),
+        json!([{"t":0.,"points":base,"contours":extras}]),
+        json!([{"t":0.4,"points":base,"contours":extras},{"t":0.3,"points":base,"contours":extras}]),
+        json!([{"t":0.5,"points":base,"contours":[extras[1],extras[0]]}]),
+    ] {
+        let mut g = compound.clone();
+        g["nodes"][0]["params"]["shape_keys"] = value;
+        assert!(attach(&mut s, &c, g).is_err());
+        assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
+    }
+    let mut g = graph("matte");
+    // Same valid rectangle and winding at both ends, but rotated vertex indices
+    // are an invalid correspondence: all four corners meet at the midpoint.
+    let p = g["nodes"][0]["params"]["points"].clone();
+    g["nodes"][0]["params"]["shape_keys"] = json!([{"t":0.5,"points":[p[2],p[3],p[0],p[1]]}]);
+    attach(&mut s, &c, g).unwrap();
+    assert!(frame(&mut s, 0.).is_ok());
+    assert!(frame(&mut s, 0.5).is_ok());
+    assert!(
+        frame(&mut s, 0.25).is_err(),
+        "ambiguous interpolation must not paint an approximate matte"
+    );
+}
