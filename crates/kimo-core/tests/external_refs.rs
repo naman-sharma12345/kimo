@@ -131,6 +131,9 @@ fn resolve_path_rules() {
 fn unregistered_path_fields_fail() {
     // (file, field) -> why
     let registered: &[(&str, &str, &str)] = &[
+        ("ext/verified_project_package/resources.rs", "path", "verified package manifest relative license notice member; validated within package, never persisted in Project"),
+        ("ext/verified_project_package/resources.rs", "license_path", "transient caller-supplied redistribution notice path bound to exact font SHA; not a project field"),
+        ("sequence/merge.rs", "path", "merge conflict logical JSON property locator, never a filesystem path"),
         ("ext/scene_usda/mod.rs", "path", "caller scene USDA output in transient Args; embedded scene/geometry not a project path"),
         ("ext/surround_master/stem_import.rs", "file", "transient bounded TAR manifest member name, mapped to verified internal archive entry; never a persisted project path"),
         ("ext/flat_exr_aux/motion.rs", "path", "transient raw motion AOV attachment request; persisted project companion is existing Effect.strings.aux_path, original beauty Asset.path"),
@@ -214,7 +217,7 @@ fn open_sites_are_classified() {
         ("ext/flat_exr_aux.rs", 1, "PROJECT-DERIVED beauty/aux originals resolved with Project::resolve then canonicalized and checked regular; full original-byte SHA verification"),
         ("ext/st_map.rs", 1, "PROJECT-DERIVED raw map stamp receives Project::resolve in actual host and authoring, or deps::resolve_str for direct effect API"),
         ("color/exr_channels/crypto.rs", 2, "PROJECT-DERIVED Cryptomatte companion path canonicalized via Project::resolve and verified by pinned original pair; metadata inspection checks regular file and uses 1MiB header cap, rank blocks use shared bounded EXR reader"),
-        ("color/exr_channels.rs", 2, "caller extraction source_path or PROJECT-DERIVED STMap path supplied by checked exact host resolver, canonicalized, checked regular then opened; extraction destination is staged caller output"),
+        ("color/exr_channels.rs", 4, "caller extraction or header-probe path, or PROJECT-DERIVED native EXR media path supplied by project resolver and original media pin preflight (registered AOV/STMap through exact host resolver); bounded regular-file header and block reads; extraction destination is staged caller output"),
         ("color/deep/io.rs", 1, "deep EXR reader receives explicit caller source, other or holdout path; checked regular and parsed with bounded row/offset tables (multipart selects a part, not another path); no persisted project path"),
         ("ext/roto_subject.rs", 1, "PROJECT-DERIVED scene-cut detector resolves selected clip asset via Project::resolve before FFmpeg"),
         ("ext/look_tools.rs", 2, "font helper reads resolve_font families or fixed system font fallback paths; file_frame reads explicit ref_path argument rather than persistent project media"),
@@ -223,7 +226,7 @@ fn open_sites_are_classified() {
         ("ext/interchange_tools.rs", 1, "explicit caller interchange XML/OTIO import file; any imported media becomes normal registered Asset.path"),
         ("ext/captions_io.rs", 1, "explicit caller captions SRT/ASS/etc import file; cue data is copied, not a project input path"),
         ("ext/caption_engine.rs", 2, "both detector-frame and voice prescan FFmpeg reads use VisibleMedia whose path is resolved via Project::resolve"),
-        ("ext/lottie.rs", 2, "PROJECT-DERIVED still embed uses self.p.resolve(asset.path); imported Lottie JSON file is explicit caller input; no external JSON ref is persisted"),
+        ("ext/lottie.rs", 3, "PROJECT-DERIVED ordinary still embed resolves asset.path; pinned embedded still reads fully verified native canonical file with a bounded read and checks actual bytes; imported Lottie JSON is explicit caller input"),
         ("ext/conform_source_media.rs", 1, "PROJECT-DERIVED original asset resolved through Project::resolve; decoder/hash/encode all share that input helper, verification uses its own private staged MOV"),
         ("ext/reel_edl.rs", 1, "explicit caller CMX EDL document checked regular and bounded; reel video evidence resolves Project::resolve or an explicit document-relative original before probing/import"),
         ("ext/detect_source_scenes.rs", 1, "PROJECT-DERIVED original asset resolved via Project::resolve; native source timestamp probe and ordinal decoder share that original path, no persistent analysis path"),
@@ -301,7 +304,7 @@ fn open_sites_are_classified() {
         ("pixels.rs", 2, "PROJECT-DERIVED, resolved by pixel media/decode callers; caller file reads by tools"),
         ("resource_limits.rs", 1, "fixed /proc/meminfo physical RAM source"),
         ("ext/preview_range.rs", 2, "no project path: an ffmpeg stdin pipe (-i -) fed with rendered frames, and a size read of the output file this tool just wrote (caller output path)"),
-        ("sequence/pins.rs", 1, "absolute content-pinned sequence font/LUT originals; bounded immutable byte read with exact SHA validation"),
+        ("sequence/pins.rs", 2, "absolute content-pinned sequence font/LUT originals; bounded immutable byte read with exact SHA validation; one cfg(test) read of bundled OFL fixture"),
         ("ext/sequence_transfer.rs", 2, "explicit caller source project path; transferred original media is resolved against the source project, verified and stored as an absolute original path"),
         ("ext/project_diff.rs", 1, "caller path (file:<path.kimo> revision argument), not stored in the project"),
         ("ext/export_manifest.rs", 1, "caller path (previous manifest .json), resolved through deps::resolve_str; asset hashing goes through deps::hash_file"),

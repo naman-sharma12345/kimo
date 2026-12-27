@@ -275,6 +275,23 @@ fn real_exr_transfer_and_registered_plate_preserve_hdr_signed_alpha_bits() {
     let r = run(&mut ss, &a).unwrap();
     assert_eq!(r["plate_alpha_mode"], "associated");
     assert_eq!(read_rgba(&associated), out);
+    // A known Kimo associated output may be fed back into this raw-storage
+    // operation, but its explicit convention cannot be mislabeled. It may
+    // carry nonzero zero-alpha radiance, so do not unassociate it.
+    let relabel = d.file("wrong-relabel.exr");
+    a["path"] = json!(relabel);
+    a["plate"] = json!({"path":associated,"camera_registered":true,"alpha_mode":"straight"});
+    let e = run(&mut ss, &a).unwrap_err();
+    assert!(e.contains("caller alpha declaration conflicts"), "{e}");
+    assert!(!std::path::Path::new(&relabel).exists());
+    let chained = d.file("correct-associated-chain.exr");
+    a["path"] = json!(chained);
+    a["plate"]["alpha_mode"] = json!("associated");
+    run(&mut ss, &a).unwrap();
+    let reread = read_rgba(&chained);
+    for (i, (p, t)) in out.iter().zip(&transfer).enumerate() {
+        assert_eq!(reread[i], [p[0] * t[0], p[1] * t[1], p[2] * t[2], p[3]]);
+    }
     let metadata = kimo_core::color::interchange::exr_info(&shadowed).unwrap();
     assert_eq!(metadata["layers"][0]["matching_gamut_ids"], json!([3]));
     assert_eq!(metadata["layers"][0]["declared_white_luminance"], 100.);

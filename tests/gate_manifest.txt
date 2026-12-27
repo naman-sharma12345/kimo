@@ -256,6 +256,8 @@ rust native_shot_plate fast
 rust native_scene_detection fast
 rust verified_media_relink fast
 rust verified_project_package fast
+rust pinned_picture_reads fast
+rust native_exr_still fast
 rust reel_edl fast
 rust title_creator_presets full
 rust tool_discovery full
@@ -565,6 +567,7 @@ py surround_native_src_stdio.py fast
 py surround_noise_restore_stdio.py fast
 py surround_convolution_stdio.py fast
 py surround_pinned_sources_stdio.py fast
+py audio_direct_pins_stdio.py fast
 py surround_waveform_repair_stdio.py fast
 py surround_multiband_stdio.py fast
 py audio_crossfade_stdio.py fast

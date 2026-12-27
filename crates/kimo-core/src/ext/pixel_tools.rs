@@ -128,6 +128,7 @@ fn read(ss: &mut Session, a: &Value) -> Result<Value, String> {
         if !asset.path.ends_with(".kimopx") {
             return Err("asset source requires lossless pixel asset".into());
         }
+        crate::media_pins::verify_asset(&ss.project,id)?;
         pixels::read(&ss.project.resolve(&asset.path))?
     } else {
         let clip = source

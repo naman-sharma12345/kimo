@@ -271,6 +271,7 @@ fn auto_edit(ss: &mut Session, a: &Value) -> Result<Value, String> {
         let transcribe = || -> Result<Vec<Value>, String> {
             let mut src_warnings = vec![];
             let srcs = super::auto_captions::sources(ss, &json!({"clip_ids": clip_ids}), &mut src_warnings)?;
+            super::auto_captions::verify_sources(ss, &srcs)?;
             let mut mode = String::new(); let mut lang_seen: Option<String> = None; let mut out = vec![];
             for src in &srcs {
                 let (ws, _) = super::auto_captions::recognize(src, &json!({}), &mut mode, &mut lang_seen)?;
