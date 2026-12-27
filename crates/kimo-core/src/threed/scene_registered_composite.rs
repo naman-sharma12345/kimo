@@ -48,9 +48,20 @@ pub fn render_registered_composite(
     opts: &shadow_catcher::Options,
     mut plate: Frame,
 ) -> Result<CompositeOutput, String> {
-    let (w, h) = (plate.w, plate.h);
-    let pixels = checked_pixels(w, h)?;
-    crate::color::frame::validate(&plate)?;
+    validate_plate(&plate)?;
+    let plan = prepare_plan(scene, plate.w, plate.h, opts)?;
+    admit_total_rays(plan.planned)?;
+    let mut work = MAX_TRAVERSAL;
+    let stats = render_raw(scene, opts, &mut plate, plan, &mut work, None)?;
+    Ok(CompositeOutput {
+        picture: plate,
+        stats,
+    })
+}
+
+fn validate_plate(plate: &Frame) -> Result<(), String> {
+    checked_pixels(plate.w, plate.h)?;
+    crate::color::frame::validate(plate)?;
     for (i, p) in plate.d.chunks_exact(4).enumerate() {
         if i % 65536 == 0 {
             crate::guard::check();
@@ -59,7 +70,25 @@ pub fn render_registered_composite(
             return Err("invalid_registered_composite: plate alpha must be exactly one everywhere; no inferred background behind real transparency".into());
         }
     }
+    Ok(())
+}
 
+struct CompositePlan {
+    plane: shadow_catcher::Plane,
+    camera: CameraRays,
+    beauty_beams: Vec<Beam>,
+    receiver_beams: Vec<Beam>,
+    samples: u64,
+    planned: u64,
+}
+
+fn prepare_plan(
+    scene: &Scene,
+    w: usize,
+    h: usize,
+    opts: &shadow_catcher::Options,
+) -> Result<CompositePlan, String> {
+    let pixels = checked_pixels(w, h)?;
     super::super::scene::validate(scene)?;
     if scene.nodes.iter().any(|n| {
         !matches!(
@@ -103,13 +132,88 @@ pub fn render_registered_composite(
         .checked_mul(samples)
         .and_then(|n| n.checked_mul(2 + beauty_beams.len().max(receiver_beams.len()) as u64))
         .ok_or("limit_exceeded: registered composite planned rays")?;
-    admit_total_rays(planned)?;
+    Ok(CompositePlan {
+        plane,
+        camera,
+        beauty_beams,
+        receiver_beams,
+        samples,
+        planned,
+    })
+}
 
+#[derive(Clone, Copy)]
+struct ExposurePixel {
+    rgb: V3,
+    untouched: [bool; 3],
+}
+impl Default for ExposurePixel {
+    fn default() -> Self {
+        Self {
+            rgb: [0.; 3],
+            untouched: [true; 3],
+        }
+    }
+}
+
+/// Resolve one joint raw accumulated pixel. Static calls retain the exact
+/// original W24 averaging and bit-preserving untouched-word policy.
+fn resolve_pixel(
+    pixel: &mut [f32],
+    sum: V3,
+    untouched: [bool; 3],
+    samples: u64,
+    stats: &mut CompositeStats,
+) -> Result<(), String> {
+    let original: [f32; 4] = (&*pixel).try_into().unwrap();
+    for j in 0..3 {
+        if untouched[j] {
+            stats.unchanged_channel_words += 1;
+        } else {
+            let value = sum[j] / samples as f64;
+            if !value.is_finite() || value.abs() > f32::MAX as f64 {
+                return Err("registered composite scene-linear radiance overflow".into());
+            }
+            pixel[j] = value as f32;
+        }
+    }
+    if pixel
+        .iter()
+        .zip(original)
+        .all(|(a, b)| a.to_bits() == b.to_bits())
+    {
+        stats.unchanged_pixels += 1;
+    } else {
+        stats.changed_pixels += 1;
+    }
+    Ok(())
+}
+
+/// Raw spatial sample sums remain f64 until the final
+/// static or temporal resolve. In accumulation mode the source plate stays
+/// untouched across every tap; all taps share one shot traversal budget.
+fn render_raw(
+    scene: &Scene,
+    opts: &shadow_catcher::Options,
+    plate: &mut Frame,
+    plan: CompositePlan,
+    work: &mut u64,
+    mut exposure: Option<&mut [ExposurePixel]>,
+) -> Result<CompositeStats, String> {
+    let (w, h) = (plate.w, plate.h);
+    let CompositePlan {
+        plane,
+        camera,
+        beauty_beams,
+        receiver_beams,
+        samples,
+        planned,
+    } = plan;
+    let start_work = *work;
     let textures = TextureSet::prepare(&[], 0)?;
     let geometry = Geometry::compile(scene, &textures, &[])?;
     let mesh = MeshLights::default();
     let differential = camera.differential();
-    let mut work = MAX_TRAVERSAL;
     let mut beauty_stats = Stats::default();
     let mut receiver_stats = shadow_catcher::Stats::default();
     let mut stats = CompositeStats {
@@ -142,7 +246,7 @@ pub fn render_registered_composite(
                     stats.primary_rays += 1;
                     let receiver = plane.hit_depth(camera.origin, dir, camera.near);
                     let foreground = match &geometry {
-                        Some(g) if ray.t_min <= ray.t_max => g.closest(&ray, &mut work)?,
+                        Some(g) if ray.t_min <= ray.t_max => g.closest(&ray, work)?,
                         _ => None,
                     };
                     let lin = match (&geometry, &foreground, receiver) {
@@ -164,7 +268,7 @@ pub fn render_registered_composite(
                                 &mesh,
                                 opts.ambient_irradiance,
                                 &mut beauty_stats,
-                                &mut work,
+                                work,
                             )?;
                             stats.foreground_subsamples += 1;
                             untouched = [false; 3];
@@ -189,7 +293,7 @@ pub fn render_registered_composite(
                                 opts.ambient_irradiance,
                                 geometry.as_ref().map(|g| &g.index),
                                 &mut receiver_stats,
-                                &mut work,
+                                work,
                             )?;
                             if ratio
                                 .iter()
@@ -214,28 +318,14 @@ pub fn render_registered_composite(
                     }
                 }
             }
-            // Resolve the actual joint subpixel radiance once. When a channel
-            // had no foreground replacement and every selected ratio was one,
-            // keep the original FLOAT32 word (including signed zero).
-            for j in 0..3 {
-                if untouched[j] {
-                    stats.unchanged_channel_words += 1;
-                } else {
-                    let value = sum[j] / samples as f64;
-                    if !value.is_finite() || value.abs() > f32::MAX as f64 {
-                        return Err("registered composite scene-linear radiance overflow".into());
-                    }
-                    plate.d[i + j] = value as f32;
+            if let Some(accum) = exposure.as_deref_mut() {
+                let a = &mut accum[y * w + x];
+                for j in 0..3 {
+                    a.rgb[j] += sum[j];
+                    a.untouched[j] &= untouched[j];
                 }
-            }
-            if plate.d[i..i + 4]
-                .iter()
-                .zip(original)
-                .all(|(a, b)| a.to_bits() == b.to_bits())
-            {
-                stats.unchanged_pixels += 1;
             } else {
-                stats.changed_pixels += 1;
+                resolve_pixel(&mut plate.d[i..i + 4], sum, untouched, samples, &mut stats)?;
             }
         }
     }
@@ -243,9 +333,6 @@ pub fn render_registered_composite(
     stats.foreground_blocked_rays = beauty_stats.blocked_rays;
     stats.receiver_shadow_rays = receiver_stats.shadow_rays;
     stats.receiver_blocked_rays = receiver_stats.blocked_rays;
-    stats.traversal_work = MAX_TRAVERSAL - work;
-    Ok(CompositeOutput {
-        picture: plate,
-        stats,
-    })
+    stats.traversal_work = start_work - *work;
+    Ok(stats)
 }
