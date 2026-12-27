@@ -269,16 +269,20 @@ pub(super) fn run(ss: &mut Session, args: &Value) -> Result<Value, String> {
         let met = contract.meets(&m);
         if contract.mode == Mode::Verify && met != Some(true) { return Err(contract.refusal(&m)); }
         master.as_object_mut().ok_or("invalid native master response")?.remove("path");
-        Ok(crate::buildinfo::stamp(json!({
-            "path":dst,"audio_mix":"authored_surround_fold_down","reference":"ITU-R BS.775-3 Table 2",
-            "layout":layout.name(),"channel_order":layout.channels(),"source_channel_order":super::NAMES,
+        // Keep JSON macro expansion shallow (same keys and values). The
+        // native report already contains a separate nested source object.
+        let mut result=json!({"path":dst,"audio_mix":"authored_surround_fold_down","reference":"ITU-R BS.775-3 Table 2",
+            "layout":layout.name(),"channel_order":layout.channels(),"source_channel_order":super::NAMES});
+        result.as_object_mut().ok_or("invalid fold-down result")?.extend(json!({
             "matrix":layout.coefficients(),"lfe_included":false,"bits":24,"rate":48000,
-            "container":if large{"RF64"}else{"WAVE"},"start_frame":master["start_frame"],"end_frame":master["end_frame"],
-            "start_sample":master["start_sample"],"sample_frames":n,"source_gain_db":source_gain_db,"output_gain_db":gain_db,
-            "source_pcm24_sha256":source_hash,"pcm24_sha256":output_hash,
-            "delivery":{"contract":contract,"gain_db":0.,"target_met":met,"measurements":measurements(layout,&m)?},
-            "source_master":master,
-        })))
+            "container":if large{"RF64"}else{"WAVE"},"start_frame":master["start_frame"],"end_frame":master["end_frame"]
+        }).as_object().unwrap().clone());
+        result.as_object_mut().unwrap().extend(json!({"start_sample":master["start_sample"],"sample_frames":n,
+            "source_gain_db":source_gain_db,"output_gain_db":gain_db,"source_pcm24_sha256":source_hash,"pcm24_sha256":output_hash
+        }).as_object().unwrap().clone());
+        result["delivery"]=json!({"contract":contract,"gain_db":0.,"target_met":met,"measurements":measurements(layout,&m)?});
+        result["source_master"]=master;
+        Ok(crate::buildinfo::stamp(result))
     };
     if overwrite { crate::render::staged_output::publish_completed(dst, render) }
     else { crate::render::staged_output::publish_new(dst, render) }
