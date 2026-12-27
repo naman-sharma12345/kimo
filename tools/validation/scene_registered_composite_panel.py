@@ -45,9 +45,8 @@ for xx,n,label in [(48,'incorrect-independent-resolve.png','Wrong resolved OVER'
                    (254,'native-joint.png','Joint native resolve')]:
     tile(n,xx,673,186,149,crop=box,nearest=True)
     t(xx,834,label,18)
-tile('actual-difference-heatmap.png',460,673,192,108)
-t(460,794,'Actual difference',18)
-t(460,819,'bright = larger error',16,soft)
+tile('actual-difference-heatmap.png',460,673,186,149,crop=box,nearest=True)
+t(460,834,'Actual error (scaled)',18)
 draw.rounded_rectangle((680,640,1392,865),radius=12,fill='#182835')
 a=r['joint-rotated']
 t(704,654,f"{a['exact_oracle_words']}/{a['total_words']} exact",38,accent)
