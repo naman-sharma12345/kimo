@@ -484,7 +484,7 @@ fn decode_grid_at(p: &Project,c: &Clip,path:&str,a:usize,n:usize,seek_base:Optio
     let mut require_complete=false;
     if hwaccel.is_empty() && !strict && !independent && !native_fit && !is_img && !p.color_pipeline.enabled && seek_base.is_none()
         && color_override.is_empty() && a_rel as f64 >= 2.0 * fps
-        && std::env::var("KIMO_DECODE_SEEK").ok().as_deref()!=Some("off") {
+        && std::env::var("KIMO_DECODE_SEEK").ok().as_deref()==Some("on") {
         match certified_seek::try_decode(p,c,path,a_rel,n,&fitf,fs,fps){
             certified_seek::Attempt::Exact(buf)=>return Ok(Frames{still:false,working_linear:false,quantized:Default::default(),linear_buf:None,buf,fs,first:a}),
             certified_seek::Attempt::CanonicalRequired=>require_complete=true,

@@ -34,10 +34,14 @@ impl Drop for Temp {
 }
 const FPS: f64 = 30000. / 1001.;
 fn fixture(path: &Path, gop: usize, vfr: bool) {
-    let filter = if vfr {
-        "select=not(eq(n\\,93)),setsar=1"
-    } else {
-        "setsar=1"
+    fixture_variant(path, gop, vfr, false)
+}
+fn fixture_variant(path: &Path, gop: usize, vfr: bool, flip: bool) {
+    let filter = match (vfr, flip) {
+        (true, true) => "select=not(eq(n\\,93)),hflip,setsar=1",
+        (true, false) => "select=not(eq(n\\,93)),setsar=1",
+        (false, true) => "hflip,setsar=1",
+        _ => "setsar=1",
     };
     let out = Command::new("ffmpeg")
         .args([
@@ -221,12 +225,14 @@ fn complete_source_hash_rekeys_seek_proof_and_native_candidate_audit_is_strict()
     let rate = craft_timeline::time::FrameRate::new(30000, 1001);
     let path = path.canonicalize().unwrap();
     let deadline = Instant::now() + Duration::from_secs(15);
-    let fp1 = crate::proxy::fingerprint(&path).unwrap();
-    let proof1 = acquire(&path, &fp1, rate, deadline).unwrap();
-    let again = acquire(&path, &fp1, rate, deadline).unwrap();
+    let snap1 = Snapshot::capture(&path, deadline).unwrap();
+    let fp1 = &snap1.original_fp;
+    let proof1 = acquire(&path, &snap1, rate, deadline).unwrap();
+    let again = acquire(&path, &snap1, rate, deadline).unwrap();
     assert!(Arc::ptr_eq(&again, &proof1));
     let mt = fs::metadata(&path).unwrap().modified().unwrap();
-    let mut bytes = fs::read(&path).unwrap();
+    let original_bytes = fs::read(&path).unwrap();
+    let mut bytes = original_bytes.clone();
     let last = bytes.len() - 1;
     bytes[last] ^= 1;
     fs::write(&path, &bytes).unwrap();
@@ -236,10 +242,11 @@ fn complete_source_hash_rekeys_seek_proof_and_native_candidate_audit_is_strict()
         .unwrap()
         .set_times(fs::FileTimes::new().set_modified(mt))
         .unwrap();
-    let fp2 = crate::proxy::fingerprint(&path).unwrap();
+    let snap2 = Snapshot::capture(&path, deadline).unwrap();
+    let fp2 = &snap2.original_fp;
     assert_eq!(fp1.stamp, fp2.stamp);
     assert_ne!(fp1.sha256, fp2.sha256);
-    let proof2 = acquire(&path, &fp2, rate, deadline).unwrap();
+    let proof2 = acquire(&path, &snap2, rate, deadline).unwrap();
     assert!(!Arc::ptr_eq(&proof1, &proof2));
     assert_eq!((proof1.step, proof1.frames), (proof2.step, proof2.frames));
     assert!(is_idr(&[0, 0, 0, 2, 0x65, 0x80]));
@@ -266,5 +273,71 @@ fn complete_source_hash_rekeys_seek_proof_and_native_candidate_audit_is_strict()
     // The real mutated source has a new proof; an already admitted old
     // identity cannot publish a candidate even with identical clock/words.
     let fit = clip_fit_filter(128, 80, 0., false);
-    assert!(candidate(&path, &fp1, &proof1, 180, 3, &fit, 128 * 80 * 4, deadline).is_err());
+    assert!(candidate(&path, &snap1, &proof1, 180, 3, &fit, 128 * 80 * 4, deadline).is_err());
+    let expected =
+        decode_snapshot_candidate(&snap1, &proof1, 180, 3, &fit, 128 * 80 * 4, deadline).unwrap();
+    // Deterministic transient-path substitution: both sources have the
+    // same exact CFR clock and dimensions but different native pixels.
+    // While the original path contains B, the actual proof decoder and
+    // IDR reader must still read private A, never B's matching PTS.
+    let different = t.path("different-same-clock.mp4");
+    fixture_variant(&different, 60, false, true);
+    fs::write(&path, fs::read(&different).unwrap()).unwrap();
+    let b = Snapshot::capture(&path, deadline).unwrap();
+    let proof_b = acquire(&path, &b, rate, deadline).unwrap();
+    assert_ne!(
+        decode_snapshot_candidate(&b, &proof_b, 180, 3, &fit, 128 * 80 * 4, deadline).unwrap(),
+        expected
+    );
+    assert_eq!(
+        decode_snapshot_candidate(&snap1, &proof1, 180, 3, &fit, 128 * 80 * 4, deadline).unwrap(),
+        expected
+    );
+    assert!(snap1.verify_original(&path, deadline).is_err());
+    fs::write(&path, &original_bytes).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(mt))
+        .unwrap();
+    assert_eq!(
+        candidate(&path, &snap1, &proof1, 180, 3, &fit, 128 * 80 * 4, deadline).unwrap(),
+        expected
+    );
+    let private = snap1.root.0.clone();
+    drop(snap1);
+    assert!(!private.exists(), "snapshot directory left behind");
+}
+#[test]
+fn certified_snapshot_reader_refuses_growth_truncation_oversize_and_nonregular() {
+    let t = Temp::new();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut input = std::io::Cursor::new(b"abcdef".as_slice());
+    let mut output = Vec::new();
+    assert!(copy_hash_exact(&mut input, Some(&mut output), 4, deadline).is_err());
+    assert_eq!(input.position(), 5);
+    assert!(output.len() <= 4);
+    let mut input = std::io::Cursor::new(b"ab".as_slice());
+    assert!(copy_hash_exact(&mut input, None, 4, deadline).is_err());
+    let too_big = t.path("oversize.mp4");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&too_big)
+        .unwrap()
+        .set_len(MAX_SOURCE_BYTES + 1)
+        .unwrap();
+    assert!(Snapshot::capture(&too_big, deadline).is_err());
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let link = t.path("alias.mp4");
+        std::os::unix::fs::symlink(&too_big, &link).unwrap();
+        assert!(open_regular(&link).is_err());
+        let fifo = t.path("fifo.mp4");
+        let raw = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(raw.as_ptr(), 0o600) }, 0);
+        assert!(open_regular(&fifo).is_err());
+    }
 }

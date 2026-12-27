@@ -7,7 +7,7 @@ use super::*;
 use serde_json::Value;
 use std::{
     collections::VecDeque,
-    io::{Read, Seek, SeekFrom},
+    io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -55,6 +55,212 @@ fn remaining(deadline: Instant) -> Result<Duration, String> {
         Err("certified original seek deadline exceeded".into())
     } else {
         Ok(r)
+    }
+}
+// The proof and actual decoder must consume exactly the same bytes. A
+// regular source name can be replaced while FFprobe/FFmpeg reopen it even
+// when before/after pathname digests agree. Copy one bounded regular-handle
+// read into a uniquely owned private read-only snapshot; every native seek
+// access then uses only that snapshot. The original is rehashed on return.
+fn regular_stamp(meta: &std::fs::Metadata) -> Result<crate::proxy::Stamp, String> {
+    if !meta.is_file() || meta.file_type().is_symlink() {
+        return Err("certified seek input must be a regular nonsymlink file".into());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err("certified seek refuses reparse-point inputs".into());
+        }
+    }
+    let bytes = meta.len();
+    if bytes == 0 || bytes > MAX_SOURCE_BYTES {
+        return Err("original beyond certified seek 256 MiB source budget".into());
+    }
+    let time = meta
+        .modified()
+        .map_err(|e| e.to_string())?
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?;
+    Ok(crate::proxy::Stamp {
+        bytes,
+        modified_ns: time.as_nanos().to_string(),
+    })
+}
+fn open_regular(path: &Path) -> Result<std::fs::File, String> {
+    let before = regular_stamp(&std::fs::symlink_metadata(path).map_err(|e| e.to_string())?)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Open reparse object itself rather than following a replacement.
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x00200000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let f = options.open(path).map_err(|e| e.to_string())?;
+    if regular_stamp(&f.metadata().map_err(|e| e.to_string())?)? != before {
+        return Err("source changed while opening certified seek input".into());
+    }
+    Ok(f)
+}
+fn copy_hash_exact(
+    input: &mut impl Read,
+    mut output: Option<&mut dyn Write>,
+    expected: u64,
+    deadline: Instant,
+) -> Result<String, String> {
+    if expected == 0 || expected > MAX_SOURCE_BYTES {
+        return Err("invalid bounded original copy extent".into());
+    }
+    let mut hash = crate::deps::Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    let mut copied = 0u64;
+    loop {
+        crate::guard::check();
+        remaining(deadline)?;
+        // No matter whether a file grows or returns a stream, the local
+        // certified path reads at most the admitted extent plus one byte.
+        let want = buf.len().min((expected + 1 - copied) as usize);
+        let n = input.read(&mut buf[..want]).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        copied += n as u64;
+        if copied > expected {
+            return Err("original grew during bounded certified copy".into());
+        }
+        hash.update(&buf[..n]);
+        if let Some(w) = output.as_deref_mut() {
+            w.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+        }
+    }
+    if copied != expected {
+        return Err("truncated original during bounded certified copy".into());
+    }
+    Ok(hash.finish_hex())
+}
+fn bounded_fingerprint(
+    path: &Path,
+    output: Option<&mut dyn Write>,
+    deadline: Instant,
+) -> Result<crate::proxy::Fingerprint, String> {
+    let mut f = open_regular(path)?;
+    let stamp = regular_stamp(&f.metadata().map_err(|e| e.to_string())?)?;
+    let sha256 = copy_hash_exact(&mut f, output, stamp.bytes, deadline)?;
+    if regular_stamp(&f.metadata().map_err(|e| e.to_string())?)? != stamp
+        || regular_stamp(&std::fs::symlink_metadata(path).map_err(|e| e.to_string())?)? != stamp
+    {
+        return Err("original changed during bounded certified read".into());
+    }
+    Ok(crate::proxy::Fingerprint { stamp, sha256 })
+}
+struct SnapshotDir(PathBuf);
+impl SnapshotDir {
+    fn reserve(deadline: Instant) -> Result<Self, String> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        loop {
+            let path = std::env::temp_dir().join(format!(
+                "kimo-private-original-seek-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ));
+            let mut builder = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            match builder.create(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    crate::guard::check();
+                    remaining(deadline)?;
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+    }
+}
+impl Drop for SnapshotDir {
+    fn drop(&mut self) {
+        // Windows will not remove a readonly staged input until its
+        // attribute is cleared. The directory and file are owned by us.
+        #[cfg(windows)]
+        {
+            let member = self.0.join("source.mp4");
+            if let Ok(m) = std::fs::symlink_metadata(&member) {
+                if m.is_file() && !m.file_type().is_symlink() {
+                    let mut p = m.permissions();
+                    p.set_readonly(false);
+                    let _ = std::fs::set_permissions(&member, p);
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+struct Snapshot {
+    root: SnapshotDir,
+    member: PathBuf,
+    original_fp: crate::proxy::Fingerprint,
+    sealed_fp: crate::proxy::Fingerprint,
+}
+impl Snapshot {
+    fn capture(original: &Path, deadline: Instant) -> Result<Self, String> {
+        let root = SnapshotDir::reserve(deadline)?;
+        let member = root.0.join("source.mp4");
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            o.mode(0o600);
+        }
+        let mut file = o.open(&member).map_err(|e| e.to_string())?;
+        let original_fp = bounded_fingerprint(original, Some(&mut file), deadline)?;
+        file.flush().map_err(|e| e.to_string())?;
+        let mut permissions = file.metadata().map_err(|e| e.to_string())?.permissions();
+        permissions.set_readonly(true);
+        file.set_permissions(permissions)
+            .map_err(|e| e.to_string())?;
+        drop(file);
+        let sealed_fp = bounded_fingerprint(&member, None, deadline)?;
+        if sealed_fp.stamp.bytes != original_fp.stamp.bytes
+            || sealed_fp.sha256 != original_fp.sha256
+        {
+            return Err("private snapshot does not match original copied bytes".into());
+        }
+        Ok(Self {
+            root,
+            member,
+            original_fp,
+            sealed_fp,
+        })
+    }
+    fn verify_snapshot(&self, deadline: Instant) -> Result<(), String> {
+        if !same(
+            &self.sealed_fp,
+            &bounded_fingerprint(&self.member, None, deadline)?,
+        ) {
+            return Err("private seek snapshot changed".into());
+        }
+        Ok(())
+    }
+    fn verify_original(&self, original: &Path, deadline: Instant) -> Result<(), String> {
+        if !same(
+            &self.original_fp,
+            &bounded_fingerprint(original, None, deadline)?,
+        ) {
+            return Err("original changed during candidate decode".into());
+        }
+        Ok(())
     }
 }
 fn int(v: &Value) -> Option<i64> {
@@ -220,16 +426,17 @@ fn parse_clock(
     })
 }
 fn acquire(
-    path: &Path,
-    fp: &crate::proxy::Fingerprint,
+    original: &Path,
+    snapshot: &Snapshot,
     rate: craft_timeline::time::FrameRate,
     deadline: Instant,
 ) -> Result<Arc<Proof>, String> {
+    let fp = &snapshot.original_fp;
     {
         let mut cache = PROOFS.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(i) = cache
             .iter()
-            .position(|e| e.canonical == path && same(&e.fingerprint, fp))
+            .position(|e| e.canonical == original && same(&e.fingerprint, fp))
         {
             let e = cache.remove(i).ok_or("seek proof vanished")?;
             let proof = e.proof.clone();
@@ -244,7 +451,12 @@ fn acquire(
             return Ok(proof);
         }
     }
-    let h = probe(path, &["-show_streams", "-show_format"], 1 << 20, deadline)?;
+    let h = probe(
+        &snapshot.member,
+        &["-show_streams", "-show_format"],
+        1 << 20,
+        deadline,
+    )?;
     // Header-only admission before demuxing packets. Refuse unknown/large
     // counts instead of an unconstrained scan of an arbitrary original.
     let streams = h["streams"].as_array().ok_or("missing source streams")?;
@@ -268,7 +480,7 @@ fn acquire(
         .saturating_add(4096)
         .min(MAX_PACKET_PROBE);
     let p = probe(
-        path,
+        &snapshot.member,
         &[
             "-select_streams",
             "v:0",
@@ -280,13 +492,11 @@ fn acquire(
         deadline,
     )?;
     let proof = Arc::new(parse_clock(&h, &p, rate, fp.stamp.bytes)?);
-    if !same(fp, &crate::proxy::fingerprint(path)?) {
-        return Err("source changed while proving seek clock".into());
-    }
+    snapshot.verify_snapshot(deadline)?;
     let mut cache = PROOFS.lock().unwrap_or_else(|e| e.into_inner());
-    cache.retain(|e| e.canonical != path);
+    cache.retain(|e| e.canonical != original);
     cache.push_front(Entry {
-        canonical: path.to_owned(),
+        canonical: original.to_owned(),
         fingerprint: fp.clone(),
         proof: proof.clone(),
     });
@@ -320,7 +530,7 @@ fn is_idr(bytes: &[u8]) -> bool {
 }
 fn preceding_idr(path: &Path, proof: &Proof, target: i64) -> Result<i64, String> {
     let end = proof.keys.partition_point(|k| k.pts <= target);
-    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut file = open_regular(path)?;
     for key in proof.keys[..end].iter().rev().take(MAX_KEY_CHECKS) {
         if key.pts <= 0 || (target - key.pts) / proof.step > MAX_PREROLL_FRAMES {
             break;
@@ -389,31 +599,17 @@ impl Drop for AuditFile {
         let _ = std::fs::remove_file(&self.0);
     }
 }
-fn audit_file(deadline: Instant) -> Result<AuditFile, String> {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    loop {
-        let path = std::env::temp_dir().join(format!(
-            "kimo-original-seek-{}-{}.framehash",
-            std::process::id(),
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(_) => return Ok(AuditFile(path)),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                crate::guard::check();
-                remaining(deadline)?;
-            }
-            Err(e) => return Err(e.to_string()),
-        }
-    }
+fn audit_file(snapshot: &Snapshot) -> Result<AuditFile, String> {
+    let path = snapshot.root.0.join("window.framehash");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|e| e.to_string())?;
+    Ok(AuditFile(path))
 }
-fn candidate(
-    path: &Path,
-    fp: &crate::proxy::Fingerprint,
+fn decode_snapshot_candidate(
+    snapshot: &Snapshot,
     proof: &Proof,
     first: i64,
     n: usize,
@@ -436,7 +632,7 @@ fn candidate(
     let end = (first + n as i64)
         .checked_mul(proof.step)
         .ok_or("candidate PTS overflow")?;
-    let key = preceding_idr(path, proof, start)?;
+    let key = preceding_idr(&snapshot.member, proof, start)?;
     let us = (i128::from(key) * i128::from(proof.tb_num) * 1_000_000 / i128::from(proof.tb_den))
         .checked_sub(1)
         .filter(|u| *u >= 0)
@@ -446,7 +642,7 @@ fn candidate(
     let filter = format!(
         "[0:v:0]trim=start_pts={start}:end_pts={end},{fit},format=rgba,split=2[raw][audit]"
     );
-    let audit_path = audit_file(deadline)?;
+    let audit_path = audit_file(snapshot)?;
     let mut cmd = Command::new("ffmpeg");
     cmd.args([
         "-v",
@@ -463,9 +659,11 @@ fn candidate(
         "file,pipe",
         "-format_whitelist",
         "mov",
+        "-err_detect",
+        "explode",
         "-i",
     ])
-    .arg(path)
+    .arg(&snapshot.member)
     .args([
         "-filter_complex_threads",
         "1",
@@ -515,8 +713,7 @@ fn candidate(
         remaining(deadline)?,
     )?;
     let mut audit_bytes = Vec::new();
-    std::fs::File::open(&audit_path.0)
-        .map_err(|e| e.to_string())?
+    open_regular(&audit_path.0)?
         .take((MAX_AUDIT_BYTES + 1) as u64)
         .read_to_end(&mut audit_bytes)
         .map_err(|e| e.to_string())?;
@@ -525,10 +722,22 @@ fn candidate(
     }
     let text = std::str::from_utf8(&audit_bytes).map_err(|e| e.to_string())?;
     audit(text, &raw, fs, start, n, proof)?;
-    if !same(fp, &crate::proxy::fingerprint(path)?) {
-        return Err("original changed during candidate decode".into());
-    }
+    snapshot.verify_snapshot(deadline)?;
     remaining(deadline)?;
+    Ok(raw)
+}
+fn candidate(
+    original: &Path,
+    snapshot: &Snapshot,
+    proof: &Proof,
+    first: i64,
+    n: usize,
+    fit: &str,
+    fs: usize,
+    deadline: Instant,
+) -> Result<Vec<u8>, String> {
+    let raw = decode_snapshot_candidate(snapshot, proof, first, n, fit, fs, deadline)?;
+    snapshot.verify_original(original, deadline)?;
     Ok(raw)
 }
 
@@ -608,17 +817,13 @@ pub(super) fn try_decode(
             return Err("not local regular supported original".into());
         }
         let path = path.canonicalize().map_err(|e| e.to_string())?;
-        let bytes = crate::proxy::stamp(&path)?.bytes;
-        if bytes == 0 || bytes > MAX_SOURCE_BYTES {
-            return Err("original beyond certified seek source budget".into());
-        }
         let deadline = Instant::now()
             .checked_add(Duration::from_secs(
                 30.min(crate::guard::limits().timeout_s),
             ))
             .ok_or("seek deadline overflow")?;
-        let fp = crate::proxy::fingerprint(&path)?;
-        let proof = acquire(&path, &fp, rate, deadline)?;
+        let snapshot = Snapshot::capture(&path, deadline)?;
+        let proof = acquire(&path, &snapshot, rate, deadline)?;
         if (proof.width, proof.height) != (original.width, original.height)
             || n == 0
             || n > MAX_WINDOW_FRAMES
@@ -629,7 +834,16 @@ pub(super) fn try_decode(
             return Err("original raster or window does not match complete proof".into());
         }
         require_complete = true;
-        candidate(&path, &fp, &proof, candidate_first, n, fit, fs, deadline)
+        candidate(
+            &path,
+            &snapshot,
+            &proof,
+            candidate_first,
+            n,
+            fit,
+            fs,
+            deadline,
+        )
     })();
     match result {
         Ok(raw) => Attempt::Exact(raw),
