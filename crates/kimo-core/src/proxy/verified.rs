@@ -121,6 +121,36 @@ fn canonical_file(p: &str) -> Result<PathBuf, String> {
     }
     path.canonicalize().map_err(|e| e.to_string())
 }
+// An offline registered original may legitimately have no file yet. Do
+// not fill that pathname with a proxy just because hard-link no-clobber
+// would succeed. Resolve existing parent even for absent leaf.
+fn prospective(path: &Path) -> Option<PathBuf> {
+    if let Ok(c) = path.canonicalize() {
+        return Some(c);
+    }
+    Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?))
+}
+fn same_path(a: &Path, b: &Path) -> bool {
+    if cfg!(windows) {
+        a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+    } else {
+        a == b
+    }
+}
+fn check_new_destination(p: &Project, dest: &Path) -> Result<(), String> {
+    if p.assets
+        .values()
+        .map(|a| p.resolve(&a.path))
+        .chain(p.proxies.entries.values().map(|a| p.resolve(&a.path)))
+        .any(|s| prospective(Path::new(&s)).is_some_and(|p| same_path(&p, dest)))
+    {
+        return Err(
+            "verified proxy destination aliases an existing or offline registered media pathname"
+                .into(),
+        );
+    }
+    Ok(())
+}
 fn identity(path: &Path, expected: &Fingerprint, label: &str) -> Result<Fingerprint, String> {
     if super::stamp(path)?.bytes != expected.stamp.bytes {
         return Err(format!("verified proxy {label} content size mismatch"));
@@ -195,10 +225,8 @@ pub(crate) fn preview(p: &Project, id: &str) -> Result<Option<String>, String> {
 }
 pub(crate) fn rebind(p: &Project, id: &str, q: &mut Proxy, path: &Path) -> Result<(), String> {
     metadata(p, id, q)?;
-    q.path = path
-        .to_str()
-        .ok_or("non-UTF8 verified proxy path")?
-        .to_owned();
+    let c = canonical_file(path.to_str().ok_or("non-UTF8 verified proxy path")?)?;
+    q.path = c.to_str().ok_or("non-UTF8 verified proxy path")?.to_owned();
     let (source, proxy) = paths(p, id, q)?;
     q.source = identity(&source, &q.source, "original")?;
     q.proxy = identity(&proxy, &q.proxy, "preview file")?;
@@ -470,6 +498,7 @@ pub(crate) fn generate(
         dest.file_name()
             .ok_or("invalid verified proxy destination")?,
     );
+    check_new_destination(p, &dest)?;
     if super::stamp(&source)?.bytes > MAX_SOURCE_BYTES {
         return Err("verified proxy original exceeds 1 GiB admission".into());
     }
