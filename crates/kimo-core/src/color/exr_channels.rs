@@ -102,14 +102,14 @@ enum Profile {
     AuxDepth((usize, usize)),
     AuxNormal((usize, usize)),
     AuxMotion((usize, usize)),
-    AuxBeauty((usize, usize), bool),
+    AuxBeauty((usize, usize), bool, Alpha),
     Crypto((usize, usize)),
 }
 impl Profile {
     fn dims(self) -> Option<(usize, usize)> {
         match self {
             Self::Extraction | Self::NativeStill(_) => None,
-            Self::StMap(d) | Self::AuxDepth(d) | Self::AuxNormal(d) | Self::AuxMotion(d) | Self::AuxBeauty(d, _) | Self::Crypto(d) => Some(d),
+            Self::StMap(d) | Self::AuxDepth(d) | Self::AuxNormal(d) | Self::AuxMotion(d) | Self::AuxBeauty(d, _, _) | Self::Crypto(d) => Some(d),
         }
     }
     fn depth_inf(self, mask: u8, v: f32) -> bool {
@@ -188,11 +188,18 @@ fn load_registered(r: &Request, src: &Path, profile: Profile) -> Result<Loaded, 
             validate_aux_header(part, &r.channels, false, false)?
         }
         Profile::Crypto(_) => validate_aux_header(part, &r.channels, false, true)?,
-        Profile::AuxBeauty(_, crypto) => {
+        Profile::AuxBeauty(_, crypto, declared_alpha) => {
             if meta.headers.len() != 1 {
                 return Err("registered beauty must be one flat RGBA EXR part".into());
             }
             validate_aux_header(part, &r.channels, true, crypto)?;
+            // Enforce the declaration for exact R/G/B/A beauty (including
+            // raw shadow-plate multiplication). Arbitrary named extraction
+            // can intentionally route disjoint channels and keeps its own
+            // caller-selected data/color/association contract.
+            if explicit_kimo_alpha(part)?.is_some_and(|marked| marked != declared_alpha) {
+                return Err("registered beauty caller alpha declaration conflicts with explicit Kimo EXR alpha metadata".into());
+            }
         }
         Profile::Extraction | Profile::NativeStill(_) => {}
     }
@@ -420,12 +427,64 @@ fn load_registered(r: &Request, src: &Path, profile: Profile) -> Result<Loaded, 
     })
 }
 
+/// Parse only explicit Kimo alpha provenance. Unknown ordinary/external
+/// files remain caller-declared; never infer convention from RGB values or a
+/// generic comment. The same check protects native ordinary and registered
+/// full-RGBA handoffs, independently from the conversion mode.
+fn explicit_kimo_alpha(h: &exr::meta::header::Header) -> Result<Option<Alpha>, String> {
+    let name = h
+        .own_attributes
+        .layer_name
+        .as_ref()
+        .map(ToString::to_string)
+        .unwrap_or_default();
+    let comment = h
+        .own_attributes
+        .comments
+        .as_ref()
+        .map(ToString::to_string)
+        .unwrap_or_default();
+    let mut alpha = if name == "scene-linear-beauty"
+        && comment.starts_with(
+            "Native opaque scene-linear GGX direct-light beauty; associated (premultiplied) RGBA",
+        ) {
+        Some(Alpha::Associated)
+    } else if name == "shadowed-plate"
+        && comment.starts_with("Scene-linear shadowed plate, associated alpha storage preserved")
+    {
+        Some(Alpha::Associated)
+    } else if name == "shadowed-plate"
+        && comment.starts_with("Scene-linear shadowed plate, straight alpha storage preserved")
+    {
+        Some(Alpha::Straight)
+    } else {
+        None
+    };
+    for (key, value) in h
+        .own_attributes
+        .other
+        .iter()
+        .chain(h.shared_attributes.other.iter())
+    {
+        if key.eq("kimoAlphaMode") {
+            let explicit = match value {
+                AttributeValue::Text(v) if v.eq("associated") => Alpha::Associated,
+                AttributeValue::Text(v) if v.eq("straight") => Alpha::Straight,
+                _ => return Err("kimoAlphaMode must be straight or associated".into()),
+            };
+            if alpha.is_some_and(|prior| prior != explicit) {
+                return Err("conflicting explicit alpha declarations".into());
+            }
+            alpha = Some(explicit);
+        }
+    }
+    Ok(alpha)
+}
+
 /// Ordinary picture import has an explicit straight-alpha contract. The
 /// standard EXR convention may be associated; arbitrary external files do
-/// not have a reliable alpha-convention tag. Never guess from pixel values.
-/// Explicit Kimo alpha markers, including its older native producer
-/// declarations, are deterministic. Unmarked ordinary files retain the
-/// historical caller-declared straight contract.
+/// not have a reliable alpha-convention tag. Unmarked ordinary files retain
+/// the historical straight contract instead of guessing from pixels.
 fn validate_native_still(meta: &MetaData) -> Result<Alpha, String> {
     let unsupported = |why: &str| {
         format!("unsupported ordinary EXR profile: {why}; normalize flat RGB(A) with extract_exr_channels or use an explicitly registered EXR workflow")
@@ -480,56 +539,9 @@ fn validate_native_still(meta: &MetaData) -> Result<Alpha, String> {
             "requires exactly unit-sampled HALF/FLOAT R,G,B and optional A",
         ));
     }
-    let name = h
-        .own_attributes
-        .layer_name
-        .as_ref()
-        .map(ToString::to_string)
-        .unwrap_or_default();
-    let comment = h
-        .own_attributes
-        .comments
-        .as_ref()
-        .map(ToString::to_string)
-        .unwrap_or_default();
-    let mut alpha = if name == "scene-linear-beauty"
-        && comment.starts_with(
-            "Native opaque scene-linear GGX direct-light beauty; associated (premultiplied) RGBA",
-        ) {
-        Some(Alpha::Associated)
-    } else if name == "shadowed-plate"
-        && comment.starts_with("Scene-linear shadowed plate, associated alpha storage preserved")
-    {
-        Some(Alpha::Associated)
-    } else if name == "shadowed-plate"
-        && comment.starts_with("Scene-linear shadowed plate, straight alpha storage preserved")
-    {
-        Some(Alpha::Straight)
-    } else {
-        None
-    };
-    for (key, value) in h
-        .own_attributes
-        .other
-        .iter()
-        .chain(h.shared_attributes.other.iter())
-    {
-        if key.eq("kimoAlphaMode") {
-            let explicit = match value {
-                AttributeValue::Text(v) if v.eq("associated") => Alpha::Associated,
-                AttributeValue::Text(v) if v.eq("straight") => Alpha::Straight,
-                _ => return Err("unsupported ordinary EXR profile: kimoAlphaMode must be straight or associated".into()),
-            };
-            if alpha.is_some_and(|prior| prior != explicit) {
-                return Err(
-                    "unsupported ordinary EXR profile: conflicting explicit alpha declarations"
-                        .into(),
-                );
-            }
-            alpha = Some(explicit);
-        }
-    }
-    let alpha = alpha.unwrap_or(Alpha::Straight);
+    let alpha = explicit_kimo_alpha(h)
+        .map_err(|e| format!("unsupported ordinary EXR profile: {e}"))?
+        .unwrap_or(Alpha::Straight);
     if alpha == Alpha::Associated && !list.iter().any(|c| c.name.eq("A")) {
         return Err(unsupported(
             "associated alpha declaration requires an A channel",
@@ -743,11 +755,11 @@ fn validate_aux_header(
     {
         return Err("registered external plate requires static, square-pixel, centered, single-view display registration".into());
     }
-    // Only recognized color-tag metadata is allowed: it does not transform
-    // Z, coverage or normal channels. Unknown custom projection/warp fields
-    // must be explicitly normalized upstream.
+    // Recognized color/alpha convention metadata is harmless to typed raw
+    // auxiliary channels. Full RGBA callers check explicit alpha separately.
+    // Unknown timing/projection/warp fields require normalization upstream.
     let known = |key: &Text| {
-        ["colorInteropID", "ocioColorSpace", "oiio:ColorSpace"]
+        ["colorInteropID", "ocioColorSpace", "oiio:ColorSpace", "kimoAlphaMode"]
             .iter()
             .any(|k| key.eq(*k))
     };
@@ -890,7 +902,8 @@ pub(crate) fn registered_beauty(
             Alpha::Straight
         }),
     };
-    let x = load_registered(&r, src, Profile::AuxBeauty(dims, crypto))?;
+    let declared = if associated { Alpha::Associated } else { Alpha::Straight };
+    let x = load_registered(&r, src, Profile::AuxBeauty(dims, crypto, declared))?;
     verify_beauty_color(&x.part, gamut, white)?;
     let reg = registration(&x.part);
     // Preserve original precision and alpha exactly; host input pipeline
@@ -923,14 +936,15 @@ pub(crate) fn registered_motion(src:&Path,part:usize,xy:[&str;2],validity:&str,c
 /// multiplying storage RGB commutes with alpha association (including emission
 /// at zero alpha), so unassociating before multiplication is unnecessary.
 pub(crate) fn registered_shadow_plate(
-    src: &Path, dims: (usize, usize), gamut: usize, white: f64,
+    src: &Path, dims: (usize, usize), gamut: usize, white: f64, associated: bool,
 ) -> Result<crate::effects::Frame, String> {
     let r = Request {
         source_path: String::new(), path: String::new(), part_index: 0,
         channels: Channels { r:"R".into(), g:"G".into(), b:"B".into(), a:Some("A".into()) },
         domain: Domain::Color, alpha_mode: Some(Alpha::Straight),
     };
-    let x = load_registered(&r, src, Profile::AuxBeauty(dims, false))?;
+    let declared = if associated { Alpha::Associated } else { Alpha::Straight };
+    let x = load_registered(&r, src, Profile::AuxBeauty(dims, false, declared))?;
     verify_beauty_color(&x.part, gamut, white)?;
     let reg = registration(&x.part);
     if reg.display.position != Vec2(0,0)
