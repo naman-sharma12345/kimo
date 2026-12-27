@@ -1073,7 +1073,7 @@ fn write_shot_sequence(
     w: usize,
     h: usize,
     count: i64,
-    make: impl Fn(i64, usize, usize) -> [f32; 4],
+    make: impl Fn(i64, usize, usize) -> [f32; 4] + Sync,
 ) -> (Value, String) {
     std::fs::create_dir(folder).unwrap();
     let (p, white) = kimo_core::color::managed::chroma(0);
