@@ -472,21 +472,44 @@ fn render_plan(g: &program::Program, source: &Frame, mask_clip: Option<&Frame>, 
     let evaluate = |time| evaluate(&g.plan, g.uses.iter().map(|(k,v)| (k.as_str(), *v)).collect(), &g.output, source, mask_clip, external, time, fitted_sample, seed, true);
     let Some(last) = g.plan.last().filter(|n| n.kind == "exposure") else { return evaluate(t); };
     let samples = exposure(&last.params, t)?;
-    let encoded = crate::quality::encoded();
-    let mut acc = Frame::new(source.w, source.h);
-    for (dt, weight) in samples {
-        if weight == 0. { continue; }
+    integrate_exposure(source.w,source.h,crate::quality::encoded(),&samples,time,&clock,
+        g.repeatable_at_same_clock(),evaluate)
+}
+
+/// Shutter integration preserves every authored weight and the exact order
+/// of f32 arithmetic. A zero shutter, held graph clock or clamped transition
+/// can map several adjacent samples to exactly the same clock. For audited
+/// deterministic graphs reuse only the preceding immutable result, with
+/// source/bindings, seed, quality and fitted clock fixed by this invocation.
+/// Recycle it BEFORE evaluating a different time: the existing one-output
+/// plus shutter accumulator workspace estimate does not grow.
+fn integrate_exposure(w:usize,h:usize,encoded:bool,samples:&[(f64,f64)],time:f64,
+    clock:&program::Clock<'_>,reuse_equal:bool,mut evaluate:impl FnMut(f64)->Result<Frame,String>)->Result<Frame,String>{
+    let mut acc=Frame::new(w,h);
+    let mut previous:Option<(u64,Frame)>=None;
+    for &(dt,weight) in samples{
+        if weight==0.{continue;}
+        crate::guard::check();
         // The shutter remains in seconds even for a duration-independent cut.
-        let frame = evaluate(clock.at(time + dt)?)?;
-        for (dst, p) in acc.d.chunks_exact_mut(4).zip(frame.d.chunks_exact(4)) {
-            let a = weight as f32 * p[3];
-            for j in 0..3 { dst[j] += composite::decode(p[j], encoded) * a; }
-            dst[3] += a;
+        let t=clock.at(time+dt)?;
+        let key=t.to_bits();
+        if !reuse_equal || !previous.as_ref().is_some_and(|(k,_)|*k==key){
+            if let Some((_,frame))=previous.take(){crate::effects::recycle(frame.d);}
+            previous=Some((key,evaluate(t)?));
         }
-        crate::effects::recycle(frame.d);
+        let frame=&previous.as_ref().expect("evaluated shutter sample").1;
+        for (dst,p) in acc.d.chunks_exact_mut(4).zip(frame.d.chunks_exact(4)){
+            let a=weight as f32*p[3];
+            for j in 0..3{dst[j]+=composite::decode(p[j],encoded)*a;}
+            dst[3]+=a;
+        }
+        if !reuse_equal{
+            if let Some((_,frame))=previous.take(){crate::effects::recycle(frame.d);}
+        }
     }
-    for p in acc.d.chunks_exact_mut(4) {
-        if p[3] > 0. { for j in 0..3 { p[j] = composite::encode(p[j]/p[3], encoded); } p[3] = p[3].min(1.); }
+    if let Some((_,frame))=previous.take(){crate::effects::recycle(frame.d);}
+    for p in acc.d.chunks_exact_mut(4){
+        if p[3]>0.{for j in 0..3{p[j]=composite::encode(p[j]/p[3],encoded);}p[3]=p[3].min(1.);}
     }
     Ok(acc)
 }
@@ -736,3 +759,6 @@ mod last_use_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod exposure_reuse_test;

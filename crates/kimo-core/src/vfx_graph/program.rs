@@ -163,6 +163,13 @@ impl Program {
         frontier(self.plan.iter(),&self.uses,&self.output,exposure)
     }
 
+    /// The same exact invocation may be reused only for the audited pure
+    /// graph vocabulary already eligible for dependency scheduling. Generic
+    /// host effects, TLS particles, fitted roto and unknown nodes are excluded.
+    pub(super) fn repeatable_at_same_clock(&self)->bool{
+        self.plan.iter().all(reorderable)
+    }
+
     pub(super) fn render(
         &self,
         source: &Frame,

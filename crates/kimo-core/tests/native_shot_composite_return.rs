@@ -118,3 +118,181 @@ fn reviewed_non_mov_playlist_cannot_enter_native_plate_demux_for_either_return_t
     assert!(err.contains("native verified MOV probe refused"),"{err}");assert!(!dest.exists());
     assert_eq!(serde_json::to_vec(&s.project).unwrap(),before);assert_eq!(s.undo.len(),undo);
 }
+
+
+// A regular fractional-rate camera original must not lose its final encoded
+// ordinal when the plate MOV uses passthrough timestamps. The real wind farm
+// source reproduced this at 24000/1001: 12 stored samples but duration_ts=11011
+// rather than 12012, leaving the last sample outside the MOV edit and 11
+// normally decoded pictures. Generate a deterministic tiny tagged source here;
+// independent ffprobe packet ticks and raw bytes, not a rounded duration,
+// make the native turnover/return regression suitable for CI.
+fn exact_cfr_source(path: &Path, num: i64, den: i64) {
+    let rate = format!("{num}/{den}");
+    let tb = format!("{den}/{num}");
+    // Native planar 444 input, no lavfi/geq graph format negotiation. Each of
+    // 12 frames has a different valid luma code and known chroma, so a lost
+    // or duplicated ordinal fails an independent byte oracle immediately.
+    let mut raw = Vec::with_capacity(12 * 32 * 32 * 3);
+    for i in 0..12u8 {
+        raw.extend(std::iter::repeat_n(16 + i * 14, 32 * 32));
+        raw.extend(std::iter::repeat_n(90, 32 * 32));
+        raw.extend(std::iter::repeat_n(166, 32 * 32));
+    }
+    let raw_path = path.with_extension("yuv");
+    fs::write(&raw_path, &raw).unwrap();
+    let out = Command::new("ffmpeg")
+        .args([
+            "-v", "error", "-nostdin", "-f", "rawvideo", "-pixel_format", "yuv444p",
+            "-video_size", "32x32", "-framerate", &rate,
+            // Declare input as well as output: untagged raw input causes
+            // FFmpeg to negotiate a color conversion, which +pix forbids.
+            "-color_range", "tv", "-colorspace", "bt709",
+            "-color_primaries", "bt709", "-color_trc", "bt709", "-i",
+        ])
+        .arg(&raw_path)
+        .args([
+            "-vf", "setsar=1", "-filter_threads", "1", "-frames:v", "12",
+            "-fps_mode", "cfr", "-r", &rate, "-enc_time_base:v", &tb,
+            "-c:v", "libx264", "-qp", "0", "-g", "1", "-bf", "0", "-threads:v", "1",
+            "-pix_fmt", "+yuv444p", "-color_range", "tv", "-colorspace", "bt709",
+            "-color_primaries", "bt709", "-color_trc", "bt709",
+            "-x264opts", "colormatrix=bt709:colorprim=bt709:transfer=bt709",
+            "-video_track_timescale", &num.to_string(),
+            "-movie_timescale", &num.to_string(),
+        ])
+        .arg(path).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(decode(path, "yuv444p"), raw, "fixture itself must be lossless");
+}
+
+fn assert_exact_packet_lattice(path: &Path, num: i64, den: i64, count: usize) {
+    let out = Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "v:0", "-count_frames", "-show_entries",
+               "stream=time_base,nb_frames,nb_read_frames,start_pts,duration_ts,avg_frame_rate:packet=pts,dts,duration",
+               "-show_packets", "-of", "json"])
+        .arg(path).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let q: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let st = &q["streams"][0];
+    let integer = |v: &Value| v.as_i64().or_else(|| v.as_str()?.parse().ok()).unwrap();
+    assert_eq!(st["time_base"], format!("1/{num}"));
+    assert_eq!(st["avg_frame_rate"], format!("{num}/{den}"));
+    assert_eq!(integer(&st["start_pts"]), 0);
+    assert_eq!(integer(&st["duration_ts"]), den * count as i64);
+    assert_eq!(integer(&st["nb_frames"]), count as i64);
+    assert_eq!(integer(&st["nb_read_frames"]), count as i64);
+    let packets = q["packets"].as_array().unwrap();
+    assert_eq!(packets.len(), count);
+    for (i, packet) in packets.iter().enumerate() {
+        assert_eq!(integer(&packet["pts"]), den * i as i64);
+        assert_eq!(integer(&packet["dts"]), den * i as i64);
+        assert_eq!(integer(&packet["duration"]), den);
+    }
+}
+#[test]
+fn exact_fractional_native_ordinal_terminal_duration_and_geometry_return() {
+    const FB: usize = 32 * 32 * 3;
+    // The existing true-VFR fixture above continues to enforce dropped/repeated
+    // record mappings independently. Also exercise ordinary integer rates so
+    // terminal-duration authoring cannot break unchanged 24/25fps turnover.
+    for (num, den) in [(24000, 1001), (30000, 1001), (24, 1), (25, 1)] {
+        let t = Temp::new();
+        let film = t.p("camera.mov");
+        exact_cfr_source(&film, num, den);
+        assert_exact_packet_lattice(&film, num, den, 12);
+        let orig = decode(&film, "yuv444p");
+        assert_eq!(orig.len(), 12 * FB);
+        let original_sha = sha(&film);
+        let mut s = Session::new();
+        let fps = num as f64 / den as f64;
+        call(&mut s, "new_project", json!({"width":32,"height":32,"fps":fps}));
+        let a = call(&mut s, "import_media", json!({"path":film}))["asset_id"].clone();
+        call(&mut s, "pin_original_media", json!({"asset_ids":[a]}));
+        let tr = call(&mut s, "add_track", json!({}))["track_id"].clone();
+        let c = call(&mut s, "add_clip",
+            json!({"track_id":tr,"source_type":"media","asset_id":a,
+                   "start":0,"duration":10./fps,"in_point":1./fps}))["clip_id"].clone();
+        let before = serde_json::to_vec(&s.project).unwrap();
+        let undo = s.undo.len();
+        let plate = t.p("native-plate");
+        let r = call(&mut s, "export_native_shot_plate",
+            json!({"clip_id":c,"output_dir":plate,"handle_frames_before":1,
+                   "handle_frames_after":1,"raw_source_only":true,"max_output_mib":16}));
+        let p: Value = serde_json::from_slice(&fs::read(plate.join("plate-map.json")).unwrap()).unwrap();
+        let dp = r["manifest_sha256"].as_str().unwrap();
+        assert_eq!(dp, sha(&plate.join("plate-map.json")));
+        assert_eq!(p["plate_rate"], json!({"num":num,"den":den}));
+        assert_eq!(r["verified_native_pictures"], 12);
+        assert_eq!(r["record_frames"], 10);
+        assert_exact_packet_lattice(&plate.join("plate.mov"), num, den, 12);
+        assert_eq!(decode(&plate.join("plate.mov"), "yuv444p"), orig);
+        let rows = p["plate_frames"].as_array().unwrap();
+        let map = p["record_frame_map"].as_array().unwrap();
+        assert_eq!(rows.len(), 12);
+        assert_eq!(map.len(), 10);
+        for (i, row) in rows.iter().enumerate() {
+            assert_eq!(row["source_ordinal"], i);
+            assert_eq!(row["plate_frame"], 1000 + i);
+            assert_eq!(row["decoded_sha256"], kimo_core::deps::sha256_hex(&orig[i*FB..(i+1)*FB]));
+        }
+        for (i, row) in map.iter().enumerate() {
+            assert_eq!(row["record_frame"], i);
+            assert_eq!(row["source_ordinal"], i + 1);
+            assert_eq!(row["plate_frame"], 1001 + i);
+        }
+        // Continue all 12 fractional native pictures through the joint
+        // compositing producer and strict return ingestion (including both
+        // handles). The ordinary 24/25 and 29.97 cases are covered by their
+        // actual raw and packet oracle above, not just static rate arithmetic.
+        if num == 24000 {
+            let qd = t.p("plan");
+            fs::create_dir(&qd).unwrap();
+            let qh = write_plan(&qd, &plan(&p, dp));
+            let dest = t.p("native-facility");
+            let out = call(&mut s, "render_native_shot_composite_return", op_request(&plate, dp, &qd, &qh, &dest));
+            assert_eq!(out["native_returned_frames"], 12);
+            assert_eq!(out["record_frames"], 10);
+            let record = t.p("record");
+            let rr = call(&mut s, "ingest_native_shot_return",
+                json!({"plate_directory":plate,"plate_manifest_sha256":dp,"return_directory":dest,
+                       "return_manifest_sha256":out["return_manifest_sha256"],"output_dir":record,
+                       "max_output_mib":16}));
+            assert_eq!(rr["native_returned_frames"], 12);
+            assert_eq!(rr["record_frames"], 10);
+            let rm: Value = serde_json::from_slice(&fs::read(record.join("return-map.json")).unwrap()).unwrap();
+            assert_eq!(rm["record_frame_map"], p["record_frame_map"]);
+            assert_eq!(rm["project_rate"], json!({"num":num,"den":den}));
+            let manifest: Value = serde_json::from_slice(&fs::read(dest.join("return-manifest.json")).unwrap()).unwrap();
+            assert_eq!(manifest["frames"].as_array().unwrap().len(), 12);
+            for (i, row) in manifest["frames"].as_array().unwrap().iter().enumerate() {
+                let n = 1000 + i;
+                assert_eq!(row["plate_frame"], n);
+                assert_eq!(row["source_ordinal"], i);
+                let exr = dest.join(format!("frame-{n:06}.exr"));
+                assert_eq!(sha(&exr), row["sha256"]);
+                let header = exr::meta::MetaData::read_from_file(&exr,true).unwrap();
+                let attrs = &header.headers[0].own_attributes.other;
+                for (name, want) in [("kimoPlateFrame", n as i32), ("kimoPlateRateNum", num as i32), ("kimoPlateRateDen", den as i32)] {
+                    assert!(attrs.iter().any(|(k,v)| k.eq(name) && matches!(v,exr::meta::attribute::AttributeValue::I32(x) if *x == want)), "missing {name}");
+                }
+                let path = record.join(format!("media/frame-{n:06}.kimopx"));
+                let f = kimo_core::pixels::read(path.to_str().unwrap()).unwrap();
+                let raw = &orig[i*FB..(i+1)*FB];
+                // Untouched corner from every preserved ordinal, plus actual
+                // alternating visible CG center; no source-clock interpolation.
+                for j in 0..4 {
+                    assert!((f.d[j]-oracle(raw,8,0)[j]).abs()<2e-6);
+                }
+                let center=4*(16*32+16);
+                let expected = if i%2==0 { oracle(raw,8,16*32+16) } else { [0.2,0.7,0.3,1.] };
+                for j in 0..4 {
+                    assert!((f.d[center+j]-expected[j]).abs()<2e-6);
+                }
+            }
+        }
+        assert_eq!(sha(&film), original_sha);
+        assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
+        assert_eq!(s.undo.len(), undo);
+    }
+}
