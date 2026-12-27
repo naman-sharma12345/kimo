@@ -123,6 +123,7 @@ fn matte_row(
     work: &mut usize,
     stats: &mut [Stats],
 ) -> Res<Vec<Vec<f32>>> {
+    slots.validate_row(row)?;
     let count = selection.groups.len();
     let mut output = vec![vec![0f32; layout.w]; count];
     let mut weights = Vec::new();

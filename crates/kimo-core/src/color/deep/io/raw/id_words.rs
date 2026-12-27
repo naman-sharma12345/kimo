@@ -83,6 +83,20 @@ impl Slots {
     pub(super) fn contains(self, i: usize) -> bool {
         self.low == i || self.high == Some(i)
     }
+    /// Retain the single-word matte invariant for both halves of a pair. A
+    /// decoded native row may have neither fewer *nor extra* identity words.
+    pub(super) fn validate_row(self, row: &RawRow) -> Res<()> {
+        let n = row
+            .n()
+            .checked_mul(4)
+            .ok_or("deep ID row length overflow")?;
+        for slot in Some(self.low).into_iter().chain(self.high) {
+            if row.planes.get(slot).map(Vec::len) != Some(n) {
+                return err("invalid native ID row plane length");
+            }
+        }
+        Ok(())
+    }
     /// Decode word bytes, never a numeric FLOAT. Signed zero, infinities,
     /// NaN payloads and UINTs above binary64's exact range remain distinct.
     pub(super) fn read(self, row: &RawRow, j: usize) -> Res<u64> {

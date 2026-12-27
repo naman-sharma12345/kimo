@@ -452,6 +452,7 @@ fn mask_row(
     stats: &mut Stats,
     work: &mut usize,
 ) -> Res<RawRow> {
+    slots.validate_row(&row)?;
     for j in 0..row.n() {
         if j % 4096 == 0 {
             crate::guard::check();
