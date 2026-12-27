@@ -709,7 +709,7 @@ mod tests {
         call(&mut ss,"set_property",json!({"clip_id":c,"property":"opacity","value":0.8}));
         call(&mut ss,"set_posterize_time",json!({"clip_id":c,"fps":2.0}));
         let clip=ss.project.find_clip(c.as_str().unwrap()).unwrap();
-        let mut ex=Ex{p:&ss.project,fps:25.0,warn:vec![],assets:vec![],ind:0,embed:false,comps:0};
+        let mut ex=Ex{p:&ss.project,fps:25.0,warn:vec![],assets:vec![],ind:0,embed:false,comps:0,pin_error:None,verified_external_stills:Default::default()};
         let ks=ex.transform(clip,320.,180.,[20.,20.],[2.,3.]);
         // 18/25 sec => child samples at .5, parent scale 2.5;
         // separate X/Y image-fit factors, inherited opacity 0.5 * 0.8.
