@@ -223,6 +223,8 @@ fn open_sites_are_classified() {
         ("render/certified_copy.rs", 2, "certified original and candidate full-framehash verification and actual lossless stream-copy read only bounded private immutable snapshots"),
         ("render/continuation/tests.rs", 11, "test-only authored AVC CFR/VFR originals, exact fixture copies, same-stat padding replacements and parent-path retarget probes"),
         ("render/certified_seek/tests.rs", 7, "test-only authored lavfi H.264/FFV1 originals, fixture-owned same-stat mutations and immutable snapshot verification"),
+        ("render/certified_copy/tests.rs", 7, "test-only generated native tagged sources, deliberate VFR/trim remux and same-stat fixture validation"),
+        ("render/sealed_shot.rs", 7, "native FFmpeg reads one private reviewed FFV1 shot snapshot; six test-only actual codec fixture and source substitution verification sites"),
         ("audio/wave_window.rs", 7, "PROJECT-DERIVED one bounded regular-file stat/open after audio_crossfade resolves the registered source via Project::resolve; six test-only WaveFile::open calls on generated WAVE/RF64 fixtures"),
         ("audio/crossfade.rs", 3, "three test-only WaveFile::open calls on generated coherent/inverted native PCM fixtures"),
         ("ext/audio_crossfade.rs", 1, "PROJECT-DERIVED WaveFile::open receives asset path from Project::resolve before bounded native sample-window analysis"),
