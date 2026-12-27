@@ -25,6 +25,12 @@ occluders and holdouts.
    is its own distinct track/fit and reference ROI, no carried/earlier rows
    and no ECC or unmasked substitution. Review identities and actual motion;
    held-out residuals from the same tracker are evidence, not ground truth.
+   The existing strict masked tracker measures the ordinary native source
+   path and checks full original identity before/after measurement; it was
+   not retroactively changed to decode a private snapshot. Its output is
+   therefore not cryptographic proof against transient external replacement
+   during that earlier measurement. The joint reader's immutable-source
+   rule below applies to actual new-node picture consumption.
 3. Provide each plane's independent reference Bézier paths in its measured
    reference quad, optional disjoint islands/holes, optionally interpolated
    fixed-correspondence artist shape keys, and an explicit Boolean tree.
@@ -117,3 +123,17 @@ checks and ≤40,000,000 bounded sweep/interval operations per render, with
 session memory and cancellation guards. Refuse unsupported configurations,
 not smaller/silently approximated paths. No hard/soft mixture or automatic
 new track assignment.
+
+## Independent stock regression
+
+`tools/validation/multi_plane_roto_stock_proof.py BINARY STOCK_DIR OUT_DIR`
+checks original CC0 hashes, authors one controlled two-plane FFV1 shot from
+speedboat and snowy mountain footage, measures separate actual masked native
+LK tracks, validates against known authored geometry, runs four native
+Boolean operators and an independently authored curved shape refinement,
+checks complete native FLOAT EXRs against independent polygon clipping and
+a matte-driven managed grade, and exercises refused operations plus project
+reopen. Actual stock textures are not a claim about naturally inferred
+independent scene motion. Output includes native EXRs, provenance, numerical
+results and a comparison panel. The `--prepare-tracks-only` option runs the
+measurement fixture without requiring the new node.
