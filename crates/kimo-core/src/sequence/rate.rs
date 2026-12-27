@@ -84,7 +84,7 @@ pub(crate) fn has_bound_roto(c: &Clip) -> Result<bool, String> {
         let Some(raw) = e
             .strings
             .get("graph")
-            .filter(|v| v.contains("projective_roto_matte") && v.contains("bound_target"))
+            .filter(|v| (v.contains("projective_roto_matte")||v.contains("multi_plane_roto_matte")) && v.contains("bound_target"))
         else {
             continue;
         };
@@ -96,7 +96,7 @@ pub(crate) fn has_bound_roto(c: &Clip) -> Result<bool, String> {
             .into_iter()
             .flatten()
             .any(|n| {
-                n.get("type").and_then(|v| v.as_str()) == Some("projective_roto_matte")
+                matches!(n.get("type").and_then(|v| v.as_str()),Some("projective_roto_matte"|"multi_plane_roto_matte"))
                     && n.pointer("/params/bound_target")
                         .is_some_and(|v| !v.is_null())
             })

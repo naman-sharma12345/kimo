@@ -403,3 +403,81 @@ mod tests {
         assert_eq!(bytes(&s),before);assert_eq!(s.undo.len(),n);
     }
 }
+
+/// One transaction, one editable joint Boolean node. Reuse the existing
+/// exact per-plane matte rehearsal and its source/shape/span verification,
+/// but admit only distinct visibility-masked measured planes of the same
+/// pinned original shot. No post-raster alpha algebra or carried fit rows.
+pub(super) fn roto_set_command()->Command{
+    let point=json!({"type":"object","additionalProperties":false,"required":["x","y"],"properties":{"x":{"type":"number"},"y":{"type":"number"},"ix":{"type":"number"},"iy":{"type":"number"},"ox":{"type":"number"},"oy":{"type":"number"}}});
+    let contour=json!({"type":"object","additionalProperties":false,"required":["role","points"],"properties":{"role":{"type":"string","enum":["island","hole"]},"points":{"type":"array","minItems":3,"maxItems":256,"items":point.clone()}}});
+    let shape_key=json!({"type":"object","additionalProperties":false,"required":["t","points"],"properties":{"t":{"type":"number","exclusiveMinimum":0},"points":{"type":"array","minItems":3,"maxItems":256,"items":point.clone()},"contours":{"type":"array","minItems":1,"maxItems":31,"items":contour.clone()}}});
+    let plane=json!({"type":"object","additionalProperties":false,"required":["id","fit_id","points"],"properties":{"id":{"type":"string"},"fit_id":{"type":"string"},"points":{"type":"array","minItems":3,"maxItems":256,"items":point},"contours":{"type":"array","minItems":1,"maxItems":31,"items":contour},"shape_keys":{"type":"array","minItems":1,"maxItems":32,"items":shape_key},"tolerance_px":{"type":"number","minimum":0.0001,"maximum":0.05}}});
+    let mut schema=obj(vec![("target_clip_id",s("same original raw picture clip used by every visibility-masked fit (must already have original-media SHA pin)")),("expect_source_sha256",s("reviewed original full SHA256, must match pin and every fit binding")),
+        ("planes",json!({"type":"array","minItems":2,"maxItems":4,"items":plane})),("expression",json!({"description":"Boolean tree: plane id string or {op:union|intersect|subtract|xor,args:[left,right]}, use each plane", "oneOf":[{"type":"string"},{"type":"object"}]})),
+        ("output",json!({"type":"string","enum":["matte","cutout"]})),("min_heldout",json!({"type":"integer","minimum":6,"maximum":1000})),("max_heldout_p95_px",json!({"type":"number","minimum":0.01,"maximum":1.0})),("dry_run",json!({"type":"boolean","default":true})),("expect_revision",s("required for applying dry-run plan")),("expect_plan_sha256",s("required for applying exact measured Boolean graph plan")),("include_rows",json!({"type":"boolean","default":false}))],&["target_clip_id","expect_source_sha256","planes","expression","output","min_heldout","max_heldout_p95_px"]);
+    schema["additionalProperties"]=json!(false);
+    Command{name:"apply_track_fit_roto_set",description:"Bake 2..4 independently visibility-masked robust planar fits of the SAME pinned original shot into one editable hard Boolean vector roto set. Exact rational-projective paths per plane, union/intersect/subtract/xor jointly before analytic pixel coverage, optional editable compound holes and shape keys. Explicit heldout gates, distinct track/fit/ROI roles, unchanged source SHA and visibility masks; no carried/failed frame, detached host, feather, extrapolation or raster-alpha approximation. Dry-run checks every measured common-pixel geometry frame and returns revision+exact graph hash; explicit apply appends one undoable native graph. Existing original-media pin rechecked by actual source rendering; no inferred geometry or physical tracker accuracy guarantee.",mutates:true,schema,run:run_roto_set}
+}
+fn run_roto_set(ss:&mut Session,a:&Value)->Result<Value,String>{
+    keys(a,&["target_clip_id","expect_source_sha256","planes","expression","output","min_heldout","max_heldout_p95_px","dry_run","expect_revision","expect_plan_sha256","include_rows"])?;
+    let target_id=required_id(a,"target_clip_id")?.to_owned();let requested_sha=required_id(a,"expect_source_sha256")?.to_owned();
+    if requested_sha.len()!=64||!requested_sha.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){return Err("multi-plane roto requires reviewed lowercase full source SHA256".into());}
+    let output=required_id(a,"output")?;if !matches!(output,"matte"|"cutout"){return Err("multi-plane roto output must be matte or cutout".into());}
+    let minimum=a.get("min_heldout").and_then(Value::as_u64).filter(|n|(6..=1000).contains(n)).ok_or("multi-plane roto requires explicit min_heldout6..1000")?;
+    let max_p95=a.get("max_heldout_p95_px").and_then(Value::as_f64).filter(|x|(0.01..=1.).contains(x)).ok_or("multi-plane roto requires explicit max_heldout_p95_px .01..1")?;
+    let expression=a.get("expression").ok_or("multi-plane roto requires explicit Boolean expression")?.clone();
+    let dry=boolean(a,"dry_run",true)?;let include_rows=boolean(a,"include_rows",false)?;
+    let rev=crate::ext::batch::revision(ss);
+    if !dry&&a.get("expect_revision").and_then(Value::as_str).is_none(){return Err("multi-plane roto apply requires successful dry-run expect_revision".into());}
+    if let Some(x)=a.get("expect_revision"){if x.as_str()!=Some(rev.as_str()){return Err("multi-plane roto project_drift since reviewed rehearsal".into());}}
+    let planes=a.get("planes").and_then(Value::as_array).filter(|p|(2..=4).contains(&p.len())).ok_or("multi-plane roto requires 2..4 measured plane authorings")?;
+    let p=&ss.project;
+    if !p.v10()||!p.color_pipeline.enabled||p.color_pipeline.is_reference_display_master()||p.frame_blend_conform||p.hdr_tonemap||p.color_tag_sanity||p.adaptive_denoise{return Err("multi-plane roto requires current scene-linear native source and disabled legacy decoder blending/tone controls".into());}
+    let target=media_clip(ss,&target_id)?;source_geometry(p,&target)?;
+    let Source::Media{asset}=&target.source else{return Err("multi-plane roto source is not raw media".into());};
+    if target.in_point!=0.||target.speed!=1.||target.reverse_picture.is_some()||target.grade_graph.is_some()||target.motion_blur!=0.||p.expr_scripts.iter().any(|s|s.clip_id==target_id)||!target.duration.is_finite()||p.grade_scopes.clip_has_grade(&target_id){return Err("multi-plane roto requires same untrimmed unwarped independently reviewed raw pinned source clip".into());}
+    let n=aligned_frame(target.duration,p.fps,"multi-plane roto measured duration")?;
+    if !(2..=120).contains(&n)||(p.width as usize).checked_mul(p.height as usize).and_then(|v|v.checked_mul(n)).is_none_or(|n|n>256_000_000){return Err("multi-plane roto requires 2..120 measured source frames within 256 million pixel-frame rehearsal budget".into());}
+    let pin=p.editorial.pinned_media.get(asset).filter(|q|q.sha256==requested_sha&&q.width==p.width&&q.height==p.height&&q.fps==p.fps).ok_or("multi-plane roto requires matching original SHA256 pin (pin_original_media) on native registered source")?;
+    let pin_hash=pin.sha256.clone();let w=p.width;let h=p.height;let fps=p.fps;let duration=target.duration;
+    let mut ids=std::collections::BTreeSet::new();let mut tracks=std::collections::BTreeSet::new();let mut fits=std::collections::BTreeSet::new();let mut rois=Vec::new();let mut specs=Vec::new();let mut reports=Vec::new();let mut bound:Option<Value>=None;
+    for plane in planes{
+        crate::guard::check();keys(plane,&["id","fit_id","points","contours","shape_keys","tolerance_px"])?;
+        let id=required_id(plane,"id")?;let fid=required_id(plane,"fit_id")?;
+        if !ids.insert(id)||!fits.insert(fid){return Err("multi-plane roto plane and measured fit IDs must be distinct".into());}
+        let (tid,mask_sha,roi)={
+            let fm=lock_f();let fit=fm.get(fid).ok_or("multi-plane roto unknown measured fit ID")?;
+            let tm=lock_t();let ts=tm.get(&fit.track_id).ok_or("multi-plane roto measured track set missing")?;
+            let visible=ts.masked.as_ref().ok_or("multi-plane roto requires actual visibility-masked planar track sets")?;
+            if fit.kind!="robust_soft_l1_masked"||fit.parent.is_some()||!fit.carried.is_empty()||ts.clip_id!=target_id||ts.first!=0||ts.tr.len()!=n||fit.h.len()!=n||ts.fps!=fps||ts.w!=w as usize||ts.h!=h as usize||ts.binding.as_ref().ok().map(|b|b.file_sha.as_str())!=Some(pin_hash.as_str()) {return Err("multi-plane roto each independent measured fit must share exact pinned source, complete native clock and no carried/refined or unmasked rows".into());}
+            let info=visible.info();let sha=info["mask_binding_sha256"].as_str().ok_or("multi-plane roto mask evidence digest unavailable")?.to_owned();
+            (fit.track_id.clone(),sha,ts.roi)
+        };
+        if !tracks.insert(tid.clone())||rois.contains(&roi){return Err("multi-plane roto distinct independently tracked plane IDs and reference ROIs required".into());}rois.push(roi);
+        // Existing fitted matte command performs full uncached source hash
+        // freshness, actual per-frame mask-byte verification, heldout and
+        // measured quad checks, shape/chart validation, without any history.
+        let mut args=json!({"fit_id":fid,"target_clip_id":target_id,"points":plane.get("points").ok_or("multi-plane roto missing plane points")?,"output":"matte","dry_run":true,"include_rows":true,"allow_carried":false,"min_heldout":minimum,"max_heldout_p95_px":max_p95});
+        for key in ["contours","shape_keys","tolerance_px"]{if let Some(v)=plane.get(key){args[key]=v.clone();}}
+        let report=run_matte(ss,&args)?;
+        if report["ready"]!=true||report["source_media_sha256"].as_str()!=Some(pin_hash.as_str())||report["source_clip_frame_range"]!=json!([0,n]){return Err(format!("multi-plane roto plane '{id}' failed measured fitting admission: {}",report["failures"]));}
+        let mut shape=report.pointer("/graph/nodes/0/params").ok_or("multi-plane roto missing rehearsed measured plane graph")?.clone();
+        let b=shape.as_object_mut().and_then(|m|m.remove("bound_target")).ok_or("multi-plane roto plane missing exact same-source clock binding")?;
+        if let Some(v)=&bound{if v!=&b{return Err("multi-plane roto independently measured fits have conflicting bound source clocks".into());}}else{bound=Some(b);}
+        let sha=crate::vfx_graph::projective_roto::joint::measured_keys_sha(&shape)?;
+        specs.push(json!({"id":id,"fit_id":fid,"track_id":tid,"mask_binding_sha256":mask_sha,"measured_keys_sha256":sha,"min_heldout_seen":report["min_heldout_seen"],"max_heldout_p95_px":report["max_heldout_p95_px"],"shape":shape}));
+        reports.push(if include_rows{report}else{json!({"id":id,"fit_id":fid,"track_id":tid,"min_heldout_seen":report["min_heldout_seen"],"max_heldout_p95_px":report["max_heldout_p95_px"],"mask_binding_sha256":mask_sha,"measured_keys_sha256":sha})});
+    }
+    let params=json!({"width":w,"height":h,"end":duration,"output":output,"bound_target":bound.ok_or("multi-plane roto missing common exact source clock")?,"source_sha256":pin_hash,"source_frame_range":[0,n],"planes":specs,"expression":expression});
+    let graph=json!({"nodes":[{"id":"joint-roto","type":"multi_plane_roto_matte","inputs":{"source":crate::vfx_graph::SOURCE_FRAME},"params":params}],"output":"joint-roto"});
+    let parsed=crate::vfx_graph::parse_graph(&graph)?;crate::vfx_graph::validate(&parsed)?;
+    let coverage=crate::vfx_graph::projective_roto::joint::rehearse(&graph["nodes"][0]["params"])?;
+    let sha=crate::deps::sha256_hex(graph.to_string().as_bytes());
+    let mut report=json!({"ready":true,"dry_run":dry,"applied":false,"revision":rev,"plan_sha256":sha,"source_media_sha256":pin_hash,"source_clip_id":target_id,"source_frame_range":[0,n],"planes":reports,"measured_geometry_frames":n,"coverage_rows":coverage,"caveat":"Each fit uses independently measured visible features of the same raw source; held-out agreement is not physical ground truth. The native original pin is enforced on consumption; visibility-mask evidence checked during the bake, saved exact projected quad keys and editable reference paths persist thereafter."});
+    if include_rows{report["graph"]=graph.clone();}
+    if dry{report["no_history"]=json!(true);return Ok(report);}
+    if a.get("expect_plan_sha256").and_then(Value::as_str)!=Some(sha.as_str()){return Err("multi-plane roto plan_drift: exact Boolean graph differs from successful rehearsal".into());}
+    let applied=crate::ext::vfx_graph_tools::attach(ss,&json!({"clip_id":target_id,"graph":graph,"fade":0}),true)?;
+    report["applied"]=json!(true);report["effect_id"]=applied["effect_id"].clone();Ok(report)
+}

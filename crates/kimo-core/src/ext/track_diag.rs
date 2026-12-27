@@ -336,6 +336,7 @@ pub fn commands() -> Vec<Command> { vec![
             Ok(json!({"fit_id": fit_id, "files": files, "seconds": t0.elapsed().as_secs_f64(), "legend": "green dot = predicted, red vector = tracked minus predicted, magnified; blue quad = fitted corners", "caveat": CAVEAT_HELDOUT})) } },
     apply_fit::command(),
     apply_fit::matte_command(),
+    apply_fit::roto_set_command(),
     donor_plate::command(),
     masked_tracking::command(),
 ] }

@@ -1,0 +1,104 @@
+# Independently tracked hard vector Boolean roto set
+
+`apply_track_fit_roto_set` turns two to four **distinct measured planar
+tracking regions of the same raw native shot** into one editable
+`multi_plane_roto_matte` graph. Existing projective roto contours share one
+homography; compositing two already-antialiased masks throws away subpixel
+geometry. Two coincident half-pixel shapes have union AND intersection area
+0.5, not the 0.75/0.25 from alpha-over/product. Complementary half-pixel
+shapes have union 1 and intersection 0. This workflow combines actual
+projected contours before calculating pixel area, including across moving
+occluders and holdouts.
+
+## Native measurement / authoring
+
+1. Import an untrimmed native-size, native-rate RGB/gray video-only lossless
+   FFV1 Matroska shot, 2..120 contiguous original CFR frames. The strict
+   `track_features_masked` source/clock/profile applies. Pin its original
+   media pool asset using `pin_original_media`; review the actual full
+   original SHA256. Use current scene-linear managed compositing, with
+   legacy frame blend, HDR auto tone-map, color retagging and adaptive
+   denoise disabled. Maintain identity fit and ordinary raw source geometry.
+2. Author separate visibility masks/ROIs for each plane (for example exclude
+   a moving foreground from a background measurement). Run
+   `track_features_masked` on each and `fit_track_homography`. Each plane
+   is its own distinct track/fit and reference ROI, no carried/earlier rows
+   and no ECC or unmasked substitution. Review identities and actual motion;
+   held-out residuals from the same tracker are evidence, not ground truth.
+3. Provide each plane's independent reference Bézier paths in its measured
+   reference quad, optional disjoint islands/holes, optionally interpolated
+   fixed-correspondence artist shape keys, and an explicit Boolean tree.
+   Every measured plane must appear. Hard geometry only; no feather fallback.
+   Rehearse using explicit source SHA, minimum ≥6 heldout and maximum p95
+   0.01..1 px. The existing per-plane authoring/fit checks rehash actual
+   original bytes and each visibility-mask file, recheck measured frame
+   coverage, role evidence, contour topology and perspective charts. The
+   exact joint analytic sweep rehearses **all** measured frames; no partial
+   application if any fails. Review returned graph, per-frame area, heldout
+   evidence and plan SHA. `dry_run:false` requires matching project revision
+   and exact graph plan SHA; one transaction appends one editable graph.
+
+Example request shape (supply real fit IDs and actual authored points inside
+the respective fitted quads):
+
+```json
+{"target_clip_id":"clip3","expect_source_sha256":"<reviewed original hash>",
+ "planes":[{"id":"screen","fit_id":"fit1","points":[{"x":0.1,"y":0.2},{"x":0.7,"y":0.2},{"x":0.7,"y":0.8},{"x":0.1,"y":0.8}]},
+           {"id":"occluder","fit_id":"fit2","points":[{"x":0.4,"y":0.3},{"x":0.8,"y":0.4},{"x":0.6,"y":0.8}]}],
+ "expression":{"op":"subtract","args":["screen","occluder"]},
+ "output":"matte","min_heldout":6,"max_heldout_p95_px":0.25,
+ "dry_run":true,"include_rows":true}
+```
+
+`output:matte` produces opaque grayscale geometric coverage, and `cutout`
+multiplies the existing source alpha while preserving its straight signed/HDR
+RGB. Each leaf is an editable independent plane vector path, its shape keys
+can refine the contour in its own reference chart; the measured reference
+quad and frame-accurate quad keys have a persisted canonical digest together
+with fit/track and visibility-mask provenance. Editing a measured quad key
+without rebuilding its recorded digest is refused. The digest is metadata
+integrity, not a signature proving physical accuracy. The measured original
+SHA must match the existing original-media pin, which is verified by native
+source consumption; source-clock drift, retime, replacement, unpin or
+incompatible resampling are refused. The project stores native geometry, not
+mutable session fit IDs or mask file references. The real visibility mask
+bytes are verified during rehearsal/apply, not reloaded by later renders.
+
+The actual host uses its exact decoded picture frame clock. The graph is
+full static mix=1, direct source only, no graph clock override, frozen-input
+shutter, effect-layer mask, adjustment or transition host, or color wrapper.
+Intentional downstream masking/grades/compositing are available. The node is
+an opt-in reader-schema23 feature, including stored canonical/historical
+sequence graphs and literal template/hook operations. A lower declared
+schema cannot silently reopen it. Standard signed working-light compositing
+remains unchanged for older graphs.
+
+## Geometry and bounded computation
+
+Each plane uses the engine's existing certified rational-projective cubic
+flattening at its reviewed 0.0001..0.05 pixel tolerance, with simple paths,
+separated holes/islands, fixed topology across artist shape refinements and
+nonfolding perspective charts. Cross-plane intersections are permitted.
+The joint coverage algorithm is analytic for these **actual flattened
+polygons**, not a claim of closed-form area of arbitrary rational curves.
+Every destination pixel row is partitioned into vertical slabs at edge
+endpoints and actual affine edge-order intersections. In each slab sweep
+sorted x-boundaries, toggling group parity. A bounded Boolean expression
+(2..4 planes; union/intersect/subtract/xor; ≤15 nodes, depth≤8, no unbounded
+complement) compiles to a truth LUT on group memberships. Only selected
+intervals contribute; their boundaries are affine in y. Analytically
+integrate pixel-clipped interval widths, summing actual set area before the
+single FLOAT32 coverage conversion. Coincident and complementary shapes
+retain exact subpixel area. Offscreen edges remain in the parity sweep;
+physical canvas clipping is applied to integrated intervals, not to the
+independent input mattes. Strict numerical ordering and physical range
+checks refuse unresolved crossings, not a fallback alpha combine.
+
+Bounds: 8,388,608 pixels per frame/session pixel limit, 2..120 measured
+native frames, ≤256 million raster pixel-frames in full joint rehearsal,
+192 KiB bounded editable plan profile, ≤32768 flattened joint edges,
+≤1,000,000 row fragments, ≤2048 active edges per row, ≤8,000,000 edge-pair
+checks and ≤40,000,000 bounded sweep/interval operations per render, with
+session memory and cancellation guards. Refuse unsupported configurations,
+not smaller/silently approximated paths. No hard/soft mixture or automatic
+new track assignment.

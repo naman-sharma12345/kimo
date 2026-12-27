@@ -175,12 +175,14 @@ pub(super) fn attach(ss: &mut Session, a: &Value, append: bool) -> Result<Value,
     let start = num(a, "start_time", 0.0, 0.0, dur)?;
     let end = num(a, "end_time", dur, start, dur)?;
     let full_backing=vfx_graph::graph_has_multi_backing(&g);
-    let default_fade = if full_backing{0.}else{((end - start) * 0.15).max(0.05)};
+    let full_joint=vfx_graph::graph_has_multi_plane_roto(&g);
+    let full_graph=full_backing||full_joint;
+    let default_fade = if full_graph{0.}else{((end - start) * 0.15).max(0.05)};
     if end <= start { return Err("add_vfx_graph requires end_time greater than start_time".into()); }
     let fade = num(a, "fade", default_fade, 0., f64::MAX)?;
     let mut params: std::collections::BTreeMap<String, Prop> = std::collections::BTreeMap::new();
-    if full_backing {
-        if mix!=1.||fade!=0.||start!=0.||end!=dur{return Err("multi_backing_extract requires full clip span, mix=1 and fade=0; use downstream compositing for creative blending".into());}
+    if full_graph {
+        if mix!=1.||fade!=0.||start!=0.||end!=dur{return Err(if full_backing {"multi_backing_extract requires full clip span, mix=1 and fade=0; use downstream compositing for creative blending".into()}else{"multi-plane roto requires full clip span, mix=1 and fade=0; use downstream compositing for creative blending".into()});}
         params.insert("mix".into(),Prop::new(1.));
     }else{params.insert("mix".into(), ramp_prop(start, end, mix, fade));}
     graph_clock(a, &mut params)?;

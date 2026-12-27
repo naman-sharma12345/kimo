@@ -19,6 +19,7 @@ pub(crate) use multi_backing::{graph_has_typed as graph_has_multi_backing,projec
 mod poisson_patch;
 pub(crate) use poisson_patch::{project_has as project_has_poisson_patch, validate_project as validate_poisson_patch_project, validate_render_project as validate_poisson_patch_render_project};
 pub(crate) mod projective_roto;
+pub(crate) use projective_roto::joint::{graph_has_typed as graph_has_multi_plane_roto,project_has as project_has_multi_plane_roto};
 pub(crate) use projective_roto::{project_has_compound as project_has_compound_roto, project_has_recorded_resample as project_has_roto_resample, project_has as project_has_projective_roto, validate_project as validate_projective_roto_project, validate_render_project as validate_projective_roto_render_project};
 pub(crate) use closed_form_matte::{project_has as project_has_closed_form_matte, validate_project as validate_closed_form_matte_project, validate_render_project as validate_closed_form_matte_render_project};
 mod volume_scatter;
@@ -57,6 +58,7 @@ pub const NODE_CATALOG: &[(&str, &str, &[&str])] = &[
     ("affine", "Animated signed scale_x/scale_y, skew_x and rotation (degrees), normalized pivot_x/pivot_y, pixel x/y and edge transparent/clamp/repeat/mirror. Optional SVG path offsets in pixels with progress 0..1 by length, step_progress, wrap, auto_orient and normal_offset.", &["source"]),
     ("repeater", "Instance a layer with animated count 1..256, offset, delay in graph time per copy, step_x/step_y pixels, step_rotation degrees, step_scale ratio, opacity, decay, mode. Supports all affine controls. Delay samples placement and opacity, not the source.", &["source"]),
     ("poisson_patch", "Gradient-domain registered donor patch compositing on opaque scene-linear source/donor pictures. Explicit region input (mask_channel alpha or opaque red, threshold inside (0,1), default 0.5, selects values >= threshold). guidance donor or mixed (stronger whole RGB edge vector; ties donor), tolerance 1e-10..1e-4 (1e-8), iterations 1..2048 (1024). Matrix-free f64 Dirichlet solve with incomplete Cholesky PCG and true residual; exact unchanged complement, signed/HDR preserved, selected region <=524288 pixels and cannot touch canvas border. Explicit refusal on nonconvergence or overflow. Not automatic inpainting; requires a real aligned donor plate.", &["source","donor","region"]),
+    ("multi_plane_roto_matte", "Independently tracked hard Boolean roto of 2..4 reviewed same-shot visibility-masked plane fits. Actual rational-projective curve paths per plane and exact common-pixel Boolean polygon coverage BEFORE alpha (union/intersect/subtract/xor). Explicit measured native original SHA pin and common bound source-clock; editable paths/shape keys; measured reference and quad-key provenance digests. Matte or alpha-only cutout. Use apply_track_fit_roto_set; no feather, detached or arbitrary raster-alpha combination, extrapolation, auto tracking or hidden geometry.", &["source"]),
     ("projective_roto_matte", "Editable plane-bound roto with true rational-projective cubic curves and analytical pixel-area AA. Current managed canvas width,height; reference_quad in normalized TL/TR/BR/BL coordinates, points [{x,y,ix,iy,ox,oy}] all anchors/control offsets inside it, one simple outer contour; optional contours [{role:island|hole,points:[...]}], disjoint islands and holes strictly within exactly one island, no crossing/touch/nesting; 32 contours/1024 vertices total; actual signed pixel areas added/subtracted before clamp; keys [{t,quad}] increasing clip-local seconds starting at zero, destination normalized quad coordinates, explicit half-open end (linear corner interpolation and final held quad). tolerance_px 0.0001..0.05 (default 0.001). Optional shape_keys [{t,points,contours?}] refine fixed vertex correspondence in clip-local seconds after base t=0. Optional feather {inner_px,outer_px,samples_per_axis}: compact-support signed Euclidean smoothstep in destination pixels; width sum >=1. Output matte opaque scalar or cutout (multiply existing alpha, preserve straight HDR RGB). Folds, horizon, self-intersections, out-of-span and resize refused. Measured fit authoring via apply_track_fit_matte; this node is not automatic tracking.", &["source"]),
     ("closed_form_matte", "Global closed-form RGB matting from an opaque scene-linear source and explicit registered trimap. Hard foreground/background constraints, matrix-free regularized local color-line Laplacian solved by preconditioned CG; refuses nonconvergence, then clips the unconstrained alpha to physical [0,1]. trimap_channel alpha|red (red reads actual working RGB; use alpha for color-independent labels), background_max 0..0.25 (0.01), foreground_min 0.75..1 (0.99), epsilon 1e-8..1 (1e-6), guide_scale 1e-6..1e6 (1), tolerance 1e-8..0.01 (1e-6), iterations 1..1024 (512). output matte or cutout (observed RGB not unmixed), or clean_plate_cutout with exact opaque background input and algebraic foreground recovery. At zero delivered alpha, observed and background RGB must agree within 1e-5 * max(1, abs(observed), abs(background)) or the operation refuses impossible recomposition. No ML, no guarantee in indistinguishable FG/BG; finite bounded unknown band.", &["source","trimap"]),
     ("multi_backing_extract", "Verified repeated-backing element extraction from 2 or 3 actual registered training capture/backing pairs and a distinct heldout capture/backing pair. Fits scene-linear C=P+tau B per pixel, scalar soft alpha or diagonal RGB colored transmission; physical tau 0..1 (no clamp), explicit backing contrast/separation, train AND heldout residual and actual FLOAT32 closure gates. model scalar|chromatic; output matte|cutout (scalar only), composite (requires target), transmittance, associated_foreground (opaque diagnostic P, not ordinary foreground). Explicit static min_training_span, min_holdout_separation (1e-4..64), max_training_residual, max_holdout_residual (1e-7..0.1 scene-linear abs); min_positive_alpha (1e-6..0.05) required only for cutout. Direct distinct named timeline inputs, capture2/backing2 optional pair. All actual frames exactly opaque and working-linear; current managed host, full mix1. Not single-shot keying, foreground changes or spatial refraction.", multi_backing::REQUIRED),
@@ -92,7 +94,7 @@ pub fn parse_graph(v: &Value) -> Result<Graph, String> {
         let kind = nv.get("type").and_then(|x| x.as_str()).ok_or_else(|| format!("node '{id}': needs a string 'type'"))?.to_string();
         // Preserve older graph-node compatibility, but don't silently discard
         // an authored field on strict nodes (e.g. "parameters").
-        if matches!(kind.as_str(), "volume_scatter" | "edge_extend" | "alpha_composite" | "closed_form_matte" | "projective_roto_matte" | "poisson_patch" | "multi_backing_extract") {
+        if matches!(kind.as_str(), "volume_scatter" | "edge_extend" | "alpha_composite" | "closed_form_matte" | "projective_roto_matte" | "poisson_patch" | "multi_backing_extract" | "multi_plane_roto_matte") {
             if let Some(key) = nv.as_object().and_then(|o| o.keys().find(|k| !["id", "type", "inputs", "params"].contains(&k.as_str()))) {
                 return Err(format!("node '{id}': unknown {kind} field '{key}'"));
             }
@@ -146,6 +148,7 @@ pub fn validate(g: &Graph) -> Result<Vec<String>, String> {
         studio::validate(n).and_then(|_|finishing::validate(n)).map_err(|e| format!("node '{}': {e}", n.id))?;
         if n.kind == "poisson_patch" { poisson_patch::validate(n).map_err(|e|format!("node '{}': {e}",n.id))?; }
         if n.kind == "projective_roto_matte" { projective_roto::validate(n).map_err(|e|format!("node '{}': {e}",n.id))?; }
+        if n.kind == "multi_plane_roto_matte" { projective_roto::joint::validate(n).map_err(|e|format!("node '{}': {e}",n.id))?; }
         if n.kind == "closed_form_matte" { closed_form_matte::validate(n).map_err(|e|format!("node '{}': {e}",n.id))?; }
         if n.kind == "edge_extend" { edge_extend::validate(n).map_err(|e| format!("node '{}': {e}", n.id))?; }
         if n.kind == "alpha_composite" { alpha_composite::validate(n).map_err(|e| format!("node '{}': {e}", n.id))?; }
@@ -517,6 +520,7 @@ fn evaluate<'a>(plan: &'a [GNode], mut uses: HashMap<&'a str, usize>, output: &s
             "displace" => spatial::displace(get_input("source")?, get_input("map")?, &n.params, t)?,
             "affine" | "repeater" => spatial::instances(get_input("source")?, n, t)?,
             "poisson_patch" => poisson_patch::apply(get_input("source")?,get_input("donor")?,get_input("region")?,&n.params)?,
+            "multi_plane_roto_matte" => projective_roto::joint::apply(get_input("source")?,&n.params,fitted_sample.ok_or("multi-plane roto lacks exact fitted source frame")?)?,
             "projective_roto_matte" => {
                 let sample=if projective_roto::has_bound(n){fitted_sample.ok_or("projective roto fitted source lacks its exact host frame")?}else{t};
                 projective_roto::apply(get_input("source")?,&n.params,sample)?
@@ -608,6 +612,7 @@ pub fn run_graph(graph_json: &str, source: &Frame, mask_clip: Option<&Frame>, t:
 pub fn apply_effect(params: &Params, strings: &BTreeMap<String, String>, f: &mut Frame, t: f64, seed: u64) -> Result<(), String> {
     closed_form_matte::validate_wrapper(strings)?;
     projective_roto::validate_wrapper(strings)?;
+    projective_roto::joint::validate_controls(params,strings)?;
     poisson_patch::validate_wrapper(strings)?;
     multi_backing::validate_effect(params,strings)?;
     let graph_json = strings.get("graph").ok_or("vfx_graph: strings.graph (the node graph JSON) is required")?;
@@ -623,6 +628,7 @@ pub fn apply_effect(params: &Params, strings: &BTreeMap<String, String>, f: &mut
 pub(crate) fn try_apply_driven(e: &crate::model::Effect, f: &mut Frame, mask_src: &Frame, t: f64, seed: u64) -> Result<(),String> {
     closed_form_matte::validate_wrapper(&e.strings)?;
     projective_roto::validate_wrapper(&e.strings)?;
+    projective_roto::joint::validate_controls(&e.params,&e.strings)?;
     poisson_patch::validate_wrapper(&e.strings)?;
     multi_backing::validate_effect(&e.params,&e.strings)?;
     let graph_json = e.strings.get("graph").ok_or("vfx_graph needs strings.graph")?;

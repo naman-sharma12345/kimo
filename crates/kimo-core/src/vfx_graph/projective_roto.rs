@@ -8,6 +8,7 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 mod feather;
 mod geometry;
+pub(crate) mod joint;
 mod shapes;
 pub(super) const KIND: &str = "projective_roto_matte";
 type Point = [f64; 2];
@@ -346,7 +347,8 @@ impl Spec {
     }
 }
 pub(super) fn has_bound(n: &GNode) -> bool {
-    n.kind == KIND && n.params.get("bound_target").is_some_and(|b| !b.is_null())
+    (n.kind == KIND || n.kind == joint::KIND)
+        && n.params.get("bound_target").is_some_and(|b| !b.is_null())
 }
 pub(super) fn validate_graph_bindings(g: &Graph) -> Result<(), String> {
     for n in g.nodes.iter().filter(|n| has_bound(n)) {
@@ -467,22 +469,28 @@ fn declares(v: &Value) -> bool {
 pub(super) fn nested_matte(n: &GNode) -> bool {
     n.kind == "effect"
         && n.params.get("effect_kind").and_then(Value::as_str) == Some("vfx_graph")
-        && n.params.get("graph").is_some_and(declares)
+        && n.params
+            .get("graph")
+            .is_some_and(|v| declares(v) || joint::declares(v))
 }
 fn graph_has(v: &Value) -> bool {
-    v.get("nodes").and_then(Value::as_array).is_some_and(|a| {
-        a.iter().any(|n| {
-            n.get("type").and_then(Value::as_str) == Some(KIND)
-                || (n.get("type").and_then(Value::as_str) == Some("effect")
-                    && n.pointer("/params/effect_kind").and_then(Value::as_str)
-                        == Some("vfx_graph")
-                    && n.pointer("/params/graph").is_some_and(declares))
+    joint::graph_has(v)
+        || v.get("nodes").and_then(Value::as_array).is_some_and(|a| {
+            a.iter().any(|n| {
+                n.get("type").and_then(Value::as_str) == Some(KIND)
+                    || (n.get("type").and_then(Value::as_str) == Some("effect")
+                        && n.pointer("/params/effect_kind").and_then(Value::as_str)
+                            == Some("vfx_graph")
+                        && n.pointer("/params/graph").is_some_and(declares))
+            })
         })
-    })
 }
 pub(super) fn validate_wrapper(strings: &BTreeMap<String, String>) -> Result<(), String> {
     if strings.contains_key("wrapper_working_gamut") || strings.contains_key("ocio_domain") {
-        if let Some(text) = strings.get("graph").filter(|t| t.contains(KIND)) {
+        if let Some(text) = strings
+            .get("graph")
+            .filter(|t| t.contains(KIND) || t.contains(joint::KIND))
+        {
             let v: Value =
                 serde_json::from_str(text).map_err(|e| format!("invalid graph JSON: {e}"))?;
             if graph_has(&v) {
@@ -499,7 +507,7 @@ fn graphs(c: &crate::model::Clip) -> impl Iterator<Item = (Value, Option<&Effect
         .filter_map(|e| {
             e.strings
                 .get("graph")
-                .filter(|s| s.contains(KIND))
+                .filter(|s| s.contains(KIND) || s.contains(joint::KIND))
                 .and_then(|s| serde_json::from_str::<Value>(s).ok())
                 .filter(graph_has)
                 .map(|g| (g, Some(e)))
@@ -559,7 +567,10 @@ fn project_has_field(p: &Project, field: &str) -> bool {
                     .filter_map(|p| p.default.as_ref())
                     .any(|v| declares_field(v, field))
         })
-        || p.hooks.values().flatten().any(|h| declares_field(&h.args, field))
+        || p.hooks
+            .values()
+            .flatten()
+            .any(|h| declares_field(&h.args, field))
 }
 pub(crate) fn project_has_compound(p: &Project) -> bool {
     project_has_field(p, "contours")
@@ -793,6 +804,9 @@ pub(crate) fn host_frame_clock(
     cache: &crate::render::Cache,
     exact_source: bool,
 ) -> Result<f64, String> {
+    if params.get("planes").is_some() {
+        joint::check_bound(p, c, e, params)?;
+    }
     check_bound_target(p, c, e, params)?;
     if params.get("bound_target").is_none_or(Value::is_null) {
         return Err("projective roto fitted source contract is absent".into());
@@ -827,11 +841,9 @@ fn live_binding(p: &Project, t: &[Track]) -> Result<(), String> {
         // No repeated graph parsing for ordinary graph effects. Only the
         // opt-in fitted source-clock contract needs pre-render verification.
         for e in c.effects.iter().filter(|e| e.kind == "vfx_graph") {
-            let Some(raw) = e
-                .strings
-                .get("graph")
-                .filter(|s| s.contains(KIND) && s.contains("bound_target"))
-            else {
+            let Some(raw) = e.strings.get("graph").filter(|s| {
+                (s.contains(KIND) || s.contains(joint::KIND)) && s.contains("bound_target")
+            }) else {
                 continue;
             };
             let v: Value = serde_json::from_str(raw)
@@ -841,9 +853,18 @@ fn live_binding(p: &Project, t: &[Track]) -> Result<(), String> {
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
-                .filter(|n| n.get("type").and_then(Value::as_str) == Some(KIND))
+                .filter(|n| {
+                    matches!(
+                        n.get("type").and_then(Value::as_str),
+                        Some(KIND) | Some(joint::KIND)
+                    )
+                })
             {
-                check_bound_target(p, c, e, n.get("params").unwrap_or(&Value::Null))?;
+                let params = n.get("params").unwrap_or(&Value::Null);
+                if n.get("type").and_then(Value::as_str) == Some(joint::KIND) {
+                    joint::check_bound(p, c, e, params)?;
+                }
+                check_bound_target(p, c, e, params)?;
             }
         }
         if let Source::Precomp { tracks: n, .. } = &c.source {
@@ -875,6 +896,7 @@ pub(crate) fn validate_project(p: &Project) -> Result<(), String> {
                     return Err("projective roto requires a clip-local graph, not a normalized transition clock".into());
                 };
                 validate_wrapper(&e.strings)?;
+                joint::validate_effect(e)?;
                 if !historical {
                     if !managed(p) {
                         return Err(
@@ -886,7 +908,12 @@ pub(crate) fn validate_project(p: &Project) -> Result<(), String> {
                         .and_then(Value::as_array)
                         .into_iter()
                         .flatten()
-                        .filter(|n| n.get("type").and_then(Value::as_str) == Some(KIND))
+                        .filter(|n| {
+                            matches!(
+                                n.get("type").and_then(Value::as_str),
+                                Some(KIND) | Some(joint::KIND)
+                            )
+                        })
                     {
                         if n.pointer("/params/width").and_then(Value::as_u64)
                             != Some(p.width as u64)
@@ -895,7 +922,11 @@ pub(crate) fn validate_project(p: &Project) -> Result<(), String> {
                         {
                             return Err("projective roto registered graph canvas differs from project; re-track or remove/rebuild graph before resize".into());
                         }
-                        check_bound_target(p, c, e, n.get("params").unwrap_or(&Value::Null))?;
+                        let params = n.get("params").unwrap_or(&Value::Null);
+                        if n.get("type").and_then(Value::as_str) == Some(joint::KIND) {
+                            joint::check_bound(p, c, e, params)?;
+                        }
+                        check_bound_target(p, c, e, params)?;
                     }
                 }
                 super::program::cached(&v.to_string(), false)?;
