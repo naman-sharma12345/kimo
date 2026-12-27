@@ -28,6 +28,17 @@ pub fn commands() -> Vec<Command> {
                 ss.project.proxies.entries.insert(id.clone(),q);
                 Ok(json!({"proxy":crate::proxy::status(&ss.project,&id,false),"originals_on_export":true}))
             } },
+        Command { name:"proxy_generate_verified", description:"Generate a verified lossless all-intra native-resolution preview proxy for one original CFR video. Compares every decoded native picture hash and timestamp, preserves explicit SDR color metadata, and binds full original/proxy SHA-256. Supported square-pixel YUV420P SDR exact source/project CFR only; VFR refused. Enabled preview rechecks both originals and proxy bytes, all final exports and analysis use originals.",mutates:true,
+            schema:obj(vec![("asset_id",s("imported unpinned original movie")),("path",s("new .mp4 output; no overwrite")),("timeout_seconds",json!({"type":"integer","minimum":1,"maximum":3600}))],&["asset_id","path"]),
+            run:|ss,a|{
+                let id=str_arg(a,"asset_id")?.to_owned();
+                let secs=a.get("timeout_seconds").map(|v|v.as_u64().ok_or("timeout_seconds must be an integer")).transpose()?.unwrap_or(300);
+                if !(1..=3600).contains(&secs){return Err("verified proxy timeout must be 1..3600 seconds".into());}
+                let q=crate::proxy::verified::generate(&ss.project,&id,str_arg(a,"path")?,std::time::Duration::from_secs(secs.min(crate::guard::limits().export_timeout_s)))?;
+                ss.project.proxies.entries.insert(id.clone(),q);
+                ss.cache=crate::render::Cache::new();ss.fcache.clear();
+                Ok(json!({"proxy":crate::proxy::status(&ss.project,&id,true),"originals_on_export":true}))
+            }},
         Command { name:"proxy_list", description:"List registered preview proxies with missing/changed source or proxy states, preview eligibility, dimensions, frame rate, counts and sizes. Fast size/mtime checks; proxy_validate performs uncached SHA256 checks. Read-only.", mutates:false,
             schema:obj(vec![],&[]),run:|ss,_| Ok(json!({"enabled":ss.project.proxies.enabled,"proxies":rows(ss,false),"originals_on_export":true,"audio_from_originals":true})) },
         Command { name:"proxy_jobs", description:"List the automatic background proxy jobs for this project's media. Heavy imports (about 4K and up, 10 minutes or longer, or long-GOP phone footage) queue an edit proxy for previews and a short-GOP analysis proxy, built in the background; each row has asset_ids, path, state (queued, checking, building, ready, skipped, unsupported, failed), progress 0..1, stage, reasons, edit_proxy, analysis_proxy, note and error. Ready edit proxies are used by render_frame PNG and preview_range automatically; exports, audio and analysis keep originals. Read-only; progress also streams as engine events of type proxy.", mutates:false,
@@ -42,6 +53,13 @@ pub fn commands() -> Vec<Command> {
             schema:obj(vec![("asset_id",s("asset with a registered proxy")),("path",s("existing byte-identical proxy copy"))],&["asset_id","path"]),run:|ss,a| {
                 let id=str_arg(a,"asset_id")?.to_string(); let p=&ss.project;
                 let mut q=p.proxies.entries.get(&id).ok_or("no registered proxy for asset")?.clone();
+                if q.verified_cfr.is_some(){
+                    let path=std::path::PathBuf::from(p.resolve(str_arg(a,"path")?));
+                    crate::proxy::verified::rebind(p,id,&mut q,&path)?;
+                    ss.project.proxies.entries.insert(id.clone(),q);
+                    ss.cache=crate::render::Cache::new();ss.fcache.clear();
+                    return Ok(json!({"proxy":crate::proxy::status(&ss.project,&id,true)}));
+                }
                 let asset=p.assets.get(&id).ok_or("no such asset")?;
                 let source=crate::proxy::fingerprint(std::path::Path::new(&p.resolve(&asset.path)))?;
                 let path=std::path::PathBuf::from(p.resolve(str_arg(a,"path")?)).canonicalize().map_err(|e| e.to_string())?;

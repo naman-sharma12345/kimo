@@ -21,7 +21,7 @@ const MAX_EDL_BYTES: usize = 1 << 20;
 fn integer(v: &Value) -> Option<i64> {
     v.as_i64().or_else(|| v.as_str()?.parse().ok())
 }
-pub(super) fn exact_rate(fps: f64) -> Result<FrameRate, String> {
+pub(crate) fn exact_rate(fps: f64) -> Result<FrameRate, String> {
     for (n, d) in [
         (24000, 1001),
         (24, 1),

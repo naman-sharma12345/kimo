@@ -729,15 +729,24 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
         let pin=cache.temporal_pins.get(&c.id);
         if (original_pin.is_some()||independent)&&pin.is_some_and(|o|o.path!=original_path){return Err("pinned original cannot use a prior proxy temporal path".into())}
         if let Some(origin) = pin { origin.verify(&c.id)?; }
-        let preview_path=if let Some(origin)=pin { (origin.path!=original_path).then(||origin.path.clone()) }
+        let verified_binding=crate::proxy::verified::has_binding(p,asset);
+        let preview_path=if verified_binding {
+            let selected=if !cache.export_mode&&!independent&&original_pin.is_none()&&preview&&c.analytic_speed_curve.is_none() {
+                crate::proxy::verified::preview(p,asset)?
+            }else{None};
+            if pin.is_some_and(|o|o.path!=selected.as_deref().unwrap_or(&original_path)){
+                return Err("verified preview media identity changed from a prior temporal preparation; restart from the selected original/verified proxy".into())
+            }
+            selected
+        }else if let Some(origin)=pin { (origin.path!=original_path).then(||origin.path.clone()) }
             else if !independent&&original_pin.is_none()&&preview&&c.analytic_speed_curve.is_none() {crate::proxy::preview_path(p,asset)}else{None};
-        let analysis_eligible = !independent && original_pin.is_none() && pin.is_none() && analysis && preview_path.is_none() && !p.color_pipeline.enabled && c.speed==1.0 && !c.retimed();
+        let analysis_eligible = !verified_binding && !independent && original_pin.is_none() && pin.is_none() && analysis && preview_path.is_none() && !p.color_pipeline.enabled && c.speed==1.0 && !c.retimed();
         let analysis_proxy = if analysis_eligible { crate::analysis_proxy::ensure(p, asset, &original_path) } else { None };
         let mut selected = preview_path.or_else(|| analysis_proxy.as_ref().map(|ap| ap.path.clone()));
         let mut apath=selected.clone().unwrap_or_else(||original_path.clone());
         let stat=match std::fs::metadata(&apath) {
             Ok(stat)=>stat,
-            Err(_) if pin.is_none() && selected.is_some()=>{selected=None;apath=original_path.clone();std::fs::metadata(&apath).map_err(|e|format!("media stat: {e}"))?},
+            Err(_) if !verified_binding && pin.is_none() && selected.is_some()=>{selected=None;apath=original_path.clone();std::fs::metadata(&apath).map_err(|e|format!("media stat: {e}"))?},
             Err(e)=>return Err(format!("media stat: {e}")),
         };
         let using_preview_proxy = selected.is_some() && preview;
@@ -745,6 +754,9 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
         if using_preview_proxy{cache.proxy_clips.insert(c.id.clone(),asset.clone());}
         let sig = format!("{asset}|{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{}|{:?}", c.in_point, c.duration, c.speed, c.speed_curve.as_ref().map(|p| serde_json::to_string(p).unwrap_or_default()), p.color_pipeline,c.props.get("input_gamut"),c.props.get("input_transfer"),c.props.get("fit"),apath,stat.len(),stat.modified().ok());
         let sig=format!("{sig}|rate={:016x}|independent={independent}|reverse={:?}",fps.to_bits(),c.reverse_picture);
+        let sig=if verified_binding&&using_preview_proxy{
+            let q=&p.proxies.entries[asset];format!("{sig}|verified_cfr|{}|{}",q.source.sha256,q.proxy.sha256)
+        }else{sig};
         let sig=if crate::ext::flat_exr_aux::bound(c){format!("{sig}|registered-exr|{:?}",c.effects[0].strings)}else{sig};
         let sig = if let Some(media_pin)=original_pin {format!("{sig}|pinned_original|{}",media_pin.sha256)} else {sig};
         let sig = if let Some(clock)=&c.analytic_speed_curve{format!("{sig}|analytic_v2|{}",clock.signature())}else{sig};

@@ -1,5 +1,6 @@
 //! Optional, disposable preview media. Asset paths always refer to the originals.
 use crate::model::Project;
+pub(crate) mod verified;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -41,6 +42,8 @@ pub struct Proxy {
     pub fps_num: u32,
     pub fps_den: u32,
     pub frames: usize,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub verified_cfr: Option<verified::VerifiedCfr>,
 }
 pub fn stamp(path: &Path) -> Result<Stamp, String> {
     let m = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -87,6 +90,8 @@ pub fn status(p: &Project, id: &str, deep: bool) -> Value {
     let Some(q) = p.proxies.entries.get(id) else {
         return json!({"asset_id":id,"status":"unregistered"});
     };
+    let verified=q.verified_cfr.is_some();
+    let deep=deep||verified;
     let check = |path: &Path, f: &Fingerprint, missing: &str, changed: &str| -> Option<String> {
         if deep {
             match fingerprint(path) {
@@ -127,16 +132,20 @@ pub fn status(p: &Project, id: &str, deep: bool) -> Value {
         && !p.color_pipeline.enabled
         && !a.path.to_ascii_lowercase().ends_with(".exr")
         && a.width == q.source_width
-        && a.height == q.source_height;
-    json!({"asset_id":id,"path":q.path,"status":state,"deep":deep,"eligible":eligible,
+        && a.height == q.source_height
+        && (!verified||verified::status_qualified(p,id,q));
+    let mut result=json!({"asset_id":id,"path":q.path,"status":state,"deep":deep,"eligible":eligible,
         "fingerprints_current":fingerprints_current,"requires_relink":state == "ready" && !fingerprints_current,
         "preview_active":eligible && p.proxies.enabled,"managed_color_bypass":p.color_pipeline.enabled,
         "width":q.width,"height":q.height,"frames":q.frames,"fps_num":q.fps_num,"fps_den":q.fps_den,
-        "source_bytes":q.source.stamp.bytes,"proxy_bytes":q.proxy.stamp.bytes})
+        "source_bytes":q.source.stamp.bytes,"proxy_bytes":q.proxy.stamp.bytes});
+    if verified {result["verified_cfr"]=json!(q.verified_cfr);}
+    result
 }
 /// Fast preview checks use stat fingerprints. Export and analysis never call this selector.
 /// An enabled, current, registered proxy wins; otherwise a ready automatic proxy (auto_proxy.rs) is used.
 pub fn preview_path(p: &Project, id: &str) -> Option<String> {
+    if verified::has_binding(p,id){return verified::preview(p,id).ok().flatten();}
     if p.editorial.pinned_media.contains_key(id){return None;}
     // Native EXR must not be replaced by an old 8-bit external-decoder
     // preview, which may itself contain missing tiles.
@@ -642,5 +651,6 @@ pub fn generate(
         fps_num,
         fps_den,
         frames: v.frames,
+        verified_cfr: None,
     })
 }

@@ -15,7 +15,7 @@ pub const SCHEMA_VERSION: u32 = 20;
 pub const BASE_SCHEMA_VERSION: u32 = 2;
 
 pub(crate) fn project_schema_version(project: &crate::model::Project) -> u32 {
-    if project.surround_mix.as_ref().is_some_and(|g| g.uses_pitch_conform()) { return 20; }
+    if project.surround_mix.as_ref().is_some_and(|g| g.uses_pitch_conform()) || crate::proxy::verified::has_verified(project) { return 20; }
     if crate::vfx_graph::projective_roto::project_has_shapes(project) { return 19; }
     if crate::vfx_graph::projective_roto::project_has_feather(project) { return 18; }
     if crate::reverse_picture::project_has(project) || crate::vfx_graph::project_has_compound_roto(project) { return 17; }
@@ -45,6 +45,7 @@ pub(crate) fn project_schema_version(project: &crate::model::Project) -> u32 {
 pub(crate) fn validate_project_schema(project: &crate::model::Project, declared: u32) -> Result<(), String> {
     crate::sequence::revisions::validate_persisted(project)?;
     crate::media_pins::validate(project)?;
+    crate::proxy::verified::validate_project(project)?;
     crate::sequence::pins::validate(project)?;
     crate::sequence::validate_snapshot(project)?;
     crate::av_link::validate(project)?;
