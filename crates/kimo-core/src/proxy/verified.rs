@@ -1099,8 +1099,8 @@ pub(crate) fn preview_vfr(
 
 /// Recover a unique authored integer coordinate from the model's f64 seconds.
 /// Only the canonical rounded representation (or two adjacent binary64 ULPs
-/// of ordinary trim arithmetic) is admitted. All accepted clocks are much
-/// finer than that tolerance; no arbitrary nearest-frame or tick rounding.
+/// of ordinary trim arithmetic) is admitted. All accepted lattice spacings are much
+/// larger than that tolerance; no arbitrary nearest-frame or tick rounding.
 fn authored_lattice(seconds: f64, n: i64, d: i64, max: i64, label: &str) -> Result<i64, String> {
     let coordinate = seconds * n as f64 / d as f64;
     let nearest = coordinate.round();

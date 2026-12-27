@@ -663,3 +663,193 @@ fn verified_vfr_refuses_bad_requests_prior_changed_identity_and_stale_proxy() {
     assert!(e.contains("genuine irregular"), "{e}");
     assert!(!no.exists());
 }
+
+const RECORD_FPS: f64 = 30000. / 1001.;
+fn clip_record_seconds(n: i64) -> f64 {
+    n as f64 * 1001. / 30000.
+}
+fn vfr_clip_setup(t: &Temp) -> (Session, String, String, PathBuf, PathBuf) {
+    let original = t.p("native-vfr.mp4");
+    movie(&original, true, true);
+    let (mut s, id) = setup(&original);
+    let clip = s.project.tracks[0].clips[0].id.clone();
+    op(&mut s, "project_set", json!({"fps":RECORD_FPS}));
+    op(
+        &mut s,
+        "move_clip",
+        json!({"clip_id":clip,"start":clip_record_seconds(120)}),
+    );
+    op(
+        &mut s,
+        "trim_clip",
+        json!({"clip_id":clip,"in_point":2002./24000.,"duration":clip_record_seconds(20)}),
+    );
+    let proxy = t.p("verified-vfr.mp4");
+    op(
+        &mut s,
+        "proxy_generate_verified_vfr",
+        json!({"asset_id":id,"path":proxy}),
+    );
+    (s, id, clip, original, proxy)
+}
+#[test]
+fn verified_vfr_clip_projects_exact_mixed_rate_half_open_native_gap() {
+    let t = Temp::new();
+    let (mut s, id, clip, original, _) = vfr_clip_setup(&t);
+    let before = serde_json::to_value(&s.project).unwrap();
+    // The real source clock is 1/24000. The record interval is 1001/30000s,
+    // i.e. 4004/5 source ticks: not an integer and not a nominal source
+    // frame. The removed original frame 5 makes 4004..6006 one held picture.
+    for (rf, ordinal, numerator, denominator, tick_floor) in [
+        (120, 2, "2002", "1", 2002),
+        (122, 3, "18018", "5", 3603),
+        (123, 4, "22022", "5", 4404),
+        (124, 4, "26026", "5", 5205),
+        (125, 5, "6006", "1", 6006),
+        (126, 5, "34034", "5", 6806),
+        (139, 16, "86086", "5", 17217),
+    ] {
+        let out = t.p(&format!("record-{rf}.png"));
+        let r = op(
+            &mut s,
+            "proxy_preview_verified_vfr_clip",
+            json!({"clip_id":clip,"record_frame":rf,"path":out}),
+        );
+        assert_eq!(r["asset_id"], id);
+        assert_eq!(r["clip_id"], clip);
+        assert_eq!(r["record_rate_num"], 30000);
+        assert_eq!(r["record_rate_den"], 1001);
+        assert_eq!(r["clip_record_in_frame"], 120);
+        assert_eq!(r["clip_record_out_exclusive_frame"], 140);
+        assert_eq!(r["clip_source_in_tick"], 2002);
+        assert_eq!(r["clip_source_out_tick_num"], "18018");
+        assert_eq!(r["clip_source_out_tick_den"], "1");
+        assert_eq!(r["source_query_tick_num"], numerator);
+        assert_eq!(r["source_query_tick_den"], denominator);
+        assert_eq!(r["source_query_tick_floor"], tick_floor);
+        assert_eq!(r["source_ordinal"], ordinal);
+        assert_eq!(r["source_monitor_only"], true);
+        assert_eq!(r["timeline_proxy_substitution"], false);
+        let want = raw_native_rgba(&original, ordinal);
+        assert_eq!(png_rgba(&out), want);
+        assert_eq!(
+            r["display_rgba8_sha256"],
+            kimo_core::deps::sha256_hex(&want)
+        );
+    }
+    assert_eq!(serde_json::to_value(&s.project).unwrap(), before);
+    // An edited in-point yields exactly 6005.8 ticks at record 121. Rounding
+    // to the nearest tick selects the wrong picture; the half-open hold is
+    // ordinal 4. Save/reopen does not change the rational receipt.
+    op(
+        &mut s,
+        "trim_clip",
+        json!({"clip_id":clip,"in_point":5205./24000.,"duration":clip_record_seconds(10)}),
+    );
+    let save = t.p("mixed-rate-trim.kimo");
+    op(&mut s, "save_project", json!({"path":save}));
+    let mut r = Session::new();
+    op(&mut r, "load_project", json!({"path":save}));
+    let dst = t.p("just-before-native-boundary.png");
+    let got = op(
+        &mut r,
+        "proxy_preview_verified_vfr_clip",
+        json!({"clip_id":clip,"record_frame":121,"path":dst}),
+    );
+    assert_eq!(got["source_query_tick_num"], "30029");
+    assert_eq!(got["source_query_tick_den"], "5");
+    assert_eq!(got["source_query_tick_floor"], 6005);
+    assert_eq!(got["source_ordinal"], 4);
+    assert_eq!(png_rgba(&dst), raw_native_rgba(&original, 4));
+    // Ordinary project-rate render still uses originals, even when the
+    // explicit monitor is available and ordinary proxies are enabled.
+    op(&mut r, "proxy_set_enabled", json!({"enabled":true}));
+    let ordinary = op(
+        &mut r,
+        "render_frame",
+        json!({"time":clip_record_seconds(121),"path":t.p("ordinary.png"),"inline":"never"}),
+    );
+    assert_eq!(ordinary["proxy_assets"], json!([]));
+}
+
+#[test]
+fn verified_vfr_clip_refuses_ambiguous_authored_timing_transforms_and_stale_files() {
+    let t = Temp::new();
+    let (mut s, _id, clip, original, proxy) = vfr_clip_setup(&t);
+    let clean = s.project.clone();
+    let refused = t.p("refused.png");
+    let deny = |s: &mut Session, rf: Value, why: &str| {
+        let before = serde_json::to_value(&s.project).unwrap();
+        let e = dispatch(
+            s,
+            "proxy_preview_verified_vfr_clip",
+            &json!({"clip_id":clip,"record_frame":rf,"path":refused}),
+        )
+        .unwrap_err();
+        assert!(e.contains(why), "expected {why}: {e}");
+        assert!(!refused.exists());
+        assert_eq!(serde_json::to_value(&s.project).unwrap(), before);
+    };
+    for rf in [json!(119), json!(140)] {
+        deny(&mut s, rf, "half-open record extent");
+    }
+    for rf in [json!(-1), json!(121.5), json!("121"), json!(2147483648i64)] {
+        deny(&mut s, rf, "exact nonnegative");
+    }
+    s.project.find_clip_mut(&clip).unwrap().start += 0.001;
+    deny(&mut s, json!(121), "record start");
+    s.project = clean.clone();
+    s.project.find_clip_mut(&clip).unwrap().duration += 0.001;
+    deny(&mut s, json!(121), "record duration");
+    s.project = clean.clone();
+    s.project.find_clip_mut(&clip).unwrap().in_point += 0.5 / 24000.;
+    deny(&mut s, json!(121), "source in");
+    s.project = clean.clone();
+    // Requested picture itself is in range, but the complete authored
+    // exclusive trim is not: never quietly clip an invalid editorial edit.
+    s.project.find_clip_mut(&clip).unwrap().in_point = 23023. / 24000.;
+    deny(&mut s, json!(120), "complete source trim");
+    s.project = clean.clone();
+    s.project.find_clip_mut(&clip).unwrap().speed = 1.01;
+    deny(&mut s, json!(121), "plain forward");
+    s.project = clean.clone();
+    s.project.find_clip_mut(&clip).unwrap().time_mode = kimo_core::model::TimeMode::Reverse;
+    deny(&mut s, json!(121), "plain forward");
+    s.project = clean.clone();
+    s.project
+        .find_clip_mut(&clip)
+        .unwrap()
+        .props
+        .get_mut("x")
+        .unwrap()
+        .base = 1.;
+    deny(&mut s, json!(121), "plain forward");
+    s.project = clean.clone();
+    s.project.tracks[0].muted = true;
+    deny(&mut s, json!(121), "inactive");
+    s.project = clean.clone();
+    s.project.fps = 29.97;
+    deny(&mut s, json!(121), "exact");
+    s.project = clean.clone();
+    s.project.color_pipeline.enabled = true;
+    deny(&mut s, json!(121), "managed color");
+    s.project = clean.clone();
+    s.project.frame_blend_conform = true;
+    deny(&mut s, json!(121), "frame interpolation");
+    s.project = clean.clone();
+    let (bytes, mt) = changed(&original);
+    deny(&mut s, json!(121), "original content identity");
+    restore(&original, &bytes, mt);
+    let (bytes, mt) = changed(&proxy);
+    deny(&mut s, json!(121), "preview file content identity");
+    restore(&proxy, &bytes, mt);
+    fs::write(&refused, b"retain me").unwrap();
+    let e = dispatch(
+        &mut s,
+        "proxy_preview_verified_vfr_clip",
+        &json!({"clip_id":clip,"record_frame":121,"path":refused}),
+    )
+    .unwrap_err();
+    assert!(e.contains("no overwrite"), "{e}");
+    assert_eq!(fs::read(refused).unwrap(), b"retain me");
+}
