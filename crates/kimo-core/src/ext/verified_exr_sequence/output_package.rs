@@ -1,0 +1,392 @@
+//! Common opaque straight FLOAT32 scene-linear sequence package transaction.
+//! Native CGI shot and chromatic picture producers share canonical naming,
+//! reviewed clock/raster, decoded-word verification, and atomic no-replace
+//! publication. Never accept arbitrary path names from a producer.
+use super::{
+    hash_frame, hash_ok, member, Alpha, Manifest, Rate, Row, Storage, MAX_FRAME, MAX_JSON,
+    MAX_ROWS, MAX_TOTAL,
+};
+use crate::ext::verified_project_package as publish;
+use serde::Serialize;
+use serde_json::Value;
+use std::{
+    collections::BTreeSet,
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+const MAX_PROVENANCE: u64 = 32 << 20;
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub(crate) struct SequencePackageSpec {
+    pub width: u32,
+    pub height: u32,
+    pub first_frame: i64,
+    pub rate_num: i64,
+    pub rate_den: i64,
+    pub gamut: usize,
+    pub reference_white_nits: f64,
+    pub frame_count: usize,
+}
+impl SequencePackageSpec {
+    pub(crate) fn validate(self) -> Result<(), String> {
+        if !(1..=MAX_ROWS).contains(&self.frame_count)
+            || self.first_frame < 0
+            || self
+                .first_frame
+                .checked_add(self.frame_count as i64)
+                .is_none_or(|v| v > MAX_FRAME)
+            || !(1..=8192).contains(&self.width)
+            || !(1..=8192).contains(&self.height)
+            || self.gamut > 4
+            || !self.reference_white_nits.is_finite()
+            || !(1. ..=10000.).contains(&self.reference_white_nits)
+            || self.rate_num <= 0
+            || self.rate_den <= 0
+        {
+            return Err(
+                "invalid verified output sequence extent, numbering, scene-linear color or rate"
+                    .into(),
+            );
+        }
+        let r = crate::ext::reel_edl::exact_rate(self.rate_num as f64 / self.rate_den as f64)?;
+        if r.num != self.rate_num || r.den != self.rate_den {
+            return Err("verified output sequence requires canonical exact rational FPS".into());
+        }
+        let pixels = u64::from(self.width) * u64::from(self.height);
+        if pixels > crate::resource_limits::current().max_pixels
+            || pixels
+                .checked_mul(16)
+                .and_then(|n| n.checked_mul(self.frame_count as u64))
+                .is_none_or(|n| n > MAX_TOTAL)
+        {
+            return Err("limit_exceeded: verified output sequence decoded raster bytes".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct OutputFrameReceipt {
+    pub frame: i64,
+    pub file: String,
+    pub bytes: u64,
+    pub sha256: String,
+    pub straight_rgba_f32le_sha256: String,
+}
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct SequencePackageReceipt {
+    pub directory: PathBuf,
+    pub manifest_sha256: String,
+    pub provenance_sha256: String,
+    pub frames: Vec<OutputFrameReceipt>,
+    pub parent_directory_synced: bool,
+}
+
+pub(crate) struct OutputSequence {
+    destination: PathBuf,
+    stage: PathBuf,
+    spec: SequencePackageSpec,
+    rows: Vec<OutputFrameReceipt>,
+    bytes: u64,
+    published: bool,
+}
+impl Drop for OutputSequence {
+    fn drop(&mut self) {
+        if !self.published {
+            let _ = fs::remove_dir_all(&self.stage);
+        }
+    }
+}
+
+fn missing(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Err("verified output sequence destination or staged member already exists".into()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Stream bounded JSON to a private new file; a huge provenance object may
+/// not cause an unbounded serialized buffer allocation or unbounded write.
+struct LimitedWrite<W> {
+    inner: W,
+    remaining: u64,
+}
+impl<W: Write> Write for LimitedWrite<W> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if data.len() as u64 > self.remaining {
+            return Err(io::Error::other(
+                "verified output sequence JSON exceeds byte limit",
+            ));
+        }
+        let n = self.inner.write(data)?;
+        self.remaining -= n as u64;
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+fn write_json(value: &impl Serialize, path: &Path, limit: u64) -> Result<String, String> {
+    let file = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(path)
+        .map_err(|e| e.to_string())?;
+    let mut out = LimitedWrite {
+        inner: io::BufWriter::new(file),
+        remaining: limit,
+    };
+    serde_json::to_writer_pretty(&mut out, value).map_err(|e| e.to_string())?;
+    out.write_all(b"\n")
+        .and_then(|_| out.flush())
+        .map_err(|e| e.to_string())?;
+    out.inner.get_ref().sync_all().map_err(|e| e.to_string())?;
+    drop(out);
+    Ok(crate::proxy::fingerprint(path)?.sha256)
+}
+
+impl OutputSequence {
+    pub(crate) fn new(destination: &Path, spec: SequencePackageSpec) -> Result<Self, String> {
+        if !cfg!(any(target_os = "linux", windows)) {
+            return Err(
+                "verified output sequence atomic no-replace publication requires Windows/Linux"
+                    .into(),
+            );
+        }
+        spec.validate()?;
+        if !destination.is_absolute() || destination.to_str().is_none_or(|s| s.len() > 4096) {
+            return Err(
+                "verified output sequence needs an explicit absolute UTF-8 destination directory"
+                    .into(),
+            );
+        }
+        let parent = destination
+            .parent()
+            .ok_or("missing verified output sequence parent")?;
+        let name = destination
+            .file_name()
+            .ok_or("missing verified output sequence directory name")?;
+        if !fs::symlink_metadata(parent)
+            .map_err(|e| e.to_string())?
+            .file_type()
+            .is_dir()
+        {
+            return Err("verified output sequence parent must be a real directory".into());
+        }
+        let parent = parent.canonicalize().map_err(|e| e.to_string())?;
+        let destination = parent.join(name);
+        missing(&destination)?;
+        crate::resource_limits::reserve(spec.frame_count.saturating_mul(8192))?;
+        for _ in 0..64 {
+            let stage = parent.join(format!(
+                ".kimo-verified-sequence-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            match builder.create(&stage) {
+                Ok(()) => {
+                    return Ok(Self {
+                        destination,
+                        stage,
+                        spec,
+                        rows: Vec::with_capacity(spec.frame_count),
+                        bytes: 0,
+                        published: false,
+                    })
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(format!("verified output sequence private stage: {e}")),
+            }
+        }
+        Err("could not allocate verified output sequence private staging directory".into())
+    }
+    pub(crate) fn stage(&self) -> &Path {
+        &self.stage
+    }
+    fn next_name(&self, frame: i64) -> Result<String, String> {
+        if self.rows.len() >= self.spec.frame_count
+            || frame != self.spec.first_frame + self.rows.len() as i64
+        {
+            return Err(
+                "verified output sequence requires contiguous canonical frame production order"
+                    .into(),
+            );
+        }
+        Ok(format!("frame_{frame:08}.exr"))
+    }
+    pub(crate) fn frame_path(&self, frame: i64) -> Result<PathBuf, String> {
+        let path = self.stage.join(self.next_name(frame)?);
+        missing(&path)?;
+        Ok(path)
+    }
+    /// Verify actual authored output with the exact native reader used by
+    /// timeline ingest. The optional producer word hash may be computed
+    /// while streaming each row; the reopened words must match it exactly.
+    pub(crate) fn record_frame(
+        &mut self,
+        frame: i64,
+        expected_f32le_sha256: Option<&str>,
+    ) -> Result<OutputFrameReceipt, String> {
+        let file = self.next_name(frame)?;
+        let path = member(&self.stage, &file)?;
+        if expected_f32le_sha256.is_some_and(|v| !hash_ok(v)) {
+            return Err("invalid verified output sequence producer FLOAT32 SHA256".into());
+        }
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .and_then(|f| f.sync_all())
+            .map_err(|e| e.to_string())?;
+        let before = crate::proxy::fingerprint(&path)?;
+        let bytes = self
+            .bytes
+            .checked_add(before.stamp.bytes)
+            .filter(|v| *v <= MAX_TOTAL)
+            .ok_or("limit_exceeded: verified output sequence encoded bytes")?;
+        if before.stamp.bytes == 0 {
+            return Err("verified output sequence produced an empty frame".into());
+        }
+        let spec = crate::color::exr_channels::SequenceFrameSpec {
+            dims: (self.spec.width as usize, self.spec.height as usize),
+            gamut: self.spec.gamut,
+            white: self.spec.reference_white_nits,
+            sample: Storage::Float32.sample(),
+            alpha: Alpha::Straight.name(),
+            source_frame: frame,
+            rate: (self.spec.rate_num, self.spec.rate_den),
+        };
+        let rgba = crate::color::exr_channels::verified_sequence_frame(
+            &path,
+            &spec,
+            usize::try_from(crate::resource_limits::current().memory_bytes).unwrap_or(usize::MAX),
+        )?;
+        for (i, p) in rgba.d.chunks_exact(4).enumerate() {
+            if i % 65536 == 0 {
+                crate::guard::check();
+            }
+            if p[3] != 1. {
+                return Err("verified opaque picture sequence produced nonopaque alpha".into());
+            }
+        }
+        let raw = hash_frame(&rgba);
+        drop(rgba);
+        if expected_f32le_sha256.is_some_and(|v| v != raw) {
+            return Err(
+                "verified output sequence decoded FLOAT32 words disagree with producer".into(),
+            );
+        }
+        let after = crate::proxy::fingerprint(&path)?;
+        if before.sha256 != after.sha256 || before.stamp != after.stamp {
+            return Err("verified output sequence staged frame changed during reopen".into());
+        }
+        let receipt = OutputFrameReceipt {
+            frame,
+            file,
+            bytes: after.stamp.bytes,
+            sha256: after.sha256,
+            straight_rgba_f32le_sha256: raw,
+        };
+        self.bytes = bytes;
+        self.rows.push(receipt.clone());
+        Ok(receipt)
+    }
+    pub(crate) fn finish(mut self, provenance: Value) -> Result<SequencePackageReceipt, String> {
+        if self.rows.len() != self.spec.frame_count || !provenance.is_object() {
+            return Err("incomplete verified output sequence or invalid provenance object".into());
+        }
+        // Any lane input snapshots and intermediate files must be removed
+        // before publication. No unreviewed extra member may leak.
+        let mut names: BTreeSet<_> = self.rows.iter().map(|r| r.file.as_str()).collect();
+        for entry in fs::read_dir(&self.stage).map_err(|e| e.to_string())? {
+            crate::guard::check();
+            let e = entry.map_err(|e| e.to_string())?;
+            let name = e.file_name();
+            if !name.to_str().is_some_and(|s| names.remove(s))
+                || !e.file_type().map_err(|e| e.to_string())?.is_file()
+            {
+                return Err("verified output sequence stage contains an unexpected member or private scratch".into());
+            }
+        }
+        if !names.is_empty() {
+            return Err("verified output sequence stage is missing recorded frames".into());
+        }
+        // Re-check actual output bytes after all producers have returned.
+        for row in &self.rows {
+            crate::guard::check();
+            let p = member(&self.stage, &row.file)?;
+            let f = crate::proxy::fingerprint(&p)?;
+            if f.sha256 != row.sha256 || f.stamp.bytes != row.bytes {
+                return Err(
+                    "verified output sequence staged member changed before publication".into(),
+                );
+            }
+        }
+        let m = Manifest {
+            schema: "kimo.verified-exr-sequence.1".into(),
+            width: self.spec.width,
+            height: self.spec.height,
+            first_frame: self.spec.first_frame,
+            rate: Rate {
+                num: self.spec.rate_num,
+                den: self.spec.rate_den,
+            },
+            transfer: "scene_linear".into(),
+            gamut: self.spec.gamut,
+            reference_white_nits: self.spec.reference_white_nits,
+            alpha: Alpha::Straight,
+            storage: Storage::Float32,
+            frames: self
+                .rows
+                .iter()
+                .map(|r| Row {
+                    frame: r.frame,
+                    file: r.file.clone(),
+                    bytes: r.bytes,
+                    sha256: r.sha256.clone(),
+                })
+                .collect(),
+        };
+        let provenance_sha256 = write_json(
+            &provenance,
+            &self.stage.join("provenance.json"),
+            MAX_PROVENANCE,
+        )?;
+        let manifest_sha256 = write_json(&m, &self.stage.join("manifest.json"), MAX_JSON as u64)?;
+        // Reuse the same exact manifest wire parser as the verified importer.
+        let (_, _, reopened) = super::reviewed_manifest(&self.stage, &manifest_sha256)?;
+        if reopened.frames.len() != self.rows.len() || reopened.first_frame != self.spec.first_frame
+        {
+            return Err("verified output sequence manifest changed on reopen".into());
+        }
+        crate::guard::check();
+        publish::sync_dir(&self.stage)?;
+        crate::guard::check();
+        publish::publish(&self.stage, &self.destination)?;
+        self.published = true;
+        // As with existing package publisher, do not report a post-commit
+        // directory sync failure as an uncommitted/retryable publication.
+        let parent_directory_synced = cfg!(unix)
+            && self
+                .destination
+                .parent()
+                .is_some_and(|p| publish::sync_dir(p).is_ok());
+        Ok(SequencePackageReceipt {
+            directory: self.destination.clone(),
+            manifest_sha256,
+            provenance_sha256,
+            frames: std::mem::take(&mut self.rows),
+            parent_directory_synced,
+        })
+    }
+}

@@ -17,6 +17,9 @@ use std::{
     sync::Arc,
 };
 
+#[path = "verified_exr_sequence/output_package.rs"]
+pub(crate) mod output_package;
+
 const MAX_ROWS: usize = 512;
 const MAX_JSON: usize = 1 << 20;
 const MAX_TOTAL: u64 = 16 << 30;
