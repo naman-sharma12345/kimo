@@ -122,7 +122,7 @@ def run(binary,prepared,out):
         result=c("apply_track_fit_matte",**req,dry_run=False,expect_revision=plan["revision"],expect_plan_sha256=plan["plan_sha256"])
         assert result["applied"] and result["keys_written"]==N
         c("save_project",path=str(out/"roto-matte.kimo.json"));render("matte")
-        g=plan["graph"];g["nodes"].append({"id":"island-grade","type":"grade","inputs":{"source":"__frame__","mask":"tracked-roto"},"params":{"gain_rgb":GAIN.tolist()}});g["output"]="island-grade"
+        g=json.loads(json.dumps(plan["graph"]));g["nodes"].append({"id":"island-grade","type":"grade","inputs":{"source":"__frame__","mask":"tracked-roto"},"params":{"gain_rgb":GAIN.tolist()}});g["output"]="island-grade"
         c("add_vfx_graph",clip_id=clip,effect_id=result["effect_id"],graph=g,fade=0)
         c("save_project",path=str(out/"roto-grade.kimo.json"));render("grade")
     report={"binary":binary.name,"input_sha256":sha(source),"source_provenance":info["source_provenance"]["speedboat.webm"],"license":info["license"],
