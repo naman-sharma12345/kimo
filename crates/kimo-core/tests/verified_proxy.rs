@@ -793,9 +793,25 @@ fn verified_vfr_clip_refuses_ambiguous_authored_timing_transforms_and_stale_file
     for rf in [json!(119), json!(140)] {
         deny(&mut s, rf, "half-open record extent");
     }
-    for rf in [json!(-1), json!(121.5), json!("121"), json!(2147483648i64)] {
+    for rf in [
+        json!(-1),
+        json!(121.5),
+        json!("121"),
+        json!("2147483648"),
+        json!(true),
+    ] {
         deny(&mut s, rf, "exact nonnegative");
     }
+    // The shared numeric input sandbox runs before the command-specific
+    // record-frame bound. The default sandbox refuses this oversized
+    // numeric argument directly; a deliberately widened sandbox still
+    // reaches and must refuse it at the command's own bound.
+    let why = if kimo_core::guard::limits().max_num < 2147483648. {
+        "outside the allowed range"
+    } else {
+        "exact nonnegative"
+    };
+    deny(&mut s, json!(2147483648i64), why);
     s.project.find_clip_mut(&clip).unwrap().start += 0.001;
     deny(&mut s, json!(121), "record start");
     s.project = clean.clone();
