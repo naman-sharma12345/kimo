@@ -180,11 +180,21 @@ fn exact_half_open_reverse_has_no_duplicate_endpoint_and_retains_split_source_ph
     for (i, j) in [7, 7, 6, 5, 4, 3].iter().copied().enumerate() {
         assert_eq!(legacy[i], refs[j]);
     }
+    let stale_legacy = s.cache.snapshot();
+    // The legacy in-point-relative buffer actually contains slot 2, so a
+    // mere numeric coverage guard cannot distinguish it from original
+    // source-zero ordinal 2. Their independently rendered pixels differ.
+    assert!(stale_legacy.frames_of(&clip).unwrap().covers(2, 2));
+    assert_ne!(refs[2], refs[4]);
     op(
         &mut s,
         "set_time_mode",
         json!({"clip_id":clip,"mode":"reverse","picture_clock":"half_open"}),
     );
+    let e = render::render_frame(&s.project, t(7), &stale_legacy)
+        .err()
+        .expect("an old relative window cannot satisfy a source-zero ordinal");
+    assert!(e.contains("cache origin"), "{e}");
     compare(&mut s, &refs, &pcm, 2, 2, 6);
     let mut short = render::Cache::new();
     render::prepare_original_scrub_frame(&s.project, &mut short, t(7)).unwrap();

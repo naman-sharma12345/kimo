@@ -843,7 +843,7 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
             let path = if fallback { &j.orig } else { &j.apath };
             let strict = strict_scope || j.independent || (fallback || j.seek_base.is_none()) && (j.start as f64) < 2.0*j.fps
                 && std::env::var("KIMO_DECODER").ok().as_deref()!=Some("libav");
-            cache.frames.insert(c.id.clone(), (sig, std::sync::Arc::new(fr), temporal_media::Origin::new(path, strict).with_independent(j.independent)));
+            cache.frames.insert(c.id.clone(), (sig, std::sync::Arc::new(fr), temporal_media::Origin::new(path, strict).with_independent(j.independent,c,j.fps)));
         }
         first = end;
     }
@@ -907,6 +907,24 @@ fn independent_rate_active()->bool{INDEPENDENT_SOURCE_RATE.with(|v|v.get())}
 fn independent_grid(c:&Clip,cache:&Cache)->bool{
     independent_rate_active()||cache.independent_rate_scope||cache.frames.get(&c.id).is_some_and(|(_,_,o)|o.is_independent())
 }
+// A caller-owned Cache can outlive an edit. Numeric coverage alone does
+// not prove that a retained relative/absolute buffer belongs to this clock.
+fn exact_cache_origin(p:&Project,c:&Clip,cache:&Cache)->bool{
+    let Source::Media{asset}=&c.source else{return false;};
+    let Some(a)=p.assets.get(asset) else{return false;};
+    (cache.size.0,cache.size.1)==(p.width,p.height)&&cache.frames.get(&c.id).is_some_and(|(_,_,o)|o.matches_exact(c,p.fps,&p.resolve(&a.path)))
+}
+fn require_exact_picture_window(p:&Project,c:&Clip,lt:f64,cache:&Cache)->Result<(),String>{
+    let idx=media_index(c,c.display_time_at_fps(lt,p.fps),p.fps);
+    let kind=if c.reverse_picture.is_some(){"half-open reverse"}else{"independently rated"};
+    if !cache.frames_of(&c.id).is_some_and(|fr|fr.covers(idx,idx)){
+        return Err(format!("clip '{}': {kind} source frame {idx} unavailable; prepare this exact original window",c.id));
+    }
+    if !exact_cache_origin(p,c,cache){
+        return Err(format!("clip '{}': {kind} source frame {idx} cache origin does not match this exact picture grid; prepare this exact original window",c.id));
+    }
+    Ok(())
+}
 fn actual_picture(p:&Project,c:&Clip)->bool{
     matches!(&c.source,Source::Media{asset} if p.assets.get(asset).is_some_and(|a|a.width>0))
         &&!c.props.get("audio_only").is_some_and(|q|q.at(0.)>=0.5)
@@ -935,11 +953,7 @@ fn source_frame_h_checked(p:&Project,c:&Clip,lt:f64,cache:&Cache)->Result<(Frame
         }
     }
     if c.reverse_picture.is_some()||independent_grid(c,cache)&&actual_picture(p,c){
-        let idx=media_index(c,c.display_time_at_fps(lt,p.fps),p.fps);
-        if !cache.frames_of(&c.id).is_some_and(|fr|fr.covers(idx,idx)){
-            let kind=if c.reverse_picture.is_some(){"half-open reverse"}else{"independently rated"};
-            return Err(format!("clip '{}': {kind} source frame {idx} unavailable; prepare this exact original window",c.id));
-        }
+        require_exact_picture_window(p,c,lt,cache)?;
     }
     Ok(source_frame_h(p,c,lt,cache))
 }
@@ -1052,7 +1066,7 @@ fn source_frame_with_media(p: &Project, c: &Clip, lt_in: f64, cache: &Cache, med
         Source::Media { .. } => if let Some(fr) = media.or_else(||cache.frames_of(&c.id)) {
             source_linear=fr.working_linear;
             let idx = media_index(c,lt,p.fps);
-            if (c.reverse_picture.is_some()||independent_grid(c,cache)&&actual_picture(p,c))&&!fr.covers(idx,idx){f.d.fill(f32::NAN);return (f,None)}
+            if (c.reverse_picture.is_some()||independent_grid(c,cache)&&actual_picture(p,c))&&(!fr.covers(idx,idx)||media.is_none()&&!exact_cache_origin(p,c,cache)){f.d.fill(f32::NAN);return (f,None)}
             if let Some(b)=fr.get_float(idx){f.d.copy_from_slice(b)}else if let Some(b) = fr.get(idx) { let l = u8f(); for (d, v) in f.d.iter_mut().zip(b) { *d = l[*v as usize]; } }
             // Time remap between two source frames: frame mix or optical-flow interpolation, in linear light.
             // A speed ramp with Time Interpolation (speed_blend) blends the same way between the two source frames around its source time.
@@ -1556,17 +1570,11 @@ pub fn render_frame_opts(p_in: &Project, t: f64, cache: &Cache, transparent: boo
         if t < c.start - 1e-9 || t >= c.start + c.duration - 1e-9 || (hidden.contains(c.id.as_str()) && MATTE_DEPTH.with(|d| d.get()) == 0) || tr.id == ALONE_SRC_TRACK { continue; }
         crate::guard::check();
         crate::reverse_picture::validate_clip(p,c)?;
-        if c.reverse_picture.is_some(){
-            let idx=media_index(c,c.display_time_at_fps(clip_local_time(c,t),p.fps),p.fps);
-            if !cache.frames_of(&c.id).is_some_and(|fr|fr.covers(idx,idx)){return Err(format!("clip '{}': half-open reverse source frame {idx} unavailable; prepare the exact original window",c.id));}
-        }
+        if c.reverse_picture.is_some(){require_exact_picture_window(p,c,clip_local_time(c,t),cache)?;}
         if let Source::Media{asset}=&c.source {
             if actual_picture(p,c){
                 crate::media_pins::require_prepared(p,asset,&cache.media_verified)?;
-                if c.reverse_picture.is_none()&&independent_grid(c,cache){
-                    let idx=media_index(c,c.display_time_at_fps(clip_local_time(c,t),p.fps),p.fps);
-                    if !cache.frames_of(&c.id).is_some_and(|fr|fr.covers(idx,idx)){return Err(format!("clip '{}': independently rated source frame {idx} unavailable; prepare this exact original window",c.id));}
-                }
+                if c.reverse_picture.is_none()&&independent_grid(c,cache){require_exact_picture_window(p,c,clip_local_time(c,t),cache)?;}
             }
         }
         if matches!(&c.source, Source::Precomp {..}) {crate::nested_clock::picture_at_for_scope(p,c,0.)?;}

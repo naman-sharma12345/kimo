@@ -6,11 +6,36 @@ use super::*;
 use std::sync::Mutex;
 use std::time::SystemTime;
 
+// A strict buffer's numeric frame index is meaningful only on the exact
+// grid that produced it. Reverse addresses source-zero absolute ordinals;
+// an independently rated ordinary clip addresses its own trimmed grid.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ExactGrid {
+    fps_bits: u64,
+    absolute_reverse: bool,
+    source_in_bits: u64,
+    speed_bits: u64,
+}
+impl ExactGrid {
+    fn for_clip(c: &Clip, fps: f64) -> Self {
+        let absolute_reverse = c.reverse_picture.is_some();
+        Self {
+            fps_bits: fps.to_bits(),
+            absolute_reverse,
+            source_in_bits: if absolute_reverse {
+                0.0f64.to_bits()
+            } else {
+                c.in_point.to_bits()
+            },
+            speed_bits: c.speed.to_bits(),
+        }
+    }
+}
 #[derive(Clone)]
 pub(super) struct Origin {
     pub(super) path: String,
     canonical_grid: bool,
-    independent: bool,
+    independent: Option<ExactGrid>,
     stamp: Option<(u64, SystemTime)>,
 }
 
@@ -21,7 +46,12 @@ fn stamp(path: &str) -> Option<(u64, SystemTime)> {
 
 impl Origin {
     pub(super) fn is_independent(&self) -> bool {
-        self.independent
+        self.independent.is_some()
+    }
+    pub(super) fn matches_exact(&self, c: &Clip, fps: f64, original: &str) -> bool {
+        self.canonical_grid
+            && self.path == original
+            && self.independent == Some(ExactGrid::for_clip(c, fps))
     }
     pub(super) fn verify(&self, id: &str) -> Result<(), String> {
         if self.stamp.is_some() && stamp(&self.path) != self.stamp {
@@ -35,18 +65,18 @@ impl Origin {
         Self {
             path: path.to_owned(),
             canonical_grid,
-            independent: false,
+            independent: None,
             stamp: stamp(path),
         }
     }
-    pub(super) fn with_independent(mut self, independent: bool) -> Self {
-        self.independent = independent;
+    pub(super) fn with_independent(mut self, independent: bool, c: &Clip, fps: f64) -> Self {
+        self.independent = independent.then(|| ExactGrid::for_clip(c, fps));
         self
     }
 }
 
 #[derive(Default)]
-pub(super) struct Recent(Option<(String, Frames)>);
+pub(super) struct Recent(Option<(String, Option<ExactGrid>, Frames)>);
 
 // One external sparse decoder at a time per engine process, independently of
 // how many export frames or nested hosts are composing. Never hold during
@@ -199,7 +229,7 @@ pub(crate) fn temporal_source_frame(
         || super::independent_rate_active()
         || cache.independent_rate_scope
         || (cache.size.2 > 0. && p.fps != cache.size.2)
-        || origin.is_some_and(|o| o.independent);
+        || origin.is_some_and(|o| o.is_independent());
     if (p.editorial.pinned_media.contains_key(asset) || independent) && path != original {
         return Err("pinned original cannot use temporal proxy media".into());
     }
@@ -209,8 +239,12 @@ pub(crate) fn temporal_source_frame(
     } else {
         request(c, lt, p.fps)?
     };
+    let exact_grid = independent.then(|| ExactGrid::for_clip(c, p.fps));
     if let Some((_, f, o)) = current {
-        if (f.still || o.canonical_grid) && f.covers(lo, hi) {
+        if (f.still || o.canonical_grid)
+            && f.covers(lo, hi)
+            && (!independent || o.matches_exact(c, p.fps, &original))
+        {
             return Ok(source_frame_with_media(p, c, lt, cache, Some(f)).0);
         }
     }
@@ -218,8 +252,8 @@ pub(crate) fn temporal_source_frame(
         o.verify(&c.id)?;
     }
     let mut recent = cache.temporal.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((id, f)) = &recent.0 {
-        if id == &c.id && current.is_some() && f.covers(lo, hi) {
+    if let Some((id, grid, f)) = &recent.0 {
+        if id == &c.id && *grid == exact_grid && current.is_some() && f.covers(lo, hi) {
             return Ok(source_frame_with_media(p, c, lt, cache, Some(f)).0);
         }
     }
@@ -306,7 +340,7 @@ pub(crate) fn temporal_source_frame(
     }
     let output = source_frame_with_media(p, c, lt, cache, Some(&frames)).0;
     if current.is_some() && per.saturating_mul(frames.len()) <= keep_limit {
-        recent.0 = Some((c.id.clone(), frames));
+        recent.0 = Some((c.id.clone(), exact_grid, frames));
     }
     Ok(output)
 }
