@@ -341,3 +341,49 @@ fn certified_snapshot_reader_refuses_growth_truncation_oversize_and_nonregular()
         assert!(open_regular(&fifo).is_err());
     }
 }
+
+#[test]
+fn ffv1_snapshot_preserves_fixed_matroska_member_and_removes_readonly_file() {
+    let t = Temp::new();
+    let source = t.path("ffv1.mkv");
+    // Small independently authored actual lossless RGB picture member.
+    let authored = Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-nostdin",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=s=64x48:r=25:d=0.12",
+            "-filter_threads",
+            "1",
+            "-pix_fmt",
+            "bgr0",
+            "-c:v",
+            "ffv1",
+            "-threads:v",
+            "1",
+        ])
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(
+        authored.status.success(),
+        "{}",
+        String::from_utf8_lossy(&authored.stderr)
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let snapshot = Snapshot::capture_ffv1(&source, deadline).unwrap();
+    assert_eq!(snapshot.member().file_name().unwrap(), "source.mkv");
+    assert_eq!(
+        fs::read(snapshot.member()).unwrap(),
+        fs::read(&source).unwrap()
+    );
+    snapshot.verify_snapshot(deadline).unwrap();
+    snapshot.verify_original(&source, deadline).unwrap();
+    let private = snapshot.root.0.clone();
+    drop(snapshot);
+    assert!(!private.exists());
+    assert!(Snapshot::capture_ffv1(&t.path("movie.mp4"), deadline).is_err());
+}

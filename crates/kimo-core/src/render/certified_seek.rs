@@ -204,12 +204,14 @@ impl Drop for SnapshotDir {
         // attribute is cleared. The directory and file are owned by us.
         #[cfg(windows)]
         {
-            let member = self.0.join("source.mp4");
-            if let Ok(m) = std::fs::symlink_metadata(&member) {
-                if m.is_file() && !m.file_type().is_symlink() {
-                    let mut p = m.permissions();
-                    p.set_readonly(false);
-                    let _ = std::fs::set_permissions(&member, p);
+            for name in ["source.mp4", "source.mkv"] {
+                let member = self.0.join(name);
+                if let Ok(m) = std::fs::symlink_metadata(&member) {
+                    if m.is_file() && !m.file_type().is_symlink() {
+                        let mut p = m.permissions();
+                        p.set_readonly(false);
+                        let _ = std::fs::set_permissions(&member, p);
+                    }
                 }
             }
         }
@@ -224,8 +226,27 @@ pub(super) struct Snapshot {
 }
 impl Snapshot {
     pub(super) fn capture(original: &Path, deadline: Instant) -> Result<Self, String> {
+        Self::capture_named(original, deadline, "source.mp4")
+    }
+    /// The strict native FFV1/Matroska caller separately admits the exact
+    /// codec, raster, color and source pin. Only this known fixed alternate
+    /// snapshot member is exposed; no user-provided extension/path.
+    pub(super) fn capture_ffv1(original: &Path, deadline: Instant) -> Result<Self, String> {
+        if !original
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("mkv"))
+        {
+            return Err("immutable FFV1 snapshot requires a local .mkv original".into());
+        }
+        Self::capture_named(original, deadline, "source.mkv")
+    }
+    fn capture_named(
+        original: &Path,
+        deadline: Instant,
+        name: &'static str,
+    ) -> Result<Self, String> {
         let root = SnapshotDir::reserve(deadline)?;
-        let member = root.0.join("source.mp4");
+        let member = root.0.join(name);
         let mut o = std::fs::OpenOptions::new();
         o.write(true).create_new(true);
         #[cfg(unix)]
