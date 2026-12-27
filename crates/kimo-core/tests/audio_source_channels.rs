@@ -165,3 +165,143 @@ fn invalid_selection_changed_pinned_source_and_nonfinite_are_atomic(){
     }
 
 }
+
+fn replace_source_bext(path:&Path,bext:&[u8]){
+    let original=std::fs::read(path).unwrap();
+    assert_eq!(&original[..4],b"RIFF");
+    let pos=original.windows(4).position(|x|x==b"bext").unwrap();
+    let n=u32::from_le_bytes(original[pos+4..pos+8].try_into().unwrap())as usize;
+    let next=pos+8+n+(n&1);
+    let mut out=original[..pos].to_vec();chunk(&mut out,b"bext",bext);out.extend(&original[next..]);
+    let len=(out.len()-8)as u32;
+    out[4..8].copy_from_slice(&len.to_le_bytes());
+    std::fs::write(path,out).unwrap();
+}
+fn identity(reference:&str)->Value{json!({
+    "originator":"Synthetic Test Producer",
+    "originator_reference":reference,
+    "confirm_allocated_unique":true,
+    "omit_umid":true
+})}
+#[test]
+fn externally_allocated_v0_derivative_preserves_source_clock_and_pcm(){
+    if std::process::Command::new("ffmpeg").arg("-version").output().is_err(){eprintln!("ffmpeg unavailable: skipped");return;}
+    let d=Temp::new();let p=d.0.join("identified.wav");let (mut bext,raw)=source(&p,false,1,24,false);
+    bext[256..271].copy_from_slice(b"Original roll A");
+    bext[288..303].copy_from_slice(b"REC-ORIGINAL-01");
+    bext[320..330].copy_from_slice(b"2026-12-27");
+    bext[330..338].copy_from_slice(b"06:30:00");
+    // Opaque nonzero original UMID; we preserve exact source provenance
+    // and do not attempt to parse/validate/generate a material identifier.
+    bext[348..380].copy_from_slice(&[6,14,43,52,1,1,1,5,1,1,13,0,19,1,0,1,2,3,5,7,11,13,17,19,23,29,31,37,41,43,47,53]);
+    let original_history=b"A=PCM,F=48000,W=24,T=Source multichannel roll\r\n";bext.extend(original_history);
+    replace_source_bext(&p,&bext);
+    let original=std::fs::read(&p).unwrap();
+    let mut s=Session::new();let a=asset(&mut s,&p);pin(&mut s,&a);
+    let before=serde_json::to_vec(&s.project).unwrap();let dst=d.0.join("derivative.wav");
+    let failed=dispatch(&mut s,"extract_audio_source_channels",&json!({"asset_id":a,"channels":[5,2],"path":dst})).unwrap_err();
+    assert!(failed.contains("OriginatorReference"));assert!(!dst.exists());
+
+    // Invalid allocation, reuse (including case-fold alias), ambiguity and
+    // accidental UMID omission never publish a derivative or edit state.
+    let mut refused=vec![identity("REC-ORIGINAL-01"),identity("rec-original-01"),identity("has space"),
+        identity(""),identity("abc\0def"),identity("référence"),identity(&"X".repeat(33))];
+    let mut bad=identity("ALLOCATED-NEW-01");bad["confirm_allocated_unique"]=false.into();refused.push(bad);
+    let mut bad=identity("ALLOCATED-NEW-01");bad["omit_umid"]=false.into();refused.push(bad);
+    let mut bad=identity("ALLOCATED-NEW-01");bad["originator"]=" Leading space".into();refused.push(bad);
+    let mut bad=identity("ALLOCATED-NEW-01");bad["originator"]="\u{1}invalid".into();refused.push(bad);
+    let mut bad=identity("ALLOCATED-NEW-01");bad["umid"]="invented".into();refused.push(bad);
+    for required in ["originator","originator_reference","confirm_allocated_unique","omit_umid"]{
+        let mut bad=identity("ALLOCATED-NEW-01");bad.as_object_mut().unwrap().remove(required);refused.push(bad);
+    }
+    for bad in refused{
+        assert!(dispatch(&mut s,"extract_audio_source_channels",&json!({"asset_id":a,"channels":[5,2],"path":dst,"derivative_identity":bad})).is_err(),"{bad}");
+        assert!(!dst.exists());assert_eq!(serde_json::to_vec(&s.project).unwrap(),before);
+        assert_eq!(std::fs::read(&p).unwrap(),original);
+    }
+
+    let id=identity("ALLOCATED-DERIVATIVE-0001");
+    let r=op(&mut s,"extract_audio_source_channels",json!({"asset_id":a,"channels":[5,2],"path":dst,"derivative_identity":id}));
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(),before);
+    assert_eq!(std::fs::read(&p).unwrap(),original);
+    assert_eq!(r["source_sha256"],deps::sha256_hex(&original));
+    assert_eq!(r["source_bext_sha256"],deps::sha256_hex(&bext));
+    assert_eq!(r["source_bext_version"],1);assert_eq!(r["bext_version"],0);
+    assert_eq!(r["time_reference_samples"],REF);
+    assert_eq!(r["derivative_identity"]["policy"],"externally_allocated_bwf_v0");
+    assert_eq!(r["derivative_identity"]["global_uniqueness_verified"],false);
+    assert_eq!(r["derivative_identity"]["umid_omitted_by_caller"],true);
+    assert_eq!(r["derivative_identity"]["caller_confirmed_unique_allocation"],true);
+    let q=output_chunks(&dst);let b=&q.iter().find(|(id,_)|id==b"bext").unwrap().1;
+    assert_eq!(&b[..256],&bext[..256]);
+    let producer=b"Synthetic Test Producer";
+    assert_eq!(&b[256..256+producer.len()],producer);
+    assert!(b[256+producer.len()..288].iter().all(|x|*x==0));
+    let expected_ref=b"ALLOCATED-DERIVATIVE-0001";
+    assert_eq!(&b[288..288+expected_ref.len()],expected_ref);
+    assert!(b[288+expected_ref.len()..320].iter().all(|x|*x==0));
+    assert_eq!(&b[320..346],&bext[320..346]);
+    assert_eq!(&b[346..348],&[0,0]);assert!(b[348..602].iter().all(|x|*x==0));
+    assert_eq!(&b[602..602+original_history.len()],original_history);
+    let history=b"A=PCM,F=48000,W=24,M=stereo,T=Kimo exact channel selection ordinals 5;2\r\n";
+    assert_eq!(&b[602+original_history.len()..],history);
+    assert_eq!(r["bext_sha256"],deps::sha256_hex(b));
+    assert!(r["metadata_inventory"].as_array().unwrap().iter().any(|v|v["fourcc"]=="bext"&&v["disposition"]=="explicit_derivative_identity_and_history"));
+    let expected=select(&raw,3,&[5,2]);assert_eq!(payload(&q),expected);
+    assert_eq!(r["payload_sha256"],deps::sha256_hex(&expected));
+    let aa=asset(&mut s,&dst);op(&mut s,"add_audio_clip",json!({"asset_id":aa,"start":0.,"duration":N as f64/48000.}));
+    let pcm=audio::mix_strict(&s.project).unwrap();assert_eq!(pcm.len(),N*2);
+    for i in 0..N{
+        assert_eq!(pcm[2*i],word(i,5)as f32/8388608.);
+        assert_eq!(pcm[2*i+1],word(i,2)as f32/8388608.);
+    }
+}
+
+#[test]
+fn derivative_metadata_profile_is_fail_closed(){
+    if std::process::Command::new("ffmpeg").arg("-version").output().is_err(){eprintln!("ffmpeg unavailable: skipped");return;}
+    let d=Temp::new();let mut s=Session::new();
+    for (tag,kind,bits,version,why) in [
+        ("v2",1,24,2,"v2+"),("pcm32",1,32,1,"PCM16/24"),
+        ("history",1,24,1,"CodingHistory"),("reserved",1,24,1,"reserved metadata")
+    ]{
+        let p=d.0.join(format!("{tag}.wav"));let (mut b,_)=source(&p,false,kind,bits,false);
+        b[346..348].copy_from_slice(&(version as u16).to_le_bytes());
+        if tag=="history"{b.extend(b"unterminated old line");}
+        if tag=="reserved"{b[412]=1;}
+        replace_source_bext(&p,&b);
+        let original=std::fs::read(&p).unwrap();
+        let a=asset(&mut s,&p);pin(&mut s,&a);
+        let dst=d.0.join(format!("{tag}-refused.wav"));
+        let e=dispatch(&mut s,"extract_audio_source_channels",&json!({
+            "asset_id":a,"channels":[5,2],"path":dst,"derivative_identity":identity("ALLOCATED-DERIVATIVE-0002")
+        })).unwrap_err();assert!(e.contains(why),"{e}");
+        assert!(!dst.exists());assert_eq!(std::fs::read(&p).unwrap(),original);
+    }
+}
+
+#[test]
+fn identified_v0_pcm16_supports_exact_mono_derivative(){
+    if std::process::Command::new("ffmpeg").arg("-version").output().is_err(){eprintln!("ffmpeg unavailable: skipped");return;}
+    let d=Temp::new();let p=d.0.join("identified-v0.wav");
+    let (mut bext,raw)=source(&p,false,1,16,false);
+    bext[346..348].fill(0);
+    let old_ref=b"ORIGINAL-PCM16";
+    bext[288..288+old_ref.len()].copy_from_slice(old_ref);
+    replace_source_bext(&p,&bext);
+    let original=std::fs::read(&p).unwrap();
+    let mut s=Session::new();let a=asset(&mut s,&p);pin(&mut s,&a);
+    let dst=d.0.join("mono-v0.wav");
+    let r=op(&mut s,"extract_audio_source_channels",json!({
+        "asset_id":a,"channels":[3],"path":dst,
+        "derivative_identity":identity("ALLOCATED-PCM16-MONO")
+    }));
+    let q=output_chunks(&dst);let b=&q.iter().find(|(id,_)|id==b"bext").unwrap().1;
+    assert_eq!(r["source_bext_version"],0);assert_eq!(r["bext_version"],0);
+    assert_eq!(r["time_reference_samples"],REF);
+    assert!(r["derivative_identity"]["source_umid_raw_hex"].is_null());
+    assert!(b[348..602].iter().all(|x|*x==0));
+    assert_eq!(&b[602..],b"A=PCM,F=48000,W=16,M=mono,T=Kimo exact channel selection ordinals 3\r\n");
+    assert_eq!(payload(&q),select(&raw,2,&[3]));
+    assert_eq!(std::fs::read(&p).unwrap(),original);
+}

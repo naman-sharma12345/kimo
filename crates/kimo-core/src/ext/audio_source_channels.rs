@@ -172,7 +172,87 @@ fn copy_words(
     out.flush().map_err(|e|e.to_string())?;out.get_ref().sync_all().map_err(|e|e.to_string())?;
     Ok(Written{frames,format:f,header:h,payload_sha256:payload.finish_hex(),file_sha256:all.finish_hex()})
 }
-fn extract(source:&Path,pin:&crate::media_pins::Pin,draft:&Path,selected:&[usize],max_bytes:u64)->Result<Value,String>{
+/// Caller-controlled BWF v0 derivative identity. Tech 3285 permits an
+/// unambiguous reference allocated by the originating organisation. We do
+/// not mint fictional R099 facility/recorder codes or SMPTE UMIDs.
+struct Identity<'a>{originator:&'a str,reference:&'a str}
+fn parse_identity(a:&Value)->Result<Option<Identity<'_>>,String>{
+    let Some(v)=a.get("derivative_identity") else{return Ok(None)};
+    let o=v.as_object().ok_or("derivative_identity must be an object")?;
+    if o.keys().any(|k|!matches!(k.as_str(),"originator"|"originator_reference"|"confirm_allocated_unique"|"omit_umid")){
+        return Err("unknown derivative_identity field".into());
+    }
+    if v["confirm_allocated_unique"].as_bool()!=Some(true)||v["omit_umid"].as_bool()!=Some(true){
+        return Err("derivative_identity requires confirmed external unique allocation and explicit omit_umid:true for BWF version 0".into());
+    }
+    let originator=v["originator"].as_str().ok_or("derivative originator must be supplied")?;
+    let reference=v["originator_reference"].as_str().ok_or("derivative originator_reference must be supplied")?;
+    if !(1..=32).contains(&originator.len())||originator.trim()!=originator||!originator.bytes().all(|b|(0x20..=0x7e).contains(&b)){
+        return Err("derivative originator needs 1..32 printable ASCII bytes without edge spaces".into());
+    }
+    // This first profile deliberately takes graphic ASCII references only;
+    // avoid whitespace ambiguity in asset databases.
+    if !(1..=32).contains(&reference.len())||!reference.bytes().all(|b|b.is_ascii_graphic()){
+        return Err("derivative originator_reference needs 1..32 non-space printable ASCII bytes".into());
+    }
+    Ok(Some(Identity{originator,reference}))
+}
+fn field_hex(b:&[u8])->String{b.iter().map(|v|format!("{v:02x}")).collect()}
+struct Derivative{bext:Vec<u8>,provenance:Value}
+fn derivative_bext(source:&[u8],f:Format,selected:&[usize],id:&Identity)->Result<Derivative,String>{
+    if !matches!((f.kind,f.bits),(1,16|24)){
+        return Err("explicit BWF derivative identity currently supports integer PCM16/24 only (R098 coding-history profile)".into());
+    }
+    if source.len()<602||u16le(&source[346..348])>1{return Err("BWF derivative identity requires a v0/v1 bext source".into());}
+    let version=u16le(&source[346..348]);
+    let src_ref=&source[288..320];
+    let before_nul=src_ref.iter().position(|&b|b==0).unwrap_or(src_ref.len());
+    let mut old=&src_ref[..before_nul];
+    while old.last()==Some(&b' '){old=&old[..old.len()-1];}
+    if old.eq_ignore_ascii_case(id.reference.as_bytes()){
+        return Err("derivative OriginatorReference reuses the original source identity".into());
+    }
+    // v0 reserves all 254 bytes; v1 reserves the bytes after the UMID.
+    // Do not clear unknown nonzero reserved extensions or manufacture
+    // an updated material/instance number.
+    let reserved=if version==0{348}else{412};
+    if source[reserved..602].iter().any(|&b|b!=0){
+        return Err("derivative identity refuses unknown nonzero BWF reserved metadata".into());
+    }
+    let history=&source[602..];
+    // Preserve only an appendable ASCII CRLF history. No stripping or
+    // replacing part of a malformed source history.
+    let mut i=0;
+    while i<history.len(){
+        if history[i]==b'\r'&&history.get(i+1)==Some(&b'\n'){i+=2;}
+        else if (0x20..=0x7e).contains(&history[i]){i+=1;}
+        else{return Err("source BWF CodingHistory is not printable ASCII CRLF rows".into());}
+    }
+    if !history.is_empty()&&!history.ends_with(b"\r\n"){
+        return Err("source BWF CodingHistory must end in CRLF to append derivative provenance".into());
+    }
+    let ordinals=selected.iter().map(usize::to_string).collect::<Vec<_>>().join(";");
+    let mode=if selected.len()==1{"mono"}else{"stereo"};
+    // R098: PCM has no B= field. Use the admitted word length and native
+    // rate; free T= text contains no comma (row separator).
+    let row=format!("A=PCM,F=48000,W={},M={mode},T=Kimo exact channel selection ordinals {ordinals}\r\n",f.bits);
+    let total=source.len().checked_add(row.len()).ok_or("derivative bext length overflow")?;
+    if total as u64>META_CAP{return Err("derivative BWF CodingHistory exceeds metadata cap".into());}
+    let mut dest=source.to_vec();
+    dest[256..288].fill(0);dest[256..256+id.originator.len()].copy_from_slice(id.originator.as_bytes());
+    dest[288..320].fill(0);dest[288..288+id.reference.len()].copy_from_slice(id.reference.as_bytes());
+    dest[346..348].copy_from_slice(&0u16.to_le_bytes());dest[348..602].fill(0);
+    dest.extend(row.as_bytes());
+    Ok(Derivative{bext:dest,provenance:json!({
+        "policy":"externally_allocated_bwf_v0","originator":id.originator,"originator_reference":id.reference,
+        "caller_confirmed_unique_allocation":true,"global_uniqueness_verified":false,"umid_omitted_by_caller":true,
+        "source_originator_raw_hex":field_hex(&source[256..288]),"source_originator_reference_raw_hex":field_hex(src_ref),
+        "source_umid_raw_hex":(version==1).then(||field_hex(&source[348..412])),
+        "appended_coding_history":row
+    })})
+}
+
+fn extract(source:&Path,pin:&crate::media_pins::Pin,draft:&Path,selected:&[usize],max_bytes:u64,identity:Option<&Identity>)->Result<Value,String>{
     if !(1..=2).contains(&selected.len()){return Err("one or two native channel ordinals required".into());}
     const WORKING_PREFLIGHT_BYTES:usize=8<<20;
     crate::guard::reserve(WORKING_PREFLIGHT_BYTES);
@@ -186,6 +266,7 @@ fn extract(source:&Path,pin:&crate::media_pins::Pin,draft:&Path,selected:&[usize
         _=>return Err("invalid RIFF/RF64 declared byte count".into()),
     };
     let mut fmt=None;let mut bext:Option<Vec<u8>>=None;let mut fact=None;
+    let mut derivative:Option<Derivative>=None;
     let mut written:Option<Written>=None;let mut chunks=vec![];
     if ds.is_some(){chunks.push(json!({"fourcc":"ds64","offset_after_header":20,"bytes":28,"disposition":"regenerated_if_rf64"}));}let mut buf=vec![0u8;BLOCK];
     while input.pos<input.size{
@@ -219,13 +300,13 @@ fn extract(source:&Path,pin:&crate::media_pins::Pin,draft:&Path,selected:&[usize
                 // the original sound file and v1 UMID the source material.
                 // A channel-derived file is not that original. Do not
                 // publish duplicate unique identities or invent a new ID.
-                if b[288..320].iter().any(|&v|v!=0&&v!=b' '){
+                if identity.is_none()&&b[288..320].iter().any(|&v|v!=0&&v!=b' '){
                     return Err("BWF OriginatorReference is nonblank; derivative channel identity must be assigned explicitly before extraction".into());
                 }
-                if version==1&&b[348..412].iter().any(|&v|v!=0){
+                if identity.is_none()&&version==1&&b[348..412].iter().any(|&v|v!=0){
                     return Err("BWF v1 UMID is nonzero; derivative channel identity must be assigned explicitly before extraction".into());
                 }
-                bext=Some(b);"copied_byte_exact"
+                bext=Some(b);if identity.is_some(){"explicit_derivative_identity_and_history"}else{"copied_byte_exact"}
             }
             b"fact"=>{
                 if fact.is_some()||n!=4{return Err("duplicate or unsupported WAVE fact chunk".into());}
@@ -238,7 +319,11 @@ fn extract(source:&Path,pin:&crate::media_pins::Pin,draft:&Path,selected:&[usize
                 if n==0||n%f.stride()as u64!=0{return Err("WAVE data does not contain whole nonempty sample frames".into());}
                 let frames=n/f.stride()as u64;
                 if ds.is_some_and(|x|x.samples!=frames){return Err("RF64 declared sample count differs from actual PCM frames".into());}
-                written=Some(copy_words(&mut input,draft,f,frames,selected,bext.as_deref(),max_bytes,&mut buf)?);
+                if let Some(id)=identity{
+                    derivative=Some(derivative_bext(bext.as_deref().ok_or("explicit derivative_identity needs original BWF bext")?,f,selected,id)?);
+                }
+                let emitted=derivative.as_ref().map(|d|d.bext.as_slice()).or(bext.as_deref());
+                written=Some(copy_words(&mut input,draft,f,frames,selected,emitted,max_bytes,&mut buf)?);
                 "selected_native_words"
             }
             b"ds64"=>return Err("unexpected additional ds64 chunk".into()),
@@ -263,19 +348,24 @@ fn extract(source:&Path,pin:&crate::media_pins::Pin,draft:&Path,selected:&[usize
         return Err("staged selected-channel WAVE failed independent byte verification".into());
     }
     let time_ref=bext.as_ref().map(|b|u64le(&b[338..346]));
+    let emitted=derivative.as_ref().map(|d|d.bext.as_slice()).or(bext.as_deref());
+    let identity_provenance=derivative.as_ref().map(|d|d.provenance.clone());
     Ok(json!({"source_sha256":hash,"source_bytes":pin.bytes,"source_channels":w.format.channels,
         "output_channels":selected.len(),"ordinals":selected,"sample_rate":SR,"source_channel_mask":w.format.source_mask,
         "encoding":w.format.encoding(),"bits_per_sample":w.format.bits,
         "source_container":if ds.is_some(){"rf64"}else{"riff"},"output_container":if w.header.rf64{"rf64"}else{"riff"},
         "sample_frames":w.frames,"source_start_sample":0,"source_end_sample":w.frames,
-        "time_reference_samples":time_ref,"bext_version":bext.as_ref().map(|b|u16le(&b[346..348])),"bext_sha256":bext.as_ref().map(|b|crate::deps::sha256_hex(b)),
+        "time_reference_samples":time_ref,"bext_version":emitted.map(|b|u16le(&b[346..348])),"bext_sha256":emitted.map(crate::deps::sha256_hex),
+        "source_bext_version":bext.as_ref().map(|b|u16le(&b[346..348])),"source_bext_sha256":bext.as_ref().map(|b|crate::deps::sha256_hex(b)),
+        "derivative_identity":identity_provenance,
         "payload_sha256":w.payload_sha256,"output_sha256":actual.sha256,"output_bytes":w.header.total,
         "metadata_inventory":chunks,"working_memory_preflight_bytes":WORKING_PREFLIGHT_BYTES,"original_unchanged":true,"resampled":false,"mixed":false,
-        "note":"Preserves raw selected PCM words and complete BWF v0/v1 bext with no unique original-source IDs; copied coding history is source provenance, selection provenance is this receipt. Other source-only chunks remain in exact pinned original. Output channel positions are mono or left/right, not inferred speaker/microphone assignments. Existing float32 timeline may not retain all integer32 low bits."}))
+        "note":if identity.is_some(){"Raw PCM words preserved; explicit externally allocated BWF v0 derivative metadata and coding-history row replace original identifiers, with no UMID and no global uniqueness claim. Original BWF metadata remains in pinned source."}else{"Preserves raw selected PCM words and complete BWF v0/v1 bext with no unique original-source IDs; copied coding history is source provenance, selection provenance is this receipt. Other source-only chunks remain in exact pinned original. Output channel positions are mono or left/right, not inferred speaker/microphone assignments. Existing float32 timeline may not retain all integer32 low bits."}}))
 }
 
 fn run(ss:&mut Session,a:&Value)->Result<Value,String>{
     let asset=str_arg(a,"asset_id")?;
+    let identity=parse_identity(a)?;
     crate::media_pins::validate(&ss.project)?;
     let pin=ss.project.editorial.pinned_media.get(asset).ok_or("pin_original_media is required before channel extraction")?;
     if !matches!(pin.extension.as_str(),"wav"|"wave"){return Err("native channel extraction currently admits actual 48 kHz PCM WAVE/BWF/RF64 only".into());}
@@ -288,12 +378,18 @@ fn run(ss:&mut Session,a:&Value)->Result<Value,String>{
         return Err("selected channel output must use a .wav or .wave path".into());
     }
     let mib=a.get("max_output_mib").map(|v|v.as_u64().filter(|n|(1..=32768).contains(n)).ok_or("max_output_mib must be integer 1..32768")).transpose()?.unwrap_or(8192);
-    let mut r=crate::render::staged_output::publish_new(path,|draft|extract(&source,pin,Path::new(draft),&selected,mib<<20))?;
+    let mut r=crate::render::staged_output::publish_new(path,|draft|extract(&source,pin,Path::new(draft),&selected,mib<<20,identity.as_ref()))?;
     r["path"]=json!(path);r["asset_id"]=json!(asset);Ok(r)
 }
 pub fn commands()->Vec<Command>{vec![Command{name:"extract_audio_source_channels",mutates:false,
-    description:"Print exact selected native 48 kHz microphone channels from pinned PCM WAVE/BWF/RF64 to mono or stereo WAVE. Zero-based ordinals; explicit pair or one channel. PCM16/24/32 or finite float32; BWF v0/v1 bext/time reference preserved when original unique IDs are blank; v2+ refuses. Original retained; bounded streaming, independently hashed, no overwrite or resampling.",
-    schema:obj(vec![("asset_id",s("pinned original local waveform asset")),("channels",json!({"type":"array","minItems":1,"maxItems":2,"items":{"type":"integer","minimum":0,"maximum":31},"description":"Output mono or L/R order. Duplicate an ordinal explicitly to route it to both stereo sides."})),("path",s("new local .wav path; destination must not exist")),("max_output_mib",json!({"type":"integer","minimum":1,"maximum":32768,"default":8192}))],&["asset_id","channels","path"]),run}]}
+    description:"Print exact selected native 48 kHz microphone channels from pinned PCM WAVE/BWF/RF64 to mono or stereo WAVE. Zero-based ordinals; explicit pair or one channel. PCM16/24/32 or finite float32; BWF v0/v1 bext/time reference preserved for blank IDs, or explicit externally allocated v0 derivative identity for PCM16/24; v2+ refuses. Original retained; bounded streaming, independently hashed, no overwrite or resampling.",
+    schema:obj(vec![("asset_id",s("pinned original local waveform asset")),("channels",json!({"type":"array","minItems":1,"maxItems":2,"items":{"type":"integer","minimum":0,"maximum":31},"description":"Output mono or L/R order. Duplicate an ordinal explicitly to route it to both stereo sides."})),("path",s("new local .wav path; destination must not exist")),("max_output_mib",json!({"type":"integer","minimum":1,"maximum":32768,"default":8192})),
+        ("derivative_identity",json!({"type":"object","description":"Opt-in BWF v0 derivative for identified PCM16/24 v0/v1 rolls. Caller supplies actual producer and distinct externally allocated unique reference; explicitly omit UMID. No generated USID/UMID or global uniqueness claim.","properties":{
+            "originator":{"type":"string","minLength":1,"maxLength":32},
+            "originator_reference":{"type":"string","minLength":1,"maxLength":32},
+            "confirm_allocated_unique":{"type":"boolean","const":true},
+            "omit_umid":{"type":"boolean","const":true}
+        },"required":["originator","originator_reference","confirm_allocated_unique","omit_umid"],"additionalProperties":false}))],&["asset_id","channels","path"]),run}]}
 
 #[cfg(test)]
 mod tests{
@@ -326,14 +422,14 @@ mod tests{
         let src=dir.join("src.wav");let dst=dir.join("dst.wav");
         std::fs::write(&src,&bytes).unwrap();
         let pin_for=|bytes:&[u8]|crate::media_pins::Pin{sha256:crate::deps::sha256_hex(bytes),bytes:bytes.len()as u64,extension:"wav".into(),width:0,height:0,duration:4./48000.,fps:0.};
-        let e=extract(&src,&pin_for(&bytes),&dst,&[1,5],1).unwrap_err();
+        let e=extract(&src,&pin_for(&bytes),&dst,&[1,5],1,None).unwrap_err();
         assert!(e.contains("output cap"),"{e}");assert!(!dst.exists());
         // Maintain overall RIFF count but deliberately declare a data
         // chunk extending beyond actual source bytes.
         let data=bytes.windows(4).position(|b|b==b"data").unwrap();
         bytes[data+4..data+8].copy_from_slice(&u32::MAX.to_le_bytes());
         std::fs::write(&src,&bytes).unwrap();
-        assert!(extract(&src,&pin_for(&bytes),&dst,&[1,5],1<<20).is_err());
+        assert!(extract(&src,&pin_for(&bytes),&dst,&[1,5],1<<20,None).is_err());
         assert!(!dst.exists());
     }
 

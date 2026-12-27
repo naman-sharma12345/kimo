@@ -63,6 +63,12 @@ fn true_vfr_444_native_composite_return_roundtrips_all_handles_and_exact_ordinal
     let m:Value=serde_json::from_slice(&fs::read(dest.join("return-manifest.json")).unwrap()).unwrap();
     assert_eq!(result["return_manifest_sha256"],sha(&dest.join("return-manifest.json")));
     let rows=p["plate_frames"].as_array().unwrap();assert_eq!(m["frames"].as_array().unwrap().len(),rows.len());
+    // World transforms alternate on every native ordinal, so exact geometry
+    // invalidation cannot be skipped; lights are immutable across the shot.
+    assert_eq!(result["preparation"]["geometry_compilations"],rows.len());
+    assert_eq!(result["preparation"]["geometry_reuses"],0);
+    assert_eq!(result["preparation"]["lighting_builds"],1);
+    assert_eq!(result["preparation"]["lighting_reuses"],rows.len()-1);
     assert!(!dest.join("verified-source.mov").exists());assert_eq!(sha(&dest.join("scene-plan.json")),qh);
     let bytes=decode(&plate.join("plate.mov"),"yuv444p");const FB:usize=32*32*3;assert_eq!(bytes.len(),rows.len()*FB);
     let record=t.p("record");let rr=call(&mut s,"ingest_native_shot_return",json!({"plate_directory":plate,"plate_manifest_sha256":pd,"return_directory":dest,"return_manifest_sha256":result["return_manifest_sha256"],"output_dir":record,"max_output_mib":16}));
@@ -74,7 +80,13 @@ fn true_vfr_444_native_composite_return_roundtrips_all_handles_and_exact_ordinal
         let num=row["plate_frame"].as_i64().unwrap();let exr=dest.join(format!("frame-{num:06}.exr"));
         assert_eq!(sha(&exr),m["frames"][i]["sha256"]);
         let header=exr::meta::MetaData::read_from_file(&exr,true).unwrap();
-        let attrs=&header.headers[0].own_attributes.other;
+        let h=&header.headers[0];let block=h.max_block_pixel_size();
+        let exr_block_raw=block.width()*block.height()*h.channels.bytes_per_pixel;
+        let exact=32*32*32+6*exr_block_raw+24*h.chunk_count;
+        assert_eq!(result["stage_workspace"]["strict_exr_readback_bytes"],exact);
+        assert!(result["stage_workspace"]["readback_eviction_headroom_bytes"].as_u64().unwrap()>exact as u64);
+        assert!(result["stage_workspace"]["predecode_additional_bytes"].as_u64().unwrap()>=2*(32*32*3) as u64+(32*32*32+16) as u64);
+        let attrs=&h.own_attributes.other;
         for (name,want) in [("kimoPlateFrame",num as i32),("kimoPlateRateNum",10),("kimoPlateRateDen",1)] {
             assert!(attrs.iter().any(|(k,v)|k.eq(name)&&matches!(v,exr::meta::attribute::AttributeValue::I32(x) if *x==want)),"missing or conflicting {name} stamp");
         }

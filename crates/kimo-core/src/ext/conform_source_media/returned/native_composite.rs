@@ -158,21 +158,39 @@ fn run(_ss:&mut Session,a:&Value)->Result<Value,String>{
     cmd.args(["-map","0:v:0","-an","-sn","-dn","-fps_mode","passthrough","-c:v","rawvideo","-threads:v","1","-pix_fmt",&format!("+{pix}"),"-f","rawvideo","-"]);
     let mut stream=crate::color::process::DecodeStream::new(&mut cmd,bytes,n,remaining(deadline)?)?;
     let mut receipts=Vec::with_capacity(n);let mut frames=Vec::with_capacity(n);
-    let mut scene=q.scene;let base_worlds:Vec<_>=scene.nodes.iter().map(|x|x.world).collect();
+    let mut renderer=composite::Sequence::new(q.scene,q.options.clone())?;
+    // DecodeStream's rendezvous can have a worker-held raw frame AND a
+    // main-held one. The linear frame and KIMOPX hash encode overlap too.
+    let raw_queue=bytes.saturating_mul(2);
+    let linear_and_encode=pixels.saturating_mul(32).saturating_add(16);
+    let predecode_headroom=raw_queue.saturating_add(linear_and_encode);
+    let (readback_reserve,writer_headroom)=crate::ext::scene_linear_beauty::stamped_composite_workspace(w as usize,h as usize)?;
+    // The strict reader's own reserve is exact for our encoding; allow an
+    // extra metadata parse and an asynchronously allocated raw queue. The
+    // preflight thresholds only evict optional geometry/lights, never reject
+    // a shot the original ephemeral path could otherwise render.
+    let readback_headroom=readback_reserve.saturating_add(1<<20).saturating_add(raw_queue);
+    let writer_headroom=writer_headroom.saturating_add(raw_queue);
+    let stage_workspace=json!({"predecode_additional_bytes":predecode_headroom,
+        "strict_exr_readback_bytes":readback_reserve,
+        "readback_eviction_headroom_bytes":readback_headroom,
+        "writer_eviction_headroom_bytes":writer_headroom});
     for (row,plan) in p.plate_frames.iter().zip(&q.frames){
         crate::guard::check();remaining(deadline)?;
+        renderer.release_for_workspace(predecode_headroom);
         let data=stream.next()?.ok_or("native 444 decode ended before every reviewed ordinal")?;
         if crate::deps::sha256_hex(&data)!=row.decoded_sha256{return Err(format!("decoded source hash mismatch at native ordinal {}",row.source_ordinal));}
+        renderer.release_for_workspace(bytes.saturating_add(linear_and_encode));
         let frame=linear_frame(&data,w as usize,h as usize,bits,q.reference_white_nits)?;
         let linear_sha=crate::deps::sha256_hex(&crate::pixels::encode(&frame)?[16..]);drop(data);
-        scene.camera=plan.camera;
-        for (node,world) in scene.nodes.iter_mut().zip(plan.node_worlds.as_ref().unwrap_or(&base_worlds)){node.world=*world;}
-        let result=composite::render(&scene,frame,&q.options)?;
+        let result=renderer.render(frame,plan.camera,plan.node_worlds.as_deref())?;
+        renderer.release_for_workspace(writer_headroom.max(readback_headroom));
         let name=frame_name(row.plate_frame,"exr");let dest=st.0.join(&name);
         crate::ext::scene_linear_beauty::write_stamped_composite(&result.frame,dest.to_str().ok_or("native return path not UTF-8")?,q.reference_white_nits,row.plate_frame,(rate.num,rate.den))?;
         // Prove actual stamped EXR is accepted by the SAME strict existing ingest
         // and preserves every F32 bit. Never make a manifest for a partial file.
-        let back=crate::color::exr_channels::returned_beauty(&dest,(w as usize,h as usize),true,0,q.reference_white_nits,row.plate_frame,(rate.num,rate.den))?;
+        renderer.release_for_workspace(readback_headroom);
+        let back=renderer.verify_readback(||crate::color::exr_channels::returned_beauty(&dest,(w as usize,h as usize),true,0,q.reference_white_nits,row.plate_frame,(rate.num,rate.den)))?;
         if back.d.len()!=result.frame.d.len()||!back.d.iter().zip(&result.frame.d).all(|(x,y)|x.to_bits()==y.to_bits()){
             return Err("native composite EXR round-trip sample identity mismatch".into());
         }
@@ -182,6 +200,8 @@ fn run(_ss:&mut Session,a:&Value)->Result<Value,String>{
         receipts.push(json!({"plate_frame":row.plate_frame,"source_ordinal":row.source_ordinal,"source_decoded_sha256":row.decoded_sha256,"linear_plate_sample_sha256":linear_sha,"camera":plan.camera,"stats":result.stats}));
     }
     if stream.next()?.is_some(){return Err("native source decode unexpectedly emitted an extra picture".into());}stream.finish()?;drop(stream);
+    // Release retained geometry/lights before manifests, hashing and publication.
+    let preparation=renderer.finish();
     if crate::proxy::fingerprint(&movie)?.sha256!=p.output_sha256||crate::proxy::fingerprint(&original_movie)?.sha256!=p.output_sha256||read_reviewed(&mp,plate_sha)?!=pb||read_reviewed(&qp,plan_sha)?!=qb{return Err("reviewed source or scene plan changed before native composite return publication".into());}
     fs::remove_file(&movie).map_err(|e|e.to_string())?;
     let manifest=json!({"schema":"kimo.native-shot-return.1","plate_manifest_sha256":plate_sha,"plate_movie_sha256":p.output_sha256,"source_clip_id":p.clip_id,"source_asset_id":p.asset_id,"source_original_sha256":p.original_sha256,"facility_shot_id":q.facility_shot_id,"facility_version":q.facility_version,"width":w,"height":h,"color":{"transfer":"scene_linear","gamut":0,"reference_white":q.reference_white_nits,"alpha":"associated"},"frames":frames});
@@ -189,11 +209,11 @@ fn run(_ss:&mut Session,a:&Value)->Result<Value,String>{
     let mb=serde_json::to_vec_pretty(&manifest).map_err(|e|e.to_string())?;add_bytes(&mut total,mb.len() as u64,cap)?;
     let manifest_sha=write_bytes(&st.0.join("return-manifest.json"),&mb)?;
     write_bytes(&st.0.join("scene-plan.json"),&qb)?;
-    let receipt=json!({"schema":"kimo.native-shot-composite-receipt.1","plate_manifest_sha256":plate_sha,"plate_movie_sha256":p.output_sha256,"scene_plan_sha256":plan_sha,"return_manifest_sha256":manifest_sha,"conform":"explicit limited-range BT.709 YUV444 8/10 NCL matrix and inverse BT.709 OETF with signed excursions, no clipping or view transform","registration":"caller-authored undistorted centered square-pixel pinhole at each exact native ordinal; no camera solve, optical calibration or rectification asserted","frames":receipts});
+    let receipt=json!({"schema":"kimo.native-shot-composite-receipt.1","plate_manifest_sha256":plate_sha,"plate_movie_sha256":p.output_sha256,"scene_plan_sha256":plan_sha,"return_manifest_sha256":manifest_sha,"conform":"explicit limited-range BT.709 YUV444 8/10 NCL matrix and inverse BT.709 OETF with signed excursions, no clipping or view transform","registration":"caller-authored undistorted centered square-pixel pinhole at each exact native ordinal; no camera solve, optical calibration or rectification asserted","preparation":preparation,"stage_workspace":stage_workspace,"frames":receipts});
     let rb=serde_json::to_vec_pretty(&receipt).map_err(|e|e.to_string())?;add_bytes(&mut total,rb.len() as u64,cap)?;write_bytes(&st.0.join("native-composite-receipt.json"),&rb)?;
     package::sync_dir(&st.0)?;crate::guard::check();remaining(deadline)?;package::publish(&st.0,&target)?;
     let synced=cfg!(unix)&&target.parent().is_some_and(|p|package::sync_dir(p).is_ok());
-    Ok(json!({"directory":target,"return_manifest_sha256":manifest_sha,"plate_manifest_sha256":plate_sha,"scene_plan_sha256":plan_sha,"native_returned_frames":n,"record_frames":p.record_frame_map.len(),"project_changed":false,"parent_directory_sync":synced,"next_tool":"ingest_native_shot_return","scope":"verified exact native ordinal decode, explicit BT709 444 float conform, caller-authored camera and native joint CG/shadow; no automatic tracking/rectification or unsupported color conversion"}))
+    Ok(json!({"directory":target,"return_manifest_sha256":manifest_sha,"plate_manifest_sha256":plate_sha,"scene_plan_sha256":plan_sha,"native_returned_frames":n,"record_frames":p.record_frame_map.len(),"project_changed":false,"parent_directory_sync":synced,"next_tool":"ingest_native_shot_return","preparation":preparation,"stage_workspace":stage_workspace,"scope":"verified exact native ordinal decode, explicit BT709 444 float conform, caller-authored camera and native joint CG/shadow; no automatic tracking/rectification or unsupported color conversion"}))
 }
 pub(in crate::ext::conform_source_media) fn command()->Command{
     Command{name:"render_native_shot_composite_return",mutates:false,description:"Render a verified native shot's exact picture ordinals through authored CG and shadows into a float EXR facility return. Supply original plate-map plus reviewed scene-plan.json containing every native ordinal/decoded hash, exact authored centered pinhole camera and optional complete node-world overrides. Limited-range tagged BT.709 YUV444 8/10 only, explicit inverse OETF to scene-linear Rec.709; no chroma/lens guessing, scalar opaque CGI, full original raster, bounded 256 MiB raw decode span. Each EXR carries exact plate frame/rate stamps, is bit-verified by existing native ingest reader, and is recorded in the return manifest. Atomic new directory; no source/project change or metric matchmove claim.",schema:obj(vec![("plate_directory",s("absolute verified original native plate directory")),("plate_manifest_sha256",s("reviewed original plate-map.json SHA-256")),("plan_directory",s("separate absolute directory containing reviewed scene-plan.json")),("plan_manifest_sha256",s("reviewed exact scene-plan.json SHA-256")),("output_dir",s("new separate absolute directory")),("max_output_mib",json!({"type":"integer","minimum":16,"maximum":32768,"default":4096}))],&["plate_directory","plate_manifest_sha256","plan_directory","plan_manifest_sha256","output_dir"]),run}

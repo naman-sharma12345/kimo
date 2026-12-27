@@ -3,7 +3,7 @@
 //! E[(1-coverage)*T] != (1-E[coverage])*E[T]. Instead select the nearest
 //! visible layer and evaluate its own radiance at each shared subpixel.
 use super::*;
-use crate::effects::Frame;
+use crate::{camera_projection::Camera, effects::Frame};
 use shadow_catcher::{Options as CompositeOptions, Plane};
 
 #[derive(Clone, Debug, Serialize)]
@@ -34,40 +34,200 @@ pub fn render(
 }
 pub fn render_textured(
     scene: &Scene,
-    mut plate: Frame,
+    plate: Frame,
     opts: &CompositeOptions,
     textures: &TextureSet,
 ) -> Result<CompositeOutput, String> {
+    let pixels = validate_frame(scene, &plate, opts)?;
+    let plane = Plane::new(&opts.receiver)?;
+    let camera = CameraRays::new(&scene.camera, plate.w, plate.h)?;
+    let lights = Lighting::new(scene, opts, plane)?;
+    let samples = check_rays(pixels, opts, &lights)?;
+    let geometry = Geometry::compile(scene, textures)?;
+    render_prepared(plate, opts, textures, &camera, &lights, &geometry, samples)
+}
+fn validate_frame(scene: &Scene, plate: &Frame, opts: &CompositeOptions) -> Result<usize,String> {
     super::super::scene::validate(scene)?;
-    crate::color::frame::validate(&plate)?;
-    let (w, h) = (plate.w, plate.h);
-    let limit = crate::resource_limits::current();
-    let pixels = w.checked_mul(h).ok_or("limit_exceeded: joint composite pixel count")?;
-    if w == 0 || h == 0 || w > 4096 || h > 4096 || pixels as u64 > limit.max_pixels {
+    crate::color::frame::validate(plate)?;
+    let (w,h)=(plate.w,plate.h);
+    let pixels=w.checked_mul(h).ok_or("limit_exceeded: joint composite pixel count")?;
+    if w==0||h==0||w>4096||h>4096||pixels as u64>crate::resource_limits::current().max_pixels {
         return Err("limit_exceeded: joint scene composite target 1..4096 per axis and session max_pixels".into());
     }
-    if plate.d.chunks_exact(4).any(|p| p[3] != 1.) {
+    if plate.d.chunks_exact(4).any(|p|p[3]!=1.) {
         return Err("invalid_composite_plate: opaque scene-linear plate required (alpha 1 everywhere)".into());
     }
-    if !matches!(opts.pixel_grid, 1 | 2 | 4)
-        || opts.ambient_irradiance.iter().any(|v| !v.is_finite() || !(0. ..=1e9).contains(v))
-    {
+    if !matches!(opts.pixel_grid,1|2|4)||opts.ambient_irradiance.iter().any(|v|!v.is_finite()||!(0. ..=1e9).contains(v)) {
         return Err("invalid_scene_composite: pixel_grid 1,2,4 and bounded nonnegative ambient irradiance required".into());
     }
-    let plane = Plane::new(&opts.receiver)?;
-    let camera = CameraRays::new(&scene.camera, w, h)?;
-    let beauty_beams = shadow_catcher::beams(&scene.lights, &opts.suns, &opts.area_lights, None)?;
-    let receiver_beams = shadow_catcher::beams(&scene.lights, &opts.suns, &opts.area_lights, Some(plane.n))?;
-    let samples = (opts.pixel_grid * opts.pixel_grid) as u64;
-    // Each camera sample shades CG OR the plate, never both. One shared
-    // traversal limit covers closest-hit and every shadow query in both paths.
-    let planned = (pixels as u64).checked_mul(samples)
-        .and_then(|n| n.checked_mul(1 + beauty_beams.len().max(receiver_beams.len()) as u64))
+    Ok(pixels)
+}
+struct Lighting {
+    plane: Plane,
+    beauty_beams: Vec<Beam>,
+    receiver_beams: Vec<Beam>,
+}
+impl Lighting {
+    fn new(scene:&Scene,opts:&CompositeOptions,plane:Plane)->Result<Self,String>{
+        let beauty_beams=shadow_catcher::beams(&scene.lights,&opts.suns,&opts.area_lights,None)?;
+        let receiver_beams=shadow_catcher::beams(&scene.lights,&opts.suns,&opts.area_lights,Some(plane.n))?;
+        Ok(Self {plane,beauty_beams,receiver_beams})
+    }
+    fn retained_bytes(&self)->usize {
+        self.beauty_beams.capacity().saturating_add(self.receiver_beams.capacity())
+            .saturating_mul(std::mem::size_of::<Beam>())
+    }
+}
+fn check_rays(pixels:usize,opts:&CompositeOptions,lights:&Lighting)->Result<u64,String>{
+    let samples=(opts.pixel_grid*opts.pixel_grid) as u64;
+    // Each camera sample shades CG OR plate, never both. Re-evaluate limits
+    // on EVERY frame even when geometry and lights are reused.
+    let planned=(pixels as u64).checked_mul(samples)
+        .and_then(|n|n.checked_mul(1+lights.beauty_beams.len().max(lights.receiver_beams.len()) as u64))
         .ok_or("limit_exceeded: joint scene composite planned rays")?;
-    if planned > MAX_RAYS.min(limit.max_samples) {
+    if planned>MAX_RAYS.min(crate::resource_limits::current().max_samples){
         return Err("limit_exceeded: joint scene composite planned camera/light rays exceed 48000000 or session max_samples".into());
     }
-    let geometry = Geometry::compile(scene, textures)?;
+    Ok(samples)
+}
+
+#[derive(Clone,Debug,Default,Serialize,PartialEq,Eq)]
+pub struct SequenceStats {
+    pub geometry_compilations: usize,
+    pub geometry_reuses: usize,
+    pub lighting_builds: usize,
+    pub lighting_reuses: usize,
+    pub memory_evictions: usize,
+    pub geometry_not_retained: usize,
+}
+type Worlds=Vec<[[f64;4];4]>;
+struct CachedGeometry {
+    worlds: Worlds,
+    geometry: Option<Geometry>,
+    accounted_bytes: usize,
+}
+fn same_worlds(a:&[[[f64;4];4]], b:&[[[f64;4];4]])->bool{
+    a.len()==b.len()&&a.iter().zip(b).all(|(x,y)|x.iter().flatten().zip(y.iter().flatten()).all(|(x,y)|x.to_bits()==y.to_bits()))
+}
+/// One verified native sequence owns its scene sources, materials, constant
+/// lights/options, and scalar texture set. There is no API to change these
+/// inputs or carry a prepared BVH into a different scene by accident.
+/// The only per-frame inputs are its plate, exact camera and complete optional
+/// world-matrix array. One geometry entry, dropped BEFORE compiling a changed
+/// transform; no unbounded frame/result cache. Camera-dependent work is never
+/// cached. Retention is conservatively capped and can be evicted on pressure.
+pub struct Sequence {
+    scene: Scene,
+    opts: CompositeOptions,
+    base_worlds: Worlds,
+    textures: TextureSet,
+    lights: Option<Lighting>,
+    cached: Option<CachedGeometry>,
+    stats: SequenceStats,
+}
+impl Sequence {
+    /// Validate and take ownership of one immutable scalar-material scene.
+    pub fn new(scene:Scene,opts:CompositeOptions)->Result<Self,String>{
+        super::super::scene::validate(&scene)?;
+        if scene.materials.iter().any(|m|[&m.base,&m.metal_rough,&m.occlusion,&m.normal].iter().any(|x|x.is_some())){
+            return Err("native composite sequence requires immutable opaque scalar materials".into());
+        }
+        let base_worlds=scene.nodes.iter().map(|n|n.world).collect();
+        Ok(Self {scene,opts,base_worlds,textures:TextureSet::prepare(&[],0)?,lights:None,cached:None,stats:SequenceStats::default()})
+    }
+    /// Drop owned acceleration resources and return exact preparation counts.
+    pub fn finish(self)->SequenceStats { self.stats }
+    /// Optional retained acceleration data must never be the reason that
+    /// the cold path's required workspace is refused. Drop both caches before
+    /// entering a downstream phase whose own actual allocation is checked.
+    fn evict_retained(&mut self)->bool {
+        let had_geometry=self.cached.take().is_some();
+        let had_lights=self.lights.take().is_some();
+        let evicted=had_geometry||had_lights;
+        self.stats.memory_evictions+=usize::from(evicted);
+        evicted
+    }
+    fn retention_cap()->u64 {
+        let limit=crate::resource_limits::current().memory_bytes.min(crate::guard::BUDGET.load(std::sync::atomic::Ordering::Relaxed) as u64);
+        (limit/8).min(128<<20)
+    }
+    fn retained_bytes(&self)->usize {
+        self.cached.as_ref().map_or(0,|c|c.accounted_bytes)
+            .saturating_add(self.lights.as_ref().map_or(0,Lighting::retained_bytes))
+    }
+    /// Before allocating another backend stage, relinquish optional retained
+    /// resources if the effective session/process budget lacks this additional
+    /// workspace. Returns whether retention was dropped; this is not an
+    /// allocation or permission to bypass that stage's own admission checks.
+    pub fn release_for_workspace(&mut self,additional:usize)->bool {
+        (self.cached.is_some()||self.lights.is_some())
+            && (self.retained_bytes() as u64>Self::retention_cap()||crate::resource_limits::reserve(additional).is_err())
+            && self.evict_retained()
+    }
+    /// The strict native EXR reader is read-only. Its metadata inspection can
+    /// add a little memory after our exact workspace preflight; evict on a
+    /// typed reserve refusal and retry that SAME verification once. Never
+    /// retry a parse, color, alpha or sample-identity error, or a render.
+    pub(crate) fn verify_readback<T>(&mut self, mut read: impl FnMut()->Result<T,String>)->Result<T,String> {
+        match read() {
+            Err(e) if e.starts_with("memory_bytes=")&&self.evict_retained()=>read(),
+            r=>r,
+        }
+    }
+    /// Consume one opaque scene-linear frame with a new exact camera and
+    /// optional complete world-matrix replacement. Validate all frame-local
+    /// inputs/ray limits even when the immutable acceleration data is warm.
+    /// The scene owns all assets; no external paths, textures, or cross-scene
+    /// prepared state can be inserted through this API.
+    pub fn render(&mut self,plate:Frame,camera:Camera,world_override:Option<&[[[f64;4];4]]>)->Result<CompositeOutput,String>{
+        self.release_for_workspace(plate.w.saturating_mul(plate.h).saturating_mul(64));
+        let worlds=world_override.unwrap_or(&self.base_worlds);
+        if worlds.len()!=self.scene.nodes.len(){return Err("native composite frame node worlds must exactly match scene node count".into());}
+        if self.cached.as_ref().is_some_and(|c|!same_worlds(&c.worlds,worlds)){self.cached=None;}
+        self.scene.camera=camera;
+        for (node,world) in self.scene.nodes.iter_mut().zip(worlds){node.world=*world;}
+        let pixels=validate_frame(&self.scene,&plate,&self.opts)?;
+        let new_plane=if self.lights.is_none(){Some(Plane::new(&self.opts.receiver)?)}else{None};
+        let camera=CameraRays::new(&self.scene.camera,plate.w,plate.h)?;
+        if let Some(plane)=new_plane{
+            self.lights=Some(Lighting::new(&self.scene,&self.opts,plane)?);
+            self.stats.lighting_builds+=1;
+        }else{self.stats.lighting_reuses+=1;}
+        let lights=self.lights.as_ref().ok_or("native composite sequence lighting not prepared")?;
+        let samples=check_rays(pixels,&self.opts,lights)?;
+        if let Some(cached)=&self.cached{
+            self.stats.geometry_reuses+=1;
+            return render_prepared(plate,&self.opts,&self.textures,&camera,lights,&cached.geometry,samples);
+        }
+        let geometry=Geometry::compile(&self.scene,&self.textures)?;
+        self.stats.geometry_compilations+=1;
+        // This is the same conservative allocation upper estimate already
+        // used by Geometry::compile, not a claimed exact resident byte count.
+        let bound=geometry.as_ref().map_or(0,|g|g.normals.len().saturating_mul(224)
+            .saturating_add(g.index.triangles().saturating_mul(480)));
+        let bound=bound.saturating_add(worlds.len().saturating_mul(std::mem::size_of::<[[f64;4];4]>()));
+        let light_bytes=lights.retained_bytes();
+        let retain_cap=Self::retention_cap();
+        if (bound.saturating_add(light_bytes) as u64)<=retain_cap&&crate::resource_limits::reserve(pixels.saturating_mul(64)).is_ok(){
+            self.cached=Some(CachedGeometry {worlds:worlds.to_vec(),geometry,accounted_bytes:bound});
+            render_prepared(plate,&self.opts,&self.textures,&camera,lights,&self.cached.as_ref().unwrap().geometry,samples)
+        }else{
+            self.stats.geometry_not_retained+=1;
+            // Large geometry remains ephemeral, as in the original one-frame path.
+            let out=render_prepared(plate,&self.opts,&self.textures,&camera,lights,&geometry,samples);
+            if light_bytes as u64>retain_cap { self.lights=None; }
+            out
+        }
+    }
+}
+fn render_prepared(
+    mut plate:Frame,opts:&CompositeOptions,textures:&TextureSet,camera:&CameraRays,
+    lights:&Lighting,geometry:&Option<Geometry>,samples:u64,
+)->Result<CompositeOutput,String>{
+    let (w,h)=(plate.w,plate.h);
+    let plane=&lights.plane;
+    let beauty_beams=&lights.beauty_beams;
+    let receiver_beams=&lights.receiver_beams;
     let caster_triangles = geometry.as_ref().map_or(0, |g| g.index.triangles());
     let mut stats = CompositeStats {
         beauty: Stats {
@@ -104,15 +264,15 @@ pub fn render_textured(
                     let receiver = plane.hit_with_depth(ray.origin, ray.direction, ray.t_min);
                     let start_work = work;
                     stats.beauty.primary_rays += 1;
-                    let hit = match &geometry {
+                    let hit = match geometry {
                         Some(g) if camera.near <= ray.t_max => g.closest(&ray, &mut work)?,
                         _ => None,
                     };
-                    if let (Some(g), Some(hit)) = (&geometry, &hit) {
+                    if let (Some(g), Some(hit)) = (geometry, &hit) {
                         if receiver.is_none_or(|(z, _)| hit.t < z) {
                             let p = g.surface(hit, &ray, differential, opts.pixel_grid, textures)?;
                             if p.textured { stats.beauty.textured_subsamples += 1; }
-                            let value = shade(&p, g, &beauty_beams, opts.ambient_irradiance, &mut stats.beauty, &mut work)?;
+                            let value = shade(&p, g, beauty_beams, opts.ambient_irradiance, &mut stats.beauty, &mut work)?;
                             for j in 0..3 { rgb[j] += value[j]; }
                             cg_count += 1;
                             stats.beauty.traversal_work += start_work - work;
@@ -127,7 +287,7 @@ pub fn render_textured(
                         }
                         recv_count += 1;
                         let start = work;
-                        let value = shadow_catcher::transfer_at(p, plane.n, &receiver_beams, opts.ambient_irradiance,
+                        let value = shadow_catcher::transfer_at(p, plane.n, receiver_beams, opts.ambient_irradiance,
                             geometry.as_ref().map(|g| &g.index), &mut stats.receiver, &mut work)?;
                         stats.receiver.traversal_work += start - work;
                         receiver_changed |= value.iter().any(|v| *v < 1.);
@@ -157,4 +317,115 @@ pub fn render_textured(
     }
     stats.traversal_work = MAX_TRAVERSAL - work;
     Ok(CompositeOutput { frame: plate, stats })
+}
+
+#[cfg(test)]
+mod sequence_tests {
+    use super::*;
+    use serde_json::json;
+    fn fixture()->(Scene,CompositeOptions){
+        let scene:Scene=serde_json::from_value(json!({
+            "sources":[{"kind":"primitive","primitive":{"kind":"sphere","radius":0.7,"longitude_slices":16,"latitude_slices":8}}],
+            "nodes":[{"source":0,"material":0,"world":[[1,0,0,0],[0,1,0,0],[0,0,1,2],[0,0,0,1]]}],
+            "materials":[{"albedo":[0.15,0.55,0.3],"metallic":0.25,"roughness":0.45,"base":null,"metal_rough":null,"occlusion":null,"normal":null,"ao_strength":1,"normal_scale":1,"double_sided":false}],
+            "lights":[{"kind":"directional","travel_direction":[0.7,0.2,1],"radiance":[2.,1.5,0.8]}],
+            "camera":{"eye":[0,0,0],"pan":0,"tilt":0,"roll":0,"sensor_height":1,"focal_length":1,"near":0.1}
+        })).unwrap();
+        let opts:CompositeOptions=serde_json::from_value(json!({"receiver":{"center":[0,0,4],"normal":[0,0,-1],"u_axis":[1,0,0],"half_size":[10,10]},"ambient_irradiance":[0.3,0.4,0.5],"pixel_grid":2})).unwrap();(scene,opts)
+    }
+    fn plate(i:usize)->Frame{
+        let mut p=Frame::new(17,13);
+        for (j,x) in p.d.chunks_exact_mut(4).enumerate(){x.copy_from_slice(&[2.+i as f32/32.,-0.25+j as f32/512.,0.8,1.]);}p
+    }
+    #[test]
+    fn immutable_sequence_geometry_and_light_reuse_matches_every_fresh_pixel_and_stat(){
+        let (scene,opts)=fixture();let base=vec![scene.nodes[0].world];
+        let mut shifted=base.clone();shifted[0][0][3]=0.31;
+        let mut negative_zero=shifted.clone();negative_zero[0][0][1]=-0.0;
+        assert!(!same_worlds(&shifted,&negative_zero));
+        let worlds=[&base,&base,&shifted,&shifted,&negative_zero,&negative_zero,&base];
+        let mut sequence=Sequence::new(scene.clone(),opts.clone()).unwrap();
+        let mut covered=false;let mut outputs=Vec::new();
+        for (i,world) in worlds.into_iter().enumerate(){
+            // Camera and input plate change each frame, independently of BVH.
+            let cam=Camera{eye:[i as f64*0.035,0.,0.],pan:i as f64*0.55,..scene.camera};
+            let mut fresh=scene.clone();fresh.camera=cam;fresh.nodes[0].world=world[0];
+            let expected=render(&fresh,plate(i),&opts).unwrap();
+            let actual=sequence.render(plate(i),cam,Some(world.as_slice())).unwrap();
+            assert!(actual.frame.d.iter().zip(&expected.frame.d).all(|(a,b)|a.to_bits()==b.to_bits()),"frame {i} changed");
+            assert_eq!(serde_json::to_value(&actual.stats).unwrap(),serde_json::to_value(&expected.stats).unwrap());
+            covered|=actual.stats.beauty.covered_subsamples>0;outputs.push(actual.frame.d);
+        }
+        assert!(covered&&outputs[0]!=outputs[1]&&outputs[1]!=outputs[2]);
+        assert_eq!(sequence.stats.geometry_compilations,4,"exact world change, including signed zero, invalidates");
+        assert_eq!(sequence.stats.geometry_reuses,3);
+        assert_eq!(sequence.stats.lighting_builds,1);
+        assert_eq!(sequence.stats.lighting_reuses,6);
+        assert_eq!(sequence.stats.geometry_not_retained,0);
+    }
+    #[test]
+    fn sequence_rechecks_frame_errors_and_drops_cache_before_pressure_or_transform_rebuild(){
+        let (scene,opts)=fixture();let mut seq=Sequence::new(scene.clone(),opts.clone()).unwrap();
+        let first=seq.render(plate(0),scene.camera,None).unwrap();assert!(seq.cached.is_some());
+        // Only the session-local limit changes, not the process/global allocator.
+        let mut limit=crate::resource_limits::current();limit.memory_bytes=0;
+        {let _scope=crate::resource_limits::install(limit);seq.release_for_workspace(17*13*64);}
+        assert!(seq.cached.is_none()&&seq.lights.is_none());assert_eq!(seq.stats.memory_evictions,1);
+        let again=seq.render(plate(0),scene.camera,None).unwrap();assert_eq!(again.frame.d,first.frame.d);assert_eq!(seq.stats.geometry_compilations,2);
+        let mut invalid=vec![scene.nodes[0].world];invalid[0][3][3]=2.;
+        assert!(seq.render(plate(0),scene.camera,Some(&invalid)).is_err());assert!(seq.cached.is_none(),"changed invalid transform drops old cached geometry before validation");
+        let bad_camera=Camera{near:-1.,..scene.camera};assert!(seq.render(plate(0),bad_camera,None).is_err());
+        let mut p=plate(0);p.d[3]=0.5;assert!(seq.render(p,scene.camera,None).is_err());
+        let mut limit=crate::resource_limits::current();limit.max_samples=1;
+        {let _scope=crate::resource_limits::install(limit);assert!(seq.render(plate(0),scene.camera,None).is_err(),"per-frame ray limit cannot be bypassed by warm lighting");}
+        let recovered=seq.render(plate(0),scene.camera,None).unwrap();assert_eq!(recovered.frame.d,first.frame.d);assert_eq!(seq.stats.geometry_compilations,3);
+    }
+    #[test]
+    fn downstream_registered_workspace_evicts_warm_and_preserves_fresh_equivalence() {
+        let (scene,opts)=fixture();
+        let mut seq=Sequence::new(scene.clone(),opts.clone()).unwrap();
+        let first=seq.render(plate(0),scene.camera,None).unwrap();
+        assert!(seq.cached.is_some());
+        // Actual shared strict-reader accounting for nominal 256x256 F32
+        // RGBA PIZ tiles, even a 17x13 clipped tile. The former 64B/pixel
+        // heuristic admits retention at a budget that rejects this readback.
+        let required=crate::color::exr_channels::registered_workspace_bytes(17*13,256*256*16,1).unwrap();
+        assert_eq!(required,6_298_552);
+        let mut limit=crate::resource_limits::current();
+        limit.memory_bytes=(required-1) as u64;
+        {
+            let _scope=crate::resource_limits::install(limit);
+            assert!(crate::resource_limits::reserve(17*13*64).is_ok());
+            assert!(crate::resource_limits::reserve(required).is_err());
+            assert!(seq.release_for_workspace(required));
+        }
+        assert!(seq.cached.is_none()&&seq.lights.is_none());
+        let cold=render(&scene,plate(0),&opts).unwrap();
+        let again=seq.render(plate(0),scene.camera,None).unwrap();
+        assert_eq!(first.frame.d,cold.frame.d);
+        assert_eq!(again.frame.d,cold.frame.d);
+        assert_eq!(seq.stats.memory_evictions,1);
+        // A late typed reader reserve refusal drops retained resources and
+        // repeats the same immutable read once. Non-memory errors do not retry.
+        let mut attempts=0;
+        let verified=seq.verify_readback(|| {
+            attempts+=1;
+            if attempts==1 { Err("memory_bytes=123 exceeded".into()) }
+            else { Ok(again.frame.d.clone()) }
+        }).unwrap();
+        assert_eq!(attempts,2);
+        assert_eq!(verified,cold.frame.d);
+        assert!(seq.cached.is_none()&&seq.lights.is_none());
+        assert_eq!(seq.stats.memory_evictions,2);
+        let _=seq.render(plate(0),scene.camera,None).unwrap();
+        let mut attempts=0;
+        let bad:Result<(),String>=seq.verify_readback(|| {
+            attempts+=1;
+            Err("registered alpha metadata conflict".into())
+        });
+        assert_eq!(bad.unwrap_err(),"registered alpha metadata conflict");
+        assert_eq!(attempts,1);
+        assert!(seq.cached.is_some());
+    }
+
 }

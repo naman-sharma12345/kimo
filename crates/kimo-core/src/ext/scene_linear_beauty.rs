@@ -22,6 +22,32 @@ fn write(
 ) -> Result<(), String> {
     write_picture((out.width, out.height), &out.associated_rgba, path, gamut, white, lens, false, None)
 }
+// Keep the preflight tied to the exact one-part float writer used below;
+// exr 1.74.2 PIZ tiles are 256x256 even for a clipped tiny image. The
+// decoder charges the nominal block, not just covered image pixels.
+const BEAUTY_ENCODING: exr::image::Encoding = exr::image::Encoding::SMALL_FAST_LOSSLESS;
+pub(in crate::ext) fn stamped_composite_workspace(width: usize, height: usize) -> Result<(usize, usize), String> {
+    use exr::image::Blocks;
+    let Blocks::Tiles(tile) = BEAUTY_ENCODING.blocks else {
+        return Err("native stamped composite requires known tiled EXR workspace".into());
+    };
+    let (tw, th) = (tile.width(), tile.height());
+    if width == 0 || height == 0 || tw == 0 || th == 0 {
+        return Err("invalid stamped composite EXR dimensions".into());
+    }
+    let pixels = width.checked_mul(height).ok_or("native EXR pixel overflow")?;
+    let raw = tw.checked_mul(th).and_then(|v| v.checked_mul(4 * std::mem::size_of::<f32>())).ok_or("native EXR block overflow")?;
+    let chunks = width.div_ceil(tw).checked_mul(height.div_ceil(th)).ok_or("native EXR chunk overflow")?;
+    let readback = crate::color::exr_channels::registered_workspace_bytes(pixels, raw, chunks)?;
+    // Writer scratch is not concurrent with strict readback. Allow ample
+    // single PIZ tile / Huffman and metadata/table storage. This estimate is
+    // only a cache-eviction threshold, NEVER an additional shot refusal.
+    let writer_headroom = raw.saturating_mul(8)
+        .saturating_add(4 << 20)
+        .saturating_add(chunks.saturating_mul(128));
+    Ok((readback, writer_headroom))
+}
+
 fn write_picture(
     (width, height): (usize, usize), rgba: &[f32], path: &str,
     gamut: usize, white: f64, lens: Option<&Lens>, composite: bool,
@@ -75,7 +101,7 @@ fn write_picture(
     let layer = Layer::new(
         (width, height),
         attr,
-        Encoding::SMALL_FAST_LOSSLESS,
+        BEAUTY_ENCODING,
         SpecificChannels::rgba(|pos: Vec2<usize>| {
             let i = (pos.y() * width + pos.x()) * 4;
             (rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3])

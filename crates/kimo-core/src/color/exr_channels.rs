@@ -125,6 +125,15 @@ impl Profile {
         matches!(self, Self::AuxDepth(_)) && mask & 8 == 0 && v == f32::INFINITY
     }
 }
+/// Exact arithmetic used by the registered EXR decoder's workspace
+/// admission. Native producers can preflight the same bound from their
+/// known writer encoding before retaining optional scene caches.
+pub(crate) fn registered_workspace_bytes(pixels: usize, raw_block: usize, chunks: usize) -> Result<usize, String> {
+    pixels.checked_mul(32)
+        .and_then(|v| raw_block.checked_mul(6).and_then(|b| v.checked_add(b)))
+        .and_then(|v| chunks.checked_mul(24).and_then(|b| v.checked_add(b)))
+        .ok_or_else(|| "EXR extraction memory overflow".into())
+}
 fn load_registered(r: &Request, src: &Path, profile: Profile) -> Result<Loaded, String> {
     let native = matches!(profile, Profile::NativeStill(_));
     let registered = native || profile.dims().is_some();
@@ -245,11 +254,7 @@ fn load_registered(r: &Request, src: &Path, profile: Profile) -> Result<Loaded, 
     }
     let n = checked_pixels(w, h)?;
     // Output and coverage bits, plus bounded block decompression/work tables.
-    let bytes = n
-        .checked_mul(32)
-        .and_then(|v| v.checked_add(raw.saturating_mul(6)))
-        .and_then(|v| v.checked_add(chunks * 24))
-        .ok_or("EXR extraction memory overflow")?;
+    let bytes = registered_workspace_bytes(n, raw, chunks)?;
     if let Profile::NativeStill(budget) = profile {
         if bytes > budget {
             return Err(format!("ordinary EXR needs {bytes} bytes for bounded native decoding; cache budget is {budget}"));

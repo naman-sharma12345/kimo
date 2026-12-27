@@ -616,6 +616,7 @@ fn evaluate_node<'a>(n:&'a GNode,uses:&mut HashMap<&'a str,usize>,bufs:&mut Hash
         }
         "mask_clip" => mask_clip.map(clone_frame).ok_or_else(|| format!("node '{}' (mask_clip): no strings.mask_clip_id set on this add_vfx_graph call", n.id))?,
         "particles" => {
+            let _particle_scope=crate::particles::MaskScope::enter();
             let emitter = particles_emitter(&n.params, t).map_err(|e| format!("node '{}': {e}", n.id))?;
             let mut buf = Frame::new(source.w, source.h);
             let fps = num(&n.params, "fps", 25.0, t)?.max(1.0);
