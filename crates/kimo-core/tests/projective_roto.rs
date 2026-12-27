@@ -269,3 +269,172 @@ fn typed_roto_refuses_adjustment_host_before_mutation_and_render() {
         "{e}"
     );
 }
+
+fn rectangle_points(x0: f64, y0: f64, x1: f64, y1: f64) -> Value {
+    json!([[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+        .map(|[x, y]| json!({"x":x/W as f64,"y":y/H as f64})))
+}
+fn compound_graph(output: &str) -> Value {
+    let mut g = graph(output);
+    g["nodes"][0]["params"]["contours"] = json!([
+        {"role":"hole","points":rectangle_points(10.5,8.75,14.8,12.4)},
+        {"role":"island","points":rectangle_points(28.3,6.5,37.1,14.65)}
+    ]);
+    g
+}
+fn compound_area(x: usize, y: usize, t: f64) -> f64 {
+    let u = (t / 0.5).min(1.);
+    let dx = 2.5 * u;
+    let dy = -1.25 * u;
+    let overlap = |p: f64, a: f64, b: f64| ((p + 1.).min(b) - p.max(a)).max(0.);
+    let r = |x0: f64, y0: f64, x1: f64, y1: f64| {
+        overlap(x as f64, x0 + dx, x1 + dx) * overlap(y as f64, y0 + dy, y1 + dy)
+    };
+    area(x, y, t) - r(10.5, 8.75, 14.8, 12.4) + r(28.3, 6.5, 37.1, 14.65)
+}
+#[test]
+fn compound_islands_and_holes_actual_timeline_exact_signed_hdr_and_reader_gate() {
+    let d = Temp::new();
+    let (mut s, c) = setup(&d);
+    attach(&mut s, &c, compound_graph("matte")).unwrap();
+    for t in [0., 0.25, 0.5] {
+        let f = frame(&mut s, t).unwrap();
+        for (y, row) in f.d.chunks_exact(W * 4).enumerate() {
+            for (x, p) in row.chunks_exact(4).enumerate() {
+                let want = compound_area(x, y, t);
+                assert!(
+                    (p[0] as f64 - want).abs() < 2e-6,
+                    "{x},{y},{t}: {:?} != {want}",
+                    p
+                );
+                assert_eq!(p[0], p[1]);
+                assert_eq!(p[1], p[2]);
+                assert_eq!(p[3], 1.);
+            }
+        }
+    }
+    let fx = attach(&mut s, &c, compound_graph("cutout")).unwrap()["effect_id"].clone();
+    let f = frame(&mut s, 0.25).unwrap();
+    for y in 0..H {
+        for x in 0..W {
+            let i = 4 * (y * W + x);
+            let a = compound_area(x, y, 0.25) * 0.5;
+            for (j, want) in [2. * a, -0.2 * a, 0.4 * a, a].into_iter().enumerate() {
+                assert!((f.d[i + j] as f64 - want).abs() < 2e-6);
+            }
+        }
+    }
+    let p = d.0.join("multi-roto.kimo");
+    call(&mut s, "save_project", json!({"path":p}));
+    let mut v: Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+    assert_eq!(v["kimo"]["schema_version"], 17);
+    let mut loaded = Session::new();
+    call(&mut loaded, "load_project", json!({"path":p}));
+    assert_eq!(frame(&mut loaded, 0.25).unwrap().d, f.d);
+    v["kimo"]["schema_version"] = json!(16);
+    std::fs::write(&p, serde_json::to_vec(&v).unwrap()).unwrap();
+    assert!(dispatch(&mut loaded, "load_project", &json!({"path":p}))
+        .unwrap_err()
+        .contains("schema_version 17"));
+    // Removing the new field restores the ordinary single-contour reader
+    // gate (no new fields persisted on an older graph).
+    call(&mut s, "remove_effect", json!({"clip_id":c,"effect_id":fx}));
+    attach(&mut s, &c, graph("matte")).unwrap();
+    call(&mut s, "save_project", json!({"path":p}));
+    let v: Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+    assert_eq!(v["kimo"]["schema_version"], 15);
+}
+#[test]
+fn compound_topology_refuses_invalid_shapes_and_certifies_clearance_at_actual_time() {
+    let d = Temp::new();
+    let (mut s, c) = setup(&d);
+    let before = serde_json::to_vec(&s.project).unwrap();
+    for (role, points) in [
+        ("hole", rectangle_points(28., 6., 31., 9.)), // outside
+        ("island", rectangle_points(12., 10., 14., 12.)), // nested island
+        ("island", rectangle_points(23., 9., 27., 12.)), // crosses
+        ("island", rectangle_points(24.75, 9., 27., 12.)), // touches
+        ("island", rectangle_points(24.751, 9., 27., 12.)), // below clearance
+    ] {
+        let mut g = graph("matte");
+        g["nodes"][0]["params"]["contours"] = json!([{"role":role,"points":points}]);
+        let err = attach(&mut s, &c, g).unwrap_err();
+        assert!(err.contains("compound"), "{err}");
+        assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
+    }
+    let mut g = graph("matte");
+    g["nodes"][0]["params"]["contours"] =
+        json!([{"role":"invented","points":rectangle_points(28.,6.,31.,9.)}]);
+    assert!(attach(&mut s, &c, g)
+        .unwrap_err()
+        .contains("unknown variant"));
+    // Correct topology at reference, but projection at a later measured
+    // key shrinks its clearance below both curve approximation bounds.
+    let mut shrink = graph("matte");
+    shrink["nodes"][0]["params"]["contours"] =
+        json!([{"role":"island","points":rectangle_points(25.,9.,30.,12.)}]);
+    shrink["nodes"][0]["params"]["tolerance_px"] = json!(0.05);
+    shrink["nodes"][0]["params"]["keys"][1]["quad"] =
+        json!([[0.4, 0.4], [0.6, 0.4], [0.6, 0.6], [0.4, 0.6]]);
+    attach(&mut s, &c, shrink).unwrap();
+    frame(&mut s, 0.).unwrap();
+    let e = frame(&mut s, 0.5)
+        .err()
+        .expect("cannot certify shrunken inter-contour clearance");
+    assert!(e.contains("too close for the curve tolerance"), "{e}");
+}
+#[test]
+fn dormant_compound_sequence_revision_still_requires_reader17() {
+    let d = Temp::new();
+    let (mut s, c) = setup(&d);
+    attach(&mut s, &c, compound_graph("cutout")).unwrap();
+    let ungrouped = frame(&mut s, 0.25).unwrap();
+    let group = call(&mut s, "group_clips", json!({"clip_ids":[c]}))["clip_id"].clone();
+    let seq = call(
+        &mut s,
+        "publish_sequence_source",
+        json!({"clip_id":group,"name":"Compound editing"}),
+    )["sequence_id"]
+        .clone();
+    let expected = frame(&mut s, 0.25).unwrap();
+    assert!(expected
+        .d
+        .iter()
+        .zip(&ungrouped.d)
+        .all(|(a, b)| (a - b).abs() < 2e-6));
+    let def = &s.project.editorial.sequences[seq.as_str().unwrap()];
+    let local = def.tracks[0].clips[0].id.clone();
+    let track = def.tracks[0].id.clone();
+    call(
+        &mut s,
+        "save_sequence_revision",
+        json!({"sequence_id":seq,"label":"Compound matte","expected_revision":1}),
+    );
+    call(
+        &mut s,
+        "edit_sequence_source",
+        json!({"sequence_id":seq,"expected_revision":1,"edits":[
+            {"tool":"delete_clip","args":{"clip_id":local}},
+            {"tool":"add_clip","args":{"track_id":track,"source_type":"solid","start":0,"duration":1,"color":[0,1,0]}}
+        ]}),
+    );
+    let file = d.0.join("compound-history.kimo");
+    call(&mut s, "save_project", json!({"path":file}));
+    let original = std::fs::read(&file).unwrap();
+    let mut v: Value = serde_json::from_slice(&original).unwrap();
+    assert_eq!(v["kimo"]["schema_version"], 17);
+    v["kimo"]["schema_version"] = json!(16);
+    std::fs::write(&file, serde_json::to_vec(&v).unwrap()).unwrap();
+    let mut loaded = Session::new();
+    assert!(dispatch(&mut loaded, "load_project", &json!({"path":file}))
+        .unwrap_err()
+        .contains("schema_version 17"));
+    std::fs::write(&file, original).unwrap();
+    call(&mut loaded, "load_project", json!({"path":file}));
+    call(
+        &mut loaded,
+        "restore_sequence_revision",
+        json!({"sequence_id":seq,"label":"Compound matte","expected_revision":2}),
+    );
+    assert_eq!(frame(&mut loaded, 0.25).unwrap().d, expected.d);
+}

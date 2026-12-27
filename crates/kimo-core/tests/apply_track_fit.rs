@@ -107,7 +107,8 @@ fn actual_measured_fit_bakes_editable_vector_matte_with_source_clock_protection(
     let fit=call(&mut s,"fit_track_homography",json!({"track_id":track["track_id"],"corners":roi,"smooth":0,"ransac_threshold_px":1.,"include_rows":false}));
     let points=json!([{"x":0.30,"y":0.35},{"x":0.52,"y":0.35},{"x":0.52,"y":0.53},{"x":0.30,"y":0.53}]);
     let before=serde_json::to_vec(&s.project).unwrap();let history=s.undo.len();
-    let mut req=json!({"fit_id":fit["fit_id"],"target_clip_id":source,"output":"matte","points":points,"max_heldout_p95_px":2.,"include_rows":true});
+    let contours=json!([{"role":"hole","points":[{"x":0.39,"y":0.42},{"x":0.43,"y":0.42},{"x":0.43,"y":0.46},{"x":0.39,"y":0.46}]}]);
+    let mut req=json!({"fit_id":fit["fit_id"],"target_clip_id":source,"output":"matte","points":points,"contours":contours,"max_heldout_p95_px":2.,"include_rows":true});
     let plan=call(&mut s,"apply_track_fit_matte",req.clone());
     assert_eq!(plan["ready"],true,"{plan}");assert_eq!(plan["frames"],6);
     assert_eq!(s.undo.len(),history);assert_eq!(serde_json::to_vec(&s.project).unwrap(),before);
@@ -122,6 +123,7 @@ fn actual_measured_fit_bakes_editable_vector_matte_with_source_clock_protection(
     let actual:Value=serde_json::from_str(&fx.strings["graph"]).unwrap();
     assert_eq!(actual,plan["graph"]);
     assert_eq!(actual["nodes"][0]["params"]["points"],points);
+    assert_eq!(actual["nodes"][0]["params"]["contours"],contours);
     let t=1.+4./24.;
     render::prepare_at(&s.project,&mut s.cache,Some(t)).unwrap();let actual=render::render_frame(&s.project,t,&s.cache).unwrap();
     let(mut mass,mut xsum,mut ysum)=(0.,0.,0.);

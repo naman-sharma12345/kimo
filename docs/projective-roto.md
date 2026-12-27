@@ -1,4 +1,4 @@
-# Planar-fit vector roto mattes (schema 15)
+# Planar-fit vector roto mattes (schema 15; optional compound contours schema 17)
 
 Use `track_features`, `fit_track_homography` or `ecc_refine_track`, inspect held-out residuals, review the reference shape, then:
 
@@ -6,9 +6,25 @@ Use `track_features`, `fit_track_homography` or `ecc_refine_track`, inspect held
 2. Inspect the reported `ready`, failed ranges, residuals and optional graph/quad rows. A measured fit is not ground truth; repeated texture, drift, occlusion and nonplanar motion can produce an incorrect track.
 3. Apply explicitly with `dry_run:false`, the returned `expect_revision` and `expect_plan_sha256`. This atomically **appends** an editable graph, not raster matte files or destructive replaced effects.
 
-The graph's `projective_roto_matte` node also accepts manually authored matched quad keys. Its `width,height` are the registered raster. `reference_quad` contains four normalized reference-canvas corners in TL,TR,BR,BL order. Every point's `x,y` and the positions of its in/out handle offsets `ix,iy,ox,oy` must be inside this convex quad. One simple closed contour, 3–256 vertices. It does not silently drop feather or other unspecified fields. Use a separate matte-refinement/feather operation if soft-edge art direction is required; this is hard vector coverage with subpixel antialiasing.
+The graph's `projective_roto_matte` node also accepts manually authored matched quad keys. Its `width,height` are the registered raster. `reference_quad` contains four normalized reference-canvas corners in TL,TR,BR,BL order. Every point's `x,y` and the positions of its in/out handle offsets `ix,iy,ox,oy` must be inside this convex quad. The required base `points` is one simple closed outer contour, 3–256 vertices. It does not silently drop feather or other unspecified fields. Use a separate matte-refinement/feather operation if soft-edge art direction is required; this is hard vector coverage with subpixel antialiasing.
 
 `keys` contain 1–2,000 clip-local `{t,quad}` samples (first t=0, strictly increasing) with normalized destination coordinates. Four measured corner trajectories are interpolated linearly, never the homography coefficients. `end` is explicit and half-open. Only the final sampled quad is held through that authored final interval. Outside the span the operation refuses instead of clamping arbitrary time. All quad winding tests include the exact extrema of quadratic cross products and enclosed area between keys. A normalization chart near a projective horizon, folded quad, self-intersecting/touching flattened contour, degenerate path, unknown input, out-of-raster registration, or bounded work exhaustion fails explicitly. Source and destination canvas registration is not silently resized.
+
+## Compound islands and holes (schema 17)
+
+A graph or `apply_track_fit_matte` request may additionally specify:
+
+```json
+{"contours":[{"role":"hole","points":[{"x":0.35,"y":0.35},{"x":0.45,"y":0.35},{"x":0.4,"y":0.45}]},{"role":"island","points":[{"x":0.7,"y":0.7},{"x":0.8,"y":0.7},{"x":0.75,"y":0.8}]}]}
+```
+
+This illustrates the field shape; all paths must be valid relative to the actual base outer path and registered quad. Each contour has its own editable normalized anchors/tangent offsets (3–256). The base is an island, additional roles are explicit; 1–31 additional contours and at most 1,024 authored vertices total. Every island must be disjoint from all other islands, each hole strictly inside exactly one island and disjoint from all other holes. No crossing, touching, nested islands/holes, shared edges, arbitrary overlap boolean, or independent plane transforms. All paths use the same measured projective quad. Either authored winding is accepted: the declared role, not orientation, fixes addition/subtraction.
+
+The compound path adds conservative topology certification. Each accepted subdivided rational piece has strictly monotonic chord projection ensured by ordered projected control coordinates and positive weights. Adjacent pieces' projected control hulls must lie on opposite open halfplanes through their shared endpoint; otherwise refuse possible reversal/overlap. Nonadjacent pieces and different contours must have chord clearance greater than twice the geometric tolerance (plus round-off margin), so their rational curves cannot cross or touch within the stated bounds. A valid projected topology can become too tightly compressed to certify at a subsequent time; rendering refuses rather than silently painting an ambiguous set. Reduce the tolerance or separate/simplify the authored paths. All topology, flattened vertex, and coverage work bounds are aggregate across contours.
+
+Pixel-area coverage for the common approximation is a single signed integration: add exact area of disjoint islands and subtract exact cell area of their holes before the final physical clamp. **Do not** multiply independently antialiased alpha images; a hole and island can share a fractional pixel where that multiplication is wrong. Signed HDR source RGB and existing coverage semantics are unchanged.
+
+The optional field is validated and included in the exact dry-run/apply graph hash, and persisted history/template/hook reader minimum is schema17. When absent, the old single-contour schema15 and raster path are unchanged. This is hard-edge coverage of the stated rational approximation, not general overlapping Bézier boolean editing or feathered matte topology.
 
 ## Rational geometry and antialiasing
 
@@ -21,3 +37,5 @@ The same-source authoring route stores the exact source asset ID, in-point, cons
 ## Evidence
 
 The isolated native geometry harness uses the actual geometry and pin solver with stub resource/cancellation context. Independent direct per-cell polygon clipping agreed to 2e-12, including offscreen edges; a strong perspective curve compared with a separate dense direct projection had max coverage difference 0.000587403 (naive Cartesian-control-point transformation: 0.183605). Endpoint-valid hidden fold and self-intersection tests refused. These are numerical kernel tests, not tracker or integrated engine certification. Native timeline graph tests independently evaluate fractional rectangle coverage, associated signed-HDR cutout, schema and strict guards. The real FFV1 moving-texture integration test runs KLT then robust fit, applies the exact rehearsed vector graph, evaluates the measured matte translation and refuses a stale slip or a potentially phase-changing compressed-media split without mutation. The fixed native raster fixture verifies a supported split with unchanged actual signed associated RGB and coverage, and held-source subframes. Native results must be reported by the integrated build, not assumed from this document.
+
+Compound numerical evidence (actual geometry and native pin solver in isolated standard-library harness, stubbed resource/cancellation context): 6/6 tests, including orientation reversal, exact hole/island clipped cells, overlapping/touching/near-touching/nested refusal, strong perspective, original single-path regression and hidden fold rejection. Independent direct cell clipping differed by 4.44e-16 for the compound polygon and confirms a shared-edge pixel area of 0.33 (naive fractional alpha multiplication is 0.4392). A separate dense direct projection of three rational compound contours differed by at most 0.000553958 in pixel area at 0.001 px curve tolerance. Native graph, fit authoring, persistence and actual timeline acceptance remain separate integrated tests.

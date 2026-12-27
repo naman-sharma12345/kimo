@@ -36,6 +36,18 @@ impl Vertex {
         [self.x + self.ox, self.y + self.oy]
     }
 }
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum Role {
+    Island,
+    Hole,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExtraContour {
+    role: Role,
+    points: Vec<Vertex>,
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Key {
@@ -84,6 +96,8 @@ struct Spec {
     width: usize,
     height: usize,
     points: Vec<Vertex>,
+    #[serde(default)]
+    contours: Vec<ExtraContour>,
     reference_quad: Quad,
     keys: Vec<Key>,
     end: f64,
@@ -93,6 +107,68 @@ struct Spec {
     output: Mode,
     #[serde(default)]
     bound_target: Option<BoundTarget>,
+}
+fn check_contour_counts(base: usize, extra: Option<&Value>) -> Result<(), String> {
+    // Count raw paths before allocating deserialized vertices.
+    if let Some(extra) = extra {
+        let extra = extra
+            .as_array()
+            .filter(|a| (1..=31).contains(&a.len()))
+            .ok_or("projective roto contours must contain 1..31 explicit island/hole paths")?;
+        let mut total = base;
+        for c in extra {
+            let n = c
+                .get("points")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            if !(3..=256).contains(&n) {
+                return Err(
+                    "projective roto each island/hole contour requires 3..256 editable vertices"
+                        .into(),
+                );
+            }
+            total += n;
+            if total > 1024 {
+                return Err("projective roto compound exceeds 1024 total authored vertices".into());
+            }
+        }
+    }
+    Ok(())
+}
+pub(crate) fn validate_author_paths(
+    points: Option<&Value>,
+    contours: Option<&Value>,
+) -> Result<(), String> {
+    let p = points
+        .and_then(Value::as_array)
+        .filter(|p| (3..=256).contains(&p.len()))
+        .ok_or("projective roto points must contain 3..256 editable vertices")?;
+    check_contour_counts(p.len(), contours)?;
+    let base = p
+        .iter()
+        .map(|p| Vertex::deserialize(p).map_err(|e| format!("projective roto points: {e}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let extras = contours
+        .map(|v| {
+            Vec::<ExtraContour>::deserialize(v)
+                .map_err(|e| format!("projective roto contours: {e}"))
+        })
+        .transpose()?
+        .unwrap_or_default();
+    for p in base
+        .iter()
+        .chain(extras.iter().flat_map(|c| c.points.iter()))
+    {
+        if [p.x, p.y, p.ix, p.iy, p.ox, p.oy]
+            .iter()
+            .any(|x| !x.is_finite())
+        {
+            return Err(
+                "projective roto all authored anchors and control offsets must be finite".into(),
+            );
+        }
+    }
+    Ok(())
 }
 impl Spec {
     fn parse(v: &Value) -> Result<Self, String> {
@@ -106,6 +182,7 @@ impl Spec {
                 "projective roto requires 3..256 editable vertices and 1..2000 quad keys".into(),
             );
         }
+        check_contour_counts(n, v.get("contours"))?;
         let s = Self::deserialize(v).map_err(|e| format!("projective roto parameters: {e}"))?;
         if s.bound_target.as_ref().is_some_and(|b| !b.valid()) {
             return Err("projective roto malformed fitted source-clock contract".into());
@@ -135,7 +212,11 @@ impl Spec {
         {
             return Err("projective roto reference_quad must be a positive winding convex TL/TR/BR/BL native canvas quad".into());
         }
-        for p in &s.points {
+        for p in s
+            .points
+            .iter()
+            .chain(s.contours.iter().flat_map(|c| c.points.iter()))
+        {
             if [p.x, p.y, p.ix, p.iy, p.ox, p.oy]
                 .iter()
                 .any(|v| !v.is_finite())
@@ -169,13 +250,25 @@ impl Spec {
         }
         Ok(s)
     }
-    fn curves(&self) -> Vec<[Point; 4]> {
-        (0..self.points.len())
+    fn curves_for(points: &[Vertex]) -> Vec<[Point; 4]> {
+        (0..points.len())
             .map(|i| {
-                let a = self.points[i];
-                let b = self.points[(i + 1) % self.points.len()];
+                let a = points[i];
+                let b = points[(i + 1) % points.len()];
                 [a.p(), a.outgoing(), b.incoming(), b.p()]
             })
+            .collect()
+    }
+    fn curves(&self) -> Vec<[Point; 4]> {
+        Self::curves_for(&self.points)
+    }
+    fn compound_curves(&self) -> Vec<(bool, Vec<[Point; 4]>)> {
+        std::iter::once((false, self.curves()))
+            .chain(
+                self.contours
+                    .iter()
+                    .map(|c| (c.role == Role::Hole, Self::curves_for(&c.points))),
+            )
             .collect()
     }
     fn map_at(&self, t: f64) -> Result<geometry::Map, String> {
@@ -228,12 +321,15 @@ pub(super) fn validate(n: &GNode) -> Result<(), String> {
         return Err("projective roto requires exactly one source input".into());
     }
     let s = Spec::parse(&n.params)?;
-    let curves = s.curves();
     // Verify contour simplicity at the reference and stable reprojection at
     // all measured instants before authoring. Render rechecks its exact
     // interpolated quad and projected contour at every invocation.
     let reference = geometry::Map::new(&s.reference_quad, &s.reference_quad, s.width, s.height)?;
-    geometry::flatten(&reference, &curves, s.tolerance_px)?;
+    if s.contours.is_empty() {
+        geometry::flatten(&reference, &s.curves(), s.tolerance_px)?;
+    } else {
+        geometry::flatten_compound(&reference, &s.compound_curves(), s.tolerance_px)?;
+    }
     for k in &s.keys {
         geometry::Map::new(&s.reference_quad, &k.quad, s.width, s.height)?;
     }
@@ -254,8 +350,13 @@ pub(super) fn apply(source: &Frame, params: &Value, t: f64) -> Result<Frame, Str
         return Err("projective roto source no longer matches the registered canvas; re-track or explicitly rebuild the graph".into());
     }
     let map = s.map_at(t)?;
-    let poly = geometry::flatten(&map, &s.curves(), s.tolerance_px)?;
-    let coverage = geometry::raster(&poly, s.width, s.height)?;
+    let coverage = if s.contours.is_empty() {
+        let poly = geometry::flatten(&map, &s.curves(), s.tolerance_px)?;
+        geometry::raster(&poly, s.width, s.height)?
+    } else {
+        let contours = geometry::flatten_compound(&map, &s.compound_curves(), s.tolerance_px)?;
+        geometry::raster_compound(&contours, s.width, s.height)?
+    };
     // Output allocates with the coverage plane still retained.
     crate::resource_limits::reserve(
         source
@@ -354,6 +455,56 @@ fn graphs(c: &crate::model::Clip) -> impl Iterator<Item = (Value, Option<&Effect
                 .cloned()
                 .map(|v| (v, None)),
         )
+}
+fn declares_compound(v: &Value) -> bool {
+    match v {
+        Value::String(s) => {
+            s.contains("contours")
+                && serde_json::from_str::<Value>(s)
+                    .ok()
+                    .is_some_and(|x| !x.is_string() && declares_compound(&x))
+        }
+        Value::Array(a) => a.iter().any(declares_compound),
+        Value::Object(o) => {
+            (o.get("type").and_then(Value::as_str) == Some(KIND)
+                && o.get("params").is_some_and(|p| p.get("contours").is_some()))
+                || (o.contains_key("fit_id")
+                    && o.contains_key("target_clip_id")
+                    && o.contains_key("contours"))
+                || o.values().any(declares_compound)
+        }
+        _ => false,
+    }
+}
+fn tracks_have_compound(t: &[Track]) -> bool {
+    t.iter().flat_map(|t| &t.clips).any(|c| {
+        graphs(c).any(|(v, _)| declares_compound(&v))
+            || matches!(&c.source,Source::Precomp{tracks:n,..} if tracks_have_compound(n))
+    })
+}
+pub(crate) fn project_has_compound(p: &Project) -> bool {
+    tracks_have_compound(&p.tracks)
+        || p.editorial
+            .sequences
+            .values()
+            .any(|s| tracks_have_compound(&s.tracks))
+        || p.editorial
+            .sequence_versions
+            .values()
+            .flat_map(|v| v.values())
+            .flat_map(|v| v.sources.values())
+            .any(|s| tracks_have_compound(&s.tracks))
+        || p.templates.iter().any(|t| {
+            t.ops.iter().any(declares_compound)
+                || t.params
+                    .iter()
+                    .filter_map(|p| p.default.as_ref())
+                    .any(declares_compound)
+        })
+        || p.hooks
+            .values()
+            .flatten()
+            .any(|h| declares_compound(&h.args))
 }
 fn tracks_have(t: &[Track]) -> bool {
     t.iter().flat_map(|t| &t.clips).any(|c| {

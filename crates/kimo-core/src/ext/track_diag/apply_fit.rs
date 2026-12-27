@@ -117,10 +117,12 @@ pub(super) fn command()->Command{
     Command{name:"apply_track_fit",description:"Bake a stored robust homography or ECC fit into editable planar corner-pin keyframes. Dry-run by default: exact half-open timeline frame span, held-out residuals, carried/invalid frames and revision. Apply with dry_run:false + expect_revision using a hash-bound unchanged decoded plate and canvas-aligned target; no extrapolation, silent partial bake or destructive replacement. Residuals are measurement disagreement, not ground-truth accuracy. Use track_features and fit_track_homography or ecc_refine_track, then review before applying.",mutates:true,schema,run}
 }
 pub(super) fn matte_command()->Command{
+    let point=json!({"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"ix":{"type":"number"},"iy":{"type":"number"},"ox":{"type":"number"},"oy":{"type":"number"}},"required":["x","y"],"additionalProperties":false});
     let mut schema=obj(vec![
         ("fit_id",s("explicit measured robust/ECC fit ID")),
         ("target_clip_id",s("canvas-aligned layer; its entire frame span is inside the measured fit")),
-        ("points",json!({"type":"array","minItems":3,"maxItems":256,"items":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"ix":{"type":"number"},"iy":{"type":"number"},"ox":{"type":"number"},"oy":{"type":"number"}},"required":["x","y"],"additionalProperties":false},"description":"One closed simple reference-canvas path. x,y normalized anchors; ix,iy,ox,oy normalized in/out offsets. All anchors and controls inside the fitted reference ROI."})),
+        ("points",json!({"type":"array","minItems":3,"maxItems":256,"items":point.clone(),"description":"One closed simple outer reference-canvas path. x,y normalized anchors; ix,iy,ox,oy normalized in/out offsets. All anchors and controls inside the fitted reference ROI."})),
+        ("contours",json!({"type":"array","minItems":1,"maxItems":31,"items":{"type":"object","properties":{"role":{"type":"string","enum":["island","hole"]},"points":{"type":"array","minItems":3,"maxItems":256,"items":point}},"required":["role","points"],"additionalProperties":false},"description":"Optional additional disjoint outer islands or holes strictly inside one island. No touch, intersection or nested holes/islands; total authored vertices including base <=1024."})),
         ("output",json!({"type":"string","enum":["matte","cutout"],"default":"matte"})),
         ("tolerance_px",n("adaptive rational-curve geometric tolerance in destination pixels 0.0001..0.05; default 0.001")),
         ("dry_run",json!({"type":"boolean","default":true})),
@@ -131,13 +133,13 @@ pub(super) fn matte_command()->Command{
         ("max_heldout_p95_px",json!({"type":"number","minimum":0.01,"maximum":1000,"default":3})),
         ("include_rows",json!({"type":"boolean","default":false,"description":"include per-frame measurements and complete editable graph"})),
     ],&["fit_id","target_clip_id","points"]);schema["additionalProperties"]=json!(false);
-    Command{name:"apply_track_fit_matte",description:"Bake a reviewed planar fit and editable reference Bézier shape into a perspective-exact roto matte. Uses the unchanged hash-bound decoded plate, half-open measured span, held-out residual gate and dry-run revision plus graph hash. Real rational-projective curves, analytic antialiasing; destination quad keys interpolate, final sampled frame holds to the explicit out-point. Matte or coverage-multiplying cutout; appends a native graph, does not replace effects or certify tracker accuracy. Requires current managed scene-linear project.",mutates:true,schema,run:run_matte}
+    Command{name:"apply_track_fit_matte",description:"Bake a reviewed planar fit and editable reference Bézier shape into a perspective-exact roto matte. Uses the unchanged hash-bound decoded plate, half-open measured span, held-out residual gate and dry-run revision plus graph hash. Real rational-projective curves, analytic antialiasing; disjoint island and hole areas compose before raster clamp. Destination quad keys interpolate, final sampled frame holds to the explicit out-point. Matte or coverage-multiplying cutout; appends a native graph, does not replace effects or certify tracker accuracy. Requires current managed scene-linear project.",mutates:true,schema,run:run_matte}
 }
 fn run(ss:&mut Session,a:&Value)->Result<Value,String>{run_mode(ss,a,false)}
 fn run_matte(ss:&mut Session,a:&Value)->Result<Value,String>{run_mode(ss,a,true)}
 fn run_mode(ss:&mut Session,a:&Value,matte:bool)->Result<Value,String>{
     if matte{
-        keys(a,&["fit_id","target_clip_id","points","output","tolerance_px","dry_run","expect_revision","expect_plan_sha256","allow_carried","min_heldout","max_heldout_p95_px","include_rows"])?;
+        keys(a,&["fit_id","target_clip_id","points","contours","output","tolerance_px","dry_run","expect_revision","expect_plan_sha256","allow_carried","min_heldout","max_heldout_p95_px","include_rows"])?;
     }else{
         keys(a,&["fit_id","target_clip_id","dry_run","expect_revision","replace_existing","allow_carried","min_heldout","max_heldout_p95_px","include_rows"])?;
     }
@@ -145,6 +147,7 @@ fn run_mode(ss:&mut Session,a:&Value,matte:bool)->Result<Value,String>{
     // fit lookup or source file hashing, including on malformed requests.
     let matte_output=if matte{Some(choice(a,"output","matte",&["matte","cutout"])?)}else{None};
     let matte_tolerance=if matte{Some(finite_num(a,"tolerance_px",0.001,0.0001,0.05)?)}else{None};
+    if matte{crate::vfx_graph::projective_roto::validate_author_paths(a.get("points"),a.get("contours"))?;}
     let fid=required_id(a,"fit_id")?;let target_id=required_id(a,"target_clip_id")?;
     let dry=boolean(a,"dry_run",true)?;let replace=boolean(a,"replace_existing",false)?;
     let allow_carried=boolean(a,"allow_carried",false)?;let include_rows=boolean(a,"include_rows",false)?;
@@ -234,6 +237,7 @@ fn run_mode(ss:&mut Session,a:&Value,matte:bool)->Result<Value,String>{
                 "inputs":{"source":crate::vfx_graph::SOURCE_FRAME},"params":{"width":p.width,"height":p.height,
                 "reference_quad":norm(reference),"points":points,"keys":keyframes,"end":target.duration,"tolerance_px":tolerance,"output":output}}],
                 "output":"tracked-roto"});
+            if let Some(contours)=a.get("contours"){graph["nodes"][0]["params"]["contours"]=contours.clone();}
             if target_id==source_id{
                 let Source::Media{asset}=&target.source else{return Err("tracked plate must be media".into());};
                 graph["nodes"][0]["params"]["bound_target"]=json!({"asset_id":asset,"in_point":target.in_point,
