@@ -40,6 +40,7 @@ pub(super) struct Program {
 impl Program {
     pub(super) fn compile(g: &Graph, order: &[String]) -> Result<Self, String> {
         super::projective_roto::validate_graph_bindings(g)?;
+        super::multi_backing::validate_graph_bindings(g)?;
         let nodes: HashMap<_, _> = g.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
         let mut uses = HashMap::from([(g.output.clone(), 1usize)]);
         let mut plan = Vec::new();

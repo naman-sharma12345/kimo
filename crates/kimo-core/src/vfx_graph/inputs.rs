@@ -49,6 +49,7 @@ pub(crate) fn bind(
             strings.insert("hide_inputs".into(), "1".into());
         }
     }
+    super::multi_backing::validate_bind_project(project,g,strings)?;
     // Check every upstream leg before storing the new wiring.
     let mut seen = HashSet::new();
     let mut todo: Vec<_> = strings
@@ -80,6 +81,7 @@ pub(crate) fn apply_timeline(
     super::closed_form_matte::validate_wrapper(&e.strings)?;
     super::projective_roto::validate_wrapper(&e.strings)?;
     super::poisson_patch::validate_wrapper(&e.strings)?;
+    super::multi_backing::validate_effect(&e.params,&e.strings)?;
     let mix = e.params.get("mix").map_or(1., |p| p.at(lt));
     if mix <= 0. {
         return Ok(());

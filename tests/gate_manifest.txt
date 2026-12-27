@@ -89,6 +89,7 @@ rust tracked_temporal_denoise fast
 rust vfx_graph_closed_form_matte fast
 rust projective_roto fast
 rust poisson_patch fast
+rust multi_backing_extract fast
 rust planar_donor_plate fast
 rust masked_feature_tracking fast
 rust deep_exr fast
