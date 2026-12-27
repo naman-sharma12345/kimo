@@ -302,11 +302,22 @@ fn standard_linked_otio_relocates_exact_fractional_ntsc_and_independent_micropho
         ("/tracks/children/1/children/1/metadata",json!({}),"authoritative ticks"),
         ("/tracks/children/2/kind",json!("Video"),"Audio"),
         ("/tracks/children/0/children/1/media_references/DEFAULT_MEDIA/metadata/kimo_original_v1/sha256",json!("changed"),"pin"),
-        ("/tracks/children/1/children/1/effects",json!([{"name":"unsupported"}]),"effects"),
     ]{
-        let mut changed=doc.clone();*changed.pointer_mut(pointer).unwrap()=value;
+        let mut changed=doc.clone();*changed.pointer_mut(pointer).unwrap_or_else(|| panic!("fixture pointer missing: {pointer}"))=value;
         bad(&mut dst,"plan_verified_linked_otio",json!({"content":changed.to_string(),"bindings":local}),reason);
     }
+    // The minimal standard native export omits empty optional effects; add an
+    // unsupported effect as a foreign document can, rather than assuming the
+    // key is already present in the pristine native JSON.
+    let mut changed = doc.clone();
+    changed["tracks"]["children"][1]["children"][1]["effects"] =
+        json!([{"name":"unsupported"}]);
+    bad(
+        &mut dst,
+        "plan_verified_linked_otio",
+        json!({"content":changed.to_string(),"bindings":local}),
+        "effects",
+    );
     let duplicate = doc.to_string().replacen(
         "\"OTIO_SCHEMA\":\"Timeline.1\"",
         "\"OTIO_SCHEMA\":\"Timeline.1\",\"OTIO_SCHEMA\":\"Timeline.1\"",
