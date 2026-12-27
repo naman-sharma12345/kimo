@@ -530,3 +530,7 @@ fn start(p: &Project, j: &DecodeJob<'_>, spec: Spec, limit: usize) -> Result<Cur
         used: Instant::now(),
     })
 }
+
+#[cfg(test)]
+#[path = "continuation/tests.rs"]
+mod tests;
