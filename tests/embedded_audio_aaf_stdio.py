@@ -214,6 +214,67 @@ def inspect(path):
     return {d["name"]:d for d in desc.values()},result,lane_lengths
 
 
+def verify_pyaaf2(path, report, expected, evidence_dir):
+    """Optional required-on-request independent MIT pyaaf2 parser. No SDK
+    dependency in Kimo or default tests, no monkey-patching the parser/file."""
+    import aaf2
+    from aaf2.components import Sequence,SourceClip,OperationGroup,Filler
+    from aaf2.misc import ConstantValue,VaryingValue
+    from aaf2.essence import PCMDescriptor
+    from importlib.metadata import version
+    rat=lambda v:(v.numerator,v.denominator)
+    found={};edits=[]
+    with aaf2.open(str(path),"r") as f:
+        for e in f.content.essencedata:
+            m=e.mob;d=m.descriptor;raw=e.open().read()
+            assert isinstance(d,PCMDescriptor) and m.name not in found
+            r=next(r for r in report["embedded_sources"] if r["name"]==m.name)
+            assert int(d["AudioSamplingRate"].value)==r["sample_rate"]==int(d["SampleRate"].value)
+            assert (d["Channels"].value,d["QuantizationBits"].value,d.length)==(r["channels"],r["bits"],r["sample_frames"])
+            assert len(raw)==r["pcm_bytes"] and sha(raw)==r["pcm_sha256"] and not d.locator
+            assert d["BlockAlign"].value==r["channels"]*(r["bits"]//8)
+            assert d["AverageBPS"].value==r["sample_rate"]*d["BlockAlign"].value
+            found[m.name]=dict(name=m.name,rate=r["sample_rate"],channels=r["channels"],bits=r["bits"],frames=d.length,bytes=len(raw),sha256=sha(raw))
+        assert len(found)==len(report["embedded_sources"])
+        comp,=list(f.content.compositionmobs())
+        for slot in comp.slots:
+            if not isinstance(slot.segment,Sequence):continue
+            assert int(slot.edit_rate)==48000
+            cursor=0;track=slot["PhysicalTrackNumber"].value
+            for i,component in enumerate(slot.segment.components):
+                n=component.length;gain=None
+                if isinstance(component,Filler):cursor+=n;continue
+                if isinstance(component,OperationGroup):
+                    p,=component.parameters
+                    if isinstance(p,ConstantValue):gain=("constant",rat(p.value))
+                    else:
+                        assert isinstance(p,VaryingValue)
+                        gain=("varying",bytes(p.interpolationdef.auid.bytes_le),tuple((rat(cp["Time"].value),rat(cp["Value"].value)) for cp in p.pointlist))
+                    component,=component["InputSegments"].value
+                assert isinstance(component,SourceClip)
+                fs=component.slot.segment;assert isinstance(fs,SourceClip)
+                source=fs.mob.name;assert source in found and fs.start==0
+                assert int(component.slot.edit_rate)==found[source]["rate"]
+                row=next(r for r in report["edit_map"] if (r["aaf_track_number"],r["aaf_item_index"])==(track,i))
+                assert (cursor,n,component.start,source)==(row["record_start_sample"],row["record_out_exclusive_sample"]-cursor,row["embedded_source_in_native_sample"],row["embedded_source_name"])
+                assert gain==expected[track,i]["gain"]
+                edits.append(dict(track=track,item=i,record=cursor,length=n,source=source,native_start=component.start,gain_verified=gain is not None));cursor+=n
+            assert cursor==report["sequence_out_exclusive_sample"]
+        assert len(edits)==report["clips"]
+    evidence=dict(implementation="pyaaf2 "+version("pyaaf2"),source_paths_offline=True,sources=list(found.values()),edits=edits)
+    (evidence_dir/"pyaaf2-independent.json").write_text(json.dumps(evidence,indent=2))
+    print(json.dumps(dict(pyaaf2=evidence["implementation"],exact_source_descriptors=len(found),exact_edits=len(edits),exact_gain_curves=sum(x["gain_verified"] for x in edits),original_paths_offline=True)))
+
+
+def check_timecode(path,num,den):
+    f=Compound(path);content=f.child(f.child(0,0x0002),0x3B03)
+    comp,=[m for m in f.vector(content,0x1901) if f.cls(m)==aaf_class(0x35)]
+    tc,=[s for s in f.vector(comp,0x4403) if f.cls(f.child(s,0x4803))==aaf_class(0x14)]
+    seg=f.child(tc,0x4803)
+    assert RAT(f.data(tc,0x4B01))==(num,den)
+    assert I64(f.data(seg,0x1501))==0 and f.data(seg,0x1503)==b"\0"
+
+
 def chunk(ident,body):return ident+struct.pack("<I",len(body))+body+bytes(len(body)%2)
 
 
@@ -281,9 +342,14 @@ def proof(k,d):
     # every embedded source and clip's selected PCM through actual AAF objects.
     offline=d/"offline";offline.mkdir()
     for path,*_ in files.values():path.rename(offline/path.name)
-    try:desc,actual,lanes=inspect(out)
+    try:
+        desc,actual,lanes=inspect(out)
+        if os.environ.get("KIMO_VERIFY_PYAAF2")=="1":verify_pyaaf2(out,report,actual,d)
     finally:
         for path,*_ in files.values():(offline/path.name).rename(path)
+    check_timecode(out,25,1)
+    assert (report["picture_rate_num"],report["picture_rate_den"])==(25,1)
+    assert not report["composition_drop_frame"] and report["composition_start_timecode_frames"]==0
     assert lanes==legacy_lanes and len(lanes)>=3 and set(lanes.values())=={57600}
     assert len(actual)==len(clips) and len(desc)==4
     manifest={row["embedded_source"]:row for row in report["embedded_sources"]}
@@ -333,6 +399,21 @@ def proof(k,d):
     finally:p.write_bytes(originals[a]);os.utime(p,ns=(st.st_atime_ns,st.st_mtime_ns))
     assert not bad.exists() and out.read_bytes()==prior and c("get_project")==before
     assert all(Path(path).read_bytes()==originals[aid] for aid,(path,*_) in files.items())
+    # A rounded shorthand must never silently become an NTSC timecode
+    # clock, while the actual exact rational remains accepted.
+    c("new_project",width=64,height=64,fps=29.97)
+    sid=c("import_media",path=str(files[a][0]))["asset_id"]
+    c("add_audio_clip",asset_id=sid,start=t(17),duration=t(9601),in_point=t(3001))
+    c("pin_original_media",asset_ids=[sid]);rounded=c("get_project")
+    refused(lambda:cmd(bad),"rounded timecode label")
+    assert not bad.exists() and c("get_project")==rounded
+    c("project_set",fps=30000/1001)
+    ntsc=d/"exact-ntsc.aaf";nr=cmd(ntsc)
+    check_timecode(ntsc,30000,1001)
+    assert (nr["picture_rate_num"],nr["picture_rate_den"])==(30000,1001)
+    ns,ne,nl=inspect(ntsc);assert len(ns)==len(ne)==len(nl)==1
+    e,=ne.values();assert (e["record"],e["length"],e["native_start"])==(17,9601,h)
+    assert next(iter(ns.values()))["pcm"]==files[a][1][(3001-h)*4:(3001+9601+h)*4]
     # Force the selected essence cap independently of source duration.
     c("new_project",width=64,height=64,fps=25)
     huge=d/"oversized.wav";big=bytes((16<<20)+32)
@@ -346,7 +427,7 @@ def proof(k,d):
     assert c("get_project")==largeproj and not bad.exists() and out.read_bytes()==prior
     print(json.dumps({"verified_embedded_pcm_bytes":pcm_total,"verified_pcm_words":words,"embedded_sources":len(desc),
         "original_sources":3,"exact_edits":len(actual),"gain_curves":2,"track_lanes":len(lanes),"max_file_bytes":len(prior),
-        "source_paths_offline_during_independent_parse":True,"all_original_source_and_project_bytes_preserved":True,"refusals":7,
+        "source_paths_offline_during_independent_parse":True,"all_original_source_and_project_bytes_preserved":True,"refusals":8,"exact_ntsc_clock_verified":True,
         "aaf_sha256":sha(prior)}))
     return report
 

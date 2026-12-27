@@ -466,3 +466,62 @@ fn ntsc_linked_trim_handoff_uses_authoritative_projected_samples() {
     assert!(e.contains("geometry changed independently"), "{e}");
     assert_eq!(std::fs::read(&path).unwrap(), unchanged);
 }
+
+#[test]
+fn embedded_essence_stream_marker_retains_legacy_read_and_rejects_invalid() {
+    // An actual new self-contained AAF, not a mock of the writer. The old
+    // L stream marker and the interoperable U marker describe the same
+    // opaque PCM payload. Incorrect marker framing must not be accepted.
+    let f = Fixture::new();
+    let source = f.path("original boom.wav");
+    ff(&source, 48_000, 1, "pcm_s24le");
+    let mut s = Session::new();
+    call(
+        &mut s,
+        "project_set",
+        json!({"fps":25,"width":64,"height":48}),
+    );
+    let track = call(&mut s, "add_track", json!({"name":"Boom"}))["track_id"].clone();
+    let aid = call(&mut s, "import_media", json!({"path":source}))["asset_id"].clone();
+    call(
+        &mut s,
+        "add_audio_clip",
+        json!({"asset_id":aid,"track_id":track,"start":t(4801),"duration":t(9601),"in_point":t(6001)}),
+    );
+    call(&mut s, "pin_original_media", json!({"asset_ids":[aid]}));
+    let before = serde_json::to_vec(&s.project).unwrap();
+    let dest = f.path("self contained.aaf");
+    call(
+        &mut s,
+        "export_aaf",
+        json!({"path":dest,"audio_post":true,"embedded_handles":401}),
+    );
+    let mut bytes = std::fs::read(dest).unwrap();
+    let mut pattern = vec![b'U'];
+    pattern.extend("Data-2702\0".encode_utf16().flat_map(u16::to_le_bytes));
+    let found: Vec<_> = bytes
+        .windows(pattern.len())
+        .enumerate()
+        .filter_map(|(i, v)| (v == pattern).then_some(i))
+        .collect();
+    assert_eq!(found.len(), 1, "one real EssenceData StreamProperty");
+    let mut report = Report::default();
+    let correct = craft_aaf::aaf::read(&bytes, &mut report).unwrap();
+    assert!(report.is_empty());
+    assert_eq!(correct.sources.len(), 1);
+    assert_eq!(
+        correct.sources[0].embedded.as_ref().unwrap().len(),
+        10403 * 3
+    );
+    assert!(correct.sources[0].path.is_none());
+    bytes[found[0]] = b'L';
+    let mut report = Report::default();
+    assert_eq!(craft_aaf::aaf::read(&bytes, &mut report).unwrap(), correct);
+    assert!(report.is_empty());
+    bytes[found[0]] = b'X';
+    assert!(craft_aaf::aaf::read(&bytes, &mut Report::default())
+        .unwrap_err()
+        .to_string()
+        .contains("invalid data stream byte order"));
+    assert_eq!(before, serde_json::to_vec(&s.project).unwrap());
+}

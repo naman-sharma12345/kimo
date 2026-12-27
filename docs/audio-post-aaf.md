@@ -99,3 +99,21 @@ side. There is no implicit resampling, gain application, fades, arbitrary
 transition handling, source timecode translation, BWF/iXML transport or
 DAW certification claim. Strict Kimo AAF import remains linked-only;
 embedded extraction into a verified media package is a separate workflow.
+
+The stream byte-order discriminator is distinct from the AAF property's
+little-endian index/name encoding (see [AAF Stored Format, §1.2.1.10.3](https://aaf.sourceforge.net/docs/StoredFormat.pdf)).
+For opaque already encoded EssenceData, Kimo writes the unspecified (`U`,
+`0x55`) marker recognized by [pyaaf2](https://github.com/markreidvfx/pyaaf2),
+with no byte-order conversion of the actual PCM. The vendored craft-aaf
+reader still handles the previous `L` marker as opaque bytes; malformed
+marker framing refuses. No part of the linked-only writer is changed by
+this correction. The embedded profile refuses rounded broadcast labels
+(e.g. 29.97), accepts the exact representable rational clock (30000/1001),
+and reopens to verify the declared composition timecode and geometry.
+
+`tests/embedded_audio_aaf_stdio.py` always uses a standard-library independent
+compound-storage/AAF reader for actual descriptors, raw EssenceData and the
+composition-to-master-to-file Mob graph. With optional external test-only
+MIT-licensed `pyaaf2` 1.7.1 installed, `KIMO_VERIFY_PYAAF2=1` additionally
+requires that independent library to resolve the same edit, gain and essence
+data while every original WAV path is offline. No new runtime dependency.
