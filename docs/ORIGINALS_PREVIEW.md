@@ -68,3 +68,53 @@ four cached content proofs, four checked sync packets, max 600-frame IDR
 preroll and 256-frame candidate. No universal latency or hardware
 performance promise is implied. Ordinary unpinned media does not become a
 persistent immutable project source pin merely by using a certified seek.
+
+## Optional exclusive sequential original continuation
+
+`KIMO_ORIGINAL_CONTINUATION=on` allows the asynchronous original-media
+review producer and the sequential alpha-delivery loop for a single plain
+original picture clip to retain one native software FFmpeg decoder across
+successive canonical frame windows. The default remains the original
+independent-window decoder. Neither ordinary export prefetch, calling-thread
+scrubs, draft/proxy routes, configured hardware decode or `KIMO_DECODER=libav`
+uses this continuation. This does not change the project's clock: the canonical
+in-point seek, `setpts`, `fps`, static fit, and RGBA8 filtering remain the same.
+CFR, genuine VFR and mixed project/source rates use that identical conform
+filter rather than an inferred timestamp or GOP seek.
+
+The profile admits a locally resolved bounded regular MOV/MP4 (256 MiB or
+less), one progressive square-pixel 8-bit tagged-SDR H.264/HEVC stream, a plain
+unretimed top-level original clip and an unmanaged project. The decoded
+canvas is bounded, each window admits at most 256 frames, only necessary
+retained overlap is copied, and a single reader rendezvous plus a bounded
+skip of 24 frames avoid preloading the movie. The process is cancelled and
+reaped at generation changes, stop, stale sources, incomplete windows,
+15 seconds idle or the 10-minute maximum lifetime; each window also has a
+bounded deadline and the total admitted extent is capped at 216,000 frames.
+The private original snapshot uses the same bounded regular-handle copy and
+full digest checks as certified seek. No new persistent project pin is created.
+Every accepted decoded window and warm cursor reuse rechecks the immutable
+snapshot and current original identity. The ordinary originals-review path
+can retry a complete canonical window if a candidate cannot be used.
+
+Single-original alpha delivery remains entirely ordinary if the initial
+native candidate cannot be admitted. Once a delivery accepts a snapshot's
+identity, every subsequent decode/replay must consume the same verified
+original bytes and final movie publication must recheck that identity; an
+incompatible or incomplete replay refuses instead of splicing a newly
+observed source. Movies retain existing transactional staging; legacy PNG
+sequence destinations retain existing nontransactional write semantics.
+No additional persistent cache, prefetch concurrency, altered codec, or
+clock-map schema is introduced. This is an opt-in acceleration experiment,
+not a universal measured latency claim.
+
+Focused source verification: `cargo test --locked -p kimo-core --lib
+render::continuation::tests` and `cargo test --locked -p kimo-core --lib
+color::process::continuation_stream_tests` (FFmpeg with libx264).
+Linux native real-stock driver: `python tools/validation/original_continuation_stock.py
+--engine /path/to/kimo-mcp --stock /path/to/mthood.webm --out /new/folder`.
+It uses silent tagged CC0 stock derivatives with deliberate CFR/VFR timing,
+actual asynchronous originals review and native PNG delivery against
+independent one-pass FFmpeg full-pixel clock oracles, actual process invocation
+traces, and staged-delivery mutation refusal. Report timings per machine;
+process-count reduction alone does not establish a latency or hardware claim.
