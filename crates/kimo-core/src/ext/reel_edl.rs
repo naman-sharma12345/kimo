@@ -585,7 +585,7 @@ fn verify_events(events: &[Event]) -> Result<(), String> {
     }
     Ok(())
 }
-pub(super) fn unsupported_picture(p: &Project, c: &Clip) -> bool {
+pub(crate) fn unsupported_picture(p: &Project, c: &Clip) -> bool {
     if c.speed != 1.
         || c.retimed()
         || !matches!(c.time_mode, TimeMode::Normal)
