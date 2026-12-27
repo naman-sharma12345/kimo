@@ -115,6 +115,8 @@ fn write_composite(frame: &Frame, path: &str, gamut: usize, white: f64, clock: O
     attributes.other.insert(Text::from("kimoAlphaMode"), AttributeValue::Text(Text::from("straight")));
     if let Some((frame,rate_num,rate_den))=clock {
         attributes.comments=Some(Text::from("Finished scene-linear opaque registered CG shot picture; per-frame matched pinhole frozen across actual animated geometry/light shutter taps. Joint foreground/receiver sample resolve, plate RGB constant within the authored exposure. Straight RGBA, A=1. Exact verified sequence frame clock, no view/tone transform."));
+        let color_id=["lin_rec709_scene","lin_rec2020_scene","lin_p3d65_scene","lin_ap1_scene","lin_ap0_scene"].get(gamut).ok_or("registered shot requires supported canonical scene-linear ColorInteropID")?;
+        attributes.other.insert(Text::from("colorInteropID"),AttributeValue::Text(Text::from(*color_id)));
         attributes.other.insert(Text::from("kimoPlateFrame"),AttributeValue::I32(i32::try_from(frame).map_err(|e|e.to_string())?));
         attributes.other.insert(Text::from("kimoPlateRateNum"),AttributeValue::I32(i32::try_from(rate_num).map_err(|e|e.to_string())?));
         attributes.other.insert(Text::from("kimoPlateRateDen"),AttributeValue::I32(i32::try_from(rate_den).map_err(|e|e.to_string())?));

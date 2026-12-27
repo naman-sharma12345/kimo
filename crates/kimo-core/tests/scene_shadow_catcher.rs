@@ -1153,7 +1153,7 @@ fn shot_args(folder: &Path, digest: &str, dest: &Path) -> Value {
     json!({"scene":s,"options":opts,
         "animation":{
             "nodes":[{"node":0,"translation":{"times":times,"values":[[-0.2,0,2],[0.6,0,2]]}}],
-            "camera":{"eye":{"times":times,"values":[[-0.18,0,0],[0.31,0,0]]}},
+            "camera":{"eye":{"times":times,"values":[[-0.177,0,0],[0.313,0,0]]}},
             "lights":[{"light":0,"radiance":{"times":times,"values":[[2,4,1],[6,1,3]]}}]
         },
         "plate_directory":folder,"manifest_sha256":digest,
@@ -1168,7 +1168,7 @@ fn analytic_shot(frame: i64, x: usize, y: usize) -> ([f32; 4], u64, u64) {
     let p = shot_value(frame, x, y);
     let mut hits = 0u64;
     let mut blocked = 0u64;
-    let cam = -0.18 + 0.49 * (frame as f64 - 100.) / 4.;
+    let cam = -0.177 + 0.49 * (frame as f64 - 100.) / 4.;
     let l_len = (1. + 0.35f64.powi(2)).sqrt();
     let light = [-0.35 / l_len, 0., -1. / l_len];
     let nl = -light[2];
@@ -1180,8 +1180,8 @@ fn analytic_shot(frame: i64, x: usize, y: usize) -> ([f32; 4], u64, u64) {
         let radiance = [2. + 4. * f, 4. - 3. * f, 1. + 2. * f];
         for v in 0..2 {
             for u in 0..2 {
-                let dx = (x as f64 + (u as f64 + 0.5) / 2. - 1.5) / 3.;
-                let dy = (y as f64 + (v as f64 + 0.5) / 2. - 1.5) / 3.;
+                let dx = (x as f64 + (u as f64 + 0.5) / 2. - 8.) / 16.;
+                let dy = (y as f64 + (v as f64 + 0.5) / 2. - 8.) / 16.;
                 if inside(cam + 2. * dx, 2. * dy, tx) {
                     hits += 1;
                     unchanged = [false; 3];
@@ -1231,7 +1231,7 @@ fn registered_animated_shot_exact_ntsc_camera_freeze_and_ingest_replay() {
     let d = FixtureDir::new("registered-animated-shot");
     let plates = Path::new(d.as_ref()).join("plates");
     let dest = Path::new(d.as_ref()).join("finished");
-    let (manifest, digest) = write_shot_sequence(&plates, 3, 3, 3, shot_value);
+    let (manifest, digest) = write_shot_sequence(&plates, 16, 16, 3, shot_value);
     let a = shot_args(&plates, &digest, &dest);
     let mut s = Session::new();
     let original = serde_json::to_vec(&s.project).unwrap();
@@ -1267,20 +1267,20 @@ fn registered_animated_shot_exact_ntsc_camera_freeze_and_ingest_replay() {
         let got = read_shot_frame(&path);
         let mut hits = 0;
         let mut blocked = 0;
-        for y in 0..3 {
-            for x in 0..3 {
+        for y in 0..16 {
+            for x in 0..16 {
                 let (want, h, b) = analytic_shot(frame, x, y);
                 hits += h;
                 blocked += b;
                 for c in 0..4 {
-                    close(got[y * 3 + x][c], want[c] as f64, 2e-7);
+                    close(got[y * 16 + x][c], want[c] as f64, 2e-7);
                 }
                 if want
                     .iter()
                     .zip(shot_value(frame, x, y))
                     .all(|(v, p)| v.to_bits() == p.to_bits())
                 {
-                    assert_eq!(got[y * 3 + x].map(f32::to_bits), want.map(f32::to_bits));
+                    assert_eq!(got[y * 16 + x].map(f32::to_bits), want.map(f32::to_bits));
                 }
             }
         }
@@ -1289,8 +1289,8 @@ fn registered_animated_shot_exact_ntsc_camera_freeze_and_ingest_replay() {
             r["frame_stats"][i]["stats"]["receiver_blocked_rays"],
             blocked
         );
-        assert_eq!(hits, [56, 64, 64][i]);
-        assert_eq!(blocked, [4, 2, 6][i]);
+        assert_eq!(hits, [1800, 1896, 1920][i]);
+        assert_eq!(blocked, [204, 156, 132][i]);
         let bytes: Vec<u8> = got.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
         assert_eq!(
             r["package"]["frames"][i]["straight_rgba_f32le_sha256"],
@@ -1308,7 +1308,7 @@ fn registered_animated_shot_exact_ntsc_camera_freeze_and_ingest_replay() {
     dispatch(
         &mut s,
         "new_project",
-        &json!({"fps":fps,"width":3,"height":3,"render_quality":"current"}),
+        &json!({"fps":fps,"width":16,"height":16,"render_quality":"current"}),
     )
     .unwrap();
     dispatch(
