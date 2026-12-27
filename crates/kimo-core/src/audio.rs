@@ -53,6 +53,7 @@ fn decode_clip_legacy(path: &str, c: &Clip) -> Vec<f32> {
 
 /// Decode picture-linked holds/reversals through the new source clock.
 pub(crate) fn decode_clip_checked(path: &str, c: &Clip) -> Result<Vec<f32>,AudioError> {
+    if c.audio.native_pcm_clock.is_some() { return native_pcm::decode(path,c); }
     if conform::picture_hold(c) { return Ok(Vec::new()); }
     if conform::picture_conform(c) { return conform::ReversePcm::decode(path,c)?.collect(); }
     Ok(decode_clip_legacy(path,c))
@@ -176,6 +177,7 @@ pub fn mix(p: &Project) -> Vec<f32> {
 }
 /// Propagate errors from picture-linked reverse audio; normal legacy decoding is unchanged.
 pub(crate) fn validate_project_audio(p:&Project)->Result<nested::Plan,AudioError>{
+    native_pcm::validate_project(p).map_err(AudioError::InvalidInput)?;
     crate::reverse_picture::validate_project(p).map_err(AudioError::InvalidInput)?;
     crate::media_pins::verify_used_audio(p)?;
     let plan=nested::Plan::build(p,&p.tracks,false)?;
@@ -329,6 +331,7 @@ fn strict_samples(seconds:f64)->Result<usize,AudioError>{
 }
 pub(crate) fn source_info(path:&str)->Result<serde_json::Value,AudioError>{let raw=crate::color::process::capture(Command::new("ffprobe").args(["-v","error","-select_streams","a:0","-show_entries","stream=sample_rate,channels,time_base","-of","json",path]),1024*1024,std::time::Duration::from_secs(30)).map_err(AudioError::DecodeFailed)?;let v:serde_json::Value=serde_json::from_slice(&raw).map_err(|e|AudioError::DecodeFailed(e.to_string()))?;let streams=v["streams"].as_array().ok_or_else(||AudioError::DecodeFailed("ffprobe returned no stream list".into()))?;let stream=streams.first().ok_or(AudioError::NoAudioTrack)?;Ok(serde_json::json!({"native_rate":stream["sample_rate"].as_str().and_then(|v|v.parse::<u32>().ok()),"native_channels":stream["channels"],"time_base":stream["time_base"]}))}
 pub(crate) fn strict_decode(path:&str,c:&Clip)->Result<Vec<f32>,AudioError>{
+ if c.audio.native_pcm_clock.is_some(){return native_pcm::decode(path,c)}
  if conform::picture_hold(c){return Ok(Vec::new())}if conform::picture_conform(c){return conform::ReversePcm::decode(path,c)?.collect()}
  if !c.speed.is_finite()||c.speed<=0.||!c.in_point.is_finite()||c.in_point<0.||!c.duration.is_finite()||c.duration<0.||[c.audio.pitch,c.audio.highpass,c.audio.lowpass,c.audio.denoise,c.audio.echo].iter().any(|v|!v.is_finite()){return Err(AudioError::InvalidInput("finite clip/audio controls required".into()))}
  let probe=crate::color::process::capture(Command::new("ffprobe").args(["-v","error","-select_streams","a:0","-show_entries","stream=index","-of","json",path]),1024*1024,std::time::Duration::from_secs(30)).map_err(AudioError::DecodeFailed)?;

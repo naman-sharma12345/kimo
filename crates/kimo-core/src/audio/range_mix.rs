@@ -159,6 +159,12 @@ fn reference(
         }
         if crate::av_link::sound_member(p,&clip.id) { span += v.in_point+2.; }
         let mut source_need = bytes(clock(span, true)?)?.saturating_mul(4);
+        if let Some(native) = &v.audio.native_pcm_clock {
+            let samples = clock(v.duration, true)?;
+            // Original immutable byte snapshot, exact native FIR window,
+            // decoded stereo buffer. No legacy seek estimate may omit these.
+            source_need = (native.bytes as usize).saturating_add(samples.saturating_mul(if native.rate == 96000 { 40 } else { 8 })).saturating_add(8192);
+        }
         if conform::picture_conform(&v) {
             if let Ok(plan) = conform::ReversePlan::new(&v) {
                 source_need = plan.decode_bytes().map_err(|e|e.to_string())?
@@ -195,6 +201,7 @@ fn mix_range_validated(p: &Project, wanted: Range<usize>,plan:&super::nested::Pl
         return Ok(Vec::new());
     }
     if plan.audible() || !p.track_mix.is_empty()
+        || super::native_pcm::project_has(p)
         || p.master_speech_level > 0.0
         || (wanted.start == 0 && wanted.end >= total)
     {

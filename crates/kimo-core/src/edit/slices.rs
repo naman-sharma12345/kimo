@@ -50,12 +50,27 @@ fn tail(c: &mut Clip, removed: f64) {
 }
 
 pub(crate) fn cut(c: &mut Clip, at: f64, id: String) -> Clip {
-    let d = at - c.start;
+    let native = c.audio.native_pcm_clock.as_ref().and_then(|clock| {
+        use crate::audio::native_pcm::samples;
+        let rate = crate::audio::SR as u32;
+        let start = samples(c.start, rate).ok()?;
+        let end = start.checked_add(samples(c.duration, rate).ok()?)?;
+        let cut = samples(at, rate).ok()?;
+        let source = samples(c.in_point, clock.rate).ok()?;
+        let advance = cut.checked_sub(start)?.checked_mul(u64::from(clock.rate / rate))?;
+        if cut <= start || cut >= end { return None; }
+        Some((cut - start, end - cut, source.checked_add(advance)?, clock.rate))
+    });
+    let sr = crate::audio::SR as f64;
+    let d = native.map_or(at - c.start, |(left, ..)| left as f64 / sr);
     let mut right = c.clone();
     right.id = id;
     right.start = at;
-    right.duration = c.duration - d;
+    right.duration = native.map_or(c.duration - d, |(_,right, ..)| right as f64 / sr);
     head(&mut right, d);
+    if let Some((_, _, source, rate)) = native {
+        right.in_point = source as f64 / f64::from(rate);
+    }
     if right.audio.fade_in > 0. {
         right.audio.fade_in_offset += d + right.audio.lead;
     }
@@ -71,6 +86,9 @@ pub(crate) fn cut(c: &mut Clip, at: f64, id: String) -> Clip {
             (offset < tr.duration).then_some(tr)
         });
     tail(c, right.duration);
+    if let Some((left, ..)) = native {
+        c.duration = left as f64 / sr;
+    }
     right
 }
 

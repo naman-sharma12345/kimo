@@ -104,7 +104,7 @@ pub fn commands() -> Vec<Command> { vec![
                     "mask" => { c.mask = src.mask.clone(); }
                     "grade" => { c.grade_graph = src.grade_graph.clone(); }
                     "speed" => { c.speed = src.speed; c.speed_curve = src.speed_curve.as_ref().map(|p| scaled(p, k)); c.analytic_speed_curve = src.analytic_speed_curve.as_ref().map(|p|p.scaled_times(k)); c.speed_blend = src.speed_blend; c.time_remap = src.time_remap.clone(); c.time_mode = src.time_mode.clone(); }
-                    "audio" => { let (lead, tail, duck) = (c.audio.lead, c.audio.tail, c.audio.duck_gain.clone()); c.audio = src.audio.clone(); c.audio.duck_gain = duck; c.audio.lead = lead; c.audio.tail = tail; c.audio.volume = scaled(&src.audio.volume, k); }
+                    "audio" => { let (lead, tail, duck) = (c.audio.lead, c.audio.tail, c.audio.duck_gain.clone()); let native_clock = c.audio.native_pcm_clock.clone(); c.audio = src.audio.clone(); c.audio.native_pcm_clock = native_clock; c.audio.duck_gain = duck; c.audio.lead = lead; c.audio.tail = tail; c.audio.volume = scaled(&src.audio.volume, k); }
                     _ => {} } }
                 pasted.push(id.clone());
             }

@@ -194,6 +194,25 @@ pub fn mix_window(p: &Project, t0: f64, t1: f64) -> Vec<f32> { mix_window_memo(p
 fn mix_window_memo(p: &Project, t0: f64, t1: f64, memo: &mut BTreeMap<String, Arc<Vec<f32>>>) -> Result<Vec<f32>, String> {
     let sr = crate::audio::SR as f64;
     let n = ((t1 - t0).max(0.0) * sr).round() as usize;
+    // Native source phase and continuous master state use the same exact
+    // full mix as delivery. Recheck the source pin before every new window,
+    // including a memo hit. The revision memo never authorizes stale media.
+    if crate::audio::native_pcm::project_has(p) {
+        crate::audio::native_pcm::validate_project(p)?;
+        crate::media_pins::verify_used_audio(p)?;
+        const KEY:&str="\0native PCM continuous mix";
+        if !memo.contains_key(KEY) {
+            let full = crate::audio::mix_checked(p).map_err(|e| e.to_string())?;
+            memo.insert(KEY.into(), Arc::new(full));
+        }
+        let full = &memo[KEY];
+        let off = (t0.max(0.) * sr).round() as usize;
+        let mut v = vec![0.; n * 2];
+        let from = off.saturating_mul(2).min(full.len());
+        let len = v.len().min(full.len() - from);
+        v[..len].copy_from_slice(&full[from..from + len]);
+        return Ok(v);
+    }
     // A nest has its own source clock and may feed global processors.
     // Never invent an independent chunk limiter or omit its dialogue here.
     // Cache one continuous render only for this audio revision; on timelines
