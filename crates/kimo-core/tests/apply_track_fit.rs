@@ -124,6 +124,7 @@ fn actual_measured_fit_bakes_editable_vector_matte_with_source_clock_protection(
     assert_eq!(actual,plan["graph"]);
     assert_eq!(actual["nodes"][0]["params"]["points"],points);
     assert_eq!(actual["nodes"][0]["params"]["contours"],contours);
+    assert_eq!(actual["nodes"][0]["params"]["bound_target"]["linear_resample"],s.project.color_pipeline.linear_resample);
     let t=1.+4./24.;
     render::prepare_at(&s.project,&mut s.cache,Some(t)).unwrap();let actual=render::render_frame(&s.project,t,&s.cache).unwrap();
     let(mut mass,mut xsum,mut ysum)=(0.,0.,0.);
