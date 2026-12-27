@@ -369,3 +369,72 @@ fn invalid_registration_geometry_sampling_and_limits_leave_no_artifact() {
         "staging must clean up every rejection"
     );
 }
+
+/// Closed projected rectangular irradiance integral at receiver (0,0),
+/// parallel source plane distance h, arbitrary rectangle relative bounds.
+/// Divergence of (x,y)/(2*(h²+x²+y²)) gives h²/(h²+x²+y²)^2, integrated
+/// independently on the four boundary lines. Cropping the rectangle by a
+/// blocker half-plane uses the same exact integral, not engine quadrature.
+fn rect_irr(h: f64, x0: f64, x1: f64, y0: f64, y1: f64) -> f64 {
+    if x1 <= x0 || y1 <= y0 {
+        return 0.;
+    }
+    let edge = |a: f64, b0: f64, b1: f64| {
+        let q = h.hypot(a);
+        a / (2. * q) * ((b1 / q).atan() - (b0 / q).atan())
+    };
+    edge(x1, y0, y1) - edge(x0, y0, y1) + edge(y1, x0, x1) - edge(y0, x0, x1)
+}
+#[test]
+fn area_penumbra_matches_independent_weighted_rectangular_irradiance_not_visible_sample_fraction() {
+    let mut a = args();
+    let (w, h) = (33usize, 17usize);
+    a["width"] = json!(w);
+    a["height"] = json!(h);
+    a["scene"]["lights"] = json!([]);
+    a["scene"]["nodes"][0]["world"][2][3] = json!(2.5);
+    let light = json!({"center":[0,0,1],"normal":[0,0,1],"u_axis":[1,0,0],"half_size":[1.5,0.75],"radiance":[3.,2.,4.],"samples_per_axis":32});
+    a["options"]["area_lights"] = json!([light]);
+    a["options"]["ambient_irradiance"] = json!([1., 2., 0.5]);
+    let out = render(&a);
+    assert_eq!(out.stats.area_samples, 1024);
+    assert_eq!(out.stats.receiver_pixels, w * h);
+    let mut worst = 0f64;
+    let mut partial = 0;
+    for x in 0..w {
+        let px = 4. * (x as f64 + 0.5 - w as f64 / 2.) / h as f64;
+        // Receiver z4, source z1, blocker z2.5. At that plane x is
+        // (receiver_x+source_x)/2, so blocking x<=0 clips emitter at -px.
+        let lo = -1.5 - px;
+        let hi = 1.5 - px;
+        let total = rect_irr(3., lo, hi, -0.75, 0.75);
+        let visible = rect_irr(3., lo.max(-2. * px), hi, -0.75, 0.75);
+        let p = pixel(&out.transfer, x, h / 2);
+        assert_eq!(p[3], 1.);
+        for j in 0..3 {
+            let am = [1., 2., 0.5][j];
+            let rad = [3., 2., 4.][j];
+            let want = (am + rad * visible) / (am + rad * total);
+            worst = worst.max((p[j] as f64 - want).abs());
+        }
+        if visible > 0. && visible < total {
+            partial += 1;
+        }
+    }
+    assert!(partial >= 10);
+    assert!(
+        worst < 0.015,
+        "continuous independently integrated area-light penumbra error {worst}"
+    );
+    // Source behind the occluder endpoint: each segment stops at its own
+    // rectangle sample; moving caster behind all sample positions is neutral.
+    a["scene"]["nodes"][0]["world"][2][3] = json!(0.5);
+    let neutral = render(&a);
+    assert!(neutral.transfer.d.iter().all(|v| *v == 1.));
+    assert_eq!(neutral.stats.blocked_rays, 0);
+    a["scene"]["nodes"][0]["world"][2][3] = json!(2.5);
+    a["options"]["area_lights"][0]["normal"] = json!([0, 0, -1]);
+    let backside = render(&a);
+    assert!(backside.transfer.d.iter().all(|v| *v == 1.));
+    assert_eq!(backside.stats.shadow_rays, 0);
+}

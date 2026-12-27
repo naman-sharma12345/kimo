@@ -56,6 +56,23 @@ pub struct Sun {
     pub angular_radius_deg: f64,
     pub samples: usize,
 }
+/// One-sided finite rectangular ideal area emitter in explicitly declared
+/// scene units. `radiance` is emitted working-linear RGB radiance per
+/// projected source area and solid angle, not point intensity or irradiance.
+/// This transient ray-render profile does not add visible emitter geometry
+/// or alter the persisted scene Light enum used by existing raster paths.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AreaLight {
+    pub center: V3,
+    pub normal: V3,
+    pub u_axis: V3,
+    pub half_size: [f64; 2],
+    pub radiance: V3,
+    pub samples_per_axis: usize,
+}
+const MAX_AREA_LIGHTS: usize = 16;
+const MAX_AREA_SAMPLES: usize = 4096;
 fn default_grid() -> usize {
     2
 }
@@ -67,6 +84,8 @@ pub struct Options {
     pub ambient_irradiance: V3,
     #[serde(default)]
     pub suns: Vec<Sun>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub area_lights: Vec<AreaLight>,
     /// Fixed centered grid: 1, 2, or 4 samples per pixel axis.
     #[serde(default = "default_grid")]
     pub pixel_grid: usize,
@@ -78,6 +97,8 @@ pub struct Stats {
     pub receiver_subsamples: u64,
     pub shadow_rays: u64,
     pub blocked_rays: u64,
+    /// Active rectangular-emitter quadrature points (zero-radiance lights omitted).
+    pub area_samples: usize,
     pub traversal_work: u64,
     pub caster_triangles: usize,
 }
@@ -271,6 +292,152 @@ fn sun_directions(axis: V3, radius_deg: f64, samples: usize) -> Result<Vec<(V3, 
 }
 
 #[derive(Clone, Copy)]
+pub(super) struct AreaSample {
+    pub(super) position: V3,
+    center: V3,
+    normal: V3,
+    u: V3,
+    v: V3,
+    half: [f64; 2],
+    area_weight: f64,
+    radiance: V3,
+    min_gap: f64,
+}
+impl AreaSample {
+    /// Actual source differential incident radiance integrated over this
+    /// equal-area patch: Le * cos(emitter) * dArea / distance^2. The receiver
+    /// cosine / BRDF and segment visibility belong to the caller, once only.
+    pub(super) fn incident(&self, p: V3) -> Result<Option<(V3, f64, V3)>, String> {
+        let q = sub(p, self.center);
+        let plane = dot(self.normal, q);
+        let gx = (dot(self.u, q).abs() - self.half[0]).max(0.);
+        let gy = (dot(self.v, q).abs() - self.half[1]).max(0.);
+        let gap = plane.hypot(gx).hypot(gy);
+        if gap == 0. {
+            return Err(
+                "invalid_area_light: shading point intersects the rectangular emitter".into(),
+            );
+        }
+        if plane <= 0. {
+            return Ok(None);
+        } // true one-sided emission
+          // Fixed midpoint quadrature is not an adaptive near-field solver.
+          // Refuse points closer to the rectangle than a full sample-cell
+          // diagonal. Off-axis near-coplanar points are allowed if distant
+          // from the *actual rectangle*, rather than its infinite plane.
+        if gap < self.min_gap {
+            return Err("invalid_area_light: receiver too close to rectangle for its sample grid; increase samples_per_axis or separate the emitter".into());
+        }
+        let d = sub(self.position, p);
+        let dist = d[0].hypot(d[1]).hypot(d[2]);
+        let square = dist * dist;
+        if !square.is_finite() || square <= 0. {
+            return Err(
+                "invalid_area_light: emitter distance outside representable integration scale"
+                    .into(),
+            );
+        }
+        let dir = d.map(|v| v / dist);
+        let emit = dot(self.normal, dir.map(|v| -v)).clamp(0., 1.);
+        if emit == 0. {
+            return Ok(None);
+        }
+        let factor = self.area_weight / square * emit;
+        let incident = self.radiance.map(|v| v * factor);
+        if !factor.is_finite() || incident.iter().any(|v| !v.is_finite() || *v < 0.) {
+            return Err("invalid_area_light: finite emitter irradiance overflow".into());
+        }
+        Ok(Some((dir, dist, incident)))
+    }
+}
+fn area_beams(areas: &[AreaLight]) -> Result<Vec<Beam>, String> {
+    if areas.is_empty() {
+        return Ok(Vec::new());
+    }
+    if areas.len() > MAX_AREA_LIGHTS {
+        return Err("invalid_area_light: max16 rectangular emitters".into());
+    }
+    let mut count = 0usize;
+    for light in areas {
+        if !matches!(light.samples_per_axis, 2 | 4 | 8 | 16 | 32) {
+            return Err("invalid_area_light: samples_per_axis must be 2,4,8,16 or 32".into());
+        }
+        count += light.samples_per_axis * light.samples_per_axis;
+        if count > MAX_AREA_SAMPLES {
+            return Err("limit_exceeded: max4096 rectangular emitter samples per render".into());
+        }
+    }
+    crate::resource_limits::reserve(count * std::mem::size_of::<Beam>())?;
+    let mut out = Vec::with_capacity(count);
+    for l in areas {
+        crate::guard::check();
+        if !bounded_vec(l.center)
+            || !bounded_vec(l.normal)
+            || !bounded_vec(l.u_axis)
+            || l.half_size
+                .iter()
+                .any(|v| !v.is_finite() || *v <= 0. || *v > MAX_WORLD)
+            || l.radiance
+                .iter()
+                .any(|v| !v.is_finite() || !(0. ..=1e9).contains(v))
+        {
+            return Err("invalid_area_light: finite bounded center/axes, positive half sizes and nonnegative RGB radiance required".into());
+        }
+        let n = unit(l.normal).map_err(|_| "invalid_area_light: normal must be nonzero")?;
+        let u = unit(l.u_axis).map_err(|_| "invalid_area_light: u_axis must be nonzero")?;
+        if dot(n, u).abs() > 1e-10 {
+            return Err("invalid_area_light: normal and u_axis must be perpendicular".into());
+        }
+        let u = unit(sub(u, n.map(|v| v * dot(n, u))))?;
+        let v = unit(cross(n, u))?;
+        let [hx, hy] = l.half_size;
+        if (0..3).any(|j| l.center[j].abs() + u[j].abs() * hx + v[j].abs() * hy > MAX_WORLD) {
+            return Err(
+                "invalid_area_light: rectangle exceeds supported world coordinate bounds".into(),
+            );
+        }
+        let grid = l.samples_per_axis as f64;
+        let area_weight = (2. * hx / grid) * (2. * hy / grid);
+        let min_gap = 2. * hx.hypot(hy) / grid;
+        if !area_weight.is_finite() || area_weight <= 0. || !min_gap.is_finite() || min_gap <= 0. {
+            return Err(
+                "invalid_area_light: rectangle sample area/spacing outside representable scale"
+                    .into(),
+            );
+        }
+        if l.radiance == [0.; 3] {
+            continue;
+        }
+        for y in 0..l.samples_per_axis {
+            for x in 0..l.samples_per_axis {
+                let ax = hx * (2. * (x as f64 + 0.5) / grid - 1.);
+                let ay = hy * (2. * (y as f64 + 0.5) / grid - 1.);
+                let offset: V3 = std::array::from_fn(|j| u[j] * ax + v[j] * ay);
+                let position = std::array::from_fn(|j| l.center[j] + offset[j]);
+                let actual = sub(position, l.center);
+                if !bounded_vec(position)
+                    || actual == [0.; 3]
+                    || (0..3).any(|j| (actual[j] - offset[j]).abs() > hx.min(hy) * 1e-7)
+                {
+                    return Err("invalid_area_light: rectangle sample positions exceed representable world precision".into());
+                }
+                out.push(Beam::Area(AreaSample {
+                    position,
+                    center: l.center,
+                    normal: n,
+                    u,
+                    v,
+                    half: l.half_size,
+                    area_weight,
+                    radiance: l.radiance,
+                    min_gap,
+                }));
+            }
+        }
+    }
+    Ok(out)
+}
+#[derive(Clone, Copy)]
 pub(super) enum Beam {
     Directional {
         dir: V3,
@@ -281,10 +448,12 @@ pub(super) enum Beam {
         intensity: V3,
         min_distance: f64,
     },
+    Area(AreaSample),
 }
 pub(super) fn beams(
     lights: &[Light],
     suns: &[Sun],
+    areas: &[AreaLight],
     normal: Option<V3>,
 ) -> Result<Vec<Beam>, String> {
     lighting_stage::validate(lights)?;
@@ -333,6 +502,7 @@ pub(super) fn beams(
             }
         }
     }
+    out.extend(area_beams(areas)?);
     Ok(out)
 }
 
@@ -453,6 +623,13 @@ fn transfer_at(
                 }
                 (dir, dist, intensity.map(|v| v * c))
             }
+            Beam::Area(area) => {
+                let Some((dir, dist, incident)) = area.incident(p)? else {
+                    continue;
+                };
+                let c = dot(n, dir).max(0.);
+                (dir, dist, incident.map(|v| v * c))
+            }
         };
         if e.iter().all(|v| *v == 0.) {
             continue;
@@ -515,7 +692,7 @@ pub fn render(scene: &Scene, w: usize, h: usize, opts: &Options) -> Result<Outpu
     }
     let plane = Plane::new(&opts.receiver)?;
     let camera = CameraRays::new(&scene.camera, w, h)?;
-    let beams = beams(&scene.lights, &opts.suns, Some(plane.n))?;
+    let beams = beams(&scene.lights, &opts.suns, &opts.area_lights, Some(plane.n))?;
     let samples = (opts.pixel_grid * opts.pixel_grid) as u64;
     let planned = (pixels as u64)
         .checked_mul(samples)
@@ -534,6 +711,7 @@ pub fn render(scene: &Scene, w: usize, h: usize, opts: &Options) -> Result<Outpu
         receiver_subsamples: 0,
         shadow_rays: 0,
         blocked_rays: 0,
+        area_samples: beams.iter().filter(|b| matches!(b, Beam::Area(_))).count(),
         traversal_work: 0,
         caster_triangles,
     };
@@ -652,6 +830,57 @@ mod tests {
                     assert!((got - want).abs() < 1e-10, "{got} vs {want}");
                 }
             }
+        }
+    }
+    #[test]
+    fn rectangular_quadrature_matches_closed_projected_irradiance_and_one_sided_emission() {
+        let light = AreaLight {
+            center: [0., 0., 1.],
+            normal: [0., 0., 1.],
+            u_axis: [1., 0., 0.],
+            half_size: [1.5, 0.75],
+            radiance: [2., 3., 5.],
+            samples_per_axis: 32,
+        };
+        let beams = area_beams(&[light]).unwrap();
+        assert_eq!(beams.len(), 1024);
+        let mut sum = [0.; 3];
+        for beam in beams {
+            let Beam::Area(sample) = beam else {
+                panic!("area")
+            };
+            let (dir, dist, e) = sample.incident([0., 0., 4.]).unwrap().unwrap();
+            assert!(dist >= 3. && dist < 4.);
+            assert!((dot(dir, dir) - 1.).abs() < 1e-14);
+            for j in 0..3 {
+                sum[j] += e[j] * dot([0., 0., -1.], dir).max(0.);
+            }
+            assert!(sample.incident([0., 0., 0.]).unwrap().is_none());
+            assert!(sample
+                .incident([0., 0., 1.])
+                .unwrap_err()
+                .contains("intersects"));
+            assert!(sample
+                .incident([0., 0., 1.001])
+                .unwrap_err()
+                .contains("too close"));
+        }
+        // Continuous projected form factor: integrate divergence of
+        // (x,y)/(2*(h²+x²+y²)) around the rectangle boundary. This is
+        // independent of either the actual quadrature or a point proxy.
+        let h = 3f64;
+        let a = 1.5f64;
+        let b = 0.75f64;
+        let qa = a.hypot(h);
+        let qb = b.hypot(h);
+        let irr = 2. * (a / qa * (b / qa).atan() + b / qb * (a / qb).atan());
+        for j in 0..3 {
+            let want = irr * [2., 3., 5.][j];
+            assert!(
+                (sum[j] - want).abs() / want < 0.0002,
+                "{} vs {want}",
+                sum[j]
+            );
         }
     }
     #[test]

@@ -96,13 +96,24 @@ fn write_exr(
         .to_file(path)
         .map_err(|e| e.to_string())
 }
+/// Shared typed transient area-emitter schema for native ray beauty and
+/// the matched pinhole catcher; the stored scene Light enum is unchanged.
+pub(super) fn area_light_array_schema() -> Value {
+    let v = |description: &str| json!({"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3,"description":description});
+    json!({"type":"array","maxItems":16,"items":{"type":"object","properties":{
+        "center":v("world-space center in scene units"),"normal":v("one-sided emitted outward world normal"),
+        "u_axis":v("perpendicular rectangle width axis"),"half_size":{"type":"array","items":{"type":"number","exclusiveMinimum":0},"minItems":2,"maxItems":2},
+        "radiance":v("uniform emitted working-linear RGB radiance; not point intensity"),
+        "samples_per_axis":{"type":"integer","enum":[2,4,8,16,32]}},
+        "required":["center","normal","u_axis","half_size","radiance","samples_per_axis"],"additionalProperties":false}})
+}
 pub fn commands() -> Vec<Command> {
     vec![Command{
     name:"render_scene3d_shadow_catcher",
-    description:"Render a camera-registered planar shadow catcher from native opaque 3D geometry. The output is lossless float32 EXR RGB transmittance, or a matching scene-linear RGBA plate multiplied by it. Explicit finite one-sided rectangular receiver; all scene nodes are opaque two-sided casters. Weighted directional and inverse-square point irradiance, unoccluded RGB ambient, optional directional sun angular radius (8/32/128 solid-angle rays), fixed 1/2/4 pixel grid per axis. No inferred tracking, GI, reflection, transparency or foreground beauty merge. Light/plate basis must match declared gamut_id; full-frame F32 EXR, explicit camera_registered assertion and alpha_mode required for optional plate. Atomic new file only.",
+    description:"Render a camera-registered planar shadow catcher from native opaque 3D geometry. The output is lossless float32 EXR RGB transmittance, or a matching scene-linear RGBA plate multiplied by it. Explicit finite one-sided rectangular receiver; all scene nodes are opaque two-sided casters. Weighted directional and inverse-square point irradiance, unoccluded RGB ambient, optional directional sun angular radius (8/32/128 solid-angle rays), explicit one-sided finite rectangular area emitters (source area and cosine, actual segmented occlusion, bounded sample grids), fixed 1/2/4 pixel grid per axis. No inferred tracking, GI, reflection, transparency or foreground beauty merge. Light/plate basis must match declared gamut_id; full-frame F32 EXR, explicit camera_registered assertion and alpha_mode required for optional plate. Atomic new file only.",
     mutates:false,
     schema:obj(vec![
-        ("scene",json!({"type":"object"})),("options",json!({"type":"object"})),
+        ("scene",json!({"type":"object"})),("options",json!({"type":"object","properties":{"receiver":{"type":"object"},"ambient_irradiance":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"pixel_grid":{"type":"integer","enum":[1,2,4]},"suns":{"type":"array","items":{"type":"object"}},"area_lights":area_light_array_schema()},"required":["receiver","ambient_irradiance"],"additionalProperties":false})),
         ("width",json!({"type":"integer"})),("height",json!({"type":"integer"})),
         ("path",s("new output EXR")),("gamut_id",json!({"type":"integer"})),
         ("reference_white_nits",json!({"type":"number"})),
@@ -130,7 +141,7 @@ pub fn commands() -> Vec<Command> {
                 "plate_alpha_mode":plate.as_ref().map(|p|p.alpha_mode),"alpha_policy":if plate.is_some(){"input alpha storage preserved"}else{"1 everywhere"},
                 "receiver":"one-sided finite plane, unoccluded ambient Lambertian irradiance ratio",
                 "registration":"origin-zero square-pixel camera-v2, caller asserted matched plate; no tracking or warp",
-                "foreground_beauty_merged":false,"output":"lossless float32 EXR", "stats":result.stats}))
+                "foreground_beauty_merged":false,"area_light_count":options.area_lights.len(),"output":"lossless float32 EXR", "stats":result.stats}))
         })
     }
 }]

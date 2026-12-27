@@ -471,3 +471,140 @@ fn lens_exr_metadata_and_ray_budget_reject_invalid_profile_without_publication()
     assert!(run(&mut s, &a).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), original);
 }
+
+fn rectangular_light(center: [f64; 3], normal: [f64; 3], half: [f64; 2], samples: usize) -> Value {
+    json!({"center":center,"normal":normal,"u_axis":[1.,0.,0.],"half_size":half,"radiance":[50.,20.,10.],"samples_per_axis":samples})
+}
+/// Dense independent continuous direct-light GGX integral for a centered
+/// one-sided rectangle and coaxial surface/eye. Kernel is projected solid
+/// angle h²/r⁴, not center irradiance or a percentage shadow shortcut.
+fn rectangular_ggx_reference() -> [f64; 3] {
+    let n = 512usize;
+    let (hx, hy, h) = (1.5, 0.75, 3.);
+    let darea = 4. * hx * hy / (n * n) as f64;
+    let albedo = [0.6f64, 0.3, 0.1];
+    let metallic = 0.5;
+    let rough = 0.6f64;
+    let a2 = rough.powi(4);
+    let radiance = [50., 20., 10.];
+    let mut out = [0.; 3];
+    for iy in 0..n {
+        for ix in 0..n {
+            let x = hx * (2. * (ix as f64 + 0.5) / n as f64 - 1.);
+            let y = hy * (2. * (iy as f64 + 0.5) / n as f64 - 1.);
+            let square = x * x + y * y + h * h;
+            let nl = h / square.sqrt();
+            let nh = ((1. + nl) / 2.).sqrt();
+            let d = a2 / (std::f64::consts::PI * (nh * nh * (a2 - 1.) + 1.).powi(2));
+            let vis = 0.5 / (nl + (nl * nl * (1. - a2) + a2).sqrt());
+            for j in 0..3 {
+                let f0 = 0.04 * (1. - metallic) + metallic * albedo[j];
+                let f = f0 + (1. - f0) * (1. - nh).powi(5);
+                let brdf =
+                    (1. - metallic) * (1. - f) * albedo[j] / std::f64::consts::PI + f * d * vis;
+                out[j] += brdf * radiance[j] * darea * nl * nl / square;
+            }
+        }
+    }
+    out
+}
+#[test]
+fn finite_rectangular_emitter_real_ggx_matches_dense_integral_and_is_one_sided() {
+    let mut a = args();
+    a["width"] = json!(9);
+    a["height"] = json!(9);
+    a["scene"]["lights"] = json!([]);
+    a["scene"]["materials"][0] = mat([0.6, 0.3, 0.1], 0.5, 0.6);
+    a["options"]["area_lights"] = json!([rectangular_light(
+        [0., 0., 1.],
+        [0., 0., 1.],
+        [1.5, 0.75],
+        32
+    )]);
+    let f = render(&a);
+    let p = px(&f, 4, 4);
+    let truth = rectangular_ggx_reference();
+    assert_eq!(p[3], 1.);
+    assert_eq!(f.stats.area_samples, 1024);
+    assert_eq!(f.stats.shadow_rays, 9 * 9 * 1024);
+    for j in 0..3 {
+        assert!(
+            (p[j] as f64 - truth[j]).abs() / truth[j] < 0.0003,
+            "{} vs {}",
+            p[j],
+            truth[j]
+        );
+    }
+    // Explicit one-sided orientation, and no 'point intensity' reinterpretation.
+    a["options"]["area_lights"][0]["normal"] = json!([0., 0., -1.]);
+    let back = render(&a);
+    assert_eq!(px(&back, 4, 4), [0., 0., 0., 1.]);
+    assert_eq!(back.stats.shadow_rays, 0);
+}
+#[test]
+fn area_softbox_visibility_is_actual_finite_segments_not_center_shadow_or_infinite_ray() {
+    let mut a = args();
+    a["width"] = json!(9);
+    a["height"] = json!(9);
+    a["scene"]["lights"] = json!([]);
+    a["options"]["area_lights"] = json!([rectangular_light(
+        [1.5, 0., 1.],
+        [0., 0., 1.],
+        [1., 0.75],
+        16
+    )]);
+    let lit = px(&render(&a), 4, 4);
+    assert!(lit[0] > 0. && lit[3] == 1.);
+    a["scene"]["sources"]
+        .as_array_mut()
+        .unwrap()
+        .push(quad(0.24, 1.26, -10., 10.));
+    a["scene"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(node(1, 0, 0., 2.5));
+    // Camera center ray at x=0 misses the blocker, but every light sample
+    // from emitter x in [.5,2.5] crosses the finite blocker x∈[.25,1.25].
+    let shadow = render(&a);
+    assert_eq!(px(&shadow, 4, 4), [0., 0., 0., 1.]);
+    assert!(shadow.stats.blocked_rays >= 256);
+    a["scene"]["nodes"][1]["world"][2][3] = json!(0.5); // beyond emitter plane z=1
+    let beyond = render(&a);
+    assert_eq!(px(&beyond, 4, 4), lit);
+}
+#[test]
+fn area_source_profile_rejects_near_field_bad_axes_aggregate_and_joint_lens_budget_atomically() {
+    let d = FixtureDir::new("native-area-light");
+    let path = d.file("invalid.exr");
+    let mut a = args();
+    a["path"] = json!(path);
+    a["width"] = json!(9);
+    a["height"] = json!(9);
+    a["scene"]["lights"] = json!([]);
+    let good = rectangular_light([0., 0., 1.], [0., 0., 1.], [1.5, 0.75], 32);
+    let mut s = Session::new();
+    let near = rectangular_light([0., 0., 3.99], [0., 0., 1.], [1.5, 0.75], 2);
+    let mut bad = good.clone();
+    bad["u_axis"] = json!([0., 0., 1.]);
+    for light in [
+        near,
+        bad,
+        rectangular_light([0., 0., 1.], [0., 0., 1.], [1.5, 0.75], 3),
+    ] {
+        a["options"]["area_lights"] = json!([light]);
+        let err = run(&mut s, &a).unwrap_err();
+        assert!(err.contains("invalid_area_light"), "{err}");
+        assert!(!path.exists());
+    }
+    a["options"]["area_lights"] = json!(vec![good.clone(); 5]);
+    assert!(run(&mut s, &a).unwrap_err().contains("4096"));
+    assert!(!path.exists());
+    a["options"]["area_lights"] = json!([good]);
+    a["width"] = json!(64);
+    a["height"] = json!(64);
+    a["options"]["lens"] = json!({"focus_distance":4.,"aperture_radius":0.5,"samples":256});
+    assert!(run(&mut s, &a)
+        .unwrap_err()
+        .contains("planned camera/light rays"));
+    assert!(!path.exists());
+}

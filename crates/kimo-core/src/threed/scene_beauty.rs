@@ -6,8 +6,8 @@ use super::{
     scene::Scene,
     scene_texture::{Footprint, TextureSet},
     shadow_catcher::{
-        self, bounded_vec, cross, dot, sub, Beam, CameraRays, Sun, MAX_RAYS, MAX_TRAVERSAL,
-        MAX_WORLD, V3,
+        self, bounded_vec, cross, dot, sub, AreaLight, Beam, CameraRays, Sun, MAX_RAYS,
+        MAX_TRAVERSAL, MAX_WORLD, V3,
     },
     spatial::{Hit, Occluders, Ray},
     texture_material::Surface,
@@ -35,6 +35,8 @@ pub struct Options {
     pub ambient_irradiance: V3,
     #[serde(default)]
     pub suns: Vec<Sun>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub area_lights: Vec<AreaLight>,
     #[serde(default = "default_grid")]
     pub pixel_grid: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -47,6 +49,7 @@ pub struct Stats {
     pub primary_rays: u64,
     /// Number of equal-area lens samples per fixed image-plane subpixel.
     pub aperture_samples: usize,
+    pub area_samples: usize,
     pub shadow_rays: u64,
     pub blocked_rays: u64,
     pub traversal_work: u64,
@@ -398,6 +401,12 @@ fn shade(
                     Some(position),
                 )
             }
+            Beam::Area(area) => {
+                let Some((dir, _, incident)) = area.incident(p.p)? else {
+                    continue;
+                };
+                (dir, incident, Some(area.position))
+            }
         };
         let nl = dot(p.n, dir).max(0.);
         if nl == 0. || dot(p.g, dir) <= 0. {
@@ -410,7 +419,7 @@ fn shade(
             // shifted point parallel to the exact shading ray.
             if dist == 0. || dot(d, dir) <= 0. || dot(d, p.g) <= 0. {
                 return Err(
-                    "invalid_light: point emitter intersects numerical shading origin tolerance"
+                    "invalid_light: finite emitter intersects numerical shading origin tolerance"
                         .into(),
                 );
             }
@@ -514,7 +523,7 @@ pub fn render_textured(
     }
     let camera = CameraRays::new(&scene.camera, w, h)?;
     let lens = lens_samples(&camera, opts.lens.as_ref())?;
-    let beams = shadow_catcher::beams(&scene.lights, &opts.suns, None)?;
+    let beams = shadow_catcher::beams(&scene.lights, &opts.suns, &opts.area_lights, None)?;
     let samples = (opts.pixel_grid * opts.pixel_grid) as u64 * lens.len() as u64;
     let planned = (pixels as u64)
         .checked_mul(samples)
@@ -532,6 +541,7 @@ pub fn render_textured(
     d.resize(pixels * 4, 0.);
     let mut stats = Stats {
         aperture_samples: lens.len(),
+        area_samples: beams.iter().filter(|b| matches!(b, Beam::Area(_))).count(),
         ..Stats::default()
     };
     let mut work = MAX_TRAVERSAL;
