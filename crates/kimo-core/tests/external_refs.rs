@@ -289,7 +289,7 @@ fn open_sites_are_classified() {
         ("editorial/dailies.rs", 1, "project-derived original media input already resolved by editorial_tools::source_path / Project::resolve"),
         ("ext/surround_master/fold_down.rs", 1, "exact header/PCM read of only the engine-created private native and folded WAVs; no additional original source or project path"),
         ("ext/surround_master/movie.rs", 5, "one private native WAVE PCM header/hash read, three FFmpeg input sites reading only engine-generated staged picture/master/movie, one final staged movie size"),
-        ("ext/surround_master/bus.rs", 6, "two private engine-generated PCM spool reads (bus processing and exact float tap) plus four test-only emitted WAVE inspections"),
+        ("ext/surround_master/bus.rs", 7, "two private engine-generated PCM spool reads and a staged peak-safe PCM24 master verification reopen plus four test-only emitted WAVE inspections"),
         ("ext/surround_master/stems.rs", 4, "private staged PCM24 master read before packaging; three test-only reads/stats of generated TAR/WAV fixtures"),
         ("ext/surround_master/convolution.rs", 1, "PROJECT-DERIVED registered impulse-response asset resolved through Project::resolve before bounded regular WAVE stat/open and exact content pin"),
         ("ext/surround_master/native_pitch/source.rs", 4, "PROJECT-DERIVED pinned original via resolver, private immutable native float spool, FFmpeg reads only that verified spool for explicit SRC, reopened converted spool"),
