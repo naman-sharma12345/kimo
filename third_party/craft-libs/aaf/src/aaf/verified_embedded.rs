@@ -127,8 +127,21 @@ fn obj(o: &Obj, p: u16) -> Result<&Obj> {
 }
 fn vec(o: &Obj, p: u16, set_allowed: bool) -> Result<&[Obj]> {
     match o.get(p) {
-        Some(Value::StrongVec(v)) => Ok(v),
-        Some(Value::StrongSet(v, _)) if set_allowed => Ok(v),
+        // Content and definition collections must be actual identity-indexed
+        // sets, never vectors masquerading as a dictionary or Mob map.
+        Some(Value::StrongVec(v)) if !set_allowed || p == pid::PARAMETERS => Ok(v),
+        Some(Value::StrongSet(v, key)) if set_allowed => {
+            let valid = match p {
+                pid::MOBS => *key == pid::MOB_ID,
+                pid::ESSENCE_DATA => *key == pid::ESSENCE_MOB_ID,
+                pid::PARAMETERS => matches!(*key, pid::IDENTIFICATION | pid::PARAMETER_DEFINITION),
+                _ => *key == pid::IDENTIFICATION,
+            };
+            if !valid {
+                return Err(bad(format!("invalid identity-indexed object collection {p:04x}")));
+            }
+            Ok(v)
+        }
         _ => Err(bad(format!("missing or invalid object collection {p:04x}"))),
     }
 }
@@ -565,7 +578,7 @@ pub fn read(bytes: &[u8]) -> Result<EmbeddedSound> {
     if bytes.is_empty() || bytes.len() > MAX_AAF_BYTES {
         return Err(bad("AAF source exceeds bounded 32 MiB input"));
     }
-    let root = store::read(bytes).map_err(bad)?;
+    let root = store::read_verified(bytes).map_err(bad)?;
     let header = obj(&root, pid::ROOT_HEADER)?;
     let content = obj(header, pid::CONTENT)?;
     let dict = obj(header, pid::DICTIONARY)?;

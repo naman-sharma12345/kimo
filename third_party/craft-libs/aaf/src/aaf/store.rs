@@ -376,6 +376,8 @@ struct R<'a> {
     owned: std::collections::HashSet<usize>,
     /// Bytes of weak-reference target paths copied into the tree so far.
     path_bytes: usize,
+    /// Only the verified embedded sound profile requires exact set identity.
+    strict_sets: bool,
 }
 
 const MAX_DEPTH: usize = 200;
@@ -387,6 +389,17 @@ const MAX_PATH_BYTES: usize = 64 << 20;
 
 /// Parse the object tree of an AAF compound file (the root object).
 pub(crate) fn read(bytes: &[u8]) -> Result<Obj, String> {
+    read_with_set_validation(bytes, false)
+}
+
+/// Embedded sound transfer must agree with a reader which resolves StrongSet
+/// objects by their serialized search keys, not just their local storage names.
+/// Keep permissive historical interchange behavior separate.
+pub(crate) fn read_verified(bytes: &[u8]) -> Result<Obj, String> {
+    read_with_set_validation(bytes, true)
+}
+
+fn read_with_set_validation(bytes: &[u8], strict_sets: bool) -> Result<Obj, String> {
     let cf = CompoundFile::open(bytes).map_err(|e| e.to_string())?;
     cf.validate_root_chain().map_err(|e| e.to_string())?;
     let mut paths = Vec::new();
@@ -407,7 +420,7 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Obj, String> {
             }
         }
     }
-    let mut r = R { cf, paths, objects: 0, materialized_stream_bytes: 0, owned: Default::default(), path_bytes: 0 };
+    let mut r = R { cf, paths, objects: 0, materialized_stream_bytes: 0, owned: Default::default(), path_bytes: 0, strict_sets };
     r.obj(0, 0)
 }
 
@@ -416,6 +429,33 @@ fn rd_u16(b: &[u8], at: usize) -> Option<u16> {
 }
 fn rd_u32(b: &[u8], at: usize) -> Option<u32> {
     b.get(at..at + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+/// Return the property of the referenced object which is its actual identity.
+/// The supported pyaaf2 Parameters set labels its key as DefinitionObject's
+/// Identification (1B01), but Parameter.unique_key is the actual Definition
+/// (4C01). Resolve only this explicit OperationGroup.Parameters convention;
+/// never ignore any serialized key bytes or substitute an arbitrary property.
+/// See pyaaf2 1.7.1 misc.Parameter.unique_property and StrongRefSetProperty.
+fn verified_set_key(parent: &Obj, property: u16, key_pid: u16, size: usize) -> Result<u16, String> {
+    use super::ids::{self, cls, pid};
+    let expected = match (parent.class, property) {
+        (cls::CONTENT_STORAGE, pid::MOBS) => Some(pid::MOB_ID),
+        (cls::CONTENT_STORAGE, pid::ESSENCE_DATA) => Some(pid::ESSENCE_MOB_ID),
+        (cls::DICTIONARY, 0x2603..=0x260B) => Some(pid::IDENTIFICATION),
+        (ids::META_DICTIONARY, pid::META_CLASS_DEFINITIONS | pid::META_TYPE_DEFINITIONS) => Some(pid::META_IDENTIFICATION),
+        (cls::OPERATION_GROUP, pid::PARAMETERS) => {
+            if !matches!(key_pid, pid::IDENTIFICATION | pid::PARAMETER_DEFINITION) || size != 16 {
+                return Err(bad("invalid strong set index parameter identity property/width"));
+            }
+            return Ok(pid::PARAMETER_DEFINITION);
+        }
+        _ => None,
+    };
+    if expected.is_some_and(|p| p != key_pid) || !matches!(size, 16 | 32) || set_key_size(key_pid) != size {
+        return Err(bad("invalid strong set index identity property/width"));
+    }
+    Ok(key_pid)
 }
 
 impl R<'_> {
@@ -497,10 +537,40 @@ impl R<'_> {
                         let key_pid = rd_u16(&idx, 12).ok_or_else(|| bad("short set index"))?;
                         let key_size = *idx.get(14).ok_or_else(|| bad("short set index"))? as usize;
                         let stride = 8 + key_size;
+                        let mut unique_local = std::collections::HashSet::new();
+                        let mut unique_search = std::collections::HashSet::new();
+                        let object_key_pid = if self.strict_sets {
+                            let actual = verified_set_key(&o, pid, key_pid, key_size)?;
+                            if count.checked_mul(stride).and_then(|n| n.checked_add(15)) != Some(idx.len()) {
+                                return Err(bad("strong set index count/length mismatch"));
+                            }
+                            actual
+                        } else {
+                            key_pid
+                        };
                         for k in 0..count {
-                            let key = rd_u32(&idx, 15 + k * stride).ok_or_else(|| bad("short set index"))?;
+                            let offset = 15 + k * stride;
+                            let key = rd_u32(&idx, offset).ok_or_else(|| bad("short set index"))?;
+                            let search_key = if self.strict_sets {
+                                if rd_u32(&idx, offset + 4) != Some(1) {
+                                    return Err(bad("strong set index reference count is not one"));
+                                }
+                                let bytes = &idx[offset + 8..offset + stride];
+                                if !unique_local.insert(key) || !unique_search.insert(bytes) {
+                                    return Err(bad("duplicate strong set index key"));
+                                }
+                                Some(bytes)
+                            } else {
+                                None
+                            };
                             let c = self.child(entry, &format!("{name}{{{key:x}}}"))?;
-                            items.push(self.obj(c, depth + 1)?);
+                            let child = self.obj(c, depth + 1)?;
+                            if let Some(search_key) = search_key {
+                                if child.data(object_key_pid) != Some(search_key) {
+                                    return Err(bad("strong set index search key differs from object identity"));
+                                }
+                            }
+                            items.push(child);
                         }
                         Value::StrongSet(items, key_pid)
                     }
