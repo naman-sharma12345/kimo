@@ -166,7 +166,9 @@ fn strict_projective_roto_invalid_shape_fold_registration_and_domain_are_atomic(
 
 fn bind_source(s: &Session, c: &Value, mut g: Value) -> Value {
     let clip = s.project.find_clip(c.as_str().unwrap()).unwrap();
-    let kimo_core::model::Source::Media { asset } = &clip.source else { panic!("expected media") };
+    let kimo_core::model::Source::Media { asset } = &clip.source else {
+        panic!("expected media")
+    };
     g["nodes"][0]["params"]["bound_target"] = json!({
         "asset_id":asset, "in_point":clip.in_point, "speed":clip.speed, "fps":s.project.fps,
         "fit":clip.props.get("fit").map_or(0.,|p|p.base), "frame_blend":s.project.frame_blend_conform,
@@ -180,42 +182,90 @@ fn bound_matte_matches_held_picture_at_subframes_and_safe_fixed_native_split() {
     let g = bind_source(&s, &c, graph("cutout"));
     let before = serde_json::to_vec(&s.project).unwrap();
     let mut branch = g.clone();
-    branch["nodes"].as_array_mut().unwrap().push(json!({"id":"other","type":"solid","params":{"color":[1,0,0,1]}}));
+    branch["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"other","type":"solid","params":{"color":[1,0,0,1]}}));
     branch["nodes"][0]["inputs"]["source"] = json!("other");
-    assert!(attach(&mut s, &c, branch).unwrap_err().contains("direct owning clip source"));
+    assert!(attach(&mut s, &c, branch)
+        .unwrap_err()
+        .contains("direct owning clip source"));
     let mut frozen = g.clone();
     frozen["nodes"].as_array_mut().unwrap().push(json!({"id":"shutter","type":"exposure","inputs":{"source":"matte"},"params":{"duration":0.04,"samples":4}}));
     frozen["output"] = json!("shutter");
-    assert!(attach(&mut s, &c, frozen).unwrap_err().contains("frozen-input graph exposure"));
+    assert!(attach(&mut s, &c, frozen)
+        .unwrap_err()
+        .contains("frozen-input graph exposure"));
     assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
     attach(&mut s, &c, g).unwrap();
+    // The low-level direct API cannot use a fitted graph by pretending a
+    // detached buffer is the owning conformed source, even with its actual
+    // stored params and strings.
+    let fx = s.project.find_clip(c.as_str().unwrap()).unwrap().effects[0].clone();
+    let mut forged = Frame::new(W, H);
+    let err = kimo_core::effects::apply("vfx_graph", &fx.params, &fx.strings, &mut forged, 0.25, 0)
+        .unwrap_err();
+    assert!(err.contains("exact timeline host"), "{err}");
+    let err = render::render_frame_opts(&s.project, 0.25, &render::Cache::new(), true)
+        .err()
+        .expect("missing source should not render a bound matte");
+    assert!(err.contains("not exactly prepared"), "{err}");
     let sample = frame(&mut s, 0.25).unwrap();
-    let subframe = frame(&mut s, 0.25+0.5/24.).unwrap();
-    assert_eq!(sample.d, subframe.d, "matte must not move over an unchanged held source picture");
+    let subframe = frame(&mut s, 0.25 + 0.5 / 24.).unwrap();
+    assert_eq!(
+        sample.d, subframe.d,
+        "matte must not move over an unchanged held source picture"
+    );
     let independent = area(15, 8, 0.25) * 0.5;
     let i = (8 * W + 15) * 4;
-    assert!((subframe.d[i+3] as f64-independent).abs()<2e-6);
+    assert!((subframe.d[i + 3] as f64 - independent).abs() < 2e-6);
+    // The native frame-index epsilon can round a subframe immediately
+    // before the trimmed exclusive out-point to the following frame.
+    // A bound matte must use the actual last frame, not the next quad.
+    let prior_tail = frame(&mut s, 5. / 24.).unwrap();
+    call(&mut s, "trim_clip", json!({"clip_id":c,"duration":0.25}));
+    let end_relative = frame(&mut s, 0.25 - 1e-8).unwrap();
+    assert_eq!(
+        prior_tail.d, end_relative.d,
+        "trimmed half-open held frame drift"
+    );
+    call(&mut s, "undo", json!({}));
     let prior = frame(&mut s, 0.75).unwrap();
     // KIMOPX is a verified single fixed raster; head shifts cannot
     // resample a different native frame. Offset and graph move together.
     call(&mut s, "split_clip", json!({"clip_id":c,"at":0.5}));
     let after = frame(&mut s, 0.75).unwrap();
-    assert_eq!(prior.d, after.d, "fixed original and matte must survive the split");
+    assert_eq!(
+        prior.d, after.d,
+        "fixed original and matte must survive the split"
+    );
 }
 #[test]
 fn typed_roto_refuses_adjustment_host_before_mutation_and_render() {
     let d = Temp::new();
     let (mut s, c) = setup(&d);
     let track = call(&mut s, "add_track", json!({}))["track_id"].clone();
-    let adj = call(&mut s, "add_adjustment_layer", json!({"track_id":track,"start":0,"duration":1}))["clip_id"].clone();
+    let adj = call(
+        &mut s,
+        "add_adjustment_layer",
+        json!({"track_id":track,"start":0,"duration":1}),
+    )["clip_id"]
+        .clone();
     let before = serde_json::to_vec(&s.project).unwrap();
     for mode in ["matte", "cutout"] {
         let e = attach(&mut s, &adj, graph(mode)).unwrap_err();
-        assert!(e.contains("adjustment layer") && e.contains("preserve matte alpha"), "{e}");
+        assert!(
+            e.contains("adjustment layer") && e.contains("preserve matte alpha"),
+            "{e}"
+        );
         assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
     }
     attach(&mut s, &c, graph("cutout")).unwrap();
-    s.project.find_clip_mut(c.as_str().unwrap()).unwrap().source = kimo_core::model::Source::Adjustment;
+    s.project.find_clip_mut(c.as_str().unwrap()).unwrap().source =
+        kimo_core::model::Source::Adjustment;
     let e = frame(&mut s, 0.25).err().expect("direct host must refuse");
-    assert!(e.contains("adjustment layer") && e.contains("preserve matte alpha"), "{e}");
+    assert!(
+        e.contains("adjustment layer") && e.contains("preserve matte alpha"),
+        "{e}"
+    );
 }

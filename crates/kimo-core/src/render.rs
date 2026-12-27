@@ -557,7 +557,7 @@ fn decode_grid_at(p: &Project,c: &Clip,path:&str,a:usize,n:usize,seek_base:Optio
 }
 
 pub(crate) fn media_index(c:&Clip,lt:f64,fps:f64)->usize{if let Some((a,_,_))=c.remap_pos(lt.max(0.),fps){return a}if c.has_speed_ramp(){return c.source_index(lt,fps)}(lt.max(0.)*fps+1e-6).floor() as usize}
-fn media_total(c:&Clip,fps:f64)->usize{
+pub(crate) fn media_total(c:&Clip,fps:f64)->usize{
     if c.time_remap.is_none(){if let Some(clock)=&c.analytic_speed_curve{
         let (local,held)=match c.time_mode{TimeMode::Freeze{at}=>(at.max(0.),true),_=>(c.duration,clock.rate_at((c.duration-1e-9).max(0.))==0.)};
         let x=(c.source_time(local)+c.picture_source_phase(fps))*fps;
@@ -1560,7 +1560,7 @@ pub fn render_frame_opts(p_in: &Project, t: f64, cache: &Cache, transparent: boo
         if c.effects.iter().any(|e| crate::effects2::needs_backdrop(&e.kind)) { crate::comp3d::flush(&mut out, &mut g3, p, t); BACKDROP.with(|b| *b.borrow_mut() = Some(std::rc::Rc::new(Frame { w, h, d: out.d.clone() }))); }
         if c.effects.iter().any(|e| e.kind == "relight" || e.kind == "fracture_glass") { crate::lighting::set_scene(Some(std::rc::Rc::new(crate::lighting::build_scene(&p.lights, &p.materials, t)))); }
         let fc; let ce: &Clip = match resolve_flares(p, &c.effects, t, lt, cache)? { Some(e) => { fc = Clip { effects: e, ..(**c).clone() }; &fc } None => &**c };
-        let tp=std::time::Instant::now(); let r = apply_effects_masked(p, ce, &mut f, lt, seed, t, cache); crate::lighting::set_scene(None); BACKDROP.with(|b| *b.borrow_mut() = None); r?; prof("effects", tp); f };
+        let tp=std::time::Instant::now(); let r = apply_effects_masked(p, ce, &mut f, lt, seed, t, cache, false); crate::lighting::set_scene(None); BACKDROP.with(|b| *b.borrow_mut() = None); r?; prof("effects", tp); f };
         if let Some(m) = &c.mask { apply_mask(&mut f, m, lt); if !m.layers.is_empty() { let refs = |id: &str| render_clip_alone(p, id, t, cache); let ctx = crate::masks::Ctx { refs: &refs, fps: p.fps }; crate::masks::apply_stack(&mut f, &m.layers, lt, &ctx); } }
         let mut op = crate::keyframe::clamp_prop("opacity", xprop(p, c, "opacity", lt)) as f32; // the composed (parent x local) opacity is clamped at draw: an elastic/back overshoot never draws past 0..1, while a keep_world local opacity above 1 still composes
         let mut c_blend = c.blend.as_str();
@@ -2444,8 +2444,8 @@ fn layer_place(p: &Project, c: &Clip, lt: f64, w: usize, h: usize) -> crate::lay
     if let Some(q) = c.props.get(crate::pushwipe::OUT_DX) { pl.dx += q.base; } if let Some(q) = c.props.get(crate::pushwipe::OUT_DY) { pl.dy += q.base; }
     pl
 }
-fn apply_effects_masked(p: &Project, c: &Clip, f: &mut Frame, lt: f64, seed: u64, t: f64, cache: &Cache) -> Result<(), String> {
-    crate::ec_bridge::with_host(p, c, t, cache, || {
+fn apply_effects_masked(p: &Project, c: &Clip, f: &mut Frame, lt: f64, seed: u64, t: f64, cache: &Cache, exact_source: bool) -> Result<(), String> {
+    crate::ec_bridge::with_host_source(p, c, t, cache, exact_source, || {
         apply_effect_stack(p, c, &c.effects, f, lt, seed, t, cache)?;
         if let Some(g)=&c.grade_graph{g.apply(f,lt,seed,p.fps)?;}
         p.grade_scopes.apply_clip(p,&c.id,f,lt,seed)?;
@@ -2509,7 +2509,7 @@ pub(crate) fn render_ec_layer_sample(p: &Project, c: &Clip, t: f64, stage: crate
             Some(effects) => { resolved = Clip { effects, ..c.clone() }; &resolved }
             None => c
         };
-        apply_effects_masked(p, target, &mut f, lt, (t * p.fps).round() as u64, t, cache)?;
+        apply_effects_masked(p, target, &mut f, lt, (t * p.fps).round() as u64, t, cache, true)?;
     }
     if stage != LayerStage::Source {
         if let Some(m) = &c.mask {
@@ -2549,7 +2549,7 @@ pub(crate) fn render_effect_prefix(p: &Project, c: &Clip, lt: f64, count: usize,
     } else {c};
     crate::ec_bridge::with_host(p, target, t, cache, || {
         let mut f = temporal_source_frame(p, c, lt, cache)?;
-        apply_effect_stack(p, target, &target.effects[..effs.len()], &mut f, lt, seed, t, cache)?;
+        crate::ec_bridge::with_exact_host_source(||apply_effect_stack(p, target, &target.effects[..effs.len()], &mut f, lt, seed, t, cache))?;
         Ok(f)
     })
 }
@@ -2704,7 +2704,7 @@ pub fn render_mask_png(p: &Project, clip_id: &str, mask_id: Option<&str>, t: f64
     prepare_at(p, cache, Some(t))?;
     let c = p.tracks.iter().flat_map(|tr| tr.clips.iter()).find(|c| c.id == clip_id).ok_or("no such clip")?; let lt = t - c.start; let seed = (t * p.fps).round() as u64;
     let (w, h) = (p.width as usize, p.height as usize);
-    let mut f = source_frame(p, c, lt, cache); apply_effects_masked(p, c, &mut f, lt, seed, t, cache)?;
+    let mut f = source_frame(p, c, lt, cache); apply_effects_masked(p, c, &mut f, lt, seed, t, cache, false)?;
     if let Some(m) = &c.mask { let mut tmp = Frame { w, h, d: f.d.clone() }; apply_mask(&mut tmp, m, lt); if m.shape != "stack" { for i in 0..w * h { f.d[i * 4 + 3] = tmp.d[i * 4 + 3]; } } }
     let cache_ref: &Cache = cache; let refs = |id: &str| render_clip_alone(p, id, t, cache_ref); let ctx = crate::masks::Ctx { refs: &refs, fps: p.fps };
     let layers = c.mask.as_ref().map(|m| m.layers.clone()).unwrap_or_default();
@@ -2887,7 +2887,7 @@ fn static_layer(p: &Project, c: &Clip, lt: f64, seed: u64, t: f64, cache: &Cache
         for (k, y) in (cr.y0..cr.y1).enumerate() { f.d[(y * w + cr.x0) * 4..(y * w + cr.x1) * 4].copy_from_slice(&cr.d[k * cw * 4..(k + 1) * cw * 4]); }
         return Ok(Some(f));
     }
-    let mut f = source_frame(p, c, lt, cache); apply_effects_masked(p, c, &mut f, lt, seed, t, cache)?;
+    let mut f = source_frame(p, c, lt, cache); apply_effects_masked(p, c, &mut f, lt, seed, t, cache, false)?;
     let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0usize, 0usize);
     for y in 0..h { let row = &f.d[y * w * 4..(y + 1) * w * 4]; if let Some(a) = (0..w).find(|&x| (0..4).any(|j| row[x * 4 + j].to_bits() != 0)) { let b = (0..w).rev().find(|&x| (0..4).any(|j| row[x * 4 + j].to_bits() != 0)).unwrap(); x0 = x0.min(a); x1 = x1.max(b + 1); y0 = y0.min(y); y1 = y1.max(y + 1); } }
     if x1 <= x0 { x0 = 0; y0 = 0; x1 = 0; y1 = 0; }

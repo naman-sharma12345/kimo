@@ -184,19 +184,9 @@ impl Spec {
         if !t.is_finite() || t < 0. || t >= self.end - eps {
             return Err("projective roto graph clock outside explicit half-open measured span; no extrapolation".into());
         }
-        // A same-source fit measures frames from the host's held, conformed
-        // picture lattice. At a subframe the decoder still displays the
-        // current frame; moving its matte toward a future observation would
-        // break that correspondence. Detached/manual graphs remain freely
-        // interpolable vector animation on their authored graph clock.
-        let t = if let Some(b) = &self.bound_target {
-            (t * b.fps + 1e-6).floor() / b.fps
-        } else {
-            t
-        };
-        if !t.is_finite() || t < 0. || t >= self.end - eps {
-            return Err("projective roto sampled frame clock outside explicit measured span".into());
-        }
+        // For a same-source fit, the actual owning host supplies the held
+        // picture's frame clock. Detached/manual graphs retain continuous
+        // authored animation; no inferred time snapping here.
         // Explicit hold through the final sampled frame interval. Earlier
         // in-betweens linearly interpolate measured correspondences, not H
         // matrix coefficients or ordinary Bézier handles.
@@ -225,7 +215,10 @@ pub(super) fn validate_graph_bindings(g: &Graph) -> Result<(), String> {
         // keeping source/input pictures fixed. It is not a complete plate
         // shutter and must not move a fitted matte over the held picture.
         if g.nodes.iter().any(|n| n.kind == "exposure") {
-            return Err("projective roto fitted source contract cannot use frozen-input graph exposure".into());
+            return Err(
+                "projective roto fitted source contract cannot use frozen-input graph exposure"
+                    .into(),
+            );
         }
     }
     Ok(())
@@ -398,14 +391,14 @@ pub(crate) fn project_has(p: &Project) -> bool {
         })
         || p.hooks.values().flatten().any(|h| declares(&h.args))
 }
-fn check_bound_target(p: &Project, c: &Clip, e: &Effect, n: &Value) -> Result<(), String> {
-    let Some(value) = n.pointer("/params/bound_target").filter(|v| !v.is_null()) else {
+fn check_bound_target(p: &Project, c: &Clip, e: &Effect, params: &Value) -> Result<(), String> {
+    let Some(value) = params.get("bound_target").filter(|v| !v.is_null()) else {
         return Ok(());
     };
     let b = BoundTarget::deserialize(value)
         .map_err(|e| format!("projective roto bound target: {e}"))?;
-    let end = n
-        .pointer("/params/end")
+    let end = params
+        .get("end")
         .and_then(Value::as_f64)
         .ok_or("projective roto bound target lacks end")?;
     let fail = || {
@@ -467,7 +460,10 @@ fn check_bound_target(p: &Project, c: &Clip, e: &Effect, n: &Value) -> Result<()
         // choose different source pictures, even with matching fps metadata.
         // Only the fixed single-frame native pixel source is currently
         // certifiable without re-decoding the original registered grid.
-        let fixed = p.assets.get(&b.asset_id).is_some_and(|a| a.path.ends_with(".kimopx"));
+        let fixed = p
+            .assets
+            .get(&b.asset_id)
+            .is_some_and(|a| a.path.ends_with(".kimopx"));
         if !fixed {
             return Err("projective roto fitted source-clock drift: compressed/other media head shift may reset conform phase; re-track or pre-bake to a verified fixed decode grid before splitting or trimming the head".into());
         }
@@ -500,6 +496,47 @@ fn check_bound_target(p: &Project, c: &Clip, e: &Effect, n: &Value) -> Result<()
     }
     Ok(())
 }
+/// Match the picture the native decoder actually owns at this clip-local
+/// instant. Clamp only its true half-open final frame (the host decoder's
+/// legacy epsilon can select the exclusive out-point just before the end),
+/// never an arbitrary short/missing decode window.
+pub(crate) fn host_frame_clock(
+    p: &Project,
+    c: &Clip,
+    e: &Effect,
+    params: &Value,
+    local: f64,
+    cache: &crate::render::Cache,
+    exact_source: bool,
+) -> Result<f64, String> {
+    check_bound_target(p, c, e, params)?;
+    if params.get("bound_target").is_none_or(Value::is_null) {
+        return Err("projective roto fitted source contract is absent".into());
+    }
+    if !local.is_finite() || local < 0. || local >= c.duration {
+        return Err("projective roto owning clip time outside its half-open source span".into());
+    }
+    let total = crate::render::media_total(c, p.fps);
+    let index = crate::render::media_index(c, local, p.fps).min(total - 1);
+    // A normal media draw must really have the requested picture; older
+    // generic media paths can clamp against a shorter decode window. The
+    // temporal resolver separately checks exact coverage before returning
+    // its sparse frame and marks that scoped source as checked.
+    if !exact_source
+        && !cache
+            .frames_of(&c.id)
+            .is_some_and(|f| f.covers(index, index))
+    {
+        return Err("projective roto fitted source frame is not exactly prepared; no arbitrary edge-frame substitution".into());
+    }
+    let offset = e.params.get("graph_offset").map_or(0., |q| q.base);
+    let t = index as f64 / p.fps + offset;
+    if !t.is_finite() {
+        return Err("projective roto sampled frame clock is nonfinite".into());
+    }
+    Ok(t)
+}
+
 fn live_binding(p: &Project, t: &[Track]) -> Result<(), String> {
     for c in t.iter().flat_map(|t| &t.clips) {
         adjustment_host(c)?;
@@ -522,7 +559,7 @@ fn live_binding(p: &Project, t: &[Track]) -> Result<(), String> {
                 .flatten()
                 .filter(|n| n.get("type").and_then(Value::as_str) == Some(KIND))
             {
-                check_bound_target(p, c, e, n)?;
+                check_bound_target(p, c, e, n.get("params").unwrap_or(&Value::Null))?;
             }
         }
         if let Source::Precomp { tracks: n, .. } = &c.source {
@@ -574,7 +611,7 @@ pub(crate) fn validate_project(p: &Project) -> Result<(), String> {
                         {
                             return Err("projective roto registered graph canvas differs from project; re-track or remove/rebuild graph before resize".into());
                         }
-                        check_bound_target(p, c, e, n)?;
+                        check_bound_target(p, c, e, n.get("params").unwrap_or(&Value::Null))?;
                     }
                 }
                 super::program::cached(&v.to_string(), false)?;
