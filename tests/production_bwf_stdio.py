@@ -25,7 +25,7 @@ def chunk(tag,data,n=None):
     return tag+U32(len(data) if n is None else n)+data+bytes(len(data)%2)
 
 
-def bext(reference):
+def bext(reference,rate=RATE):
     b=bytearray(602)
     b[:22]=b"Reviewed location test"
     b[256:272]=b"Test recorder 01"
@@ -35,7 +35,7 @@ def bext(reference):
     struct.pack_into("<QH",b,338,reference,2)
     b[348:412]=bytes(range(64))  # synthetic nonzero prior identifier field
     struct.pack_into("<5h",b,412,-2300,600,-100,-1800,-1900)
-    return bytes(b)+b"A=PCM,F=96000,W=24,T=technical fixture\r\n"
+    return bytes(b)+f"A=PCM,F={rate},W=24,T=technical fixture\r\n".encode()
 
 
 def track_xml(reference, *, extra="", conflicting=False, duplicate=False, rate=RATE):
@@ -73,7 +73,7 @@ def pcm(channels,frames):
 def wave(raw,reference=REF,ixml=None,rate=RATE,channels=4,rf64=True,bad_count=False,extra=b""):
     align=channels*3
     fmt=struct.pack("<HHIIHHHHI16s",0xfffe,channels,rate,rate*align,align,24,22,24,0,GUID)
-    p=chunk(b"bext",bext(reference))+chunk(b"fmt ",fmt)+chunk(b"JUNK",b"odd")+chunk(b"fact",U32(len(raw)//align))
+    p=chunk(b"bext",bext(reference,rate))+chunk(b"fmt ",fmt)+chunk(b"JUNK",b"odd")+chunk(b"fact",U32(len(raw)//align))
     p+=chunk(b"data",raw,0xffffffff if rf64 else None)
     if ixml is not None:p+=chunk(b"iXML",ixml)
     p+=extra
@@ -175,6 +175,7 @@ def proof(k,d):
     deny(args|{"output_originator_reference":"ORIG-TAKE-123"},"must differ")
     bad=d/"bad source.wav"
     for xml,why in [(track_xml(REF,duplicate=True),"ambiguous"),(track_xml(REF,conflicting=True),"timestamp conflicts"),
+                    (track_xml(REF).replace(f"<BWF_TIME_REFERENCE_LOW>{REF}</BWF_TIME_REFERENCE_LOW>".encode(),f"<BWF_TIME_REFERENCE_LOW>{REF+1}</BWF_TIME_REFERENCE_LOW>".encode()),"BEXT timestamp conflicts"),
                     (track_xml(REF).replace(b"encoding='utf-8'",b"encoding='UTF-16'"),"declaration conflicts"),
                     (b'<!DOCTYPE BWFXML [<!ENTITY x SYSTEM "file:///not-authorized">]><BWFXML>&x;</BWFXML>',"invalid bounded iXML")]:
         b=wave(raw,ixml=xml);bad.write_bytes(b)

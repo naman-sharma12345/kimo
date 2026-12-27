@@ -523,3 +523,73 @@ pub(super) fn write_crop(
     f.sync_all().map_err(err)?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn selected_pcm_mutation_after_review_cannot_publish() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let dir = loop {
+            let p = std::env::temp_dir().join(format!(
+                "kimo-bwf-mutated-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match std::fs::create_dir(&p) {
+                Ok(()) => break p,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("reserve BWF proof directory: {e}"),
+            }
+        };
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _owned = Cleanup(dir.clone());
+        let source = dir.join("reviewed.wav");
+        let mut fmt = Vec::new();
+        for v in [1u16, 1] {
+            fmt.extend(v.to_le_bytes());
+        }
+        for v in [48000u32, 144000] {
+            fmt.extend(v.to_le_bytes());
+        }
+        for v in [3u16, 24] {
+            fmt.extend(v.to_le_bytes());
+        }
+        let mut body = b"WAVE".to_vec();
+        chunk(&mut body, b"bext", &[0; 602]).unwrap();
+        chunk(&mut body, b"fmt ", &fmt).unwrap();
+        chunk(&mut body, b"data", &[1, 2, 3, 4, 5, 6, 7, 8, 9]).unwrap();
+        let mut h = b"RIFF".to_vec();
+        h.extend((body.len() as u32).to_le_bytes());
+        h.extend(body);
+        std::fs::write(&source, h).unwrap();
+        let window = Crop { start: 1, count: 1 };
+        let reviewed = scan(&source, Some(window)).unwrap();
+        let mut f = OpenOptions::new().write(true).open(&source).unwrap();
+        f.seek(SeekFrom::Start(reviewed.data_offset + 3)).unwrap();
+        f.write_all(&[99]).unwrap();
+        f.sync_all().unwrap();
+        drop(f);
+        let output = dir.join("no-publish.wav");
+        let new_bext = reviewed.bext.derived(1, None).unwrap();
+        let result = crate::render::staged_output::publish_new(output.to_str().unwrap(), |stage| {
+            write_crop(
+                &source,
+                Path::new(stage),
+                &reviewed,
+                window,
+                &new_bext,
+                None,
+            )
+        });
+        assert!(result.unwrap_err().contains("selected PCM changed"));
+        assert!(!output.exists());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    }
+}
