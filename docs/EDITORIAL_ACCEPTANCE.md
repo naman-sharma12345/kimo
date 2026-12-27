@@ -567,6 +567,13 @@ refusal, and an earlier L-cut whose picture ends before the extraction but
 whose sound does not. This profile does not claim arbitrary partial clip
 extraction, transcript or multicam ripple, or cross-rate nested rendering.
 
+For a fractional NTSC extraction, an existing whole linked sound may
+shift only if its projected 48 kHz length and relative sample offset to
+the picture anchor remain unchanged. The integer oracle includes both
+a one-sample sync drift (picture shift -1601, sound shift -1602) and a
+one-sample length increase (3203 to 3204 samples), which are refused
+without touching source geometry or history.
+
 #### Linked edit audible occupancy
 
 Linked move/trim/roll/ripple and duplicate retain their existing picture-track
