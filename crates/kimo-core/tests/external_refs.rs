@@ -231,6 +231,7 @@ fn open_sites_are_classified() {
         ("ext/look_tools.rs", 2, "font helper reads resolve_font families or fixed system font fallback paths; file_frame reads explicit ref_path argument rather than persistent project media"),
         ("ext/sfx.rs", 1, "synthesis uses a built-in lavfi recipe selected from known kinds, not a file input; generated WAV becomes a normal registered Asset.path when imported"),
         ("ext/surround_master/mod.rs", 2, "PROJECT-DERIVED multichannel source resolved via Project::resolve, then a read of its own private decoded native-surround PCM"),
+        ("ext/production_bwf/wire.rs", 1, "explicit caller-selected recorder BWF input native path resolved in inspect/trim; exact full hash and selected-sample verification; engine-owned staged output reopened for check, no persisted path"),
         ("ext/surround_master/master_qc.rs", 1, "explicit caller-selected finished WAVE source resolved through Project::resolve; same bounded regular-file read helper used again to verify full current file identity, no project reference persisted"),
         ("ext/interchange_tools.rs", 1, "explicit caller interchange XML/OTIO import file; any imported media becomes normal registered Asset.path"),
         ("ext/captions_io.rs", 1, "explicit caller captions SRT/ASS/etc import file; cue data is copied, not a project input path"),
