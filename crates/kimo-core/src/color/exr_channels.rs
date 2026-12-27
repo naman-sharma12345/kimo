@@ -676,6 +676,68 @@ pub(crate) fn environment_cells(src: &Path, gamut: usize, white: f64)
     Ok((x.part.layer_size.width(), x.part.layer_size.height(), x.pixels))
 }
 
+/// Explicit reviewed sequence contract layered on the exact ordinary native
+/// decoder. This returns the same straight float codes the ordinary timeline
+/// will consume; no proxy, output transfer, gamut conversion or derivative.
+pub(crate) struct SequenceFrameSpec {
+    pub dims: (usize, usize),
+    pub gamut: usize,
+    pub white: f64,
+    pub sample: SampleType,
+    /// "opaque" is an RGB file (missing A); otherwise exact RGBA storage.
+    pub alpha: &'static str,
+    pub source_frame: i64,
+    pub rate: (i64,i64),
+}
+pub(crate) fn verified_sequence_frame(
+    path: &Path, spec: &SequenceFrameSpec, budget: usize,
+) -> Result<crate::effects::Frame,String> {
+    let r=Request{source_path:String::new(),path:String::new(),part_index:0,
+        channels:Channels{r:"R".into(),g:"G".into(),b:"B".into(),a:None},domain:Domain::Color,
+        alpha_mode:Some(Alpha::Straight)};
+    let loaded=load_registered(&r,path,Profile::NativeStill(budget))?;
+    let h=&loaded.part;let a=&h.own_attributes;let sh=&h.shared_attributes;
+    let dims=(h.layer_size.width(),h.layer_size.height());
+    if dims!=spec.dims || h.channels.list.iter().any(|c|c.sample_type!=spec.sample) {
+        return Err("sequence raster or uniform HALF/FLOAT storage differs from manifest".into());
+    }
+    let tagged=explicit_kimo_alpha(h)?;
+    let has_alpha=h.channels.list.iter().any(|c|c.name.eq("A"));
+    match spec.alpha {
+        "opaque" if !has_alpha && tagged.is_none()=>{},
+        "straight" if has_alpha && tagged!=Some(Alpha::Associated)=>{},
+        // The ordinary reader cannot infer unmarked premultiplication.
+        "associated" if has_alpha && tagged==Some(Alpha::Associated)=>{},
+        _=>return Err("EXR alpha convention or channel set conflicts with reviewed manifest; associated requires explicit Kimo alpha tag".into()),
+    }
+    if sh.chromaticities.is_none() || a.white_luminance.is_none() ||
+        a.screen_window_center!=Vec2(0.,0.) || a.screen_window_width!=1. ||
+        sh.time_code.is_some() || a.frames_per_second.is_some_and(|(n,d)| n<=0 || d==0 || i64::from(n)*spec.rate.1 != i64::from(d)*spec.rate.0) ||
+        a.view_name.is_some() || a.multi_view_names.is_some() ||
+        a.environment_map.is_some() || a.wrap_mode_name.is_some() ||
+        a.original_data_window.is_some() || a.world_to_camera.is_some() ||
+        a.world_to_normalized_device.is_some() ||
+        a.layer_name.as_ref().is_some_and(|n|n.eq("display-linear-master")) {
+        return Err("sequence requires explicit scene-linear chromaticities, white and unambiguous flat single-view registration".into());
+    }
+    verify_beauty_color(h,spec.gamut,spec.white)?;
+    let fps=spec.rate.0 as f64/spec.rate.1 as f64;
+    for (k,v) in sh.other.iter().chain(a.other.iter()) {
+        if ["kimoAlphaMode","colorInteropID","ocioColorSpace","oiio:ColorSpace"].iter().any(|n|k.eq(*n)) {
+            continue
+        }
+        let accepted=if k.eq("kimoTimelineFrame"){matches!(v,AttributeValue::I32(n) if i64::from(*n)==spec.source_frame)}
+            else if k.eq("kimoTimelineSeconds"){matches!(v,AttributeValue::F64(n) if *n==spec.source_frame as f64/fps)}
+            else if k.eq("kimoProjectFps"){matches!(v,AttributeValue::F64(n) if *n==fps)}
+            else if k.eq("kimoPlateFrame"){matches!(v,AttributeValue::I32(n) if i64::from(*n)==spec.source_frame)}
+            else if k.eq("kimoPlateRateNum"){matches!(v,AttributeValue::I32(n) if i64::from(*n)==spec.rate.0)}
+            else if k.eq("kimoPlateRateDen"){matches!(v,AttributeValue::I32(n) if i64::from(*n)==spec.rate.1)}
+            else {false};
+        if !accepted{return Err("EXR sequence has unknown custom metadata or a contradicting frame/clock marker".into());}
+    }
+    Ok(crate::effects::Frame{w:dims.0,h:dims.1,d:loaded.pixels.into_flattened()})
+}
+
 /// Raw ST maps intentionally do not accept a color encoding or ambiguous
 /// projection/view/timing metadata. Non-semantic standard text fields are
 /// fine; unknown custom attributes must be normalized explicitly upstream.
