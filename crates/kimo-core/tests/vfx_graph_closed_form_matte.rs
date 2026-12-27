@@ -298,3 +298,25 @@ fn bad_clean_plate_at_hard_background_refuses_impossible_recomposition_but_matte
         .expect("physically impossible clean-plate reconstruction must refuse");
     assert!(err.contains("cannot recompose zero-alpha pixel 0"), "{err}");
 }
+
+#[test]
+fn adjustment_host_cannot_silently_discard_solved_alpha() {
+    let d = Temp::new();
+    let (mut s, ids) = setup(&d, false);
+    let track = call(&mut s, "add_track", json!({}))["track_id"].clone();
+    let adjustment = call(&mut s, "add_adjustment_layer", json!({"track_id":track,"start":0,"duration":1}))["clip_id"].clone();
+    let before = serde_json::to_vec(&s.project).unwrap();
+    let mut hosts = ids.clone();
+    hosts[0] = adjustment;
+    for mode in ["matte", "cutout", "clean_plate_cutout"] {
+        let e = attach(&mut s, &hosts, graph(mode), mode == "clean_plate_cutout").unwrap_err();
+        assert!(e.contains("adjustment layer") && e.contains("preserve solved alpha"), "{e}");
+        assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
+    }
+    // A direct-library caller cannot bypass authoring guards by constructing
+    // an unsupported clip object, even after its original graph was valid.
+    attach(&mut s, &ids, graph("cutout"), false).unwrap();
+    s.project.find_clip_mut(ids[0].as_str().unwrap()).unwrap().source = kimo_core::model::Source::Adjustment;
+    let e = frame(&mut s).err().expect("direct host must refuse");
+    assert!(e.contains("adjustment layer") && e.contains("preserve solved alpha"), "{e}");
+}
