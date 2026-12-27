@@ -380,6 +380,13 @@ pub(crate) fn preview_vfr_track(
         "-dn",
         "-map_metadata",
         "-1",
+        // Native admission already requires 1:1 sample aspect. The raw
+        // pipe has no SAR header, so attach the identical metadata without
+        // a rescale or any modification to the selected picture words.
+        "-vf",
+        "setsar=1",
+        "-filter_threads",
+        "1",
         "-c:v",
         "libx264",
         "-qp",
