@@ -6,7 +6,8 @@ use super::{
     scene::Scene,
     scene_texture::{Footprint, TextureSet},
     shadow_catcher::{
-        self, bounded_vec, cross, dot, sub, Beam, CameraRays, Sun, MAX_RAYS, MAX_TRAVERSAL, V3,
+        self, bounded_vec, cross, dot, sub, Beam, CameraRays, Sun, MAX_RAYS, MAX_TRAVERSAL,
+        MAX_WORLD, V3,
     },
     spatial::{Hit, Occluders, Ray},
     texture_material::Surface,
@@ -17,6 +18,17 @@ use serde::{Deserialize, Serialize};
 fn default_grid() -> usize {
     2
 }
+/// Ideal geometric thin-lens aperture in explicitly declared scene units.
+/// Focus is positive camera-axis Z, not Euclidean distance or the far plane.
+/// Radiance is normalized by the sampled aperture area; no f-stop exposure,
+/// lens distortion, diffraction, vignetting or sensor model is implied.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Lens {
+    pub focus_distance: f64,
+    pub aperture_radius: f64,
+    pub samples: usize,
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Options {
@@ -25,12 +37,16 @@ pub struct Options {
     pub suns: Vec<Sun>,
     #[serde(default = "default_grid")]
     pub pixel_grid: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lens: Option<Lens>,
 }
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Stats {
     pub covered_pixels: usize,
     pub covered_subsamples: u64,
     pub primary_rays: u64,
+    /// Number of equal-area lens samples per fixed image-plane subpixel.
+    pub aperture_samples: usize,
     pub shadow_rays: u64,
     pub blocked_rays: u64,
     pub traversal_work: u64,
@@ -44,6 +60,112 @@ pub struct Output {
     pub height: usize,
     pub associated_rgba: Vec<f32>,
     pub stats: Stats,
+}
+#[derive(Clone, Copy)]
+struct LensSample {
+    origin: V3,
+    /// None is the exact old pinhole path; no zero-add arithmetic changes.
+    direction_delta: Option<V3>,
+}
+impl LensSample {
+    fn ray(self, camera: &CameraRays, pinhole_direction: V3) -> Ray {
+        let direction = match self.direction_delta {
+            None => pinhole_direction,
+            Some(delta) => std::array::from_fn(|j| pinhole_direction[j] + delta[j]),
+        };
+        Ray {
+            origin: self.origin,
+            direction,
+            t_min: camera.near,
+            t_max: 4e9,
+        }
+    }
+}
+fn lens_samples(camera: &CameraRays, lens: Option<&Lens>) -> Result<Vec<LensSample>, String> {
+    let pinhole = || {
+        vec![LensSample {
+            origin: camera.origin,
+            direction_delta: None,
+        }]
+    };
+    let Some(lens) = lens else {
+        return Ok(pinhole());
+    };
+    let f = lens.focus_distance;
+    let r = lens.aperture_radius;
+    if !f.is_finite()
+        || f <= camera.near
+        || f > MAX_WORLD
+        || !r.is_finite()
+        || r < 0.
+        || r / f > 0.25
+    {
+        return Err("invalid_lens: finite camera-axis focus > near and <= 1e9 scene units; aperture radius 0..focus/4 required".into());
+    }
+    if r == 0. {
+        if lens.samples != 1 {
+            return Err(
+                "invalid_lens: zero-radius pinhole requires exactly one aperture sample".into(),
+            );
+        }
+        return Ok(pinhole());
+    }
+    let extent = camera.aperture_extent(r);
+    if (0..3).any(|j| camera.origin[j].abs() + extent[j] > MAX_WORLD) {
+        return Err("invalid_lens: full circular aperture exceeds supported world bounds".into());
+    }
+    let (rings, sectors) = match lens.samples {
+        4 => (1, 4),
+        16 => (2, 8),
+        64 => (4, 16),
+        256 => (8, 32),
+        _ => {
+            return Err("invalid_lens: positive aperture requires 4, 16, 64 or 256 samples".into())
+        }
+    };
+    let mut out = Vec::with_capacity(lens.samples);
+    // Equal area annular-sector midpoints: r^2 is uniform over a disk.
+    // Opposite sectors are emitted in exact signed pairs; alternating ring
+    // phase reduces spoke aliasing. The radial second moment is exactly R^2/2
+    // for every supported quadrature count, including the 4-ray preview.
+    for ring in 0..rings {
+        let radial = r * ((ring as f64 + 0.5) / rings as f64).sqrt();
+        let stagger = if ring % 2 == 0 { 0.5 } else { 1.0 };
+        for sector in 0..sectors / 2 {
+            let angle = std::f64::consts::TAU * (sector as f64 + stagger) / sectors as f64;
+            let (sin, cos) = angle.sin_cos();
+            for sign in [1., -1.] {
+                let nominal = camera.aperture_offset(sign * radial * cos, sign * radial * sin);
+                let origin = std::array::from_fn(|j| camera.origin[j] + nominal[j]);
+                let represented = sub(origin, camera.origin);
+                // A lens offset below representable world precision cannot focus
+                // reliably. Reject instead of degenerating to an accidental
+                // pinhole or badly shifted focus point at an enormous translation.
+                if !bounded_vec(origin)
+                    || represented == [0.; 3]
+                    || (0..3).any(|j| (represented[j] - nominal[j]).abs() > r * 1e-7)
+                {
+                    return Err(
+                    "invalid_lens: aperture origin exceeds representable supported world precision"
+                        .into(),
+                );
+                }
+                // P(t) = O_lens + t * (D_pinhole - offset / F).
+                // At t=F all aperture rays meet the same pinhole focus-plane
+                // point. Lens offsets lie in the camera XY plane; t retains
+                // positive camera-axis Z (up to represented-coordinate precision).
+                let delta = represented.map(|v| -v / f);
+                if delta == [0.; 3] || delta.iter().any(|v| !v.is_finite()) {
+                    return Err("invalid_lens: aperture direction underflow/overflow".into());
+                }
+                out.push(LensSample {
+                    origin,
+                    direction_delta: Some(delta),
+                });
+            }
+        }
+    }
+    Ok(out)
 }
 struct Triangle {
     indices: [u32; 3],
@@ -391,8 +513,9 @@ pub fn render_textured(
         return Err("invalid_scene_beauty: pixel_grid 1,2,4 and bounded nonnegative ambient irradiance required".into());
     }
     let camera = CameraRays::new(&scene.camera, w, h)?;
+    let lens = lens_samples(&camera, opts.lens.as_ref())?;
     let beams = shadow_catcher::beams(&scene.lights, &opts.suns, None)?;
-    let samples = (opts.pixel_grid * opts.pixel_grid) as u64;
+    let samples = (opts.pixel_grid * opts.pixel_grid) as u64 * lens.len() as u64;
     let planned = (pixels as u64)
         .checked_mul(samples)
         .and_then(|n| n.checked_mul(1 + beams.len() as u64))
@@ -407,7 +530,10 @@ pub fn render_textured(
     d.try_reserve_exact(pixels * 4)
         .map_err(|e| format!("native scene beauty allocation: {e}"))?;
     d.resize(pixels * 4, 0.);
-    let mut stats = Stats::default();
+    let mut stats = Stats {
+        aperture_samples: lens.len(),
+        ..Stats::default()
+    };
     let mut work = MAX_TRAVERSAL;
     if let Some(geometry) = geometry {
         stats.triangles = geometry.index.triangles();
@@ -421,37 +547,37 @@ pub fn render_textured(
                         for u in 0..opts.pixel_grid {
                             let off = |i: usize| (i as f64 + 0.5) / opts.pixel_grid as f64;
                             let dir = camera.direction(x as f64 + off(u), y as f64 + off(v));
-                            // Camera-v2 local direction z=1: t is camera-axis depth.
-                            let ray = Ray {
-                                origin: camera.origin,
-                                direction: dir,
-                                t_min: camera.near,
-                                t_max: 4e9,
-                            };
-                            stats.primary_rays += 1;
-                            if let Some(hit) = geometry.closest(&ray, &mut work)? {
-                                let p = geometry.surface(
-                                    &hit,
-                                    &ray,
-                                    differential,
-                                    opts.pixel_grid,
-                                    textures,
-                                )?;
-                                if p.textured {
-                                    stats.textured_subsamples += 1;
+                            // Integrate aperture and image-plane samples jointly.
+                            // The UV derivatives hold the lens point fixed;
+                            // integrating aperture samples is the actual defocus,
+                            // not an additional footprint/post-process blur.
+                            for sample in &lens {
+                                let ray = sample.ray(&camera, dir);
+                                stats.primary_rays += 1;
+                                if let Some(hit) = geometry.closest(&ray, &mut work)? {
+                                    let p = geometry.surface(
+                                        &hit,
+                                        &ray,
+                                        differential,
+                                        opts.pixel_grid,
+                                        textures,
+                                    )?;
+                                    if p.textured {
+                                        stats.textured_subsamples += 1;
+                                    }
+                                    let lin = shade(
+                                        &p,
+                                        &geometry,
+                                        &beams,
+                                        opts.ambient_irradiance,
+                                        &mut stats,
+                                        &mut work,
+                                    )?;
+                                    for j in 0..3 {
+                                        sum[j] += lin[j];
+                                    }
+                                    alpha += 1;
                                 }
-                                let lin = shade(
-                                    &p,
-                                    &geometry,
-                                    &beams,
-                                    opts.ambient_irradiance,
-                                    &mut stats,
-                                    &mut work,
-                                )?;
-                                for j in 0..3 {
-                                    sum[j] += lin[j];
-                                }
-                                alpha += 1;
                             }
                         }
                     }
@@ -531,6 +657,136 @@ mod texture_ray_tests {
         let dx = (direct(x + h, y).0, direct(x - h, y).0);
         let dy = (direct(x, y + h).0, direct(x, y - h).0);
         for j in 0..2 {
+            assert!((f.dx[j] - (dx.0[j] - dx.1[j]) / (4. * h)).abs() < 1e-10);
+            assert!((f.dy[j] - (dy.0[j] - dy.1[j]) / (4. * h)).abs() < 1e-10);
+        }
+    }
+}
+
+#[cfg(test)]
+mod lens_geometry_tests {
+    use super::*;
+    #[test]
+    fn aperture_quadrature_has_unbiased_centroid_and_exact_uniform_disk_radial_second_moment() {
+        let c = crate::camera_projection::Camera {
+            eye: [0.; 3],
+            pan: 0.,
+            tilt: 0.,
+            roll: 0.,
+            sensor_height: 24.,
+            focal_length: 35.,
+            near: 0.1,
+        };
+        let camera = CameraRays::new(&c, 32, 32).unwrap();
+        for count in [4, 16, 64, 256] {
+            let lens = Lens {
+                focus_distance: 4.,
+                aperture_radius: 0.8,
+                samples: count,
+            };
+            let samples = lens_samples(&camera, Some(&lens)).unwrap();
+            let mut centroid = [0.; 3];
+            let mut second = 0.;
+            for s in samples {
+                for j in 0..3 {
+                    centroid[j] += s.origin[j];
+                }
+                second += dot(s.origin, s.origin);
+            }
+            assert!(centroid.iter().all(|v| v.abs() < 1e-12));
+            assert!((second / count as f64 - 0.8f64.powi(2) / 2.).abs() < 1e-12);
+        }
+    }
+    #[test]
+    fn rotated_aperture_rays_land_on_exact_common_camera_focus_plane() {
+        let c = crate::camera_projection::Camera {
+            eye: [1.2, -2., 3.],
+            pan: 37.,
+            tilt: -15.,
+            roll: 24.,
+            sensor_height: 24.,
+            focal_length: 35.,
+            near: 0.1,
+        };
+        let (w, h) = (641, 359);
+        let camera = CameraRays::new(&c, w, h).unwrap();
+        let lens = Lens {
+            focus_distance: 8.,
+            aperture_radius: 1.,
+            samples: 64,
+        };
+        let samples = lens_samples(&camera, Some(&lens)).unwrap();
+        assert_eq!(samples.len(), 64);
+        let (x, y) = (513.25, 101.75);
+        let dir = camera.direction(x, y);
+        let mut mean = [0.; 2];
+        for sample in samples {
+            let local = c.view(sample.origin).unwrap();
+            assert!(local[2].abs() < 1e-12);
+            assert!(local[0].hypot(local[1]) <= 1.0 && local[0].hypot(local[1]) > 0.);
+            mean[0] += local[0];
+            mean[1] += local[1];
+            let ray = sample.ray(&camera, dir);
+            let focus =
+                std::array::from_fn(|j| ray.origin[j] + lens.focus_distance * ray.direction[j]);
+            let p = c.project(focus, w as u32, h as u32).unwrap().unwrap();
+            assert!(
+                (p[0] - x).abs() < 1e-10
+                    && (p[1] - y).abs() < 1e-10
+                    && (p[2] - lens.focus_distance).abs() < 1e-12,
+                "{p:?}"
+            );
+            assert_eq!(ray.t_min, c.near);
+        }
+        assert!(mean.iter().all(|v| v.abs() < 1e-12));
+    }
+    #[test]
+    fn fixed_aperture_ray_uv_differential_matches_independent_neighbor_intersections() {
+        let c = crate::camera_projection::Camera {
+            eye: [1.2, -0.5, -3.],
+            pan: 7.,
+            tilt: -11.,
+            roll: 3.,
+            sensor_height: 24.,
+            focal_length: 35.,
+            near: 0.1,
+        };
+        let cam = CameraRays::new(&c, 641, 359).unwrap();
+        let sample = lens_samples(
+            &cam,
+            Some(&Lens {
+                focus_distance: 7.,
+                aperture_radius: 0.6,
+                samples: 16,
+            }),
+        )
+        .unwrap()[6];
+        let positions = [[-2., -2., 4.], [3., -1., 5.], [-1., 4., 6.]];
+        let uv = [[0.2, -0.3], [2.7, 0.4], [-0.1, 1.9]];
+        let a = sub(positions[1], positions[0]);
+        let b = sub(positions[2], positions[0]);
+        let n = cross(a, b);
+        let eval = |x: f64, y: f64| {
+            let ray = sample.ray(&cam, cam.direction(x, y));
+            let t = dot(n, sub(positions[0], ray.origin)) / dot(n, ray.direction);
+            let p = std::array::from_fn(|j| ray.origin[j] + t * ray.direction[j]);
+            let v = sub(p, positions[0]);
+            let (aa, ab, bb) = (dot(a, a), dot(a, b), dot(b, b));
+            let den = aa * bb - ab * ab;
+            let u = (dot(v, a) * bb - dot(v, b) * ab) / den;
+            let w = (dot(v, b) * aa - dot(v, a) * ab) / den;
+            let bary = [1. - u - w, u, w];
+            let coord: [f64; 2] = std::array::from_fn(|j| (0..3).map(|k| uv[k][j] * bary[k]).sum());
+            (coord, bary, t, ray)
+        };
+        let (x, y) = (325.25, 177.75);
+        let (q, bary, t, ray) = eval(x, y);
+        let f = uv_footprint(positions, uv, bary, &ray, t, cam.differential(), 2);
+        let h = 1e-3;
+        let dx = (eval(x + h, y).0, eval(x - h, y).0);
+        let dy = (eval(x, y + h).0, eval(x, y - h).0);
+        for j in 0..2 {
+            assert!((f.uv[j] - q[j]).abs() < 1e-12);
             assert!((f.dx[j] - (dx.0[j] - dx.1[j]) / (4. * h)).abs() < 1e-10);
             assert!((f.dy[j] - (dy.0[j] - dy.1[j]) / (4. * h)).abs() < 1e-10);
         }

@@ -3,7 +3,7 @@
 use super::kit::*;
 use crate::threed::{
     scene::Scene,
-    scene_beauty::{self, Options, Output},
+    scene_beauty::{self, Lens, Options, Output},
     scene_texture::{TextureInput, TextureSet},
 };
 fn read<T: serde::de::DeserializeOwned>(a: &Value, k: &str) -> Result<T, String> {
@@ -13,7 +13,13 @@ fn read<T: serde::de::DeserializeOwned>(a: &Value, k: &str) -> Result<T, String>
     )
     .map_err(|e| format!("{k}: {e}"))
 }
-fn write(out: &Output, path: &str, gamut: usize, white: f64) -> Result<(), String> {
+fn write(
+    out: &Output,
+    path: &str,
+    gamut: usize,
+    white: f64,
+    lens: Option<&Lens>,
+) -> Result<(), String> {
     use exr::{meta::attribute::Chromaticities, prelude::*};
     let (p, w) = crate::color::managed::chroma(gamut);
     let xy = |q: [f64; 2]| Vec2(q[0] as f32, q[1] as f32);
@@ -21,6 +27,33 @@ fn write(out: &Output, path: &str, gamut: usize, white: f64) -> Result<(), Strin
     attr.white_luminance = Some(white as f32);
     attr.adopted_neutral = Some(xy(w));
     attr.comments=Some(Text::from("Native opaque scene-linear GGX direct-light beauty; associated (premultiplied) RGBA; no view or tone transform; alpha is pixel-sample geometric coverage."));
+    attr.other.insert(
+        Text::from("kimoAlphaMode"),
+        AttributeValue::Text(Text::from("associated")),
+    );
+    let model = if lens.is_some_and(|l| l.aperture_radius > 0.) {
+        "thin_lens_uniform_disk"
+    } else {
+        "pinhole"
+    };
+    attr.other.insert(
+        Text::from("kimoCameraModel"),
+        AttributeValue::Text(Text::from(model)),
+    );
+    if let Some(lens) = lens {
+        attr.other.insert(
+            Text::from("kimoFocusDistanceSceneUnits"),
+            AttributeValue::F64(lens.focus_distance),
+        );
+        attr.other.insert(
+            Text::from("kimoApertureRadiusSceneUnits"),
+            AttributeValue::F64(lens.aperture_radius),
+        );
+        attr.other.insert(
+            Text::from("kimoLensSamples"),
+            AttributeValue::I32(lens.samples as i32),
+        );
+    }
     let layer = Layer::new(
         (out.width, out.height),
         attr,
@@ -51,9 +84,9 @@ fn write(out: &Output, path: &str, gamut: usize, white: f64) -> Result<(), Strin
 pub fn commands() -> Vec<Command> {
     vec![Command{
     name:"render_scene3d_linear_beauty",
-    description:"Render native opaque CGI to scene-linear associated float32 EXR. Uses the matching planar-catcher camera and directional/point/sun lighting profile, nearest exact triangle visibility, smooth world normals, GGX direct radiance with geometric ray shadows, and fixed 1/2/4 pixel sample grid. Explicit unoccluded diffuse RGB ambient, 8/32/128 samples for angular sun. Optional typed opaque TIFF/inline material maps: working-linear base color, raw rough/metal/AO/normal, explicit UV transforms, area-correct mip pyramid and projected-UV footprint filtering. No translucency, GI, environment reflection, tone map or foreground compositing. One-sided/double-sided native materials govern camera visibility; opaque casters are two-sided. A is geometric coverage; RGB is already associated. New output only, atomically published.",
+    description:"Render native opaque CGI to scene-linear associated float32 EXR. Default pinhole matches the planar catcher camera; optional geometric circular thin-lens aperture uses actual per-ray visibility/radiance, scene-unit focus/radius and bounded 4/16/64/256 samples; no defocused catcher registration claim. Uses directional/point/sun lighting, nearest exact triangle visibility, smooth world normals, GGX direct radiance with geometric ray shadows, and fixed 1/2/4 pixel sample grid. Explicit unoccluded diffuse RGB ambient, 8/32/128 samples for angular sun. Optional typed opaque TIFF/inline material maps: working-linear base color, raw rough/metal/AO/normal, explicit UV transforms, area-correct mip pyramid and projected-UV footprint filtering. No translucency, GI, environment reflection, tone map or foreground compositing. One-sided/double-sided native materials govern camera visibility; opaque casters are two-sided. A is geometric coverage; RGB is already associated. New output only, atomically published.",
     mutates:false,
-    schema:obj(vec![("scene",json!({"type":"object"})),("options",json!({"type":"object"})),
+    schema:obj(vec![("scene",json!({"type":"object"})),("options",json!({"type":"object","properties":{"ambient_irradiance":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"pixel_grid":{"type":"integer","enum":[1,2,4]},"suns":{"type":"array","items":{"type":"object"}},"lens":{"type":"object","properties":{"focus_distance":{"type":"number","description":"positive camera-axis Z in scene units, beyond near"},"aperture_radius":{"type":"number","minimum":0,"description":"scene-unit aperture radius, <=focus/4; not lens millimeters or exposure"},"samples":{"type":"integer","enum":[1,4,16,64,256]}},"required":["focus_distance","aperture_radius","samples"],"additionalProperties":false}},"required":["ambient_irradiance"],"additionalProperties":false})),
         ("width",json!({"type":"integer"})),("height",json!({"type":"integer"})),("path",s("new scene-linear beauty EXR")),
         ("gamut_id",json!({"type":"integer"})),("reference_white_nits",json!({"type":"number"})),("textures",json!({"type":"array"}))],
         &["scene","options","width","height","path","gamut_id","reference_white_nits"]),
@@ -71,9 +104,9 @@ pub fn commands() -> Vec<Command> {
             let inputs:Vec<TextureInput>=if a.get("textures").is_some(){read(a,"textures")?}else{Vec::new()};
             let textures=TextureSet::prepare(&inputs,gamut)?;
             let out=scene_beauty::render_textured(&scene,w,h,&options,&textures)?;
-            write(&out,draft,gamut,white)?;
+            write(&out,draft,gamut,white,options.lens.as_ref())?;
             Ok(json!({"path":path,"size":[w,h],"gamut_id":gamut,"reference_white_nits":white,
-                "alpha_mode":"associated","alpha_policy":"geometric pixel-sample coverage",
+                "alpha_mode":"associated","alpha_policy":if options.lens.as_ref().is_some_and(|l|l.aperture_radius>0.){"joint geometric pixel/aperture sample coverage"}else{"geometric pixel-sample coverage"},"camera_model":if options.lens.as_ref().is_some_and(|l|l.aperture_radius>0.){"thin_lens_uniform_disk"}else{"pinhole"},"lens":options.lens,
                 "domain":"scene_linear","output":"lossless float32 RGBA EXR","tone_map":false,
                 "backend":"cpu_bvh_opaque_direct_ggx","texture_count":textures.len(),"texture_mip_bytes":textures.mip_bytes(), "stats":out.stats}))
         })

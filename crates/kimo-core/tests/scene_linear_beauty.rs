@@ -272,3 +272,202 @@ fn full_float_associated_exr_roundtrip_and_atomic_rejections() {
         1
     );
 }
+
+// Independent continuous uniform circular aperture half-plane integral.
+// For plane depth z and vertical edge E, intersection x = z*x_ray +
+// (1-z/F)*lens_x. Its aperture-induced displacement is a uniform disk
+// projection of radius R=abs(1-z/F)*r. Integrate the disk chord analytically.
+fn lens_halfplane_oracle(x: usize, z: f64, edge: f64, focus: f64, radius: f64) -> f64 {
+    let pinhole = z * ((x as f64 + 0.5 - N as f64 / 2.) / N as f64);
+    let r = radius * (1. - z / focus).abs();
+    if r == 0. {
+        return if pinhole <= edge { 1. } else { 0. };
+    }
+    let u = (edge - pinhole) / r;
+    if u <= -1. {
+        0.
+    } else if u >= 1. {
+        1.
+    } else {
+        0.5 + (u.asin() + u * (1. - u * u).sqrt()) / std::f64::consts::PI
+    }
+}
+fn lens_scene(z: f64) -> Value {
+    let mut a = args();
+    a["scene"]["lights"] = json!([]);
+    a["scene"]["sources"] = json!([quad(-10., 0.13, -10., 10.), quad(-10., 10., -10., 10.)]);
+    a["scene"]["materials"] = json!([mat([1., 0., 0.], 0., 0.5), mat([0., 1., 0.], 0., 0.5)]);
+    a["scene"]["nodes"] = json!([node(0, 0, 0., z)]);
+    a["options"] = json!({"ambient_irradiance":vec![std::f64::consts::PI;3],"pixel_grid":1,"lens":{"focus_distance":4.,"aperture_radius":0.8,"samples":256}});
+    a
+}
+#[test]
+fn lens_zero_is_exact_pinhole_focus_plane_is_exact_and_defocus_matches_circle_integral() {
+    let a = args();
+    let pinhole = render(&a);
+    let mut zero = a.clone();
+    zero["options"]["lens"] = json!({"focus_distance":4.,"aperture_radius":0.,"samples":1});
+    let same = render(&zero);
+    assert_eq!(pinhole.associated_rgba, same.associated_rgba);
+    assert_eq!(pinhole.stats.primary_rays, same.stats.primary_rays);
+    let focused = lens_scene(4.);
+    let l = render(&focused);
+    let mut p = focused.clone();
+    p["options"].as_object_mut().unwrap().remove("lens");
+    let p = render(&p);
+    assert_eq!(
+        l.associated_rgba, p.associated_rgba,
+        "every lens ray at ideal focus plane lands at the original pinhole point"
+    );
+    assert_eq!(l.stats.aperture_samples, 256);
+    assert_eq!(l.stats.primary_rays, (N * N * 256) as u64);
+    for z in [2., 8.] {
+        let a = lens_scene(z);
+        let o = render(&a);
+        let mut partial = 0;
+        let mut max_error = 0f64;
+        for x in 0..N {
+            let p = px(&o, x, N / 2);
+            let e = lens_halfplane_oracle(x, z, 0.13, 4., 0.8);
+            max_error = max_error.max((p[3] as f64 - e).abs());
+            assert_eq!(p[0], p[3]);
+            assert_eq!(p[1], 0.);
+            assert_eq!(p[2], 0.);
+            if p[3] > 0. && p[3] < 1. {
+                partial += 1;
+            }
+        }
+        assert!(
+            max_error < 0.015,
+            "depth {z}: circular aperture quadrature oracle error {max_error}"
+        );
+        assert!(partial >= 6, "expected actual defocused foreground edge");
+        assert_eq!(o.stats.primary_rays, (N * N * 256) as u64);
+        assert_eq!(o.stats.shadow_rays, 0);
+        assert_eq!(
+            o.associated_rgba,
+            render(&a).associated_rgba,
+            "deterministic lens sampling"
+        );
+    }
+}
+#[test]
+fn defocused_foreground_occludes_focused_or_far_background_per_ray_not_after_render_blur() {
+    let mut a = lens_scene(2.);
+    let only_near = render(&a);
+    a["scene"]["nodes"] = json!([node(0, 0, 0., 2.), node(1, 1, 0., 4.)]);
+    let mixed = render(&a);
+    let mut partial = 0;
+    for y in 0..N {
+        for x in 0..N {
+            let near = px(&only_near, x, y);
+            let p = px(&mixed, x, y);
+            assert_eq!(
+                p,
+                [near[3], 1. - near[3], 0., 1.],
+                "actual foreground rays obscure the background (x{x}, y{y})"
+            );
+            if near[3] > 0. && near[3] < 1. {
+                partial += 1;
+            }
+        }
+    }
+    assert!(partial > 0);
+    assert_eq!(mixed.stats.covered_subsamples, (N * N * 256) as u64);
+    // Near plane uses the existing camera-axis Z even with a finite aperture.
+    a["scene"]["camera"]["near"] = json!(2.1);
+    let clipped = render(&a);
+    assert!(clipped
+        .associated_rgba
+        .chunks_exact(4)
+        .all(|p| p == &[0., 1., 0., 1.]));
+}
+#[test]
+fn lens_exr_metadata_and_ray_budget_reject_invalid_profile_without_publication() {
+    let d = FixtureDir::new("native-thin-lens");
+    let path = d.file("actual-lens.exr");
+    let mut a = lens_scene(2.);
+    a["options"]["lens"]["samples"] = json!(16);
+    a["options"]["pixel_grid"] = json!(2);
+    a["path"] = json!(path);
+    let mut s = Session::new();
+    let output = run(&mut s, &a).unwrap();
+    assert_eq!(output["camera_model"], "thin_lens_uniform_disk");
+    assert_eq!(output["stats"]["aperture_samples"], 16);
+    assert_eq!(output["stats"]["primary_rays"], N * N * 4 * 16);
+    let header = MetaData::read_from_file(&path, true).unwrap();
+    let h = &header.headers[0];
+    let attr = |name: &str| {
+        h.own_attributes
+            .other
+            .get(&Text::from(name))
+            .or_else(|| h.shared_attributes.other.get(&Text::from(name)))
+            .unwrap()
+    };
+    assert_eq!(
+        attr("kimoAlphaMode"),
+        &AttributeValue::Text(Text::from("associated"))
+    );
+    assert_eq!(
+        attr("kimoCameraModel"),
+        &AttributeValue::Text(Text::from("thin_lens_uniform_disk"))
+    );
+    assert_eq!(
+        attr("kimoFocusDistanceSceneUnits"),
+        &AttributeValue::F64(4.)
+    );
+    assert_eq!(
+        attr("kimoApertureRadiusSceneUnits"),
+        &AttributeValue::F64(0.8)
+    );
+    assert_eq!(attr("kimoLensSamples"), &AttributeValue::I32(16));
+    let exact = render(&a);
+    let read = read_first_rgba_layer_from_file(
+        &path,
+        |d, _| vec![[0f32; 4]; d.area()],
+        |p, pos, (r, g, b, a): (f32, f32, f32, f32)| p[pos.y() * N + pos.x()] = [r, g, b, a],
+    )
+    .unwrap()
+    .layer_data
+    .channel_data
+    .pixels;
+    for (i, p) in read.iter().enumerate() {
+        for j in 0..4 {
+            assert_eq!(p[j].to_bits(), exact.associated_rgba[i * 4 + j].to_bits());
+        }
+    }
+    let absent = d.file("invalid.exr");
+    a["path"] = json!(absent);
+    for lens in [
+        json!({"focus_distance":0.05,"aperture_radius":0.001,"samples":16}),
+        json!({"focus_distance":4.,"aperture_radius":2.,"samples":16}),
+        json!({"focus_distance":4.,"aperture_radius":0.8,"samples":5}),
+        json!({"focus_distance":4.,"aperture_radius":0.,"samples":16}),
+        json!({"focus_distance":4.,"aperture_radius":-0.1,"samples":4}),
+    ] {
+        a["options"]["lens"] = lens;
+        let err = run(&mut s, &a).unwrap_err();
+        assert!(err.contains("invalid_lens"), "{err}");
+        assert!(!absent.exists());
+    }
+    // A physically nonzero aperture below world-coordinate ULP cannot
+    // silently degenerate into a pinhole at extreme camera translation.
+    a["scene"]["camera"]["eye"] = json!([1e8, 1e8, 1e8]);
+    a["options"]["lens"] = json!({"focus_distance":4.,"aperture_radius":1e-10,"samples":16});
+    let error = run(&mut s, &a).unwrap_err();
+    assert!(error.contains("representable"), "{error}");
+    assert!(!absent.exists());
+    a["scene"]["camera"]["eye"] = json!([0, 0, 0]);
+    a["options"]["lens"] = json!({"focus_distance":4.,"aperture_radius":0.8,"samples":256});
+    a["width"] = json!(1024);
+    a["height"] = json!(1024);
+    a["options"]["pixel_grid"] = json!(4);
+    assert!(run(&mut s, &a)
+        .unwrap_err()
+        .contains("planned camera/light rays"));
+    assert!(!absent.exists());
+    let original = std::fs::read(&path).unwrap();
+    a["path"] = json!(path);
+    assert!(run(&mut s, &a).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+}

@@ -201,6 +201,16 @@ impl CameraRays {
             self.down.map(|v| v / self.focal),
         ]
     }
+    /// Camera-local aperture plane offset, before the pinhole ray direction.
+    /// This shares the exact camera-v2 rotation and never changes the existing
+    /// pinhole catcher or projection convention.
+    pub(super) fn aperture_offset(&self, x: f64, y: f64) -> V3 {
+        std::array::from_fn(|j| x * self.right[j] + y * self.down[j])
+    }
+    /// Exact per-world-axis maximum extent of a circular aperture disk.
+    pub(super) fn aperture_extent(&self, radius: f64) -> V3 {
+        std::array::from_fn(|j| radius * self.right[j].hypot(self.down[j]))
+    }
     pub(super) fn direction(&self, x: f64, y: f64) -> V3 {
         let (u, v) = (
             (x - self.half[0]) / self.focal,
