@@ -471,3 +471,84 @@ pub(super) fn command() -> Command {
     schema["additionalProperties"] = json!(false);
     Command{name:"join_split_mono_bwf",description:"Join six pinned mono BWF recordings into an exact 5.1(side) PCM24 master. Requires separately assigned FL, FR, FC, LFE, SL, SR, 48 kHz, identical BWF time reference and native length. Optional sample-accurate crop updates the BWF start. Outputs fresh metadata, not a clone of source iXML or identifiers. Verifies actual bytes before atomic create-only publication.",mutates:false,schema,run}
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Deliberately alter one reviewed sample *after* all six scans have
+    /// accepted their file pins, on the same inode and without a length
+    /// change. Checking size/mtime or a hash only before assembly is not
+    /// enough. Exercise the real create-only publication boundary too.
+    #[test]
+    fn changed_sample_between_verified_read_and_delivery_never_publishes() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SERIAL: AtomicU64 = AtomicU64::new(0);
+        let dir = loop {
+            let p = std::env::temp_dir().join(format!(
+                "kimo-split-bwf-after-pin-{}-{}",
+                std::process::id(),
+                SERIAL.fetch_add(1, Ordering::Relaxed)
+            ));
+            match std::fs::create_dir(&p) {
+                Ok(()) => break p,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("creating BWF regression fixture: {e}"),
+            }
+        };
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let cleanup = Cleanup(dir);
+        let d = &cleanup.0;
+        let w = Window {
+            first: 1,
+            count: Some(2),
+        };
+        let mut sources = vec![];
+        let mut channels = vec![];
+        for (i, mask) in MASKS.into_iter().enumerate() {
+            let p = d.join(format!("mono-{i}.wav"));
+            let mut body = b"WAVE".to_vec();
+            body.extend(b"fmt ");
+            body.extend(16u32.to_le_bytes());
+            for v in [1u16, 1] {
+                body.extend(v.to_le_bytes());
+            }
+            for v in [48000u32, 144000] {
+                body.extend(v.to_le_bytes());
+            }
+            for v in [3u16, 24] {
+                body.extend(v.to_le_bytes());
+            }
+            body.extend(b"bext");
+            body.extend(602u32.to_le_bytes());
+            body.extend([0; 602]);
+            body.extend(b"data");
+            body.extend(12u32.to_le_bytes());
+            body.extend([i as u8; 12]);
+            let mut wav = b"RIFF".to_vec();
+            wav.extend((body.len() as u32).to_le_bytes());
+            wav.extend(body);
+            std::fs::write(&p, &wav).unwrap();
+            let h = crate::deps::sha256_hex(&wav);
+            channels.push(channel(&p, &h, mask, w).unwrap());
+            sources.push(p);
+        }
+        let mut f = OpenOptions::new().write(true).open(&sources[5]).unwrap();
+        f.seek(SeekFrom::Start(channels[5].selected_offset))
+            .unwrap();
+        f.write_all(&[99]).unwrap();
+        f.sync_all().unwrap();
+        drop(f);
+        let dst = d.join("must-not-exist.wav");
+        let result = crate::render::staged_output::publish_new(dst.to_str().unwrap(), |draft| {
+            assemble(&mut channels, w, Path::new(draft))
+        });
+        assert!(result.unwrap_err().contains("changed during assembly"));
+        assert!(!dst.exists());
+        assert_eq!(std::fs::read_dir(d).unwrap().count(), 6);
+    }
+}
