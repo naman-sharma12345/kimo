@@ -10,8 +10,8 @@ use crate::deps::Sha256;
 const MAX_PLATES: usize = 8;
 const MAX_INPUT_BYTES: u64 = 4 << 30;
 const MAX_VISITS: u64 = 64_000_000;
-const ALPHA_TAG: &[u8] = b"kimoAlphaMode";
-const ALPHA_VALUE: &[u8] = b"component_associated";
+pub(super) const ALPHA_TAG: &[u8] = b"kimoAlphaMode";
+pub(super) const ALPHA_VALUE: &[u8] = b"component_associated";
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Plate {
@@ -24,15 +24,15 @@ struct Request {
     plates: Vec<Plate>,
     path: PathBuf,
 }
-fn hash_ok(s: &str) -> bool {
+pub(super) fn hash_ok(s: &str) -> bool {
     s.len() == 64
         && s.bytes()
             .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
 }
-fn path_ok(p: &Path) -> bool {
+pub(super) fn path_ok(p: &Path) -> bool {
     p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exr"))
 }
-fn open_regular(path: &Path) -> Res<File> {
+pub(super) fn open_regular(path: &Path) -> Res<File> {
     if !path.metadata()?.is_file() {
         return err("chromatic OVER source must be a regular file");
     }
@@ -50,7 +50,7 @@ fn open_regular(path: &Path) -> Res<File> {
     }
     Ok(file)
 }
-fn same_stamp(a: &Metadata, b: &Metadata) -> bool {
+pub(super) fn same_stamp(a: &Metadata, b: &Metadata) -> bool {
     a.len() == b.len() && a.modified().ok() == b.modified().ok()
 }
 /// Hash the ACTUAL sequential bytes consumed, including header, offsets,
@@ -271,7 +271,7 @@ impl Input {
         Ok(())
     }
 }
-fn digest_file(path: &Path, expected_bytes: Option<u64>) -> Res<(Metadata, String)> {
+pub(super) fn digest_file(path: &Path, expected_bytes: Option<u64>) -> Res<(Metadata, String)> {
     let mut file = open_regular(path)?;
     let stamp = file.metadata()?;
     if expected_bytes.is_some_and(|n| n != stamp.len()) || stamp.len() > MAX_INPUT_BYTES {

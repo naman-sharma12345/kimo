@@ -22,7 +22,7 @@ struct Request {
 }
 const CHANNELS: [&str; 7] = ["R", "G", "B", "AR", "AG", "AB", "A"];
 pub(super) const OUTPUT: [&str; 7] = ["A", "AB", "AG", "AR", "B", "G", "R"];
-struct Optical {
+pub(super) struct Optical {
     slots: [usize; 7],
     z: usize,
     back: Option<usize>,
@@ -74,7 +74,7 @@ impl Optical {
                 .transpose()?,
         })
     }
-    fn value(ch: &[Channel], row: &RawRow, slot: usize, j: usize) -> Res<f32> {
+    pub(super) fn value(ch: &[Channel], row: &RawRow, slot: usize, j: usize) -> Res<f32> {
         let c = &ch[slot];
         let off = j
             .checked_mul(c.size)

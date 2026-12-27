@@ -4779,3 +4779,195 @@ fn chromatic_flat_over_refuses_wrong_digest_same_stat_changed_source_hidden_inva
     assert!(!rejected.exists());
     assert_eq!(fs::read(&warm).unwrap(), prior);
 }
+
+fn chromatic_deep_merge_args(sources: &[PathBuf], path: &Path) -> Value {
+    json!({
+        "plates": sources.iter().map(|p| reviewed_chromatic_plate(p)).collect::<Vec<_>>(),
+        "path":path, "association":"component_associated_scene_linear",
+        "coincident_points":"preserve_simultaneous_samples"
+    })
+}
+
+#[test]
+fn sdk_chromatic_deep_merge_native_bits_simultaneous_ties_and_optical_flatten() {
+    let d = Dir::new();
+    let src: Vec<_> = (0..3)
+        .map(|i| fixture(&format!("chromatic_deep_merge_{i}.exr")))
+        .collect();
+    let before: Vec<_> = src.iter().map(|p| fs::read(p).unwrap()).collect();
+    // Normalize only the three independently SDK-authored inputs into NONE
+    // scanlines for the independent native-bit reader, not optical flatten.
+    let native: Vec<_> = src
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let normalized = d.path(&format!("native-{i}.exr"));
+            call(
+                "extract_deep_channels",
+                json!({"source_path":p,"path":normalized}),
+            )
+            .unwrap();
+            native_scan(&normalized, 6, 2)
+        })
+        .collect();
+    let mut flattened = None;
+    for (label, order, compression) in [
+        ("forward", vec![0, 1, 2], "none"),
+        ("reverse", vec![2, 1, 0], "zips"),
+    ] {
+        let sources: Vec<_> = order.iter().map(|&i| src[i].clone()).collect();
+        let out = d.path(&format!("{label}.exr"));
+        let mut q = chromatic_deep_merge_args(&sources, &out);
+        q["compression"] = json!(compression);
+        let r = call("merge_deep_chromatic", q).unwrap();
+        assert_eq!(r["input_samples"], 21);
+        assert_eq!(r["output_deep_samples"], 21);
+        assert_eq!(r["volume_samples"], 6);
+        assert_eq!(r["point_samples"], 15);
+        assert_eq!(r["coincident_point_samples_beyond_first"], 4);
+        assert_eq!(r["reviewed_snapshot_and_final_source_sha_verified"], true);
+        assert_eq!(r["standard_scalar_rgba_over_compatible"], false);
+        assert_eq!(
+            r["sha256"],
+            kimo_core::deps::sha256_hex(&fs::read(&out).unwrap())
+        );
+        let bytes = fs::read(&out).unwrap();
+        for n in [
+            "colorInteropID",
+            "ocioColorSpace",
+            "chromaticities",
+            "whiteLuminance",
+            "adoptedNeutral",
+            "worldToCamera",
+            "dataWindow",
+            "displayWindow",
+            "kimoDeepChromatic",
+            "kimoAlphaMode",
+        ] {
+            let (a, k) = attr(&before[0], n);
+            let (b, j) = attr(&bytes, n);
+            assert_eq!(&before[0][a..a + k], &bytes[b..b + j], "{n}");
+        }
+        let scan = if compression == "zips" {
+            let path = d.path("reverse-none.exr");
+            call(
+                "extract_deep_channels",
+                json!({"source_path":out,"path":path}),
+            )
+            .unwrap();
+            path
+        } else {
+            out.clone()
+        };
+        let (channels, pixels) = native_scan(&scan, 6, 2);
+        assert_eq!(channels, native[0].0);
+        let z = channels.iter().position(|c| c.name == "Z").unwrap();
+        let back = channels.iter().position(|c| c.name == "ZBack").unwrap();
+        for (i, p) in pixels.iter().enumerate() {
+            let mut expected: Vec<_> = order
+                .iter()
+                .flat_map(|&j| native[j].1[i].iter().cloned())
+                .collect();
+            // Stable sorting in physical depth, including signed zero ties;
+            // opposite request order must reverse otherwise simultaneous
+            // point-record ordering, not physically layer the points.
+            expected.sort_by(|a, b| {
+                f32::from_bits(a[z])
+                    .partial_cmp(&f32::from_bits(b[z]))
+                    .unwrap()
+                    .then_with(|| {
+                        f32::from_bits(a[back])
+                            .partial_cmp(&f32::from_bits(b[back]))
+                            .unwrap()
+                    })
+            });
+            assert_eq!(p, &expected, "native words at pixel {i}");
+        }
+        let scalar = d.path(&format!("{label}-scalar.exr"));
+        assert!(
+            call("flatten_deep_exr", json!({"source_path":out,"path":scalar}))
+                .unwrap_err()
+                .contains("component-alpha")
+        );
+        assert!(!scalar.exists());
+        let flat = d.path(&format!("{label}-flat.exr"));
+        call("flatten_deep_chromatic",json!({"source_path":out,"path":flat,"association":"component_associated_scene_linear"})).unwrap();
+        let (m, _) = named_flat_planes(&flat, 6, 2, 3);
+        // Signed HDR cancellation; two coincident opaque points use equal
+        // weight at their common physical position, not request-order OVER.
+        assert_eq!(m["R"][2], 1.);
+        assert_eq!(m["A"][7], 1.);
+        assert_eq!(m["R"][7], 0.75);
+        assert_eq!(m["G"][7], 0.375);
+        assert_eq!(m["B"][7], 0.875);
+        assert_eq!(m["R"][3], 0.);
+        if let Some(old) = &flattened {
+            assert_eq!(&m, old)
+        } else {
+            flattened = Some(m)
+        }
+    }
+    assert_eq!(
+        src.iter().map(|p| fs::read(p).unwrap()).collect::<Vec<_>>(),
+        before
+    );
+}
+
+#[test]
+fn reviewed_chromatic_deep_merge_refuses_overlap_hidden_invalid_stale_inputs_and_clobber() {
+    let d = Dir::new();
+    let first = fixture("chromatic_deep_merge_0.exr");
+    let other = fixture("chromatic_deep_merge_1.exr");
+    let third = fixture("chromatic_deep_merge_2.exr");
+    let copy = d.path("copy.exr");
+    fs::copy(&first, &copy).unwrap();
+    let sources = vec![copy.clone(), other, third];
+    let output = d.path("master.exr");
+    let q = chromatic_deep_merge_args(&sources, &output);
+    call("merge_deep_chromatic", q.clone()).unwrap();
+    let prior = fs::read(&output).unwrap();
+    assert!(call("merge_deep_chromatic", q.clone()).is_err());
+    assert_eq!(fs::read(&output).unwrap(), prior);
+    let reject = d.path("reject.exr");
+    let mut stale = q.clone();
+    stale["path"] = json!(reject);
+    let stamp = fs::metadata(&copy).unwrap().modified().unwrap();
+    let old = fs::read(&copy).unwrap();
+    let mut changed = old.clone();
+    let n = changed.len();
+    changed[n - 1] ^= 1;
+    fs::write(&copy, &changed).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&copy)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    assert!(call("merge_deep_chromatic", stale)
+        .unwrap_err()
+        .contains("SHA256"));
+    assert!(!reject.exists());
+    for (channel, word, error) in [
+        ("Z", 2.5f32.to_le_bytes(), "overlap"),
+        ("AR", 1.5f32.to_le_bytes(), "opacity"),
+        ("B", f32::NAN.to_le_bytes(), "nonfinite"),
+        ("ZBack", 0.5f32.to_le_bytes(), "ZBack"),
+    ] {
+        let b = corrupt_first_native_word(&first, channel, &word, 6, 2);
+        fs::write(&copy, &b).unwrap();
+        assert!(call(
+            "merge_deep_chromatic",
+            chromatic_deep_merge_args(&sources, &reject)
+        )
+        .unwrap_err()
+        .contains(error));
+        assert!(!reject.exists());
+        assert_eq!(fs::read(&copy).unwrap(), b);
+    }
+    assert_eq!(fs::read(&output).unwrap(), prior);
+    assert!(fs::read_dir(&d.0).unwrap().all(|e| !e
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .starts_with(".kimo-render-")));
+}

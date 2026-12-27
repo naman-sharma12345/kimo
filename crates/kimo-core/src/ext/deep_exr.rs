@@ -227,6 +227,13 @@ pub fn commands() -> Vec<Command> {
         ("metadata_keys",json!({"type":"array","maxItems":64,"uniqueItems":true,"items":{"type":"string"}})),
         ("tile_size",json!({"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1,"maximum":1024}})),
     ], &["source_path","path","id_channel","id_domain","ids","mode","opacity_channel"]);
+    let chromatic_merge = obj(vec![
+        ("plates",json!({"type":"array","minItems":2,"maxItems":8,"description":"Distinct single-part reviewed deep EXRs with identical registered metadata and native component-alpha/depth channel declarations","items":{"type":"object","additionalProperties":false,"properties":{"source_path":{"type":"string"},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}},"required":["source_path","sha256"]}})),
+        ("path",s("New tagged deep EXR; no clobber")),
+        ("association",json!({"type":"string","enum":["component_associated_scene_linear"]})),
+        ("coincident_points",json!({"type":"string","enum":["preserve_simultaneous_samples"],"description":"Coincident points retain separate native records in stable request/native order, not ordered OVER; reject intersecting volumes or interior points"})),
+        ("compression",compression()),
+    ], &["plates","path","association","coincident_points"]);
     let chromatic_over = obj(vec![
         ("plates",json!({"type":"array","minItems":2,"maxItems":8,"description":"Explicit foreground-to-background order, each exact reviewed tagged native component-alpha FLOAT scanline plate","items":{"type":"object","additionalProperties":false,"properties":{"source_path":{"type":"string"},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}},"required":["source_path","sha256"]}})),
         ("path",s("New tagged component-alpha FLOAT EXR destination; no clobber")),
@@ -270,6 +277,7 @@ pub fn commands() -> Vec<Command> {
         Command{name:"merge_deep_stack",description:"Merge up to 16 original deep plates in one optical-depth sweep, preserving coincident opaque multiplicity before one tidy EXR write.",mutates:false,schema:stack_merge,run:|_,a|deep::stack::run(true,a)},
         Command{name:"flatten_deep_stack",description:"Composite original deep beauty and optional holdout plates together in depth, without intermediate deep-write rounding, to associated RGBA.",mutates:false,schema:stack_flat,run:|_,a|deep::stack::run(false,a)},
         Command{name:"merge_deep_exr",description:"Combine deep RGBA,Z[,ZBack] EXRs in optical depth, split overlapping volumes and write a tidy float32 deep scanline or one-level tiled EXR. No flat-layer approximation.",mutates:false,schema:obj(two,&["source_path","other_path","path"]),run:|_,a|deep::run(Op::Merge,a)},
+        Command{name:"merge_deep_chromatic",description:"Depth-sort and preserve every native optical/depth sample of reviewed registered component-associated deep plates. No scalar alpha, density splitting or resampling; refuse ambiguous intersecting intervals, stable simultaneous point ties.",mutates:false,schema:chromatic_merge,run:|_,a|deep::merge_chromatic(a)},
         Command{name:"composite_chromatic_exr",description:"Composite reviewed tagged component-alpha FLOAT plates in explicit front-to-back order. Independent per-color associated OVER and general A, exact matching scene-linear/color/registration metadata and original-byte hashes; native seven-channel output, no scalar conversion.",mutates:false,schema:chromatic_over,run:|_,a|deep::composite_chromatic(a)},
         Command{name:"flatten_deep_chromatic",description:"Composite original deep samples with independently colored transmission. Preserve R/AR, G/AG and B/AB associated optical sweeps and separate general A into a tagged seven-channel FLOAT EXR, not scalar RGBA.",mutates:false,schema:chromatic,run:|_,a|deep::flatten_chromatic(a)},
         Command{name:"flatten_deep_exr",description:"Tidy and composite the depth samples of a deep EXR to an associated float32 RGBA scanline EXR. Retains signed HDR and zero-alpha emission.",mutates:false,schema:obj(one(),&["source_path","path"]),run:|_,a|deep::run(Op::Flatten,a)},

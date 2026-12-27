@@ -478,3 +478,62 @@ no overwrite of an existing destination.
 Independent SDK-authored fixtures and order/HDR/tiny-alpha, exact metadata,
 same-stat replacement and transactional-negative proof:
 `tools/validation/chromatic_over_reference.py --mcp KIMO_MCP --out NEW_DIR`.
+
+### Reviewed native component-alpha deep merge
+
+Preserve separate, editable native depth samples through a registered deep
+handoff with `merge_deep_chromatic`. This is different from either
+`merge_deep_stack` (scalar optical tidying) or `composite_chromatic_exr`
+(ordered flat optical OVER). It does **not** convert component alpha to a
+single opacity, infer spatial registration or flatten a scene.
+
+```json
+{"plates":[{"source_path":"glass.exr","sha256":"<reviewed file SHA256>"},
+           {"source_path":"background.exr","sha256":"<reviewed file SHA256>"}],
+ "path":"new_merged.exr",
+ "association":"component_associated_scene_linear",
+ "coincident_points":"preserve_simultaneous_samples",
+ "compression":"zips"}
+```
+
+The bounded profile accepts 2–8 distinct single-part deep scanline or
+one-level tiled files, exactly native HALF/FLOAT
+`A/AB/AG/AR/B/G/R/Z[,ZBack]` with identical channel declarations. Every
+source must explicitly declare the same supported scene-linear Color Interop
+ID; all registered raster, camera, color, time and view metadata must match
+byte for byte. No custom/utility/manifest/deep-state metadata is silently
+dropped: unsupported fields, ambiguous layouts and conflicting alpha tags
+are refused. Input part storage name, chunk layout and compression are
+storage details, not preserved part IDs. Explicit association is required;
+source tags, if present, must agree with it. The output is a new tagged
+deep scanline EXR, lossless NONE or ZIPS compression.
+
+Samples are sorted physically by front depth and then back depth; a point
+at a starting volume boundary goes first, and one at the far boundary goes
+after that volume. **Intersecting nonzero depth intervals and points strictly
+inside a nonzero interval are refused**, including overlap within a source:
+this workflow preserves original records and does not invent split or mixed
+medium samples. Coincident points remain separate simultaneous samples with
+stable request-input then original-index tie order, not foreground-over-
+background layering. The component-alpha optical flatten interprets those
+points as simultaneous optical samples and retains coincident opaque
+multiplicity. Every original native optical/depth word survives, including
+HALF bits, signed zero, independent general A and finite signed HDR
+radiance/emission. All samples, including hidden contributions, must have
+finite values, opacities in [0,1] and nonnegative ordered depths.
+
+The transaction copies each reviewed entire source to its private stage
+while hashing the actual bytes (deep input decoding needs random access).
+It re-verifies both staged snapshot and uncached original source hashes
+before no-clobber publication and deletes the private snapshots. The
+receipt includes the output SHA256 for a subsequent reviewed handoff.
+Aggregate original source/decoded payload is bounded to 4 GiB, combined
+work to 512 million units, and aggregate sample/chunk/strip memory limits
+also apply. A destination collision or any refusal leaves originals and
+previous output intact. Component-alpha tags on output preclude ordinary
+scalar optical flatten; use `flatten_deep_chromatic` for the seven-channel
+optical result.
+
+Independent SDK fixture generation, full native-bit/source-order
+verification, coincident-point optical oracle, and transaction negatives:
+`tools/validation/chromatic_deep_merge.py --mcp KIMO_MCP --out NEW_DIR`.

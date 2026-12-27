@@ -9,6 +9,9 @@ pub(crate) mod stack;
 pub(crate) mod subset;
 #[path = "deep/transform.rs"]
 pub(crate) mod transform;
+pub(crate) fn merge_chromatic(a: &serde_json::Value) -> Result<serde_json::Value, String> {
+    io::raw::merge_chromatic(a)
+}
 pub(crate) fn composite_chromatic(a: &serde_json::Value) -> Result<serde_json::Value, String> {
     io::raw::composite_chromatic(a)
 }
