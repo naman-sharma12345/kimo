@@ -1,5 +1,7 @@
 //! One process-wide stream; exercise start/seek/replacement in a single test.
 //! Requires ffmpeg/ffprobe with libx264, as do the normal proxy integration tests.
+#[path = "support/owned_media_temp.rs"]
+mod owned_media_temp;
 use kimo_core::{commands::{dispatch, Session}, preview_stream, render};
 use serde_json::{json, Value};
 use std::{path::PathBuf, process::Command, time::{Duration, Instant}};
@@ -14,8 +16,7 @@ fn call(s: &mut Session, action: &str, args: Value) -> Value {
 
 #[test]
 fn originals_mode_matches_export_at_vfr_cuts_and_survives_transport_edits() {
-    let dir = std::env::temp_dir().join(format!("kimo-originals-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-    std::fs::create_dir(&dir).unwrap(); let _fixture = Fixture(dir.clone());
+    let dir = owned_media_temp::reserve("kimo-originals"); let _fixture = Fixture(dir.clone());
     let src = dir.join("camera.mp4"); let output = dir.join("stream");
     let res = Command::new("ffmpeg").args(["-v","error","-nostdin","-f","lavfi","-i",
         "testsrc2=s=192x108:r=12:d=3", "-vf","select=not(eq(mod(n\\,7)\\,3))","-fps_mode","vfr",

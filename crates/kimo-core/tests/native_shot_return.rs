@@ -1,5 +1,7 @@
 //! Actual W15 VFR turnover -> facility-authored FLOAT EXRs -> portable exact
 //! record project. Independent raw working samples and transparent renderer.
+#[path = "support/owned_media_temp.rs"]
+mod owned_media_temp;
 use exr::prelude::*;
 use kimo_core::{
     commands::{dispatch, Session},
@@ -14,16 +16,7 @@ use std::{
 struct Temp(PathBuf);
 impl Temp {
     fn new() -> Self {
-        let p = std::env::temp_dir().join(format!(
-            "kimo-native-return-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&p).unwrap();
-        Self(p)
+        Self(owned_media_temp::reserve("kimo-native-return"))
     }
     fn p(&self, n: &str) -> PathBuf {
         self.0.join(n)
