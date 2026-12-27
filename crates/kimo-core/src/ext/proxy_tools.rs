@@ -55,7 +55,7 @@ pub fn commands() -> Vec<Command> {
                 let mut q=p.proxies.entries.get(&id).ok_or("no registered proxy for asset")?.clone();
                 if q.verified_cfr.is_some(){
                     let path=std::path::PathBuf::from(p.resolve(str_arg(a,"path")?));
-                    crate::proxy::verified::rebind(p,id,&mut q,&path)?;
+                    crate::proxy::verified::rebind(p,&id,&mut q,&path)?;
                     ss.project.proxies.entries.insert(id.clone(),q);
                     ss.cache=crate::render::Cache::new();ss.fcache.clear();
                     return Ok(json!({"proxy":crate::proxy::status(&ss.project,&id,true)}));
