@@ -1118,6 +1118,62 @@ fn mixed_range_extract_refuses_fractional_unlinked_sound_displacement() {
 }
 
 #[test]
+fn mixed_range_extract_refuses_fractional_linked_sound_count_or_sync_change() {
+    // Independent 240kHz common integer lattice for 30000/1001 picture
+    // and 48000Hz samples. A frame = 8008 ticks, a PCM sample = 5.
+    let nearest = |ticks: i64| (ticks + 2) / 5;
+    for (start, end, tail, needle) in [
+        (7, 12, 0, "projected sound synchronization"),
+        (5, 8, -1, "projected sound sample count"),
+    ] {
+        let mut s = Session::new();
+        op(
+            &mut s,
+            "project_set",
+            json!({"width":64,"height":64,"fps":30000./1001.}),
+        );
+        mock(&mut s, "P", 30000. / 1001.);
+        mock(&mut s, "A", 0.);
+        let v = track(&mut s);
+        let a = track(&mut s);
+        let (g, _, _) = pair(&mut s, &v, &a, "P", "A", 30000, 1001, start, end, 0, 37);
+        if tail != 0 {
+            edit(&mut s, &g, "trim_tail", tail, "");
+        }
+        let pic = start * 8008;
+        let sound_start = sample(start, 30000, 1001) * 5;
+        let sound_end = sample(end, 30000, 1001) * 5 + tail * 8008;
+        let old_count = nearest(sound_end) - nearest(sound_start);
+        let new_count = nearest(sound_end - 8008) - nearest(sound_start - 8008);
+        let picture_shift = nearest(pic - 8008) - nearest(pic);
+        let sound_shift = nearest(sound_start - 8008) - nearest(sound_start);
+        if tail == 0 {
+            assert_eq!(old_count, new_count);
+            assert_eq!((picture_shift, sound_shift), (-1601, -1602));
+        } else {
+            assert_eq!((old_count, new_count), (3203, 3204));
+            assert_eq!(picture_shift, sound_shift);
+        }
+        let original = sound(&mut s, &g);
+        assert_eq!(original.0, nearest(sound_start));
+        assert_eq!(original.1, nearest(sound_end));
+        let req = json!({"start_frame":0,"end_frame":1,"track_ids":[v,a],"marker_mode":"preserve"});
+        let before = serde_json::to_vec(&s.project).unwrap();
+        let h = (s.undo.len(), s.redo.len(), s.project.next_id);
+        let p = op(&mut s, "plan_linked_range_extract", req.clone());
+        assert_eq!(p["admissible"], false, "{p}");
+        assert!(p["blocker"].as_str().unwrap().contains(needle), "{p}");
+        let mut apply = req;
+        apply["expected_plan_sha256"] = p["plan_sha256"].clone();
+        let e = dispatch(&mut s, "apply_linked_range_extract", &apply).unwrap_err();
+        assert!(e.contains(needle), "{e}");
+        assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
+        assert_eq!((s.undo.len(), s.redo.len(), s.project.next_id), h);
+        assert_eq!(sound(&mut s, &g), original);
+    }
+}
+
+#[test]
 fn mixed_range_extract_refuses_earlier_unlinked_l_tail_crossing_cut() {
     let mut s = Session::new();
     op(
