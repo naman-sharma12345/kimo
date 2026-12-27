@@ -88,3 +88,14 @@ line searches and session/process memory. This is a two-radial/two-
 tangential Brown-Conrady profile, not automatic lens calibration,
 anamorphic/fisheye models, rolling shutter, chromatic aberration,
 breathing/zoom, or overscan outside the explicitly reviewed domain.
+
+For optical-map turnover evidence on actual real CC0 stock, run
+`python3 tools/validation/verified_lens_stock_proof.py KIMO_MCP SPEEDBOAT_WEBM NEW_OUT`
+with official OpenEXR SDK, NumPy, Pillow and FFmpeg. The driver uses the
+verified original stock SHA1 and lossless RGB16 derivative; a deliberately
+authored static lens is independently evaluated by vectorized
+finite-difference inverse solving. It checks every raw FLOAT ST/validity
+sample and every actual native warped RGBA pixel against an independent
+associated bilinear oracle, both directions, with explicit invalid
+coverage. The proof also exercises occupied destination, folded lens
+and bad manifest digest refusal. No natural camera calibration claim.
