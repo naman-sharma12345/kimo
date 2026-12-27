@@ -245,7 +245,7 @@ fn open_sites_are_classified() {
         ("ext/aaf_tools/audio_post.rs", 2, "explicit caller AAF document and original WAV metadata: project sources resolved via Project::resolve on export, linked locators resolved against caller AAF parent on import and registered as assets"),
         ("ext/export_fast.rs", 2, "resolved Pic/Aud paths in temporary plan assembled through Project::resolve (or generated concat list); second site is test-only argv inspection literal"),
         ("ext/chart_tools.rs", 1, "explicit caller CSV input path; chart data and generated text/shape clips are copied into project"),
-        ("ext/export_formats.rs", 3, "raw frame stdin input, then completed picture file and generated WAV of the timeline mix for mux; no unresolved project path"),
+        ("ext/export_formats.rs", 3, "raw frame stdin input, then completed private-stage picture and bounded generated raw PCM of the timeline mix for mux; no unresolved project path"),
         ("ext/music_structure.rs", 1, "PROJECT-DERIVED asset resolved through Project::resolve, or explicit caller input path stays caller-relative"),
         ("ext/camera_tracker.rs", 5, "five fixture-only reads/stats for same-mtime source mutation, saved JSON and map preservation during camera tracker tests"),
         ("ext/camera_solve/scene_packet.rs", 2, "two test-only fs::metadata checks on generated camera-packet source fixture for same-size/same-mtime byte-drift refusal; production source identity uses existing verified SourceBinding"),

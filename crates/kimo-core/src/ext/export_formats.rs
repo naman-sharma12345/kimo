@@ -16,18 +16,46 @@ const FORMATS: &[(&str, &str, &str)] = &[
 fn base(p: &crate::model::Project) -> Cmd { let mut c = Cmd::new("ffmpeg"); c.args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{}x{}", p.width, p.height), "-r", &p.fps.to_string(), "-i", "-"]); c }
 const TAGS: [&str; 8] = ["-color_range", "tv", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"];
 
-/// Mux the timeline's mix into a picture-only file with the given audio codec (MXF wants PCM, WebM Opus).
-fn mux_audio(p: &crate::model::Project, video: &str, codec: &[&str], t0: f64, t1: f64) -> Result<(), String> {
-    let pcm = crate::audio::mix_checked(p).map_err(|e|e.to_string())?; let sr = crate::audio::SR; let (i0, i1) = (((t0 * sr as f64) as usize * 2).min(pcm.len()), ((t1 * sr as f64) as usize * 2).min(pcm.len()));
-    let seg = &pcm[i0..i1.max(i0)]; if seg.iter().all(|v| *v == 0.0) { return Ok(()); }
-    let wav = std::env::temp_dir().join(format!("kimo-fmt-mux-{}.wav", std::process::id())); let mut b = Vec::new(); let data = (seg.len() * 4) as u32;
-    b.extend_from_slice(b"RIFF"); b.extend_from_slice(&(36 + data).to_le_bytes()); b.extend_from_slice(b"WAVEfmt "); b.extend_from_slice(&16u32.to_le_bytes()); b.extend_from_slice(&3u16.to_le_bytes()); b.extend_from_slice(&2u16.to_le_bytes());
-    b.extend_from_slice(&(sr as u32).to_le_bytes()); b.extend_from_slice(&((sr * 8) as u32).to_le_bytes()); b.extend_from_slice(&8u16.to_le_bytes()); b.extend_from_slice(&32u16.to_le_bytes()); b.extend_from_slice(b"data"); b.extend_from_slice(&data.to_le_bytes());
-    for v in seg { b.extend_from_slice(&v.to_le_bytes()); } std::fs::write(&wav, b).map_err(|e| e.to_string())?;
-    let ext = std::path::Path::new(video).extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_default(); let tmp = format!("{video}.mux.{ext}");
-    let ok = Cmd::new("ffmpeg").args(["-v", "error", "-y", "-i", video]).arg("-i").arg(&wav).args(["-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy"]).args(codec).args(["-shortest", &tmp]).status().map(|s| s.success()).unwrap_or(false);
-    let _ = std::fs::remove_file(&wav); if !ok { let _ = std::fs::remove_file(&tmp); return Err("could not mux the sound".into()); }
-    std::fs::rename(&tmp, video).map_err(|e| e.to_string())
+/// Mux after the exact picture span is authored. The video is already in
+/// an owned private render stage, so the generated PCM and mux output stay
+/// there as well. Keep each format's existing codec and silent-track policy.
+fn mux_audio(p: &crate::model::Project, video: &str, codec: &[&str], first:usize,end:usize) -> Result<(), String> {
+    use std::io::Write;
+    let samples=crate::render::sample_clock::frame_span(first,end,p.fps);
+    let count=samples.len();
+    if count==0{return Err("delivery audio sample span is empty".into());}
+    let Some(pcm)=crate::audio::mix_for_studio(p,samples)? else{return Ok(());};
+    if pcm.len()!=count.checked_mul(2).ok_or("delivery audio sample count overflow")?{
+        return Err("delivery audio does not match the exact picture-aligned sample span".into());
+    }
+    if pcm.iter().all(|v|*v==0.0){return Ok(());}
+    let target=std::path::Path::new(video);
+    let parent=target.parent().ok_or("delivery audio requires an owned picture stage")?;
+    // Never use a shared PID path or overwrite an unrelated file. The outer
+    // Stage owns and removes this subdirectory on every success/error/cancel.
+    let scratch=parent.join(".kimo-format-audio");
+    std::fs::create_dir(&scratch).map_err(|e|format!("create private delivery audio stage: {e}"))?;
+    let raw=scratch.join("mix-stereo.f32le");
+    let mut f=std::fs::OpenOptions::new().write(true).create_new(true).open(&raw)
+        .map_err(|e|format!("create staged delivery PCM: {e}"))?;
+    let mut b=[0u8;64*1024];
+    for chunk in pcm.chunks(b.len()/4){
+        crate::guard::check();
+        for (i,v) in chunk.iter().enumerate(){
+            if !v.is_finite(){return Err("delivery audio contains a nonfinite sample".into());}
+            b[i*4..i*4+4].copy_from_slice(&v.to_le_bytes());
+        }
+        f.write_all(&b[..chunk.len()*4]).map_err(|e|format!("write staged delivery PCM: {e}"))?;
+    }
+    drop(f);drop(pcm);
+    let ext=target.extension().and_then(|e|e.to_str()).ok_or("delivery picture stage missing extension")?;
+    let tmp=scratch.join(format!("completed.{ext}"));
+    let mut cmd=Cmd::new("ffmpeg");cmd.args(["-nostdin","-v","error","-y","-i",video,"-f","f32le","-ar","48000","-ac","2","-i"])
+        .arg(&raw).args(["-map","0:v:0","-map","1:a:0","-c:v","copy"]).args(codec).args(["-shortest"]).arg(&tmp);
+    crate::color::process::wait_command(&mut cmd,crate::color::process::encode_deadline(end-first))
+        .map_err(|e|format!("could not mux the sound: {e}"))?;
+    crate::guard::check();
+    std::fs::rename(&tmp,target).map_err(|e|format!("complete delivery audio in private stage: {e}"))
 }
 
 fn export_format(ss: &mut Session, a: &Value) -> Result<Value, String> {
@@ -65,7 +93,7 @@ fn export_format(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let render = |dst: &str| {
         c.arg(dst);
         let d = crate::render::export_range_cmd(p, dst, f0, f1, c, alpha, audio).map_err(|e| if fmt.ends_with("nvenc") { format!("{e} (NVENC needs an NVIDIA GPU and driver)") } else { e })?;
-        if let Some(codec) = after { mux_audio(p, dst, codec, t0, t1)?; }
+        if let Some(codec) = after { mux_audio(p, dst, codec, f0, f1)?; }
         Ok(d)
     };
     // Never publish picture-only output after a failed audio pass. Sequences
