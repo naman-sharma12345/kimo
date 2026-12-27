@@ -465,3 +465,26 @@ impl Audit {
             "shared_phase":true,"processed_clip_count":self.count,"truncated_count":self.count-self.clips.len(),"reported_clips":self.clips}))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn antiphase_does_not_cancel_alignment_guide() {
+        // Every mono sum is exactly zero, so a traditional arithmetic mono
+        // guide has no way to select the matching candidate.
+        let signal = |i: usize| {
+            let v = ((i * 73 + 17) % 251) as f32 / 251. - 0.5;
+            [v, -v, 0.5 * v, -0.5 * v, 0., 0.]
+        };
+        let wanted = 143usize;
+        let candidate = (0..400 + HOP).map(signal).collect::<Vec<_>>();
+        let template = (wanted..wanted + HOP).map(signal).collect::<Vec<_>>();
+        assert_eq!(
+            align(&template, &candidate, 0, 400, 150).unwrap(),
+            wanted as u64
+        );
+        let reversed = template.iter().map(|a| a.map(|v| -v)).collect::<Vec<_>>();
+        assert!(align(&template, &reversed, 0, 0, 0).is_err());
+    }
+}
