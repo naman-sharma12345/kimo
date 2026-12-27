@@ -41,6 +41,21 @@ fn local_project(p: &Project, scene: &Sequence) -> Project {
         ..Default::default()
     };
     local.editorial.pinned_media = p.editorial.pinned_media.clone();
+    // A reviewed original pin is authoritative only together with its
+    // matching full dependency record. Stage the real original-media records,
+    // not unrelated project-local font/LUT/graph dependency state.
+    let paths = local
+        .editorial
+        .pinned_media
+        .keys()
+        .filter_map(|id| local.assets.get(id).map(|a| a.path.as_str()))
+        .collect::<BTreeSet<_>>();
+    local.deps = p.deps.as_ref().map(|deps| {
+        deps.iter()
+            .filter(|(path, _)| paths.contains(path.as_str()))
+            .map(|(path, record)| (path.clone(), record.clone()))
+            .collect()
+    });
     local
 }
 fn both(k: Clock, seconds: f64, name: &str) -> Result<i64, String> {
