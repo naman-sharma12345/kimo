@@ -295,16 +295,18 @@ fn gain_group<'a>(o: &'a Obj, dict: &Obj, points: &mut usize) -> Result<(&'a Obj
         ],
         "audio gain group",
     )?;
-    if weak_def(
+    let operation = weak_def(
         o,
         pid::OPERATION,
         &path::OPERATION_DEFS,
         cls::OPERATION_DEFINITION,
         dict,
-    )? != def::MONO_AUDIO_GAIN
+    )?;
+    if operation != def::MONO_AUDIO_GAIN
+        && !(operation == def::MONO_AUDIO_PAN && super::read::legacy_gain_definition(dict))
     {
         return Err(bad(
-            "unsupported sound operation; only explicit MonoAudioGain",
+            "unsupported sound operation; genuine MonoAudioPan is not gain",
         ));
     }
     let inputs = vec(o, pid::INPUT_SEGMENTS, false)?;

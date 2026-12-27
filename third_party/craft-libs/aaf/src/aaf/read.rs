@@ -68,8 +68,31 @@ fn indirect_f64(d: &[u8]) -> Option<f64> {
     }
 }
 
+// Compatibility is semantic, not a blanket alias of the standard Pan UUID.
+// The old craft-aaf writer explicitly labelled its one-input definition
+// "Mono Audio Gain" and declared only Amplitude. Real Pan must never become
+// volume. This mirrors the upstream craft-aaf UUID correction while retaining
+// only positively identified historical gain documents.
+pub(super) fn legacy_gain_definition(dict: &Obj) -> bool {
+    let mut defs = dict.objs(pid::OPERATION_DEFINITIONS).iter().filter(|d| {
+        d.class == cls::OPERATION_DEFINITION && d.auid(pid::IDENTIFICATION) == Some(def::MONO_AUDIO_PAN)
+    });
+    let Some(d) = defs.next() else { return false };
+    defs.next().is_none()
+        && d.string(pid::NAME).as_deref() == Some("Mono Audio Gain")
+        && d.u32(pid::OPDEF_NUMBER_INPUTS) == Some(1)
+        && d.u8(pid::OPDEF_IS_TIME_WARP) == Some(0)
+        && d.weak_key(pid::OPDEF_DATA_DEFINITION).is_some_and(|k|k == ddef::SOUND || k == ddef::LEGACY_SOUND)
+        && matches!(d.get(pid::OPDEF_PARAMETERS_DEFINED), Some(Value::WeakVec(p, key_pid, ks)) if p.as_slice() == super::ids::path::PARAMETER_DEFS && *key_pid == pid::IDENTIFICATION && ks.len() == 1 && ks[0] == def::PARAM_AMPLITUDE)
+}
+fn legacy_gain_group(o: &Obj) -> bool {
+    let p=o.objs(pid::PARAMETERS);
+    o.objs(pid::INPUT_SEGMENTS).len()==1 && p.len()==1 && p[0].auid(pid::PARAMETER_DEFINITION)==Some(def::PARAM_AMPLITUDE)
+}
+
 struct R<'a> {
     report: &'a mut Report,
+    legacy_gain_definition: bool,
     options: super::ReadOptions,
     mobs: HashMap<MobId, &'a Obj>,
     essence: HashMap<MobId, &'a [u8]>,
@@ -111,7 +134,7 @@ pub(crate) fn read(bytes: &[u8], options: &super::ReadOptions, report: &mut Repo
         }
     }
     let mut r =
-        R { report, options: *options, mobs, essence, doc: Document::default(), sources: HashMap::new(), nests: HashMap::new(), open: Vec::new() };
+        R { report, legacy_gain_definition: header.strong(pid::DICTIONARY).is_some_and(legacy_gain_definition), options: *options, mobs, essence, doc: Document::default(), sources: HashMap::new(), nests: HashMap::new(), open: Vec::new() };
     // Top-level compositions: those no other composition uses, among the ones tagged top-level
     // when any are. (Premiere Pro tags a nested sequence's composition top-level too; it is still
     // only a nested sequence.) Compositions that only use each other in a circle all count. The
@@ -318,7 +341,7 @@ impl R<'_> {
                     self.report.info("an effect without input was imported as a gap");
                     return vec![CItem::Filler(len)];
                 };
-                let gain = if op == Some(def::MONO_AUDIO_GAIN) {
+                let gain = if op == Some(def::MONO_AUDIO_GAIN) || (op == Some(def::MONO_AUDIO_PAN) && self.legacy_gain_definition && legacy_gain_group(c)) {
                     let g = self.gain(c, len, rate);
                     if g.is_none() { self.report.warn("malformed or unsupported audio gain was not imported"); }
                     g

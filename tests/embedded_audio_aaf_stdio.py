@@ -191,6 +191,8 @@ def inspect(path):
             duration=I64(f.data(item,0x0202));kind=f.cls(item);gain=None
             if kind==aaf_class(0x09):pos+=duration;continue
             if kind==aaf_class(0x0A):
+                # 9D2EA894 is standard MonoAudioGain, 893 is MonoAudioPan.
+                assert f.props(item)[0x0B01][1][-16:]==bytes.fromhex("94a82e9d6809d3118a380050040ef7d2")
                 param=f.vector(item,0x0B03);assert len(param)==1;p=param[0]
                 if f.cls(p)==aaf_class(0x3D):gain=("constant",RAT(f.data(p,0x4D01)[-8:]))
                 else:
@@ -245,6 +247,7 @@ def verify_pyaaf2(path, report, expected, evidence_dir):
                 n=component.length;gain=None
                 if isinstance(component,Filler):cursor+=n;continue
                 if isinstance(component,OperationGroup):
+                    assert str(component.operation.auid)=="9d2ea894-0968-11d3-8a38-0050040ef7d2"
                     p,=component.parameters
                     if isinstance(p,ConstantValue):gain=("constant",rat(p.value))
                     else:
