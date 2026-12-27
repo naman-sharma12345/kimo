@@ -6,6 +6,7 @@ pub(crate) mod clock;
 mod occupancy;
 mod range_extract;
 mod structure;
+mod source_patch;
 use crate::commands::Session;
 use crate::ext::kit::*;
 use crate::model::{Clip, Project, Source, TimeMode};
@@ -649,5 +650,6 @@ pub fn commands() -> Vec<Command> {
 ];
     commands.extend(structure::commands());
     commands.extend(range_extract::commands());
+    commands.extend(source_patch::commands());
     commands
 }

@@ -159,6 +159,19 @@ fn validate_packets(path: &Path, n: Native, end: i64) -> Result<(), String> {
     }
     Err("native LTC PCM does not fully cover the requested exact source samples".into())
 }
+/// The editorial patcher uses the same physical packet/byte evidence as LTC,
+/// but needs no timecode channel and must never synthesize a resampled clock.
+pub(crate) fn verify_patch_pcm(path: &Path, end_sample: i64) -> Result<usize, String> {
+    if !(1..=MAX_PREFIX).contains(&end_sample) {
+        return Err("source patch PCM prefix exceeds the one-hour native packet proof bound".into());
+    }
+    let n = header(path, 0)?;
+    if n.channels > 2 {
+        return Err("source patch supports mono/stereo production PCM; use discrete track stems".into());
+    }
+    validate_packets(path, n, end_sample)?;
+    Ok(n.channels)
+}
 fn read_slice(
     path: &Path,
     n: Native,

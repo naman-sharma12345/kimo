@@ -608,6 +608,17 @@ fn bindings(
     }
     Ok(removed)
 }
+/// Apply the same complete cross-track, embedded and transcript dependency
+/// audit to an addressed linked source patch. No layers are being removed.
+pub(super) fn audit_source_patch(p: &Project, g: &Group, candidate: &mut Project) -> Result<(), String> {
+    let mut changes = Changes::default();
+    for m in &g.members {
+        changes.push(&m.clip_id, Some(Move { start: 0., duration: None, source_in: None }), Value::Null)?;
+    }
+    bindings(p, &mut changes, candidate)?;
+    Ok(())
+}
+
 fn markers(
     p: &Project,
     r: &Request,
