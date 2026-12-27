@@ -92,6 +92,8 @@ def main():
         assert report["native_output_picture_bytes"]==len(expected)*FRAME_BYTES
         assert yuv(draft)==b"".join(expected)
         q=show(draft);st=q["streams"][0];assert (st["r_frame_rate"],st["avg_frame_rate"],st["time_base"],st["duration_ts"])==("30000/1001","30000/1001","1/30000",(END-FIRST)*1001)
+        sar=json.loads(subprocess.check_output(["ffprobe","-v","error","-select_streams","v:0","-show_entries","stream=sample_aspect_ratio","-of","json",str(draft)]))
+        assert sar["streams"][0]["sample_aspect_ratio"]=="1:1"
         assert [f["best_effort_timestamp"] for f in q["frames"]]==[i*1001 for i in range(END-FIRST)]
         assert all(f["key_frame"]==1 and f["pict_type"]=="I" for f in q["frames"])
         for s in sources:

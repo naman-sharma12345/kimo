@@ -1044,7 +1044,7 @@ fn verified_vfr_track_draft_exact_record_movie_across_two_sources_and_gap_holds(
         kimo_core::deps::sha256_hex(&fs::read(&out).unwrap())
     );
     assert_eq!(serde_json::to_value(&s.project).unwrap(), before);
-    let probe=Command::new("ffprobe").args(["-v","error","-show_entries","stream=codec_type,codec_name,r_frame_rate,avg_frame_rate,time_base,duration_ts,color_range,color_space,color_primaries,color_transfer,chroma_location:frame=best_effort_timestamp,key_frame,pict_type","-of","json"]).arg(&out).output().unwrap();
+    let probe=Command::new("ffprobe").args(["-v","error","-show_entries","stream=codec_type,codec_name,r_frame_rate,avg_frame_rate,time_base,duration_ts,sample_aspect_ratio,color_range,color_space,color_primaries,color_transfer,chroma_location:frame=best_effort_timestamp,key_frame,pict_type","-of","json"]).arg(&out).output().unwrap();
     assert!(probe.status.success());
     let p: Value = serde_json::from_slice(&probe.stdout).unwrap();
     let streams = p["streams"].as_array().unwrap();
@@ -1055,6 +1055,7 @@ fn verified_vfr_track_draft_exact_record_movie_across_two_sources_and_gap_holds(
     assert_eq!(st["avg_frame_rate"], "30000/1001");
     assert_eq!(st["time_base"], "1/30000");
     assert_eq!(st["duration_ts"], 25025);
+    assert_eq!(st["sample_aspect_ratio"], "1:1");
     for (k, w) in [
         ("color_range", "tv"),
         ("color_space", "bt709"),
