@@ -59,6 +59,7 @@ pub fn commands() -> Vec<Command> { vec![
                 let m = ss.project.find_clip(mid).ok_or_else(|| format!("audio_clip_id: no such clip {mid}"))?;
                 if srcs.iter().any(|s| s.id == mid) { return Err(format!("audio_clip_id {mid} is also in clip_ids")); }
                 let aid = match &m.source { Source::Media { asset } => asset.clone(), _ => return Err(format!("audio_clip_id: clip {mid} has no audio (not a media clip)")) };
+                crate::media_pins::verify_asset(&ss.project, &aid)?;
                 let path = ss.project.resolve(&ss.project.assets.get(&aid).ok_or_else(|| format!("audio_clip_id: asset {aid} is missing"))?.path);
                 let sp = if m.speed > 0.0 { m.speed } else { 1.0 };
                 let (bpm, b, _conf) = crate::motion::detect_beats(&path, m.in_point, m.duration * sp, 70.0, 180.0).map_err(|e| format!("audio_clip_id: beat tracking failed: {e}"))?;

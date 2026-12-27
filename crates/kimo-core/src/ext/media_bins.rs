@@ -97,6 +97,7 @@ fn find_assets(ss: &mut Session, a: &Value) -> Result<Value, String> {
         if out.len() >= limit { continue; }
         let used_by = asset_usage(&ss.project, id);
         let has_audio = if probe_audio {
+            crate::media_pins::verify_asset(&ss.project, id)?;
             let resolved = ss.project.resolve(&asset.path);
             match crate::audio::source_info(&resolved) { Ok(_) => Some(true), Err(crate::audio::AudioError::NoAudioTrack) => Some(false), Err(_) => None }
         } else { None };

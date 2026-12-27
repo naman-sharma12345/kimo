@@ -67,10 +67,36 @@ per operation and 4096 pinned asset records.
   A pinned original that is offline cannot be rendered merely using an
   unverified substitute. Unplaced offline bin items do not block unrelated
   pictures.
+- Direct picture tools outside the normal prepared renderer also honor the
+  pin: the native source trim monitor verifies only the selected and actual
+  abutting original asset IDs before indexing/reading them (an unavailable
+  adjacent source is reported without a substituted picture); registered
+  `.kimopx` pixel reads verify their exact asset identity; Lottie embedded
+  stills verify the native original and the full actual bytes admitted to
+  the output, with its 12 MiB still limit. Selected external Lottie still
+  links also verify exact current bytes, with an explicit warning that
+  external paths carry no durable content identity in the downstream file.
+  Lottie glyph outlining uses
+  immutable prepared bytes for its actually referenced pinned fonts rather
+  than the host path/font cache. Unused bin resources are not probed.
+  Clip-only import, differing-registry project merges and media-free literal
+  template exports refuse unsupported pinned font/LUT transfers instead of
+  dropping the resource identity; use verified reusable sequence transfer.
 - Shared stereo/strict/range audio preflight and native 5.1 source reads
   enforce original identity. Sound uses the original, never a proxy. Exact
   byte identity also preserves the native file's actual presentation/sample
   timestamps, including when nominal rate alone is misleading.
+- Direct audio edit/perception tools honor only the explicitly selected
+  clip/asset IDs, including loudness/normalization, samples, spectrum,
+  transient/beat analysis, audio-to-keyframes, time remix, source stem
+  separation, and speech/caption/rough-cut recipes. A memoized speech
+  analysis must freshly verify its selected clip/track/mix before returning
+  cached PCM; external replacement can leave the serialized project intact.
+  A changed pin is an error before source reads, derived output writes or
+  edit authoring, not a silent/unknown analysis result. Bin metadata queries
+  remain usable offline; the optional actual audio-stream probe checks only
+  the returned matches. Literal file-path targets remain explicitly requested
+  direct reads rather than stable project asset-ID references.
 - Strict AAF/reel EDL, native scene analysis/razor/conform, and reusable
   sequence import preserve or check the exact source pin. Cross-project
   canonical sequence transfer remaps pins to new stable destination asset
@@ -102,3 +128,9 @@ after review, actual picture and PCM equality, stable canonical sequence
 references, undo/redo, transfer and schema downgrade refusal. Deliberately
 wrong alternatives are rejected without modifying original media or any
 selected paths.
+
+A separate `pinned_picture_reads` integration gate checks actual same-size,
+same-mtime valid MOV, native KIMOPX and PNG decoys against these direct readers;
+verifies unchanged/relocated picture references, actual embedded still bytes,
+no emitted output on identity failure, genuine font glyph outlines and
+transactional resource transfer refusals.

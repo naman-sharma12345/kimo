@@ -24,6 +24,7 @@ pub fn decode(ss: &Session, target: &Value) -> Result<AudioTarget, String> {
         let Source::Media { asset } = &c.source else {
             return Err("no_audio: media clip required".into());
         };
+        crate::media_pins::verify_asset(&ss.project, asset)?;
         let a = ss
             .project
             .assets

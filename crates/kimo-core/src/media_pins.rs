@@ -151,7 +151,9 @@ pub(crate) fn inspect(a: &Asset, path: &Path) -> Result<(), String> {
             "candidate extension changes the original's media decoding interpretation".into(),
         );
     }
-    if ext != "kimopx" && !matches!(ext.to_ascii_lowercase().as_str(), "tif" | "tiff") {
+    // Native single-file codecs validate their actual binary headers. EXR
+    // no longer depends on an external decoder to prove file interpretation.
+    if ext != "kimopx" && !matches!(ext.to_ascii_lowercase().as_str(), "tif" | "tiff" | "exr") {
         // Do not let a media file masquerade as a playlist/concat descriptor
         // that would make a single file digest stand in for external reads.
         let mut cmd = std::process::Command::new("ffprobe");
