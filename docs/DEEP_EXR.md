@@ -574,8 +574,12 @@ The engine gathers all original samples in a ray before it computes optical
 depth. For each independent R/AR, G/AG and B/AB pair and general A, four
 bounded compensated f64 endpoint sweeps combine the optical density of
 every active volume over each physical segment. Points are inserted at
-their exact depth, with simultaneous point groups sharing the existing
-explicit equal-weight opaque limit for fully opaque components. Signed HDR
+their exact depth. For both simultaneous point groups and active overlapping
+volumes, a component with exactly opaque (alpha=1) original records follows
+the engine's explicit equal-weight opaque limit among those opaque records,
+regardless of their original interval lengths; finite-density records are
+suppressed in that component. This convention is not a uniquely inferred
+relative density for infinite-optical-depth media. Signed HDR
 and zero-opacity associated emission remain legal. Compute all original
 volume/point multiplicities before one final FLOAT conversion; an
 out-of-range result fails, not clips. Canonical ordering by the reviewed
