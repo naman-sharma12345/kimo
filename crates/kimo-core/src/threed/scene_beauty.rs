@@ -17,6 +17,9 @@ use serde::{Deserialize, Serialize};
 #[path = "scene_dielectric.rs"]
 mod dielectric;
 use dielectric::Glass;
+#[path = "scene_mesh_emitter.rs"]
+mod mesh_emitter;
+use mesh_emitter::{Emitter as MeshEmitter, MeshLights};
 
 fn default_grid() -> usize {
     2
@@ -59,6 +62,11 @@ pub enum TransportSurface {
         material: usize,
         radiance: V3,
     },
+    MeshEmitter {
+        material: usize,
+        radiance: V3,
+        subdivisions: usize,
+    },
     ClosedConvexDielectric {
         material: usize,
         ior: f64,
@@ -78,6 +86,7 @@ enum Role {
     IdealMirror(V3),
     Emission(V3),
     Dielectric(Glass),
+    MeshEmitter(MeshEmitter),
 }
 impl Transport {
     pub fn has_mirror(&self) -> bool {
@@ -89,6 +98,11 @@ impl Transport {
         self.surfaces
             .iter()
             .any(|s| matches!(s, TransportSurface::ClosedConvexDielectric { .. }))
+    }
+    pub fn has_mesh_emitter(&self) -> bool {
+        self.surfaces
+            .iter()
+            .any(|s| matches!(s, TransportSurface::MeshEmitter { .. }))
     }
     pub fn retains_escape(&self) -> bool {
         self.has_mirror() || self.has_dielectric()
@@ -104,7 +118,7 @@ impl Transport {
                 .any(|s| s.is_some())
         });
         if textured || !textures.is_empty() {
-            return Err("unsupported_transport: explicit mirror/emission/dielectric profile requires untextured geometry; secondary texture derivatives are not supported".into());
+            return Err("unsupported_transport: explicit mirror/emission/mesh/dielectric profile requires untextured geometry; secondary texture derivatives are not supported".into());
         }
         crate::resource_limits::reserve(scene.materials.len() * std::mem::size_of::<Role>())?;
         let mut out = vec![Role::Ordinary; scene.materials.len()];
@@ -133,6 +147,20 @@ impl Transport {
                     }
                     (material, Role::Emission(radiance))
                 }
+                TransportSurface::MeshEmitter {
+                    material,
+                    radiance,
+                    subdivisions,
+                } => (
+                    material,
+                    Role::MeshEmitter(
+                        MeshEmitter {
+                            radiance,
+                            subdivisions,
+                        }
+                        .validate()?,
+                    ),
+                ),
                 TransportSurface::ClosedConvexDielectric {
                     material,
                     ior,
@@ -159,6 +187,18 @@ impl Transport {
                 return Err("invalid_transport: duplicate material override".into());
             }
             *role = value;
+        }
+        if self.has_mesh_emitter() {
+            if self.has_mirror() || self.has_dielectric() {
+                return Err("unsupported_mesh_emitter: direct mesh emitter profile does not combine with ideal mirror or closed dielectric transport".into());
+            }
+            for (id, r) in out.iter().enumerate() {
+                if matches!(r, Role::MeshEmitter(_))
+                    && !scene.nodes.iter().any(|n| n.material == id)
+                {
+                    return Err("invalid_mesh_emitter: each explicit emitter material must bind an actual node".into());
+                }
+            }
         }
         if self.has_dielectric() {
             if self.has_mirror()
@@ -227,6 +267,12 @@ pub struct Stats {
     pub dielectric_internal_segments: u64,
     pub dielectric_tir_events: u64,
     pub dielectric_max_omitted_radiance: f64,
+    pub mesh_emitter_samples: usize,
+    pub mesh_emitter_triangles: usize,
+    pub mesh_emitter_active_area: f64,
+    pub primary_mesh_emissive_hits: u64,
+    pub mesh_shadow_rays: u64,
+    pub mesh_blocked_rays: u64,
     pub shadow_rays: u64,
     pub blocked_rays: u64,
     pub traversal_work: u64,
@@ -581,6 +627,7 @@ fn shade(
     geometry: &Geometry,
     beams: &[Beam],
     environment: &[Beam],
+    mesh: &MeshLights,
     ambient: V3,
     stats: &mut Stats,
     work: &mut u64,
@@ -658,6 +705,7 @@ fn shade(
             rgb[j] += (f.diffuse[j] + f.specular[j]) * incident[j] * nl;
         }
     }
+    mesh.add_direct(p, geometry, &mut rgb, stats, work)?;
     if rgb
         .iter()
         .any(|v| !v.is_finite() || *v < 0. || *v > f32::MAX as f64)
@@ -708,10 +756,11 @@ fn reflect_once(
                 rgb
             }
             Role::Dielectric(_)=>return Err("unsupported_dielectric: cannot mix mirror and dielectric pathways".into()),
+            Role::MeshEmitter(_)=>return Err("unsupported_mesh_emitter: no combined mesh emitter and mirror profile".into()),
             Role::Ordinary=>{
                 let q=geometry.surface(&hit,&ray,[[0.;3];2],1,textures)?;
                 if q.textured {return Err("unsupported_transport: secondary textured material".into());}
-                shade(&q,geometry,beams,environment,ambient,stats,work)?
+                shade(&q,geometry,beams,environment,&MeshLights::default(),ambient,stats,work)?
             }
         }
     } else if let Some(env) = env {
@@ -862,6 +911,7 @@ struct RenderPlan {
     roles: Vec<Role>,
     samples: u64,
     planned: u64,
+    mesh_samples: usize,
 }
 fn prepare_plan(
     scene: &Scene,
@@ -879,6 +929,11 @@ fn prepare_plan(
         .transpose()?
         .unwrap_or_default();
     let mirror_ray = u64::from(transport.is_some_and(Transport::has_mirror));
+    let mesh_samples = if transport.is_some_and(Transport::has_mesh_emitter) {
+        mesh_emitter::planned_samples(scene, &roles)?
+    } else {
+        0
+    };
     let glass = roles.iter().find_map(|r| {
         if let Role::Dielectric(g) = r {
             Some(*g)
@@ -916,7 +971,7 @@ fn prepare_plan(
     let rays_per_sample = if let Some(g) = glass {
         2 + 2 * g.max_segments as u64
     } else {
-        1 + mirror_ray + beams.len() as u64 + environment.len() as u64
+        1 + mirror_ray + beams.len() as u64 + environment.len() as u64 + mesh_samples as u64
     };
     let planned = (pixels as u64)
         .checked_mul(samples)
@@ -929,6 +984,7 @@ fn prepare_plan(
         roles,
         samples,
         planned,
+        mesh_samples,
     })
 }
 /// Accumulate each exact per-pixel spatial radiance sum and integer primary
@@ -950,10 +1006,14 @@ fn render_raw(
         lens,
         beams,
         roles,
+        mesh_samples,
         ..
     } = plan;
     let environment: &[Beam] = env.map_or(&[], |e| e.beams.as_slice());
     let geometry = Geometry::compile(scene, textures, &roles)?;
+    if geometry.is_none() && roles.iter().any(|r| matches!(r, Role::MeshEmitter(_))) {
+        return Err("invalid_mesh_emitter: empty emitter geometry".into());
+    }
     if geometry.is_none() && roles.iter().any(|r| matches!(r, Role::Dielectric(_))) {
         return Err("invalid_dielectric: empty closed convex mesh".into());
     }
@@ -974,6 +1034,14 @@ fn render_raw(
         } else {
             None
         };
+        let mesh = if roles.iter().any(|r| matches!(r, Role::MeshEmitter(_))) {
+            MeshLights::build(&geometry, mesh_samples)?
+        } else {
+            MeshLights::default()
+        };
+        stats.mesh_emitter_samples = mesh.samples;
+        stats.mesh_emitter_triangles = mesh.active_triangles;
+        stats.mesh_emitter_active_area = mesh.active_area;
         stats.triangles = geometry.index.triangles();
         if camera.near <= 4e9 {
             for y in 0..h {
@@ -1016,6 +1084,7 @@ fn render_raw(
                                                 &geometry,
                                                 &beams,
                                                 environment,
+                                                &mesh,
                                                 opts.ambient_irradiance,
                                                 &mut stats,
                                                 work,
@@ -1035,6 +1104,11 @@ fn render_raw(
                                             Role::Emission(rgb) => {
                                                 stats.primary_emissive_hits += 1;
                                                 rgb
+                                            }
+                                            Role::MeshEmitter(emitter) => {
+                                                stats.primary_emissive_hits += 1;
+                                                stats.primary_mesh_emissive_hits += 1;
+                                                emitter.radiance
                                             }
                                             Role::Dielectric(_) => unreachable!(),
                                         }
@@ -1274,8 +1348,9 @@ pub fn render_shutter(
 ) -> Result<ShutterOutput, String> {
     let taps = shutter.taps()?;
     let pixels = checked_pixels(w, h)?;
-    if opts.lens.is_some() || transport.is_some_and(Transport::retains_escape) {
-        return Err("unsupported_shutter: strictly pinhole shutter with no lens tuple, ideal mirror or dielectric transport; use static beauty for those profiles".into());
+    if opts.lens.is_some() || transport.is_some_and(|t| t.retains_escape() || t.has_mesh_emitter())
+    {
+        return Err("unsupported_shutter: strictly pinhole shutter with no lens tuple, ideal mirror, dielectric or mesh emitter transport; use static beauty for those profiles".into());
     }
     if !matches!(opts.pixel_grid, 1 | 2 | 4) {
         return Err("invalid_shutter: pixel_grid must be 1, 2 or 4".into());

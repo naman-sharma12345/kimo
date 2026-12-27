@@ -1295,3 +1295,176 @@ fn closed_convex_glass_refuses_open_clipped_intersecting_direct_or_insufficient_
     assert!(!std::path::Path::new(&rejected).exists());
     assert_eq!(before, serde_json::to_vec(&s.project).unwrap());
 }
+
+fn emitting_quad(x0: f64, x1: f64, y0: f64, y1: f64) -> Value {
+    let v = |x: f64, y: f64| json!({"position":[x,y,0.],"normal":[0,0,1],"uv":[0,0],"tangent":[1,0,0,1]});
+    json!({"kind":"stream","stream":{"vertices":[v(x0,y0),v(x1,y0),v(x1,y1),v(x0,y1)],"indices":[[0,1,2],[0,2,3]]}})
+}
+fn mesh_light_args() -> Value {
+    let mut a = args();
+    a["width"] = json!(1);
+    a["height"] = json!(1);
+    a["scene"]["lights"] = json!([]);
+    a["scene"]["materials"] = json!([mat([0.6, 0.3, 0.1], 0.5, 0.6), mat([0., 0., 0.], 0., 0.5)]);
+    a["scene"]["sources"]
+        .as_array_mut()
+        .unwrap()
+        .push(emitting_quad(-1., 1., -1., 1.));
+    let mut n = node(1, 1, 0., 2.);
+    n["world"][0][0] = json!(0.75);
+    n["world"][1][1] = json!(0.5);
+    a["scene"]["nodes"].as_array_mut().unwrap().push(n);
+    a["transport"] = json!({"surfaces":[{"kind":"mesh_emitter","material":1,"radiance":[50.,20.,10.],"subdivisions":32}]});
+    a
+}
+/// Independent dense rectangular surface integral over the same physical
+/// world area, not the triangular sampler, geometry renderer or pbr helper.
+fn rectangular_mesh_reference() -> [f64; 3] {
+    let mut sum = [0.; 3];
+    let n = 512;
+    let a2 = 0.6f64.powi(4);
+    let pi = std::f64::consts::PI;
+    for iy in 0..n {
+        let y = (iy as f64 + 0.5) / n as f64 - 0.5;
+        for ix in 0..n {
+            let x = 1.5 * ((ix as f64 + 0.5) / n as f64 - 0.5);
+            let square = 4. + x * x + y * y;
+            let nl = 2. / square.sqrt();
+            let nh = ((1. + nl) / 2.).sqrt();
+            let d = a2 / (pi * (nh * nh * (a2 - 1.) + 1.).powi(2));
+            let vis = 0.5 / (nl + (nl * nl * (1. - a2) + a2).sqrt());
+            for c in 0..3 {
+                let alb = [0.6, 0.3, 0.1][c];
+                let f0 = 0.02 + 0.5 * alb;
+                let f = f0 + (1. - f0) * (1. - nh).powi(5);
+                let brdf = 0.5 * (1. - f) * alb / pi + f * d * vis;
+                sum[c] += brdf * [50., 20., 10.][c] * nl * nl / square;
+            }
+        }
+    }
+    sum.map(|x| x * 1.5 / (n * n) as f64)
+}
+#[test]
+fn actual_transformed_mesh_emitter_matches_dense_ggx_and_old_emission_is_not_light() {
+    let d = FixtureDir::new("native-mesh-emitter-reference");
+    let mut a = mesh_light_args();
+    let mut s = Session::new();
+    let dst = d.file("mesh-transformed.exr");
+    a["path"] = json!(dst);
+    let r = run(&mut s, &a).unwrap();
+    let actual = read_one(&dst);
+    let truth = rectangular_mesh_reference();
+    for i in 0..3 {
+        assert!(
+            (actual[i] as f64 / truth[i] - 1.).abs() < 0.0004,
+            "{actual:?}/{truth:?}"
+        );
+    }
+    assert_eq!(actual[3], 1.);
+    assert_eq!(r["stats"]["mesh_emitter_samples"], 2048);
+    assert_eq!(r["stats"]["mesh_emitter_triangles"], 2);
+    assert_eq!(r["stats"]["mesh_emitter_active_area"], 1.5);
+    assert_eq!(r["stats"]["mesh_shadow_rays"], 2048);
+    assert_eq!(r["stats"]["mesh_blocked_rays"], 0);
+    // Independently authored same world-space area must render the same.
+    a["scene"]["sources"][1] = emitting_quad(-0.75, 0.75, -0.5, 0.5);
+    a["scene"]["nodes"][1] = node(1, 1, 0., 2.);
+    let dst = d.file("mesh-world-authored.exr");
+    a["path"] = json!(dst);
+    run(&mut s, &a).unwrap();
+    assert_eq!(read_one(&dst), actual);
+    // Existing emission-only role stays visible-radiance termination, not
+    // an accidental source of indirect light.
+    a["transport"]["surfaces"][0] =
+        json!({"kind":"emission","material":1,"radiance":[50.,20.,10.]});
+    let dst = d.file("emission-only.exr");
+    a["path"] = json!(dst);
+    let r = run(&mut s, &a).unwrap();
+    assert_eq!(read_one(&dst), [0., 0., 0., 1.]);
+    assert_eq!(r["stats"]["mesh_shadow_rays"], 0);
+}
+#[test]
+fn mesh_emitter_same_draw_occludes_real_finite_endpoint_only() {
+    let d = FixtureDir::new("native-mesh-emitter-self-occlusion");
+    let mut a = mesh_light_args();
+    a["transport"]["surfaces"][0]["subdivisions"] = json!(8);
+    a["scene"]["sources"][1] = emitting_quad(0.8, 1.2, -0.2, 0.2);
+    a["scene"]["nodes"][1] = node(1, 1, 0., 2.);
+    let mut s = Session::new();
+    let path = d.file("unblocked.exr");
+    a["path"] = json!(path);
+    let r = run(&mut s, &a).unwrap();
+    let lit = read_one(&path);
+    assert!(lit[0] > 0. && lit[3] == 1.);
+    assert_eq!(r["stats"]["mesh_shadow_rays"], 128);
+    assert_eq!(r["stats"]["mesh_blocked_rays"], 0);
+    // Add the blocker to the SAME emissive stream/draw. Its normal is -Z
+    // (back-facing towards receiver). It therefore contributes no direct
+    // illumination but must occlude the farther forward-facing source.
+    let v = |x: f64, y: f64| json!({"position":[x,y,1.],"normal":[0,0,-1],"uv":[0,0],"tangent":[1,0,0,-1]});
+    a["scene"]["sources"][1]["stream"]["vertices"]
+        .as_array_mut()
+        .unwrap()
+        .extend([v(0.35, -0.2), v(0.65, -0.2), v(0.65, 0.2), v(0.35, 0.2)]);
+    a["scene"]["sources"][1]["stream"]["indices"]
+        .as_array_mut()
+        .unwrap()
+        .extend([json!([4, 6, 5]), json!([4, 7, 6])]);
+    let path = d.file("self-occluded.exr");
+    a["path"] = json!(path);
+    let r = run(&mut s, &a).unwrap();
+    assert_eq!(read_one(&path), [0., 0., 0., 1.]);
+    assert_eq!(r["stats"]["mesh_shadow_rays"], 128);
+    assert_eq!(r["stats"]["mesh_blocked_rays"], 128);
+    // Move this same nonilluminating geometry behind the actual finite
+    // emitter endpoint. It cannot occlude a connection ending earlier.
+    for i in 4..8 {
+        a["scene"]["sources"][1]["stream"]["vertices"][i]["position"][2] = json!(-1.);
+    }
+    let path = d.file("beyond-emitter.exr");
+    a["path"] = json!(path);
+    let r = run(&mut s, &a).unwrap();
+    assert_eq!(read_one(&path), lit);
+    assert_eq!(r["stats"]["mesh_blocked_rays"], 0);
+}
+#[test]
+fn mesh_emitter_visible_radiance_one_sided_and_invalid_near_field_and_ray_budget() {
+    let d = FixtureDir::new("native-mesh-emitter-bounds");
+    let mut a = mesh_light_args();
+    let mut s = Session::new();
+    let dst = d.file("visible.exr");
+    a["path"] = json!(dst);
+    a["scene"]["sources"][1] = quad(-0.75, 0.75, -0.5, 0.5); // faces camera, not receiver
+    a["scene"]["nodes"][1] = node(1, 1, 0., 2.);
+    let r = run(&mut s, &a).unwrap();
+    assert_eq!(read_one(&dst), [50., 20., 10., 1.]);
+    assert_eq!(r["stats"]["primary_mesh_emissive_hits"], 1);
+    assert_eq!(r["stats"]["mesh_shadow_rays"], 0);
+    let rejected = d.file("rejected.exr");
+    a = mesh_light_args();
+    a["path"] = json!(rejected);
+    let mut b = a.clone();
+    b["scene"]["nodes"][1]["world"][2][3] = json!(3.99);
+    b["transport"]["surfaces"][0]["subdivisions"] = json!(4);
+    assert!(run(&mut s, &b).unwrap_err().contains("receiver too close"));
+    b = a.clone();
+    b["scene"]["materials"][1]["double_sided"] = json!(true);
+    assert!(run(&mut s, &b).unwrap_err().contains("one-sided"));
+    b = a.clone();
+    b["scene"]["sources"][1] =
+        json!({"kind":"primitive","primitive":{"kind":"cube","size":[1.,1.,1.],"subdivisions":4}});
+    assert!(run(&mut s, &b).unwrap_err().contains("max8192"));
+    b = a.clone();
+    b["width"] = json!(640);
+    b["height"] = json!(480);
+    assert!(run(&mut s, &b)
+        .unwrap_err()
+        .contains("planned camera/light rays"));
+    b = a;
+    b["transport"]["surfaces"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"ideal_mirror","material":0,"reflectance":[1.,1.,1.]}));
+    assert!(run(&mut s, &b).unwrap_err().contains("does not combine"));
+    assert!(!std::path::Path::new(&rejected).exists());
+}
