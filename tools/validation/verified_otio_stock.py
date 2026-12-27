@@ -21,7 +21,7 @@ WIDTH, HEIGHT = 320, 180
 LOCATOR = "studio:/plates/mt-hood-original.webm"
 # (first record frame, exclusive end, source-in frame)
 CUTS = [(2,12,29),(13,20,73)]
-SAMPLE_FRAMES = [0,1,2,3,8,11,12,13,17,19]
+SAMPLE_FRAMES = list(range(20))
 
 def digest(path):
     h=hashlib.sha256()
@@ -37,10 +37,14 @@ def setup(k,path,sha):
 
 def pictures(k,prefix,out):
     images={};files={}
-    for n in SAMPLE_FRAMES:
-        # Sample at the exact authored record frame, not at a rounded decimal second.
-        p=out/f"{prefix}-{n:03}.png"
-        k.call("render_frame",time=n/24,path=str(p))
+    # Use the actual RGBA64 engine path. Reading a preview PNG and merely
+    # expanding its 8-bit values into a 16-bit container is not a 16-bit proof.
+    k.call("export_alpha",format="png16",path=str(out/f"{prefix}-%03d.png"))
+    frames=sorted(out.glob(f"{prefix}-*.png"))
+    assert len(frames)==len(SAMPLE_FRAMES)
+    for n,p in enumerate(frames):
+        with p.open("rb") as f: header=f.read(26)
+        assert header[:8]==b"\x89PNG\r\n\x1a\n" and header[24:26]==bytes([16,6]), "not actual 16-bit RGBA PNG"
         rgba=subprocess.check_output(["ffmpeg","-v","error","-threads","1","-i",str(p),
                        "-threads","1","-frames:v","1","-pix_fmt","rgba64le","-f","rawvideo","-"])
         assert len(rgba)==WIDTH*HEIGHT*8
@@ -124,7 +128,7 @@ def main():
             "reference_cuts":CUTS,"sdk_version":otio.__version__,"samples":SAMPLE_FRAMES,
             "rgba16_frame_sha256":actual,"complete_rgba64_bytes_compared":len(actual)*WIDTH*HEIGHT*8,
             "rejection":refusal,"labels_preserved_in_map":True,"reviewed_native_edit_map":res["edit_map"],
-            "contract":"single silent picture track; mixed-rate exact geometry, byte-identical relocation, output equivalence on sampled native frames; not Adobe parity"}
+            "contract":"single silent picture track; mixed-rate exact geometry, byte-identical relocation, output equivalence on every native record frame; not Adobe parity"}
     (out/"proof.json").write_text(json.dumps(report,indent=2),encoding="utf-8")
     print(json.dumps(report,indent=2))
 
