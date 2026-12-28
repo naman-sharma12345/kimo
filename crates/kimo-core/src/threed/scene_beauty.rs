@@ -1371,7 +1371,10 @@ fn validate_shutter_animation(
     Ok(())
 }
 
-fn shutter_clone_budget(scene: &Scene, taps: usize) -> Result<(usize, u64), String> {
+fn shutter_clone_budget(scene:&Scene,taps:usize)->Result<(usize,u64),String>{
+    shutter_clone_budget_profile(scene,taps,false)
+}
+fn shutter_clone_budget_profile(scene: &Scene, taps: usize, allow_articulation:bool) -> Result<(usize, u64), String> {
     use super::{primitives::Primitive, scene::Source};
     let mut counts = Vec::with_capacity(scene.sources.len());
     let mut bytes = std::mem::size_of::<Scene>();
@@ -1391,6 +1394,13 @@ fn shutter_clone_budget(scene: &Scene, taps: usize) -> Result<(usize, u64), Stri
             Source::Stream{stream}=>{
                 ((stream.vertices.len(),stream.indices.len()),
                   add(std::mem::size_of_val(stream.vertices.as_slice()),std::mem::size_of_val(stream.indices.as_slice()))?)
+            }
+            Source::Skin{skin} if allow_articulation=>{
+                // One retained posed stream, one replacement stream and
+                // bounded temporary sparse morph sums; no full rig clone.
+                let v=skin.stream.vertices.len();let t=skin.stream.indices.len();
+                ((v,t),add(v.checked_mul(224).ok_or("limit_exceeded: posed stream vertex memory")?,
+                  t.checked_mul(24).ok_or("limit_exceeded: posed stream topology memory")?)?)
             }
             _=>return Err("unsupported_shutter: explicit opaque static-topology primitive/stream geometry and native node TRS animation required; skin, implicit contours and embedded glTF are not this profile".into())
         };

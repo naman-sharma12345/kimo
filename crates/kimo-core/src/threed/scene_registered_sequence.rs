@@ -5,7 +5,8 @@
 use super::{
     admit_total_rays, checked_pixels, prepare_plan, render_raw, resolve_pixel, shadow_catcher,
     texture_plan, validate_plate, AbsorberPlan, CompositeOutput, CompositeStats, CutoutMaterial,
-    CutoutPlan, ExposurePixel, Frame, Scene, TextureSet, ThinAbsorber, MAX_TRAVERSAL,
+    CutoutPlan, ExposurePixel, Frame, RigPlan, RigStats, Scene, TextureSet, ThinAbsorber,
+    MAX_TRAVERSAL,
 };
 use crate::{
     camera_projection::Camera,
@@ -85,6 +86,8 @@ pub(crate) struct RegisteredSequenceRunner<'a> {
     textures: Option<&'a TextureSet>,
     probe: Option<&'a Prepared>,
     sampled: Scene,
+    rigs: RigPlan,
+    actual_rig_work: RigStats,
     w: usize,
     h: usize,
     samples_per_pixel: u64,
@@ -136,6 +139,12 @@ fn add_tap_stats(total: &mut CompositeStats, tap: CompositeStats) {
     total.textured_subsamples += tap.textured_subsamples;
     total.charged_texture_fetches += tap.charged_texture_fetches;
     total.validated_normal_chart_triangles += tap.validated_normal_chart_triangles;
+    if let Some(rig) = tap.articulated_rigs {
+        total
+            .articulated_rigs
+            .get_or_insert_with(Default::default)
+            .add(rig);
+    }
     if let Some(probe) = tap.reviewed_probe {
         total
             .reviewed_probe
@@ -176,7 +185,11 @@ impl<'a> RegisteredSequenceRunner<'a> {
         {
             return Err("invalid registered textured shot frame/shutter/grid bounds".into());
         }
+        let rigs = RigPlan::new(scene, count * shutter.samples, absorbers)?;
         crate::threed::scene::validate(scene)?;
+        if !rigs.is_empty() {
+            super::super::shutter_clone_budget_profile(scene, count * shutter.samples, true)?;
+        }
         let primary = (checked_pixels(w, h)? as u64)
             .checked_mul((opts.pixel_grid * opts.pixel_grid) as u64)
             .and_then(|n| n.checked_mul((count * shutter.samples) as u64))
@@ -242,6 +255,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
         if !matches!(opts.pixel_grid, 1 | 2 | 4) {
             return Err("invalid_registered_composite: pixel_grid 1,2,4 required".into());
         }
+        let rigs = RigPlan::new(scene, count * shutter.samples, absorber_bindings)?;
         crate::threed::scene::validate(scene)?;
         super::super::validate_shutter_animation(scene, animation)?;
         let primary = (pixels as u64)
@@ -281,8 +295,11 @@ impl<'a> RegisteredSequenceRunner<'a> {
                 set.validate_surface(surface)?;
             }
         }
-        let (clone_bytes, compiled_triangle_samples) =
-            super::super::shutter_clone_budget(scene, count * shutter.samples)?;
+        let (clone_bytes, compiled_triangle_samples) = super::super::shutter_clone_budget_profile(
+            scene,
+            count * shutter.samples,
+            !rigs.is_empty(),
+        )?;
         let accum_bytes = if shutter.samples > 1 {
             std::mem::size_of::<ExposurePixel>()
         } else {
@@ -293,7 +310,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
             .and_then(|b| b.checked_add(clone_bytes))
             .ok_or("limit_exceeded: registered shot accumulation and scene clone")?;
         crate::resource_limits::reserve(memory)?;
-        let mut sampled = scene.clone();
+        let mut sampled = rigs.scene_shell(scene);
         let mut frames = Vec::with_capacity(count);
         let mut planned_rays = 0u64;
         for i in 0..count {
@@ -338,6 +355,8 @@ impl<'a> RegisteredSequenceRunner<'a> {
             textures,
             probe,
             sampled,
+            rigs,
+            actual_rig_work: RigStats::default(),
             w,
             h,
             samples_per_pixel: (opts.pixel_grid * opts.pixel_grid * shutter.samples) as u64,
@@ -389,6 +408,25 @@ impl<'a> RegisteredSequenceRunner<'a> {
     pub(crate) fn charged_cutout_fetches(&self) -> u64 {
         self.planned_cutout_fetches - self.cutout_work
     }
+    pub(crate) fn articulated_stats(&self) -> Option<serde_json::Value> {
+        if self.rigs.is_empty() {
+            return None;
+        }
+        Some(serde_json::json!({
+            "profile":"immutable_original_native_joint_morph_rig_to_unique_posed_stream",
+            "admission":self.rigs,"actual":self.actual_rig_work,
+            "shared_instances":true,"deformation_before_geometry":true,
+            "camera_and_light_geometry_at_same_shutter_tap":true
+        }))
+    }
+    fn pose(&mut self, t: f64) -> Result<Option<RigStats>, String> {
+        if self.rigs.is_empty() {
+            return Ok(None);
+        }
+        let stats = self.rigs.apply(&mut self.sampled, self.original, t)?;
+        self.actual_rig_work.add(stats.clone());
+        Ok(Some(stats))
+    }
     pub(crate) fn render_next(
         &mut self,
         frame: i64,
@@ -415,6 +453,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
                 fp.tap_times_seconds[0],
                 fp.camera_at_center,
             )?;
+            let posed = self.pose(fp.tap_times_seconds[0])?;
             let p = prepare_plan(
                 &self.sampled,
                 self.w,
@@ -440,6 +479,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
                 &mut self.absorber_work,
                 None,
             )?;
+            stats.articulated_rigs = posed;
         } else {
             let pixels = checked_pixels(self.w, self.h)?;
             crate::resource_limits::reserve(pixels * std::mem::size_of::<ExposurePixel>())?;
@@ -457,6 +497,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
                     t,
                     fp.camera_at_center,
                 )?;
+                let posed = self.pose(t)?;
                 let p = prepare_plan(
                     &self.sampled,
                     self.w,
@@ -468,7 +509,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
                 if p.planned != expected {
                     return Err("internal: registered shot sampled ray plan changed".into());
                 }
-                let tap = render_raw(
+                let mut tap = render_raw(
                     &self.sampled,
                     self.opts,
                     &mut plate,
@@ -482,6 +523,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
                     &mut self.absorber_work,
                     Some(&mut accum),
                 )?;
+                tap.articulated_rigs = posed;
                 add_tap_stats(&mut stats, tap);
             }
             // No temporary FLOAT32 beauty or shadowed plate: all raw sample
@@ -499,6 +541,17 @@ impl<'a> RegisteredSequenceRunner<'a> {
             return Err(
                 "internal: registered shot actual sample count differs from admitted plan".into(),
             );
+        }
+        if self.next + 1 == self.frames.len() && !self.rigs.is_empty() {
+            let planned = &self.rigs;
+            let actual = &self.actual_rig_work;
+            if planned.planned_stream_builds != actual.posed_stream_builds
+                || planned.planned_unique_vertices != actual.unique_posed_vertices
+                || planned.planned_unique_triangles != actual.unique_posed_triangles
+                || planned.planned_instance_triangles != actual.instanced_posed_triangles
+            {
+                return Err("internal: registered rig actual pose count differs from exact planned source/tap topology".into());
+            }
         }
         self.next += 1;
         Ok(CompositeOutput {

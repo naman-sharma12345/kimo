@@ -118,6 +118,7 @@ impl CutoutPlan {
                 let n = match &scene.sources[node.source] {
                     Source::Primitive { primitive } => primitive.counts()?.1,
                     Source::Stream { stream } => stream.indices.len(),
+                    Source::Skin { skin } => skin.stream.indices.len(),
                     _ => {
                         return Err(
                             "invalid_cutout_mask: explicit primitive/stream geometry required"

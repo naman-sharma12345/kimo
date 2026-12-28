@@ -137,25 +137,35 @@ struct Accum {
     t: [f64; 3],
     active: bool,
 }
-pub(super) fn apply(stream: &mut Stream, targets: &[MorphTarget]) -> Result<(), String> {
-    let mut active: Vec<&MorphTarget> = targets.iter().filter(|m| m.weight != 0.).collect();
+pub(super) fn apply_at(
+    stream: &mut Stream,
+    targets: &[MorphTarget],
+    time: Option<f64>,
+) -> Result<(), String> {
+    let mut active: Vec<_> = targets
+        .iter()
+        .filter_map(|m| {
+            let weight = time.map_or(m.weight, |t| m.at(t));
+            (weight != 0.).then_some((m, weight))
+        })
+        .collect();
     if active.is_empty() {
         return Ok(());
     }
     // Stable ordering makes artist target reordering bit deterministic.
-    active.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+    active.sort_unstable_by(|a, b| a.0.id.cmp(&b.0.id));
     crate::resource_limits::reserve(stream.vertices.len() * std::mem::size_of::<Accum>())?;
     let mut sum = vec![Accum::default(); stream.vertices.len()];
-    for m in active {
+    for (m, weight) in active {
         for (i, d) in m.deltas.iter().enumerate() {
             if i % 4096 == 0 {
                 crate::guard::check();
             }
             let v = &mut sum[d.vertex as usize];
             for j in 0..3 {
-                v.p[j] += m.weight * d.position[j];
-                v.n[j] += m.weight * d.normal[j];
-                v.t[j] += m.weight * d.tangent[j];
+                v.p[j] += weight * d.position[j];
+                v.n[j] += weight * d.normal[j];
+                v.t[j] += weight * d.tangent[j];
             }
             v.active = true;
         }

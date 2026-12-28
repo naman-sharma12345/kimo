@@ -331,6 +331,19 @@ impl Skin {
     /// Apply inverse bind and pose matrices with normalized fixed influence
     /// weights. The result is a validated native indexed vertex stream.
     pub fn deform(&self) -> Result<Stream, String> {
+        self.deform_sample(None)
+    }
+
+    /// Sample from the immutable original bind rig without cloning or
+    /// stripping any joint/morph keys. Exactly the same native math as
+    /// clone -> sample(t) -> deform(), and one actual posed stream.
+    pub(crate) fn deform_at(&self, t: f64) -> Result<Stream, String> {
+        if !t.is_finite() {
+            return Err("skin: finite sample time required".into());
+        }
+        self.deform_sample(Some(t))
+    }
+    fn deform_sample(&self, time: Option<f64>) -> Result<Stream, String> {
         self.validate()?;
         let len = self.stream.vertices.len();
         if len as u64 > crate::resource_limits::current().max_samples {
@@ -338,7 +351,19 @@ impl Skin {
         }
         crate::resource_limits::reserve(len * 64 + self.stream.indices.len() * 12)?;
         let ids = self.ids()?;
-        let palette = self.palettes(&ids, None)?;
+        let poses = time.map(|t| {
+            self.joints
+                .iter()
+                .map(|j| {
+                    if j.keys.is_empty() {
+                        j.pose_local
+                    } else {
+                        Some(j.local_at(t))
+                    }
+                })
+                .collect::<Vec<_>>()
+        });
+        let palette = self.palettes(&ids, poses.as_deref())?;
         let dual = if matches!(self.method, Method::DualQuaternion) {
             Some(
                 palette
@@ -350,7 +375,7 @@ impl Skin {
             None
         };
         let mut out = self.stream.clone();
-        morph::apply(&mut out, &self.morphs)?;
+        morph::apply_at(&mut out, &self.morphs, time)?;
         let mut row = Vec::with_capacity(MAX_WEIGHTS);
         for (i, v) in out.vertices.iter_mut().enumerate() {
             if i % 2048 == 0 {

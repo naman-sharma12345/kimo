@@ -20,6 +20,9 @@ use cutout::{CutoutPlan, CutoutStats};
 mod absorber;
 pub(crate) use absorber::ThinAbsorber;
 use absorber::{AbsorberPlan, AbsorberStats};
+#[path = "scene_registered_rigs.rs"]
+mod rigs;
+use rigs::{RigPlan, RigStats};
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct CompositeStats {
@@ -54,6 +57,8 @@ pub struct CompositeStats {
     pub thin_absorbers: Option<AbsorberStats>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reviewed_probe: Option<ProbeStats>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub articulated_rigs: Option<RigStats>,
 }
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct ProbeStats {
