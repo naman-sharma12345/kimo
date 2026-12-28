@@ -1,4 +1,4 @@
-//! Common opaque straight FLOAT32 scene-linear sequence package transaction.
+//! Common verified FLOAT32 scene-linear sequence package transaction.
 //! Native CGI shot and chromatic picture producers share canonical naming,
 //! reviewed clock/raster, decoded-word verification, and atomic no-replace
 //! publication. Never accept arbitrary path names from a producer.
@@ -90,6 +90,7 @@ pub(crate) struct OutputSequence {
     destination: PathBuf,
     stage: PathBuf,
     spec: SequencePackageSpec,
+    alpha: Alpha,
     rows: Vec<OutputFrameReceipt>,
     bytes: u64,
     published: bool,
@@ -151,7 +152,21 @@ fn write_json(value: &impl Serialize, path: &Path, limit: u64) -> Result<String,
 }
 
 impl OutputSequence {
+    /// Existing opaque straight contract; never admit partial alpha here.
     pub(crate) fn new(destination: &Path, spec: SequencePackageSpec) -> Result<Self, String> {
+        Self::create(destination, spec, Alpha::Straight)
+    }
+    /// Explicit associated transparent picture. The ordinary verified
+    /// decoder must be able to unassociate every pixel to finite straight
+    /// FLOAT words within its representable range (zero-alpha emission and overflow are refused).
+    /// Producer supplies the expected decoded straight word hash.
+    pub(crate) fn new_associated(
+        destination: &Path,
+        spec: SequencePackageSpec,
+    ) -> Result<Self, String> {
+        Self::create(destination, spec, Alpha::Associated)
+    }
+    fn create(destination: &Path, spec: SequencePackageSpec, alpha: Alpha) -> Result<Self, String> {
         if !cfg!(any(target_os = "linux", windows)) {
             return Err(
                 "verified output sequence atomic no-replace publication requires Windows/Linux"
@@ -200,6 +215,7 @@ impl OutputSequence {
                         destination,
                         stage,
                         spec,
+                        alpha,
                         rows: Vec::with_capacity(spec.frame_count),
                         bytes: 0,
                         published: false,
@@ -240,8 +256,12 @@ impl OutputSequence {
     ) -> Result<OutputFrameReceipt, String> {
         let file = self.next_name(frame)?;
         let path = member(&self.stage, &file)?;
-        if expected_f32le_sha256.is_some_and(|v| !hash_ok(v)) {
-            return Err("invalid verified output sequence producer FLOAT32 SHA256".into());
+        if expected_f32le_sha256.is_some_and(|v| !hash_ok(v))
+            || (self.alpha == Alpha::Associated && expected_f32le_sha256.is_none())
+        {
+            return Err(
+                "invalid or missing verified output sequence producer FLOAT32 SHA256".into(),
+            );
         }
         fs::OpenOptions::new()
             .write(true)
@@ -262,7 +282,7 @@ impl OutputSequence {
             gamut: self.spec.gamut,
             white: self.spec.reference_white_nits,
             sample: Storage::Float32.sample(),
-            alpha: Alpha::Straight.name(),
+            alpha: self.alpha.name(),
             source_frame: frame,
             rate: (self.spec.rate_num, self.spec.rate_den),
         };
@@ -275,7 +295,7 @@ impl OutputSequence {
             if i % 65536 == 0 {
                 crate::guard::check();
             }
-            if p[3] != 1. {
+            if self.alpha == Alpha::Straight && p[3] != 1. {
                 return Err("verified opaque picture sequence produced nonopaque alpha".into());
             }
         }
@@ -354,7 +374,7 @@ impl OutputSequence {
             transfer: "scene_linear".into(),
             gamut: self.spec.gamut,
             reference_white_nits: self.spec.reference_white_nits,
-            alpha: Alpha::Straight,
+            alpha: self.alpha,
             storage: Storage::Float32,
             frames: self
                 .rows
