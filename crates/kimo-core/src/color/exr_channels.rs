@@ -98,7 +98,7 @@ struct Loaded {
 enum Profile {
     Extraction,
     NativeStill(usize),
-    Environment { gamut: usize, white: f64 },
+    Environment { gamut: usize, white: f64, reviewed: bool },
     StMap((usize, usize)),
     AuxDepth((usize, usize)),
     AuxNormal((usize, usize)),
@@ -199,7 +199,7 @@ fn load_registered(r: &Request, src: &Path, profile: Profile) -> Result<Loaded, 
     }
     let display = part.shared_attributes.display_window;
     match profile {
-        Profile::Environment { gamut, white } => {
+        Profile::Environment { gamut, white, reviewed } => {
             let a = &part.own_attributes;
             let h = &part.shared_attributes;
             if part.layer_size.width() != 2 * part.layer_size.height()
@@ -217,6 +217,11 @@ fn load_registered(r: &Request, src: &Path, profile: Profile) -> Result<Loaded, 
                     !["colorInteropID", "ocioColorSpace", "oiio:ColorSpace"].iter().any(|s| k.eq(*s)))
             {
                 return Err("invalid_environment: expected 2:1 cell-centered latlong static radiance EXR, at most 8192x4096; normalize projection, camera, utility, timing and custom tags first".into());
+            }
+            if reviewed && (h.chromaticities.is_none() || a.white_luminance.is_none()
+                || part.channels.list.len() != 3
+                || !h.other.keys().chain(a.other.keys()).any(|k| ["colorInteropID","ocioColorSpace","oiio:ColorSpace"].iter().any(|n|k.eq(*n)))) {
+                return Err("invalid_reviewed_environment: explicit matching scene-linear color-space tag, chromaticities, reference white and exactly RGB (no alpha) required".into());
             }
             verify_beauty_color(part, gamut, white)?;
         }
@@ -724,12 +729,12 @@ pub(crate) fn native_still_frame(
 }
 /// Explicit cell-centered spherical radiance; never read camera beauty or raw
 /// utility maps as a dome based only on the presence of three named channels.
-pub(crate) fn environment_cells(src: &Path, gamut: usize, white: f64)
+pub(crate) fn environment_cells(src: &Path, gamut: usize, white: f64, reviewed: bool)
     -> Result<(usize, usize, Vec<[f32; 4]>), String> {
     let r = Request { source_path: String::new(), path: String::new(), part_index: 0,
         channels: Channels { r:"R".into(), g:"G".into(), b:"B".into(), a:None },
         domain: Domain::Color, alpha_mode: None };
-    let x = load_registered(&r, src, Profile::Environment { gamut, white })?;
+    let x = load_registered(&r, src, Profile::Environment { gamut, white, reviewed })?;
     Ok((x.part.layer_size.width(), x.part.layer_size.height(), x.pixels))
 }
 

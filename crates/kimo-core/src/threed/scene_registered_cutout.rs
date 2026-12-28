@@ -155,19 +155,23 @@ impl CutoutPlan {
         primary: u64,
         scene: &Scene,
         opts: &shadow_catcher::Options,
+        probe_directions: u64,
     ) -> Result<u64, String> {
         if self.is_empty() {
             return Ok(0);
         }
-        let rays = Self::ray_bound(primary, scene, opts)?;
+        let rays = Self::ray_bound(primary, scene, opts, probe_directions)?;
         self.fetch_bound(rays)
     }
     pub(super) fn ray_bound(
         primary: u64,
         scene: &Scene,
         opts: &shadow_catcher::Options,
+        probe_directions: u64,
     ) -> Result<u64, String> {
-        let mut beams = scene.lights.len() as u64;
+        let mut beams = (scene.lights.len() as u64)
+            .checked_add(probe_directions)
+            .ok_or("limit_exceeded: registered probe ray plan")?;
         for sun in &opts.suns {
             beams = beams
                 .checked_add((sun.samples as u64).saturating_sub(1))

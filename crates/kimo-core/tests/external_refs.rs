@@ -134,6 +134,7 @@ fn unregistered_path_fields_fail() {
         ("ext/verified_exr_sequence.rs", "file", "verified sequence manifest member is a canonical numbered filename within explicitly admitted source directory; not a persisted project path"),
         ("ext/verified_exr_sequence/output_package.rs", "file", "fixed canonical numbered output member inside engine-owned staged sequence, not a persisted Project path"),
         ("ext/verified_exr_sequence/crypto_shot.rs", "file", "reviewed canonical numbered rank companion manifest member; persistent companion is normal resolved auxiliary effect path"),
+        ("ext/verified_exr_sequence/shot_probe.rs","source_path","one-shot caller-reviewed original EXR, SHA-bound bounded snapshot; no persisted Project path"),
         ("ext/verified_exr_sequence/shot_textures.rs", "source_path", "transient caller-reviewed exact TIFF path; bounded original fingerprint and private immutable mip input; not persisted in Project"),
         ("ext/production_bwf/matchback.rs", "source_path", "transient explicitly reviewed polyphonic BWF source, resolved and guarded full-SHA snapshots; only relative pinned mono Asset.path persists in the new project"),
         ("ext/production_bwf/bed_print.rs", "dest_dir", "one-shot create-only verified native speaker bed package directory, never persisted in Project"),
@@ -216,6 +217,7 @@ fn open_sites_are_classified() {
     const SITES: &[(&str, usize, &str)] = &[
         ("ext/float_exr_sequence.rs", 0, "OpenOptions reopens engine-owned generated EXR output for writable fsync and creates the manifest inside isolated caller-destination stage; source reads only through original export renderer, existing pin verification and normal resolver"),
         ("threed/scene_texture.rs", 2, "explicit caller transient TIFF texture; checked regular/size before bounded native decoder, no persisted project paths"),
+        ("ext/verified_exr_sequence/shot_probe.rs",3,"two test-only source/decoy reads and one fixture stat; original reads via shared bounded nofollow fingerprint, private EXR consumed by existing strict reader"),
         ("ext/verified_exr_sequence/shot_textures.rs", 4, "reviewed original uses shared bounded nofollow fingerprint; create_new writes only private fixed snapshot; four test-only source/decoy fixture reads and stamps verify same-stat replacement"),
         ("ext/verified_project_package.rs", 3, "PROJECT-DERIVED canonical verified original read during streaming copy; bounded caller package manifest/project read; sync of engine-owned staging and parent directories"),
         ("ext/verified_media.rs", 1, "PROJECT-DERIVED prior partial hash comparison uses media_pins::resolved_original native canonical original; full candidate hashes use explicit canonical caller paths and proxy::fingerprint"),

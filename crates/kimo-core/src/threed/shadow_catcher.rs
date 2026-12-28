@@ -632,6 +632,27 @@ pub(super) fn transfer_at_transmission(
     has_geometry: bool,
     stats: &mut Stats,
     work: &mut u64,
+    visibility: impl FnMut(&Ray, &mut u64) -> Result<Option<V3>, String>,
+) -> Result<V3, String> {
+    transfer_at_transmission_probe(p,n,beams,&[],ambient,has_geometry,stats,&mut ProbeRays::default(),work,visibility)
+}
+
+#[derive(Clone,Debug,Default,Serialize)]
+pub(super) struct ProbeRays{
+    pub rays:u64,
+    pub blocked:u64,
+}
+
+pub(super) fn transfer_at_transmission_probe(
+    p: V3,
+    n: V3,
+    beams: &[Beam],
+    probe:&[Beam],
+    ambient: V3,
+    has_geometry: bool,
+    stats: &mut Stats,
+    probe_stats:&mut ProbeRays,
+    work: &mut u64,
     mut visibility: impl FnMut(&Ray, &mut u64) -> Result<Option<V3>, String>,
 ) -> Result<V3, String> {
     // Accumulate visible and total irradiance independently: all-lit terms are
@@ -639,7 +660,7 @@ pub(super) fn transfer_at_transmission(
     // to catastrophic cancellation (unlike 1 - removed/total).
     let mut total = ambient;
     let mut visible = ambient;
-    for beam in beams {
+    for (index,beam) in beams.iter().chain(probe).enumerate(){
         let (dir, max_t, e) = match *beam {
             Beam::Directional { dir, irradiance } => (dir, 4e9, irradiance),
             Beam::Point {
@@ -674,7 +695,7 @@ pub(super) fn transfer_at_transmission(
             total[j] += e[j];
         }
         let transmitted = if has_geometry {
-            stats.shadow_rays += 1;
+            stats.shadow_rays += 1;probe_stats.rays+=u64::from(index>=beams.len());
             // Finite point-light segment; a blocker beyond the emitter is irrelevant.
             // No map-resolution, normal or constant world-scale bias. The receiver is
             // not part of caster geometry and a shared contact boundary is closed.
@@ -694,7 +715,7 @@ pub(super) fn transfer_at_transmission(
             for j in 0..3 {
                 visible[j] += e[j]*t[j];
             }
-        }else{stats.blocked_rays+=1;}
+        }else{stats.blocked_rays+=1;probe_stats.blocked+=u64::from(index>=beams.len());}
     }
     Ok(std::array::from_fn(|j| {
         if total[j] == 0. {

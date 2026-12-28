@@ -2,13 +2,13 @@
 //! Input pixels are finite-area angular cells, not point samples or a
 //! seam-duplicated OpenEXR LATLONG projection. The two conventions differ.
 use super::shadow_catcher::Beam;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     f64::consts::{PI, TAU},
     path::Path,
 };
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Projection {
     CellLatlongYUp,
@@ -46,6 +46,22 @@ impl Prepared {
         white: f64,
         retain_source: bool,
     ) -> Result<Self, String> {
+        Self::load_profile(env, gamut, white, retain_source, false)
+    }
+    pub(crate) fn load_reviewed(
+        env: &Environment,
+        gamut: usize,
+        white: f64,
+    ) -> Result<Self, String> {
+        Self::load_profile(env, gamut, white, false, true)
+    }
+    fn load_profile(
+        env: &Environment,
+        gamut: usize,
+        white: f64,
+        retain_source: bool,
+        reviewed: bool,
+    ) -> Result<Self, String> {
         if !matches!(env.polar_bins, 4 | 8 | 16 | 32 | 64 | 128)
             || !env.rotation_degrees.is_finite()
             || env.rotation_degrees.abs() > 360.
@@ -59,6 +75,7 @@ impl Prepared {
             Path::new(&env.source_path),
             gamut,
             white,
+            reviewed,
         )?;
         let beams = integrate(w, h, &pixels, env.polar_bins, env.rotation_degrees)?;
         Ok(Self {
@@ -84,6 +101,20 @@ impl Prepared {
                 None
             },
         })
+    }
+    pub(crate) fn active_directions(&self) -> usize {
+        self.beams.len()
+    }
+    pub(crate) fn spherical_integral(&self) -> [f64; 3] {
+        let mut total = [0.; 3];
+        for beam in &self.beams {
+            if let Beam::Directional { irradiance, .. } = beam {
+                for j in 0..3 {
+                    total[j] += irradiance[j];
+                }
+            }
+        }
+        total
     }
     pub(super) fn max_escape_radiance(&self) -> Result<[f64; 3], String> {
         self.escape.as_ref().map(|e| e.max_radiance).ok_or_else(|| {

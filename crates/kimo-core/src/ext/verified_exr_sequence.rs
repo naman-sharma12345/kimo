@@ -25,6 +25,7 @@ pub(crate) mod input_plate;
 mod crypto_shot;
 #[path = "verified_exr_sequence/shot_textures.rs"]
 pub(crate) mod shot_textures;
+pub(crate) mod shot_probe;
 
 const MAX_ROWS: usize = 512;
 const MAX_JSON: usize = 1 << 20;

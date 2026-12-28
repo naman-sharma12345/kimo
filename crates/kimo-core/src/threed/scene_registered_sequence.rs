@@ -10,6 +10,7 @@ use super::{
 use crate::{
     camera_projection::Camera,
     threed::animate::{self, Animation},
+    threed::scene_environment::Prepared,
 };
 use serde::{Deserialize, Serialize};
 
@@ -82,6 +83,7 @@ pub(crate) struct RegisteredSequenceRunner<'a> {
     animation: &'a Animation,
     opts: &'a shadow_catcher::Options,
     textures: Option<&'a TextureSet>,
+    probe: Option<&'a Prepared>,
     sampled: Scene,
     w: usize,
     h: usize,
@@ -134,6 +136,12 @@ fn add_tap_stats(total: &mut CompositeStats, tap: CompositeStats) {
     total.textured_subsamples += tap.textured_subsamples;
     total.charged_texture_fetches += tap.charged_texture_fetches;
     total.validated_normal_chart_triangles += tap.validated_normal_chart_triangles;
+    if let Some(probe) = tap.reviewed_probe {
+        total
+            .reviewed_probe
+            .get_or_insert_with(Default::default)
+            .add(probe);
+    }
     if let Some(sheet) = tap.thin_absorbers {
         total
             .thin_absorbers
@@ -149,14 +157,15 @@ impl<'a> RegisteredSequenceRunner<'a> {
     /// Reject invalid bindings and whole-shot fetch work before opening any
     /// TIFF or constructing its mip pyramid. The prepared set separately
     /// validates actual role domains and normal texels.
-    pub(crate) fn preflight_reviewed_textures(
+    pub(crate) fn preflight_reviewed_inputs(
         scene: &Scene,
         opts: &shadow_catcher::Options,
         w: usize,
         h: usize,
         count: usize,
         shutter: RegisteredShutter,
-        map_count: usize,
+        map_count: Option<usize>,
+        probe_directions: u64,
         cutouts: &[CutoutMaterial],
         absorbers: &[ThinAbsorber],
     ) -> Result<(), String> {
@@ -172,13 +181,22 @@ impl<'a> RegisteredSequenceRunner<'a> {
             .checked_mul((opts.pixel_grid * opts.pixel_grid) as u64)
             .and_then(|n| n.checked_mul((count * shutter.samples) as u64))
             .ok_or("limit_exceeded: registered shot primary sample count")?;
-        let cutout_plan = CutoutPlan::new(scene, cutouts, Some(map_count))?;
-        cutout_plan.preflight(primary, scene, opts)?;
-        let sheet = AbsorberPlan::new(scene, absorbers, cutouts, Some(map_count))?;
+        let cutout_plan = CutoutPlan::new(scene, cutouts, map_count)?;
+        cutout_plan.preflight(primary, scene, opts, probe_directions)?;
+        let sheet = AbsorberPlan::new(scene, absorbers, cutouts, map_count)?;
         if !sheet.is_empty() {
-            sheet.bound(CutoutPlan::ray_bound(primary, scene, opts)?)?;
+            sheet.bound(CutoutPlan::ray_bound(
+                primary,
+                scene,
+                opts,
+                probe_directions,
+            )?)?;
         }
-        texture_plan(scene, Some(map_count), primary, cutouts, absorbers)?;
+        texture_plan(scene, map_count, primary, cutouts, absorbers)?;
+        if probe_directions != 0 {
+            let rays = CutoutPlan::ray_bound(primary, scene, opts, probe_directions)?;
+            admit_total_rays(rays)?;
+        }
         Ok(())
     }
 
@@ -195,6 +213,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
         rate: (i64, i64),
         shutter: RegisteredShutter,
         textures: Option<&'a TextureSet>,
+        probe: Option<&'a Prepared>,
         cutout_bindings: &[CutoutMaterial],
         absorber_bindings: &[ThinAbsorber],
     ) -> Result<Self, String> {
@@ -230,7 +249,9 @@ impl<'a> RegisteredSequenceRunner<'a> {
             .and_then(|n| n.checked_mul((count * shutter.samples) as u64))
             .ok_or("limit_exceeded: registered shot primary sample count")?;
         let cutouts = CutoutPlan::new(scene, cutout_bindings, textures.map(TextureSet::len))?;
-        let conservative_cutout_fetches = cutouts.preflight(primary, scene, opts)?;
+        let probe_directions = probe.map_or(0, |p| p.active_directions() as u64);
+        let conservative_cutout_fetches =
+            cutouts.preflight(primary, scene, opts, probe_directions)?;
         let absorbers = AbsorberPlan::new(
             scene,
             absorber_bindings,
@@ -238,7 +259,12 @@ impl<'a> RegisteredSequenceRunner<'a> {
             textures.map(TextureSet::len),
         )?;
         if !absorbers.is_empty() {
-            absorbers.bound(CutoutPlan::ray_bound(primary, scene, opts)?)?;
+            absorbers.bound(CutoutPlan::ray_bound(
+                primary,
+                scene,
+                opts,
+                probe_directions,
+            )?)?;
         }
         let planned_texture_fetches = texture_plan(
             scene,
@@ -281,7 +307,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
             let mut frame_rays = 0u64;
             for &t in &tap_times_seconds {
                 apply_sample(&mut sampled, scene, animation, t, camera_at_center)?;
-                let plan = prepare_plan(&sampled, w, h, opts, textures)?;
+                let plan = prepare_plan(&sampled, w, h, opts, textures, probe)?;
                 frame_rays = frame_rays
                     .checked_add(plan.planned)
                     .ok_or("limit_exceeded: registered frame planned rays")?;
@@ -310,6 +336,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
             animation,
             opts,
             textures,
+            probe,
             sampled,
             w,
             h,
@@ -388,7 +415,14 @@ impl<'a> RegisteredSequenceRunner<'a> {
                 fp.tap_times_seconds[0],
                 fp.camera_at_center,
             )?;
-            let p = prepare_plan(&self.sampled, self.w, self.h, self.opts, self.textures)?;
+            let p = prepare_plan(
+                &self.sampled,
+                self.w,
+                self.h,
+                self.opts,
+                self.textures,
+                self.probe,
+            )?;
             if p.planned != fp.tap_planned_rays[0] {
                 return Err("internal: registered shot sampled ray plan changed".into());
             }
@@ -423,7 +457,14 @@ impl<'a> RegisteredSequenceRunner<'a> {
                     t,
                     fp.camera_at_center,
                 )?;
-                let p = prepare_plan(&self.sampled, self.w, self.h, self.opts, self.textures)?;
+                let p = prepare_plan(
+                    &self.sampled,
+                    self.w,
+                    self.h,
+                    self.opts,
+                    self.textures,
+                    self.probe,
+                )?;
                 if p.planned != expected {
                     return Err("internal: registered shot sampled ray plan changed".into());
                 }

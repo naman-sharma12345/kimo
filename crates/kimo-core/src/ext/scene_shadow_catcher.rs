@@ -242,7 +242,7 @@ pub fn commands() -> Vec<Command> {
     }
 },Command{
     name:"render_scene3d_registered_composite_sequence",
-    description:"Render an exact reviewed opaque scene-linear FLOAT32 EXR plate shot into a new verified timeline-ingestible EXR sequence. Explicit per_frame_frozen_pinhole registration: native authored camera rails sampled at each exact rational record frame timestamp and frozen during that already-exposed plate frame. Actual native node TRS and direct light animation evaluated at 1 center or 2/4/8 rational box-shutter taps; each joint subpixel chooses nearest actual CGI or finite authored planar receiver/holdout, evaluates native GGX/actual geometric shadows, accumulates raw f64 radiance across all taps then converts to FLOAT32 once. Plate pixels held constant within each frame exposure. Optional reviewed_textures binds exact SHA/byte-verified opaque TIFF base/packed metal-rough/AO/normal maps; immutable working-linear/data mip set prepared once per shot from private snapshots, actual ray UV derivatives and native tangent-frame shading per correlated sample; declared authored normal tangents required. Optional cutout_materials binds dedicated reviewed grayscale raw TIFF masks to instantiated double-sided materials: actual watertight barycentric UV level-zero nearest/bilinear threshold (solid iff mask >= cutoff) for primary, foreground shadow and receiver shadow intersections; rejected hits do not stop traversal or prune deeper geometry. Deterministic finite geometric contour, actual joint spatial/shutter resolve; optional thin_absorbers supplies reviewed index-matched pure RGB Beer-Lambert sheets in actual pinhole and direct-light segments. No general alpha/translucency, coverage mipmaps/displacement, optical flow, inferred photographic depth, moving plate-camera shutter reconstruction or recursive transport. 1..16 contiguous reviewed frames, <=64 total taps, shared whole-shot ray/traversal and geometry budgets. Each source is privately copied with exact manifest SHA before decode; originals reverified at final publication. Canonically numbered opaque straight EXRs reopened and word-hashed, manifest.json and editable scene/animation/exposure provenance.json, atomic no-clobber new directory on Windows/Linux. Not a timeline mutation.",
+    description:"Render an exact reviewed opaque scene-linear FLOAT32 EXR plate shot into a new verified timeline-ingestible EXR sequence. Explicit per_frame_frozen_pinhole registration: native authored camera rails sampled at each exact rational record frame timestamp and frozen during that already-exposed plate frame. Actual native node TRS and direct light animation evaluated at 1 center or 2/4/8 rational box-shutter taps; each joint subpixel chooses nearest actual CGI or finite authored planar receiver/holdout, evaluates native GGX/actual geometric shadows, accumulates raw f64 radiance across all taps then converts to FLOAT32 once. Plate pixels held constant within each frame exposure. Optional reviewed_textures binds exact SHA/byte-verified opaque TIFF base/packed metal-rough/AO/normal maps; immutable working-linear/data mip set prepared once per shot from private snapshots, actual ray UV derivatives and native tangent-frame shading per correlated sample; declared authored normal tangents required. Optional cutout_materials binds dedicated reviewed grayscale raw TIFF masks to instantiated double-sided materials: actual watertight barycentric UV level-zero nearest/bilinear threshold (solid iff mask >= cutoff) for primary, foreground shadow and receiver shadow intersections; rejected hits do not stop traversal or prune deeper geometry. Deterministic finite geometric contour, actual joint spatial/shutter resolve; optional thin_absorbers supplies reviewed index-matched pure RGB Beer-Lambert sheets in actual pinhole and direct-light segments. Optional reviewed_environment supplies a static hash-bound native scene-linear spherical light probe: exact solid-angle source-bin overlap, real unobstructed/blocked/optically attenuated directional samples for foreground GGX and cosine-correct receiver transfer; no source-plate sky or ambient recovery. No general alpha/translucency, coverage mipmaps/displacement, optical flow, inferred photographic depth, moving plate-camera shutter reconstruction or recursive transport. 1..16 contiguous reviewed frames, <=64 total taps, shared whole-shot ray/traversal and geometry budgets. Each source is privately copied with exact manifest SHA before decode; originals reverified at final publication. Canonically numbered opaque straight EXRs reopened and word-hashed, manifest.json and editable scene/animation/exposure provenance.json, atomic no-clobber new directory on Windows/Linux. Not a timeline mutation.",
     mutates:false,
     schema:obj(vec![
         ("scene",json!({"type":"object","description":"Explicit native primitive/indexed stream scene, opaque GGX with optional reviewed material texture slots; authored pinhole camera-v2."})),
@@ -281,6 +281,13 @@ pub fn commands() -> Vec<Command> {
             "normal_optical_depth":{"type":"array","items":{"type":"number","minimum":0,"maximum":64},"minItems":3,"maxItems":3,"description":"Natural-log RGB optical thickness at normal incidence"},
             "slot":{"type":"object","properties":{"image":{"type":"integer","minimum":0},"wrap_s":{"type":"string","enum":["repeat","mirror","clamp"]},"wrap_t":{"type":"string","enum":["repeat","mirror","clamp"]},"linear":{"type":"boolean"}},"required":["image","wrap_s","wrap_t","linear"],"additionalProperties":false}
             },"required":["material","normal_optical_depth"],"additionalProperties":false}})),
+        ("reviewed_environment",json!({"type":"object","description":"Reviewed opaque scene-linear RGB-only EXR spherical lighting probe, not a visible camera background. Static authored world orientation; explicit matching plate color-space, chromaticities and reference white metadata.",
+            "properties":{"source_path":{"type":"string","description":"Absolute reviewed original EXR"},
+                "bytes":{"type":"integer","minimum":1,"maximum":536870912},"sha256":{"type":"string"},
+                "projection":{"const":"cell_latlong_y_up","type":"string"},
+                "rotation_degrees":{"type":"number","minimum":-360,"maximum":360},
+                "polar_bins":{"type":"integer","enum":[4,8,16,32,64,128],"description":"Spherical quadrature 2r by r; whole-shot conservative ray and material-work bound includes all bins"}},
+            "required":["source_path","bytes","sha256","projection","rotation_degrees","polar_bins"],"additionalProperties":false})),
         ("output_dir",s("new absolute directory; verified EXR sequence plus provenance; no overwrite")),
     ],&["scene","animation","options","plate_directory","manifest_sha256","registration","shutter","output_dir"]),
     run:run_composite_sequence
@@ -288,9 +295,9 @@ pub fn commands() -> Vec<Command> {
 }
 
 fn run_composite_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
-    use crate::ext::verified_exr_sequence::{hash_frame,input_plate::ReviewedPlateSequence,output_package::OutputSequence,shot_textures::{ReviewedTexture,ReviewedTextures}};
+    use crate::ext::verified_exr_sequence::{hash_frame,input_plate::ReviewedPlateSequence,output_package::OutputSequence,shot_probe::ReviewedProbe,shot_textures::{ReviewedTexture,ReviewedTextures}};
     use crate::threed::{animate::Animation,scene_beauty::{CutoutMaterial,ThinAbsorber,RegisteredSequenceRunner,RegisteredShutter}};
-    let keys=["scene","animation","options","plate_directory","manifest_sha256","registration","shutter","output_dir","reviewed_textures","normal_tangent_contract","cutout_materials","thin_absorbers"];
+    let keys=["scene","animation","options","plate_directory","manifest_sha256","registration","shutter","output_dir","reviewed_textures","normal_tangent_contract","cutout_materials","thin_absorbers","reviewed_environment"];
     if a.as_object().is_none_or(|m|m.keys().any(|k|!keys.contains(&k.as_str()))) {
         return Err("unsupported_registered_composite_sequence: unknown argument (retime, motion camera, unreviewed texture and transport are not admitted)".into());
     }
@@ -316,13 +323,16 @@ fn run_composite_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
         if bindings.is_empty(){return Err("invalid_thin_absorber: nonempty thin_absorbers required".into())}
         bindings
     }else{Vec::new()};
+    let reviewed_probe=a.get("reviewed_environment").map(|_|read::<ReviewedProbe>(a,"reviewed_environment")).transpose()?;
+    let probe_directions=reviewed_probe.as_ref().map(ReviewedProbe::direction_bound).transpose()?.unwrap_or(0);
     let mut early_package=None;
-    if let Some(maps)=&reviewed_maps{
-        // Preflight the same authored geometry and whole-shot texture fetch
-        // bound before reading any TIFF. Role domains/texels are validated
-        // against the prepared immutable set before the first plate checkout.
-        RegisteredSequenceRunner::preflight_reviewed_textures(&scene,&options,spec.width as usize,
-            spec.height as usize,spec.frame_count,shutter,maps.len(),&cutouts,&absorbers)?;
+    if reviewed_maps.is_some()||reviewed_probe.is_some(){
+        // Preflight all possible spherical directions and all material-role
+        // work before reading any original EXR or TIFF.
+        RegisteredSequenceRunner::preflight_reviewed_inputs(&scene,&options,spec.width as usize,
+            spec.height as usize,spec.frame_count,shutter,reviewed_maps.as_ref().map(ReviewedTextures::len),probe_directions,&cutouts,&absorbers)?;
+    }
+    if reviewed_maps.is_some(){
         let needs_normal_basis=scene.nodes.iter().any(|n|scene.materials[n.material].normal.is_some());
         if needs_normal_basis && a.get("normal_tangent_contract").and_then(Value::as_str)!=Some("authored_native_uv_tangent_frame"){
             return Err("reviewed registered normal maps require explicit authored_native_uv_tangent_frame contract; no inferred placeholder tangent frame".into());
@@ -336,6 +346,13 @@ fn run_composite_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
     }else if !cutouts.is_empty(){
         return Err("invalid_cutout_mask: reviewed_textures required".into());
     }
+    if reviewed_probe.is_some()&&early_package.is_none(){
+        early_package=Some(OutputSequence::new(Path::new(str_arg(a,"output_dir")?),spec)?);
+    }
+    let prepared_probe=match reviewed_probe{
+        Some(probe)=>Some(probe.prepare(early_package.as_ref().ok_or("missing private reviewed environment stage")?.stage(),spec.gamut,spec.reference_white_nits)?),
+        None=>None,
+    };
     let prepared=match reviewed_maps{
         Some(maps)=>Some(maps.prepare(early_package.as_ref().ok_or("missing private texture stage")?.stage(),spec.gamut)?),
         None=>None,
@@ -343,7 +360,7 @@ fn run_composite_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
     let mut runner=RegisteredSequenceRunner::prepare(
         &scene,&animation,&options,spec.width as usize,spec.height as usize,
         spec.first_frame,spec.frame_count,(spec.rate_num,spec.rate_den),shutter,
-        prepared.as_ref().map(|p|&p.set),&cutouts,&absorbers,
+        prepared.as_ref().map(|p|&p.set),prepared_probe.as_ref().map(|p|&p.native),&cutouts,&absorbers,
     )?;
     // Preserve the old untextured admission-before-output-stage order.
     let mut package=match early_package{
@@ -413,9 +430,22 @@ fn run_composite_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
         provenance["reviewed_textures"]=json!(maps.inputs());
         provenance["texture_stats"]=stats.clone();
     }
+    let probe_stats=prepared_probe.as_ref().map(|p|json!({
+        "profile":"reviewed_scene_linear_spherical_lighting_only",
+        "source_size":p.native.size,"polar_bins":p.native.polar_bins,
+        "planned_max_directions":probe_directions,"active_directions":p.native.active_directions(),
+        "spherical_radiance_integral_rgb":p.native.spherical_integral(),
+        "integration":"exact original cell overlap solid angles, midpoint azimuth and cos(theta) directions; finite quadrature",
+        "camera_background_from_probe":false,"receiver":"actual visible RGB irradiance over total RGB irradiance, original photograph preserved when ratio=1",
+        "prepared_once_per_shot":true,"source_snapshot_sha_verified":true}));
+    if let (Some(p),Some(stats))=(&prepared_probe,&probe_stats){
+        provenance["reviewed_environment"]=json!(p.input());
+        provenance["environment_stats"]=stats.clone();
+    }
     let receipt=package.finish_checked(provenance,||{
         reviewed.verify_originals()?;
         if let Some(maps)=&prepared{maps.verify_originals()?;}
+        if let Some(p)=&prepared_probe{p.verify_original()?;}
         Ok(())
     })?;
     let mut response=json!({"package":receipt,"size":[spec.width,spec.height],"first_frame":spec.first_frame,"frame_count":spec.frame_count,
@@ -428,5 +458,6 @@ fn run_composite_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
     if let Some(stats)=texture_stats{response["texture_stats"]=stats;}
     if let Some(stats)=cutout_stats{response["cutout_stats"]=stats;}
     if let Some(stats)=sheet_stats{response["thin_absorber_stats"]=stats;}
+    if let Some(stats)=probe_stats{response["environment_stats"]=stats;}
     Ok(response)
 }

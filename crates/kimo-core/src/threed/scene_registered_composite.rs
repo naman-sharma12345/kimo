@@ -2,7 +2,7 @@
 //! Visibility, lighting and alpha coverage must be evaluated on the same
 //! subpixel sample before resolving. Independent averaged RGBA and shadow
 //! transfer cannot generally reconstruct this result.
-use super::super::texture_material::Surface;
+use super::super::{scene_environment::Prepared, texture_material::Surface};
 use super::{
     admit_total_rays, bounded_vec, checked_pixels, cross, dot, shade, shadow_catcher, sub, unit,
     Beam, CameraRays, Geometry, MeshLights, Ray, Scene, Stats, TextureSet, MAX_TRAVERSAL, V3,
@@ -52,6 +52,23 @@ pub struct CompositeStats {
     pub cutout: Option<CutoutStats>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thin_absorbers: Option<AbsorberStats>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reviewed_probe: Option<ProbeStats>,
+}
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct ProbeStats {
+    pub foreground_shadow_rays: u64,
+    pub foreground_blocked_rays: u64,
+    pub receiver_shadow_rays: u64,
+    pub receiver_blocked_rays: u64,
+}
+impl ProbeStats {
+    fn add(&mut self, v: Self) {
+        self.foreground_shadow_rays += v.foreground_shadow_rays;
+        self.foreground_blocked_rays += v.foreground_blocked_rays;
+        self.receiver_shadow_rays += v.receiver_shadow_rays;
+        self.receiver_blocked_rays += v.receiver_blocked_rays;
+    }
 }
 fn zero_u64(v: &u64) -> bool {
     *v == 0
@@ -221,7 +238,7 @@ pub fn render_registered_composite(
     mut plate: Frame,
 ) -> Result<CompositeOutput, String> {
     validate_plate(&plate)?;
-    let plan = prepare_plan(scene, plate.w, plate.h, opts, None)?;
+    let plan = prepare_plan(scene, plate.w, plate.h, opts, None, None)?;
     admit_total_rays(plan.planned)?;
     let mut work = MAX_TRAVERSAL;
     let mut texture_work = 0;
@@ -260,22 +277,26 @@ fn validate_plate(plate: &Frame) -> Result<(), String> {
     Ok(())
 }
 
-struct CompositePlan {
+struct CompositePlan<'p> {
     plane: shadow_catcher::Plane,
     camera: CameraRays,
     beauty_beams: Vec<Beam>,
     receiver_beams: Vec<Beam>,
+    beauty_probe: &'p [Beam],
+    receiver_probe: Vec<Beam>,
+    has_probe: bool,
     samples: u64,
     planned: u64,
 }
 
-fn prepare_plan(
+fn prepare_plan<'p>(
     scene: &Scene,
     w: usize,
     h: usize,
     opts: &shadow_catcher::Options,
     textures: Option<&TextureSet>,
-) -> Result<CompositePlan, String> {
+    probe: Option<&'p Prepared>,
+) -> Result<CompositePlan<'p>, String> {
     let pixels = checked_pixels(w, h)?;
     super::super::scene::validate(scene)?;
     if scene.nodes.iter().any(|n| {
@@ -314,19 +335,44 @@ fn prepare_plan(
     // normal; point and area connections evaluate it at each sampled point.
     let receiver_beams =
         shadow_catcher::beams(&scene.lights, &opts.suns, &opts.area_lights, Some(plane.n))?;
+    let beauty_probe = probe.map_or(&[][..], |p| p.beams.as_slice());
+    if !beauty_probe.is_empty() {
+        crate::resource_limits::reserve(beauty_probe.len() * std::mem::size_of::<Beam>())?;
+    }
+    let mut receiver_probe = Vec::with_capacity(beauty_probe.len());
+    for beam in beauty_probe {
+        let Beam::Directional { dir, irradiance } = beam else {
+            return Err("internal: non-spherical beam in reviewed probe".into());
+        };
+        let e = irradiance.map(|v| v * dot(plane.n, *dir).max(0.));
+        if e != [0.; 3] {
+            receiver_probe.push(Beam::Directional {
+                dir: *dir,
+                irradiance: e,
+            });
+        }
+    }
     let samples = (opts.pixel_grid * opts.pixel_grid) as u64;
     // One native primary query and one analytic plane intersection, then
     // EITHER foreground or receiver lights: both share one preflight budget
     // and one actual BVH traversal counter. No second beauty/catcher render.
     let planned = (pixels as u64)
         .checked_mul(samples)
-        .and_then(|n| n.checked_mul(2 + beauty_beams.len().max(receiver_beams.len()) as u64))
+        .and_then(|n| {
+            n.checked_mul(
+                2 + (beauty_beams.len() + beauty_probe.len())
+                    .max(receiver_beams.len() + receiver_probe.len()) as u64,
+            )
+        })
         .ok_or("limit_exceeded: registered composite planned rays")?;
     Ok(CompositePlan {
         plane,
         camera,
         beauty_beams,
         receiver_beams,
+        beauty_probe,
+        receiver_probe,
+        has_probe: probe.is_some(),
         samples,
         planned,
     })
@@ -386,7 +432,7 @@ fn render_raw(
     scene: &Scene,
     opts: &shadow_catcher::Options,
     plate: &mut Frame,
-    plan: CompositePlan,
+    plan: CompositePlan<'_>,
     work: &mut u64,
     textures: Option<&TextureSet>,
     texture_work: &mut u64,
@@ -402,6 +448,9 @@ fn render_raw(
         camera,
         beauty_beams,
         receiver_beams,
+        beauty_probe,
+        receiver_probe,
+        has_probe,
         samples,
         planned,
     } = plan;
@@ -445,6 +494,7 @@ fn render_raw(
     let differential = camera.differential();
     let mut beauty_stats = Stats::default();
     let mut receiver_stats = shadow_catcher::Stats::default();
+    let mut probe_rays = shadow_catcher::ProbeRays::default();
     let mut stats = CompositeStats {
         caster_triangles: geometry.as_ref().map_or(0, |g| g.index.triangles()),
         area_samples: beauty_beams
@@ -543,7 +593,7 @@ fn render_raw(
                                     &p,
                                     g,
                                     &beauty_beams,
-                                    &[],
+                                    beauty_probe,
                                     &mesh,
                                     opts.ambient_irradiance,
                                     &mut beauty_stats,
@@ -570,7 +620,7 @@ fn render_raw(
                                     &p,
                                     g,
                                     &beauty_beams,
-                                    &[],
+                                    beauty_probe,
                                     &mesh,
                                     opts.ambient_irradiance,
                                     &mut beauty_stats,
@@ -581,7 +631,7 @@ fn render_raw(
                                     &p,
                                     g,
                                     &beauty_beams,
-                                    &[],
+                                    beauty_probe,
                                     &mesh,
                                     opts.ambient_irradiance,
                                     &mut beauty_stats,
@@ -615,7 +665,58 @@ fn render_raw(
                             // Nearest planar receiver (receiver wins an exact
                             // depth tie). It remains an invisible diffuse
                             // target, not a fabricated photographed material.
-                            let ratio = if !sheets.is_empty() {
+                            let ratio = if has_probe {
+                                shadow_catcher::transfer_at_transmission_probe(
+                                    point,
+                                    plane.n,
+                                    &receiver_beams,
+                                    &receiver_probe,
+                                    opts.ambient_irradiance,
+                                    geometry.is_some(),
+                                    &mut receiver_stats,
+                                    &mut probe_rays,
+                                    work,
+                                    |ray, w| {
+                                        let g = geometry
+                                            .as_ref()
+                                            .ok_or("internal: missing receiver geometry")?;
+                                        if !sheets.is_empty() {
+                                            segment(
+                                                g,
+                                                textures,
+                                                absorbers,
+                                                &sheets,
+                                                cutouts,
+                                                ray,
+                                                None,
+                                                w,
+                                                cutout_work,
+                                                &mut cutout_stats.receiver_shadow,
+                                                absorber_work,
+                                                &mut absorber_stats.receiver_shadow_crossings,
+                                            )
+                                        } else if !cutouts.is_empty() {
+                                            let blocked = g.index.blocked_hit_except(
+                                                ray,
+                                                w,
+                                                None,
+                                                |hit| {
+                                                    cutouts.accepts(
+                                                        g,
+                                                        textures,
+                                                        hit,
+                                                        cutout_work,
+                                                        &mut cutout_stats.receiver_shadow,
+                                                    )
+                                                },
+                                            )?;
+                                            Ok((!blocked).then_some([1.; 3]))
+                                        } else {
+                                            Ok((!g.index.blocked(ray, w)?).then_some([1.; 3]))
+                                        }
+                                    },
+                                )?
+                            } else if !sheets.is_empty() {
                                 let g = geometry
                                     .as_ref()
                                     .ok_or("internal: missing absorber scene")?;
@@ -721,6 +822,14 @@ fn render_raw(
     if !sheets.is_empty() {
         absorber_stats.charged_intersections_and_texels = start_absorber_work - *absorber_work;
         stats.thin_absorbers = Some(absorber_stats);
+    }
+    if has_probe {
+        stats.reviewed_probe = Some(ProbeStats {
+            foreground_shadow_rays: beauty_stats.environment_shadow_rays,
+            foreground_blocked_rays: beauty_stats.environment_blocked_rays,
+            receiver_shadow_rays: probe_rays.rays,
+            receiver_blocked_rays: probe_rays.blocked,
+        });
     }
     stats.foreground_shadow_rays = beauty_stats.shadow_rays;
     stats.foreground_blocked_rays = beauty_stats.blocked_rays;
