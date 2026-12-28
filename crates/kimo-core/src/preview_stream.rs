@@ -198,7 +198,7 @@ fn mix_window_memo(p: &Project, t0: f64, t1: f64, memo: &mut BTreeMap<String, Ar
     // full mix as delivery. Recheck the source pin before every new window,
     // including a memo hit. The revision memo never authorizes stale media.
     if crate::audio::native_pcm::project_has(p) {
-        crate::audio::native_pcm::validate_project(p)?;
+        crate::audio::native_pcm::verify_current(p)?;
         crate::media_pins::verify_used_audio(p)?;
         const KEY:&str="\0native PCM continuous mix";
         if !memo.contains_key(KEY) {

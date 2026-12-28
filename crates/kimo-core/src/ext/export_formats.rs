@@ -60,6 +60,9 @@ fn export_format(ss: &mut Session, a: &Value) -> Result<Value, String> {
         "png16_sequence" => { c.args(["-c:v", "png", "-pix_fmt", "rgba64be"]); alpha = true; audio = false; }
         _ => unreachable!(),
     }
+    if after.is_some() && crate::audio::native_pcm::project_has(p) {
+        return Err("certified native PCM clock requires the shared frame-addressed mixer; legacy separate custom-format mux is unsupported (use export_alpha or export_audio_as)".into());
+    }
     if audio||after.is_some(){crate::audio::validate_project_audio(p).map_err(|e|e.to_string())?;}
     if seq { c.args(["-start_number", "0"]); }
     let render = |dst: &str| {

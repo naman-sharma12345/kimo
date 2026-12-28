@@ -230,3 +230,103 @@ The previous permissive linked/interchange parser is not changed. The
 native gate additionally mutates the foreign fixture's actual CFB index
 streams, with a fresh SHA for each invalid input, to exercise refusal and
 transaction invariance.
+
+## Certified mixed-native sample-phase editing (48 and 96 kHz)
+
+Pin an audio-only source with `pin_original_media` and enable
+`set_native_pcm_clock {"clip_id":"…","enabled":true}`. This opt-in
+profile stores the verified original WAVE SHA-256, byte count, native PCM
+format, source frame count and the named sample reconstruction profile in
+the clip. It requires reader schema 24 (including histories and explicit
+clock operations in project templates). It does not bake, trim or
+transcode the original. Disable the certificate explicitly before
+changing to an unsupported clock or processor.
+
+The initial profile admits bounded size-consistent RIFF mono/stereo WAVE,
+48/96 kHz PCM16/24/32 or FLOAT32 (including correctly declared supported
+WAVEFORMATEXTENSIBLE), at most 64 MiB and 120 seconds per source. Every
+decode reads the complete admitted original exactly once from the same
+bounded regular handle and compares SHA-256 and actual header fields.
+There is no timestamp guess, FFmpeg approximate seek, source-lattice
+rounding or fractional 48k record coordinate. An edit's record start and
+duration are whole 48k sample frames; the source in-point is a whole
+frame on its actual native clock. A 96k edit may start on an odd native
+sample. Its local record sample `i` is reconstructed at
+`native_start+2*i`, not `round(native_start/2)+i`.
+
+48k samples are decoded directly (mono maps to two equal-power stereo
+channels). For 96k the named
+`native_pcm_48_96_kaiser257_v1` profile uses a symmetric 257-tap
+DC-normalized f64 Kaiser filter, beta 10.5, 22.5 kHz cutoff before exact
+2:1 decimation. Both channels share the same centred kernel. No group
+delay, no source clipping, and zero extension only at the real file
+boundary, not the cut or requested playback window. This retains
+native-source phase and antialiases frequencies above the 48k mixer
+Nyquist. Ordinary unmarked clips keep their prior decoder behavior.
+The output mixer remains 48k stereo, not a native 96k master.
+
+The profile uses the shared strict and checked mixer paths, normal
+top-level sample-lattice edits, source reads, continuous reference
+mixing for ranged exports, and a revision-scoped continuous playback
+mix for preview chunks with fresh source checks before new windows.
+Exact PCM source playback is preserved across a normal split, trim,
+save/reload and range selection. Output encoding/quantization remains
+explicit: stereo WAV24/full mix and MOV PCM24 range, preview chunks
+PCM16, draft video AAC. No claim that AAC is sample-byte-lossless. Prior
+outputs are not replaced if source identity checks fail before native
+audio delivery publication. Existing content-pin checks remain active.
+
+First profile is intentionally bounded: only top-level forward
+audio-only clips, no nested/linked A/V/surround routes, nonunit rate,
+fractional record positions, clip temporal filters or timewarp,
+transitions or split offsets. The existing stereo gain, fades,
+keyframes, pan and master path remain separate from source
+reconstruction. Unsupported routes fail rather than silently
+substituting legacy source seeking. Legacy timeline interchange and
+media-free template packages cannot preserve this certificate.
+
+### Optional portable embedded 48/96 kHz return
+
+`ingest_verified_embedded_sound_aaf` with **`native_phase:true`**
+extends the prior 48k-only profile to strict mixed native 48/96 kHz raw
+integer PCM. The default request remains 48k-only. SourceMob,
+PCMDescriptor and MasterMob native edit clocks must agree exactly;
+composition sound lanes always have 48k record edit units. A
+SourceClip's StartTime is in the referenced native MasterMob units,
+while its Length is in its containing 48k record slot. Its consumed
+native extent is checked as record length times native rate/48000.
+No source offset is rounded or sample inserted/deleted. The original
+AAF and complete raw PCM WAVs, original identities and timecode
+provenance, and schema-24 sample-phase clock certificates travel in
+one new atomic portable package. The mixed output manifest version
+2 records each edit's native source-rate, in and out sample frames
+alongside its 48k record ranges.
+
+The strict `export_aaf(audio_post:true, embedded_handles:N)` path
+permits a certified native source's odd 96k source in-point when its
+actual pinned integer PCM geometry agrees. To avoid changing
+reconstruction at consolidated clip edges, a certified 96k source
+requires **at least 128 native handle samples on each side** of every
+edit. All requested handles must actually exist; otherwise the
+export refuses. Kimo's independent re-open then checks the actual
+embedded selected bytes and native references. With these handles,
+a native-phase re-import can reproduce the exact same selected
+48k stereo sample mix without the original source path. This
+preserves raw native PCM and supported editorial geometry, not the
+same proprietary resampling response in other DAWs. Legacy linked
+and non-strict AAF routes refuse certified native clips.
+
+`tests/native_pcm_clock_stdio.py` derives independent two-sided f64 FIR
+coefficients, exact native source positions and float32 mix samples
+from original nonmusical technical tones and impulses. It measures
+passband/stopband, odd/even phases, impulse centre and FLOAT32
+headroom, checks split/trim/save/reload, real whole WAV24 versus
+cropped ProRes-alpha PCM24 audio, real draft PCM hash and live
+preview PCM16 chunk, and typed refusals. `tests/native_pcm_clock_aaf_stdio.py`
+uses the genuinely foreign mixed-rate AAF authored by independent
+MIT-licensed pyaaf2 1.7.1 in `tests/data/foreign_native_phase_48_96.aaf`.
+It checks actual standard descriptors/source clocks, unchanged
+complete extracted native samples, portable reopening and odd
+129-native-sample handle re-export/re-ingest with original paths
+offline. The fixture regeneration helper is test-only; no new
+runtime dependency and no listening-quality or DAW certification claim.
