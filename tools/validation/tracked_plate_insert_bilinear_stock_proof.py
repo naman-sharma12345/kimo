@@ -69,7 +69,7 @@ def independent_frame(host,tex,screen_h,hold_h,refine=False):
 
 def panel(dest,sources,actual,frames,stats,texture):
     im=Image.new('RGB',(1032,538),(14,22,31));d=ImageDraw.Draw(im);title=ImageFont.load_default(size=22);text=ImageFont.load_default(size=14);sub=ImageFont.load_default(size=16)
-    d.text((16,10),'KIMO / Perspective-correct tracked mixed-scale insert',font=title,fill='#edf5fa');d.text((16,39),f'Actual native sealed CC0 plate | Reviewed {TW}×{TH} FLOAT sample-center texture; joint subpixel occlusion.',font=text,fill='#b7ccdc')
+    d.text((16,10),'KIMO / Perspective-correct tracked mixed-scale insert',font=title,fill='#edf5fa');d.text((16,39),f'Actual native sealed CC0 plate | Reviewed {TW}x{TH} FLOAT sample-center texture; joint subpixel occlusion.',font=text,fill='#b7ccdc')
     for j,i in enumerate((0,3)):
         y=90+j*211;alpha,screen,occ=frames[i]
         for k,name,img in [(0,f'Original display + foreground / frame {i}',sources[i]),(1,f'Native bilinear replacement / frame {i}',actual[i]),(2,f'Actual visible insert coverage / frame {i}',None)]:
@@ -77,7 +77,7 @@ def panel(dest,sources,actual,frames,stats,texture):
             if k==0:
                 pd=ImageDraw.Draw(p);pd.line([tuple(v) for v in np.vstack([screen,screen[:1]])],fill='#43d7ed',width=2);pd.line([tuple(v) for v in np.vstack([occ,occ[:1]])],fill='#ffcf67',width=2)
             im.paste(p,(x,y))
-    d.text((16,493),f"Independent RGBA error {stats['max_measured_fit_rgba_error']:.3g} | Unchanged exterior ≥ {min(stats['outside_exact_pixels']):,} px/frame | Max x/y cell {max(stats['x_edge']):.2f}/{max(stats['y_edge']):.2f}px",font=text,fill='#a3e4d6');d.text((16,513),'Authored controlled planar motion and occluder geometry; no inferred source resolution or scene depth.',font=text,fill='#9fb5c4');im.save(dest/'comparison.png')
+    d.text((16,493),f"Independent RGBA error {stats['max_measured_fit_rgba_error']:.3g} | Unchanged exterior >= {min(stats['outside_exact_pixels']):,} px/frame | Max x/y cell {max(stats['x_edge']):.2f}/{max(stats['y_edge']):.2f}px",font=text,fill='#a3e4d6');d.text((16,513),'Authored controlled planar motion and occluder geometry; no inferred source resolution or scene depth.',font=text,fill='#9fb5c4');im.save(dest/'comparison.png')
 
 
 def run(binary,stock,out):
