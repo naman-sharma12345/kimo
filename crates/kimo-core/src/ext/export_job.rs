@@ -5,6 +5,7 @@
 use super::export_manifest as em;
 use super::kit::*;
 use crate::deps;
+use crate::render::verified_job as vjob;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -132,13 +133,14 @@ fn set<F: FnOnce(&mut State)>(j: &Job, f: F) { f(&mut j.st.lock().unwrap_or_else
 fn packet_count(p: &std::path::Path) -> Option<u64> { let o = std::process::Command::new("ffprobe").args(["-v", "error", "-count_packets", "-select_streams", "v:0", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0"]).arg(p).output().ok()?; String::from_utf8_lossy(&o.stdout).trim().parse().ok() }
 /// Why a chunk must be rendered, or None when the recorded one is verified: it is indexed, key and crf match, the file exists with the recorded size,
 /// its sha256 matches and ffprobe counts the recorded number of frames. Duration is never evidence.
-fn reuse_check(dir: &std::path::Path, idx: u64, key: &str, crf: u32, old: &Option<Value>, force: bool) -> Option<&'static str> {
+fn reuse_check(dir: &std::path::Path, idx: u64, key: &str, crf: u32, old: &Option<Value>, force: bool, fresh: bool) -> Option<&'static str> {
     if force { return Some("forced"); }
     let Some(o) = old.as_ref().and_then(|o| o["chunks"].get(idx.to_string())) else { return Some("no_previous") };
     if o["key"] != json!(key) || o["crf"] != json!(crf) { return Some("key_changed"); }
     let f = dir.join(chunk_name(idx)); let Ok(md) = std::fs::metadata(&f) else { return Some("file_missing") }; if !md.is_file() { return Some("file_missing"); }
     if Some(md.len()) != o["bytes"].as_u64() { return Some("size_mismatch"); }
-    if file_sha(&f).as_deref() != o["sha256"].as_str() { return Some("file_hash_mismatch"); }
+    let actual=if fresh { vjob::fresh_chunk(&f).ok().map(|x|x.sha256) } else { file_sha(&f) };
+    if actual.is_none() || actual.as_deref() != o["sha256"].as_str() { return Some("file_hash_mismatch"); }
     if packet_count(&f) != o["frames"].as_u64() { return Some("frame_count_mismatch"); }
     None
 }
@@ -147,7 +149,13 @@ fn reuse_check(dir: &std::path::Path, idx: u64, key: &str, crf: u32, old: &Optio
 /// hashes still match. Unlabelled old indexes are re-rendered once; future
 /// canonical records retain normal incremental reuse.
 fn canonical_producer_check(base: Option<&'static str>, entry: Option<&Value>, canonical_only: bool) -> Option<&'static str> {
-    base.or_else(|| (canonical_only && entry.and_then(|o|o["producer"].as_str())!=Some("canonical_v1")).then_some("unverified_prior_route"))
+    base.or_else(|| (canonical_only && entry.and_then(|o|o["producer"].as_str())!=Some(vjob::PRODUCER)).then_some("unverified_prior_route"))
+}
+/// An engine-produced canonical chunk receives its actual uncached digest,
+/// not the cached SHA of some earlier same-stat file at that path.
+fn chunk_entry(file:&std::path::Path,idx:u64,c:&Value,range:[u64;2],crf:u32,fresh:bool,producer:&str)->Result<Value,String>{
+    let (sha,bytes)=if fresh {let f=vjob::fresh_chunk(file)?;(Some(f.sha256),f.stamp.bytes)}else{(file_sha(file),std::fs::metadata(file).map(|m|m.len()).unwrap_or(0))};
+    Ok(json!({"file":chunk_name(idx),"frames":range[1]-range[0],"key":c["key"],"range":range,"crf":crf,"sha256":sha,"bytes":bytes,"producer":producer}))
 }
 /// Crash recovery: anything on disk that the index does not vouch for is untrusted. A `*.partial.mp4` (an encode that never finished) and a finished-looking
 /// chunk with no index entry (written, then killed before the index was) are renamed `<chunk>.mp4.partial` with a marker {reason:"crash_or_unverified"}.
@@ -286,6 +294,20 @@ pub fn join_verified(p: &crate::model::Project, parts: &[String], out: &str) -> 
     crate::media_pins::verify_used(p)?;
     let result = crate::render::staged_output::publish_completed(out, |draft| join_verified_at(p, parts, draft))?;
     sync_dir(std::path::Path::new(out).parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new(".")));
+    Ok(result)
+}
+fn join_canonical(p:&crate::model::Project,parts:&[String],index:&Value,bound:Option<&vjob::JobSources>,out:&str)->Result<Value,String>{
+    if let Some(b)=bound{b.verify_current()?;}
+    let receipts=vjob::JobParts::capture(parts,index,bound.is_some())?;
+    let actual=receipts.paths()?;
+    crate::media_pins::verify_used(p)?;
+    let result=crate::render::staged_output::publish_completed(out,|draft|{
+        let joined=join_verified_at(p,&actual,draft)?;
+        receipts.verify_current()?;
+        if let Some(b)=bound{b.verify_current()?;}
+        Ok(joined)
+    })?;
+    sync_dir(std::path::Path::new(out).parent().filter(|d|!d.as_os_str().is_empty()).unwrap_or(std::path::Path::new(".")));
     Ok(result)
 }
 fn join_verified_at(p: &crate::model::Project, parts: &[String], out: &str) -> Result<Value, String> {
@@ -433,16 +455,22 @@ fn hybrid_worker(j: Arc<Job>, p: crate::model::Project, m: super::export_hybrid:
     }
 }
 
-fn run(j: Arc<Job>, p: crate::model::Project, dir: std::path::PathBuf, out: String, cf: u64, crf: u32, force: bool, hybrid: bool, lock: LockGuard) {
+fn run(j: Arc<Job>, p: crate::model::Project, dir: std::path::PathBuf, out: String, cf: u64, crf: u32, force: bool, hybrid: bool, mut bound:Option<vjob::JobSources>, lock: LockGuard) {
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<Value, String> {
         let fps = if p.fps > 0.0 { p.fps } else { 30.0 }; let total = (em::project_end(&p) * fps).ceil() as u64; if total == 0 { return Err("nothing to export: the timeline is empty".into()); }
         std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-        let m = em::build(&p, 0, total, cf, false); write_atomic(&dir.join("manifest.json"), &m)?;
+        let checked=bound.as_ref().map(|b|em::build_bound(&b.project,0,total,cf,false,b.files.clone()));
+        let m = match checked {Some(Ok(m))=>m, _=>{bound=None;em::build(&p,0,total,cf,false)}};
+        let render_p=bound.as_ref().map(|b|&b.project).unwrap_or(&p);
+        let certified=bound.is_some();
+        write_atomic(&dir.join("manifest.json"), &m)?;
         let mut old = read_json(&dir.join("index.json")); let quarantined = quarantine(&dir, &old); let chunks = m["chunks"].as_array().cloned().unwrap_or_default();
         let plan: Vec<Option<&'static str>> = chunks.iter().map(|c| {
             let idx=c["index"].as_u64().unwrap_or(0);
-            let base=reuse_check(&dir,idx,c["key"].as_str().unwrap_or(""),crf,&old,force);
-            canonical_producer_check(base,old.as_ref().and_then(|o|o["chunks"].get(idx.to_string())),!hybrid)
+            let entry=old.as_ref().and_then(|o|o["chunks"].get(idx.to_string()));
+            if !hybrid&&!certified&&entry.is_some()&&!force{return Some("unverified_dependency_scope");}
+            let base=reuse_check(&dir,idx,c["key"].as_str().unwrap_or(""),crf,&old,force,!hybrid);
+            canonical_producer_check(base,entry,!hybrid)
         }).collect();
         set(&j, |s| { s.state = "running"; s.frames_total = total; s.chunks_total = chunks.len() as u64; s.to_render = plan.iter().filter(|x| x.is_some()).count() as u64; });
         let mut index = json!({"project_hash": m["project_hash"], "chunk_frames": cf, "chunks": {}}); let (mut reused, mut rendered): (Vec<u64>, Vec<Value>) = (vec![], vec![]);
@@ -468,7 +496,7 @@ fn run(j: Arc<Job>, p: crate::model::Project, dir: std::path::PathBuf, out: Stri
                         if j.cancel.load(std::sync::atomic::Ordering::Relaxed) { return Err("cancelled".into()); }
                         match hrx.recv_timeout(std::time::Duration::from_millis(200)) { Ok((i, r)) => { hgot.insert(i, r); } Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {} Err(_) => break false }
                     };
-                    let r = if made { by_ffmpeg.push(idx); Ok(0.0) } else { crate::render::render_job_chunk(&p, &part, crf, range[0], range[1]) };
+                    let r = if made { by_ffmpeg.push(idx); Ok(0.0) } else { crate::render::render_job_chunk(render_p, &part, crf, range[0], range[1]) };
                     // Commit section: once the encode returned, the chunk is made final (rename) and recorded in index.json without a
                     // cancellation point in between (hashing the chunk calls guard::check). A cancel landing here would otherwise leave a
                     // finished chunk_N.mp4 that the index does not vouch for, which the next run quarantines and re-renders. The job's own
@@ -477,7 +505,7 @@ fn run(j: Arc<Job>, p: crate::model::Project, dir: std::path::PathBuf, out: Stri
                     match r { Ok(_) => { sync_file(&part)?; rename_retrying(&part, &file).map_err(|e| e.to_string())?; sync_dir(&dir); }
                         Err(e) => { let e = format!("chunk {} ({:.1}-{:.1} s): {e}", idx + 1, range[0] as f64 / fps, range[1] as f64 / fps); mark_unfinished(&dir, &part, &format!("chunk_{idx:05}"), json!({"range": range, "key": c["key"], "error": e})); return Err(e); } }
                     rendered.push(json!({"index": idx, "reason": why, "via": if made { "ffmpeg" } else { "render" }})); set(&j, |s| { s.rendered_secs.push(t0.elapsed().as_secs_f64()); s.frames_rendered += range[1] - range[0]; });
-                    json!({"file": chunk_name(idx), "frames": range[1] - range[0], "key": c["key"], "range": range, "crf": crf, "sha256": file_sha(&file), "bytes": std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0), "producer": if made { "legacy_hybrid" } else { "canonical_v1" }}) }
+                    chunk_entry(&file,idx,c,range,crf,!hybrid,if made{"legacy_hybrid"}else if hybrid{"legacy_render"}else if certified{vjob::PRODUCER}else{"canonical_unbound"})? }
             };
             index["chunks"][idx.to_string()] = entry; write_atomic(&dir.join("index.json"), &index)?;
             set(&j, |s| { s.chunks_done += 1; s.frames_done += range[1] - range[0]; if why.is_none() { s.chunks_reused += 1; } s.completed.push(range); });
@@ -485,34 +513,34 @@ fn run(j: Arc<Job>, p: crate::model::Project, dir: std::path::PathBuf, out: Stri
         let parts: Vec<String> = (0..chunks.len() as u64).map(|i| dir.join(chunk_name(i)).to_string_lossy().into_owned()).collect();
         set(&j, |s| s.stage = "joining chunks and mixing audio".into());
         if let Some(h) = hworker { h.finish(); }
-        let joined = match join_verified(&p, &parts, &out) {
+        let joined = match if hybrid{join_verified(render_p,&parts,&out)}else{join_canonical(render_p,&parts,&index,bound.as_ref(),&out)} {
             Err(e) if e.contains("join_contract") && !by_ffmpeg.is_empty() => {
                 // the ffmpeg-made chunks do not match the rendered ones closely enough to stream-copy together: render them too
                 set(&j, |s| { s.warnings.push(json!(format!("the join refused the ffmpeg-encoded chunks ({e}); rendering them instead"))); s.stage = "rendering the clean chunks after all".into(); });
                 for &idx in &by_ffmpeg {
                     if j.cancel.load(std::sync::atomic::Ordering::Relaxed) { return Err("cancelled".into()); }
                     let c = &chunks[idx as usize]; let range = [c["range"][0].as_u64().unwrap_or(0), c["range"][1].as_u64().unwrap_or(0)]; let file = dir.join(chunk_name(idx)); let part = dir.join(format!("chunk_{idx:05}.partial.mp4"));
-                    crate::render::render_job_chunk(&p, &part, crf, range[0], range[1]).map_err(|e| format!("chunk {}: {e}", idx + 1))?;
+                    crate::render::render_job_chunk(render_p, &part, crf, range[0], range[1]).map_err(|e| format!("chunk {}: {e}", idx + 1))?;
                     let _commit = crate::guard::install_token(&crate::guard::new_token());
                     sync_file(&part)?; rename_retrying(&part, &file).map_err(|e| e.to_string())?; sync_dir(&dir);
-                    index["chunks"][idx.to_string()] = json!({"file": chunk_name(idx), "frames": range[1] - range[0], "key": c["key"], "range": range, "crf": crf, "sha256": file_sha(&file), "bytes": std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0), "producer": "canonical_v1"});
+                    index["chunks"][idx.to_string()] = chunk_entry(&file,idx,c,range,crf,false,"legacy_render")?;
                     write_atomic(&dir.join("index.json"), &index)?;
                     if let Some(r) = rendered.iter_mut().find(|r| r["index"] == json!(idx)) { r["via"] = json!("render"); }
                 }
                 by_ffmpeg.clear();
-                join_verified(&p, &parts, &out)?
+                join_verified(render_p, &parts, &out)?
             }
             r => r?,
         };
         let dur = joined["duration"].clone();
         let mut reasons = serde_json::Map::new(); let mut re = 0u64; for r in &rendered { let (i, why) = (r["index"].as_u64().unwrap_or(0), r["reason"].as_str().unwrap_or("")); if matches!(why, "no_previous" | "forced") || old.as_ref().map_or(true, |o| o["chunks"].get(i.to_string()).is_none()) { continue; } re += 1; let n = reasons.get(why).and_then(|v| v.as_u64()).unwrap_or(0); reasons.insert(why.to_string(), json!(n + 1)); }
-        Ok(json!({"path": out, "duration": dur, "verified": joined["verified"], "verify": joined["verify"], "reverified": {"ok": reused.len(), "re_rendered": re, "reasons": reasons}, "quarantined": quarantined, "reused": reused, "rendered": rendered, "project_hash": m["project_hash"], "forced": force, "hybrid": super::export_hybrid::summary(&pmap, by_ffmpeg.len(), chunks.len())}))
+        Ok(json!({"path": out, "duration": dur, "verified": joined["verified"], "verify": joined["verify"], "reverified": {"ok": reused.len(), "re_rendered": re, "reasons": reasons}, "quarantined": quarantined, "reused": reused, "rendered": rendered, "project_hash": m["project_hash"], "forced": force, "reuse_profile": if certified{"bound_originals"}else if hybrid{"legacy_explicit"}else{"fresh_unbound_dependencies"}, "hybrid": super::export_hybrid::summary(&pmap, by_ffmpeg.len(), chunks.len())}))
     }));
     let cancelled = j.cancel.load(std::sync::atomic::Ordering::Relaxed);
     if !matches!(res, Ok(Ok(_))) { if let Ok(rd) = std::fs::read_dir(&dir) { for e in rd.flatten() { let n = e.file_name().to_string_lossy().into_owned(); if let Some(stem) = n.strip_suffix(".partial.mp4") { mark_unfinished(&dir, &e.path(), stem, json!({"error": "interrupted before the chunk finished", "cancelled": cancelled})); } } } }
     // Release job.lock BEFORE publishing the terminal state: cancel_job and job_status report cancelled/done/failed only once the
     // directory is free, so a resume_job issued right after them never meets this job's own (live-pid) lock.
-    drop(lock);
+    drop(bound); drop(lock);
     set(&j, |s| { s.current_range = None; s.stage = "finished".into(); match res { Ok(Ok(v)) => { s.state = "done"; s.result = Some(v); }
         Ok(Err(e)) => { if cancelled || e == "cancelled" { s.state = "cancelled"; } else { s.state = "failed"; s.error = Some(classify(&e)); } }
         Err(_) => { if cancelled { s.state = "cancelled"; } else { s.state = "failed"; s.error = Some("export job panicked".into()); } } } });
@@ -520,7 +548,7 @@ fn run(j: Arc<Job>, p: crate::model::Project, dir: std::path::PathBuf, out: Stri
 
 /// Fail in seconds, not after the first chunk (or 24 minutes): the output folder takes a written, flushed file; ffmpeg runs;
 /// and the first and a middle frame render. Any of these failing is reported by export_job_start itself.
-fn preflight(ss: &Session, dir: &std::path::Path, render_check: bool) -> Result<(), String> {
+fn preflight(p:&crate::model::Project, dir: &std::path::Path, render_check: bool) -> Result<(), String> {
     let probe = dir.join(".kimo-preflight");
     std::fs::write(&probe, b"ok").map_err(|e| format!("preflight: cannot write to {}: {e}", dir.display()))?;
     let flushed = sync_file(&probe);
@@ -528,13 +556,13 @@ fn preflight(ss: &Session, dir: &std::path::Path, render_check: bool) -> Result<
     flushed.map_err(|e| format!("preflight: {e}"))?;
     let ff = std::process::Command::new("ffmpeg").arg("-version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
     if !ff.map(|s| s.success()).unwrap_or(false) { return Err("preflight: ffmpeg is not installed or not on PATH; export needs it".into()); }
-    let end = em::project_end(&ss.project);
+    let end = em::project_end(p);
     if end <= 0.0 { return Err("nothing to export: the timeline is empty".into()); }
     // a test render of two frames; skipped when ffmpeg alone exports the edit (export_fast): no frame goes through the renderer
     for t in if render_check { vec![0.0, (end / 2.0).max(0.0)] } else { vec![] } {
         let t0 = std::time::Instant::now();
         let mut cache = crate::render::Cache::new();
-        crate::render::prepare_at(&ss.project, &mut cache, Some(t)).and_then(|_| crate::render::render_frame(&ss.project, t, &cache).map(|_| ()))
+        crate::render::prepare_at(p, &mut cache, Some(t)).and_then(|_| crate::render::render_frame(p, t, &cache).map(|_| ()))
             .map_err(|e| format!("preflight: the frame at {t:.2} s does not render, so the export would fail there: {e}"))?;
         let ms = t0.elapsed().as_millis();
         if ms > 60_000 { return Err(format!("preflight: one frame at {t:.2} s took {:.0} s to render; the whole export would take far too long. Simplify that moment or lower the resolution.", ms as f64 / 1000.0)); }
@@ -578,10 +606,7 @@ fn start(ss: &Session, a: &Value, resume: bool) -> Result<Value, String> {
     let mut cs = opt_num(a, "chunk_s", 4.0); let prev = read_json(&dir.join("manifest.json"));
     if resume { let m = prev.as_ref().ok_or_else(|| format!("resume_mismatch: no manifest.json in {} (nothing to resume; use export_job_start)", dir.display()))?;
         if a.get("chunk_s").is_none() { cs = m["settings"]["chunk_frames"].as_f64().unwrap_or(0.0) / fps; }
-        let total = (em::project_end(&ss.project) * fps).ceil() as u64; let cur = em::build(&ss.project, 0, total, ((cs * fps).round() as u64).max(1), false);
-        if cur["project_hash"] != m["project_hash"] || cur["settings"]["hash"] != m["settings"]["hash"] {
-            let ex = em::explain(m, &cur); let first = ex["chunks"].as_array().and_then(|c| c.iter().find(|x| x["stale"] == true)).map(|c| c["reason"][0].clone()).unwrap_or(Value::Null);
-            return Err(format!("resume_mismatch: the project changed since this job was started; first differing dependency: {first}. Start a new job (export_job_start) to reuse the chunks that are still valid.")); } }
+    }
     if !cs.is_finite() || cs <= 0.0 { return Err("chunk_s must be a positive number of seconds".into()); }
     let cf = ((cs * fps).round() as u64).max(1); let force = a.get("force").and_then(|v| v.as_bool()).unwrap_or(false); let hybrid = a.get("hybrid").and_then(|v| v.as_bool()) == Some(true); let wait = a.get("wait").and_then(|v| v.as_bool()).unwrap_or(false);
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
@@ -591,7 +616,20 @@ fn start(ss: &Session, a: &Value, resume: bool) -> Result<Value, String> {
     let try_copy = !resume && a.get("fast").and_then(|v| v.as_bool()) != Some(false);
     let fast = if try_copy { crate::render::certified_copy::CertifiedCopy::prepare(&ss.project) } else { Err("off".to_string()) };
     let hybrid = hybrid && !try_copy;
-    preflight(ss, &dir, fast.is_err())?;
+    // Certified reuse is separately qualified from lossless copy. Only
+    // actual bound original checkouts may seed exact dependency keys.
+    let mut bound=if fast.is_err()&&!hybrid{vjob::JobSources::prepare(&ss.project).ok()}else{None};
+    let total=(em::project_end(&ss.project)*fps).ceil()as u64;
+    if bound.as_ref().is_some_and(|b|em::build_bound(&b.project,0,total,cf,false,b.files.clone()).is_err()){bound=None;}
+    if resume {
+        let m=prev.as_ref().ok_or("resume_mismatch: no saved manifest")?;
+        let cur=match &bound{Some(b)=>em::build_bound(&b.project,0,total,cf,false,b.files.clone())?,None=>em::build(&ss.project,0,total,cf,false)};
+        if cur["project_hash"] != m["project_hash"] || cur["settings"]["hash"] != m["settings"]["hash"] {
+            let ex = em::explain(m, &cur); let first = ex["chunks"].as_array().and_then(|c| c.iter().find(|x| x["stale"] == true)).map(|c| c["reason"][0].clone()).unwrap_or(Value::Null);
+            return Err(format!("resume_mismatch: the project changed since this job was started; first differing dependency: {first}. Start a new job (export_job_start) to reuse the chunks that are still valid."));
+        }
+    }
+    preflight(bound.as_ref().map(|b|&b.project).unwrap_or(&ss.project), &dir, fast.is_err())?;
     let lock = acquire(&dir)?;
     let id = format!("job{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
     let audio_path = ss.project.surround_mix.as_ref().map(|_| crate::audio::delivery_notice::LegacyPath::Stereo);
@@ -601,7 +639,7 @@ fn start(ss: &Session, a: &Value, resume: bool) -> Result<Value, String> {
     let fast_note = match &fast { Ok(pl) => pl.summary(), Err(why) => json!({"mode": "render", "why_not_fast": why}) };
     let h = match fast {
         Ok(pl) => crate::guard::spawn_with_token(move || crate::guard::with_token(&tok, || run_copy(j2, pl, out, lock))),
-        Err(_) => crate::guard::spawn_with_token(move || crate::guard::with_token(&tok, || run(j2, p, dir, out, cf, crf as u32, force, hybrid, lock))),
+        Err(_) => crate::guard::spawn_with_token(move || crate::guard::with_token(&tok, || run(j2, p, dir, out, cf, crf as u32, force, hybrid, bound, lock))),
     };
     if wait { let _ = h.join(); }
     Ok(json!({"job_id": id, "path_used": fast_note, "status": status_json(&j)}))
@@ -610,7 +648,7 @@ fn get(a: &Value) -> Result<Arc<Job>, String> { let id = str_arg(a, "job_id")?; 
 
 pub fn commands() -> Vec<Command> { vec![
     Command { name: "export_job_start", mutates: false,
-        description: "Start a chunked export in the background and return a job_id (poll with job_status). Fast path first: one exact whole, plain, silent native-rate tagged SDR AVC original can be copied without re-encoding (mode stream_copy), only after complete content-bound packet clock and decoded-picture qualification and verification of the actual staged candidate. Unsupported copy admission uses canonical render, not approximate one-pass cut encoding; path_used reports why_not_fast. fast:false also selects render. Picture-only chunks are rendered into <path>.chunks/ with a manifest.json and index.json, then joined with ONE continuous audio stream into path. Incremental: a canonical chunk is reused only when its dependency key, file SHA and known canonical producer verify; older unlabelled or hybrid chunks are rendered once before new canonical reuse; otherwise it is rendered, and the result lists reused/rendered chunks with the reason (no_previous, key_changed, file_missing, file_hash_mismatch, unverified_prior_route, forced). force:true re-renders everything. wait:true blocks until the job ends and returns the final status. The job renders a snapshot of the project taken at start. Durability (RV-20): the directory holds an exclusive job.lock (same host only; a second start or resume is refused with a job-locked error, a lock left by a killed process is reclaimed). Every chunk and index write is fsynced; on start/resume an unfinished or unindexed chunk is quarantined (.partial + marker) and every indexed chunk is verified (size, sha256, frame count, key) before reuse. The join is stream-copied into <path>.joining.tmp, verified (decoded frames, durations, monotonic timestamps) and renamed atomically; a failed join leaves nothing at path. Failures are classified as disk-full or encoder-failed errors (stderr tail kept) and keep finished chunks. Limits: crash safety is chunk-granular (at most the in-flight chunk is lost), the lock is same-host only, and encodes are not guaranteed bytewise identical across runs (decoded frames were equal in tests).",
+        description: "Start a chunked export in the background and return a job_id (poll with job_status). Fast path first: one exact whole, plain, silent native-rate tagged SDR AVC original can be copied without re-encoding (mode stream_copy), only after complete content-bound packet clock and decoded-picture qualification and verification of the actual staged candidate. Unsupported copy admission uses canonical render, not approximate one-pass cut encoding; path_used reports why_not_fast. fast:false also selects render. Picture-only chunks are rendered into <path>.chunks/ with a manifest.json and index.json, then joined with ONE continuous audio stream into path. Incremental: a canonical chunk is reused only in the bounded immutable original dependency profile, with actual fresh full dependency/chunk hashes and a certified producer; older unlabelled or hybrid chunks are rendered once before new canonical reuse. Unbound dependency scopes render fresh; otherwise it is rendered, and the result lists reused/rendered chunks with the reason (no_previous, key_changed, file_missing, file_hash_mismatch, unverified_prior_route, unverified_dependency_scope, forced). force:true re-renders everything. wait:true blocks until the job ends and returns the final status. The job renders a snapshot of the project taken at start. Durability (RV-20): the directory holds an exclusive job.lock (same host only; a second start or resume is refused with a job-locked error, a lock left by a killed process is reclaimed). Every chunk and index write is fsynced; on start/resume an unfinished or unindexed chunk is quarantined (.partial + marker) and every indexed chunk is verified (size, sha256, frame count, key) before reuse. The join is stream-copied into <path>.joining.tmp, verified (decoded frames, durations, monotonic timestamps) and renamed atomically; a failed join leaves nothing at path. Failures are classified as disk-full or encoder-failed errors (stderr tail kept) and keep finished chunks. Limits: crash safety is chunk-granular (at most the in-flight chunk is lost), the lock is same-host only, and encodes are not guaranteed bytewise identical across runs (decoded frames were equal in tests).",
         schema: obj(vec![("path", s("output .mp4 path")), ("chunk_s", n("chunk length in seconds, default 4")), ("crf", n("quality 0..51, default 18")), ("dir", s("chunk directory, default <path>.chunks")), ("force", json!({"type":"boolean"})), ("wait", json!({"type":"boolean","description":"block until done (default false)"})), ("fast", json!({"type":"boolean","description":"allow verified lossless copy of one exact whole silent AVC original (default true)"})), ("hybrid", json!({"type":"boolean","description":"explicit opt-in legacy plain-clip chunk optimization only with fast:false or resume; default fast-copy refusal uses canonical render"}))], &["path"]),
         run: |ss, a| start(ss, a, false) },
     Command { name: "job_status", mutates: false,
@@ -622,7 +660,7 @@ pub fn commands() -> Vec<Command> { vec![
         run: |_ss, a| { let j = get(a)?; set(&j, |s| if s.state == "running" || s.state == "queued" { s.state = "cancelling"; }); j.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
             for _ in 0..200 { { let s = j.st.lock().unwrap_or_else(|e| e.into_inner()); if !matches!(s.state, "cancelling" | "running" | "queued") { break; } } std::thread::sleep(std::time::Duration::from_millis(100)); } Ok(status_json(&j)) } },
     Command { name: "resume_job", mutates: false,
-        description: "Continue an interrupted or cancelled export from its chunk directory. Verifies the project still matches the manifest written when the job started and refuses (error resume_mismatch) naming the first differing dependency (use export_job_start to reuse whatever is still valid instead). Finished canonical chunks whose key and file hash verify are kept; older unlabelled or hybrid chunks are rendered once. Set hybrid:true explicitly to re-enable the legacy plain-clip chunk optimizer.",
+        description: "Continue an interrupted or cancelled export from its chunk directory. Verifies the project still matches the manifest written when the job started and refuses (error resume_mismatch) naming the first differing dependency (use export_job_start to reuse whatever is still valid instead). Finished content-bound canonical chunks whose new original dependency receipts and actual file hash verify are kept; older unlabelled or hybrid chunks are rendered once, and unsupported dependency scopes render fresh. Set hybrid:true explicitly to re-enable the legacy plain-clip chunk optimizer.",
         schema: obj(vec![("path", s("output .mp4 path")), ("dir", s("chunk directory, default <path>.chunks")), ("crf", n("quality 0..51, default 18")), ("chunk_s", n("default: the original job's")), ("hybrid", json!({"type":"boolean","description":"explicit legacy hybrid chunk optimization, default false"}))], &["path"]),
         run: |ss, a| start(ss, a, true) },
 ] }
@@ -731,7 +769,7 @@ mod canonical_chunk_producer_tests {
     use super::*;
     #[test]
     fn canonical_job_migrates_unlabelled_and_legacy_hybrid_chunks_once() {
-        let old=json!({"key":"same verified key"});let hybrid=json!({"producer":"legacy_hybrid"});let canonical=json!({"producer":"canonical_v1"});
+        let old=json!({"key":"same verified key"});let hybrid=json!({"producer":"legacy_hybrid"});let canonical=json!({"producer":vjob::PRODUCER});
         assert_eq!(canonical_producer_check(None,Some(&old),true),Some("unverified_prior_route"));
         assert_eq!(canonical_producer_check(None,Some(&hybrid),true),Some("unverified_prior_route"));
         assert_eq!(canonical_producer_check(None,Some(&canonical),true),None);
