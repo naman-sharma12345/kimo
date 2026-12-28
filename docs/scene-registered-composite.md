@@ -570,3 +570,52 @@ the whole-shot intersection/texel cap (128M) and the shared native traversal
 cap apply. Per-frame stats count actual sheet crossings, not shaded pixels.
 Independent SDK and real CC0 example drivers:
 `tools/validation/scene_registered_absorber_{reference,stock}.py`.
+
+### Hash-reviewed spherical lighting probe (registered sequence only)
+
+A spherical light probe is an explicit measured-or-authored HDR radiance
+source, not the original picture or automatically inferred lighting. Supply
+`reviewed_environment` at the same command level as the existing reviewed
+textures and optical roles:
+
+```json
+{"reviewed_environment":{"source_path":"/absolute/probe.exr",
+  "bytes":123456,"sha256":"<64 lowercase hex digits>",
+  "projection":"cell_latlong_y_up","rotation_degrees":35,"polar_bins":8}}
+```
+
+The source must be a static 2:1 cell-centered spherical EXR (not the
+OpenEXR seam-duplicated LATLONG format). RGB only, HALF/FLOAT, finite
+nonnegative linear radiance, matching plate working gamut/chromaticities,
+matching reference-white metadata, recognized scene-linear color-space tag,
+lossless single-level origin-zero raster, no A, camera/timing/projection
+tags, or utility layer. Normalize an imported panoramic photo upstream;
+this workflow does not infer exposure, white balance, spherical orientation
+or radiometric calibration from metadata guesses.
+
+The original finite-area angular cells overlap each quadrature bin by exact
+solid angle; native world +Y is the angular rotation axis; the zero
+azimuth direction is -Z. Choose polar bins 4,8,16,32,64,128 (2r by r).
+At each actual correlated camera/geometry/time sample, foreground GGX sees
+the corresponding directional radiance integrals through true native
+visibility. The authored receiver sums incident cosine-weighted visible
+and total RGB irradiance, including existing direct lights and ambient,
+then transfers that ratio to the original plate. The geometric cutout
+and pure absorbing optical sheet predicates apply to every probe shadow
+ray, as for all existing light types. It is finite angular quadrature,
+not continuous infinite-resolution lighting; fine highlights or silhouettes
+may require a larger grid. The probe is not visible in uncovered camera
+rays and does not replace the photographed sky. No inferred GI, reflections
+of the environment background, or photographic ambient recovery is claimed.
+
+A conservative upper bound before opening the EXR includes all possible
+quadrature bins for all spatial/shutter samples, including existing direct
+lights and reviewed optical/mask material work. Actual nonzero bins and
+the existing common ray/traversal budgets still govern rendering. The
+engine decodes the exact private SHA-verified source once per shot;
+before no-clobber publication it rechecks the original. Editable provenance
+retains the reviewed probe descriptor, active direction count,
+spherical integral and actual foreground/receiver connection counters.
+The black-probe identity and opaque previous workflows retain exact words.
+SDK and real stock fixtures:
+`tools/validation/scene_registered_probe_{reference,stock}.py`.
