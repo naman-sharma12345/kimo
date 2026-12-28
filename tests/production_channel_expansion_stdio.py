@@ -2,7 +2,7 @@
 PCM24 + actual shuffled iXML input identities -> native editable mic lanes.
 Signals are original deterministic nonmusical PCM words, not recordings/music.
 """
-import json,os,struct,tempfile,math
+import json,os,struct,tempfile,math,subprocess
 from pathlib import Path
 import xml.etree.ElementTree as ET
 from production_bwf_stdio import wave,bext,track_xml,decode,ff,sha
@@ -110,6 +110,49 @@ def verify_package(c,d,src,original,raw,args,rate,start,count,before,after,recor
  assert result['native_pcm_words_verified']==frames*len(channels)
  return dest,manifest
 
+def native_multicam_handoff(c,d,m48,dest48,raw48):
+ # Independent W27 native PCM48 BWF files enter the *separate* reviewed
+ # multicam recorder-clock workflow as pinned original media. The editable
+ # top-level native_phase project certificate is not carried into a group.
+ c('new_project',width=32,height=32,fps=25)
+ cams=[]
+ for i in range(2):
+  pix=d/f'multicam-{i}.rgb';mov=d/f'multicam-{i}.mov'
+  pix.write_bytes(bytes((x+y*7+t*19+i*57+ch*31)%256 for t in range(12) for y in range(32) for x in range(32) for ch in range(3)))
+  subprocess.run(['ffmpeg','-v','error','-nostdin','-f','rawvideo','-pixel_format','rgb24','-video_size','32x32','-framerate','25','-i',str(pix),'-an','-c:v','png','-threads:v','1','-video_track_timescale','25000',str(mov)],check=True)
+  cams.append(c('import_media',path=str(mov))['asset_id'])
+ sound_files=[dest48/q['wav'] for q in m48['channels']]
+ sound_ids=[c('import_media',path=str(q))['asset_id'] for q in sound_files]
+ c('pin_original_media',asset_ids=cams+sound_ids)
+ record_in,record_out=1920,7680
+ source_in=record_in-m48['channels'][0]['record_start_sample'];n=record_out-record_in
+ req=dict(record_in_frame=1,record_out_frame=4,cameras=[
+  dict(role='cam_a',asset_id=cams[0],record_in_frame=0,record_out_frame=3,source_in_frame=1),
+  dict(role='cam_b',asset_id=cams[1],record_in_frame=2,record_out_frame=5,source_in_frame=2)],
+  sound=[dict(role=f"recorder_{q['source_recorder_channel_index']}",asset_id=aid,source_in_sample=source_in) for aid,q in zip(sound_ids,m48['channels'])],
+  picture_segments=[dict(angle=0,record_in_frame=1,record_out_frame=3),dict(angle=1,record_in_frame=3,record_out_frame=4)])
+ prior=c('get_project');plan=c('plan_native_multicam_assembly',**req)
+ assert not plan['applied'] and c('get_project')==prior
+ report=c('apply_native_multicam_assembly',expected_plan_sha256=plan['plan_sha256'],**req)
+ assert report['applied'] and report['native_source_proof']=='private_sha256_snapshot_v1' and not report['automatic_sync_inferred']
+ assert (report['record_in_sample'],report['record_out_sample'],report['sound_samples'])==(record_in,record_out,n)
+ assert [(q['source_in_sample'],q['source_out_sample']) for q in report['fixed_audio_clips']]==[(source_in,source_in+n)]*2
+ native=samples(c,'mix',record_out);assert all(x==0 for q in native[:record_in] for x in q)
+ # Independent raw-word oracle, plus FFmpeg's standard mono->stereo
+ # constant-power conversion (its rounding can differ by one FLOAT32 ULP).
+ refs=[source_oracle(physical_words(raw48,q['source_interleave_index']),q['source_interleave_index'],7+source_in,n,48000,[]) for q in m48['channels']]
+ want=[tuple(F32(x+y) for x,y in zip(a,b)) for a,b in zip(*refs)]
+ error=maximum(native[record_in:],want);assert error<6e-8,error
+ # Independent native FFmpeg stereo conversion from complete derived BWF
+ # (no Kimo decoder), then fixed-anchor exact f32 sum.
+ decoded=[]
+ for path in sound_files:
+  f=subprocess.check_output(['ffmpeg','-v','error','-nostdin','-i',str(path),'-map','0:a:0','-ac','2','-ar','48000','-c:a','pcm_f32le','-f','f32le','-'])
+  decoded.append(list(struct.iter_unpack('<ff',f))[source_in:source_in+n])
+ ffmix=[tuple(F32(x+y) for x,y in zip(a,b)) for a,b in zip(*decoded)]
+ fferror=maximum(native[record_in:],ffmix);assert fferror<6e-8,fferror
+ return dict(record_samples=[record_in,record_out],source_in_sample=source_in,source_frames=n,native_raw_words=2*n,raw_word_oracle_max_error=error,ffmpeg_stereo_oracle_max_error=fferror,ffmpeg_stereo_exact=planar(native[record_in:])==planar(ffmix),separate_reviewed_clock=True)
+
 def proof(k,d):
  c=k.call;c('new_project',width=64,height=64,fps=25);prior=c('get_project')
  raw=raw_pcm(SRC_FRAMES);src=d/'location poly.wav';original=wave(raw,reference=REF,ixml=track_xml(REF),channels=4,rf64=True);src.write_bytes(original)
@@ -149,14 +192,26 @@ def proof(k,d):
  # 48k subset: native direct PCM, exact odd mono RIFF pad and no accidental
  # mapping from recorder numbers to physical column ordinals.
  c('new_project',width=64,height=64,fps=25)
- raw48=raw_pcm(2000);src48=d/'subset48.wav';ref48=123456
+ raw48=raw_pcm(16000);src48=d/'subset48.wav';ref48=123456
  original48=wave(raw48,reference=ref48,rate=48000,ixml=track_xml(ref48,rate=48000),channels=4,rf64=False);src48.write_bytes(original48)
- args48=args|dict(source_path=str(src48),expected_sha256=sha(original48),channels=[CH[3],CH[2]],start_sample=7,sample_frames=101,handle_before=0,handle_after=0,record_zero_bwf_sample=str(ref48+2))
- dest48,m48=verify_package(c,d,src48,original48,raw48,args48,48000,7,101,0,0,5,'subset-48')
+ args48=args|dict(source_path=str(src48),expected_sha256=sha(original48),channels=[CH[3],CH[2]],start_sample=7,sample_frames=12001,handle_before=0,handle_after=0,record_zero_bwf_sample=str(ref48+2))
+ dest48,m48=verify_package(c,d,src48,original48,raw48,args48,48000,7,12001,0,0,5,'subset-48')
  c('load_project',path=str(dest48/'sound.kimo'))
  for row in m48['channels']:
-  expect=source_oracle(physical_words(raw48,row['source_interleave_index']),row['source_interleave_index'],7,101,48000,h)
-  assert planar(samples(c,row['clip_id'],101))==planar(expect)
+  expect=source_oracle(physical_words(raw48,row['source_interleave_index']),row['source_interleave_index'],7,12001,48000,h)
+  assert planar(samples(c,row['clip_id'],12001))==planar(expect)
+ handoff=native_multicam_handoff(c,d,m48,dest48,raw48)
+ # The embedded sound export must reject contradictory native PCM fact
+ # metadata. This is not the expansion refusal below: it is a separate
+ # original imported as ordinary legacy audio then full-file pinned.
+ c('new_project',width=64,height=64,fps=25)
+ corrupt=d/'bad-mono-fact.wav';payload=bytearray((dest48/m48['channels'][0]['wav']).read_bytes())
+ pos=payload.index(b'fact')+8;payload[pos:pos+4]=struct.pack('<I',12002);corrupt.write_bytes(payload)
+ aid=c('import_media',path=str(corrupt))['asset_id'];c('pin_original_media',asset_ids=[aid])
+ c('add_audio_clip',asset_id=aid,start=0,duration=1920/48000)
+ bad_aaf=d/'bad-fact.aaf';state=c('get_project')
+ refused(lambda:c('export_aaf',path=str(bad_aaf),audio_post=True,embedded_handles=0),'embedded original fact sample count differs')
+ assert not bad_aaf.exists() and c('get_project')==state
  # Every refused package leaves the current project and destination intact.
  c('new_project',width=64,height=64,fps=25);state=c('get_project');off.rename(src);bad=d/'never';negatives=0
  def deny(opts,phrase):
@@ -202,9 +257,9 @@ def proof(k,d):
   fifo=d/'source-special.wav';os.mkfifo(fifo);deny(args|{'source_path':str(fifo)},'regular non-symlink')
  assert not list(d.glob('.kimo-recorder-channels-*')) and src.read_bytes()==original
  summary=dict(native_rates=[48000,96000],selected_physical_recorder_order=[(q['interleave_index'],q['recorder_channel_index']) for q in CH],
-              native_96_words_exact=(BEFORE+COUNT+AFTER)*4,native_48_subset_words_exact=202,source_hash=sha(original),metadata_and_lineage_exact=True,
+              native_96_words_exact=(BEFORE+COUNT+AFTER)*4,native_48_subset_words_exact=24002,source_hash=sha(original),metadata_and_lineage_exact=True,
               native_time_reference_high_word_carry=True,mono_odd_padding_exact=True,source_oracle_max_error=worst,record_start=RECORD,record_frames=RECORD_COUNT,
-              initial_all_tracks_muted=True,solo_audition_exact=True,offline_portable=True,AAF_rehandoff_exact=True,AAF_return_sha256=sha(out.read_bytes()),refusals=negatives)
+              initial_all_tracks_muted=True,solo_audition_exact=True,offline_portable=True,AAF_rehandoff_exact=True,AAF_return_sha256=sha(out.read_bytes()),strict_AAF_fact_refused=True,native_multicam_handoff=handoff,refusals=negatives+1)
  print(json.dumps(summary));return summary,mix,selected,m
 
 if __name__=='__main__':
