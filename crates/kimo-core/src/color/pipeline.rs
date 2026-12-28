@@ -218,7 +218,7 @@ fn encode_high_with(p:&Project,path:&str,format:&str,crf:u32,delivery_settings:&
     for i in frames{crate::guard::check();let t=i as f64/p.fps;crate::render::prepare_export_range(p,&mut cache,t,t)?;let mut f=crate::render::render_frame(p,t,&cache)?;transform(&mut f,i as u64)?;let rgba=rgba16(&f)?;
         if !legacy_audio&&rgba.chunks_exact(8).any(|p|p[6]!=255||p[7]!=255){return Err("opaque RGB16 movie profile cannot discard non-opaque display alpha".into())}
         encoder.write(rgba)?}encoder.finish()?;
-    if !legacy_audio{crate::render::original_vfr::verify_used(p)?;return Ok(count as f64/p.fps)}
+    if !legacy_audio{crate::render::original_vfr::verify_used(p)?;crate::ext::flat_exr_aux::verify_crypto_project(p)?;return Ok(count as f64/p.fps)}
     // Keep PCM audio intact in FFV1/MKV; AAC for MP4 HEVC.
     let mut pcm=crate::audio::mix_strict(p).map_err(|e|e.to_string())?;
     if format=="ffv1_16"{
@@ -231,6 +231,7 @@ fn encode_high_with(p:&Project,path:&str,format:&str,crf:u32,delivery_settings:&
     if pcm.iter().any(|v|v.abs()>1e-6){super::mux::audio(path,&pcm,format,count)?}
     crate::audio::native_pcm::verify_current(p)?;
     crate::render::original_vfr::verify_used(p)?;
+    crate::ext::flat_exr_aux::verify_crypto_project(p)?;
     Ok(count as f64/p.fps)
 }
 /// Exact integer16 transfer lookup, scoped to one native decode window.
