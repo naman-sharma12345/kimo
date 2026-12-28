@@ -133,6 +133,7 @@ fn unregistered_path_fields_fail() {
     let registered: &[(&str, &str, &str)] = &[
         ("ext/verified_exr_sequence.rs", "file", "verified sequence manifest member is a canonical numbered filename within explicitly admitted source directory; not a persisted project path"),
         ("ext/verified_exr_sequence/output_package.rs", "file", "fixed canonical numbered output member inside engine-owned staged sequence, not a persisted Project path"),
+        ("ext/verified_exr_sequence/crypto_shot.rs", "file", "reviewed canonical numbered rank companion manifest member; persistent companion is normal resolved auxiliary effect path"),
         ("ext/verified_exr_sequence/shot_textures.rs", "source_path", "transient caller-reviewed exact TIFF path; bounded original fingerprint and private immutable mip input; not persisted in Project"),
         ("ext/production_bwf/expand.rs", "path", "fixed generated mono BWF member name in private package stage; persistent reference is normal pinned relative Asset.path"),
         ("ext/verified_project_package/resources.rs", "path", "verified package manifest relative license notice member; validated within package, never persisted in Project"),
@@ -234,7 +235,7 @@ fn open_sites_are_classified() {
         ("audio/crossfade.rs", 3, "three test-only WaveFile::open calls on generated coherent/inverted native PCM fixtures"),
         ("ext/audio_crossfade.rs", 1, "PROJECT-DERIVED WaveFile::open receives asset path from Project::resolve before bounded native sample-window analysis"),
         ("audio/nested.rs", 1, "PROJECT-DERIVED decode_child receives path from Project::resolve before nested PCM preflight and decode"),
-        ("ext/flat_exr_aux.rs", 1, "PROJECT-DERIVED beauty/aux originals resolved with Project::resolve then canonicalized and checked regular; full original-byte SHA verification"),
+        ("ext/flat_exr_aux.rs", 0, "PROJECT-DERIVED beauty/aux originals resolved with Project::resolve; shared bounded exact SHA, nofollow regular handles and sealed pair checkout replace prior canonical stat site"),
         ("ext/st_map.rs", 1, "PROJECT-DERIVED raw map stamp receives Project::resolve in actual host and authoring, or deps::resolve_str for direct effect API"),
         ("color/exr_channels/crypto.rs", 2, "PROJECT-DERIVED Cryptomatte companion path canonicalized via Project::resolve and verified by pinned original pair; metadata inspection checks regular file and uses 1MiB header cap, rank blocks use shared bounded EXR reader"),
         ("color/deep/io/raw/manifest.rs", 1, "explicit caller-selected regular deep EXR, bounded header-only manifest resolver without sample reads or persisted project path"),
