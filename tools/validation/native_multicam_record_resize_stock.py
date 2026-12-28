@@ -8,6 +8,7 @@ import argparse
 import hashlib
 import json
 import os
+import subprocess
 from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
@@ -64,10 +65,47 @@ def panel(out, proof):
     sheet.save(out / "native-multicam-record-resize-stock.png")
 
 
+def preview(out):
+    """Silent display-only inspection reel: 4 fps so each actual frame is legible."""
+    width, height = 1032, 374
+    path = out / "native-multicam-record-resize-preview.mp4"
+    cmd = ["ffmpeg", "-nostdin", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
+           "-s", f"{width}x{height}", "-r", "4", "-i", "pipe:0", "-an", "-c:v", "libx264",
+           "-threads:v", "1", "-crf", "17", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(path)]
+    raw = bytearray()
+    for frame in range(END):
+        canvas = Image.new("RGB", (width, height), "#111b28")
+        draw = ImageDraw.Draw(canvas)
+        draw.text((17, 10), "KIMO   /   Multicamera trim and restore", font_size=25, fill="white")
+        draw.text((17, 47), f"Record frame {frame:02d}  |  29.97 fps source, slowed to 4 fps for inspection", font_size=15, fill="#b5d4df")
+        for col, (label, title, cuts) in enumerate([("assembled", "Original [1,13)", INITIAL),
+                                                  ("trimmed", "Trim [8,12)", TRIM),
+                                                  ("restored", "Restored [1,13)", INITIAL)]):
+            x = 18 + 337 * col
+            a = np.clip(image(out / f"{label}-{frame:02d}.exr")[:, :, :3], 0, 1)
+            rgb = np.where(a <= .0031308, a*12.92, 1.055*a**(1/2.4)-.055)
+            canvas.paste(Image.fromarray(np.uint8(np.round(rgb*255))), (x, 86))
+            draw.text((x, 276), title, font_size=17, fill="white")
+            for i, lo, hi in cuts:
+                draw.rectangle((x+lo*22, 312, x+hi*22-1, 330), fill=["#2d7778","#b76943","#5e689d"][i])
+            draw.line((x+frame*22+11, 306, x+frame*22+11, 337), fill="white", width=2)
+        draw.text((17, 348), "Actual native FLOAT32 EXR frames; display-only sRGB. No audio. CC0 stock footage.", font_size=14, fill="#b5d4df")
+        raw.extend(canvas.tobytes())
+    subprocess.run(cmd, input=raw, check=True)
+    info = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-count_frames",
+           "-show_entries", "stream=codec_type,nb_read_frames,width,height:format=duration", "-of", "json", str(path)]))
+    assert len(info["streams"])==1 and info["streams"][0]["codec_type"]=="video"
+    stream=info["streams"][0]
+    assert (stream["width"],stream["height"],int(stream["nb_read_frames"]))==(width,height,END)
+    assert abs(float(info["format"]["duration"])-END/4)<.001
+    return {"filename":path.name,"sha256":hashfile(path),"duration_seconds":END/4,"source_frames":END,"audio":False}
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     for key in ["binary","stock","output"]:
         parser.add_argument(key,type=Path)
+    parser.add_argument("--preview",action="store_true",help="encode a silent slowed review reel from the actual native EXRs")
     args=parser.parse_args()
     out=args.output.resolve();out.mkdir(parents=True,exist_ok=False)
     orig=[checked_original(args.stock,"mthood.webm","3835d09b8ed499b1f808c39789da5be9c7990381"),
@@ -86,6 +124,8 @@ def main():
     os.environ.setdefault("KIMO_MEM_MB","512")
     states={}; audio={}
     def compare(c,label,base,lo,hi,keep=()):
+        if args.preview and label in ("assembled","trimmed","restored"):
+            keep=range(END)
         states[label]=pictures(c,out,label,base,keep)
         audio[label]=sound(c,out,label,expected(lo,hi))
     def resize(c,g,lo,hi,head=(),tail=(),apply=True):
@@ -169,6 +209,7 @@ def main():
                restored_pcm_and_retained_picture_bit_identical=True,odd_96k_phase_preserved=True,
                source_and_lock_and_stale_refusals=True,unrelated_track_unchanged=True,merge_across_record_extent_refused=True,
                source_credit="Mount Hood (Pastelitodepapa) and speedboat (bellergy), CC0; fixture sound is monotonic-index-derived technical PCM, not music.")
+    if args.preview:proof["inspection_preview"]=preview(out)
     panel(out,proof);(out/"proof.json").write_text(json.dumps(proof,indent=2)+"\n")
     print(json.dumps({k:v for k,v in proof.items() if k not in ("complete_f32_rgba_hashes","independent_sound_per_state")}))
 
