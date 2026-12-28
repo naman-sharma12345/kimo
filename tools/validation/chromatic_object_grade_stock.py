@@ -87,15 +87,15 @@ def panel(path,frames,unity,graded,stats):
     def disp(v):
         v=np.clip(v[:,:,:3],0,1);v=np.where(v<=.0031308,v*12.92,1.055*v**(1/2.4)-.055)
         return Image.fromarray(np.uint8(np.round(v*255)))
-    label(18,12,"KIMO   /   ORIGINAL DEEP OBJECT COLOR     •     FOUR STOCK FRAMES",17,"#8bdad7")
-    label(18,40,"The wake changes. The glass still blocks the same light.",27)
+    label(18,12,"KIMO   /   ORIGINAL DEEP OBJECT COLOR     /     FOUR STOCK FRAMES",17,"#8bdad7")
+    label(18,40,"The wake changes. The glass keeps its original transmission.",27)
     for i,(src,flat,out) in enumerate(zip(frames,unity,graded)):
         x=18+i*335;label(x,90,f"01  /  STOCK FRAME {i+1}",14,"#edce94");im.paste(disp(src),(x,112))
         label(x,313,"02  /  NATIVE, NO GAIN",14,"#edce94");im.paste(disp(flat),(x,335))
         label(x,534,"03  /  NATIVE, BOAT + WAKE GRADED",14,"#edce94");im.paste(disp(out),(x,556))
         crop=(68,61,133,88);detail=disp(out).crop(crop).resize((195,81),Image.Resampling.NEAREST);im.paste(detail,(x+125,746))
-        label(x,753,"Detail ×3",14,"#a9c3d0");label(x,775,f"{stats['protected'][i]:,} outside",13,"#a9c3d0");label(x,791,"pixels unchanged",13,"#a9c3d0")
-    label(18,831,"CC0 footage; authored boat/wake IDs, depths and glass. Display-only linear → sRGB; FLOAT outputs retain HDR.",15,"#91d1d4")
+        label(x,753,"Detail 3x",14,"#a9c3d0");label(x,775,f"{stats['protected'][i]:,} outside",13,"#a9c3d0");label(x,791,"pixels unchanged",13,"#a9c3d0")
+    label(18,831,"CC0 footage; authored boat/wake IDs, depths and glass. Display-only linear to sRGB; FLOAT outputs retain HDR.",15,"#91d1d4")
     im.save(path)
 def run(call,stock,folder,out):
     out.mkdir(parents=True,exist_ok=False)
