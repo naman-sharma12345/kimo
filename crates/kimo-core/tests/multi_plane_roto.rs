@@ -708,7 +708,7 @@ fn sealed_projective_textured_insert_native_oracle_relocation_and_refusal() {
     let _serial = SHOT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
     let d = Temp::new();
     let (path, masks) = prepare(&d.0);
-    let (mut s, clip, _asset, old, hs) = setup(&path, &masks);
+    let (mut s, clip, asset, old, hs) = setup(&path, &masks);
     let source = (0..FRAMES).map(|i| frame(&mut s, i).d).collect::<Vec<_>>();
     let source_sha = old["expect_source_sha256"].clone();
     let roles = ["screen", "holdout"];
@@ -829,16 +829,69 @@ fn sealed_projective_textured_insert_native_oracle_relocation_and_refusal() {
     assert!(dispatch(&mut loaded, "load_project", &json!({"path":bad}))
         .unwrap_err()
         .contains("schema_version 25"));
-    // Existing collect/relink machinery must actually see the effect path.
-    let collected = c(
+    // Neither legacy partial-hash collection nor the existing restricted
+    // verified package supports this combined input profile. Never unpin
+    // to bypass that strict refusal. Explicitly copy/hash both files,
+    // use native verified original-media relink, then set the registered
+    // texture dependency to a relative location in the saved project.
+    let snapshot = serde_json::to_vec(&s.project).unwrap();
+    assert!(dispatch(
         &mut s,
         "collect_project",
-        json!({"dest_dir":d.0.join("collected")}),
+        &json!({"dest_dir":d.0.join("legacy-collect")})
+    )
+    .unwrap_err()
+    .contains("content-pinned originals require verified original path transfer"));
+    assert!(dispatch(
+        &mut s,
+        "collect_verified_original_media",
+        &json!({"dest_dir":d.0.join("verified-collect")})
+    )
+    .unwrap_err()
+    .contains("external dependency"));
+    assert_eq!(snapshot, serde_json::to_vec(&s.project).unwrap());
+    let dest = d.0.join("relocated-project");
+    std::fs::create_dir(&dest).unwrap();
+    let new_source = dest.join("planes.mkv");
+    let new_texture = dest.join("insert.kimopx");
+    std::fs::copy(&path, &new_source).unwrap();
+    std::fs::copy(&texpath, &new_texture).unwrap();
+    assert_eq!(
+        kimo_core::deps::sha256_hex(&std::fs::read(&new_source).unwrap()),
+        source_sha.as_str().unwrap()
     );
+    assert_eq!(
+        kimo_core::deps::sha256_hex(&std::fs::read(&new_texture).unwrap()),
+        sha
+    );
+    let paths = json!({(asset.as_str().unwrap()):new_source});
+    let plan = c(&mut s, "plan_verified_media_relink", json!({"paths":paths}));
+    assert_eq!(plan["verified_count"], 1);
+    assert_eq!(
+        c(
+            &mut s,
+            "apply_verified_media_relink",
+            json!({"paths":paths,"plan_id":plan["plan_id"]})
+        )["relinked"],
+        1
+    );
+    assert_eq!(c(&mut s, "verify_original_media", json!({}))["verified"], 1);
+    let relocated_project = dest.join("project.kimo");
+    c(&mut s, "save_project", json!({"path":relocated_project}));
+    let mut moved: Value =
+        serde_json::from_slice(&std::fs::read(&relocated_project).unwrap()).unwrap();
+    let strings = &mut moved["tracks"][0]["clips"][0]["effects"][0]["strings"];
+    assert_eq!(strings["aux_path"], json!(texpath));
+    strings["aux_path"] = json!("insert.kimopx");
+    std::fs::write(&relocated_project, serde_json::to_vec(&moved).unwrap()).unwrap();
     c(
         &mut loaded,
         "load_project",
-        json!({"path":collected["project"]}),
+        json!({"path":relocated_project}),
+    );
+    assert_eq!(
+        c(&mut loaded, "verify_original_media", json!({}))["verified"],
+        1
     );
     let dep = loaded
         .project
@@ -847,7 +900,15 @@ fn sealed_projective_textured_insert_native_oracle_relocation_and_refusal() {
         .find(|r| r.field.ends_with(".strings.aux_path"))
         .expect("texture exact external dependency missing");
     let relocated = PathBuf::from(loaded.project.resolve(&dep.path));
-    assert_ne!(relocated, texpath);
+    assert_eq!(relocated, new_texture);
+    assert_eq!(
+        PathBuf::from(
+            loaded
+                .project
+                .resolve(&loaded.project.assets[asset.as_str().unwrap()].path)
+        ),
+        new_source
+    );
     assert_eq!(
         kimo_core::deps::sha256_hex(&std::fs::read(&relocated).unwrap()),
         sha

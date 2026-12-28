@@ -7,7 +7,7 @@ projective convex clipping/area subtraction oracle on every actual EXR.
 Neither the camera motion nor the foreground geometry is inferred from
 natural capture: both fixture translations and authored paths are known.
 """
-import argparse,copy,hashlib,json,os,struct,sys,time
+import argparse,copy,hashlib,json,os,shutil,struct,sys,time
 from pathlib import Path
 os.environ.setdefault("OPENBLAS_NUM_THREADS","1")
 import numpy as np
@@ -145,9 +145,20 @@ def run(binary,stock,out):
         before=c('get_project');plan=c('apply_track_fit_plate_insert',**req);assert plan['ready'] and plan['measurement_source']['batch_id']==sealed['batch_id'] and len(plan['area_rows'])==4 and before==c('get_project');reject('stale_plan','plan_drift','apply_track_fit_plate_insert',**dict(req,dry_run=False,expect_revision=plan['revision'],expect_plan_sha256='0'*64))
         applied=c('apply_track_fit_plate_insert',**dict(req,dry_run=False,expect_revision=plan['revision'],expect_plan_sha256=plan['plan_sha256']));assert applied['applied'];actual=render(c,out/'insert-native');c('undo');undo=render(c,out/'undo-native');assert np.array_equal(undo.view(np.uint32),sources.view(np.uint32));c('redo');redo=render(c,out/'redo-native');assert np.array_equal(redo.view(np.uint32),actual.view(np.uint32))
         project=out/'plate-insert.kimo';c('save_project',path=str(project));p=json.loads(project.read_text());assert p['kimo']['schema_version']==25;v=copy.deepcopy(p);v['kimo']['schema_version']=24;bad=out/'downgraded.kimo';bad.write_text(json.dumps(v));reject('schema_downgrade','schema_version 25','load_project',path=str(bad))
-        collected=c('collect_project',dest_dir=str(out/'relocated-project'));relocated_project=Path(collected['project']);assert relocated_project.is_file()
+        # Strict original and auxiliary texture identity is not handled by
+        # either generic package profile. Do not unpin to bypass refusal.
+        reject('legacy_collect_refused','content-pinned originals require verified original path transfer','collect_project',dest_dir=str(out/'bad-legacy-collect'))
+        reject('verified_package_refused','external dependency','collect_verified_original_media',dest_dir=str(out/'bad-verified-package'))
+        relocated_dir=out/'relocated-project';relocated_dir.mkdir();new_source=relocated_dir/path.name;new_texture=relocated_dir/texture.name
+        shutil.copyfile(path,new_source);shutil.copyfile(texture,new_texture);assert sha(new_source)==sha(path) and sha(new_texture)==sha(texture)
+        # Native exact original-media relink plus explicit path-only texture
+        # relocation in a copied project document. Its reviewed SHA remains
+        # unchanged; every subsequent actual read independently verifies it.
+        paths={asset:str(new_source)};rp=c('plan_verified_media_relink',paths=paths);assert rp['verified_count']==1
+        applied_relink=c('apply_verified_media_relink',paths=paths,plan_id=rp['plan_id']);assert applied_relink['relinked']==1 and c('verify_original_media')['verified']==1
+        relocated_project=relocated_dir/'project.kimo';c('save_project',path=str(relocated_project));moved=json.loads(relocated_project.read_text());strings=moved['tracks'][0]['clips'][0]['effects'][0]['strings'];assert Path(strings['aux_path']).resolve()==texture;strings['aux_path']=new_texture.name;relocated_project.write_text(json.dumps(moved,indent=2)+'\n')
     with Kimo(exe=str(binary),timeout=180) as k:
-        c=k.call;c('load_project',path=str(relocated_project));deps=c('list_dependencies',check_hash=True);item=next(r for r in deps['items'] if r['field'].endswith('.strings.aux_path'));relocated=Path(item['resolved']);assert relocated!=texture and sha(relocated)==sha(texture),item;again=render(c,out/'relocated-native');assert np.array_equal(again.view(np.uint32),actual.view(np.uint32))
+        c=k.call;c('load_project',path=str(relocated_project));assert c('verify_original_media')['verified']==1;deps=c('list_dependencies',check_hash=True);item=next(r for r in deps['items'] if r['field'].endswith('.strings.aux_path'));relocated=Path(item['resolved']);assert relocated==new_texture and sha(relocated)==sha(texture),item;original_item=next(r for r in deps['items'] if r['field']==f'assets[{asset}].path');assert Path(original_item['resolved'])==new_source and sha(new_source)==sha(path),original_item;again=render(c,out/'relocated-native');assert np.array_equal(again.view(np.uint32),actual.view(np.uint32))
         # Change a genuine valid FLOAT sample while restoring exact size and
         # mtime; actual verified dependency read must refuse, before publish.
         data=relocated.read_bytes();changed=bytearray(data);changed[16:20]=struct.pack('<f',.123456);st=relocated.stat();relocated.write_bytes(changed);os.utime(relocated,ns=(st.st_atime_ns,st.st_mtime_ns));assert relocated.stat().st_size==st.st_size and relocated.stat().st_mtime_ns==st.st_mtime_ns

@@ -37,11 +37,17 @@ picture host/clock.
    FLOAT32 RGBA, signed/HDR finite RGB, physical `[0,1]` alpha. No implicit
    transfer/gamut conversion, proxy or hidden file resize. The attached
    effect's standard `strings.aux_path` is a registered project dependency
-   so collection, relative relocation and relink find it. Rendering reads
+   so dependency listing and explicit relative relocation find it. Rendering reads
    the exact bounded regular-handle texture bytes and checks the reviewed
    SHA/raster each actual use, even with a warm host picture cache. A moved
    byte-identical asset is valid; a same-size/same-mtime different valid
-   texture is refused, not interpreted as the same reviewed insert.
+   texture is refused, not interpreted as the same reviewed insert. Legacy
+   partial-hash `collect_project` and the restricted original-only package
+   cannot safely collect this combined profile and refuse. Transfer exact
+   copies separately, use `plan_verified_media_relink` /
+   `apply_verified_media_relink` for the pinned original, and explicitly
+   relocate the registered texture dependency in the saved project while
+   retaining its reviewed SHA (as the reproducible proof demonstrates).
 4. Rehearse all measured common frames (`dry_run:true`, default). Every
    actual texel geometry, chart, occluder overlap, minification and area
    budget must verify before application. Review per-frame true visible
@@ -116,7 +122,7 @@ Unsupported geometry is refused, never quietly downgraded.
   insertion, complete native RGBA against independent projected cell/pixel
   clipping and holdout area subtraction. Verify exact protected pixels,
   schema/plan/texture/gamut/legacy-source refusals, undo/redo, malformed
-  saved project refusal, dependency collection/relocation with exact SHA,
+  saved project refusal, strict package refusal and explicit dependency relocation with exact SHA,
   and same-stat texture replacement refusal in a warm picture cache.
 - `tools/validation/tracked_plate_insert_stock_proof.py BINARY STOCK_DIR OUT_DIR`
   authors a controlled perspective display and independently moving
