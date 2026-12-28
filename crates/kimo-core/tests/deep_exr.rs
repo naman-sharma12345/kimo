@@ -6009,3 +6009,129 @@ fn sdk_deep_object_contribution_exact_rational_midpoints_subnormals_and_overflow
     assert!(err.contains("finite FLOAT storage"), "{err}");
     assert!(!invalid.exists());
 }
+
+const CHROMATIC_GRADE: &str = "grade_verified_chromatic_deep_object_sequence";
+fn grade_fixture(name: &str) -> PathBuf {
+    fixture(&format!("chromatic_object_grade/{name}"))
+}
+fn grade_args(out: &Path, rows: &[(&str, Option<&str>)]) -> Value {
+    let mut q = object_shot_args(
+        out,
+        &rows
+            .iter()
+            .map(|(s, _)| grade_fixture(s))
+            .collect::<Vec<_>>(),
+    );
+    q["association"] = json!("component_associated_scene_linear");
+    q["gain_rgb"] = json!([2., 0.5, 4.]);
+    for (i, (_, bg)) in rows.iter().enumerate() {
+        if let Some(name) = bg {
+            let p = grade_fixture(name);
+            let b = fs::read(&p).unwrap();
+            q["frames"][i]["opaque_background"] =
+                json!({"path":p,"bytes":b.len(),"sha256":kimo_core::deps::sha256_hex(&b)});
+        }
+    }
+    q
+}
+fn check_chromatic_grade_frame(dir: &Path, frame: i64, oracle: &str, exact: bool) {
+    let px = pixels(&dir.join(format!("frame_{frame:08}.exr")));
+    let expected = fs::read(grade_fixture(oracle)).unwrap();
+    assert_eq!(px.len() * 16, expected.len());
+    for (real, bits) in px.iter().flatten().zip(expected.chunks_exact(4)) {
+        let v = f32::from_le_bytes(bits.try_into().unwrap());
+        assert!(
+            real.to_bits() == v.to_bits()
+                || (!exact
+                    && (*real == v
+                        || (real.is_finite()
+                            && v.is_finite()
+                            && real.is_sign_negative() == v.is_sign_negative()
+                            && real.to_bits().abs_diff(v.to_bits()) <= 1))),
+            "{oracle}: {real:?} versus {v:?}"
+        );
+    }
+}
+#[test]
+fn sdk_chromatic_object_grade_complete_transport_selective_gain_and_exact_opaque_output() {
+    let d = Dir::new();
+    let rows = [
+        ("deep-0.exr", Some("back-0.exr")),
+        ("deep-1.exr", Some("back-1.exr")),
+    ];
+    let out = d.path("result");
+    let cfg = grade_args(&out, &rows);
+    let r = call(CHROMATIC_GRADE, cfg.clone()).unwrap();
+    assert_eq!(r["proof"]["selected"][0]["id"], "0x80000001ffffffff");
+    assert_eq!(r["proof"]["selected"][1]["id"], "0x70000001abcdef01");
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(out.join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest["alpha"], "straight");
+    check_chromatic_grade_frame(&out, 1001, "grade-0.f32le", false);
+    check_chromatic_grade_frame(&out, 1002, "grade-1.f32le", false);
+    let un = d.path("unity");
+    let mut un_cfg = grade_args(&un, &rows);
+    un_cfg["gain_rgb"] = json!([1., 1., 1.]);
+    let u = call(CHROMATIC_GRADE, un_cfg).unwrap();
+    for i in 0..rows.len() {
+        let key = "transmission_r_g_b_general_f64le_sha256";
+        assert!(r["proof"]["frames"][i][key].as_str().is_some());
+        assert_eq!(r["proof"]["frames"][i][key], u["proof"]["frames"][i][key]);
+        assert_ne!(
+            r["package"]["frames"][i]["sha256"],
+            u["package"]["frames"][i]["sha256"]
+        );
+    }
+    let existing = fs::read(out.join("manifest.json")).unwrap();
+    assert!(call(CHROMATIC_GRADE, cfg).is_err());
+    assert_eq!(fs::read(out.join("manifest.json")).unwrap(), existing);
+    let out = d.path("without-bg");
+    let mut q = grade_args(&out, &[("opaque.exr", None)]);
+    q["id_channel"] = json!("objectid");
+    q.as_object_mut().unwrap().remove("id_high_channel");
+    call(CHROMATIC_GRADE, q).unwrap();
+    check_chromatic_grade_frame(&out, 1001, "opaque.f32le", false);
+}
+#[test]
+fn sdk_chromatic_object_grade_total_radiance_rounds_once_across_backdrop_and_scaled_originals() {
+    let d = Dir::new();
+    let out = d.path("dyadic");
+    call(
+        CHROMATIC_GRADE,
+        grade_args(&out, &[("rounding.exr", Some("round-back.exr"))]),
+    )
+    .unwrap();
+    check_chromatic_grade_frame(&out, 1001, "round.f32le", true);
+}
+#[test]
+fn sdk_chromatic_object_grade_atomic_refusals_reference_pins_and_true_opacity() {
+    let d = Dir::new();
+    let out = d.path("no-partial");
+    for (s, b, needle) in [
+        ("deep-1.exr", None, "opaque background required"),
+        ("deep-1.exr", Some("nonopaque.exr"), "unit opacity"),
+        ("remap.exr", Some("back-1.exr"), "mapping"),
+    ] {
+        let q = grade_args(&out, &[("deep-0.exr", Some("back-0.exr")), (s, b)]);
+        let e = call(CHROMATIC_GRADE, q).unwrap_err();
+        assert!(e.contains(needle), "{e}");
+        assert!(fs::read_dir(&d.0).unwrap().next().is_none());
+    }
+    let q = grade_args(&out, &[("underflow.exr", None)]);
+    assert!(call(CHROMATIC_GRADE, q)
+        .unwrap_err()
+        .contains("actually opaque"));
+    let args = grade_args(&out, &[("deep-0.exr", Some("back-0.exr"))]);
+    for fault in 0..5 {
+        let mut q = args.clone();
+        match fault {
+            0 => q["frames"][0]["opaque_background"]["sha256"] = json!("0".repeat(64)),
+            1 => q["gain_rgb"] = json!([1., -1., 1.]),
+            2 => q["association"] = json!("scalar_associated_scene_linear"),
+            3 => q["frames"][0]["bytes"] = json!(8),
+            _ => q["selection"] = json!([{"asset":"hero"}]),
+        }
+        assert!(call(CHROMATIC_GRADE, q).is_err());
+        assert!(fs::read_dir(&d.0).unwrap().next().is_none());
+    }
+}
