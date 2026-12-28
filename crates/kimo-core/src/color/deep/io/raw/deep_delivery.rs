@@ -536,6 +536,7 @@ pub(super) fn run(a: &Value) -> Res<Value> {
             || check.source.declared_samples() != declared
             || check.source.declared_bytes() != decoded
             || !same_channels(&channels, &check.output_channels)
+            || header.iter().any(|(k, v)| check.attrs.get(k) != Some(v))
             || delivery_metadata(&check, req, job.frame)? != header
         {
             return err("native deep output declaration, layout, clock or exact manifest changed upon reopen");
