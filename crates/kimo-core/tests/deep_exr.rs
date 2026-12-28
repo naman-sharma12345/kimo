@@ -6145,3 +6145,129 @@ fn sdk_chromatic_object_grade_atomic_refusals_reference_pins_and_true_opacity() 
         assert!(fs::read_dir(&d.0).unwrap().next().is_none());
     }
 }
+
+const DEEP_DELIVERY: &str = "grade_verified_deep_delivery_sequence";
+fn delivery_args(out: &Path, rows: &[&str]) -> Value {
+    let mut q = grade_args(out, &rows.iter().map(|s| (*s, None)).collect::<Vec<_>>());
+    q["compression"] = json!("none");
+    q
+}
+#[test]
+fn sdk_deep_delivery_preserves_every_original_nonradiance_word_and_order() {
+    let d = Dir::new();
+    let dest = d.path("deep-shot");
+    let cfg = delivery_args(&dest, &["deep-0.exr", "deep-1.exr"]);
+    let r = call(DEEP_DELIVERY, cfg.clone()).unwrap();
+    let m: Value = serde_json::from_slice(&fs::read(dest.join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(m["schema"], "kimo.verified-deep-exr-sequence.1");
+    assert_eq!(m["rate"], json!({"num":24000,"den":1001}));
+    assert_eq!(r["package"]["manifest"], m);
+    let src = grade_fixture("deep-0.exr");
+    let dst = dest.join("frame_00001001.exr");
+    let (ch, original) = native_scan(&src, 16, 16);
+    let (fresh, after) = native_scan(&dst, 16, 16);
+    assert_eq!(ch, fresh);
+    let slot = |s: &str| ch.iter().position(|c| c.name == s).unwrap();
+    let low = slot("objectid0");
+    let high = slot("objectid1");
+    let selected = [0x80000001ffffffffu64, 0x70000001abcdef01];
+    let mut changes = 0;
+    let mut picks = 0;
+    for (a, b) in original.iter().zip(&after) {
+        assert_eq!(a.len(), b.len());
+        for (before, edited) in a.iter().zip(b) {
+            let id = (u64::from(before[high]) << 32) | u64::from(before[low]);
+            let picked = selected.contains(&id);
+            picks += usize::from(picked);
+            for (i, c) in ch.iter().enumerate() {
+                let gain = match c.name.as_str() {
+                    "R" => 2.,
+                    "G" => 0.5,
+                    "B" => 4.,
+                    _ => 1.,
+                };
+                let expected = if picked && gain != 1. {
+                    ((f64::from(f32::from_bits(before[i])) * gain) as f32).to_bits()
+                } else {
+                    before[i]
+                };
+                assert_eq!(edited[i], expected, "{}", c.name);
+                changes += usize::from(edited[i] != before[i]);
+            }
+        }
+    }
+    assert!(changes > 0 && picks > 0);
+    assert_eq!(
+        r["proof"]["frames"][0]["original_raw"]["selected_records"],
+        json!(picks)
+    );
+    assert_eq!(
+        r["proof"]["frames"][0]["expected_edited_raw"],
+        r["proof"]["frames"][0]["reopened_edited_raw"]
+    );
+    for (i, source) in ["deep-0.exr", "deep-1.exr"].iter().enumerate() {
+        let a = fs::read(grade_fixture(source)).unwrap();
+        let b = fs::read(dest.join(format!("frame_{:08}.exr", 1001 + i))).unwrap();
+        let (x, n) = attr(&a, "idManifest");
+        let (y, k) = attr(&b, "idManifest");
+        assert_eq!(n, k);
+        assert_eq!(&a[x..x + n], &b[y..y + k]);
+    }
+    // Reopen the delivered native shot against ordinary reviewed backing.
+    let finished = d.path("finished");
+    let mut finish = grade_args(
+        &finished,
+        &[
+            ("deep-0.exr", Some("back-0.exr")),
+            ("deep-1.exr", Some("back-1.exr")),
+        ],
+    );
+    finish["gain_rgb"] = json!([1., 1., 1.]);
+    for i in 0..2 {
+        let f = dest.join(format!("frame_{:08}.exr", 1001 + i));
+        let row = object_shot_row(1001 + i as i64, &f);
+        for field in ["frame", "source_path", "bytes", "sha256"] {
+            finish["frames"][i][field] = row[field].clone();
+        }
+    }
+    call(CHROMATIC_GRADE, finish).unwrap();
+    check_chromatic_grade_frame(&finished, 1001, "grade-0.f32le", false);
+    check_chromatic_grade_frame(&finished, 1002, "grade-1.f32le", false);
+    let previous = fs::read(dest.join("manifest.json")).unwrap();
+    assert!(call(DEEP_DELIVERY, cfg).is_err());
+    assert_eq!(fs::read(dest.join("manifest.json")).unwrap(), previous);
+}
+#[test]
+fn sdk_deep_delivery_rejects_changed_mapping_sources_backdrop_and_invalid_radiance() {
+    let d = Dir::new();
+    let dest = d.path("nothing");
+    let mut q = delivery_args(&dest, &["deep-0.exr", "remap.exr"]);
+    assert!(call(DEEP_DELIVERY, q)
+        .unwrap_err()
+        .contains("semantics changed"));
+    assert!(fs::read_dir(&d.0).unwrap().next().is_none());
+    q = delivery_args(&dest, &["deep-0.exr"]);
+    for fault in 0..5 {
+        let mut bad = q.clone();
+        match fault {
+            0 => bad["frames"][0]["sha256"] = json!("0".repeat(64)),
+            1 => bad["gain_rgb"] = json!([65., 1., 1.]),
+            2 => {
+                bad["frames"][0]["opaque_background"] =
+                    grade_args(&dest, &[("deep-0.exr", Some("back-0.exr"))])["frames"][0]
+                        ["opaque_background"]
+                        .clone()
+            }
+            3 => bad["tile_size"] = json!([0, 3]),
+            _ => bad["selection"] = json!([{"asset":"hero"}]),
+        }
+        assert!(call(DEEP_DELIVERY, bad).is_err());
+        assert!(fs::read_dir(&d.0).unwrap().next().is_none());
+    }
+    let path = fixture("deep_delivery/overflow.exr");
+    q["frames"][0] = object_shot_row(1001, &path);
+    assert!(call(DEEP_DELIVERY, q)
+        .unwrap_err()
+        .contains("finite FLOAT storage"));
+    assert!(fs::read_dir(&d.0).unwrap().next().is_none());
+}
