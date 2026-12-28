@@ -217,7 +217,7 @@ mod tests {
             "lights":[],"camera":{"eye":[0,0,0],"pan":0,"tilt":0,"roll":0,"sensor_height":1,"focal_length":1,"near":0.1}
         })).unwrap();
         let opts: crate::threed::scene_beauty::Options = serde_json::from_value(
-            serde_json::json!({"ambient_irradiance":[std::f64::consts::PI;3],"pixel_grid":1}),
+            serde_json::json!({"ambient_irradiance":vec![std::f64::consts::PI;3],"pixel_grid":1}),
         )
         .unwrap();
         let out = crate::threed::scene_beauty::render_textured(&scene, 1, 1, &opts, &prepared.set)
