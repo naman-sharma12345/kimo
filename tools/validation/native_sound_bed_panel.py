@@ -50,7 +50,7 @@ def main():
             if not vs or max(map(abs,vs))==0:continue
             d.line((cx0+x,cy-int(max(vs)*19/maxpeak),cx0+x,cy-int(min(vs)*19/maxpeak)),fill=(blue if ch<4 else orange))
     text(1014,402,'Independent verification',24,bold=True)
-    entries=[(f"{result['native_edits']} actual matched ISO edits",'Five picture-clock dialogue cuts, two mic tracks.'),
+    entries=[(f"{result['native_edits']} actual matched ISO edits",'Five sample-accurate edits, two microphone tracks.'),
              (f"{result['output_files']} BWF files decoded",'All three layouts, integer, float and crop.'),
              (f"{result['independent_and_ffmpeg_verified_data_bytes']:,} exact bytes",'Compared with original source samples and taps.'),
              (f"{result['float_headroom_peak']:.6f} full scale",'Intentional overloaded float center retained.'),
