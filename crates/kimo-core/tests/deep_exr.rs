@@ -5790,7 +5790,7 @@ fn object_shot_sources() -> Vec<PathBuf> {
         .collect()
 }
 fn object_shot_args(out: &Path, sources: &[PathBuf]) -> Value {
-    json!({"output_dir":out,"width":8,"height":4,"first_frame":1001,
+    json!({"output_dir":out,"width":16,"height":16,"first_frame":1001,
         "rate":{"num":24000,"den":1001},"gamut":0,"reference_white_nits":100.,
         "association":"scalar_associated_scene_linear","overlap_model":"homogeneous_optical_depth",
         "coincident_points":"simultaneous_optical_samples","id_channel":"objectid0","id_high_channel":"objectid1",
@@ -5822,12 +5822,12 @@ fn sdk_verified_deep_object_shot_exact_original_colors_occlusion_and_transparent
     assert_eq!(r["proof"]["selected"][0]["id"], "0x80000001ffffffff");
     assert_eq!(r["proof"]["selected"][1]["id"], "0x70000001abcdef01");
     assert_eq!(r["proof"]["id_manifest_lifetime"], "shot");
-    assert_eq!(r["proof"]["aggregate_source_samples"], 256);
+    assert_eq!(r["proof"]["aggregate_source_samples"], 2048);
     let frames: Vec<_> = (1001..=1004)
         .map(|f| pixels(&out.join(format!("frame_{f:08}.exr"))))
         .collect();
     for (i, px) in frames.iter().enumerate() {
-        assert_eq!(px.len(), 32);
+        assert_eq!(px.len(), 256);
         // Complete independently authored associated FLOAT oracle. Non-dyadic
         // Beer-Lambert intervals permit one adjacent FLOAT code for platform
         // libm differences, never a broad epsilon which could hide tiny alpha.
@@ -5874,7 +5874,7 @@ fn sdk_verified_deep_object_shot_exact_original_colors_occlusion_and_transparent
     dispatch(
         &mut s,
         "new_project",
-        &json!({"width":8,"height":4,"fps":24000./1001.,"render_quality":"current"}),
+        &json!({"width":16,"height":16,"fps":24000./1001.,"render_quality":"current"}),
     )
     .unwrap();
     dispatch(&mut s,"set_color_pipeline",&json!({"settings":{"enabled":true,"working_gamut":0,"input_gamut":0,"input_transfer":0,"tone_map":false,"gamut_compress":false}})).unwrap();

@@ -17,7 +17,7 @@ import OpenEXR as exr
 from deep_manifest_reference import group
 ROOT=Path(__file__).resolve().parents[2]
 FIX=ROOT/"crates/kimo-core/tests/fixtures/deep/object_sequence"
-W,H=8,4
+W,H=16,16
 FIRST=1001;RECORD=7;RATE=dict(num=24000,den=1001);FPS=24000/1001
 IDS=(0x80000001ffffffff,0x80000002ffffffff,0x70000001abcdef01,0x70000001abcdef02)
 SINGLE_IDS=(0xf1111111,0xf2222222,0xf3333333,0xf4444444)
@@ -57,11 +57,11 @@ def fixture(i):
     allgrid=[]
     for y in range(H):
         # Variation in selected visibility from frame/row, plus interior points
-        for x,px in enumerate(grid):
-            p=list(px)
-            if y==1 and x==0:p[1]=sample(1,1,[.25,.5,.75,1.][i],(.25,.125,.5),1)
-            if y==2 and x==2:p.reverse()
-            if y==3 and x==5:p[0]=sample(1,1,0.,(.25,.125,-.125))
+        for x in range(W):
+            px=grid[x%8];p=list(px)
+            if y%4==1 and x%8==0:p[1]=sample(1,1,[.25,.5,.75,1.][i],(.25,.125,.5),1)
+            if y%4==2 and x%8==2:p.reverse()
+            if y%4==3 and x%8==5:p[0]=sample(1,1,0.,(.25,.125,-.125))
             if i==3:p=[(*s[:-1],1 if s[-1]==0 else 3 if s[-1]==2 else s[-1]) for s in p]
             allgrid.append(p)
     return allgrid
@@ -86,7 +86,7 @@ def write(path,grid,w=W,h=H,i=0,single=False,man=None,extra=None):
         kimoPlateFrame=FIRST+i,kimoPlateRateNum=RATE["num"],kimoPlateRateDen=RATE["den"],framesPerSecond=Fraction(24000,1001),
         idManifest=manifest(single=single) if man is None else man)
     if i%2:
-        t=exr.TileDescription();t.xSize,t.ySize=(5,3) if w<=8 else (64,32);t.mode=exr.ONE_LEVEL;t.roundingMode=exr.ROUND_DOWN;h0["tiles"]=t
+        t=exr.TileDescription();t.xSize,t.ySize=(5,3) if w<=16 else (64,32);t.mode=exr.ONE_LEVEL;t.roundingMode=exr.ROUND_DOWN;h0["tiles"]=t
     if extra:h0.update(extra)
     exr.File(h0,{n:exr.Channel(n,a,1,1,n not in "RGB") for n,a in arrays.items()}).write(str(path))
 def generate(folder):
