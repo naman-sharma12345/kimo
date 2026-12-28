@@ -13,7 +13,7 @@ const MAX_PINS: usize = 4096;
 const SINGLE_EXT: &[&str] = &[
     "wav", "wave", "aif", "aiff", "flac", "mp3", "aac", "m4a", "ogg", "opus", "mp4", "m4v", "mov",
     "mxf", "mkv", "webm", "avi", "nut", "mpg", "mpeg", "mts", "m2ts", "ts", "png", "jpg", "jpeg",
-    "webp", "bmp", "tif", "tiff", "exr", "kimopx",
+    "webp", "bmp", "tif", "tiff", "exr", "dpx", "kimopx",
 ];
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Pin {

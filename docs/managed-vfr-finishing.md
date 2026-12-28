@@ -230,3 +230,153 @@ reproduced every measured frame hash, complete oracle comparison, geometry
 refusal and legacy binding/render identity above. The actual stock contact
 sheet is byte-identical to the first native checkpoint.
 [Final integrated native proof and binary identity](assets/native-aperture-proof-cbad4f82.json).
+
+## Reviewed original-native picture timewarp (schema 32)
+
+Once an original-native VFR picture is reviewed, Kimo can use one explicit
+source-tick curve for multiple forward, freeze, reverse and changing-rate
+segments. Unlike a nominal-FPS reverse or a generic retime, every record
+frame must resolve to the reviewed native source presentation interval and
+physical decoded YUV word hash. Existing native apertures and admitted
+working-linear grades still apply. This profile is silent picture only;
+it does not warp camera audio, estimate flow, blend neighboring frames or
+invent intermediate images.
+
+Start with the current-quality managed project, `auto_motion_blur=0`, and a
+top-level, admitted unity-speed original-native picture clip. Read the
+original source time base and actual exclusive native end from its conform
+receipt. The tool `set_original_vfr_timewarp` accepts exact integer
+record-frame key coordinates and source tick numerators sharing a single
+explicit globally reduced denominator. For example on a 14-frame clip
+whose source time base is 1/1000 and native exclusive end is 1200:
+
+```json
+{
+  "clip_id":"clip3",
+  "enabled":true,
+  "tick_den":4,
+  "keys":[
+    {"record_frame":0,"source_tick_num":492},
+    {"record_frame":3,"source_tick_num":1042},
+    {"record_frame":5,"source_tick_num":1042},
+    {"record_frame":9,"source_tick_num":321},
+    {"record_frame":12,"source_tick_num":1683},
+    {"record_frame":14,"source_tick_num":2004}
+  ]
+}
+```
+
+For local record frame `r` inside adjacent keys `a,b`, the source tick is
+exactly
+
+```
+(a.source_tick_num * (b.record_frame-a.record_frame)
+ + (b.source_tick_num-a.source_tick_num) * (r-a.record_frame))
+ / ((b.record_frame-a.record_frame) * tick_den)
+```
+
+Integer arithmetic selects the native half-open interval containing that
+rational source position. Equal source key positions hold a single source
+position, descending positions reverse, and changing slopes produce
+piecewise-constant changes in source velocity. Keys at **every** desired
+record sample can author more detailed curves, without interpolating or
+synthesizing new camera frames. Record keys must strictly increase from zero
+to the clip's exclusive record length. Source positions must lie inside the
+native extent, except the unsampled final key may equal its exclusive end.
+Bounds: up to 4096 keys, one million record frames, source-tick numerator
+within JSON exact safe-integer range, denominator <=1,000,000 and signed
+source velocity at most 16× in either direction. To transport large exact
+source tick numerators above 100,000,000 through the public numeric sandbox,
+use canonical unsigned decimal strings (for example `"492000001"` with
+`tick_den:1000000` represents exactly 492.000001 native ticks). Leading zeros,
+signs, exponents, fractions in strings and values above 2^53−1 refuse.
+Saved keys are canonical integer numerators, never rounded strings/floats.
+The same decimal-string transport is admitted for explicit `native_in_tick`
+on clear.
+
+The native decoder sorts/deduplicates selected original ordinals solely for
+efficient physical decoding, verifies each hash, then scatters each actual
+working-linear picture into its authored record slots in order. It does
+not reorder the timeline, drop repeated holds, or read a guessed neighbor
+at a reversal.
+
+The complete curve and the integer retained record window are stored with
+the clip and tied to the original asset SHA and source/record clocks.
+`split_clip` retains two half-open windows of one curve, with no reconstructed
+or rounded split key. `trim_clip` can shorten or restore the retained right
+extent within the original curve; generic source in-point edits are refused.
+Record-grid moves and ordinary duplicate semantics preserve the map.
+Re-author with complete explicit keys to change a curve. Generic speed,
+reverse, frame interpolation, clock changes, automatic clip-time effects,
+nested/layer-ref consumers, locked edits and removal of the native binding
+are refused rather than silently substituting ordinary FPS media. Persistent
+A/V-linked picture clips must be unlinked first.
+
+Clear with an explicit integer original native tick from which ordinary
+verified source-forward playback should resume:
+
+```json
+{"clip_id":"clip3","enabled":false,"native_in_tick":120}
+```
+
+The existing reviewed original source pin, native PTS/hash inventory and
+aperture interpretation remain. Older clip serializations omit the new
+field entirely and retain their original source/render bytes.
+
+The independent proof uses two actual CC0 stock plates plus authored native
+10-bit controls to exercise forward, hold, reverse and changing signed
+slopes across genuine irregular authored presentation times. Python Fraction
+determines every exact source tick and ordinal; independent native
+working-linear and aperture calculations feed official OpenEXR SDK complete
+frame comparisons. It verifies split/reload, trim/re-extension, a record
+move, same-stat refusal, old-reader exclusion, and W33 unwarped v1/v2/v3
+and optical aperture binding/render identity.
+
+```sh
+python tools/validation/managed_native_timewarp.py \
+  --speedboat /path/to/speedboat.webm --mount /path/to/mthood.webm \
+  --engine /path/to/candidate/kimo-mcp --legacy-engine /path/to/W33/kimo-mcp \
+  --out /new/native-timewarp-proof
+```
+
+Stock plates are explicitly authored derivatives of licensed silent
+footage, not additional camera detail or HDR acquisition. This is a
+verified original-media temporal editing workflow, not an optical-flow,
+subject-motion, sound-warp or competing-editor benchmark.
+
+### Measured native timewarp checkpoint
+
+![Actual stock output frames identified by record sample and original native presentation timestamp](assets/native-timewarp-stock-w34.png)
+
+[Silent 40-frame clock-labelled native EXR stock review (8fps display-only playback)](assets/native-timewarp-stock-review-w34.mp4).
+
+The first integrated W34 native checkpoint `b05cf09cbe70` (Linux CPU)
+reproduced 326 complete SDK-read frames, including 220 actual stock
+comparisons. Across 53,411,840 FLOAT32 RGBA bytes the maximum absolute
+channel error versus the independent Fraction/working-linear oracle was
+5.9604645e-8. All 1,073,984 transparent exterior pixels were exactly zero.
+Repeated physical source ordinal frames, complete split/reopened pictures,
+retained trim/re-extended pictures and moved right-window pictures preserved
+their native hashes. Unmapped accepted W33 aperture/legacy wire bytes
+(6,835 and 9,215) and rendered RGBA bytes (1,638,400 and 1,179,648) were
+identical; 18 scoped typed refusal tests plus unreviewed-source and
+old-reader refusals passed. This first run predates the public large-decimal
+argument transport; the final integrated rerun must verify that route.
+The silent stock review is a display-only, slowed sequence of the actual
+native EXR output, not interpolated pictures.
+
+[Measured first checkpoint and full output/refusal hashes](assets/native-timewarp-proof-b05cf09c.json)
+
+The final integrated W34 native checkpoint `ac0082ee8ff4` independently
+reproduced all 326 first-checkpoint frame hashes, additional refusal and
+legacy binding/render measurements plus 20 extra full native frames
+transporting the exact public decimal-string source numerators
+`492000001` and `640000003` over denominator 1,000,000. These selected
+the independently computed rational native intervals without raising the
+numeric sandbox. Across all 346 complete rendered frames (240 actual
+stock comparisons; 56,688,640 FLOAT32 RGBA bytes), maximum absolute channel
+error remained 5.9604645e-8. All 1,146,784 transparent exterior pixels were
+exact zero; 22 scoped negative cases, unreviewed material and old-reader
+refusals passed. The original stock contact and silent review are
+byte-identical to the first checkpoint.
+[Final integrated native measurements and binary identity](assets/native-timewarp-proof-ac0082ee.json).

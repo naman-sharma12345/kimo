@@ -193,7 +193,7 @@ impl Changes {
         out
     }
 }
-fn picture_or_audio(p: &Project, c: &Clip) -> Result<bool, String> {
+pub(super) fn picture_or_audio(p: &Project, c: &Clip) -> Result<bool, String> {
     let explicit = c.props.get("audio_only");
     if explicit.is_some_and(|v| !v.keys.is_empty() || !v.expr.is_empty()) {
         return Err(format!(
@@ -269,7 +269,7 @@ fn known_source(c: &Clip) -> Result<bool, String> {
     let mut budget = MAX_LAYERS;
     walk(c, 0, &mut budget)
 }
-fn project_last_frame(p: &Project, k: Clock) -> Result<i64, String> {
+pub(super) fn project_last_frame(p: &Project, k: Clock) -> Result<i64, String> {
     let dur = p.duration();
     let raw = dur * k.hz as f64 / k.frame as f64;
     if !raw.is_finite() || raw < 0. || raw >= i64::MAX as f64 {
@@ -804,6 +804,9 @@ pub(super) fn audit_clip_ids<'a>(
     Ok(())
 }
 
+pub(super) fn static_permutation_clip(p: &Project, c: &Clip) -> Result<(), String> {
+    partial::static_cut(p, c)
+}
 fn markers(
     p: &Project,
     r: &Request,

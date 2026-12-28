@@ -59,8 +59,24 @@ impl Projection {
         id: String,
         preserve_left_relative: bool,
     ) -> Result<(), String> {
+        self.picture_with_copy(p, k, old, a, b, id, preserve_left_relative, false)
+    }
+    pub(super) fn picture_with_copy(
+        &mut self,
+        p: &Project,
+        k: Clock,
+        old: &mc::Old,
+        a: i64,
+        b: i64,
+        id: String,
+        preserve_left_relative: bool,
+        copy: bool,
+    ) -> Result<(), String> {
         let unchanged = old.start == a && old.end == b;
-        let clip = if unchanged {
+        if copy && id == old.id {
+            return Err("donor picture needs a distinct copied identity".into());
+        }
+        let clip = if unchanged && !copy {
             if id != old.id {
                 return Err("multicam split attempted to reidentify an unchanged picture".into());
             }
@@ -70,6 +86,9 @@ impl Projection {
             if a == old.start {
                 q.start = old.c.start;
                 q.in_point = old.c.in_point;
+            }
+            if unchanged {
+                q.duration = old.c.duration;
             }
             Arc::new(q)
         };
@@ -82,7 +101,7 @@ impl Projection {
         self.recipe
             .generated_ids
             .insert(mc::key(relative, old.angle), id.clone());
-        self.picture_rows.push(json!({"clip_id":id,"previous_clip_id":old.id,"angle":old.angle,"record_in_frame":a,"record_out_frame":b,"source_in_frame":mc::af(k,clip.in_point)?,"unchanged_live_object":unchanged}));
+        self.picture_rows.push(json!({"clip_id":id,"previous_clip_id":old.id,"angle":old.angle,"record_in_frame":a,"record_out_frame":b,"source_in_frame":mc::af(k,clip.in_point)?,"unchanged_live_object":unchanged&&!copy}));
         self.clips.push(clip);
         Ok(())
     }

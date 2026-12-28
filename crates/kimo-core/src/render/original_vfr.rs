@@ -44,6 +44,14 @@ mod managed;
 mod aperture;
 pub(crate) use aperture::Reformat;
 
+#[path = "original_vfr/timewarp.rs"]
+mod timewarp;
+pub use timewarp::NativeTimewarp;
+pub(crate) use timewarp::{configure as configure_timewarp, trim as exact_timewarp_trim};
+
+#[path = "original_vfr/turnover.rs"]
+pub(crate) mod turnover;
+
 const MAX_BYTES: u64 = 256 << 20;
 const MAX_NATIVE: usize = 4096;
 const MAX_PIXELS: u64 = 2_000_000_000;
@@ -102,6 +110,28 @@ pub(crate) fn has_aperture_project(p: &Project) -> bool {
 }
 pub(crate) fn reviewed_aperture_asset(p: &Project, asset: &str) -> Option<Reformat> {
     p.editorial.original_vfr.get(asset).and_then(|b| b.reformat)
+}
+/// Old readers must not ignore clip-local exact native source maps, even in
+/// unused canonical/frozen definitions. Such nesting is also refused.
+pub(crate) fn has_timewarp_project(p: &Project) -> bool {
+    timewarp::tracks_have(&p.tracks)
+        || p.editorial
+            .sequences
+            .values()
+            .any(|s| timewarp::tracks_have(&s.tracks))
+        || p.editorial
+            .multicams
+            .values()
+            .any(|m| m.angles.iter().any(timewarp::contains))
+        || p.editorial
+            .sequence_versions
+            .values()
+            .flat_map(|v| v.values())
+            .any(|rev| {
+                rev.sources
+                    .values()
+                    .any(|s| timewarp::tracks_have(&s.tracks))
+            })
 }
 /// Public-to-color-inspection evidence, never inferred from a media name.
 pub(crate) fn reviewed_hlg_asset(p: &Project, asset: &str) -> bool {
@@ -664,22 +694,27 @@ fn authored(seconds: f64, num: i128, den: i128, max: i128, label: &str) -> Resul
     }
     Ok(k)
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Clock {
     pub(super) begin: i64,
     pub(super) len: usize,
     base: i128,
     step: i128,
     den: i128,
+    timewarp: Option<NativeTimewarp>,
+    timewarp_digest: Option<String>,
 }
 impl Clock {
     pub(super) fn ordinal(&self, b: &Binding, local: usize) -> Result<usize, String> {
         if local >= self.len {
             return Err("original VFR record index outside authored half-open clip".into());
         }
-        let at = self.base + (local as i128) * self.step;
-        let tick =
-            i64::try_from(at / self.den).map_err(|_| "original VFR exact source tick overflow")?;
+        let tick = if let Some(map) = &self.timewarp {
+            map.tick(local, b.exclusive_end_tick)?
+        } else {
+            let at = self.base + (local as i128) * self.step;
+            i64::try_from(at / self.den).map_err(|_| "original VFR exact source tick overflow")?
+        };
         if tick < 0 || tick >= b.exclusive_end_tick {
             return Err("original VFR exact source tick outside native interval".into());
         }
@@ -710,6 +745,20 @@ fn plan(p: &Project, c: &Clip, b: &Binding) -> Result<Clock, String> {
         }
     }
     let mut view = creative::admission_view(p, c)?;
+    if c.native_vfr_timewarp.is_some() {
+        if !has_managed_project(p)
+            || p.auto_motion_blur != 0.
+            || c.speed != 1.
+            || c.in_point.to_bits() != 0f64.to_bits()
+            || crate::av_link::is_member(p, &c.id)
+            || p.occluders.contains_key(&c.id)
+        {
+            return Err("reviewed native timewarp requires neutral legacy clock, managed scene-linear project, auto_motion_blur=0, and no A/V link or occluder".into());
+        }
+        // Validate every ordinary picture control exactly as before after
+        // neutralizing only the explicitly admitted native timewarp field.
+        view.to_mut().native_vfr_timewarp = None;
+    }
     let (speed_num, speed_den) = if c.speed == 1. {
         (1, 1)
     } else if has_managed_project(p) {
@@ -762,8 +811,27 @@ fn plan(p: &Project, c: &Clip, b: &Binding) -> Result<Clock, String> {
     {
         return Err("original-native VFR record extent invalid".into());
     }
-    if c.speed != 1. && begin + len > retime::MAX_RETIME_RECORD {
+    if (c.speed != 1. || c.native_vfr_timewarp.is_some()) && begin + len > retime::MAX_RETIME_RECORD
+    {
         return Err("verified rational VFR retime exceeds the million-frame record bound".into());
+    }
+    if let Some(map) = &c.native_vfr_timewarp {
+        let Source::Media { asset } = &c.source else {
+            return Err("native timewarp requires original media picture".into());
+        };
+        map.validate(b, asset, rate.num, rate.den)?;
+        if i128::from(map.window_count) != len {
+            return Err("native timewarp retained record window conflicts with clip duration; use exact split or absolute trim".into());
+        }
+        return Ok(Clock {
+            begin: begin as i64,
+            len: len as usize,
+            base: 0,
+            step: 0,
+            den: 1,
+            timewarp: Some(map.clone()),
+            timewarp_digest: Some(map.digest()?),
+        });
     }
     // Sum of native tick lattice and record-frame lattice, not a rounded
     // source tick. A split at an exact record frame can produce a rational
@@ -788,6 +856,8 @@ fn plan(p: &Project, c: &Clip, b: &Binding) -> Result<Clock, String> {
         base,
         step,
         den,
+        timewarp: None,
+        timewarp_digest: None,
     })
 }
 fn nested_has(p: &Project, tracks: &[Track]) -> bool {
@@ -797,6 +867,9 @@ fn nested_has(p: &Project, tracks: &[Track]) -> bool {
         .any(|c| clip_has_nested(p, c))
 }
 fn clip_has_nested(p: &Project, c: &Clip) -> bool {
+    if c.native_vfr_timewarp.is_some() {
+        return true;
+    }
     match &c.source {
         Source::Media { asset } => has_binding(p, asset),
         Source::Precomp { tracks, .. } => nested_has(p, tracks),
@@ -805,11 +878,19 @@ fn clip_has_nested(p: &Project, c: &Clip) -> bool {
 }
 pub(crate) fn validate_project(p: &Project) -> Result<(), String> {
     if !has_project(p) {
+        if has_timewarp_project(p) {
+            return Err("native timewarp requires reviewed original-native VFR binding; no implicit fallback".into());
+        }
         return Ok(());
     }
     let profile = decode_profile(p)?;
     if has_highbit_project(p) && !profile.is_managed() {
         return Err("native 10-bit VFR requires an explicit managed scene-linear project; no unsigned fallback".into());
+    }
+    if has_timewarp_project(p) && (!profile.is_managed() || p.auto_motion_blur != 0.) {
+        return Err(
+            "native timewarp requires managed scene-linear project and auto_motion_blur=0".into(),
+        );
     }
     if has_aperture_project(p) && (!profile.is_managed() || p.auto_motion_blur != 0.) {
         return Err("native aperture reformat requires an explicit managed scene-linear project and auto_motion_blur=0; no unsigned fallback".into());
@@ -855,11 +936,25 @@ pub(crate) fn validate_project(p: &Project) -> Result<(), String> {
             .multicams
             .values()
             .any(|m| m.angles.iter().any(|c| clip_has_nested(p, c)))
+        || p.editorial
+            .sequence_versions
+            .values()
+            .flat_map(|v| v.values())
+            .any(|rev| {
+                rev.sources
+                    .values()
+                    .any(|s| timewarp::tracks_have(&s.tracks))
+            })
     {
         return Err("original-native VFR conform does not support nested/shared sequence or unflattened multicam use".into());
     }
     for tr in &p.tracks {
         for c in &tr.clips {
+            if c.native_vfr_timewarp.is_some()
+                && !matches!(&c.source,Source::Media{asset} if has_binding(p,asset))
+            {
+                return Err("native timewarp requires its reviewed original-native media binding; no replacement/fallback".into());
+            }
             match &c.source {
                 Source::Media { asset } => {
                     if let Some(b) = p.editorial.original_vfr.get(asset) {
@@ -892,7 +987,8 @@ fn current(p: &Project, id: &str, b: &Binding) -> Result<(PathBuf, Fingerprint),
     Ok((path, fp))
 }
 pub(crate) fn verify_used(p: &Project) -> Result<(), String> {
-    if !has_project(p) {
+    crate::ext::verified_dpx::verify_used(p)?;
+    if !has_project(p) && !has_timewarp_project(p) {
         return Ok(());
     }
     validate_project(p)?;
@@ -1029,7 +1125,7 @@ pub(super) fn cache_signature(
     map_key: &str,
     binding: &Binding,
 ) -> String {
-    format!(
+    let mut signature = format!(
         "original_vfr|{asset}|{}|{}|{}|{}|{}|{}|{}|{path}|{}|{map_key}",
         c.id,
         c.start.to_bits(),
@@ -1051,7 +1147,12 @@ pub(super) fn cache_signature(
         } else {
             profile.cache_tag()
         }
-    )
+    );
+    if let Some(hash) = &clock.timewarp_digest {
+        signature.push_str("|native_timewarp_v1|");
+        signature.push_str(hash);
+    }
+    signature
 }
 pub(super) struct Window<'a> {
     pub(super) binding: &'a Binding,
@@ -1188,7 +1289,13 @@ impl Window<'_> {
         let ord = (start..start + count)
             .map(|k| self.clock.ordinal(b, k))
             .collect::<Result<Vec<_>, _>>()?;
+        let nonmonotonic = self.clock.timewarp.is_some();
         let mut unique = ord.clone();
+        if nonmonotonic {
+            // Native decoder selection is an ascending physical-frame
+            // inventory even when the authored record curve is not.
+            unique.sort_unstable();
+        }
         unique.dedup();
         let filter = select_expr(&unique);
         let d = deadline()?;
@@ -1219,6 +1326,14 @@ impl Window<'_> {
             linear
                 .try_reserve_exact(values)
                 .map_err(|_| "managed native VFR working record allocation refused")?;
+        }
+        if nonmonotonic {
+            if converter.is_none() {
+                return Err("native timewarp requires managed working-linear decode".into());
+            }
+            // Exactly the same already-budgeted record-window allocation,
+            // scatter each unique original into each of its authored slots.
+            linear.resize(values, 0.);
         }
         let mut used_linear = 0usize;
         let mut yuv = decode_selected(
@@ -1252,9 +1367,19 @@ impl Window<'_> {
                         "managed native VFR returned incomplete record-grid working frame".into(),
                     );
                 }
-                while ord.get(used_linear) == Some(&i) {
-                    linear.extend_from_slice(&working);
-                    used_linear += 1;
+                if nonmonotonic {
+                    for (slot, &wanted) in ord.iter().enumerate() {
+                        if wanted == i {
+                            let at = slot * fs;
+                            linear[at..at + fs].copy_from_slice(&working);
+                            used_linear += 1;
+                        }
+                    }
+                } else {
+                    while ord.get(used_linear) == Some(&i) {
+                        linear.extend_from_slice(&working);
+                        used_linear += 1;
+                    }
                 }
             }
         }
@@ -1322,6 +1447,9 @@ pub(super) fn validate_render_cache(
     cache: &super::Cache,
 ) -> Result<(), String> {
     if !has_project(p) {
+        if timewarp::tracks_have(&p.tracks) {
+            return Err("native timewarp has no reviewed original VFR binding".into());
+        }
         return Ok(());
     }
     validate_project(p)?;

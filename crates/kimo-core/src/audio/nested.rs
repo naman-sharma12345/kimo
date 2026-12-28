@@ -399,7 +399,13 @@ pub(super) fn tracks(
             {
                 continue;
             }
-            let (v, ko) = audio_view(original);
+            let transition = if depth==0 {
+                crate::av_link::managed_recorder_crossfade_view(p,original).map_err(AudioError::InvalidInput)?
+            } else {None};
+            let (v,ko) = match transition.as_ref() {
+                Some((v,_)) => (std::borrow::Cow::Borrowed(v),0.),
+                None => audio_view(original),
+            };
             let c = &*v;
             let linked_sound = depth == 0 && crate::av_link::sound_member(p,&c.id);
             let exact = is_group || depth > 0 || linked_sound;
@@ -426,12 +432,9 @@ pub(super) fn tracks(
                     crate::guard::check();
                 }
                 let i = (absolute - whole.start) * 2;
-                super::add_stereo_at(
-                    c,
-                    ko,
-                    ((absolute - off) as f64 - phase) / SR as f64,
-                    src,
-                    &mut dst[i..i + 2],
+                super::add_stereo_at_weighted(
+                    c,ko,((absolute-off) as f64-phase)/SR as f64,src,&mut dst[i..i+2],
+                    transition.as_ref().map_or(1.,|(_,e)|e.gain(absolute)),
                 );
                 if !dst[i].is_finite() || !dst[i + 1].is_finite() {
                     return Err(AudioError::InvalidInput(format!(

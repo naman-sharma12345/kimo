@@ -6704,3 +6704,508 @@ fn chromatic_id_partitions_reject_duplicate_unknown_and_partial_memberships_tran
     }
     assert_eq!(fs::read(out.join("manifest.json")).unwrap(), prior);
 }
+
+const CHROMATIC_RECORDED_LIGHTS: &str = "reweight_verified_chromatic_deep_light_group_sequence";
+fn recorded_light_fixture(name: &str) -> PathBuf {
+    fixture(&format!("chromatic_light_group_shot/{name}"))
+}
+fn recorded_light_args(out: &Path, names: &[&str]) -> Value {
+    let mut q = object_shot_args(
+        out,
+        &names
+            .iter()
+            .map(|n| recorded_light_fixture(n))
+            .collect::<Vec<_>>(),
+    );
+    q["width"] = json!(8);
+    q["height"] = json!(2);
+    q["association"] = json!("component_associated_scene_linear");
+    q["selection"] = json!([{"asset":"hero","material":"red"}]);
+    q["additive_group_contract"] =
+        json!("reviewed_disjoint_component_associated_contributions_in_beauty");
+    q["groups"] = json!([
+        {"name":"key","gain_rgb":[0.,1.5,f64::from_bits(1)]},
+        {"name":"fill","gain_rgb":[0.,0.5,1.]},
+        {"name":"rim","gain_rgb":[1.,1.,1.]}
+    ]);
+    q["compression"] = json!("none");
+    q
+}
+#[test]
+fn sdk_chromatic_recorded_light_groups_preserve_original_ids_opacity_and_unselected_native_aovs() {
+    let d = Dir::new();
+    let dst = d.path("edited");
+    let q = recorded_light_args(&dst, &["light-0.exr", "light-1.exr"]);
+    let r = call(CHROMATIC_RECORDED_LIGHTS, q.clone()).unwrap();
+    assert_eq!(
+        r["proof"]["model"],
+        "reviewed_selected_native_chromatic_deep_light_groups_v1"
+    );
+    let (ch, orig) = native_scan(&recorded_light_fixture("light-0.exr"), 8, 2);
+    let (edited_ch, edited) = native_scan(&dst.join("frame_00001001.exr"), 8, 2);
+    assert_eq!(ch, edited_ch);
+    let at = |n: &str| ch.iter().position(|c| c.name == n).unwrap();
+    // Exact cross-light cancellation: original small residual survives
+    // removal of the actual positive/negative F32 MAX source terms.
+    assert_eq!(edited[0][0][at("R")], 1.0f32.to_bits());
+    assert_eq!(edited[0][0][at("key.R")], 0f32.to_bits());
+    assert_eq!(edited[0][0][at("fill.R")], 0f32.to_bits());
+    let mut modified = 0;
+    for (a, b) in orig.iter().zip(&edited) {
+        assert_eq!(a.len(), b.len());
+        for (x, y) in a.iter().zip(b) {
+            let picked = x[at("objectid0")] == 0xffffffff && x[at("objectid1")] == 0x80000001;
+            for (i, c) in ch.iter().enumerate() {
+                if !picked
+                    || !matches!(
+                        c.name.as_str(),
+                        "R" | "G" | "B" | "fill.R" | "fill.G" | "key.R" | "key.G" | "key.B"
+                    )
+                {
+                    assert_eq!(x[i], y[i], "untouched native {}", c.name);
+                }
+                modified += usize::from(x[i] != y[i]);
+            }
+        }
+    }
+    assert!(modified > 0);
+    for frame in r["proof"]["frames"].as_array().unwrap() {
+        assert_eq!(frame["expected_edited_raw"], frame["reopened_edited_raw"]);
+        for k in [
+            "unselected_rgb_bytes_sha256",
+            "unselected_group_rgb_bytes_sha256",
+            "pixel_sample_counts_u32le_sha256",
+        ] {
+            assert_eq!(frame["original_raw"][k], frame["reopened_edited_raw"][k]);
+        }
+    }
+    let unity = d.path("unity");
+    let mut cfg = q;
+    cfg["output_dir"] = json!(unity);
+    for g in cfg["groups"].as_array_mut().unwrap() {
+        g["gain_rgb"] = json!([1., 1., 1.]);
+    }
+    let u = call(CHROMATIC_RECORDED_LIGHTS, cfg).unwrap();
+    for frame in u["proof"]["frames"].as_array().unwrap() {
+        assert_eq!(frame["original_raw"], frame["reopened_edited_raw"]);
+    }
+}
+#[test]
+fn chromatic_recorded_light_delivery_refusals_never_publish_partial_shots() {
+    let d = Dir::new();
+    let keep = d.path("keep");
+    let cfg = recorded_light_args(&keep, &["light-0.exr"]);
+    call(CHROMATIC_RECORDED_LIGHTS, cfg.clone()).unwrap();
+    let before = fs::read(keep.join("manifest.json")).unwrap();
+    assert!(call(CHROMATIC_RECORDED_LIGHTS, cfg).is_err());
+    let reject = d.path("reject");
+    for (name, needle) in [
+        ("overflow.exr", "finite FLOAT"),
+        ("missing-group.exr", "exactly native"),
+        ("local-alpha.exr", "exactly native"),
+    ] {
+        let mut c = recorded_light_args(&reject, &[name]);
+        if name == "overflow.exr" {
+            c["groups"][0]["gain_rgb"] = json!([2., 1., 1.]);
+        }
+        let e = call(CHROMATIC_RECORDED_LIGHTS, c).unwrap_err();
+        assert!(e.contains(needle), "{e}");
+        assert!(!reject.exists());
+        assert_eq!(fs::read_dir(&d.0).unwrap().count(), 1);
+    }
+    assert_eq!(fs::read(keep.join("manifest.json")).unwrap(), before);
+}
+
+const CHROMATIC_DEPTH_BANDS: &str = "partition_verified_chromatic_deep_depth_sequence";
+fn depth_band_fixture(name: &str) -> PathBuf {
+    fixture(&format!("chromatic_depth_bands/{name}"))
+}
+fn chromatic_depth_partition_args(out: &Path, names: &[&str]) -> Value {
+    let mut q = object_shot_args(
+        out,
+        &names
+            .iter()
+            .map(|n| depth_band_fixture(n))
+            .collect::<Vec<_>>(),
+    );
+    q.as_object_mut().unwrap().remove("selection");
+    q["width"] = json!(8);
+    q["height"] = json!(2);
+    q["association"] = json!("component_associated_scene_linear");
+    q["cuts"] = json!([2.5, 4.5]);
+    q["recorded_light_groups"] = json!(["key", "rim", "fill"]);
+    q["additive_group_contract"] =
+        json!("reviewed_disjoint_component_associated_contributions_in_beauty");
+    q["compression"] = json!("none");
+    q
+}
+#[test]
+fn sdk_native_chromatic_depth_partition_retains_point_words_and_physically_scales_original_volume()
+{
+    let d = Dir::new();
+    let out = d.path("bands");
+    let result = call(
+        CHROMATIC_DEPTH_BANDS,
+        chromatic_depth_partition_args(&out, &["source-0.exr", "source-1.exr"]),
+    )
+    .unwrap();
+    assert_eq!(result["proof"]["aggregate_original_samples"], 52);
+    assert_eq!(result["proof"]["aggregate_fragment_samples"], 100);
+    let (ch, orig) = native_scan(&depth_band_fixture("source-0.exr"), 8, 2);
+    let at = |n: &str| ch.iter().position(|c| c.name == n).unwrap();
+    let mut bands = Vec::new();
+    for i in 0..3 {
+        let (rc, pixels) = native_scan(&out.join(format!("band_{i:02}/frame_00001001.exr")), 8, 2);
+        assert_eq!(rc, ch);
+        // Actual native original word arrays; disjoint point boundaries
+        // belong to the farther band, not both adjacent bands.
+        assert_eq!(pixels[1], vec![orig[1][2 - i].clone()]);
+        for p in &pixels {
+            for s in p {
+                let z = f32::from_bits(s[at("Z")]);
+                let back = f32::from_bits(s[at("ZBack")]);
+                assert!(z <= back && z >= [0., 2.5, 4.5][i]);
+                if i < 2 {
+                    if z == back {
+                        assert!(z < [2.5, 4.5][i]);
+                    } else {
+                        assert!(back <= [2.5, 4.5][i]);
+                    }
+                }
+            }
+        }
+        bands.push(pixels);
+    }
+    // z=1..7, first band ends at 2.5: retained length 1/4.
+    // Original q=0.75; exact retained alpha is 1−sqrt(1/2).
+    let v = &bands[0][0][0];
+    let alpha = 1.0f64 - 0.5f64.sqrt();
+    let ratio = alpha / 0.75;
+    assert_eq!(v[at("AR")], (alpha as f32).to_bits());
+    for n in ["R", "key.R", "fill.R", "rim.R"] {
+        let value = f32::from_bits(orig[0][0][at(n)]);
+        assert_eq!(v[at(n)], ((f64::from(value) * ratio) as f32).to_bits());
+    }
+    assert_eq!(v[at("objectid0")], orig[0][0][at("objectid0")]);
+    assert_eq!(v[at("objectid1")], orig[0][0][at("objectid1")]);
+    let info = &result["proof"]["frames"][0];
+    assert_eq!(info["stats"]["split_originals"], 12);
+    for b in info["bands"].as_array().unwrap() {
+        assert_eq!(b["expected_raw"], b["reopened_raw"]);
+    }
+}
+#[test]
+fn chromatic_depth_partition_refuses_collapsed_alpha_and_unrepresentable_half_cuts_atomically() {
+    let d = Dir::new();
+    let out = d.path("good");
+    let q = chromatic_depth_partition_args(&out, &["source-0.exr"]);
+    call(CHROMATIC_DEPTH_BANDS, q.clone()).unwrap();
+    let preserved = fs::read(out.join("manifest.json")).unwrap();
+    assert!(call(CHROMATIC_DEPTH_BANDS, q).is_err());
+    let reject = d.path("reject");
+    for (fixture, cut, needle) in [
+        ("tiny.exr", 2., "extinction rounds"),
+        ("half.exr", 2.4999, "exactly representable in original HALF"),
+    ] {
+        let mut q = chromatic_depth_partition_args(&reject, &[fixture]);
+        q["cuts"] = json!([cut]);
+        let e = call(CHROMATIC_DEPTH_BANDS, q).unwrap_err();
+        assert!(e.contains(needle), "{e}");
+        assert!(!reject.exists());
+    }
+    let mut q = chromatic_depth_partition_args(&reject, &["source-0.exr"]);
+    q["cuts"] = json!([2., 2. + 1e-10]);
+    assert!(call(CHROMATIC_DEPTH_BANDS, q)
+        .unwrap_err()
+        .contains("strictly increasing"));
+    assert!(!reject.exists());
+    assert_eq!(fs::read(out.join("manifest.json")).unwrap(), preserved);
+    assert_eq!(fs::read_dir(&d.0).unwrap().count(), 1);
+}
+
+const CHROMATIC_MULTIPART_SHOT: &str = "assemble_verified_chromatic_deep_multipart_sequence";
+fn chromatic_multipart_shot_args(out: &Path, finish: bool) -> Value {
+    let mut q = chromatic_shot_contribution_args(out, finish);
+    for (i, frame) in q["frames"].as_array_mut().unwrap().iter_mut().enumerate() {
+        for src in frame["sources"].as_array_mut().unwrap() {
+            let n = src["plate"].as_str().unwrap();
+            let p = fixture(&format!("chromatic_multipart_shot/{n}-{i}.exr"));
+            let bytes = fs::read(&p).unwrap();
+            src["source_path"] = json!(p);
+            src["bytes"] = json!(bytes.len());
+            src["sha256"] = json!(kimo_core::deps::sha256_hex(&bytes));
+        }
+        if finish {
+            let p = fixture(&format!("chromatic_multipart_shot/back-{i}.exr"));
+            let bytes = fs::read(&p).unwrap();
+            frame["opaque_background"] =
+                json!({"path":p,"bytes":bytes.len(),"sha256":kimo_core::deps::sha256_hex(&bytes)});
+        }
+    }
+    q
+}
+fn chromatic_direct_multipart_args(out: &Path, packed: &Path, finish: bool) -> Value {
+    let mut q = chromatic_multipart_shot_args(out, finish);
+    for (i, frame) in q["frames"].as_array_mut().unwrap().iter_mut().enumerate() {
+        let file = packed.join(format!("frame_{:08}.exr", 1001 + i));
+        let bytes = fs::read(&file).unwrap();
+        for src in frame["sources"].as_array_mut().unwrap() {
+            let n = src["plate"].as_str().unwrap().to_string();
+            let index = ["Core", "Flare", "Veil"]
+                .iter()
+                .position(|p| *p == n)
+                .unwrap();
+            src["source_path"] = json!(file);
+            src["bytes"] = json!(bytes.len());
+            src["sha256"] = json!(kimo_core::deps::sha256_hex(&bytes));
+            src["source_part_index"] = json!(index);
+            src["source_part_name"] = json!(n);
+        }
+    }
+    q
+}
+#[test]
+fn sdk_verified_chromatic_multipart_shot_exact_packed_output_and_direct_native_optical_consumption()
+{
+    let d = Dir::new();
+    let packed = d.path("multipart");
+    let q = chromatic_multipart_shot_args(&packed, false);
+    let r = call(CHROMATIC_MULTIPART_SHOT, q).unwrap();
+    assert_eq!(
+        r["proof"]["model"],
+        "reviewed_chromatic_native_multipart_turnover_v1"
+    );
+    let separate = d.path("separate");
+    let shared = d.path("shared");
+    call(
+        CHROMATIC_CONTRIBUTIONS,
+        chromatic_multipart_shot_args(&separate, true),
+    )
+    .unwrap();
+    let s = call(
+        CHROMATIC_CONTRIBUTIONS,
+        chromatic_direct_multipart_args(&shared, &packed, true),
+    )
+    .unwrap();
+    for i in 0..2 {
+        let name = format!("frame_{:08}.exr", 1001 + i);
+        let file = packed.join(&name);
+        let bytes = fs::read(&file).unwrap();
+        let flags = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
+        assert_eq!(flags & 0x1800, 0x1800);
+        assert_eq!(multipart_tables(&bytes).0.len(), 3);
+        for (j, n) in ["Core", "Flare", "Veil"].iter().enumerate() {
+            let original =
+                fs::read(fixture(&format!("chromatic_multipart_shot/{n}-{i}.exr"))).unwrap();
+            assert_eq!(
+                packed_deep_part_bytes(&original, 0),
+                packed_deep_part_bytes(&bytes, j)
+            );
+            for key in [
+                "channels",
+                "type",
+                "compression",
+                "tiles",
+                "idManifest",
+                "kimoDeepChromatic",
+                "kimoAlphaMode",
+                "framesPerSecond",
+                "kimoPlateFrame",
+                "chromaticities",
+            ] {
+                assert_eq!(
+                    part_header_value(&original, 0, key),
+                    part_header_value(&bytes, j, key),
+                    "{n}:{key}"
+                );
+            }
+            assert_eq!(part_header_value(&bytes, j, "name"), Some(n.as_bytes()));
+            let proof = &r["proof"]["frames"][i]["parts"][j];
+            assert_eq!(proof["original_native"], proof["reopened_native"]);
+            assert_eq!(proof["copied_original_packed"], proof["reopened_packed"]);
+        }
+        assert_eq!(
+            fs::read(separate.join(&name)).unwrap(),
+            fs::read(shared.join(&name)).unwrap()
+        );
+        assert_eq!(
+            fs::read(separate.join("beauty").join(&name)).unwrap(),
+            fs::read(shared.join("beauty").join(&name)).unwrap()
+        );
+        assert_eq!(
+            s["proof"]["frames"][i]["unique_reviewed_deep_file_snapshots"],
+            1
+        );
+        assert_eq!(
+            s["proof"]["frames"][i]["shared_multipart_file_snapshots"],
+            1
+        );
+    }
+    let repacked = d.path("repacked");
+    call(
+        CHROMATIC_MULTIPART_SHOT,
+        chromatic_direct_multipart_args(&repacked, &packed, false),
+    )
+    .unwrap();
+    for i in 0..2 {
+        let name = format!("frame_{:08}.exr", 1001 + i);
+        assert_eq!(
+            fs::read(packed.join(&name)).unwrap(),
+            fs::read(repacked.join(&name)).unwrap()
+        );
+    }
+}
+#[test]
+fn reviewed_chromatic_shared_multipart_rejects_duplicate_wrong_named_or_conflicting_part_requests()
+{
+    let d = Dir::new();
+    let packed = d.path("packed");
+    call(
+        CHROMATIC_MULTIPART_SHOT,
+        chromatic_multipart_shot_args(&packed, false),
+    )
+    .unwrap();
+    let saved = fs::read(packed.join("manifest.json")).unwrap();
+    let out = d.path("reject");
+    for n in 0..4 {
+        let mut q = chromatic_direct_multipart_args(&out, &packed, true);
+        match n {
+            0 => {
+                let idx = q["frames"][0]["sources"][0]["source_part_index"].clone();
+                q["frames"][0]["sources"][1]["source_part_index"] = idx;
+            }
+            1 => q["frames"][0]["sources"][1]["source_part_name"] = json!("incorrect-Part"),
+            2 => {
+                q["frames"][0]["sources"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("source_part_name");
+            }
+            _ => q["frames"][0]["sources"][0]["sha256"] = json!("0".repeat(64)),
+        }
+        let e = call(CHROMATIC_CONTRIBUTIONS, q).unwrap_err();
+        assert!(
+            e.contains(
+                [
+                    "disjoint original part",
+                    "part name does not match",
+                    "disjoint original part",
+                    "same reviewed bytes/SHA"
+                ][n]
+            ),
+            "{e}"
+        );
+        assert!(!out.exists());
+        assert_eq!(fs::read_dir(&d.0).unwrap().count(), 1);
+    }
+    assert_eq!(fs::read(packed.join("manifest.json")).unwrap(), saved);
+}
+
+const CHROMATIC_AFFINE: &str = "render_verified_chromatic_deep_affine_transport_sequence";
+const APPLY_CHROMATIC_AFFINE: &str = "apply_verified_chromatic_deep_affine_transport_sequence";
+fn affine_target_background(i: usize) -> Value {
+    let path = fixture(&format!("chromatic_affine_transport/ap1-{i}.exr"));
+    let data = fs::read(&path).unwrap();
+    json!({"path":path,"bytes":data.len(),"sha256":kimo_core::deps::sha256_hex(&data)})
+}
+fn chromatic_affine_args(out: &Path) -> Value {
+    let mut q = chromatic_multipart_shot_args(out, false);
+    q["target_gamut"] = json!(3);
+    q["adaptation"] = json!("bradford");
+    for (i, frame) in q["frames"].as_array_mut().unwrap().iter_mut().enumerate() {
+        frame["opaque_background"] = affine_target_background(i);
+    }
+    q
+}
+fn chromatic_affine_apply_args(src: &Path, out: &Path) -> Value {
+    json!({"source_package_dir":src,"manifest_sha256":kimo_core::deps::sha256_hex(&fs::read(src.join("manifest.json")).unwrap()),
+        "provenance_sha256":kimo_core::deps::sha256_hex(&fs::read(src.join("provenance.json")).unwrap()),
+        "output_dir":out,"frames":(0..2).map(|i|json!({"frame":1001+i,"opaque_background":affine_target_background(i)})).collect::<Vec<_>>()})
+}
+#[test]
+fn native_chromatic_affine_full_target_matrix_and_sealed_reapply() {
+    let d = Dir::new();
+    let src = d.path("affine");
+    let out = d.path("applied");
+    let r = call(CHROMATIC_AFFINE, chromatic_affine_args(&src)).unwrap();
+    assert_eq!(r["package"]["manifest"]["target_gamut"], 3);
+    assert_eq!(
+        r["package"]["manifest"]["profile"],
+        "full_signed_affine_target_transport_not_picture_or_alpha"
+    );
+    let ap = call(
+        APPLY_CHROMATIC_AFFINE,
+        chromatic_affine_apply_args(&src, &out),
+    )
+    .unwrap();
+    let mut colored = 0;
+    for i in 0..2 {
+        let f = format!("frame_{:08}.exr", 1001 + i);
+        let (v, flags) = named_flat_planes(&src.join(&f), 8, 2, 0);
+        assert_eq!(v.len(), 16);
+        for n in ["transport.MRG", "transport.MGR", "source.TA"] {
+            assert_eq!(flags[n], 1);
+        }
+        assert_eq!(flags["transport.LR"], 0);
+        colored += v["transport.MRG"].iter().filter(|x| **x != 0.).count();
+        let original = pixels(&fixture(&format!("chromatic_affine_transport/ap1-{i}.exr")));
+        let direct = pixels(&src.join("beauty").join(&f));
+        let reapplied = pixels(&out.join(&f));
+        let err = ap["proof"]["frames"][i]["stored_affine_precision"]
+            ["max_stored_application_error_bound_including_two_output_roundings"]
+            .as_f64()
+            .unwrap();
+        for j in 0..16 {
+            for k in 0..3 {
+                assert!((f64::from(direct[j][k]) - f64::from(reapplied[j][k])).abs() <= err);
+            }
+            if ["source.TR", "source.TG", "source.TB"]
+                .iter()
+                .all(|n| v[*n][j] == 1.)
+                && ["transport.LR", "transport.LG", "transport.LB"]
+                    .iter()
+                    .all(|n| v[*n][j] == 0.)
+            {
+                assert_eq!(direct[j].map(f32::to_bits), original[j].map(f32::to_bits));
+                assert_eq!(
+                    reapplied[j].map(f32::to_bits),
+                    original[j].map(f32::to_bits)
+                );
+            }
+        }
+    }
+    assert!(colored > 0);
+    assert!(call(
+        APPLY_CHROMATIC_AFFINE,
+        chromatic_affine_apply_args(&src, &out)
+    )
+    .is_err());
+}
+#[test]
+fn chromatic_affine_refuses_wrong_basis_stale_utility_and_wrong_target_background() {
+    let d = Dir::new();
+    let src = d.path("affine");
+    let out = d.path("reject");
+    call(CHROMATIC_AFFINE, chromatic_affine_args(&src)).unwrap();
+    let saved = fs::read(src.join("manifest.json")).unwrap();
+    let mut q = chromatic_affine_args(&out);
+    q["gamut"] = json!(1);
+    assert!(call(CHROMATIC_AFFINE, q)
+        .unwrap_err()
+        .contains("exact nominal"));
+    let mut q = chromatic_affine_apply_args(&src, &out);
+    q["manifest_sha256"] = json!("0".repeat(64));
+    assert!(call(APPLY_CHROMATIC_AFFINE, q)
+        .unwrap_err()
+        .contains("manifest/provenance hash"));
+    let mut q = chromatic_affine_apply_args(&src, &out);
+    let b = fixture("chromatic_multipart_shot/back-0.exr");
+    let bytes = fs::read(&b).unwrap();
+    q["frames"][0]["opaque_background"] =
+        json!({"path":b,"bytes":bytes.len(),"sha256":kimo_core::deps::sha256_hex(&bytes)});
+    assert!(call(APPLY_CHROMATIC_AFFINE, q)
+        .unwrap_err()
+        .contains("color basis disagrees"));
+    assert!(!out.exists());
+    assert_eq!(fs::read(src.join("manifest.json")).unwrap(), saved);
+}

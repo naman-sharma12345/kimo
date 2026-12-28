@@ -137,6 +137,10 @@ pub(super) struct Reader {
     codec: u8,
     pub part_index: usize,
     pub part_name: Option<String>,
+    pub part_count: usize,
+    pub multipart: bool,
+    // Record physical presence before the legacy parser supplies shared tags.
+    pub explicit_chromaticities: bool,
     pub aces_container: Option<bool>,
     raw_info: Option<(Vec<Channel>, Attrs)>,
     chunks: Vec<Chunk>,
@@ -165,6 +169,7 @@ impl Row {
 
 struct Part {
     attrs: Attrs,
+    explicit_chromaticities: bool,
     name: Option<String>,
     data: [i32; 4],
     display: [i32; 4],
@@ -503,6 +508,7 @@ fn parse_part(attrs: Attrs, max_pixels: u64, multipart: bool, max_name: usize) -
         return err("empty or malformed EXR channel list");
     }
     Ok(Part {
+        explicit_chromaticities: attrs.contains_key(b"chromaticities".as_slice()),
         attrs,
         name,
         data,
@@ -878,6 +884,9 @@ impl Reader {
             row_limit,
             part_index,
             part_name: p.name.clone(),
+            part_count: parts.len(),
+            multipart,
+            explicit_chromaticities: p.explicit_chromaticities,
             aces_container,
             raw_info,
         })

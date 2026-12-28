@@ -715,7 +715,7 @@ fn clip(m: &Member, k: Clock) -> Result<Clip, String> {
         blend: "normal".into(),
         mask: None,
         time_mode: TimeMode::Normal,
-        reverse_picture: None,
+        reverse_picture: None, native_vfr_timewarp: None,
         corners: None,
         audio,
         motion_blur: 0.,

@@ -9,6 +9,10 @@ pub(super) fn bed_command() -> Command { bed_print::command() }
 pub(super) fn bed_qc_command() -> Command { bed_print::qc_command() }
 pub(super) fn bed_reel_command() -> Command { bed_print::reel_command() }
 pub(super) fn bed_localization_command() -> Command { bed_print::localization_command() }
+pub(super) fn bed_adm_import_command() -> Command { bed_print::adm_import_command() }
+pub(super) fn bed_shared_master_command()->Command{bed_print::shared_master_command()}
+pub(super) fn bed_cinema_command()->Command{bed_print::cinema_command()}
+pub(super) fn bed_adm_command() -> Command { bed_print::adm_command() }
 pub(super) fn matchback_command() -> Command {
     matchback::command()
 }
@@ -578,7 +582,7 @@ fn channel_clip(r: &Row, record: u64, record_count: u64, handle_before: u64, rat
         blend: "normal".into(),
         mask: None,
         time_mode: TimeMode::Normal,
-        reverse_picture: None,
+        reverse_picture: None, native_vfr_timewarp: None,
         corners: None,
         audio,
         motion_blur: 0.,

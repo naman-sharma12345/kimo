@@ -1042,7 +1042,7 @@ fn caption_engine_compose(ss: &mut Session, a: &Value) -> Result<Value, String> 
         let src = Source::Text { text, font: style_spec.font.clone(), size, color: style_spec.fill, letter_spacing: style_spec.letter_spacing * size,
             stroke_width: (stroke_frac * size).round(), stroke_color: style_spec.stroke_color, shadow: if fx.shadow_blur > 0.0 { (size * 0.035).round() } else { 0.0 }, align: style_spec.align.clone() };
         let c = Clip { id: id.clone(), source: src, start: tu.start, duration: dur, in_point: 0.0, speed: 1.0, speed_curve: None, analytic_speed_curve: None, speed_blend: Default::default(), time_remap: None, props, grade_graph: None,
-            effects: vec![], blend: "normal".into(), mask: None, time_mode: TimeMode::Normal, reverse_picture: None, corners: None, audio: Audio::default(), motion_blur: 0.0, echo: None, motion_path: None, posterize_fps: 0.0,
+            effects: vec![], blend: "normal".into(), mask: None, time_mode: TimeMode::Normal, reverse_picture: None, native_vfr_timewarp: None, corners: None, audio: Audio::default(), motion_blur: 0.0, echo: None, motion_path: None, posterize_fps: 0.0,
             text_fx: Some(fx), parent: None, inherit: Default::default(), name: Some(format!("caption {}", ui + 1)), role: None, tags: vec!["caption_engine".into()], transition_in: None };
         let _ = band_name;
         ss.project.tracks.last_mut().unwrap().clips.push(std::sync::Arc::new(c));

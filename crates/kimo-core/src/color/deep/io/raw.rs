@@ -20,12 +20,23 @@ pub fn grade_deep_delivery_sequence(a: &Value) -> Result<Value, String> {
 pub fn remap_chromatic_density_sequence(a: &Value) -> Result<Value, String> {
     object_sequence::run_density_delivery(a)
 }
+pub fn reweight_chromatic_light_group_sequence(a: &Value) -> Result<Value, String> {
+    object_sequence::run_light_group_delivery(a)
+}
+pub fn partition_chromatic_deep_depth_sequence(a: &Value) -> Result<Value, String> {
+    object_sequence::run_depth_partition(a)
+}
+pub fn assemble_verified_chromatic_multipart_sequence(a:&Value)->Result<Value,String>{
+    object_sequence::run_multipart_turnover(a)
+}
 pub fn chromatic_contribution_sequence(a: &Value) -> Result<Value, String> {
     object_sequence::run_decomposition(a)
 }
 pub fn chromatic_group_sequence(a: &Value) -> Result<Value, String> {
     object_sequence::run_group_decomposition(a)
 }
+pub fn chromatic_affine_transport(a:&Value)->Result<Value,String>{object_sequence::run_affine_transport(a)}
+pub fn apply_chromatic_affine_transport(a:&Value)->Result<Value,String>{object_sequence::apply_affine_transport(a)}
 #[path = "raw/light_groups.rs"]
 mod light_groups;
 pub fn reweight_light_groups(a: &Value) -> Result<Value, String> {

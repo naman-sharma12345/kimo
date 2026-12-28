@@ -4,6 +4,9 @@
 //!
 //! A real stored M&E is the common source for every language version.
 use super::*;
+#[path="bed_shared_master.rs"]
+mod shared_master;
+pub(super) fn shared_master_command()->Command{shared_master::command()}
 
 const ENC: Encoding = Encoding::Float32;
 const BLOCK_FRAMES: u64 = 4096;

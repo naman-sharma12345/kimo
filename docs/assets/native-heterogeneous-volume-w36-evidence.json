@@ -1,0 +1,444 @@
+{
+  "production_candidate": "bcc15d1a99e8",
+  "binary_sha256": "d31f9b8914bd79dedf150b5b659f130726c4b8298e2ea311aa2e098a934f8fb5",
+  "reference_driver": "tools/validation/scene_registered_volume_reference.py",
+  "stock_driver": "tools/validation/scene_registered_volume_stock.py",
+  "sdk_original_receipt_sha256": "7aa9b4dedef7cf2654cd131973cedc9cd35aca13c8e0d1b39c3e6d0021f27d13",
+  "stock_original_receipt_sha256": "a81d1cc6b87dae7122ca181b33948b3620970a01836285041e2e63c20bb2c997",
+  "stock_panel_sha256": "1036e558262e19000616bb10cf02c0da6cc8b449c7d3384cd986b5cd5139d02f",
+  "sdk": {
+    "binary_sha256": "d31f9b8914bd79dedf150b5b659f130726c4b8298e2ea311aa2e098a934f8fb5",
+    "sdk": "3.5.5",
+    "refusals": {
+      "negative-density": "render_scene3d_registered_volume_sequence: invalid_participating_volume: complete finite density grid, 0..64 per voxel, x-fast indexing required",
+      "incomplete-density": "render_scene3d_registered_volume_sequence: invalid_participating_volume: complete finite density grid, 0..64 per voxel, x-fast indexing required",
+      "invalid-albedo": "render_scene3d_registered_volume_sequence: invalid_participating_volume: RGB extinction 0..1e4, albedo 0..1, emission 0..1e6, phase g -0.9..0.9, quadrature 2/4/8/16 required",
+      "invalid-phase": "render_scene3d_registered_volume_sequence: invalid_participating_volume: RGB extinction 0..1e4, albedo 0..1, emission 0..1e6, phase g -0.9..0.9, quadrature 2/4/8/16 required",
+      "terminal-intersects-volume": "render_scene3d_registered_volume_sequence: invalid_participating_volume: entire world volume must be strictly on camera-facing side of frozen photo terminal",
+      "ambiguous-terminal-coverage": "render_scene3d_registered_volume_sequence: invalid_participating_volume: occupied camera volume ray has no declared frozen photo terminal",
+      "unsupported-depth": "render_scene3d_registered_volume_sequence: invalid_participating_volume: canonical 1..16 frames, 64 taps, pixel grid 1/2/4 and visible_frozen_radiance_terminal required",
+      "unsupported-transparent-transport": "render_scene3d_registered_volume_sequence: unsupported_participating_volume: unknown argument; no transparent occluders or unsupported optical transport; ignored unknown argument 'thin_absorbers' (valid: animation, calibrated_lens, manifest_sha256, options, output_dir, plate_directory, registration, reviewed_environment, scene, shutter, volume)",
+      "unsupported-multiple-scatter": "render_scene3d_registered_volume_sequence: volume: unknown field `multiple_scattering`, expected one of `bounds_min`, `bounds_max`, `dimensions`, `density`, `extinction_per_density_unit`, `scattering_albedo_rgb`, `emission_per_density_unit`, `phase_g`, `quadrature_samples`",
+      "near-clipped-volume": "render_scene3d_registered_volume_sequence: invalid_participating_volume: whole medium must lie beyond frozen camera near plane; no clipped/inside volume camera"
+    },
+    "analytic_front": {
+      "max_abs": 1.1417851719652816e-08,
+      "oracle": [
+        {
+          "max_abs": 0.0,
+          "exact_original_pixels": 120,
+          "native": {
+            "actual_grid_work": 15258,
+            "actual_traversal_work": 0,
+            "changed_pixels": 169,
+            "max_camera_optical_depth_rgb": [
+              0.885284576849923,
+              0.4679361334778165,
+              0.2529384505285494
+            ],
+            "max_volume_emission_rgb": 0.04195737563644763,
+            "max_volume_scatter_rgb": 0.017178088165331288,
+            "occupied_volume_intervals": 169,
+            "photo_terminal_subsamples": 289,
+            "primary_subsamples": 289,
+            "real_holdout_subsamples": 0,
+            "scattering_blocked_rays": 0,
+            "scattering_light_rays": 2028,
+            "scattering_quadrature_points": 2028,
+            "unchanged_original_pixels": 120,
+            "virtual_primary_subsamples": 0,
+            "virtual_surface_blocked_rays": 0,
+            "virtual_surface_light_rays": 0,
+            "volume_camera_subsamples": 169
+          },
+          "independent": {
+            "occupied_volume_intervals": 169,
+            "virtual_primary_subsamples": 0
+          }
+        }
+      ],
+      "timeline": {
+        "ingest_record_frames": [
+          7
+        ],
+        "timeline_exact_numeric_words": 1156,
+        "timeline_exact_bit_words": 1156,
+        "timeline_max_abs": 0.0,
+        "manifest_sha256": "0d602a348a1c9aa10cfa73f71d886f978193b1e838377496a29f92b008adcfde"
+      }
+    },
+    "analytic_back_errors_by_order": [
+      0.00046235696906160584,
+      8.978092105316193e-07,
+      2.2237789387702378e-08,
+      2.2237789387702378e-08
+    ],
+    "heterogeneous_absorb_emit": [
+      {
+        "max_abs": 5.960464477539063e-08,
+        "exact_original_pixels": 248,
+        "native": {
+          "actual_grid_work": 30566,
+          "actual_traversal_work": 0,
+          "changed_pixels": 184,
+          "max_camera_optical_depth_rgb": [
+            0.6657383488858163,
+            1.1650421105501785,
+            0.3072638533319152
+          ],
+          "max_volume_emission_rgb": 0.03271867613495442,
+          "max_volume_scatter_rgb": 0.0,
+          "occupied_volume_intervals": 3956,
+          "photo_terminal_subsamples": 3456,
+          "primary_subsamples": 3456,
+          "real_holdout_subsamples": 0,
+          "scattering_blocked_rays": 0,
+          "scattering_light_rays": 0,
+          "scattering_quadrature_points": 0,
+          "unchanged_original_pixels": 248,
+          "virtual_primary_subsamples": 0,
+          "virtual_surface_blocked_rays": 0,
+          "virtual_surface_light_rays": 0,
+          "volume_camera_subsamples": 1386
+        },
+        "independent": {
+          "occupied_volume_intervals": 3956,
+          "virtual_primary_subsamples": 0
+        }
+      },
+      {
+        "max_abs": 5.960464477539063e-08,
+        "exact_original_pixels": 248,
+        "native": {
+          "actual_grid_work": 30566,
+          "actual_traversal_work": 0,
+          "changed_pixels": 184,
+          "max_camera_optical_depth_rgb": [
+            0.6657383488858163,
+            1.1650421105501785,
+            0.3072638533319152
+          ],
+          "max_volume_emission_rgb": 0.03271867613495442,
+          "max_volume_scatter_rgb": 0.0,
+          "occupied_volume_intervals": 3956,
+          "photo_terminal_subsamples": 3456,
+          "primary_subsamples": 3456,
+          "real_holdout_subsamples": 0,
+          "scattering_blocked_rays": 0,
+          "scattering_light_rays": 0,
+          "scattering_quadrature_points": 0,
+          "unchanged_original_pixels": 248,
+          "virtual_primary_subsamples": 0,
+          "virtual_surface_blocked_rays": 0,
+          "virtual_surface_light_rays": 0,
+          "volume_camera_subsamples": 1386
+        },
+        "independent": {
+          "occupied_volume_intervals": 3956,
+          "virtual_primary_subsamples": 0
+        }
+      }
+    ],
+    "heterogeneous_timeline": {
+      "ingest_record_frames": [
+        7,
+        8
+      ],
+      "timeline_exact_numeric_words": 3456,
+      "timeline_exact_bit_words": 3456,
+      "timeline_max_abs": 0.0,
+      "manifest_sha256": "1f21203c59f1952f2a066a1b5dcf4a5e11a0e255e923ea2bafe991d48503444f"
+    },
+    "zero_density_exact_words": 3456,
+    "actual_geometric_mixed": [
+      {
+        "max_abs": 5.960464477539063e-08,
+        "exact_original_pixels": 204,
+        "native": {
+          "actual_grid_work": 264032,
+          "actual_traversal_work": 118184,
+          "changed_pixels": 116,
+          "max_camera_optical_depth_rgb": [
+            0.7198662691508156,
+            1.2597659710139275,
+            0.3322459703772995
+          ],
+          "max_volume_emission_rgb": 0.03454113962753316,
+          "max_volume_scatter_rgb": 0.1917450806133969,
+          "occupied_volume_intervals": 365,
+          "photo_terminal_subsamples": 283,
+          "primary_subsamples": 320,
+          "real_holdout_subsamples": 25,
+          "scattering_blocked_rays": 2492,
+          "scattering_light_rays": 17520,
+          "scattering_quadrature_points": 8760,
+          "unchanged_original_pixels": 204,
+          "virtual_primary_subsamples": 12,
+          "virtual_surface_blocked_rays": 0,
+          "virtual_surface_light_rays": 12,
+          "volume_camera_subsamples": 116
+        },
+        "independent": {
+          "occupied_volume_intervals": 365,
+          "virtual_primary_subsamples": 12
+        }
+      }
+    ],
+    "mixed_timeline": {
+      "ingest_record_frames": [
+        7
+      ],
+      "timeline_exact_numeric_words": 1280,
+      "timeline_exact_bit_words": 1280,
+      "timeline_max_abs": 0.0,
+      "manifest_sha256": "585380e3326e11def35539c3bc0f709fbf22a74f73cb16f64f8480a030270254"
+    },
+    "wrong_infinite_point_max_abs": 0.33391476422548294,
+    "mixed_convergence_vs_independent_q64": [
+      {
+        "order": 2,
+        "max_abs": 0.008257687091827393,
+        "mean_abs": 0.0001272732741199434
+      },
+      {
+        "order": 4,
+        "max_abs": 0.0084800124168396,
+        "mean_abs": 9.992740815505386e-05
+      },
+      {
+        "order": 8,
+        "max_abs": 0.005798399448394775,
+        "mean_abs": 4.267295589670539e-05
+      },
+      {
+        "order": 16,
+        "max_abs": 0.002569139003753662,
+        "mean_abs": 2.6702781906351446e-05
+      }
+    ],
+    "finite_area": [
+      {
+        "max_abs": 0.0,
+        "exact_original_pixels": 32,
+        "native": {
+          "actual_grid_work": 10302,
+          "actual_traversal_work": 0,
+          "changed_pixels": 49,
+          "max_camera_optical_depth_rgb": [
+            0.880504940646738,
+            0.4654097543418472,
+            0.25157284018478226
+          ],
+          "max_volume_emission_rgb": 0.041816176871530254,
+          "max_volume_scatter_rgb": 0.0027162968610831466,
+          "occupied_volume_intervals": 49,
+          "photo_terminal_subsamples": 81,
+          "primary_subsamples": 81,
+          "real_holdout_subsamples": 0,
+          "scattering_blocked_rays": 0,
+          "scattering_light_rays": 2352,
+          "scattering_quadrature_points": 588,
+          "unchanged_original_pixels": 32,
+          "virtual_primary_subsamples": 0,
+          "virtual_surface_blocked_rays": 0,
+          "virtual_surface_light_rays": 0,
+          "volume_camera_subsamples": 49
+        },
+        "independent": {
+          "occupied_volume_intervals": 49,
+          "virtual_primary_subsamples": 0
+        }
+      }
+    ],
+    "reviewed_probe": [
+      {
+        "max_abs": 0.0,
+        "exact_original_pixels": 32,
+        "native": {
+          "actual_grid_work": 32254,
+          "actual_traversal_work": 0,
+          "changed_pixels": 49,
+          "max_camera_optical_depth_rgb": [
+            0.880504940646738,
+            0.4654097543418472,
+            0.25157284018478226
+          ],
+          "max_volume_emission_rgb": 0.041816176871530254,
+          "max_volume_scatter_rgb": 0.3992098504335548,
+          "occupied_volume_intervals": 49,
+          "photo_terminal_subsamples": 81,
+          "primary_subsamples": 81,
+          "real_holdout_subsamples": 0,
+          "scattering_blocked_rays": 0,
+          "scattering_light_rays": 7840,
+          "scattering_quadrature_points": 588,
+          "unchanged_original_pixels": 32,
+          "virtual_primary_subsamples": 0,
+          "virtual_surface_blocked_rays": 0,
+          "virtual_surface_light_rays": 0,
+          "volume_camera_subsamples": 49
+        },
+        "independent": {
+          "occupied_volume_intervals": 49,
+          "virtual_primary_subsamples": 0
+        }
+      }
+    ]
+  },
+  "stock": {
+    "binary_sha256": "d31f9b8914bd79dedf150b5b659f130726c4b8298e2ea311aa2e098a934f8fb5",
+    "sdk": "3.5.5",
+    "source": "bellergy / CC0 1.0",
+    "source_page": "https://commons.wikimedia.org/wiki/File:Aerial_Shot_Of_Sea_With_Speedboat.webm",
+    "original_sha256": "54ae5e5fc70a655c78605ff5e4d3570dc16f136af60baaa6d64a78733b36cacb",
+    "reviewed_derivative_sha256": "a141bf709f247f846bec6e49d4f7576702e448fe2089607a3fc47749c2615296",
+    "stock_oracle": [
+      {
+        "max_abs": 1.4901161193847656e-08,
+        "exact_original_pixels": 2665,
+        "native": {
+          "actual_grid_work": 985867,
+          "actual_traversal_work": 463410,
+          "changed_pixels": 935,
+          "max_camera_optical_depth_rgb": [
+            0.6828817340234234,
+            1.195043034540991,
+            0.31517618493388777
+          ],
+          "max_volume_emission_rgb": 0.03330659510126808,
+          "max_volume_scatter_rgb": 0.18938452855222435,
+          "occupied_volume_intervals": 2725,
+          "photo_terminal_subsamples": 3260,
+          "primary_subsamples": 3600,
+          "real_holdout_subsamples": 252,
+          "scattering_blocked_rays": 10059,
+          "scattering_light_rays": 65400,
+          "scattering_quadrature_points": 32700,
+          "unchanged_original_pixels": 2665,
+          "virtual_primary_subsamples": 88,
+          "virtual_surface_blocked_rays": 0,
+          "virtual_surface_light_rays": 88,
+          "volume_camera_subsamples": 935
+        },
+        "independent": {
+          "occupied_volume_intervals": 2725,
+          "virtual_primary_subsamples": 88
+        }
+      },
+      {
+        "max_abs": 2.9802322387695312e-08,
+        "exact_original_pixels": 2665,
+        "native": {
+          "actual_grid_work": 985867,
+          "actual_traversal_work": 463410,
+          "changed_pixels": 935,
+          "max_camera_optical_depth_rgb": [
+            0.6828817340234234,
+            1.195043034540991,
+            0.31517618493388777
+          ],
+          "max_volume_emission_rgb": 0.03330659510126808,
+          "max_volume_scatter_rgb": 0.18938452855222435,
+          "occupied_volume_intervals": 2725,
+          "photo_terminal_subsamples": 3260,
+          "primary_subsamples": 3600,
+          "real_holdout_subsamples": 252,
+          "scattering_blocked_rays": 10059,
+          "scattering_light_rays": 65400,
+          "scattering_quadrature_points": 32700,
+          "unchanged_original_pixels": 2665,
+          "virtual_primary_subsamples": 88,
+          "virtual_surface_blocked_rays": 0,
+          "virtual_surface_light_rays": 88,
+          "volume_camera_subsamples": 935
+        },
+        "independent": {
+          "occupied_volume_intervals": 2725,
+          "virtual_primary_subsamples": 88
+        }
+      },
+      {
+        "max_abs": 2.2351741790771484e-08,
+        "exact_original_pixels": 2665,
+        "native": {
+          "actual_grid_work": 985867,
+          "actual_traversal_work": 463410,
+          "changed_pixels": 935,
+          "max_camera_optical_depth_rgb": [
+            0.6828817340234234,
+            1.195043034540991,
+            0.31517618493388777
+          ],
+          "max_volume_emission_rgb": 0.03330659510126808,
+          "max_volume_scatter_rgb": 0.18938452855222435,
+          "occupied_volume_intervals": 2725,
+          "photo_terminal_subsamples": 3260,
+          "primary_subsamples": 3600,
+          "real_holdout_subsamples": 252,
+          "scattering_blocked_rays": 10059,
+          "scattering_light_rays": 65400,
+          "scattering_quadrature_points": 32700,
+          "unchanged_original_pixels": 2665,
+          "virtual_primary_subsamples": 88,
+          "virtual_surface_blocked_rays": 0,
+          "virtual_surface_light_rays": 88,
+          "volume_camera_subsamples": 935
+        },
+        "independent": {
+          "occupied_volume_intervals": 2725,
+          "virtual_primary_subsamples": 88
+        }
+      }
+    ],
+    "timeline": {
+      "ingest_record_frames": [
+        7,
+        8,
+        9
+      ],
+      "timeline_exact_numeric_words": 43200,
+      "timeline_exact_bit_words": 43200,
+      "timeline_max_abs": 0.0,
+      "manifest_sha256": "bf66e6147a72a3732ce02ae5c0efd513bb274bd343d7ffb1bb594b64482e3118"
+    },
+    "artwork": {
+      "independent_nonbox_original_pixels": 21307,
+      "independent_occupied_ray_pixels": 3081,
+      "substantial_volume_change_pixels": 2165,
+      "native": {
+        "actual_grid_work": 43688240,
+        "actual_traversal_work": 8426230,
+        "changed_pixels": 3081,
+        "max_camera_optical_depth_rgb": [
+          0.3124832145980107,
+          0.4062281789774139,
+          0.4999731433568172
+        ],
+        "max_volume_emission_rgb": 0.003934530506911183,
+        "max_volume_scatter_rgb": 0.27374074105452306,
+        "occupied_volume_intervals": 26523,
+        "photo_terminal_subsamples": 31260,
+        "primary_subsamples": 32400,
+        "real_holdout_subsamples": 414,
+        "scattering_blocked_rays": 101528,
+        "scattering_light_rays": 636552,
+        "scattering_quadrature_points": 318276,
+        "unchanged_original_pixels": 29319,
+        "virtual_primary_subsamples": 453,
+        "virtual_surface_blocked_rays": 0,
+        "virtual_surface_light_rays": 417,
+        "volume_camera_subsamples": 3024
+      },
+      "timeline": {
+        "ingest_record_frames": [
+          7
+        ],
+        "timeline_exact_numeric_words": 129600,
+        "timeline_exact_bit_words": 129600,
+        "timeline_max_abs": 0.0,
+        "manifest_sha256": "d1ad0dd3b3bfdcd0eacffa1b3a8866557ff8bcd8d6513ebd165a4e8d997a24df"
+      }
+    },
+    "authored_weather": "explicit world density, known frozen photo plane and authored real/CG blocker proxies, not measured photo depth or weather"
+  }
+}

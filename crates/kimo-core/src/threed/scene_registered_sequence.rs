@@ -25,7 +25,7 @@ pub(crate) struct RegisteredShutter {
     pub samples: usize,
 }
 impl RegisteredShutter {
-    fn validate(self) -> Result<(), String> {
+    pub(super) fn validate(self) -> Result<(), String> {
         let d = i64::from(self.denominator);
         if !(1..=4096).contains(&self.denominator)
             || !matches!(self.samples, 1 | 2 | 4 | 8)
@@ -40,10 +40,10 @@ impl RegisteredShutter {
     }
     /// Compute exact rational film clock midpoints before the one f64
     /// conversion required by the existing native authored keyframe rails.
-    fn time(frame: i64, rate: (i64, i64)) -> f64 {
+    pub(super) fn time(frame: i64, rate: (i64, i64)) -> f64 {
         (i128::from(frame) * i128::from(rate.1)) as f64 / rate.0 as f64
     }
-    fn taps(self, frame: i64, rate: (i64, i64)) -> Result<Vec<f64>, String> {
+    pub(super) fn taps(self, frame: i64, rate: (i64, i64)) -> Result<Vec<f64>, String> {
         self.validate()?;
         if self.samples == 1 {
             return Ok(vec![Self::time(frame, rate)]);
@@ -195,7 +195,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
         }
         let rigs = RigPlan::new(scene, count * shutter.samples, absorbers)?;
         crate::threed::scene::validate(scene)?;
-        let proxies=ProxyPlan::new(scene,animation,proxy_input,!cutouts.is_empty()||!absorbers.is_empty())?;
+        let proxies=ProxyPlan::new(scene,animation,proxy_input,!cutouts.is_empty()||!absorbers.is_empty(),probe_directions!=0,map_count.is_some())?;
         if !rigs.is_empty() {
             super::super::shutter_clone_budget_profile(scene, count * shutter.samples, true)?;
         }
@@ -269,7 +269,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
         let rigs = RigPlan::new(scene, count * shutter.samples, absorber_bindings)?;
         crate::threed::scene::validate(scene)?;
         super::super::validate_shutter_animation(scene, animation)?;
-        let proxies=ProxyPlan::new(scene,animation,proxy_input,!cutout_bindings.is_empty()||!absorber_bindings.is_empty())?;
+        let proxies=ProxyPlan::new(scene,animation,proxy_input,!cutout_bindings.is_empty()||!absorber_bindings.is_empty(),probe.is_some(),textures.is_some())?;
         let primary = (pixels as u64)
             .checked_mul((opts.pixel_grid * opts.pixel_grid) as u64)
             .and_then(|n| n.checked_mul((count * shutter.samples) as u64))

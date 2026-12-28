@@ -139,15 +139,15 @@ struct PlacedRun {
     asset_id: String,
     clip_id: String,
 }
-fn sha_ok(s: &str) -> bool {
+pub(super) fn sha_ok(s: &str) -> bool {
     s.len() == 64
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
-fn label_ok(s: &str) -> bool {
+pub(super) fn label_ok(s: &str) -> bool {
     !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control)
 }
-fn input_dir(s: &str) -> Result<PathBuf, String> {
+pub(super) fn input_dir(s: &str) -> Result<PathBuf, String> {
     let p = Path::new(s);
     if !p.is_absolute() || s.len() > 4096 {
         return Err("return requires explicit absolute local input directory".into());
@@ -158,7 +158,7 @@ fn input_dir(s: &str) -> Result<PathBuf, String> {
     }
     p.canonicalize().map_err(|e| e.to_string())
 }
-fn member(root: &Path, name: &str) -> Result<PathBuf, String> {
+pub(super) fn member(root: &Path, name: &str) -> Result<PathBuf, String> {
     let p = root.join(name);
     let m = fs::symlink_metadata(&p)
         .map_err(|e| format!("missing required return member '{name}': {e}"))?;
@@ -173,7 +173,7 @@ fn member(root: &Path, name: &str) -> Result<PathBuf, String> {
     }
     Ok(c)
 }
-fn open_regular(path: &Path) -> Result<File, String> {
+pub(super) fn open_regular(path: &Path) -> Result<File, String> {
     // A malicious changed local name must not block on a FIFO after the
     // regular-member preflight, or follow a new symlink on Unix. The open
     // handle itself is checked on every supported platform.
@@ -193,7 +193,7 @@ fn open_regular(path: &Path) -> Result<File, String> {
     }
     Ok(file)
 }
-fn read_reviewed(path: &Path, expected: &str) -> Result<Vec<u8>, String> {
+pub(super) fn read_reviewed(path: &Path, expected: &str) -> Result<Vec<u8>, String> {
     if !sha_ok(expected) {
         return Err("expected reviewed manifest SHA-256 must be 64 lower-case hex digits".into());
     }
@@ -215,7 +215,7 @@ fn read_reviewed(path: &Path, expected: &str) -> Result<Vec<u8>, String> {
     }
     Ok(bytes)
 }
-fn add_bytes(total: &mut u64, bytes: u64, cap: u64) -> Result<(), String> {
+pub(super) fn add_bytes(total: &mut u64, bytes: u64, cap: u64) -> Result<(), String> {
     *total = total
         .checked_add(bytes)
         .ok_or("return storage byte count overflow")?;
@@ -224,7 +224,7 @@ fn add_bytes(total: &mut u64, bytes: u64, cap: u64) -> Result<(), String> {
     }
     Ok(())
 }
-fn write_bytes(path: &Path, data: &[u8]) -> Result<String, String> {
+pub(super) fn write_bytes(path: &Path, data: &[u8]) -> Result<String, String> {
     let mut f = OpenOptions::new()
         .create_new(true)
         .write(true)
@@ -240,7 +240,12 @@ fn write_bytes(path: &Path, data: &[u8]) -> Result<String, String> {
     }
     Ok(expected)
 }
-fn copy_verified(src: &Path, dst: &Path, bytes: u64, digest: &str) -> Result<(), String> {
+pub(super) fn copy_verified(
+    src: &Path,
+    dst: &Path,
+    bytes: u64,
+    digest: &str,
+) -> Result<(), String> {
     if bytes == 0 || !sha_ok(digest) {
         return Err("return member needs full nonempty reviewed byte identity".into());
     }
@@ -532,7 +537,7 @@ fn verify_original_movie(
     }
     Ok(())
 }
-fn frame_name(number: i64, suffix: &str) -> String {
+pub(super) fn frame_name(number: i64, suffix: &str) -> String {
     format!("frame-{number:06}.{suffix}")
 }
 fn clip(p: &mut Project, asset: String, row: &RecordRow, count: usize, rate: Rat) -> Clip {
@@ -554,7 +559,9 @@ fn clip(p: &mut Project, asset: String, row: &RecordRow, count: usize, rate: Rat
         grade_graph: None,
         blend: "normal".into(),
         mask: None,
-        time_mode: TimeMode::Normal, reverse_picture: None,
+        time_mode: TimeMode::Normal,
+        reverse_picture: None,
+        native_vfr_timewarp: None,
         corners: None,
         audio: Audio::default(),
         motion_blur: 0.,

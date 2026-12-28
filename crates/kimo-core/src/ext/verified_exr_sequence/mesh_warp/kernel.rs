@@ -9,6 +9,8 @@ use crate::{guard, resource_limits};
 #[path = "kernel/shutter.rs"]
 mod shutter;
 pub(super) use shutter::{raster_shutter, validate_motion};
+#[path = "kernel/rolling_scan.rs"]
+pub(super) mod rolling_scan;
 pub(super) type P = [f64; 2];
 const MAX_WORK: usize = 160_000_000;
 const MAX_CANVAS: usize = 8_388_608;

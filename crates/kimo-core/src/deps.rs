@@ -202,8 +202,17 @@ pub fn resolve_path(project_dir: Option<&Path>, stored: &str) -> Resolved {
 static BASE_DIR: std::sync::RwLock<Option<std::sync::Arc<PathBuf>>> = std::sync::RwLock::new(None);
 pub fn set_base_dir(d: Option<PathBuf>) { *BASE_DIR.write().unwrap_or_else(|e| e.into_inner()) = d.map(std::sync::Arc::new); }
 pub fn base_dir() -> Option<std::sync::Arc<PathBuf>> { BASE_DIR.read().unwrap_or_else(|e| e.into_inner()).clone() }
-/// Resolve a stored path for a reader without a `&Project` (see BASE_DIR). Absolute paths and sequence patterns stay themselves.
-pub fn resolve_str(stored: &str) -> String { let d = base_dir(); resolve_path(d.as_deref().map(|p| p.as_path()), stored).path.to_string_lossy().into_owned() }
+/// Resolve a stored path for a reader without `&Project`. While a frame
+/// is being rendered, use its own scoped base (including explicitly None
+/// for an unsaved project); ordinary standalone tools retain BASE_DIR.
+/// Absolute paths and sequence patterns stay themselves.
+pub fn resolve_str(stored: &str) -> String {
+    if let Some(base) = crate::sequence::pins::frame_base() {
+        return resolve_path(base.as_deref(), stored).path.to_string_lossy().into_owned();
+    }
+    let d=base_dir();
+    resolve_path(d.as_deref().map(|p|p.as_path()),stored).path.to_string_lossy().into_owned()
+}
 /// Canonical directory of a project file path (None when it cannot be resolved, e.g. the directory does not exist yet).
 pub fn dir_of(project_file: &str) -> Option<PathBuf> { let p = Path::new(project_file); let d = match p.parent() { Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(), _ => PathBuf::from(".") }; std::fs::canonicalize(d).ok() }
 

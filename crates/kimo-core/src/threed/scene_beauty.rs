@@ -27,7 +27,7 @@ pub use indirect::{Indirect, IndirectKind};
 #[path = "scene_registered_composite.rs"]
 mod registered_composite;
 pub use registered_composite::{render_registered_composite, CompositeOutput, CompositeStats};
-pub(crate) use registered_composite::{CalibratedGrid,CalibratedLens,CutoutMaterial, ThinAbsorber, PhotographicProxies, RegisteredSequenceRunner, RegisteredShutter};
+pub(crate) use registered_composite::{CalibratedGrid,CalibratedLens,CutoutMaterial, ThinAbsorber, PhotographicProxies, PhotographicGlass, PhotographicGlassOptions, PhotographicGlassRunner, PhotoEscape, ParticipatingVolume, VolumeSceneOptions, RegisteredVolumeRunner, RegisteredSequenceRunner, RegisteredShutter};
 
 fn default_grid() -> usize {
     2

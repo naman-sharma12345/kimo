@@ -179,6 +179,7 @@ pub fn mix(p: &Project) -> Vec<f32> {
 /// Propagate errors from picture-linked reverse audio; normal legacy decoding is unchanged.
 pub(crate) fn validate_project_audio(p:&Project)->Result<nested::Plan,AudioError>{
     native_pcm::validate_project(p).map_err(AudioError::InvalidInput)?;
+    crate::av_link::validate_recorder_crossfades(p).map_err(AudioError::InvalidInput)?;
     crate::reverse_picture::validate_project(p).map_err(AudioError::InvalidInput)?;
     crate::media_pins::verify_used_audio(p)?;
     let plan=nested::Plan::build(p,&p.tracks,false)?;
@@ -218,9 +219,14 @@ fn add_stereo(c: &Clip, key_offset: f64, frame: usize, src: [f32; 2], dst: &mut 
 }
 #[inline]
 fn add_stereo_at(c:&Clip,key_offset:f64,lt:f64,src:[f32;2],dst:&mut [f32]){
+    add_stereo_at_weighted(c,key_offset,lt,src,dst,1.);
+}
+#[inline]
+fn add_stereo_at_weighted(c:&Clip,key_offset:f64,lt:f64,src:[f32;2],dst:&mut [f32],weight:f32){
     let kt = if key_offset == 0.0 { lt } else { lt - key_offset };
     let mut g = (crate::keyframe::clamp_prop("volume", c.audio.volume.at(kt)) * c.audio.duck_gain.at(kt)) as f32;
     g *= c.audio.fade_gain(lt, c.duration);
+    g *= weight;
     let pv = crate::keyframe::clamp_prop("pan", c.audio.pan.at(kt));
     dst[0] += src[0] * g * (1.0 - pv.max(0.0)) as f32;
     dst[1] += src[1] * g * (1.0 + pv.min(0.0)) as f32;

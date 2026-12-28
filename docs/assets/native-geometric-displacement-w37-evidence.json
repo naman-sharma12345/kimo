@@ -1,0 +1,428 @@
+{
+  "production_candidate": "b08da3a87071",
+  "binary_sha256": "6af0832ec9dd74814bdac40ea9397870bdd2b230ba2ff1f08326dd76e757a500",
+  "reference_driver": "tools/validation/scene_registered_displacement_reference.py",
+  "stock_driver": "tools/validation/scene_registered_displacement_stock.py",
+  "sdk_original_receipt_sha256": "fa45895a4fd8264410d0c78678801f967df08e678117b41a5680809b791d6c48",
+  "stock_original_receipt_sha256": "63f5de976e9f4b543e3290e39c625d652c6918ac7ce371c0e9f84e3fcfed2d16",
+  "stock_panel_sha256": "1f28e2462bcf7fbaea8821ddd26f90759891b223a30bcf9253fbc71f4585924f",
+  "sdk": {
+    "binary_sha256": "6af0832ec9dd74814bdac40ea9397870bdd2b230ba2ff1f08326dd76e757a500",
+    "sdk": "3.5.5",
+    "map_sha256": "79faaf182eaee956570fddb9774a79f27a9d69df1ce1c0ce5c3b28bacea941b0",
+    "independent": [
+      {
+        "max_abs_explicit_stream_error": 0.0,
+        "exact_words": 3840,
+        "total_words": 3840,
+        "independent_exact_diced_stream_sha256": "3d601c06b350f8e0aad00e2fb049c6abdc8ab3a201dd5dbbb1c13c1e80ded369",
+        "exterior_pixels": 645,
+        "actual_foreground": 1072,
+        "actual_shadow_rays": 57,
+        "flat_foreground": 892,
+        "flat_shadow_rays": 51,
+        "independently_changed_silhouette_samples": 180,
+        "independently_changed_receiver_shadow_samples": 54,
+        "actual_native": {
+          "area_samples": 0,
+          "caster_triangles": 256,
+          "changed_pixels": 315,
+          "foreground_blocked_rays": 72,
+          "foreground_shadow_rays": 1072,
+          "foreground_subsamples": 1072,
+          "outside_receiver_subsamples": 0,
+          "planned_rays": 11520,
+          "primary_rays": 3840,
+          "receiver_blocked_rays": 57,
+          "receiver_depth_ties": 0,
+          "receiver_holdout_subsamples": 0,
+          "receiver_shadow_rays": 2768,
+          "receiver_shadowed_subsamples": 57,
+          "receiver_subsamples": 2768,
+          "traversal_work": 76840,
+          "unchanged_channel_words": 1935,
+          "unchanged_pixels": 645
+        }
+      },
+      {
+        "max_abs_explicit_stream_error": 0.0,
+        "exact_words": 3840,
+        "total_words": 3840,
+        "independent_exact_diced_stream_sha256": "3d601c06b350f8e0aad00e2fb049c6abdc8ab3a201dd5dbbb1c13c1e80ded369",
+        "exterior_pixels": 645,
+        "actual_foreground": 1072,
+        "actual_shadow_rays": 57,
+        "flat_foreground": 892,
+        "flat_shadow_rays": 51,
+        "independently_changed_silhouette_samples": 180,
+        "independently_changed_receiver_shadow_samples": 54,
+        "actual_native": {
+          "area_samples": 0,
+          "caster_triangles": 256,
+          "changed_pixels": 315,
+          "foreground_blocked_rays": 72,
+          "foreground_shadow_rays": 1072,
+          "foreground_subsamples": 1072,
+          "outside_receiver_subsamples": 0,
+          "planned_rays": 11520,
+          "primary_rays": 3840,
+          "receiver_blocked_rays": 57,
+          "receiver_depth_ties": 0,
+          "receiver_holdout_subsamples": 0,
+          "receiver_shadow_rays": 2768,
+          "receiver_shadowed_subsamples": 57,
+          "receiver_subsamples": 2768,
+          "traversal_work": 76840,
+          "unchanged_channel_words": 1935,
+          "unchanged_pixels": 645
+        }
+      }
+    ],
+    "timeline": {
+      "ingest_record_frames": [
+        7,
+        8
+      ],
+      "timeline_exact_numeric_words": 7680,
+      "timeline_exact_bit_words": 7680,
+      "timeline_max_abs": 0.0,
+      "manifest_sha256": "2098d0a45689d0a315ebb7bd26e7e691513adf7807f960f783df2f1184c62b29"
+    },
+    "geometry": {
+      "actual_map_texel_fetches": 324,
+      "actual_unique_scalar_validation_texels": 35,
+      "planned_instanced_triangles_all_taps": 512,
+      "planned_instanced_triangles_per_tap": 256,
+      "planned_instanced_vertices_per_tap": 162,
+      "planned_map_texel_fetches": 324,
+      "planned_unique_triangles": 128,
+      "planned_unique_vertices": 81,
+      "reserved_dicing_bytes": 65392,
+      "sources": [
+        {
+          "base_edges": 5,
+          "base_triangles": 2,
+          "base_vertices": 4,
+          "boundary_edges": 4,
+          "changed_vertices": 81,
+          "diced_stream_sha256": "3d601c06b350f8e0aad00e2fb049c6abdc8ab3a201dd5dbbb1c13c1e80ded369",
+          "diced_triangles": 128,
+          "diced_vertices": 81,
+          "input_stream_sha256": "58b420f29e56ffeedd74ff636ca00aa77ef555a1c9ceb781ceeebde223e72d75",
+          "instances": 2,
+          "map": 0,
+          "max_abs_displacement": 0.5738967828452587,
+          "min_displaced_facet_cosine": 0.4586536122443615,
+          "min_shading_facet_cosine": 0.06523163558789402,
+          "neutral_original_stream": false,
+          "sampled_vertices": 81,
+          "source": 0,
+          "subdivisions": 8
+        }
+      ]
+    },
+    "independent_common_ray_max_depth_change": 0.5660354162750467,
+    "neutral_exact_words": 7680,
+    "wrong_bump_only_max_abs": 0.3559808060526848,
+    "depth_witness": {
+      "actual_raised_in_front_of_plane_samples": 478,
+      "undisplaced_in_front": 0,
+      "receiver_z": 2.93
+    },
+    "moving_shutter": [
+      {
+        "frame": 11,
+        "actual_foreground_samples": 2131,
+        "actual_blocked_rays": 114,
+        "untouched_original_pixels": 623,
+        "max_abs_explicit_stream_error": 0.0
+      },
+      {
+        "frame": 12,
+        "actual_foreground_samples": 1805,
+        "actual_blocked_rays": 120,
+        "untouched_original_pixels": 676,
+        "max_abs_explicit_stream_error": 0.0
+      }
+    ],
+    "refusals": [
+      [
+        "duplicate-seam",
+        "render_scene3d_registered_displacement_sequence: invalid_geometric_displacement: duplicate source positions imply ambiguous seam; no implicit welding"
+      ],
+      [
+        "uv-degenerate",
+        "render_scene3d_registered_displacement_sequence: invalid_geometric_displacement: degenerate source UV chart triangle"
+      ],
+      [
+        "non-unit",
+        "render_scene3d_registered_displacement_sequence: invalid_geometric_displacement: explicit constant object-space unit displacement direction required"
+      ],
+      [
+        "color-map",
+        "render_scene3d_registered_displacement_sequence: invalid_geometric_displacement: dedicated raw scalar data maps with identity UV transform required"
+      ],
+      [
+        "transformed-map",
+        "render_scene3d_registered_displacement_sequence: invalid_geometric_displacement: dedicated raw scalar data maps with identity UV transform required"
+      ],
+      [
+        "not-scalar",
+        "render_scene3d_registered_displacement_sequence: invalid_geometric_displacement: dedicated equal-channel raw scalar data map: invalid_cutout_mask: all original RGB mask channels must be equal"
+      ],
+      [
+        "unsupported-combined",
+        "render_scene3d_registered_displacement_sequence: unsupported_geometric_displacement: unknown argument or incompatible combined material/optical transport; ignored unknown argument 'thin_absorbers' (valid: animation, calibrated_lens, displacements, manifest_sha256, options, output_dir, plate_directory, registration, reviewed_displacement_maps, scene, shutter)"
+      ],
+      [
+        "invalid-binding",
+        "render_scene3d_registered_displacement_sequence: invalid_geometric_displacement: unique bound stream source, reviewed map, subdivisions 1/2/4/8/16, signed finite amplitude abs<=1e5 and midlevel 0..1 required"
+      ],
+      [
+        "temporal-geometry-budget",
+        "render_scene3d_registered_displacement_sequence: limit_exceeded: displacement source, instanced geometry, temporal triangle or map fetch bound"
+      ],
+      [
+        "stale-map-same-stat",
+        "render_scene3d_registered_displacement_sequence: reviewed shot texture original SHA256 mismatch"
+      ],
+      [
+        "scalar-validation-budget",
+        "render_scene3d_registered_displacement_sequence: limit_exceeded: displacement scalar validation plus interpolation texel work"
+      ]
+    ]
+  },
+  "stock": {
+    "binary_sha256": "6af0832ec9dd74814bdac40ea9397870bdd2b230ba2ff1f08326dd76e757a500",
+    "sdk": "3.5.5",
+    "source": "bellergy / CC0 1.0",
+    "source_page": "https://commons.wikimedia.org/wiki/File:Aerial_Shot_Of_Sea_With_Speedboat.webm",
+    "original_sha256": "54ae5e5fc70a655c78605ff5e4d3570dc16f136af60baaa6d64a78733b36cacb",
+    "reviewed_derivative_sha256": "a141bf709f247f846bec6e49d4f7576702e448fe2089607a3fc47749c2615296",
+    "stock_oracle": [
+      {
+        "max_abs_explicit_stream_error": 0.0,
+        "exact_words": 14720,
+        "total_words": 14720,
+        "independent_exact_diced_stream_sha256": "3d601c06b350f8e0aad00e2fb049c6abdc8ab3a201dd5dbbb1c13c1e80ded369",
+        "exterior_pixels": 2659,
+        "actual_foreground": 972,
+        "actual_shadow_rays": 49,
+        "flat_foreground": 821,
+        "flat_shadow_rays": 50,
+        "independently_changed_silhouette_samples": 151,
+        "independently_changed_receiver_shadow_samples": 45,
+        "actual_native": {
+          "area_samples": 0,
+          "caster_triangles": 256,
+          "changed_pixels": 1021,
+          "foreground_blocked_rays": 62,
+          "foreground_shadow_rays": 972,
+          "foreground_subsamples": 972,
+          "outside_receiver_subsamples": 0,
+          "planned_rays": 11040,
+          "primary_rays": 3680,
+          "receiver_blocked_rays": 49,
+          "receiver_depth_ties": 0,
+          "receiver_holdout_subsamples": 0,
+          "receiver_shadow_rays": 2708,
+          "receiver_shadowed_subsamples": 49,
+          "receiver_subsamples": 2708,
+          "traversal_work": 70472,
+          "unchanged_channel_words": 7977,
+          "unchanged_pixels": 2659
+        }
+      },
+      {
+        "max_abs_explicit_stream_error": 0.0,
+        "exact_words": 14720,
+        "total_words": 14720,
+        "independent_exact_diced_stream_sha256": "3d601c06b350f8e0aad00e2fb049c6abdc8ab3a201dd5dbbb1c13c1e80ded369",
+        "exterior_pixels": 2659,
+        "actual_foreground": 972,
+        "actual_shadow_rays": 49,
+        "flat_foreground": 821,
+        "flat_shadow_rays": 50,
+        "independently_changed_silhouette_samples": 151,
+        "independently_changed_receiver_shadow_samples": 45,
+        "actual_native": {
+          "area_samples": 0,
+          "caster_triangles": 256,
+          "changed_pixels": 1021,
+          "foreground_blocked_rays": 62,
+          "foreground_shadow_rays": 972,
+          "foreground_subsamples": 972,
+          "outside_receiver_subsamples": 0,
+          "planned_rays": 11040,
+          "primary_rays": 3680,
+          "receiver_blocked_rays": 49,
+          "receiver_depth_ties": 0,
+          "receiver_holdout_subsamples": 0,
+          "receiver_shadow_rays": 2708,
+          "receiver_shadowed_subsamples": 49,
+          "receiver_subsamples": 2708,
+          "traversal_work": 70472,
+          "unchanged_channel_words": 7977,
+          "unchanged_pixels": 2659
+        }
+      },
+      {
+        "max_abs_explicit_stream_error": 0.0,
+        "exact_words": 14720,
+        "total_words": 14720,
+        "independent_exact_diced_stream_sha256": "3d601c06b350f8e0aad00e2fb049c6abdc8ab3a201dd5dbbb1c13c1e80ded369",
+        "exterior_pixels": 2659,
+        "actual_foreground": 972,
+        "actual_shadow_rays": 49,
+        "flat_foreground": 821,
+        "flat_shadow_rays": 50,
+        "independently_changed_silhouette_samples": 151,
+        "independently_changed_receiver_shadow_samples": 45,
+        "actual_native": {
+          "area_samples": 0,
+          "caster_triangles": 256,
+          "changed_pixels": 1021,
+          "foreground_blocked_rays": 62,
+          "foreground_shadow_rays": 972,
+          "foreground_subsamples": 972,
+          "outside_receiver_subsamples": 0,
+          "planned_rays": 11040,
+          "primary_rays": 3680,
+          "receiver_blocked_rays": 49,
+          "receiver_depth_ties": 0,
+          "receiver_holdout_subsamples": 0,
+          "receiver_shadow_rays": 2708,
+          "receiver_shadowed_subsamples": 49,
+          "receiver_subsamples": 2708,
+          "traversal_work": 70472,
+          "unchanged_channel_words": 7977,
+          "unchanged_pixels": 2659
+        }
+      }
+    ],
+    "timeline": {
+      "ingest_record_frames": [
+        7,
+        8,
+        9
+      ],
+      "timeline_exact_numeric_words": 44160,
+      "timeline_exact_bit_words": 44160,
+      "timeline_max_abs": 0.0,
+      "manifest_sha256": "58786b0b42bac69980962e3df52eda12a2a9d48c4baaa350a2e4eb72ce5610ce"
+    },
+    "geometry": {
+      "actual_map_texel_fetches": 324,
+      "actual_unique_scalar_validation_texels": 35,
+      "planned_instanced_triangles_all_taps": 768,
+      "planned_instanced_triangles_per_tap": 256,
+      "planned_instanced_vertices_per_tap": 162,
+      "planned_map_texel_fetches": 324,
+      "planned_unique_triangles": 128,
+      "planned_unique_vertices": 81,
+      "reserved_dicing_bytes": 65392,
+      "sources": [
+        {
+          "base_edges": 5,
+          "base_triangles": 2,
+          "base_vertices": 4,
+          "boundary_edges": 4,
+          "changed_vertices": 81,
+          "diced_stream_sha256": "3d601c06b350f8e0aad00e2fb049c6abdc8ab3a201dd5dbbb1c13c1e80ded369",
+          "diced_triangles": 128,
+          "diced_vertices": 81,
+          "input_stream_sha256": "58b420f29e56ffeedd74ff636ca00aa77ef555a1c9ceb781ceeebde223e72d75",
+          "instances": 2,
+          "map": 0,
+          "max_abs_displacement": 0.5738967828452587,
+          "min_displaced_facet_cosine": 0.4586536122443615,
+          "min_shading_facet_cosine": 0.06523163558789402,
+          "neutral_original_stream": false,
+          "sampled_vertices": 81,
+          "source": 0,
+          "subdivisions": 8
+        }
+      ]
+    },
+    "artwork": {
+      "physical": {
+        "max_abs_explicit_stream_error": 0.0,
+        "exact_words": 176960,
+        "total_words": 176960,
+        "independent_exact_diced_stream_sha256": "89e536229aa9ec05614d800d3044ded4c91490a19160924c0bc114d39b1bc7dd",
+        "exterior_pixels": 35735,
+        "actual_foreground": 7835,
+        "actual_shadow_rays": 670,
+        "flat_foreground": 7676,
+        "flat_shadow_rays": 695,
+        "independently_changed_silhouette_samples": 247,
+        "independently_changed_receiver_shadow_samples": 197,
+        "actual_native": {
+          "area_samples": 0,
+          "caster_triangles": 2048,
+          "changed_pixels": 8505,
+          "foreground_blocked_rays": 165,
+          "foreground_shadow_rays": 7619,
+          "foreground_subsamples": 7835,
+          "outside_receiver_subsamples": 0,
+          "planned_rays": 132720,
+          "primary_rays": 44240,
+          "receiver_blocked_rays": 670,
+          "receiver_depth_ties": 0,
+          "receiver_holdout_subsamples": 0,
+          "receiver_shadow_rays": 36405,
+          "receiver_shadowed_subsamples": 670,
+          "receiver_subsamples": 36405,
+          "traversal_work": 839121,
+          "unchanged_channel_words": 107205,
+          "unchanged_pixels": 35735
+        }
+      },
+      "geometry": {
+        "actual_map_texel_fetches": 4356,
+        "actual_unique_scalar_validation_texels": 6305,
+        "planned_instanced_triangles_all_taps": 2048,
+        "planned_instanced_triangles_per_tap": 2048,
+        "planned_instanced_vertices_per_tap": 1089,
+        "planned_map_texel_fetches": 4356,
+        "planned_unique_triangles": 2048,
+        "planned_unique_vertices": 1089,
+        "reserved_dicing_bytes": 949792,
+        "sources": [
+          {
+            "base_edges": 56,
+            "base_triangles": 32,
+            "base_vertices": 25,
+            "boundary_edges": 16,
+            "changed_vertices": 1089,
+            "diced_stream_sha256": "89e536229aa9ec05614d800d3044ded4c91490a19160924c0bc114d39b1bc7dd",
+            "diced_triangles": 2048,
+            "diced_vertices": 1089,
+            "input_stream_sha256": "7816c0bc0ef02bcd9039161c8fbcde15fd21c0be0ad1714b3c3e3615f40bc16d",
+            "instances": 1,
+            "map": 0,
+            "max_abs_displacement": 0.28213863853923976,
+            "min_displaced_facet_cosine": 0.43811972227342744,
+            "min_shading_facet_cosine": 0.17585496377029608,
+            "neutral_original_stream": false,
+            "sampled_vertices": 1089,
+            "source": 0,
+            "subdivisions": 8
+          }
+        ]
+      },
+      "timeline": {
+        "ingest_record_frames": [
+          7
+        ],
+        "timeline_exact_numeric_words": 176960,
+        "timeline_exact_bit_words": 176960,
+        "timeline_max_abs": 0.0,
+        "manifest_sha256": "9e69eb6484cd4957aacca0ebf1b7aa09702fb1c507b8234994c7433a94d7bd94"
+      },
+      "map_sha256": "8a29618120ca874389dfa164fc7d8b213bc58f6a5593e3ca75bd2f25a0a72b22",
+      "substantial_displacement_change_pixels": 6570
+    },
+    "provenance": "explicit geometry, scalar texture, camera and finite photograph receiver authored; no inferred sea depth or lighting."
+  }
+}

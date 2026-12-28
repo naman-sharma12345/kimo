@@ -55,10 +55,27 @@ impl ReviewedProbe {
         gamut: usize,
         white: f64,
     ) -> Result<PreparedProbe, String> {
+        self.prepare_profile(stage, gamut, white, false)
+    }
+    pub(crate) fn prepare_escape(
+        self,
+        stage: &Path,
+        gamut: usize,
+        white: f64,
+    ) -> Result<PreparedProbe, String> {
+        self.prepare_profile(stage, gamut, white, true)
+    }
+    fn prepare_profile(
+        self,
+        stage: &Path,
+        gamut: usize,
+        white: f64,
+        retain_escape: bool,
+    ) -> Result<PreparedProbe, String> {
         self.direction_bound()?;
         let root = stage.join("reviewed-lighting-probe");
         fs::create_dir(&root).map_err(|e| e.to_string())?;
-        let result = self.private(&root, gamut, white);
+        let result = self.private(&root, gamut, white, retain_escape);
         let cleanup = fs::remove_dir_all(root);
         match (result, cleanup) {
             (Ok(v), Ok(())) => Ok(v),
@@ -66,7 +83,13 @@ impl ReviewedProbe {
             (Ok(_), Err(e)) => Err(format!("remove private reviewed environment snapshot: {e}")),
         }
     }
-    fn private(self, root: &Path, gamut: usize, white: f64) -> Result<PreparedProbe, String> {
+    fn private(
+        self,
+        root: &Path,
+        gamut: usize,
+        white: f64,
+        retain_escape: bool,
+    ) -> Result<PreparedProbe, String> {
         let copy: PathBuf = root.join("probe.exr");
         let mut file = fs::File::create_new(&copy).map_err(|e| e.to_string())?;
         let f = bounded_fingerprint(
@@ -79,19 +102,20 @@ impl ReviewedProbe {
             return Err("reviewed environment original SHA256 mismatch".into());
         }
         drop(file);
-        let native = Prepared::load_reviewed(
-            &Environment {
-                source_path: copy
-                    .to_str()
-                    .ok_or("invalid UTF-8 private environment snapshot")?
-                    .to_owned(),
-                projection: self.projection,
-                rotation_degrees: self.rotation_degrees,
-                polar_bins: self.polar_bins,
-            },
-            gamut,
-            white,
-        )?;
+        let environment = Environment {
+            source_path: copy
+                .to_str()
+                .ok_or("invalid UTF-8 private environment snapshot")?
+                .to_owned(),
+            projection: self.projection,
+            rotation_degrees: self.rotation_degrees,
+            polar_bins: self.polar_bins,
+        };
+        let native = if retain_escape {
+            Prepared::load_reviewed_escape(&environment, gamut, white)?
+        } else {
+            Prepared::load_reviewed(&environment, gamut, white)?
+        };
         if bounded_fingerprint(&copy, self.bytes, MAX_FILE, None)?.sha256 != self.sha256 {
             return Err("reviewed environment private snapshot SHA256 mismatch".into());
         }

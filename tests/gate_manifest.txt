@@ -634,4 +634,9 @@ py native_sound_bed_stdio.py fast
 py native_sound_envelope_stdio.py fast
 py native_sound_bed_qc_stdio.py fast
 py native_sound_bed_reel_stdio.py fast
+py native_cinema_sound_track_stdio.py fast
 py native_sound_localization_stdio.py fast
+py native_shared_mastering_stdio.py fast
+py native_adm_objects_stdio.py fast
+py foreign_adm_object_fixture.py helper # independent optional pinned official EBU EAR ADM fixture generator
+py foreign_adm_objects_stdio.py fast

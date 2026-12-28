@@ -104,6 +104,9 @@ fn write_exr(
 /// or shadow-transfer data. Ordinary still/verified EXR sequence consumers
 /// can ingest this lossless scene-linear picture without a utility transform.
 fn write_composite(frame: &Frame, path: &str, gamut: usize, white: f64, clock: Option<(i64,i64,i64)>, calibrated_lens:bool) -> Result<(), String> {
+    write_composite_profile(frame,path,gamut,white,clock,calibrated_lens,false,false,false)
+}
+fn write_composite_profile(frame: &Frame, path: &str, gamut: usize, white: f64, clock: Option<(i64,i64,i64)>, calibrated_lens:bool, photographic_glass:bool, photographic_reflection:bool, photographic_volume:bool) -> Result<(), String> {
     use exr::{meta::attribute::Chromaticities, prelude::*};
     crate::color::frame::validate(frame)?;
     let (p,w) = crate::color::managed::chroma(gamut);
@@ -117,6 +120,15 @@ fn write_composite(frame: &Frame, path: &str, gamut: usize, white: f64, clock: O
         attributes.comments=Some(Text::from("Finished scene-linear opaque registered CG shot picture; per-frame matched pinhole frozen across actual animated geometry/light shutter taps. Joint foreground/receiver sample resolve, plate RGB constant within the authored exposure. Straight RGBA, A=1. Exact verified sequence frame clock, no view/tone transform."));
         if calibrated_lens{
             attributes.comments=Some(Text::from("Finished scene-linear opaque registered CG shot picture; certified Brown-Conrady inverse rays in the original still-distorted plate raster, per-frame camera pose frozen across actual animated geometry/light shutter taps. Joint foreground/receiver sample resolve, original plate RGB never resampled. Straight RGBA, A=1. Exact verified sequence frame clock, no view/tone transform."));
+        }
+        if photographic_glass {
+            attributes.comments=Some(Text::from("Finished opaque scene-linear photographic glass shot. Certified closed convex Fresnel/Beer optical geometry, actual finite camera-projected original photo radiance, explicit exterior escape, immutable original during joint shutter sampling; not glass alpha or arbitrary-background overlay. Straight RGBA A=1, canonical frame clock."));
+        }
+        if photographic_reflection {
+            attributes.comments=Some(Text::from("Finished opaque scene-linear photographic reflection shot. Actual ideal-delta geometric reflection and secondary virtual GGX, additive virtual-minus-known-reference radiance before joint resolve, original plate unchanged without optical insertion. Authored real mesh proxy geometry, no inferred hidden reflected photo. Straight RGBA A=1, canonical frame clock."));
+        }
+        if photographic_volume {
+            attributes.comments=Some(Text::from("Finished opaque scene-linear registered heterogeneous volume shot. Exact world voxel Beer-Lambert optical depth, deterministic actual single scattering and emission, native opaque real/virtual visibility and finite light segments; author-declared frozen original radiance terminal. No inferred depth or multiple scattering. Straight RGBA A=1, canonical frame clock."));
         }
         let color_id=["lin_rec709_scene","lin_rec2020_scene","lin_p3d65_scene","lin_ap1_scene","lin_ap0_scene"].get(gamut).ok_or("registered shot requires supported canonical scene-linear ColorInteropID")?;
         attributes.other.insert(Text::from("colorInteropID"),AttributeValue::Text(Text::from(*color_id)));
@@ -245,7 +257,7 @@ pub fn commands() -> Vec<Command> {
     }
 },Command{
     name:"render_scene3d_registered_composite_sequence",
-    description:"Render an exact reviewed opaque scene-linear FLOAT32 EXR plate shot into a new verified timeline-ingestible EXR sequence. Explicit per_frame_frozen_pinhole or per_frame_frozen_brown_conrady registration: native authored camera rails sampled at each exact rational record frame timestamp and frozen during that already-exposed plate frame. Actual native editable articulated Skin joint LBS/DQ and sparse morph tracks, node TRS and direct light animation evaluated at 1 center or 2/4/8 rational box-shutter taps; each tap deforms one shared indexed stream per unique native rig before ray tracing (rigs cannot be optical sheets); each joint subpixel chooses nearest actual CGI or finite authored planar receiver/holdout, evaluates native GGX/actual geometric shadows, accumulates raw f64 radiance across all taps then converts to FLOAT32 once. For an original still-distorted plate, supply exact-raster calibrated_lens (static authored Brown-Conrady coefficients, focal and off-axis principal point). Reuse the globally certified f64 inverse and actual inverse Jacobian once per subpixel across the shot, no whole-picture warp or inferred calibration. Plate pixels held constant within each frame exposure. Optional photographic_proxies binds authored real nonplanar mesh receivers and foreground holdouts with exact differential real-only vs real-plus-CGI direct irradiance; real geometry wins camera depth ties and blocks virtual illumination, without double-darkening existing photographic shadows. Optional reviewed_textures binds exact SHA/byte-verified opaque TIFF base/packed metal-rough/AO/normal maps; immutable working-linear/data mip set prepared once per shot from private snapshots, actual ray UV derivatives and native tangent-frame shading per correlated sample; declared authored normal tangents required. Optional cutout_materials binds dedicated reviewed grayscale raw TIFF masks to instantiated double-sided materials: actual watertight barycentric UV level-zero nearest/bilinear threshold (solid iff mask >= cutoff) for primary, foreground shadow and receiver shadow intersections; rejected hits do not stop traversal or prune deeper geometry. Deterministic finite geometric contour, actual joint spatial/shutter resolve; optional thin_absorbers supplies reviewed index-matched pure RGB Beer-Lambert sheets in actual primary camera and direct-light segments. Optional reviewed_environment supplies a static hash-bound native scene-linear spherical light probe: exact solid-angle source-bin overlap, real unobstructed/blocked/optically attenuated directional samples for foreground GGX and cosine-correct receiver transfer; no source-plate sky or ambient recovery. No general alpha/translucency, coverage mipmaps/displacement, optical flow, inferred photographic depth, moving plate-camera shutter reconstruction or recursive transport. 1..16 contiguous reviewed frames, <=64 total taps, shared whole-shot ray/traversal and geometry budgets. Each source is privately copied with exact manifest SHA before decode; originals reverified at final publication. Canonically numbered opaque straight EXRs reopened and word-hashed, manifest.json and editable scene/animation/exposure provenance.json, atomic no-clobber new directory on Windows/Linux. Not a timeline mutation.",
+    description:"Render an exact reviewed opaque scene-linear FLOAT32 EXR plate shot into a new verified timeline-ingestible EXR sequence. Explicit per_frame_frozen_pinhole or per_frame_frozen_brown_conrady registration: native authored camera rails sampled at each exact rational record frame timestamp and frozen during that already-exposed plate frame. Actual native editable articulated Skin joint LBS/DQ and sparse morph tracks, node TRS and direct light animation evaluated at 1 center or 2/4/8 rational box-shutter taps; each tap deforms one shared indexed stream per unique native rig before ray tracing (rigs cannot be optical sheets); each joint subpixel chooses nearest actual CGI or finite authored planar receiver/holdout, evaluates native GGX/actual geometric shadows, accumulates raw f64 radiance across all taps then converts to FLOAT32 once. For an original still-distorted plate, supply exact-raster calibrated_lens (static authored Brown-Conrady coefficients, focal and off-axis principal point). Reuse the globally certified f64 inverse and actual inverse Jacobian once per subpixel across the shot, no whole-picture warp or inferred calibration. Plate pixels held constant within each frame exposure. Optional photographic_proxies binds authored real nonplanar mesh receivers and foreground holdouts with exact differential real-only vs real-plus-CGI direct irradiance; real geometry wins camera depth ties and blocks virtual illumination, without double-darkening existing photographic shadows. Optional real reflection_receiver role traces actual ideal-delta secondary virtual geometry and replaces only an explicitly modeled known escaped reference radiance contribution; unknown reflected real geometry refuses. Optional reviewed_textures binds exact SHA/byte-verified opaque TIFF base/packed metal-rough/AO/normal maps; immutable working-linear/data mip set prepared once per shot from private snapshots, actual ray UV derivatives and native tangent-frame shading per correlated sample; declared authored normal tangents required. Optional cutout_materials binds dedicated reviewed grayscale raw TIFF masks to instantiated double-sided materials: actual watertight barycentric UV level-zero nearest/bilinear threshold (solid iff mask >= cutoff) for primary, foreground shadow and receiver shadow intersections; rejected hits do not stop traversal or prune deeper geometry. Deterministic finite geometric contour, actual joint spatial/shutter resolve; optional thin_absorbers supplies reviewed index-matched pure RGB Beer-Lambert sheets in actual primary camera and direct-light segments. Optional reviewed_environment supplies a static hash-bound native scene-linear spherical light probe: exact solid-angle source-bin overlap, real unobstructed/blocked/optically attenuated directional samples for foreground GGX and cosine-correct receiver transfer; no source-plate sky or ambient recovery. No general alpha/translucency, coverage mipmaps/displacement, optical flow, inferred photographic depth, moving plate-camera shutter reconstruction or recursive transport. 1..16 contiguous reviewed frames, <=64 total taps, shared whole-shot ray/traversal and geometry budgets. Each source is privately copied with exact manifest SHA before decode; originals reverified at final publication. Canonically numbered opaque straight EXRs reopened and word-hashed, manifest.json and editable scene/animation/exposure provenance.json, atomic no-clobber new directory on Windows/Linux. Not a timeline mutation.",
     mutates:false,
     schema:obj(vec![
         ("scene",json!({"type":"object","description":"Explicit native primitive, indexed stream or editable native Skin (joint LBS/DQ and sparse morph keys) scene; opaque GGX, optional reviewed textures, authored pinhole camera-v2."})),
@@ -269,9 +281,13 @@ pub fn commands() -> Vec<Command> {
                 "p1":{"type":"number","minimum":-0.2,"maximum":0.2},"p2":{"type":"number","minimum":-0.2,"maximum":0.2},
                 "certified_radius":{"type":"number","minimum":0.01,"maximum":8}},
             "required":["width","height","focal_px","cx_px","cy_px","k1","k2","p1","p2","certified_radius"],"additionalProperties":false})),
-        ("photographic_proxies",json!({"type":"object","description":"Explicit authored opaque real geometry in the same native scene: photographic mesh receivers (differential real-only vs real-plus-CGI directional/point/area/probe shadows) and holdouts (original plate pixels); static rigid untextured double-sided nodes, no inferred proxy data, cutouts or thin absorbing sheets in this initial profile.",
-            "properties":{"include_planar_receiver":{"type":"boolean","description":"If false omit options.receiver; if true include it as an additional differential photographic receiver."},
-                "nodes":{"type":"array","minItems":1,"maxItems":64,"items":{"type":"object","properties":{"node":{"type":"integer","minimum":0},"role":{"type":"string","enum":["receiver","holdout"]}},"required":["node","role"],"additionalProperties":false}}},
+        ("photographic_proxies",json!({"type":"object","description":"Explicit authored opaque real geometry in the same native scene: photographic mesh receivers (differential real-only vs real-plus-CGI shadows), holdouts (original pixels), and optional ideal-delta reflection receivers with an explicit known reference escape. Static rigid untextured double-sided real nodes; reflection profile requires untextured opaque virtual geometry and no analytic plane, cutouts or absorbing sheets.",
+            "properties":{"include_planar_receiver":{"type":"boolean","description":"If false omit options.receiver; if true include it as an additional differential photographic receiver (not in reflection profile)."},
+                "reflection_reference":{"type":"string","enum":["reviewed_environment_escape","explicit_black_escape"],"description":"Required only with reflection_receiver. Caller asserts matching known real-only reference radiance in the original photograph; reviewed environment presence must agree."},
+                "nodes":{"type":"array","minItems":1,"maxItems":64,"items":{"type":"object","properties":{
+                    "node":{"type":"integer","minimum":0},"role":{"type":"string","enum":["receiver","holdout","reflection_receiver"]},
+                    "reflectance_rgb":{"type":"array","items":{"type":"number","minimum":0,"maximum":1},"minItems":3,"maxItems":3,"description":"Required only for reflection_receiver: explicit ideal-delta RGB reflectance."}},
+                    "required":["node","role"],"additionalProperties":false}}},
             "required":["include_planar_receiver","nodes"],"additionalProperties":false})),
         ("shutter",json!({"type":"object","properties":{
             "open_offset":{"type":"integer","description":"rational numerator in exact frame periods within [-denominator,0]"},
@@ -307,15 +323,26 @@ pub fn commands() -> Vec<Command> {
         ("output_dir",s("new absolute directory; verified EXR sequence plus provenance; no overwrite")),
     ],&["scene","animation","options","plate_directory","manifest_sha256","registration","shutter","output_dir"]),
     run:run_composite_sequence
-}]
+},photographic_glass_command(),participating_volume_command(),geometric_displacement_command()]
 }
 
 fn run_composite_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
+    run_registered_sequence(a,false)
+}
+fn run_displacement_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
+    run_registered_sequence(a,true)
+}
+fn run_registered_sequence(a:&Value,displacement:bool)->Result<Value,String>{
     use crate::ext::verified_exr_sequence::{hash_frame,input_plate::ReviewedPlateSequence,output_package::OutputSequence,shot_probe::ReviewedProbe,shot_textures::{ReviewedTexture,ReviewedTextures}};
     use crate::threed::{animate::Animation,scene_beauty::{CalibratedGrid,CalibratedLens,CutoutMaterial,ThinAbsorber,PhotographicProxies,RegisteredSequenceRunner,RegisteredShutter}};
-    let keys=["scene","animation","options","plate_directory","manifest_sha256","registration","shutter","output_dir","reviewed_textures","normal_tangent_contract","cutout_materials","thin_absorbers","reviewed_environment","calibrated_lens","photographic_proxies"];
-    if a.as_object().is_none_or(|m|m.keys().any(|k|!keys.contains(&k.as_str()))) {
-        return Err("unsupported_registered_composite_sequence: unknown argument (retime, motion camera, unreviewed texture and transport are not admitted)".into());
+    use crate::threed::{scene_displacement::{Binding,Plan},scene_texture::Domain};
+    let base_keys=["scene","animation","options","plate_directory","manifest_sha256","registration","shutter","output_dir","calibrated_lens"];
+    let ordinary_keys=["reviewed_textures","normal_tangent_contract","cutout_materials","thin_absorbers","reviewed_environment","photographic_proxies"];
+    let displacement_keys=["displacements","reviewed_displacement_maps"];
+    if a.as_object().is_none_or(|m|m.keys().any(|k|{
+        let k=k.as_str(); !base_keys.contains(&k) && !(if displacement{displacement_keys.contains(&k)}else{ordinary_keys.contains(&k)})
+    })) {
+        return Err(if displacement{"unsupported_geometric_displacement: unknown argument or incompatible combined material/optical transport"}else{"unsupported_registered_composite_sequence: unknown argument (retime, motion camera, unreviewed texture and transport are not admitted)"}.into());
     }
     let registration=str_arg(a,"registration")?;
     let lens_description=match (registration,a.get("calibrated_lens")){
@@ -325,7 +352,7 @@ fn run_composite_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
         ("per_frame_frozen_brown_conrady",None)=>return Err("invalid_calibrated_lens: explicit calibrated_lens required for still-distorted registration".into()),
         _=>return Err("invalid_registered_composite_sequence: explicitly register each plate to the authored center-camera pose; no moving-camera shutter reconstruction".into())
     };
-    let scene:Scene=read(a,"scene")?;
+    let mut scene:Scene=read(a,"scene")?;
     let animation:Animation=read(a,"animation")?;
     let proxies=a.get("photographic_proxies").map(|_|read::<PhotographicProxies>(a,"photographic_proxies")).transpose()?;
     let options:Options=if proxies.as_ref().is_some_and(|p|!p.include_planar_receiver){
@@ -340,6 +367,17 @@ fn run_composite_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
     let shutter:RegisteredShutter=read(a,"shutter")?;
     let reviewed=ReviewedPlateSequence::open(Path::new(str_arg(a,"plate_directory")?),str_arg(a,"manifest_sha256")?)?;
     let spec=reviewed.spec();
+    let (displacement_plan,displacement_maps)=if displacement{
+        let bindings:Vec<Binding>=read(a,"displacements")?;
+        let maps:Vec<ReviewedTexture>=read(a,"reviewed_displacement_maps")?;
+        if maps.iter().any(|m|!matches!(m.domain,Domain::Data)||m.transform.offset!=[0.;2]
+            ||m.transform.scale!=[1.;2]||m.transform.rotation_deg!=0.){
+            return Err("invalid_geometric_displacement: dedicated raw scalar data maps with identity UV transform required".into());
+        }
+        let taps=spec.frame_count.checked_mul(shutter.samples).ok_or("limit_exceeded: displacement shutter taps")?;
+        let plan=Plan::new(&scene,&bindings,maps.len(),taps)?;
+        (Some(plan),Some(ReviewedTextures::new(maps)?))
+    }else{(None,None)};
     let reviewed_maps=if a.get("reviewed_textures").is_some(){
         Some(ReviewedTextures::new(read::<Vec<ReviewedTexture>>(a,"reviewed_textures")?)?)
     }else{None};
@@ -356,11 +394,11 @@ fn run_composite_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
     let reviewed_probe=a.get("reviewed_environment").map(|_|read::<ReviewedProbe>(a,"reviewed_environment")).transpose()?;
     let probe_directions=reviewed_probe.as_ref().map(ReviewedProbe::direction_bound).transpose()?.unwrap_or(0);
     let mut early_package=None;
-    if reviewed_maps.is_some()||reviewed_probe.is_some()||lens_description.is_some()||proxies.is_some(){
+    if displacement||reviewed_maps.is_some()||reviewed_probe.is_some()||lens_description.is_some()||proxies.is_some(){
         // Preflight all possible spherical directions and all material-role
         // work before reading any original EXR or TIFF.
         RegisteredSequenceRunner::preflight_reviewed_inputs(&scene,&animation,&options,spec.width as usize,
-            spec.height as usize,spec.frame_count,shutter,reviewed_maps.as_ref().map(ReviewedTextures::len),probe_directions,lens_description.is_some(),&cutouts,&absorbers,proxies.as_ref())?;
+            spec.height as usize,spec.frame_count,shutter,reviewed_maps.as_ref().map(ReviewedTextures::len),probe_directions,displacement||lens_description.is_some(),&cutouts,&absorbers,proxies.as_ref())?;
     }
     let calibrated=match lens_description{
         Some(desc)=>Some(CalibratedGrid::prepare(desc,&scene.camera,spec.width as usize,spec.height as usize,options.pixel_grid)?),
@@ -380,17 +418,38 @@ fn run_composite_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
     }else if !cutouts.is_empty(){
         return Err("invalid_cutout_mask: reviewed_textures required".into());
     }
-    if reviewed_probe.is_some()&&early_package.is_none(){
+    if (reviewed_probe.is_some()||displacement)&&early_package.is_none(){
         early_package=Some(OutputSequence::new(Path::new(str_arg(a,"output_dir")?),spec)?);
     }
     let prepared_probe=match reviewed_probe{
-        Some(probe)=>Some(probe.prepare(early_package.as_ref().ok_or("missing private reviewed environment stage")?.stage(),spec.gamut,spec.reference_white_nits)?),
+        Some(probe)=>{
+            let stage=early_package.as_ref().ok_or("missing private reviewed environment stage")?.stage();
+            Some(if proxies.as_ref().is_some_and(PhotographicProxies::retains_reflected_escape){
+                probe.prepare_escape(stage,spec.gamut,spec.reference_white_nits)?
+            }else{probe.prepare(stage,spec.gamut,spec.reference_white_nits)?})
+        },
         None=>None,
     };
     let prepared=match reviewed_maps{
         Some(maps)=>Some(maps.prepare(early_package.as_ref().ok_or("missing private texture stage")?.stage(),spec.gamut)?),
         None=>None,
     };
+    // Actual source-space positions and smooth frames are generated once per
+    // reviewed shot. Every subsequent native tap/instance uses these exact
+    // triangles in the same ordinary geometric ray and shadow traversal.
+    let mut displacement_prepared=match displacement_maps{
+        Some(maps)=>Some(maps.prepare(early_package.as_ref().ok_or("missing private displacement stage")?.stage(),spec.gamut)?),
+        None=>None,
+    };
+    let displacement_stats=match displacement_plan{
+        Some(plan)=>Some(plan.apply(&mut scene,&displacement_prepared.as_ref().ok_or("missing prepared displacement maps")?.set)?),
+        None=>None,
+    };
+    // Only the sampled mesh and original path/stamp receipts are needed
+    // during rendering; release all decoded displacement texture storage.
+    if let Some(maps)=&mut displacement_prepared{
+        maps.set=crate::threed::scene_texture::TextureSet::prepare(&[],spec.gamut)?;
+    }
     let mut runner=RegisteredSequenceRunner::prepare(
         &scene,&animation,&options,spec.width as usize,spec.height as usize,
         spec.first_frame,spec.frame_count,(spec.rate_num,spec.rate_den),shutter,
@@ -411,7 +470,7 @@ fn run_composite_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
         let out=runner.render_next(frame,plate)?;
         let digest=hash_frame(&out.picture);
         let dst=package.frame_path(frame)?;
-        write_composite(&out.picture,dst.to_str().ok_or("invalid UTF-8 staged frame")?,spec.gamut,spec.reference_white_nits,Some((frame,spec.rate_num,spec.rate_den)),calibrated.is_some())?;
+        write_composite_profile(&out.picture,dst.to_str().ok_or("invalid UTF-8 staged frame")?,spec.gamut,spec.reference_white_nits,Some((frame,spec.rate_num,spec.rate_den)),calibrated.is_some(),false,proxies.as_ref().is_some_and(PhotographicProxies::uses_reflection),false)?;
         drop(out.picture);
         package.record_frame(frame,Some(&digest))?;
         frame_stats.push(json!({"frame":frame,"stats":out.stats}));
@@ -423,12 +482,27 @@ fn run_composite_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
     let samples=runner.samples_per_pixel();
     // Preserve original editable descriptor/animation/options and exact clock
     // as a sidecar. Only canonical EXRs + these two JSONs are published.
+    // Do not allocate a massive transient JSON of the baked diced mesh
+    // merely to replace it with its original source chart.
+    let editable_scene=if displacement{a["scene"].clone()}else{json!(&scene)};
     let mut provenance=json!({"schema":"kimo.registered-cg-shot.1",
         "registration":registration,"camera_model":if calibrated.is_some(){"certified Brown-Conrady inverse camera in the original distorted raster, frozen per reviewed frame across exposure taps"}else{"pinhole frozen per reviewed frame across exposure taps"},
-        "source":reviewed.provenance(),"scene":scene,"animation":animation,"options":options,"shutter":shutter,
+        "source":reviewed.provenance(),"scene":editable_scene,"animation":animation,"options":options,"shutter":shutter,
         "frame_plan":runner.frames(),"time_sampling":"exact rational source frame timestamp and rational interior box-shutter midpoints, one f64 time conversion",
         "joint_before_resolve":true,"plate_sampling":"original plate pixel constant across authored frame exposure and subpixels",
         "ray_plan":planned,"actual_traversal_work":traversal,"compiled_triangle_samples":triangles,"samples_per_pixel":samples,"frame_stats":frame_stats});
+    if let (Some(maps),Some(stats))=(&displacement_prepared,&displacement_stats){
+        // Keep the source cage, not a misleading editable already-diced
+        // mesh. The exact finite resulting stream hash lives in the receipt.
+        provenance["geometric_displacement"]=json!({
+            "profile":"reviewed_object_space_finite_indexed_geometric_displacement",
+            "bindings":a["displacements"],"reviewed_maps":maps.inputs(),"stats":stats,
+            "formula":"position + unit_direction * amplitude * (raw_scalar - midlevel)",
+            "sampling":"clamped bilinear raw level-zero texel centers, canonical shared vertex and edge sample indices",
+            "frames":"area-weighted actual displaced facet normals and UV derivative tangents, neutral original stream unchanged",
+            "actual_native_triangles":true,"prepared_once_per_source":true,
+            "no_adaptive_pixel_error_or_global_self_intersection_certificate":true});
+    }
     let mut texture_stats=prepared.as_ref().map(|maps|json!({
         "profile":"reviewed_opaque_native_pbr_tiff",
         "texture_count":maps.set.len(),"texture_mip_bytes":maps.set.mip_bytes(),
@@ -464,7 +538,7 @@ fn run_composite_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
         provenance["reviewed_textures"]=json!(maps.inputs());
         provenance["texture_stats"]=stats.clone();
     }
-    let probe_stats=prepared_probe.as_ref().map(|p|json!({
+    let mut probe_stats=prepared_probe.as_ref().map(|p|json!({
         "profile":"reviewed_scene_linear_spherical_lighting_only",
         "source_size":p.native.size,"polar_bins":p.native.polar_bins,
         "planned_max_directions":probe_directions,"active_directions":p.native.active_directions(),
@@ -472,6 +546,9 @@ fn run_composite_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
         "integration":"exact original cell overlap solid angles, midpoint azimuth and cos(theta) directions; finite quadrature",
         "camera_background_from_probe":false,"receiver":if proxies.is_some(){"actual real-plus-virtual visible RGB irradiance over real-only visible RGB irradiance, original photograph preserved when ratio=1"}else{"actual visible RGB irradiance over total RGB irradiance, original photograph preserved when ratio=1"},
         "prepared_once_per_shot":true,"source_snapshot_sha_verified":true}));
+    if proxies.as_ref().is_some_and(PhotographicProxies::retains_reflected_escape){
+        if let Some(stats)=&mut probe_stats{stats["optical_reference_cells_retained"]=json!(true);}
+    }
     if let (Some(p),Some(stats))=(&prepared_probe,&probe_stats){
         provenance["reviewed_environment"]=json!(p.input());
         provenance["environment_stats"]=stats.clone();
@@ -487,11 +564,20 @@ fn run_composite_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
         // No placeholder plane in the editable mesh-only descriptor.
         if !p.include_planar_receiver{provenance["options"].as_object_mut().ok_or("internal: registered options provenance")?.remove("receiver");}
         provenance["photographic_proxy_contract"]=json!({"profile":"authored_static_real_mesh_differential_direct_transport","receiver_ratio":"E_visible_real_plus_virtual / E_visible_real_only; zero denominator is identity","primary_tie":"real mesh before virtual and analytic plane; stable native triangle ID among real triangles","proxy_lighting":"opaque real nodes block CG rays; no painted CGI proxy material, no inferred geometry","contact":"geometric facet cosine; native barycentric outward ULP origin and triangle self-skip; actual finite emitter endpoint"});
+        if p.uses_reflection(){
+            provenance["photographic_reflection_contract"]=json!({"profile":"authored_real_geometry_ideal_delta_reflection_replacement",
+                "formula":"P + rho * (L_virtual - L_reference) for actual inserted virtual hit replacing known reference escape",
+                "reference_rule":"real reflected hit before/exact tie virtual preserves original; if virtual would replace unknown farther real-proxy radiance, refuse",
+                "view":"actual geometric facet and robust native reflected ray; secondary ordinary GGX shaded from reflected view with actual scene visibility",
+                "old_photo":"known modeled reference must be sufficient in each modified original RGB component; original words preserved when no inserted optical change",
+                "no_recursion_or_hidden_photo_inference":true});
+        }
     }
     let receipt=package.finish_checked(provenance,||{
         reviewed.verify_originals()?;
         if let Some(maps)=&prepared{maps.verify_originals()?;}
         if let Some(p)=&prepared_probe{p.verify_original()?;}
+        if let Some(maps)=&displacement_prepared{maps.verify_originals()?;}
         Ok(())
     })?;
     let mut response=json!({"package":receipt,"size":[spec.width,spec.height],"first_frame":spec.first_frame,"frame_count":spec.frame_count,
@@ -501,6 +587,7 @@ fn run_composite_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
         "joint_before_resolve":true,"source_snapshot_sha_verified":true,"output_words_reopened_verified":true,
         "output":"canonical verified straight opaque FLOAT32 EXR sequence and editable native provenance",
         "frame_stats":frame_stats,"frame_plan":runner.frames()});
+    if let Some(stats)=displacement_stats{response["geometric_displacement_stats"]=json!(stats);}
     if let Some(stats)=texture_stats{response["texture_stats"]=stats;}
     if let Some(stats)=cutout_stats{response["cutout_stats"]=stats;}
     if let Some(stats)=sheet_stats{response["thin_absorber_stats"]=stats;}
@@ -508,5 +595,265 @@ fn run_composite_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
     if let Some(stats)=rig_stats{response["articulated_stats"]=stats;}
     if let Some(grid)=&calibrated{response["calibrated_lens_stats"]=json!(grid.stats());}
     if let Some(p)=&proxies{response["photographic_proxies"]=json!(p);}
+    Ok(response)
+}
+
+fn geometric_displacement_command()->Command{
+    Command{
+        name:"render_scene3d_registered_displacement_sequence",
+        description:"Render actual native texture-driven geometric displacement into a reviewed registered photographic shot. Explicit open coherent indexed UV mesh chart, hash/byte-bound raw opaque equal-channel TIFF scalar data, finite triangle tessellation 1/2/4/8/16, signed object-space height and midlevel, explicit constant unit or authored vertex-normal direction. Shared vertices and edge lattice samples generated once, no implicit seam weld. Actual displaced smooth facet normals and UV tangents, true triangles in native joint CG/receiver depth, light shadow and rational shutter visibility. Neutral maps retain original exact stream. Strict unsupported seams, disconnected vertex fans, local folded/collapsed facets, nonopaque combined material transport and resource limits refuse. No adaptive screen-space error, hidden photo geometry or global self-intersection guarantee. Exact immutable original plate/map SHA verification, opaque FLOAT32 EXR verified shot, editable source cage + map + actual diced stream hashes, atomic no-clobber publication.",
+        mutates:false,
+        schema:obj(vec![
+            ("scene",json!({"type":"object","description":"Rigid native primitive or indexed stream scene, bound displacement source must be explicit coherent indexed UV stream; opaque untextured materials."})),
+            ("animation",json!({"type":"object","description":"Native node TRS, frame-centered camera and direct light animation."})),
+            ("options",json!({"type":"object","description":"Native finite planar registered shadow receiver, ambient irradiance, pixel grid and direct/area/sun options."})),
+            ("plate_directory",s("absolute reviewed original scene-linear EXR sequence directory")),
+            ("manifest_sha256",s("exact reviewed manifest SHA256")),
+            ("registration",json!({"type":"string","enum":["per_frame_frozen_pinhole","per_frame_frozen_brown_conrady"]})),
+            ("calibrated_lens",json!({"type":"object","description":"Exact authored Brown-Conrady original raster calibration; required only with matching registration."})),
+            ("shutter",json!({"type":"object","description":"Exact rational registered shutter offsets and 1/2/4/8 samples."})),
+            ("displacements",json!({"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","properties":{
+                "source":{"type":"integer","minimum":0},"map":{"type":"integer","minimum":0},
+                "subdivisions":{"type":"integer","enum":[1,2,4,8,16]},
+                "amplitude":{"type":"number","minimum":-100000,"maximum":100000,"description":"Signed height in source object-space units"},
+                "midlevel":{"type":"number","minimum":0,"maximum":1},
+                "direction":{"type":"object","description":"{kind:constant,unit:[x,y,z]} explicit unit length or {kind:authored_vertex_normals}; barycentric unit normal direction"}},
+                "required":["source","map","subdivisions","amplitude","midlevel","direction"],"additionalProperties":false}})),
+            ("reviewed_displacement_maps",json!({"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","properties":{
+                "source_path":{"type":"string"},"bytes":{"type":"integer","minimum":1,"maximum":536870912},
+                "sha256":{"type":"string"},"domain":{"type":"object","description":"Exactly {kind:data}; opaque equal-channel raw TIFF [0,1], no transfer"},
+                "transform":{"type":"object","description":"Optional identity transform only"}},
+                "required":["source_path","bytes","sha256","domain"],"additionalProperties":false}})),
+            ("output_dir",s("new absolute verified opaque EXR sequence output directory; no overwrite")),
+        ],&["scene","animation","options","plate_directory","manifest_sha256","registration","shutter","displacements","reviewed_displacement_maps","output_dir"]),
+        run:run_displacement_sequence
+    }
+}
+fn photographic_glass_command()->Command{
+    Command{
+        name:"render_scene3d_registered_glass_sequence",
+        description:"Render actual closed convex photographic glass into a verified scene-linear plate sequence. Uses native Fresnel reflection, Beer-Lambert absorption and total internal reflection. Exactly one explicit outward convex glass node, one authored finite stationary diffuse photographic projection screen, and either a reviewed exact-cell HDR environment escape or explicitly black escape. Actual optical paths sample world-space screen hits through frozen camera-v2 (optional calibrated Brown-Conrady forward) into bounded original pixel-center bilinear radiance; whole-screen support is certified before input frame decoding, no invented hidden photo, no clamp or warp of outside pixels. Immutable original opaque nonnegative radiance for every spatial/shutter/optical sample, jointly resolved FLOAT32 RGBA finished picture with exact verified source clock. 1..16 frames, 1/2/4 spatial grid and 1/2/4/8 rational exposure taps, one closed convex rigid medium, no extra CG geometry, proxies, light/shadow/caustic approximation, texture, cutout or other transport. Atomic new directory with verified manifest and provenance.",
+        mutates:false,
+        schema:obj(vec![
+            ("scene",json!({"type":"object","description":"Exactly one native primitive or explicit indexed convex outward glass stream/node/material, no lights, camera-v2."})),
+            ("animation",json!({"type":"object","description":"Explicit native rigid glass node TRS and per-frame center camera pose tracks; no light tracks."})),
+            ("options",json!({"type":"object","properties":{
+                "photo_plane":{"type":"object","description":"Static one-sided finite rectangular diffuse photo screen: actual world center/normal/u_axis/half_size; all points visible from authored camera, strictly behind glass."},
+                "pixel_grid":{"type":"integer","enum":[1,2,4]},
+                "projection_contract":{"type":"string","const":"visible_static_diffuse_camera_projection"},
+                "outside_screen":{"type":"string","enum":["reviewed_environment","explicit_black"],"description":"Explicit known escape for a ray missing the finite screen; reviewed environment presence must agree."}},
+                "required":["photo_plane","pixel_grid","projection_contract","outside_screen"],"additionalProperties":false})),
+            ("glass",json!({"type":"object","properties":{
+                "ior":{"type":"number","minimum":1,"maximum":3},
+                "absorption_per_scene_unit":{"type":"array","items":{"type":"number","minimum":0,"maximum":1000000},"minItems":3,"maxItems":3},
+                "max_segments":{"type":"integer","minimum":1,"maximum":128},
+                "max_absolute_error":{"type":"number","minimum":1e-12,"maximum":1e-2,"description":"Absolute RGB radiance bound for omitted internal optical tail, not display/interpolation error."}},
+                "required":["ior","absorption_per_scene_unit","max_segments","max_absolute_error"],"additionalProperties":false})),
+            ("plate_directory",s("absolute reviewed verified original scene-linear EXR sequence directory")),
+            ("manifest_sha256",s("reviewed SHA256 of exact original manifest.json")),
+            ("registration",json!({"type":"string","enum":["per_frame_frozen_pinhole","per_frame_frozen_brown_conrady"]})),
+            ("calibrated_lens",json!({"type":"object","description":"Exact original raster Brown-Conrady OpenCV calibration and declared continuous normalized disk.","properties":{
+                "width":{"type":"integer","minimum":1,"maximum":4096},"height":{"type":"integer","minimum":1,"maximum":4096},
+                "focal_px":{"type":"number","minimum":1,"maximum":1000000},"cx_px":{"type":"number"},"cy_px":{"type":"number"},
+                "k1":{"type":"number","minimum":-1,"maximum":1},"k2":{"type":"number","minimum":-1,"maximum":1},
+                "p1":{"type":"number","minimum":-0.2,"maximum":0.2},"p2":{"type":"number","minimum":-0.2,"maximum":0.2},
+                "certified_radius":{"type":"number","minimum":0.01,"maximum":8}},
+                "required":["width","height","focal_px","cx_px","cy_px","k1","k2","p1","p2","certified_radius"],"additionalProperties":false})),
+            ("shutter",json!({"type":"object","properties":{
+                "open_offset":{"type":"integer"},"close_offset":{"type":"integer"},"denominator":{"type":"integer","minimum":1,"maximum":4096},"samples":{"type":"integer","enum":[1,2,4,8]}},
+                "required":["open_offset","close_offset","denominator","samples"],"additionalProperties":false})),
+            ("reviewed_environment",json!({"type":"object","description":"Reviewed scene-linear RGB EXR exact original cells, used only for exterior escape; not direct lighting or camera background.",
+                "properties":{"source_path":{"type":"string"},"bytes":{"type":"integer","minimum":1,"maximum":536870912},
+                "sha256":{"type":"string"},"projection":{"type":"string","const":"cell_latlong_y_up"},
+                "rotation_degrees":{"type":"number","minimum":-360,"maximum":360},"polar_bins":{"type":"integer","enum":[4,8,16,32,64,128]}},
+                "required":["source_path","bytes","sha256","projection","rotation_degrees","polar_bins"],"additionalProperties":false})),
+            ("output_dir",s("new absolute output directory; no overwrite")),
+        ],&["scene","animation","options","glass","plate_directory","manifest_sha256","registration","shutter","output_dir"]),
+        run:run_photographic_glass
+    }
+}
+
+fn run_photographic_glass(_: &mut Session,a:&Value)->Result<Value,String>{
+    use crate::ext::verified_exr_sequence::{hash_frame,input_plate::ReviewedPlateSequence,output_package::OutputSequence,shot_probe::ReviewedProbe};
+    use crate::threed::{animate::Animation,scene_beauty::{CalibratedGrid,CalibratedLens,PhotographicGlass,PhotographicGlassOptions,PhotographicGlassRunner,RegisteredShutter}};
+    let keys=["scene","animation","options","glass","plate_directory","manifest_sha256","registration","calibrated_lens","shutter","reviewed_environment","output_dir"];
+    if a.as_object().is_none_or(|m|m.keys().any(|k|!keys.contains(&k.as_str()))){
+        return Err("unsupported_photographic_glass: unknown argument; no mixed registered geometry or other transport".into());
+    }
+    let registration=str_arg(a,"registration")?;
+    let lens=match (registration,a.get("calibrated_lens")){
+        ("per_frame_frozen_pinhole",None)=>None,
+        ("per_frame_frozen_brown_conrady",Some(_))=>Some(read::<CalibratedLens>(a,"calibrated_lens")?),
+        _=>return Err("invalid_photographic_glass: explicit camera registration and matching optional calibrated_lens required".into())
+    };
+    let scene:Scene=read(a,"scene")?;
+    let animation:Animation=read(a,"animation")?;
+    let options:PhotographicGlassOptions=read(a,"options")?;
+    let glass:PhotographicGlass=read(a,"glass")?;
+    let shutter:RegisteredShutter=read(a,"shutter")?;
+    let reviewed_probe=a.get("reviewed_environment").map(|_|read::<ReviewedProbe>(a,"reviewed_environment")).transpose()?;
+    if let Some(probe)=&reviewed_probe{probe.direction_bound()?;}
+    let reviewed=ReviewedPlateSequence::open(Path::new(str_arg(a,"plate_directory")?),str_arg(a,"manifest_sha256")?)?;
+    let spec=reviewed.spec();
+    let w=spec.width as usize;let h=spec.height as usize;
+    let mut runner=PhotographicGlassRunner::prepare(&scene,&animation,&options,glass,w,h,spec.first_frame,spec.frame_count,(spec.rate_num,spec.rate_den),shutter,reviewed_probe.is_some())?;
+    let calibrated=lens.map(|d|CalibratedGrid::prepare(d,&scene.camera,w,h,options.pixel_grid)).transpose()?;
+    runner.certify_screens(calibrated.as_ref())?;
+    // All continuous screen, ray and topology bounds precede any plate payload
+    // decode and any output staging or reviewed HDR escape decode.
+    let mut package=OutputSequence::new(Path::new(str_arg(a,"output_dir")?),spec)?;
+    let probe=reviewed_probe.map(|p|p.prepare_escape(package.stage(),spec.gamut,spec.reference_white_nits)).transpose()?;
+    let scratch=package.stage().join("reviewed-inputs");
+    std::fs::create_dir(&scratch).map_err(|e|e.to_string())?;
+    let mut frame_stats=Vec::with_capacity(spec.frame_count);
+    for i in 0..spec.frame_count{
+        crate::guard::check();
+        let frame=spec.first_frame+i as i64;let plate=reviewed.checkout(frame,&scratch)?;
+        let (picture,stats)=runner.render_next(frame,plate,calibrated.as_ref(),probe.as_ref().map(|p|&p.native))?;
+        let digest=hash_frame(&picture);let dst=package.frame_path(frame)?;
+        write_composite_profile(&picture,dst.to_str().ok_or("invalid UTF-8 staged frame")?,spec.gamut,spec.reference_white_nits,Some((frame,spec.rate_num,spec.rate_den)),calibrated.is_some(),true,false,false)?;
+        drop(picture);package.record_frame(frame,Some(&digest))?;
+        frame_stats.push(json!({"frame":frame,"stats":stats}));
+    }
+    std::fs::remove_dir(&scratch).map_err(|e|format!("remove private photographic glass plate scratch: {e}"))?;
+    let planned=runner.planned_rays();let traversal=runner.traversal_work();
+    let mut provenance=json!({"schema":"kimo.registered-photographic-glass.1","registration":registration,
+        "source":reviewed.provenance(),"scene":scene,"animation":animation,"options":options,"glass":glass,"shutter":shutter,
+        "frame_plan":runner.frames(),"frame_stats":frame_stats,"planned_rays":planned,"actual_traversal_work":traversal,
+        "planned_certificate_work":runner.certificate_work(),"compiled_triangle_samples":runner.compiled_triangle_samples(),
+        "planned_photo_texels":runner.planned_photo_texels(),"charged_photo_texels":runner.charged_photo_texels(),
+        "samples_per_pixel":runner.samples_per_pixel(),"joint_before_resolve":true,
+        "transport":"actual certified convex interfaces; unpolarized Fresnel, Beer-Lambert, total internal reflection and bounded omitted absolute radiance",
+        "photographic_sampling":"continuous whole-screen pixel-center support; actual world-space exterior screen intersections, calibrated forward camera projection and bilinear source radiance; exact unbent original pixel identity",
+        "original_immutable_through_all_taps":true,"arbitrary_background_over":false,"inferred_photo_depth":false});
+    if let Some(grid)=&calibrated{provenance["calibrated_lens"]=json!(grid.descriptor());provenance["calibrated_lens_stats"]=json!(grid.stats());}
+    if let Some(p)=&probe{provenance["reviewed_environment"]=json!(p.input());provenance["environment_role"]=json!("exact reviewed original cell radiance for optical escape only, not direct illumination");}
+    let receipt=package.finish_checked(provenance,||{
+        reviewed.verify_originals()?;
+        if let Some(p)=&probe{p.verify_original()?;}
+        Ok(())
+    })?;
+    let mut result=json!({"package":receipt,"size":[w,h],"first_frame":spec.first_frame,"frame_count":spec.frame_count,
+        "rate":{"num":spec.rate_num,"den":spec.rate_den},"registration":registration,
+        "frame_plan":runner.frames(),"frame_stats":frame_stats,"planned_rays":planned,"actual_traversal_work":traversal,
+        "planned_certificate_work":runner.certificate_work(),"compiled_triangle_samples":runner.compiled_triangle_samples(),
+        "planned_photo_texels":runner.planned_photo_texels(),"charged_photo_texels":runner.charged_photo_texels(),
+        "samples_per_pixel":runner.samples_per_pixel(),"joint_before_resolve":true,"source_snapshot_sha_verified":true,
+        "output_words_reopened_verified":true,"original_immutable_through_all_taps":true,"arbitrary_background_over":false});
+    if let Some(grid)=&calibrated{result["calibrated_lens_stats"]=json!(grid.stats());}
+    Ok(result)
+}
+
+fn participating_volume_command()->Command{
+    Command{
+        name:"render_scene3d_registered_volume_sequence",
+        description:"Render actual geometric heterogeneous participating media into a verified original photographic shot. One authored axis-aligned piecewise-constant density grid, exact world-length voxel Beer-Lambert optical depth, stable optical-quantile direct single scattering with normalized Henyey-Greenstein phase, exact cell emission and deterministic 2/4/8/16 Gauss-Legendre source quadrature. Actual native opaque geometry occludes camera and directional/point/area/reviewed-probe volume light segments; ordinary virtual GGX surfaces receive attenuation from the same grid; static explicit real mesh holdouts and finite camera-matched frozen photo radiance plane bound known camera depth. No inferred hidden depth, transparent blockers, secondary multiple scattering, caustics, indirect light or arbitrary fluid simulation. Explicit native center camera pose (optional Brown-Conrady original raster), actual rigid geometry/light shutter animation and correlated sample resolve; zero-density/untouched photographic words exact. Bounded whole-shot conservative optical ray/voxel/quadrature work, atomically published verified opaque FLOAT32 EXR sequence.",
+        mutates:false,
+        schema:obj(vec![
+            ("scene",json!({"type":"object","description":"Explicit native rigid untextured opaque primitives/indexed streams, directional/point lights and camera-v2; no other transport."})),
+            ("animation",json!({"type":"object","description":"Native rigid node, camera center-pose and direct light animation; real holdout node poses are static."})),
+            ("options",json!({"type":"object","properties":{
+                "receiver":{"type":"object","description":"Finite authored one-sided known original-photo radiance plane strictly behind entire volume."},
+                "pixel_grid":{"type":"integer","enum":[1,2,4]},
+                "photo_terminal_contract":{"type":"string","const":"visible_frozen_radiance_terminal"},
+                "real_holdout_nodes":{"type":"array","maxItems":64,"items":{"type":"integer","minimum":0}},
+                "suns":{"type":"array","items":{"type":"object"}},"area_lights":area_light_array_schema()},
+                "required":["receiver","pixel_grid","photo_terminal_contract"],"additionalProperties":false})),
+            ("volume",json!({"type":"object","properties":{
+                "bounds_min":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},
+                "bounds_max":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},
+                "dimensions":{"type":"array","items":{"type":"integer","minimum":1,"maximum":32},"minItems":3,"maxItems":3},
+                "density":{"type":"array","items":{"type":"number","minimum":0,"maximum":64},"minItems":1,"maxItems":32768,"description":"Complete finite piecewise-constant density grid, x fastest, then y, then z."},
+                "extinction_per_density_unit":{"type":"array","items":{"type":"number","minimum":0,"maximum":10000},"minItems":3,"maxItems":3},
+                "scattering_albedo_rgb":{"type":"array","items":{"type":"number","minimum":0,"maximum":1},"minItems":3,"maxItems":3},
+                "emission_per_density_unit":{"type":"array","items":{"type":"number","minimum":0,"maximum":1000000},"minItems":3,"maxItems":3},
+                "phase_g":{"type":"number","minimum":-0.9,"maximum":0.9},"quadrature_samples":{"type":"integer","enum":[2,4,8,16]}},
+                "required":["bounds_min","bounds_max","dimensions","density","extinction_per_density_unit","scattering_albedo_rgb","emission_per_density_unit","phase_g","quadrature_samples"],"additionalProperties":false})),
+            ("plate_directory",s("absolute reviewed original scene-linear EXR sequence directory")),
+            ("manifest_sha256",s("exact reviewed manifest SHA256")),
+            ("registration",json!({"type":"string","enum":["per_frame_frozen_pinhole","per_frame_frozen_brown_conrady"]})),
+            ("calibrated_lens",json!({"type":"object","description":"Exact original raster Brown-Conrady calibration and certified normalized disk.","properties":{
+                "width":{"type":"integer","minimum":1,"maximum":4096},"height":{"type":"integer","minimum":1,"maximum":4096},
+                "focal_px":{"type":"number","minimum":1,"maximum":1000000},"cx_px":{"type":"number"},"cy_px":{"type":"number"},
+                "k1":{"type":"number","minimum":-1,"maximum":1},"k2":{"type":"number","minimum":-1,"maximum":1},
+                "p1":{"type":"number","minimum":-0.2,"maximum":0.2},"p2":{"type":"number","minimum":-0.2,"maximum":0.2},
+                "certified_radius":{"type":"number","minimum":0.01,"maximum":8}},
+                "required":["width","height","focal_px","cx_px","cy_px","k1","k2","p1","p2","certified_radius"],"additionalProperties":false})),
+            ("shutter",json!({"type":"object","properties":{
+                "open_offset":{"type":"integer"},"close_offset":{"type":"integer"},"denominator":{"type":"integer","minimum":1,"maximum":4096},"samples":{"type":"integer","enum":[1,2,4,8]}},
+                "required":["open_offset","close_offset","denominator","samples"],"additionalProperties":false})),
+            ("reviewed_environment",json!({"type":"object","description":"Exact reviewed scene-linear EXR spherical illumination only; no inferred scene background.",
+                "properties":{"source_path":{"type":"string"},"bytes":{"type":"integer","minimum":1,"maximum":536870912},"sha256":{"type":"string"},
+                "projection":{"type":"string","const":"cell_latlong_y_up"},"rotation_degrees":{"type":"number","minimum":-360,"maximum":360},
+                "polar_bins":{"type":"integer","enum":[4,8,16,32,64,128]}},
+                "required":["source_path","bytes","sha256","projection","rotation_degrees","polar_bins"],"additionalProperties":false})),
+            ("output_dir",s("new absolute verified sequence output; no overwrite")),
+        ],&["scene","animation","options","volume","plate_directory","manifest_sha256","registration","shutter","output_dir"]),
+        run:run_participating_volume
+    }
+}
+
+fn run_participating_volume(_: &mut Session,a:&Value)->Result<Value,String>{
+    use crate::ext::verified_exr_sequence::{hash_frame,input_plate::ReviewedPlateSequence,output_package::OutputSequence,shot_probe::ReviewedProbe};
+    use crate::threed::{animate::Animation,scene_beauty::{CalibratedGrid,CalibratedLens,ParticipatingVolume,VolumeSceneOptions,RegisteredVolumeRunner,RegisteredShutter}};
+    let keys=["scene","animation","options","volume","plate_directory","manifest_sha256","registration","calibrated_lens","shutter","reviewed_environment","output_dir"];
+    if a.as_object().is_none_or(|m|m.keys().any(|k|!keys.contains(&k.as_str()))){
+        return Err("unsupported_participating_volume: unknown argument; no transparent occluders or unsupported optical transport".into());
+    }
+    let registration=str_arg(a,"registration")?;
+    let lens=match (registration,a.get("calibrated_lens")){
+        ("per_frame_frozen_pinhole",None)=>None,
+        ("per_frame_frozen_brown_conrady",Some(_))=>Some(read::<CalibratedLens>(a,"calibrated_lens")?),
+        _=>return Err("invalid_participating_volume: explicit matched camera registration and optional calibrated_lens agreement required".into())
+    };
+    let scene:Scene=read(a,"scene")?;let animation:Animation=read(a,"animation")?;
+    let options:VolumeSceneOptions=read(a,"options")?;let volume:ParticipatingVolume=read(a,"volume")?;
+    let shutter:RegisteredShutter=read(a,"shutter")?;
+    let reviewed_probe=a.get("reviewed_environment").map(|_|read::<ReviewedProbe>(a,"reviewed_environment")).transpose()?;
+    let probe_bound=reviewed_probe.as_ref().map(ReviewedProbe::direction_bound).transpose()?.unwrap_or(0);
+    let reviewed=ReviewedPlateSequence::open(Path::new(str_arg(a,"plate_directory")?),str_arg(a,"manifest_sha256")?)?;
+    let spec=reviewed.spec();let w=spec.width as usize;let h=spec.height as usize;
+    let mut runner=RegisteredVolumeRunner::prepare(&scene,&animation,&options,&volume,w,h,spec.first_frame,spec.frame_count,(spec.rate_num,spec.rate_den),shutter,probe_bound)?;
+    let calibrated=lens.map(|l|CalibratedGrid::prepare(l,&scene.camera,w,h,options.pixel_grid)).transpose()?;
+    runner.admit_camera_lattice(calibrated.as_ref())?;
+    // Whole-shot camera, voxel-work and optical-ray admission precede
+    // original picture/probe payload checkout and any output publication.
+    let mut package=OutputSequence::new(Path::new(str_arg(a,"output_dir")?),spec)?;
+    let probe=reviewed_probe.map(|p|p.prepare(package.stage(),spec.gamut,spec.reference_white_nits)).transpose()?;
+    let scratch=package.stage().join("reviewed-inputs");std::fs::create_dir(&scratch).map_err(|e|e.to_string())?;
+    let mut frame_stats=Vec::with_capacity(spec.frame_count);
+    for i in 0..spec.frame_count{
+        crate::guard::check();let frame=spec.first_frame+i as i64;
+        let plate=reviewed.checkout(frame,&scratch)?;
+        let (picture,stats)=runner.render_next(frame,plate,calibrated.as_ref(),probe.as_ref().map(|p|&p.native))?;
+        let digest=hash_frame(&picture);let dst=package.frame_path(frame)?;
+        write_composite_profile(&picture,dst.to_str().ok_or("invalid UTF-8 staged frame")?,spec.gamut,spec.reference_white_nits,Some((frame,spec.rate_num,spec.rate_den)),calibrated.is_some(),false,false,true)?;
+        drop(picture);package.record_frame(frame,Some(&digest))?;
+        frame_stats.push(json!({"frame":frame,"stats":stats}));
+    }
+    std::fs::remove_dir(&scratch).map_err(|e|format!("remove private volume input scratch: {e}"))?;
+    let mut provenance=json!({"schema":"kimo.registered-participating-volume.1","registration":registration,
+        "source":reviewed.provenance(),"scene":scene,"animation":animation,"options":options,"volume":volume,"shutter":shutter,
+        "frame_plan":runner.frames(),"frame_stats":frame_stats,"planned_rays":runner.planned_rays(),"actual_native_optical_rays":runner.actual_rays(),
+        "planned_grid_work":runner.planned_grid_work(),"actual_grid_work":runner.actual_grid_work(),"preflight_grid_work":runner.preflight_grid_work(),
+        "actual_traversal_work":runner.traversal_work(),"compiled_triangle_samples":runner.compiled_triangle_samples(),"samples_per_pixel":runner.samples_per_pixel(),
+        "transport":"exact piecewise constant world voxel Beer optical depth and cell emission; deterministic Gauss-Legendre optical-transmittance-quantile single scattering; actual opaque geometry and finite light segments, virtual GGX attenuated through same medium",
+        "photo_terminal":"author-declared frozen radiance, finite known terminal depth; no inferred photo geometry or change to existing photographed surface illumination",
+        "phase":"normalized Henyey-Greenstein cosine between direction toward emitter and camera direction into scene",
+        "joint_before_resolve":true,"multiple_scattering":false,"arbitrary_transparent_occluders":false});
+    if let Some(grid)=&calibrated{provenance["calibrated_lens"]=json!(grid.descriptor());provenance["calibrated_lens_stats"]=json!(grid.stats());}
+    if let Some(p)=&probe{provenance["reviewed_environment"]=json!(p.input());provenance["environment_role"]=json!("exact reviewed solid-angle direct source quadrature; no inferred background");}
+    let receipt=package.finish_checked(provenance,||{
+        reviewed.verify_originals()?;
+        if let Some(p)=&probe{p.verify_original()?;}
+        Ok(())
+    })?;
+    let mut response=json!({"package":receipt,"size":[w,h],"first_frame":spec.first_frame,"frame_count":spec.frame_count,
+        "rate":{"num":spec.rate_num,"den":spec.rate_den},"registration":registration,"frame_stats":frame_stats,"frame_plan":runner.frames(),
+        "planned_rays":runner.planned_rays(),"actual_native_optical_rays":runner.actual_rays(),"planned_grid_work":runner.planned_grid_work(),
+        "actual_grid_work":runner.actual_grid_work(),"preflight_grid_work":runner.preflight_grid_work(),"actual_traversal_work":runner.traversal_work(),
+        "compiled_triangle_samples":runner.compiled_triangle_samples(),"samples_per_pixel":runner.samples_per_pixel(),
+        "joint_before_resolve":true,"source_snapshot_sha_verified":true,"output_words_reopened_verified":true,"multiple_scattering":false});
+    if let Some(grid)=&calibrated{response["calibrated_lens_stats"]=json!(grid.stats());}
     Ok(response)
 }

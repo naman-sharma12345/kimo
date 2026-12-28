@@ -6,6 +6,13 @@ use super::delivery::{json_file, Stage};
 use super::*;
 use crate::ext::verified_project_package as publish;
 
+#[path = "chromatic_affine.rs"]
+mod affine;
+#[path = "chromatic_multipart_sequence.rs"]
+mod multipart;
+pub(super) fn run_multipart(a: &Value) -> Res<Value> {
+    multipart::run(a)
+}
 const FIXED: u64 = 96 << 20;
 const TOTAL_OUTPUT: u64 = 8 << 30;
 const MODEL: &str = "reviewed_chromatic_joint_plate_contributions_v1";
@@ -38,6 +45,8 @@ struct Source {
     bytes: u64,
     sha256: String,
     source_part_index: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_part_name: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -273,13 +282,42 @@ impl Shot {
             {
                 return err("joint contribution requires exact contiguous frames, original per-plate rows and either all or no reviewed opaque backgrounds");
             }
+            let mut same_frame =
+                BTreeMap::<&Path, (&Source, BTreeSet<usize>, BTreeSet<&str>)>::new();
             for s in &f.sources {
-                if !paths.insert(&s.source_path) || s.source_part_index.is_some_and(|n| n >= 64) {
-                    return err(
-                        "duplicate original source path or unsupported selected part index",
+                if s.source_part_index.is_some_and(|n| n >= 64)
+                    || s.source_part_name.as_ref().is_some_and(|n| {
+                        n.is_empty() || n.len() > 255 || n.chars().any(char::is_control)
+                    })
+                {
+                    return err("unsupported selected part index or name");
+                }
+                if let Some((first, indices, names)) = same_frame.get_mut(s.source_path.as_path()) {
+                    if first.source_part_index.is_none()
+                        || first.source_part_name.is_none()
+                        || s.source_part_index.is_none()
+                        || s.source_part_name.is_none()
+                        || first.bytes != s.bytes
+                        || first.sha256 != s.sha256
+                        || !indices.insert(s.source_part_index.unwrap())
+                        || !names.insert(s.source_part_name.as_deref().unwrap())
+                    {
+                        return err("duplicate original source path requires same reviewed bytes/SHA and explicit disjoint original part indices and names in one frame");
+                    }
+                } else {
+                    if !paths.insert(&s.source_path) {
+                        return err("duplicate original source path reused across frames");
+                    }
+                    admit(&s.source_path, s.bytes, &s.sha256, &mut budget)?;
+                    same_frame.insert(
+                        s.source_path.as_path(),
+                        (
+                            s,
+                            s.source_part_index.into_iter().collect(),
+                            s.source_part_name.as_deref().into_iter().collect(),
+                        ),
                     );
                 }
-                admit(&s.source_path, s.bytes, &s.sha256, &mut budget)?;
             }
             if let Some(b) = &f.opaque_background {
                 admit(&b.path, b.bytes, &b.sha256, &mut budget)?;
@@ -460,12 +498,147 @@ impl RawAudit {
         json!({"sample_count_u32le_sha256":self.counts.finish_hex(),"native_planes_sha256":ch.iter().zip(self.planes).map(|(c,h)|(String::from_utf8_lossy(&c.name).to_string(),h.finish_hex())).collect::<BTreeMap<_,_>>(),"samples":self.samples})
     }
 }
+/// One physical source file is snapshotted and pinned once. Distinct
+/// original multipart readers own independent descriptors into that same
+/// immutable staged file, never duplicate the reviewed encoded payload.
+struct SharedSource {
+    plate: Plate,
+    snapshot: Snapshot,
+    requested: PathBuf,
+    indices: BTreeSet<usize>,
+    names: BTreeSet<String>,
+    first_index: Option<usize>,
+    first_name: Option<String>,
+    shared: bool,
+}
+struct FrameSnapshots {
+    original: BTreeMap<PathBuf, SharedSource>,
+}
+impl FrameSnapshots {
+    fn new() -> Self {
+        Self {
+            original: BTreeMap::new(),
+        }
+    }
+    fn get(
+        &mut self,
+        src: &Source,
+        stage: &Stage,
+        unique: &mut BTreeSet<PathBuf>,
+        source_bytes: &mut u64,
+    ) -> Res<&SharedSource> {
+        let canonical = canonical_regular(&src.source_path)?;
+        if let Some(old) = self.original.get_mut(&canonical) {
+            if old.requested != src.source_path
+                || old.first_index.is_none()
+                || old.first_name.is_none()
+                || src.source_part_index.is_none()
+                || src.source_part_name.is_none()
+                || old.snapshot.stamp.len() != src.bytes
+                || old.plate.sha256 != src.sha256
+                || !old.indices.insert(src.source_part_index.unwrap())
+                || !old.names.insert(src.source_part_name.clone().unwrap())
+            {
+                return err("duplicate canonical original requires one identical reviewed path and disjoint explicitly named multipart parts");
+            }
+            old.shared = true;
+        } else {
+            if !unique.insert(canonical.clone()) {
+                return err("joint contribution reuses a canonical original source across frames");
+            }
+            let plate = Plate {
+                source_path: canonical.clone(),
+                sha256: src.sha256.clone(),
+            };
+            let mut budget = src.bytes.min(*source_bytes);
+            let snapshot = Snapshot::copy(
+                &plate,
+                stage
+                    .dir
+                    .join(format!("reviewed-original-{}.exr", self.original.len())),
+                &mut budget,
+            )?;
+            if budget != 0 || snapshot.stamp.len() != src.bytes {
+                return err("joint contribution original byte count changed");
+            }
+            *source_bytes = source_bytes
+                .checked_sub(src.bytes)
+                .ok_or("joint contribution encoded input bound")?;
+            self.original.insert(
+                canonical.clone(),
+                SharedSource {
+                    plate,
+                    snapshot,
+                    requested: src.source_path.clone(),
+                    indices: src.source_part_index.into_iter().collect(),
+                    names: src.source_part_name.clone().into_iter().collect(),
+                    first_index: src.source_part_index,
+                    first_name: src.source_part_name.clone(),
+                    shared: false,
+                },
+            );
+        }
+        self.original
+            .get(&canonical)
+            .ok_or_else(|| "missing original snapshot".into())
+    }
+    fn finish(self, pins: &mut Vec<Pin>) -> Res<(usize, usize)> {
+        let count = self.original.len();
+        let mut shared = 0;
+        for (_, s) in self.original {
+            if s.shared {
+                shared += 1;
+            }
+            s.snapshot.verify(&s.plate)?;
+            if canonical_regular(&s.requested)? != s.plate.source_path {
+                return err("joint contribution original alias changed");
+            }
+            std::fs::remove_file(&s.snapshot.path)?;
+            pins.push(Pin {
+                requested: s.requested,
+                canonical: s.plate.source_path,
+                bytes: s.snapshot.stamp.len(),
+                sha256: s.plate.sha256,
+                stamp: s.snapshot.stamp,
+            });
+        }
+        Ok((count, shared))
+    }
+}
+fn verify_part_identity(reader: &RawReader, src: &Source, shared: bool) -> Res<()> {
+    if src
+        .source_part_name
+        .as_ref()
+        .is_some_and(|n| Some(n) != reader.source.part_name.as_ref())
+    {
+        return err("reviewed original multipart part name does not match selected part index");
+    }
+    // Explicit name/index selections cannot inherit a missing physical
+    // per-part chromaticity declaration in this strict source profile.
+    if (shared || src.source_part_name.is_some())
+        && (!reader.source.multipart || !reader.source.explicit_chromaticities)
+    {
+        return err(
+            "reviewed named original multipart part requires physically declared chromaticities",
+        );
+    }
+    if shared || src.source_part_name.is_some() {
+        if reader.attrs.contains_key(b"multiView".as_slice()) {
+            return err(
+                "reviewed named original multipart part cannot carry ambiguous multi-view metadata",
+            );
+        }
+        if let Some((kind, raw)) = reader.attrs.get(b"deepImageState".as_slice()) {
+            if kind != b"deepImageState" || raw.len() != 1 || raw[0] > 3 {
+                return err("unsupported original multipart deepImageState");
+            }
+        }
+    }
+    Ok(())
+}
 struct Reviewed {
     reader: RawReader,
     route: Route,
-    snapshot: Snapshot,
-    plate: Plate,
-    original: PathBuf,
     audit: RawAudit,
     report: Value,
 }
@@ -483,6 +656,7 @@ enum Kind {
     Abs(usize, usize),
     Joint(usize),
     Trans(usize),
+    Affine(usize),
 }
 struct Field {
     ch: FlatAovChannel,
@@ -713,12 +887,18 @@ fn verify_aov(
     Ok(())
 }
 pub(super) fn run(a: &Value) -> Res<Value> {
-    execute(a, false)
+    execute(a, false, false)
 }
 pub(super) fn run_groups(a: &Value) -> Res<Value> {
-    execute(a, true)
+    execute(a, true, false)
 }
-fn execute(a: &Value, by_group: bool) -> Res<Value> {
+pub(super) fn run_affine(a: &Value) -> Res<Value> {
+    execute(a, false, true)
+}
+pub(super) fn apply_affine(a: &Value) -> Res<Value> {
+    affine::apply(a)
+}
+fn execute(a: &Value, by_group: bool, affine_mode: bool) -> Res<Value> {
     let mut args = a.clone();
     let partition_input = if by_group {
         Some(serde_json::from_value(
@@ -727,6 +907,20 @@ fn execute(a: &Value, by_group: bool) -> Res<Value> {
                 .remove("groups")
                 .ok_or("missing reviewed ID partition groups")?,
         )?)
+    } else {
+        None
+    };
+    let basis = if affine_mode {
+        let o = args.as_object_mut().ok_or("expected affine shot object")?;
+        let from: usize =
+            serde_json::from_value(o.get("gamut").cloned().ok_or("missing source gamut")?)?;
+        let to: usize =
+            serde_json::from_value(o.remove("target_gamut").ok_or("missing target gamut")?)?;
+        let adaptation: String = serde_json::from_value(
+            o.remove("adaptation")
+                .ok_or("missing explicit adaptation")?,
+        )?;
+        Some(affine::Basis::new(from, to, &adaptation)?)
     } else {
         None
     };
@@ -739,9 +933,25 @@ fn execute(a: &Value, by_group: bool) -> Res<Value> {
         .as_ref()
         .map(Partition::labels)
         .unwrap_or_else(|| q.plates.iter().map(|l| l.name.clone()).collect());
-    let model = if by_group { GROUP_MODEL } else { MODEL };
-    let schema = if by_group { GROUP_SCHEMA } else { SCHEMA };
-    let spec = q.spec();
+    let model = if affine_mode {
+        affine::MODEL
+    } else if by_group {
+        GROUP_MODEL
+    } else {
+        MODEL
+    };
+    let schema = if affine_mode {
+        affine::SCHEMA
+    } else if by_group {
+        GROUP_SCHEMA
+    } else {
+        SCHEMA
+    };
+    let mut spec = q.spec();
+    if let Some(b) = &basis {
+        spec.gamut = b.to;
+    }
+    spec.validate()?;
     let limits = crate::resource_limits::current();
     let available = limits
         .memory_bytes
@@ -765,7 +975,11 @@ fn execute(a: &Value, by_group: bool) -> Res<Value> {
     let mut sample_budget = limits.max_samples.min(MAX_SAMPLES);
     let mut output_bytes = TOTAL_OUTPUT;
     let mut work = MAX_WORK;
-    let fields = fields(&labels);
+    let fields = if affine_mode {
+        affine::fields()
+    } else {
+        fields(&labels)
+    };
     let chans = fields.iter().map(|f| f.ch.clone()).collect::<Vec<_>>();
     let beauty_channels = ["A", "B", "G", "R"]
         .into_iter()
@@ -780,6 +994,7 @@ fn execute(a: &Value, by_group: bool) -> Res<Value> {
     for job in &q.frames {
         crate::guard::check();
         let mut input = Vec::<Reviewed>::new();
+        let mut snapshots = FrameSnapshots::new();
         let mut retained = 0u64;
         let mut beauty_meta = None;
         for (i, l) in q.plates.iter().enumerate() {
@@ -788,26 +1003,9 @@ fn execute(a: &Value, by_group: bool) -> Res<Value> {
                 .iter()
                 .find(|s| s.plate == l.name)
                 .ok_or("missing plate frame")?;
-            let canonical = canonical_regular(&src.source_path)?;
-            if !unique.insert(canonical.clone()) {
-                return err("joint contribution reuses a canonical original source");
-            }
-            let plate = Plate {
-                source_path: canonical,
-                sha256: src.sha256.clone(),
-            };
-            let mut budget = src.bytes.min(source_bytes);
-            let snapshot = Snapshot::copy(
-                &plate,
-                stage.dir.join(format!("reviewed-original-{i}.exr")),
-                &mut budget,
-            )?;
-            if budget != 0 || snapshot.stamp.len() != src.bytes {
-                return err("joint contribution original byte count changed");
-            }
-            source_bytes = source_bytes
-                .checked_sub(src.bytes)
-                .ok_or("joint contribution encoded input bound")?;
+            let shared = snapshots.get(src, &stage, &mut unique, &mut source_bytes)?;
+            let snapshot_path = shared.snapshot.path.clone();
+            let shared_file = shared.shared;
             let free = available
                 .checked_sub(retained)
                 .filter(|v| *v > 0)
@@ -816,7 +1014,7 @@ fn execute(a: &Value, by_group: bool) -> Res<Value> {
             admission.memory_bytes = free;
             let restore = crate::resource_limits::install(admission);
             let reader = Reader::open_impl(
-                &snapshot.path,
+                &snapshot_path,
                 src.source_part_index,
                 false,
                 None,
@@ -829,6 +1027,10 @@ fn execute(a: &Value, by_group: bool) -> Res<Value> {
             )?;
             drop(restore);
             let reader = RawReader::new(reader, None)?;
+            verify_part_identity(&reader, src, shared_file)?;
+            if let Some(b) = &basis {
+                b.source(&reader)?;
+            }
             let n = reader.source.declared_samples();
             sample_budget = sample_budget
                 .checked_sub(n)
@@ -869,6 +1071,9 @@ fn execute(a: &Value, by_group: bool) -> Res<Value> {
             let audit = RawAudit::new(&reader.output_channels);
             let mut report = json!({"source":src,"declared_original_samples":n,"source_part_index":reader.source.part_index,"native_id_manifest_semantic_sha256":semantic,
                 "original_compressed_id_manifest_sha256":reader.attrs.get(b"idManifest".as_slice()).map(|(_,b)|sha256_hex(b))});
+            if src.source_part_name.is_some() {
+                report["source_part_name"] = json!(reader.source.part_name);
+            }
             if by_group {
                 let map = route
                     .map
@@ -880,16 +1085,24 @@ fn execute(a: &Value, by_group: bool) -> Res<Value> {
             input.push(Reviewed {
                 reader,
                 route,
-                snapshot,
-                plate,
-                original: src.source_path.clone(),
                 audit,
                 report,
             });
         }
-        let layout = reg.as_ref().ok_or("empty contribution raster")?;
+        let original_layout = reg.as_ref().ok_or("empty contribution raster")?;
+        let target_layout = basis
+            .as_ref()
+            .map(|b| b.layout(original_layout))
+            .transpose()?;
+        let layout = target_layout.as_ref().unwrap_or(original_layout);
         let mut aov_meta = layout.meta.clone();
         let mut beauty_meta = beauty_meta.ok_or("missing contribution registration")?;
+        if affine_mode {
+            for k in original_layout.meta.keys() {
+                beauty_meta.remove(k);
+            }
+            beauty_meta.extend(layout.meta.clone());
+        }
         for key in [
             b"kimoPlateFrame".as_slice(),
             b"kimoPlateRateNum",
@@ -897,10 +1110,14 @@ fn execute(a: &Value, by_group: bool) -> Res<Value> {
         ] {
             aov_meta.insert(key.to_vec(), beauty_meta[key].clone());
         }
-        aov_meta.insert(
-            TAG.to_vec(),
-            (b"string".to_vec(), model.as_bytes().to_vec()),
-        );
+        if let Some(b) = &basis {
+            b.tags(&mut aov_meta);
+        } else {
+            aov_meta.insert(
+                TAG.to_vec(),
+                (b"string".to_vec(), model.as_bytes().to_vec()),
+            );
+        }
         let path = stage.dir.join(format!("frame_{:08}.exr", job.frame));
         let picture = job
             .opaque_background
@@ -938,6 +1155,7 @@ fn execute(a: &Value, by_group: bool) -> Res<Value> {
             })
             .transpose()?;
         let mut stats = Stats::default();
+        let mut errors = affine::ErrorReport::default();
         let mut membership = [0u64; 8];
         let mut h = Sha256::new();
         let mut bh = Sha256::new();
@@ -1001,6 +1219,37 @@ fn execute(a: &Value, by_group: bool) -> Res<Value> {
                     let at = (y * layout.w + x) * 4;
                     &f.d[at..at + 4]
                 });
+                if let Some(b) = &basis {
+                    let p = affine::solve(
+                        &records,
+                        backing,
+                        b,
+                        &mut work,
+                        &mut stats,
+                        &mut samples,
+                        &mut weights,
+                        &mut errors,
+                    )?;
+                    for (f, plane) in fields.iter().zip(&mut planes) {
+                        if let Kind::Affine(i) = f.kind {
+                            plane[x] = p.values[i];
+                        } else {
+                            return err("invalid affine field route");
+                        }
+                    }
+                    if bw.is_some() {
+                        for v in p.beauty {
+                            bh.update(&v.to_le_bytes());
+                        }
+                        for (j, v) in [p.beauty[3], p.beauty[2], p.beauty[1], p.beauty[0]]
+                            .into_iter()
+                            .enumerate()
+                        {
+                            bp[j][x] = v;
+                        }
+                    }
+                    continue;
+                }
                 let p = pixel(
                     &records,
                     labels.len(),
@@ -1016,6 +1265,7 @@ fn execute(a: &Value, by_group: bool) -> Res<Value> {
                         Kind::Abs(i, k) => p.abs[i][k],
                         Kind::Joint(k) => p.joint[k],
                         Kind::Trans(k) => p.trans[k],
+                        Kind::Affine(_) => return err("invalid legacy contribution field"),
                     };
                 }
                 if bw.is_some() {
@@ -1042,9 +1292,6 @@ fn execute(a: &Value, by_group: bool) -> Res<Value> {
             let Reviewed {
                 reader,
                 route: _,
-                snapshot,
-                plate,
-                original,
                 audit,
                 mut report,
             } = i;
@@ -1056,20 +1303,9 @@ fn execute(a: &Value, by_group: bool) -> Res<Value> {
             total += n;
             report["consumed_original_raw"] = audit.finish(&reader.output_channels);
             drop(reader);
-            snapshot.verify(&plate)?;
-            if canonical_regular(&original)? != plate.source_path {
-                return err("joint contribution original alias changed");
-            }
-            std::fs::remove_file(&snapshot.path)?;
-            pins.push(Pin {
-                requested: original,
-                canonical: plate.source_path,
-                bytes: snapshot.stamp.len(),
-                sha256: plate.sha256,
-                stamp: snapshot.stamp,
-            });
             per_plate.push(report);
         }
+        let (unique_snapshots, shared_snapshots) = snapshots.finish(&mut pins)?;
         drop(picture);
         if stats.points + stats.volumes != total {
             return err("joint contribution optical sample count differs from originals");
@@ -1096,6 +1332,13 @@ fn execute(a: &Value, by_group: bool) -> Res<Value> {
             .ok_or("invalid AOV filename")?;
         frame_rows.push(json!({"frame":job.frame,"file":file,"bytes":stamp.len(),"sha256":sha}));
         let mut rep = json!({"frame":job.frame,"sources":per_plate,"stats":stats,"native_float_scanline_planes_f32le_sha256":words,"opaque_background":job.opaque_background});
+        if affine_mode {
+            rep["stored_affine_precision"] = serde_json::to_value(&errors)?;
+        }
+        if shared_snapshots > 0 {
+            rep["unique_reviewed_deep_file_snapshots"] = json!(unique_snapshots);
+            rep["shared_multipart_file_snapshots"] = json!(shared_snapshots);
+        }
         if by_group {
             if membership.iter().sum::<u64>() != total {
                 return err("ID partition original record count is not exhaustive");
@@ -1146,6 +1389,15 @@ fn execute(a: &Value, by_group: bool) -> Res<Value> {
         "joint_radiance":"direct original-weighted accumulation; never sum rounded plate FLOAT words to reconstruct HDR joint result",
         "identity_policy":"every explicitly declared native ID word checked against original stable manifest; derived AOV contains no object-ID or scalar alpha proxy",
         "source_snapshot_and_final_rehash_verified":true,"aggregate_original_samples":limits.max_samples.min(MAX_SAMPLES)-sample_budget,"aggregate_source_decoded_bytes":MAX_BYTES-decoded,"aggregate_work":MAX_WORK-work,"frames":reports});
+    if let Some(b) = &basis {
+        m["profile"] = json!("full_signed_affine_target_transport_not_picture_or_alpha");
+        m["target_gamut"] = json!(b.to);
+        m["adaptation"] = json!("bradford");
+        p["scope"]=json!("original joint point/volume optics only in one reviewed renderer basis, full target RGB affine transport; general A separate, not OVER");
+        p["basis"] = b.provenance();
+        p["joint_radiance"]=json!("target radiance and direct opaque beauty use original binary64 weights and unrounded expansion products; utility stores independently rounded finite FLOAT coefficients; reapply precision is explicitly bounded, not exact original solve");
+        p["precision_scope"]=json!("conservative coefficient FLOAT storage and output rounding bound relative to the internal finite binary64 optical/matrix model, not a physical measurement or spectral error guarantee");
+    }
     if let Some(partition) = partition {
         m["groups"] = serde_json::to_value(&partition.groups)?;
         m["partition_labels"] = json!(labels);

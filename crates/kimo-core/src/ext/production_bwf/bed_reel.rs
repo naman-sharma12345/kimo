@@ -2,6 +2,10 @@
 //! Stream actual words and verify actual headers with no re-encoding or
 //! invented clock fill. Only the reopened complete reel is FIR-metered.
 use super::*;
+pub(super) fn shared_master_command()->Command{localization::shared_master_command()}
+#[path = "bed_cinema.rs"]
+mod cinema;
+pub(super) fn cinema_command()->Command{cinema::command()}
 #[path = "bed_localization.rs"]
 mod localization;
 pub(super) fn localization_command() -> Command { localization::command() }

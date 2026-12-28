@@ -117,7 +117,7 @@ pub(crate) fn pin_reviewed_snapshot(
 ) -> Result<(), String> {
     media_pins::validate(p)?;
     let a = asset(p, id)?.clone();
-    media_pins::inspect(&a, member)?;
+    if !crate::ext::verified_dpx::inspect_reviewed_member(p, &a, member)? { media_pins::inspect(&a, member)?; }
     compare_prior(p, &a, member, fp)?;
     let pin = media_pins::make_pin(&a, fp)?;
     if let Some(existing) = p.editorial.pinned_media.get(id) {
@@ -149,7 +149,7 @@ fn pin(s: &mut Session, a: &Value) -> Result<Value, String> {
         let a = asset(&s.project, &id)?;
         let path = media_pins::resolved_original(&s.project, a)?;
         let fp = crate::proxy::fingerprint(&path)?;
-        media_pins::inspect(a, &path)?;
+        if !crate::ext::verified_dpx::inspect_reviewed_member(&s.project, a, &path)? { media_pins::inspect(a, &path)?; }
         let origin = compare_prior(&s.project, a, &path, &fp)?;
         let pin = media_pins::make_pin(a, &fp)?;
         if let Some(existing) = candidate.editorial.pinned_media.get(&id) {
@@ -355,7 +355,7 @@ fn plan(p: &Project, a: &Value) -> Result<Plan, String> {
         }
         let fp = crate::proxy::fingerprint(&candidate)?;
         media_pins::check_fingerprint(&pin, &fp, id)?;
-        media_pins::inspect(old, &candidate)?;
+        if !crate::ext::verified_dpx::inspect_reviewed_member(p, old, &candidate)? { media_pins::inspect(old, &candidate)?; }
         if let Some(d) = record(p, shown) {
             if d.size != 0 && d.size != pin.bytes
                 || (!d.sha256.is_empty() && (d.hash_mode != "full" || d.sha256 != pin.sha256))

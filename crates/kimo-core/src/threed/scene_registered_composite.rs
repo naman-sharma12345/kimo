@@ -23,10 +23,16 @@ use absorber::{AbsorberPlan, AbsorberStats};
 #[path = "scene_registered_lens.rs"]
 mod lens;
 pub(crate) use lens::{CalibratedGrid, CalibratedLens};
+#[path = "scene_registered_glass.rs"]
+mod photographic_glass;
+#[path = "scene_registered_volume.rs"]
+mod participating_volume;
+pub(crate) use participating_volume::{ParticipatingVolume,VolumeSceneOptions,RegisteredVolumeRunner};
+pub(crate) use photographic_glass::{PhotographicGlass,PhotographicGlassOptions,PhotographicGlassRunner,PhotoEscape};
 #[path = "scene_registered_proxies.rs"]
 mod proxy;
 pub(crate) use proxy::PhotographicProxies;
-use proxy::{ProxyPlan, ProxyRole, ProxyStats};
+use proxy::{ProxyPlan, ProxyRole, ProxyStats, ReflectionStats};
 #[path = "scene_registered_rigs.rs"]
 mod rigs;
 use rigs::{RigPlan, RigStats};
@@ -299,6 +305,7 @@ struct CompositePlan<'p> {
     beauty_beams: Vec<Beam>,
     receiver_beams: Vec<Beam>,
     beauty_probe: &'p [Beam],
+    reflected_reference:Option<&'p Prepared>,
     receiver_probe: Vec<Beam>,
     has_probe: bool,
     samples: u64,
@@ -387,6 +394,7 @@ fn prepare_plan<'p>(
         beauty_beams,
         receiver_beams,
         beauty_probe,
+        reflected_reference:if proxies.has_reflections(){probe}else{None},
         receiver_probe,
         has_probe: probe.is_some(),
         samples,
@@ -467,6 +475,7 @@ fn render_raw(
         beauty_beams,
         receiver_beams,
         beauty_probe,
+        reflected_reference,
         receiver_probe,
         has_probe,
         samples,
@@ -513,6 +522,7 @@ fn render_raw(
     let mut beauty_stats = Stats::default();
     let mut receiver_stats = shadow_catcher::Stats::default();
     let mut proxy_stats = ProxyStats::default();
+    let mut reflection_stats=ReflectionStats::default();
     let mut probe_rays = shadow_catcher::ProbeRays::default();
     let mut stats = CompositeStats {
         caster_triangles: geometry.as_ref().map_or(0, |g| g.index.triangles()),
@@ -616,6 +626,13 @@ fn render_raw(
                             ProxyRole::Holdout=>{
                                 proxy_stats.mesh_holdout_subsamples+=1;
                                 base
+                            },
+                            ProxyRole::ReflectionReceiver=>{
+                                let p=g.surface(hit,&ray,differential,opts.pixel_grid,textures)?;
+                                let (rgb,identity)=proxy::reflection_delta(proxies,g,&p,base,&beauty_beams,beauty_probe,reflected_reference,
+                                    opts.ambient_irradiance,textures,&mut beauty_stats,work,&mut reflection_stats)?;
+                                for j in 0..3{untouched[j]&=identity[j];}
+                                rgb
                             },
                             ProxyRole::Receiver=>{
                                 proxy_stats.mesh_receiver_subsamples+=1;
@@ -898,6 +915,8 @@ fn render_raw(
             .and_then(|n|n.checked_add(if proxies.include_plane(){stats.primary_rays}else{0}))
             .and_then(|n|n.checked_add(proxy_stats.real_reference_light_rays))
             .and_then(|n|n.checked_add(proxy_stats.insert_light_rays))
+            .and_then(|n|n.checked_add(reflection_stats.real_reflected_queries))
+            .and_then(|n|n.checked_add(reflection_stats.virtual_reflected_queries))
             .and_then(|n|n.checked_add(beauty_stats.shadow_rays))
             .ok_or("limit_exceeded: actual photographic proxy sample rays")?;
         if actual>planned{return Err("internal: actual photographic proxy rays exceed admitted plan".into());}
@@ -905,18 +924,21 @@ fn render_raw(
         receiver_stats.blocked_rays+=proxy_stats.real_reference_blocked_rays+proxy_stats.insert_blocked_rays;
         probe_rays.rays+=proxy_stats.real_probe_rays+proxy_stats.insert_probe_rays;
         probe_rays.blocked+=proxy_stats.real_probe_blocked_rays+proxy_stats.insert_probe_blocked_rays;
+        if proxies.has_reflections(){
+            proxy_stats.reflection=Some(reflection_stats.clone());
+        }
         stats.photographic_proxies=Some(proxy_stats);
     }
     if has_probe {
         stats.reviewed_probe = Some(ProbeStats {
-            foreground_shadow_rays: beauty_stats.environment_shadow_rays,
-            foreground_blocked_rays: beauty_stats.environment_blocked_rays,
+            foreground_shadow_rays: beauty_stats.environment_shadow_rays-reflection_stats.secondary_probe_rays,
+            foreground_blocked_rays: beauty_stats.environment_blocked_rays-reflection_stats.secondary_probe_blocked_rays,
             receiver_shadow_rays: probe_rays.rays,
             receiver_blocked_rays: probe_rays.blocked,
         });
     }
-    stats.foreground_shadow_rays = beauty_stats.shadow_rays;
-    stats.foreground_blocked_rays = beauty_stats.blocked_rays;
+    stats.foreground_shadow_rays = beauty_stats.shadow_rays-reflection_stats.secondary_shadow_rays;
+    stats.foreground_blocked_rays = beauty_stats.blocked_rays-reflection_stats.secondary_blocked_rays;
     stats.receiver_shadow_rays = receiver_stats.shadow_rays;
     stats.receiver_blocked_rays = receiver_stats.blocked_rays;
     stats.traversal_work = start_work - *work;

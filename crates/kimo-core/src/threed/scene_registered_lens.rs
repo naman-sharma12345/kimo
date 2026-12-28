@@ -22,6 +22,15 @@ pub(crate) struct CalibratedLens {
     pub certified_radius: f64,
 }
 impl CalibratedLens {
+    pub(super) fn forward_photo(self,xy:[f64;2])->Result<[f64;2],String>{
+        if xy.iter().any(|v|!v.is_finite())||xy[0].hypot(xy[1])>=self.certified_radius {
+            return Err("invalid_photographic_glass: projection outside certified ideal lens disk".into());
+        }
+        let (distorted,_)=self.native().geom(xy);
+        let pixel=[self.cx_px+self.focal_px*distorted[0],self.cy_px+self.focal_px*distorted[1]];
+        if pixel.iter().any(|v|!v.is_finite()){return Err("invalid_photographic_glass: nonfinite forward lens projection".into());}
+        Ok(pixel)
+    }
     fn native(self) -> Lens {
         Lens {
             focal: self.focal_px,

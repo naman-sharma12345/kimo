@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 #[path = "bed_envelope.rs"]
 mod envelope;
+#[path = "bed_adm.rs"]
+mod adm;
+pub(super) fn adm_import_command() -> Command { adm::import_command() }
+pub(super) fn adm_command() -> Command { adm::command() }
 #[path = "bed_qc.rs"]
 mod qc;
 pub(super) fn qc_command() -> Command {
@@ -26,6 +30,8 @@ const LAYOUTS: [(&str, &[&str], u32); 3] = [
 ];
 pub(super) fn localization_command() -> Command { qc::localization_command() }
 
+pub(super) fn cinema_command()->Command{qc::cinema_command()}
+pub(super) fn shared_master_command()->Command{qc::shared_master_command()}
 const WIDTH: usize = 16; // 2 + 6 + 8
 const RATE: u64 = 48000;
 const MAX_COUNT: u64 = 120 * RATE;

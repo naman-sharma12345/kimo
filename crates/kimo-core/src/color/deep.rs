@@ -29,11 +29,28 @@ pub(crate) fn remap_chromatic_density_sequence(
 ) -> Result<serde_json::Value, String> {
     io::raw::remap_chromatic_density_sequence(a)
 }
+pub(crate) fn reweight_chromatic_light_group_sequence(
+    a: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    io::raw::reweight_chromatic_light_group_sequence(a)
+}
+pub(crate) fn partition_chromatic_deep_depth_sequence(
+    a: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    io::raw::partition_chromatic_deep_depth_sequence(a)
+}
+pub(crate) fn assemble_verified_chromatic_multipart_sequence(
+    a:&serde_json::Value,
+)->Result<serde_json::Value,String>{
+    io::raw::assemble_verified_chromatic_multipart_sequence(a)
+}
 pub(crate) fn chromatic_contribution_sequence(
     a: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {
     io::raw::chromatic_contribution_sequence(a)
 }
+pub(crate) fn chromatic_affine_transport(a:&serde_json::Value)->Result<serde_json::Value,String>{io::raw::chromatic_affine_transport(a)}
+pub(crate) fn apply_chromatic_affine_transport(a:&serde_json::Value)->Result<serde_json::Value,String>{io::raw::apply_chromatic_affine_transport(a)}
 pub(crate) fn chromatic_group_sequence(
     a: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {

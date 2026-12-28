@@ -135,7 +135,11 @@ fn reference(
     // remapped source is not automatically a small reference decode.
     let mut largest_source = 0;
     for (clip, _) in audible(p) {
-        let (v, _) = audio_view(clip);
+        let transition=crate::av_link::managed_recorder_crossfade_view(p,clip)?;
+        let (v,_) = match transition.as_ref() {
+            Some((v,_))=>(std::borrow::Cow::Borrowed(v),0.),
+            None=>audio_view(clip),
+        };
         if !v.speed.is_finite() || v.speed <= 0.0 {
             return Err("audio reference mix requires a positive finite clip speed".into());
         }

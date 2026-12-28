@@ -93,6 +93,7 @@ pub fn probe(path: &str) -> Result<(u32, u32, f64, f64), String> {
     if path.ends_with(".kimopx") { let f=crate::pixels::read(path)?; return Ok((f.w as u32,f.h as u32,0.,25.)); }
     if [".tif",".tiff"].iter().any(|e|path.to_lowercase().ends_with(e)){let(w,h)=crate::color::interchange::tiff_size(path)?;return Ok((w,h,0.,25.))}
     if path.to_ascii_lowercase().ends_with(".exr"){let(w,h)=crate::color::exr_channels::native_still_size(path,false)?;return Ok((w,h,0.,25.))}
+    if path.to_ascii_lowercase().ends_with(".dpx"){if let Ok((w,h))=crate::ext::verified_dpx::native_size(std::path::Path::new(path)){return Ok((w,h,0.,25.))}}
     let out = Command::new("ffprobe").args(["-v", "error", "-select_streams", "v:0", "-show_entries",
         "stream=width,height,r_frame_rate,duration:format=duration", "-of", "json", path])
         .output().map_err(|e| format!("ffprobe: {e}"))?;
@@ -378,8 +379,12 @@ fn decode_grid(p: &Project, c: &Clip, path: &str, a: usize, n: usize, seek_base:
     decode_grid_at(p,c,path,a,n,seek_base,via_file,limit,strict,p.fps,false)
 }
 fn decode_grid_at(p: &Project,c: &Clip,path:&str,a:usize,n:usize,seek_base:Option<(f64,i64)>,via_file:bool,limit:usize,strict:bool,fps:f64,independent:bool)->Result<Frames,String>{
-    if matches!(&c.source,Source::Media{asset} if original_vfr::has_binding(p,asset)){return Err("bound original-native VFR requires exact presentation record-grid preparation; legacy FPS decoder refused".into())}
+    if c.native_vfr_timewarp.is_some()||matches!(&c.source,Source::Media{asset} if original_vfr::has_binding(p,asset)){return Err("bound original-native VFR requires exact presentation record-grid preparation; legacy FPS decoder refused".into())}
     let (w, h) = (p.width, p.height);
+    if crate::ext::verified_dpx::binding(p,c).is_some(){
+        let f=crate::ext::verified_dpx::decode_bound(p,c,path,limit)?;
+        return Ok(Frames{still:true,working_linear:true,quantized:Default::default(),linear_buf:Some(f.d),buf:vec![],fs:w as usize*h as usize*4,first:0});
+    }
     if crate::ext::flat_exr_aux::bound(c) {
         let f=crate::ext::flat_exr_aux::beauty_frame(p,c,path,limit)?;
         return Ok(Frames{still:true,working_linear:true,quantized:Default::default(),linear_buf:Some(f.d),buf:vec![],fs:w as usize*h as usize*4,first:0});
@@ -656,6 +661,7 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
     crate::sequence::validate_snapshot(p)?;
     crate::reverse_picture::validate_project(p)?;
     original_vfr::validate_project(p)?;
+    crate::ext::verified_dpx::validate_project(p)?;
     cache.sequence_inputs=crate::sequence::pins::prepare(p,&cache.sequence_inputs,cache.export_mode)?;
     if !cache.export_mode&&!cache.temporal_scope&&!cache.media_scope {cache.media_verified.clear();}
     crate::color::pipeline::validate_hlg_reference_input_project(p)?;
@@ -821,6 +827,7 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
         }else{sig};
         let sig=if crate::ext::flat_exr_aux::bound(c){format!("{sig}|registered-exr|{:?}",c.effects[0].strings)}else{sig};
         let sig = if let Some(media_pin)=original_pin {format!("{sig}|pinned_original|{}",media_pin.sha256)} else {sig};
+        let sig=if let Some(dpx)=crate::ext::verified_dpx::signature(p,c){format!("{sig}|native_dpx_verified|{dpx}|")}else{sig};
         let sig = if let Some(clock)=&c.analytic_speed_curve{format!("{sig}|analytic_v2|{}",clock.signature())}else{sig};
         let sig = if crate::reframe::active(c) { format!("{sig}|reframe|{}", crate::reframe::sig(c)) } else { sig };
         let sig = match &c.time_remap { Some(r) => format!("{sig}|remap|{}|{}", serde_json::to_string(&r.curve).unwrap_or_default(), r.offset), None => sig };
@@ -1674,6 +1681,7 @@ pub fn render_frame_opts(p_in: &Project, t: f64, cache: &Cache, transparent: boo
     let _pinned_inputs=crate::sequence::pins::enter(p,&cache.sequence_inputs)?;
     p.color_pipeline.validate()?;p.grade_scopes.validate(p)?;
     original_vfr::validate_render_cache(p,t,cache)?;
+    crate::ext::verified_dpx::validate_project(p)?;
     crate::sequence::validate_snapshot(p)?;
     crate::scene3d::validate_holdout_project(p)?;
     crate::ext::st_map::validate_project(p)?;
@@ -1705,6 +1713,11 @@ pub fn render_frame_opts(p_in: &Project, t: f64, cache: &Cache, transparent: boo
         if let Source::Media{asset}=&c.source {
             if actual_picture(p,c){
                 crate::media_pins::require_prepared(p,asset,&cache.media_verified)?;
+                if let Some(dpx)=crate::ext::verified_dpx::signature(p,c){
+                    crate::media_pins::verify_asset(p,asset)?;
+                    let marker=format!("|native_dpx_verified|{dpx}|");
+                    if !cache.frames.get(&c.id).is_some_and(|(sig,fr,_)|sig.contains(&marker)&&fr.still&&fr.working_linear){return Err("verified DPX prepared native working raster unavailable or stale; no fallback".into())}
+                }
                 if c.reverse_picture.is_none()&&independent_grid(c,cache){require_exact_picture_window(p,c,clip_local_time(c,t),cache)?;}
             }
         }
@@ -1934,7 +1947,7 @@ pub fn render_png_with(p: &Project, t: f64, path: &str, cache: &mut Cache, fc: O
     let mut f = match fc { Some(fc) => crate::framecache::render_cached(fc, p, t, cache)?, None => render_frame(p, t, cache)? };
     let finish=crate::color::display_finish::Prepared::for_project(p)?;
     crate::color::display_finish::output(p,&mut f,(t*p.fps).round() as u64,finish.as_ref())?;
-    if original_vfr::has_project(p)||crate::ext::flat_exr_aux::project_has_crypto(p){return staged_output::publish_completed(path,|draft|{write_image(&f,draft)?;original_vfr::verify_used(p)?;crate::ext::flat_exr_aux::verify_crypto_project(p)})}
+    if (original_vfr::has_project(p)||crate::ext::verified_dpx::has_project(p))||crate::ext::flat_exr_aux::project_has_crypto(p){return staged_output::publish_completed(path,|draft|{write_image(&f,draft)?;original_vfr::verify_used(p)?;crate::ext::flat_exr_aux::verify_crypto_project(p)})}
     write_image(&f,path)
 }
 
@@ -1999,7 +2012,7 @@ pub fn export_alpha_opts(p: &Project, path: &str, format: &str, t_in: f64, t_out
     match format {
         "prores4444" | "webm" => staged_output::publish_completed(path,
             |draft| export_alpha_at(p, draft, format, t_in, t_out, audio)),
-        "png" | "png16" if original_vfr::has_project(p) => Err("original-native VFR requires transactional delivery; legacy PNG sequences are not atomic; use staged render_high_bit_still or lossless movie".into()),
+        "png" | "png16" if original_vfr::has_project(p)||crate::ext::verified_dpx::has_project(p) => Err("original-native VFR requires transactional delivery; legacy PNG sequences are not atomic; use staged render_high_bit_still or lossless movie".into()),
         "png" | "png16" if crate::ext::flat_exr_aux::project_has_crypto_shot(p) => Err("reviewed Cryptomatte shot requires transactional delivery; legacy PNG sequences are not atomic; use native EXR sequence or staged movie".into()),
         "png" | "png16" if audio => Err("PNG sequences cannot carry audio; use prores4444 or webm, or export audio separately".into()),
         _ => export_alpha_at(p, path, format, t_in, t_out, false),
@@ -2064,7 +2077,7 @@ fn export_alpha_at(p: &Project, path: &str, format: &str, t_in: f64, t_out: f64,
 /// Join picture-only range exports (`export` with `audio:false`) in order with a stream copy, then mux ONE continuous audio stream for the same
 /// timeline span, so no AAC priming gap appears at the seams. `start` is the timeline time of the first part's first frame.
 pub fn join_export(p: &Project, parts: &[String], path: &str, start: f64) -> Result<f64, String> {
-    if original_vfr::has_project(p) { return Err("direct picture-part join has no original-native VFR source-frame evidence; use export or export_job_start".into()); }
+    if original_vfr::has_project(p)||crate::ext::verified_dpx::has_project(p) { return Err("direct picture-part join has no original-native VFR source-frame evidence; use export or export_job_start".into()); }
     crate::color::pipeline::reject_reference_route(p,"ordinary picture-part join")?;
     staged_output::publish_completed(path, |dst| join_export_at(p, parts, dst, start))
 }

@@ -1,0 +1,114 @@
+{
+  "native_source_commit": "ac0082ee8ff4",
+  "native_sha256": "b6882643df0be2c7f1a9b1e34d3bcaf1ba5788311cce45bd36c9b81761096aea",
+  "sdk": {
+    "sdk": "3.5.5",
+    "edited": {
+      "native_words_exact": 800,
+      "unchanged_optical_words": 320,
+      "modified_words": 180,
+      "selected_samples": 28,
+      "unselected_samples": 12,
+      "unselected_group_words": 108
+    },
+    "unity": {
+      "native_words_exact": 800,
+      "unchanged_optical_words": 320,
+      "modified_words": 0,
+      "selected_samples": 28,
+      "unselected_samples": 12,
+      "unselected_group_words": 108
+    },
+    "rational_product": {
+      "native_words_exact": 20,
+      "unchanged_optical_words": 8,
+      "modified_words": 4,
+      "selected_samples": 1,
+      "unselected_samples": 0,
+      "unselected_group_words": 0
+    },
+    "refusals": [
+      "prior-package",
+      "hidden-overflow",
+      "missing-group",
+      "local-alpha",
+      "wrong-contract",
+      "duplicate-group",
+      "omitted-group",
+      "nonexistent-material",
+      "stale-final-frame",
+      "partial-material",
+      "late-remap",
+      "unknown-paired-word",
+      "hidden-nonfinite",
+      "native-half-group"
+    ],
+    "original_optics": {
+      "words": 128,
+      "bit_exact": 128,
+      "max_ulps": 0
+    },
+    "edited_optics": {
+      "words": 128,
+      "bit_exact": 128,
+      "max_ulps": 0
+    }
+  },
+  "stock": {
+    "stock_sha256": "54ae5e5fc70a655c78605ff5e4d3570dc16f136af60baaa6d64a78733b36cacb",
+    "source": "Aerial Shot Of Sea With Speedboat / bellergy / CC0 1.0",
+    "source_frame_indices": [
+      0,
+      3,
+      6
+    ],
+    "native": {
+      "native_words_exact": 133740,
+      "unchanged_optical_words": 53496,
+      "modified_words": 38358,
+      "selected_samples": 4262,
+      "unselected_samples": 2425,
+      "unselected_group_words": 21825
+    },
+    "original_optical": {
+      "words": 248832,
+      "bit_exact": 248832,
+      "max_ulps": 0
+    },
+    "edited_optical": {
+      "words": 248832,
+      "bit_exact": 248832,
+      "max_ulps": 0
+    },
+    "full_rgb_general_transmission_exact": true,
+    "unchanged_outside_selected_pixels": [
+      19322,
+      19314,
+      19310
+    ],
+    "picture_changed_pixels": [
+      1414,
+      1422,
+      1426
+    ],
+    "late_same_stat_original_rejected": true,
+    "racing_destination_preserved": true,
+    "exact_timeline_replay_words": 497664,
+    "scope": "operator-authored original key, fill and rim for selected hero and unselected prop, independently authored chromatic absorber; no inferred relighting or geometry"
+  },
+  "retained_native_deep_frame_sha256": [
+    "309dab535486b1635f89625407635a3358b3efa3f68c93ca3b06edccb4f56263",
+    "62da62a8601b751d2bc9dd6ae189e901053b116876facc135601fbb55e731748",
+    "a369c856951505ef1b41741c8d7c4c478cc69fd8e0b559e100413b0753170cc4"
+  ],
+  "original_opaque_frame_sha256": [
+    "c0a960fbaeb52ee4eb3d919d77368445d42bb989db371090b7673a8554389fca",
+    "db72a4407c5575ea52bf581de5d440ef24a5662999bf5a13ee04edbe9088e2e0",
+    "4b214a37cda414e5ef6196795262a910e2450ef6b2b29f12c670947ff991bd46"
+  ],
+  "edited_opaque_frame_sha256": [
+    "bc64b07317aae18ff6c547b810e2125901842480290e95ea48984237113db316",
+    "94b0858f9859831eeb2d0116cd0cdebcb41318fae2061ebfa4196268a6ab9983",
+    "0bbb2baa47a1e335d2350931d3f2ab246c0ba39c225a0e785f5a63f30f99d168"
+  ]
+}

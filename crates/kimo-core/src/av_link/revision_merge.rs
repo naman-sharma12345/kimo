@@ -1020,6 +1020,12 @@ pub(crate) fn run(s: &mut Session, a: &Value) -> Result<Value, String> {
     let incoming = str_arg(a, "theirs")?;
     let b = read_revision(s, base)?;
     let t = read_revision(s, incoming)?;
+    if [&b.p, &t.p, &s.project]
+        .into_iter()
+        .any(crate::av_link::managed_recorder_crossfade_has)
+    {
+        return Err("verified editorial merge cannot transfer managed recorder crossfade state; clear or print the source transition explicitly".into());
+    }
     let digest = sequence::plan_state::digest(
         &s.project,
         &(base, incoming, &b.sha, &t.sha),

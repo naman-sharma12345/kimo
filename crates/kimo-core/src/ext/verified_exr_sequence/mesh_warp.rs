@@ -12,6 +12,11 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 #[path = "mesh_warp/kernel.rs"]
 mod kernel;
+#[path = "mesh_warp/rolling_tool.rs"]
+mod rolling_tool;
+pub(super) fn rolling_command() -> Command {
+    rolling_tool::command()
+}
 
 const TOTAL_TEXELS: usize = 32_000_000;
 const TOTAL_WORK: usize = 1_000_000_000;

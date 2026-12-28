@@ -171,6 +171,43 @@ pub(super) fn splice(
     if delta % k.sample != 0 {
         return Err("managed extract requires the exact common frame/sample lattice".into());
     }
+    transform(p, candidate, k, selected, allowed, |start, end| {
+        let mut pieces = vec![];
+        if start < lo {
+            pieces.push((start, end.min(lo), 0));
+        }
+        if end > hi {
+            pieces.push((start.max(hi), end, delta));
+        }
+        Ok(pieces)
+    })
+}
+
+/// Shared exact managed interval projection. The mapping is in original
+/// source frame order and never observes transient placements.
+pub(super) fn transform(
+    p: &Project,
+    candidate: &mut Project,
+    k: Clock,
+    selected: &BTreeSet<String>,
+    allowed: &BTreeSet<String>,
+    map: impl Fn(i64, i64) -> Result<Vec<(i64, i64, i64)>, String>,
+) -> Result<ResultParts, String> {
+    transform_with_copies(p, candidate, k, selected, allowed, map, |_, _| Ok(vec![]))
+}
+
+/// The existing-owner mapping remains disjoint. Donor intersections are
+/// explicitly separate and always receive a fresh owner and every fresh
+/// hidden/live identity, even when they precisely cover a whole reel.
+pub(super) fn transform_with_copies(
+    p: &Project,
+    candidate: &mut Project,
+    k: Clock,
+    selected: &BTreeSet<String>,
+    allowed: &BTreeSet<String>,
+    map: impl Fn(i64, i64) -> Result<Vec<(i64, i64, i64)>, String>,
+    copies: impl Fn(i64, i64) -> Result<Vec<(i64, i64, i64)>, String>,
+) -> Result<ResultParts, String> {
     if !p.hooks.is_empty() || p.surround_mix.is_some() || p.master_speech_level != 0. {
         return Err("managed extract refuses live hooks and master/surround processing".into());
     }
@@ -181,6 +218,7 @@ pub(super) fn splice(
     let mut affected_reels = vec![];
     let mut material_count = 0usize;
     let mut discovered = BTreeSet::new();
+    let mut projected_count = 0usize;
     // Iterate in original track order, not heap/ID order. New right groups
     // always occupy the immediately adjacent layer slot of their old owner.
     for track in &p.tracks {
@@ -196,9 +234,31 @@ pub(super) fn splice(
         else {
             continue;
         };
-        if mc::af(k, g.start + g.duration)? <= lo {
+        let a = mc::af(k, g.start)?;
+        let b = mc::af(k, g.start + g.duration)?;
+        let pieces = map(a, b)?;
+        let donor = copies(a, b)?;
+        if pieces == [(a, b, 0)] && donor.is_empty() {
             continue;
         }
+        if pieces.is_empty() && !donor.is_empty() {
+            return Err("managed copy must retain the original owner".into());
+        }
+        for spans in [&pieces, &donor] {
+            let mut prior = a;
+            for &(start, end, delta) in spans {
+                if start < prior
+                    || end <= start
+                    || end > b
+                    || delta % k.frame != 0
+                    || delta % k.sample != 0
+                {
+                    return Err("managed transformation needs ordered disjoint source pieces and common-lattice shifts".into());
+                }
+                prior = end;
+            }
+        }
+        let retained_count = pieces.len();
         let mc::Existing {
             g,
             start,
@@ -246,21 +306,15 @@ pub(super) fn splice(
         // Cases: wholly removed; one retained edge; or two independently
         // editable halves. Keep group/track identity with the sole survivor
         // or the left one. A wholly removed group leaves an empty track.
-        let mut pieces = vec![];
-        if start < lo {
-            pieces.push((start, end.min(lo), 0));
-        }
-        if end > hi {
-            pieces.push((start.max(hi), end, delta));
-        }
         let mut rows = vec![];
         let mut survivors = BTreeSet::new();
         candidate.editorial.multicams.remove(gid);
         if pieces.is_empty() {
             candidate.tracks[ix].clips.clear();
         }
-        for (n, (a, b, shift)) in pieces.into_iter().enumerate() {
+        for (n, (a, b, shift)) in pieces.into_iter().chain(donor).enumerate() {
             crate::guard::check();
+            let is_copy = n >= retained_count;
             if a >= b {
                 return Err("managed extract retained empty reel".into());
             }
@@ -280,7 +334,7 @@ pub(super) fn splice(
                 result.added_tracks.insert(y.clone());
                 (x, y)
             };
-            let mut proj = if (a, b) == (start, end) {
+            let mut proj = if (a, b) == (start, end) && !is_copy {
                 // Pure downstream translation preserves the exact stored
                 // source settings, switch offsets, durations and IDs.
                 let mut q = Projection::new(g.clone(), a);
@@ -296,12 +350,12 @@ pub(super) fn splice(
                 }
                 let mut q = Projection::new(recipe, a);
                 for o in old.values().filter(|x| x.start < b && x.end > a) {
-                    let id = if n != 0 && o.start < lo {
+                    let id = if is_copy || survivors.contains(&o.id) {
                         mc::allocate(candidate, &mut used)?
                     } else {
                         o.id.clone()
                     };
-                    q.picture(
+                    q.picture_with_copy(
                         p,
                         k,
                         o,
@@ -309,6 +363,7 @@ pub(super) fn splice(
                         o.end.min(b),
                         id,
                         n == 0 && a == start,
+                        is_copy,
                     )?;
                 }
                 let (orig_a, _) = mc::audio_bounds(k, start, end)?;
@@ -339,6 +394,12 @@ pub(super) fn splice(
                 q.seal()?;
                 q
             };
+            projected_count = projected_count
+                .checked_add(proj.clips.len() + proj.recipe.angles.len())
+                .ok_or("managed projection count overflow")?;
+            if projected_count > MAX_ROWS {
+                return Err("managed projection exceeds bounded piece count".into());
+            }
             moved_projection(&mut proj, k, shift)?;
             let (fa, fb) = (a + shift / k.frame, b + shift / k.frame);
             let (aa, bb) = mc::audio_bounds(k, a, b)?;
@@ -382,7 +443,11 @@ pub(super) fn splice(
                     );
                 }
             }
-            rows.push(report(candidate, &ng, k, (a, b), shift / k.frame)?);
+            let mut piece_report = report(candidate, &ng, k, (a, b), shift / k.frame)?;
+            if is_copy {
+                piece_report["donor_copy"] = json!(true);
+            }
+            rows.push(piece_report);
             affected_reels.push(ng);
         }
         result.removed_clips.extend(

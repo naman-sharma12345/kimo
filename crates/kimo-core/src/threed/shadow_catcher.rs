@@ -152,6 +152,28 @@ impl Plane {
             half: r.half_size,
         })
     }
+    /// Actual finite screen point, parameterized over [0,1] on each axis.
+    /// Used only by the photographic optical projection support certificate.
+    pub(super) fn screen_point(&self,s:f64,t:f64)->V3{
+        std::array::from_fn(|j|self.center[j]+self.u[j]*(2.*s-1.)*self.half[0]+self.v[j]*(2.*t-1.)*self.half[1])
+    }
+    pub(super) fn strictly_front(&self,p:V3)->bool{
+        let delta=sub(p,self.center);
+        let scale=(0..3).map(|j|p[j].abs()+self.center[j].abs()).sum::<f64>()+1.;
+        dot(self.n,delta)>128.*f64::EPSILON*scale
+    }
+    pub(super) fn screen_reconstruct(&self,p:V3)->Result<V3,String>{
+        let q=sub(p,self.center);let u=dot(q,self.u);let v=dot(q,self.v);
+        if u.abs()>self.half[0]||v.abs()>self.half[1]{
+            return Err("invalid_photographic_glass: exterior point beyond the finite projection screen".into());
+        }
+        let r=std::array::from_fn(|j|self.center[j]+self.u[j]*u+self.v[j]*v);
+        let scale=(0..3).map(|j|p[j].abs()+self.center[j].abs()+self.half[0]+self.half[1]).sum::<f64>()+1.;
+        if (0..3).any(|j|(r[j]-p[j]).abs()>256.*f64::EPSILON*scale){
+            return Err("invalid_photographic_glass: insufficient numerical screen intersection conditioning".into());
+        }
+        Ok(r)
+    }
     /// Ray parameter = camera-axis positive depth, not Euclidean distance.
     fn hit(&self, eye: V3, direction: V3, near: f64) -> Option<V3> {
         self.hit_depth(eye, direction, near).map(|(_, p)| p)

@@ -47,12 +47,16 @@ fn project_merge(ss: &mut Session, a: &Value) -> Result<Value, String> {
     if a.get("expected_plan_sha256").is_some() { return Err("expected_plan_sha256 requires merge_profile verified_editorial".into()); }
     let base_rev = str_arg(a, "base")?; let theirs_rev = str_arg(a, "theirs")?;
     let base = resolve_rev(ss, base_rev)?; let theirs = resolve_rev(ss, theirs_rev)?;
+    if [&base,&theirs,&ss.project].into_iter().any(crate::av_link::managed_recorder_crossfade_has){return Err("project_merge cannot transfer a managed recorder crossfade; clear or print the source transition explicitly".into());}
     crate::media_pins::validate(&base)?;crate::media_pins::validate(&theirs)?;
     if base.editorial.pinned_media!=theirs.editorial.pinned_media || base.editorial.pinned_media!=ss.project.editorial.pinned_media{
         return Err("clip-only project_merge cannot reconcile differing original-media pin identities; apply verified relink/pin operations first".into())
     }
     if base.editorial.pinned_sequence_inputs!=theirs.editorial.pinned_sequence_inputs || base.editorial.pinned_sequence_inputs!=ss.project.editorial.pinned_sequence_inputs{
         return Err("clip-only project_merge cannot reconcile differing content-pinned font/LUT resource identities; use a verified sequence transfer or coordinated resource pin operations first".into())
+    }
+    if base.editorial.verified_dpx!=theirs.editorial.verified_dpx || base.editorial.verified_dpx!=ss.project.editorial.verified_dpx {
+        return Err("clip-only project_merge cannot reconcile differing verified DPX source interpretations; preserve the reviewed registry or reconform explicitly".into());
     }
     crate::av_link::validate(&base)?;
     crate::av_link::validate(&theirs)?;

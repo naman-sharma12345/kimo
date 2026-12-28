@@ -1262,3 +1262,263 @@ fn explicit_native_aperture_conform_record_grid_cache_reopen_and_refusals() {
     op(&mut s, "delete_clip", json!({"clip_id":clip}));
     assert_eq!(crate::buildinfo::project_schema_version(&s.project), 31);
 }
+
+#[test]
+fn exact_native_timewarp_actual_forward_reverse_hold_split_trim_and_cache() {
+    let d = Temp::new();
+    let src = d.path("timewarp.mp4");
+    movie(&src, true);
+    let (mut s, id, tr, clip) = setup(&src);
+    op(
+        &mut s,
+        "project_set",
+        json!({"render_quality":"current","auto_motion_blur":0}),
+    );
+    set_managed(&mut s, 0);
+    op(
+        &mut s,
+        "trim_clip",
+        json!({"clip_id":clip,"duration":at(14)}),
+    );
+    enroll(&mut s, &id);
+    let keys=[(0,492),(3,1042),(5,1042),(9,321),(12,1683),(14,2004)]
+        .into_iter().map(|(record_frame,source_tick_num)|json!({"record_frame":record_frame,"source_tick_num":source_tick_num})).collect::<Vec<_>>();
+    let cmd = json!({"clip_id":clip,"enabled":true,"tick_den":4,"keys":keys});
+    op(&mut s, "set_original_vfr_timewarp", cmd.clone());
+    assert_eq!(crate::buildinfo::project_schema_version(&s.project), 32);
+    let binding = s.project.editorial.original_vfr[&id].clone();
+    let native = raw(&src, "yuv420p");
+    let ticks_exact = [
+        123, 168, 214, 260, 260, 260, 215, 170, 125, 80, 193, 307, 420, 460,
+    ];
+    let points = ticks();
+    let expected = ticks_exact
+        .iter()
+        .map(|&t| {
+            let j = points.partition_point(|x| *x <= t) - 1;
+            let bytes = W * H * 3 / 2;
+            managed::Converter::new(W, H, 0)
+                .unwrap()
+                .decode(&native[j * bytes..(j + 1) * bytes])
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    let mut cache = Cache::new();
+    render::prepare_range(&s.project, &mut cache, at(4), at(17)).unwrap();
+    for (i, want) in expected.iter().enumerate() {
+        compare_float(
+            &render::render_frame(&s.project, at(4 + i), &cache)
+                .unwrap()
+                .d,
+            want,
+            "actual timewarp native ordinal",
+        );
+    }
+    let mut changed = cmd.clone();
+    changed["keys"][1]["source_tick_num"] = json!(803);
+    op(&mut s, "set_original_vfr_timewarp", changed);
+    assert!(
+        render::render_frame(&s.project, at(5), &cache).is_err(),
+        "old mapped window must be re-prepared"
+    );
+    op(&mut s, "set_original_vfr_timewarp", cmd.clone());
+    assert_eq!(s.project.editorial.original_vfr[&id], binding);
+    let split = op(&mut s, "split_clip", json!({"clip_id":clip,"at":at(11)}));
+    let right = split["right_clip_id"].as_str().unwrap();
+    let maps = [
+        s.project
+            .find_clip(&clip)
+            .unwrap()
+            .native_vfr_timewarp
+            .as_ref()
+            .unwrap(),
+        s.project
+            .find_clip(right)
+            .unwrap()
+            .native_vfr_timewarp
+            .as_ref()
+            .unwrap(),
+    ];
+    assert_eq!(
+        (
+            maps[0].window_start,
+            maps[0].window_count,
+            maps[1].window_start,
+            maps[1].window_count
+        ),
+        (0, 7, 7, 7)
+    );
+    render::prepare_range(&s.project, &mut cache, at(4), at(17)).unwrap();
+    for (i, want) in expected.iter().enumerate() {
+        compare_float(
+            &render::render_frame(&s.project, at(4 + i), &cache)
+                .unwrap()
+                .d,
+            want,
+            "split same retained native curve",
+        );
+    }
+    op(
+        &mut s,
+        "trim_clip",
+        json!({"clip_id":right,"duration":at(5)}),
+    );
+    assert_eq!(
+        s.project
+            .find_clip(right)
+            .unwrap()
+            .native_vfr_timewarp
+            .as_ref()
+            .unwrap()
+            .window_count,
+        5
+    );
+    refused(&mut s, "trim_clip", json!({"clip_id":right,"in_point":0.5}));
+    refused(
+        &mut s,
+        "trim_clip",
+        json!({"clip_id":right,"duration":at(8)}),
+    );
+    refused(&mut s, "set_speed", json!({"clip_id":right,"speed":0.5}));
+    refused(
+        &mut s,
+        "set_original_vfr_conform",
+        json!({"asset_id":id,"enabled":false}),
+    );
+    op(&mut s, "set_track", json!({"track_id":tr,"locked":true}));
+    refused(
+        &mut s,
+        "set_original_vfr_timewarp",
+        json!({"clip_id":right,"enabled":false,"native_in_tick":120}),
+    );
+    op(&mut s, "set_track", json!({"track_id":tr,"locked":false}));
+    let saved = d.path("timewarp.kimo");
+    op(&mut s, "save_project", json!({"path":saved}));
+    let mut doc: Value = serde_json::from_slice(&fs::read(&saved).unwrap()).unwrap();
+    assert_eq!(doc["kimo"]["schema_version"], 32);
+    op(&mut s, "load_project", json!({"path":saved}));
+    render::prepare_range(&s.project, &mut cache, at(4), at(15)).unwrap();
+    for (i, want) in expected[..12].iter().enumerate() {
+        compare_float(
+            &render::render_frame(&s.project, at(4 + i), &cache)
+                .unwrap()
+                .d,
+            want,
+            "saved warped record window",
+        );
+    }
+    doc["kimo"]["schema_version"] = json!(31);
+    let downgraded = d.path("downgraded-timewarp.kimo");
+    fs::write(&downgraded, serde_json::to_vec(&doc).unwrap()).unwrap();
+    refused(&mut s, "load_project", json!({"path":downgraded}));
+    op(
+        &mut s,
+        "set_original_vfr_timewarp",
+        json!({"clip_id":right,"enabled":false,"native_in_tick":120}),
+    );
+    op(
+        &mut s,
+        "set_original_vfr_timewarp",
+        json!({"clip_id":clip,"enabled":false,"native_in_tick":120}),
+    );
+    assert!(!has_timewarp_project(&s.project));
+    assert_eq!(crate::buildinfo::project_schema_version(&s.project), 26);
+}
+
+#[test]
+fn native_scene_plate_turnover_keeps_physical_handles_and_exact_retained_timewarp_rationals() {
+    let d = Temp::new();
+    let src = d.path("scene-turnover.mp4");
+    movie(&src, true);
+    let (mut s, id, _, clip) = setup(&src);
+    op(
+        &mut s,
+        "project_set",
+        json!({"render_quality":"current","auto_motion_blur":0}),
+    );
+    set_managed(&mut s, 0);
+    op(
+        &mut s,
+        "trim_clip",
+        json!({"clip_id":clip,"duration":at(14)}),
+    );
+    enroll(&mut s, &id);
+    let keys=[(0,492),(3,1042),(5,1042),(9,321),(12,1683),(14,2004)].into_iter()
+        .map(|(record_frame,source_tick_num)|json!({"record_frame":record_frame,"source_tick_num":source_tick_num})).collect::<Vec<_>>();
+    op(
+        &mut s,
+        "set_original_vfr_timewarp",
+        json!({"clip_id":clip,"enabled":true,"tick_den":4,"keys":keys}),
+    );
+    op(
+        &mut s,
+        "set_property",
+        json!({"clip_id":clip,"property":"x","value":3}),
+    );
+    op(
+        &mut s,
+        "set_property",
+        json!({"clip_id":clip,"property":"opacity","value":0.75}),
+    );
+    let l = turnover::plan_plate(&s.project, &clip, 2, 3).unwrap();
+    assert_eq!(l.record_frame_map.len(), 14);
+    assert_eq!(l.record_frame_map[1].source_tick_num, "1013");
+    assert_eq!(l.record_frame_map[1].source_tick_den, "6");
+    assert_eq!(
+        l.record_frame_map[4].source_ordinal,
+        l.record_frame_map[5].source_ordinal
+    );
+    assert!(l.record_frame_map[7].source_ordinal < l.record_frame_map[5].source_ordinal);
+    assert_eq!(l.physical_frames.first().unwrap().plate_frame, 999);
+    assert_eq!(
+        l.physical_frames.len(),
+        l.shot_native_envelope[1] - l.shot_native_envelope[0] + 5
+    );
+    let raw = raw(&src, "yuv420p");
+    let n = W * H * 3 / 2;
+    let mut decoded = Vec::new();
+    turnover::stream(&s.project, &l, |r, fr| {
+        let want = managed::Converter::new(W, H, 0)
+            .unwrap()
+            .decode(&raw[r.source_ordinal * n..(r.source_ordinal + 1) * n])
+            .unwrap();
+        compare_float(
+            &fr.d,
+            &want,
+            "raw native plate full ordinal, no optical placement or review opacity",
+        );
+        assert!(fr.d.chunks_exact(4).all(|p| p[3] == 1.));
+        decoded.push(r.source_ordinal);
+        if r.plate_index == 0 {
+            let replay = turnover::review_frame(&l, fr, true)?;
+            for y in 0..H {
+                for x in 0..W {
+                    let i = (y * W + x) * 4;
+                    if x < 3 {
+                        assert_eq!(&replay.d[i..i + 4], &[0.; 4]);
+                    } else {
+                        assert_eq!(&replay.d[i..i + 3], &want[i - 12..i - 9]);
+                        assert_eq!(replay.d[i + 3], 0.75);
+                    }
+                }
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        decoded,
+        l.physical_frames
+            .iter()
+            .map(|f| f.source_ordinal)
+            .collect::<Vec<_>>()
+    );
+    let mut forged = l.clone();
+    forged.record_frame_map[0].source_tick_num = forged.physical_frames
+        [forged.record_frame_map[0].plate_index]
+        .source_interval_end_pts
+        .to_string();
+    forged.record_frame_map[0].source_tick_den = "1".into();
+    assert!(forged.validate().is_err());
+    assert!(turnover::plan_plate(&s.project, &clip, 1000, 0).is_err());
+}

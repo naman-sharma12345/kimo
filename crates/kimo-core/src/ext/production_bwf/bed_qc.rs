@@ -12,6 +12,8 @@ pub(super) fn reel_command() -> Command {
 
 pub(super) fn localization_command() -> Command { reel::localization_command() }
 
+pub(super) fn cinema_command()->Command{reel::cinema_command()}
+pub(super) fn shared_master_command()->Command{reel::shared_master_command()}
 const DAY: u64 = 86400 * RATE;
 const N: usize = 8;
 #[derive(Deserialize)]

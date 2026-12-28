@@ -25,7 +25,7 @@ fn constant(v: &Prop) -> bool {
     v.base.is_finite() && v.keys.is_empty() && v.expr.is_empty()
 }
 
-fn grade(e: &Effect, gamut: usize) -> Result<(), String> {
+pub(super) fn grade(e: &Effect, gamut: usize) -> Result<(), String> {
     if e.kind != "linear_grade"
         || !e
             .params

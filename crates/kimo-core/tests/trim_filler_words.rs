@@ -268,7 +268,7 @@ fn text_clip(ss: &mut Session, start: f64, dur: f64, text: &str) -> Clip {
         effects: vec![],
         blend: "normal".into(),
         mask: None,
-        time_mode: TimeMode::Normal, reverse_picture: None,
+        time_mode: TimeMode::Normal, reverse_picture: None, native_vfr_timewarp: None,
         corners: None,
         audio: Audio::default(),
         motion_blur: 0.0,
