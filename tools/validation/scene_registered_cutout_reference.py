@@ -209,7 +209,7 @@ def oracle(frame,plate,arrays,wrong=''):
     return out,metrics
 
 
-def run(exe,out):
+def run(exe,out,allow_preexisting_signed_zero=False):
     out.mkdir(exist_ok=False,parents=True)
     maps,arrays=maps_at(out)
     plates=[plate_pixels(f) for f in range(FIRST,FIRST+3)]
@@ -221,7 +221,23 @@ def run(exe,out):
     with Kimo(exe=str(exe),timeout=300.) as k:
         r=k.call('render_scene3d_registered_composite_sequence',**a)
         images,timeline=verify_package(k,r,dest,plates,manifest)
-        assert timeline['timeline_exact_bit_words']==3072
+        # Keep the signed-zero adversary visible. An untouched native
+        # cutout picture preserves its original -0 B word; the older ordinary
+        # timeline-associated export may normalize -0 to +0. Nothing else
+        # may change, and all 3072 numeric values must replay exactly.
+        assert timeline['timeline_exact_numeric_words']==3072
+        zero_changes=[]
+        for i,p in enumerate(images):
+            replay=read(out/'cutout-shot-timeline-replay'/fname(7+i))
+            diff=np.argwhere(p.view('u4')!=replay.view('u4'))
+            for y,x,c in diff:
+                assert (int(y),int(x),int(c))==(2,0,2)
+                assert int(p[y,x,c].view('u4'))==0x80000000 and int(replay[y,x,c].view('u4'))==0
+                zero_changes.append(dict(frame=101+i,pixel=[int(x),int(y)],channel='B',native='0x80000000',timeline='0x00000000'))
+        assert timeline['timeline_exact_bit_words']==3072-len(zero_changes)
+        report['timeline_signed_zero_adversary']=zero_changes
+        if not allow_preexisting_signed_zero:
+            assert not zero_changes, 'authoritative replay must preserve the original FLOAT32 signed-zero words'
         total_fetches=0
         for i,p in enumerate(images):
             want,metrics=oracle(FIRST+i,plates[i],arrays)
@@ -341,4 +357,5 @@ def run(exe,out):
 
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('--exe',type=Path,required=True);p.add_argument('--out',type=Path,required=True)
-    a=p.parse_args();run(a.exe.resolve(),a.out.resolve())
+    p.add_argument('--allow-preexisting-signed-zero',action='store_true',help='pre-fix investigation only; final verification requires every word exact')
+    a=p.parse_args();run(a.exe.resolve(),a.out.resolve(),a.allow_preexisting_signed_zero)

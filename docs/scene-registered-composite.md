@@ -342,8 +342,9 @@ UV footprint, including the actual spatial sample grid. This remains
 deterministic local isotropic mip filtering, **not** anisotropic EWA,
 normal-variance roughness compensation or a shader graph.
 
-All maps are opaque. There is no map-alpha geometry cutout, opacity
-transmission, displacement, UDIM, material animation, diffuse/specular
+All ordinary PBR maps are opaque; map alpha does not create visibility. The
+separate reviewed geometric cutout profile below accepts dedicated contour maps.
+There is no fractional opacity transmission, displacement, UDIM, material animation, diffuse/specular
 recursive transport, arbitrary shader graph, implicit USD texture
 connection or automatic tangent inference. The UV tangent contract is
 required exactly when an actual referenced material uses a normal map.
@@ -390,8 +391,8 @@ At each correlated sample, the nearest visible CGI material uses the
 same native physically defined direct GGX and actual geometric
 visibility as native beauty, or the sample uses its finite authored
 receiver Lambertian shadow ratio/holdout, or unmodified original plate.
-Textures cannot change caster geometry or receiver shadow visibility
-in this opaque profile. One raw f64 spatial/temporal sum resolves the
+Ordinary PBR textures cannot change caster geometry or receiver shadow visibility
+in this opaque profile; explicit geometric cutout bindings below are a separate visibility contract. One raw f64 spatial/temporal sum resolves the
 finished FLOAT32 picture with exact A=1 and bit-preservation of untouched
 stock words. The result remains an ordinary canonical verified EXR
 sequence, ingested into the native timeline without format conversion.

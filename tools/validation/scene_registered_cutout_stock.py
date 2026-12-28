@@ -14,7 +14,6 @@ from scene_registered_cutout_reference import uv_quad,matrix
 from scene_registered_sequence_reference import Kimo,sha,write_sequence,verify_package,read,fname
 from scene_registered_sequence_stock import stock_frames,quat_euler
 from scene_hdr_studio_study import m,primitive,world,node
-from scene_registered_composite_study import light
 from scene_registered_composite_stock import display
 
 W,H=240,135
@@ -54,12 +53,15 @@ def authored(source,digest,dest,mask):
              # Native torus lies XZ; rotate 90 degrees about X to form
              # a physical border in the same plane as the authored cutout.
              node(3,3,world(.2,.33,4.05,90.,9.,-12.,[1.,1.,1.]))],
-      lights=[dict(kind='directional',travel_direction=[.58,.41,1.],radiance=[1.2,1.08,.86]),
-              dict(kind='point',position=[2.4,-.8,2.4],intensity=[9.,16.,23.],min_distance=.1)],
+      lights=[dict(kind='directional',travel_direction=[.58,.41,1.],radiance=[2.2,1.8,1.4]),
+              dict(kind='point',position=[2.4,-.8,2.4],intensity=[14.,22.,31.],min_distance=.1)],
       camera=dict(eye=[0.,0.,0.],pan=0.,tilt=0.,roll=0.,sensor_height=.70,focal_length=1.,near=.1))
     opts=dict(receiver=dict(center=[0.,1.07,7.],normal=[0.,0.,-1.],u_axis=[1.,0.,0.],half_size=[4.5,1.8]),
-              pixel_grid=2,ambient_irradiance=[.18,.23,.29],
-              area_lights=[light([-1.7,-1.8,1.5],[.7,.55,4.7],[.48,.40],[26.,20.,12.],2)])
+              pixel_grid=2,ambient_irradiance=[.18,.23,.29])
+    # The 240x135 x 3 x 16-sample stock fixture retains actual camera
+    # quality and two direct lights. An initial six-beam version hit the
+    # preexisting 200M native traversal cap; the independent SDK fixture
+    # still validates actual finite-area lights separately.
     times=[-.04,.12]
     motion=[[.0,.31,4.05],[.65,.38,4.05]]
     anim=dict(nodes=[dict(node=0,translation=dict(times=times,values=motion),
