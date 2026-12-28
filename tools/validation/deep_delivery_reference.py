@@ -152,6 +152,19 @@ def generate(out):
           [rec(2,2,(.5,.25,.125,.75),(2**-125,-tiny,-0.),2),rec(1,1,(.5,.5,.5,.5),(-0.,2**100,-2**100),1)],
           [rec(1,1,(0.,0.,0.,0.),(tiny,-tiny,2**103),2)]]
     write(out/"native-round.exr",[grid[i%3] for i in range(W*H)])
+    # Native HALF RGB is legal for other optical routes but this delivery
+    # deliberately preserves F32 beauty precision without promoting storage.
+    with exr.File(str(GRADE_FIX/"deep-0.exr"),separate_channels=True) as f:
+        head=f.header();channels=f.channels()
+        r=channels["R"].pixels.copy()
+        for i,v in enumerate(r.flat):
+            if v is not None:r.flat[i]=v.astype(np.float16)
+        channels["R"]=exr.Channel("R",r,1,1,False)
+        exr.File(head,channels).write(str(out/"half-rgb.exr"))
+    invalid=[[rec(2,1,(1.,1.,1.,1.),(1.,1.,1.),0)]]+[[] for _ in range(W*H-1)]
+    write(out/"reversed-depth.exr",invalid)
+    invalid=[[rec(1,1,(.5,1.125,.5,.5),(1.,1.,1.),0)]]+[[] for _ in range(W*H-1)]
+    write(out/"bad-opacity.exr",invalid)
 def run(call,out):
     out.mkdir(parents=True,exist_ok=False)
     src=[GRADE_FIX/"deep-0.exr",GRADE_FIX/"deep-1.exr"];backs=[GRADE_FIX/"back-0.exr",GRADE_FIX/"back-1.exr"]
@@ -170,10 +183,17 @@ def run(call,out):
     special=FIX/"native-round.exr";sr=out/"rational-round"
     special_gain=(1.5,.5,.5);s=call(TOOL,**request([special],sr,gain=special_gain,compression="none"))
     _,_,special_words=check_delivery([special],sr,s,special_gain)
+    for label,tile,compression in [("zips-scan",None,"zips"),("none-tile",[5,3],"none")]:
+        other=out/label;rr=call(TOOL,**request([special],other,gain=special_gain,tile=tile,compression=compression))
+        _,_,n=check_delivery([special],other,rr,special_gain)
+        assert n==special_words
     prior=sha(target/"manifest.json");neg=[];project=call("get_project");history=call("history_list")
     candidates=[("no-clobber",request(src,target),"exists"),
                 ("late-remap",request([src[0],GRADE_FIX/"remap.exr"],out/"remap"),"semantics changed"),
-                ("float-overflow",request([FIX/"overflow.exr"],out/"overflow"),"finite FLOAT storage")]
+                ("float-overflow",request([FIX/"overflow.exr"],out/"overflow"),"finite FLOAT storage"),
+                ("native-half-rgb",request([FIX/"half-rgb.exr"],out/"half"),"original FLOAT RGB"),
+                ("invalid-depth-order",request([FIX/"reversed-depth.exr"],out/"reversed-depth"),"ZBack >= Z"),
+                ("invalid-component-opacity",request([FIX/"bad-opacity.exr"],out/"bad-opacity"),"opacity outside")]
     for label,edit,needle in [
         ("bad-source-hash",lambda q:q["frames"][-1].update(sha256="0"*64),"SHA256"),
         ("backdrop",lambda q:q["frames"][0].update(opaque_background=dict(path=str(backs[0]),bytes=backs[0].stat().st_size,sha256=sha(backs[0]))),"backdrop"),
