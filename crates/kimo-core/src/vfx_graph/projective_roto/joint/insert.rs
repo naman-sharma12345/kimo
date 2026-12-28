@@ -631,11 +631,12 @@ pub(super) fn validate_effect(e: &Effect) -> Result<(), String> {
                 .find(|n| n["type"] == KIND)
                 .ok_or("plate insert missing typed node")?;
             let t = texture(&node["params"])?;
-            let path = e
-                .strings
-                .get("aux_path")
-                .ok_or("plate insert missing registered texture dependency")?;
             let n = t.texture_sequence.as_ref().map_or(0, |q| q.frame_count);
+            let path = e.strings.get("aux_path").ok_or(if n == 0 {
+                "plate insert requires explicit registered external verified KIMOPX texture path"
+            } else {
+                "plate insert sequence requires registered manifest.json dependency"
+            })?;
             if n == 0 {
                 if path.is_empty() || !path.to_ascii_lowercase().ends_with(".kimopx") {
                     return Err("plate insert requires explicit registered external verified KIMOPX texture path".into());
