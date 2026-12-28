@@ -631,3 +631,4 @@ py production_channel_expansion_stdio.py fast
 rust native_multicam_recorder_slip full
 py production_guide_matchback_stdio.py fast
 py native_sound_bed_stdio.py fast
+py native_sound_envelope_stdio.py fast
