@@ -602,3 +602,283 @@ fn sealed_shared_measurement_exact_per_plane_tracks_fit_and_atomic_authoring() {
         assert_eq!(frame(&mut s, i).d, reference[i]);
     }
 }
+
+fn texture_frame(w: usize, h: usize) -> Frame {
+    let mut f = Frame::new(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            let k = 4 * (y * w + x);
+            f.d[k..k + 4].copy_from_slice(&[
+                (x % 11) as f32 * 0.17 - 0.2,
+                (y % 7) as f32 * 0.31,
+                (x + y) as f32 * 0.01,
+                ((x + 2 * y) % 5) as f32 * 0.25,
+            ]);
+        }
+    }
+    f
+}
+fn independent_insert(
+    host: &[f32],
+    tex: &Frame,
+    screen: [[f64; 3]; 3],
+    hold: [[f64; 3]; 3],
+) -> (Vec<f32>, Vec<bool>) {
+    let occ = SHAPES[1].map(|p| mapped(hold, p));
+    let (x0, y0) = (SHAPES[0][0][0], SHAPES[0][0][1]);
+    let (dw, dh) = (SHAPES[0][2][0] - x0, SHAPES[0][2][1] - y0);
+    let vertex = |x: usize, y: usize| {
+        mapped(
+            screen,
+            [
+                x0 + dw * x as f64 / tex.w as f64,
+                y0 + dh * y as f64 / tex.h as f64,
+            ],
+        )
+    };
+    let mut acc = vec![[0f64; 4]; W * H];
+    for ty in 0..tex.h {
+        for tx in 0..tex.w {
+            let q = [
+                vertex(tx, ty),
+                vertex(tx + 1, ty),
+                vertex(tx + 1, ty + 1),
+                vertex(tx, ty + 1),
+            ];
+            let minx = q
+                .iter()
+                .map(|p| p[0])
+                .fold(f64::INFINITY, f64::min)
+                .floor()
+                .clamp(0., W as f64) as usize;
+            let maxx = q
+                .iter()
+                .map(|p| p[0])
+                .fold(f64::NEG_INFINITY, f64::max)
+                .ceil()
+                .clamp(0., W as f64) as usize;
+            let miny = q
+                .iter()
+                .map(|p| p[1])
+                .fold(f64::INFINITY, f64::min)
+                .floor()
+                .clamp(0., H as f64) as usize;
+            let maxy = q
+                .iter()
+                .map(|p| p[1])
+                .fold(f64::NEG_INFINITY, f64::max)
+                .ceil()
+                .clamp(0., H as f64) as usize;
+            let t = &tex.d[(ty * tex.w + tx) * 4..(ty * tex.w + tx) * 4 + 4];
+            for y in miny..maxy {
+                for x in minx..maxx {
+                    let (x0, y0) = (x as f64, y as f64);
+                    let cell = [[x0, y0], [x0 + 1., y0], [x0 + 1., y0 + 1.], [x0, y0 + 1.]];
+                    let pc = clip(&q, &cell);
+                    let visible = (area(&pc) - area(&clip(&pc, &occ))).max(0.);
+                    let weight = visible * t[3] as f64;
+                    let a = &mut acc[y * W + x];
+                    a[3] += weight;
+                    for j in 0..3 {
+                        a[j] += weight * t[j] as f64;
+                    }
+                }
+            }
+        }
+    }
+    let mut result = host.to_vec();
+    let mut exact = vec![false; W * H];
+    for (i, a) in acc.iter().enumerate() {
+        let ia = a[3];
+        if ia <= 1e-10 {
+            exact[i] = ia == 0.;
+            continue;
+        }
+        let ba = (1. - ia) * host[i * 4 + 3] as f64;
+        let oa = ia + ba;
+        for j in 0..3 {
+            result[4 * i + j] = ((a[j] + ba * host[4 * i + j] as f64) / oa) as f32;
+        }
+        result[4 * i + 3] = oa as f32;
+    }
+    (result, exact)
+}
+#[test]
+fn sealed_projective_textured_insert_native_oracle_relocation_and_refusal() {
+    let _serial = SHOT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let d = Temp::new();
+    let (path, masks) = prepare(&d.0);
+    let (mut s, clip, _asset, old, hs) = setup(&path, &masks);
+    let source = (0..FRAMES).map(|i| frame(&mut s, i).d).collect::<Vec<_>>();
+    let source_sha = old["expect_source_sha256"].clone();
+    let roles = ["screen", "holdout"];
+    let batch = json!({"clip_id":clip,"expect_source_sha256":source_sha,"start":0,"end":3,"planes":(0..2).map(|j|json!({"id":roles[j],"roi":roi(j),"masks":masks[j],"max_features":220,"min_distance":4.,"window":5,"levels":2,"fb_threshold_px":0.12,"holdout_every":4,"min_train":12,"min_heldout":6,"min_train_hull_fraction":0.05,"min_heldout_hull_fraction":0.03,"max_heldout_p95_px":0.25})).collect::<Vec<_>>()});
+    let sealed = c(&mut s, "track_features_masked_set", batch.clone());
+    let mut planes = old["planes"].clone();
+    for j in 0..2 {
+        let f = c(
+            &mut s,
+            "fit_track_homography",
+            json!({"track_id":sealed["planes"][j]["track_id"],"corners":roi(j),"smooth":0,"f_scale_px":0.05,"ransac_threshold_px":0.10,"min_train":12}),
+        );
+        planes[j]["fit_id"] = f["fit_id"].clone();
+    }
+    let tex = texture_frame(160, 160);
+    let texpath = d.0.join("insert.kimopx");
+    let bytes = kimo_core::pixels::encode(&tex).unwrap();
+    std::fs::write(&texpath, &bytes).unwrap();
+    let sha = kimo_core::deps::sha256_hex(&bytes);
+    let req = json!({"target_clip_id":clip,"expect_source_sha256":source_sha,"planes":planes,"screen_id":"screen","texture_path":texpath,"expect_texture_sha256":sha,"texture_width":tex.w,"texture_height":tex.h,"texture_working_gamut":0,"min_heldout":6,"max_heldout_p95_px":0.25,"include_rows":true});
+    let before = serde_json::to_vec(&s.project).unwrap();
+    let old_history = s.undo.len();
+    let mut bad = req.clone();
+    bad["planes"] = old["planes"].clone();
+    assert!(dispatch(&mut s, "apply_track_fit_plate_insert", &bad)
+        .unwrap_err()
+        .contains("legacy tracks cannot be upgraded"));
+    let mut bad = req.clone();
+    bad["expect_texture_sha256"] = json!("0".repeat(64));
+    assert!(dispatch(&mut s, "apply_track_fit_plate_insert", &bad)
+        .unwrap_err()
+        .contains("texture SHA/raster verification"));
+    let mut bad = req.clone();
+    bad["texture_working_gamut"] = json!(1);
+    assert!(dispatch(&mut s, "apply_track_fit_plate_insert", &bad)
+        .unwrap_err()
+        .contains("working gamut"));
+    let small = d.0.join("tiny.kimopx");
+    let tiny = kimo_core::pixels::encode(&texture_frame(8, 8)).unwrap();
+    std::fs::write(&small, &tiny).unwrap();
+    let mut bad = req.clone();
+    bad["texture_path"] = json!(small);
+    bad["texture_width"] = json!(8);
+    bad["texture_height"] = json!(8);
+    bad["expect_texture_sha256"] = json!(kimo_core::deps::sha256_hex(&tiny));
+    assert!(dispatch(&mut s, "apply_track_fit_plate_insert", &bad)
+        .unwrap_err()
+        .contains("minification-only"));
+    assert_eq!(before, serde_json::to_vec(&s.project).unwrap());
+    assert_eq!(old_history, s.undo.len());
+    let plan = c(&mut s, "apply_track_fit_plate_insert", req.clone());
+    assert_eq!(plan["ready"], true);
+    assert_eq!(plan["measurement_source"]["batch_id"], sealed["batch_id"]);
+    assert_eq!(plan["measured_geometry_frames"], FRAMES);
+    assert_eq!(plan["area_rows"].as_array().unwrap().len(), FRAMES);
+    assert_eq!(before, serde_json::to_vec(&s.project).unwrap());
+    let mut apply = req;
+    apply["dry_run"] = json!(false);
+    apply["expect_revision"] = plan["revision"].clone();
+    apply["expect_plan_sha256"] = json!("0".repeat(64));
+    assert!(dispatch(&mut s, "apply_track_fit_plate_insert", &apply)
+        .unwrap_err()
+        .contains("plan_drift"));
+    assert_eq!(before, serde_json::to_vec(&s.project).unwrap());
+    apply["expect_plan_sha256"] = plan["plan_sha256"].clone();
+    let result = c(&mut s, "apply_track_fit_plate_insert", apply);
+    assert_eq!(result["applied"], true);
+    assert_eq!(s.undo.len(), old_history + 1);
+    let mut actual = Vec::new();
+    let mut worst: f64 = 0.;
+    let mut total_exact = 0;
+    for i in 0..FRAMES {
+        let f = frame(&mut s, i).d;
+        let (oracle, exact) = independent_insert(&source[i], &tex, hs[0][i], hs[1][i]);
+        for (a, b) in f.iter().zip(&oracle) {
+            worst = worst.max((f64::from(*a) - f64::from(*b)).abs());
+        }
+        let exact_count = exact.iter().filter(|v| **v).count();
+        assert!(exact_count > 30_000);
+        for j in 0..W * H {
+            if exact[j] {
+                assert_eq!(&f[4 * j..4 * j + 4], &source[i][4 * j..4 * j + 4]);
+            }
+        }
+        total_exact += exact_count;
+        actual.push(f);
+    }
+    assert!(
+        worst < 2e-6,
+        "full native plate insert independent projected texture oracle {worst}"
+    );
+    println!("plate insert 786432 independent full RGBA words max {worst}, {total_exact} untouched pixels");
+    c(&mut s, "undo", json!({}));
+    assert_eq!(frame(&mut s, 0).d, source[0]);
+    c(&mut s, "redo", json!({}));
+    assert_eq!(frame(&mut s, 3).d, actual[3]);
+    let project = d.0.join("plate-insert.kimo");
+    c(&mut s, "save_project", json!({"path":project}));
+    let mut v: Value = serde_json::from_slice(&std::fs::read(&project).unwrap()).unwrap();
+    assert_eq!(v["kimo"]["schema_version"], 25);
+    let mut missing = v.clone();
+    missing["tracks"][0]["clips"][0]["effects"][0]["strings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("aux_path");
+    let malformed = d.0.join("malformed-insert.kimo");
+    std::fs::write(&malformed, serde_json::to_vec(&missing).unwrap()).unwrap();
+    let mut offline = Session::new();
+    assert!(
+        dispatch(&mut offline, "load_project", &json!({"path":malformed}))
+            .unwrap_err()
+            .contains("registered external verified KIMOPX texture path")
+    );
+    v["kimo"]["schema_version"] = json!(24);
+    let bad = d.0.join("downgraded-insert.kimo");
+    std::fs::write(&bad, serde_json::to_vec(&v).unwrap()).unwrap();
+    let mut loaded = Session::new();
+    assert!(dispatch(&mut loaded, "load_project", &json!({"path":bad}))
+        .unwrap_err()
+        .contains("schema_version 25"));
+    // Existing collect/relink machinery must actually see the effect path.
+    let collected = c(
+        &mut s,
+        "collect_project",
+        json!({"dest_dir":d.0.join("collected")}),
+    );
+    c(
+        &mut loaded,
+        "load_project",
+        json!({"path":collected["project"]}),
+    );
+    let dep = loaded
+        .project
+        .external_refs()
+        .into_iter()
+        .find(|r| r.field.ends_with(".strings.aux_path"))
+        .expect("texture exact external dependency missing");
+    let relocated = PathBuf::from(loaded.project.resolve(&dep.path));
+    assert_ne!(relocated, texpath);
+    assert_eq!(
+        kimo_core::deps::sha256_hex(&std::fs::read(&relocated).unwrap()),
+        sha
+    );
+    for i in 0..FRAMES {
+        assert_eq!(frame(&mut loaded, i).d, actual[i]);
+    }
+    // Warm valid native host cache cannot hide an actual same-stat texture
+    // edit. Keep exact byte extent/mtime but change a real FLOAT sample.
+    let mtime = std::fs::metadata(&relocated).unwrap().modified().unwrap();
+    let stamp = kimo_core::proxy::stamp(&relocated).unwrap();
+    let mut decoy = bytes.clone();
+    decoy[16..20].copy_from_slice(&0.8f32.to_le_bytes());
+    let replace = |v: &[u8]| {
+        std::fs::write(&relocated, v).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&relocated)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(mtime))
+            .unwrap();
+        assert_eq!(kimo_core::proxy::stamp(&relocated).unwrap(), stamp);
+    };
+    replace(&decoy);
+    render::prepare_at(&loaded.project, &mut loaded.cache, Some(0.)).unwrap();
+    assert!(
+        render::render_frame_opts(&loaded.project, 0., &loaded.cache, true)
+            .err()
+            .unwrap()
+            .contains("texture SHA/raster verification")
+    );
+    replace(&bytes);
+    assert_eq!(frame(&mut loaded, 0).d, actual[0]);
+}
