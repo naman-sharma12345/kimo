@@ -541,7 +541,7 @@ mod tests {
             m.push(8, q, [false; 8]).unwrap();
         }
         m.tail(8);
-        assert_eq!(m.rho(0, 1), Some(-1.));
+        assert!((m.rho(0, 1).unwrap() + 1.).abs() < 1e-14);
         assert_eq!(m.rho(0, 3), None);
         assert_eq!(m.rho(0, 7), None);
         assert_eq!(m.peak[7], 0.);
