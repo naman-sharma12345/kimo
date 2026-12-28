@@ -423,11 +423,16 @@ impl MonoBedSource {
         }
         // Clients prove the entire tap range once through support() before evaluating.
         let h = kernel();
-        let mut y = self.word(i) * h[0];
+        let center = self.word(i);
+        // Unity-DC identity: h0 + 2*sum(hj) = 1. Source words are exact
+        // dyadic fractions, so the symmetric difference is exact in f64.
+        // A constant or antisymmetric neighborhood must reproduce the center
+        // *exactly*, including when a subsequent gain puts PCM24 on a tie.
+        let mut correction = 0.;
         for (j, w) in h.iter().enumerate().skip(1) {
-            y += (self.word(i - j) + self.word(i + j)) * w;
+            correction += (self.word(i - j) + self.word(i + j) - 2. * center) * w;
         }
-        y
+        center + correction
     }
 }
 pub(crate) fn decode(path: &str, c: &Clip) -> Result<Vec<f32>, AudioError> {
@@ -717,6 +722,43 @@ pub(crate) fn configure(ss: &mut crate::commands::Session, args: &Value) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn discrete_mono_symmetric_handles_preserve_pcm24_quantization_tie() {
+        let center = -2689i32;
+        let mut v = vec![center; 257];
+        for j in 1..=128 {
+            let d = ((j * 73117) % 523079) as i32;
+            v[128 - j] -= d;
+            v[128 + j] += d;
+        }
+        let bytes = v
+            .iter()
+            .flat_map(|v| v.to_le_bytes()[..3].to_vec())
+            .collect::<Vec<_>>();
+        let clock = Clock {
+            rate: 96000,
+            channels: 1,
+            bits: 24,
+            float: false,
+            frames: 257,
+            bytes: 816,
+            sha256: "0".repeat(64),
+            kernel: KERNEL.into(),
+        };
+        assert_eq!(MonoBedSource::support(&clock, 128, 1).unwrap(), (0, 257));
+        assert!(MonoBedSource::support(&clock, 127, 1).is_err());
+        assert!(MonoBedSource::support(&clock, 129, 1).is_err());
+        let source = MonoBedSource(Wave {
+            bytes,
+            data_at: 0,
+            clock,
+        });
+        assert_eq!(source.sample(128), center as f64 / 8388608.);
+        assert_eq!(
+            (source.sample(128) * (-0.5) * 8388608.).round() as i32,
+            1345
+        );
+    }
     #[test]
     fn measured_fir_passband_stopband_and_exact_record_lattice() {
         let h = kernel();

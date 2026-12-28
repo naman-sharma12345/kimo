@@ -39,7 +39,16 @@ def independent(data):
                 assert center>=128 and center+2*(count-1)+128<len(src)
                 # Independently normalized, two-sided factorial Kaiser; one
                 # fsum per native phase, no f32 or -3 dB stereo intermediate.
-                signal = [math.fsum(a*b for a,b in zip(h,src[k-128:k+129])) for k in range(center,center+2*count,2)]
+                def fir(k):
+                    # Mathematical special case, proven from exact integer
+                    # words: for a symmetric unit-DC kernel every mirror
+                    # pair cancels about center. No approximate half-LSB
+                    # ties from independently rounded transcendentals.
+                    window=src[k-128:k+129]
+                    if all(a+b==2*src[k] for a,b in zip(window[:128],reversed(window[129:]))):
+                        return src[k]
+                    return math.fsum(a*b for a,b in zip(h,window))
+                signal = [fir(k) for k in range(center,center+2*count,2)]
             lanes[lane][record:record+count]=signal
     return lanes
 
@@ -137,6 +146,10 @@ def proof(k, d):
         result[label]=dict(sample_frames=count,sha256=[v['file_sha256'] for v in m['outputs']],peaks=[v['sample_absolute_peaks'] for v in m['outputs']])
         return outputs
     pcm=render('pcm-full','pcm24',0,END,GAINS)
+    # Actual 96k symmetric word neighborhood -> exact -2689 native code.
+    # Applied SL gain -0.5 must quantize +1344.5 to +1345, never +1344.
+    assert lanes[0][98]*8388608 == -2689
+    at=(98*6+4)*3;assert int.from_bytes(pcm[1][at:at+3],'little',signed=True)==1345
     render('float-full','float32',0,END,GAINS)
     start,count=151,4877
     cut=render('pcm-crop','pcm24',start,count,GAINS,True)
