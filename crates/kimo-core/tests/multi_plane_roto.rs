@@ -1423,9 +1423,54 @@ fn sealed_projective_bilinear_insert_native_magnification_and_schema() {
     render::prepare_at(&loaded.project, &mut loaded.cache, Some(t)).unwrap();
     assert!(
         render::render_frame_opts(&loaded.project, t, &loaded.cache, true)
-            .err().unwrap()
+            .err()
+            .unwrap()
             .contains("reviewed SHA256")
     );
     std::fs::write(&path, bytes).unwrap();
     assert_eq!(frame(&mut loaded, 2).d, words[2]);
+    // Every stored member must participate in the central dependency
+    // setter, not only in diagnostics. A byte-identical member outside
+    // its reviewed manifest package is not an acceptable split relocation.
+    let moved = d.0.join("moving-relocated");
+    std::fs::create_dir(&moved).unwrap();
+    for entry in std::fs::read_dir(&directory).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::copy(entry.path(), moved.join(entry.file_name())).unwrap();
+    }
+    let deps = loaded
+        .project
+        .external_refs()
+        .into_iter()
+        .filter(|r| {
+            r.field.contains(".strings.insert_member_") || r.field.ends_with(".strings.aux_path")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(deps.len(), FRAMES + 1);
+    let member = deps
+        .iter()
+        .find(|r| r.field.ends_with(".strings.insert_member_002_path"))
+        .unwrap();
+    let rel = moved.join(Path::new(&member.path).file_name().unwrap());
+    loaded
+        .project
+        .set_ref(&member.field, rel.to_str().unwrap())
+        .unwrap();
+    render::prepare_at(&loaded.project, &mut loaded.cache, Some(t)).unwrap();
+    assert!(
+        render::render_frame_opts(&loaded.project, t, &loaded.cache, true)
+            .err()
+            .unwrap()
+            .contains("path differs from reviewed manifest package")
+    );
+    for r in &deps {
+        let new_path = moved.join(Path::new(&r.path).file_name().unwrap());
+        loaded
+            .project
+            .set_ref(&r.field, new_path.to_str().unwrap())
+            .unwrap();
+    }
+    for i in [3, 0, 2] {
+        assert_eq!(frame(&mut loaded, i).d, words[i]);
+    }
 }
