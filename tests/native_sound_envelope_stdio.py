@@ -142,7 +142,7 @@ def proof(k,d):
     crop,_,nb=print_bed(c,d,'matched-split-crop',tids,lanes,GAINS,crop_n,start=crop_start);verified+=nb
     for row,whole,layout in zip(crop,a,LAYOUTS):
         stride=3*len(layout[2]);assert row==whole[crop_start*stride:(crop_start+crop_n)*stride]
-    saved=d/'saved-fades.kimo';c('save_project',path=str(saved));c('new_project');c('load_project',path=str(saved))
+    saved=turn/'saved-fades.kimo';c('save_project',path=str(saved));c('new_project');c('load_project',path=str(saved))
     replay,_,nb=print_bed(c,d,'matched-reopen',tids,lanes,GAINS,END,encoding='float32');verified+=nb
     assert replay==b
     # Same-stat source mutation must fail even after successful warm print.
@@ -152,7 +152,7 @@ def proof(k,d):
     finally:wav.write_bytes(raw);os.utime(wav,ns=(st.st_atime_ns,st.st_mtime_ns))
     # Coherent 96k odd-phase mic handoff. Both lanes reference the exact same
     # physical source addresses, so a linear overlap must not change the
-    # original native scalar sample. Independent highpass test data includes
+    # original native scalar sample. Independent deterministic test data includes
     # distinct waveform content and non-zero left/right FIR handles.
     c('new_project',width=64,height=64,fps=25)
     N=4096;first_native=513;join_start=1419;join_end=3020
