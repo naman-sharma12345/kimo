@@ -4,8 +4,8 @@
 //! transfer cannot generally reconstruct this result.
 use super::super::texture_material::Surface;
 use super::{
-    admit_total_rays, bounded_vec, checked_pixels, shade, shadow_catcher, Beam, CameraRays,
-    Geometry, MeshLights, Ray, Scene, Stats, TextureSet, MAX_TRAVERSAL, V3,
+    admit_total_rays, bounded_vec, checked_pixels, cross, dot, shade, shadow_catcher, sub, unit,
+    Beam, CameraRays, Geometry, MeshLights, Ray, Scene, Stats, TextureSet, MAX_TRAVERSAL, V3,
 };
 use crate::effects::Frame;
 use serde::Serialize;
@@ -38,6 +38,8 @@ pub struct CompositeStats {
     pub textured_subsamples: u64,
     #[serde(skip_serializing_if = "zero_u64")]
     pub charged_texture_fetches: u64,
+    #[serde(skip_serializing_if = "zero_u64")]
+    pub validated_normal_chart_triangles: u64,
 }
 fn zero_u64(v: &u64) -> bool {
     *v == 0
@@ -60,6 +62,70 @@ fn texture_fetches(surface: &Surface) -> u64 {
 }
 
 const MAX_TEXTURE_FETCHES: u64 = 128_000_000;
+
+/// A caller declaration alone cannot turn an arbitrary orthonormal
+/// placeholder tangent into a UV tangent basis. This reviewed shot profile
+/// checks every actually instantiated normal-mapped triangle, including
+/// off-camera geometry and animated reflected/nonuniform transforms. Smooth
+/// authored tangents may differ modestly from a triangle's differential, but
+/// must face its projected increasing-U direction and agree on handedness.
+fn validate_normal_charts(geometry: &Geometry) -> Result<u64, String> {
+    let mut checked = 0u64;
+    for (i, face) in geometry.triangles.iter().enumerate() {
+        if i % 4096 == 0 {
+            crate::guard::check();
+        }
+        if geometry.surfaces[face.surface].normal.is_none() {
+            continue;
+        }
+        let [a, b, c] = geometry.index.triangle_points(i);
+        let [u, v, w] = face.indices.map(|j| geometry.uvs[j as usize]);
+        let e1 = sub(b, a);
+        let e2 = sub(c, a);
+        let uv1 = [v[0] - u[0], v[1] - u[1]];
+        let uv2 = [w[0] - u[0], w[1] - u[1]];
+        let scale = uv1
+            .iter()
+            .chain(uv2.iter())
+            .fold(0f64, |m, v| m.max(v.abs()));
+        if !scale.is_finite() || scale == 0. {
+            return Err(
+                "invalid_registered_normal_chart: nondegenerate authored UV triangle required"
+                    .into(),
+            );
+        }
+        let d1 = uv1.map(|v| v / scale);
+        let d2 = uv2.map(|v| v / scale);
+        let det = d1[0] * d2[1] - d1[1] * d2[0];
+        if !det.is_finite() || det.abs() < 1e-8 {
+            return Err(
+                "invalid_registered_normal_chart: ill-conditioned authored UV triangle".into(),
+            );
+        }
+        // Common positive factor 1/abs(det*scale) is immaterial for unit
+        // tangent comparisons; use the determinant sign without tiny division.
+        let du: V3 = std::array::from_fn(|j| (e1[j] * d2[1] - e2[j] * d1[1]) * det.signum());
+        let dv: V3 = std::array::from_fn(|j| (e2[j] * d1[0] - e1[j] * d2[0]) * det.signum());
+        for j in face.indices {
+            let n = unit(geometry.normals[j as usize])?;
+            let tangent = geometry.tangents[j as usize];
+            let actual = unit([tangent[0], tangent[1], tangent[2]])?;
+            let projected_u = unit(sub(du, n.map(|v| v * dot(n, du)))).map_err(|_| {
+                "invalid_registered_normal_chart: collapsed projected increasing-U basis"
+            })?;
+            let projected_v = unit(sub(dv, n.map(|v| v * dot(n, dv)))).map_err(|_| {
+                "invalid_registered_normal_chart: collapsed projected increasing-V basis"
+            })?;
+            if dot(actual, projected_u) < 0.95
+                || tangent[3] * dot(cross(n, projected_u), projected_v) < 1e-4
+            {
+                return Err("invalid_registered_normal_chart: authored tangent disagrees with actual UV differential or handedness; rederive/split the tangent chart".into());
+            }
+        }
+        checked += 1;
+    }
+    Ok(checked)
+}
 
 fn texture_plan(scene: &Scene, count: Option<usize>, primary: u64) -> Result<u64, String> {
     let Some(count) = count else {
@@ -308,6 +374,15 @@ fn render_raw(
         }
     };
     let geometry = Geometry::compile(scene, textures, &[])?;
+    let normal_charts = if textures.is_empty() {
+        0
+    } else {
+        geometry
+            .as_ref()
+            .map(validate_normal_charts)
+            .transpose()?
+            .unwrap_or(0)
+    };
     let mesh = MeshLights::default();
     let differential = camera.differential();
     let mut beauty_stats = Stats::default();
@@ -319,6 +394,7 @@ fn render_raw(
             .filter(|b| matches!(b, Beam::Area(_)))
             .count(),
         planned_rays: planned,
+        validated_normal_chart_triangles: normal_charts,
         ..CompositeStats::default()
     };
     for y in 0..h {

@@ -1464,3 +1464,330 @@ fn registered_shot_fail_closed_same_stat_source_and_private_stage() {
     }
     assert_eq!(std::fs::read_dir(d.as_ref()).unwrap().count(), 1);
 }
+
+// W27 actual joint textured GGX, sampled moving geometry and opaque receiver.
+fn reviewed_texture16(
+    path: &Path,
+    w: u32,
+    h: u32,
+    rgb: &[u16],
+    domain: Value,
+    transform: Value,
+) -> Value {
+    use tiff::encoder::{colortype::RGB16, TiffEncoder};
+    let mut writer = TiffEncoder::new(std::fs::File::create(path).unwrap()).unwrap();
+    writer.write_image::<RGB16>(w, h, rgb).unwrap();
+    let bytes = std::fs::read(path).unwrap();
+    json!({"source_path":path,"bytes":bytes.len(),"sha256":kimo_core::deps::sha256_hex(&bytes),
+        "domain":domain,"transform":transform})
+}
+
+fn textured_shot_args(folder: &Path, digest: &str, dest: &Path, root: &Path) -> Value {
+    let mut a = shot_args(folder, digest, dest);
+    let uv = [[0., 0.], [1., 0.], [1., 1.], [0., 1.]];
+    for (v, st) in a["scene"]["sources"][0]["stream"]["vertices"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .zip(uv)
+    {
+        v["uv"] = json!(st);
+    }
+    let color = reviewed_texture16(
+        &root.join("color.tiff"),
+        2,
+        1,
+        &[32768, 16384, 49152, 53248, 40960, 12288],
+        json!({"kind":"color","gamut_id":0,"transfer":"srgb"}),
+        json!({"offset":[1,0],"scale":[-1,1],"rotation_deg":0}),
+    );
+    let orm = reviewed_texture16(
+        &root.join("orm.tiff"),
+        1,
+        1,
+        &[32768, 49152, 16384],
+        json!({"kind":"data"}),
+        json!({}),
+    );
+    let normal = reviewed_texture16(
+        &root.join("normal.tiff"),
+        1,
+        1,
+        &[43000, 24000, 60000],
+        json!({"kind":"data"}),
+        json!({"scale":[-1,1],"rotation_deg":90}),
+    );
+    let slot = |i| json!({"image":i,"wrap_s":"clamp","wrap_t":"clamp","linear":true});
+    let m = &mut a["scene"]["materials"][0];
+    m["albedo"] = json!([0.75, 0.55, 0.35]);
+    m["metallic"] = json!(0.6);
+    m["roughness"] = json!(0.57);
+    m["ao_strength"] = json!(0.5);
+    m["normal_scale"] = json!(0.8);
+    m["base"] = slot(0);
+    m["metal_rough"] = slot(1);
+    m["occlusion"] = slot(1);
+    m["normal"] = slot(2);
+    a["reviewed_textures"] = json!([color, orm, normal]);
+    a["normal_tangent_contract"] = json!("authored_native_uv_tangent_frame");
+    a
+}
+
+fn analytic_textured_shot(frame: i64, x: usize, y: usize) -> ([f32; 4], u64, u64) {
+    let pi = std::f64::consts::PI;
+    let data = |v: u16| f64::from((v as f64 / 65535.) as f32);
+    let srgb = |v: u16| {
+        let v = v as f64 / 65535.;
+        f64::from(
+            (if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }) as f32,
+        )
+    };
+    let normalize = |v: [f64; 3]| {
+        let n = v.iter().map(|v| v * v).sum::<f64>().sqrt();
+        v.map(|x| x / n)
+    };
+    let dot = |a: [f64; 3], b: [f64; 3]| (0..3).map(|j| a[j] * b[j]).sum::<f64>();
+    // Explicit 90-degree, reflected UV pullback of normal XY; native T=+X,
+    // B=+Y (handedness -1), N=-Z. No engine texture or BRDF code called.
+    let n = normalize([
+        -(2. * data(24000) - 1.) * 0.8,
+        -(2. * data(43000) - 1.) * 0.8,
+        -(2. * data(60000) - 1.),
+    ]);
+    let metal = 0.6 * data(16384);
+    let rough = 0.57 * data(49152);
+    let ao = 1. + 0.5 * (data(32768) - 1.);
+    let a2 = rough.powi(4);
+    let albedo_factor = [0.75, 0.55, 0.35];
+    let lo = [32768, 16384, 49152].map(srgb);
+    let hi = [53248, 40960, 12288].map(srgb);
+    let p = shot_value(frame, x, y);
+    let mut sum = [0.; 3];
+    let mut untouched = [true; 3];
+    let mut hits = 0;
+    let mut blocked = 0;
+    let cam = -0.177 + 0.49 * (frame as f64 - 100.) / 4.;
+    let light = normalize([-0.35, 0., -1.]);
+    let nl_receiver = -light[2];
+    let amb = [1., 2., 0.5];
+    let inside = |x: f64, y: f64, tx: f64| x >= -1.125 + tx && x <= 0.125 + tx && y.abs() <= 0.75;
+    for off in [-0.375, -0.125, 0.125, 0.375] {
+        let f = (frame as f64 + off - 100.) / 4.;
+        let tx = -0.2 + 0.8 * f;
+        let rgb = [2. + 4. * f, 4. - 3. * f, 1. + 2. * f];
+        for v in 0..2 {
+            for u in 0..2 {
+                let dx = (x as f64 + (u as f64 + 0.5) / 2. - 8.) / 16.;
+                let dy = (y as f64 + (v as f64 + 0.5) / 2. - 8.) / 16.;
+                if inside(cam + 2. * dx, 2. * dy, tx) {
+                    hits += 1;
+                    untouched = [false; 3];
+                    // Actual sample footprint is <1 base texel, so no mip
+                    // selection ambiguity. Reversed U, exact 2x1 bilinear
+                    // clamp and source sRGB decode before interpolation.
+                    let u = 1. - (cam + 2. * dx - tx + 1.125) / 1.25;
+                    let t = (u * 2. - 0.5).clamp(0., 1.);
+                    let albedo: [f64; 3] =
+                        std::array::from_fn(|j| albedo_factor[j] * (lo[j] * (1. - t) + hi[j] * t));
+                    let view = normalize([-dx, -dy, -1.]);
+                    let h = normalize(std::array::from_fn(|j| light[j] + view[j]));
+                    let nl = dot(n, light).max(0.);
+                    let nv = dot(n, view).max(0.);
+                    let nh = dot(n, h).max(0.);
+                    let vh = dot(view, h).clamp(0., 1.);
+                    let d = a2 / (pi * (1. + nh * nh * (a2 - 1.)).powi(2));
+                    let vis = 0.5
+                        / (nl * (nv * nv * (1. - a2) + a2).sqrt()
+                            + nv * (nl * nl * (1. - a2) + a2).sqrt());
+                    for j in 0..3 {
+                        let f0 = 0.04 * (1. - metal) + albedo[j] * metal;
+                        let fr = f0 + (1. - f0) * (1. - vh).powi(5);
+                        sum[j] += amb[j] * albedo[j] * (1. - metal) * ao / pi
+                            + rgb[j]
+                                * nl
+                                * ((1. - metal) * (1. - fr) * albedo[j] / pi + fr * d * vis);
+                    }
+                } else if inside(cam + 4. * dx - 0.7, 4. * dy, tx) {
+                    blocked += 1;
+                    untouched = [false; 3];
+                    for j in 0..3 {
+                        sum[j] += p[j] as f64 * amb[j] / (amb[j] + rgb[j] * nl_receiver);
+                    }
+                } else {
+                    for j in 0..3 {
+                        sum[j] += p[j] as f64;
+                    }
+                }
+            }
+        }
+    }
+    let mut out = p;
+    for j in 0..3 {
+        if !untouched[j] {
+            out[j] = (sum[j] / 16.) as f32;
+        }
+    }
+    (out, hits, blocked)
+}
+
+#[test]
+fn reviewed_textured_registered_shot_matches_analytic_material_geometry_and_timeline() {
+    let d = FixtureDir::new("textured-registered-shot");
+    let root = Path::new(d.as_ref());
+    let plates = root.join("plates");
+    let dest = root.join("finished");
+    let (_, digest) = write_shot_sequence(&plates, 16, 16, 3, shot_value);
+    let a = textured_shot_args(&plates, &digest, &dest, root);
+    let mut s = Session::new();
+    let before = serde_json::to_vec(&s.project).unwrap();
+    let r = dispatch(&mut s, "render_scene3d_registered_composite_sequence", &a).unwrap();
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
+    assert_eq!(r["texture_stats"]["prepared_once_per_shot"], true);
+    assert_eq!(r["texture_stats"]["texture_count"], 3);
+    assert_eq!(r["texture_stats"]["texture_mip_bytes"], 60);
+    assert_eq!(
+        r["texture_stats"]["planned_texture_fetches"],
+        3 * 16 * 16 * 16 * 32
+    );
+    assert_eq!(
+        r["texture_stats"]["charged_texture_fetches"],
+        (1800 + 1896 + 1920) * 32
+    );
+    assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 5);
+    let p: Value =
+        serde_json::from_slice(&std::fs::read(dest.join("provenance.json")).unwrap()).unwrap();
+    assert_eq!(
+        p["reviewed_textures"][0]["source_path"],
+        a["reviewed_textures"][0]["source_path"]
+    );
+    assert_eq!(
+        p["reviewed_textures"][0]["sha256"],
+        a["reviewed_textures"][0]["sha256"]
+    );
+    assert!(p.to_string().find("reviewed-material-textures").is_none());
+    let mut pixels = vec![];
+    for i in 0..3 {
+        let frame = 101 + i as i64;
+        let got = read_shot_frame(&dest.join(format!("frame_{frame:08}.exr")));
+        let mut hits = 0;
+        let mut blocked = 0;
+        for y in 0..16 {
+            for x in 0..16 {
+                let (want, h, b) = analytic_textured_shot(frame, x, y);
+                hits += h;
+                blocked += b;
+                let px = got[y * 16 + x];
+                for c in 0..4 {
+                    close(px[c], want[c] as f64, 4e-7);
+                }
+                if want
+                    .iter()
+                    .zip(shot_value(frame, x, y))
+                    .all(|(v, p)| v.to_bits() == p.to_bits())
+                {
+                    assert_eq!(px.map(f32::to_bits), want.map(f32::to_bits));
+                }
+            }
+        }
+        assert_eq!(r["frame_stats"][i]["stats"]["textured_subsamples"], hits);
+        assert_eq!(
+            r["frame_stats"][i]["stats"]["validated_normal_chart_triangles"],
+            8
+        );
+        assert_eq!(
+            r["frame_stats"][i]["stats"]["receiver_blocked_rays"],
+            blocked
+        );
+        assert_eq!(
+            r["frame_stats"][i]["stats"]["charged_texture_fetches"],
+            hits * 32
+        );
+        pixels.push(got.into_iter().flatten().collect::<Vec<f32>>());
+    }
+    let fps = 24000. / 1001.;
+    dispatch(
+        &mut s,
+        "new_project",
+        &json!({"fps":fps,"width":16,"height":16,"render_quality":"current"}),
+    )
+    .unwrap();
+    dispatch(
+        &mut s,
+        "set_color_pipeline",
+        &json!({"settings":{"enabled":true,"working_gamut":0,"input_gamut":0,"input_transfer":1}}),
+    )
+    .unwrap();
+    let track = dispatch(&mut s, "add_track", &json!({})).unwrap()["track_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    dispatch(&mut s,"ingest_verified_exr_sequence",&json!({"directory":dest,"manifest_sha256":r["package"]["manifest_sha256"],"track_id":track,"record_start_frame":7})).unwrap();
+    for (i, want) in pixels.iter().enumerate() {
+        let t = (7 + i) as f64 / fps;
+        kimo_core::render::prepare_at(&s.project, &mut s.cache, Some(t)).unwrap();
+        let got = kimo_core::render::render_frame_opts(&s.project, t, &s.cache, true)
+            .unwrap()
+            .d;
+        assert_eq!(
+            got.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            want.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn reviewed_textured_registered_shot_refuses_unbound_domain_sha_and_normal_basis() {
+    let d = FixtureDir::new("textured-shot-refuse");
+    let root = Path::new(d.as_ref());
+    let plates = root.join("plates");
+    let dest = root.join("none");
+    let (_, digest) = write_shot_sequence(&plates, 16, 16, 1, shot_value);
+    let a = textured_shot_args(&plates, &digest, &dest, root);
+    let mut s = Session::new();
+    let before = serde_json::to_vec(&s.project).unwrap();
+    let n = std::fs::read_dir(root).unwrap().count();
+    for (pointer, v, why) in [
+        (
+            "/reviewed_textures/0/sha256",
+            json!("0".repeat(64)),
+            "SHA256",
+        ),
+        (
+            "/reviewed_textures/0/domain",
+            json!({"kind":"data"}),
+            "color only for base",
+        ),
+        (
+            "/scene/materials/0/base/image",
+            json!(8),
+            "image index missing",
+        ),
+        ("/scene/materials/0/normal", Value::Null, "all bind"),
+        (
+            "/normal_tangent_contract",
+            Value::Null,
+            "authored_native_uv_tangent_frame",
+        ),
+        (
+            "/scene/sources/0/stream/vertices/0/tangent",
+            json!([0, 1, 0, -1]),
+            "authored tangent disagrees",
+        ),
+    ] {
+        let mut b = a.clone();
+        if pointer == "/normal_tangent_contract" {
+            b.as_object_mut().unwrap().remove("normal_tangent_contract");
+        } else {
+            *b.pointer_mut(pointer).unwrap() = v;
+        }
+        let e = dispatch(&mut s, "render_scene3d_registered_composite_sequence", &b).unwrap_err();
+        assert!(e.contains(why), "{pointer}: {e}");
+        assert!(!dest.exists());
+        assert_eq!(std::fs::read_dir(root).unwrap().count(), n);
+        assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
+    }
+}

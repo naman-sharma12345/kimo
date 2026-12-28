@@ -363,6 +363,7 @@ fn run_composite_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
         "planned_texture_fetches":runner.planned_texture_fetches(),
         "charged_texture_fetches":runner.charged_texture_fetches(),
         "normal_tangent_contract":a.get("normal_tangent_contract"),
+        "normal_chart_validation":"actual transformed triangle UV derivatives, tangent cos alignment >=0.95 and correct handedness; no degenerate chart",
         "texture_alpha":"opaque_only_no_cutout_or_displacement",
         "filtering":"native ray-footprint isotropic area-correct mip sampling"}));
     if let (Some(maps),Some(stats))=(&prepared,&texture_stats){

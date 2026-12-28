@@ -127,6 +127,7 @@ fn add_tap_stats(total: &mut CompositeStats, tap: CompositeStats) {
     total.traversal_work += tap.traversal_work;
     total.textured_subsamples += tap.textured_subsamples;
     total.charged_texture_fetches += tap.charged_texture_fetches;
+    total.validated_normal_chart_triangles += tap.validated_normal_chart_triangles;
 }
 
 impl<'a> RegisteredSequenceRunner<'a> {
