@@ -163,7 +163,7 @@ def proof(k,d):
     # distinct waveform content and non-zero left/right FIR handles.
     c('new_project',width=64,height=64,fps=25)
     N=4096;first_native=513;join_start=1419;join_end=3020
-    vals=[((j*18371+177)%1440377-720188) for j in range(10001)]
+    vals=[((j*18371+177)%1440377-720188) for j in range(10002)]
     file=d/'coherent-96.wav';mono(file,vals,96000)
     asset=c('import_media',path=str(file))['asset_id'];c('pin_original_media',asset_ids=[asset])
     L=clip(c,asset,0,join_end,first_native,96000);R=clip(c,asset,join_start,N-join_start,first_native+join_start*2,96000)
