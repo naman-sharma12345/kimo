@@ -9,6 +9,7 @@ mod structure;
 mod source_patch;
 mod sound_roll;
 mod multicam_range;
+mod multicam_sound_slip;
 mod multicam_assembly;
 mod source_range;
 mod turnover;
@@ -669,6 +670,7 @@ pub fn commands() -> Vec<Command> {
     commands.extend(sound_roll::commands());
     commands.extend(multicam_range::commands());
     commands.extend(multicam_assembly::commands());
+    commands.extend(multicam_sound_slip::commands());
     commands.extend(source_range::commands());
     commands.extend(turnover::commands());
     commands
