@@ -28,7 +28,7 @@ const RLB: Coeffs = Coeffs {
 };
 // Annex 2 example 4-phase, 12 taps/phase, exact dyadic coefficients in
 // Q13 integer form. Float arithmetic allows overs without a headroom shift.
-const PHASE: [[i16; 12]; 4] = [
+pub(crate) const PHASE: [[i16; 12]; 4] = [
     [
         14, 90, -161, 272, -487, 1125, 7964, -838, 390, -218, 122, -68,
     ],

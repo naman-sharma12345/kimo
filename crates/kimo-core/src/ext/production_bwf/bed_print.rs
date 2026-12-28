@@ -6,6 +6,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 #[path = "bed_envelope.rs"]
 mod envelope;
+#[path = "bed_qc.rs"]
+mod qc;
+pub(super) fn qc_command() -> Command {
+    qc::command()
+}
 
 const LAYOUTS: [(&str, &[&str], u32); 3] = [
     ("stereo", &["FL", "FR"], 0x3),
@@ -60,7 +65,7 @@ impl Route {
         Ok(out)
     }
 }
-#[derive(Deserialize, Serialize, Clone, Copy)]
+#[derive(Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum Encoding {
     Pcm24,
