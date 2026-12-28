@@ -9,6 +9,7 @@ mod structure;
 mod source_patch;
 mod sound_roll;
 mod multicam_range;
+mod multicam_assembly;
 mod source_range;
 mod turnover;
 pub(crate) mod revision_merge;
@@ -659,6 +660,7 @@ pub fn commands() -> Vec<Command> {
     commands.extend(source_patch::commands());
     commands.extend(sound_roll::commands());
     commands.extend(multicam_range::commands());
+    commands.extend(multicam_assembly::commands());
     commands.extend(source_range::commands());
     commands.extend(turnover::commands());
     commands

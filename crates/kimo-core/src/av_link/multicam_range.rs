@@ -448,8 +448,8 @@ fn inspect_committed<'a>(p: &'a Project, gid: &str, k: Clock) -> Result<Existing
             if angle < g.audio_angle {
                 let a = af(k, c.start)?;
                 let b = af(k, c.start + c.duration)?;
-                if a < start || b > end {
-                    return Err("reviewed native camera availability outside group".into());
+                if a >= end || b <= start {
+                    return Err("reviewed native camera availability does not overlap group".into());
                 }
                 let (want, stop) = picture_clip(p, g, k, angle, "", a, b)?;
                 record_source(&mut extents, &want, stop);
@@ -535,9 +535,33 @@ pub(super) fn verify_committed(
 /// silently lose. Offline pins remain valid structurally.
 pub(super) fn validate_native_profiles(p: &Project) -> Result<(), String> {
     let mut n = 0usize;
+    let mut recipe_ids = HashSet::new();
     for (id, g) in &p.editorial.multicams {
         if g.native_audio_angles.is_empty() {
+            if g.generated_ids.keys().any(|k| k.starts_with("audio:")) {
+                return Err(
+                    "reviewed native multicam missing complete fixed recorder inventory".into(),
+                );
+            }
             continue;
+        }
+        let mut roles = HashSet::new();
+        for c in &g.angles {
+            if !recipe_ids.insert(&c.id)
+                || c.name.as_ref().is_none_or(|r| {
+                    r.is_empty()
+                        || r.len() > 64
+                        || !r
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
+                        || !roles.insert(r)
+                })
+            {
+                return Err(
+                    "reviewed native multicam has ambiguous angle IDs or recorder/camera roles"
+                        .into(),
+                );
+            }
         }
         n += 1;
         if n > 128 {
@@ -545,11 +569,24 @@ pub(super) fn validate_native_profiles(p: &Project) -> Result<(), String> {
         }
         let k = Clock::from_fps(p.fps)?;
         let ext = verify_committed(p, id, k)?;
-        if ext
-            .keys()
-            .any(|(asset, _)| !p.editorial.pinned_media.contains_key(asset))
-        {
-            return Err("reviewed native multicam requires every original pin".into());
+        for ((asset, picture), extent) in ext {
+            if !p.editorial.pinned_media.contains_key(&asset) {
+                return Err("reviewed native multicam requires every original pin".into());
+            }
+            let a = p
+                .assets
+                .get(&asset)
+                .ok_or("reviewed native multicam original missing")?;
+            let end = if picture {
+                k.seconds(k.delta(extent)?)
+            } else {
+                extent as f64 / 48000.
+            };
+            if !a.duration.is_finite() || a.duration <= 0. || end > a.duration + 1e-6 {
+                return Err(
+                    "reviewed native multicam source extent exceeds pinned metadata".into(),
+                );
+            }
         }
     }
     Ok(())
