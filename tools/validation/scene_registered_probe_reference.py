@@ -7,7 +7,7 @@ import argparse,copy,json,math,os
 from pathlib import Path
 import numpy as np
 import OpenEXR as exr
-from scene_registered_absorber_reference import (authored as gel_shot,maps_at,TAU,geometry,solid,transmission,unit)
+from scene_registered_absorber_reference import (authored as gel_shot,maps_at,TAU,geometry,solid as cutout_solid,rect,transmission,unit)
 from scene_registered_cutout_reference import uv_quad,matrix,AMBIENT,POINT,INTENSITY,AREA_CELLS,AREA_HALF,AREA_RAD,DIRECTION,COLORS,METALS,ROUGHS
 from scene_registered_sequence_reference import (Kimo,KimoError,sha,fname,write_sequence,read,request,plate_pixels,verify_package,FIRST,N,D,mat,CHROMA)
 C='render_scene3d_registered_composite_sequence'
@@ -55,6 +55,16 @@ def directions(values,r,rotation):
         phi=2*np.pi*((x+.5)/cols-.5)-math.radians(rotation)
         out.append((np.array([rho*np.sin(phi),mu,-rho*np.cos(phi)]),energy[y,x]))
     return out
+
+# Independently positioned opaque caster entirely outside the 16x16 camera.
+# It can still intercept angular light paths to the visible cutout surface.
+BLOCKER_Z=1.375
+BLOCKER_BOUNDS=np.array([.97,1.45,-.65,.55],dtype='f4').astype(float)
+
+def solid(o,d,rects,skip_cutout):
+    camera_cutout=cutout_solid(o,d,rects,skip_cutout)
+    z,inside,_=rect(o,d,BLOCKER_Z,BLOCKER_BOUNDS)
+    return np.minimum(camera_cutout,np.where(inside&(z>=0),z,np.inf))
 
 def oracle(frame,plate,tex,probe,mode=''):
     # Full independent 3D rectangle intersection, finite emitter geometry,
@@ -127,6 +137,8 @@ def run(exe,out):
     for p in plates:p[0,-1,1]=-0.
     source=out/'reviewed-plates';m,dg=write_sequence(source,plates)
     a=gel_shot(source,dg,out/'native-dome',maps);a['reviewed_environment']=probe
+    a['scene']['sources'].append(uv_quad(BLOCKER_BOUNDS.tolist()));a['scene']['materials'].append(mat())
+    a['scene']['nodes'].append(dict(source=4,material=3,world=matrix(0,0,BLOCKER_Z)))
     beams=directions(values,8,23.5);analytical_integral=solid_angle_source(values)
     report=dict(binary_sha256=sha(exe),sdk=exr.__version__,frames=[],refusals={})
     with Kimo(exe=str(exe),timeout=300.) as k:
@@ -147,7 +159,7 @@ def run(exe,out):
             report['frames'].append(dict(frame=frame,max_abs=float(np.max(abs(image.astype(float)-want))),
                 exact_words=int((image.view('u4')==want.view('u4')).sum()),independent_counts=metric,native_stats=counts,wrong_controls=controls))
         assert all(max(f['wrong_controls'][q] for f in report['frames'])>.01 for q in controls)
-        assert sum(f['native_stats']['foreground_shadow_rays'] for f in report['frames'])>0
+        assert sum(f['native_stats']['foreground_blocked_rays'] for f in report['frames'])>0
         assert sum(f['native_stats']['receiver_blocked_rays'] for f in report['frames'])>0
         report['spherical_integral']=list(analytical_integral);report['environment_stats']=s
 
