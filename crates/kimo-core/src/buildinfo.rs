@@ -15,7 +15,8 @@ pub const SCHEMA_VERSION: u32 = 27;
 pub const BASE_SCHEMA_VERSION: u32 = 2;
 
 pub(crate) fn project_schema_version(project: &crate::model::Project) -> u32 {
-    if crate::av_link::managed_retained_availability_has(project) { return 27; }
+    if crate::av_link::managed_retained_availability_has(project)
+        || crate::render::original_vfr::has_creative_project(project) { return 27; }
     if crate::render::original_vfr::has_managed_project(project)
         || crate::av_link::managed_native_recorder_has(project)
         || crate::vfx_graph::project_has_bilinear_plate_insert(project) { return 26; }
