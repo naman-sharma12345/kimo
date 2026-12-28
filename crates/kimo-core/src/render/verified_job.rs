@@ -81,22 +81,32 @@ impl JobSources {
             return Err("canonical reuse dependency profile is not fully bound".into());
         }
         let mut used = BTreeSet::new();
+        let mut clip_count = 0usize;
         for c in p.tracks.iter().flat_map(|t| t.clips.iter()) {
-            let Source::Media { asset } = &c.source else {
-                return Err("canonical reuse only binds plain top-level original media".into());
-            };
-            if crate::ext::export_fast::clip_simple(
-                &serde_json::to_value(c).map_err(|e| e.to_string())?,
-            )
-            .is_none()
-                || crate::ext::reel_edl::unsupported_picture(p, c)
-                || crate::reframe::active(c)
-            {
-                return Err("canonical reuse does not bind complex clip dependencies".into());
+            clip_count += 1;
+            match &c.source {
+                Source::Media{asset}=>{
+                    if crate::ext::export_fast::clip_simple(&serde_json::to_value(c).map_err(|e|e.to_string())?).is_none()
+                        || crate::ext::reel_edl::unsupported_picture(p,c) || crate::reframe::active(c) {
+                        return Err("canonical reuse does not bind complex clip dependencies".into());
+                    }
+                    used.insert(asset.clone());
+                }
+                // Truly dependency-free procedural shapes/solids/gradients
+                // need no file snapshots. Their complete authored JSON,
+                // including ordinary transform/opacity keys, and engine
+                // identity are sufficient for the existing chunk manifest.
+                Source::Solid{..}|Source::Gradient{..}|Source::Shape{..}=>{
+                    if !c.effects.is_empty() || c.mask.is_some() || c.grade_graph.is_some() || c.text_fx.is_some()
+                        || c.parent.is_some() || c.props.values().any(|v|!v.expr.is_empty())
+                        || p.grade_scopes.clip_has_grade(&c.id) || !p.grade_scopes.timeline.is_empty() {
+                        return Err("canonical reuse cannot qualify procedural clip external or linked effects".into());
+                    }
+                }
+                _=>return Err("canonical reuse only binds plain top-level original media or dependency-free procedural shapes".into())
             }
-            used.insert(asset.clone());
         }
-        if used.is_empty() || used.len() > MAX_SOURCES {
+        if clip_count == 0 || used.len() > MAX_SOURCES {
             return Err("canonical reuse original source count exceeds profile".into());
         }
         let mut project = p.clone();

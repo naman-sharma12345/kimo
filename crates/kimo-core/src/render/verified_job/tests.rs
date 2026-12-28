@@ -220,3 +220,37 @@ fn immutable_join_rejects_different_valid_same_stat_indexed_chunk() {
     drop(receipts);
     assert!(!private.exists());
 }
+
+#[test]
+fn dependency_free_procedural_shape_keys_are_bound_without_any_file_checkout() {
+    let mut s = Session::new();
+    let call = |s: &mut Session, n: &str, v: &Value| dispatch(s, n, v).unwrap();
+    call(
+        &mut s,
+        "project_set",
+        &json!({"width":96,"height":64,"fps":25}),
+    );
+    let track = call(&mut s, "add_track", &json!({}))["track_id"].clone();
+    let id = call(
+        &mut s,
+        "add_shape",
+        &json!({"track_id":track,"shape":"rect","width":20,"height":20,"start":0,"duration":2}),
+    )["clip_id"]
+        .clone();
+    let a = JobSources::prepare(&s.project).unwrap();
+    assert!(a.files.is_empty());
+    let old =
+        crate::ext::export_manifest::build_bound(&a.project, 0, 50, 25, false, a.files.clone())
+            .unwrap();
+    call(
+        &mut s,
+        "set_keyframes",
+        &json!({"clip_id":id,"property":"opacity","keys":[{"t":0.,"v":1.},{"t":1.,"v":0.4}]}),
+    );
+    let b = JobSources::prepare(&s.project).unwrap();
+    assert!(b.files.is_empty());
+    let new =
+        crate::ext::export_manifest::build_bound(&b.project, 0, 50, 25, false, b.files.clone())
+            .unwrap();
+    assert_ne!(old["project_hash"], new["project_hash"]);
+}

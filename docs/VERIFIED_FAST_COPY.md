@@ -42,7 +42,9 @@ A canonical fallback does not reuse a chunk with unknown or legacy hybrid
 producer provenance. Certified incremental reuse currently binds all used
 plain top-level MOV/MP4 media originals (up to eight, 256 MiB each, 2 GiB
 total) with regular-handle immutable content snapshots used by the actual
-render and audio mixer. Manifest keys use these new full-byte receipts, not
+render and audio mixer. Dependency-free procedural solids, shapes and
+gradients with ordinary deterministic transform/opacity keys can also reuse
+because they require no mutable input files. Manifest keys use these new full-byte receipts, not
 the legacy path/size/mtime hash cache. Old unlabelled or earlier-producer
 indexes migrate once; only `canonical_bound_v1` records with a newly verified
 source dependency key and actual uncached chunk digest can be reused. Other,

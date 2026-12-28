@@ -133,10 +133,12 @@ fn set<F: FnOnce(&mut State)>(j: &Job, f: F) { f(&mut j.st.lock().unwrap_or_else
 fn packet_count(p: &std::path::Path) -> Option<u64> { let o = std::process::Command::new("ffprobe").args(["-v", "error", "-count_packets", "-select_streams", "v:0", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0"]).arg(p).output().ok()?; String::from_utf8_lossy(&o.stdout).trim().parse().ok() }
 /// Why a chunk must be rendered, or None when the recorded one is verified: it is indexed, key and crf match, the file exists with the recorded size,
 /// its sha256 matches and ffprobe counts the recorded number of frames. Duration is never evidence.
-fn reuse_check(dir: &std::path::Path, idx: u64, key: &str, crf: u32, old: &Option<Value>, force: bool, fresh: bool) -> Option<&'static str> {
+fn reuse_check(dir: &std::path::Path, idx: u64, key: &str, range:[u64;2], crf: u32, old: &Option<Value>, force: bool, fresh: bool) -> Option<&'static str> {
     if force { return Some("forced"); }
     let Some(o) = old.as_ref().and_then(|o| o["chunks"].get(idx.to_string())) else { return Some("no_previous") };
     if o["key"] != json!(key) || o["crf"] != json!(crf) { return Some("key_changed"); }
+    if o["range"]!=json!(range){return Some("range_changed");}
+    if o["frames"].as_u64()!=range[1].checked_sub(range[0]){return Some("frame_count_mismatch");}
     let f = dir.join(chunk_name(idx)); let Ok(md) = std::fs::metadata(&f) else { return Some("file_missing") }; if !md.is_file() { return Some("file_missing"); }
     if Some(md.len()) != o["bytes"].as_u64() { return Some("size_mismatch"); }
     let actual=if fresh { vjob::fresh_chunk(&f).ok().map(|x|x.sha256) } else { file_sha(&f) };
@@ -469,7 +471,8 @@ fn run(j: Arc<Job>, p: crate::model::Project, dir: std::path::PathBuf, out: Stri
             let idx=c["index"].as_u64().unwrap_or(0);
             let entry=old.as_ref().and_then(|o|o["chunks"].get(idx.to_string()));
             if !hybrid&&!certified&&entry.is_some()&&!force{return Some("unverified_dependency_scope");}
-            let base=reuse_check(&dir,idx,c["key"].as_str().unwrap_or(""),crf,&old,force,!hybrid);
+            let range=[c["range"][0].as_u64().unwrap_or(0),c["range"][1].as_u64().unwrap_or(0)];
+            let base=reuse_check(&dir,idx,c["key"].as_str().unwrap_or(""),range,crf,&old,force,!hybrid);
             canonical_producer_check(base,entry,!hybrid)
         }).collect();
         set(&j, |s| { s.state = "running"; s.frames_total = total; s.chunks_total = chunks.len() as u64; s.to_render = plan.iter().filter(|x| x.is_some()).count() as u64; });
@@ -648,7 +651,7 @@ fn get(a: &Value) -> Result<Arc<Job>, String> { let id = str_arg(a, "job_id")?; 
 
 pub fn commands() -> Vec<Command> { vec![
     Command { name: "export_job_start", mutates: false,
-        description: "Start a chunked export in the background and return a job_id (poll with job_status). Fast path first: one exact whole, plain, silent native-rate tagged SDR AVC original can be copied without re-encoding (mode stream_copy), only after complete content-bound packet clock and decoded-picture qualification and verification of the actual staged candidate. Unsupported copy admission uses canonical render, not approximate one-pass cut encoding; path_used reports why_not_fast. fast:false also selects render. Picture-only chunks are rendered into <path>.chunks/ with a manifest.json and index.json, then joined with ONE continuous audio stream into path. Incremental: a canonical chunk is reused only in the bounded immutable original dependency profile, with actual fresh full dependency/chunk hashes and a certified producer; older unlabelled or hybrid chunks are rendered once before new canonical reuse. Unbound dependency scopes render fresh; otherwise it is rendered, and the result lists reused/rendered chunks with the reason (no_previous, key_changed, file_missing, file_hash_mismatch, unverified_prior_route, unverified_dependency_scope, forced). force:true re-renders everything. wait:true blocks until the job ends and returns the final status. The job renders a snapshot of the project taken at start. Durability (RV-20): the directory holds an exclusive job.lock (same host only; a second start or resume is refused with a job-locked error, a lock left by a killed process is reclaimed). Every chunk and index write is fsynced; on start/resume an unfinished or unindexed chunk is quarantined (.partial + marker) and every indexed chunk is verified (size, sha256, frame count, key) before reuse. The join is stream-copied into <path>.joining.tmp, verified (decoded frames, durations, monotonic timestamps) and renamed atomically; a failed join leaves nothing at path. Failures are classified as disk-full or encoder-failed errors (stderr tail kept) and keep finished chunks. Limits: crash safety is chunk-granular (at most the in-flight chunk is lost), the lock is same-host only, and encodes are not guaranteed bytewise identical across runs (decoded frames were equal in tests).",
+        description: "Start a chunked export in the background and return a job_id (poll with job_status). Fast path first: one exact whole, plain, silent native-rate tagged SDR AVC original can be copied without re-encoding (mode stream_copy), only after complete content-bound packet clock and decoded-picture qualification and verification of the actual staged candidate. Unsupported copy admission uses canonical render, not approximate one-pass cut encoding; path_used reports why_not_fast. fast:false also selects render. Picture-only chunks are rendered into <path>.chunks/ with a manifest.json and index.json, then joined with ONE continuous audio stream into path. Incremental: a canonical chunk is reused only in the bounded immutable original dependency profile, with actual fresh full dependency/chunk hashes and a certified producer; older unlabelled or hybrid chunks are rendered once before new canonical reuse. Unbound dependency scopes render fresh; otherwise it is rendered, and the result lists reused/rendered chunks with the reason (no_previous, key_changed, range_changed, file_missing, file_hash_mismatch, unverified_prior_route, unverified_dependency_scope, forced). force:true re-renders everything. wait:true blocks until the job ends and returns the final status. The job renders a snapshot of the project taken at start. Durability (RV-20): the directory holds an exclusive job.lock (same host only; a second start or resume is refused with a job-locked error, a lock left by a killed process is reclaimed). Every chunk and index write is fsynced; on start/resume an unfinished or unindexed chunk is quarantined (.partial + marker) and every indexed chunk is verified (size, sha256, frame count, key) before reuse. The join is stream-copied into <path>.joining.tmp, verified (decoded frames, durations, monotonic timestamps) and renamed atomically; a failed join leaves nothing at path. Failures are classified as disk-full or encoder-failed errors (stderr tail kept) and keep finished chunks. Limits: crash safety is chunk-granular (at most the in-flight chunk is lost), the lock is same-host only, and encodes are not guaranteed bytewise identical across runs (decoded frames were equal in tests).",
         schema: obj(vec![("path", s("output .mp4 path")), ("chunk_s", n("chunk length in seconds, default 4")), ("crf", n("quality 0..51, default 18")), ("dir", s("chunk directory, default <path>.chunks")), ("force", json!({"type":"boolean"})), ("wait", json!({"type":"boolean","description":"block until done (default false)"})), ("fast", json!({"type":"boolean","description":"allow verified lossless copy of one exact whole silent AVC original (default true)"})), ("hybrid", json!({"type":"boolean","description":"explicit opt-in legacy plain-clip chunk optimization only with fast:false or resume; default fast-copy refusal uses canonical render"}))], &["path"]),
         run: |ss, a| start(ss, a, false) },
     Command { name: "job_status", mutates: false,
@@ -775,5 +778,12 @@ mod canonical_chunk_producer_tests {
         assert_eq!(canonical_producer_check(None,Some(&canonical),true),None);
         assert_eq!(canonical_producer_check(None,Some(&old),false),None);
         assert_eq!(canonical_producer_check(Some("file_hash_mismatch"),Some(&canonical),true),Some("file_hash_mismatch"));
+        // Current chunk-grid extent is part of admission, before any
+        // candidate bytes are opened. Matching dependency key alone cannot
+        // reuse a previously different-sized/timed chunk.
+        let idx=json!({"chunks":{"0":{"key":"same","crf":18,"range":[0,25],"frames":25}}});
+        assert_eq!(reuse_check(std::path::Path::new("unused"),0,"same",[0,50],18,&Some(idx.clone()),false,true),Some("range_changed"));
+        let mut wrong=idx;wrong["chunks"]["0"]["frames"]=json!(24);
+        assert_eq!(reuse_check(std::path::Path::new("unused"),0,"same",[0,25],18,&Some(wrong),false,true),Some("frame_count_mismatch"));
     }
 }
