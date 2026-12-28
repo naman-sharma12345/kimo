@@ -60,6 +60,7 @@ if [ -f "$KIMO_TEST_COPIED" ]; then
         empty) exit 0 ;;
         partial) printf '{"packets":[]}\\n'; exit 0 ;;
         badexit) "$KIMO_TEST_FFPROBE" "$@"; exit 1 ;;
+        stderrzero) "$KIMO_TEST_FFPROBE" "$@"; printf 'injected decoder error\\n' >&2; exit 0 ;;
       esac
     esac
   done
@@ -103,7 +104,7 @@ exit "$s"
             return s
 
         if os.name == "posix":
-            for mode in ("empty", "partial", "badexit"):
+            for mode in ("empty", "partial", "badexit", "stderrzero"):
                 fault.write_text(mode)
                 s = run(output, "failed")
                 assert "export_unverified" in s["error"] and s["result"] is None, s
@@ -123,7 +124,7 @@ exit "$s"
         assert all(f.read_bytes() == b"keep me" for f in sentinels)
         assert not list(output.parent.glob(".kimo-render-*"))
     print("PASS: verified 25-frame whole-source copy replaced master; siblings untouched. " +
-          ("Four failed verifications left destinations intact." if os.name == "posix" else "POSIX fault injection not run."))
+          ("Five failed verifications left destinations intact." if os.name == "posix" else "POSIX fault injection not run."))
 
 if __name__ == "__main__":
     main()

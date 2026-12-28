@@ -327,9 +327,32 @@ fn parse_frames(text: &str, inventory: &Inventory) -> Result<Vec<String>, String
     }
     Ok(hashes)
 }
+// The verified profile must not treat a complete-looking inventory or
+// picture stream as healthy when FFprobe/FFmpeg emitted error-level decoder
+// diagnostics with exit status zero. Ordinary legacy probing is unchanged.
+fn strict_probe(member: &Path, args: &[&str], cap: usize, end: Instant) -> Result<Value, String> {
+    let cap = cap.min(16 << 20);
+    crate::resource_limits::reserve(cap.saturating_mul(5))?;
+    let mut cmd = Command::new("ffprobe");
+    cmd.args([
+        "-v",
+        "error",
+        "-threads",
+        "1",
+        "-protocol_whitelist",
+        "file,pipe",
+        "-format_whitelist",
+        "mov",
+    ])
+    .args(args)
+    .args(["-of", "json"])
+    .arg(member);
+    let data = crate::color::process::capture_strict(&mut cmd, cap, remaining(end)?)?;
+    serde_json::from_slice(&data).map_err(|e| e.to_string())
+}
 fn observe(snapshot: &Snapshot, rate: FrameRate, end: Instant) -> Result<Inventory, String> {
     snapshot.verify_snapshot(end)?;
-    let h = certified_seek::probe(
+    let h = strict_probe(
         snapshot.member(),
         &[
             "-show_streams",
@@ -353,7 +376,7 @@ fn observe(snapshot: &Snapshot, rate: FrameRate, end: Instant) -> Result<Invento
     if v["codec_name"] != "h264" {
         return Err("only native AVC is admitted for verified copy".into());
     }
-    let rows = certified_seek::probe(
+    let rows = strict_probe(
         snapshot.member(),
         &[
             "-select_streams",
@@ -380,7 +403,7 @@ fn observe(snapshot: &Snapshot, rate: FrameRate, end: Instant) -> Result<Invento
     }
     drop(f);
     drop(idr);
-    let frames = certified_seek::probe(snapshot.member(), &["-select_streams","v:0","-show_frames","-show_entries",
+    let frames = strict_probe(snapshot.member(), &["-select_streams","v:0","-show_frames","-show_entries",
         "frame=best_effort_timestamp,width,height,pix_fmt,sample_aspect_ratio,interlaced_frame,repeat_pict,color_range,color_space,color_primaries,color_transfer,chroma_location:frame_side_data=side_data_type"],
         count.saturating_mul(768).saturating_add(4096),end)?;
     validate_frame_interpretation(&frames, &result)?;
@@ -425,7 +448,7 @@ fn observe(snapshot: &Snapshot, rate: FrameRate, end: Instant) -> Result<Invento
         "sha256",
         "pipe:1",
     ]);
-    let evidence = crate::color::process::capture(
+    let evidence = crate::color::process::capture_strict(
         &mut cmd,
         count.saturating_mul(192).saturating_add(4096),
         remaining(end)?,
@@ -597,7 +620,7 @@ impl CertifiedCopy {
             "-n",
         ])
         .arg(candidate);
-        crate::color::process::capture(&mut cmd, 4096, remaining(end)?)?;
+        crate::color::process::capture_strict(&mut cmd, 4096, remaining(end)?)?;
         // All subsequent proof readers use a single immutable candidate
         // checkout too; recheck the actual staged file before publication.
         let written = Snapshot::capture(candidate, end)?;
