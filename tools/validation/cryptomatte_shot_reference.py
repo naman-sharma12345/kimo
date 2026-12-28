@@ -8,6 +8,7 @@ runs the actual engine. No SDK is required by native Kimo.
 import argparse
 import copy
 import hashlib
+from fractions import Fraction
 import json
 import os
 from pathlib import Path
@@ -57,17 +58,19 @@ def source_fixture(i,w=W,h=H):
         for n,v in zip("RGBA",rank):raw[f"{LAYER}{k:02d}.{n}"]=np.asarray(v,np.float32)
     return np.dstack((rgb,a)),raw
 
-def write_beauty(path,rgba,associated=False):
+def write_beauty(path,rgba,associated=False,**extra):
     pix=rgba.copy()
     if associated:pix[:,:,:3]*=pix[:,:,3:]
     h=dict(COLOR,type=exr.scanlineimage,compression=exr.ZIP_COMPRESSION,kimoAlphaMode="associated" if associated else "straight")
+    h.update(extra)
     exr.File(h,{n:pix[:,:,i].copy() for i,n in enumerate("RGBA")}).write(str(path))
 
 def write_ranks(path,raw,i,names=NAMES,**extra):
     exr.File(rank_header(i%2==1,names,**extra),{n:np.ascontiguousarray(a) for n,a in raw.items()}).write(str(path))
 
-# Input manifest's frame list is the only pairing clock (no EXR header
-# timing aliases; a sidecar conflicting marker is an explicit negative).
+# Input manifest's frame list is the pairing clock; optional beauty header
+# rate/frame metadata may agree, but cannot independently change this clock.
+# Rank header timing markers remain unsupported.
 def write_pair_manifests(root,w,h,count=4,associated=False):
     beauty=[dict(frame=n,file=f"frame_{n:08}.exr",bytes=(root/f"frame_{n:08}.exr").stat().st_size,sha256=sha(root/f"frame_{n:08}.exr")) for n in range(FIRST,FIRST+count)]
     m=dict(schema="kimo.verified-exr-sequence.1",width=w,height=h,first_frame=FIRST,rate=RATE,transfer="scene_linear",gamut=0,reference_white_nits=100.,alpha="associated" if associated else "straight",storage="float32",frames=beauty)
@@ -81,7 +84,10 @@ def generate(root):
     root.mkdir(parents=True,exist_ok=True)
     for i in range(4):
         b,a=source_fixture(i);n=FIRST+i
-        write_beauty(root/f"frame_{n:08}.exr",b);write_ranks(root/f"crypto_{n:08}.exr",a,i)
+        tags = {}
+        if i == 1: tags = dict(kimoPlateFrame=n,kimoPlateRateNum=24000,kimoPlateRateDen=1001)
+        if i == 2: tags = dict(framesPerSecond=Fraction(24000,1001))
+        write_beauty(root/f"frame_{n:08}.exr",b,**tags);write_ranks(root/f"crypto_{n:08}.exr",a,i)
     return write_pair_manifests(root,W,H)
 
 def read_rgba(path):
@@ -171,7 +177,7 @@ def run(call,out,fixtures=FIXTURES):
     # not merely a wrong package hash. All refusal paths preserve project,
     # source identity and history after validation of preceding frames.
     track=setup(call,W,H);before=call("get_project");hist=call("history_list");neg=[]
-    for fault in ("wrong-pair-digest","bad-rational","map-change","unknown-id","coverage","frame-tag","camera-marker","wrong-color","extra-channel","truncated","swapped","linked"):
+    for fault in ("wrong-pair-digest","bad-rational","map-change","unknown-id","coverage","frame-tag","camera-marker","wrong-color","extra-channel","rank-neutral","rank-rendering","rank-look","beauty-clock","beauty-rate","truncated","swapped","linked"):
         dst=out/f"fault-{fault}";shutil.copytree(root,dst);last=dst/f"crypto_{FIRST+3:08}.exr"
         if fault in ("wrong-pair-digest","bad-rational"):
             q=json.loads((dst/"cryptomatte.json").read_text());
@@ -186,8 +192,13 @@ def run(call,out,fixtures=FIXTURES):
                 if os.name!="nt" or getattr(e,"winerror",None)!=1314:raise
                 continue
         else:
-            _,raw=source_fixture(3)
-            if fault=="map-change":write_ranks(last,raw,3,names=NAMES+["new-object"])
+            beauty,raw=source_fixture(3)
+            if fault=="beauty-clock":write_beauty(dst/f"frame_{FIRST+3:08}.exr",beauty,kimoPlateFrame=FIRST)
+            elif fault=="beauty-rate":write_beauty(dst/f"frame_{FIRST+3:08}.exr",beauty,framesPerSecond=Fraction(24,1))
+            elif fault=="rank-neutral":write_ranks(last,raw,3,adoptedNeutral=np.array([.3127,.329],np.float32))
+            elif fault=="rank-rendering":write_ranks(last,raw,3,renderingTransform="alternate-render-transform")
+            elif fault=="rank-look":write_ranks(last,raw,3,lookModTransform="alternate-look-transform")
+            elif fault=="map-change":write_ranks(last,raw,3,names=NAMES+["new-object"])
             elif fault=="unknown-id":raw[f"{LAYER}00.R"][0,2]=fbits(0x12345678);write_ranks(last,raw,3)
             elif fault=="coverage":raw[f"{LAYER}00.G"][0,1]=1.;write_ranks(last,raw,3)
             elif fault=="frame-tag":write_ranks(last,raw,3,kimoPlateFrame=1000)
@@ -201,12 +212,14 @@ def run(call,out,fixtures=FIXTURES):
         try:call("ingest_verified_cryptomatte_sequence",**q)
         except RuntimeError as e:
             neg_error=str(e);assert call("get_project")==before and call("history_list")==hist
-            if label in {"frame-tag","camera-marker","wrong-color","extra-channel"}:assert "metadata" in neg_error or "rank-only" in neg_error or "semantics" in neg_error,(label,neg_error)
+            if label in {"frame-tag","camera-marker","wrong-color","extra-channel","rank-neutral","rank-rendering","rank-look"}:assert "metadata" in neg_error or "rank-only" in neg_error or "semantics" in neg_error,(label,neg_error)
+            if label=="beauty-clock":assert "frame/clock marker" in neg_error,(label,neg_error)
+            if label=="beauty-rate":assert "unambiguous flat single-view registration" in neg_error,(label,neg_error)
         else:raise AssertionError(f"unexpected admitted {label}")
     assert all(sha(p)==v for p,v in original.items())
     evidence=dict(sdk=exr.__version__,frames=4,rational_rate="24000/1001",selected_names=SELECT,stable_inline_manifest=BITS,
         native_timeline_RGBA_words_exact=total,source_rank_sets=2,source_and_prior_unchanged=True,dry_run_undo_redo_and_reload_exact=True,
-        same_stat_warm_cache_refused=True,atomic_negative_transactions=len(neg)+2,zero_coverage_object_absence_frame=True,profile="reviewed external authored rank data, not inferred segmentation")
+        same_stat_warm_cache_refused=True,exact_beauty_clock_markers_admitted=True,rank_color_transform_metadata_refused=True,atomic_negative_transactions=len(neg)+2,zero_coverage_object_absence_frame=True,profile="reviewed external authored rank data, not inferred segmentation")
     (out/"evidence.json").write_text(json.dumps(evidence,indent=2));(out/"native-receipts.json").write_text(json.dumps(data,indent=2));return evidence
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__);p.add_argument("--generate",type=Path);p.add_argument("--mcp",type=Path);p.add_argument("--out",type=Path);a=p.parse_args()
