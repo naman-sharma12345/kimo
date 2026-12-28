@@ -184,6 +184,7 @@ fn capture(w: &Wave, spans: &[Span], expected_sha: &str) -> Result<Vec<Vec<u8>>,
     }
     let mut scratch = vec![0; IO_BLOCK];
     let mut fmt = false;
+    let mut fact = false;
     let mut captured = None;
     let expected_align = align(w);
     let expected_data = u64::try_from(w.frames)
@@ -248,6 +249,22 @@ fn capture(w: &Wave, spans: &[Span], expected_sha: &str) -> Result<Vec<Vec<u8>>,
                 }
                 s.skip((w.frames - cursor) as u64 * expected_align, &mut scratch)?;
                 captured = Some(parts);
+            }
+            // Some production PCM WAV/BWF recorders write an explicit
+            // native fact sample count. It is harmless only when the actual
+            // single 32-bit count agrees with our reviewed PCM geometry.
+            b"fact" => {
+                if fact || len != 4 {
+                    return Err("malformed or duplicate embedded original fact chunk".into());
+                }
+                let mut b = [0u8; 4];
+                s.take(&mut b)?;
+                if u64::from(u32::from_le_bytes(b)) != w.frames as u64 {
+                    return Err(
+                        "embedded original fact sample count differs from actual native PCM".into(),
+                    );
+                }
+                fact = true;
             }
             // Metadata-only RIFF chunks remain in the original. Refuse
             // playlists, wavl, loops and unclassified chunks instead of

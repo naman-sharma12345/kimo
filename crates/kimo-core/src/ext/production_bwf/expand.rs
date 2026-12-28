@@ -77,19 +77,8 @@ fn stamp(m: &fs::Metadata) -> Result<(u64, SystemTime), String> {
     }
     Ok((m.len(), m.modified().map_err(io)?))
 }
-/// Complete exact copy/hash from the actual guarded original handle. A stage
-/// snapshot is immutable input for later parsed/deinterleaved channel writes;
-/// there is no reopening of an unauthenticated original source pathname.
-fn copy_hash(
-    path: &Path,
-    target: Option<&Path>,
-    expected: &str,
-    expected_size: Option<u64>,
-) -> Result<u64, String> {
+fn guarded_input(path: &Path) -> Result<(File, (u64, SystemTime)), String> {
     let before = stamp(&fs::symlink_metadata(path).map_err(io)?)?;
-    if expected_size.is_some_and(|n| n != before.0) {
-        return Err("production recording size changed before verification".into());
-    }
     let mut o = OpenOptions::new();
     o.read(true);
     #[cfg(unix)]
@@ -102,9 +91,28 @@ fn copy_hash(
         use std::os::windows::fs::OpenOptionsExt;
         o.custom_flags(0x00200000);
     }
-    let mut f = o.open(path).map_err(io)?;
+    let f = o.open(path).map_err(io)?;
     if stamp(&f.metadata().map_err(io)?)? != before {
         return Err("production recording changed during regular-handle open".into());
+    }
+    Ok((f, before))
+}
+fn unchanged(f: &File, path: &Path, before: (u64, SystemTime)) -> Result<bool, String> {
+    Ok(stamp(&f.metadata().map_err(io)?)? == before
+        && stamp(&fs::symlink_metadata(path).map_err(io)?)? == before)
+}
+/// Complete exact copy/hash from the actual guarded original handle. A stage
+/// snapshot is immutable input for later parsed/deinterleaved channel writes;
+/// there is no reopening of an unauthenticated original source pathname.
+fn copy_hash(
+    path: &Path,
+    target: Option<&Path>,
+    expected: &str,
+    expected_size: Option<u64>,
+) -> Result<u64, String> {
+    let (mut f, before) = guarded_input(path)?;
+    if expected_size.is_some_and(|n| n != before.0) {
+        return Err("production recording size changed before verification".into());
     }
     let mut dst = target
         .map(|p| OpenOptions::new().write(true).create_new(true).open(p))
@@ -124,8 +132,7 @@ fn copy_hash(
         left -= n as u64;
     }
     if f.read(&mut [0u8; 1]).map_err(io)? != 0
-        || stamp(&f.metadata().map_err(io)?)? != before
-        || stamp(&fs::symlink_metadata(path).map_err(io)?)? != before
+        || !unchanged(&f, path, before)?
         || sha.finish_hex() != expected
     {
         return Err(
@@ -136,6 +143,27 @@ fn copy_hash(
         out.sync_all().map_err(io)?;
     }
     Ok(before.0)
+}
+/// Stage members are private, but still read only the known expected bounded
+/// length on a guarded regular handle (including reparse rejection).
+fn read_metadata(path: &Path, expected: usize) -> Result<Vec<u8>, String> {
+    if expected > MAX_MANIFEST {
+        return Err("production package metadata exceeds bound".into());
+    }
+    let (mut f, before) = guarded_input(path)?;
+    if before.0 != expected as u64 {
+        return Err("staged production metadata length changed".into());
+    }
+    crate::resource_limits::reserve(expected)?;
+    let mut bytes = vec![0; expected];
+    for b in bytes.chunks_mut(BLOCK) {
+        crate::guard::check();
+        f.read_exact(b).map_err(io)?;
+    }
+    if f.read(&mut [0u8; 1]).map_err(io)? != 0 || !unchanged(&f, path, before)? {
+        return Err("staged production metadata changed during bounded reopen".into());
+    }
+    Ok(bytes)
 }
 fn write_exact(path: &Path, b: &[u8]) -> Result<String, String> {
     if b.len() > MAX_MANIFEST {
@@ -152,7 +180,7 @@ fn write_exact(path: &Path, b: &[u8]) -> Result<String, String> {
     }
     f.sync_all().map_err(io)?;
     drop(f);
-    let actual = fs::read(path).map_err(io)?;
+    let actual = read_metadata(path, b.len())?;
     if actual != b {
         return Err("reopened production package metadata differs from intended bytes".into());
     }
@@ -364,7 +392,10 @@ fn write_mono(
     }
     // Internal immutable reviewed stage file. Exact sequential frames are
     // rehashed in source interleaved order while deinterleaving each column.
-    let mut input = File::open(snapshot).map_err(io)?;
+    let (mut input, snapshot_stamp) = guarded_input(snapshot)?;
+    if snapshot_stamp.0 != src.bytes {
+        return Err("reviewed production snapshot changed size".into());
+    }
     let offset = src
         .data_offset
         .checked_add(
@@ -396,7 +427,8 @@ fn write_mono(
         }
         left -= n as u64;
     }
-    if Some(hash.finish_hex()) != src.selected_hash {
+    if Some(hash.finish_hex()) != src.selected_hash || !unchanged(&input, snapshot, snapshot_stamp)?
+    {
         return Err("reviewed interleaved native handle bytes changed during deinterleave".into());
     }
     for ((row, mut file), hash) in rows.iter_mut().zip(files).zip(hashes) {
@@ -870,7 +902,7 @@ fn expand(ss: &mut Session, a: &Value) -> Result<Value, String> {
     .map_err(|e| e.to_string())?;
     let path = stage.0.join("sound.kimo");
     let project_hash = write_exact(&path, &stored)?;
-    let actual = fs::read(&path).map_err(io)?;
+    let actual = read_metadata(&path, stored.len())?;
     if sha256_hex(&actual) != project_hash {
         return Err("staged production project changed before reopen".into());
     }
