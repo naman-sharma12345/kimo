@@ -6,9 +6,19 @@ use super::chromatic_merge::{Plate, Snapshot};
 use super::chromatic_over::{canonical_regular, digest_file, hash_ok, path_ok, ALPHA_TAG};
 use super::*;
 use serde::Serialize;
+use std::cmp::Ordering as Cmp;
 
 const MAX_BYTES: u64 = 4 << 30;
 const MAX_WORK: u64 = 512_000_000;
+// Exact power-of-two scale: a finite binary32 value times any admitted
+// binary64 gain (including 2^-1074) has a smallest possible exact product
+// bit at 2^-1223. Shifting by 512 makes that bit normal binary64, while the
+// largest sum of eight 64x FLOAT32 groups still lies well below overflow.
+// TwoSum and FMA product residuals are thus error-free, even for gains whose
+// unscaled product or low part would underflow f64.
+const ROUND_SCALE: f64 = f64::from_bits(1535u64 << 52);
+const MAX_FLOAT_BITS: u32 = 0x7f7f_ffff;
+const OVERFLOW_MIDPOINT: f64 = f32::MAX as f64 + f64::from_bits(1126u64 << 52);
 const MODEL: &str = "reviewed_additive_associated_deep_light_groups_v1";
 const TAG: &[u8] = b"kimoDeepLightGroups";
 const COLOR_IDS: &[&[u8]] = &[
@@ -267,16 +277,17 @@ fn put(row: &mut RawRow, slot: usize, j: usize, value: f32) -> bool {
 
 /// Small, bounded non-overlapping floating expansion. Error-free TwoSum
 /// keeps the lost low parts instead of losing a small residual when large
-/// signed contributions cancel. At most 1+3*8 original terms; no heap.
+/// signed contributions cancel. At most 1+3*8 original terms plus one exact
+/// midpoint comparison; no heap. All terms are scaled by ROUND_SCALE.
 #[derive(Clone)]
 struct Expansion {
-    parts: [f64; 25],
+    parts: [f64; 26],
     n: usize,
 }
 impl Expansion {
     fn new(v: f64) -> Self {
         let mut out = Self {
-            parts: [0.; 25],
+            parts: [0.; 26],
             n: 0,
         };
         out.parts[0] = v;
@@ -309,16 +320,81 @@ impl Expansion {
         self.n = n + 1;
         Ok(())
     }
-    fn f32(&self) -> Res<f32> {
-        // Terms are non-overlapping in increasing magnitude. f64 sum and
-        // one native FLOAT cast; no intermediate FLOAT group rounding enters
-        // the revised beauty. Finite range established at both outputs.
-        let v = self.parts[..self.n].iter().copied().sum::<f64>() as f32;
-        if v.is_finite() {
-            Ok(v)
-        } else {
-            err("reweighted deep beauty exceeds finite FLOAT range")
+    fn sign(&self) -> Cmp {
+        // The nonzero partials are non-overlapping in increasing magnitude;
+        // the highest nonzero partial gives the exact expansion's sign.
+        self.parts[..self.n]
+            .iter()
+            .rev()
+            .find(|v| **v != 0.)
+            .map_or(
+                Cmp::Equal,
+                |v| if *v < 0. { Cmp::Less } else { Cmp::Greater },
+            )
+    }
+    fn compare_abs(&self, midpoint: f64, negative: bool, work: &mut u64) -> Res<Cmp> {
+        // A binary32 midpoint is exactly representable in f64. Test the
+        // complete expansion against that exact midpoint, not an epsilon or
+        // a rounded f64 approximation. One additional partial is admitted.
+        let mut residual = self.clone();
+        residual.add(
+            if negative {
+                midpoint * ROUND_SCALE
+            } else {
+                -midpoint * ROUND_SCALE
+            },
+            work,
+        )?;
+        let sign = residual.sign();
+        Ok(if negative { sign.reverse() } else { sign })
+    }
+    fn f32(&self, work: &mut u64) -> Res<f32> {
+        let sign = self.sign();
+        if sign == Cmp::Equal {
+            return Ok(0.);
         }
+        let negative = sign == Cmp::Less;
+        let sign_bit = if negative { 0x8000_0000 } else { 0 };
+        // This f64 approximation nominates a nearby FLOAT candidate only.
+        // It may double-round at a midpoint, so it never decides the answer.
+        let approx = self.parts[..self.n].iter().copied().sum::<f64>().abs() / ROUND_SCALE;
+        let mut bits = (approx as f32).to_bits();
+        for _ in 0..3 {
+            if bits > MAX_FLOAT_BITS {
+                if self.compare_abs(OVERFLOW_MIDPOINT, negative, work)? == Cmp::Less {
+                    bits = MAX_FLOAT_BITS;
+                    continue;
+                }
+                // Exactly halfway above MAX ties to infinity; do not clamp.
+                return err("reweighted deep radiance exceeds finite FLOAT range");
+            }
+            let current = f64::from(f32::from_bits(bits));
+            if bits > 0 {
+                let lower = (current + f64::from(f32::from_bits(bits - 1))) * 0.5;
+                let c = self.compare_abs(lower, negative, work)?;
+                if c == Cmp::Less || (c == Cmp::Equal && bits & 1 != 0) {
+                    bits -= 1;
+                    continue;
+                }
+            }
+            let upper = if bits == MAX_FLOAT_BITS {
+                OVERFLOW_MIDPOINT
+            } else {
+                (current + f64::from(f32::from_bits(bits + 1))) * 0.5
+            };
+            let c = self.compare_abs(upper, negative, work)?;
+            if c == Cmp::Greater || (c == Cmp::Equal && bits & 1 != 0) {
+                if bits == MAX_FLOAT_BITS {
+                    return err("reweighted deep radiance exceeds finite FLOAT range");
+                }
+                bits += 1;
+                continue;
+            }
+            // Both exact midpoint tests pass, including subnormal and signed
+            // underflow boundaries. Even native significand wins exact ties.
+            return Ok(f32::from_bits(bits | sign_bit));
+        }
+        err("deep light-group exact FLOAT rounding candidate did not converge")
     }
 }
 fn charge(work: &mut u64, amount: u64) -> Res<()> {
@@ -365,7 +441,7 @@ fn edit_row(
         for c in 0..3 {
             let beauty = t.beauty[c];
             let p = optical(&row, ch, beauty, j)?;
-            let mut sum = Expansion::new(p);
+            let mut sum = Expansion::new(p * ROUND_SCALE);
             let mut delta = false;
             for group in &t.groups {
                 let slot = group.rgb[c];
@@ -374,27 +450,41 @@ fn edit_row(
                 if g == 1. {
                     continue;
                 } // exact original native word incl signed zero
-                let product = if g == 0. { 0. } else { g * v };
-                let rounded = product as f32;
-                if !rounded.is_finite() {
-                    return err("reweighted deep group exceeds finite FLOAT range");
+                  // Work in the scaled domain to preserve the exact product
+                  // tail even for a minimum subnormal f64 gain. The native
+                  // group and beauty each round independently, exactly once.
+                let scaled = v * ROUND_SCALE;
+                let product = if g == 0. { 0. } else { g * scaled };
+                let low = if g == 0. {
+                    0.
+                } else {
+                    g.mul_add(scaled, -product)
+                };
+                let rounded = if g == 0. {
+                    0.
+                } else if v == 0. {
+                    v as f32
                 }
+                // positive gain preserves signed zero
+                else {
+                    let mut group_sum = Expansion::new(product);
+                    group_sum.add(low, work)?;
+                    group_sum.f32(work)?
+                };
                 if put(&mut row, slot, j, rounded) {
                     stats.group_words += 1;
                     sample_changed = true;
                 }
-                // Separate -v and g*v instead of calculating (g-1)*v:
-                // even g very close to zero may leave a representable tiny
-                // beauty residual. Recover the f64 product's low part too.
-                let low = if g == 0. { 0. } else { g.mul_add(v, -product) };
-                if product != v || low != 0. {
+                // Separate -v and g*v rather than calculating (g-1)*v:
+                // even a tiny reviewed gain may leave a meaningful residual.
+                if product != scaled || low != 0. {
                     delta = true;
-                    sum.add(-v, work)?;
+                    sum.add(-scaled, work)?;
                     sum.add(product, work)?;
                     sum.add(low, work)?;
                 }
             }
-            if delta && put(&mut row, beauty, j, sum.f32()?) {
+            if delta && put(&mut row, beauty, j, sum.f32(work)?) {
                 stats.beauty_words += 1;
                 sample_changed = true;
             }

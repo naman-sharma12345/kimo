@@ -5682,3 +5682,100 @@ fn reviewed_deep_light_group_tiled_and_refusal_leave_originals_intact() {
     assert_eq!(fs::read(&dst).unwrap(), previous);
     assert_eq!(fs::read(&source).unwrap(), old);
 }
+
+#[test]
+fn sdk_deep_light_group_exact_float_midpoints_subnormal_gain_and_overflow() {
+    let d = Dir::new();
+    let source = fixture("deep_light_groups_rounding.exr");
+    let overflow_source = fixture("deep_light_groups_overflow.exr");
+    let original = fs::read(&source).unwrap();
+    let other_original = fs::read(&overflow_source).unwrap();
+    let run = |label: &str, src: &Path, kg: [f64; 3], fg: [f64; 3]| {
+        let output = d.path(&format!("{label}.exr"));
+        let mut q = light_group_args(src, &output);
+        q["groups"][0]["gain"] = json!(kg);
+        q["groups"][1]["gain"] = json!(fg);
+        call("reweight_deep_light_groups", q).unwrap();
+        native_scan(&output, 6, 2)
+    };
+    let (ch, words) = run("exact-midpoints", &source, [2.; 3], [2.; 3]);
+    let slot = |n: &str| ch.iter().position(|c| c.name == n).unwrap();
+    let bits = |pixel: usize, n: &str| words[pixel][0][slot(n)];
+    // ASWF SDK-authored values: exact rational oracle lies just above/below
+    // the actual F32 midpoint, or exactly at a ties-to-even midpoint. A
+    // rounded f64 intermediate loses the decisive 2^-60 term.
+    assert_eq!(
+        [bits(0, "R"), bits(0, "G"), bits(0, "B")],
+        [0x3f800001, 0xbf800001, 0x3f800000]
+    );
+    assert_eq!(
+        [bits(1, "R"), bits(1, "G"), bits(1, "B")],
+        [0x3f800002, 0xbf800002, 0x3f800000]
+    );
+    assert_eq!([bits(2, "R"), bits(2, "G")], [0x7f7fffff, 0xff7fffff]);
+    // Product exact rational is midpoint + 2^-70, despite rounded f64
+    // product equalling the midpoint. Both signed group words round up in
+    // magnitude; exact half-min-subnormal goes to signed zero instead.
+    let gain = f64::from_bits(0x3fef_ffff_e000_0040);
+    let (_, words) = run("group-midpoints", &source, [gain, gain, 0.5], [1.; 3]);
+    assert_eq!(
+        [
+            words[4][0][slot("key.R")],
+            words[4][0][slot("key.G")],
+            words[4][0][slot("key.B")]
+        ],
+        [0x3f800001, 0xbf800001, 0]
+    );
+    let tiny = f64::from_bits(1); // exact lowest positive binary64 gain
+    let (_, words) = run("tiny-gain-midpoint", &source, [tiny, tiny, 1.], [1.; 3]);
+    assert_eq!(
+        [words[3][0][slot("R")], words[3][0][slot("G")]],
+        [0x3f800001, 0xbf800001]
+    );
+    assert_eq!(
+        [words[3][0][slot("key.R")], words[3][0][slot("key.G")]],
+        [0, 0x80000000]
+    );
+    let just_over_half = f64::from_bits(0.5f64.to_bits() + 1);
+    let (_, words) = run("subnormal-neighbor", &source, [just_over_half; 3], [1.; 3]);
+    assert_eq!(
+        [words[5][0][slot("key.R")], words[5][0][slot("key.G")]],
+        [1, 0x80000001]
+    );
+    let below = f64::from_bits(0x3ff0_0000_0800_0008);
+    let above = f64::from_bits(0x3ff0_0000_0800_0009);
+    let (_, words) = run(
+        "group-overflow-just-below",
+        &overflow_source,
+        [below, below, 1.],
+        [1.; 3],
+    );
+    assert_eq!(
+        [words[0][0][slot("key.R")], words[0][0][slot("key.G")]],
+        [0x7f7fffff, 0xff7fffff]
+    );
+    let prior = d.path("exact-midpoints.exr");
+    let baseline = fs::read(&prior).unwrap();
+    for (label, src, kg, fg) in [
+        ("beauty-overflow-tie", &source, [2.; 3], [1.; 3]),
+        ("beauty-overflow-above", &source, [2.; 3], [0.; 3]),
+        (
+            "group-overflow-above",
+            &overflow_source,
+            [above, above, 1.],
+            [1.; 3],
+        ),
+    ] {
+        let path = d.path(&format!("{label}.exr"));
+        let mut q = light_group_args(src, &path);
+        q["groups"][0]["gain"] = json!(kg);
+        q["groups"][1]["gain"] = json!(fg);
+        assert!(call("reweight_deep_light_groups", q)
+            .unwrap_err()
+            .contains("FLOAT range"));
+        assert!(!path.exists());
+    }
+    assert_eq!(fs::read(&prior).unwrap(), baseline);
+    assert_eq!(fs::read(&source).unwrap(), original);
+    assert_eq!(fs::read(&overflow_source).unwrap(), other_original);
+}

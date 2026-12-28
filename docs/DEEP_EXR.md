@@ -721,9 +721,13 @@ for R/G/B. The implementation adds the old contribution's negative and the
 new f64 product as separate terms (including its low product residual) with
 a bounded compensated expansion so small remaining light survives even when
 large signed values cancel or a tiny gain nearly removes a large contribution.
-Each resulting FLOAT word is rounded independently; the stored rounded group
-AOVs are not used as the beauty accumulator. Unity is a true no-op for the
-selected original words including signed zero; a zero gain writes canonical
+An exact power-of-two working scale protects even the product tail of a
+minimum-subnormal binary64 gain. The final FLOAT candidate is verified against
+both exact binary32 midpoints using the retained expansion, nearest/even
+including signed subnormal and overflow boundaries, rather than double
+rounding through a rounded f64. Each resulting FLOAT word is rounded
+independently; stored rounded group AOVs are not used as the beauty accumulator.
+Unity is a true no-op for the selected original words including signed zero; a zero gain writes canonical
 +0 to that group's words. Alpha-zero additive emission is still a legal
 source of light, never divided by A. Invalid/nonfinite selected words, opacity
 outside [0,1], negative depth and nonfinite FLOAT output refuse. Unselected

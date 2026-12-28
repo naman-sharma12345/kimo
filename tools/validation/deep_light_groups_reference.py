@@ -47,6 +47,25 @@ GRID=[
  [],[],
  [s(2,2,0.,(.25,-.5,2.),(.125,-.25,1.),(.0625,-.125,.5),2,0x7fff)],
 ]
+TINY=float(np.nextafter(np.float32(0),np.float32(1)))
+NEXT_ONE=float(np.nextafter(np.float32(1),np.float32(2)))
+PRODUCT_GAIN=float.fromhex("0x1.fffffe0000040p-1")
+MIN_GAIN=float.fromhex("0x0.0000000000001p-1022")
+OVERFLOW_GAIN_BELOW=float.fromhex("0x1.0000008000008p+0")
+OVERFLOW_GAIN_ABOVE=float.fromhex("0x1.0000008000009p+0")
+ROUNDING_GRID=[
+ [s(1,1,0.,(1.,-1.,1.),(2.**-24,-2.**-24,2.**-24),(2.**-60,-2.**-60,0.))],
+ [s(1,1,0.,(NEXT_ONE,-NEXT_ONE,1.),(2.**-24,-2.**-24,2.**-24),(0.,0.,-2.**-60))],
+ [s(1,1,0.,(MAX,-MAX,0.),(2.**103,-2.**103,0.),(-2.**60,2.**60,0.))],
+ [s(1,1,0.,(NEXT_ONE,-NEXT_ONE,0.),(2.**-24,-2.**-24,0.),(0.,0.,0.))],
+ [s(1,1,0.,(0.,0.,0.),(NEXT_ONE,-NEXT_ONE,TINY),(0.,0.,0.))],
+ [s(1,1,0.,(0.,0.,0.),(TINY,-TINY,TINY),(0.,0.,0.))],
+ [],[],[],[],[],[]]
+OVERFLOW_GRID=[[s(1,1,0.,(MAX,-MAX,0.),(MAX,-MAX,0.),(0.,0.,0.))]]+[[]]*11
+
+def gains(key,fill):
+    return [dict(channels=GROUPS[0]["channels"],gain=list(key)),dict(channels=GROUPS[1]["channels"],gain=list(fill))]
+
 def id_manifest():
     m=exr.IDManifest();m.add(group(["objectid0","objectid1"],["asset"],"id2",[(IDS[0],["hero"]),(IDS[1],["prop"]),(IDS[2],["set"])],exr.LIFETIME_SHOT));return m
 
@@ -88,16 +107,42 @@ def generate(out):
     for label,tile,comp in [("scan",None,exr.NO_COMPRESSION),("tile",(4,1),exr.ZIPS_COMPRESSION)]:
         h=header(display=((-3,2),(4,5)),compression=comp,tile=tile);h["studio.note"]="Reviewed additive key and fill groups"
         emit(out/f"deep_light_groups_{label}.exr",h,channel_arrays(GRID))
+    for label,grid in [("rounding",ROUNDING_GRID),("overflow",OVERFLOW_GRID)]:
+        h=header(display=((-3,2),(4,5)));h["studio.note"]="Reviewed precision boundary light groups"
+        emit(out/f"deep_light_groups_{label}.exr",h,channel_arrays(grid))
 
 def request(src,dst,groups=GROUPS,**kw):
     return dict(source_path=str(src),path=str(dst),sha256=sha(src),association="scalar_associated_scene_linear",
         additive_group_contract="reviewed_disjoint_additive_contributions_in_beauty",opacity_channel="A",beauty={c:c.upper() for c in "rgb"},groups=groups,**kw)
 
 def word(a):return a.view(np.uint16 if a.dtype==np.float16 else np.uint32)
+def f32_rational(bits):
+    # Exact finite nonnegative binary32 word as rational, independent of any
+    # f64 intermediate. Integer binary-search on ordered native word space.
+    exp=(bits>>23)&255;mantissa=bits&0x7fffff
+    if exp==0:return Fraction(mantissa,2**149)
+    assert exp<255
+    scale=exp-150;mantissa+=1<<23
+    return Fraction(mantissa*2**scale) if scale>=0 else Fraction(mantissa,2**(-scale))
+
+def round_fraction_f32(value,negative_zero=False):
+    negative=value<0 or (value==0 and negative_zero);v=abs(value)
+    lo=0;hi=0x7f800000
+    while hi-lo>1:
+        mid=(lo+hi)//2
+        if f32_rational(mid)<=v:lo=mid
+        else:hi=mid
+    lower=f32_rational(lo)
+    midpoint=(lower+f32_rational(hi))/2 if hi<0x7f800000 else lower+Fraction(2**103)
+    if v>midpoint or (v==midpoint and lo&1):lo=hi
+    if lo==0x7f800000:raise OverflowError("exact result rounds outside finite FLOAT32")
+    return np.array([lo|(0x80000000 if negative else 0)],np.uint32).view(np.float32)[0]
+
 def expect(ch,groups):
-    # Exact rational arithmetic over the original stored IEEE values and
-    # binary64 gain; independent of the native floating expansion. One
-    # output conversion to f32 (all fixture results away from double ties).
+    # Exact rational arithmetic over original stored IEEE values and actual
+    # binary64 gains, then direct integer-word nearest/even rounding. This
+    # intentionally does not cast through f64: the fixture includes positive
+    # and negative just-straddled binary32 midpoint and overflow witnesses.
     result={n:a[0].copy() for n,a in ch.items()}
     for i,ds in enumerate(ch["A"][0].flat):
         if ds is None:continue
@@ -108,12 +153,12 @@ def expect(ch,groups):
                 for g in groups:
                     n=g["channels"][name.lower()];gain=g["gain"][c];v=float(ch[n][0].flat[i][j]);term=(Fraction.from_float(gain)-1)*Fraction.from_float(v)
                     exact+=term;delta|=bool(term)
-                if delta:new[j]=np.float32(float(exact))
+                if delta:new[j]=round_fraction_f32(exact)
             result[name].flat[i]=new
             for g in groups:
                 n=g["channels"][name.lower()];gain=g["gain"][c];v=ch[n][0].flat[i]
                 if gain==1.:continue
-                result[n].flat[i]=np.zeros_like(v) if gain==0. else np.array([np.float32(float(Fraction.from_float(gain)*Fraction.from_float(float(q)))) if q!=0. else np.float32(float(q)*gain) for q in v],np.float32)
+                result[n].flat[i]=np.zeros_like(v) if gain==0. else np.array([round_fraction_f32(Fraction.from_float(gain)*Fraction.from_float(float(q)),bool(np.signbit(q))) for q in v],np.float32)
     return result
 
 def verify_native(src,dst,expected,groups):
@@ -152,7 +197,8 @@ def flatten(call,src,dst):
 
 def run(call,out,fixtures=FIXTURES):
     out.mkdir(parents=True,exist_ok=False);src=fixtures/"deep_light_groups_scan.exr";tile=fixtures/"deep_light_groups_tile.exr"
-    originals={p:sha(p) for p in (src,tile)};records=[]
+    rounding=fixtures/"deep_light_groups_rounding.exr";overflow=fixtures/"deep_light_groups_overflow.exr"
+    originals={p:sha(p) for p in (src,tile,rounding,overflow)};records=[]
     def op(q,ok=True):
         try:r=call("reweight_deep_light_groups",**q)
         except RuntimeError as e:
@@ -172,7 +218,40 @@ def run(call,out,fixtures=FIXTURES):
         got=flatten(call,dst,out/f"flat-{i}.exr");want=flat_oracle(expected);err=float(np.max(np.abs(got.astype(np.float64)-want)))
         assert err<=2e-6,(i,err,got,want);max_flat=max(max_flat,err);outputs.append(dst)
     assert sha(outputs[0])==sha(outputs[3]),"group request ordering should not alter output bytes"
+    boundary_words=0
+    for label,p,groups in [
+        ("beauty-midpoints",rounding,gains([2.]*3,[2.]*3)),
+        ("group-midpoint",rounding,gains([PRODUCT_GAIN]*2+[.5],[1.]*3)),
+        ("tiny-gain",rounding,gains([MIN_GAIN,MIN_GAIN,1.],[1.]*3)),
+        ("subnormal-neighbor",rounding,gains([math.nextafter(.5,1.)]*3,[1.]*3)),
+        ("overflow-just-below",overflow,gains([OVERFLOW_GAIN_BELOW]*2+[1.],[1.]*3)),
+    ]:
+        _,ch=read(p);expected=expect(ch,groups)
+        def bits(n,i):return int(word(expected[n].flat[i])[0])
+        if label=="beauty-midpoints":
+            assert [bits(n,0) for n in "RGB"]==[0x3f800001,0xbf800001,0x3f800000]
+            assert [bits(n,1) for n in "RGB"]==[0x3f800002,0xbf800002,0x3f800000]
+            assert [bits(n,2) for n in "RG"]==[0x7f7fffff,0xff7fffff]
+        elif label=="group-midpoint":
+            assert bits("key.R",4)==0x3f800001 and bits("key.G",4)==0xbf800001 and bits("key.B",4)==0
+        elif label=="tiny-gain":
+            assert bits("R",3)==0x3f800001 and bits("G",3)==0xbf800001
+            assert bits("key.R",3)==0 and bits("key.G",3)==0x80000000
+        elif label=="subnormal-neighbor":assert bits("key.R",5)==1 and bits("key.G",5)==0x80000001
+        else:assert bits("key.R",0)==0x7f7fffff and bits("key.G",0)==0xff7fffff
+        dst=out/f"{label}.exr";r=op(request(p,dst,groups,metadata_keys=["studio.note"]));assert sha(dst)==r["sha256"]
+        w,keep,edit=verify_native(p,dst,expected,groups);boundary_words+=w;total_words+=w;unchanged+=keep;changed+=edit;outputs.append(dst)
     before={p:sha(p) for p in outputs};bad=[]
+    for label,p,groups in [
+        ("beauty-overflow-tie",rounding,gains([2.]*3,[1.]*3)),
+        ("beauty-overflow-above",rounding,gains([2.]*3,[0.]*3)),
+        ("group-overflow-above",overflow,gains([OVERFLOW_GAIN_ABOVE]*2+[1.],[1.]*3)),
+    ]:
+        _,ch=read(p)
+        try:expect(ch,groups)
+        except OverflowError:pass
+        else:raise AssertionError(f"independent rational oracle did not overflow: {label}")
+        bad.append(request(p,out/f"reject-{label}.exr",groups,metadata_keys=["studio.note"]))
     base=request(src,out/"rejected.exr",metadata_keys=["studio.note"])
     for key,val in [("sha256","0"*64),("association","straight"),("additive_group_contract","unknown"),("opacity_channel","key.A"),("groups",[]),("groups",GROUPS+[GROUPS[0]]),("groups",[dict(channels=GROUPS[0]["channels"],gain=[2.,1.,1.])]),("groups",[dict(channels=GROUPS[0]["channels"],gain=[-1.,1.,1.])]),("beauty",GROUPS[0]["channels"]),("metadata_keys",[]),("metadata_keys",["idManifest"]),("source_part_index",1),("path",str(outputs[0])),("path",str(src))]:
         q=copy.deepcopy(base);q[key]=val;bad.append(q)
@@ -201,7 +280,8 @@ def run(call,out,fixtures=FIXTURES):
     assert all(sha(p)==v for p,v in originals.items()) and all(sha(p)==v for p,v in before.items());assert not list(out.glob(".kimo-render-*"))
     result=dict(sdk=exr.__version__,accepted=sum("result" in r for r in records),refused=sum("error" in r for r in records),native_words_exact=total_words,
         unedited_words_exact=unchanged,actually_changed_words=changed,max_abs_native_flat_vs_independent_optical_oracle=max_flat,
-        original_and_prior_unchanged=True,request_group_order_deterministic=True,exact_standard_id_manifest_preserved=True)
+        original_and_prior_unchanged=True,request_group_order_deterministic=True,exact_standard_id_manifest_preserved=True,exact_rational_rounding_boundary_words=boundary_words,
+        rational_overflow_boundary_refusals=3)
     (out/"calls.json").write_text(json.dumps(records,indent=2));(out/"evidence.json").write_text(json.dumps(result,indent=2));return result
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__);p.add_argument("--generate",type=Path);p.add_argument("--mcp",type=Path);p.add_argument("--out",type=Path);a=p.parse_args()
