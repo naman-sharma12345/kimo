@@ -439,3 +439,21 @@ receiver shadow visibility remains identical for the corresponding
 scalar and opaque-textured geometry. The source camera/finite
 photo-projection receiver is explicitly authored, not inferred sea
 geometry or photographic radiance.
+
+On the initial exact native W27 checkpoint (before the final additional
+normal-chart gate), the independent 16×16×3-frame material/geometry
+fixture matched within 5.97e-8 absolute scene-linear error and the odd
+NPOT mip fixture within 2.39e-7; wrong gamma averaging differed by up to
+0.10036. All 3,072 timeline FLOAT32 words and the 3,072-word untextured
+W25 reference were bit-exact. The true raw holdout/exposure adversary
+returned 0x3f800001 rather than the wrong double-resolved 0x3f800000.
+
+Three actual CC0 240×135 registered video frames with four exposure taps
+and 2×2 spatial grid exercised 109,988 textured intersections, 1,555,200
+primary rays and 528,502 physical receiver-light block events. The
+native texture shot changed 10,476 frame-pixels versus its scalar
+geometry reference and 22,241 versus native center-only texture
+exposure. The 884,664-byte immutable prepared mip set was reused through
+the complete shot, and all 388,800 native timeline replay FLOAT32 words
+matched exactly. This is a bounded measured material/shot workflow, not
+cross-renderer or complete DCC material parity.

@@ -95,7 +95,7 @@ def panel(out,plates,scalar,center,textured,report):
     for idx,name in enumerate(['color','orm','normal']):
         map_im=Image.open(out/'reviewed-textures'/f'{name}-display.png').resize((64,32),Image.Resampling.BILINEAR)
         C.paste(map_im,(612+idx*66,789))
-    t(612,829,'Actual authored material TIFFs',18)
+    t(612,829,'Authored TIFF maps',18)
     d.rounded_rectangle((839,631,1392,856),radius=12,fill='#182835')
     t(864,649,f"{report['timeline']['timeline_exact_bit_words']:,}",41,'#68e2cb')
     t(864,695,'FLOAT32 words matched in native timeline replay',19)
