@@ -21,7 +21,8 @@ impl Temp {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         loop {
             let p = std::env::temp_dir().join(format!(
-                "kimo-original-vfr-{}-{}", std::process::id(),
+                "kimo-original-vfr-{}-{}",
+                std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
             match fs::create_dir(&p) {
@@ -31,160 +32,363 @@ impl Temp {
             }
         }
     }
-    fn path(&self, n: &str) -> PathBuf { self.0.join(n) }
+    fn path(&self, n: &str) -> PathBuf {
+        self.0.join(n)
+    }
 }
 impl Drop for Temp {
-    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 fn movie(path: &Path, vfr: bool) {
-    let filter = if vfr { "select=not(eq(n\\,4)+eq(n\\,12)),setsar=1" } else { "setsar=1" };
+    let filter = if vfr {
+        "select=not(eq(n\\,4)+eq(n\\,12)),setsar=1"
+    } else {
+        "setsar=1"
+    };
     let out = Command::new("ffmpeg")
-        .args(["-v","error","-nostdin","-f","lavfi","-i","testsrc2=s=96x64:r=25:d=1.2",
-            "-vf",filter,"-filter_threads","1","-an","-c:v","libx264","-qp","0","-g","1","-bf","0",
-            "-pix_fmt","yuv420p","-threads:v","1","-x264-params","colorprim=bt709:transfer=bt709:colormatrix=bt709",
-            "-color_range","tv","-colorspace","bt709","-color_primaries","bt709","-color_trc","bt709",
-            "-chroma_sample_location","left","-enc_time_base","1:1000","-video_track_timescale","1000","-fps_mode","passthrough"])
-        .arg(path).output().unwrap();
-    assert!(out.status.success(),"{}",String::from_utf8_lossy(&out.stderr));
-    let mut f=fs::OpenOptions::new().append(true).open(path).unwrap();
+        .args([
+            "-v",
+            "error",
+            "-nostdin",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=96x64:r=25:d=1.2",
+            "-vf",
+            filter,
+            "-filter_threads",
+            "1",
+            "-an",
+            "-c:v",
+            "libx264",
+            "-qp",
+            "0",
+            "-g",
+            "1",
+            "-bf",
+            "0",
+            "-pix_fmt",
+            "yuv420p",
+            "-threads:v",
+            "1",
+            "-x264-params",
+            "colorprim=bt709:transfer=bt709:colormatrix=bt709",
+            "-color_range",
+            "tv",
+            "-colorspace",
+            "bt709",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-chroma_sample_location",
+            "left",
+            "-enc_time_base",
+            "1:1000",
+            "-video_track_timescale",
+            "1000",
+            "-fps_mode",
+            "passthrough",
+        ])
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mut f = fs::OpenOptions::new().append(true).open(path).unwrap();
     f.write_all(b"\0\0\0\x0cfree1234").unwrap();
 }
 fn raw(path: &Path, pix: &str) -> Vec<u8> {
-    let out=Command::new("ffmpeg").args(["-v","error","-nostdin","-i"]).arg(path)
-        .args(["-map","0:v:0","-an","-sn","-dn","-filter_threads","1","-threads:v","1",
-            "-pix_fmt",pix,"-fps_mode","passthrough","-f","rawvideo","-"]).output().unwrap();
-    assert!(out.status.success(),"{}",String::from_utf8_lossy(&out.stderr)); out.stdout
+    let out = Command::new("ffmpeg")
+        .args(["-v", "error", "-nostdin", "-i"])
+        .arg(path)
+        .args([
+            "-map",
+            "0:v:0",
+            "-an",
+            "-sn",
+            "-dn",
+            "-filter_threads",
+            "1",
+            "-threads:v",
+            "1",
+            "-pix_fmt",
+            pix,
+            "-fps_mode",
+            "passthrough",
+            "-f",
+            "rawvideo",
+            "-",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out.stdout
 }
-fn op(s:&mut Session,n:&str,a:Value)->Value{
-    dispatch(s,n,&a).unwrap_or_else(|e|panic!("{n}: {e}"))
+fn op(s: &mut Session, n: &str, a: Value) -> Value {
+    dispatch(s, n, &a).unwrap_or_else(|e| panic!("{n}: {e}"))
 }
-fn setup(path:&Path)->(Session,String,String,String) {
-    let mut s=Session::new();
-    op(&mut s,"new_project",json!({"width":W,"height":H,"fps":24000./1001.,"render_quality":"legacy"}));
-    let a=op(&mut s,"import_media",json!({"path":path}))["asset_id"].as_str().unwrap().to_owned();
-    let tr=op(&mut s,"add_track",json!({}))["track_id"].as_str().unwrap().to_owned();
+fn setup(path: &Path) -> (Session, String, String, String) {
+    let mut s = Session::new();
+    op(
+        &mut s,
+        "new_project",
+        json!({"width":W,"height":H,"fps":24000./1001.,"render_quality":"legacy"}),
+    );
+    let a = op(&mut s, "import_media", json!({"path":path}))["asset_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let tr = op(&mut s, "add_track", json!({}))["track_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let c=op(&mut s,"add_clip",json!({"track_id":tr,"source_type":"media","asset_id":a,"start":at(4),"duration":at(20),"in_point":0.123}))["clip_id"].as_str().unwrap().to_owned();
-    (s,a,tr,c)
+    (s, a, tr, c)
 }
-fn enroll(s:&mut Session,a:&str)->Value {
-    let r=op(s,"set_original_vfr_conform",json!({"asset_id":a,"enabled":true}));
-    assert_eq!(r["native_frames"],28); assert_eq!(r["exclusive_end_tick"],1200);
-    assert_eq!(r["source_time_base_num"],1); assert_eq!(r["source_time_base_den"],1000);
-    assert_eq!(r["proxy_substitution"],false);
+fn enroll(s: &mut Session, a: &str) -> Value {
+    let r = op(
+        s,
+        "set_original_vfr_conform",
+        json!({"asset_id":a,"enabled":true}),
+    );
+    assert_eq!(r["native_frames"], 28);
+    assert_eq!(r["exclusive_end_tick"], 1200);
+    assert_eq!(r["source_time_base_num"], 1);
+    assert_eq!(r["source_time_base_den"], 1000);
+    assert_eq!(r["proxy_substitution"], false);
     r
 }
-fn ticks()->Vec<i64>{(0..30).filter(|n|*n!=4 && *n!=12).map(|n| n*40).collect()}
-fn oracle(local:usize)->usize{
-    let ts=(123*24000 + local as i64*1001*1000)/24000;
-    ticks().partition_point(|v|*v<=ts)-1
+fn ticks() -> Vec<i64> {
+    (0..30)
+        .filter(|n| *n != 4 && *n != 12)
+        .map(|n| n * 40)
+        .collect()
 }
-fn assert_pictures(s:&mut Session, source:&[u8], range:std::ops::Range<usize>){
-    let mut cache=Cache::new();
+fn oracle(local: usize) -> usize {
+    let ts = (123 * 24000 + local as i64 * 1001 * 1000) / 24000;
+    ticks().partition_point(|v| *v <= ts) - 1
+}
+fn assert_pictures(s: &mut Session, source: &[u8], range: std::ops::Range<usize>) {
+    let mut cache = Cache::new();
     for i in range {
-        let local=i-4;
-        render::prepare_range(&s.project,&mut cache,at(i),at(i)).unwrap_or_else(|e|panic!("prepare record {i}: {e}"));
+        let local = i - 4;
+        render::prepare_range(&s.project, &mut cache, at(i), at(i))
+            .unwrap_or_else(|e| panic!("prepare record {i}: {e}"));
         assert!(cache.proxy_assets().is_empty());
-        let f=render::export_frame_rgba8(&s.project,at(i),&cache).unwrap();
-        let j=oracle(local);
-        assert_eq!(f,&source[j*BYTES..(j+1)*BYTES],"record {i}, ordinal {j}");
+        let f = render::export_frame_rgba8(&s.project, at(i), &cache).unwrap();
+        let j = oracle(local);
+        assert_eq!(
+            f,
+            &source[j * BYTES..(j + 1) * BYTES],
+            "record {i}, ordinal {j}"
+        );
     }
 }
-fn refused(s:&mut Session, n:&str, a:Value) {
-    let before=serde_json::to_value(&s.project).unwrap();
-    let e=dispatch(s,n,&a).unwrap_err();
+fn refused(s: &mut Session, n: &str, a: Value) {
+    let before = serde_json::to_value(&s.project).unwrap();
+    let e = dispatch(s, n, &a).unwrap_err();
     assert!(!e.is_empty());
-    assert_eq!(serde_json::to_value(&s.project).unwrap(),before,"{n} mutated project on refusal: {e}");
+    assert_eq!(
+        serde_json::to_value(&s.project).unwrap(),
+        before,
+        "{n} mutated project on refusal: {e}"
+    );
 }
 
 #[test]
 fn independent_original_clock_pixels_split_trim_reload_and_staged_delivery() {
-    let d=Temp::new(); let src=d.path("original.mp4"); movie(&src,true);
-    let (mut s,id,_tr,c)=setup(&src);
-    let source=raw(&src,"rgba"); assert_eq!(source.len(),28*BYTES);
-    let yuv=raw(&src,"yuv420p"); assert_eq!(yuv.len(),28*W*H*3/2);
-    enroll(&mut s,&id);
-    let b=&s.project.editorial.original_vfr[&id];
-    assert_eq!(b.presentation_ticks,ticks());
-    for (i,y) in yuv.chunks_exact(W*H*3/2).enumerate() {
-        assert_eq!(b.native_yuv420p_frame_sha256[i],crate::deps::sha256_hex(y));
+    let d = Temp::new();
+    let src = d.path("original.mp4");
+    movie(&src, true);
+    let (mut s, id, tr, c) = setup(&src);
+    let source = raw(&src, "rgba");
+    assert_eq!(source.len(), 28 * BYTES);
+    let yuv = raw(&src, "yuv420p");
+    assert_eq!(yuv.len(), 28 * W * H * 3 / 2);
+    enroll(&mut s, &id);
+    let b = &s.project.editorial.original_vfr[&id];
+    assert_eq!(b.presentation_ticks, ticks());
+    for (i, y) in yuv.chunks_exact(W * H * 3 / 2).enumerate() {
+        assert_eq!(b.native_yuv420p_frame_sha256[i], crate::deps::sha256_hex(y));
     }
-    op(&mut s,"proxy_set_enabled",json!({"enabled":true}));
-    assert!(render::render_frame(&s.project,at(4),&Cache::new()).is_err());
-    assert_eq!(oracle(1),3); assert_eq!(oracle(2),4); // held across deleted ordinal and exact next interval
-    assert_pictures(&mut s,&source,4..24);
-    let right=op(&mut s,"split_clip",json!({"clip_id":c,"at":at(11)}))["right_clip_id"].as_str().unwrap().to_owned();
-    assert_pictures(&mut s,&source,4..24);
-    let saved=d.path("exact.kimo");
-    op(&mut s,"save_project",json!({"path":saved}));
-    let v:Value=serde_json::from_slice(&fs::read(&saved).unwrap()).unwrap();
-    assert_eq!(v["kimo"]["schema_version"],25);
-    let mut r=Session::new();
-    op(&mut r,"load_project",json!({"path":saved}));
-    assert_pictures(&mut r,&source,4..24);
-    refused(&mut r,"set_speed",json!({"clip_id":right,"speed":2}));
-    refused(&mut r,"trim_clip",json!({"clip_id":right,"in_point":0.12345}));
-    refused(&mut r,"trim_clip",json!({"clip_id":right,"in_point":1.2}));
-    refused(&mut r,"set_property",json!({"clip_id":right,"property":"x","value":1}));
-    refused(&mut r,"unpin_original_media",json!({"asset_id":id}));
-    op(&mut r,"trim_clip",json!({"clip_id":right,"in_point":0.123+at(8),"duration":at(12)}));
-    let mut ca=Cache::new();
-    render::prepare_range(&r.project,&mut ca,at(11),at(11)).unwrap();
-    let j=oracle(8);
-    assert_eq!(render::export_frame_rgba8(&r.project,at(11),&ca).unwrap(),&source[j*BYTES..(j+1)*BYTES]);
-    let hi=d.path("still16.png");
-    op(&mut r,"render_high_bit_still",json!({"time":at(11),"path":hi}));
-    let expect:Vec<u8>=source[j*BYTES..(j+1)*BYTES].iter().flat_map(|x|(u16::from(*x)*257).to_le_bytes()).collect();
-    assert_eq!(raw(&hi,"rgba64le"),expect);
-    assert!(render::export_alpha(&r.project,d.path("legacy_%04d.png").to_str().unwrap(),"png16",at(4),at(5)).is_err());
+    op(&mut s, "proxy_set_enabled", json!({"enabled":true}));
+    assert!(render::render_frame(&s.project, at(4), &Cache::new()).is_err());
+    assert_eq!(oracle(1), 3);
+    assert_eq!(oracle(2), 4); // held across deleted ordinal and exact next interval
+    assert_pictures(&mut s, &source, 4..24);
+    let right = op(&mut s, "split_clip", json!({"clip_id":c,"at":at(11)}))["right_clip_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_pictures(&mut s, &source, 4..24);
+    let saved = d.path("exact.kimo");
+    op(&mut s, "save_project", json!({"path":saved}));
+    let v: Value = serde_json::from_slice(&fs::read(&saved).unwrap()).unwrap();
+    assert_eq!(v["kimo"]["schema_version"], 25);
+    let mut r = Session::new();
+    op(&mut r, "load_project", json!({"path":saved}));
+    assert_pictures(&mut r, &source, 4..24);
+    refused(&mut r, "set_speed", json!({"clip_id":right,"speed":2}));
+    refused(
+        &mut r,
+        "trim_clip",
+        json!({"clip_id":right,"in_point":0.12345}),
+    );
+    refused(&mut r, "trim_clip", json!({"clip_id":right,"in_point":1.2}));
+    refused(
+        &mut r,
+        "set_property",
+        json!({"clip_id":right,"property":"x","value":1}),
+    );
+    refused(&mut r, "unpin_original_media", json!({"asset_ids":[id]}));
+    op(&mut r, "set_track", json!({"track_id":tr,"locked":true}));
+    refused(
+        &mut r,
+        "set_original_vfr_conform",
+        json!({"asset_id":id,"enabled":false}),
+    );
+    op(&mut r, "set_track", json!({"track_id":tr,"locked":false}));
+    op(
+        &mut r,
+        "trim_clip",
+        json!({"clip_id":right,"in_point":0.123+at(8),"duration":at(12)}),
+    );
+    let mut ca = Cache::new();
+    render::prepare_range(&r.project, &mut ca, at(11), at(11)).unwrap();
+    let j = oracle(8);
+    assert_eq!(
+        render::export_frame_rgba8(&r.project, at(11), &ca).unwrap(),
+        &source[j * BYTES..(j + 1) * BYTES]
+    );
+    let hi = d.path("still16.png");
+    op(
+        &mut r,
+        "render_high_bit_still",
+        json!({"time":at(11),"path":hi}),
+    );
+    let expect: Vec<u8> = source[j * BYTES..(j + 1) * BYTES]
+        .iter()
+        .flat_map(|x| (u16::from(*x) * 257).to_le_bytes())
+        .collect();
+    assert_eq!(raw(&hi, "rgba64le"), expect);
+    assert!(render::export_alpha(
+        &r.project,
+        d.path("legacy_%04d.png").to_str().unwrap(),
+        "png16",
+        at(4),
+        at(5)
+    )
+    .is_err());
     assert!(!d.path("legacy_0001.png").exists());
-    let old=d.path("external-join.mp4"); fs::write(&old,b"prior master").unwrap();
-    assert!(render::join_export(&r.project,&[src.to_string_lossy().into_owned()],old.to_str().unwrap(),0.).is_err());
-    assert_eq!(fs::read(&old).unwrap(),b"prior master");
+    let old = d.path("external-join.mp4");
+    fs::write(&old, b"prior master").unwrap();
+    assert!(render::join_export(
+        &r.project,
+        &[src.to_string_lossy().into_owned()],
+        old.to_str().unwrap(),
+        0.
+    )
+    .is_err());
+    assert_eq!(fs::read(&old).unwrap(), b"prior master");
 }
 
 #[test]
 fn same_stat_original_mutation_refuses_warm_preview_reenrollment_and_publication() {
-    let d=Temp::new(); let src=d.path("original.mp4"); movie(&src,true);
-    let (mut s,id,_,_)=setup(&src); enroll(&mut s,&id);
-    let mut warm=Cache::new();
-    render::prepare_range(&s.project,&mut warm,at(4),at(4)).unwrap();
-    let original=fs::read(&src).unwrap();
-    let modified=fs::metadata(&src).unwrap().modified().unwrap();
-    let mut bad=original.clone(); *bad.last_mut().unwrap()^=1;
-    fs::write(&src,&bad).unwrap();
-    fs::OpenOptions::new().write(true).open(&src).unwrap().set_times(fs::FileTimes::new().set_modified(modified)).unwrap();
-    assert_eq!(fs::metadata(&src).unwrap().modified().unwrap(),modified);
-    assert_eq!(fs::metadata(&src).unwrap().len() as usize,original.len());
-    assert!(render::prepare_range(&s.project,&mut warm,at(4),at(4)).is_err());
-    refused(&mut s,"set_original_vfr_conform",json!({"asset_id":id,"enabled":true}));
-    let out=d.path("still.png");fs::write(&out,b"prior still").unwrap();
-    assert!(render::render_png_with(&s.project,at(4),out.to_str().unwrap(),&mut warm,None).is_err());
-    assert_eq!(fs::read(&out).unwrap(),b"prior still");
-    let master=d.path("master.mkv");fs::write(&master,b"prior master").unwrap();
-    assert!(crate::color::pipeline::export_high(&s.project,master.to_str().unwrap(),"ffv1_16",18).is_err());
-    assert_eq!(fs::read(&master).unwrap(),b"prior master");
-    fs::write(&src,&original).unwrap();
-    fs::OpenOptions::new().write(true).open(&src).unwrap().set_times(fs::FileTimes::new().set_modified(modified)).unwrap();
-    render::prepare_range(&s.project,&mut warm,at(4),at(4)).unwrap();
-    assert_eq!(render::export_frame_rgba8(&s.project,at(4),&warm).unwrap(),raw(&src,"rgba")[oracle(0)*BYTES..(oracle(0)+1)*BYTES]);
+    let d = Temp::new();
+    let src = d.path("original.mp4");
+    movie(&src, true);
+    let (mut s, id, _, _) = setup(&src);
+    enroll(&mut s, &id);
+    let mut warm = Cache::new();
+    render::prepare_range(&s.project, &mut warm, at(4), at(4)).unwrap();
+    let original = fs::read(&src).unwrap();
+    let modified = fs::metadata(&src).unwrap().modified().unwrap();
+    let mut bad = original.clone();
+    *bad.last_mut().unwrap() ^= 1;
+    fs::write(&src, &bad).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&src)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(modified))
+        .unwrap();
+    assert_eq!(fs::metadata(&src).unwrap().modified().unwrap(), modified);
+    assert_eq!(fs::metadata(&src).unwrap().len() as usize, original.len());
+    assert!(render::prepare_range(&s.project, &mut warm, at(4), at(4)).is_err());
+    refused(
+        &mut s,
+        "set_original_vfr_conform",
+        json!({"asset_id":id,"enabled":true}),
+    );
+    let out = d.path("still.png");
+    fs::write(&out, b"prior still").unwrap();
+    assert!(
+        render::render_png_with(&s.project, at(4), out.to_str().unwrap(), &mut warm, None).is_err()
+    );
+    assert_eq!(fs::read(&out).unwrap(), b"prior still");
+    let master = d.path("master.mkv");
+    fs::write(&master, b"prior master").unwrap();
+    assert!(crate::color::pipeline::export_high(
+        &s.project,
+        master.to_str().unwrap(),
+        "ffv1_16",
+        18
+    )
+    .is_err());
+    assert_eq!(fs::read(&master).unwrap(), b"prior master");
+    fs::write(&src, &original).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&src)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(modified))
+        .unwrap();
+    render::prepare_range(&s.project, &mut warm, at(4), at(4)).unwrap();
+    assert_eq!(
+        render::export_frame_rgba8(&s.project, at(4), &warm).unwrap(),
+        raw(&src, "rgba")[oracle(0) * BYTES..(oracle(0) + 1) * BYTES]
+    );
 }
 
 #[test]
 fn plausible_forged_saved_native_map_and_non_vfr_refused_without_prior_loss() {
-    let d=Temp::new(); let src=d.path("original.mp4"); movie(&src,true);
-    let (mut s,id,_,_)=setup(&src); enroll(&mut s,&id);
-    let path=d.path("exact.kimo"); op(&mut s,"save_project",json!({"path":path}));
-    let v:Value=serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    let mut old=v.clone();old["kimo"]["schema_version"]=json!(24);
-    let older=d.path("old.kimo");fs::write(&older,serde_json::to_vec(&old).unwrap()).unwrap();
-    let mut r=Session::new();
-    assert!(dispatch(&mut r,"load_project",&json!({"path":older})).is_err());
-    let mut forged=v.clone();forged["editorial"]["original_vfr"][&id]["presentation_ticks"][4]=json!(201);
-    let bad=d.path("forged.kimo");fs::write(&bad,serde_json::to_vec(&forged).unwrap()).unwrap();
-    op(&mut r,"load_project",json!({"path":bad}));
-    assert!(render::prepare_range(&r.project,&mut Cache::new(),at(4),at(4)).is_err());
-    let cfr=d.path("cfr.mp4");movie(&cfr,false);
-    let (mut c,id,_,_)=setup(&cfr);
-    refused(&mut c,"set_original_vfr_conform",json!({"asset_id":id,"enabled":true}));
+    let d = Temp::new();
+    let src = d.path("original.mp4");
+    movie(&src, true);
+    let (mut s, id, _, _) = setup(&src);
+    enroll(&mut s, &id);
+    let path = d.path("exact.kimo");
+    op(&mut s, "save_project", json!({"path":path}));
+    let v: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let mut old = v.clone();
+    old["kimo"]["schema_version"] = json!(24);
+    let older = d.path("old.kimo");
+    fs::write(&older, serde_json::to_vec(&old).unwrap()).unwrap();
+    let mut r = Session::new();
+    assert!(dispatch(&mut r, "load_project", &json!({"path":older})).is_err());
+    let mut forged = v.clone();
+    forged["editorial"]["original_vfr"][&id]["presentation_ticks"][4] = json!(201);
+    let bad = d.path("forged.kimo");
+    fs::write(&bad, serde_json::to_vec(&forged).unwrap()).unwrap();
+    op(&mut r, "load_project", json!({"path":bad}));
+    assert!(render::prepare_range(&r.project, &mut Cache::new(), at(4), at(4)).is_err());
+    let cfr = d.path("cfr.mp4");
+    movie(&cfr, false);
+    let (mut c, id, _, _) = setup(&cfr);
+    refused(
+        &mut c,
+        "set_original_vfr_conform",
+        json!({"asset_id":id,"enabled":true}),
+    );
     assert!(!has_project(&c.project));
 }

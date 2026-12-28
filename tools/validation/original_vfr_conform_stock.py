@@ -176,7 +176,10 @@ def main():
         refusals["off_lattice_trim"]=edit_failure(k,"trim_clip",clip_id=right,in_point=.13745)
         refusals["out_of_extent"]=edit_failure(k,"trim_clip",clip_id=right,in_point=1)
         refusals["transform"]=edit_failure(k,"set_property",clip_id=right,property="x",value=1)
-        refusals["unpin"]=edit_failure(k,"unpin_original_media",asset_id=aid)
+        refusals["unpin"]=edit_failure(k,"unpin_original_media",asset_ids=[aid])
+        k.call("set_track",track_id=track,locked=True)
+        refusals["locked_clear"]=edit_failure(k,"set_original_vfr_conform",asset_id=aid,enabled=False)
+        k.call("set_track",track_id=track,locked=False)
         reject=out/"legacy-sequence_%03d.png"
         refusals["non_atomic_png_sequence"]=failure(k,"export_alpha",path=str(reject),format="png16",start=sec(START),end=sec(START+1))
         assert not list(out.glob("legacy-sequence_*.png"))
