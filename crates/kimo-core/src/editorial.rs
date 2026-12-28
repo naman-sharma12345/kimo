@@ -21,6 +21,9 @@ pub struct Editorial {
     /// Explicit full original-file identities by stable media-pool asset ID.
     #[serde(default,skip_serializing_if="BTreeMap::is_empty")]
     pub pinned_media:crate::media_pins::Registry,
+    /// Explicit native VFR presentation interpretation by original asset ID.
+    #[serde(default,skip_serializing_if="BTreeMap::is_empty")]
+    pub original_vfr: BTreeMap<String,crate::render::original_vfr::Binding>,
     #[serde(skip)] pub(crate) sequence_proof: std::sync::OnceLock<std::sync::Arc<std::sync::RwLock<crate::sequence::Proof>>>,
     /// Original track and next untouched layer for each grouped run. Optional
     /// project data, not a graphic property; old groups fall back to their

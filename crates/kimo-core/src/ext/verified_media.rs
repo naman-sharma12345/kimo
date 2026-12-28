@@ -104,6 +104,34 @@ fn compare_prior(
     }
     Ok(evidence)
 }
+/// Install identity of the actual immutable original checkout observed by
+/// a native picture interpretation tool, without reopening the mutable
+/// caller pathname for inspection. The caller must separately verify the
+/// current authored original again before committing the candidate project.
+pub(crate) fn pin_reviewed_snapshot(
+    p: &mut Project,
+    id: &str,
+    original: &Path,
+    member: &Path,
+    fp: &Fingerprint,
+) -> Result<(), String> {
+    media_pins::validate(p)?;
+    let a = asset(p, id)?.clone();
+    media_pins::inspect(&a, member)?;
+    compare_prior(p, &a, member, fp)?;
+    let pin = media_pins::make_pin(&a, fp)?;
+    if let Some(existing) = p.editorial.pinned_media.get(id) {
+        if existing != &pin {
+            return Err("existing reviewed original pin differs".into());
+        }
+    } else {
+        p.editorial.pinned_media.insert(id.to_owned(), pin.clone());
+        p.deps
+            .get_or_insert_with(BTreeMap::new)
+            .insert(a.path.clone(), full_record(&a, original, &pin));
+    }
+    media_pins::validate(p)
+}
 fn reset_media(s: &mut Session) {
     s.cache = crate::render::Cache::new();
     s.fcache.clear();
@@ -296,7 +324,9 @@ fn plan(p: &Project, a: &Value) -> Result<Plan, String> {
     }
     let allow = match a.get("adopt_recorded_full_hash") {
         None => false,
-        Some(v) => v.as_bool().ok_or("adopt_recorded_full_hash must be boolean")?,
+        Some(v) => v
+            .as_bool()
+            .ok_or("adopt_recorded_full_hash must be boolean")?,
     };
     let mut rows = Vec::new();
     let mut reports = Vec::new();

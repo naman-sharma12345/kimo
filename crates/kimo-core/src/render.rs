@@ -558,6 +558,7 @@ mod certified_seek;
 pub(crate) mod certified_copy;
 pub(crate) mod sealed_shot;
 pub(crate) mod verified_job;
+pub(crate) mod original_vfr;
 mod continuation;
 mod decode_budget;
 mod nested_inputs;
