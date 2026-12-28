@@ -7,7 +7,7 @@ fn f(a: &Value, k: &str) -> Option<f64> { a.get(k).and_then(|v| v.as_f64()).filt
 
 fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let op = a.get("op").and_then(|v| v.as_str()).unwrap_or("update");
-    if op!="stop" {crate::render::original_vfr::verify_used(&ss.project)?;}
+    if op!="stop" {crate::render::original_vfr::verify_used(&ss.project)?;crate::ext::flat_exr_aux::verify_crypto_project(&ss.project)?;}
     if a.get("media_mode").is_some() && op != "start" { return Err("media_mode applies to start; restart to change source routing".into()); }
     let t = f(a, "time").unwrap_or(0.0).max(0.0);
     let rate = f(a, "rate");
