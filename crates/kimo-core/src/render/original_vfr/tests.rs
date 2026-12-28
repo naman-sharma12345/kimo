@@ -135,6 +135,8 @@ fn independent_original_clock_pixels_split_trim_reload_and_staged_delivery() {
     op(&mut r,"render_high_bit_still",json!({"time":at(11),"path":hi}));
     let expect:Vec<u8>=source[j*BYTES..(j+1)*BYTES].iter().flat_map(|x|(u16::from(*x)*257).to_le_bytes()).collect();
     assert_eq!(raw(&hi,"rgba64le"),expect);
+    assert!(render::export_alpha(&r.project,d.path("legacy_%04d.png").to_str().unwrap(),"png16",at(4),at(5)).is_err());
+    assert!(!d.path("legacy_0001.png").exists());
     let old=d.path("external-join.mp4"); fs::write(&old,b"prior master").unwrap();
     assert!(render::join_export(&r.project,&[src.to_string_lossy().into_owned()],old.to_str().unwrap(),0.).is_err());
     assert_eq!(fs::read(&old).unwrap(),b"prior master");

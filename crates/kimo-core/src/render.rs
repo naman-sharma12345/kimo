@@ -1999,6 +1999,7 @@ pub fn export_alpha_opts(p: &Project, path: &str, format: &str, t_in: f64, t_out
     match format {
         "prores4444" | "webm" => staged_output::publish_completed(path,
             |draft| export_alpha_at(p, draft, format, t_in, t_out, audio)),
+        "png" | "png16" if original_vfr::has_project(p) => Err("original-native VFR requires transactional delivery; legacy PNG sequences are not atomic; use staged render_high_bit_still or lossless movie".into()),
         "png" | "png16" if audio => Err("PNG sequences cannot carry audio; use prores4444 or webm, or export audio separately".into()),
         _ => export_alpha_at(p, path, format, t_in, t_out, false),
     }
