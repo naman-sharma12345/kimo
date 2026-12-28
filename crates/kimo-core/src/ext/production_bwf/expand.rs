@@ -3,6 +3,9 @@
 //! anchor places independent mic clips without guessing camera synchronization.
 #[path = "matchback.rs"]
 mod matchback;
+#[path = "bed_print.rs"]
+mod bed_print;
+pub(super) fn bed_command() -> Command { bed_print::command() }
 pub(super) fn matchback_command() -> Command {
     matchback::command()
 }

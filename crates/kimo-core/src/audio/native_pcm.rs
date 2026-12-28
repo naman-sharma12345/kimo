@@ -372,6 +372,64 @@ fn kernel() -> &'static [f64; RADIUS + 1] {
         h
     })
 }
+/// Scalar source for an explicitly mapped discrete speaker bed. Never use the
+/// legacy mono-to-stereo -3 dB coefficient, or round source audio to f32 before
+/// summing separate microphones. Samples are decoded from the same verified
+/// guarded immutable byte image as the legacy path.
+pub(crate) struct MonoBedSource(Wave);
+impl MonoBedSource {
+    pub(crate) fn load(path: &Path, clock: &Clock) -> Result<Self, String> {
+        let wave = Wave::read(path, clock.bytes, &clock.sha256).map_err(|e| e.to_string())?;
+        if &wave.clock != clock || clock.channels != 1 || clock.bits != 24 || clock.float {
+            return Err("production bed needs a certified native mono PCM24 source".into());
+        }
+        Ok(Self(wave))
+    }
+    #[inline]
+    fn word(&self, i: usize) -> f64 {
+        let p = self.0.data_at + i * 3;
+        let b = &self.0.bytes[p..p + 3];
+        i32::from_le_bytes([b[0], b[1], b[2], if b[2] & 128 != 0 { 255 } else { 0 }]) as f64
+            / 8388608.
+    }
+    /// Verify the *physical* inclusive tap envelope. This delivery profile
+    /// refuses missing 96k handles instead of guessing what lay outside a take.
+    pub(crate) fn support(clock: &Clock, first: u64, count: u64) -> Result<(u64, u64), String> {
+        if count == 0
+            || !valid_clock(clock)
+            || clock.channels != 1
+            || clock.bits != 24
+            || clock.float
+        {
+            return Err("invalid production bed source or empty source window".into());
+        }
+        let step = u64::from(clock.rate / 48000);
+        let radius = if step == 2 { RADIUS as u64 } else { 0 };
+        let lo = first
+            .checked_sub(radius)
+            .ok_or("96k source lacks required leading FIR handles")?;
+        let hi = (count - 1)
+            .checked_mul(step)
+            .and_then(|x| first.checked_add(x))
+            .and_then(|x| x.checked_add(radius + 1))
+            .filter(|x| *x <= clock.frames)
+            .ok_or("source lacks required trailing physical samples/FIR handles")?;
+        Ok((lo, hi))
+    }
+    pub(crate) fn sample(&self, native_center: u64) -> f64 {
+        let i = native_center as usize;
+        if self.0.clock.rate == 48000 {
+            return self.word(i);
+        }
+        // Clients prove the entire tap range once through support() before evaluating.
+        let h = kernel();
+        let mut y = self.word(i) * h[0];
+        for (j, w) in h.iter().enumerate().skip(1) {
+            y += (self.word(i - j) + self.word(i + j)) * w;
+        }
+        y
+    }
+}
 pub(crate) fn decode(path: &str, c: &Clip) -> Result<Vec<f32>, AudioError> {
     let clock = c
         .audio

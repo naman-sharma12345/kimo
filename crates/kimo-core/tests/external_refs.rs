@@ -136,6 +136,7 @@ fn unregistered_path_fields_fail() {
         ("ext/verified_exr_sequence/crypto_shot.rs", "file", "reviewed canonical numbered rank companion manifest member; persistent companion is normal resolved auxiliary effect path"),
         ("ext/verified_exr_sequence/shot_textures.rs", "source_path", "transient caller-reviewed exact TIFF path; bounded original fingerprint and private immutable mip input; not persisted in Project"),
         ("ext/production_bwf/matchback.rs", "source_path", "transient explicitly reviewed polyphonic BWF source, resolved and guarded full-SHA snapshots; only relative pinned mono Asset.path persists in the new project"),
+        ("ext/production_bwf/bed_print.rs", "dest_dir", "one-shot create-only verified native speaker bed package directory, never persisted in Project"),
         ("ext/production_bwf/matchback.rs", "dest_dir", "transient explicit new create-only portable sound project directory, not a Project file reference"),
         ("ext/production_bwf/expand.rs", "path", "fixed generated mono BWF member name in private package stage; persistent reference is normal pinned relative Asset.path"),
         ("ext/verified_project_package/resources.rs", "path", "verified package manifest relative license notice member; validated within package, never persisted in Project"),
