@@ -739,6 +739,9 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
         if !all { let nf = c.props.get("stab_fill").map(|q| q.at(0.0)).unwrap_or(0.0); if nf >= 1.0 { let nf = nf.min(30.0) as usize; ia = ia.saturating_sub(nf); ib = (ib + nf).min(total - 1); } }
         let a = p.assets.get(asset).ok_or(format!("asset {asset} missing"))?;
         let original_path=p.resolve(&a.path);
+        // Registered Cryptomatte sidecars are not ordinary media assets.
+        // Check exact original bytes even before a warm decoded picture hit.
+        if let Err(e)=crate::ext::flat_exr_aux::verify_crypto_clip(p,c){cache.frames.remove(&c.id);return Err(e);}
         let original_pin=p.editorial.pinned_media.get(asset);
         // An ordinary pin caches its full hash over an export scope. The
         // joint fit instead demands fresh bounded identity at every window
@@ -1662,6 +1665,9 @@ pub fn render_frame_opts(p_in: &Project, t: f64, cache: &Cache, transparent: boo
         if t < c.start - 1e-9 || t >= c.start + c.duration - 1e-9 || (hidden.contains(c.id.as_str()) && MATTE_DEPTH.with(|d| d.get()) == 0) || tr.id == ALONE_SRC_TRACK { continue; }
         crate::guard::check();
         crate::reverse_picture::validate_clip(p,c)?;
+        // An artist may remove the Cryptomatte consumer but keep its binding.
+        // Direct warm-cache frame composition still verifies that pair.
+        if crate::ext::flat_exr_aux::bound(c)&&!c.effects.iter().any(|e|e.kind==crate::ext::flat_exr_aux::CRYPTO_EFFECT){crate::ext::flat_exr_aux::verify_crypto_clip(p,c)?;}
         if c.reverse_picture.is_some(){require_exact_picture_window(p,c,clip_local_time(c,t),cache)?;}
         if let Source::Media{asset}=&c.source {
             if actual_picture(p,c){
@@ -2016,7 +2022,7 @@ fn export_alpha_at(p: &Project, path: &str, format: &str, t_in: f64, t_out: f64,
         for m in slots { encoder.write(m.into_inner().unwrap().unwrap()?)?; }
         i = end;
     }
-    encoder.finish()?; cache.finish_original_continuation_delivery()?; if audio { crate::audio::native_pcm::verify_current(p)?; } Ok(n as f64 / p.fps)
+    encoder.finish()?; cache.finish_original_continuation_delivery()?; crate::ext::flat_exr_aux::verify_crypto_project(p)?; if audio { crate::audio::native_pcm::verify_current(p)?; } Ok(n as f64 / p.fps)
 }
 
 /// Join picture-only range exports (`export` with `audio:false`) in order with a stream copy, then mux ONE continuous audio stream for the same
@@ -2041,6 +2047,7 @@ fn join_export_at(p: &Project, parts: &[String], path: &str, start: f64) -> Resu
     let span = sample_clock::joined_span(p.fps, fps0, start, frames)?;
     if let Some(pcm) = crate::audio::mix_for_mux(p, span)? { crate::color::mux::legacy_audio(path, &pcm, frames)?; }
     crate::audio::native_pcm::verify_current(p)?;
+    crate::ext::flat_exr_aux::verify_crypto_project(p)?;
     Ok(frames as f64 / fps0)
 }
 
@@ -2522,6 +2529,7 @@ fn export_range_cmd_inner(p: &Project, path: &str, f0: usize, f1: usize, mut com
         crate::audio::native_pcm::verify_current(p)?;
         stage(8, ta);
     }
+    crate::ext::flat_exr_aux::verify_crypto_project(p)?;
     Ok(n as f64 / p.fps)
 }
 

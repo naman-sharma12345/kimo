@@ -279,6 +279,7 @@ fn run(s: &mut Session, a: &Value) -> Result<Value, String> {
     let manifest_hash = crate::proxy::fingerprint(&manifest_path)?;
     crate::guard::check();
     publish::sync_dir(&stage.path)?;
+    crate::ext::flat_exr_aux::verify_crypto_project(p)?;
     crate::guard::check();
     publish::publish(&stage.path, &dest)?;
     stage.published = true;
