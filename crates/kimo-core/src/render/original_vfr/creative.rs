@@ -79,8 +79,7 @@ pub(super) fn admission_view<'a>(p: &Project, c: &'a Clip) -> Result<Cow<'a, Cli
             return Err(format!("creative native VFR '{key}' must be a static integer pixel translation within one canvas extent"));
         }
     }
-    if !c.props.get("opacity").is_some_and(|v| {
-        // xform-lint: ok: validate authored static data; final placement/blend still uses resolved xprop.
+    if !c.props.get("opacity").is_some_and(|v| { // xform-lint: ok: validate authored static data; final placement/blend still uses resolved xprop.
         constant(v) && (0. ..=1.).contains(&v.base) && (v.base == 0. || v.base as f32 > 0.)
     }) {
         return Err("creative native VFR requires explicit static opacity 0..1 representable as nonzero FLOAT32 when positive".into());
