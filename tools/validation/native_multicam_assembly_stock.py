@@ -10,6 +10,7 @@ import argparse
 import hashlib
 import json
 import os
+import subprocess
 from pathlib import Path
 import sys
 import wave
@@ -98,6 +99,40 @@ def fixed(p,g):
     keys=p["editorial"]["multicams"][g]["generated_ids"]
     ids=[keys["audio"],keys["audio:4"]]
     return [next(q for tr in p["tracks"]for q in tr["clips"]if q["id"]==i)for i in ids]
+
+def cross_guard(exe,out):
+    # Actual independent ordinary source with two missing native PTS
+    # ordinals, enrolled by W27 original-native VFR mode. No simulated
+    # registry flag; the asset's real immutable evidence must be admitted.
+    path=out/"cross-guard-original-vfr.mp4"
+    subprocess.run(["ffmpeg","-v","error","-nostdin","-f","lavfi","-i","testsrc2=s=96x64:r=25:d=1.2",
+        "-vf","select=not(eq(n\,4)+eq(n\,12)),setsar=1","-filter_threads","1","-an","-c:v","libx264","-qp","0","-g","1","-bf","0",
+        "-pix_fmt","yuv420p","-threads:v","1","-x264-params","colorprim=bt709:transfer=bt709:colormatrix=bt709",
+        "-color_range","tv","-colorspace","bt709","-color_primaries","bt709","-color_trc","bt709","-chroma_sample_location","left",
+        "-enc_time_base","1:1000","-video_track_timescale","1000","-fps_mode","passthrough",str(path)],check=True)
+    with Kimo(exe=exe,timeout=180)as k:
+        c=k.call;c("new_project",width=W,height=H,fps=FPS,render_quality="legacy")
+        vfr=c("import_media",path=str(path))["asset_id"]
+        camera=c("import_media",path=str(out/"cam1-ntsc.mov"))["asset_id"]
+        sound_id=c("import_media",path=str(out/"boom.wav"))["asset_id"]
+        c("pin_original_media",asset_ids=[camera,sound_id])
+        enrolled=c("set_original_vfr_conform",asset_id=vfr,enabled=True)
+        assert enrolled["original_native_vfr"] and enrolled["native_frames"]==28 and enrolled["exclusive_end_tick"]==1200
+        before=snap(c,out,"cross-guard-before")
+        req=dict(record_in_frame=0,record_out_frame=5,
+            cameras=[dict(role=role,asset_id=a,record_in_frame=0,record_out_frame=5,source_in_frame=0)
+                     for role,a in [("variable-original",vfr),("constant-original",camera)]],
+            sound=[dict(role="recorder",asset_id=sound_id,source_in_sample=0)],
+            picture_segments=[dict(angle=0,record_in_frame=0,record_out_frame=2),dict(angle=1,record_in_frame=2,record_out_frame=5)])
+        try:c("plan_native_multicam_assembly",**req)
+        except KimoError as e:
+            error=str(e);assert "registered native VFR original" in error,error
+        else:raise AssertionError("registered original-native VFR camera admitted into strict CFR assembly")
+        after=snap(c,out,"cross-guard-after")
+        assert before==after,"cross-profile refusal changed the project"
+    proof=dict(passed=True,original_native_vfr_enrollment=enrolled,refusal=error,project_unchanged=True,original_sha256=hashfile(path))
+    (out/"cross-guard.json").write_text(json.dumps(proof,indent=2)+"\n")
+    return proof
 
 def panel(out,p):
     im=Image.new("RGB",(1120,870),"#102138");d=ImageDraw.Draw(im)
@@ -205,6 +240,7 @@ def main():
         fixed_recorder_clip_ids=[v["id"]for v in mic],record_sample_span=[1602,30430],source_in_samples=MIC_ORIGINS,
         no_common_camera_overlap=True,fixed_recorder_strips_and_protected_tracks_unchanged=True,stale_gap_availability_lock_refusals=True,
         assembly_undo_redo_and_saved_project_merge=True,originals_unchanged=True,automatic_sync_claimed=False)
+    proof["registered_native_vfr_cross_guard"]=cross_guard(exe,out)
     panel(out,proof);(out/"proof.json").write_text(json.dumps(proof,indent=2)+"\n");print(json.dumps({k:v for k,v in proof.items()if k!="complete_frame_hashes"}))
 
 if __name__=="__main__":main()
