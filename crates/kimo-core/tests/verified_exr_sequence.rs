@@ -446,3 +446,93 @@ fn semantic_projection_utility_and_film_metadata_refuse_even_with_correct_rgb_co
     assert_eq!(serde_json::to_value(&s.project).unwrap(), initial);
     assert_eq!(s.project.next_id, id);
 }
+
+#[test]
+fn native_reviewed_mesh_sequence_integrates_associated_tents_and_ingests_verified_outputs() {
+    let t = Temp::new();
+    let source = t.p("source");
+    fs::create_dir(&source).unwrap();
+    let m = manifest(&source, true);
+    let bytes = serde_json::to_vec(&m).unwrap();
+    fs::write(source.join("manifest.json"), &bytes).unwrap();
+    let dest = t.p("warped");
+    let vertices = vec![
+        [0., 0.],
+        [W as f64 / 2., 0.],
+        [W as f64, 0.],
+        [0., H as f64 / 2.],
+        [W as f64 / 2., H as f64 / 2.],
+        [W as f64, H as f64 / 2.],
+        [0., H as f64],
+        [W as f64 / 2., H as f64],
+        [W as f64, H as f64],
+    ];
+    let frames = (101..104)
+        .map(|i| json!({"source_frame":i,"vertices":vertices}))
+        .collect::<Vec<_>>();
+    let req = json!({"directory":source,"manifest_sha256":hash(&bytes),"dest_dir":dest,"output_width":W,"output_height":H,
+        "columns":3,"rows":3,"rate_num":24000,"rate_den":1001,"frames":frames});
+    let (mut s, track) = setup();
+    let before = serde_json::to_vec(&s.project).unwrap();
+    let history = s.undo.len();
+    let mut bad = req.clone();
+    bad["dest_dir"] = json!(t.p("fold-no-output"));
+    bad["frames"][2]["vertices"][4] = json!([-1., -1.]);
+    assert!(dispatch(&mut s, "warp_verified_mesh_sequence", &bad)
+        .unwrap_err()
+        .contains("folds"));
+    assert!(!t.p("fold-no-output").exists());
+    assert_eq!(before, serde_json::to_vec(&s.project).unwrap());
+    let reply = op(&mut s, "warp_verified_mesh_sequence", req);
+    assert_eq!(reply["published"], true);
+    assert_eq!(before, serde_json::to_vec(&s.project).unwrap());
+    assert_eq!(history, s.undo.len());
+    let d = fs::read(dest.join("manifest.json")).unwrap();
+    let output: Value = serde_json::from_slice(&d).unwrap();
+    assert_eq!(output["alpha"], "associated");
+    assert_eq!(output["first_frame"], 101);
+    assert_eq!(reply["receipt"]["manifest_sha256"], hash(&d));
+    for row in reply["frame_metrics"].as_array().unwrap() {
+        assert_eq!(row["full_geometry_pixels"], W * H);
+        assert!(row["max_independent_boundary_area_error"].as_f64().unwrap() < 1e-12);
+    }
+    let ingest = op(
+        &mut s,
+        "ingest_verified_exr_sequence",
+        json!({"directory":dest,"manifest_sha256":hash(&d),"track_id":track,"record_start_frame":0}),
+    );
+    assert_eq!(ingest["frames"].as_array().unwrap().len(), 3);
+    // Independent analytic separable tent moments. Identity geometry at
+    // the native output raster still integrates sample-center reconstruction
+    // over the pixel square; it is not a nearest-pixel sample.
+    for i in 0..3 {
+        let time = i as f64 / FPS;
+        render::prepare_at(&s.project, &mut s.cache, Some(time)).unwrap();
+        let got = render::render_frame_opts(&s.project, time, &s.cache, true).unwrap();
+        for y in 0..H {
+            for x in 0..W {
+                let mut expected = [0.; 4];
+                for (dy, wy) in [(-1i32, 0.125), (0, 0.75), (1, 0.125)] {
+                    for (dx, wx) in [(-1i32, 0.125), (0, 0.75), (1, 0.125)] {
+                        let xx = (x as i32 + dx).clamp(0, W as i32 - 1) as usize;
+                        let yy = (y as i32 + dy).clamp(0, H as i32 - 1) as usize;
+                        let v = native(101 + i as i64, xx, yy, true);
+                        let a = wx * wy * f64::from(v[3]);
+                        expected[3] += a;
+                        for k in 0..3 {
+                            expected[k] += a * f64::from(v[k]);
+                        }
+                    }
+                }
+                let aa = expected[3] as f32;
+                for k in 0..3 {
+                    // Verified EXR decoding unassociates the published FLOAT32
+                    // then ordinary timeline compositing associates it again.
+                    let p = (expected[k] as f32 / aa) * aa;
+                    assert!((got.d[4 * (y * W + x) + k] - p).abs() <= 2e-7);
+                }
+                assert_eq!(got.d[4 * (y * W + x) + 3], aa);
+            }
+        }
+    }
+}
