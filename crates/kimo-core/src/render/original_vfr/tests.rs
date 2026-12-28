@@ -392,3 +392,21 @@ fn plausible_forged_saved_native_map_and_non_vfr_refused_without_prior_loss() {
     );
     assert!(!has_project(&c.project));
 }
+
+#[test]
+fn inferred_or_disagreeing_presentation_ticks_are_not_native_ordinal_evidence() {
+    assert_eq!(
+        explicit_native_pts(&json!({"pts":440,"best_effort_timestamp":440})).unwrap(),
+        440
+    );
+    assert!(explicit_native_pts(&json!({"best_effort_timestamp":440}))
+        .unwrap_err()
+        .contains("missing explicit"));
+    assert!(
+        explicit_native_pts(&json!({"pts":440,"best_effort_timestamp":441}))
+            .unwrap_err()
+            .contains("differs")
+    );
+    assert!(explicit_native_pts(&json!({"pts":440})).is_err());
+    assert!(explicit_native_pts(&json!({"pts":"N/A","best_effort_timestamp":440})).is_err());
+}

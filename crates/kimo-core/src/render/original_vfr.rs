@@ -227,6 +227,19 @@ fn strict_interpretation(v: &Value, w: u32, h: u32) -> bool {
         && v["color_transfer"] == "bt709"
         && v["chroma_location"] == "left"
 }
+// FFmpeg best-effort timestamps may be reconstructed when a malformed source
+// lacks actual presentation times. This profile admits only explicit native
+// frame PTS with identical decoded presentation coordinates.
+fn explicit_native_pts(frame: &Value) -> Result<i64, String> {
+    let pts = int(&frame["pts"]).ok_or("missing explicit native original VFR PTS")?;
+    if int(&frame["best_effort_timestamp"]) != Some(pts) {
+        return Err(
+            "explicit native original VFR PTS differs from best-effort decoded presentation time"
+                .into(),
+        );
+    }
+    Ok(pts)
+}
 /// Measure the actual source PTS and every decoded native YUV word from the
 /// private content-bound original. No previously stored proxy map is used.
 fn observe(snapshot: &Snapshot, d: Instant) -> Result<Binding, String> {
@@ -275,7 +288,7 @@ fn observe(snapshot: &Snapshot, d: Instant) -> Result<Binding, String> {
         return Err("native VFR original decoded pixel work exceeds evidence bounds".into());
     }
     let (tn, td) = ratio(&v["time_base"])?;
-    let frames=probe(snapshot.member(),&["-select_streams","v:0","-show_frames","-show_entries","frame=best_effort_timestamp,duration,pkt_duration,width,height,pix_fmt,sample_aspect_ratio,interlaced_frame,repeat_pict,color_range,color_space,color_primaries,color_transfer,chroma_location:frame_side_data=side_data_type"],count*768+4096,d)?;
+    let frames=probe(snapshot.member(),&["-select_streams","v:0","-show_frames","-show_entries","frame=pts,best_effort_timestamp,duration,pkt_duration,width,height,pix_fmt,sample_aspect_ratio,interlaced_frame,repeat_pict,color_range,color_space,color_primaries,color_transfer,chroma_location:frame_side_data=side_data_type"],count*768+4096,d)?;
     let rows = frames["frames"]
         .as_array()
         .filter(|f| f.len() == count)
@@ -296,8 +309,7 @@ fn observe(snapshot: &Snapshot, d: Instant) -> Result<Binding, String> {
                 "unsupported native original VFR per-picture interpretation at ordinal {i}"
             ));
         }
-        let pts =
-            int(&f["best_effort_timestamp"]).ok_or("missing actual native original VFR PTS")?;
+        let pts = explicit_native_pts(f)?;
         let dur = int(&f["duration"]).or_else(|| int(&f["pkt_duration"]));
         if pts < 0 || (i == 0 && pts != 0) || dur.is_some_and(|n| n <= 0) {
             return Err("invalid native original presentation origin or duration".into());

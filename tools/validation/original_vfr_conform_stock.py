@@ -108,6 +108,8 @@ def main():
     pts=[x["best_effort_timestamp"] for x in show(src)["frames"]]
     assert pts==[x["best_effort_timestamp"] for x in show(stock)["frames"][:24]]
     assert pts[11:13]==[440,520] and show(src)["streams"][0]["duration_ts"]==1000
+    native_frames=json.loads(subprocess.check_output(["ffprobe","-v","error","-select_streams","v:0","-show_entries","frame=pts,best_effort_timestamp","-of","json",str(src)]))["frames"]
+    assert len(native_frames)==24 and all(x.get("pts")==x.get("best_effort_timestamp")==pts[i] for i,x in enumerate(native_frames))
     rows=hashes(src);assert len(rows)==24 and [r[0] for r in rows]==pts
     rgba=raw(src,"rgba");assert len(rgba)==len(pts)*N*4
     clock=[];expected=[]
@@ -228,7 +230,7 @@ def main():
     panel=out/"original-native-vfr-delivery-panel.png";canvas.save(panel)
     report={"engine_sha256":file_sha(Path(engine)),"stock_sha256":stock_sha,
         "verified_original_sha256":original_sha,"retired_proxy_sha256":proxy_sha,"source_pts_ms":pts,
-        "exclusive_native_end_tick":1000,"complete_native_yuv420p_bytes":sum(r[1] for r in rows),
+        "exclusive_native_end_tick":1000,"all_explicit_native_pts_equal_decoded_best_effort":True,"complete_native_yuv420p_bytes":sum(r[1] for r in rows),
         "exact_record_rate":[RATE.numerator,RATE.denominator],"oracle":clock,
         "actual_staged_ordinary_rgba8_frames_compared":3*LENGTH,
         "actual_staged_ordinary_rgba8_bytes":3*LENGTH*N*4,
