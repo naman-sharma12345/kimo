@@ -131,6 +131,14 @@ fn protected(s: &mut Session) -> String {
     tr
 }
 fn direct(paths: &[PathBuf], after: bool) -> Session {
+    let cuts = if after {
+        [(0, 1, 4, 3), (1, 4, 9, 5), (2, 9, 13, 8)]
+    } else {
+        [(0, 1, 5, 3), (1, 5, 9, 6), (2, 9, 13, 8)]
+    };
+    direct_cuts(paths, &cuts)
+}
+fn direct_cuts(paths: &[PathBuf], cuts: &[(usize, i64, i64, i64)]) -> Session {
     let mut s = fresh();
     protected(&mut s);
     let tr = id(
@@ -143,12 +151,7 @@ fn direct(paths: &[PathBuf], after: bool) -> Session {
         .iter()
         .map(|p| id(&mut s, "import_media", json!({"path":p}), "asset_id"))
         .collect::<Vec<_>>();
-    let cuts = if after {
-        [(0, 1, 4, 3), (1, 4, 9, 5), (2, 9, 13, 8)]
-    } else {
-        [(0, 1, 5, 3), (1, 5, 9, 6), (2, 9, 13, 8)]
-    };
-    for (a, b, c, src) in cuts {
+    for &(a, b, c, src) in cuts {
         let id = id(
             &mut s,
             "add_clip",
@@ -279,11 +282,11 @@ fn weights() -> Vec<f64> {
     v.iter_mut().for_each(|x| *x /= sum);
     v
 }
-fn oracle(in48: u64, in96: u64) -> Vec<f32> {
+fn oracle_range(in48: u64, in96: u64, first: i64, end: i64) -> Vec<f32> {
     let mut out = vec![0f32; PROJECT_SAMPLES * 2];
     let weights = weights();
-    for i in sample(1)..sample(13) {
-        let n = i - sample(1);
+    for i in sample(first)..sample(end) {
+        let n = i - sample(first);
         let l = (f24(in48 as i64 + n, 0, 7) * std::f64::consts::FRAC_1_SQRT_2) as f32;
         let center = in96 as i64 + 2 * n;
         for ch in 0..2 {
@@ -301,8 +304,11 @@ fn code(v: f32) -> i16 {
     (v.clamp(-1., 1.) * 32767.) as i16
 }
 fn exact_mix(s: &Session, in48: u64, in96: u64) -> Vec<f32> {
+    exact_mix_range(s, in48, in96, 1, 13)
+}
+fn exact_mix_range(s: &Session, in48: u64, in96: u64, lo: i64, hi: i64) -> Vec<f32> {
     let actual = kimo_core::audio::mix_strict(&s.project).unwrap();
-    let expect = oracle(in48, in96);
+    let expect = oracle_range(in48, in96, lo, hi);
     assert_eq!(actual.len(), expect.len());
     for (i, (a, b)) in actual.iter().zip(&expect).enumerate() {
         assert!(
@@ -575,4 +581,305 @@ fn certified_native_48_and_96_recorders_slip_one_native_sample_without_touching_
     exact_frames(&mut current, &changed_ref);
     exact_mix(&current, SRC48 - 1, SRC96 + 1);
     assert_eq!(clip_bytes(&current, &mic96), fixed96);
+}
+
+#[test]
+fn resized_multicam_keeps_full_inventory_stable_cuts_and_independently_rounded_native_phase() {
+    let dir = Dir::new();
+    let paths = ["a.mov", "b.mov", "c.mov", "boom.wav", "radio.wav"].map(|f| dir.0.join(f));
+    for (i, seed) in [3, 29, 43].into_iter().enumerate() {
+        movie(&paths[i], seed);
+    }
+    bwf(&paths[3], 48000, 1, 7);
+    bwf(&paths[4], 96000, 2, 19);
+    let mut s = fresh();
+    let exterior = protected(&mut s);
+    let ids = paths
+        .iter()
+        .map(|p| id(&mut s, "import_media", json!({"path":p}), "asset_id"))
+        .collect::<Vec<_>>();
+    op(&mut s, "pin_original_media", json!({"asset_ids":ids}));
+    const A: u64 = 4701;
+    const B: u64 = 9403; // odd 96 kHz phase, including across an NTSC head extension.
+    let req = json!({"record_in_frame":1,"record_out_frame":13,
+        "cameras":[
+            {"role":"wide","asset_id":ids[0],"record_in_frame":0,"record_out_frame":7,"source_in_frame":2},
+            {"role":"side","asset_id":ids[1],"record_in_frame":4,"record_out_frame":10,"source_in_frame":5},
+            {"role":"reverse","asset_id":ids[2],"record_in_frame":8,"record_out_frame":15,"source_in_frame":7}],
+        "sound":[{"role":"boom","asset_id":ids[3],"source_in_sample":A,"source_clock":"native_wave","source_rate_hz":48000},
+                 {"role":"radio","asset_id":ids[4],"source_in_sample":B,"source_clock":"native_wave","source_rate_hz":96000}],
+        "picture_segments":[{"angle":0,"record_in_frame":1,"record_out_frame":5},{"angle":1,"record_in_frame":5,"record_out_frame":9},{"angle":2,"record_in_frame":9,"record_out_frame":13}]});
+    let reviewed = plan(&mut s, "plan_native_multicam_assembly", &req);
+    let built = op(
+        &mut s,
+        "apply_native_multicam_assembly",
+        apply_args(&req, &reviewed),
+    );
+    let gid = built["multicam_id"].as_str().unwrap();
+    let tid = built["track_id"].as_str().unwrap();
+    let g0 = s.project.editorial.multicams[gid].clone();
+    let exterior_state = serde_json::to_vec(
+        s.project
+            .tracks
+            .iter()
+            .find(|tr| tr.id == exterior)
+            .unwrap(),
+    )
+    .unwrap();
+    let seg = |angle: usize, a: i64, b: i64| json!({"angle":angle,"record_in_frame":a,"record_out_frame":b});
+    let ask = |lo: i64, hi: i64, head: Vec<Value>, tail: Vec<Value>| json!({"multicam_id":gid,"record_in_frame":lo,"record_out_frame":hi,"head_segments":head,"tail_segments":tail});
+    let do_resize = |s: &mut Session, q: &Value| {
+        let a = plan(s, "plan_multicam_record_resize", q);
+        op(s, "apply_multicam_record_resize", apply_args(q, &a))
+    };
+    let base = dir.0.join("base.kimo");
+    op(&mut s, "save_project", json!({"path":base}));
+    let base_pcm = exact_mix(&s, A, B);
+    let flat = frames(&mut direct(&paths, false));
+    exact_frames(&mut s, &flat);
+    let noop = ask(1, 13, vec![], vec![]);
+    let depth = s.undo.len();
+    let reply = do_resize(&mut s, &noop);
+    assert_eq!(reply["no_history"], true);
+    assert_eq!(s.undo.len(), depth);
+    assert!(!s.project.editorial.multicams[gid].retained_camera_availability);
+    let middle = s
+        .project
+        .tracks
+        .iter()
+        .find(|tr| tr.id == tid)
+        .unwrap()
+        .clips[1]
+        .clone();
+    let initial_ids = built["picture_segments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|q| q["clip_id"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    // Interior segment is the *same* Arc (not merely equal JSON); both trimmed boundaries preserve their original IDs.
+    let q = do_resize(&mut s, &ask(2, 12, vec![], vec![]));
+    assert_eq!(q["picture_segments"][1]["unchanged"], true);
+    let tr = s.project.tracks.iter().find(|tr| tr.id == tid).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&middle, &tr.clips[1]));
+    assert_eq!(
+        tr.clips[..3].iter().map(|c| &c.id).collect::<Vec<_>>(),
+        initial_ids.iter().collect::<Vec<_>>()
+    );
+    op(&mut s, "undo", json!({}));
+    let trim = ask(8, 12, vec![], vec![]);
+    bad(
+        &mut s,
+        "plan_multicam_record_resize",
+        ask(13, 14, vec![], vec![]),
+        "overlap",
+    );
+    bad(
+        &mut s,
+        "plan_multicam_record_resize",
+        ask(8, 12, vec![seg(1, 8, 9)], vec![]),
+        "contiguous",
+    );
+    op(&mut s, "set_track", json!({"track_id":tid,"locked":true}));
+    bad(
+        &mut s,
+        "plan_multicam_record_resize",
+        trim.clone(),
+        "locked",
+    );
+    op(&mut s, "set_track", json!({"track_id":tid,"locked":false}));
+    let q = plan(&mut s, "plan_multicam_record_resize", &trim);
+    let mut stale = apply_args(&trim, &q);
+    stale["record_in_frame"] = json!(7);
+    bad(&mut s, "apply_multicam_record_resize", stale, "stale");
+    let history = s.undo.len();
+    let r = op(
+        &mut s,
+        "apply_multicam_record_resize",
+        apply_args(&trim, &q),
+    );
+    assert_eq!(s.undo.len(), history + 1);
+    assert_eq!(r["camera_availability"][0]["overlaps_new_group"], false);
+    let g = &s.project.editorial.multicams[gid];
+    assert!(g.retained_camera_availability);
+    assert_eq!(
+        serde_json::to_vec(&g.angles[..3]).unwrap(),
+        serde_json::to_vec(&g0.angles[..3]).unwrap()
+    );
+    assert_eq!(r["picture_segments"][0]["clip_id"], initial_ids[1]);
+    assert_eq!(r["picture_segments"][1]["clip_id"], initial_ids[2]);
+    let delta = (sample(8) - sample(1)) as u64;
+    assert_eq!(r["record_in_sample"], sample(8));
+    assert_eq!(r["record_out_sample"], sample(12));
+    for (i, (origin, rate)) in [(A + delta, 48000), (B + 2 * delta, 96000)]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(r["fixed_audio_clips"][i]["source_in_sample"], origin);
+        let ar = &g.angles[3 + i];
+        assert_eq!(
+            ar.audio.native_pcm_clock,
+            g0.angles[3 + i].audio.native_pcm_clock
+        );
+        assert_eq!(ar.id, g0.angles[3 + i].id);
+        assert_eq!(ar.name, g0.angles[3 + i].name);
+        assert_eq!((ar.in_point * rate as f64).round() as u64, origin);
+        assert_eq!(
+            r["fixed_audio_clips"][i]["clip_id"],
+            built["fixed_audio_clips"][i]["clip_id"]
+        );
+    }
+    let cropped = frames(&mut direct_cuts(&paths, &[(1, 8, 9, 9), (2, 9, 12, 8)]));
+    exact_frames(&mut s, &cropped);
+    let trim_pcm = exact_mix_range(&s, A + delta, B + 2 * delta, 8, 12);
+    let keep = 2 * sample(8) as usize..2 * sample(12) as usize;
+    assert_eq!(&base_pcm[keep.clone()], &trim_pcm[keep]);
+    op(&mut s, "undo", json!({}));
+    exact_frames(&mut s, &flat);
+    assert_eq!(exact_mix(&s, A, B), base_pcm);
+    op(&mut s, "redo", json!({}));
+    exact_frames(&mut s, &cropped);
+    let saved = dir.0.join("trimmed.kimo");
+    op(&mut s, "save_project", json!({"path":saved}));
+    let doc: Value = serde_json::from_slice(&std::fs::read(&saved).unwrap()).unwrap();
+    assert_eq!(doc["kimo"]["schema_version"], 27);
+    let mut low = doc.clone();
+    low["kimo"]["schema_version"] = json!(26);
+    let broken = dir.0.join("low.kimo");
+    std::fs::write(&broken, serde_json::to_vec(&low).unwrap()).unwrap();
+    bad(
+        &mut Session::new(),
+        "load_project",
+        json!({"path":broken}),
+        "schema_version 27",
+    );
+    let mut no_profile = doc.clone();
+    no_profile["editorial"]["multicams"][gid]
+        .as_object_mut()
+        .unwrap()
+        .remove("retained_camera_availability");
+    std::fs::write(&broken, serde_json::to_vec(&no_profile).unwrap()).unwrap();
+    bad(
+        &mut Session::new(),
+        "load_project",
+        json!({"path":broken}),
+        "availability does not overlap",
+    );
+    let mut open = branch(&saved);
+    exact_frames(&mut open, &cropped);
+    assert_eq!(
+        exact_mix_range(&open, A + delta, B + 2 * delta, 8, 12),
+        trim_pcm
+    );
+    let reangle = json!({"multicam_id":gid,"record_in_frame":8,"record_out_frame":9,"angle":2});
+    let p = plan(&mut open, "plan_multicam_picture_range", &reangle);
+    op(
+        &mut open,
+        "apply_multicam_picture_range",
+        apply_args(&reangle, &p),
+    );
+    exact_mix_range(&open, A + delta, B + 2 * delta, 8, 12);
+    op(&mut open, "undo", json!({}));
+    let mut base_session = branch(&base);
+    let merge = json!({"base":format!("file:{}",base.display()),"theirs":format!("file:{}",saved.display()),"merge_profile":"verified_editorial","on_conflict":"fail","dry_run":true});
+    let denied = plan(&mut base_session, "project_merge", &merge);
+    assert_eq!(denied["admissible"], false);
+    assert!(
+        denied["blocker"]
+            .as_str()
+            .unwrap()
+            .contains("fixed audio recipe")
+    );
+    bad(
+        &mut open,
+        "plan_multicam_record_resize",
+        ask(1, 13, vec![], vec![seg(2, 12, 13)]),
+        "missing explicit",
+    );
+    bad(
+        &mut open,
+        "plan_multicam_record_resize",
+        ask(1, 13, vec![seg(0, 1, 8)], vec![seg(2, 12, 13)]),
+        "picture angle handles",
+    );
+    let untrim = ask(
+        1,
+        13,
+        vec![seg(0, 1, 5), seg(1, 5, 8)],
+        vec![seg(2, 12, 13)],
+    );
+    let review = plan(&mut open, "plan_multicam_record_resize", &untrim);
+    // The entirely off-reel camera is still pinned. A same-size same-mtime
+    // replacement cannot cause a partially applied extension.
+    let original = std::fs::read(&paths[0]).unwrap();
+    let stamp = std::fs::metadata(&paths[0]).unwrap().modified().unwrap();
+    let swap = |b: &[u8]| {
+        std::fs::write(&paths[0], b).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&paths[0])
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(stamp))
+            .unwrap();
+    };
+    let mut impostor = original.clone();
+    *impostor.last_mut().unwrap() ^= 1;
+    swap(&impostor);
+    bad(
+        &mut open,
+        "apply_multicam_record_resize",
+        apply_args(&untrim, &review),
+        "identity",
+    );
+    swap(&original);
+    let back = do_resize(&mut open, &untrim);
+    assert_eq!(back["picture_segments"][1]["clip_id"], initial_ids[1]);
+    assert_eq!(back["picture_segments"][2]["clip_id"], initial_ids[2]);
+    assert_eq!(back["fixed_audio_clips"][1]["source_in_sample"], B);
+    exact_frames(&mut open, &flat);
+    assert_eq!(exact_mix(&open, A, B), base_pcm);
+    assert!(open.project.editorial.multicams[gid].retained_camera_availability);
+    let ext = ask(0, 14, vec![seg(0, 0, 1)], vec![seg(2, 13, 14)]);
+    let bigger = do_resize(&mut open, &ext);
+    // R(14)=22422 even though R(13)+R(1)=22423.
+    assert_ne!(sample(14), sample(13) + sample(1));
+    let ab = A - sample(1) as u64;
+    let bb = B - 2 * sample(1) as u64;
+    assert_eq!(bigger["fixed_audio_clips"][1]["source_in_sample"], bb);
+    assert_eq!(
+        bigger["fixed_audio_clips"][1]["source_out_sample"],
+        bb + 2 * sample(14) as u64
+    );
+    let longer = frames(&mut direct_cuts(
+        &paths,
+        &[(0, 0, 5, 2), (1, 5, 9, 6), (2, 9, 14, 8)],
+    ));
+    exact_frames(&mut open, &longer);
+    let extended = exact_mix_range(&open, ab, bb, 0, 14);
+    let keep = 2 * sample(1) as usize..2 * sample(13) as usize;
+    assert_eq!(&extended[keep.clone()], &base_pcm[keep]);
+    assert_eq!(
+        serde_json::to_vec(
+            open.project
+                .tracks
+                .iter()
+                .find(|tr| tr.id == exterior)
+                .unwrap()
+        )
+        .unwrap(),
+        exterior_state
+    );
+    // Make the left-hand 96k filter just one sample short; the checked
+    // center is well inside the WAVE, but a real symmetric FIR halo is not.
+    let mut thin = branch(&base);
+    let shift = 2 * sample(1) + 127 - B as i64;
+    let mic = built["fixed_audio_clips"][1]["clip_id"].clone();
+    let slip = json!({"multicam_id":gid,"recorder_clip_id":mic,"delta_native_samples":shift});
+    let q = plan(&mut thin, "plan_multicam_recorder_slip", &slip);
+    op(
+        &mut thin,
+        "apply_multicam_recorder_slip",
+        apply_args(&slip, &q),
+    );
+    bad(&mut thin, "plan_multicam_record_resize", ext, "FIR handles");
 }
