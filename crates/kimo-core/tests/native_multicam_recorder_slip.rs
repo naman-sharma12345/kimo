@@ -1172,3 +1172,338 @@ fn managed_camera_online_replace_reaches_all_live_cuts_and_retained_off_reel_han
     exact_frames(&mut reopened, &reference);
     assert_eq!(exact_mix(&reopened, A, B), pcm);
 }
+
+fn exterior_audio(s: &mut Session, asset: &str, track: &str, first: u64) -> String {
+    let cid = id(
+        s,
+        "add_audio_clip",
+        json!({"track_id":track,"asset_id":asset,"start":0.,"duration":sample(END) as f64/48000.,"in_point":first as f64/48000.,"volume":0.5}),
+        "clip_id",
+    );
+    op(s, "set_native_pcm_clock", json!({"clip_id":cid}));
+    cid
+}
+fn editorial_overlay(s: &mut Session, track: &str) -> String {
+    let cid = id(
+        s,
+        "add_clip",
+        json!({"track_id":track,"source_type":"solid","start":0.,"duration":t(END),"color":[0.2,0.05,0.15]}),
+        "clip_id",
+    );
+    op(
+        s,
+        "set_property",
+        json!({"clip_id":cid,"property":"opacity","value":0.23}),
+    );
+    op(
+        s,
+        "set_property",
+        json!({"clip_id":cid,"property":"scale","value":0.67}),
+    );
+    cid
+}
+fn split_flat_reference(paths: &[PathBuf], pieces: &[(usize, i64, i64, i64)]) -> Vec<Vec<f32>> {
+    let mut s = direct_cuts(paths, pieces);
+    let top = id(
+        &mut s,
+        "add_track",
+        json!({"name":"Unrelated translucent overlay"}),
+        "track_id",
+    );
+    editorial_overlay(&mut s, &top);
+    frames(&mut s)
+}
+fn stacked_oracle(in48: u64, in96: u64) -> Vec<f32> {
+    let mut out = vec![0f32; PROJECT_SAMPLES * 2];
+    let h = weights();
+    for i in 0..sample(END) {
+        let below = (f24(117 + i, 0, 37) * std::f64::consts::FRAC_1_SQRT_2) as f32 * 0.5;
+        let above = (f24(319 + i, 0, 43) * std::f64::consts::FRAC_1_SQRT_2) as f32 * 0.5;
+        for ch in 0..2 {
+            let mut mixed = below;
+            if (sample(1)..sample(13)).contains(&i) {
+                let n = i - sample(1);
+                mixed += (f24(in48 as i64 + n, 0, 7) * std::f64::consts::FRAC_1_SQRT_2) as f32;
+                mixed += h
+                    .iter()
+                    .enumerate()
+                    .map(|(j, w)| f24(in96 as i64 + 2 * n + j as i64 - 128, ch, 19) * w)
+                    .sum::<f64>() as f32;
+            }
+            mixed += above;
+            out[2 * i as usize + ch] = mixed;
+        }
+    }
+    out
+}
+
+#[test]
+fn managed_razor_split_keeps_exact_native_seam_track_stack_and_independently_editable_reels() {
+    let dir = Dir::new();
+    let paths = [
+        "a.mov",
+        "b.mov",
+        "c.mov",
+        "boom.wav",
+        "radio.wav",
+        "below.wav",
+        "above.wav",
+    ]
+    .map(|p| dir.0.join(p))
+    .to_vec();
+    for (i, seed) in [3, 29, 43].into_iter().enumerate() {
+        movie(&paths[i], seed);
+    }
+    bwf(&paths[3], 48000, 1, 7);
+    bwf(&paths[4], 96000, 2, 19);
+    bwf(&paths[5], 48000, 1, 37);
+    bwf(&paths[6], 48000, 1, 43);
+    let mut s = fresh();
+    protected(&mut s);
+    let ids = paths
+        .iter()
+        .map(|p| id(&mut s, "import_media", json!({"path":p}), "asset_id"))
+        .collect::<Vec<_>>();
+    op(&mut s, "pin_original_media", json!({"asset_ids":ids}));
+    let lower = id(
+        &mut s,
+        "add_track",
+        json!({"name":"Unrelated lower PCM"}),
+        "track_id",
+    );
+    exterior_audio(&mut s, &ids[5], &lower, 117);
+    op(&mut s, "set_track", json!({"track_id":lower,"locked":true}));
+    const A: u64 = 4701;
+    const B: u64 = 9403;
+    let req = json!({"record_in_frame":1,"record_out_frame":13,
+        "cameras":[{"role":"wide","asset_id":ids[0],"record_in_frame":0,"record_out_frame":7,"source_in_frame":2},
+            {"role":"side","asset_id":ids[1],"record_in_frame":4,"record_out_frame":10,"source_in_frame":5},
+            {"role":"reverse","asset_id":ids[2],"record_in_frame":8,"record_out_frame":15,"source_in_frame":7}],
+        "sound":[{"role":"boom","asset_id":ids[3],"source_in_sample":A,"source_clock":"native_wave","source_rate_hz":48000},
+                 {"role":"radio","asset_id":ids[4],"source_in_sample":B,"source_clock":"native_wave","source_rate_hz":96000}],
+        "picture_segments":[{"angle":0,"record_in_frame":1,"record_out_frame":5},{"angle":1,"record_in_frame":5,"record_out_frame":9},
+            {"angle":2,"record_in_frame":9,"record_out_frame":13}]});
+    let pq = plan(&mut s, "plan_native_multicam_assembly", &req);
+    let assembly = op(
+        &mut s,
+        "apply_native_multicam_assembly",
+        apply_args(&req, &pq),
+    );
+    let gid = assembly["multicam_id"].as_str().unwrap();
+    let tid = assembly["track_id"].as_str().unwrap();
+    let upper = id(
+        &mut s,
+        "add_track",
+        json!({"name":"Unrelated upper overlay + PCM"}),
+        "track_id",
+    );
+    let overlay = editorial_overlay(&mut s, &upper);
+    exterior_audio(&mut s, &ids[6], &upper, 319);
+    op(&mut s, "set_track", json!({"track_id":upper,"locked":true}));
+    let baseline = split_flat_reference(&paths, &[(0, 1, 5, 3), (1, 5, 9, 6), (2, 9, 13, 8)]);
+    exact_frames(&mut s, &baseline);
+    let pcm = kimo_core::audio::mix_strict(&s.project).unwrap();
+    let independent = stacked_oracle(A, B);
+    assert_eq!(pcm.len(), independent.len());
+    for (i, (a, b)) in pcm.iter().zip(&independent).enumerate() {
+        assert!((a - b).abs() <= 1e-7, "independent stacked sample {i}");
+        assert_eq!(code(*a), code(*b), "independent stacked PCM {i}");
+    }
+    let base = dir.0.join("base.kimo");
+    op(&mut s, "save_project", json!({"path":base}));
+    let g0 = s.project.editorial.multicams[gid].clone();
+    let original_tracks = s.project.tracks.clone();
+    let old = &original_tracks[2];
+    assert_eq!(old.id, tid);
+    let ask = json!({"multicam_id":gid,"split_record_frame":7});
+    let tool = "plan_multicam_split";
+    let apply = "apply_multicam_split";
+    for f in [0, 1, 13, 14] {
+        bad(
+            &mut s,
+            tool,
+            json!({"multicam_id":gid,"split_record_frame":f}),
+            "strictly interior",
+        );
+    }
+    op(&mut s, "set_track", json!({"track_id":tid,"locked":true}));
+    bad(&mut s, tool, ask.clone(), "locked");
+    op(&mut s, "set_track", json!({"track_id":tid,"locked":false}));
+    op(
+        &mut s,
+        "set_track_mix",
+        json!({"track_id":tid,"gain_db":-2.}),
+    );
+    bad(&mut s, tool, ask.clone(), "managed mixer");
+    op(
+        &mut s,
+        "set_track_mix",
+        json!({"track_id":tid,"gain_db":0.}),
+    );
+    // A property driver's right clip would move ownership. No implicit
+    // external link reinterpretation or clipping track changes are permitted.
+    let saved = s.project.clone();
+    s.project.links.push(kimo_core::ext::link_property::Link {
+        clip_id: overlay,
+        property: "opacity".into(),
+        effect_id: None,
+        driver_clip_id: old.clips[2].id.clone(),
+        driver_property: "opacity".into(),
+        driver_effect_id: None,
+        multiplier: 1.,
+        offset: 0.,
+        delay: 0.,
+        fps: 30.,
+    });
+    bad(&mut s, tool, ask.clone(), "property links");
+    s.project = saved;
+    let q = plan(&mut s, tool, &ask);
+    assert_eq!(q["split_record_sample"], sample(7));
+    assert_ne!(sample(7) - sample(1), sample(6));
+    let mut stale = apply_args(&ask, &q);
+    stale["split_record_frame"] = json!(8);
+    bad(&mut s, apply, stale, "stale");
+    let original = std::fs::read(&paths[4]).unwrap();
+    let stamp = std::fs::metadata(&paths[4]).unwrap().modified().unwrap();
+    let swap = |b: &[u8]| {
+        std::fs::write(&paths[4], b).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&paths[4])
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(stamp))
+            .unwrap();
+    };
+    let mut decoy = original.clone();
+    *decoy.last_mut().unwrap() ^= 1;
+    swap(&decoy);
+    bad(&mut s, apply, apply_args(&ask, &q), "identity");
+    swap(&original);
+    let h = s.undo.len();
+    let answer = op(&mut s, apply, apply_args(&ask, &q));
+    assert_eq!(s.undo.len(), h + 1);
+    let rg = answer["right"]["multicam_id"].as_str().unwrap();
+    let rt = answer["right"]["track_id"].as_str().unwrap();
+    assert_eq!(s.project.tracks[2].id, tid);
+    assert_eq!(s.project.tracks[3].id, rt);
+    assert_eq!(s.project.tracks[4].id, upper);
+    for (i, j) in [(0, 0), (1, 1), (3, 4)] {
+        let t0 = &original_tracks[i];
+        let t1 = &s.project.tracks[j];
+        assert_eq!(
+            serde_json::to_vec(t0).unwrap(),
+            serde_json::to_vec(t1).unwrap()
+        );
+        assert!(
+            t0.clips
+                .iter()
+                .zip(&t1.clips)
+                .all(|(a, b)| std::sync::Arc::ptr_eq(a, b))
+        );
+    }
+    let l = &s.project.tracks[2].clips;
+    let r = &s.project.tracks[3].clips;
+    assert!(std::sync::Arc::ptr_eq(&l[0], &old.clips[0]));
+    assert_eq!(l[1].id, old.clips[1].id);
+    assert_ne!(r[0].id, l[1].id);
+    assert!(std::sync::Arc::ptr_eq(&r[1], &old.clips[2]));
+    for i in 0..2 {
+        assert_eq!(l[2 + i].id, old.clips[3 + i].id);
+        assert_ne!(r[2 + i].id, l[2 + i].id);
+        let original_clock = &old.clips[3 + i].audio.native_pcm_clock;
+        assert_eq!(&l[2 + i].audio.native_pcm_clock, original_clock);
+        assert_eq!(&r[2 + i].audio.native_pcm_clock, original_clock);
+        let old_src = [A, B][i];
+        let delta = (sample(7) - sample(1)) as u64 * (i as u64 + 1);
+        assert_eq!(
+            answer["left"]["fixed_audio_clips"][i]["native_source_out_sample"],
+            old_src + delta
+        );
+        assert_eq!(
+            answer["right"]["fixed_audio_clips"][i]["native_source_in_sample"],
+            old_src + delta
+        );
+    }
+    let a = &s.project.editorial.multicams[gid];
+    let b = &s.project.editorial.multicams[rg];
+    assert!(a.retained_camera_availability && b.retained_camera_availability);
+    for i in 0..3 {
+        assert_eq!(
+            serde_json::to_vec(&a.angles[i]).unwrap(),
+            serde_json::to_vec(&g0.angles[i]).unwrap()
+        );
+        let mut want = g0.angles[i].clone();
+        want.id = b.angles[i].id.clone();
+        assert_ne!(want.id, a.angles[i].id);
+        assert_eq!(
+            serde_json::to_vec(&want).unwrap(),
+            serde_json::to_vec(&b.angles[i]).unwrap()
+        );
+    }
+    exact_frames(&mut s, &baseline);
+    assert_eq!(kimo_core::audio::mix_strict(&s.project).unwrap(), pcm);
+    op(&mut s, "undo", json!({}));
+    exact_frames(&mut s, &baseline);
+    assert_eq!(kimo_core::audio::mix_strict(&s.project).unwrap(), pcm);
+    assert_eq!(s.project.editorial.multicams.len(), 1);
+    op(&mut s, "redo", json!({}));
+    assert_eq!(kimo_core::audio::mix_strict(&s.project).unwrap(), pcm);
+    let saved = dir.0.join("split.kimo");
+    op(&mut s, "save_project", json!({"path":saved}));
+    let json: Value = serde_json::from_slice(&std::fs::read(&saved).unwrap()).unwrap();
+    assert_eq!(json["kimo"]["schema_version"], 27);
+    let mut open = branch(&saved);
+    exact_frames(&mut open, &baseline);
+    assert_eq!(kimo_core::audio::mix_strict(&open.project).unwrap(), pcm);
+    let mut base_session = branch(&base);
+    let merge = json!({"base":format!("file:{}",base.display()),"theirs":format!("file:{}",saved.display()),"merge_profile":"verified_editorial","on_conflict":"fail","dry_run":true});
+    let denied = plan(&mut base_session, "project_merge", &merge);
+    assert_eq!(denied["admissible"], false);
+    assert!(
+        denied["blocker"]
+            .as_str()
+            .unwrap()
+            .contains("identical root track IDs")
+    );
+    let left_angle = json!({"multicam_id":gid,"record_in_frame":4,"record_out_frame":5,"angle":1});
+    let right_angle = json!({"multicam_id":rg,"record_in_frame":8,"record_out_frame":9,"angle":2});
+    let right_track_before = serde_json::to_vec(&open.project.tracks[3]).unwrap();
+    let p = plan(&mut open, "plan_multicam_picture_range", &left_angle);
+    op(
+        &mut open,
+        "apply_multicam_picture_range",
+        apply_args(&left_angle, &p),
+    );
+    assert_eq!(
+        serde_json::to_vec(&open.project.tracks[3]).unwrap(),
+        right_track_before
+    );
+    let left_track_before = serde_json::to_vec(&open.project.tracks[2]).unwrap();
+    let p = plan(&mut open, "plan_multicam_picture_range", &right_angle);
+    op(
+        &mut open,
+        "apply_multicam_picture_range",
+        apply_args(&right_angle, &p),
+    );
+    assert_eq!(
+        serde_json::to_vec(&open.project.tracks[2]).unwrap(),
+        left_track_before
+    );
+    let reference = split_flat_reference(&paths, &[(0, 1, 4, 3), (1, 4, 8, 5), (2, 8, 13, 7)]);
+    exact_frames(&mut open, &reference);
+    assert_eq!(kimo_core::audio::mix_strict(&open.project).unwrap(), pcm);
+    // Razor exactly at an existing switch must not create another picture
+    // ID, and has the same native sample/track-continuity guarantee.
+    let exact = json!({"multicam_id":gid,"split_record_frame":9});
+    let p = plan(&mut base_session, tool, &exact);
+    let answer = op(&mut base_session, apply, apply_args(&exact, &p));
+    assert_eq!(
+        answer["right"]["picture_segments"][0]["clip_id"],
+        old.clips[2].id
+    );
+    exact_frames(&mut base_session, &baseline);
+    assert_eq!(
+        kimo_core::audio::mix_strict(&base_session.project).unwrap(),
+        pcm
+    );
+}
