@@ -17,7 +17,7 @@ const MAX_PREFIX: usize = 512;
 const MAX_SPAN: usize = 120;
 const MAX_RETAINED: usize = 1024 * 1024 * 1024;
 
-#[derive(Clone,serde::Deserialize,serde::Serialize)]
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct MaskRef {
     pub(super) path: String,
@@ -108,6 +108,88 @@ pub(super) fn command() -> Command {
     schema["additionalProperties"] = json!(false);
     Command{name:"assemble_planar_donor_plate",description:"Assemble a registered clean plate using only explicitly visible real donor pixels. Same SHA-bound forward native-size CFR FFV1 Matroska shot and reviewed measured plane; explicit binary KIMOPX01 region and donor visibility masks, with original SHA256 for each. Each nonzero bilinear tap must be visible; at least two distinct donors agree per pixel plus untouched target collar. Deterministic whole-RGB medoid, no synthesis or automatic occlusion inference. Writes verified lossless FLOAT RGBA EXR without clobber; no project edits. Held-out residuals and donor agreement are not physical truth.",mutates:false,schema,run}
 }
+/// One exact local reviewed mask. Symlink/reparse/FIFO replacement must
+/// never lead to a blocking open or a different file interpretation after
+/// the initial extent check. Track actual bytes from the regular handle;
+/// compare both handle and current path after the bounded read.
+#[derive(Debug, PartialEq, Eq)]
+struct MaskStamp {
+    bytes: u64,
+    modified: std::time::SystemTime,
+    #[cfg(unix)]
+    device: u64,
+    #[cfg(unix)]
+    inode: u64,
+    #[cfg(unix)]
+    change: (i64, i64),
+    #[cfg(windows)]
+    created: u64,
+}
+fn mask_stamp(meta: &fs::Metadata, expected: u64) -> Result<MaskStamp, String> {
+    if !meta.is_file() || meta.file_type().is_symlink() {
+        return Err("donor mask must be a regular nonsymlink file".into());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return Err("donor mask refuses Windows reparse-point files".into());
+        }
+    }
+    if meta.len() != expected {
+        return Err("donor mask byte count differs from exact registered KIMOPX canvas".into());
+    }
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    #[cfg(windows)]
+    use std::os::windows::fs::MetadataExt;
+    Ok(MaskStamp {
+        bytes: meta.len(),
+        modified: meta
+            .modified()
+            .map_err(|e| format!("donor mask modified time: {e}"))?,
+        #[cfg(unix)]
+        device: meta.dev(),
+        #[cfg(unix)]
+        inode: meta.ino(),
+        #[cfg(unix)]
+        change: (meta.ctime(), meta.ctime_nsec()),
+        #[cfg(windows)]
+        created: meta.creation_time(),
+    })
+}
+fn mask_path_stamp(path: &Path, expected: u64) -> Result<MaskStamp, String> {
+    mask_stamp(
+        &fs::symlink_metadata(path).map_err(|e| format!("inspect donor mask: {e}"))?,
+        expected,
+    )
+}
+fn open_mask_checked(path: &Path, before: &MaskStamp) -> Result<fs::File, String> {
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x00200000;
+        const FILE_SHARE_READ: u32 = 1;
+        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .share_mode(FILE_SHARE_READ);
+    }
+    let f = opts
+        .open(path)
+        .map_err(|e| format!("open donor mask regular handle: {e}"))?;
+    if mask_stamp(&f.metadata().map_err(|e| e.to_string())?, before.bytes)? != *before
+        || mask_path_stamp(path, before.bytes)? != *before
+    {
+        return Err("donor mask changed while opening reviewed regular handle".into());
+    }
+    Ok(f)
+}
 pub(super) fn read_mask(r: &MaskRef, w: usize, h: usize) -> Result<Vec<u8>, String> {
     if !sha_ok(&r.sha256) || !r.path.to_ascii_lowercase().ends_with(".kimopx") {
         return Err("donor plate masks require .kimopx and lowercase full SHA256".into());
@@ -118,23 +200,33 @@ pub(super) fn read_mask(r: &MaskRef, w: usize, h: usize) -> Result<Vec<u8>, Stri
         .checked_mul(16)
         .and_then(|n| n.checked_add(16))
         .ok_or("donor mask size overflow")?;
-    let st = crate::deps::stat(path).ok_or("donor mask must be a readable regular file")?;
-    if st.size != len as u64 {
-        return Err("donor mask byte count differs from exact registered KIMOPX canvas".into());
-    }
+    let before = mask_path_stamp(path, len as u64)?;
+    let mut f = open_mask_checked(path, &before)?;
     crate::resource_limits::reserve(len)?;
     let mut bytes = Vec::new();
     bytes.try_reserve_exact(len).map_err(|e| e.to_string())?;
-    let f = fs::File::open(path).map_err(|e| format!("open donor mask: {e}"))?;
-    f.take(len as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| format!("read donor mask: {e}"))?;
-    if bytes.len() != len
-        || crate::deps::stat(path).as_ref() != Some(&st)
-        || crate::deps::sha256_hex(&bytes) != r.sha256
+    bytes.resize(len, 0);
+    let mut hash = crate::deps::Sha256::new();
+    for chunk in bytes.chunks_mut(1 << 20) {
+        crate::guard::check();
+        f.read_exact(chunk)
+            .map_err(|e| format!("read exact donor mask: {e}"))?;
+        hash.update(chunk);
+    }
+    // One extra byte is sufficient to detect growth, never request an
+    // unbounded read; recheck the actual open handle and live path without
+    // following a replacement symlink/reparse object.
+    crate::guard::check();
+    if f.read(&mut [0u8; 1])
+        .map_err(|e| format!("read donor mask extent: {e}"))?
+        != 0
+        || mask_stamp(&f.metadata().map_err(|e| e.to_string())?, len as u64)? != before
+        || mask_path_stamp(path, len as u64)? != before
+        || hash.finish_hex() != r.sha256
     {
         return Err("donor mask original bytes differ from reviewed SHA256".into());
     }
+    drop(f);
     if &bytes[..8] != b"KIMOPX01"
         || u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize != w
         || u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize != h
@@ -439,7 +531,9 @@ fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
             "donor source must be native-size/rate FFV1 Matroska; conform explicitly first".into(),
         );
     }
-    if let Some(v)=&ts.masked {v.verify_masks(w,h)?;}
+    if let Some(v) = &ts.masked {
+        v.verify_masks(w, h)?;
+    }
     let q = ts.roi;
     // Fit selected target and donor frame positions only; no carried rows
     // and no pole/flip anywhere on the measured plane.
@@ -576,4 +670,94 @@ fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
     crate::guard::check();
     fs::hard_link(&tmp, &path).map_err(|e| format!("publish donor EXR without clobber: {e}"))?;
     Ok(reply)
+}
+
+#[cfg(test)]
+mod mask_input_tests {
+    use super::*;
+    struct Temp(PathBuf);
+    impl Temp {
+        fn new() -> Self {
+            static N: AtomicU64 = AtomicU64::new(0);
+            loop {
+                let p = std::env::temp_dir().join(format!(
+                    "kimo-exact-mask-{}-{}",
+                    std::process::id(),
+                    N.fetch_add(1, Ordering::Relaxed)
+                ));
+                match fs::create_dir(&p) {
+                    Ok(()) => return Self(p),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => panic!("{e}"),
+                }
+            }
+        }
+    }
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    fn write_mask(path: &Path) -> MaskRef {
+        let mut bytes = b"KIMOPX01".to_vec();
+        bytes.extend(2u32.to_le_bytes());
+        bytes.extend(2u32.to_le_bytes());
+        for x in [0., 1., 1., 0.] {
+            for c in [x, x, x, 1.0f32] {
+                bytes.extend(c.to_le_bytes());
+            }
+        }
+        fs::write(path, &bytes).unwrap();
+        MaskRef {
+            path: path.to_string_lossy().into_owned(),
+            sha256: crate::deps::sha256_hex(&bytes),
+        }
+    }
+    #[test]
+    fn exact_mask_regular_handle_keeps_binary_words_and_rechecks_same_stat_content() {
+        let d = Temp::new();
+        let p = d.0.join("mask.kimopx");
+        let r = write_mask(&p);
+        assert_eq!(read_mask(&r, 2, 2).unwrap(), [0, 1, 1, 0]);
+        let original = fs::read(&p).unwrap();
+        let mut bad = original.clone();
+        bad[16] ^= 1;
+        let stamp = crate::proxy::stamp(&p).unwrap();
+        let modified = fs::metadata(&p).unwrap().modified().unwrap();
+        fs::write(&p, bad).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&p)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+        assert_eq!(crate::proxy::stamp(&p).unwrap(), stamp);
+        assert!(read_mask(&r, 2, 2).unwrap_err().contains("reviewed SHA256"));
+        fs::write(&p, original).unwrap();
+        assert_eq!(read_mask(&r, 2, 2).unwrap(), [0, 1, 1, 0]);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn actual_symlink_and_fifo_never_open_as_reviewed_mask_even_after_regular_preflight() {
+        use std::os::unix::{ffi::OsStrExt, fs::symlink};
+        let d = Temp::new();
+        let p = d.0.join("mask.kimopx");
+        let r = write_mask(&p);
+        let original = d.0.join("original.kimopx");
+        fs::copy(&p, &original).unwrap();
+        let before = mask_path_stamp(&p, 80).unwrap();
+        fs::remove_file(&p).unwrap();
+        symlink(&original, &p).unwrap();
+        assert!(read_mask(&r, 2, 2).unwrap_err().contains("nonsymlink"));
+        assert!(open_mask_checked(&p, &before).is_err());
+        fs::remove_file(&p).unwrap();
+        let cp = std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(cp.as_ptr(), 0o600) }, 0);
+        assert!(read_mask(&r, 2, 2).unwrap_err().contains("regular"));
+        // This is the exact open race's second half, after a REAL regular
+        // preflight. FIFO has no writer; O_NONBLOCK is essential here.
+        let started = std::time::Instant::now();
+        assert!(open_mask_checked(&p, &before).is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
 }
