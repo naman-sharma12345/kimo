@@ -29,6 +29,10 @@ pub(crate) use retime::{
     has_retimed_clip, has_retimed_project, refuse_relative_edit, split as exact_retime_split,
 };
 
+#[path = "original_vfr/layout.rs"]
+mod layout;
+use layout::Layout;
+
 #[path = "original_vfr/managed.rs"]
 mod managed;
 
@@ -51,10 +55,20 @@ pub struct Binding {
     pub source_time_base_den: i64,
     pub presentation_ticks: Vec<i64>,
     pub exclusive_end_tick: i64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub native_yuv420p_frame_sha256: Vec<String>,
+    /// Explicit v2 high-bit layout (the v1 layout is implicit and immutable).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    native_layout: Option<Layout>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    native_10bit_yuv_frame_sha256: Vec<String>,
 }
 pub(crate) fn has_project(p: &Project) -> bool {
     !p.editorial.original_vfr.is_empty()
+}
+/// Old readers must refuse v2 native high-bit bindings, including unused assets.
+pub(crate) fn has_highbit_project(p: &Project) -> bool {
+    p.editorial.original_vfr.values().any(|b| b.version == 2)
 }
 /// Managed native VFR requires the W28 project-schema gate even if the
 /// enrolled asset is temporarily unused. Old readers must not reinterpret it.
@@ -146,12 +160,30 @@ fn ratio(v: &Value) -> Result<(i64, i64), String> {
     Ok((n, d))
 }
 impl Binding {
+    fn layout(&self) -> Result<Layout, String> {
+        match (self.version, self.native_layout) {
+            (1, None) if self.native_10bit_yuv_frame_sha256.is_empty() => Ok(Layout::Yuv420p),
+            (2, Some(layout))
+                if layout.highbit() && self.native_yuv420p_frame_sha256.is_empty() =>
+            {
+                Ok(layout)
+            }
+            _ => Err("original VFR binding version/layout/native hash inventories conflict".into()),
+        }
+    }
+    fn hashes(&self) -> &[String] {
+        if self.version == 1 {
+            &self.native_yuv420p_frame_sha256
+        } else {
+            &self.native_10bit_yuv_frame_sha256
+        }
+    }
     fn validate(&self) -> Result<(), String> {
         let n = i128::from(self.source_time_base_num);
         let d = i128::from(self.source_time_base_den);
         let count = self.presentation_ticks.len();
-        if self.version != 1
-            || !good_hash(&self.original_sha256)
+        self.layout()?;
+        if !good_hash(&self.original_sha256)
             || self.original_bytes == 0
             || self.original_bytes > MAX_BYTES
             || self.width == 0
@@ -167,11 +199,8 @@ impl Binding {
             || !(1..=i128::from(i32::MAX)).contains(&n)
             || !(1..=1_000_000_000).contains(&d)
             || !(3..=MAX_NATIVE).contains(&count)
-            || self.native_yuv420p_frame_sha256.len() != count
-            || self
-                .native_yuv420p_frame_sha256
-                .iter()
-                .any(|h| !good_hash(h))
+            || self.hashes().len() != count
+            || self.hashes().iter().any(|h| !good_hash(h))
             || self.presentation_ticks.first() != Some(&0)
             || self.exclusive_end_tick
                 <= *self
@@ -298,10 +327,10 @@ fn ffmpeg(path: &Path) -> Command {
     .arg(path);
     cmd
 }
-fn strict_interpretation(v: &Value, w: u32, h: u32) -> bool {
+fn strict_interpretation(v: &Value, w: u32, h: u32, layout: Layout) -> bool {
     int(&v["width"]) == Some(i64::from(w))
         && int(&v["height"]) == Some(i64::from(h))
-        && v["pix_fmt"] == "yuv420p"
+        && v["pix_fmt"] == layout.name()
         && v["sample_aspect_ratio"] == "1:1"
         && v["color_range"] == "tv"
         && v["color_space"] == "bt709"
@@ -345,9 +374,16 @@ fn observe(snapshot: &Snapshot, d: Instant) -> Result<Binding, String> {
         .and_then(|x| u32::try_from(x).ok())
         .filter(|x| *x > 0 && *x <= 4096 && *x % 2 == 0)
         .ok_or("invalid original VFR height")?;
+    let layout = Layout::parse(v["pix_fmt"].as_str().unwrap_or(""))?;
+    if layout.highbit()
+        && v.get("bits_per_raw_sample")
+            .is_some_and(|v| !v.is_null() && v.as_str() != Some("N/A") && int(v) != Some(10))
+    {
+        return Err("native 10-bit layout conflicts with declared raw sample depth".into());
+    }
     if v["codec_type"] != "video"
         || v["field_order"] != "progressive"
-        || !strict_interpretation(v, w, h)
+        || !strict_interpretation(v, w, h, layout)
         || int(&v["start_pts"]) != Some(0)
         || hdr["format"]["start_time"]
             .as_str()
@@ -360,7 +396,7 @@ fn observe(snapshot: &Snapshot, d: Instant) -> Result<Binding, String> {
             .as_array()
             .is_some_and(|x| !x.is_empty())
     {
-        return Err("native original VFR requires zero-origin progressive square-pixel 8-bit tagged BT.709 silent SDR without display transforms".into());
+        return Err("native original VFR requires zero-origin progressive square-pixel explicitly limited-range left-sited tagged BT.709 silent SDR without display transforms".into());
     }
     let count = int(&v["nb_frames"])
         .and_then(|n| usize::try_from(n).ok())
@@ -379,7 +415,7 @@ fn observe(snapshot: &Snapshot, d: Instant) -> Result<Binding, String> {
     let mut prior_duration = None;
     for (i, f) in rows.iter().enumerate() {
         crate::guard::check();
-        if !strict_interpretation(f, w, h)
+        if !strict_interpretation(f, w, h, layout)
             || int(&f["interlaced_frame"]) != Some(0)
             || int(&f["repeat_pict"]) != Some(0)
             || f["side_data_list"].as_array().is_some_and(|r| {
@@ -429,7 +465,7 @@ fn observe(snapshot: &Snapshot, d: Instant) -> Result<Binding, String> {
         "-c:v",
         "rawvideo",
         "-pix_fmt",
-        "yuv420p",
+        layout.ffmpeg_exact(),
         "-threads:v",
         "1",
         "-enc_time_base",
@@ -447,10 +483,15 @@ fn observe(snapshot: &Snapshot, d: Instant) -> Result<Binding, String> {
         count.saturating_mul(192) + 4096,
         remaining(d)?,
     )?;
-    let hashes = read_hashes(&data, (tn, td), w, h, &ticks)?;
+    let hashes = read_hashes(&data, (tn, td), w, h, &ticks, layout)?;
     let fp = snapshot.original_fingerprint();
+    let (legacy_hashes, highbit_hashes) = if layout.highbit() {
+        (Vec::new(), hashes)
+    } else {
+        (hashes, Vec::new())
+    };
     let binding = Binding {
-        version: 1,
+        version: if layout.highbit() { 2 } else { 1 },
         original_sha256: fp.sha256.clone(),
         original_bytes: fp.stamp.bytes,
         width: w,
@@ -459,7 +500,9 @@ fn observe(snapshot: &Snapshot, d: Instant) -> Result<Binding, String> {
         source_time_base_den: td,
         presentation_ticks: ticks,
         exclusive_end_tick: end,
-        native_yuv420p_frame_sha256: hashes,
+        native_yuv420p_frame_sha256: legacy_hashes,
+        native_layout: layout.highbit().then_some(layout),
+        native_10bit_yuv_frame_sha256: highbit_hashes,
     };
     binding.validate()?;
     snapshot.verify_snapshot(d)?;
@@ -471,6 +514,7 @@ fn read_hashes(
     w: u32,
     h: u32,
     ticks: &[i64],
+    layout: Layout,
 ) -> Result<Vec<String>, String> {
     let text = std::str::from_utf8(data).map_err(|_| "invalid native VFR framehash encoding")?;
     let expected = [
@@ -487,7 +531,7 @@ fn read_hashes(
     {
         return Err("native VFR framehash metadata differs".into());
     }
-    let bytes = u64::from(w) * u64::from(h) * 3 / 2;
+    let bytes = layout.frame_bytes(w as usize, h as usize)? as u64;
     let mut out = Vec::with_capacity(ticks.len());
     for row in text
         .lines()
@@ -690,7 +734,10 @@ pub(crate) fn validate_project(p: &Project) -> Result<(), String> {
     if !has_project(p) {
         return Ok(());
     }
-    decode_profile(p)?;
+    let profile = decode_profile(p)?;
+    if has_highbit_project(p) && !profile.is_managed() {
+        return Err("native 10-bit VFR requires an explicit managed scene-linear project; no unsigned fallback".into());
+    }
     creative::validate_consumers(p)?;
     if p.editorial.original_vfr.len() > MAX_BINDINGS {
         return Err("too many original-native VFR source bindings".into());
@@ -995,6 +1042,10 @@ impl Window<'_> {
             );
         }
         let b = self.binding;
+        let layout = b.layout()?;
+        if layout.highbit() && !self.profile.is_managed() {
+            return Err("native 10-bit VFR requires managed direct FLOAT32 decode".into());
+        }
         let n = b.width as usize * b.height as usize;
         let fs = n
             .checked_mul(4)
@@ -1008,7 +1059,7 @@ impl Window<'_> {
             .checked_mul(fs)
             .ok_or("original-native VFR record values overflow")?;
         let scratch = if self.profile.is_managed() {
-            managed::scratch_bytes(b.width as usize, b.height as usize)?
+            managed::scratch_bytes(b.width as usize, b.height as usize, layout)?
         } else {
             fs.checked_mul(3)
                 .ok_or("original-native VFR scratch overflow")?
@@ -1035,10 +1086,11 @@ impl Window<'_> {
         // signed-source code words directly, never unsigned RGB or a proxy.
         let mut converter = match self.profile {
             DecodeProfile::Unmanaged => None,
-            DecodeProfile::Managed { working_gamut } => Some(managed::Converter::new(
+            DecodeProfile::Managed { working_gamut } => Some(managed::Converter::new_layout(
                 b.width as usize,
                 b.height as usize,
                 working_gamut,
+                layout,
             )?),
         };
         let mut linear = Vec::<f32>::new();
@@ -1052,15 +1104,15 @@ impl Window<'_> {
             snapshot.member(),
             &filter,
             unique.len(),
-            n * 3 / 2,
-            "yuv420p",
+            layout.frame_bytes(b.width as usize, b.height as usize)?,
+            layout.ffmpeg_exact(),
             d,
         )?;
         for &i in &unique {
             let raw = yuv
                 .next()?
                 .ok_or("short original-native VFR decoded ordinal evidence")?;
-            if crate::deps::sha256_hex(&raw) != b.native_yuv420p_frame_sha256[i] {
+            if crate::deps::sha256_hex(&raw) != b.hashes()[i] {
                 return Err(format!("actual original-native VFR ordinal {i} did not match reviewed original pixel hash"));
             }
             if let Some(c) = converter.as_mut() {
@@ -1233,6 +1285,29 @@ pub(crate) fn set_conform(p: &Project, id: &str, enable: bool) -> Result<(Projec
     let mut report = json!({"asset_id":id,"original_native_vfr":true,"original_sha256":b.original_sha256,"native_frames":b.presentation_ticks.len(),"source_time_base_num":b.source_time_base_num,"source_time_base_den":b.source_time_base_den,"exclusive_end_tick":b.exclusive_end_tick,"presentation_policy":"half_open_native_hold","scope":"all clips using this original asset","proxy_substitution":false});
     if let DecodeProfile::Managed { working_gamut } = profile {
         report["working_color"] = json!({"profile":profile.cache_tag(),"native_color":"BT709 limited-range left-sited progressive 8-bit YUV420P","chroma_reconstruction":"normalized Lanczos3, explicit left sample centers, edge replication","working_gamut":working_gamut,"sample_type":"FLOAT32","unsigned_rgb_intermediate":false,"source_excursions_clamped":false,"reference_white_measured":false});
+        let layout = b.layout()?;
+        if layout.highbit() {
+            report["working_color"]["profile"] = json!(format!(
+                "original_vfr_bt709_signed_{}_gamut{}_v2",
+                layout.name(),
+                working_gamut
+            ));
+            report["working_color"]["native_color"] = json!(format!(
+                "BT709 limited-range left-sited progressive 10-bit {}",
+                layout.name()
+            ));
+            report["working_color"]["chroma_reconstruction"] = if layout.is_422() {
+                json!("normalized horizontal Lanczos3, exact source vertical chroma rows, edge replication")
+            } else {
+                json!(
+                    "normalized separable Lanczos3, explicit left sample centers, edge replication"
+                )
+            };
+            report["working_color"]["native_code_bits"] = json!(10);
+            report["working_color"]["native_word_endian"] = json!("little");
+            report["working_color"]["native_pixel_format"] = json!(layout.name());
+            report["working_color"]["binding_version"] = json!(2);
+        }
     }
     Ok((candidate, report))
 }

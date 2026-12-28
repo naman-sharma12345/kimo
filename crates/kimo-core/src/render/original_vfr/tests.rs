@@ -864,3 +864,175 @@ fn managed_rational_retime_exact_native_boundaries_split_and_stale_speed_cache()
     assert_eq!(next.base, old.base + 3 * old.step);
     assert_eq!(next.ordinal(b, 0).unwrap(), old.ordinal(b, 3).unwrap());
 }
+
+fn highbit_movie(path: &Path, layout: Layout) -> Vec<u8> {
+    let ch = layout.chroma_rows(H);
+    let mut all = vec![];
+    let mut expected = vec![];
+    for n in 0..30 {
+        // Build u16 words explicitly rather than converting an 8-bit path.
+        let mut raw = Vec::with_capacity(layout.frame_bytes(W, H).unwrap());
+        for y in 0..H {
+            for x in 0..W {
+                raw.extend((((11 * x + 17 * y + 19 * n) % 1024) as u16).to_le_bytes());
+            }
+        }
+        for y in 0..ch {
+            for x in 0..W / 2 {
+                raw.extend((((203 * x + 311 * y + 7 * n) % 1024) as u16).to_le_bytes());
+            }
+        }
+        for y in 0..ch {
+            for x in 0..W / 2 {
+                raw.extend(
+                    (((721 + 1024 * 512 - 109 * x + 215 * y + 11 * n) % 1024) as u16).to_le_bytes(),
+                );
+            }
+        }
+        all.extend_from_slice(&raw);
+        if n != 4 && n != 12 {
+            expected.extend_from_slice(&raw);
+        }
+    }
+    let tag = [
+        "-color_range",
+        "tv",
+        "-colorspace",
+        "bt709",
+        "-color_primaries",
+        "bt709",
+        "-color_trc",
+        "bt709",
+        "-chroma_sample_location",
+        "left",
+    ];
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args([
+        "-v",
+        "error",
+        "-nostdin",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        layout.name(),
+        "-s",
+        "96x64",
+        "-r",
+        "25",
+    ])
+    .args(tag)
+    .args([
+        "-i",
+        "-",
+        "-vf",
+        "select=not(eq(n\\,4)+eq(n\\,12)),setsar=1",
+        "-filter_threads",
+        "1",
+        "-an",
+        "-c:v",
+        "libx264",
+        "-qp",
+        "0",
+        "-g",
+        "1",
+        "-bf",
+        "0",
+        "-pix_fmt",
+        layout.name(),
+        "-threads:v",
+        "1",
+        "-x264-params",
+        "colorprim=bt709:transfer=bt709:colormatrix=bt709",
+    ])
+    .args(tag)
+    .args([
+        "-enc_time_base",
+        "1:1000",
+        "-video_track_timescale",
+        "1000",
+        "-fps_mode",
+        "passthrough",
+    ])
+    .arg(path)
+    .stdin(std::process::Stdio::piped())
+    .stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+    child.stdin.take().unwrap().write_all(&all).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        raw(path, layout.name()),
+        expected,
+        "actual high-bit codec is not word-lossless"
+    );
+    expected
+}
+
+#[test]
+fn native_ten_bit_420_and_422_exact_evidence_and_managed_only() {
+    for layout in [Layout::Yuv420p10le, Layout::Yuv422p10le] {
+        let d = Temp::new();
+        let src = d.path("native10.mp4");
+        let expected = highbit_movie(&src, layout);
+        let (mut s, id, _, clip) = setup(&src);
+        refused(
+            &mut s,
+            "set_original_vfr_conform",
+            json!({"asset_id":id,"enabled":true}),
+        );
+        op(&mut s, "project_set", json!({"render_quality":"current"}));
+        set_managed(&mut s, 3);
+        let receipt = enroll(&mut s, &id);
+        assert_eq!(
+            receipt["working_color"]["native_pixel_format"],
+            layout.name()
+        );
+        assert_eq!(receipt["working_color"]["native_code_bits"], 10);
+        let b = &s.project.editorial.original_vfr[&id];
+        assert_eq!(b.layout().unwrap(), layout);
+        assert_eq!(b.version, 2);
+        assert!(b.native_yuv420p_frame_sha256.is_empty());
+        let bytes = layout.frame_bytes(W, H).unwrap();
+        for (i, y) in expected.chunks_exact(bytes).enumerate() {
+            assert_eq!(b.hashes()[i], crate::deps::sha256_hex(y));
+        }
+        let canonical = serde_json::to_value(b).unwrap();
+        assert!(canonical.get("native_yuv420p_frame_sha256").is_none());
+        assert_eq!(canonical["native_layout"], layout.name());
+        let mut bad = b.clone();
+        bad.native_yuv420p_frame_sha256 = bad.native_10bit_yuv_frame_sha256.clone();
+        assert!(bad.validate().is_err());
+        let mut bad = b.clone();
+        bad.version = 1;
+        assert!(bad.validate().is_err());
+        assert!(has_highbit_project(&s.project));
+        assert_eq!(crate::buildinfo::project_schema_version(&s.project), 29);
+        refused(
+            &mut s,
+            "set_color_pipeline",
+            json!({"settings":{"enabled":false}}),
+        );
+        op(
+            &mut s,
+            "set_speed",
+            json!({"clip_id":clip,"speed":1000./1001.}),
+        );
+        let b = &s.project.editorial.original_vfr[&id];
+        let clock = plan(&s.project, s.project.find_clip(&clip).unwrap(), b).unwrap();
+        let mut cache = Cache::new();
+        for i in [4, 5, 14, 23] {
+            let j = clock.ordinal(b, i - 4).unwrap();
+            let want = managed::Converter::new_layout(W, H, 3, layout)
+                .unwrap()
+                .decode(&expected[j * bytes..(j + 1) * bytes])
+                .unwrap();
+            render::prepare_range(&s.project, &mut cache, at(i), at(i)).unwrap();
+            let actual = render::render_frame(&s.project, at(i), &cache).unwrap();
+            assert_eq!(actual.d, want);
+        }
+    }
+}
