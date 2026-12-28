@@ -146,7 +146,13 @@ zero matrix and light numeric discrepancy. The SDK proof also exercises
 composition and same-stat late SHA changes. An optional native
 `scene_usda` integration test (set `KIMO_OPENUSD_PYTHON`) validates the
 converted descriptor through actual native compile, world transform,
-projection, winding, CPU rendering and native static export.
+projection, winding, CPU rendering and native static export. The W26 initial
+native MCP proof also rendered the imported scene and the independently
+SDK-world-baked reference to actual FLOAT32 EXR with all 14,400 alpha pixels
+exact and maximum absolute RGBA discrepancy 1.20e-7. The foreign standard
+material/pose/light revision changed 2,245 actual rendered pixels. The
+official SDK reopened the native re-export and resolved two mesh instance
+proxies, two materials and two lights.
 
 The separate foreign stock fixture authors/imports 2,016 ordinary USD mesh
 triangles, then changes its lookdev externally. Native proof runs the
@@ -155,8 +161,14 @@ actual registered CG/plate compositor over the known CC0
 by bellergy. The scene camera and finite receiver are artist-authored
 photo-projection calibration, **not** recovered photography geometry; the
 plate is explicitly interpreted from display codes into chosen linear
-Rec.709. It tests the handoff into native rendering, not Pixar/Hydra vs
-Kimo beauty equivalence or a whole-studio replacement benchmark.
+Rec.709. The initial native stock proof changed 17,484 frame-pixels after
+the external lookdev edits; 42,223 original stock RGBA pixels were preserved
+exactly in the first render and 44,416 in the edited render. The native
+geometry/receiver renderer traced 460,800 primary rays with 94,867 actual
+blocked receiver-light paths across both outputs. The supplemental native
+area key and diffuse ambient are explicitly authored after import. It
+tests the handoff into native rendering, not Pixar/Hydra vs Kimo beauty
+equivalence or a whole-studio replacement benchmark.
 
 References: official [OpenUSD geometry](https://openusd.org/release/api/usd_geom_page_front.html),
 [USD Preview Surface](https://openusd.org/release/spec_usdpreviewsurface.html),

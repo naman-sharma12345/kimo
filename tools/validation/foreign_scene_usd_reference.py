@@ -401,13 +401,23 @@ def optional_native(exe, out, imported, baked, edited):
         # Existing native exporter receives the unchanged ordinary editable
         # descriptor; SDK test this re-export separately when requested.
         k.call("export_scene3d_usda",**imported["export_args"])
+    sdk_stage=Usd.Stage.Open(imported["export_args"]["path"],load=Usd.Stage.LoadNone)
+    assert sdk_stage and not sdk_stage.GetCompositionErrors()
+    proxies=[p for p in Usd.PrimRange.Stage(sdk_stage,Usd.TraverseInstanceProxies()) if p.IsA(UsdGeom.Mesh)]
+    materials=[p for p in sdk_stage.Traverse() if p.IsA(UsdShade.Material)]
+    lights=[p for p in sdk_stage.Traverse() if p.IsA(UsdLux.DistantLight)]
+    assert len(proxies)==len(materials)==len(lights)==2
+    for p in proxies:
+        assert p.IsInstanceProxy() and len(UsdGeom.Mesh(p).GetFaceVertexCountsAttr().Get())==2
+        assert UsdShade.MaterialBindingAPI(p).ComputeBoundMaterial()[0]
     max_error=float(np.max(np.abs(a.astype(float)-b.astype(float))))
     assert np.array_equal(a[...,3],b[...,3]) and max_error < 4e-5
     changed=int(np.any(a.view("u4")!=e.view("u4"),axis=-1).sum())
     assert changed>100 and (a[...,3]>0).sum()>100
     return dict(binary_sha256=sha(exe),exr_sdk=exr.__version__,
                 independent_max_abs=max_error,exact_alpha_pixels=int(a[...,3].size),
-                edited_frame_pixels=changed,covered_pixels=int((a[...,3]>0).sum()),render_stats=stats["stats"])
+                edited_frame_pixels=changed,covered_pixels=int((a[...,3]>0).sum()),render_stats=stats["stats"],
+                sdk_reopened_native_export=dict(proxy_meshes=len(proxies),materials=len(materials),lights=len(lights)))
 
 
 def run(out,exe=None):

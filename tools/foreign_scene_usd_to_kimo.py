@@ -136,8 +136,9 @@ def admitted_layer(data):
                        "comment", "documentation", "framesPerSecond", "timeCodesPerSecond"}
         elif isinstance(obj, Sdf.PrimSpec):
             prims += 1
-            require(prims <= MAX_PRIMS and obj.specifier == Sdf.SpecifierDef,
-                    "foreign scene needs bounded concrete def prims")
+            require(prims <= MAX_PRIMS and path.pathElementCount <= 32
+                    and obj.specifier == Sdf.SpecifierDef,
+                    "foreign scene needs bounded concrete def prims/depth")
             require(obj.typeName in ALLOWED_PRIM_TYPES,
                     f"unsupported uncomposed prim type {obj.typeName!r} at {path}")
             allowed = {"specifier", "typeName", "apiSchemas", "kind", "documentation", "comment"}
