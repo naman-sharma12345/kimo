@@ -943,3 +943,287 @@ fn sealed_projective_textured_insert_native_oracle_relocation_and_refusal() {
     replace(&bytes);
     assert_eq!(frame(&mut loaded, 0).d, actual[0]);
 }
+
+// Independent symmetric positive seven-point degree-five triangle rule.
+// Unlike the engine's denominator-bound Duffy quadrature and convex
+// difference partition, this oracle performs fixed high-order integration
+// on direct source sample-center reconstruction and subtracts each
+// holdout-intersection integral. The fixture's projective motion is mild.
+fn oracle_bilinear_polygon(poly: &[[f64; 2]], sample: &impl Fn([f64; 2]) -> [f64; 4]) -> [f64; 4] {
+    let mut sum = [0.; 4];
+    if poly.len() < 3 {
+        return sum;
+    }
+    let mut add = |b: [f64; 3], w: f64, q: [[f64; 2]; 3]| {
+        let p = std::array::from_fn(|j| q[0][j] * b[0] + q[1][j] * b[1] + q[2][j] * b[2]);
+        let z = sample(p);
+        for j in 0..4 {
+            sum[j] += z[j] * w;
+        }
+    };
+    for i in 1..poly.len() - 1 {
+        let q = [poly[0], poly[i], poly[i + 1]];
+        let ar = cross(q[0], q[1], q[2]).abs() * 0.5;
+        if ar == 0. {
+            continue;
+        }
+        add([1. / 3.; 3], ar * 0.225, q);
+        for (a, b, w) in [
+            (0.059715871789770, 0.470142064105115, 0.132394152788506),
+            (0.797426985353087, 0.101286507323456, 0.125939180544827),
+        ] {
+            for j in 0..3 {
+                let mut l = [b; 3];
+                l[j] = a;
+                add(l, ar * w, q);
+            }
+        }
+    }
+    sum
+}
+fn independent_bilinear_insert(
+    host: &[f32],
+    tex: &Frame,
+    screen: [[f64; 3]; 3],
+    hold: [[f64; 3]; 3],
+) -> (Vec<f32>, Vec<bool>) {
+    let occ = SHAPES[1].map(|p| mapped(hold, p));
+    let (x0, y0) = (SHAPES[0][0][0], SHAPES[0][0][1]);
+    let (dw, dh) = (SHAPES[0][2][0] - x0, SHAPES[0][2][1] - y0);
+    let axis = |q: usize, n: usize| {
+        if q == 0 {
+            0.
+        } else if q == n + 1 {
+            1.
+        } else {
+            (q as f64 - 0.5) / n as f64
+        }
+    };
+    let vertex =
+        |x: usize, y: usize| mapped(screen, [x0 + dw * axis(x, tex.w), y0 + dh * axis(y, tex.h)]);
+    let sample = |p: [f64; 2]| {
+        // Independently solve the two inverse homogeneous equations in
+        // the actual reference chart, not the engine inverse matrix.
+        let (a, b, c) = (
+            screen[0][0] - p[0] * screen[2][0],
+            screen[0][1] - p[0] * screen[2][1],
+            p[0] * screen[2][2] - screen[0][2],
+        );
+        let (d, e, f) = (
+            screen[1][0] - p[1] * screen[2][0],
+            screen[1][1] - p[1] * screen[2][1],
+            p[1] * screen[2][2] - screen[1][2],
+        );
+        let det = a * e - b * d;
+        let u =
+            (((c * e - b * f) / det - x0) / dw * tex.w as f64 - 0.5).clamp(0., (tex.w - 1) as f64);
+        let v =
+            (((a * f - c * d) / det - y0) / dh * tex.h as f64 - 0.5).clamp(0., (tex.h - 1) as f64);
+        let (ix, iy) = (u.floor() as usize, v.floor() as usize);
+        let (jx, jy) = ((ix + 1).min(tex.w - 1), (iy + 1).min(tex.h - 1));
+        let (s, t) = (u - ix as f64, v - iy as f64);
+        let mut acc = [0.; 4];
+        for (i, j, w) in [
+            (ix, iy, (1. - s) * (1. - t)),
+            (jx, iy, s * (1. - t)),
+            (jx, jy, s * t),
+            (ix, jy, (1. - s) * t),
+        ] {
+            let x = &tex.d[4 * (j * tex.w + i)..4 * (j * tex.w + i) + 4];
+            let alpha = w * x[3] as f64;
+            for z in 0..3 {
+                acc[z] += alpha * x[z] as f64;
+            }
+            acc[3] += alpha;
+        }
+        acc
+    };
+    let mut acc = vec![[0.; 4]; W * H];
+    for ty in 0..=tex.h {
+        for tx in 0..=tex.w {
+            let q = [
+                vertex(tx, ty),
+                vertex(tx + 1, ty),
+                vertex(tx + 1, ty + 1),
+                vertex(tx, ty + 1),
+            ];
+            let minx = q
+                .iter()
+                .map(|p| p[0])
+                .fold(f64::INFINITY, f64::min)
+                .floor()
+                .clamp(0., W as f64) as usize;
+            let maxx = q
+                .iter()
+                .map(|p| p[0])
+                .fold(f64::NEG_INFINITY, f64::max)
+                .ceil()
+                .clamp(0., W as f64) as usize;
+            let miny = q
+                .iter()
+                .map(|p| p[1])
+                .fold(f64::INFINITY, f64::min)
+                .floor()
+                .clamp(0., H as f64) as usize;
+            let maxy = q
+                .iter()
+                .map(|p| p[1])
+                .fold(f64::NEG_INFINITY, f64::max)
+                .ceil()
+                .clamp(0., H as f64) as usize;
+            for y in miny..maxy {
+                for x in minx..maxx {
+                    let (x0, y0) = (x as f64, y as f64);
+                    let px = [[x0, y0], [x0 + 1., y0], [x0 + 1., y0 + 1.], [x0, y0 + 1.]];
+                    let pc = clip(&q, &px);
+                    let oc = clip(&pc, &occ);
+                    if area(&pc) - area(&oc) <= 1e-12 {
+                        continue;
+                    }
+                    let a = oracle_bilinear_polygon(&pc, &sample);
+                    let b = oracle_bilinear_polygon(&oc, &sample);
+                    for j in 0..4 {
+                        acc[y * W + x][j] += a[j] - b[j];
+                    }
+                }
+            }
+        }
+    }
+    let mut result = host.to_vec();
+    let mut exterior = vec![false; W * H];
+    for (i, a) in acc.iter().enumerate() {
+        let ia = a[3].clamp(0., 1.);
+        if ia <= 1e-12 {
+            exterior[i] = a[3] == 0. || a[3].abs() < 1e-14;
+            continue;
+        }
+        let ba = (1. - ia) * host[4 * i + 3] as f64;
+        let oa = ia + ba;
+        for j in 0..3 {
+            result[4 * i + j] = ((a[j] + ba * host[4 * i + j] as f64) / oa) as f32;
+        }
+        result[4 * i + 3] = oa as f32;
+    }
+    (result, exterior)
+}
+#[test]
+fn sealed_projective_bilinear_insert_native_magnification_and_schema() {
+    let _serial = SHOT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let d = Temp::new();
+    let (path, masks) = prepare(&d.0);
+    let (mut s, clip, _asset, old, hs) = setup(&path, &masks);
+    let original = (0..FRAMES).map(|i| frame(&mut s, i).d).collect::<Vec<_>>();
+    let source_sha = old["expect_source_sha256"].clone();
+    let roles = ["screen", "holdout"];
+    let batch = json!({"clip_id":clip,"expect_source_sha256":source_sha,"start":0,"end":3,"planes":(0..2).map(|j|json!({"id":roles[j],"roi":roi(j),"masks":masks[j],"max_features":220,"min_distance":4.,"window":5,"levels":2,"fb_threshold_px":0.12,"holdout_every":4,"min_train":12,"min_heldout":6,"min_train_hull_fraction":0.05,"min_heldout_hull_fraction":0.03,"max_heldout_p95_px":0.25})).collect::<Vec<_>>()});
+    let sealed = c(&mut s, "track_features_masked_set", batch);
+    let mut planes = old["planes"].clone();
+    for j in 0..2 {
+        let f = c(
+            &mut s,
+            "fit_track_homography",
+            json!({"track_id":sealed["planes"][j]["track_id"],"corners":roi(j),"smooth":0,"f_scale_px":0.05,"ransac_threshold_px":0.10,"min_train":12}),
+        );
+        planes[j]["fit_id"] = f["fit_id"].clone();
+    }
+    // Intentionally low horizontal resolution, high vertical resolution:
+    // same measured insert mixes magnification and minification.
+    let mut tex = texture_frame(9, 160);
+    for t in tex.d.chunks_exact_mut(4) {
+        if t[3] == 0. {
+            t[0] = 800.;
+            t[1] = -700.;
+            t[2] = 900.;
+        }
+    }
+    let texpath = d.0.join("mixed.kimopx");
+    let bytes = kimo_core::pixels::encode(&tex).unwrap();
+    std::fs::write(&texpath, &bytes).unwrap();
+    let sha = kimo_core::deps::sha256_hex(&bytes);
+    let req = json!({"target_clip_id":clip,"expect_source_sha256":source_sha,"planes":planes,"screen_id":"screen","texture_path":texpath,"expect_texture_sha256":sha,"texture_width":tex.w,"texture_height":tex.h,"texture_working_gamut":0,"min_heldout":6,"max_heldout_p95_px":0.25,"include_rows":true});
+    let before = serde_json::to_vec(&s.project).unwrap();
+    let history = s.undo.len();
+    assert!(dispatch(&mut s, "apply_track_fit_plate_insert", &req)
+        .unwrap_err()
+        .contains("minification-only"));
+    let mut bad = req.clone();
+    bad["texture_filter"] = json!("unverified");
+    assert!(dispatch(&mut s, "apply_track_fit_plate_insert", &bad).is_err());
+    assert_eq!(before, serde_json::to_vec(&s.project).unwrap());
+    assert_eq!(history, s.undo.len());
+    let mut req = req;
+    req["texture_filter"] = json!("projected_bilinear_integral");
+    let plan = c(&mut s, "apply_track_fit_plate_insert", req.clone());
+    assert_eq!(plan["measurement_source"]["batch_id"], sealed["batch_id"]);
+    for row in plan["area_rows"].as_array().unwrap() {
+        assert!(
+            row["max_projected_interpolation_cell_edge_px"]
+                .as_f64()
+                .unwrap()
+                > 1.
+        );
+        assert!(
+            row["max_relative_basis_quadrature_error_bound"]
+                .as_f64()
+                .unwrap()
+                <= 1e-8
+        );
+        assert!(row["quadrature_evaluations"].as_u64().unwrap() > 0);
+        assert!(row.get("max_projected_texel_edge_px").is_none());
+    }
+    assert_eq!(before, serde_json::to_vec(&s.project).unwrap());
+    req["dry_run"] = json!(false);
+    req["expect_revision"] = plan["revision"].clone();
+    req["expect_plan_sha256"] = json!("0".repeat(64));
+    assert!(dispatch(&mut s, "apply_track_fit_plate_insert", &req)
+        .unwrap_err()
+        .contains("plan_drift"));
+    req["expect_plan_sha256"] = plan["plan_sha256"].clone();
+    assert_eq!(
+        c(&mut s, "apply_track_fit_plate_insert", req)["applied"],
+        true
+    );
+    let mut actual = Vec::new();
+    let mut worst: f64 = 0.;
+    let mut untouched = 0;
+    for i in 0..FRAMES {
+        let f = frame(&mut s, i).d;
+        let (refp, exterior) = independent_bilinear_insert(&original[i], &tex, hs[0][i], hs[1][i]);
+        for (a, b) in f.iter().zip(&refp) {
+            worst = worst.max((f64::from(*a) - f64::from(*b)).abs());
+        }
+        for (j, z) in exterior.iter().enumerate() {
+            if *z {
+                assert_eq!(&f[4 * j..4 * j + 4], &original[i][4 * j..4 * j + 4]);
+                untouched += 1;
+            }
+        }
+        actual.push(f);
+    }
+    println!(
+        "bilinear native {} words max {worst}, {untouched} untouched",
+        FRAMES * W * H * 4
+    );
+    assert!(worst < 2e-6);
+    c(&mut s, "undo", json!({}));
+    assert_eq!(frame(&mut s, 0).d, original[0]);
+    c(&mut s, "redo", json!({}));
+    assert_eq!(frame(&mut s, 3).d, actual[3]);
+    let saved = d.0.join("bilinear.kimo");
+    c(&mut s, "save_project", json!({"path":saved}));
+    let mut p: Value = serde_json::from_slice(&std::fs::read(&saved).unwrap()).unwrap();
+    assert_eq!(p["kimo"]["schema_version"], 26);
+    let mut loaded = Session::new();
+    c(&mut loaded, "load_project", json!({"path":saved}));
+    for i in 0..FRAMES {
+        assert_eq!(frame(&mut loaded, i).d, actual[i]);
+    }
+    p["kimo"]["schema_version"] = json!(25);
+    let downgraded = d.0.join("old-schema.kimo");
+    std::fs::write(&downgraded, serde_json::to_vec(&p).unwrap()).unwrap();
+    assert!(
+        dispatch(&mut loaded, "load_project", &json!({"path":downgraded}))
+            .unwrap_err()
+            .contains("schema_version 26")
+    );
+}
