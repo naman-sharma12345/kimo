@@ -1,7 +1,7 @@
 //! Strict recorder poly-WAVE structure and sample-byte identity. EBU Tech
 //! 3285 / Tech 3306 fields, no decoder, DSP or inferred channel layout.
 use crate::deps::Sha256;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{
     fs::{File, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
@@ -255,6 +255,30 @@ impl Bext {
             "origination_time":self.time,"umid_hex":hex,"loudness_metadata_lufs_lu_dbtp_momentary_short_term":loud,
             "coding_history":self.coding})
     }
+    /// Deinterleave changes the declared output geometry, not the PCM words.
+    /// Keep original coding history as history and append the actual mono
+    /// extraction step (no invented recorder, time or material identity).
+    pub fn derived_channel(
+        &self,
+        reference: u64,
+        rate: u32,
+        new_originator_reference: Option<&str>,
+    ) -> Result<Vec<u8>, String> {
+        let mut out = self.derived(reference, new_originator_reference)?;
+        out.truncate(602);
+        let mut history = self.coding.clone();
+        if !history.is_empty() && !history.ends_with("\r\n") {
+            history.push_str("\r\n");
+        }
+        history.push_str(&format!(
+            "A=PCM,F={rate},W=24,M=mono,T=Kimo native channel extraction\r\n"
+        ));
+        if 602 + history.len() > 65536 {
+            return Err("derived mono BWF coding history exceeds metadata bound".into());
+        }
+        out.extend(history.as_bytes());
+        Ok(out)
+    }
     pub fn derived(
         &self,
         reference: u64,
@@ -405,7 +429,7 @@ pub(super) fn scan(path: &Path, crop: Option<Crop>) -> Result<Recording, String>
                 data = Some((offset, frames, hash.finish_hex(), selected));
             }
             b"fmt " | b"bext" | b"iXML" | b"fact" | b"data" => {
-                return Err("malformed or duplicate BWF structural chunk".into())
+                return Err("malformed or duplicate BWF structural chunk".into());
             }
             _ => {
                 blocked.push(format!("opaque RIFF chunk {}", String::from_utf8_lossy(id)));

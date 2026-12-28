@@ -2,7 +2,7 @@
 //! recorder inputs, INTERLEAVE_INDEX the physical sample column. BWF fmt
 //! and bext remain authoritative for redundant sample-clock fields.
 use super::wire::{Bext, Format};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 #[derive(Clone)]
 struct Element {
@@ -221,6 +221,7 @@ const LOUDNESS: &[&str] = &[
     "MAX_MOMENTARY_LOUDNESS",
     "MAX_SHORT_TERM_LOUDNESS",
 ];
+#[derive(Clone)]
 pub(super) struct Meta {
     tree: Element,
     pub report: Value,
@@ -477,6 +478,47 @@ pub(super) fn decode(raw: &[u8], f: &Format, b: &Bext) -> Result<Meta, String> {
     })
 }
 impl Meta {
+    /// A selected recorder input becomes one physical PCM column, not a
+    /// different recorder input. Preserve the actual channel index, name
+    /// and function; only the derived file's interleave index changes.
+    pub fn derived_channel(
+        mut self,
+        physical: u32,
+        reference: u64,
+        src_name: &str,
+        dst_name: &str,
+        new_uid: Option<&str>,
+        new_originator_reference: Option<&str>,
+    ) -> Result<Vec<u8>, String> {
+        if !self.blocked.is_empty() {
+            return Err(format!(
+                "unsafe iXML channel expansion metadata: {}",
+                self.blocked.join("; ")
+            ));
+        }
+        let list = self
+            .tree
+            .mutate("TRACK_LIST")
+            .ok_or("production channel expansion requires complete iXML TRACK_LIST")?;
+        let mut selected = None;
+        for tr in list.children.iter().filter(|t| t.name == "TRACK") {
+            if integer(tr.required("INTERLEAVE_INDEX")?, "INTERLEAVE_INDEX")? == physical {
+                if selected.replace(tr.clone()).is_some() {
+                    return Err("ambiguous iXML physical track".into());
+                }
+            }
+        }
+        let mut track = selected.ok_or("requested physical column missing from iXML TRACK_LIST")?;
+        track.replace("INTERLEAVE_INDEX", Some("1".into()));
+        list.children = vec![Element::leaf("TRACK_COUNT", "1".into()), track];
+        self.derived(
+            reference,
+            src_name,
+            dst_name,
+            new_uid,
+            new_originator_reference,
+        )
+    }
     pub fn derived(
         mut self,
         reference: u64,

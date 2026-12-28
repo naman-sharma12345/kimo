@@ -3,6 +3,7 @@
 //! metadata translation. Official BWF and Gallery iXML references in docs.
 use super::kit::*;
 use std::path::Path;
+mod expand;
 mod ixml;
 mod wire;
 fn identity(v: Option<&Value>, required: bool) -> Result<Option<&str>, String> {
@@ -238,7 +239,20 @@ pub fn commands() -> Vec<Command> {
     );
     t["additionalProperties"] = json!(false);
     vec![
-        Command{name:"inspect_bwf_recording",description:"Inspect actual BWF recorder metadata, native PCM identity and explicit iXML channel map. Reports 1–8 native PCM24 channels at 48/96 kHz, recording name/time/recorder, exact samples and complete file SHA256, and any unsupported metadata preventing a safe trim. No guessed roles, timecode conversion or writes.",schema:i,mutates:false,run:inspect},
-        Command{name:"trim_bwf_recording",description:"Create a new verified sample-exact BWF recording slice while retaining reviewed recorder metadata. Advances native BWF and supported iXML time-reference words, keeps recorder/interleave/name/function values, requires original file SHA256; removes stale file identity/loudness and records actual parent. Refuses complex or contradictory metadata, existing destination and missing native handles. No resampling, channel remapping or source editing.",schema:t,mutates:false,run:trim}
+        Command {
+            name: "inspect_bwf_recording",
+            description: "Inspect actual BWF recorder metadata, native PCM identity and explicit iXML channel map. Reports 1–8 native PCM24 channels at 48/96 kHz, recording name/time/recorder, exact samples and complete file SHA256, and any unsupported metadata preventing a safe trim. No guessed roles, timecode conversion or writes.",
+            schema: i,
+            mutates: false,
+            run: inspect,
+        },
+        expand::command(),
+        Command {
+            name: "trim_bwf_recording",
+            description: "Create a new verified sample-exact BWF recording slice while retaining reviewed recorder metadata. Advances native BWF and supported iXML time-reference words, keeps recorder/interleave/name/function values, requires original file SHA256; removes stale file identity/loudness and records actual parent. Refuses complex or contradictory metadata, existing destination and missing native handles. No resampling, channel remapping or source editing.",
+            schema: t,
+            mutates: false,
+            run: trim,
+        },
     ]
 }
