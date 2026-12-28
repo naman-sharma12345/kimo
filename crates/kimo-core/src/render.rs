@@ -557,6 +557,7 @@ pub(crate) fn media_total(c:&Clip,fps:f64)->usize{
 mod certified_seek;
 pub(crate) mod certified_copy;
 pub(crate) mod sealed_shot;
+pub(crate) mod verified_job;
 mod continuation;
 mod decode_budget;
 mod nested_inputs;

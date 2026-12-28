@@ -62,7 +62,7 @@ fn remaining(deadline: Instant) -> Result<Duration, String> {
 // when before/after pathname digests agree. Copy one bounded regular-handle
 // read into a uniquely owned private read-only snapshot; every native seek
 // access then uses only that snapshot. The original is rehashed on return.
-fn regular_stamp(meta: &std::fs::Metadata) -> Result<crate::proxy::Stamp, String> {
+fn regular_stamp_bound(meta: &std::fs::Metadata, cap: u64) -> Result<crate::proxy::Stamp, String> {
     if !meta.is_file() || meta.file_type().is_symlink() {
         return Err("certified seek input must be a regular nonsymlink file".into());
     }
@@ -75,8 +75,13 @@ fn regular_stamp(meta: &std::fs::Metadata) -> Result<crate::proxy::Stamp, String
         }
     }
     let bytes = meta.len();
-    if bytes == 0 || bytes > MAX_SOURCE_BYTES {
-        return Err("original beyond certified seek 256 MiB source budget".into());
+    if bytes == 0 || bytes > cap {
+        return Err(if cap == MAX_SOURCE_BYTES {
+            "original beyond certified seek 256 MiB source budget"
+        } else {
+            "original beyond bounded regular-file byte budget"
+        }
+        .into());
     }
     let time = meta
         .modified()
@@ -89,7 +94,13 @@ fn regular_stamp(meta: &std::fs::Metadata) -> Result<crate::proxy::Stamp, String
     })
 }
 pub(super) fn open_regular(path: &Path) -> Result<std::fs::File, String> {
-    let before = regular_stamp(&std::fs::symlink_metadata(path).map_err(|e| e.to_string())?)?;
+    open_regular_bound(path, MAX_SOURCE_BYTES)
+}
+fn open_regular_bound(path: &Path, cap: u64) -> Result<std::fs::File, String> {
+    let before = regular_stamp_bound(
+        &std::fs::symlink_metadata(path).map_err(|e| e.to_string())?,
+        cap,
+    )?;
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -105,18 +116,28 @@ pub(super) fn open_regular(path: &Path) -> Result<std::fs::File, String> {
         options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
     let f = options.open(path).map_err(|e| e.to_string())?;
-    if regular_stamp(&f.metadata().map_err(|e| e.to_string())?)? != before {
+    if regular_stamp_bound(&f.metadata().map_err(|e| e.to_string())?, cap)? != before {
         return Err("source changed while opening certified seek input".into());
     }
     Ok(f)
 }
+#[cfg(test)]
 fn copy_hash_exact(
     input: &mut impl Read,
-    mut output: Option<&mut dyn Write>,
+    output: Option<&mut dyn Write>,
     expected: u64,
     deadline: Instant,
 ) -> Result<String, String> {
-    if expected == 0 || expected > MAX_SOURCE_BYTES {
+    copy_hash_exact_bound(input, output, expected, MAX_SOURCE_BYTES, deadline)
+}
+fn copy_hash_exact_bound(
+    input: &mut impl Read,
+    mut output: Option<&mut dyn Write>,
+    expected: u64,
+    cap: u64,
+    deadline: Instant,
+) -> Result<String, String> {
+    if expected == 0 || expected > cap || cap == u64::MAX {
         return Err("invalid bounded original copy extent".into());
     }
     let mut hash = crate::deps::Sha256::new();
@@ -127,7 +148,7 @@ fn copy_hash_exact(
         remaining(deadline)?;
         // No matter whether a file grows or returns a stream, the local
         // certified path reads at most the admitted extent plus one byte.
-        let want = buf.len().min((expected + 1 - copied) as usize);
+        let want = (expected + 1 - copied).min(buf.len() as u64) as usize;
         let n = input.read(&mut buf[..want]).map_err(|e| e.to_string())?;
         if n == 0 {
             break;
@@ -161,11 +182,32 @@ fn bounded_fingerprint(
     output: Option<&mut dyn Write>,
     deadline: Instant,
 ) -> Result<crate::proxy::Fingerprint, String> {
-    let mut f = open_regular(path)?;
-    let stamp = regular_stamp(&f.metadata().map_err(|e| e.to_string())?)?;
-    let sha256 = copy_hash_exact(&mut f, output, stamp.bytes, deadline)?;
-    if regular_stamp(&f.metadata().map_err(|e| e.to_string())?)? != stamp
-        || regular_stamp(&std::fs::symlink_metadata(path).map_err(|e| e.to_string())?)? != stamp
+    fingerprint_bound(path, output, MAX_SOURCE_BYTES, deadline)
+}
+/// Full regular-handle digest, never the global path/stat hash cache. Only
+/// generated canonical-job chunk receipts may use a larger explicit cap;
+/// all original snapshot/certified seek operations retain their 256 MiB cap.
+pub(super) fn fresh_chunk_fingerprint(
+    path: &Path,
+    cap: u64,
+    deadline: Instant,
+) -> Result<crate::proxy::Fingerprint, String> {
+    fingerprint_bound(path, None, cap, deadline)
+}
+fn fingerprint_bound(
+    path: &Path,
+    output: Option<&mut dyn Write>,
+    cap: u64,
+    deadline: Instant,
+) -> Result<crate::proxy::Fingerprint, String> {
+    let mut f = open_regular_bound(path, cap)?;
+    let stamp = regular_stamp_bound(&f.metadata().map_err(|e| e.to_string())?, cap)?;
+    let sha256 = copy_hash_exact_bound(&mut f, output, stamp.bytes, cap, deadline)?;
+    if regular_stamp_bound(&f.metadata().map_err(|e| e.to_string())?, cap)? != stamp
+        || regular_stamp_bound(
+            &std::fs::symlink_metadata(path).map_err(|e| e.to_string())?,
+            cap,
+        )? != stamp
     {
         return Err("original changed during bounded certified read".into());
     }

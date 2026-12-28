@@ -15,12 +15,13 @@ fn h12(s: &str) -> String { deps::sha256_hex(s.as_bytes())[..16].to_string() }
 fn engine() -> Value { crate::buildinfo::identity() }
 
 #[derive(Default)]
-pub struct Ctx { files: BTreeMap<String, (String, u64)>, clip_hash: BTreeMap<String, String> }
+pub struct Ctx { files: BTreeMap<String, (String, u64)>, clip_hash: BTreeMap<String, String>, bound_only: bool, unbound: bool }
 impl Ctx {
     /// (sha256 hex or "missing", bytes) for a stored path, resolved against the project directory.
     fn file(&mut self, stored: &str) -> (String, u64) {
         let r = deps::resolve_str(stored);
         if let Some(v) = self.files.get(&r) { return v.clone(); }
+        if self.bound_only { self.unbound=true;return ("unbound".into(),0); }
         let p = std::path::Path::new(&r);
         let v = match deps::hash_file(p, true) { Ok((h, _)) => (h, deps::stat(p).map(|s| s.size).unwrap_or(0)), Err(_) => ("missing".to_string(), 0) };
         self.files.insert(r, v.clone()); v
@@ -70,10 +71,21 @@ pub fn project_end(p: &Project) -> f64 { p.tracks.iter().flat_map(|t| t.clips.it
 
 /// Manifest for [f_start, f_end) frames in chunks of `chunk_frames`. Pure given the project and the files it reads.
 pub fn build(p: &Project, f_start: u64, f_end: u64, chunk_frames: u64, include_audio: bool) -> Value {
-    let mut ctx = Ctx::default(); let fps = if p.fps > 0.0 { p.fps } else { 30.0 };
+    build_ctx(p,f_start,f_end,chunk_frames,include_audio,&mut Ctx::default())
+}
+/// Hash the actual immutable source checkouts using their already observed
+/// full byte receipts, never the process-wide path/stat cache. A dependency
+/// that the bounded source profile did not seal cannot qualify reuse.
+pub(crate) fn build_bound(p:&Project, f_start:u64,f_end:u64,chunk_frames:u64,include_audio:bool,files:BTreeMap<String,(String,u64)>)->Result<Value,String>{
+    let mut ctx=Ctx { files, bound_only:true, ..Default::default() };
+    let result=build_ctx(p,f_start,f_end,chunk_frames,include_audio,&mut ctx);
+    if ctx.unbound {return Err("canonical reuse encountered an unbound render dependency".into());}Ok(result)
+}
+fn build_ctx(p:&Project, f_start:u64,f_end:u64,chunk_frames:u64,include_audio:bool,ctx:&mut Ctx)->Value {
+    let fps = if p.fps > 0.0 { p.fps } else { 30.0 };
     let mut clips: BTreeMap<String, Value> = BTreeMap::new(); let mut order: Vec<(usize, usize, String, f64, f64)> = vec![]; let mut asset_hashes: BTreeMap<String, (String, u64)> = BTreeMap::new();
     for (ti, t) in p.tracks.iter().enumerate() { for (ci, c) in t.clips.iter().enumerate() {
-        let (dep, parts, files) = clip_parts(p, c, &mut ctx, 0); ctx.clip_hash.insert(c.id.clone(), dep.clone());
+        let (dep, parts, files) = clip_parts(p, c, ctx, 0); ctx.clip_hash.insert(c.id.clone(), dep.clone());
         for f in &files { asset_hashes.insert(f.0.clone(), (f.1.clone(), f.2)); }
         clips.insert(c.id.clone(), json!({"dep": dep, "parts": parts, "files": files.iter().map(|f| json!({"ref": f.0, "hash": f.1})).collect::<Vec<_>>(), "track": t.id, "muted": t.muted, "effective_muted": crate::model::effective_mute(&p.tracks, t)}));
         order.push((ti, ci, c.id.clone(), c.start, c.start + c.duration));
