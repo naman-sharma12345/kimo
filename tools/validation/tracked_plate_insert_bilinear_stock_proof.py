@@ -8,7 +8,7 @@ integral. Independent polygon clipping + symmetric seven-point triangle
 integration (and separately subdivided convergence check) evaluates
 direct sample-centre associated RGBA, never engine quadrature/weights.
 """
-import argparse,copy,json,os,struct,sys
+import argparse,copy,json,os,shutil,struct,sys
 from pathlib import Path
 os.environ.setdefault('OPENBLAS_NUM_THREADS','1')
 import numpy as np
@@ -104,14 +104,24 @@ def run(binary,stock,out):
         applied=c('apply_track_fit_plate_insert',**dict(req,dry_run=False,expect_revision=plan['revision'],expect_plan_sha256=plan['plan_sha256']));assert applied['applied'];actual=render(c,out/'bilinear-native')
         c('undo');undo=render(c,out/'undo-native');assert np.array_equal(undo.view(np.uint32),sources.view(np.uint32));c('redo');redo=render(c,out/'redo-native');assert np.array_equal(redo.view(np.uint32),actual.view(np.uint32))
         project=out/'bilinear-insert.kimo';c('save_project',path=str(project));p=json.loads(project.read_text());assert p['kimo']['schema_version']==26;v=copy.deepcopy(p);v['kimo']['schema_version']=25;bad=out/'downgraded.kimo';bad.write_text(json.dumps(v));reject('schema_downgrade','schema_version 26','load_project',path=str(bad))
+        # Keep both original-media and texture reviewed SHA identities;
+        # unsupported package profiles refuse rather than unpinning.
+        reject('legacy_collect_refused','content-pinned originals require verified original path transfer','collect_project',dest_dir=str(out/'bad-legacy-collect'))
+        reject('verified_package_refused','external dependency','collect_verified_original_media',dest_dir=str(out/'bad-verified-package'))
+        relocated_dir=out/'relocated-project';relocated_dir.mkdir();new_source=relocated_dir/path.name;new_texture=relocated_dir/texture.name
+        shutil.copyfile(path,new_source);shutil.copyfile(texture,new_texture);assert sha(new_source)==sha(path) and sha(new_texture)==sha(texture)
+        paths={asset:str(new_source)};rp=c('plan_verified_media_relink',paths=paths);assert rp['verified_count']==1
+        applied_relink=c('apply_verified_media_relink',paths=paths,plan_id=rp['plan_id']);assert applied_relink['relinked']==1 and c('verify_original_media')['verified']==1
+        relocated_project=relocated_dir/'project.kimo';c('save_project',path=str(relocated_project));moved=json.loads(relocated_project.read_text());strings=moved['tracks'][0]['clips'][0]['effects'][0]['strings'];assert Path(strings['aux_path']).resolve()==texture;strings['aux_path']=new_texture.name;relocated_project.write_text(json.dumps(moved,indent=2)+'\n')
     with Kimo(exe=str(binary),timeout=180) as k:
-        c=k.call;c('load_project',path=str(project));again=render(c,out/'reloaded-native');assert np.array_equal(again.view(np.uint32),actual.view(np.uint32))
-        data=texture.read_bytes();decoy=bytearray(data);decoy[16:20]=struct.pack('<f',.123456);st=texture.stat();texture.write_bytes(decoy);os.utime(texture,ns=(st.st_atime_ns,st.st_mtime_ns))
+        c=k.call;c('load_project',path=str(relocated_project));assert c('verify_original_media')['verified']==1;deps=c('list_dependencies',check_hash=True);item=next(r for r in deps['items'] if r['field'].endswith('.strings.aux_path'));relocated=Path(item['resolved']);assert relocated==new_texture and sha(relocated)==sha(texture);original_item=next(r for r in deps['items'] if r['field']==f'assets[{asset}].path');assert Path(original_item['resolved'])==new_source and sha(new_source)==sha(path);again=render(c,out/'relocated-native');assert np.array_equal(again.view(np.uint32),actual.view(np.uint32))
+        data=relocated.read_bytes();decoy=bytearray(data);decoy[16:20]=struct.pack('<f',.123456);st=relocated.stat();relocated.write_bytes(decoy);os.utime(relocated,ns=(st.st_atime_ns,st.st_mtime_ns))
+        assert relocated.stat().st_size==st.st_size and relocated.stat().st_mtime_ns==st.st_mtime_ns
         target=out/'bad-texture-export'
         try:c('export_scene_linear_exr_sequence',dest_dir=str(target),start_frame=0,frame_count=1,alpha_mode='associated')
         except KimoError as e:assert 'texture SHA/raster verification' in str(e),str(e);assert not target.exists();refusals['same_stat_texture_change']=str(e)
         else:raise AssertionError('same-stat texture change published')
-        finally:texture.write_bytes(data);os.utime(texture,ns=(st.st_atime_ns,st.st_mtime_ns))
+        finally:relocated.write_bytes(data);os.utime(relocated,ns=(st.st_atime_ns,st.st_mtime_ns))
         again=render(c,out/'restored-native');assert np.array_equal(again.view(np.uint32),actual.view(np.uint32))
     frames=[]
     for i in range(4):
@@ -119,7 +129,7 @@ def run(binary,stock,out):
         if i in (0,3):
             refined,*_=independent_frame(sources[i],tex,h,o,refine=True);delta=float(np.max(np.abs(ref.astype(np.float64)-refined.astype(np.float64))));assert delta<2e-7;stats['independent_refinement_error']=max(stats['independent_refinement_error'],delta)
         err=float(np.max(np.abs(actual[i].astype(np.float64)-ref.astype(np.float64))));stats['max_measured_fit_rgba_error']=max(stats['max_measured_fit_rgba_error'],err);assert err<2e-6,(i,err);outside=cov<=1e-12;assert np.array_equal(actual[i][outside].view(np.uint32),sources[i][outside].view(np.uint32));stats['outside_exact_pixels'].append(int(outside.sum()));stats['x_edge'].append(edges[0]);stats['y_edge'].append(edges[1]);assert edges[0]>1 and edges[1]<1.;frames.append((alpha,screen,occ));print('independent native mixed-scale full frame',i,err,flush=True)
-    stats['complete_native_rgba_words']=int(actual.size);stats['quadrature_max_relative_basis_bound']=max(r['max_relative_basis_quadrature_error_bound'] for r in plan['area_rows']);stats['quadrature_evaluations']=sum(r['quadrature_evaluations'] for r in plan['area_rows']);stats['reloaded_and_restored_native_words_exact']=int(actual.size*2);panel(out,sources,actual,frames,stats,tex)
+    stats['complete_native_rgba_words']=int(actual.size);stats['quadrature_max_relative_basis_bound']=max(r['max_relative_basis_quadrature_error_bound'] for r in plan['area_rows']);stats['quadrature_evaluations']=sum(r['quadrature_evaluations'] for r in plan['area_rows']);stats['relocated_and_restored_native_words_exact']=int(actual.size*2);panel(out,sources,actual,frames,stats,tex)
     proof={**evidence,'binary_sha256':sha(binary),'measurement_source':sealed,'fits':fits,'known':known,'plan':plan,'stats':stats,'refusals':refusals,'oracle':'Independent 8x8 corner homography solve, direct inverse global UV and sample-center associated bilinear interpolation, polygon clipping minus holdout intersection and symmetric positive degree-five triangle integration; independently subdivided convergence check.','files_sha256':{str(p.relative_to(out)):sha(p) for p in out.rglob('*') if p.is_file()}};(out/'proof.json').write_text(json.dumps(proof,indent=2)+'\n');print(json.dumps({'stats':stats,'refusals':list(refusals),'panel_sha256':sha(out/'comparison.png')},indent=2))
 
 
