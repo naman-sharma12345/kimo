@@ -109,7 +109,7 @@ def inspect(path,gamut,w,h,record=None):
         if record is not None:
             assert head["kimoTimelineFrame"]==record and head["kimoAlphaMode"]=="straight",head
             assert head["kimoProjectFps"]==float(RATE)
-            assert abs(head["kimoTimelineSeconds"]-sec(record))<=2*np.spacing(sec(record)) 
+            assert abs(head["kimoTimelineSeconds"]-sec(record))<=2*np.spacing(sec(record))
         a=np.stack([c[k].pixels.copy() for k in "RGBA"],axis=-1)
     assert a.shape==(h,w,4) and a.dtype==np.float32 and np.isfinite(a).all()
     assert np.all(a[:,:,3]==1.)
