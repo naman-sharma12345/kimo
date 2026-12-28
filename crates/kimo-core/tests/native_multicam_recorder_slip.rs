@@ -147,7 +147,8 @@ fn direct_cuts(paths: &[PathBuf], cuts: &[(usize, i64, i64, i64)]) -> Session {
         json!({"name":"Independent flat cuts"}),
         "track_id",
     );
-    let assets = paths[..3]
+    let count = cuts.iter().map(|(angle, _, _, _)| angle + 1).max().unwrap();
+    let assets = paths[..count]
         .iter()
         .map(|p| id(&mut s, "import_media", json!({"path":p}), "asset_id"))
         .collect::<Vec<_>>();
@@ -882,4 +883,292 @@ fn resized_multicam_keeps_full_inventory_stable_cuts_and_independently_rounded_n
         apply_args(&slip, &q),
     );
     bad(&mut thin, "plan_multicam_record_resize", ext, "FIR handles");
+}
+
+#[test]
+fn managed_camera_online_replace_reaches_all_live_cuts_and_retained_off_reel_handles() {
+    let dir = Dir::new();
+    let paths = [
+        "a.mov",
+        "b.mov",
+        "c.mov",
+        "online.mov",
+        "alpha.mov",
+        "aspect.mov",
+        "unpinned.mov",
+        "boom.wav",
+        "radio.wav",
+    ]
+    .map(|f| dir.0.join(f));
+    for (i, seed) in [3, 29, 43, 11, 17, 21, 25].into_iter().enumerate() {
+        movie(&paths[i], seed);
+    }
+    // Independently alter source types without changing record timing/raster.
+    let alter = |from: &Path, to: &Path, args: &[&str]| {
+        assert!(
+            Command::new("ffmpeg")
+                .args(["-nostdin", "-v", "error", "-y", "-i"])
+                .arg(from)
+                .args(args)
+                .arg(to)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    alter(
+        &paths[3],
+        &paths[4],
+        &[
+            "-an",
+            "-c:v",
+            "png",
+            "-pix_fmt",
+            "rgba",
+            "-threads:v",
+            "1",
+            "-video_track_timescale",
+            "30000",
+        ],
+    );
+    alter(
+        &paths[3],
+        &paths[5],
+        &[
+            "-an",
+            "-c:v",
+            "copy",
+            "-aspect",
+            "2:1",
+            "-video_track_timescale",
+            "30000",
+        ],
+    );
+    bwf(&paths[7], 48000, 1, 7);
+    bwf(&paths[8], 96000, 2, 19);
+    let mut s = fresh();
+    protected(&mut s);
+    let ids = paths
+        .iter()
+        .map(|p| id(&mut s, "import_media", json!({"path":p}), "asset_id"))
+        .collect::<Vec<_>>();
+    op(
+        &mut s,
+        "pin_original_media",
+        json!({"asset_ids":ids.iter().enumerate().filter(|(i,_)|*i!=6).map(|(_,id)|id).collect::<Vec<_>>() }),
+    );
+    const A: u64 = 4701;
+    const B: u64 = 9403;
+    let req = json!({"record_in_frame":1,"record_out_frame":13,
+        "cameras":[{"role":"wide","asset_id":ids[0],"record_in_frame":0,"record_out_frame":9,"source_in_frame":2},
+            {"role":"side","asset_id":ids[1],"record_in_frame":2,"record_out_frame":8,"source_in_frame":5},
+            {"role":"reverse","asset_id":ids[2],"record_in_frame":8,"record_out_frame":15,"source_in_frame":7}],
+        "sound":[{"role":"boom","asset_id":ids[7],"source_in_sample":A,"source_clock":"native_wave","source_rate_hz":48000},
+                 {"role":"radio","asset_id":ids[8],"source_in_sample":B,"source_clock":"native_wave","source_rate_hz":96000}],
+        "picture_segments":[{"angle":0,"record_in_frame":1,"record_out_frame":3},{"angle":1,"record_in_frame":3,"record_out_frame":6},
+            {"angle":0,"record_in_frame":6,"record_out_frame":8},{"angle":2,"record_in_frame":8,"record_out_frame":13}]});
+    let pq = plan(&mut s, "plan_native_multicam_assembly", &req);
+    let assembled = op(
+        &mut s,
+        "apply_native_multicam_assembly",
+        apply_args(&req, &pq),
+    );
+    let gid = assembled["multicam_id"].as_str().unwrap();
+    let tid = assembled["track_id"].as_str().unwrap();
+    let g0 = s.project.editorial.multicams[gid].clone();
+    let original_tracks = s.project.tracks.clone();
+    let current_cut = |s: &Session, i: usize| {
+        s.project.tracks.iter().find(|t| t.id == tid).unwrap().clips[i].clone()
+    };
+    let shot_ids = (0..4)
+        .map(|i| current_cut(&s, i).id.clone())
+        .collect::<Vec<_>>();
+    let base = dir.0.join("base.kimo");
+    op(&mut s, "save_project", json!({"path":base}));
+    let baseline = frames(&mut direct_cuts(
+        &paths,
+        &[(0, 1, 3, 3), (1, 3, 6, 6), (0, 6, 8, 8), (2, 8, 13, 7)],
+    ));
+    let expected = frames(&mut direct_cuts(
+        &paths,
+        &[(3, 1, 3, 12), (1, 3, 6, 6), (3, 6, 8, 17), (2, 8, 13, 7)],
+    ));
+    exact_frames(&mut s, &baseline);
+    let pcm = exact_mix(&s, A, B);
+    for f in 0..END as usize {
+        assert_eq!(baseline[f] == expected[f], !matches!(f, 1 | 2 | 6 | 7));
+    }
+    let q = json!({"multicam_id":gid,"camera_recipe_clip_id":g0.angles[0].id,"replacement_asset_id":ids[3],"replacement_source_in_frame":11});
+    let tool = "plan_multicam_camera_replace";
+    let apply = "apply_multicam_camera_replace";
+    let different = |asset: &str| {
+        let mut p = q.clone();
+        p["replacement_asset_id"] = json!(asset);
+        p
+    };
+    bad(&mut s, tool, different(&ids[6]), "reviewed full pin");
+    bad(&mut s, tool, different(&ids[4]), "matching declared native");
+    bad(
+        &mut s,
+        tool,
+        different(&ids[5]),
+        "online picture replacement",
+    );
+    let mut wrong = q.clone();
+    wrong["camera_recipe_clip_id"] = json!(g0.angles[3].id);
+    bad(&mut s, tool, wrong, "stable managed picture camera recipe");
+    let mut wrong = q.clone();
+    wrong["camera_recipe_clip_id"] = json!(shot_ids[0]);
+    bad(&mut s, tool, wrong, "stable managed picture camera recipe");
+    let mut short = q.clone();
+    short["replacement_source_in_frame"] = json!(22);
+    bad(&mut s, tool, short, "complete retained camera availability");
+    let mut nop = different(&ids[0]);
+    nop["replacement_source_in_frame"] = json!(2);
+    let h = s.undo.len();
+    let p = plan(&mut s, tool, &nop);
+    let r = op(&mut s, apply, apply_args(&nop, &p));
+    assert_eq!(r["no_history"], true);
+    assert_eq!(s.undo.len(), h);
+    op(&mut s, "set_track", json!({"track_id":tid,"locked":true}));
+    bad(&mut s, tool, q.clone(), "locked");
+    op(&mut s, "set_track", json!({"track_id":tid,"locked":false}));
+    let review = plan(&mut s, tool, &q);
+    assert_eq!(review["selected_live_cuts"].as_array().unwrap().len(), 2);
+    assert_eq!(review["availability_in_frame"], 0);
+    assert_eq!(review["availability_out_frame"], 9);
+    assert_eq!(review["selected_live_cuts"][1]["new_source_in_frame"], 17);
+    let mut stale = apply_args(&q, &review);
+    stale["replacement_source_in_frame"] = json!(10);
+    bad(&mut s, apply, stale, "stale");
+    for file in [&paths[0], &paths[3]] {
+        let data = std::fs::read(file).unwrap();
+        let stamp = std::fs::metadata(file).unwrap().modified().unwrap();
+        let swap = |b: &[u8]| {
+            std::fs::write(file, b).unwrap();
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(file)
+                .unwrap()
+                .set_times(std::fs::FileTimes::new().set_modified(stamp))
+                .unwrap();
+        };
+        let mut decoy = data.clone();
+        *decoy.last_mut().unwrap() ^= 1;
+        swap(&decoy);
+        bad(&mut s, apply, apply_args(&q, &review), "identity");
+        swap(&data);
+    }
+    let before = (0..6).map(|i| current_cut(&s, i)).collect::<Vec<_>>();
+    let h = s.undo.len();
+    let answer = op(&mut s, apply, apply_args(&q, &review));
+    assert_eq!(s.undo.len(), h + 1);
+    assert_eq!(answer["old_asset_id"], ids[0]);
+    assert_eq!(answer["new_asset_id"], ids[3]);
+    for i in 0..6 {
+        let c = current_cut(&s, i);
+        assert_eq!(c.id, before[i].id);
+        assert_eq!(c.start.to_bits(), before[i].start.to_bits());
+        assert_eq!(c.duration.to_bits(), before[i].duration.to_bits());
+        assert_eq!(std::sync::Arc::ptr_eq(&before[i], &c), i != 0 && i != 2);
+    }
+    let g = &s.project.editorial.multicams[gid];
+    assert_eq!(g.switches, g0.switches);
+    assert_eq!(g.generated_ids, g0.generated_ids);
+    assert_eq!(
+        serde_json::to_vec(&g.angles[1..]).unwrap(),
+        serde_json::to_vec(&g0.angles[1..]).unwrap()
+    );
+    assert_eq!(g.angles[0].id, g0.angles[0].id);
+    assert_eq!(g.angles[0].name, g0.angles[0].name);
+    assert_eq!(
+        g.angles[0].duration.to_bits(),
+        g0.angles[0].duration.to_bits()
+    );
+    assert_eq!(
+        serde_json::to_vec(&s.project.tracks[0]).unwrap(),
+        serde_json::to_vec(&original_tracks[0]).unwrap()
+    );
+    assert_eq!(exact_mix(&s, A, B), pcm);
+    exact_frames(&mut s, &expected);
+    op(&mut s, "undo", json!({}));
+    exact_frames(&mut s, &baseline);
+    assert_eq!(exact_mix(&s, A, B), pcm);
+    op(&mut s, "redo", json!({}));
+    exact_frames(&mut s, &expected);
+    let online = dir.0.join("online.kimo");
+    op(&mut s, "save_project", json!({"path":online}));
+    let mut open = branch(&online);
+    exact_frames(&mut open, &expected);
+    assert_eq!(exact_mix(&open, A, B), pcm);
+    let mut base_session = branch(&base);
+    let merge = json!({"base":format!("file:{}",base.display()),"theirs":format!("file:{}",online.display()),"merge_profile":"verified_editorial","on_conflict":"fail","dry_run":true});
+    let blocked = plan(&mut base_session, "project_merge", &merge);
+    assert_eq!(blocked["admissible"], false);
+    assert!(
+        blocked["blocker"]
+            .as_str()
+            .unwrap()
+            .contains("fixed audio recipe")
+    );
+    // The absolute camera anchor is neither resized group-in nor first
+    // selected cut. Replace an entirely inactive camera first, then restore
+    // both old shots explicitly against the *new* original version.
+    let trim = json!({"multicam_id":gid,"record_in_frame":9,"record_out_frame":12,"head_segments":[],"tail_segments":[]});
+    let p = plan(&mut base_session, "plan_multicam_record_resize", &trim);
+    op(
+        &mut base_session,
+        "apply_multicam_record_resize",
+        apply_args(&trim, &p),
+    );
+    let p = plan(&mut base_session, tool, &q);
+    assert_eq!(p["selected_live_cuts"].as_array().unwrap().len(), 0);
+    let track_before = base_session
+        .project
+        .tracks
+        .iter()
+        .find(|t| t.id == tid)
+        .unwrap()
+        .clips
+        .clone();
+    op(&mut base_session, apply, apply_args(&q, &p));
+    let tr = base_session
+        .project
+        .tracks
+        .iter()
+        .find(|t| t.id == tid)
+        .unwrap();
+    assert!(
+        track_before
+            .iter()
+            .zip(&tr.clips)
+            .all(|(a, b)| std::sync::Arc::ptr_eq(a, b))
+    );
+    let restore = json!({"multicam_id":gid,"record_in_frame":1,"record_out_frame":13,
+        "head_segments":[{"angle":0,"record_in_frame":1,"record_out_frame":3},{"angle":1,"record_in_frame":3,"record_out_frame":6},{"angle":0,"record_in_frame":6,"record_out_frame":8},{"angle":2,"record_in_frame":8,"record_out_frame":9}],
+        "tail_segments":[{"angle":2,"record_in_frame":12,"record_out_frame":13}]});
+    let inactive = dir.0.join("inactive.kimo");
+    op(&mut base_session, "save_project", json!({"path":inactive}));
+    let mut reopened = branch(&inactive);
+    let p = plan(&mut reopened, "plan_multicam_record_resize", &restore);
+    op(
+        &mut reopened,
+        "apply_multicam_record_resize",
+        apply_args(&restore, &p),
+    );
+    exact_frames(&mut reopened, &expected);
+    assert_eq!(exact_mix(&reopened, A, B), pcm);
+    let reangle = json!({"multicam_id":gid,"record_in_frame":3,"record_out_frame":4,"angle":0});
+    let p = plan(&mut reopened, "plan_multicam_picture_range", &reangle);
+    op(
+        &mut reopened,
+        "apply_multicam_picture_range",
+        apply_args(&reangle, &p),
+    );
+    let reference = frames(&mut direct_cuts(
+        &paths,
+        &[(3, 1, 4, 12), (1, 4, 6, 7), (3, 6, 8, 17), (2, 8, 13, 7)],
+    ));
+    exact_frames(&mut reopened, &reference);
+    assert_eq!(exact_mix(&reopened, A, B), pcm);
 }
