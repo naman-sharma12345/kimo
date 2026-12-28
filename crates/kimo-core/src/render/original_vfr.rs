@@ -805,6 +805,52 @@ pub(super) fn clock_for(
     }
     plan(p, c, b)
 }
+/// The admitted profile is a native-size fully opaque source with at most
+/// an alpha-preserving grade. Integer translation is an exact row copy, not
+/// a four-tap filter: accumulating zero-weight neighbors can erase the sign
+/// of an original -0. Leave generic samplers and all other clips unchanged.
+pub(super) fn place_native_grid(
+    p: &Project,
+    c: &Clip,
+    src: &super::Frame,
+    dx: f64,
+    dy: f64,
+    scale: f64,
+    rotation: f64,
+) -> Option<super::Frame> {
+    if !p.color_pipeline.enabled
+        || !matches!(&c.source, Source::Media{asset} if has_binding(p,asset))
+        || scale != 1.
+        || rotation != 0.
+        || (dx == 0. && dy == 0.)
+        || dx.fract() != 0.
+        || dy.fract() != 0.
+        || dx.abs() > f64::from(p.width)
+        || dy.abs() > f64::from(p.height)
+        || src.w != p.width as usize
+        || src.h != p.height as usize
+    {
+        return None;
+    }
+    let (w, h) = (src.w, src.h);
+    let (sx, sy) = ((-dx).max(0.) as usize, (-dy).max(0.) as usize);
+    let (tx, ty) = (dx.max(0.) as usize, dy.max(0.) as usize);
+    let (nw, nh) = (w - sx - tx, h - sy - ty);
+    let mut out = super::pool_take(w, h);
+    super::LAST_RECT.with(|r| r.set(None));
+    if nw != 0 && nh != 0 {
+        for y in 0..nh {
+            if y % 64 == 0 {
+                crate::guard::check();
+            }
+            let from = ((sy + y) * w + sx) * 4;
+            let to = ((ty + y) * w + tx) * 4;
+            out.d[to..to + nw * 4].copy_from_slice(&src.d[from..from + nw * 4]);
+        }
+        super::LAST_RECT.with(|r| r.set(Some((tx, ty, tx + nw - 1, ty + nh - 1))));
+    }
+    Some(out)
+}
 /// Shared identity for the actual raw record window. Creative fields do
 /// not change the source selection. Source trims, path, project clock,
 /// native evidence or working gamut invalidate even a caller's warm cache.

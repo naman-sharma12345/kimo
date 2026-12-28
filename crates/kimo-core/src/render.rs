@@ -1844,7 +1844,7 @@ pub fn render_frame_opts(p_in: &Project, t: f64, cache: &Cache, transparent: boo
                 let rot0 = xprop(p, c, "rotation", lt) + rot_extra;
                 transition_blur(&f, bbf, &samples, (sc, rot0, dx, dy))
             }
-            else { from_tb = true; transform_bb(&f, bbf, sc, xprop(p, c, "rotation", lt) + rot_extra, dx, dy) };
+            else { from_tb = true; let rot=xprop(p, c, "rotation", lt) + rot_extra; original_vfr::place_native_grid(p,c,&f,dx,dy,sc,rot).unwrap_or_else(||transform_bb(&f, bbf, sc, rot, dx, dy)) };
         prof("transform", tp);
         // Stabilize, Synthesize Edges: opt-in, only media clips the stabilizer gave stab_fill and the stab_s* path; the fill can write outside
         // transform_bb's rect, so the blend scans the whole frame and the buffer is not handed back to the pool

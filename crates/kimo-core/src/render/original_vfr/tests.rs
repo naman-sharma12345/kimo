@@ -653,6 +653,28 @@ fn creative_native_vfr_static_crop_affine_grade_and_raw_cache_identity() {
         json!({"clip_id":clip,"kind":"linear_grade","params":{"exposure":1,"gain_r":1.5,"gain_g":0.5,"offset":-0.125}}),
     );
     assert!(has_creative_project(&s.project));
+    // A transparent accumulator must not erase a legitimate negative zero
+    // by summing zero-weight resampling taps on a pure pixel translation.
+    let test_texels = crate::effects::Frame {
+        w: W,
+        h: H,
+        d: [-0.0, -1.0e-29, 450., 1.].repeat(W * H),
+    };
+    let placed = place_native_grid(
+        &s.project,
+        s.project.find_clip(&clip).unwrap(),
+        &test_texels,
+        7.,
+        -3.,
+        1.,
+        0.,
+    )
+    .unwrap();
+    let j = 7 * 4;
+    assert_eq!(placed.d[j].to_bits(), (-0.0f32).to_bits());
+    assert_eq!(placed.d[j + 1].to_bits(), (-1.0e-29f32).to_bits());
+    assert_eq!(&placed.d[j + 2..j + 4], &[450., 1.]);
+    assert!(placed.d[..j].iter().all(|x| x.to_bits() == 0));
     let v = render::render_frame_opts(&s.project, at(8), &cache, true).unwrap();
     for y in 0..H {
         for x in 0..W {

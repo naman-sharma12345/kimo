@@ -118,6 +118,35 @@ def setup(k, src, w,h,gamut,source_in):
 def prop(k,clip,key,value):
     k.call("set_property",clip_id=clip,property=key,value=value)
 
+def precision_trial(k, folder, clip, effect, input_rgb, gamut, rf):
+    """One channel vanishes *with sign*, another is tiny, beside >1 light."""
+    folder.mkdir()
+    gain=[0.,1.e-24,100.]
+    for key,value in dict(exposure=0.,offset=0.,gain_r=gain[0],gain_g=gain[1],gain_b=gain[2]).items():
+        k.call("set_effect_param",clip_id=clip,effect_id=effect,param=key,value=value)
+    prop(k,clip,"opacity",1.)
+    source=(input_rgb[...,:3].astype(np.float64)*np.asarray(gain,dtype=np.float32).astype(np.float64)).astype(np.float32)
+    h,w,_=source.shape
+    result={}
+    for x,y,name in [(0,0,"identity"),(-13,7,"translated")]:
+        prop(k,clip,"x",x);prop(k,clip,"y",y)
+        target=folder/name
+        k.call("export_scene_linear_exr_sequence",dest_dir=str(target),alpha_mode="associated",start_frame=rf,frame_count=1)
+        got=pixels(target/f"frame_{rf:08}.exr",gamut,"associated",rf)
+        x0,x1=max(0,x),min(w,w+x);y0,y1=max(0,y),min(h,h+y)
+        want=np.zeros_like(got);want[y0:y1,x0:x1,:3]=source[y0-y:y1-y,x0-x:x1-x]
+        want[y0:y1,x0:x1,3]=1.
+        negzero=(want[:,:,0]==0.)&np.signbit(want[:,:,0])
+        tiny=(want[:,:,1]<0.)&(np.abs(want[:,:,1])<1.e-20)
+        assert np.count_nonzero(negzero)>0 and np.count_nonzero(tiny)>0 and np.max(want[:,:,2])>100
+        words=got.view(np.uint32)!=want.view(np.uint32)
+        stats={"pixels":w*h,"mismatched_words":int(words.sum()),"mismatched_sign_on_negative_zero":int(np.count_nonzero(negzero & ~np.signbit(got[:,:,0]))),
+               "negative_zero_words":int(negzero.sum()),"tiny_negative_words":int(tiny.sum()),"brightest_channel":float(want[...,2].max())}
+        print(name,"precision",stats,flush=True)
+        assert not words.any(), (name,stats)
+        result[name]=stats
+    return result
+
 def proof(engine, src, folder, w,h,source_in,gamut,dx,dy,opacity,expected_pts,end,baseline):
     folder.mkdir()
     native,rows,pts=inventory(src,w,h)
@@ -155,6 +184,11 @@ def proof(engine, src, folder, w,h,source_in,gamut,dx,dy,opacity,expected_pts,en
             for key,value in [("x",x),("y",y),("opacity",a)]:prop(k,clip,key,value)
             outputs[name]=sequence(k,folder/name,gamut,"straight",rf,1,frames,ordinals,x,y,a)
         for key,value in [("x",dx),("y",dy),("opacity",opacity)]:prop(k,clip,key,value)
+        if gamut==3:
+            outputs["precision"]=precision_trial(k,folder/"precision",clip,effect,frames[j],gamut,rf)
+            for key,value in GRADE.items():
+                k.call("set_effect_param",clip_id=clip,effect_id=effect,param=key,value=value)
+            for key,value in [("x",dx),("y",dy),("opacity",opacity)]:prop(k,clip,key,value)
         right=k.call("split_clip",clip_id=clip,at=sec(START+7))["right_clip_id"]
         saved=folder/"creative-split.kimo";k.call("save_project",path=str(saved))
         project=json.loads(saved.read_text())
@@ -235,9 +269,20 @@ def main():
     ap=argparse.ArgumentParser(description=__doc__)
     for key in ("engine","stock","out"):ap.add_argument("--"+key,required=True,type=Path)
     ap.add_argument("--baseline-refusal-only",action="store_true")
+    ap.add_argument("--precision-only",action="store_true",help="fast synthetic signed-zero/tiny-color adversary")
     a=ap.parse_args();out=a.out.resolve();out.mkdir(parents=True,exist_ok=False)
     stock=a.stock.resolve();engine=a.engine.resolve()
     assert hashlib.sha1(stock.read_bytes()).hexdigest()=="c696ff910e3b1f0812b418f39902f472d5be1b8b"
+    if a.precision_only:
+        src=out/"signed.mp4";make_synthetic(src,96,64)
+        native,rows,pts=inventory(src,96,64);rf=START+8
+        j=bisect_right(pts,Fraction(123)+Fraction((rf-START)*1000)/RATE)-1
+        n=96*64*3//2;f=expected(rec709_native(native[j*n:(j+1)*n],96,64),3)
+        with Kimo(str(engine)) as k:
+            _,clip=setup(k,src,96,64,3,123)
+            effect=k.call("add_managed_linear_effect",clip_id=clip,kind="linear_grade",params=GRADE)["effect_id"]
+            receipt=precision_trial(k,out/"precision",clip,effect,f,3,rf)
+        (out/"proof.json").write_text(json.dumps(receipt,indent=2));return
     real=out/"reviewed-stock.mp4";author(stock,real);append_padding(real)
     synth=out/"signed-chroma.mp4";make_synthetic(synth,96,64);append_padding(synth)
     pts=[r["best_effort_timestamp"] for r in show(stock)["frames"][:24]]
