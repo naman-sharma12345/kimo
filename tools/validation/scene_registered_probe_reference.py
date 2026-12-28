@@ -215,7 +215,7 @@ def run(exe,out):
         # Probe, cutout and gel work all charged before touching the bad SHA.
         q=copy.deepcopy(a);q['reviewed_environment']['polar_bins']=128;q['reviewed_environment']['sha256']='0'*64
         fail('predecode-budget',q,'limit_exceeded')
-        q=copy.deepcopy(a);q['reviewed_environment']['projection']='latlong';fail('ambiguous-projection',q,'projection')
+        q=copy.deepcopy(a);q['reviewed_environment']['projection']='latlong';fail('ambiguous-projection',q,'expected `cell_latlong_y_up`')
         q=copy.deepcopy(a);q['reviewed_environment']['rotation_degrees']=361.;fail('bad-rotation',q,'rotation')
         path=Path(probe['source_path']);original=path.read_bytes();st=path.stat()
         dec=probe_file(out/'decoy.exr',np.flip(values,axis=1).copy(),8,23.5);replacement=Path(dec['source_path']).read_bytes()
