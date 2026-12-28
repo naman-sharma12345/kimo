@@ -27,6 +27,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"examples"))
 from mcp_client import Kimo,KimoError
 
 END=14
+PROJECT_SAMPLES=(END*1001*48000+30000-1)//30000
 LO,HI=samp(1),samp(13)
 COUNT=HI-LO
 A48,A96=321,641
@@ -93,7 +94,7 @@ def oracle(x,y,first48,first96):
     v=y*np.sqrt(.5);centers=first96+2*np.arange(COUNT)
     assert centers.min()>=128 and centers.max()+128<len(v)
     mic96=(np.lib.stride_tricks.sliding_window_view(v,257)[centers-128]@h).astype("<f4")
-    combined=np.zeros((2,samp(END)),dtype="<f4");combined[:,LO:HI]=(mic48+mic96)[None,:]
+    combined=np.zeros((2,PROJECT_SAMPLES),dtype="<f4");combined[:,LO:HI]=(mic48+mic96)[None,:]
     return combined,np.stack((mic48,mic48)),np.stack((mic96,mic96))
 
 def read_float(c,target,n):
@@ -103,14 +104,15 @@ def read_float(c,target,n):
     return np.frombuffer(raw,dtype="<f4").reshape(2,n)
 
 def sound(c,out,label,want):
-    actual=read_float(c,"mix",samp(END));f=out/f"{label}-mix.f32";f.write_bytes(actual.tobytes())
+    actual=read_float(c,"mix",PROJECT_SAMPLES);f=out/f"{label}-mix.f32";f.write_bytes(actual.tobytes())
     err=float(np.max(np.abs(actual-want)));assert err<=1e-7,(label,err)
     p=out/f"{label}.wav";c("export_audio",path=str(p))
     with wave.open(str(p),"rb")as fd:
         assert (fd.getnchannels(),fd.getsampwidth(),fd.getframerate())==(2,2,SR)
         got=np.frombuffer(fd.readframes(fd.getnframes()),dtype="<i2").reshape(-1,2)
     exp=(np.clip(want.T,-1,1)*32767).astype("<i2")
-    assert got.shape==exp.shape and np.array_equal(got,exp),(label,np.flatnonzero(got!=exp)[:20])
+    assert got.shape==exp.shape,(label,got.shape,exp.shape)
+    assert np.array_equal(got,exp),(label,np.flatnonzero(got!=exp)[:20])
     return dict(float32_words=int(actual.size),float32_max_abs=err,pcm16_codes=int(got.size),pcm16_max_error=0)
 
 def stems(c,out,label,m48,m96,w48,w96):

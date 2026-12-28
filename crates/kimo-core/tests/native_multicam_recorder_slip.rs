@@ -107,6 +107,9 @@ fn sample(f: i64) -> i64 {
     (2 * f * 1001 * 48000 + 30000) / 60000
 }
 const END: i64 = 14;
+// The existing full-project audio export covers the complete duration with
+// ceil, distinct from each independently rounded fixed recorder boundary.
+const PROJECT_SAMPLES: usize = ((END * 1001 * 48000 + 30000 - 1) / 30000) as usize;
 fn protected(s: &mut Session) -> String {
     let tr = id(
         s,
@@ -277,7 +280,7 @@ fn weights() -> Vec<f64> {
     v
 }
 fn oracle(in48: u64, in96: u64) -> Vec<f32> {
-    let mut out = vec![0f32; sample(END) as usize * 2];
+    let mut out = vec![0f32; PROJECT_SAMPLES * 2];
     let weights = weights();
     for i in sample(1)..sample(13) {
         let n = i - sample(1);
