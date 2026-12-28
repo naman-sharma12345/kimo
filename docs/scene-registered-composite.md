@@ -290,3 +290,152 @@ receiver, native animated CG and shadows, and separate midpoint versus
 actual temporal exposure renders. It verifies the actual shutter package
 by ingesting and re-exporting it at the exact frame clock. The stock
 camera/radiance/sea geometry is not measured by these fixtures.
+
+## Verified material maps across a native registered shot (W27)
+
+The reviewed sequence command now admits optional **opaque native PBR
+material maps** directly inside its actual pinhole geometry/receiver/shutter
+ray loop. A map is a surface property sampled at the foreground intersection,
+not a screen-space decal, tint after rendering, independently resolved beauty
+or an opacity/shadow AOV. A one-center-tap sequence is also a reviewed
+textured still; the legacy standalone registered composite, native beauty
+and geometry-only catcher retain their previous profiles.
+
+Use native slot fields on the explicit primitive/indexed-stream scene's
+materials, as defined in [native scene material textures](scene-material-textures.md).
+Each slot's image index addresses the corresponding ordered
+`reviewed_textures` declaration in the sequence command:
+
+```json
+"reviewed_textures": [
+  {
+    "source_path": "/absolute/material-albedo.tiff",
+    "bytes": 123456,
+    "sha256": "<reviewed-exact-lowercase-sha256>",
+    "domain": {"kind":"color","gamut_id":0,"transfer":"srgb"},
+    "transform": {"offset":[0,0],"scale":[1,1],"rotation_deg":0}
+  },
+  {
+    "source_path": "/absolute/packed-orm.tiff",
+    "bytes": 123456,
+    "sha256": "<reviewed-exact-lowercase-sha256>",
+    "domain": {"kind":"data"}
+  },
+  {
+    "source_path": "/absolute/normal.tiff",
+    "bytes": 123456,
+    "sha256": "<reviewed-exact-lowercase-sha256>",
+    "domain": {"kind":"data"}
+  }
+],
+"normal_tangent_contract": "authored_native_uv_tangent_frame"
+```
+
+Albedo uses the same managed color conversion **before** filtering/mip
+creation into the plate sequence's working scene-linear gamut; metallic
+uses B, roughness G and AO R from raw numerical packed data. AO affects
+explicit diffuse ambient only. Normal maps use the actual transformed UV
+tangent frame and existing signed/rotated/mirrored map conventions, not a
+fabricated screen normal. Slot wrapping and nearest/linear filtering use
+the established native area-correct mip pyramid and analytic ray/triangle
+UV footprint, including the actual spatial sample grid. This remains
+deterministic local isotropic mip filtering, **not** anisotropic EWA,
+normal-variance roughness compensation or a shader graph.
+
+All maps are opaque. There is no map-alpha geometry cutout, opacity
+transmission, displacement, UDIM, material animation, diffuse/specular
+recursive transport, arbitrary shader graph, implicit USD texture
+connection or automatic tangent inference. The UV tangent contract is
+required exactly when an actual referenced material uses a normal map.
+It is not accepted as a mere declaration: every instantiated normal-mapped
+triangle, including off-camera casters and every animated reflected or
+nonuniform placement, must have a nondegenerate UV chart. Its authored
+world tangent must have cosine alignment at least 0.95 with its projected
+increasing-U differential, and its handedness must agree with the actual
+increasing-V orientation. Split/rederive invalid tangent seams. The
+[foreign USD bridge](foreign-scene-usd.md)'s explicitly labeled placeholder
+tangents are not a replacement for actual normal-map tangent derivation.
+This is a strict geometric consistency profile, not a general MikkTSpace
+reconstruction or exact smooth tangent implementation equivalence.
+
+### Reviewed source and shot limits
+
+Every TIFF source is explicit absolute path, exact byte count and SHA-256.
+1..16 maps, 512 MiB per encoded map, 1 GiB aggregate encoded map set, and
+the native 4096 texture-axis/256 MiB prepared mip payload bounds. File
+bytes are streamed only through bounded no-follow/nonblocking Unix or
+non-reparse regular Windows handles into a private output-stage checkout.
+Every consumed snapshot is exact SHA-verified; the actual TIFF decoder
+reads only those private paths. The existing native immutable mip set is
+prepared **once** for the complete shot. Private map copies are rehashed,
+closed and removed after preparation. The original exact hashes and
+source stamps are rechecked after all frame reopen/word verification,
+at the output package's final no-clobber publication boundary. No private
+map copies or internal checkout paths appear in the final package.
+
+All reviewed maps must be bound to actual scene node material slots.
+Texture bindings and conservative 128-million whole-shot lookup work
+are preflighted before TIFF checkout. One nearest slot charges one
+texel; one linear slot charges at most eight (two bilinear mip levels),
+including two role evaluations if sharing an ORM map. Runtime counts
+this bound on actual textured primary intersections, rather than
+claiming it is the number of physical texture memory accesses. Existing
+shot-wide rays, BVH traversal, geometry, frame-count, exact timing and
+memory constraints remain in force. No per-ray texture decode or
+allocation. CPU is the deterministic authoritative FLOAT scene-linear
+path. The existing separate UNORM WGPU preview is not silently
+substituted or claimed as a matching high-end GPU reference.
+
+At each correlated sample, the nearest visible CGI material uses the
+same native physically defined direct GGX and actual geometric
+visibility as native beauty, or the sample uses its finite authored
+receiver Lambertian shadow ratio/holdout, or unmodified original plate.
+Textures cannot change caster geometry or receiver shadow visibility
+in this opaque profile. One raw f64 spatial/temporal sum resolves the
+finished FLOAT32 picture with exact A=1 and bit-preservation of untouched
+stock words. The result remains an ordinary canonical verified EXR
+sequence, ingested into the native timeline without format conversion.
+
+When used, the output provenance additionally records the reviewed map
+descriptors and `texture_stats`, including immutable prepared mip bytes,
+whole-shot fetch plan/charged bound, actual textured samples and
+verified normal-chart triangle count. Untextured W25 omits this metadata
+and continues to use the same original renderer and exact word policy.
+
+### Verification
+
+```sh
+# tifffile independently authors exact opaque RGB16/RGBA16 source maps;
+# official ASWF OpenEXR SDK authors plates and reads actual native outputs.
+python tools/validation/scene_registered_texture_reference.py \
+  --exe /absolute/kimo-mcp --out /new/analytic-proof
+
+python tools/validation/scene_registered_texture_stock.py \
+  --exe /absolute/kimo-mcp --stock /reviewed/clean-rgb16.mkv --out /new/stock-proof
+```
+
+The independent analytic proof evaluates each original spatiotemporal
+sample of a moving rectangular fixture: scene-linear decoded base,
+raw packed metallic/roughness/AO, signed/rotated normal basis, true
+native GGX, actual receiver occlusion, exact frozen photographic camera
+clock, and one final FLOAT cast. An odd NPOT TIFF minifies to its
+correct scene-linear area mean; wrong gamma-domain averaging and
+separately resolved foreground/shadow references demonstrably disagree.
+A textured raw temporal/holdout adversary preserves the single final
+cast's 1-ULP difference. Re-reviewed equal-size/equal-mtime valid TIFF
+substitutions change actual render pixels only after the explicit hash
+change, while the stale review refuses. Unit tests prove that a
+same-stat original swap **after preparation** cannot change the frozen
+map shading and that the final original gate refuses it. Native
+untextured reference, exact timeline replay, wrong role/alpha/normal
+chart and fetch-budget refusals are separate checks.
+
+The stock proof uses actual reviewed CC0 video frames and originally
+authored TIFF16 enamel, metal/rough/AO and engraved tangent normal maps.
+The actual moving native geometry carries these maps through temporal
+shutter sampling. Scalar-material, center-sample and texture-shutter
+native references distinguish material changes and actual exposure;
+receiver shadow visibility remains identical for the corresponding
+scalar and opaque-textured geometry. The source camera/finite
+photo-projection receiver is explicitly authored, not inferred sea
+geometry or photographic radiance.

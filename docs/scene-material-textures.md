@@ -49,3 +49,12 @@ KIMO_TEXTURE_PROOF=/new/proof cargo test -p kimo-core --test scene_material_text
 ```
 
 The output includes exact authored scene/texture input JSON and command report. An explicit color-managed display transform is needed for viewing the native scene-linear EXR. These fixtures qualify this bounded profile only, not universal shader or DCC material import quality.
+
+For a reviewed, timeline-ingestible **textured registered shot with actual
+geometric shutter exposures**, use the optional
+`reviewed_textures` input of
+[render_scene3d_registered_composite_sequence](scene-registered-composite.md#verified-material-maps-across-a-native-registered-shot-w27).
+That separate profile hash-checks and snapshots original TIFFs, prepares
+the mip set once for all frames/taps, and additionally validates the
+actual UV tangent chart. The existing standalone beauty command above
+retains its previous input format and behavior.
