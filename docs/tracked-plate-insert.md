@@ -134,3 +134,107 @@ Unsupported geometry is refused, never quietly downgraded.
   The panel shows original, actual replacement, and joint visible insert
   coverage. The known translations and authored occluder shape are not
   naturally recovered physical scene geometry.
+
+## Opt-in mixed-scale perspective-correct bilinear integral (schema 26)
+
+Set `texture_filter:"projected_bilinear_integral"` in the same reviewed
+authoring call to allow magnification and mixed perspective scaling. Omitting
+it (or selecting `projected_texel_area_minify`) reproduces the existing W27
+filter and reader schema 25 exactly. The explicit new choice is stored and
+bound by the rehearsal's plan hash, and needs reader schema 26. It does not
+change the original plate's source pin/acquisition, masks, editable measured
+corner geometry, external texture SHA, or exact raw-host source clock.
+
+The new reconstruction interpolates **associated working-light RGB and
+alpha** at source sample centres `(i+0.5)/N`. Source intervals between
+adjacent centres are bilinear; explicit half-cells from the boundary to the
+first/last sample centre duplicate the edge samples (clamp-to-edge). Hidden
+RGB at zero alpha contributes nothing. No implicit texture resize, inferred
+detail, screen-space affine UV interpolation, synthetic image enhancement,
+or average texture multiplied by average matte.
+
+All sample-centre reconstruction cells share their exact projected lattice
+vertices. The same analytic pixel/convex-holdout clipping as the minification
+profile provides disjoint visible pieces. Each positive convex piece is
+triangulated and evaluated with the inverse of the **same** fitted
+homography. The four nonnegative local bilinear basis functions are
+rational functions `N₂/Q²` of destination position: a quadratic numerator
+(product of two nonnegative homogeneous affine terms) and a positive
+squared affine denominator. This keeps perspective-correct interpolation
+over the entire native pixel, not merely its centre.
+
+For each triangle choose `q0=(Qmin+Qmax)/2`, so
+`δ=Q/q0−1`, `|δ|≤ρ=(Qmax−Qmin)/(Qmax+Qmin)<1`, with the extrema
+at its three vertices. The Taylor expansion of `(1+δ)^−2` through degree
+`m` has absolute remainder bounded by
+
+```
+T = ρ^(m+1) * ((m+2) − (m+1)*ρ) / (1−ρ)^2
+```
+
+For a nonnegative bilinear basis, the corresponding polynomial's relative
+deviation from its true rational value is bounded by
+`ε=(1+ρ)^2*T`. A positive `k×k` Gauss-Legendre rule on a Duffy-mapped
+triangle integrates that polynomial exactly in exact arithmetic when
+`m=2k−4` (the Duffy Jacobian adds one polynomial degree). Positivity
+then gives the actual integral `I` and quadrature result `J` the bound
+`|I−J| ≤ ε(I+J)`, hence relative error at most `2ε/(1−ε)`
+even when a basis' integral is extremely small. Normalize the four basis
+integrals to their exact geometric area after an explicit numerical
+closure check. The reported bound additionally allows this normalization.
+Use the lowest supported order 2/3/4/6/8 with `ε≤2e−10`; otherwise split
+the largest homogeneous-denominator-variation edge, with depth≤12 and
+explicit work debits. If that cannot verify, refuse rather than fall back
+to a lower-quality filter.
+
+This bound addresses **quadrature truncation in exact arithmetic**, not a
+claim of interval-arithmetic certification of every f64 operation.
+Independent inverse reprojection checks on the same lattice vertices and
+local cell-domain/physical-alpha/area closure guards also reject numerical
+ill-conditioning; boundary rounding only within the declared small
+local-coordinate tolerance is clamped. Geometric area, positive basis
+integrals, compensated associated light/alpha, and final one-time source-over
+are separate. Finite signed/HDR RGB is retained; truly zero contribution
+preserves all host words exactly. Near-zero alpha does not justify
+interpolating hidden straight RGB. The host remains the same pixel-constant
+backdrop model, not reconstructed subpixel scene radiance.
+
+Limits include 1,048,576 native texels, 1,060,000 interpolation patches,
+native canvas and memory caps, 96 disjoint clipped pieces/64 vertices,
+160 million charged work units/frame (each quadrature evaluation debited
+eight units, plus actual geometry/candidate work), and the existing
+1-billion-work/32-million-texel-frames complete rehearsal. Thus large
+magnification, pathological perspective, or huge high-complexity images can
+refuse; no unlimited 4K/8K real-time performance guarantee. Rehearsal rows
+for this opt-in profile report
+`max_projected_interpolation_cell_edge_px`,
+`max_relative_basis_quadrature_error_bound`, and
+`quadrature_evaluations`; unlike a texel-cell area filter those cells are
+between sample centres rather than source pixel boundaries.
+
+Verification:
+
+* Standalone production kernel tests compare mixed-scale complete outputs
+  to independent analytic separable tent integrals and holdout
+  inclusion-exclusion, compare strong rational projection to a closed-form
+  one-dimensional integral, reject beyond bounded perspective, and check
+  zero-alpha hidden-RGB and untouched-host identity. W27 tests remain
+  unchanged.
+* Native `multi_plane_roto` integration test measures the actual sealed
+  two planes, applies 9×160 signed/HDR, partial-alpha input to an approximately
+  109×139 projected screen, and uses direct inverse-coordinate solving,
+  independent clipped-cell/holdout subtraction and positive symmetric
+  degree-five triangle integration over the complete output. Checks same
+  default minification refusal, typed filter/plan/old-schema refusal, and
+  undo/redo/reopen.
+* `tools/validation/tracked_plate_insert_bilinear_stock_proof.py BINARY STOCK_DIR OUT_DIR`
+  builds the controlled CC0 two-plane display/foreground fixture with a
+  separately reviewed **48×180** real-stock FLOAT texture (intentionally
+  mixed x magnification and y minification). Independent 8×8 corner solve,
+  direct global inverse UV reconstruction, exact convex clipping/holdout
+  intersection subtraction, and seven-point symmetric triangle quadrature
+  compare complete actual native EXRs; separately subdivided convergence
+  check strengthens the oracle. The panel and proof quantify exact exterior,
+  known authored motion, interpolation edge widths, actual error, work,
+  quadrature bound and typed refusals. Neither geometry nor absent source
+  resolution is inferred from capture.
