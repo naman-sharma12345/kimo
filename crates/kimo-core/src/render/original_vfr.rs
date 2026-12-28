@@ -19,6 +19,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "original_vfr/managed.rs"]
+mod managed;
+
 const MAX_BYTES: u64 = 256 << 20;
 const MAX_NATIVE: usize = 4096;
 const MAX_PIXELS: u64 = 2_000_000_000;
@@ -42,6 +45,75 @@ pub struct Binding {
 }
 pub(crate) fn has_project(p: &Project) -> bool {
     !p.editorial.original_vfr.is_empty()
+}
+/// Managed native VFR requires the W28 project-schema gate even if the
+/// enrolled asset is temporarily unused. Old readers must not reinterpret it.
+pub(crate) fn has_managed_project(p: &Project) -> bool {
+    has_project(p) && p.color_pipeline.enabled
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum DecodeProfile {
+    Unmanaged,
+    Managed { working_gamut: usize },
+}
+impl DecodeProfile {
+    pub(super) fn cache_tag(self) -> &'static str {
+        match self {
+            Self::Unmanaged => "original_vfr_color_rgba8_v1",
+            Self::Managed { working_gamut: 0 } => "original_vfr_bt709_signed_lanczos3_rec709_v1",
+            Self::Managed { working_gamut: 3 } => "original_vfr_bt709_signed_lanczos3_acescg_v1",
+            // The constructor admits no other working gamut.
+            Self::Managed { .. } => unreachable!("unadmitted native VFR working gamut"),
+        }
+    }
+    pub(super) fn cache_bytes_per_pixel(self) -> usize {
+        match self {
+            Self::Unmanaged => 4,
+            // Count the possible derivative 8-bit quantized cache too, as
+            // ordinary managed decode-cache accounting does.
+            Self::Managed { .. } => 20,
+        }
+    }
+    fn is_managed(self) -> bool {
+        matches!(self, Self::Managed { .. })
+    }
+    fn matches_frames(self, f: &Frames) -> bool {
+        match self {
+            Self::Unmanaged => !f.working_linear && f.linear_buf.is_none(),
+            Self::Managed { .. } => f.working_linear && f.linear_buf.is_some() && f.buf.is_empty(),
+        }
+    }
+}
+pub(super) fn decode_profile(p: &Project) -> Result<DecodeProfile, String> {
+    let q = &p.color_pipeline;
+    if !q.enabled {
+        return Ok(DecodeProfile::Unmanaged);
+    }
+    q.validate()?;
+    if !p.v10()
+        || !q.linear_resample
+        || q.input_gamut != 0
+        || q.input_transfer != 8
+        || ![0, 3].contains(&q.working_gamut)
+        || q.output_gamut != 0
+        || q.output_transfer != 1
+        || q.tone_map
+        || q.gamut_compress
+        || q.mastering.is_some()
+        || q.is_reference_display_master()
+        || p.ocio_view_delivery.is_some()
+        || p.display_finish.is_some()
+        || p.frame_blend_conform
+        || p.hdr_tonemap
+        || p.color_tag_sanity
+        || p.comp3d.as_ref().is_some_and(|v| v.enabled)
+    {
+        return Err("managed original-native VFR requires current-quality explicit native linear resample, BT709 input gamut=0/transfer=8, working Rec709(0) or ACEScg(3), SDR sRGB delivery declaration, no implicit retag/interpolation/tone mapping/OCIO/reference display".into());
+    }
+    Ok(DecodeProfile::Managed {
+        working_gamut: q.working_gamut,
+    })
 }
 fn good_hash(v: &str) -> bool {
     v.len() == 64
@@ -498,8 +570,8 @@ impl Clock {
     }
 }
 fn plan(p: &Project, c: &Clip, b: &Binding) -> Result<Clock, String> {
-    if p.color_pipeline.enabled
-        || p.ocio_view_delivery.is_some()
+    decode_profile(p)?;
+    if p.ocio_view_delivery.is_some()
         || p.display_finish.is_some()
         || p.frame_blend_conform
         || p.hdr_tonemap
@@ -508,7 +580,7 @@ fn plan(p: &Project, c: &Clip, b: &Binding) -> Result<Clock, String> {
         || p.width != b.width
         || p.height != b.height
     {
-        return Err("explicit original-native VFR requires unmanaged native-size SDR project without interpolation or display transforms".into());
+        return Err("explicit original-native VFR requires native-size tagged SDR source on an admitted unmanaged or explicit scene-linear record project without interpolation or display transforms".into());
     }
     if crate::ext::reel_edl::unsupported_picture(p, c)
         || crate::reframe::active(c)
@@ -588,6 +660,7 @@ pub(crate) fn validate_project(p: &Project) -> Result<(), String> {
     if !has_project(p) {
         return Ok(());
     }
+    decode_profile(p)?;
     if p.editorial.original_vfr.len() > MAX_BINDINGS {
         return Err("too many original-native VFR source bindings".into());
     }
@@ -731,6 +804,7 @@ pub(super) struct Window<'a> {
     pub(super) original: PathBuf,
     pub(super) fingerprint: Fingerprint,
     pub(super) clock: Clock,
+    pub(super) profile: DecodeProfile,
 }
 fn select_expr(unique: &[usize]) -> String {
     let mut groups = vec![];
@@ -817,11 +891,25 @@ impl Window<'_> {
         let fs = n
             .checked_mul(4)
             .ok_or("original VFR output frame overflow")?;
-        let bytes = count
-            .checked_mul(fs)
+        let cached_bytes = count
+            .checked_mul(n)
+            .and_then(|v| v.checked_mul(self.profile.cache_bytes_per_pixel()))
             .filter(|in_use| *in_use <= limit)
             .ok_or("original-native VFR exceeds bounded cache budget")?;
-        crate::resource_limits::reserve(bytes.saturating_add(fs.saturating_mul(3)))?;
+        let values = count
+            .checked_mul(fs)
+            .ok_or("original-native VFR record values overflow")?;
+        let scratch = if self.profile.is_managed() {
+            managed::scratch_bytes(b.width as usize, b.height as usize)?
+        } else {
+            fs.checked_mul(3)
+                .ok_or("original-native VFR scratch overflow")?
+        };
+        crate::resource_limits::reserve(
+            cached_bytes
+                .checked_add(scratch)
+                .ok_or("original-native VFR bounded working set overflow")?,
+        )?;
         let ord = (start..start + count)
             .map(|k| self.clock.ordinal(b, k))
             .collect::<Result<Vec<_>, _>>()?;
@@ -835,7 +923,23 @@ impl Window<'_> {
         }
         b.matches(snapshot.original_fingerprint())?;
         // Independently verify selected native luma/chroma words at each
-        // exact original ordinal before using its ordinary RGBA conversion.
+        // exact original ordinal. The managed route consumes those exact
+        // signed-source code words directly, never unsigned RGB or a proxy.
+        let mut converter = match self.profile {
+            DecodeProfile::Unmanaged => None,
+            DecodeProfile::Managed { working_gamut } => Some(managed::Converter::new(
+                b.width as usize,
+                b.height as usize,
+                working_gamut,
+            )?),
+        };
+        let mut linear = Vec::<f32>::new();
+        if converter.is_some() {
+            linear
+                .try_reserve_exact(values)
+                .map_err(|_| "managed native VFR working record allocation refused")?;
+        }
+        let mut used_linear = 0usize;
         let mut yuv = decode_selected(
             snapshot.member(),
             &filter,
@@ -851,16 +955,42 @@ impl Window<'_> {
             if crate::deps::sha256_hex(&raw) != b.native_yuv420p_frame_sha256[i] {
                 return Err(format!("actual original-native VFR ordinal {i} did not match reviewed original pixel hash"));
             }
+            if let Some(c) = converter.as_mut() {
+                let working = c.decode(&raw)?;
+                if working.len() != fs {
+                    return Err("managed native VFR returned incomplete working frame".into());
+                }
+                while ord.get(used_linear) == Some(&i) {
+                    linear.extend_from_slice(&working);
+                    used_linear += 1;
+                }
+            }
         }
         if yuv.next()?.is_some() {
             return Err("excess original VFR ordinal evidence".into());
         }
         yuv.finish()?;
         drop(yuv);
+        if converter.is_some() {
+            if used_linear != count || linear.len() != values {
+                return Err("incomplete managed original-native VFR record window".into());
+            }
+            snapshot.verify_snapshot(d)?;
+            snapshot.verify_original(&self.original, d)?;
+            return Ok(Frames {
+                still: false,
+                working_linear: true,
+                quantized: Default::default(),
+                linear_buf: Some(linear),
+                buf: Vec::new(),
+                fs,
+                first: start,
+            });
+        }
         let mut native = decode_selected(snapshot.member(), &filter, unique.len(), fs, "rgba", d)?;
         let mut result = Vec::new();
         result
-            .try_reserve_exact(bytes)
+            .try_reserve_exact(values)
             .map_err(|_| "original-native VFR bounded record allocation refused")?;
         let mut used = 0usize;
         for &i in &unique {
@@ -872,7 +1002,7 @@ impl Window<'_> {
                 used += 1;
             }
         }
-        if native.next()?.is_some() || used != count || result.len() != bytes {
+        if native.next()?.is_some() || used != count || result.len() != values {
             return Err("incomplete exact original-native VFR record window".into());
         }
         native.finish()?;
@@ -903,6 +1033,7 @@ pub(super) fn validate_render_cache(
         return Ok(());
     }
     validate_project(p)?;
+    let profile = decode_profile(p)?;
     for tr in &p.tracks {
         if crate::model::effective_mute(&p.tracks, tr) {
             continue;
@@ -920,10 +1051,14 @@ pub(super) fn validate_render_cache(
             let clock = plan(p, c, b)?;
             let i = super::media_index(c, (t - c.start).max(0.), p.fps);
             let marker = b.digest()?;
+            let color_marker = format!("|{}|{marker}", profile.cache_tag());
             if i >= clock.len
                 || cache.original_vfr_proofs.get(asset) != Some(&marker)
                 || !cache.frames.get(&c.id).is_some_and(|(sig, fr, _)| {
-                    sig.starts_with("original_vfr|") && sig.ends_with(&marker) && fr.covers(i, i)
+                    sig.starts_with("original_vfr|")
+                        && sig.ends_with(&color_marker)
+                        && profile.matches_frames(fr)
+                        && fr.covers(i, i)
                 })
             {
                 return Err("original-native VFR exact authored record frame has not been prepared; no implicit hold/proxy fallback".into());
@@ -983,10 +1118,12 @@ pub(crate) fn set_conform(p: &Project, id: &str, enable: bool) -> Result<(Projec
     validate_project(&candidate)?;
     snapshot.verify_snapshot(d)?;
     snapshot.verify_original(&path, d)?;
-    Ok((
-        candidate,
-        json!({"asset_id":id,"original_native_vfr":true,"original_sha256":b.original_sha256,"native_frames":b.presentation_ticks.len(),"source_time_base_num":b.source_time_base_num,"source_time_base_den":b.source_time_base_den,"exclusive_end_tick":b.exclusive_end_tick,"presentation_policy":"half_open_native_hold","scope":"all clips using this original asset","proxy_substitution":false}),
-    ))
+    let profile = decode_profile(&candidate)?;
+    let mut report = json!({"asset_id":id,"original_native_vfr":true,"original_sha256":b.original_sha256,"native_frames":b.presentation_ticks.len(),"source_time_base_num":b.source_time_base_num,"source_time_base_den":b.source_time_base_den,"exclusive_end_tick":b.exclusive_end_tick,"presentation_policy":"half_open_native_hold","scope":"all clips using this original asset","proxy_substitution":false});
+    if let DecodeProfile::Managed { working_gamut } = profile {
+        report["working_color"] = json!({"profile":profile.cache_tag(),"native_color":"BT709 limited-range left-sited progressive 8-bit YUV420P","chroma_reconstruction":"normalized Lanczos3, explicit left sample centers, edge replication","working_gamut":working_gamut,"sample_type":"FLOAT32","unsigned_rgb_intermediate":false,"source_excursions_clamped":false,"reference_white_measured":false});
+    }
+    Ok((candidate, report))
 }
 #[cfg(test)]
 #[path = "original_vfr/tests.rs"]

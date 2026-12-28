@@ -716,11 +716,11 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
             // Exclusive original-native half-open conform: before any
             // ordinary preview/analysis proxy, decoder mode, speculative
             // seek or fps filter can reinterpret the authored source.
-            let clock=original_vfr::clock_for(p,c,binding,fps,independent)?;
+            let clock=original_vfr::clock_for(p,c,binding,fps,independent)?;let profile=original_vfr::decode_profile(p)?;
             if cache.temporal_scope||cache.independent_rate_scope{return Err("bound original-native VFR currently requires ordinary top-level record-grid preparation".into())}
             let (t0,t1)=times[&c.id];let total=clock.len;
             let (ia,ib)=if all{(0,total-1)}else{(media_index(c,(t0-c.start).max(0.),fps).min(total-1),(((t1-c.start).max(0.)*fps).ceil()as usize).min(total-1))};
-            let fs=(p.width as usize).checked_mul(p.height as usize).and_then(|n|n.checked_mul(4)).ok_or("native VFR canvas overflow")?;
+            let fs=(p.width as usize).checked_mul(p.height as usize).and_then(|n|n.checked_mul(profile.cache_bytes_per_pixel())).ok_or("native VFR canvas overflow")?;
             let room=(limit/media_count/fs.max(1)).min(256);
             let count=if all{total}else{(ib-ia+1).max(window.min(256)).min(total-ia).min(room)};
             if count==0||count>room||count<ib-ia+1{return Err("original-native VFR requested exact range exceeds bounded cache budget".into())}
@@ -730,10 +730,10 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
             let canonical=crate::media_pins::resolved_original(p,a)?;
             crate::media_pins::prepare_verified_snapshot_fingerprint(p,asset,&canonical,&fp,&mut cache.media_verified)?;
             let path=original.to_str().ok_or("non-UTF8 original VFR source")?.to_owned();
-            let sig=format!("original_vfr|{asset}|{}|{}|{}|{}|{}|{}|{path}|{map_key}",c.id,c.start.to_bits(),c.in_point.to_bits(),c.duration.to_bits(),fps.to_bits(),clock.begin);
+            let sig=format!("original_vfr|{asset}|{}|{}|{}|{}|{}|{}|{path}|{}|{map_key}",c.id,c.start.to_bits(),c.in_point.to_bits(),c.duration.to_bits(),fps.to_bits(),clock.begin,profile.cache_tag());
             if let Some((old,fr,_))=cache.frames.get(&c.id){if old==&sig&&fr.covers(ia,ib){continue}}
             cache.frames.remove(&c.id);
-            jobs.push(DecodeJob{c,apath:path.clone(),orig:path,start:ia,count,seek_base:None,sig,ia,ib,selected:false,using_preview_proxy:false,alias:None,via_file:false,fps,independent:false,joint_snapshot:None,original_vfr:Some(original_vfr::Window{binding,original,fingerprint:fp,clock})});
+            jobs.push(DecodeJob{c,apath:path.clone(),orig:path,start:ia,count,seek_base:None,sig,ia,ib,selected:false,using_preview_proxy:false,alias:None,via_file:false,fps,independent:false,joint_snapshot:None,original_vfr:Some(original_vfr::Window{binding,original,fingerprint:fp,clock,profile})});
             continue;
         }
         c.validate_analytic_picture_span(fps)?;
