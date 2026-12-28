@@ -885,6 +885,7 @@ fn verified_vfr_clip_refuses_ambiguous_authored_timing_transforms_and_stale_file
             switches: vec![],
             audio_angle: 0,
             native_audio_angles: vec![],
+            retained_camera_availability: false,
             start: 0.,
             duration: 1.,
         },

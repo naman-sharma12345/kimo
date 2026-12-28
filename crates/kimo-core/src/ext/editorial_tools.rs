@@ -902,7 +902,7 @@ fn add_multicam_inner(ss:&mut Session,a:&Value)->Result<Value,String>{
     let initial=angles.iter().position(|c|angle_has_picture(&ss.project,c)).unwrap_or(0);
     let id=ss.project.gen_id("multicam");let tid=ss.project.gen_id("track");
     ss.project.editorial.multicams.insert(id.clone(),Multicam{
-        track_id:tid.clone(),angles,switches:vec![(0.,initial)],audio_angle,native_audio_angles:vec![],start,duration:end-start,
+        track_id:tid.clone(),angles,switches:vec![(0.,initial)],audio_angle,native_audio_angles:vec![],retained_camera_availability:false,start,duration:end-start,
         grid_fps:Some(fps),generated_ids:Default::default(),generated_digest:None,
     });
     for t in &mut ss.project.tracks {t.clips.retain(|c|!names.contains(&c.id));}

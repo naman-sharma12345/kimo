@@ -739,10 +739,17 @@ pub(super) fn audit_member_scope<'a>(
     members: impl Iterator<Item = &'a Member>,
     candidate: &mut Project,
 ) -> Result<(), String> {
+    audit_clip_ids(p, members.map(|m| m.clip_id.as_str()), candidate)
+}
+pub(super) fn audit_clip_ids<'a>(
+    p: &Project,
+    ids: impl Iterator<Item = &'a str>,
+    candidate: &mut Project,
+) -> Result<(), String> {
     let mut changes = Changes::default();
-    for m in members {
+    for id in ids {
         changes.push(
-            &m.clip_id,
+            id,
             Some(Move {
                 start: 0.,
                 duration: None,

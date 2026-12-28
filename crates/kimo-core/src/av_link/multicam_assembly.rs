@@ -386,6 +386,7 @@ fn run(s: &mut Session, a: &Value, apply: bool) -> Result<Value, String> {
         generated_digest: None,
         track_id: tid.clone(),
         native_audio_angles: (first_sound..angles.len()).collect(),
+        retained_camera_availability: false,
         angles,
         switches: vec![],
         audio_angle: first_sound,

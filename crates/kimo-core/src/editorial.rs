@@ -78,6 +78,10 @@ pub struct Multicam {
     /// sample boundaries at the picture group's absolute frame edges.
     #[serde(default,skip_serializing_if="Vec::is_empty")]
     pub native_audio_angles: Vec<usize>,
+    /// Opt-in schema 27: the camera inventory retains its original absolute
+    /// source mapping even when a resized record range excludes an entire take.
+    #[serde(default, skip_serializing_if="std::ops::Not::not")]
+    pub retained_camera_availability: bool,
     pub start: f64,
     pub duration: f64,
 }

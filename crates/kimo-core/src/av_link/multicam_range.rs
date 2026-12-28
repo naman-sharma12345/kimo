@@ -323,13 +323,13 @@ fn audio_extent(
     Ok(())
 }
 #[derive(Clone)]
-struct Old {
-    start: i64,
-    end: i64,
-    angle: usize,
-    relative: f64,
-    id: String,
-    c: Arc<Clip>,
+pub(super) struct Old {
+    pub(super) start: i64,
+    pub(super) end: i64,
+    pub(super) angle: usize,
+    pub(super) relative: f64,
+    pub(super) id: String,
+    pub(super) c: Arc<Clip>,
 }
 fn record_source(ext: &mut BTreeMap<source_patch::ProofKey, i64>, c: &Clip, exclusive: i64) {
     let Source::Media { asset } = &c.source else {
@@ -387,12 +387,11 @@ pub(super) fn allocate(p: &mut Project, ids: &mut HashSet<String>) -> Result<Str
         .ok_or("multicam generated ID counter overflow")?;
     Ok(id)
 }
-fn audit(
+pub(super) fn audit_clips(
     p: &Project,
     gid: &str,
-    affected: &[Old],
+    affected: &[&Clip],
     candidate: &mut Project,
-    k: Clock,
 ) -> Result<(), String> {
     if affected.is_empty() {
         return Ok(());
@@ -433,38 +432,25 @@ fn audit(
     // reviewed multicam owner is exempted from the generic managed-track guard.
     let mut scope = p.clone();
     scope.editorial.multicams.remove(gid);
-    let members = affected
-        .iter()
-        .map(|o| {
-            let Source::Media { asset } = &o.c.source else {
-                unreachable!()
-            };
-            Member {
-                clip_id: o.id.clone(),
-                track_id: String::new(),
-                asset_id: asset.clone(),
-                picture: true,
-                start: o.start * k.frame,
-                end: o.end * k.frame,
-                source_in: 0,
-            }
-        })
-        .collect::<Vec<_>>();
-    range_extract::audit_member_scope(&scope, members.iter(), candidate)
+    range_extract::audit_clip_ids(&scope, affected.iter().map(|c| c.id.as_str()), candidate)
 }
 // Shared strict review of an existing committed recipe. An editorial merge
 // must validate the actual generated native clips, not merely trust a saved
 // recipe digest or re-build the fixed audio strip.
-struct Existing<'a> {
-    g: &'a Multicam,
-    start: i64,
-    end: i64,
-    index: usize,
-    old: BTreeMap<i64, Old>,
-    audio: Vec<(String, &'a Arc<Clip>)>,
-    extents: VerifiedExtents,
+pub(super) struct Existing<'a> {
+    pub(super) g: &'a Multicam,
+    pub(super) start: i64,
+    pub(super) end: i64,
+    pub(super) index: usize,
+    pub(super) old: BTreeMap<i64, Old>,
+    pub(super) audio: Vec<(String, &'a Arc<Clip>)>,
+    pub(super) extents: VerifiedExtents,
 }
-fn inspect_committed<'a>(p: &'a Project, gid: &str, k: Clock) -> Result<Existing<'a>, String> {
+pub(super) fn inspect_committed<'a>(
+    p: &'a Project,
+    gid: &str,
+    k: Clock,
+) -> Result<Existing<'a>, String> {
     let g = p
         .editorial
         .multicams
@@ -516,7 +502,7 @@ fn inspect_committed<'a>(p: &'a Project, gid: &str, k: Clock) -> Result<Existing
             if angle < g.audio_angle {
                 let a = af(k, c.start)?;
                 let b = af(k, c.start + c.duration)?;
-                if a >= end || b <= start {
+                if !g.retained_camera_availability && (a >= end || b <= start) {
                     return Err("reviewed native camera availability does not overlap group".into());
                 }
                 let (want, stop) = picture_clip(p, g, k, angle, "", a, b)?;
@@ -604,7 +590,9 @@ pub(super) fn validate_native_profiles(p: &Project) -> Result<(), String> {
     let mut recipe_ids = HashSet::new();
     for (id, g) in &p.editorial.multicams {
         if g.native_audio_angles.is_empty() {
-            if g.generated_ids.keys().any(|k| k.starts_with("audio:")) {
+            if g.retained_camera_availability
+                || g.generated_ids.keys().any(|k| k.starts_with("audio:"))
+            {
                 return Err(
                     "reviewed native multicam missing complete fixed recorder inventory".into(),
                 );
@@ -754,7 +742,12 @@ fn run(s: &mut Session, a: &Value, apply: bool) -> Result<Value, String> {
         .cloned()
         .collect::<Vec<_>>();
     let mut candidate = p.clone();
-    audit(p, &r.multicam_id, &affected, &mut candidate, k)?;
+    audit_clips(
+        p,
+        &r.multicam_id,
+        &affected.iter().map(|o| o.c.as_ref()).collect::<Vec<_>>(),
+        &mut candidate,
+    )?;
     let mut ids = reserve_ids(p)?;
     let mut generated = BTreeMap::new();
     let mut recipe = g.clone();

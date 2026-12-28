@@ -10,6 +10,7 @@ mod source_patch;
 mod sound_roll;
 mod multicam_range;
 mod multicam_sound_slip;
+mod multicam_record_resize;
 mod multicam_assembly;
 mod source_range;
 mod turnover;
@@ -237,6 +238,11 @@ pub(crate) fn managed_native_recorder_has(p: &Project) -> bool {
         (g.angles.iter().any(|c|c.audio.native_pcm_clock.is_some()) ||
         p.tracks.iter().filter(|t|t.id==g.track_id).flat_map(|t|&t.clips)
             .any(|c|c.audio.native_pcm_clock.is_some())))
+}
+/// A resized multicam retains the complete original availability inventory,
+/// regardless of whether all cameras happen to overlap its current extent.
+pub(crate) fn managed_retained_availability_has(p: &Project) -> bool {
+    p.editorial.multicams.values().any(|g| g.retained_camera_availability)
 }
 pub(crate) fn has_links(p: &Project) -> bool {
     !p.editorial.av_links.is_empty()
@@ -671,6 +677,7 @@ pub fn commands() -> Vec<Command> {
     commands.extend(multicam_range::commands());
     commands.extend(multicam_assembly::commands());
     commands.extend(multicam_sound_slip::commands());
+    commands.extend(multicam_record_resize::commands());
     commands.extend(source_range::commands());
     commands.extend(turnover::commands());
     commands
