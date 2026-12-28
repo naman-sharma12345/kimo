@@ -158,6 +158,15 @@ def generate(out):
     # RGB or general opacity rounding to one cannot certify true coverage.
     almost=float(np.nextafter(np.float32(1),np.float32(0)))
     p=[rec(j,j,(almost,almost,almost,almost),(0,0,0),1) for j in range(64)]
+    # Two nearly opaque red layers produce T_R=2^-48, too small to
+    # recover from a FLOAT flattened alpha (it rounds to exactly one).
+    # A bright signed HDR backing makes that otherwise tiny term measurable.
+    small=out/"residual.exr";sb=out/"residual-back.exr"
+    nearly=[rec(j,j,(almost,.5,.75,1.),(0.,0.,0.),1) for j in (1,2)]
+    write(small,[nearly]*(W*H));bgv=np.zeros((H,W,3),np.float32);bgv[:]=[2**100,-2**80,2**60];write_background(sb,bgv)
+    residual=oracle(small,sb,W,H,exact=True)
+    assert tuple(residual[0,0])==(2**52,-2**78,2**56,1.)
+    (out/"residual.f32le").write_bytes(residual.astype("<f4").tobytes())
     write(out/"underflow.exr",[p]+[[rec(1,1,(1,1,1,1),(0,0,0),1)]]*(W*H-1))
     bad=np.ones((H,W),np.float32);bad[-1,-1]=.5;write_background(out/"nonopaque.exr",backing(1),bad)
     write(out/"remap.exr",fixture(1),i=1,man=manifest(changed=True))
@@ -185,9 +194,9 @@ def run(call,out):
         hashes.append([j["transmission_r_g_b_general_f64le_sha256"] for j in result["proof"]["frames"]])
         if label=="grade":stats["exact_timeline_replay_words"]=replay(call,dest,result,a,out,W,H)
     assert hashes[0]==hashes[1]==hashes[2]
-    for label,s,b,single in [("opaque",FIX/"opaque.exr",None,True),("round",FIX/"rounding.exr",FIX/"round-back.exr",False)]:
+    for label,s,b,single in [("opaque",FIX/"opaque.exr",None,True),("round",FIX/"rounding.exr",FIX/"round-back.exr",False),("residual",FIX/"residual.exr",FIX/"residual-back.exr",False)]:
         dest=out/label;r=call(TOOL,**request([s],[b],dest,single=single))
-        compare(r,dest,[oracle(s,b,W,H,exact=label=="round")],expect_exact=label=="round")
+        compare(r,dest,[oracle(s,b,W,H,exact=label!="opaque")],expect_exact=label!="opaque")
     neg=[];proj=call("get_project");hist=call("history_list")
     for label,ls,bs,why in [
         ("late-no-backing",src,[bg[0],None],"reviewed opaque background required"),

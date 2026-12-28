@@ -6102,6 +6102,16 @@ fn sdk_chromatic_object_grade_total_radiance_rounds_once_across_backdrop_and_sca
     )
     .unwrap();
     check_chromatic_grade_frame(&out, 1001, "round.f32le", true);
+    // Red residual 2^-48 would disappear if the deep coverage were flattened
+    // or converted to scalar/FLOAT opacity first. The reviewed HDR backing
+    // makes the true optical contribution 2^52 rather than zero.
+    let residual = d.path("residual");
+    call(
+        CHROMATIC_GRADE,
+        grade_args(&residual, &[("residual.exr", Some("residual-back.exr"))]),
+    )
+    .unwrap();
+    check_chromatic_grade_frame(&residual, 1001, "residual.f32le", true);
 }
 #[test]
 fn sdk_chromatic_object_grade_atomic_refusals_reference_pins_and_true_opacity() {
