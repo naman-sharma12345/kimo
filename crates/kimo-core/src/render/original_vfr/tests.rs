@@ -541,7 +541,11 @@ fn managed_native_vfr_actual_distinct_clock_color_cache_split_reopen_and_float_p
         "trim_clip",
         json!({"clip_id":right,"in_point":0.12345}),
     );
-    refused(&mut r, "set_speed", json!({"clip_id":right,"speed":2}));
+    refused(
+        &mut r,
+        "set_speed",
+        json!({"clip_id":right,"speed":1.0000000000000002}),
+    );
     // Actual generated native float stills/sequence are stage-published;
     // stale same-stat originals cannot replace the prior valid output.
     let still = d.path("working.exr");
@@ -717,7 +721,11 @@ fn creative_native_vfr_static_crop_affine_grade_and_raw_cache_identity() {
         "set_color_pipeline",
         json!({"settings":managed_settings(0)}),
     );
-    refused(&mut s, "set_speed", json!({"clip_id":clip,"speed":1.25}));
+    refused(
+        &mut s,
+        "set_speed",
+        json!({"clip_id":clip,"speed":1.0000000000000002}),
+    );
     op(
         &mut s,
         "trim_clip",
@@ -749,4 +757,110 @@ fn unity_linear_grade_preserves_tiny_signed_samples_beside_hdr() {
     };
     crate::color::linear::apply(&pr, &mut f, 0.).unwrap();
     assert_eq!(f.d, vec![2.0e-30, -2.0e-29, 240., 0.75]);
+}
+
+#[test]
+fn managed_rational_retime_exact_native_boundaries_split_and_stale_speed_cache() {
+    let d = Temp::new();
+    let src = d.path("retime.mp4");
+    movie(&src, true);
+    let (mut s, id, tr, c) = setup(&src);
+    op(
+        &mut s,
+        "project_set",
+        json!({"render_quality":"current","auto_motion_blur":0}),
+    );
+    set_managed(&mut s, 3);
+    enroll(&mut s, &id);
+    op(
+        &mut s,
+        "trim_clip",
+        json!({"clip_id":c,"in_point":0.398,"duration":at(12)}),
+    );
+    let mut cache = Cache::new();
+    render::prepare_range(&s.project, &mut cache, at(5), at(5)).unwrap();
+    op(
+        &mut s,
+        "set_speed",
+        json!({"clip_id":c,"speed":1000./1001.}),
+    );
+    assert!(has_retimed_project(&s.project));
+    assert!(
+        render::render_frame(&s.project, at(5), &cache).is_err(),
+        "old clock cache cannot serve a new retime"
+    );
+    let binding = &s.project.editorial.original_vfr[&id];
+    let clock = plan(&s.project, s.project.find_clip(&c).unwrap(), binding).unwrap();
+    assert_eq!(
+        clock.ordinal(binding, 1).unwrap(),
+        ticks().partition_point(|pt| *pt <= 439) - 1
+    );
+    assert_eq!(
+        clock.ordinal(binding, 2).unwrap(),
+        ticks().partition_point(|pt| *pt <= 481) - 1
+    );
+    let bytes = raw(&src, "yuv420p");
+    let mut expected = vec![];
+    for i in 0..12 {
+        let tick = (398 * 3 + i as i64 * 125) / 3;
+        let ordinal = ticks().partition_point(|pt| *pt <= tick) - 1;
+        let n = W * H * 3 / 2;
+        let want = managed::Converter::new(W, H, 3)
+            .unwrap()
+            .decode(&bytes[n * ordinal..n * (ordinal + 1)])
+            .unwrap();
+        render::prepare_range(&s.project, &mut cache, at(4 + i), at(4 + i)).unwrap();
+        let got = render::render_frame(&s.project, at(4 + i), &cache).unwrap();
+        compare_float(&got.d, &want, "exact retimed native interval");
+        expected.push(got.d);
+    }
+    for v in [1.0000000000000002, 0.24999999999999997, 4.000000000000001] {
+        refused(&mut s, "set_speed", json!({"clip_id":c,"speed":v}));
+    }
+    refused(&mut s, "trim_clip", json!({"clip_id":c,"in_point":0.99}));
+    refused(&mut s, "split_clip", json!({"clip_id":c,"at":at(5)+0.001}));
+    refused(
+        &mut s,
+        "ripple_trim",
+        json!({"clip_id":c,"edge":"head","delta":at(1)}),
+    );
+    refused(&mut s, "slip_clip", json!({"clip_id":c,"delta":at(1)}));
+    refused(&mut s, "split_all_at", json!({"at":at(5)}));
+    refused(
+        &mut s,
+        "insert_gap",
+        json!({"track_id":tr,"at":at(5),"duration":at(1)}),
+    );
+    let right = op(&mut s, "split_clip", json!({"clip_id":c,"at":at(5)}))["right_clip_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(s.project.find_clip(&right).unwrap().duration, at(11));
+    let b = &s.project.editorial.original_vfr[&id];
+    let r = plan(&s.project, s.project.find_clip(&right).unwrap(), b).unwrap();
+    assert_eq!(r.base * 3, 439 * r.den * 3 + 2 * r.den);
+    for (i, want) in expected.iter().enumerate() {
+        render::prepare_range(&s.project, &mut cache, at(4 + i), at(4 + i)).unwrap();
+        assert_eq!(
+            &render::render_frame(&s.project, at(4 + i), &cache)
+                .unwrap()
+                .d,
+            want
+        );
+    }
+    // A high absolute record address retains exact rational source phase;
+    // split computes absolute integer frame coordinates, not float differences.
+    let mut high = s.project.clone();
+    let shifted = high.find_clip_mut(&right).unwrap();
+    shifted.start = at(899_000);
+    let old = plan(&high, high.find_clip(&right).unwrap(), b).unwrap();
+    let plan = exact_retime_split(&high, high.find_clip(&right).unwrap(), at(899_003))
+        .unwrap()
+        .unwrap();
+    let mut l = high.find_clip(&right).unwrap().clone();
+    let mut rr = l.clone();
+    plan.apply(&mut l, &mut rr);
+    let next = super::plan(&high, &rr, b).unwrap();
+    assert_eq!(next.base, old.base + 3 * old.step);
+    assert_eq!(next.ordinal(b, 0).unwrap(), old.ordinal(b, 3).unwrap());
 }

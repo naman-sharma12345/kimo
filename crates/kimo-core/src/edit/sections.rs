@@ -102,6 +102,7 @@ pub(super) fn reorder(ss:&mut Session,a:&Value)->Result<Value,String>{
             let pieces=spans(&sections,fps,c.start,c.start+c.duration);
             if pieces.is_empty(){return Err(format!("no section for {}",c.id))}
             if pieces.len()>1{
+                crate::render::original_vfr::refuse_relative_edit(p,c)?;
                 if !split_supported(p,c){return Err(format!("clip {} crosses a section boundary with unsupported source, effects or bindings; split/precompose it first",c.id))}
                 new_pieces+=pieces.len()-1;
                 if new_pieces>100_000{return Err("section reorder exceeds 100000 additional clip pieces".into())}

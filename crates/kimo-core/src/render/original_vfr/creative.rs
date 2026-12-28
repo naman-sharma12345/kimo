@@ -2,7 +2,7 @@
 //! source clock. No source samples, timestamps, masks or effect results are
 //! baked into the decode cache. Everything not explicitly admitted still
 //! passes through the identical W27/W28 strict picture checks.
-use super::{has_binding, has_managed_project, Clip, Project, Source};
+use super::{has_binding, has_managed_project, has_retimed_clip, Clip, Project, Source};
 use crate::{keyframe::Prop, model::Effect};
 use std::{borrow::Cow, collections::BTreeSet};
 
@@ -79,7 +79,8 @@ pub(super) fn admission_view<'a>(p: &Project, c: &'a Clip) -> Result<Cow<'a, Cli
             return Err(format!("creative native VFR '{key}' must be a static integer pixel translation within one canvas extent"));
         }
     }
-    if !c.props.get("opacity").is_some_and(|v| { // xform-lint: ok: validate authored static data; final placement/blend still uses resolved xprop.
+    if !c.props.get("opacity").is_some_and(|v| {
+        // xform-lint: ok: validate authored static data; final placement/blend still uses resolved xprop.
         constant(v) && (0. ..=1.).contains(&v.base) && (v.base == 0. || v.base as f32 > 0.)
     }) {
         return Err("creative native VFR requires explicit static opacity 0..1 representable as nonzero FLOAT32 when positive".into());
@@ -107,11 +108,24 @@ pub(super) fn validate_consumers(p: &Project) -> Result<(), String> {
         .tracks
         .iter()
         .flat_map(|t| &t.clips)
-        .filter(|c| active(c) && matches!(&c.source,Source::Media{asset} if has_binding(p,asset)))
+        .filter(|c| {
+            has_retimed_clip(p, c)
+                || (active(c) && matches!(&c.source,Source::Media{asset} if has_binding(p,asset)))
+        })
         .map(|c| c.id.as_str())
         .collect();
     if ids.is_empty() {
         return Ok(());
+    }
+    if p.occluders.values().any(|o| ids.contains(o.src.as_str()))
+        || p.links
+            .iter()
+            .any(|l| ids.contains(l.driver_clip_id.as_str()))
+    {
+        return Err(
+            "creative/retimed native VFR cannot be a live property or adaptive occluder source"
+                .into(),
+        );
     }
     for c in p.tracks.iter().flat_map(|t| &t.clips) {
         if c.parent.as_deref().is_some_and(|id| ids.contains(id))

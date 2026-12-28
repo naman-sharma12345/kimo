@@ -57,16 +57,25 @@ pub(crate) fn cut(c: &mut Clip, at: f64, id: String) -> Clip {
         let end = start.checked_add(samples(c.duration, rate).ok()?)?;
         let cut = samples(at, rate).ok()?;
         let source = samples(c.in_point, clock.rate).ok()?;
-        let advance = cut.checked_sub(start)?.checked_mul(u64::from(clock.rate / rate))?;
-        if cut <= start || cut >= end { return None; }
-        Some((cut - start, end - cut, source.checked_add(advance)?, clock.rate))
+        let advance = cut
+            .checked_sub(start)?
+            .checked_mul(u64::from(clock.rate / rate))?;
+        if cut <= start || cut >= end {
+            return None;
+        }
+        Some((
+            cut - start,
+            end - cut,
+            source.checked_add(advance)?,
+            clock.rate,
+        ))
     });
     let sr = crate::audio::SR as f64;
     let d = native.map_or(at - c.start, |(left, ..)| left as f64 / sr);
     let mut right = c.clone();
     right.id = id;
     right.start = at;
-    right.duration = native.map_or(c.duration - d, |(_,right, ..)| right as f64 / sr);
+    right.duration = native.map_or(c.duration - d, |(_, right, ..)| right as f64 / sr);
     head(&mut right, d);
     if let Some((_, _, source, rate)) = native {
         right.in_point = source as f64 / f64::from(rate);
@@ -163,9 +172,16 @@ pub(crate) fn split_one(
     if !at.is_finite() || at <= c.start || at >= c.start + c.duration {
         return Err("split point outside clip".into());
     }
+    let exact = crate::render::original_vfr::exact_retime_split(p, c, at)?;
+    if freeze_right && exact.is_some() {
+        return Err("verified rational VFR refuses frozen retime".into());
+    }
     let nid = p.gen_id("clip");
     let tr = &mut p.tracks[ti];
     let mut right = cut(tr.cm(ci), at, nid.clone());
+    if let Some(plan) = exact {
+        plan.apply(tr.cm(ci), &mut right);
+    }
     if freeze_right {
         right.time_mode = TimeMode::Freeze { at: 0. };
     }
@@ -200,7 +216,14 @@ fn rebind_shared(c: &mut Arc<Clip>, ids: &HashMap<String, String>) {
     }
 }
 
-pub(super) fn razor(p: &mut Project, tracks: &[usize], at: f64) -> usize {
+pub(super) fn razor(p: &mut Project, tracks: &[usize], at: f64) -> Result<usize, String> {
+    for &ti in tracks {
+        for c in &p.tracks[ti].clips {
+            if c.start < at - EPS && c.start + c.duration > at + EPS {
+                crate::render::original_vfr::refuse_relative_edit(p, c)?;
+            }
+        }
+    }
     let mut ids = HashMap::new();
     for &ti in tracks {
         let crosses = |c: &Arc<Clip>| c.start < at - EPS && c.start + c.duration > at + EPS;
@@ -235,10 +258,25 @@ pub(super) fn razor(p: &mut Project, tracks: &[usize], at: f64) -> usize {
             }
         }
     }
-    ids.len()
+    Ok(ids.len())
 }
 
-pub(super) fn lift(p: &mut Project, tracks: &[usize], start: f64, end: f64, extract: bool) {
+pub(super) fn lift(
+    p: &mut Project,
+    tracks: &[usize],
+    start: f64,
+    end: f64,
+    extract: bool,
+) -> Result<(), String> {
+    for &ti in tracks {
+        for c in &p.tracks[ti].clips {
+            let ce = c.start + c.duration;
+            if ce > start + EPS && c.start < end - EPS && (c.start < start - EPS || ce > end + EPS)
+            {
+                crate::render::original_vfr::refuse_relative_edit(p, c)?;
+            }
+        }
+    }
     let mut ids = HashMap::new();
     for &ti in tracks {
         let mut out = Vec::new();
@@ -288,6 +326,7 @@ pub(super) fn lift(p: &mut Project, tracks: &[usize], start: f64, end: f64, extr
             }
         }
     }
+    Ok(())
 }
 
 pub(super) fn extract_frames(
@@ -358,7 +397,7 @@ pub(super) fn extract_frames(
     for &(a, b) in merged.iter().rev() {
         crate::guard::check();
         let (start, end) = (a as f64 / fps, b as f64 / fps);
-        lift(p, &tracks, start, end, true);
+        lift(p, &tracks, start, end, true)?;
         if move_markers {
             let ripple = |t: f64| t - (t - start).clamp(0., end - start);
             p.markers.retain_mut(|m| {

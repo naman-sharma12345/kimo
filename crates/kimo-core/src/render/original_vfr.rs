@@ -23,6 +23,12 @@ use std::{
 mod creative;
 pub(crate) use creative::has_creative_project;
 
+#[path = "original_vfr/retime.rs"]
+mod retime;
+pub(crate) use retime::{
+    has_retimed_clip, has_retimed_project, refuse_relative_edit, split as exact_retime_split,
+};
+
 #[path = "original_vfr/managed.rs"]
 mod managed;
 
@@ -586,7 +592,23 @@ fn plan(p: &Project, c: &Clip, b: &Binding) -> Result<Clock, String> {
     {
         return Err("explicit original-native VFR requires native-size tagged SDR source on an admitted unmanaged or explicit scene-linear record project without interpolation or display transforms".into());
     }
-    let view = creative::admission_view(p, c)?;
+    let mut view = creative::admission_view(p, c)?;
+    let (speed_num, speed_den) = if c.speed == 1. {
+        (1, 1)
+    } else if has_managed_project(p) {
+        let ratio = retime::rate(c.speed)?;
+        // Verify the rest of the strict plain/creative picture contract
+        // unchanged, with only this reviewed constant rate neutralized.
+        if p.occluders.contains_key(&c.id) {
+            return Err("verified rational VFR cannot consume an occluder source".into());
+        }
+        view.to_mut().speed = 1.;
+        ratio
+    } else {
+        return Err(
+            "original-native VFR requires plain forward unity-speed unmanaged picture clip".into(),
+        );
+    };
     if crate::ext::reel_edl::unsupported_picture(p, &view)
         || crate::reframe::active(c)
         || c.reverse_picture.is_some()
@@ -623,13 +645,16 @@ fn plan(p: &Project, c: &Clip, b: &Binding) -> Result<Clock, String> {
     {
         return Err("original-native VFR record extent invalid".into());
     }
+    if c.speed != 1. && begin + len > retime::MAX_RETIME_RECORD {
+        return Err("verified rational VFR retime exceeds the million-frame record bound".into());
+    }
     // Sum of native tick lattice and record-frame lattice, not a rounded
     // source tick. A split at an exact record frame can produce a rational
     // fractional native tick while preserving the original source clock.
-    let den = i128::from(b.source_time_base_num) * i128::from(rate.num);
-    let step = i128::from(b.source_time_base_den) * i128::from(rate.den);
+    let den = i128::from(b.source_time_base_num) * i128::from(rate.num) * speed_den;
+    let step = i128::from(b.source_time_base_den) * i128::from(rate.den) * speed_num;
     let g = gcd(den, step);
-    let joint_den = i128::from(b.source_time_base_den) * i128::from(rate.num);
+    let joint_den = i128::from(b.source_time_base_den) * i128::from(rate.num) * speed_den;
     let source = authored(c.in_point, g, joint_den, 1i128 << 50, "source in")?;
     let base = source
         .checked_mul(g)
@@ -851,6 +876,13 @@ pub(super) fn place_native_grid(
     }
     Some(out)
 }
+pub(super) fn record_index(p: &Project, c: &Clip, time: f64) -> usize {
+    if has_retimed_clip(p, c) {
+        retime::record_index(c, p.fps, time)
+    } else {
+        super::media_index(c, (time - c.start).max(0.), p.fps)
+    }
+}
 /// Shared identity for the actual raw record window. Creative fields do
 /// not change the source selection. Source trims, path, project clock,
 /// native evidence or working gamut invalidate even a caller's warm cache.
@@ -864,11 +896,12 @@ pub(super) fn cache_signature(
     map_key: &str,
 ) -> String {
     format!(
-        "original_vfr|{asset}|{}|{}|{}|{}|{}|{}|{path}|{}|{map_key}",
+        "original_vfr|{asset}|{}|{}|{}|{}|{}|{}|{}|{path}|{}|{map_key}",
         c.id,
         c.start.to_bits(),
         c.in_point.to_bits(),
         c.duration.to_bits(),
+        c.speed.to_bits(),
         fps.to_bits(),
         clock.begin,
         profile.cache_tag()
@@ -1120,11 +1153,15 @@ pub(super) fn validate_render_cache(
             let Some(b) = p.editorial.original_vfr.get(asset) else {
                 continue;
             };
-            if t < c.start || t >= c.start + c.duration {
+            if if has_retimed_clip(p, c) {
+                !retime::contains(c, p.fps, t)
+            } else {
+                t < c.start || t >= c.start + c.duration
+            } {
                 continue;
             }
             let clock = plan(p, c, b)?;
-            let i = super::media_index(c, (t - c.start).max(0.), p.fps);
+            let i = record_index(p, c, t);
             let marker = b.digest()?;
             let path = absolute_source(p, asset)?;
             let path = path.to_str().ok_or("non-UTF8 original VFR source")?;

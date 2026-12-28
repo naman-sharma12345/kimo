@@ -51,7 +51,7 @@ pub(super) fn remove(ss: &mut Session, args: &Value) -> Result<Value, String> {
         // The outer dispatch already owns the undo/rollback snapshot.
         for &(start, end) in merged.iter().rev() {
             crate::guard::check();
-            super::slices::lift(&mut ss.project, &[ti], start, end, true);
+            super::slices::lift(&mut ss.project, &[ti], start, end, true)?;
         }
         crossfaded = crate::ext::director_tools::declick_where(
             &mut ss.project, tid, crate::ext::director_tools::DECLICK_MS / 1000., |t| {

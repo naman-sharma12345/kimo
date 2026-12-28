@@ -21,6 +21,7 @@ pub(super) fn command() -> Command {
 }
 
 pub(super) fn check_source(p: &Project, c: &Clip, new_in: f64, new_dur: f64) -> Result<(), String> {
+    crate::render::original_vfr::refuse_relative_edit(p,c)?;
     if c.retimed()
         || !matches!(c.time_mode, TimeMode::Normal)
         || c.audio.reverse

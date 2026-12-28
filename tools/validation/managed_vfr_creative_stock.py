@@ -212,7 +212,7 @@ def proof(engine, src, folder, w,h,source_in,gamut,dx,dy,opacity,expected_pts,en
         rejected["gamut"]=checked_refusal(k,"set_color_pipeline","matching working gamut",settings=settings(3 if gamut==0 else 0))
         rejected["unmanaged"]=checked_refusal(k,"set_color_pipeline","plain forward",settings={"enabled":False})
         rejected["shutter"]=checked_refusal(k,"project_set","auto_motion_blur=0",auto_motion_blur=180)
-        rejected["retime"]=checked_refusal(k,"set_speed","plain forward",clip_id=clip,speed=2)
+        rejected["retime"]=checked_refusal(k,"set_speed","canonical forward rational",clip_id=clip,speed=1.0000000000000002)
         rejected["blend"]=checked_refusal(k,"set_blend","plain forward",clip_id=clip,mode="multiply")
         for key,reason in [("old_schema","schema_version 27"),("wrong_grade_gamut","matching working gamut"),
                            ("hidden_reference","no refs"),("mask","no clip masks"),("parent","parent source"),

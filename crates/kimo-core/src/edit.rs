@@ -92,7 +92,7 @@ pub(crate) fn insert_gaps<'a>(
         unlocked(&ss.project, ti)?;
         selected.push(ti);
     }
-    slices::razor(&mut ss.project, &selected, at);
+    slices::razor(&mut ss.project, &selected, at)?;
     for ti in selected { shift_after(&mut ss.project.tracks[ti], at, duration, ""); }
     Ok(())
 }
@@ -101,7 +101,7 @@ pub(crate) fn do_lift_range(ss: &mut crate::commands::Session, track_id: &str, s
     if end <= start { return Err("end must be > start".into()); }
     let ti=ss.project.tracks.iter().position(|tr|tr.id==track_id).ok_or("no such track")?;
     unlocked(&ss.project,ti)?;
-    slices::lift(&mut ss.project,&[ti],start,end,extract);
+    slices::lift(&mut ss.project,&[ti],start,end,extract)?;
     Ok(())
 }
 fn new_marker_id(p: &mut Project) -> String { p.gen_id("marker") }
@@ -128,19 +128,21 @@ pub fn commands() -> Vec<Command> { vec![
     Command { name: "ripple_trim", description: "Ripple trim: change the clip's head or tail by `delta` seconds (negative shortens). Later clips on the track shift to follow. edge: tail | head.", mutates: true,
         schema: obj(vec![("clip_id", s("clip")), ("edge", json!({"type":"string","enum":["head","tail"]})), ("delta", delta_schema("seconds, +grow / -shrink"))], &["clip_id","edge","delta"]),
         run: |ss, a| { let id = sa(a, "clip_id")?; let fps = ss.project.fps; let d = delta_arg(a, "delta", fps)?; let (ti, ci) = loc(&ss.project, id)?; unlocked(&ss.project, ti)?;
-            let c = ss.project.tracks[ti].cm(ci); if c.analytic_speed_curve.is_some()&&matches!(c.time_mode,TimeMode::Reverse){return Err("reverse analytic_v2 ripple trim is not yet supported; use split_clip then ripple_delete".into())} let old_end = c.start + c.duration;
+            crate::render::original_vfr::refuse_relative_edit(&ss.project,&ss.project.tracks[ti].clips[ci])?; let c = ss.project.tracks[ti].cm(ci); if c.analytic_speed_curve.is_some()&&matches!(c.time_mode,TimeMode::Reverse){return Err("reverse analytic_v2 ripple trim is not yet supported; use split_clip then ripple_delete".into())} let old_end = c.start + c.duration;
             if !at_least_frame(c.duration + d, fps) { return Err("clip would be shorter than 1 frame".into()); }
             match sa(a, "edge")? { "tail" => { crate::reverse_picture::tail_delta(c,d)?; c.duration += d; } "head" => { slices::head(c,-d); c.duration += d; } o => return Err(format!("bad edge {o}")) }
             shift_after(&mut ss.project.tracks[ti], old_end, d, id); Ok(json!({"duration": ss.project.tracks[ti].clips[ci].duration})) } },
     Command { name: "roll_edit", description: "Rolling edit: move the cut between two adjacent clips by `delta` seconds; total length is unchanged.", mutates: true,
         schema: obj(vec![("left_clip_id", s("clip before the cut")), ("right_clip_id", s("clip after the cut")), ("delta", delta_schema("seconds, + moves cut later"))], &["left_clip_id","right_clip_id","delta"]),
         run: |ss, a| { let fps = ss.project.fps; let d = delta_arg(a, "delta", fps)?; let (t1, i1) = loc(&ss.project, sa(a, "left_clip_id")?)?; let (t2, i2) = loc(&ss.project, sa(a, "right_clip_id")?)?; if t1 != t2 { return Err("clips must be on the same track".into()); } unlocked(&ss.project, t1)?;
+            crate::render::original_vfr::refuse_relative_edit(&ss.project,&ss.project.tracks[t1].clips[i1])?;
+            crate::render::original_vfr::refuse_relative_edit(&ss.project,&ss.project.tracks[t1].clips[i2])?;
             let tr = &mut ss.project.tracks[t1]; if !adjacent(tr.clips[i1].start + tr.clips[i1].duration, tr.clips[i2].start, fps) { return Err("clips are not adjacent".into()); }
             if !at_least_frame(tr.clips[i1].duration + d, fps) || !at_least_frame(tr.clips[i2].duration - d, fps) { return Err("roll too large".into()); }
             {let l=tr.cm(i1);crate::reverse_picture::tail_delta(l,d)?;l.duration+=d;} let r = tr.cm(i2); r.start += d; r.duration -= d; slices::head(r,d); Ok(json!({"ok":true})) } },
     Command { name: "slip_clip", description: "Slip: shift which part of the source shows inside the clip (in-point += delta) without moving or resizing it.", mutates: true,
         schema: obj(vec![("clip_id", s("clip")), ("delta", delta_schema("source seconds"))], &["clip_id","delta"]),
-        run: |ss, a| { let fps = ss.project.fps; let d = delta_arg(a, "delta", fps)?; let (ti, ci) = loc(&ss.project, sa(a, "clip_id")?)?; unlocked(&ss.project, ti)?; let c = ss.project.tracks[ti].cm(ci); c.in_point = (c.in_point + d).max(0.0); Ok(json!({"in_point":c.in_point})) } },
+        run: |ss, a| { let fps = ss.project.fps; let d = delta_arg(a, "delta", fps)?; let (ti, ci) = loc(&ss.project, sa(a, "clip_id")?)?; unlocked(&ss.project, ti)?; crate::render::original_vfr::refuse_relative_edit(&ss.project,&ss.project.tracks[ti].clips[ci])?; let c = ss.project.tracks[ti].cm(ci); c.in_point = (c.in_point + d).max(0.0); Ok(json!({"in_point":c.in_point})) } },
     Command { name: "set_split_edit", description: "J/L cut: the incoming clip's audio starts `seconds` before its video (j) or the outgoing audio runs on (l); video edit unchanged.", mutates: true,
         schema: obj(vec![("clip_id", s("the INCOMING clip of the cut")), ("kind", json!({"type":"string","enum":["j","l","none"]})), ("seconds", json!({"type":"number","minimum":0,"description":"audio offset; required for j/l, ignored for none"}))], &["clip_id","kind"]),
         run: |ss, a| { let (ti, bi) = loc(&ss.project, sa(a, "clip_id")?)?; unlocked(&ss.project, ti)?;
@@ -168,8 +170,10 @@ pub fn commands() -> Vec<Command> { vec![
     Command { name: "slide_clip", description: "Slide: move a clip by `delta`; the previous clip's tail and next clip's head absorb the change so total length is unchanged.", mutates: true,
         schema: obj(vec![("clip_id", s("clip")), ("delta", delta_schema("seconds"))], &["clip_id","delta"]),
         run: |ss, a| { let fps = ss.project.fps; let d = delta_arg(a, "delta", fps)?; let (ti, ci) = loc(&ss.project, sa(a, "clip_id")?)?; unlocked(&ss.project, ti)?;
-            let tr = &mut ss.project.tracks[ti]; let (st, en) = (tr.clips[ci].start, tr.clips[ci].start + tr.clips[ci].duration);
+            let tr = &ss.project.tracks[ti]; let (st, en) = (tr.clips[ci].start, tr.clips[ci].start + tr.clips[ci].duration);
             let prev = tr.clips.iter().position(|c| adjacent(c.start + c.duration, st, fps) && c.id != tr.clips[ci].id); let next = tr.clips.iter().position(|c| adjacent(c.start, en, fps) && c.id != tr.clips[ci].id);
+            for i in prev.into_iter().chain(next) {crate::render::original_vfr::refuse_relative_edit(&ss.project,&tr.clips[i])?;}
+            let tr = &mut ss.project.tracks[ti];
             // Validate the entire three-clip move before mutating either neighbor.
             // An ordinary tool error is not an undo entry.
             if prev.is_some_and(|p| !at_least_frame(tr.clips[p].duration + d, fps)) { return Err("previous clip too short".into()); }
@@ -236,7 +240,7 @@ pub fn commands() -> Vec<Command> { vec![
     Command { name: "split_all_at", description: "Razor: split every unlocked clip crossing `at` on all tracks (Premiere 'razor all').", mutates: true,
         schema: obj(vec![("at", n("seconds"))], &["at"]),
         run: |ss, a| { let at = na(a, "at")?; let tracks: Vec<_> = (0..ss.project.tracks.len()).filter(|&i|!ss.project.tracks[i].locked).collect();
-            let cnt = slices::razor(&mut ss.project,&tracks,at); Ok(json!({"split": cnt})) } },
+            let cnt = slices::razor(&mut ss.project,&tracks,at)?; Ok(json!({"split": cnt})) } },
     Command { name: "remove_silence_cuts", description: "Ripple-extract silence ranges on one track, in original timeline seconds. Overlapping, repeated and touching ranges are removed once. Preview the normalized cuts with dry_run; applying the plan is one undo step.", mutates: true,
         schema: obj(vec![("track_id", s("track")), ("ranges", json!({"type":"array","maxItems":4096,"items":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number","minimum":0}}})), ("dry_run", json!({"type":"boolean","description":"report the plan without changing the project or undo history"}))], &["track_id","ranges"]),
         run: silence::remove },

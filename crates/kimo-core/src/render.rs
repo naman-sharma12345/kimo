@@ -719,7 +719,7 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
             let clock=original_vfr::clock_for(p,c,binding,fps,independent)?;let profile=original_vfr::decode_profile(p)?;
             if cache.temporal_scope||cache.independent_rate_scope{return Err("bound original-native VFR currently requires ordinary top-level record-grid preparation".into())}
             let (t0,t1)=times[&c.id];let total=clock.len;
-            let (ia,ib)=if all{(0,total-1)}else{(media_index(c,(t0-c.start).max(0.),fps).min(total-1),(((t1-c.start).max(0.)*fps).ceil()as usize).min(total-1))};
+            let (ia,ib)=if all{(0,total-1)}else{(original_vfr::record_index(p,c,t0).min(total-1),if original_vfr::has_retimed_clip(p,c){original_vfr::record_index(p,c,t1).min(total-1)}else{(((t1-c.start).max(0.)*fps).ceil()as usize).min(total-1)})};
             let fs=(p.width as usize).checked_mul(p.height as usize).and_then(|n|n.checked_mul(profile.cache_bytes_per_pixel())).ok_or("native VFR canvas overflow")?;
             let room=(limit/media_count/fs.max(1)).min(256);
             let count=if all{total}else{(ib-ia+1).max(window.min(256)).min(total-ia).min(room)};
@@ -1191,7 +1191,7 @@ fn source_frame_with_media(p: &Project, c: &Clip, lt_in: f64, cache: &Cache, med
         },
         Source::Media { .. } => if let Some(fr) = media.or_else(||cache.frames_of(&c.id)) {
             source_linear=fr.working_linear;
-            let idx = media_index(c,lt,p.fps);
+            let idx = if original_vfr::has_retimed_clip(p,c) { original_vfr::record_index(p,c,c.start+lt) } else { media_index(c,lt,p.fps) };
             if (c.reverse_picture.is_some()||independent_grid(c,cache)&&actual_picture(p,c))&&(!fr.covers(idx,idx)||media.is_none()&&!exact_cache_origin(p,c,cache)){f.d.fill(f32::NAN);return (f,None)}
             if let Some(b)=fr.get_float(idx){f.d.copy_from_slice(b)}else if let Some(b) = fr.get(idx) { let l = u8f(); for (d, v) in f.d.iter_mut().zip(b) { *d = l[*v as usize]; } }
             // Time remap between two source frames: frame mix or optical-flow interpolation, in linear light.
