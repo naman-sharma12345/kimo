@@ -21,7 +21,11 @@ fn frame_seconds(k: Clock, frame: i64) -> Result<f64, String> {
 fn side(g: &Multicam, k: Clock, a: i64, b: i64) -> Result<Multicam, String> {
     let mut q = g.clone();
     q.retained_camera_availability = true;
-    q.start = frame_seconds(k, a)?;
+    q.start = if a == mc::af(k, g.start)? {
+        g.start
+    } else {
+        frame_seconds(k, a)?
+    };
     q.duration = frame_seconds(k, b - a)?;
     q.switches.clear();
     q.generated_ids.clear();
@@ -53,6 +57,7 @@ impl Projection {
         a: i64,
         b: i64,
         id: String,
+        preserve_left_relative: bool,
     ) -> Result<(), String> {
         let unchanged = old.start == a && old.end == b;
         let clip = if unchanged {
@@ -61,9 +66,18 @@ impl Projection {
             }
             old.c.clone()
         } else {
-            Arc::new(mc::picture_clip(p, &self.recipe, k, old.angle, &id, a, b)?.0)
+            let mut q = mc::picture_clip(p, &self.recipe, k, old.angle, &id, a, b)?.0;
+            if a == old.start {
+                q.start = old.c.start;
+                q.in_point = old.c.in_point;
+            }
+            Arc::new(q)
         };
-        let relative = frame_seconds(k, a - self.lo)?;
+        let relative = if preserve_left_relative && a == old.start {
+            old.relative
+        } else {
+            frame_seconds(k, a - self.lo)?
+        };
         self.recipe.switches.push((relative, old.angle));
         self.recipe
             .generated_ids
@@ -195,6 +209,18 @@ fn run(s: &mut Session, args: &Value, apply: bool) -> Result<Value, String> {
     let mut used = mc::reserve_ids(p)?;
     let right_gid = multicam_assembly::id(&mut candidate, &mut used, "multicam")?;
     let right_tid = multicam_assembly::id(&mut candidate, &mut used, "track")?;
+    if p.track_mix.contains_key(&right_tid)
+        || p.editorial
+            .captions
+            .values()
+            .any(|c| c.track_id == right_tid)
+        || p.editorial
+            .group_origins
+            .values()
+            .any(|o| o.track_id == right_tid)
+    {
+        return Err("new managed track identity collides with existing track-level state".into());
+    }
     let mut right_recipe = side(g, k, cut, end)?;
     right_recipe.track_id = right_tid.clone();
     for c in &mut right_recipe.angles {
@@ -206,7 +232,7 @@ fn run(s: &mut Session, args: &Value, apply: bool) -> Result<Value, String> {
     for o in old.values() {
         crate::guard::check();
         if o.start < cut {
-            left.picture(p, k, o, o.start, o.end.min(cut), o.id.clone())?;
+            left.picture(p, k, o, o.start, o.end.min(cut), o.id.clone(), true)?;
         }
         if o.end > cut {
             let id = if o.start < cut {
@@ -214,7 +240,7 @@ fn run(s: &mut Session, args: &Value, apply: bool) -> Result<Value, String> {
             } else {
                 o.id.clone()
             };
-            right.picture(p, k, o, o.start.max(cut), o.end, id)?;
+            right.picture(p, k, o, o.start.max(cut), o.end, id, false)?;
         }
     }
     let (a, m) = mc::audio_bounds(k, start, cut)?;
