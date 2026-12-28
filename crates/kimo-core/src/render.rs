@@ -730,7 +730,7 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
             let canonical=crate::media_pins::resolved_original(p,a)?;
             crate::media_pins::prepare_verified_snapshot_fingerprint(p,asset,&canonical,&fp,&mut cache.media_verified)?;
             let path=original.to_str().ok_or("non-UTF8 original VFR source")?.to_owned();
-            let sig=format!("original_vfr|{asset}|{}|{}|{}|{}|{}|{}|{path}|{}|{map_key}",c.id,c.start.to_bits(),c.in_point.to_bits(),c.duration.to_bits(),fps.to_bits(),clock.begin,profile.cache_tag());
+            let sig=original_vfr::cache_signature(asset,c,fps,&clock,&path,profile,&map_key);
             if let Some((old,fr,_))=cache.frames.get(&c.id){if old==&sig&&fr.covers(ia,ib){continue}}
             cache.frames.remove(&c.id);
             jobs.push(DecodeJob{c,apath:path.clone(),orig:path,start:ia,count,seek_base:None,sig,ia,ib,selected:false,using_preview_proxy:false,alias:None,via_file:false,fps,independent:false,joint_snapshot:None,original_vfr:Some(original_vfr::Window{binding,original,fingerprint:fp,clock,profile})});

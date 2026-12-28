@@ -622,3 +622,109 @@ fn managed_native_vfr_actual_distinct_clock_color_cache_split_reopen_and_float_p
         &native[j * BYTES..(j + 1) * BYTES]
     );
 }
+
+#[test]
+fn creative_native_vfr_static_crop_affine_grade_and_raw_cache_identity() {
+    let d = Temp::new();
+    let src = d.path("creative.mp4");
+    movie(&src, true);
+    let (mut s, asset, _, clip) = setup(&src);
+    op(
+        &mut s,
+        "project_set",
+        json!({"render_quality":"current","auto_motion_blur":0}),
+    );
+    set_managed(&mut s, 3);
+    enroll(&mut s, &asset);
+    assert!(!has_creative_project(&s.project));
+    let mut cache = Cache::new();
+    render::prepare_range(&s.project, &mut cache, at(8), at(8)).unwrap();
+    let plain = render::render_frame(&s.project, at(8), &cache).unwrap();
+    for (k, v) in [("x", 7.), ("y", -3.), ("opacity", 0.5)] {
+        op(
+            &mut s,
+            "set_property",
+            json!({"clip_id":clip,"property":k,"value":v}),
+        );
+    }
+    op(
+        &mut s,
+        "add_managed_linear_effect",
+        json!({"clip_id":clip,"kind":"linear_grade","params":{"exposure":1,"gain_r":1.5,"gain_g":0.5,"offset":-0.125}}),
+    );
+    assert!(has_creative_project(&s.project));
+    let v = render::render_frame_opts(&s.project, at(8), &cache, true).unwrap();
+    for y in 0..H {
+        for x in 0..W {
+            let j = 4 * (y * W + x);
+            if x < 7 || y + 3 >= H {
+                assert_eq!(&v.d[j..j + 4], &[0.; 4]);
+                continue;
+            }
+            let old = 4 * ((y + 3) * W + x - 7);
+            for (i, g) in [1.5, 0.5, 1.].into_iter().enumerate() {
+                assert_eq!(
+                    v.d[j + i],
+                    ((f64::from(plain.d[old + i]) * 2. * g - 0.125) as f32) * 0.5
+                );
+            }
+            assert_eq!(v.d[j + 3], 0.5);
+        }
+    }
+    for (k, v) in [
+        ("x", 1.25),
+        ("y", H as f64 + 1.),
+        ("opacity", -0.01),
+        ("scale", 2.),
+        ("rotation", 1.),
+    ] {
+        refused(
+            &mut s,
+            "set_property",
+            json!({"clip_id":clip,"property":k,"value":v}),
+        );
+    }
+    refused(
+        &mut s,
+        "add_managed_linear_effect",
+        json!({"clip_id":clip,"kind":"linear_grade"}),
+    );
+    refused(&mut s, "project_set", json!({"auto_motion_blur":180}));
+    refused(
+        &mut s,
+        "set_color_pipeline",
+        json!({"settings":managed_settings(0)}),
+    );
+    refused(&mut s, "set_speed", json!({"clip_id":clip,"speed":1.25}));
+    op(
+        &mut s,
+        "trim_clip",
+        json!({"clip_id":clip,"in_point":0.163}),
+    );
+    assert!(
+        render::render_frame(&s.project, at(8), &cache).is_err(),
+        "a new source in must never inherit a raw retained window from the old VFR clock"
+    );
+    render::prepare_range(&s.project, &mut cache, at(8), at(8)).unwrap();
+    assert_ne!(
+        render::render_frame_opts(&s.project, at(8), &cache, true)
+            .unwrap()
+            .d,
+        v.d
+    );
+}
+
+#[test]
+fn unity_linear_grade_preserves_tiny_signed_samples_beside_hdr() {
+    use crate::{effects::Frame, keyframe::Prop};
+    let pr = [("exposure".to_owned(), Prop::new(1.))]
+        .into_iter()
+        .collect();
+    let mut f = Frame {
+        w: 1,
+        h: 1,
+        d: vec![1.0e-30, -1.0e-29, 120., 0.75],
+    };
+    crate::color::linear::apply(&pr, &mut f, 0.).unwrap();
+    assert_eq!(f.d, vec![2.0e-30, -2.0e-29, 240., 0.75]);
+}

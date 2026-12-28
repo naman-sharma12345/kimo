@@ -19,6 +19,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "original_vfr/creative.rs"]
+mod creative;
+pub(crate) use creative::has_creative_project;
+
 #[path = "original_vfr/managed.rs"]
 mod managed;
 
@@ -582,12 +586,13 @@ fn plan(p: &Project, c: &Clip, b: &Binding) -> Result<Clock, String> {
     {
         return Err("explicit original-native VFR requires native-size tagged SDR source on an admitted unmanaged or explicit scene-linear record project without interpolation or display transforms".into());
     }
-    if crate::ext::reel_edl::unsupported_picture(p, c)
+    let view = creative::admission_view(p, c)?;
+    if crate::ext::reel_edl::unsupported_picture(p, &view)
         || crate::reframe::active(c)
         || c.reverse_picture.is_some()
         || !c.speed_blend.is_off()
         || crate::ext::export_fast::clip_simple(
-            &serde_json::to_value(c).map_err(|e| e.to_string())?,
+            &serde_json::to_value(view.as_ref()).map_err(|e| e.to_string())?,
         )
         .is_none()
     {
@@ -661,6 +666,7 @@ pub(crate) fn validate_project(p: &Project) -> Result<(), String> {
         return Ok(());
     }
     decode_profile(p)?;
+    creative::validate_consumers(p)?;
     if p.editorial.original_vfr.len() > MAX_BINDINGS {
         return Err("too many original-native VFR source bindings".into());
     }
@@ -798,6 +804,29 @@ pub(super) fn clock_for(
         return Err("original-native VFR requires top-level native record-grid consumption".into());
     }
     plan(p, c, b)
+}
+/// Shared identity for the actual raw record window. Creative fields do
+/// not change the source selection. Source trims, path, project clock,
+/// native evidence or working gamut invalidate even a caller's warm cache.
+pub(super) fn cache_signature(
+    asset: &str,
+    c: &Clip,
+    fps: f64,
+    clock: &Clock,
+    path: &str,
+    profile: DecodeProfile,
+    map_key: &str,
+) -> String {
+    format!(
+        "original_vfr|{asset}|{}|{}|{}|{}|{}|{}|{path}|{}|{map_key}",
+        c.id,
+        c.start.to_bits(),
+        c.in_point.to_bits(),
+        c.duration.to_bits(),
+        fps.to_bits(),
+        clock.begin,
+        profile.cache_tag()
+    )
 }
 pub(super) struct Window<'a> {
     pub(super) binding: &'a Binding,
@@ -1051,14 +1080,13 @@ pub(super) fn validate_render_cache(
             let clock = plan(p, c, b)?;
             let i = super::media_index(c, (t - c.start).max(0.), p.fps);
             let marker = b.digest()?;
-            let color_marker = format!("|{}|{marker}", profile.cache_tag());
+            let path = absolute_source(p, asset)?;
+            let path = path.to_str().ok_or("non-UTF8 original VFR source")?;
+            let expected = cache_signature(asset, c, p.fps, &clock, path, profile, &marker);
             if i >= clock.len
                 || cache.original_vfr_proofs.get(asset) != Some(&marker)
                 || !cache.frames.get(&c.id).is_some_and(|(sig, fr, _)| {
-                    sig.starts_with("original_vfr|")
-                        && sig.ends_with(&color_marker)
-                        && profile.matches_frames(fr)
-                        && fr.covers(i, i)
+                    sig == &expected && profile.matches_frames(fr) && fr.covers(i, i)
                 })
             {
                 return Err("original-native VFR exact authored record frame has not been prepared; no implicit hold/proxy fallback".into());
