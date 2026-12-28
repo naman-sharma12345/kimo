@@ -134,6 +134,7 @@ fn unregistered_path_fields_fail() {
         ("ext/verified_exr_sequence.rs", "file", "verified sequence manifest member is a canonical numbered filename within explicitly admitted source directory; not a persisted project path"),
         ("ext/verified_exr_sequence/output_package.rs", "file", "fixed canonical numbered output member inside engine-owned staged sequence, not a persisted Project path"),
         ("ext/verified_exr_sequence/shot_textures.rs", "source_path", "transient caller-reviewed exact TIFF path; bounded original fingerprint and private immutable mip input; not persisted in Project"),
+        ("ext/production_bwf/expand.rs", "path", "fixed generated mono BWF member name in private package stage; persistent reference is normal pinned relative Asset.path"),
         ("ext/verified_project_package/resources.rs", "path", "verified package manifest relative license notice member; validated within package, never persisted in Project"),
         ("ext/verified_project_package/resources.rs", "license_path", "transient caller-supplied redistribution notice path bound to exact font SHA; not a project field"),
         ("sequence/merge.rs", "path", "merge conflict logical JSON property locator, never a filesystem path"),
