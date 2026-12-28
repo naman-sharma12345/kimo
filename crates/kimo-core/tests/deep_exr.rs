@@ -6271,3 +6271,146 @@ fn sdk_deep_delivery_rejects_changed_mapping_sources_backdrop_and_invalid_radian
         .contains("finite FLOAT storage"));
     assert!(fs::read_dir(&d.0).unwrap().next().is_none());
 }
+
+const CHROMATIC_DENSITY: &str = "remap_verified_chromatic_deep_density_sequence";
+fn density_fixture(name: &str) -> PathBuf {
+    fixture(&format!("chromatic_density/{name}"))
+}
+fn density_args(out: &Path, names: &[&str], scale: f64) -> Value {
+    let paths: Vec<_> = names.iter().map(|n| density_fixture(n)).collect();
+    let mut p = object_shot_args(out, &paths);
+    p["association"] = json!("component_associated_scene_linear");
+    p["density_contract"] = json!("scale_homogeneous_interval_extinction_and_emission_density");
+    p["density_scale"] = json!(scale);
+    p["compression"] = json!("none");
+    p
+}
+#[test]
+fn sdk_chromatic_density_scales_native_volume_opacity_and_emission_not_coverage_or_ids() {
+    let d = Dir::new();
+    let out = d.path("deep-density");
+    let q = density_args(&out, &["volume-0.exr", "volume-1.exr"], 2.);
+    let r = call(CHROMATIC_DENSITY, q.clone()).unwrap();
+    assert_eq!(
+        r["proof"]["model"],
+        "reviewed_chromatic_homogeneous_density_delivery_v1"
+    );
+    assert!(r["proof"]
+        .get("native_original_opacity_depth_id_order_verified")
+        .is_none());
+    let (a, src) = native_scan(&density_fixture("volume-0.exr"), 16, 16);
+    let (b, edited) = native_scan(&out.join("frame_00001001.exr"), 16, 16);
+    assert_eq!(a, b);
+    let slot = |s: &str| a.iter().position(|c| c.name == s).unwrap();
+    let selected = [0x80000001ffffffffu64, 0x70000001abcdef01];
+    let mut changes = 0;
+    let mut picks = 0;
+    for (before, after) in src.iter().zip(&edited) {
+        assert_eq!(before.len(), after.len());
+        for (s, v) in before.iter().zip(after) {
+            let id = (u64::from(s[slot("objectid1")]) << 32) | u64::from(s[slot("objectid0")]);
+            let pick = selected.contains(&id);
+            picks += usize::from(pick);
+            for (i, ch) in a.iter().enumerate() {
+                let expected = if !pick {
+                    s[i]
+                } else {
+                    let av = match ch.name.as_str() {
+                        "R" => Some("AR"),
+                        "G" => Some("AG"),
+                        "B" => Some("AB"),
+                        _ => None,
+                    };
+                    if let Some(an) = av {
+                        // Exact algebraic Beer-Lambert squared transmittance
+                        // and source function. No log/exp or production solver.
+                        let alpha = f32::from_bits(s[slot(an)]);
+                        let val = f32::from_bits(s[i]);
+                        ((f64::from(val) * (2. - f64::from(alpha))) as f32).to_bits()
+                    } else if matches!(ch.name.as_str(), "A" | "AR" | "AG" | "AB") {
+                        let alpha = f32::from_bits(s[i]);
+                        if alpha == 0. {
+                            s[i]
+                        } else {
+                            ((f64::from(alpha) * (2. - f64::from(alpha))) as f32).to_bits()
+                        }
+                    } else {
+                        s[i]
+                    }
+                };
+                assert_eq!(v[i], expected, "{}", ch.name);
+                changes += usize::from(v[i] != s[i]);
+            }
+        }
+    }
+    assert!(changes > 0 && picks > 0);
+    let proof = &r["proof"]["frames"][0];
+    for key in [
+        "pixel_sample_counts_u32le_sha256",
+        "unselected_rgb_bytes_sha256",
+        "unselected_opacity_bytes_sha256",
+    ] {
+        assert_eq!(
+            proof["original_raw"][key],
+            proof["reopened_edited_raw"][key]
+        );
+    }
+    assert_ne!(
+        proof["original_raw"]["selected_opacity_bytes_sha256"],
+        proof["reopened_edited_raw"]["selected_opacity_bytes_sha256"]
+    );
+    assert_eq!(proof["expected_edited_raw"], proof["reopened_edited_raw"]);
+    let s = fs::read(density_fixture("volume-0.exr")).unwrap();
+    let v = fs::read(out.join("frame_00001001.exr")).unwrap();
+    let (i, n) = attr(&s, "idManifest");
+    let (j, m) = attr(&v, "idManifest");
+    assert_eq!(m, n);
+    assert_eq!(&s[i..i + n], &v[j..j + m]);
+    let prior = fs::read(out.join("manifest.json")).unwrap();
+    assert!(call(CHROMATIC_DENSITY, q).is_err());
+    assert_eq!(fs::read(out.join("manifest.json")).unwrap(), prior);
+}
+#[test]
+fn sdk_chromatic_density_unity_zero_finite_and_ambiguous_or_unrepresentable_refusals() {
+    let d = Dir::new();
+    let out = d.path("rejected");
+    for (names, scale, err) in [
+        (vec!["volume-0.exr", "point.exr"], 2., "point/coverage"),
+        (vec!["volume-0.exr"], 0., "zero times infinite"),
+        (vec!["underflow.exr"], 0.25, "FLOAT endpoint"),
+        (vec!["saturate.exr"], 64., "FLOAT endpoint"),
+        (vec!["half-alpha.exr"], 2., "FLOAT A"),
+        (vec!["emission-overflow.exr"], 2., "finite FLOAT storage"),
+    ] {
+        let e = call(CHROMATIC_DENSITY, density_args(&out, &names, scale)).unwrap_err();
+        assert!(e.contains(err), "{e}");
+        assert!(fs::read_dir(&d.0).unwrap().next().is_none());
+    }
+    let unity = d.path("unity");
+    let r = call(
+        CHROMATIC_DENSITY,
+        density_args(&unity, &["volume-0.exr"], 1.),
+    )
+    .unwrap();
+    assert_eq!(
+        r["proof"]["frames"][0]["original_raw"],
+        r["proof"]["frames"][0]["reopened_edited_raw"]
+    );
+    let zero = d.path("zero-finite");
+    let r = call(CHROMATIC_DENSITY, density_args(&zero, &["finite.exr"], 0.)).unwrap();
+    assert_ne!(
+        r["proof"]["frames"][0]["original_raw"]["selected_opacity_bytes_sha256"],
+        r["proof"]["frames"][0]["reopened_edited_raw"]["selected_opacity_bytes_sha256"]
+    );
+    let (ch, px) = native_scan(&zero.join("frame_00001001.exr"), 16, 16);
+    let slot = |s: &str| ch.iter().position(|c| c.name == s).unwrap();
+    let selected = [0x80000001ffffffffu64, 0x70000001abcdef01];
+    for v in px.iter().flatten() {
+        let id = (u64::from(v[slot("objectid1")]) << 32) | u64::from(v[slot("objectid0")]);
+        if selected.contains(&id) {
+            for c in ["A", "AR", "AG", "AB", "R", "G", "B"] {
+                assert_eq!(f32::from_bits(v[slot(c)]), 0.);
+            }
+        }
+    }
+}
