@@ -511,7 +511,7 @@ fn verify_project(
             || &c.id != id
             || !c.audio.mute
             || !matches!(c.source, Source::Solid { .. })
-            || c.props.get("opacity").map(|p| p.base) != Some(0.)
+            || c.props.get("opacity").map(|p| p.base) != Some(0.) // xform-lint: ok: validate authored invisible record-extent carrier, not rendering.
             || c.props.get("audio_only").map(|p| p.base) != Some(1.)
             || clock(c.start)? != doc.sound_end
             || clock(c.duration)? != doc.sequence_end - doc.sound_end
