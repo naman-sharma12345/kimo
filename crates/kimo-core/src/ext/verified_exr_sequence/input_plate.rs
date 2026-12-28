@@ -47,7 +47,7 @@ fn regular_stamp(meta: &fs::Metadata, limit: u64) -> Result<crate::proxy::Stamp,
         modified_ns: t.as_nanos().to_string(),
     })
 }
-pub(super) fn path_stamp(path: &Path, limit: u64) -> Result<crate::proxy::Stamp, String> {
+pub(crate) fn path_stamp(path: &Path, limit: u64) -> Result<crate::proxy::Stamp, String> {
     regular_stamp(
         &fs::symlink_metadata(path).map_err(|e| e.to_string())?,
         limit,
@@ -61,7 +61,7 @@ fn reviewed_member(root: &Path, name: &str, limit: u64) -> Result<PathBuf, Strin
     member(root, name)?;
     Ok(raw)
 }
-pub(super) fn bounded_fingerprint(
+pub(crate) fn bounded_fingerprint(
     path: &Path,
     expected: u64,
     limit: u64,
