@@ -953,7 +953,12 @@ pub(crate) fn validate_attach(
     Ok(())
 }
 pub(crate) fn validate_project(p: &Project) -> Result<(), String> {
-    fn walk(p: &Project, tracks: &[Track], historical: bool) -> Result<(), String> {
+    fn walk(
+        p: &Project,
+        tracks: &[Track],
+        historical: bool,
+        allow_shot: bool,
+    ) -> Result<(), String> {
         for c in tracks.iter().flat_map(|tr| &tr.clips) {
             for (i, e) in c.effects.iter().enumerate() {
                 if e.kind == KIND {
@@ -963,6 +968,9 @@ pub(crate) fn validate_project(p: &Project) -> Result<(), String> {
                         );
                     }
                     let (s, _) = spec(&e.params, &e.strings)?;
+                    if s.crypto_shot.is_some() && !allow_shot {
+                        return Err("reviewed Cryptomatte shot is a top-level-only profile; nested/shared/frozen sequence ownership is unsupported".into());
+                    }
                     check_shot_pin(p, c, &s)?;
                     if let Some(m) = &s.motion {
                         m.required_offset(p.fps)?;
@@ -1066,14 +1074,14 @@ pub(crate) fn validate_project(p: &Project) -> Result<(), String> {
                 }
             }
             if let Source::Precomp { tracks, .. } = &c.source {
-                walk(p, tracks, historical)?
+                walk(p, tracks, historical, false)?
             }
         }
         Ok(())
     }
-    walk(p, &p.tracks, false)?;
+    walk(p, &p.tracks, false, true)?;
     for seq in p.editorial.sequences.values() {
-        walk(p, &seq.tracks, false)?
+        walk(p, &seq.tracks, false, false)?
     }
     for saved in p
         .editorial
@@ -1083,7 +1091,7 @@ pub(crate) fn validate_project(p: &Project) -> Result<(), String> {
     {
         crate::guard::check();
         for seq in saved.sources.values() {
-            walk(p, &seq.tracks, true)?;
+            walk(p, &seq.tracks, true, false)?;
         }
     }
     Ok(())
@@ -1382,6 +1390,9 @@ pub(crate) fn verify_crypto_project(p: &Project) -> Result<(), String> {
     if !project_has_crypto(p) {
         return Ok(());
     }
+    // Strict reviewed shots cannot be hidden in inactive shared/historical
+    // sources; final publication checks only live materialized originals.
+    validate_project(p)?;
     fn visit(p: &Project, tracks: &[Track]) -> Result<(), String> {
         for c in tracks.iter().flat_map(|t| &t.clips) {
             crate::guard::check();

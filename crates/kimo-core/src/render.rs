@@ -2068,6 +2068,7 @@ pub fn join_export(p: &Project, parts: &[String], path: &str, start: f64) -> Res
 pub(crate) mod staged_output;
 pub(crate) mod sample_clock;
 fn join_export_at(p: &Project, parts: &[String], path: &str, start: f64) -> Result<f64, String> {
+    if crate::ext::flat_exr_aux::project_has_crypto_shot(p){return Err("direct joining arbitrary picture parts cannot certify the reviewed Cryptomatte shot; use native project export".into());}
     if parts.is_empty() { return Err("parts must list at least one picture-only export".into()); }
     if !start.is_finite() || start < 0.0 { return Err("start must be >= 0".into()); }
     let mut total = 0.0; let mut fps0 = 0.0;

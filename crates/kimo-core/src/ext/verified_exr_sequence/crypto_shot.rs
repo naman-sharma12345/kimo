@@ -123,7 +123,7 @@ fn admit_pair(m: &Manifest, c: &CryptoManifest, r: &Request) -> Result<(), Strin
         || !(1..=SHOT_ROWS).contains(&c.frames.len())
         || m.width > 4096
         || m.height > 4096
-        || m.storage != Storage::Float32
+        || !matches!(m.storage, Storage::Float32)
         || !matches!(m.alpha, Alpha::Straight | Alpha::Associated)
         || c.part_index > 255
         || c.layer.is_empty()

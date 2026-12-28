@@ -109,7 +109,9 @@ manifest/inline-map IDs, bytes and source clock distinct from editable record
 placement; original beauty media pin is required and sidecar SHA retained. A
 project FPS change that would reinterpret the reviewed source frame clock is
 refused. The shot's record placement and existing selection effect remain
-editable; the underlying original source and its hash are unchanged.
+editable; the underlying original source and its hash are unchanged. The
+reviewed shot profile is top-level only: nested/shared/frozen sequence ownership
+and direct joins of arbitrary externally produced picture parts are refused.
 
 Each decode uses actual bounded, guarded SHA-verified private beauty **and** rank
 snapshots on the same checked pair (for the legacy still Cryptomatte path too).
