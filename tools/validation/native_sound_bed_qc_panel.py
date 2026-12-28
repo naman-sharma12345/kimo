@@ -29,7 +29,7 @@ def main():
     for i,row in enumerate(rows):
         x=36+i*503;card(x,151,482,137)
         txt(x+18,169,('Stereo','5.1(side)','7.1')[i],28,fg,True)
-        txt(x+18,209,f"Mask 0x{row['channel_mask']:03X}   ·   {len(row['speakers'])} named speakers   ·   {len(row['pairs'])} pairs",20,cyan)
+        txt(x+18,209,f"Mask 0x{row['channel_mask']:03X}  ·  {len(row['speakers'])} speakers  ·  {len(row['pairs'])} {'pair' if len(row['pairs'])==1 else 'pairs'}",18,cyan)
         txt(x+18,248,f"{row['sample_frames']:,} samples at 48 kHz",17,muted)
     card(36,310,973,521);card(1030,310,494,521)
     txt(56,329,'Actual 7.1 PCM24 sample peaks vs 4× reconstruction',26,fg,True)
@@ -40,13 +40,14 @@ def main():
     for i,row in enumerate(rows[2]['speakers']):
         y=433+i*42;txt(61,y-3,row['speaker'],20,cyan,True)
         a=row['sample_peak_linear'];b=row['estimated_true_peak_linear']
-        d.rectangle((x0,y,x0+int(a*scale),y+12),fill=blue);d.rectangle((x0,y+15,x0+int(b*scale),y+27),fill=orange)
+        if a>0:d.rectangle((x0,y,x0+int(a*scale),y+12),fill=blue)
+        if b>0:d.rectangle((x0,y+15,x0+int(b*scale),y+27),fill=orange)
         txt(min(x0+int(b*scale)+8,940),y+7,f'{b:.3f}',15,orange)
     txt(146,787,'■ Sample peak',19,blue,True);txt(390,787,'■ 4× FIR estimator',19,orange,True)
     txt(1050,329,'Verified package facts',27,fg,True)
     entries=[(f"{m['verified_actual_payload_bytes']:,} exact PCM bytes",'Independent original-word + FFmpeg oracle.'),
-             (f"{m['named_pairs_per_package']} named correlations",'Constant or silent correlations undefined.'),
-             (f"{m['maximum_peak_linear_absolute_error']:.2e} peak error",'Compared with independent finite convolution.'),
+             (f"{m['named_pairs_per_package']} named correlations",'Per package; constant/silent pairs undefined.'),
+             (f"{m['maximum_peak_linear_absolute_error']:.2e} peak amplitude error",'Compared with independent finite convolution.'),
              (f"{m['refusals']} rejected QC cases",'Incorrect metadata, hashes and speaker gates.'),
              ('Original sources offline','Delivery QC never pretends to replay source edits.')]
     for i,(a,b) in enumerate(entries):
