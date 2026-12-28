@@ -626,3 +626,4 @@ py native_pcm_clock_fixture.py helper # independent test-only pyaaf2 fixture gen
 py native_pcm_clock_aaf_stdio.py fast
 
 rust native_multicam_assembly full
+py production_channel_expansion_stdio.py fast
