@@ -28,7 +28,7 @@ def chunks(b):
     assert b[:4]==b'RIFF' and b[8:12]==b'WAVE' and struct.unpack_from('<I',b,4)[0]+8==len(b)
     pos=12;parts={};start=None
     while pos<len(b):
-        tag=b[pos:pos+4];n=struct.unpack_from('<I',b,pos+4)[0];assert tag not in parts
+        tag=bytes(b[pos:pos+4]);n=struct.unpack_from('<I',b,pos+4)[0];assert tag not in parts
         parts[tag]=b[pos+8:pos+8+n]
         if tag==b'data':start=pos+8
         pos+=8+n+n%2
