@@ -7,6 +7,8 @@ use serde::Deserialize;
 mod kernel;
 pub(in crate::vfx_graph) const KIND: &str = "tracked_plate_insert";
 pub(crate) const TOOL: &str = "apply_track_fit_plate_insert";
+pub(crate) const MINIFY: &str = "projected_texel_area_minify";
+pub(crate) const BILINEAR: &str = "projected_bilinear_integral";
 const UNIT: [[f64; 2]; 4] = [[0., 0.], [1., 0.], [1., 1.], [0., 1.]];
 const MAX_TEXELS: usize = 1_048_576;
 const MAX_REHEARSAL_TEXELS: usize = 32_000_000;
@@ -45,12 +47,12 @@ fn texture(v: &Value) -> Result<TextureBinding, String> {
             .is_none_or(|n| n > MAX_TEXELS)
         || t.working_gamut > 7
         || t.alpha_mode != "straight"
-        || t.filter != "projected_texel_area_minify"
+        || !matches!(t.filter.as_str(), MINIFY | BILINEAR)
         || !t.sealed_batch_id.starts_with("sealed:")
         || t.sealed_batch_id.len() > 128
         || !sha_ok(&t.acquisition_sha256)
     {
-        return Err("plate insert requires bounded exact SHA FLOAT straight texture, explicit working gamut and projected_texel_area_minify profile".into());
+        return Err("plate insert requires bounded exact SHA FLOAT straight texture, explicit working gamut and recognized projected texture filter profile".into());
     }
     Ok(t)
 }
@@ -162,6 +164,42 @@ impl Insert {
             return Err("plate insert texture differs from reviewed dimensions".into());
         }
         let (chart, holds) = self.geometry(t)?;
+        if self.texture.filter == BILINEAR {
+            let count = (tw + 2)
+                .checked_mul(th + 2)
+                .ok_or("plate insert bilinear lattice overflow")?;
+            crate::resource_limits::reserve(
+                count
+                    .checked_mul(16)
+                    .ok_or("plate insert bilinear lattice bytes overflow")?,
+            )?;
+            let mut lattice = Vec::new();
+            lattice
+                .try_reserve_exact(count)
+                .map_err(|e| e.to_string())?;
+            for y in 0..=th + 1 {
+                crate::guard::check();
+                for x in 0..=tw + 1 {
+                    lattice.push(
+                        chart.point([
+                            kernel::bilinear::axis(tw, x),
+                            kernel::bilinear::axis(th, y),
+                        ])?,
+                    );
+                }
+            }
+            let inverse = chart.inverse_unit_chart()?;
+            return kernel::bilinear::raster(
+                self.joint.width,
+                self.joint.height,
+                tw,
+                th,
+                &lattice,
+                &tex.d,
+                &holds,
+                |p| inverse.homogeneous(p),
+            );
+        }
         let count = (tw + 1)
             .checked_mul(th + 1)
             .ok_or("plate insert lattice overflow")?;
@@ -253,7 +291,18 @@ pub(crate) fn rehearse(params: &Value, tex: &Frame) -> Result<Value, String> {
             .filter(|v| *v <= 1_000_000_000)
             .ok_or("plate insert full measured analytic work budget exceeded")?;
         let (touched, area, alpha) = r.summary()?;
-        rows.push(serde_json::json!({"frame":i,"visible_geometric_area":area,"integrated_insert_alpha":alpha,"touched_pixels":touched,"max_projected_texel_edge_px":r.max_edge,"analytic_work":r.work}));
+        let mut row = serde_json::json!({"frame":i,"visible_geometric_area":area,"integrated_insert_alpha":alpha,"touched_pixels":touched,"max_projected_texel_edge_px":r.max_edge,"analytic_work":r.work});
+        if let Some((relative, evaluations)) = r.quadrature {
+            row["filter"] = serde_json::json!(BILINEAR);
+            row["max_projected_interpolation_cell_edge_px"] = serde_json::json!(r.max_edge);
+            row["max_relative_basis_quadrature_error_bound"] = serde_json::json!(relative);
+            row["quadrature_evaluations"] = serde_json::json!(evaluations);
+            // Sample-center interpolation cells are not texel cells.
+            row.as_object_mut()
+                .unwrap()
+                .remove("max_projected_texel_edge_px");
+        }
+        rows.push(row);
     }
     Ok(serde_json::json!(rows))
 }
@@ -334,30 +383,46 @@ fn declares(v: &Value) -> bool {
         _ => false,
     }
 }
-fn tracks_have(t: &[Track]) -> bool {
+fn tracks_have(t: &[Track], pred: fn(&Value) -> bool) -> bool {
     t.iter().flat_map(|t| &t.clips).any(|c| {
-        super::super::graphs(c).any(|(v, _)| declares(&v))
-            || matches!(&c.source,Source::Precomp{tracks:n,..} if tracks_have(n))
+        super::super::graphs(c).any(|(v, _)| pred(&v))
+            || matches!(&c.source,Source::Precomp{tracks:n,..} if tracks_have(n,pred))
     })
 }
-pub(crate) fn project_has(p: &Project) -> bool {
-    tracks_have(&p.tracks)
+fn project_declares(p: &Project, pred: fn(&Value) -> bool) -> bool {
+    tracks_have(&p.tracks, pred)
         || p.editorial
             .sequences
             .values()
-            .any(|s| tracks_have(&s.tracks))
+            .any(|s| tracks_have(&s.tracks, pred))
         || p.editorial
             .sequence_versions
             .values()
             .flat_map(|v| v.values())
             .flat_map(|v| v.sources.values())
-            .any(|s| tracks_have(&s.tracks))
+            .any(|s| tracks_have(&s.tracks, pred))
         || p.templates.iter().any(|t| {
-            t.ops.iter().any(declares)
-                || t.params
-                    .iter()
-                    .filter_map(|p| p.default.as_ref())
-                    .any(declares)
+            t.ops.iter().any(pred) || t.params.iter().filter_map(|p| p.default.as_ref()).any(pred)
         })
-        || p.hooks.values().flatten().any(|h| declares(&h.args))
+        || p.hooks.values().flatten().any(|h| pred(&h.args))
+}
+pub(crate) fn project_has(p: &Project) -> bool {
+    project_declares(p, declares)
+}
+fn declares_bilinear(v: &Value) -> bool {
+    match v {
+        Value::String(s) => {
+            s == BILINEAR
+                || (s.contains(BILINEAR)
+                    && serde_json::from_str::<Value>(s)
+                        .ok()
+                        .is_some_and(|x| !x.is_string() && declares_bilinear(&x)))
+        }
+        Value::Array(a) => a.iter().any(declares_bilinear),
+        Value::Object(o) => o.values().any(declares_bilinear),
+        _ => false,
+    }
+}
+pub(crate) fn project_has_bilinear(p: &Project) -> bool {
+    project_declares(p, declares_bilinear)
 }

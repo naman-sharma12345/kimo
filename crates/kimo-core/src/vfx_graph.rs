@@ -20,7 +20,7 @@ mod poisson_patch;
 pub(crate) use poisson_patch::{project_has as project_has_poisson_patch, validate_project as validate_poisson_patch_project, validate_render_project as validate_poisson_patch_render_project};
 pub(crate) mod projective_roto;
 pub(crate) use projective_roto::joint::{graph_has_typed as graph_has_multi_plane_roto,project_has as project_has_multi_plane_roto};
-pub(crate) use projective_roto::joint::insert::{graph_has_typed as graph_has_plate_insert,project_has as project_has_plate_insert};
+pub(crate) use projective_roto::joint::insert::{graph_has_typed as graph_has_plate_insert,project_has as project_has_plate_insert,project_has_bilinear as project_has_bilinear_plate_insert};
 pub(crate) use projective_roto::{project_has_compound as project_has_compound_roto, project_has_recorded_resample as project_has_roto_resample, project_has as project_has_projective_roto, validate_project as validate_projective_roto_project, validate_render_project as validate_projective_roto_render_project};
 pub(crate) use closed_form_matte::{project_has as project_has_closed_form_matte, validate_project as validate_closed_form_matte_project, validate_render_project as validate_closed_form_matte_render_project};
 mod volume_scatter;

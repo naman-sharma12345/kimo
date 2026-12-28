@@ -125,6 +125,63 @@ impl Map {
     pub(super) fn point(&self, p: Point) -> Result<Point, String> {
         project(self.homogeneous(p)?)
     }
+    /// Inverse of this very same fitted homogeneous map (not a second fit).
+    /// Coefficients map normalized destination coordinates to source chart.
+    /// Retains positive homogeneous denominator over the admitted unit quad.
+    pub(super) fn inverse_unit_chart(&self) -> Result<InverseChart, String> {
+        let m = &self.m;
+        let a = [[m[0], m[1], m[2]], [m[3], m[4], m[5]], [m[6], m[7], 1.]];
+        let mut adj = [[0.; 3]; 3];
+        for i in 0..3 {
+            for j in 0..3 {
+                let r0 = (j + 1) % 3;
+                let r1 = (j + 2) % 3;
+                let c0 = (i + 1) % 3;
+                let c1 = (i + 2) % 3;
+                adj[i][j] = a[r0][c0] * a[r1][c1] - a[r0][c1] * a[r1][c0];
+            }
+        }
+        let scale = adj.iter().flatten().map(|x| x.abs()).fold(0., f64::max);
+        if !scale.is_finite() || scale <= 0. {
+            return Err("plate insert inverse chart is singular".into());
+        }
+        for row in &mut adj {
+            for v in row {
+                *v /= scale;
+            }
+        }
+        // Map from source coordinates rebased at `origin` back to the
+        // original unshifted UV chart. A common sign cancels projectively.
+        for i in 0..2 {
+            for j in 0..3 {
+                adj[i][j] += self.origin[i] * adj[2][j];
+            }
+        }
+        let q = self.point([0.5, 0.5])?;
+        let mid = [q[0] / self.w as f64, q[1] / self.h as f64, 1.];
+        let sign = adj[2][0]
+            .mul_add(mid[0], adj[2][1].mul_add(mid[1], adj[2][2]))
+            .signum();
+        for row in &mut adj {
+            for v in row {
+                *v *= sign;
+            }
+        }
+        let chart = InverseChart {
+            m: adj,
+            w: self.w,
+            h: self.h,
+        };
+        for uv in [[0., 0.], [1., 0.], [1., 1.], [0., 1.], [0.5, 0.5]] {
+            let q = chart.homogeneous(self.point(uv)?)?;
+            if (q[0] / q[2] - uv[0]).abs() > 1e-10 || (q[1] / q[2] - uv[1]).abs() > 1e-10 {
+                return Err(
+                    "plate insert inverse chart reprojection is numerically unresolved".into(),
+                );
+            }
+        }
+        Ok(chart)
+    }
     fn homogeneous(&self, p: Point) -> Result<HPoint, String> {
         let [x, y] = sub(p, self.origin);
         let h = &self.m;
@@ -136,6 +193,25 @@ impl Map {
         ];
         if v[2] <= 0. || v.iter().any(|v| !v.is_finite()) {
             return Err("projective roto control crosses a projective horizon".into());
+        }
+        Ok(v)
+    }
+}
+
+/// One native inverse chart evaluated only on actual clipped visible pieces.
+pub(super) struct InverseChart {
+    m: [[f64; 3]; 3],
+    w: usize,
+    h: usize,
+}
+impl InverseChart {
+    pub(super) fn homogeneous(&self, p: Point) -> Result<HPoint, String> {
+        let x = p[0] / self.w as f64;
+        let y = p[1] / self.h as f64;
+        let v = self.m.map(|r| r[0].mul_add(x, r[1].mul_add(y, r[2])));
+        let span = self.m[2][0].abs() * x.abs() + self.m[2][1].abs() * y.abs() + self.m[2][2].abs();
+        if v.iter().any(|x| !x.is_finite()) || v[2] <= 0. || v[2] < 1e-8 * span {
+            return Err("plate insert inverse chart approaches projective horizon".into());
         }
         Ok(v)
     }

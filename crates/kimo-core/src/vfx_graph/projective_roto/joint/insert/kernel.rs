@@ -3,6 +3,7 @@
 //! before accumulating associated linear RGB/alpha. No multiplication of
 //! independently averaged texture and coverage, no bilinear approximation.
 use crate::{guard, resource_limits};
+pub(super) mod bilinear;
 type P = [f64; 2];
 const MAX_VERTICES: usize = 64;
 const MAX_PIECES: usize = 96;
@@ -263,6 +264,7 @@ pub(super) struct Raster {
     a: Vec<Acc>,
     pub(super) max_edge: f64,
     pub(super) work: usize,
+    pub(super) quadrature: Option<(f64, usize)>,
 }
 impl Raster {
     pub(super) fn summary(&self) -> Result<(usize, f64, f64), String> {
@@ -487,6 +489,7 @@ pub(super) fn raster(
         a,
         max_edge,
         work: MAX_WORK - work,
+        quadrature: None,
     };
     r.summary()?;
     Ok(r)
