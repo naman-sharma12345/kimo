@@ -310,3 +310,62 @@ complete native mixed render is checked against the global feather atlas
 intersected with crisp foreground exclusion. A second oracle without the
 crisp role isolates exactly which pixels it protected; neither reference
 relaxes the measured tracking gates.
+
+## Exact matched-clock moving insert sequences (schema 28)
+
+A moving display can use a reviewed native FLOAT32 RGBA EXR package rather
+than a static KIMOPX. Keep the same measured host, explicit screen/holdout
+roles, spatial reconstruction, and (optionally) authored soft edges.
+Supply the standard verified scene-linear sequence `manifest.json` as
+`texture_path`, its **whole-file SHA256** as `expect_texture_sha256`,
+reviewed texture dimensions and working gamut as before, plus:
+
+```json
+{"texture_sequence":{"first_frame":101,"rate_num":24000,"rate_den":1001}}
+```
+
+The original verified host and texture sequence must have exactly matching
+canonical rational rates. Manifest source numbers start at the explicitly
+reviewed first frame; the count must equal the measured original host
+frame count (maximum 120, subject to the existing 32 million texel-frame
+rehearsal, texture raster, 4 GiB encoded package, and analytic work caps).
+For prepared host frame i, the measured geometry uses the existing native
+clock while the actual texture checkout is exactly manifest frame
+first_frame+i. Fractional preview times on the same held host frame use
+the exact same insert member. No auto offset, interpolation, loop,
+retime, rate conversion, missing-frame substitution, or cached fallback.
+Tail trims in the original measured span are allowed; changing the
+compressed source head or recorded project color/clock remains refused.
+
+The manifest and every canonical numbered sibling EXR are explicit
+registered external dependencies. The real color model, storage, raster,
+reference white, clock tags and per-member SHA are verified by the strict
+native sequence reader. Supports reviewed straight or explicitly tagged
+associated alpha that can be represented in ordinary straight RGBA;
+unrepresentable zero-alpha emission refuses. Each requested member is
+decoded from a private full-SHA snapshot, never a mutable path reopened
+after a disconnected check. Rehearsal reads every member, records the
+insert frame and decoded straight FLOAT32 SHA beside each spatial summary,
+and verifies all originals and the manifest again before applying.
+At playback every selected member is freshly SHA-checked; the verified
+package's complete layout must still exist with the reviewed extents.
+A generic graph edit cannot silently change the reviewed texture identity
+or clock. W27–29 static bindings retain their existing contracts.
+
+Transfer the entire byte-identical package together, maintaining canonical
+numbered file names and explicitly relocating all registered dependencies
+(manifest plus each member) with the owning project. The original picture
+pin and existing project package safety restrictions remain unchanged.
+The two dependencies cannot be silently downgraded to unverified legacy
+collect. A stale manifest, missing member, same-stat valid EXR decoy,
+contradictory rate/extent/white, or unsupported schema refuses.
+
+Run
+`tools/validation/tracked_plate_insert_sequence_stock_proof.py BINARY STOCK_DIR OUT_DIR`
+for the independent actual-stock SDK proof: controlled measured FFV1
+24000/1001 host, four distinct real CC0 textures with authored partial
+alpha, signed RGB, HDR and hidden zero-alpha RGB, exact integer source
+frame numbers 101–104, both hard and soft native outputs, all-pixel
+measured-geometry oracles, shuffled seeks, history, full package relocation
+and typed refusal checks. The native integration regression additionally
+queries fractional held source-frame times.
