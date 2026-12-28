@@ -45,12 +45,12 @@ def main():
     txt(58,408,'Both fades summed into FC with zero source-oracle PCM discrepancy across all 4,096 record samples.',18,muted)
     box(38,465,948,407);box(1011,465,521,407)
     txt(58,483,'Actual independent equal-power handoff',25,fg,True)
-    txt(58,520,'Measured |FL| and |FR| contributions, combined squared power.',18,muted)
+    txt(58,520,'Measured contributions normalized to original amplitude A = 0.25.',18,muted)
     row,chs=read('equal-power-float32','stereo');fl,fr=chs;n=len(fl)
     a0,a1,y0,y1=78,956,568,822
     for level in (0,.25,.5,.75,1):
         y=y1-int(level*(y1-y0));d.line((a0,y,a1,y),fill='#344858');txt(45,y-9,f'{level:g}',13,muted)
-    series=[([abs(x)/.25 for x in fl],blue,'|FL|'),([abs(x)/.25 for x in fr],orange,'|FR|'),
+    series=[([abs(x)/.25 for x in fl],blue,'|FL|/A'),([abs(x)/.25 for x in fr],orange,'|FR|/A'),
             ([(a*a+b*b)/.25**2 for a,b in zip(fl,fr)],cyan,'(FL²+FR²)/A²')]
     for vals,col,label in series:
         points=[(a0+int(i*(a1-a0)/(n-1)),y1-int(v*(y1-y0))) for i,v in enumerate(vals)];d.line(points,fill=col,width=2)
