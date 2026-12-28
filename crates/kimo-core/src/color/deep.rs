@@ -9,6 +9,11 @@ pub(crate) mod stack;
 pub(crate) mod subset;
 #[path = "deep/transform.rs"]
 pub(crate) mod transform;
+pub(crate) fn render_verified_object_sequence(
+    a: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    io::raw::render_verified_object_sequence(a)
+}
 pub(crate) fn reweight_light_groups(a: &serde_json::Value) -> Result<serde_json::Value, String> {
     io::raw::reweight_light_groups(a)
 }

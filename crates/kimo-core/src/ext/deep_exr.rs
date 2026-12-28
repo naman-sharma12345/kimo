@@ -278,6 +278,76 @@ pub fn commands() -> Vec<Command> {
             "groups",
         ],
     );
+    let object_sequence = obj(
+        vec![
+            (
+                "output_dir",
+                s("New absolute verified associated transparent EXR sequence package"),
+            ),
+            (
+                "width",
+                json!({"type":"integer","minimum":1,"maximum":4096}),
+            ),
+            (
+                "height",
+                json!({"type":"integer","minimum":1,"maximum":4096}),
+            ),
+            ("first_frame", json!({"type":"integer","minimum":0})),
+            (
+                "rate",
+                json!({"type":"object","properties":{"num":{"type":"integer","minimum":1},"den":{"type":"integer","minimum":1}},"required":["num","den"],"additionalProperties":false}),
+            ),
+            ("gamut", json!({"type":"integer","minimum":0,"maximum":4})),
+            (
+                "reference_white_nits",
+                json!({"type":"number","minimum":1,"maximum":10000}),
+            ),
+            (
+                "association",
+                json!({"type":"string","enum":["scalar_associated_scene_linear"]}),
+            ),
+            (
+                "overlap_model",
+                json!({"type":"string","enum":["homogeneous_optical_depth"]}),
+            ),
+            (
+                "coincident_points",
+                json!({"type":"string","enum":["simultaneous_optical_samples"]}),
+            ),
+            (
+                "source_part_index",
+                json!({"type":"integer","minimum":0,"maximum":63}),
+            ),
+            ("id_channel", s("Exact original UINT ID or id2 low word")),
+            (
+                "id_high_channel",
+                s("Exact original native UINT id2 high word; omit for UINT32"),
+            ),
+            (
+                "selection",
+                json!({"type":"array","minItems":1,"maxItems":64,"items":{"type":"object","minProperties":1,"maxProperties":16,"additionalProperties":{"type":"string","maxLength":4096}},"description":"Unique complete exact component-name/value tuples from one standard shot/stable IDManifest group"}),
+            ),
+            (
+                "frames",
+                json!({"type":"array","minItems":1,"maxItems":128,"items":{"type":"object","properties":{"frame":{"type":"integer","minimum":0},"source_path":{"type":"string"},"bytes":{"type":"integer","minimum":8},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}},"required":["frame","source_path","bytes","sha256"],"additionalProperties":false}}),
+            ),
+        ],
+        &[
+            "output_dir",
+            "width",
+            "height",
+            "first_frame",
+            "rate",
+            "gamut",
+            "reference_white_nits",
+            "association",
+            "overlap_model",
+            "coincident_points",
+            "id_channel",
+            "selection",
+            "frames",
+        ],
+    );
     let chromatic_finish = obj(vec![
         ("output_dir",s("New absolute verified ordinary opaque EXR sequence package directory")),
         ("width",json!({"type":"integer","minimum":1,"maximum":8192})),
@@ -345,6 +415,7 @@ pub fn commands() -> Vec<Command> {
         Command{name:"merge_deep_stack",description:"Merge up to 16 original deep plates in one optical-depth sweep, preserving coincident opaque multiplicity before one tidy EXR write.",mutates:false,schema:stack_merge,run:|_,a|deep::stack::run(true,a)},
         Command{name:"flatten_deep_stack",description:"Composite original deep beauty and optional holdout plates together in depth, without intermediate deep-write rounding, to associated RGBA.",mutates:false,schema:stack_flat,run:|_,a|deep::stack::run(false,a)},
         Command{name:"merge_deep_exr",description:"Combine deep RGBA,Z[,ZBack] EXRs in optical depth, split overlapping volumes and write a tidy float32 deep scanline or one-level tiled EXR. No flat-layer approximation.",mutates:false,schema:obj(two,&["source_path","other_path","path"]),run:|_,a|deep::run(Op::Merge,a)},
+        Command{name:"render_verified_deep_object_sequence",description:"Produce an atomic reviewed native scene-linear associated FLOAT RGBA sequence of selected original deep objects' actual visible additive color and opacity, using one shot/stable standard IDManifest group and exact UINT/id2 identity mapping across every reviewed source frame. All original samples participate in optical occlusion; no mixed-beauty RGB mask, object reveal, or independent OVER reconstruction. Exact source SHA/byte counts, rational clock, full origin-zero profile, native reopen, new package only.",mutates:false,schema:object_sequence,run:|_,a|deep::render_verified_object_sequence(a)},
         Command{name:"reweight_deep_light_groups",description:"Adjust reviewed additive native FLOAT deep light-group contributions inside each existing scalar-associated sample. Apply signed HDR beauty deltas with compensated f64, update the selected groups, and retain original opacity, depths, IDs/manifest, sample order and unedited words. Exact source SHA, new native deep output only. Not new lighting or inferred renderer AOV semantics.",mutates:false,schema:light_groups,run:|_,a|deep::reweight_light_groups(a)},
         Command{name:"finish_chromatic_exr_sequence",description:"Finish reviewed component-alpha optical planes to a verified opaque scene-linear FLOAT32 EXR sequence for exact native timeline ingest. Require all four original alphas to be one or explicitly resolve each color against a reviewed ordinary opaque matching backing. Preserve original opaque/clear channel words; no resampling, scalar transparency guess or color conversion. Atomic canonical sequence manifest and provenance, new package only.",mutates:false,schema:chromatic_finish,run:|_,a|deep::finish_chromatic_sequence(a)},
         Command{name:"flatten_deep_chromatic_stack",description:"Solve overlapping registered chromatic deep plates directly in optical depth. Handles homogeneous volumes and simultaneous point samples. Four independent per-component/general alpha sweeps, one tagged FLOAT output, no intermediate scalarization or tidy rounding.",mutates:false,schema:chromatic_stack,run:|_,a|deep::flatten_chromatic_stack(a)},
