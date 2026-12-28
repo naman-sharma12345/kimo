@@ -241,11 +241,12 @@ def run(binary,stock,out):
     im=Image.new("RGB",(1010,895),"#101d27");d=ImageDraw.Draw(im)
     title=ImageFont.load_default(size=23);body=ImageFont.load_default(size=14)
     d.text((16,10),"KIMO  /  Frame-exact moving screen replacement",font=title,fill="#e9f3f7")
-    d.text((16,40),"Native sealed stock host: 24000/1001 fps; exact reviewed FLOAT32 texture source frames 101–104.",font=body,fill="#b8d8df")
+    d.text((16,40),"Native sealed stock host: 24000/1001 fps; exact reviewed FLOAT32 texture source frames 101-104.",font=body,fill="#b8d8df")
     for i in range(4):
         y=83+i*197
-        for j,(name,p) in enumerate([("Reviewed moving fill",display(textures[i]).resize((320,180),Image.Resampling.NEAREST)),("Hard holdout (native)",display(hard[i])),("Soft holdout (native)",display(soft[i]))]):
-            x=16+332*j;d.text((x,y-17),f"{i}→{FIRST+i}  |  {name}",font=body,fill="#dbeef4");im.paste(p,(x,y))
+        fill=textures[i].copy();fill[:,:,:3]=fill[:,:,:3]*fill[:,:,3,None]+.14*(1-fill[:,:,3,None]);fill[:,:,3]=1.
+        for j,(name,p) in enumerate([("Reviewed fill over gray",display(fill).resize((320,180),Image.Resampling.NEAREST)),("Hard holdout (native)",display(hard[i])),("Soft holdout (native)",display(soft[i]))]):
+            x=16+332*j;d.text((x,y-17),f"{i} -> {FIRST+i}  |  {name}",font=body,fill="#dbeef4");im.paste(p,(x,y))
     d.text((16,875),f"All native reference frames verified. Soft max FLOAT32 error {stats['soft_max_error']:.2g}. Display-only clamping; signed/HDR untouched in EXRs.",font=body,fill="#b8d8df")
     im.save(out/"comparison.png")
     evidence.update({"binary_sha256":sha(binary),"manifest_sha256":sha(manifest),"texture_hashes":hashes,"source_measurement":sealed,
