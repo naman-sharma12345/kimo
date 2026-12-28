@@ -154,6 +154,14 @@ pub(crate) struct ReviewedPlateSequence {
 }
 impl ReviewedPlateSequence {
     pub(crate) fn open(directory: &Path, digest: &str) -> Result<Self, String> {
+        Self::open_profile(directory, digest, MAX_SHOT_FRAMES)
+    }
+    // Moving plate insert is a different consumer from the opaque CG
+    // shot checkout. Preserve the original shot's extent and alpha gate.
+    pub(crate) fn open_insert(directory: &Path, digest: &str) -> Result<Self, String> {
+        Self::open_profile(directory, digest, 120)
+    }
+    fn open_profile(directory: &Path, digest: &str, max_frames: usize) -> Result<Self, String> {
         reject_reparse(&fs::symlink_metadata(directory).map_err(|e| e.to_string())?)?;
         let root = canonical_dir(
             directory
@@ -176,11 +184,11 @@ impl ReviewedPlateSequence {
             || m.transfer != "scene_linear"
             || !matches!(m.storage, Storage::Float32)
             || !matches!(m.alpha, Alpha::Straight | Alpha::Associated)
-            || spec.frame_count > MAX_SHOT_FRAMES
+            || spec.frame_count > max_frames
             || spec.width > 4096
             || spec.height > 4096
         {
-            return Err("registered shot requires 1..16 reviewed FLOAT32 RGBA scene-linear plate frames, explicit alpha and max4096 axes".into());
+            return Err(format!("registered shot requires 1..{max_frames} reviewed FLOAT32 RGBA scene-linear plate frames, explicit alpha and max4096 axes"));
         }
         let mut total = 0u64;
         for (i, row) in m.frames.iter().enumerate() {
@@ -233,6 +241,56 @@ impl ReviewedPlateSequence {
     /// Snapshot one original into the transaction's private scratch and
     /// decode that exact byte identity. Never retain a whole sequence in RAM.
     pub(crate) fn checkout(&self, frame: i64, scratch: &Path) -> Result<Frame, String> {
+        self.checkout_profile(frame, scratch, true)
+    }
+    pub(crate) fn insert_checkout(&self, frame: i64) -> Result<Frame, String> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        struct Stage(PathBuf);
+        impl Drop for Stage {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir(&self.0);
+            }
+        }
+        for _ in 0..64 {
+            crate::guard::check();
+            let p = std::env::temp_dir().join(format!(
+                "kimo-insert-frame-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let mut b = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                b.mode(0o700);
+            }
+            match b.create(&p) {
+                Ok(()) => {
+                    let stage = Stage(p);
+                    let f = self.checkout_profile(frame, &stage.0, false)?;
+                    return Ok(f);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(format!("create private moving insert checkout: {e}")),
+            }
+        }
+        Err("could not allocate unique private moving insert checkout".into())
+    }
+    // Exact ordered manifest members, already canonical validated and
+    // checked against original path/file extent during open_profile.
+    pub(crate) fn member_names(&self) -> impl Iterator<Item = &str> {
+        self.manifest.frames.iter().map(|r| r.file.as_str())
+    }
+    pub(crate) fn member_path(&self, i: usize) -> Result<PathBuf, String> {
+        let r = self
+            .manifest
+            .frames
+            .get(i)
+            .ok_or("moving insert member index outside reviewed sequence")?;
+        reviewed_member(&self.root, &r.file, MAX_PLATE_BYTES)
+    }
+    fn checkout_profile(&self, frame: i64, scratch: &Path, opaque: bool) -> Result<Frame, String> {
         let row = self.row(frame)?;
         let source = reviewed_member(&self.root, &row.file, MAX_PLATE_BYTES)?;
         let snapshot = scratch.join(format!("plate_{frame:08}.exr"));
@@ -272,7 +330,7 @@ impl ReviewedPlateSequence {
             if i % 65536 == 0 {
                 crate::guard::check();
             }
-            if p[3] != 1. {
+            if opaque && p[3] != 1. {
                 return Err(
                     "registered shot original plate alpha must be exactly one everywhere".into(),
                 );

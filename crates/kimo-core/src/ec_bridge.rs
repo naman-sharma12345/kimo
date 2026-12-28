@@ -379,7 +379,7 @@ pub(crate) fn apply_crypto(params:&Params,strings:&std::collections::BTreeMap<St
 /// Bound projective roto is an exact owning effect instance, not a standalone
 /// or graph-wrapped RGB operation. Reuse the same scoped host lifetime and
 /// pointer identity as other typed checkout consumers.
-pub(crate) fn projective_roto_bound_clock(params:&Params,node_params:&serde_json::Value,local:f64)->Result<f64,String>{
+pub(crate) fn projective_roto_bound_clock(params:&Params,node_params:&serde_json::Value,local:f64)->Result<(f64,usize),String>{
     let ctx=HOST.with(|h|h.get()).filter(|h|h.thread==std::thread::current().id())
         .ok_or("projective roto fitted source contract requires exact timeline host")?;
     // Scoped borrows do not escape HostGuard.
@@ -391,12 +391,12 @@ pub(crate) fn projective_roto_bound_clock(params:&Params,node_params:&serde_json
 /// The tracked plate insert uses the owning effect's registered aux_path
 /// (normal external_refs/relocation), and verifies the ACTUAL texture bytes
 /// against its explicit typed graph hash before reading any texel.
-pub(crate) fn tracked_insert_texture(params:&Params,node_params:&serde_json::Value)->Result<Frame,String>{
+pub(crate) fn tracked_insert_texture(params:&Params,node_params:&serde_json::Value,index:usize)->Result<Frame,String>{
     let ctx=HOST.with(|h|h.get()).filter(|h|h.thread==std::thread::current().id()).ok_or("plate insert requires owning timeline graph host")?;
     let(p,c)=unsafe{(&*ctx.p,&*ctx.c)};
     let i=effect_index(c,"vfx_graph",params).ok_or("plate insert requires actual owning graph effect")?;
     let path=c.effects[i].strings.get("aux_path").ok_or("plate insert missing registered texture dependency")?;
-    crate::vfx_graph::projective_roto::joint::insert::read_texture(&p.resolve(path),node_params)
+    crate::vfx_graph::projective_roto::joint::insert::read_host_texture(p,&c.effects[i],path,node_params,index)
 }
 
 /// Direct tracked temporal denoise must sample adjacent ordered source

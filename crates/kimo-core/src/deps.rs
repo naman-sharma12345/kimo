@@ -46,11 +46,12 @@ fn effect_key_kind(effect_kind: &str, key: &str) -> Option<RefKind> {
         "path" if effect_kind == "lut" => Some(RefKind::Lut),
         "config_path" => Some(RefKind::Other),
         "aux_path" => Some(RefKind::Image),
+        _ if effect_kind=="vfx_graph" && crate::vfx_graph::projective_roto::joint::insert::member_key_index(key).is_some() => Some(RefKind::Image),
         _ => None,
     }
 }
 fn effect_refs(e: &Effect, base: &str, owner: &Owner, out: &mut Vec<ExtRef>) {
-    for key in ["path", "config_path", "aux_path"] {
+    for key in ["path", "config_path", "aux_path"].into_iter().chain(e.strings.keys().map(String::as_str).filter(|k|crate::vfx_graph::projective_roto::joint::insert::member_key_index(k).is_some())) {
         if let (Some(kind), Some(v)) = (effect_key_kind(&e.kind, key), e.strings.get(key)) {
             out.push(ExtRef { kind, owner: owner.clone(), field: format!("{base}.strings.{key}"), path: v.clone(), family: false });
         }

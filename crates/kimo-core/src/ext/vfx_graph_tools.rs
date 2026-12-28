@@ -195,6 +195,27 @@ pub(super) fn attach(ss: &mut Session, a: &Value, append: bool) -> Result<Value,
         // its existing texture; the typed node still checks the actual SHA.
         let path=if append {a.get("insert_aux_path").and_then(Value::as_str).map(str::to_owned)}else{eid_in.as_ref().and_then(|id|ss.project.find_clip(&cid)?.effects.iter().find(|e|&e.id==id&&e.kind=="vfx_graph")?.strings.get("aux_path").cloned())};
         strings.insert("aux_path".into(),path.ok_or("use apply_track_fit_plate_insert to author a reviewed texture dependency")?);
+        use crate::vfx_graph::projective_roto::joint::insert::member_key_index;
+        if append {
+            if let Some(paths)=a.get("insert_aux_member_paths") {
+                let paths=paths.as_object().ok_or("moving plate insert requires registered member path object")?;
+                for (key,value) in paths{
+                    if member_key_index(key).is_none(){return Err("moving plate insert unknown registered dependency key".into());}
+                    strings.insert(key.clone(),value.as_str().ok_or("moving plate insert registered member path must be string")?.to_owned());
+                }
+            }
+        } else if let Some(effect)=eid_in.as_ref().and_then(|id|ss.project.find_clip(&cid)?.effects.iter().find(|e|&e.id==id&&e.kind=="vfx_graph")) {
+            for (k,v) in &effect.strings{if member_key_index(k).is_some(){strings.insert(k.clone(),v.clone());}}
+            let find_insert=|v:&Value|v["nodes"].as_array().and_then(|nodes|nodes.iter().find(|n|n["type"]=="tracked_plate_insert")).map(|n|n["params"]["insert"].clone());
+            let previous=serde_json::from_str::<Value>(effect.strings.get("graph").ok_or("plate insert edit has no existing graph")?).map_err(|e|e.to_string())?;
+            let before=find_insert(&previous).unwrap_or(Value::Null);
+            let after=find_insert(&graph_v).ok_or("moving plate insert requires typed graph identity")?;
+            if before.get("texture_sequence").is_some()||after.get("texture_sequence").is_some(){
+                for key in ["texture_sequence","texture_sha256","texture_width","texture_height","working_gamut","alpha_mode"]{
+                    if before.get(key)!=after.get(key){return Err("moving plate insert texture/clock identity change requires a new explicit reviewed authoring transaction".into());}
+                }
+            }
+        }
     }
 
     if let Some(mid) = a.get("mask_clip_id").and_then(|v| v.as_str()) {

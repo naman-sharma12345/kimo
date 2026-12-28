@@ -804,7 +804,7 @@ pub(crate) fn host_frame_clock(
     local: f64,
     cache: &crate::render::Cache,
     exact_source: bool,
-) -> Result<f64, String> {
+) -> Result<(f64,usize), String> {
     if params.get("planes").is_some() {
         joint::check_bound(p, c, e, params)?;
     }
@@ -843,7 +843,7 @@ pub(crate) fn host_frame_clock(
     if !t.is_finite() {
         return Err("projective roto sampled frame clock is nonfinite".into());
     }
-    Ok(t)
+    Ok((t,index))
 }
 
 fn live_binding(p: &Project, t: &[Track]) -> Result<(), String> {

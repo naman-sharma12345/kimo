@@ -2,8 +2,11 @@
 //! independently tracked convex occluders. The screen texture is integrated
 //! over its actual visible projected texel cells, not raster alpha masks.
 use super::*;
+use crate::ext::verified_exr_sequence::input_plate::ReviewedPlateSequence;
 use crate::vfx_graph::SOURCE_FRAME;
 use serde::Deserialize;
+use std::path::{Path, PathBuf};
+
 mod kernel;
 pub(in crate::vfx_graph) const KIND: &str = "tracked_plate_insert";
 pub(crate) const TOOL: &str = "apply_track_fit_plate_insert";
@@ -24,8 +27,26 @@ struct TextureBinding {
     filter: String,
     #[serde(default)]
     soft_holdouts: Vec<SoftHold>,
+    #[serde(default)]
+    texture_sequence: Option<SequenceBinding>,
     sealed_batch_id: String,
     acquisition_sha256: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SequenceBinding {
+    first_frame: i64,
+    rate_num: i64,
+    rate_den: i64,
+    frame_count: usize,
+    reference_white_nits: f64,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SequenceRequest {
+    first_frame: i64,
+    rate_num: i64,
+    rate_den: i64,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -86,6 +107,35 @@ fn texture(v: &Value) -> Result<TextureBinding, String> {
     }
     if !t.soft_holdouts.is_empty() && t.filter != BILINEAR {
         return Err("plate insert soft holdouts require projected_bilinear_integral".into());
+    }
+    if v["insert"].get("texture_sequence").is_some() && t.texture_sequence.is_none() {
+        return Err("plate insert texture_sequence requires explicit clock and extent".into());
+    }
+    if let Some(q) = &t.texture_sequence {
+        let fps = v["bound_target"]["fps"]
+            .as_f64()
+            .ok_or("plate insert missing bound host frame clock")?;
+        let rate = crate::ext::reel_edl::exact_rate(fps)?;
+        if q.rate_num != rate.num
+            || q.rate_den != rate.den
+            || fps != q.rate_num as f64 / q.rate_den as f64
+        {
+            return Err("plate insert sequence requires exact matched rational clock".into());
+        }
+        if !(1..=120).contains(&q.frame_count)
+            || q.first_frame < 0
+            || q.first_frame
+                .checked_add(q.frame_count as i64)
+                .is_none_or(|n| n > 1_000_000)
+            || v["source_frame_range"] != serde_json::json!([0, q.frame_count])
+            || !(1. ..=10000.).contains(&q.reference_white_nits)
+            || t.working_gamut > 4
+        {
+            return Err(
+                "plate insert sequence extent/working color differs from exact measured host"
+                    .into(),
+            );
+        }
     }
     Ok(t)
 }
@@ -339,6 +389,10 @@ pub(in crate::vfx_graph) fn validate_graph_binding(g: &Graph) -> Result<(), Stri
 }
 pub(crate) fn read_texture(path: &str, params: &Value) -> Result<Frame, String> {
     let t = texture(params)?;
+    if t.texture_sequence.is_some() {
+        return Err("moving plate insert needs its exact reviewed member index".into());
+    }
+
     let f = crate::ext::track_diag::read_reviewed_texture(
         path,
         &t.texture_sha256,
@@ -352,6 +406,13 @@ pub(crate) fn read_texture(path: &str, params: &Value) -> Result<Frame, String> 
     Ok(f)
 }
 pub(crate) fn rehearse(params: &Value, tex: &Frame) -> Result<Value, String> {
+    rehearse_profile(params, Some(tex), None)
+}
+fn rehearse_profile(
+    params: &Value,
+    static_tex: Option<&Frame>,
+    sequence: Option<&ReviewedPlateSequence>,
+) -> Result<Value, String> {
     let s = parse(params)?;
     let n = s.joint.planes[s.screen].keys.len();
     if s.texture
@@ -366,6 +427,19 @@ pub(crate) fn rehearse(params: &Value, tex: &Frame) -> Result<Value, String> {
     let mut aggregate_work = 0usize;
     for (i, k) in s.joint.planes[s.screen].keys.iter().enumerate() {
         crate::guard::check();
+        let member = match (&s.texture.texture_sequence, sequence) {
+            (Some(q), Some(seq)) => Some((
+                q.first_frame + i as i64,
+                seq.insert_checkout(q.first_frame + i as i64)?,
+            )),
+            (None, None) => None,
+            _ => return Err("plate insert rehearsal texture source profile mismatch".into()),
+        };
+        let tex = member
+            .as_ref()
+            .map(|(_, f)| f)
+            .or(static_tex)
+            .ok_or("plate insert rehearsal missing texture")?;
         let r = s
             .raster(k.t, tex)
             .map_err(|e| format!("plate insert measured frame {i}: {e}"))?;
@@ -391,6 +465,11 @@ pub(crate) fn rehearse(params: &Value, tex: &Frame) -> Result<Value, String> {
                 .remove("visible_geometric_area");
             row["integrated_holdout_transmission_area"] = serde_json::json!(area);
             row["visibility_profile"] = serde_json::json!("projected_convex_miter_smoothstep_v1");
+        }
+        if let Some((source_frame, texture)) = &member {
+            row["insert_frame"] = serde_json::json!(source_frame);
+            row["insert_straight_rgba_f32le_sha256"] =
+                serde_json::json!(crate::ext::verified_exr_sequence::hash_frame(texture));
         }
         rows.push(row);
     }
@@ -427,18 +506,166 @@ fn contains(v: &Value) -> bool {
 pub(crate) fn graph_has_typed(g: &Graph) -> bool {
     g.nodes.iter().any(|n| n.kind == KIND)
 }
+pub(crate) fn member_key(i: usize) -> String {
+    format!("insert_member_{i:03}_path")
+}
+pub(crate) fn member_key_index(key: &str) -> Option<usize> {
+    let p = key.strip_prefix("insert_member_")?.strip_suffix("_path")?;
+    if p.len() != 3 || !p.as_bytes().iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    p.parse::<usize>().ok().filter(|i| *i < 120)
+}
+pub(crate) fn sequence_binding(
+    request: &Value,
+    frame_count: usize,
+    white: f64,
+) -> Result<Value, String> {
+    let r = SequenceRequest::deserialize(request)
+        .map_err(|e| format!("plate insert texture_sequence: {e}"))?;
+    Ok(
+        serde_json::json!({"first_frame":r.first_frame,"rate_num":r.rate_num,"rate_den":r.rate_den,
+        "frame_count":frame_count,"reference_white_nits":white}),
+    )
+}
+fn open_sequence(path: &str, t: &TextureBinding) -> Result<ReviewedPlateSequence, String> {
+    let q = t
+        .texture_sequence
+        .as_ref()
+        .ok_or("plate insert missing sequence binding")?;
+    let path = Path::new(path);
+    if path.file_name().and_then(|x| x.to_str()) != Some("manifest.json") {
+        return Err("plate insert sequence requires explicit manifest.json path".into());
+    }
+    let absolute = std::path::absolute(path).map_err(|e| e.to_string())?;
+    let parent = absolute
+        .parent()
+        .ok_or("plate insert missing sequence directory")?;
+    let seq = ReviewedPlateSequence::open_insert(parent, &t.texture_sha256)?;
+    let sp = seq.spec();
+    if (sp.width as usize, sp.height as usize) != (t.texture_width, t.texture_height)
+        || sp.gamut != t.working_gamut
+        || sp.reference_white_nits != q.reference_white_nits
+        || sp.first_frame != q.first_frame
+        || sp.frame_count != q.frame_count
+        || sp.rate_num != q.rate_num
+        || sp.rate_den != q.rate_den
+    {
+        return Err("plate insert sequence manifest raster, working color, extent or exact rational clock mismatch".into());
+    }
+    Ok(seq)
+}
+pub(crate) fn review_sequence(
+    path: &str,
+    stored_path: &str,
+    params: &Value,
+) -> Result<(Value, Value, Value, ReviewedPlateSequence), String> {
+    let t = texture(params)?;
+    let seq = open_sequence(path, &t)?;
+    let parent = Path::new(stored_path)
+        .parent()
+        .ok_or("plate insert sequence path lacks parent")?;
+    let mut paths = serde_json::Map::new();
+    for (i, name) in seq.member_names().enumerate() {
+        let member = parent.join(name);
+        paths.insert(
+            member_key(i),
+            serde_json::json!(member
+                .to_str()
+                .ok_or("plate insert invalid member path encoding")?),
+        );
+    }
+    let rows = rehearse_profile(params, None, Some(&seq))?;
+    seq.verify_originals()?;
+    let receipt = seq.provenance();
+    Ok((rows, serde_json::Value::Object(paths), receipt, seq))
+}
+pub(crate) fn read_host_texture(
+    p: &Project,
+    e: &Effect,
+    path: &str,
+    params: &Value,
+    index: usize,
+) -> Result<Frame, String> {
+    let t = texture(params)?;
+    let Some(q) = &t.texture_sequence else {
+        return read_texture(&p.resolve(path), params);
+    };
+    if index >= q.frame_count {
+        return Err(
+            "plate insert exact prepared host index outside reviewed texture sequence".into(),
+        );
+    }
+    let seq = open_sequence(&p.resolve(path), &t)?;
+    for i in 0..q.frame_count {
+        let name = member_key(i);
+        let registered = e
+            .strings
+            .get(&name)
+            .ok_or("plate insert missing registered sequence member dependency")?;
+        let resolved = PathBuf::from(p.resolve(registered));
+        // Direct symlinks/reparse points refuse; every registered member
+        // must still resolve to its exact canonical reviewed package row.
+        crate::ext::verified_exr_sequence::input_plate::path_stamp(&resolved, 4u64 << 30)?;
+        if resolved.canonicalize().map_err(|e| e.to_string())?
+            != seq
+                .member_path(i)?
+                .canonicalize()
+                .map_err(|e| e.to_string())?
+        {
+            return Err(
+                "plate insert registered member path differs from reviewed manifest package".into(),
+            );
+        }
+    }
+    seq.insert_checkout(q.first_frame + index as i64)
+}
 pub(super) fn validate_effect(e: &Effect) -> Result<(), String> {
     if let Some(raw) = e.strings.get("graph").filter(|s| s.contains(KIND)) {
         let v: Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
-        if contains(&v)
-            && e.strings
+        if contains(&v) {
+            let node = v["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|n| n["type"] == KIND)
+                .ok_or("plate insert missing typed node")?;
+            let t = texture(&node["params"])?;
+            let path = e
+                .strings
                 .get("aux_path")
-                .is_none_or(|p| p.is_empty() || !p.to_ascii_lowercase().ends_with(".kimopx"))
-        {
-            return Err(
-                "plate insert requires explicit registered external verified KIMOPX texture path"
-                    .into(),
-            );
+                .ok_or("plate insert missing registered texture dependency")?;
+            let n = t.texture_sequence.as_ref().map_or(0, |q| q.frame_count);
+            if n == 0 {
+                if path.is_empty() || !path.to_ascii_lowercase().ends_with(".kimopx") {
+                    return Err("plate insert requires explicit registered external verified KIMOPX texture path".into());
+                }
+            } else if Path::new(path).file_name().and_then(|v| v.to_str()) != Some("manifest.json")
+            {
+                return Err(
+                    "plate insert sequence requires registered manifest.json dependency".into(),
+                );
+            }
+            let member_count = e
+                .strings
+                .keys()
+                .filter(|k| k.starts_with("insert_member_"))
+                .count();
+            if member_count != n {
+                return Err("plate insert registered sequence member count mismatch".into());
+            }
+            for i in 0..n {
+                let q = t.texture_sequence.as_ref().unwrap();
+                let expect = format!("frame_{:08}.exr", q.first_frame + i as i64);
+                if e.strings
+                    .get(&member_key(i))
+                    .and_then(|s| Path::new(s).file_name())
+                    .and_then(|v| v.to_str())
+                    != Some(expect.as_str())
+                {
+                    return Err("plate insert invalid registered sequence member name".into());
+                }
+            }
         }
     }
     Ok(())
@@ -446,6 +673,16 @@ pub(super) fn validate_effect(e: &Effect) -> Result<(), String> {
 pub(super) fn check_bound(p: &Project, c: &Clip, e: &Effect, params: &Value) -> Result<(), String> {
     let t = texture(params)?;
     validate_effect(e)?;
+    if let Some(q) = &t.texture_sequence {
+        if p.color_pipeline.reference_white != q.reference_white_nits
+            || p.fps != q.rate_num as f64 / q.rate_den as f64
+            || e.params.get("graph_offset").is_some_and(|v| v.base != 0.)
+        {
+            return Err(
+                "plate insert sequence exact host frame clock or reference white drift".into(),
+            );
+        }
+    }
     if t.working_gamut != p.color_pipeline.working_gamut
         || c.mask.is_some()
         || c.effects
@@ -533,4 +770,21 @@ fn declares_soft(v: &Value) -> bool {
 }
 pub(crate) fn project_has_soft(p: &Project) -> bool {
     project_declares(p, declares_soft)
+}
+
+fn declares_sequence(v: &Value) -> bool {
+    match v {
+        Value::String(s) => {
+            s.contains("texture_sequence")
+                && serde_json::from_str::<Value>(s)
+                    .ok()
+                    .is_some_and(|x| !x.is_string() && declares_sequence(&x))
+        }
+        Value::Array(a) => a.iter().any(declares_sequence),
+        Value::Object(o) => o.contains_key("texture_sequence") || o.values().any(declares_sequence),
+        _ => false,
+    }
+}
+pub(crate) fn project_has_sequence(p: &Project) -> bool {
+    project_declares(p, declares_sequence)
 }
