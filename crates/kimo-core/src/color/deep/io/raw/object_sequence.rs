@@ -670,10 +670,16 @@ fn inner(a: &Value) -> Res<Value> {
             source_path: canonical.clone(),
             sha256: job.sha256.clone(),
         };
-        let snapshot = Snapshot::copy(&plate, scratch.clone(), &mut encoded_remaining)?;
-        if snapshot.stamp.len() != job.bytes {
+        // Bound the actual handle copy by the explicitly reviewed row extent,
+        // not merely by a larger shot-wide budget if a path was substituted.
+        let mut frame_budget = job.bytes.min(encoded_remaining);
+        let snapshot = Snapshot::copy(&plate, scratch.clone(), &mut frame_budget)?;
+        if snapshot.stamp.len() != job.bytes || frame_budget != 0 {
             return err("reviewed deep original byte count differs from shot row");
         }
+        encoded_remaining = encoded_remaining
+            .checked_sub(job.bytes)
+            .ok_or("reviewed deep object shot aggregate encoded byte budget exceeded")?;
         let mut admission = limits;
         admission.memory_bytes = available;
         let restore = crate::resource_limits::install(admission);
