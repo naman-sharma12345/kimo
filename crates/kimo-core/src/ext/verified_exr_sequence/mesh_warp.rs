@@ -10,6 +10,7 @@ use super::{
 use crate::ext::kit::*;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+#[path = "mesh_warp/kernel.rs"]
 mod kernel;
 
 const TOTAL_TEXELS: usize = 32_000_000;
