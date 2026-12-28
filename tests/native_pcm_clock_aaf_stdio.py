@@ -49,6 +49,24 @@ def proof(k,d):
  before=c('get_project')
  refused(lambda:c('export_aaf',path=str(fail.with_suffix('.aaf')),audio_post=True,embedded_handles=127),'at least 128');assert not fail.with_suffix('.aaf').exists()
  refused(lambda:c('export_aaf',path=str(fail.with_suffix('.aaf')),audio_post=True),'requires strict embedded AAF');assert not fail.with_suffix('.aaf').exists()
+ # Actual original pathname must not be hidden by canonicalization. A
+ # symlink to the *same* complete reviewed PCM is still a refused source;
+ # a FIFO must be rejected before opening, not block waiting for a writer.
+ regular_refusals=0;original=moved/l[0]['wav'];held=original.with_suffix('.held.wav')
+ original.rename(held)
+ try:
+  try:original.symlink_to(held)
+  except (OSError,NotImplementedError):pass
+  else:
+   refused(lambda:c('export_aaf',path=str(fail.with_suffix('.aaf')),audio_post=True,embedded_handles=129),'regular non-symlink file')
+   assert not fail.with_suffix('.aaf').exists() and c('get_project')==before;regular_refusals+=1;original.unlink()
+  if hasattr(os,'mkfifo'):
+   os.mkfifo(original)
+   refused(lambda:c('export_aaf',path=str(fail.with_suffix('.aaf')),audio_post=True,embedded_handles=129),'regular non-symlink file')
+   assert not fail.with_suffix('.aaf').exists() and c('get_project')==before;regular_refusals+=1;original.unlink()
+ finally:
+  if original.is_symlink() or original.exists():original.unlink()
+  held.rename(original)
  out=d/'native-phase-return.aaf';rr=c('export_aaf',path=str(out),audio_post=True,embedded_handles=129)
  assert rr['verified_embedded_essence'] and rr['clips']==2 and c('get_project')==before
  edesc,eedits,elengths=inspect(out);assert len(eedits)==2 and set(elengths.values())=={meta['end']}
@@ -71,7 +89,7 @@ def proof(k,d):
  for label,node,pid,phrase in [('descriptor-rate',descriptor,0x3d03,'descriptor sample and audio sampling clocks disagree'),('file-slot-rate',slot,0x4b01,'file SourceMob slot edit clock differs')]:
   bad=d/(label+'.aaf');bad.write_bytes(patch_property(raw,f,node,pid,struct.pack('<ii',48000,1)))
   refused(lambda:call(bad,fail),phrase);assert not fail.exists() and c('get_project')==before
- summary=dict(independent_foreign_fixture_sha256=meta['fixture_sha256'],source_rates=[48000,96000],native_pcm_words_exact=sum(s['frames']*2 for s in meta['sources']),native_source_oracle_max_error=worst,mix_frames=meta['end'],mix_oracle_max_error=error,odd_native_start=301,reembedded_odd_native_start=129,raw_fir_handles=129,exact_reexport_reingest_mix=True,original_paths_offline=True,refusals=5,returned_aaf_sha256=SHA(out.read_bytes()),package_manifest_sha256=r['manifest_sha256'])
+ summary=dict(independent_foreign_fixture_sha256=meta['fixture_sha256'],source_rates=[48000,96000],native_pcm_words_exact=sum(s['frames']*2 for s in meta['sources']),native_source_oracle_max_error=worst,mix_frames=meta['end'],mix_oracle_max_error=error,odd_native_start=301,reembedded_odd_native_start=129,raw_fir_handles=129,exact_reexport_reingest_mix=True,original_paths_offline=True,regular_original_refusals=regular_refusals,refusals=5+regular_refusals,returned_aaf_sha256=SHA(out.read_bytes()),package_manifest_sha256=r['manifest_sha256'])
  print(json.dumps(summary));return summary,mix
 
 if __name__=='__main__':

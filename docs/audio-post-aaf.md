@@ -330,3 +330,17 @@ complete extracted native samples, portable reopening and odd
 129-native-sample handle re-export/re-ingest with original paths
 offline. The fixture regeneration helper is test-only; no new
 runtime dependency and no listening-quality or DAW certification claim.
+
+The certified native-linear clock accepts explicitly metadata-only WAV
+chunks (BWF `bext`, `iXML`, `axml`, `cue `, `JUNK`, `PAD `, and
+`LIST INFO/adtl`); contradictory fact counts, alternate sample timelines
+such as playlists/loops/`wavl`, and unclassified chunk layouts refuse.
+Strict embedded AAF export also checks the original entered pathname
+before resolving it, opens actual bounded regular handles without
+following symlinks or Windows reparse objects, and rechecks the names
+and complete source hash before publication. On Unix a replaced
+symlink or FIFO is refused; the latter does not wait for a producer.
+The native gates exercise actual playlist/unknown RIFF chunks and
+regular-handle source substitution as well as schema-24 historical and
+template reader gates. Legacy linked AAF reader/writer policy remains
+unchanged.

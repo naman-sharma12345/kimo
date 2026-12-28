@@ -180,6 +180,8 @@ def proof(k,d):
  reject(lambda:c('trim_clip',clip_id=clips[0],duration=10),'exceeds exact native sample extent')
  reject(lambda:c('set_speed',clip_id=clips[0],speed=2),'straight audio-only edit')
  reject(lambda:c('set_audio',clip_id=clips[0],pitch=1),'straight audio-only edit')
+ reject(lambda:c('group_clips',clip_ids=clips[:2]),'cannot be nested')
+ reject(lambda:c('unpin_original_media',asset_ids=[ids[0]]),'requires original full media pin')
  reject(lambda:c('export_audio_as',path=str(d/'unsupported-6.wav'),channels=6),'stereo delivery')
  reject(lambda:c('export_aaf',path=str(d/'unsupported.aaf')),'legacy interchange cannot preserve')
  assert not (d/'unsupported-6.wav').exists() and not (d/'unsupported.aaf').exists()
@@ -192,7 +194,32 @@ def proof(k,d):
  finally:a.write_bytes(original);os.utime(a,ns=(st.st_atime_ns,st.st_mtime_ns))
  for p in originals:assert SHA(p.read_bytes())==hashes[p]
  assert planar(samples(c,'mix',N))==planar(mix)
- summary=dict(native_source_rates=[48000,96000],exact_source_words=sum(len(x)*2 for x in actual),source_oracle_max_error=source_error,mix_frames=N,mix_oracle_max_error=mix_error,actual_passband_db=passband,actual_stopband_db=stopband,fir_grid_passband_max_db=theoretical_pass,fir_grid_stopband_peak_db=theoretical_stop,odd_even_max_difference=phase_delta,impulse_center_sample=pulse_i,float32_headroom=max(abs(y) for row in actual[-1] for y in row),crop_split_reload_bit_exact=True,pcm24_range_equal=True,preview_stream_pcm16_equal=True,preview_range_pcm_hash_equal=True,pcm24_oracle_max_error=err24,source_bytes_unchanged=True,refusals=negatives)
+ # Histories containing a clock retain the reader gate even after current
+ # certificate removal. A template with an explicit native-clock op must also
+ # carry that reader gate; legacy media-free template export is refused.
+ for cid in clips:c('set_native_pcm_clock',clip_id=cid,enabled=False)
+ history=d/'history-only-clock.kimo';c('save_project',path=str(history),with_history=True,history_steps=8)
+ assert json.loads(history.read_text())['kimo']['schema_version']>=24
+ assert 'native_pcm_clock' in Path(str(history)+'.history').read_text()
+ bare=d/'ordinary-without-history.kimo';c('save_project',path=str(bare))
+ assert json.loads(bare.read_text())['kimo']['schema_version']<24
+ c('new_project',width=64,height=64,fps=25)
+ c('template_define',name='clock_recipe',params=[{'name':'clip','type':'id'}],ops=[{'tool':'set_native_pcm_clock','args':{'clip_id':'{{clip}}'}}])
+ t=d/'template-clock.kimo';c('save_project',path=str(t));assert json.loads(t.read_text())['kimo']['schema_version']>=24
+ before=c('get_project');reject(lambda:c('export_template_package',name='clock_recipe',path=str(d/'legacy-template.json')),'native PCM clock templates require');assert not (d/'legacy-template.json').exists()
+ # Valid RIFF cue + playlist: a consumer could repeat/skip native samples.
+ # The certified raw linear clock must not ignore this alternate timeline.
+ # Unknown structural chunks are similarly refused, not assumed metadata.
+ c('new_project',width=64,height=64,fps=25)
+ chunk=lambda t,x:t+struct.pack('<I',len(x))+x+(b'\0' if len(x)%2 else b'')
+ cue=struct.pack('<III4sIII',1,1,500,b'data',0,0,500)
+ playlist=struct.pack('<IIII',1,1,100,2)
+ for name,extra in [('playlist',chunk(b'cue ',cue)+chunk(b'plst',playlist)),('unknown',chunk(b'XTRA',b'possible sample-order data'))]:
+  altered=d/(name+'.wav');payload=b.read_bytes()[8:]+extra
+  altered.write_bytes(b'RIFF'+struct.pack('<I',len(payload))+payload)
+  aid=c('import_media',path=str(altered))['asset_id'];c('pin_original_media',asset_ids=[aid]);cid=c('add_audio_clip',asset_id=aid,start=0,duration=100/SR)['clip_id']
+  before=c('get_project');reject(lambda:c('set_native_pcm_clock',clip_id=cid),'unsupported structural WAVE chunk')
+ summary=dict(native_source_rates=[48000,96000],exact_source_words=sum(len(x)*2 for x in actual),source_oracle_max_error=source_error,mix_frames=N,mix_oracle_max_error=mix_error,actual_passband_db=passband,actual_stopband_db=stopband,fir_grid_passband_max_db=theoretical_pass,fir_grid_stopband_peak_db=theoretical_stop,odd_even_max_difference=phase_delta,impulse_center_sample=pulse_i,float32_headroom=max(abs(y) for row in actual[-1] for y in row),crop_split_reload_bit_exact=True,pcm24_range_equal=True,preview_stream_pcm16_equal=True,preview_range_pcm_hash_equal=True,pcm24_oracle_max_error=err24,source_bytes_unchanged=True,history_template_reader_gate=True,alternate_wave_timeline_refused=True,refusals=negatives)
  print(json.dumps(summary))
  return summary,mix,actual
 
