@@ -224,6 +224,7 @@ fn open_sites_are_classified() {
         ("render/temporal_media.rs", 1, "PROJECT-DERIVED Origin stamps the same resolved media/proxy path provided by renderer preparation"),
         ("render/certified_seek.rs", 1, "native FFmpeg reads only the engine-owned bounded hash-verified private original snapshot; original and audit reads use regular-file OpenOptions helper"),
         ("render/continuation.rs", 2, "exclusive canonical continuation and canonical delivery replay FFmpeg read only the W24 bounded private hash-verified original snapshots, never mutable project path"),
+        ("render/original_vfr/tests.rs", 11, "test-only independent authored native VFR source, source-native raw decode, generated project tampering and same-stat mutation/transactional preservation fixtures"),
         ("render/original_vfr.rs", 1, "PROJECT-DERIVED original path resolved through project media locator and inspected via shared bounded immutable snapshot, strict native decode reads only that reviewed private regular member; current source identity reverified before publication"),
         ("render/certified_copy.rs", 2, "certified original and candidate full-framehash verification and actual lossless stream-copy read only bounded private immutable snapshots"),
         ("render/verified_job/tests.rs", 11, "test-only authored valid native AVC source/decoy and actual immutable snapshot byte/hash checks; both fixtures match original size/mtime"),
