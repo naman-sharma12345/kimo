@@ -22,6 +22,10 @@ pub(super) fn run_delivery(a: &Value) -> Result<Value, String> {
     delivery::run(a).map_err(|e| format!("verified deep delivery: {e}"))
 }
 
+pub(super) fn run_density_delivery(a: &Value) -> Result<Value, String> {
+    delivery::run_density(a).map_err(|e| format!("verified chromatic density delivery: {e}"))
+}
+
 const MAX_FRAMES: usize = 128;
 const MAX_BYTES: u64 = 4 << 30;
 const MAX_PIXELS: u64 = 64_000_000;

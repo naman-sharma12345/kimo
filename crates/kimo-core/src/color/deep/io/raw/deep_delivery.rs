@@ -82,13 +82,23 @@ impl Stage {
                 .is_some_and(|p| publish::sync_dir(p).is_ok()))
     }
 }
+#[derive(Clone, Copy)]
+enum Edit {
+    Radiance([f32; 3]),
+    Density(f32),
+}
+impl Edit {
+    fn density(self) -> bool {
+        matches!(self, Self::Density(_))
+    }
+}
 struct Config {
     shot: Request,
-    gain: [f32; 3],
+    edit: Edit,
     tile: Option<[usize; 2]>,
     compression: OutputCompression,
 }
-fn config(a: &Value) -> Res<Config> {
+fn config(a: &Value, density: bool) -> Res<Config> {
     let mut v = a.clone();
     let obj = v.as_object_mut().ok_or("expected delivery arguments")?;
     let tile: Option<[usize; 2]> = obj
@@ -103,6 +113,28 @@ fn config(a: &Value) -> Res<Config> {
         .map(serde_json::from_value)
         .transpose()?
         .unwrap_or(OutputCompression::Zips);
+    let density_scale = if density {
+        if obj.contains_key("gain_rgb")
+            || obj
+                .remove("density_contract")
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .as_deref()
+                != Some("scale_homogeneous_interval_extinction_and_emission_density")
+        {
+            return err("density delivery requires explicit homogeneous interval extinction/emission-density contract, not RGB gains or point coverage");
+        }
+        let d = obj
+            .remove("density_scale")
+            .and_then(|v| v.as_f64())
+            .ok_or("missing finite density scale")?;
+        if !(0. ..=64.).contains(&d) || (d > 0. && d as f32 == 0.) {
+            return err("density scale must be representable positive binary32 or zero in [0,64]");
+        }
+        obj.insert("gain_rgb".into(), json!([1., 1., 1.]));
+        Some(if d == 0. { 0. } else { d as f32 })
+    } else {
+        None
+    };
     let (shot, gs) = grade::request(&v)?;
     if gs.backings.iter().any(Option::is_some) {
         return err("native deep delivery never accepts backdrop or flattens optical transport");
@@ -117,7 +149,9 @@ fn config(a: &Value) -> Res<Config> {
     let gain = gs.gain.map(|v| if v == 0. { 0. } else { v });
     Ok(Config {
         shot,
-        gain,
+        edit: density_scale
+            .map(Edit::Density)
+            .unwrap_or(Edit::Radiance(gain)),
         tile,
         compression,
     })
@@ -158,14 +192,64 @@ fn same_channels(a: &[Channel], b: &[Channel]) -> bool {
             x.name == y.name && x.kind == y.kind && x.size == y.size && x.p_linear == y.p_linear
         })
 }
-fn rgba_float(reader: &RawReader, route: &Routes) -> Res<()> {
+fn rgba_float(reader: &RawReader, route: &Routes, density: bool) -> Res<()> {
     if route.rgba[..3]
         .iter()
         .any(|&i| reader.output_channels[i].kind != 2)
     {
         return err("native deep delivery requires original FLOAT RGB; no HALF promotion or implicit quantization");
     }
+    if density
+        && route
+            .component_a
+            .ok_or("missing component opacity")?
+            .into_iter()
+            .chain([route.rgba[3]])
+            .any(|i| reader.output_channels[i].kind != 2)
+    {
+        return err("chromatic density delivery requires original FLOAT A/AR/AG/AB; no implicit HALF promotion");
+    }
     Ok(())
+}
+/// Scale the homogeneous optical density and emitted source term together;
+/// never infer coverage reduction for a point. Extinction uses expm1/log1p
+/// so low optical thickness remains accurate. A finite original tau must
+/// remain representable as a finite positive native FLOAT opacity when
+/// the multiplier is positive; don't silently turn extinction into exact
+/// transparency or infinite optical depth at a binary32 endpoint.
+fn density_component(a: f32, source: f32, scale: f32) -> Res<(f32, f32)> {
+    if scale == 1. {
+        return Ok((a, source));
+    }
+    if a == 1. {
+        return if scale == 0. {
+            err("zero times infinite original optical density is ambiguous")
+        } else {
+            Ok((a, source))
+        };
+    }
+    if a == 0. {
+        let v = (f64::from(source) * f64::from(scale)) as f32;
+        return if v.is_finite() {
+            Ok((a, v))
+        } else {
+            err("chromatic zero-extinction emission density exceeds finite FLOAT storage")
+        };
+    }
+    if scale == 0. {
+        return Ok((0., source * 0.));
+    }
+    let a64 = f64::from(a);
+    let scaled = -((f64::from(scale) * (-a64).ln_1p()).exp_m1());
+    let native = scaled as f32;
+    if !scaled.is_finite() || !(0. < native && native < 1.) {
+        return err("finite positive homogeneous extinction rounds to a transparent or infinitely opaque FLOAT endpoint");
+    }
+    let v = (f64::from(source) * (scaled / a64)) as f32;
+    if !v.is_finite() {
+        return err("chromatic associated density radiance exceeds finite FLOAT storage");
+    }
+    Ok((native, v))
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 struct RawProof {
@@ -173,6 +257,10 @@ struct RawProof {
     native_planes_sha256: BTreeMap<String, String>,
     selected_rgb_bytes_sha256: String,
     unselected_rgb_bytes_sha256: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    selected_opacity_bytes_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unselected_opacity_bytes_sha256: Option<String>,
     sample_records: u64,
     selected_records: u64,
 }
@@ -181,16 +269,20 @@ struct Audit {
     channels: Vec<Sha256>,
     selected: Sha256,
     other: Sha256,
+    selected_a: Option<Sha256>,
+    other_a: Option<Sha256>,
     n: u64,
     picks: u64,
 }
 impl Audit {
-    fn new(ch: &[Channel]) -> Self {
+    fn new(ch: &[Channel], density: bool) -> Self {
         Self {
             counts: Sha256::new(),
             channels: ch.iter().map(|_| Sha256::new()).collect(),
             selected: Sha256::new(),
             other: Sha256::new(),
+            selected_a: density.then(Sha256::new),
+            other_a: density.then(Sha256::new),
             n: 0,
             picks: 0,
         }
@@ -222,6 +314,18 @@ impl Audit {
             h.update(b);
         }
     }
+    fn opacity(&mut self, picked: bool, alphas: [f32; 4]) {
+        let h = if picked {
+            self.selected_a.as_mut()
+        } else {
+            self.other_a.as_mut()
+        };
+        if let Some(h) = h {
+            for a in alphas {
+                h.update(&a.to_le_bytes());
+            }
+        }
+    }
     fn finish(self, ch: &[Channel]) -> Res<RawProof> {
         let native_planes_sha256 = ch
             .iter()
@@ -233,6 +337,8 @@ impl Audit {
             native_planes_sha256,
             selected_rgb_bytes_sha256: self.selected.finish_hex(),
             unselected_rgb_bytes_sha256: self.other.finish_hex(),
+            selected_opacity_bytes_sha256: self.selected_a.map(Sha256::finish_hex),
+            unselected_opacity_bytes_sha256: self.other_a.map(Sha256::finish_hex),
             sample_records: self.n,
             selected_records: self.picks,
         })
@@ -245,7 +351,8 @@ fn row_edit(
     ch: &[Channel],
     route: &Routes,
     map: &Mapping,
-    gain: Option<[f32; 3]>,
+    edit: Edit,
+    apply: bool,
     before: &mut Audit,
     after: Option<&mut Audit>,
     work: &mut usize,
@@ -253,7 +360,10 @@ fn row_edit(
     route.ids.validate_row(row)?;
     let slots = route.component_a.ok_or("component channels missing")?;
     let back = route.back.ok_or("ZBack missing")?;
-    charge(work, row.ends.len() + row.n() * 20)?;
+    charge(
+        work,
+        row.ends.len() + row.n() * if edit.density() { 48 } else { 20 },
+    )?;
     before.native(row)?;
     let mut after = after;
     for j in 0..row.n() {
@@ -271,8 +381,15 @@ fn row_edit(
         if z < 0. || zb < z {
             return err("native delivery requires nonnegative Z and ZBack >= Z");
         }
-        for slot in slots.into_iter().chain([route.rgba[3]]) {
-            if !(0. ..=1.).contains(&get(slot)?) {
+        let alpha_slots = [slots[0], slots[1], slots[2], route.rgba[3]];
+        let alphas = [
+            get(alpha_slots[0])?,
+            get(alpha_slots[1])?,
+            get(alpha_slots[2])?,
+            get(alpha_slots[3])?,
+        ];
+        for alpha in alphas {
+            if !(0. ..=1.).contains(&alpha) {
                 return err("native deep component/general opacity outside [0,1]");
             }
         }
@@ -286,26 +403,50 @@ fn row_edit(
             words[k] = row.planes[*slot][j * 4..(j + 1) * 4].try_into()?;
         }
         before.rgb(picked, &words);
-        if let Some(g) = gain.filter(|_| picked) {
-            for k in 0..3 {
-                // Exact binary32×binary32 product in binary64, one IEEE
-                // nearest-even FLOAT storage round. Preserve native signed
-                // zero and unselected RGB byte-for-byte; refuse infinity.
-                if g[k] == 1. {
-                    continue;
+        if edit.density() && picked && z == zb {
+            return err("selected native point/coverage sample is not a homogeneous interval; refusing density edit");
+        }
+        before.opacity(picked, alphas);
+        let mut out_a = alphas;
+        if apply && picked {
+            match edit {
+                Edit::Radiance(g) => {
+                    for k in 0..3 {
+                        // Exact binary32×binary32 product in binary64, one IEEE
+                        // nearest-even FLOAT storage round. Preserve native signed
+                        // zero and unselected RGB byte-for-byte; refuse infinity.
+                        if g[k] == 1. {
+                            continue;
+                        }
+                        let v = (f64::from(rgb[k]) * f64::from(g[k])) as f32;
+                        if !v.is_finite() {
+                            return err(
+                                "selected original deep radiance gain exceeds finite FLOAT storage",
+                            );
+                        }
+                        words[k] = v.to_le_bytes();
+                        row.planes[route.rgba[k]][j * 4..(j + 1) * 4].copy_from_slice(&words[k]);
+                    }
                 }
-                let v = (f64::from(rgb[k]) * f64::from(g[k])) as f32;
-                if !v.is_finite() {
-                    return err(
-                        "selected original deep radiance gain exceeds finite FLOAT storage",
-                    );
+                Edit::Density(scale) => {
+                    for k in 0..4 {
+                        let source = if k < 3 { rgb[k] } else { 0. };
+                        let (a, v) = density_component(alphas[k], source, scale)?;
+                        out_a[k] = a;
+                        row.planes[alpha_slots[k]][j * 4..(j + 1) * 4]
+                            .copy_from_slice(&a.to_le_bytes());
+                        if k < 3 {
+                            words[k] = v.to_le_bytes();
+                            row.planes[route.rgba[k]][j * 4..(j + 1) * 4]
+                                .copy_from_slice(&words[k]);
+                        }
+                    }
                 }
-                words[k] = v.to_le_bytes();
-                row.planes[route.rgba[k]][j * 4..(j + 1) * 4].copy_from_slice(&words[k]);
             }
         }
         if let Some(a) = after.as_mut() {
             a.rgb(picked, &words);
+            a.opacity(picked, out_a);
         }
     }
     if let Some(a) = after {
@@ -313,13 +454,15 @@ fn row_edit(
     }
     Ok(())
 }
-fn check_preserved(before: &RawProof, after: &RawProof) -> Res<()> {
+fn check_preserved(before: &RawProof, after: &RawProof, density: bool) -> Res<()> {
     if before.pixel_sample_counts_u32le_sha256 != after.pixel_sample_counts_u32le_sha256
         || before.sample_records != after.sample_records
         || before.selected_records != after.selected_records
         || before.unselected_rgb_bytes_sha256 != after.unselected_rgb_bytes_sha256
+        || before.unselected_opacity_bytes_sha256 != after.unselected_opacity_bytes_sha256
         || before.native_planes_sha256.iter().any(|(name, digest)| {
-            !matches!(name.as_str(), "R" | "G" | "B")
+            !(matches!(name.as_str(), "R" | "G" | "B")
+                || (density && matches!(name.as_str(), "A" | "AR" | "AG" | "AB")))
                 && after.native_planes_sha256.get(name) != Some(digest)
         })
     {
@@ -384,7 +527,13 @@ fn json_file(path: &Path, v: &Value) -> Res<(u64, String)> {
     Ok((stamp.len(), h))
 }
 pub(super) fn run(a: &Value) -> Res<Value> {
-    let c = config(a)?;
+    run_inner(a, false)
+}
+pub(super) fn run_density(a: &Value) -> Res<Value> {
+    run_inner(a, true)
+}
+fn run_inner(a: &Value, density: bool) -> Res<Value> {
+    let c = config(a, density)?;
     let req = &c.shot;
     let limits = crate::resource_limits::current();
     let available = limits
@@ -446,7 +595,7 @@ pub(super) fn run(a: &Value) -> Res<Value> {
             FIXED_MEMORY + reader.source.retained_chunks_bytes() as u64,
         )?)?;
         let route = Routes::new(&reader, req, true)?;
-        rgba_float(&reader, &route)?;
+        rgba_float(&reader, &route, density)?;
         let map = mapping(&reader, req)?;
         if mapping_ref
             .as_ref()
@@ -492,8 +641,8 @@ pub(super) fn run(a: &Value) -> Res<Value> {
             (available / 4).min(128 << 20) as usize,
             c.compression,
         )?;
-        let mut original = Audit::new(&channels);
-        let mut expected = Audit::new(&channels);
+        let mut original = Audit::new(&channels, density);
+        let mut expected = Audit::new(&channels, density);
         for y in 0..layout.h {
             crate::guard::check();
             reserve_row(&reader, y, writer.retained(), available)?;
@@ -503,7 +652,8 @@ pub(super) fn run(a: &Value) -> Res<Value> {
                 &channels,
                 &route,
                 &map,
-                Some(c.gain),
+                c.edit,
+                true,
                 &mut original,
                 Some(&mut expected),
                 &mut work,
@@ -517,7 +667,7 @@ pub(super) fn run(a: &Value) -> Res<Value> {
         let part = reader.source.part_index;
         let src = original.finish(&channels)?;
         let want = expected.finish(&channels)?;
-        check_preserved(&src, &want)?;
+        check_preserved(&src, &want, density)?;
         drop(reader);
         drop(map);
         writer.finish()?;
@@ -543,7 +693,7 @@ pub(super) fn run(a: &Value) -> Res<Value> {
         }
         let route = Routes::new(&check, req, true)?;
         let map = mapping(&check, req)?;
-        let mut verified = Audit::new(&channels);
+        let mut verified = Audit::new(&channels, density);
         for y in 0..layout.h {
             crate::guard::check();
             reserve_row(&check, y, 0, available)?;
@@ -553,7 +703,8 @@ pub(super) fn run(a: &Value) -> Res<Value> {
                 &channels,
                 &route,
                 &map,
-                None,
+                c.edit,
+                false,
                 &mut verified,
                 None,
                 &mut work,
@@ -566,7 +717,7 @@ pub(super) fn run(a: &Value) -> Res<Value> {
         let actual = verified.finish(&channels)?;
         if actual != want {
             return err(
-                "native deep staged original sample words differ from expected RGB-only edit",
+                "native deep staged original sample words differ from expected optical edit",
             );
         }
         drop(check);
@@ -592,10 +743,28 @@ pub(super) fn run(a: &Value) -> Res<Value> {
     let m = json!({"schema":SCHEMA,"width":req.width,"height":req.height,"first_frame":req.first_frame,"rate":{"num":req.rate.num,"den":req.rate.den},
         "gamut":req.gamut,"reference_white_nits":req.reference_white_nits,"association":req.association,"overlap_model":req.overlap_model,"coincident_points":req.coincident_points,
         "id_channel":req.id_channel,"id_high_channel":req.id_high_channel,"id_manifest_semantic_sha256":semantic,"frames":frames});
-    let p = json!({"model":MODEL,"scope":"original deep associated FLOAT RGB gain only; all samples including occluded remain available; no visibility baked, no geometry reconstructed or flat RGBA proxy",
-        "id_manifest_lifetime":lifetime,"selected":selected,"gain_rgb_binary32":c.gain,"compression":c.compression.label(),"tile_size":c.tile,
+    let gain = match c.edit {
+        Edit::Radiance(g) => g,
+        Edit::Density(_) => [1.; 3],
+    };
+    let mut p = json!({"model":MODEL,"scope":"original deep associated FLOAT RGB gain only; all samples including occluded remain available; no visibility baked, no geometry reconstructed or flat RGBA proxy",
+        "id_manifest_lifetime":lifetime,"selected":selected,"gain_rgb_binary32":gain,"compression":c.compression.label(),"tile_size":c.tile,
         "native_original_opacity_depth_id_order_verified":true,"original_compressed_id_manifest_verified":true,"source_snapshot_and_final_rehash_verified":true,
         "original_sample_records":limits.max_samples.min(MAX_SAMPLES)-sample_budget,"aggregate_source_decoded_bytes":MAX_BYTES-decoded_bytes,"aggregate_work":MAX_WORK-work,"frames":proofs});
+    if let Edit::Density(scale) = c.edit {
+        p["model"] = json!("reviewed_chromatic_homogeneous_density_delivery_v1");
+        p["scope"]=json!("selected original homogeneous volume intervals only; scale extinction and distributed emission density together in each component; selected point coverage refused; no geometry or visibility bake");
+        p.as_object_mut().unwrap().remove("gain_rgb_binary32");
+        p.as_object_mut()
+            .unwrap()
+            .remove("native_original_opacity_depth_id_order_verified");
+        p["density_scale_binary32"] = json!(scale);
+        p["density_contract"] = json!("scale_homogeneous_interval_extinction_and_emission_density");
+        p["native_original_depth_id_order_verified"] = json!(true);
+        p["unselected_original_component_and_general_opacity_verified"] = json!(true);
+        p["unselected_original_radiance_verified"] = json!(true);
+        p["finite_positive_density_endpoint_collapse_refused"] = json!(true);
+    }
     for (name, v) in [("manifest.json", &m), ("provenance.json", &p)] {
         let path = stage.dir.join(name);
         let (bytes, h) = json_file(&path, v)?;
