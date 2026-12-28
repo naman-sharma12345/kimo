@@ -300,3 +300,13 @@ source reconstruction and signed distances, with 4-way quadrature refinement.
 The script verifies all four native frames, untouched pixels, transmission/
 alpha totals, width-change plan refusal, old-schema refusal, undo/redo and
 reopen, and writes a display-only three-column comparison panel.
+
+The complementary `tools/validation/tracked_plate_insert_mixed_holdouts_stock_proof.py`
+uses a **third independent motion**: an overlapping crisp foreground patch
+of real stock travels across the soft holdout and screen. All three
+authored visibility masks exclude occluded points, with a single immutable
+shared picture decode and three independently admitted homographies. The
+complete native mixed render is checked against the global feather atlas
+intersected with crisp foreground exclusion. A second oracle without the
+crisp role isolates exactly which pixels it protected; neither reference
+relaxes the measured tracking gates.

@@ -82,13 +82,26 @@ def proof_texture(tex):
     return tex
 
 
-def oracle(host, tex, screen_h, hold_h):
+def oracle(host, tex, screen_h, hold_h, hard=None):
     forward = screen_h @ homography([[0, 0], [1, 0], [1, 1], [0, 1]], SCREEN)
     inv = np.linalg.inv(forward)
     xx, yy = np.meshgrid(axis(TW), axis(TH))
     grid = apply_h(forward, np.stack([xx.ravel(), yy.ravel()], axis=1)).reshape(TH+2, TW+2, 2)
     occ = apply_h(hold_h, OCC)
     gs, regions = atlas(occ)
+    if hard is not None:
+        # Partition each global soft-transmitting atlas segment into the
+        # exterior of the known crisp convex foreground. No raster masks.
+        admitted=[]
+        for region in regions:
+            remainder=region
+            for a,b in zip(hard,np.roll(hard,-1,axis=0)):
+                dx,dy=b-a
+                line=np.array([-dy,dx,dy*a[0]-dx*a[1]])
+                ex=linear_clip(remainder,-line)
+                if area(ex)>0:admitted.append(ex)
+                remainder=linear_clip(remainder,line)
+        regions=admitted
     assoc = tex.astype(np.float64)
     assoc[:, :, :3] *= assoc[:, :, 3, None]
     triangle_list, pixel_list = [], []
@@ -168,7 +181,7 @@ def plate_panel(out, hard, actual, frames, stats):
         tr, occ = frames[frame]
         for k, (name, p) in enumerate([("Hard edge (control)",display(hard[frame])),
                                       ("Soft edge (native)",display(actual[frame])),
-                                      ("Soft edge / native detail 3x",display(actual[frame]))]):
+                                      ("Edge detail / 3x crop, 8x color difference",display(8*np.abs(actual[frame]-hard[frame])))]):
             if k==2:
                 cx,cy=np.mean(occ[[0,3]],axis=0)
                 x=int(cx)-51;y=int(cy)-30
@@ -239,7 +252,7 @@ def run(binary, stock, out):
     with Kimo(exe=str(binary),timeout=240) as k:
         k.call("load_project",path=str(project))
         assert np.array_equal(render(k.call,out/"reopened-native").view(np.uint32),actual.view(np.uint32))
-    stats={"max_error":0.,"independent_refinement_max_error":0.,"frames":[],"unchanged_exterior":[]}
+    stats={"max_error":0.,"independent_refinement_max_error":0.,"frames":[],"unchanged_exterior":[],"bitwise_matching_rgba_words":0}
     frames=[]
     for i,row in enumerate(plan["area_rows"]):
         ref,tr,alpha,delta,occ=oracle(sources[i],tex,np.asarray(known["screen"]["H"][i]),np.asarray(known["occluder"]["H"][i]))
@@ -251,6 +264,7 @@ def run(binary, stock, out):
         assert np.array_equal(actual[i][untouched].view(np.uint32),sources[i][untouched].view(np.uint32))
         changed=np.any(actual[i].view(np.uint32)!=hard[i].view(np.uint32),axis=2)
         assert changed.sum()>250
+        stats["bitwise_matching_rgba_words"]+=int((actual[i].view(np.uint32)==ref.view(np.uint32)).sum())
         stats["max_error"]=max(err,stats["max_error"])
         stats["independent_refinement_max_error"]=max(delta,stats["independent_refinement_max_error"])
         stats["unchanged_exterior"].append(int(untouched.sum()))
