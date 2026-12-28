@@ -285,6 +285,7 @@ pub(in crate::av_link) struct BoundOriginals {
     originals: Vec<Original>,
     pub(in crate::av_link) total_bytes: u64,
     pub(in crate::av_link) native_clocks: BTreeMap<String, crate::audio::native_pcm::Clock>,
+    pub(in crate::av_link) picture_signals: BTreeMap<String, source_patch::native::PictureSignal>,
 }
 
 impl BoundOriginals {
@@ -295,6 +296,25 @@ impl BoundOriginals {
         native: &NativeExtents,
         k: Clock,
     ) -> Result<Self, String> {
+        Self::capture_with_picture_signals(p, ids, ext, native, k, &BTreeSet::new())
+    }
+    /// An opt-in stricter signal profile, scoped only to the two source
+    /// versions. Existing linked and multicam proof consumers use their
+    /// historical decoded clock profile without additional exclusions.
+    pub(in crate::av_link) fn capture_with_picture_signals(
+        p: &Project,
+        ids: &BTreeSet<String>,
+        ext: &BTreeMap<source_patch::ProofKey, i64>,
+        native: &NativeExtents,
+        k: Clock,
+        review_signal: &BTreeSet<String>,
+    ) -> Result<Self, String> {
+        if review_signal
+            .iter()
+            .any(|id| !ext.contains_key(&(id.clone(), true)))
+        {
+            return Err("online signal role lacks reviewed native picture extent".into());
+        }
         // Charge every referenced pin before any source read or private disk
         // allocation. One source may have both picture and sound roles, but
         // shares a single byte-identical proof snapshot. At most one private
@@ -324,6 +344,7 @@ impl BoundOriginals {
             return Err("native WAVE proof role has no reviewed original asset".into());
         }
         let mut native_clocks = BTreeMap::new();
+        let mut picture_signals = BTreeMap::new();
         let mut originals = Vec::with_capacity(ids.len());
         for id in ids {
             crate::guard::check();
@@ -335,13 +356,24 @@ impl BoundOriginals {
                 let stage = Stage::snapshot(&original)?;
                 let asset = &p.assets[id];
                 if let Some(end) = picture {
-                    if source_patch::native::strict_picture(
-                        &stage.member,
-                        k,
-                        asset.width,
-                        asset.height,
-                    )? < *end
-                    {
+                    let count = if review_signal.contains(id) {
+                        let (count, signal) = source_patch::native::strict_picture_signal(
+                            &stage.member,
+                            k,
+                            asset.width,
+                            asset.height,
+                        )?;
+                        picture_signals.insert(id.clone(), signal);
+                        count
+                    } else {
+                        source_patch::native::strict_picture(
+                            &stage.member,
+                            k,
+                            asset.width,
+                            asset.height,
+                        )?
+                    };
+                    if count < *end {
                         return Err(format!(
                             "native source picture '{id}' cannot cover requested exclusive frame {end}"
                         ));
@@ -373,6 +405,7 @@ impl BoundOriginals {
             originals,
             total_bytes,
             native_clocks,
+            picture_signals,
         })
     }
     pub(in crate::av_link) fn verify_live(&self, p: &Project) -> Result<(), String> {
