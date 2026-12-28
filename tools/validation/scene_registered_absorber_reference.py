@@ -189,7 +189,7 @@ def run(exe,out):
         b=copy.deepcopy(one);b['scene']['nodes'][1]['world']=matrix(0,0,4);refuse('receiver-terminal',b,'terminal')
         b=copy.deepcopy(one);b['scene']['sources'][0]['stream']['indices'][1].reverse();refuse('winding',b,'winding')
         b=copy.deepcopy(one);b['scene']['sources'][0]['stream']['vertices'][2]['position'][2]=.3;refuse('warped-sheet',b,'planar')
-        b=copy.deepcopy(one);b['scene']['sources'][0]['stream']['vertices'][1]['position']=[-.75,.75,0];refuse('concave-sheet',b,'convex')
+        b=copy.deepcopy(one);b['scene']['sources'][0]['stream']['vertices'][2]['position']=[-.5,-.5,0];refuse('concave-sheet',b,'convex')
         b=copy.deepcopy(one);b['thin_absorbers'].append(copy.deepcopy(b['thin_absorbers'][0]));refuse('duplicate-role',b,'unique')
         b=copy.deepcopy(a);b['cutout_materials'][0]['material']=0;refuse('same-cutout-role',b,'distinct from cutout')
         b=copy.deepcopy(a);b['thin_absorbers'][0]['slot']['image']=1;refuse('same-cutout-map',b,'dedicated')
@@ -198,6 +198,9 @@ def run(exe,out):
         b=copy.deepcopy(a);b['scene']['sources'][3]['stream']['vertices'][2]['uv']=[0,0];refuse('offscreen-uv',b,'UV chart')
         b=copy.deepcopy(one);b['scene']['nodes']*=5;refuse('sheet-count',b,'eight sheet instances')
         b=copy.deepcopy(one);b['scene']['nodes'][0]['world']=[[0,0,1,0],[0,1,0,0],[1,0,0,1.5],[0,0,0,1]];refuse('coplanar-ray',b,'ray lies')
+        b=copy.deepcopy(one);b['scene']['lights']=[dict(kind='point',position=[0,0,1.5],intensity=[3,4,5],min_distance=.1)];refuse('finite-emitter-contact',b,'terminal')
+        b=copy.deepcopy(a);b.pop('cutout_materials');b['reviewed_textures']=b['reviewed_textures'][:1];b['options']['pixel_grid']=4;b['options']['area_lights'][0]['samples_per_axis']=32
+        b['reviewed_textures'][0]['sha256']='0'*64;refuse('reject-budget-before-opening-stale-map',b,'absorber intersection/texel budget')
         report['sources_reverified']=all(sha(Path(v['source_path']))==v['sha256'] for v in maps)
     (out/'proof.json').write_text(json.dumps(report,indent=2)+'\n');print(json.dumps(report,indent=2))
 

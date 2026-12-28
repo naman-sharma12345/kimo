@@ -259,7 +259,7 @@ impl AbsorberPlan {
                 tri,
                 uv,
                 nonshared,
-                normal: n,
+                normals: faces.map(|id| g.triangles[id].geometric),
                 ring,
                 scale,
             });
@@ -272,7 +272,7 @@ pub(super) struct Sheet<'a> {
     tri: [[V3; 3]; 2],
     uv: [[[f64; 2]; 3]; 2],
     nonshared: [usize; 2],
-    normal: V3,
+    normals: [V3; 2],
     ring: [V3; 4],
     scale: f64,
 }
@@ -291,7 +291,7 @@ fn coplanar_crosses(s: &Sheet<'_>, r: &Ray) -> bool {
     let mut lo = r.t_min;
     let mut hi = r.t_max;
     for k in 0..4 {
-        let n = cross(s.normal, sub(s.ring[(k + 1) % 4], s.ring[k]));
+        let n = cross(s.normals[0], sub(s.ring[(k + 1) % 4], s.ring[k]));
         let a = dot(n, sub(r.origin, s.ring[k]));
         let b = dot(n, r.direction);
         if b == 0. {
@@ -337,9 +337,9 @@ pub(super) fn transmission(
     for sheet in sheets {
         charge(remaining, 2)?;
         charge(traversal, 2)?;
-        let incidence = dot(sheet.normal, d).abs();
-        if incidence <= 64. * f64::EPSILON
-            && dot(sheet.normal, sub(sheet.ring[0], ray.origin)).abs()
+        let plane_cosine = dot(sheet.normals[0], d).abs();
+        if plane_cosine <= 64. * f64::EPSILON
+            && dot(sheet.normals[0], sub(sheet.ring[0], ray.origin)).abs()
                 <= 64. * f64::EPSILON * sheet.scale.max(1.)
             && coplanar_crosses(sheet, &ray)
         {
@@ -369,6 +369,10 @@ pub(super) fn transmission(
         if z > end {
             continue;
         }
+        // Native transformed coordinates are FLOAT32, so the second face
+        // can differ by a few ulps even on an authored plane. Evaluate the
+        // actual crossing's geometric cosine, not an averaged normal.
+        let incidence = dot(sheet.normals[k], d).abs();
         if incidence < GRAZING {
             return Err(invalid("grazing sheet hit below supported cosine 1e-7"));
         }
@@ -395,4 +399,82 @@ pub(super) fn transmission(
         }
     }
     Ok(total.map(|v| (-v).exp()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn role() -> ThinAbsorber {
+        ThinAbsorber {
+            material: 0,
+            normal_optical_depth: [0., 2f64.ln(), 4f64.ln()],
+            slot: None,
+        }
+    }
+    fn panel(b: &ThinAbsorber, z: f64) -> Sheet<'_> {
+        let ring = [[-2., -2., z], [2., -2., z], [2., 2., z], [-2., 2., z]];
+        Sheet {
+            role: b,
+            tri: [[ring[0], ring[1], ring[2]], [ring[0], ring[2], ring[3]]],
+            uv: [[[0.; 2]; 3]; 2],
+            nonshared: [1, 2],
+            normals: [[0., 0., 1.]; 2],
+            ring,
+            scale: 32f64.sqrt(),
+        }
+    }
+    fn ray(o: V3, d: V3) -> Ray {
+        Ray {
+            origin: o,
+            direction: d,
+            t_min: 0.,
+            t_max: 10.,
+        }
+    }
+    fn trace(s: &[Sheet<'_>], r: &Ray, end: f64) -> Result<(V3, u64), String> {
+        let t = TextureSet::prepare(&[], 0)?;
+        let mut n = 0;
+        let value = transmission(s, &t, r, end, &mut 100, &mut 100, &mut n)?;
+        Ok((value, n))
+    }
+    #[test]
+    fn diagonal_counts_once_and_two_sides_obey_beer_lambert() {
+        let b = role();
+        let s = [panel(&b, 1.)];
+        for (o, d) in [([0.; 3], [0., 0., 3.]), ([0., 0., 3.], [0., 0., -2.])] {
+            let (t, n) = trace(&s, &ray(o, d), 9.).unwrap();
+            assert_eq!(n, 1);
+            assert_eq!(t, [1., 0.5, 0.25]);
+        }
+        let (t, n) = trace(&s, &ray([-1., 0., 0.], [1., 0., 1.]), 9.).unwrap();
+        assert_eq!(n, 1);
+        for (x, tau) in t.into_iter().zip(b.normal_optical_depth) {
+            assert!((x - (-tau * 2f64.sqrt()).exp()).abs() < 1e-14)
+        }
+    }
+    #[test]
+    fn finite_segments_stop_and_refuse_ambiguous_contacts() {
+        let b = role();
+        let s = [panel(&b, 1.), panel(&b, 3.)];
+        let r = ray([0.; 3], [0., 0., 1.]);
+        assert_eq!(trace(&s, &r, 0.5).unwrap(), ([1.; 3], 0));
+        assert_eq!(trace(&s, &r, 2.).unwrap(), ([1., 0.5, 0.25], 1));
+        let (t, n) = trace(&s, &r, 4.).unwrap();
+        assert_eq!(n, 2);
+        assert!((t[1] - 0.25).abs() < 1e-15 && (t[2] - 0.0625).abs() < 1e-15);
+        assert!(trace(&s, &r, 3.).unwrap_err().contains("terminal"));
+        assert!(trace(&[panel(&b, 1.), panel(&b, 1.)], &r, 4.)
+            .unwrap_err()
+            .contains("coincident"));
+        assert!(trace(&s, &ray([0., 0., 1.], [1., 0., 0.]), 2.)
+            .unwrap_err()
+            .contains("ray lies"));
+        assert_eq!(
+            trace(&s, &ray([0., 9., 1.], [1., 0., 0.]), 2.).unwrap(),
+            ([1.; 3], 0)
+        );
+        assert!(trace(&s, &ray([-1., 0., 1. - 1e-9], [1., 0., 1e-9]), 2.)
+            .unwrap_err()
+            .contains("grazing"));
+    }
 }
