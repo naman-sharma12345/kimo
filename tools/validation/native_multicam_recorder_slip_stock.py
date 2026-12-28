@@ -113,7 +113,7 @@ def sound(c,out,label,want):
     exp=(np.clip(want.T,-1,1)*32767).astype("<i2")
     assert got.shape==exp.shape,(label,got.shape,exp.shape)
     assert np.array_equal(got,exp),(label,np.flatnonzero(got!=exp)[:20])
-    return dict(float32_words=int(actual.size),float32_max_abs=err,pcm16_codes=int(got.size),pcm16_max_error=0)
+    return dict(float32_words=int(actual.size),float32_max_abs=err,float32_bit_mismatches=int(np.count_nonzero(actual.view("<u4")!=want.view("<u4"))),pcm16_codes=int(got.size),pcm16_max_error=0)
 
 def stems(c,out,label,m48,m96,w48,w96):
     l=read_float(c,f"clip:{m48}",COUNT);r=read_float(c,f"clip:{m96}",COUNT)
@@ -251,7 +251,8 @@ def main():
     proof=dict(passed=True,binary_sha256=hashfile(Path(exe)),source_hashes=hashes,complete_frame_hashes=images,
         complete_rgba_float32_comparisons=END*len(counts),compared_picture_bytes=END*len(counts)*W*H*16,
         exact_pcm16_codes=sum(v["pcm16_codes"]for v in counts.values()),float32_mix_words=sum(v["float32_words"]for v in counts.values()),
-        float32_mix_max_abs=max(v["float32_max_abs"]for v in counts.values()),float32_native_radio_max_abs=max(e0,e1,e2),
+        float32_mix_max_abs=max(v["float32_max_abs"]for v in counts.values()),float32_mix_bit_mismatches=sum(v["float32_bit_mismatches"]for v in counts.values()),float32_native_radio_max_abs=max(e0,e1,e2),
+        float32_native_radio_bit_mismatches=sum(int(np.count_nonzero(a.view("<u4")!=b.view("<u4"))) for a,b in [(r0,radio),(r1,radio2),(r2,radio3)]),
         float32_by_run=counts,record_sample_range=[LO,HI],native_source_offsets_before=[A48,A96],native_source_offsets_after_radio=[A48,A96+1],
         native_source_offsets_final=[A48-1,A96+1],radio_phase_changed_float32_words=phase_changed,
         isolated_other_recorder_float32_bit_identical=True,originals_unchanged=True,stale_handle_rate_lock_and_fixed_recipe_merge_refused=True,
