@@ -212,7 +212,7 @@ fn open_sites_are_classified() {
     const SITES: &[(&str, usize, &str)] = &[
         ("ext/float_exr_sequence.rs", 0, "OpenOptions reopens engine-owned generated EXR output for writable fsync and creates the manifest inside isolated caller-destination stage; source reads only through original export renderer, existing pin verification and normal resolver"),
         ("threed/scene_texture.rs", 2, "explicit caller transient TIFF texture; checked regular/size before bounded native decoder, no persisted project paths"),
-        ("ext/verified_exr_sequence/shot_textures.rs", 0, "reviewed original read uses shared bounded regular nofollow fingerprint; create_new writes only fixed engine-owned private snapshot path, then the existing TextureSet decoder reads it"),
+        ("ext/verified_exr_sequence/shot_textures.rs", 4, "reviewed original uses shared bounded nofollow fingerprint; create_new writes only private fixed snapshot; four test-only source/decoy fixture reads and stamps verify same-stat replacement"),
         ("ext/verified_project_package.rs", 3, "PROJECT-DERIVED canonical verified original read during streaming copy; bounded caller package manifest/project read; sync of engine-owned staging and parent directories"),
         ("ext/verified_media.rs", 1, "PROJECT-DERIVED prior partial hash comparison uses media_pins::resolved_original native canonical original; full candidate hashes use explicit canonical caller paths and proxy::fingerprint"),
         ("ext/autosave.rs", 2, "engine-owned recovery directory sync and caller-selected or enumerated journal generation read; original media paths are stored as base-directory metadata, never opened at these sites"),
