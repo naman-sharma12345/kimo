@@ -326,7 +326,42 @@ def run(binary,stock,out):
     print(json.dumps(stats,indent=2))
 
 
+def associated_endpoints(binary,stock,out):
+    """Specific actual SDK associated input alpha-zero transport checks."""
+    out.mkdir()
+    straight=member_image(stock,1)[:26,78:106].copy()
+    assert np.any(straight[:,:,3]==0.) and np.any(straight[:,:,3]>0.)
+    associated=straight.copy();associated[:,:,:3]*=associated[:,:,3,None]
+    manifest,_,_=author(out/"associated-source",[associated],first=701,alpha_mode="associated")
+    points=authored_grid(2,64,48,3,3)
+    req={"directory":str(manifest.parent),"manifest_sha256":sha(manifest),"dest_dir":str(out/"native"),
+         "output_width":64,"output_height":48,"columns":3,"rows":3,"rate_num":RATE[0],"rate_den":RATE[1],
+         "frames":[{"source_frame":701,"vertices":points.tolist()}]}
+    sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"examples"))
+    from mcp_client import Kimo,KimoError
+    os.environ["KIMO_INLINE_IMAGES"]="0";os.environ["KIMO_OBSERVE"]="off"
+    with Kimo(exe=str(binary),timeout=240) as k:
+        c=k.call;before=c("get_project");reply=c("warp_verified_mesh_sequence",**req);assert before==c("get_project")
+        _,actual=output_files(out/"native")
+        dec=associated.copy();dec[:,:,:3]=np.divide(associated[:,:,:3],associated[:,:,3,None],out=np.zeros_like(associated[:,:,:3]),where=associated[:,:,3,None]>0.)
+        ref,_,_=oracle(dec,points,64,48,3,3)
+        err=float(np.max(np.abs(actual[0].astype(np.float64)-ref)));assert err<2e-6
+        bad=associated.copy();y,x=np.argwhere(bad[:,:,3]==0.)[0];bad[y,x,0]=.5
+        badmanifest,_,_=author(out/"emitting-zero-alpha",[bad],first=701,alpha_mode="associated")
+        target=out/"unrepresentable-output"
+        try:c("warp_verified_mesh_sequence",**dict(req,directory=str(badmanifest.parent),manifest_sha256=sha(badmanifest),dest_dir=str(target)))
+        except KimoError as e:assert "nonzero RGB at zero alpha" in str(e);assert not target.exists();assert c("get_project")==before;refusal=str(e)
+        else:raise AssertionError("associated zero-alpha emission silently lost")
+    proof={"binary_sha256":sha(binary),"receipt":reply,"max_rgba_error":err,
+           "bitwise_words":int((actual[0].view("u4")==ref.view("u4")).sum()),
+           "verified_words":int(ref.size),"source_exact_zero_alpha_pixels":int((associated[:,:,3]==0.).sum()),
+           "refusal":refusal,"files_sha256":{str(p.relative_to(out)):sha(p) for p in out.rglob("*") if p.is_file()}}
+    (out/"proof.json").write_text(json.dumps(proof,indent=2)+"\n")
+    print(json.dumps({k:v for k,v in proof.items() if k not in ("files_sha256","receipt")},indent=2))
+
+
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
     for n in ["binary","stock","out"]:p.add_argument(n,type=Path)
-    a=p.parse_args();run(a.binary.resolve(),a.stock.resolve(),a.out.resolve())
+    p.add_argument("--associated-endpoints-only",action="store_true")
+    a=p.parse_args();(associated_endpoints if a.associated_endpoints_only else run)(a.binary.resolve(),a.stock.resolve(),a.out.resolve())
