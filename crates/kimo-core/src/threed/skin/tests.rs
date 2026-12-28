@@ -559,3 +559,65 @@ fn ik_actual_fk_handles_near_axial_poles_and_exact_tiny_or_folded_locks() {
         }
     }
 }
+
+#[test]
+fn immutable_pose_matches_sample_then_deform_for_lbs_dq_and_keyed_morphs() {
+    for method in [Method::LinearBlend, Method::DualQuaternion] {
+        let mut s = rig();
+        s.method = method;
+        s.joints[0].pose_local = None;
+        s.joints[1].pose_local = None;
+        s.joints[0].keys = vec![
+            Key {
+                time: 0.,
+                local: move_only([1., 0., 0.]),
+            },
+            Key {
+                time: 2.,
+                local: tr([1., 0., 0.], q_z(155.), [1.; 3]),
+            },
+        ];
+        s.joints[1].keys = vec![
+            Key {
+                time: 0.,
+                local: move_only([10., 0., 0.]),
+            },
+            Key {
+                time: 2.,
+                local: move_only([11., 0.5, 0.]),
+            },
+        ];
+        s.morphs = vec![MorphTarget {
+            id: "raise".into(),
+            weight: 0.,
+            keys: vec![
+                MorphKey {
+                    time: 0.,
+                    weight: 0.,
+                },
+                MorphKey {
+                    time: 2.,
+                    weight: 1.,
+                },
+            ],
+            deltas: vec![MorphDelta {
+                vertex: 2,
+                position: [0.1, 0.2, 0.3],
+                normal: [0., 0., 0.],
+                tangent: [0., 0., 0.],
+            }],
+        }];
+        let original = serde_json::to_vec(&s).unwrap();
+        for t in [-1., 0., 0.125, 0.5, 1., 1.732, 2., 3.] {
+            let mut copy = s.clone();
+            copy.sample(t).unwrap();
+            let pose = s.deform_at(t).unwrap();
+            let legacy = copy.deform().unwrap();
+            assert_eq!(
+                serde_json::to_vec(&pose).unwrap(),
+                serde_json::to_vec(&legacy).unwrap()
+            );
+            assert_eq!(serde_json::to_vec(&s).unwrap(), original);
+        }
+    }
+}
