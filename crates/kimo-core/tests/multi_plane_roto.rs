@@ -900,14 +900,15 @@ fn sealed_projective_textured_insert_native_oracle_relocation_and_refusal() {
         .find(|r| r.field.ends_with(".strings.aux_path"))
         .expect("texture exact external dependency missing");
     let relocated = PathBuf::from(loaded.project.resolve(&dep.path));
-    assert_eq!(relocated, new_texture);
+    // Windows temp roots can use an 8.3 alias while project resolution uses UNC-style paths.
+    assert_eq!(relocated.canonicalize().unwrap(), new_texture.canonicalize().unwrap());
     assert_eq!(
         PathBuf::from(
             loaded
                 .project
                 .resolve(&loaded.project.assets[asset.as_str().unwrap()].path)
-        ),
-        new_source
+        ).canonicalize().unwrap(),
+        new_source.canonicalize().unwrap()
     );
     assert_eq!(
         kimo_core::deps::sha256_hex(&std::fs::read(&relocated).unwrap()),

@@ -2,12 +2,12 @@
 //! public detach command, not a separate mock pipeline.
 use kimo_core::{audio,commands::{dispatch,Session},render,model::{Source,TimeMode}};
 use serde_json::{json,Value};
-use std::path::{Path,PathBuf};
+use std::path::Path;
+#[path = "support/fixture_temp.rs"]
+mod fixture_temp;
+use fixture_temp::FixtureDir;
 
 fn op(s:&mut Session,n:&str,a:Value)->Value{dispatch(s,n,&a).unwrap_or_else(|e|panic!("{n}: {e}"))}
-struct Temp(PathBuf);
-impl Temp{fn new()->Self{let p=std::env::temp_dir().join(format!("kimo-detach-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));std::fs::create_dir(&p).unwrap();Self(p)}}
-impl Drop for Temp{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
 fn fixture(p:&Path,sound:bool){
     let mut ff=std::process::Command::new("ffmpeg");
     ff.args(["-v","error","-y","-f","lavfi","-i","testsrc2=size=32x16:rate=25:duration=3"]);
@@ -40,7 +40,7 @@ fn rejected(s:&mut Session,params:Value,why:&str){
 #[test]
 fn independent_sound_retains_pcm_j_cut_fades_and_picture_across_reopen(){
     if std::process::Command::new("ffmpeg").arg("-version").output().is_err(){eprintln!("ffmpeg unavailable: skipped");return;}
-    let d=Temp::new();let p=d.0.join("camera.mkv");fixture(&p,true);
+    let d=FixtureDir::new("detach");let p=d.as_ref().join("camera.mkv");fixture(&p,true);
     let (mut s,a,t,c)=setup(&p,0.8);
     op(&mut s,"set_audio",json!({"clip_id":c,"volume":0.65,"fade_in":0.1,"fade_out":0.1,"fade_curve":"equal_power","highpass":100.0}));
     op(&mut s,"set_audio_volume_key",json!({"clip_id":c,"time":0.4,"value":0.4}));
@@ -61,7 +61,7 @@ fn independent_sound_retains_pcm_j_cut_fades_and_picture_across_reopen(){
     assert_eq!(pcm(&s),want);assert_eq!(pictures(&s),pics);
     op(&mut s,"undo",json!({}));assert_eq!(s.project.tracks.len(),1);assert_eq!(pcm(&s),want);
     op(&mut s,"redo",json!({}));assert_eq!(pcm(&s),want);
-    let save=d.0.join("edit.kimo");op(&mut s,"save_project",json!({"path":save}));
+    let save=d.as_ref().join("edit.kimo");op(&mut s,"save_project",json!({"path":save}));
     let mut fresh=Session::new();op(&mut fresh,"load_project",json!({"path":save}));
     assert_eq!(pcm(&fresh),want);assert_eq!(pictures(&fresh),pics);
     op(&mut fresh,"move_clip",json!({"clip_id":sound,"start":0.6}));
@@ -71,7 +71,7 @@ fn independent_sound_retains_pcm_j_cut_fades_and_picture_across_reopen(){
 #[test]
 fn linked_detach_moves_native_frame_sample_group_and_preserves_same_clock(){
     if std::process::Command::new("ffmpeg").arg("-version").output().is_err(){eprintln!("ffmpeg unavailable: skipped");return;}
-    let d=Temp::new();let p=d.0.join("camera.mkv");fixture(&p,true);
+    let d=FixtureDir::new("detach");let p=d.as_ref().join("camera.mkv");fixture(&p,true);
     let (mut s,_,t,c)=setup(&p,0.);
     // Solo wins over mute; a new dedicated soundtrack must inherit both
     // flags and cannot change any other track's audible state.
@@ -92,7 +92,7 @@ fn linked_detach_moves_native_frame_sample_group_and_preserves_same_clock(){
 #[test]
 fn unsupported_routes_and_bad_link_are_transactional(){
     if std::process::Command::new("ffmpeg").arg("-version").output().is_err(){eprintln!("ffmpeg unavailable: skipped");return;}
-    let d=Temp::new();let p=d.0.join("camera.mkv");fixture(&p,true);
+    let d=FixtureDir::new("detach");let p=d.as_ref().join("camera.mkv");fixture(&p,true);
     let (mut s,a,t,c)=setup(&p,0.4);
     rejected(&mut s,json!({"clip_id":c,"linked":true}),"source-in zero");
     op(&mut s,"set_track_mix",json!({"track_id":t,"gain_db":-2.}));
@@ -109,14 +109,14 @@ fn unsupported_routes_and_bad_link_are_transactional(){
     op(&mut s,"set_time_mode",json!({"clip_id":c,"mode":"normal"}));
     op(&mut s,"set_audio",json!({"clip_id":c,"mute":true}));
     rejected(&mut s,json!({"clip_id":c}),"already muted");
-    let silent=d.0.join("silent.mkv");fixture(&silent,false);
+    let silent=d.as_ref().join("silent.mkv");fixture(&silent,false);
     let (mut s,_,_,c)=setup(&silent,0.);
     rejected(&mut s,json!({"clip_id":c}),"no audio stream");
 }
 #[test]
 fn independent_legacy_reverse_and_exact_profile_refusal(){
     if std::process::Command::new("ffmpeg").arg("-version").output().is_err(){eprintln!("ffmpeg unavailable: skipped");return;}
-    let d=Temp::new();let p=d.0.join("camera.mkv");fixture(&p,true);
+    let d=FixtureDir::new("detach");let p=d.as_ref().join("camera.mkv");fixture(&p,true);
     let (mut s,_,_,c)=setup(&p,0.4);
     op(&mut s,"set_time_mode",json!({"clip_id":c,"mode":"reverse","picture_clock":"half_open"}));
     rejected(&mut s,json!({"clip_id":c}),"half-open reverse");
