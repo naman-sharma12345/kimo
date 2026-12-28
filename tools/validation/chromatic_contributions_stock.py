@@ -110,7 +110,7 @@ def prep(clip, out):
     return frames,jobs
 
 
-def late_refusal(call, rows, backs, out, collision):
+def late_refusal(call, rows, backs, out, collision, *, tool=TOOL, make_request=request, width=W, height=H):
     # Only mutate a private copy; the approved stock and all fixture sources
     # stay untouched. Trigger after the next frame has started writing.
     label="destination-race" if collision else "reviewed-backing-race"
@@ -132,10 +132,10 @@ def late_refusal(call, rows, backs, out, collision):
                 acted.set();return
         except Exception as e:failures.append(str(e))
     project=call("get_project");history=call("history_list")
-    args=request(rows,alt,target,W,H)
+    args=make_request(rows,alt,target,width,height)
     worker=threading.Thread(target=race);worker.start()
     try:
-        try:call(TOOL,**args)
+        try:call(tool,**args)
         except RuntimeError as e:assert ("without overwrite" if collision else "original bytes changed before shot publication") in str(e),e
         else:raise AssertionError("published partial or unreviewed shot")
     finally:

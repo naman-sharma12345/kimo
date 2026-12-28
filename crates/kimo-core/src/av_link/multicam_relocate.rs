@@ -19,7 +19,7 @@ struct Request {
 fn bytes<T: Serialize>(x: &T) -> Result<Vec<u8>, String> {
     serde_json::to_vec(x).map_err(|e| e.to_string())
 }
-fn checked_shift(k: Clock, t: f64, step: i64, delta: i64) -> Result<f64, String> {
+pub(super) fn checked_shift(k: Clock, t: f64, step: i64, delta: i64) -> Result<f64, String> {
     let moved = Clock::add(k.admit(t, step)?, delta)?;
     if k.seconds(moved) > crate::guard::limits().max_duration_s {
         return Err("multicam relocation exceeds supported record duration".into());
@@ -30,7 +30,7 @@ fn checked_shift(k: Clock, t: f64, step: i64, delta: i64) -> Result<f64, String>
     }
     Ok(seconds)
 }
-fn translate(k: Clock, c: &Clip, step: i64, delta: i64) -> Result<Clip, String> {
+pub(super) fn translate(k: Clock, c: &Clip, step: i64, delta: i64) -> Result<Clip, String> {
     let mut q = c.clone();
     q.start = checked_shift(k, c.start, step, delta)?;
     let end = Clock::add(k.admit(c.start + c.duration, step)?, delta)?;
@@ -49,7 +49,7 @@ fn translate(k: Clock, c: &Clip, step: i64, delta: i64) -> Result<Clip, String> 
 // sound-only strip does not reserve a fake picture interval: at an NTSC
 // seam its rounded sample edge may differ from the exact picture edge.
 // The allowlist is review scope, never permission to edit ordinary clips.
-fn collision_inventory(
+pub(super) fn inspect_collision_inventory(
     p: &Project,
     index: usize,
     k: Clock,
@@ -57,14 +57,7 @@ fn collision_inventory(
     hi: i64,
     aa: i64,
     ab: i64,
-    allowed: &[String],
-) -> Result<Vec<Value>, String> {
-    let wanted = allowed.iter().map(String::as_str).collect::<BTreeSet<_>>();
-    if allowed.len() > MAX_OVERLAPS || wanted.len() != allowed.len() || wanted.contains("") {
-        return Err(
-            "relocation overlap authorization requires unique explicit ordinary track IDs".into(),
-        );
-    }
+) -> Result<(Vec<Value>, BTreeSet<String>), String> {
     let mut rows = vec![];
     let mut actual = BTreeSet::new();
     let (left, right) = (k.seconds(k.delta(lo)?), k.seconds(k.delta(hi)?));
@@ -104,7 +97,7 @@ fn collision_inventory(
                     t.id
                 ));
             }
-            actual.insert(t.id.as_str());
+            actual.insert(t.id.clone());
             if rows.len() >= MAX_OVERLAPS {
                 return Err(
                     "multicam relocation overlap inventory exceeds bounded review limit".into(),
@@ -113,6 +106,25 @@ fn collision_inventory(
             rows.push(json!({"track_id":t.id,"clip_id":c.id,"record_interval_overlap":picture,"record_sound_overlap":sound,"track_locked_unchanged":t.locked}));
         }
     }
+    Ok((rows, actual))
+}
+fn collision_inventory(
+    p: &Project,
+    index: usize,
+    k: Clock,
+    lo: i64,
+    hi: i64,
+    aa: i64,
+    ab: i64,
+    allowed: &[String],
+) -> Result<Vec<Value>, String> {
+    let wanted = allowed.iter().cloned().collect::<BTreeSet<_>>();
+    if allowed.len() > MAX_OVERLAPS || wanted.len() != allowed.len() || wanted.contains("") {
+        return Err(
+            "relocation overlap authorization requires unique explicit ordinary track IDs".into(),
+        );
+    }
+    let (rows, actual) = inspect_collision_inventory(p, index, k, lo, hi, aa, ab)?;
     if wanted != actual {
         return Err(format!(
             "relocation destination ordinary overlap authorization must exactly match track IDs {:?}; no other clips are moved or overwritten",

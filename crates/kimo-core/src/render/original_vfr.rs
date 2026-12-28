@@ -40,6 +40,10 @@ pub(crate) use source_color::SourceColor;
 #[path = "original_vfr/managed.rs"]
 mod managed;
 
+#[path = "original_vfr/aperture.rs"]
+mod aperture;
+pub(crate) use aperture::Reformat;
+
 const MAX_BYTES: u64 = 256 << 20;
 const MAX_NATIVE: usize = 4096;
 const MAX_PIXELS: u64 = 2_000_000_000;
@@ -70,6 +74,10 @@ pub struct Binding {
     /// bindings have implicit, immutable BT709 SDR and identical wire bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source_color: Option<SourceColor>,
+    /// W33 editorial aperture; distinct from the measured native color,
+    /// original bytes and presentation evidence. Absent legacy wire is exact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reformat: Option<Reformat>,
 }
 pub(crate) fn has_project(p: &Project) -> bool {
     !p.editorial.original_vfr.is_empty()
@@ -84,6 +92,16 @@ pub(crate) fn has_highbit_project(p: &Project) -> bool {
 /// Explicit source scene-HLG binding remains a schema gate while unused.
 pub(crate) fn has_hlg_project(p: &Project) -> bool {
     p.editorial.original_vfr.values().any(|b| b.version == 3)
+}
+/// Reformat remains an old-reader schema gate even if currently unused.
+pub(crate) fn has_aperture_project(p: &Project) -> bool {
+    p.editorial
+        .original_vfr
+        .values()
+        .any(|b| b.reformat.is_some())
+}
+pub(crate) fn reviewed_aperture_asset(p: &Project, asset: &str) -> Option<Reformat> {
+    p.editorial.original_vfr.get(asset).and_then(|b| b.reformat)
 }
 /// Public-to-color-inspection evidence, never inferred from a media name.
 pub(crate) fn reviewed_hlg_asset(p: &Project, asset: &str) -> bool {
@@ -209,6 +227,9 @@ impl Binding {
         let d = i128::from(self.source_time_base_den);
         let count = self.presentation_ticks.len();
         self.layout()?;
+        if let Some(spec) = self.reformat {
+            spec.validate(self.width, self.height)?;
+        }
         if !good_hash(&self.original_sha256)
             || self.original_bytes == 0
             || self.original_bytes > MAX_BYTES
@@ -546,6 +567,7 @@ fn observe(snapshot: &Snapshot, d: Instant, color: SourceColor) -> Result<Bindin
         native_layout: layout.highbit().then_some(layout),
         native_10bit_yuv_frame_sha256: highbit_hashes,
         source_color: color.hlg().then_some(color),
+        reformat: None,
     };
     binding.validate()?;
     snapshot.verify_snapshot(d)?;
@@ -674,10 +696,18 @@ fn plan(p: &Project, c: &Clip, b: &Binding) -> Result<Clock, String> {
         || p.hdr_tonemap
         || p.color_tag_sanity
         || p.comp3d.as_ref().is_some_and(|v| v.enabled)
-        || p.width != b.width
-        || p.height != b.height
+        || (b.reformat.is_none() && (p.width != b.width || p.height != b.height))
     {
         return Err("explicit original-native VFR requires native-size tagged SDR source on an admitted unmanaged or explicit scene-linear record project without interpolation or display transforms".into());
+    }
+    if b.reformat.is_some() {
+        if p.auto_motion_blur != 0.
+            || c.props
+                .get("fit")
+                .is_some_and(|v| v.base != 0. || !v.keys.is_empty() || !v.expr.is_empty())
+        {
+            return Err("native aperture requires project auto_motion_blur=0 and no generic clip fit; use the explicit reviewed aperture".into());
+        }
     }
     let mut view = creative::admission_view(p, c)?;
     let (speed_num, speed_den) = if c.speed == 1. {
@@ -781,6 +811,9 @@ pub(crate) fn validate_project(p: &Project) -> Result<(), String> {
     if has_highbit_project(p) && !profile.is_managed() {
         return Err("native 10-bit VFR requires an explicit managed scene-linear project; no unsigned fallback".into());
     }
+    if has_aperture_project(p) && (!profile.is_managed() || p.auto_motion_blur != 0.) {
+        return Err("native aperture reformat requires an explicit managed scene-linear project and auto_motion_blur=0; no unsigned fallback".into());
+    }
     creative::validate_consumers(p)?;
     if p.editorial.original_vfr.len() > MAX_BINDINGS {
         return Err("too many original-native VFR source bindings".into());
@@ -788,6 +821,11 @@ pub(crate) fn validate_project(p: &Project) -> Result<(), String> {
     crate::media_pins::validate(p)?;
     for (id, b) in &p.editorial.original_vfr {
         b.validate()?;
+        if let Some(spec) = b.reformat {
+            if spec.canvas != [p.width, p.height] {
+                return Err("reviewed native aperture canvas conflicts with the record raster; explicitly clear/review before changing dimensions".into());
+            }
+        }
         let a = p
             .assets
             .get(id)
@@ -893,7 +931,12 @@ pub(super) fn prepare_identity(
         if !same_fp(s.original_fingerprint(), &fp) {
             return Err("original-native VFR changed during native map admission".into());
         }
-        if observe(&s, d, b.color()?)? != *b {
+        let mut observed = observe(&s, d, b.color()?)?;
+        // This is editorial geometry, not a claim observed in the source
+        // container. Retain it in the digest/cache key but compare every
+        // independently measured native evidence field unchanged.
+        observed.reformat = b.reformat;
+        if observed != *b {
             return Err("persisted original-native VFR map differs from actual original decoded PTS or ordinal pixels".into());
         }
         s.verify_original(&path, d)?;
@@ -920,8 +963,8 @@ pub(super) fn clock_for(
     }
     plan(p, c, b)
 }
-/// The admitted profile is a native-size fully opaque source with at most
-/// an alpha-preserving grade. Integer translation is an exact row copy, not
+/// The admitted prepared record-grid source has at most an
+/// alpha-preserving grade (and can carry explicit aperture transparency). Integer translation is an exact row copy, not
 /// a four-tap filter: accumulating zero-weight neighbors can erase the sign
 /// of an original -0. Leave generic samplers and all other clips unchanged.
 pub(super) fn place_native_grid(
@@ -1102,7 +1145,16 @@ impl Window<'_> {
         if layout.highbit() && !self.profile.is_managed() {
             return Err("native 10-bit VFR requires managed direct FLOAT32 decode".into());
         }
-        let n = b.width as usize * b.height as usize;
+        let source_n = (b.width as usize)
+            .checked_mul(b.height as usize)
+            .ok_or("original VFR native source frame overflow")?;
+        let source_fs = source_n
+            .checked_mul(4)
+            .ok_or("original VFR native source values overflow")?;
+        let [cw, ch] = b.reformat.map(|v| v.canvas).unwrap_or([b.width, b.height]);
+        let n = (cw as usize)
+            .checked_mul(ch as usize)
+            .ok_or("original VFR record frame overflow")?;
         let fs = n
             .checked_mul(4)
             .ok_or("original VFR output frame overflow")?;
@@ -1114,12 +1166,20 @@ impl Window<'_> {
         let values = count
             .checked_mul(fs)
             .ok_or("original-native VFR record values overflow")?;
-        let scratch = if self.profile.is_managed() {
+        if b.reformat.is_some() && !self.profile.is_managed() {
+            return Err("native aperture requires managed direct FLOAT32 decode".into());
+        }
+        let mut scratch = if self.profile.is_managed() {
             managed::scratch_bytes(b.width as usize, b.height as usize, layout)?
         } else {
             fs.checked_mul(3)
                 .ok_or("original-native VFR scratch overflow")?
         };
+        if let Some(spec) = b.reformat {
+            scratch = scratch
+                .checked_add(spec.scratch_bytes(b.width, b.height)?)
+                .ok_or("native aperture converter and reformat scratch overflow")?;
+        }
         crate::resource_limits::reserve(
             cached_bytes
                 .checked_add(scratch)
@@ -1150,6 +1210,10 @@ impl Window<'_> {
                 b.color()?,
             )?),
         };
+        let mut mapper = b
+            .reformat
+            .map(|spec| aperture::Mapper::new(spec, b.width, b.height))
+            .transpose()?;
         let mut linear = Vec::<f32>::new();
         if converter.is_some() {
             linear
@@ -1174,8 +1238,19 @@ impl Window<'_> {
             }
             if let Some(c) = converter.as_mut() {
                 let working = c.decode(&raw)?;
+                if working.len() != source_fs {
+                    return Err(
+                        "managed native VFR returned incomplete native working frame".into(),
+                    );
+                }
+                let working = match &mut mapper {
+                    Some(mapper) => mapper.apply(&working)?,
+                    None => working,
+                };
                 if working.len() != fs {
-                    return Err("managed native VFR returned incomplete working frame".into());
+                    return Err(
+                        "managed native VFR returned incomplete record-grid working frame".into(),
+                    );
                 }
                 while ord.get(used_linear) == Some(&i) {
                     linear.extend_from_slice(&working);
@@ -1292,6 +1367,7 @@ pub(crate) fn set_conform(
     id: &str,
     enable: bool,
     source_color: Option<SourceColor>,
+    reformat: Option<Reformat>,
 ) -> Result<(Project, Value), String> {
     if p.tracks.iter().any(|t| {
         t.locked
@@ -1305,8 +1381,10 @@ pub(crate) fn set_conform(
     }
     let mut candidate = p.clone();
     if !enable {
-        if source_color.is_some() {
-            return Err("clearing original-native VFR must not supply source_color".into());
+        if source_color.is_some() || reformat.is_some() {
+            return Err(
+                "clearing original-native VFR must not supply source_color or reformat".into(),
+            );
         }
         if candidate.editorial.original_vfr.remove(id).is_none() {
             return Err("asset has no original-native VFR conform to clear".into());
@@ -1321,21 +1399,36 @@ pub(crate) fn set_conform(
     if color.hlg() && !decode_profile(p)?.is_managed() {
         return Err("explicit native scene HLG requires an admitted managed scene-linear project; no unsigned/display fallback".into());
     }
+    if let Some(spec) = reformat {
+        if !decode_profile(p)?.is_managed() || p.auto_motion_blur != 0. {
+            return Err("explicit native aperture requires managed scene-linear project and auto_motion_blur=0".into());
+        }
+        if spec.canvas != [p.width, p.height] {
+            return Err("native aperture canvas conflicts with project record raster".into());
+        }
+        let a = p.assets.get(id).ok_or("missing native aperture asset")?;
+        spec.validate(a.width, a.height)?;
+    }
     let path = absolute_source(p, id)?;
     let d = deadline()?;
     let snapshot = Snapshot::capture(&path, d)?;
     if let Some(old) = p.editorial.original_vfr.get(id) {
         old.matches(snapshot.original_fingerprint())?;
     }
-    let b = observe(&snapshot, d, color)?;
+    let mut b = observe(&snapshot, d, color)?;
     let fp = snapshot.original_fingerprint();
-    if p.editorial
-        .original_vfr
-        .get(id)
-        .is_some_and(|old| old != &b)
-    {
-        return Err("existing original-native VFR evidence differs; clear interpretation explicitly before reviewing".into());
+    if let Some(old) = p.editorial.original_vfr.get(id) {
+        // Explicit new geometry may be reviewed atomically against identical
+        // native evidence. Omitting geometry may not silently revoke it.
+        b.reformat = old.reformat;
+        if old != &b {
+            return Err("existing original-native VFR evidence differs; clear interpretation explicitly before reviewing".into());
+        }
+        if old.reformat.is_some() && reformat.is_none() {
+            return Err("existing native aperture review requires explicitly supplied reformat; clear interpretation explicitly before reverting to native-size legacy geometry".into());
+        }
     }
+    b.reformat = reformat;
     crate::ext::verified_media::pin_reviewed_snapshot(
         &mut candidate,
         id,
@@ -1392,6 +1485,18 @@ pub(crate) fn set_conform(
                 report["working_color"]["signed_extension"]=json!("odd extension of positive inverse scene OETF for reconstructed RGB undershoot; same exponential above nominal signal");
             }
         }
+    }
+    if let Some(spec) = b.reformat {
+        report["aperture_reformat"] = json!({
+            "profile":spec,
+            "domain":"working_scene_linear",
+            "source_native_size":[b.width,b.height],
+            "coordinate_convention":"integer_pixel_edges",
+            "source_word_hashes_preserved":true,
+            "transparent_exterior":true,
+            "source_aperture_isolation":"after original full-raster chroma reconstruction",
+            "implicit_fit":false
+        });
     }
     Ok((candidate, report))
 }

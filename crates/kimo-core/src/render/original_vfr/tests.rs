@@ -1126,3 +1126,139 @@ fn explicit_native_scene_hlg_tags_mixed_color_report_and_reference_white_invaria
         json!({"asset_id":id,"enabled":false,"source_color":"bt2020_hlg_scene"}),
     );
 }
+
+#[test]
+fn explicit_native_aperture_conform_record_grid_cache_reopen_and_refusals() {
+    let d = Temp::new();
+    let src = d.path("aperture.mp4");
+    movie(&src, true);
+    let (mut s, id, tr, clip) = setup(&src);
+    op(
+        &mut s,
+        "project_set",
+        json!({"width":80,"height":48,"render_quality":"current","auto_motion_blur":0}),
+    );
+    set_managed(&mut s, 0);
+    // A mismatched native raster must still fail without an explicit review.
+    refused(
+        &mut s,
+        "set_original_vfr_conform",
+        json!({"asset_id":id,"enabled":true}),
+    );
+    let spec = json!({"canvas":[80,48],"source_rect":[3,5,90,54],"destination_rect":[5,4,60,36],"filter":"pixel_area"});
+    let cmd = json!({"asset_id":id,"enabled":true,"reformat":spec});
+    let receipt = op(&mut s, "set_original_vfr_conform", cmd.clone());
+    assert_eq!(receipt["aperture_reformat"]["transparent_exterior"], true);
+    assert_eq!(receipt["aperture_reformat"]["profile"], spec);
+    assert!(has_aperture_project(&s.project));
+    assert_eq!(crate::buildinfo::project_schema_version(&s.project), 31);
+    let binding = s.project.editorial.original_vfr[&id].clone();
+    let source = raw(&src, "yuv420p");
+    assert_eq!(
+        binding.hashes(),
+        source
+            .chunks_exact(W * H * 3 / 2)
+            .map(crate::deps::sha256_hex)
+            .collect::<Vec<_>>()
+    );
+    let i = 9;
+    let native = managed_reference(&source, i - 4, 0);
+    // Independent direct 2D product weights for exact 3:2 box mapping.
+    // Each axis alternates [2,1]/3 and [1,2]/3 on adjacent native texels.
+    let aperture = |dx: usize, dy: usize| {
+        let weights = |j: usize| if j % 2 == 0 { [2., 1.] } else { [1., 2.] };
+        let mut out = vec![0f32; 80 * 48 * 4];
+        for y in 0..36 {
+            for x in 0..60 {
+                let wxy = weights(x);
+                let wy = weights(y);
+                let sy = 5 + y * 3 / 2;
+                let sx = 3 + x * 3 / 2;
+                let dest = ((dy + y) * 80 + dx + x) * 4;
+                for c in 0..3 {
+                    let mut sum = 0.;
+                    for v in 0..2 {
+                        for u in 0..2 {
+                            sum +=
+                                f64::from(native[((sy + v) * W + sx + u) * 4 + c]) * wxy[u] * wy[v];
+                        }
+                    }
+                    out[dest + c] = (sum / 9.) as f32;
+                }
+                out[dest + 3] = 1.;
+            }
+        }
+        out
+    };
+    let mut cache = Cache::new();
+    render::prepare_range(&s.project, &mut cache, at(i), at(i)).unwrap();
+    let frame = cache.frames_of(&clip).unwrap();
+    assert_eq!(frame.fs, 80 * 48 * 4);
+    compare_float(
+        frame.get_float(i - 4).unwrap(),
+        &aperture(5, 4),
+        "prepared record aperture",
+    );
+    compare_float(
+        &render::render_frame_opts(&s.project, at(i), &cache, true)
+            .unwrap()
+            .d,
+        &aperture(5, 4),
+        "transparent actual timeline aperture",
+    );
+    let mut changed = cmd.clone();
+    changed["reformat"]["destination_rect"] = json!([7, 6, 60, 36]);
+    let mut good_binding = binding.clone();
+    op(&mut s, "set_original_vfr_conform", changed.clone());
+    good_binding.reformat = s.project.editorial.original_vfr[&id].reformat;
+    assert_eq!(good_binding, s.project.editorial.original_vfr[&id]);
+    assert!(
+        render::render_frame_opts(&s.project, at(i), &cache, true).is_err(),
+        "old prepared geometry must not pass"
+    );
+    render::prepare_range(&s.project, &mut cache, at(i), at(i)).unwrap();
+    compare_float(
+        &render::render_frame_opts(&s.project, at(i), &cache, true)
+            .unwrap()
+            .d,
+        &aperture(7, 6),
+        "re-reviewed destination",
+    );
+    refused(
+        &mut s,
+        "set_original_vfr_conform",
+        json!({"asset_id":id,"enabled":true}),
+    );
+    refused(&mut s, "project_set", json!({"width":82}));
+    refused(
+        &mut s,
+        "set_color_pipeline",
+        json!({"settings":{"enabled":false}}),
+    );
+    let mut bad = changed.clone();
+    bad["reformat"]["source_rect"] = json!([8, 8, 90, 54]);
+    refused(&mut s, "set_original_vfr_conform", bad);
+    op(&mut s, "set_track", json!({"track_id":tr,"locked":true}));
+    refused(&mut s, "set_original_vfr_conform", cmd);
+    op(&mut s, "set_track", json!({"track_id":tr,"locked":false}));
+    let saved = d.path("aperture.kimo");
+    op(&mut s, "save_project", json!({"path":saved}));
+    let doc: Value = serde_json::from_slice(&fs::read(&saved).unwrap()).unwrap();
+    assert_eq!(doc["kimo"]["schema_version"], 31);
+    op(&mut s, "load_project", json!({"path":saved}));
+    render::prepare_range(&s.project, &mut cache, at(i), at(i)).unwrap();
+    compare_float(
+        &render::render_frame_opts(&s.project, at(i), &cache, true)
+            .unwrap()
+            .d,
+        &aperture(7, 6),
+        "saved/reopened aperture",
+    );
+    let mut legacy = doc;
+    legacy["kimo"]["schema_version"] = json!(30);
+    let bad = d.path("downgraded.kimo");
+    fs::write(&bad, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    refused(&mut s, "load_project", json!({"path":bad}));
+    op(&mut s, "delete_clip", json!({"clip_id":clip}));
+    assert_eq!(crate::buildinfo::project_schema_version(&s.project), 31);
+}

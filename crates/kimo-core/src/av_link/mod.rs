@@ -14,6 +14,7 @@ mod multicam_record_resize;
 mod multicam_camera_replace;
 mod multicam_split;
 mod multicam_relocate;
+mod multicam_extract;
 mod multicam_assembly;
 mod source_range;
 mod turnover;

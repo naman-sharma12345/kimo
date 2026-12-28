@@ -10,6 +10,8 @@ pub(super) fn reel_command() -> Command {
     reel::command()
 }
 
+pub(super) fn localization_command() -> Command { reel::localization_command() }
+
 const DAY: u64 = 86400 * RATE;
 const N: usize = 8;
 #[derive(Deserialize)]

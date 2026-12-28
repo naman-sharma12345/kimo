@@ -2,6 +2,9 @@
 //! Stream actual words and verify actual headers with no re-encoding or
 //! invented clock fill. Only the reopened complete reel is FIR-metered.
 use super::*;
+#[path = "bed_localization.rs"]
+mod localization;
+pub(super) fn localization_command() -> Command { localization::command() }
 use std::time::SystemTime;
 const MAX_CUES: usize = 64;
 const MAX_OUTPUT_MIB: u64 = 32768;

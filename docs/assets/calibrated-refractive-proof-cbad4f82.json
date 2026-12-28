@@ -1,0 +1,179 @@
+{
+  "binary_sha256": "d870f1c27604a1d7a1655cfdb060e8ba98ff6de0ea80d3abc696e6f5f58e87bf",
+  "sdk": "3.5.5",
+  "stock_provenance": {
+    "speedboat.webm": {
+      "sha1": "c696ff910e3b1f0812b418f39902f472d5be1b8b",
+      "sha256": "54ae5e5fc70a655c78605ff5e4d3570dc16f136af60baaa6d64a78733b36cacb",
+      "author": "bellergy",
+      "page": "https://commons.wikimedia.org/wiki/File:Aerial_Shot_Of_Sea_With_Speedboat.webm",
+      "license": "CC0 1.0"
+    },
+    "mthood.webm": {
+      "sha1": "3835d09b8ed499b1f808c39789da5be9c7990381",
+      "sha256": "594a274c6913561522863d3b0cf0e2e7721805813bf17d6ed4e9a3310bab3ba6",
+      "author": "Pastelitodepapa",
+      "page": "https://commons.wikimedia.org/wiki/File:Mt_Hood_Aerial_View.webm",
+      "license": "CC0 1.0"
+    }
+  },
+  "rows": [
+    {
+      "frame": 601,
+      "words": 61440,
+      "exact_words": 61440,
+      "max_rgba_error": 0.0,
+      "identity_pixels": 10129,
+      "known_displaced_pixels": 4247,
+      "max_difference_from_same_pixel_model": 0.5625672042369843,
+      "exact_identity_pixels": 10129,
+      "heldout_nonaffine_axis_peak": [
+        0.9897501468658447,
+        1.005018711090088
+      ],
+      "max_capture_rounding_coordinate_bound_px": 1.7106534070165996e-05,
+      "max_encoded_coordinate_error_px": 0.0,
+      "max_holdout_residual": 1.1920928955078125e-07,
+      "max_measured_displacement_px": 10.119597324004548,
+      "max_training_residual": 0.0,
+      "min_measured_holdout_separation": 0.4988274611532688,
+      "min_measured_local_transmitted_holdout_response": 0.11838593283755472,
+      "opaque_pixels": 984,
+      "output_rgba_f32le_sha256": "7e6523c3257cbc455be64e9ca6f1c1c10b61a4573d449f0690def2dd67ecca40",
+      "source_frame": 601,
+      "source_rgba_f32le_sha256": {
+        "black_backing": "afbc3cc62ac9ae80c0b9f088986065d013199aaf7e8a482fc7a1ae78c29aba50",
+        "black_capture": "716458e6c58fc4e80cad6750f73cd76179401c4fd4ab2c301ef456a1feb1bf34",
+        "heldout_backing": "16a812b7a6407a93a33592963f3e79d992602541132ab7c6446c233bc3f27651",
+        "heldout_capture": "ee0853ae195b4f7d45dd37ee5e01643dd51d7cdae18e9a0c57bb727f59caf6d1",
+        "target_backing": "a62b2cc53bbd084b991dbbe21ac2e563e9d91d7f118ce2d9736d58a8577249e8",
+        "white_backing": "1855a28c4dcfcb89d10aa3d7cf4565b205d86deeac805ef25fbd4285be25119e",
+        "white_capture": "8333ff454b2ade5aa1c89051e17840c50ff15314fc5d80ac28dbcfea2796e284",
+        "x_ramp_backing": "c53bb13fcb3a1a427333d22e393195851b1300f0c8c65efc31e31cdd3b6a87b6",
+        "x_ramp_capture": "7c855d33f5524dcfaa61732fe5e6a2ef476d140f0d9bda72fd24a740dbd859ab",
+        "y_ramp_backing": "436fda6ffa9c66ed555869d2bd3aaba5323821b41c70a71ac9161cf076992bf5",
+        "y_ramp_capture": "cb9281e86faf07f84e17254e0e115df3e52015635715768382bc9f3756e35ad4"
+      },
+      "transmitting_pixels": 14376
+    },
+    {
+      "frame": 602,
+      "words": 61440,
+      "exact_words": 61440,
+      "max_rgba_error": 0.0,
+      "identity_pixels": 10129,
+      "known_displaced_pixels": 4247,
+      "max_difference_from_same_pixel_model": 0.5980353951454163,
+      "exact_identity_pixels": 10129,
+      "heldout_nonaffine_axis_peak": [
+        0.8758585453033447,
+        0.9619375467300415
+      ],
+      "max_capture_rounding_coordinate_bound_px": 1.7106534070165996e-05,
+      "max_encoded_coordinate_error_px": 0.0,
+      "max_holdout_residual": 1.1874362826347351e-07,
+      "max_measured_displacement_px": 10.965856099730654,
+      "max_training_residual": 0.0,
+      "min_measured_holdout_separation": 0.5073969205841422,
+      "min_measured_local_transmitted_holdout_response": 0.10523247095989063,
+      "opaque_pixels": 984,
+      "output_rgba_f32le_sha256": "557e3d5d596aa149823757c42107e702411fc48b0b974aceeea994405f202cec",
+      "source_frame": 602,
+      "source_rgba_f32le_sha256": {
+        "black_backing": "afbc3cc62ac9ae80c0b9f088986065d013199aaf7e8a482fc7a1ae78c29aba50",
+        "black_capture": "f5913ee37bb723f582d174db00489ad9952d98ac33583793b204029116d662a4",
+        "heldout_backing": "ce0d328df642361f485ba3f32f3fd122140679a83b3570e082be90eef75f5dfd",
+        "heldout_capture": "bffc23b0040fbe3d5c9a3b573c68fe91fb4095cce1896c6cbf26f27467d5d351",
+        "target_backing": "f085556cc1d4d0e55ac171195f7f3b249b9637ae5659eed1898bc1ea892dc219",
+        "white_backing": "1855a28c4dcfcb89d10aa3d7cf4565b205d86deeac805ef25fbd4285be25119e",
+        "white_capture": "d16d13c5026cac69cd76b277e7d6059498eff540d16505f14117635a4ac71949",
+        "x_ramp_backing": "c53bb13fcb3a1a427333d22e393195851b1300f0c8c65efc31e31cdd3b6a87b6",
+        "x_ramp_capture": "e8281d46f12175d05ec3be6e4b646e01f4e6a6167a64285c0ab4770cc53d9aed",
+        "y_ramp_backing": "436fda6ffa9c66ed555869d2bd3aaba5323821b41c70a71ac9161cf076992bf5",
+        "y_ramp_capture": "0a25e55bf58d00d3207ea75ed8fe5ae27b40bf81f9016b09dc09fbd832bad38a"
+      },
+      "transmitting_pixels": 14376
+    }
+  ],
+  "stats": {
+    "max_rgba_error": 0.0,
+    "native_words": 122880,
+    "exact_words": 122880,
+    "verified_import_frames": 2,
+    "heldout_two_lobe_mismatch": 0.18381023406982422,
+    "heldout_two_lobe_refused_at": [
+      123,
+      28
+    ]
+  },
+  "source_revision": "cbad4f82fdc4",
+  "earlier_verified_production_candidate": "011e85ceeda5",
+  "earlier_candidate_word_hashes_and_panels_identical": true,
+  "refusal_categories": [
+    "bad_manifest",
+    "duplicate_role",
+    "invalid_review_gate",
+    "mismatched_clock_number",
+    "identical_decoded_target",
+    "wrong_calibration_ramp",
+    "weak_channel",
+    "chromatic_coordinate",
+    "outside_source",
+    "underresolved_hdr_coordinate",
+    "affine_holdout",
+    "locally_flat_holdout",
+    "two_lobe_late_capture",
+    "same_stat_source_substitution",
+    "late_nonopaque",
+    "existing_destination"
+  ],
+  "output_manifest_sha256": "6c4555dbc571ed0ef43d3726066e2894415669f5e0a8b6dddc07de95ea8f4a2f",
+  "native_picture_exr_sha256s": {
+    "native/frame_00000602.exr": "92f0ab7036df0beac1fe8d33aa334724c986fcadee8ff971dddd2381ee0c8ff5",
+    "native/frame_00000601.exr": "d7e289a98946a110d6cff7956b01fe9f4ffb83341f16708c4c34ed4d94bfce67"
+  },
+  "comparison_png_sha256": "729312988436e118c8a350b7985ac1ed32a2779c6dc0fbc6f8a131893b1e47ea",
+  "larger_loupe_study": {
+    "binary_sha256": "d870f1c27604a1d7a1655cfdb060e8ba98ff6de0ea80d3abc696e6f5f58e87bf",
+    "native_words": 2073600,
+    "exact_words": 2073600,
+    "max_rgba_error": 0.0,
+    "exact_outside_pixels": 375138,
+    "comparison_sha256": "29be597a77f1844a3d5b7408c6864ce01eef632b33a21844bfcc02ec8fb7b5ea",
+    "actual_png_sha256": "53d5f1a7863f39e5e46c0926012a5480062be98bed8fdf060813fe901264fd56",
+    "frame_metrics": [
+      {
+        "exact_identity_pixels": 375224,
+        "heldout_nonaffine_axis_peak": [
+          0.9181380271911621,
+          0.9124890565872192
+        ],
+        "max_capture_rounding_coordinate_bound_px": 0.00038201478740550106,
+        "max_encoded_coordinate_error_px": 0.0,
+        "max_holdout_residual": 2.3830216377973557e-07,
+        "max_measured_displacement_px": 47.089840995696726,
+        "max_training_residual": 0.0,
+        "min_measured_holdout_separation": 0.12406696379184723,
+        "min_measured_local_transmitted_holdout_response": 0.026710254605859518,
+        "opaque_pixels": 0,
+        "output_rgba_f32le_sha256": "b8bbe799489992d18d5b891d8290bd4bc35f2c1a62250e1c3aeb116dc269dcdf",
+        "source_frame": 1001,
+        "source_rgba_f32le_sha256": {
+          "black_backing": "e80afae2d835c1c164e4fc0c4720395417a27e8a11d5d99bc6a424fcc4f3f4b4",
+          "black_capture": "7521503f580b9757f711449d09a155af4ac4c88d1dc37580d7ed9dc78af768c1",
+          "heldout_backing": "a3cac730514c841d98cc01a932ee9c8baeccce2eb0b4450ff2ec21149d8894cf",
+          "heldout_capture": "07adf71cf095b69e80e7650f835ce1a9bc2f28b3921270da3b3b281d717567c8",
+          "target_backing": "6184f6a09972b251b119aae2b977737e2d18b86dab423a23166ae56c86556a5b",
+          "white_backing": "e22e62ca026f4cd2e2c66b9f205923f5b1854a03e730257b026378a222facbfc",
+          "white_capture": "e523ac4b1ee0ae65f70ded44d7a8d2eadb33b2a4c2dba49c58029bec9853a0f8",
+          "x_ramp_backing": "417bec25513cee7aeeb3280dee5f598f53d9797437eb583bd16aeb6290c8b628",
+          "x_ramp_capture": "ce2acd6bc33703c8a35c95332136b55ffb1ff024302f4bdc7b0c1dd69be3aa74",
+          "y_ramp_backing": "915ce63250a3a8bc2f7796407c21628c58d7c39e8f2f4db2fecf6938796e4ad6",
+          "y_ramp_capture": "94f9b7e17eb104a10d84bf71ba70137745fa5652cdcf5b0f6db0f15a1b04500e"
+        },
+        "transmitting_pixels": 518400
+      }
+    ],
+    "output_manifest_sha256": "eca026f8f6b0697adfbdc4a2d432251723274318a1d9479d8ef0ef3c0df5fbe0"
+  }
+}

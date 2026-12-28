@@ -32,6 +32,10 @@ pub(super) fn run_decomposition(a: &Value) -> Result<Value, String> {
     decomposition::run(a).map_err(|e| format!("verified chromatic deep contributions: {e}"))
 }
 
+pub(super) fn run_group_decomposition(a: &Value) -> Result<Value, String> {
+    decomposition::run_groups(a).map_err(|e| format!("verified chromatic deep ID partitions: {e}"))
+}
+
 const MAX_FRAMES: usize = 128;
 const MAX_BYTES: u64 = 4 << 30;
 const MAX_PIXELS: u64 = 64_000_000;

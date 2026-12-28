@@ -120,3 +120,113 @@ The integrated six-lane native checkpoint `511d07821c5f` independently
 reproduced every frame hash and all of the above measurements, with zero
 differing RGBA words. The stock contact sheet is byte-identical to the
 first checkpoint. [Final integrated proof, SHA256 and receipts](assets/native-vfr-hlg-proof-511d0782.json).
+
+## Verified mixed-camera optical aperture conform (schema 31)
+
+Native originals need not share the record raster size. Specify a fixed,
+reviewed aperture and destination in the existing `set_original_vfr_conform`
+transaction. For example, a 1920×1080 record project taking an original
+3840×2160 plate, using a 3456×1944 aperture and a 1728×972 record rectangle:
+
+```json
+{
+  "asset_id":"asset1",
+  "enabled":true,
+  "reformat":{
+    "canvas":[1920,1080],
+    "source_rect":[192,108,3456,1944],
+    "destination_rect":[96,54,1728,972],
+    "filter":"pixel_area"
+  }
+}
+```
+
+The same source color admission remains mandatory; add
+`"source_color":"bt2020_hlg_scene"` solely for the explicit reviewed scene-HLG
+source profile above. Set the project current-quality managed working-linear
+pipeline and `auto_motion_blur=0` first. All rectangles are integer pixel
+**edge** coordinates `[left,top,width,height]`. They must lie entirely
+inside the corresponding raster; both apertures must have exactly the same
+square-pixel aspect. Source and canvas dimensions up to 4096 per axis remain
+subject to the original input and working-set bounds. There is no implicit
+centre crop, pixel aspect guess, squeeze, generic fit, or re-interpretation of
+the original's native presentation clock.
+
+* `pixel_area`: for unity/downsizing, each destination pixel integrates
+  the rectangular footprint of the original reconstructed working-linear
+  RGB raster. Per-axis overlap lengths are exact integer fractions of the
+  source footprint, and the 2D filter accumulates both axes in float64 before
+  a single FLOAT32 store. A unity-size aperture is an exact row copy.
+* `lanczos3_magnify`: an explicit separately selected 1x–4x enlargement
+  (strictly greater than one), normalized centre-sited separable Lanczos3.
+  Boundary taps replicate the aperture's own edge; no reconstructed RGB
+  texel outside it is read. This is spatial reconstruction, not invented
+  camera detail. Negative and above-unity working RGB are preserved.
+* Source chroma is first reconstructed on its **original** physical sample
+  lattice; the source aperture then crops that reconstructed RGB raster.
+  It does not move native 4:2:0 chroma sites or reinterpret the file headers.
+* Outside the destination rectangle, all four prepared record-grid channels
+  are zero. Top-level compositing, static integer translation, admitted affine
+  grade, opacity and exact forward retime use this actual prepared raster.
+  Scene-linear EXR sequence delivery can retain its transparency.
+
+All clips referencing the same asset use the same explicit optical review.
+Re-enrolling it with an explicitly supplied new geometry is atomic against
+identical native source evidence and invalidates the prepared raster cache.
+Omission cannot silently clear a previous aperture, and unrelated clip fit
+or project raster changes are refused. To change raster dimensions, clear
+the existing affected conform bindings explicitly and then review the new
+geometry. The underlying original media pin remains. The optional reformat
+field is part of the prepared-cache identity and stored project schema gate
+even while unused; older v1/v2/v3 source bindings without this optional
+editorial field retain identical wire representation.
+
+The independent validation driver uses two real, silent licensed stock
+sources (Mount Hood by Pastelitodepapa and speedboat by bellergy; CC0),
+explicitly tagged/clocked derivatives, and adversarial authored native
+10-bit controls. It compares complete SDK-read FLOAT32 EXRs to independent
+exact rational footprint and analytic sinc reconstruction calculations.
+A metamorphic pair changes only native luma outside the explicitly cropped
+reconstructed raster; all magnified and downsampled output words must remain
+identical. The older native binary must refuse mismatched-size originals and
+the newer one must preserve existing v1/v2/v3 source and native render bytes.
+
+```sh
+python tools/validation/managed_native_aperture.py \
+  --speedboat /path/to/speedboat.webm --mount /path/to/mthood.webm \
+  --engine /path/to/candidate/kimo-mcp --legacy-engine /path/to/W32/kimo-mcp \
+  --out /new/mixed-camera-proof
+```
+
+The stock derivatives do not claim additional captured detail, HDR camera
+acquisition, an automatically measured optical centre, arbitrary perspective
+or a universal GPU/performance result. This is an explicit square-pixel
+aperture workflow for exact online picture selection.
+
+### Measured native mixed-camera checkpoint
+
+![Mixed-camera stock apertures, displayed at the same timeline resolution with true aperture transparency](assets/native-mixed-camera-apertures-w33.png)
+
+On native checkpoint `0f96d386a3a1` (Linux CPU), OpenEXR SDK 3.5.5 read
+100 complete rendered frames, including 50 comparisons on actual stock.
+Across 16,384,000 FLOAT32 RGBA bytes, maximum absolute channel error versus
+the independent area/analytic reconstruction/creative oracle was
+9.5367432e-7, and all 382,120 transparent pixels were exactly zero in every
+channel. The independently authored outside-aperture native luma variant
+produced identical rendered RGBA hashes in both explicit magnification
+and re-reviewed area shrink. A comparison with accepted W32 preserved
+all 9,215 serialized v1/v2/v3 binding bytes and all 1,179,648 rendered
+legacy RGBA bytes. Fifteen additional typed refusal receipts include
+invalid geometry, generic fit, changed raster/lock/schema/clock, and
+same-stat source corruption protecting a previous master and an unpublished
+sequence; separate mismatch and old-reader refusals also passed.
+This is measured scoped native aperture conform; not generalized
+super-resolution, HDR-acquisition, GPU or competing-editor proof.
+
+[Native checkpoint identity, full measured hashes and refusal receipts](assets/native-aperture-proof-0f96d386.json)
+
+The final integrated W33 native checkpoint `cbad4f82fdc4` independently
+reproduced every measured frame hash, complete oracle comparison, geometry
+refusal and legacy binding/render identity above. The actual stock contact
+sheet is byte-identical to the first native checkpoint.
+[Final integrated native proof and binary identity](assets/native-aperture-proof-cbad4f82.json).

@@ -634,3 +634,4 @@ py native_sound_bed_stdio.py fast
 py native_sound_envelope_stdio.py fast
 py native_sound_bed_qc_stdio.py fast
 py native_sound_bed_reel_stdio.py fast
+py native_sound_localization_stdio.py fast

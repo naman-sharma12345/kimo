@@ -18,7 +18,7 @@ fn bytes<T: Serialize>(x: &T) -> Result<Vec<u8>, String> {
 fn frame_seconds(k: Clock, frame: i64) -> Result<f64, String> {
     Ok(k.seconds(Clock::checked(k.delta(frame)?)?))
 }
-fn side(g: &Multicam, k: Clock, a: i64, b: i64) -> Result<Multicam, String> {
+pub(super) fn side(g: &Multicam, k: Clock, a: i64, b: i64) -> Result<Multicam, String> {
     let mut q = g.clone();
     q.retained_camera_availability = true;
     q.start = if a == mc::af(k, g.start)? {
@@ -32,15 +32,15 @@ fn side(g: &Multicam, k: Clock, a: i64, b: i64) -> Result<Multicam, String> {
     q.generated_digest = None;
     Ok(q)
 }
-struct Projection {
+pub(super) struct Projection {
     lo: i64,
-    recipe: Multicam,
-    clips: Vec<Arc<Clip>>,
-    picture_rows: Vec<Value>,
-    sound_rows: Vec<Value>,
+    pub(super) recipe: Multicam,
+    pub(super) clips: Vec<Arc<Clip>>,
+    pub(super) picture_rows: Vec<Value>,
+    pub(super) sound_rows: Vec<Value>,
 }
 impl Projection {
-    fn new(recipe: Multicam, lo: i64) -> Self {
+    pub(super) fn new(recipe: Multicam, lo: i64) -> Self {
         Self {
             lo,
             recipe,
@@ -49,7 +49,7 @@ impl Projection {
             sound_rows: vec![],
         }
     }
-    fn picture(
+    pub(super) fn picture(
         &mut self,
         p: &Project,
         k: Clock,
@@ -86,7 +86,7 @@ impl Projection {
         self.clips.push(clip);
         Ok(())
     }
-    fn recorder(
+    pub(super) fn recorder(
         &mut self,
         k: Clock,
         original: &Clip,
@@ -123,7 +123,7 @@ impl Projection {
         self.clips.push(Arc::new(c));
         Ok(())
     }
-    fn seal(&mut self) -> Result<(), String> {
+    pub(super) fn seal(&mut self) -> Result<(), String> {
         self.recipe.generated_digest = Some(mc::digest(&self.clips)?);
         Ok(())
     }

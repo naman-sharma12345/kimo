@@ -24,6 +24,8 @@ const LAYOUTS: [(&str, &[&str], u32); 3] = [
         0x63f,
     ),
 ];
+pub(super) fn localization_command() -> Command { qc::localization_command() }
+
 const WIDTH: usize = 16; // 2 + 6 + 8
 const RATE: u64 = 48000;
 const MAX_COUNT: u64 = 120 * RATE;

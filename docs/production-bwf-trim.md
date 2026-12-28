@@ -521,3 +521,96 @@ continuous 4× peaks and named correlations with an independent reference.
 Small forced RF64 files exercise decoding; the Rust test
 `large_rf64_header_retains_u64_sizes_and_native_fact` separately checks
 header arithmetic beyond 4 GiB without claiming a multi-gigabyte render.
+
+### Print localization versions with one reviewed, language-neutral M&E
+
+`assemble_verified_native_sound_localization` accepts the actual native
+**FLOAT32** three-layout reels from the preceding assembler. It expects
+the components already to have been authored and printed as separate,
+complete Music, Effects and original Dialogue reels. Optional inputs are
+a replacement Dialogue reel and a separately reviewed original
+printmaster reference.
+
+```json
+{
+  "dest_dir": "C:/prints/localization-01",
+  "music": {"directory": "C:/prints/music", "expected_manifest_sha256": "<reviewed digest>"},
+  "effects": {"directory": "C:/prints/effects", "expected_manifest_sha256": "<reviewed digest>"},
+  "dialogue": {"directory": "C:/prints/original-dialogue", "expected_manifest_sha256": "<reviewed digest>"},
+  "dub_dialogue": {"directory": "C:/prints/french-dialogue", "expected_manifest_sha256": "<reviewed digest>"},
+  "original_reference": {"directory": "C:/prints/reviewed-original", "expected_manifest_sha256": "<reviewed digest>"},
+  "container": "auto",
+  "max_output_mib": 1024,
+  "original_requirements": [{"layout": "surround71", "max_true_peak_dbtp": -1}],
+  "dub_requirements": [{"layout": "surround71", "max_true_peak_dbtp": -1}]
+}
+```
+
+Use complete lowercase SHA-256 pins and distinct native reel directories.
+RIFF and RF64 input packages may be mixed. Every role must agree on the
+complete 48 kHz record range and BWF origin/time reference; layout masks,
+native speaker order, represented sample counts and actual headers are
+validated, not guessed. A caller may label a silent but complete reviewed
+role intentionally; no omitted intervals or arbitrary bus-tap mixtures
+are auto-filled.
+
+This operation writes `me/`, `original/` and, when supplied, `dub/`,
+each with canonical `stereo.wav`, `surround51.wav` and `surround71.wav`.
+The exact staged sample arithmetic for each word is:
+
+1. M&E = round-to-binary32(binary64(Music) + binary64(Effects)).
+2. Original = round-to-binary32(binary64(**actual stored M&E**) +
+   binary64(original Dialogue)).
+3. Dub = the same actual stored M&E plus the replacement Dialogue, with
+   the same binary32 rounding.
+
+Each rounding is IEEE nearest, ties-to-even. The two-stage grouping is
+deliberate; it need not be bit-identical to an arbitrary three-input
+float sum, differently grouped rounding, arbitrary overlapping bus taps,
+or a mix with nonlinear master processing. All finite over-unity values
+are preserved; a sum that overflows FLOAT32 is refused. No normalization,
+limiting, integer requantization, pan, automatic dialogue separation,
+gain, timing reconciliation or hidden processing is performed.
+When a reviewed reference is supplied, actual original output words must
+match the actual reference bit-for-bit on all three layouts, or nothing
+is published. Without a reference the result correctly records
+`original_reference_matched:false`.
+
+The shared M&E is read back from the private stage and reverified while
+each printmaster is created. Each version is reopened and its actual
+native sample digest, continuous 4× true-peak estimate, speaker
+measurements and correlation pairs checked. The optional
+`me_requirements`, `original_requirements`, and `dub_requirements`
+use the same explicit layout/peak/signal/silence checks as native cue
+QC. Source reel QC claims are not trusted as an input-audio identity
+oracle: the actual input header and all PCM/file hashes are checked
+afresh. The source and output files plus manifests are collectively
+rehashed before atomic create-only publication. The manifest records
+the source role bindings, per-version identities and the actual M&E
+payload digest used by each language. The active sample budget covers
+all output layouts/versions; max_output_mib (16–32768) covers the
+entire publication with headers and metadata.
+
+The result does not certify arbitrary M&E source assignment, language
+neutrality, dialogue intelligibility, translation quality, Dolby
+Atmos, source provenance, loudness, or broadcast/film delivery spec.
+It also does not pretend to recover a film score or dialogue from a
+pre-existing mixed soundtrack. Original project media may be offline.
+
+Native acceptance and retained proof:
+
+```sh
+KIMO_BIN=/path/to/kimo-mcp python3 tests/native_sound_localization_stdio.py
+# Linux: also exercise rejection of a real source mutation after copy.
+KIMO_VERIFY_LOCALIZATION_LATE_RACE=1 KIMO_BIN=/path/to/kimo-mcp python3 tests/native_sound_localization_stdio.py
+KIMO_VERIFY_LOCALIZATION_LATE_RACE=1 python3 tools/validation/native_sound_localization_panel.py /path/to/kimo-mcp /new/evidence-dir
+```
+
+The original nonmusical signal fixture uses native mixed 48/96 kHz
+source edits, real W32 cue and reel packages, distinct complete speaker
+routes, cancellation and over-unity floats, and a separately authored
+original reference. An independent original-word and staged binary32
+oracle compares every delivered sample with FFmpeg's actual decode.
+Negative cases exercise reviewed-but-incompatible clocks, identities,
+language reference mismatch, actual wrong headers/nonfinite words,
+speaker/peak gates, no-clobber and a real same-stat late source change.

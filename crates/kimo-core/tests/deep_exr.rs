@@ -6554,3 +6554,153 @@ fn chromatic_contribution_refusals_preserve_prior_package_and_discard_staging() 
     }
     assert_eq!(fs::read(keep.join("manifest.json")).unwrap(), saved);
 }
+
+const CHROMATIC_ID_PARTITIONS: &str = "render_verified_chromatic_deep_group_sequence";
+
+fn chromatic_id_partition_args(out: &Path, finish: bool) -> Value {
+    let mut q = chromatic_shot_contribution_args(out, finish);
+    for (i, frame) in q["frames"].as_array_mut().unwrap().iter_mut().enumerate() {
+        for row in frame["sources"].as_array_mut().unwrap().iter_mut() {
+            let name = row["plate"].as_str().unwrap();
+            let p = fixture(&format!("chromatic_id_partitions/{name}-{i}.exr"));
+            let bytes = fs::read(&p).unwrap();
+            row["source_path"] = json!(p);
+            row["bytes"] = json!(bytes.len());
+            row["sha256"] = json!(kimo_core::deps::sha256_hex(&bytes));
+        }
+        if finish {
+            let p = fixture(&format!("chromatic_id_partitions/back-{i}.exr"));
+            let bytes = fs::read(&p).unwrap();
+            frame["opaque_background"] =
+                json!({"path":p,"bytes":bytes.len(),"sha256":kimo_core::deps::sha256_hex(&bytes)});
+        }
+    }
+    q["groups"] = json!([
+        {"name":"Props","matches":[{"plate":"Core","components":{"asset":"prop","material":"silver"}}]},
+        {"name":"SpectralGlass","matches":[{"plate":"Veil","components":{"asset":"pane","material":"red_filter"}}]},
+        {"name":"Hero","matches":[{"plate":"Flare","components":{"asset":"hero","material":"amber"}},
+                                  {"plate":"Core","components":{"asset":"hero","material":"cyan"}}]}
+    ]);
+    q
+}
+
+#[test]
+fn sdk_chromatic_id_partition_exact_namespaced_radiance_and_shared_joint_visibility() {
+    let d = Dir::new();
+    let out = d.path("partitioned");
+    let q = chromatic_id_partition_args(&out, true);
+    let r = call(CHROMATIC_ID_PARTITIONS, q.clone()).unwrap();
+    let whole = d.path("whole-plate");
+    let mut old = q;
+    old.as_object_mut().unwrap().remove("groups");
+    old["output_dir"] = json!(whole);
+    call(CHROMATIC_CONTRIBUTIONS, old).unwrap();
+    assert_eq!(
+        r["package"]["manifest"]["partition_labels"],
+        json!(["Hero", "Props", "SpectralGlass", "other"])
+    );
+    for i in 0..2 {
+        let name = format!("frame_{:08}.exr", 1001 + i);
+        let (a, flags) = named_flat_planes(&out.join(&name), 8, 2, 0);
+        let (b, _) = named_flat_planes(&whole.join(&name), 8, 2, 0);
+        assert_eq!(a.len(), 35);
+        for (name, v) in &a {
+            assert_eq!(
+                flags[name],
+                u8::from(name.starts_with("abs.") || name.starts_with("ray."))
+            );
+            if name.starts_with("ray.") || name.starts_with("joint.") {
+                assert_eq!(
+                    v.iter().map(|f| f.to_bits()).collect::<Vec<_>>(),
+                    b[name].iter().map(|f| f.to_bits()).collect::<Vec<_>>()
+                );
+            }
+        }
+        assert_eq!(
+            fs::read(out.join("beauty").join(&name)).unwrap(),
+            fs::read(whole.join("beauty").join(&name)).unwrap()
+        );
+        let at = |n: usize| (n + 8 - i) % 8;
+        // Two different full words across separate reviewed dictionaries
+        // identify the same requested material group: tiny red residual survives.
+        assert_eq!(a["rad.Hero.R"][at(0)], 1.);
+        // Same numeric UINT64 word as selected Core hero belongs to *different*
+        // Flare material. It is other and fully hides the selected far hero.
+        assert_eq!(a["rad.Hero.R"][at(3)], 0.);
+        assert_eq!(a["rad.other.R"][at(3)], 0.125);
+        // Core silver differs only in high word from Core cyan hero.
+        assert_eq!(a["rad.Props.R"][at(7)], 0.125);
+        assert_eq!(a["rad.Hero.R"][at(7)], 0.);
+        assert_eq!(a["rad.SpectralGlass.R"][at(2)], 0.);
+        assert_eq!(a["abs.SpectralGlass.R"][at(2)], 1. / 3.);
+        // Signed HDR cancellation across groups requires direct joint output.
+        assert_eq!(a["rad.Hero.R"][at(5)] + a["rad.other.R"][at(5)], 0.);
+        assert_eq!(a["joint.R"][at(5)], 1.);
+        for c in ["R", "G", "B", "A"] {
+            for p in 0..16 {
+                let mass = ["Hero", "Props", "SpectralGlass", "other"]
+                    .iter()
+                    .fold(f64::from(a[&format!("ray.T{c}")][p]), |sum, n| {
+                        sum + f64::from(a[&format!("abs.{n}.{c}")][p])
+                    });
+                assert!((mass - 1.).abs() < 2e-7);
+            }
+        }
+        let report = &r["proof"]["frames"][i];
+        let actual = report["partition_sample_counts"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|v| v.as_u64().unwrap())
+            .sum::<u64>();
+        assert_eq!(
+            actual,
+            report["sources"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v["declared_original_samples"].as_u64().unwrap())
+                .sum::<u64>()
+        );
+    }
+}
+
+#[test]
+fn chromatic_id_partitions_reject_duplicate_unknown_and_partial_memberships_transactionally() {
+    let d = Dir::new();
+    let out = d.path("good");
+    let q = chromatic_id_partition_args(&out, true);
+    call(CHROMATIC_ID_PARTITIONS, q.clone()).unwrap();
+    let prior = fs::read(out.join("manifest.json")).unwrap();
+    assert!(call(CHROMATIC_ID_PARTITIONS, q).is_err());
+    let bad = d.path("bad");
+    for n in 0..5 {
+        let mut q = chromatic_id_partition_args(&bad, true);
+        match n {
+            0 => {
+                let m = q["groups"][0]["matches"][0].clone();
+                q["groups"][1]["matches"].as_array_mut().unwrap().push(m);
+            }
+            1 => q["groups"][1]["name"] = json!("Other"),
+            2 => q["groups"][1]["matches"][0]["plate"] = json!("not_a_plate"),
+            3 => q["groups"][1]["matches"][0]["components"] = json!({"asset":"pane"}),
+            _ => q["groups"][1]["matches"][0]["components"]["material"] = json!("missing"),
+        }
+        let e = call(CHROMATIC_ID_PARTITIONS, q).unwrap_err();
+        assert!(
+            e.contains(
+                [
+                    "disjoint",
+                    "reserved other",
+                    "known plate",
+                    "every exact component",
+                    "absent from IDManifest"
+                ][n]
+            ),
+            "{e}"
+        );
+        assert!(!bad.exists());
+        assert_eq!(fs::read_dir(&d.0).unwrap().count(), 1);
+    }
+    assert_eq!(fs::read(out.join("manifest.json")).unwrap(), prior);
+}

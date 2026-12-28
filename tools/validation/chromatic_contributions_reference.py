@@ -47,7 +47,7 @@ def request(source, backs, out, w=W, h=H):
                 plates=plates, frames=frames)
 
 
-def pixel(rows, background):
+def pixel(rows, background, *, labels=LAYERS):
     # Each depth interval is reconstructed by scanning the complete original
     # population (not by borrowing Kimo's visibility weights or active set).
     ends = sorted({z for row in rows for z in row[1:3]})
@@ -60,8 +60,8 @@ def pixel(rows, background):
     out = {}
     for c, label in enumerate(COL):
         transmitted = 1.
-        light = {n:[] for n in LAYERS}
-        absorb = {n:[] for n in LAYERS}
+        light = {n:[] for n in labels}
+        absorb = {n:[] for n in labels}
         for cell in filter(None, cells):
             opaque = [r for r,f in cell if r[3+c] == 1.]
             if opaque:
@@ -79,7 +79,7 @@ def pixel(rows, background):
                 if c < 3:
                     light[r[0]].append(scale*(tau/r[3+c] if tau else 1.)*f*r[7+c])
             transmitted *= math.exp(-total)
-        for n in LAYERS:
+        for n in labels:
             out[f"abs.{n}.{label}"] = math.fsum(absorb[n])
             if c < 3:
                 out[f"rad.{n}.{label}"] = math.fsum(light[n])

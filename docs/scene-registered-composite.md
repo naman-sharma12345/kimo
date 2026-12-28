@@ -746,3 +746,114 @@ audits the untouched pixel counts and complete native FLOAT32 image/EXR
 hashes, then encodes a silent display-only H.264 preview. The preview
 encoder checks distinct decoded frames and bounded RGB code error; it is
 not advertised as a lossless master.
+
+### Authored photographic proxy mesh receivers and holdouts
+
+For matchmove and studio set-extension shots, the original plate may
+contain multiple photographed surfaces at different depths. A single
+rectangular catcher cannot distinguish them. The registered *sequence*
+command now admits explicit static native mesh proxy nodes, which represent
+real surfaces rather than virtual shaded materials. Example:
+
+```json
+{
+  "photographic_proxies": {
+    "include_planar_receiver": false,
+    "nodes": [
+      {"node": 2, "role": "receiver"},
+      {"node": 3, "role": "receiver"},
+      {"node": 4, "role": "holdout"}
+    ]
+  }
+}
+```
+
+Each node index identifies **one particular instance** in the explicit
+`scene.nodes` array. Its source must be a rigid primitive or indexed native
+stream, its finite world transform static, its material explicitly
+double-sided and untextured. Native scene/geometry validation and shared
+resource limits still apply. References must be unique (1..64); animated
+rigs are allowed for inserted CGI but never the photographic proxies
+themselves. Both mesh roles cast opaque secondary shadows onto the CGI.
+The `holdout` role displays the original photographed pixel with no
+additional shadow multiplication. The `receiver` role displays the
+photographed pixel with physically correlated differential shadows
+computed at its actual geometric facet. Native signed/HDR RGB and exact
+unchanged words are preserved.
+
+When `include_planar_receiver` is false, omit `options.receiver`.
+When true, the existing analytic one-sided plane must be provided and
+also uses the differential calculation. The actual real mesh wins exact
+camera-depth ties with virtual material and the analytic plane, and the
+stable native triangle-ID policy decides ties between real mesh triangles.
+The two closest queries address the *same* shared native BVH, so rejected
+far/occluded intersections cannot shade or terminate the camera sample.
+
+For each authored direct or spherical-probe direction, evaluate the
+Lambertian contribution (E_i) at the actual receiver point and geometric
+facet normal. Let (R_i) be binary visibility through the authored real
+proxy scene alone; (V_i) is binary visibility through the inserted
+opaque geometry. The plate already contains the real-world illumination,
+so the additional inserted shadow transfer is:
+
+```
+T = (ambient + sum(E_i * R_i * V_i)) /
+    (ambient + sum(E_i * R_i))
+```
+
+Each RGB channel uses its own scene-linear irradiance. A zero reference
+denominator is identity. A ray already blocked by real geometry is
+excluded from *both* accumulations. Applying the simpler old
+all-lights denominator to a surveyed scene would incorrectly darken
+existing photographed shadows even when nothing virtual has been inserted.
+Each query uses its actual finite emitter endpoint (or the existing
+directional ray bound), the native barycentric outward-ULP shading origin
+and exact receiver-triangle self-skip. The analytic plane retains its
+existing closed contact policy. Receiver and joint camera/geometry
+integration precede the single FLOAT32 spatial/shutter resolve.
+
+The first strict proxy profile supports ordinary opaque native CGI,
+reviewed PBR textures, articulated virtual geometry, existing authored
+directional/sun/point/area light distributions, reviewed HDR probes and
+the original Brown-Conrady raster. Combining `photographic_proxies` with
+`cutout_materials` or `thin_absorbers` is explicitly refused, not silently
+approximated. Node roles, actual reference/insert queries and occlusion
+counters appear in editable provenance; both camera visibility queries and
+all direct-light segments are charged under the bounded whole-shot plan.
+The existing no-proxy workflow remains unchanged. This is an explicit
+author-supplied scene approximation: no inferred depth or geometry, camera
+tracking, non-opaque photographic reconstruction, reflected or indirect
+transport, or re-estimation of ambient light is claimed.
+
+Reproduction with NumPy, Pillow, tifffile, FFmpeg and official OpenEXR SDK:
+
+```sh
+python tools/validation/scene_registered_proxy_reference.py --exe /path/to/kimo-mcp --out NEW_SDK_DIRECTORY
+python tools/validation/scene_registered_proxy_stock.py --exe /path/to/kimo-mcp --stock /path/to/clean-rgb16.mkv --out NEW_STOCK_DIRECTORY
+```
+
+The SDK proof uses independent finite plane intersections, facet irradiance,
+geometric occlusion segments, virtual GGX and numerical calibrated rays.
+It tests the real-only identity, an exactly coincident real-vs-virtual
+holdout with the virtual draw first, the unchanged source pixels, the
+optional differential analytic plane and strict transactional failures.
+The reviewed-stock proof also runs the physical oracle on genuine licensed
+video pixels. A separate illustrative artistic shot uses manually authored
+nonplanar 3D island proxy geometry and compares it with the same unmasked
+native articulated CGI. Its silhouette coverage is independently computed
+with explicit 3D ray/triangle intersections. The island depth and contour
+are **authored**, not recovered from the photography.
+
+Optional short silent moving-geometry holdout demonstration (16 frames at
+25 fps, 320 × 180; exact original reviewed speedboat WebM):
+
+```sh
+python tools/validation/scene_registered_proxy_clip.py --exe /path/to/kimo-mcp --stock /path/to/speedboat.webm --out NEW_CLIP_DIRECTORY
+```
+
+Each actual native exposure checks complete source/EXR hashes and the
+independently intersected authored island holdout pixels bit-for-bit.
+The original source timestamps determine selected photographs; no camera
+tracking or photographic depth is inferred. The final silent H.264
+preview is display-only and checks distinct decoded pictures plus
+bounded RGB-code error.

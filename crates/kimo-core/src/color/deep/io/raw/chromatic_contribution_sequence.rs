@@ -10,6 +10,9 @@ const FIXED: u64 = 96 << 20;
 const TOTAL_OUTPUT: u64 = 8 << 30;
 const MODEL: &str = "reviewed_chromatic_joint_plate_contributions_v1";
 const SCHEMA: &str = "kimo.verified-chromatic-deep-contributions.1";
+const GROUP_MODEL: &str = "reviewed_chromatic_joint_id_partition_contributions_v1";
+const GROUP_SCHEMA: &str = "kimo.verified-chromatic-deep-group-contributions.1";
+const OTHER: &str = "other";
 const TAG: &[u8] = b"kimoDeepContributionProfile";
 const C: [&str; 4] = ["R", "G", "B", "A"];
 
@@ -59,6 +62,99 @@ struct Shot {
     plates: Vec<Layer>,
     frames: Vec<FrameJob>,
 }
+// Each match is qualified by its original plate namespace. A tuple is exact:
+// the shared IDManifest validator resolves every component, not a substring,
+// hash-only label, low UINT word or an ID guessed from another plate.
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(deny_unknown_fields)]
+struct GroupMatch {
+    plate: String,
+    components: BTreeMap<String, String>,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Group {
+    name: String,
+    matches: Vec<GroupMatch>,
+}
+struct Partition {
+    groups: Vec<Group>,
+}
+impl Partition {
+    fn admit(mut groups: Vec<Group>, q: &Shot) -> Res<Self> {
+        if !(1..=7).contains(&groups.len())
+            || q.plates.iter().any(|l| l.id_channel.is_none())
+            || serde_json::to_vec(&groups)?.len() > 65536
+        {
+            return err("ID partition requires 1..7 groups, explicit native identity route on every plate and bounded reviewed matches");
+        }
+        groups.sort_by(|a, b| a.name.cmp(&b.name));
+        let mut names = BTreeSet::new();
+        let mut seen = BTreeSet::new();
+        let mut per_plate = BTreeMap::<String, usize>::new();
+        for g in &mut groups {
+            let n = &g.name;
+            if n.is_empty()
+                || n.len() > 32
+                || !n.as_bytes()[0].is_ascii_alphabetic()
+                || !n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                || n.eq_ignore_ascii_case(OTHER)
+                || !names.insert(n.to_ascii_lowercase())
+                || !(1..=MAX_SELECTION).contains(&g.matches.len())
+            {
+                return err("ID partition requires unique bounded group names excluding reserved other, and 1..64 matches per group");
+            }
+            g.matches.sort();
+            for m in &g.matches {
+                if !q.plates.iter().any(|l| l.name == m.plate)
+                    || !(1..=16).contains(&m.components.len())
+                    || m.components.iter().any(|(k, v)| {
+                        k.is_empty()
+                            || k.len() > 255
+                            || v.len() > 4096
+                            || k.contains('\0')
+                            || v.contains('\0')
+                    })
+                {
+                    return err("ID partition match requires known plate and bounded complete identity component tuple");
+                }
+                if !seen.insert(m.clone()) {
+                    return err(
+                        "ID partition matches must be disjoint; duplicate plate-qualified tuple",
+                    );
+                }
+                let count = per_plate.entry(m.plate.clone()).or_default();
+                *count += 1;
+                if *count > MAX_SELECTION {
+                    return err("ID partition exceeds 64 matches within one original plate");
+                }
+            }
+        }
+        Ok(Self { groups })
+    }
+    fn labels(&self) -> Vec<String> {
+        self.groups
+            .iter()
+            .map(|g| g.name.clone())
+            .chain([OTHER.into()])
+            .collect()
+    }
+    fn matches_for(&self, name: &str) -> Vec<(usize, &GroupMatch)> {
+        self.groups
+            .iter()
+            .enumerate()
+            .flat_map(|(i, g)| {
+                g.matches
+                    .iter()
+                    .filter(move |m| m.plate == name)
+                    .map(move |m| (i, m))
+            })
+            .collect()
+    }
+    fn fallback(&self) -> usize {
+        self.groups.len()
+    }
+}
 impl Shot {
     fn spec(&self) -> SequencePackageSpec {
         SequencePackageSpec {
@@ -96,7 +192,7 @@ impl Shot {
             frames: vec![],
         }
     }
-    fn admit(&mut self) -> Res<()> {
+    fn admit(&mut self, partition_count: Option<usize>) -> Res<()> {
         self.spec().validate()?;
         if self.frames.len() > MAX_FRAMES
             || self.width > 4096
@@ -138,14 +234,13 @@ impl Shot {
         }
         let finishing = self.frames[0].opaque_background.is_some();
         let pixels = u64::from(self.width) * u64::from(self.height) * self.frames.len() as u64;
+        let bins = partition_count.unwrap_or(self.plates.len());
         let visits = pixels
-            .checked_mul(self.plates.len() as u64 + u64::from(finishing))
+            .checked_mul(self.plates.len().max(bins) as u64 + u64::from(finishing))
             .ok_or("optical visit overflow")?;
         if visits > MAX_PIXELS.min(crate::resource_limits::current().max_samples)
             || pixels
-                .checked_mul(
-                    ((self.plates.len() * 7 + 7) * 4 + if finishing { 16 } else { 0 }) as u64,
-                )
+                .checked_mul(((bins * 7 + 7) * 4 + if finishing { 16 } else { 0 }) as u64)
                 .is_none_or(|n| n > TOTAL_OUTPUT)
         {
             return err("joint contribution shot raster/output or visit limit exceeded");
@@ -200,9 +295,19 @@ struct Route {
     back: usize,
     ids: Option<Slots>,
     map: Option<Mapping>,
+    // Only explicitly resolved exact native IDs map to the named bins.
+    // All other declared IDs still enter the identical optical solve.
+    partition: BTreeMap<u64, usize>,
+    fallback: usize,
 }
 impl Route {
-    fn new(r: &RawReader, q: &Request, l: &Layer) -> Res<Self> {
+    fn new(
+        r: &RawReader,
+        q: &Request,
+        l: &Layer,
+        targets: &[(usize, &GroupMatch)],
+        fallback: usize,
+    ) -> Res<Self> {
         let ch = &r.output_channels;
         let slot = |n: &[u8]| ch.iter().position(|c| c.name.as_slice() == n);
         let get = |n: &[u8]| -> Res<usize> {
@@ -228,6 +333,27 @@ impl Route {
             }
             None
         };
+        let mut partition = BTreeMap::new();
+        if !targets.is_empty() {
+            let map = map.as_ref().ok_or("missing namespace identity manifest")?;
+            if map.rows.len() != targets.len() {
+                return err("resolved partition identity count differs from reviewed matches");
+            }
+            for (row, (bin, m)) in map.rows.iter().zip(targets) {
+                let id = u64::from_str_radix(
+                    row.id
+                        .strip_prefix("0x")
+                        .ok_or("invalid canonical ID format")?,
+                    16,
+                )?;
+                if row.components != m.components
+                    || !map.selected.contains(&id)
+                    || partition.insert(id, *bin).is_some()
+                {
+                    return err("partition does not resolve to disjoint exact native IDs");
+                }
+            }
+        }
         let rgba = if C[..3].iter().any(|n| slot(n.as_bytes()).is_some()) || l.role == Role::Beauty
         {
             Some([get(b"R")?, get(b"G")?, get(b"B")?])
@@ -254,19 +380,19 @@ impl Route {
             back,
             ids,
             map,
+            partition,
+            fallback,
         })
     }
-    fn record(
-        &self,
-        ch: &[Channel],
-        row: &RawRow,
-        j: usize,
-        layer: usize,
-        role: Role,
-    ) -> Res<Record> {
+    fn record(&self, ch: &[Channel], row: &RawRow, j: usize, role: Role) -> Res<Record> {
+        let mut layer = self.fallback;
         if let (Some(ids), Some(m)) = (self.ids, &self.map) {
-            if m.known.binary_search(&ids.read(row, j)?).is_err() {
+            let id = ids.read(row, j)?;
+            if m.known.binary_search(&id).is_err() {
                 return err("undeclared original native ID word in contribution plate");
+            }
+            if let Some(bin) = self.partition.get(&id) {
+                layer = *bin;
             }
         }
         let get = |i| Optical::value(ch, row, i, j);
@@ -362,7 +488,7 @@ struct Field {
     ch: FlatAovChannel,
     kind: Kind,
 }
-fn fields(layers: &[Layer]) -> Vec<Field> {
+fn fields(layers: &[String]) -> Vec<Field> {
     let mut fields = Vec::new();
     let mut add = |n: String, k: Kind, p_linear: bool| {
         fields.push(Field {
@@ -372,9 +498,9 @@ fn fields(layers: &[Layer]) -> Vec<Field> {
     };
     for (i, l) in layers.iter().enumerate() {
         for k in 0..4 {
-            add(format!("abs.{}.{}", l.name, C[k]), Kind::Abs(i, k), true);
+            add(format!("abs.{}.{}", l, C[k]), Kind::Abs(i, k), true);
             if k < 3 {
-                add(format!("rad.{}.{}", l.name, C[k]), Kind::Rad(i, k), false);
+                add(format!("rad.{}.{}", l, C[k]), Kind::Rad(i, k), false);
             }
         }
     }
@@ -587,8 +713,34 @@ fn verify_aov(
     Ok(())
 }
 pub(super) fn run(a: &Value) -> Res<Value> {
-    let mut q: Shot = serde_json::from_value(a.clone())?;
-    q.admit()?;
+    execute(a, false)
+}
+pub(super) fn run_groups(a: &Value) -> Res<Value> {
+    execute(a, true)
+}
+fn execute(a: &Value, by_group: bool) -> Res<Value> {
+    let mut args = a.clone();
+    let partition_input = if by_group {
+        Some(serde_json::from_value(
+            args.as_object_mut()
+                .ok_or("expected contribution object")?
+                .remove("groups")
+                .ok_or("missing reviewed ID partition groups")?,
+        )?)
+    } else {
+        None
+    };
+    let mut q: Shot = serde_json::from_value(args)?;
+    let partition = partition_input
+        .map(|g| Partition::admit(g, &q))
+        .transpose()?;
+    q.admit(partition.as_ref().map(|p| p.groups.len() + 1))?;
+    let labels = partition
+        .as_ref()
+        .map(Partition::labels)
+        .unwrap_or_else(|| q.plates.iter().map(|l| l.name.clone()).collect());
+    let model = if by_group { GROUP_MODEL } else { MODEL };
+    let schema = if by_group { GROUP_SCHEMA } else { SCHEMA };
     let spec = q.spec();
     let limits = crate::resource_limits::current();
     let available = limits
@@ -613,7 +765,7 @@ pub(super) fn run(a: &Value) -> Res<Value> {
     let mut sample_budget = limits.max_samples.min(MAX_SAMPLES);
     let mut output_bytes = TOTAL_OUTPUT;
     let mut work = MAX_WORK;
-    let fields = fields(&q.plates);
+    let fields = fields(&labels);
     let chans = fields.iter().map(|f| f.ch.clone()).collect::<Vec<_>>();
     let beauty_channels = ["A", "B", "G", "R"]
         .into_iter()
@@ -689,7 +841,12 @@ pub(super) fn run(a: &Value) -> Res<Value> {
                 .filter(|n| *n <= available)
                 .ok_or("joint contribution retained reader bound")?;
             crate::resource_limits::reserve(usize::try_from(FIXED + retained)?)?;
-            let view = q.view(l);
+            let mut view = q.view(l);
+            let targets = partition
+                .as_ref()
+                .map_or_else(Vec::new, |p| p.matches_for(&l.name));
+            view.selection = targets.iter().map(|(_, m)| m.components.clone()).collect();
+            let fallback = partition.as_ref().map_or(i, Partition::fallback);
             let meta = attrs(&reader, &view, job.frame, true)?;
             if beauty_meta.is_none() {
                 beauty_meta = Some(meta);
@@ -703,15 +860,23 @@ pub(super) fn run(a: &Value) -> Res<Value> {
             if reg.is_none() {
                 reg = Some(layout.clone());
             }
-            let route = Route::new(&reader, &view, l)?;
+            let route = Route::new(&reader, &view, l, &targets, fallback)?;
             let semantic = route.map.as_ref().map(|m| m.semantic_sha256.clone());
             if maps[i].as_ref().is_some_and(|s| s != &semantic) {
                 return err("joint original plate IDManifest semantics changed across frames");
             }
             maps[i] = Some(semantic.clone());
             let audit = RawAudit::new(&reader.output_channels);
-            let report = json!({"source":src,"declared_original_samples":n,"source_part_index":reader.source.part_index,"native_id_manifest_semantic_sha256":semantic,
+            let mut report = json!({"source":src,"declared_original_samples":n,"source_part_index":reader.source.part_index,"native_id_manifest_semantic_sha256":semantic,
                 "original_compressed_id_manifest_sha256":reader.attrs.get(b"idManifest".as_slice()).map(|(_,b)|sha256_hex(b))});
+            if by_group {
+                let map = route
+                    .map
+                    .as_ref()
+                    .ok_or("missing original partition identity manifest")?;
+                report["resolved_id_partitions"] = json!(map.rows.iter().zip(&targets).map(|(row,(bin,_))|
+                    json!({"group":labels[*bin],"id":row.id,"components":row.components})).collect::<Vec<_>>());
+            }
             input.push(Reviewed {
                 reader,
                 route,
@@ -734,7 +899,7 @@ pub(super) fn run(a: &Value) -> Res<Value> {
         }
         aov_meta.insert(
             TAG.to_vec(),
-            (b"string".to_vec(), MODEL.as_bytes().to_vec()),
+            (b"string".to_vec(), model.as_bytes().to_vec()),
         );
         let path = stage.dir.join(format!("frame_{:08}.exr", job.frame));
         let picture = job
@@ -773,6 +938,7 @@ pub(super) fn run(a: &Value) -> Res<Value> {
             })
             .transpose()?;
         let mut stats = Stats::default();
+        let mut membership = [0u64; 8];
         let mut h = Sha256::new();
         let mut bh = Sha256::new();
         let mut records = Vec::new();
@@ -818,13 +984,17 @@ pub(super) fn run(a: &Value) -> Res<Value> {
                         return err("joint contribution pixel sample limit exceeded");
                     }
                     for j in lo..hi {
-                        records.push(input[i].route.record(
+                        let original = input[i].route.record(
                             &input[i].reader.output_channels,
                             row,
                             j,
-                            i,
                             q.plates[i].role,
-                        )?);
+                        )?;
+                        if by_group {
+                            charge(&mut work, 8)?;
+                            membership[original.layer] += 1;
+                        }
+                        records.push(original);
                     }
                 }
                 let backing = picture.as_ref().map(|f| {
@@ -833,7 +1003,7 @@ pub(super) fn run(a: &Value) -> Res<Value> {
                 });
                 let p = pixel(
                     &records,
-                    input.len(),
+                    labels.len(),
                     backing,
                     &mut work,
                     &mut stats,
@@ -926,6 +1096,13 @@ pub(super) fn run(a: &Value) -> Res<Value> {
             .ok_or("invalid AOV filename")?;
         frame_rows.push(json!({"frame":job.frame,"file":file,"bytes":stamp.len(),"sha256":sha}));
         let mut rep = json!({"frame":job.frame,"sources":per_plate,"stats":stats,"native_float_scanline_planes_f32le_sha256":words,"opaque_background":job.opaque_background});
+        if by_group {
+            if membership.iter().sum::<u64>() != total {
+                return err("ID partition original record count is not exhaustive");
+            }
+            rep["partition_sample_counts"] =
+                json!(labels.iter().zip(membership).collect::<BTreeMap<_, _>>());
+        }
         if let Some(b) = bw {
             b.finish()?;
             let row = beauty
@@ -937,7 +1114,7 @@ pub(super) fn run(a: &Value) -> Res<Value> {
         reports.push(rep);
         files.push((path, stamp.len(), sha));
     }
-    let finished=beauty.map(|b|b.finish(json!({"model":MODEL,"profile":"ordinary_opaque_scene_linear_from_joint_original_samples_and_full_rgb_residual","parent_manifest":"../manifest.json"}))).transpose()?;
+    let finished=beauty.map(|b|b.finish(json!({"model":model,"profile":"ordinary_opaque_scene_linear_from_joint_original_samples_and_full_rgb_residual","parent_manifest":"../manifest.json"}))).transpose()?;
     let beauty_manifest = if let Some(b) = finished {
         let dir = stage.dir.join("beauty");
         for row in b.frames {
@@ -963,12 +1140,18 @@ pub(super) fn run(a: &Value) -> Res<Value> {
     } else {
         None
     };
-    let m = json!({"schema":SCHEMA,"width":q.width,"height":q.height,"first_frame":q.first_frame,"rate":{"num":q.rate.num,"den":q.rate.den},
+    let mut m = json!({"schema":schema,"width":q.width,"height":q.height,"first_frame":q.first_frame,"rate":{"num":q.rate.num,"den":q.rate.den},
         "gamut":q.gamut,"reference_white_nits":q.reference_white_nits,"plates":q.plates,"frames":frame_rows,"beauty":beauty_manifest,"storage":"float32","profile":"named_additive_radiance_absorbed_fractions_and_full_transmission_not_over"});
-    let p = json!({"model":MODEL,"scope":"all original depth events participate together per R/G/B/general A; named rad layers additive only, abs layers absorbed ray fractions (not compositing alpha); holdout emits zero; ray.T* full remaining transmission",
+    let mut p = json!({"model":model,"scope":"all original depth events participate together per R/G/B/general A; named rad layers additive only, abs layers absorbed ray fractions (not compositing alpha); holdout emits zero; ray.T* full remaining transmission",
         "joint_radiance":"direct original-weighted accumulation; never sum rounded plate FLOAT words to reconstruct HDR joint result",
         "identity_policy":"every explicitly declared native ID word checked against original stable manifest; derived AOV contains no object-ID or scalar alpha proxy",
         "source_snapshot_and_final_rehash_verified":true,"aggregate_original_samples":limits.max_samples.min(MAX_SAMPLES)-sample_budget,"aggregate_source_decoded_bytes":MAX_BYTES-decoded,"aggregate_work":MAX_WORK-work,"frames":reports});
+    if let Some(partition) = partition {
+        m["groups"] = serde_json::to_value(&partition.groups)?;
+        m["partition_labels"] = json!(labels);
+        p["joint_radiance"] = json!("direct original-weighted accumulation; never sum rounded group FLOAT words to reconstruct HDR joint result");
+        p["partition_policy"] = json!("exact complete stable IDManifest tuple, scoped to its reviewed original plate; disjoint named bins plus exhaustive other; all original samples participate in a single shared optical solve");
+    }
     for (name, v) in [("manifest.json", &m), ("provenance.json", &p)] {
         let path = stage.dir.join(name);
         let (n, h) = json_file(&path, v)?;

@@ -109,7 +109,7 @@ pub(super) fn validate_consumers(p: &Project) -> Result<(), String> {
         .flat_map(|t| &t.clips)
         .filter(|c| {
             has_retimed_clip(p, c)
-                || (active(c) && matches!(&c.source,Source::Media{asset} if has_binding(p,asset)))
+                || matches!(&c.source,Source::Media{asset} if has_binding(p,asset) && (active(c) || super::reviewed_aperture_asset(p,asset).is_some()))
         })
         .map(|c| c.id.as_str())
         .collect();

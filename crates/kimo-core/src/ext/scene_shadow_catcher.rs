@@ -245,7 +245,7 @@ pub fn commands() -> Vec<Command> {
     }
 },Command{
     name:"render_scene3d_registered_composite_sequence",
-    description:"Render an exact reviewed opaque scene-linear FLOAT32 EXR plate shot into a new verified timeline-ingestible EXR sequence. Explicit per_frame_frozen_pinhole or per_frame_frozen_brown_conrady registration: native authored camera rails sampled at each exact rational record frame timestamp and frozen during that already-exposed plate frame. Actual native editable articulated Skin joint LBS/DQ and sparse morph tracks, node TRS and direct light animation evaluated at 1 center or 2/4/8 rational box-shutter taps; each tap deforms one shared indexed stream per unique native rig before ray tracing (rigs cannot be optical sheets); each joint subpixel chooses nearest actual CGI or finite authored planar receiver/holdout, evaluates native GGX/actual geometric shadows, accumulates raw f64 radiance across all taps then converts to FLOAT32 once. For an original still-distorted plate, supply exact-raster calibrated_lens (static authored Brown-Conrady coefficients, focal and off-axis principal point). Reuse the globally certified f64 inverse and actual inverse Jacobian once per subpixel across the shot, no whole-picture warp or inferred calibration. Plate pixels held constant within each frame exposure. Optional reviewed_textures binds exact SHA/byte-verified opaque TIFF base/packed metal-rough/AO/normal maps; immutable working-linear/data mip set prepared once per shot from private snapshots, actual ray UV derivatives and native tangent-frame shading per correlated sample; declared authored normal tangents required. Optional cutout_materials binds dedicated reviewed grayscale raw TIFF masks to instantiated double-sided materials: actual watertight barycentric UV level-zero nearest/bilinear threshold (solid iff mask >= cutoff) for primary, foreground shadow and receiver shadow intersections; rejected hits do not stop traversal or prune deeper geometry. Deterministic finite geometric contour, actual joint spatial/shutter resolve; optional thin_absorbers supplies reviewed index-matched pure RGB Beer-Lambert sheets in actual primary camera and direct-light segments. Optional reviewed_environment supplies a static hash-bound native scene-linear spherical light probe: exact solid-angle source-bin overlap, real unobstructed/blocked/optically attenuated directional samples for foreground GGX and cosine-correct receiver transfer; no source-plate sky or ambient recovery. No general alpha/translucency, coverage mipmaps/displacement, optical flow, inferred photographic depth, moving plate-camera shutter reconstruction or recursive transport. 1..16 contiguous reviewed frames, <=64 total taps, shared whole-shot ray/traversal and geometry budgets. Each source is privately copied with exact manifest SHA before decode; originals reverified at final publication. Canonically numbered opaque straight EXRs reopened and word-hashed, manifest.json and editable scene/animation/exposure provenance.json, atomic no-clobber new directory on Windows/Linux. Not a timeline mutation.",
+    description:"Render an exact reviewed opaque scene-linear FLOAT32 EXR plate shot into a new verified timeline-ingestible EXR sequence. Explicit per_frame_frozen_pinhole or per_frame_frozen_brown_conrady registration: native authored camera rails sampled at each exact rational record frame timestamp and frozen during that already-exposed plate frame. Actual native editable articulated Skin joint LBS/DQ and sparse morph tracks, node TRS and direct light animation evaluated at 1 center or 2/4/8 rational box-shutter taps; each tap deforms one shared indexed stream per unique native rig before ray tracing (rigs cannot be optical sheets); each joint subpixel chooses nearest actual CGI or finite authored planar receiver/holdout, evaluates native GGX/actual geometric shadows, accumulates raw f64 radiance across all taps then converts to FLOAT32 once. For an original still-distorted plate, supply exact-raster calibrated_lens (static authored Brown-Conrady coefficients, focal and off-axis principal point). Reuse the globally certified f64 inverse and actual inverse Jacobian once per subpixel across the shot, no whole-picture warp or inferred calibration. Plate pixels held constant within each frame exposure. Optional photographic_proxies binds authored real nonplanar mesh receivers and foreground holdouts with exact differential real-only vs real-plus-CGI direct irradiance; real geometry wins camera depth ties and blocks virtual illumination, without double-darkening existing photographic shadows. Optional reviewed_textures binds exact SHA/byte-verified opaque TIFF base/packed metal-rough/AO/normal maps; immutable working-linear/data mip set prepared once per shot from private snapshots, actual ray UV derivatives and native tangent-frame shading per correlated sample; declared authored normal tangents required. Optional cutout_materials binds dedicated reviewed grayscale raw TIFF masks to instantiated double-sided materials: actual watertight barycentric UV level-zero nearest/bilinear threshold (solid iff mask >= cutoff) for primary, foreground shadow and receiver shadow intersections; rejected hits do not stop traversal or prune deeper geometry. Deterministic finite geometric contour, actual joint spatial/shutter resolve; optional thin_absorbers supplies reviewed index-matched pure RGB Beer-Lambert sheets in actual primary camera and direct-light segments. Optional reviewed_environment supplies a static hash-bound native scene-linear spherical light probe: exact solid-angle source-bin overlap, real unobstructed/blocked/optically attenuated directional samples for foreground GGX and cosine-correct receiver transfer; no source-plate sky or ambient recovery. No general alpha/translucency, coverage mipmaps/displacement, optical flow, inferred photographic depth, moving plate-camera shutter reconstruction or recursive transport. 1..16 contiguous reviewed frames, <=64 total taps, shared whole-shot ray/traversal and geometry budgets. Each source is privately copied with exact manifest SHA before decode; originals reverified at final publication. Canonically numbered opaque straight EXRs reopened and word-hashed, manifest.json and editable scene/animation/exposure provenance.json, atomic no-clobber new directory on Windows/Linux. Not a timeline mutation.",
     mutates:false,
     schema:obj(vec![
         ("scene",json!({"type":"object","description":"Explicit native primitive, indexed stream or editable native Skin (joint LBS/DQ and sparse morph keys) scene; opaque GGX, optional reviewed textures, authored pinhole camera-v2."})),
@@ -256,7 +256,7 @@ pub fn commands() -> Vec<Command> {
             "pixel_grid":{"type":"integer","enum":[1,2,4]},
             "suns":{"type":"array","items":{"type":"object"}},
             "area_lights":area_light_array_schema()},
-            "required":["receiver","ambient_irradiance"],"additionalProperties":false})),
+            "required":["ambient_irradiance"],"description":"receiver required for legacy shots and photographic_proxies.include_planar_receiver=true; forbidden for mesh-only proxy shots.","additionalProperties":false})),
         ("plate_directory",s("absolute directory with reviewed verified EXR sequence manifest.json and exact canonical original frames")),
         ("manifest_sha256",s("reviewed SHA256 of exact input manifest bytes")),
         ("registration",json!({"enum":["per_frame_frozen_pinhole","per_frame_frozen_brown_conrady"],"type":"string","description":"Each original matches the authored center-time camera. Brown-Conrady mode keeps the original distorted raster and requires static explicit calibrated_lens; pinhole forbids calibrated_lens."})),
@@ -269,6 +269,10 @@ pub fn commands() -> Vec<Command> {
                 "p1":{"type":"number","minimum":-0.2,"maximum":0.2},"p2":{"type":"number","minimum":-0.2,"maximum":0.2},
                 "certified_radius":{"type":"number","minimum":0.01,"maximum":8}},
             "required":["width","height","focal_px","cx_px","cy_px","k1","k2","p1","p2","certified_radius"],"additionalProperties":false})),
+        ("photographic_proxies",json!({"type":"object","description":"Explicit authored opaque real geometry in the same native scene: photographic mesh receivers (differential real-only vs real-plus-CGI directional/point/area/probe shadows) and holdouts (original plate pixels); static rigid untextured double-sided nodes, no inferred proxy data, cutouts or thin absorbing sheets in this initial profile.",
+            "properties":{"include_planar_receiver":{"type":"boolean","description":"If false omit options.receiver; if true include it as an additional differential photographic receiver."},
+                "nodes":{"type":"array","minItems":1,"maxItems":64,"items":{"type":"object","properties":{"node":{"type":"integer","minimum":0},"role":{"type":"string","enum":["receiver","holdout"]}},"required":["node","role"],"additionalProperties":false}}},
+            "required":["include_planar_receiver","nodes"],"additionalProperties":false})),
         ("shutter",json!({"type":"object","properties":{
             "open_offset":{"type":"integer","description":"rational numerator in exact frame periods within [-denominator,0]"},
             "close_offset":{"type":"integer","description":"rational numerator in exact frame periods within [0,denominator]"},
@@ -308,8 +312,8 @@ pub fn commands() -> Vec<Command> {
 
 fn run_composite_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
     use crate::ext::verified_exr_sequence::{hash_frame,input_plate::ReviewedPlateSequence,output_package::OutputSequence,shot_probe::ReviewedProbe,shot_textures::{ReviewedTexture,ReviewedTextures}};
-    use crate::threed::{animate::Animation,scene_beauty::{CalibratedGrid,CalibratedLens,CutoutMaterial,ThinAbsorber,RegisteredSequenceRunner,RegisteredShutter}};
-    let keys=["scene","animation","options","plate_directory","manifest_sha256","registration","shutter","output_dir","reviewed_textures","normal_tangent_contract","cutout_materials","thin_absorbers","reviewed_environment","calibrated_lens"];
+    use crate::threed::{animate::Animation,scene_beauty::{CalibratedGrid,CalibratedLens,CutoutMaterial,ThinAbsorber,PhotographicProxies,RegisteredSequenceRunner,RegisteredShutter}};
+    let keys=["scene","animation","options","plate_directory","manifest_sha256","registration","shutter","output_dir","reviewed_textures","normal_tangent_contract","cutout_materials","thin_absorbers","reviewed_environment","calibrated_lens","photographic_proxies"];
     if a.as_object().is_none_or(|m|m.keys().any(|k|!keys.contains(&k.as_str()))) {
         return Err("unsupported_registered_composite_sequence: unknown argument (retime, motion camera, unreviewed texture and transport are not admitted)".into());
     }
@@ -323,7 +327,16 @@ fn run_composite_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
     };
     let scene:Scene=read(a,"scene")?;
     let animation:Animation=read(a,"animation")?;
-    let options:Options=read(a,"options")?;
+    let proxies=a.get("photographic_proxies").map(|_|read::<PhotographicProxies>(a,"photographic_proxies")).transpose()?;
+    let options:Options=if proxies.as_ref().is_some_and(|p|!p.include_planar_receiver){
+        // The standalone catcher options type requires one plane. Omit
+        // it from the actual mesh-only descriptor and provenance; this
+        // syntactic placeholder is never validated/rendered by its plan.
+        let mut v=a.get("options").and_then(Value::as_object).cloned().ok_or("invalid_photographic_proxy: options must be an object")?;
+        if v.contains_key("receiver"){return Err("invalid_photographic_proxy: mesh-only registration forbids options.receiver".into());}
+        v.insert("receiver".into(),json!({"center":[0.,0.,1.],"normal":[0.,0.,-1.],"u_axis":[1.,0.,0.],"half_size":[1.,1.]}));
+        serde_json::from_value(Value::Object(v)).map_err(|e|format!("invalid photographic options: {e}"))?
+    }else{read(a,"options")?};
     let shutter:RegisteredShutter=read(a,"shutter")?;
     let reviewed=ReviewedPlateSequence::open(Path::new(str_arg(a,"plate_directory")?),str_arg(a,"manifest_sha256")?)?;
     let spec=reviewed.spec();
@@ -343,11 +356,11 @@ fn run_composite_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
     let reviewed_probe=a.get("reviewed_environment").map(|_|read::<ReviewedProbe>(a,"reviewed_environment")).transpose()?;
     let probe_directions=reviewed_probe.as_ref().map(ReviewedProbe::direction_bound).transpose()?.unwrap_or(0);
     let mut early_package=None;
-    if reviewed_maps.is_some()||reviewed_probe.is_some()||lens_description.is_some(){
+    if reviewed_maps.is_some()||reviewed_probe.is_some()||lens_description.is_some()||proxies.is_some(){
         // Preflight all possible spherical directions and all material-role
         // work before reading any original EXR or TIFF.
-        RegisteredSequenceRunner::preflight_reviewed_inputs(&scene,&options,spec.width as usize,
-            spec.height as usize,spec.frame_count,shutter,reviewed_maps.as_ref().map(ReviewedTextures::len),probe_directions,lens_description.is_some(),&cutouts,&absorbers)?;
+        RegisteredSequenceRunner::preflight_reviewed_inputs(&scene,&animation,&options,spec.width as usize,
+            spec.height as usize,spec.frame_count,shutter,reviewed_maps.as_ref().map(ReviewedTextures::len),probe_directions,lens_description.is_some(),&cutouts,&absorbers,proxies.as_ref())?;
     }
     let calibrated=match lens_description{
         Some(desc)=>Some(CalibratedGrid::prepare(desc,&scene.camera,spec.width as usize,spec.height as usize,options.pixel_grid)?),
@@ -381,7 +394,7 @@ fn run_composite_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
     let mut runner=RegisteredSequenceRunner::prepare(
         &scene,&animation,&options,spec.width as usize,spec.height as usize,
         spec.first_frame,spec.frame_count,(spec.rate_num,spec.rate_den),shutter,
-        prepared.as_ref().map(|p|&p.set),prepared_probe.as_ref().map(|p|&p.native),calibrated.as_ref(),&cutouts,&absorbers,
+        prepared.as_ref().map(|p|&p.set),prepared_probe.as_ref().map(|p|&p.native),calibrated.as_ref(),&cutouts,&absorbers,proxies.as_ref(),
     )?;
     // Preserve the old untextured admission-before-output-stage order.
     let mut package=match early_package{
@@ -457,7 +470,7 @@ fn run_composite_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
         "planned_max_directions":probe_directions,"active_directions":p.native.active_directions(),
         "spherical_radiance_integral_rgb":p.native.spherical_integral(),
         "integration":"exact original cell overlap solid angles, midpoint azimuth and cos(theta) directions; finite quadrature",
-        "camera_background_from_probe":false,"receiver":"actual visible RGB irradiance over total RGB irradiance, original photograph preserved when ratio=1",
+        "camera_background_from_probe":false,"receiver":if proxies.is_some(){"actual real-plus-virtual visible RGB irradiance over real-only visible RGB irradiance, original photograph preserved when ratio=1"}else{"actual visible RGB irradiance over total RGB irradiance, original photograph preserved when ratio=1"},
         "prepared_once_per_shot":true,"source_snapshot_sha_verified":true}));
     if let (Some(p),Some(stats))=(&prepared_probe,&probe_stats){
         provenance["reviewed_environment"]=json!(p.input());
@@ -468,6 +481,12 @@ fn run_composite_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
     if let Some(grid)=&calibrated{
         provenance["calibrated_lens"]=json!(grid.descriptor());
         provenance["calibrated_lens_stats"]=json!(grid.stats());
+    }
+    if let Some(p)=&proxies{
+        provenance["photographic_proxies"]=json!(p);
+        // No placeholder plane in the editable mesh-only descriptor.
+        if !p.include_planar_receiver{provenance["options"].as_object_mut().ok_or("internal: registered options provenance")?.remove("receiver");}
+        provenance["photographic_proxy_contract"]=json!({"profile":"authored_static_real_mesh_differential_direct_transport","receiver_ratio":"E_visible_real_plus_virtual / E_visible_real_only; zero denominator is identity","primary_tie":"real mesh before virtual and analytic plane; stable native triangle ID among real triangles","proxy_lighting":"opaque real nodes block CG rays; no painted CGI proxy material, no inferred geometry","contact":"geometric facet cosine; native barycentric outward ULP origin and triangle self-skip; actual finite emitter endpoint"});
     }
     let receipt=package.finish_checked(provenance,||{
         reviewed.verify_originals()?;
@@ -488,5 +507,6 @@ fn run_composite_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
     if let Some(stats)=probe_stats{response["environment_stats"]=stats;}
     if let Some(stats)=rig_stats{response["articulated_stats"]=stats;}
     if let Some(grid)=&calibrated{response["calibrated_lens_stats"]=json!(grid.stats());}
+    if let Some(p)=&proxies{response["photographic_proxies"]=json!(p);}
     Ok(response)
 }

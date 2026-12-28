@@ -1,0 +1,128 @@
+{
+  "native_source_commit": "cbad4f82fdc4",
+  "native_sha256": "d870f1c27604a1d7a1655cfdb060e8ba98ff6de0ea80d3abc696e6f5f58e87bf",
+  "sdk": {
+    "sdk": "3.5.5",
+    "backed": {
+      "original_samples": 88,
+      "bit_exact_words": 1216,
+      "words": 1216,
+      "max_ulps": 0,
+      "max_closure_error": 3.166496753692627e-08,
+      "unchanged_joint_float_words": 224,
+      "frames": [
+        {
+          "Hero": 22,
+          "Props": 4,
+          "SpectralGlass": 6,
+          "other": 12
+        },
+        {
+          "Hero": 22,
+          "Props": 4,
+          "SpectralGlass": 6,
+          "other": 12
+        }
+      ]
+    },
+    "utility_only": {
+      "original_samples": 88,
+      "bit_exact_words": 1120,
+      "words": 1120,
+      "max_ulps": 0,
+      "max_closure_error": 3.166496753692627e-08,
+      "unchanged_joint_float_words": 0,
+      "frames": [
+        {
+          "Hero": 22,
+          "Props": 4,
+          "SpectralGlass": 6,
+          "other": 12
+        },
+        {
+          "Hero": 22,
+          "Props": 4,
+          "SpectralGlass": 6,
+          "other": 12
+        }
+      ]
+    },
+    "refusals": [
+      "no-clobber",
+      "overlap",
+      "reserved-other",
+      "absent-namespace",
+      "incomplete-tuple",
+      "absent-material",
+      "missing-id-route",
+      "stale-late-input",
+      "late-dictionary-remap",
+      "ambiguous-native-tuple",
+      "unknown-high-word"
+    ]
+  },
+  "stock": {
+    "original_samples": 20472,
+    "bit_exact_words": 2363881,
+    "words": 2363904,
+    "max_ulps": 1,
+    "max_closure_error": 4.6566128730773926e-08,
+    "unchanged_joint_float_words": 435456,
+    "frames": [
+      {
+        "Hero": 2066,
+        "Props": 810,
+        "SpectralGlass": 1697,
+        "other": 2249
+      },
+      {
+        "Hero": 2070,
+        "Props": 810,
+        "SpectralGlass": 1697,
+        "other": 2247
+      },
+      {
+        "Hero": 2070,
+        "Props": 810,
+        "SpectralGlass": 1697,
+        "other": 2249
+      }
+    ],
+    "outside_pixel_identity": [
+      16873,
+      16875,
+      16877
+    ],
+    "selected_hero_pixels": [
+      1795,
+      1796,
+      1794
+    ],
+    "nonhero_only_pixels": [
+      953,
+      951,
+      953
+    ],
+    "late_same_stat_backing_rejected": true,
+    "racing_existing_destination_preserved": true,
+    "exact_timeline_replay_words": 497664,
+    "stock_sha256": "54ae5e5fc70a655c78605ff5e4d3570dc16f136af60baaa6d64a78733b36cacb",
+    "license": "bellergy / Aerial Shot Of Sea With Speedboat / CC0 1.0",
+    "source_frame_indices": [
+      0,
+      3,
+      6
+    ],
+    "scope": "three authored original plates, each with two or more material identities; no inferred geometry or new light transport"
+  },
+  "aov_frame_sha256": [
+    "6fbaf9faf33c304eeb73448534a74615176f578924c6da799dc1e50e686e3f89",
+    "c57bf06e87fc0acc22f19592bdfe094cdccb25cdf75650bd055d024d1ec32f70",
+    "8807bcfc34e73f03572af613bb2a478f900e23a04ca108927598fbd7520d2242"
+  ],
+  "beauty_frame_sha256": [
+    "e41b83794d86913e443e8670f78b6e652959fb0dcf9f8b9277951b293b54549b",
+    "410976cd4ab7f46a0bd05502af5992969e47a988db8b373e732560687aa01ce2",
+    "d147cde8752cee40fef96e03ca8e01d424221f4c05475ef06d21e26e7127dde5"
+  ]
+}

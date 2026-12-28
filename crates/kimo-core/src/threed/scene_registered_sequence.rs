@@ -6,7 +6,7 @@ use super::{
     admit_total_rays, checked_pixels, prepare_plan, render_raw, resolve_pixel, shadow_catcher,
     texture_plan, validate_plate, AbsorberPlan, CalibratedGrid, CompositeOutput, CompositeStats,
     CutoutMaterial, CutoutPlan, ExposurePixel, Frame, RigPlan, RigStats, Scene, TextureSet,
-    ThinAbsorber, MAX_TRAVERSAL,
+    ThinAbsorber, PhotographicProxies, ProxyPlan, MAX_TRAVERSAL,
 };
 use crate::{
     camera_projection::Camera,
@@ -86,6 +86,7 @@ pub(crate) struct RegisteredSequenceRunner<'a> {
     textures: Option<&'a TextureSet>,
     probe: Option<&'a Prepared>,
     lens: Option<&'a CalibratedGrid>,
+    proxies: ProxyPlan,
     sampled: Scene,
     rigs: RigPlan,
     actual_rig_work: RigStats,
@@ -158,6 +159,9 @@ fn add_tap_stats(total: &mut CompositeStats, tap: CompositeStats) {
             .get_or_insert_with(Default::default)
             .add(sheet);
     }
+    if let Some(proxy) = tap.photographic_proxies {
+        total.photographic_proxies.get_or_insert_with(Default::default).add(proxy);
+    }
     if let Some(mask) = tap.cutout {
         total.cutout.get_or_insert_with(Default::default).add(mask);
     }
@@ -169,6 +173,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
     /// validates actual role domains and normal texels.
     pub(crate) fn preflight_reviewed_inputs(
         scene: &Scene,
+        animation: &Animation,
         opts: &shadow_catcher::Options,
         w: usize,
         h: usize,
@@ -179,6 +184,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
         require_conservative_rays: bool,
         cutouts: &[CutoutMaterial],
         absorbers: &[ThinAbsorber],
+        proxy_input: Option<&PhotographicProxies>,
     ) -> Result<(), String> {
         shutter.validate()?;
         if !(1..=16).contains(&count)
@@ -189,6 +195,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
         }
         let rigs = RigPlan::new(scene, count * shutter.samples, absorbers)?;
         crate::threed::scene::validate(scene)?;
+        let proxies=ProxyPlan::new(scene,animation,proxy_input,!cutouts.is_empty()||!absorbers.is_empty())?;
         if !rigs.is_empty() {
             super::super::shutter_clone_budget_profile(scene, count * shutter.samples, true)?;
         }
@@ -208,9 +215,9 @@ impl<'a> RegisteredSequenceRunner<'a> {
             )?)?;
         }
         texture_plan(scene, map_count, primary, cutouts, absorbers)?;
-        if probe_directions != 0 || require_conservative_rays {
+        if probe_directions != 0 || require_conservative_rays || proxies.enabled() {
             let rays = CutoutPlan::ray_bound(primary, scene, opts, probe_directions)?;
-            admit_total_rays(rays)?;
+            admit_total_rays(proxies.conservative_ray_bound(rays)?)?;
         }
         Ok(())
     }
@@ -232,6 +239,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
         lens: Option<&'a CalibratedGrid>,
         cutout_bindings: &[CutoutMaterial],
         absorber_bindings: &[ThinAbsorber],
+        proxy_input: Option<&PhotographicProxies>,
     ) -> Result<Self, String> {
         shutter.validate()?;
         if !(1..=16).contains(&count)
@@ -261,6 +269,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
         let rigs = RigPlan::new(scene, count * shutter.samples, absorber_bindings)?;
         crate::threed::scene::validate(scene)?;
         super::super::validate_shutter_animation(scene, animation)?;
+        let proxies=ProxyPlan::new(scene,animation,proxy_input,!cutout_bindings.is_empty()||!absorber_bindings.is_empty())?;
         let primary = (pixels as u64)
             .checked_mul((opts.pixel_grid * opts.pixel_grid) as u64)
             .and_then(|n| n.checked_mul((count * shutter.samples) as u64))
@@ -327,7 +336,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
             let mut frame_rays = 0u64;
             for &t in &tap_times_seconds {
                 apply_sample(&mut sampled, scene, animation, t, camera_at_center)?;
-                let plan = prepare_plan(&sampled, w, h, opts, textures, probe)?;
+                let plan = prepare_plan(&sampled, w, h, opts, textures, probe, &proxies)?;
                 frame_rays = frame_rays
                     .checked_add(plan.planned)
                     .ok_or("limit_exceeded: registered frame planned rays")?;
@@ -358,6 +367,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
             textures,
             probe,
             lens,
+            proxies,
             sampled,
             rigs,
             actual_rig_work: RigStats::default(),
@@ -465,6 +475,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
                 self.opts,
                 self.textures,
                 self.probe,
+                &self.proxies,
             )?;
             if p.planned != fp.tap_planned_rays[0] {
                 return Err("internal: registered shot sampled ray plan changed".into());
@@ -482,6 +493,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
                 &mut self.cutout_work,
                 &self.absorbers,
                 &mut self.absorber_work,
+                &self.proxies,
                 None,
             )?;
             stats.articulated_rigs = posed;
@@ -510,6 +522,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
                     self.opts,
                     self.textures,
                     self.probe,
+                    &self.proxies,
                 )?;
                 if p.planned != expected {
                     return Err("internal: registered shot sampled ray plan changed".into());
@@ -527,6 +540,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
                     &mut self.cutout_work,
                     &self.absorbers,
                     &mut self.absorber_work,
+                    &self.proxies,
                     Some(&mut accum),
                 )?;
                 tap.articulated_rigs = posed;
