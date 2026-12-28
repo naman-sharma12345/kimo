@@ -1423,7 +1423,7 @@ fn sealed_projective_bilinear_insert_native_magnification_and_schema() {
     render::prepare_at(&loaded.project, &mut loaded.cache, Some(t)).unwrap();
     assert!(
         render::render_frame_opts(&loaded.project, t, &loaded.cache, true)
-            .unwrap_err()
+            .err().unwrap()
             .contains("reviewed SHA256")
     );
     std::fs::write(&path, bytes).unwrap();
