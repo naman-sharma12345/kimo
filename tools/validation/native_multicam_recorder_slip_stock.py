@@ -85,16 +85,17 @@ def bwf(path,rate,seed,role):
     path.write_bytes(b"RIFF"+struct.pack("<I",len(v))+v)
     return words.astype(np.float64)/8388608.
 
-def oracle(x,y,first48,first96):
+def oracle(x,y,first48,first96,first_frame=1,exclusive_frame=13):
+    lo,hi=samp(first_frame),samp(exclusive_frame);count=hi-lo
     # Independent signed-tap convolution; no access to engine coefficients.
     offset=np.arange(-128,129,dtype=np.float64)
     h=2*(22500/96000)*np.sinc(2*(22500/96000)*offset)*np.i0(10.5*np.sqrt(np.maximum(0,1-(offset/128)**2)))/np.i0(10.5)
     h/=h.sum()
-    mic48=(x[first48:first48+COUNT]*np.sqrt(.5)).astype("<f4")
-    v=y*np.sqrt(.5);centers=first96+2*np.arange(COUNT)
+    mic48=(x[first48:first48+count]*np.sqrt(.5)).astype("<f4")
+    v=y*np.sqrt(.5);centers=first96+2*np.arange(count)
     assert centers.min()>=128 and centers.max()+128<len(v)
     mic96=(np.lib.stride_tricks.sliding_window_view(v,257)[centers-128]@h).astype("<f4")
-    combined=np.zeros((2,PROJECT_SAMPLES),dtype="<f4");combined[:,LO:HI]=(mic48+mic96)[None,:]
+    combined=np.zeros((2,PROJECT_SAMPLES),dtype="<f4");combined[:,lo:hi]=(mic48+mic96)[None,:]
     return combined,np.stack((mic48,mic48)),np.stack((mic96,mic96))
 
 def read_float(c,target,n):
