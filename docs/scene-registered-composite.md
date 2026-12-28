@@ -524,3 +524,49 @@ joint exposure, validates exact timeline replay and solid/absent/cutoff
 metamorphic controls. `tools/validation/scene_registered_cutout_stock.py`
 renders original ornamental cutout geometry into real CC0 stock frames and
 compares the actual opaque and cutout paths and native center/exposure.
+
+### Optically thin RGB absorbing sheets (registered sequence only)
+
+Use optional `thin_absorbers` to author an **index-matched, nonreflective,
+nonscattering sheet**. At each actual camera or direct-light ray crossing,
+`normal_optical_depth: [r,g,b]` specifies the natural-log extinction along the
+normal, bounded to [0,64] per component. This is optical depth, not opacity:
+`ln(2)` transmits half at normal incidence and a quarter at cosine 0.5.
+An optional dedicated reviewed raw RGB TIFF slot multiplies these three
+depths at the actual hit UV (authored transform/wrap and level-zero nearest
+or bilinear). It is not a display RGB filter or a PBR map.
+
+A role material must be a **black, metallic 0, roughness 1, double-sided**
+sentinel, AO/normal scales 1, no ordinary material maps. Bind at most eight
+actual planar convex quads, each four indexed corners and two consistently
+wound triangles. Materials/maps cannot ambiguously double as geometric
+cutouts or PBR slots. Example binding (in addition to a valid registered
+shot, its geometry and the sentinel):
+
+```json
+{"thin_absorbers":[{"material":0,"normal_optical_depth":[0.1,1.1,0.4],
+  "slot":{"image":0,"wrap_s":"clamp","wrap_t":"clamp","linear":true}}]}
+```
+
+For each finite segment Kimo finds the nearest ordinary terminal (including
+actual cutout contours), integrates only distinct sheet crossings strictly
+before that terminal or finite emitter, and multiplies the corresponding
+incident or camera radiance by `exp(-sum(tau * map / abs(n·unit(direction))))`.
+The authored receiver uses transmitted visible / unfiltered total RGB
+irradiance including ambient. The ambient fill itself is not a traced beam.
+Signed/HDR opaque plates remain opaque; an ordinary object behind the sheet
+is shaded rather than replaced with a fabricated background. The camera is
+matched to each photographic frame; animated sheet geometry, object
+visibility and lighting share each actual spatial/shutter sample. This does
+not trace general translucent objects, Fresnel interfaces, refracted rays,
+volumes or caustics.
+
+Topology/planarity and mapped UV orientation are checked on every transformed
+shutter tap, including off-camera sheets. Opposite sides of one shared
+diagonal count once; coincident distinct sheets, ambiguous terminal contact,
+coplanar intersections, grazing crossings below cosine 1e-7, or over-budget
+requests fail instead of producing a plausible-looking partial result. Both
+the whole-shot intersection/texel cap (128M) and the shared native traversal
+cap apply. Per-frame stats count actual sheet crossings, not shaded pixels.
+Independent SDK and real CC0 example drivers:
+`tools/validation/scene_registered_absorber_{reference,stock}.py`.
