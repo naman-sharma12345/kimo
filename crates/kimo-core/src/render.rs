@@ -2062,6 +2062,7 @@ fn export_alpha_at(p: &Project, path: &str, format: &str, t_in: f64, t_out: f64,
 /// Join picture-only range exports (`export` with `audio:false`) in order with a stream copy, then mux ONE continuous audio stream for the same
 /// timeline span, so no AAC priming gap appears at the seams. `start` is the timeline time of the first part's first frame.
 pub fn join_export(p: &Project, parts: &[String], path: &str, start: f64) -> Result<f64, String> {
+    if original_vfr::has_project(p) { return Err("direct picture-part join has no original-native VFR source-frame evidence; use export or export_job_start".into()); }
     crate::color::pipeline::reject_reference_route(p,"ordinary picture-part join")?;
     staged_output::publish_completed(path, |dst| join_export_at(p, parts, dst, start))
 }
