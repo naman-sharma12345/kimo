@@ -190,7 +190,8 @@ fn bindings(p: &Project, req: &Request) -> Result<(Vec<Paths>, Vec<String>, u64)
     let mut asset_ids = BTreeSet::new();
     let mut digests = BTreeSet::new();
     let mut files = Vec::new();
-    let mut total = 16u64 << 20;
+    // Reserve the complete maximum project AND manifest bytes before inputs.
+    let mut total = 2 * MAX_MANIFEST as u64;
     for t in &req.takes {
         if !sha(&t.expected_guide_sha256)
             || !sha(&t.expected_source_sha256)
@@ -622,6 +623,7 @@ fn run(ss: &mut Session, args: &Value) -> Result<Value, String> {
     let mut report_takes = Vec::new();
     let mut guide_total = 0u64;
     let mut native_total = 0u64;
+    let mut source_uids = BTreeSet::new();
     for (i, ((t, paths), cuts)) in req.takes.iter().zip(paths).zip(per_take.iter()).enumerate() {
         crate::guard::check();
         let prefix = format!("takes/take-{:02}", i + 1);
@@ -649,6 +651,13 @@ fn run(ss: &mut Session, args: &Value) -> Result<Value, String> {
         confirm(&g, Some(&t.expected_guide_sha256))?;
         let gm = metadata(&g, "guide")?;
         check_mapping(t, &src, &sm, &g, &gm)?;
+        for m in [&sm, &gm] {
+            if let Some(uid) = m.report["FILE_UID"].as_str() {
+                if !uid.is_empty() && !source_uids.insert(uid.to_owned()) {
+                    return Err("duplicate declared guide/original iXML file UID across distinct reviewed takes".into());
+                }
+            }
+        }
         let clock = native_pcm::inspect_source(&guide, g.bytes, &g.hash)?;
         if clock.channels != 1
             || clock.bits != 24
@@ -671,11 +680,6 @@ fn run(ss: &mut Session, args: &Value) -> Result<Value, String> {
         native_total = native_total
             .checked_add(n)
             .ok_or("alternate aggregate native word budget overflow")?;
-        total = total
-            .checked_add(n.saturating_mul(3))
-            .and_then(|n| n.checked_add(2 << 20))
-            .filter(|n| *n <= MAX_PACKAGE_BYTES)
-            .ok_or("matchback combined source and extracted media exceed 512 MiB package bound")?;
         if native_total.saturating_add(guide_total) > crate::guard::effective_limits().max_samples {
             return Err("matchback aggregate native sample budget exceeded".into());
         }
@@ -683,8 +687,30 @@ fn run(ss: &mut Session, args: &Value) -> Result<Value, String> {
         confirm(&src, Some(&t.expected_source_sha256))?;
         let selection = json!({"channels":t.channels.iter().map(|q|json!({"interleave_index":q.interleave_index,"recorder_channel_index":q.recorder_channel_index})).collect::<Vec<_>>()});
         let mut rows = selections(&selection, &sm, &src, reference, &paths.source_name)?;
+        // Exact upper/binary size of every RIFF member including metadata,
+        // headers, fact count and alignment pad, before allocating/writing it.
+        let chunk_size = |n: u64| 8 + n + (n & 1);
+        let mut predicted = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let wav = 12
+                + chunk_size(row.bext.len() as u64)
+                + chunk_size(row.fmt.len() as u64)
+                + chunk_size(row.ixml.len() as u64)
+                + chunk_size(crop.count * 3)
+                + if src.fact { 12 } else { 0 };
+            total=total.checked_add(wav).filter(|n|*n<=MAX_PACKAGE_BYTES)
+                .ok_or("matchback combined source and exact derived RIFF metadata/PCM exceed 512 MiB package bound")?;
+            predicted.push(wav);
+        }
         write_mono(&original, &folder, &src, crop, &mut rows)?;
         verify_mono(&folder, &src, crop, reference, &mut rows)?;
+        if rows
+            .iter()
+            .zip(predicted)
+            .any(|(r, bytes)| r.wav_bytes != bytes)
+        {
+            return Err("derived RIFF size differs from admitted native package budget".into());
+        }
         let mut row_report = Vec::new();
         let ratio = u64::from(clock.rate) / 48000;
         for (lane, row) in rows.iter_mut().enumerate() {
@@ -700,10 +726,11 @@ fn run(ss: &mut Session, args: &Value) -> Result<Value, String> {
                 // The caller's lane label is not inferred from the actual recorder
                 // role. Keep both identities, even if recorder numbers differ by take.
                 c.name = Some(format!(
-                    "{} / take {:02} / {}",
+                    "{} / take {:02} / {} [{}]",
                     lane_names[lane],
                     i + 1,
-                    row.label
+                    row.label,
+                    row.clip
                 ));
                 out.tracks[lane].clips.push(Arc::new(c));
                 edits.push(json!({"guide_clip_id":m.cut.clip.id,"clip_id":row.clip,"track_id":row.track,"record_start_sample":m.cut.record,
