@@ -150,7 +150,7 @@ fn request(a: &Value, apply: bool) -> Result<Request, String> {
     Ok(r)
 }
 
-fn id(p: &mut Project, used: &mut HashSet<String>, prefix: &str) -> Result<String, String> {
+pub(super) fn id(p: &mut Project, used: &mut HashSet<String>, prefix: &str) -> Result<String, String> {
     let n = p.next_id;
     let id = format!("{prefix}{n}");
     if !used.insert(id.clone()) {
