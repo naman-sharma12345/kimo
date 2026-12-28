@@ -88,7 +88,9 @@ def expected_bytes(lanes, gains, layout, encoding, start, count):
     n=len(LAYOUTS[layout][2]);out=bytearray()
     for i in range(start,start+count):
         for j in range(n):
-            x=lanes[0][i]*gains[0][layout][j]+lanes[1][i]*gains[1][layout][j]
+            # The empty output bus starts at positive digital zero. Explicitly
+            # multiplying two negative lanes by 0 must not author -0 silence.
+            x=0.0+lanes[0][i]*gains[0][layout][j]+lanes[1][i]*gains[1][layout][j]
             if encoding=='float32':out.extend(struct.pack('<f',x))
             else:
                 assert -1<=x<=8388607/8388608
@@ -122,10 +124,10 @@ def proof(k, d):
         for field in ['original_wav','guide_wav']:(turn/take[field]).rename((turn/take[field]).with_suffix('.offline'))
     baseline=c('get_project')
     result={}; verified=0
-    def render(label,encoding,start,count,gains,reverse=False):
+    def render(label,encoding,start,count,gains,reverse=False,zero=ZERO):
         nonlocal verified
         dest=d/label; routes=[route(t,g) for t,g in zip(trids,gains)]
-        r=c(CMD,dest_dir=str(dest),**(args|dict(record_start_sample=start,sample_frames=count,encoding=encoding,routes=routes[::-1] if reverse else routes)))
+        r=c(CMD,dest_dir=str(dest),**(args|dict(record_start_sample=start,sample_frames=count,record_zero_bwf_time_reference=str(zero),encoding=encoding,routes=routes[::-1] if reverse else routes)))
         assert r['source_reverified'] and not r['project_changed'] and c('get_project')==baseline
         raw=(dest/'manifest.json').read_bytes(); assert sha(raw)==r['manifest_sha256'];m=json.loads(raw)
         assert m['schema']=='kimo.native-production-bed.1' and m['outputs']==r['outputs'] and m['tracks'][0]['track_id']<m['tracks'][1]['track_id']
@@ -142,7 +144,7 @@ def proof(k, d):
         outputs=[]
         for j,row in enumerate(m['outputs']):
             expect=expected_bytes(lanes,gains,j,encoding,start,count)
-            outputs.append(inspect_file(dest/row['file'],row,j,encoding,start,count,expect,ZERO+start));verified+=len(expect)
+            outputs.append(inspect_file(dest/row['file'],row,j,encoding,start,count,expect,zero+start));verified+=len(expect)
         result[label]=dict(sample_frames=count,sha256=[v['file_sha256'] for v in m['outputs']],peaks=[v['sample_absolute_peaks'] for v in m['outputs']])
         return outputs
     pcm=render('pcm-full','pcm24',0,END,GAINS)
@@ -157,6 +159,8 @@ def proof(k, d):
     cut=render('pcm-crop','pcm24',start,count,GAINS,True)
     for j,b in enumerate(cut):
         stride=3*len(LAYOUTS[j][2]);assert b==pcm[j][start*stride:(start+count)*stride]
+    # Last legal BWF sample of the 48k day, represented without floating point.
+    render('day-end','pcm24',151,17,GAINS,zero=86400*SR-168)
     hot=copy.deepcopy(GAINS)
     hot[0][2][2]=hot[1][2][2]=16
     render('float-headroom','float32',0,END,hot)
@@ -190,7 +194,7 @@ def proof(k, d):
     refused(lambda:c(CMD,dest_dir=str(dest),**args),'already exists');refusals+=1
     assert state=={p.name:sha(p.read_bytes()) for p in dest.iterdir()} and c('get_project')==baseline
     summary=dict(native_edits=10,original_rates=[48000,96000],layouts=['stereo','5.1(side)','7.1'],full_record_samples=END,
-                 output_files=12,independent_and_ffmpeg_verified_data_bytes=verified,refusals=refusals,
+                 output_files=3*len(result),independent_and_ffmpeg_verified_data_bytes=verified,refusals=refusals,
                  exact_crop=True,float_headroom_peak=result['float-headroom']['peaks'][2][2],prints=result)
     print(json.dumps(summary));return summary
 
