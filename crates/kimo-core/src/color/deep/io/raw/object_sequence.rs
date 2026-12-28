@@ -16,6 +16,12 @@ use serde::Serialize;
 #[path = "chromatic_object_grade.rs"]
 mod grade;
 
+#[path = "deep_delivery.rs"]
+mod delivery;
+pub(super) fn run_delivery(a: &Value) -> Result<Value, String> {
+    delivery::run(a).map_err(|e| format!("verified deep delivery: {e}"))
+}
+
 const MAX_FRAMES: usize = 128;
 const MAX_BYTES: u64 = 4 << 30;
 const MAX_PIXELS: u64 = 64_000_000;

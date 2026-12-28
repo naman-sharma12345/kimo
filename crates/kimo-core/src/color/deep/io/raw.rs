@@ -14,6 +14,9 @@ pub fn render_verified_object_sequence(a: &Value) -> Result<Value, String> {
 pub fn grade_chromatic_object_sequence(a: &Value) -> Result<Value, String> {
     object_sequence::run_grade(a)
 }
+pub fn grade_deep_delivery_sequence(a: &Value) -> Result<Value, String> {
+    object_sequence::run_delivery(a)
+}
 #[path = "raw/light_groups.rs"]
 mod light_groups;
 pub fn reweight_light_groups(a: &Value) -> Result<Value, String> {

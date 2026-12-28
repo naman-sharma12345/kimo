@@ -19,6 +19,11 @@ pub(crate) fn grade_chromatic_object_sequence(
 ) -> Result<serde_json::Value, String> {
     io::raw::grade_chromatic_object_sequence(a)
 }
+pub(crate) fn grade_deep_delivery_sequence(
+    a: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    io::raw::grade_deep_delivery_sequence(a)
+}
 pub(crate) fn reweight_light_groups(a: &serde_json::Value) -> Result<serde_json::Value, String> {
     io::raw::reweight_light_groups(a)
 }
