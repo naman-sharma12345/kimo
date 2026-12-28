@@ -859,7 +859,7 @@ pub(super) fn command() -> Command {
     Command {
         name: "conform_production_sound_guide",
         mutates: false,
-        description: "Verified editorial dialogue guide matchback: conform every straight native PCM24 mono guide cut to its explicitly reviewed original polyphonic production BWF alternate channels. Complete guide words must equal the actual declared source column with exact native BWF time offset and recorder identity. Preserves reordered/repeated cuts, gaps, exact 48k record positions and native 48/96k source phase, real source handles, actual recorder labels and metadata. New atomic portable pinned editable sound project, independent muted lanes, full guide and field originals, auditable manifest. No live project changes, inferred sync, retimes or mixed bounce.",
+        description: "Conform edited mono dialogue guide cuts to explicitly reviewed original field-recorder channels. Complete guide words must equal the actual declared source column with exact native BWF time offset and recorder identity. Preserves reordered/repeated cuts, gaps, exact 48k record positions and native 48/96k source phase, real source handles, actual recorder labels and metadata. New atomic portable pinned editable sound project, independent muted lanes, full guide and field originals, auditable manifest. No live project changes, inferred sync, retimes or mixed bounce.",
         schema,
         run,
     }

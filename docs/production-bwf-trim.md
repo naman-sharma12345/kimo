@@ -148,3 +148,113 @@ explicit odd native 96 kHz phase, original 24-bit words, BWF/iXML timestamp
 carry, independent FIR and FFmpeg decoders, offline relocation, AAF return
 and native 48 kHz multicam fixed sound. It also checks strict source,
 channel, metadata, placement, occupied-output and fact-count refusals.
+
+## Conform an edited dialogue guide to original alternate recorder channels
+
+`conform_production_sound_guide` is a sound-editor turnover, not source
+separation or another continuous-take expansion. Start with an explicitly
+selected top-level audio-only guide lane containing straight editorial cuts
+from **reviewed original mono BWFs**. Pin each guide asset, then bind that
+asset to the original polyphonic location BWF and its actual physical guide
+column. For every take, explicitly indicate the corresponding recorder
+channel number and the alternate channels to recover. For example:
+
+```json
+{
+  "guide_track_id": "track3",
+  "dest_dir": "/post/scene42-dialogue-turnover",
+  "handle_before": 129,
+  "handle_after": 130,
+  "takes": [
+    {
+      "guide_asset_id": "asset1",
+      "expected_guide_sha256": "<complete reviewed guide SHA256, matching its pin>",
+      "source_path": "/location/take7.wav",
+      "expected_source_sha256": "<complete reviewed original poly BWF SHA256>",
+      "guide_source_start_native_sample": 502,
+      "guide_interleave_index": 1,
+      "guide_recorder_channel_index": 2,
+      "channels": [
+        {"lane":"Boom","interleave_index":3,"recorder_channel_index":9},
+        {"lane":"Radio","interleave_index":4,"recorder_channel_index":6}
+      ]
+    }
+  ]
+}
+```
+
+Each binding must have a distinct, explicitly reviewed full-file SHA256 for
+both guide and original. The guide is a native PCM24 mono RIFF BWF; the
+original is native PCM24 polyphonic BWF or RF64. Both must carry complete
+actual iXML track maps and match native rate (48 or 96 kHz), actual recorder
+date and BWF sample-reference offset, actual recorder channel identity and
+NAME/FUNCTION. A present guide iXML parent UID must name the actual source
+UID; contradictory or duplicated declared file identities refuse. **Every
+native word of the entire guide** is compared against the named original
+physical column at the supplied native source offset, even beyond the used
+editorial cuts. Similar filenames, date labels, or matching envelopes are
+not proof of source identity. No microphone match or clock correction is
+inferred. A guide rendered with gain or a source-rate conversion is outside
+this profile.
+
+Takes can have different physical channel positions, recorder channel
+numbers and native rates. Explicit lane labels assign the desired alternate
+channels to the same sound-editor tracks across takes; the exact ordered
+lane list must match for every take. The original guide column itself is
+not an alternate. Native 96 kHz guide clips must already have the current
+content-bound native PCM clock certificate; exact 48 kHz plain PCM edits
+can be read without it. All selected 96 kHz guide clips and recovered
+alternate source ranges require real 128-native-sample FIR support on each
+side. Additional requested handles must exist in the original. Native odd
+source sample positions are preserved, never rounded to a 48 kHz source
+address.
+
+The output is a new `sound.kimo` with the **actual guide edit's 48 kHz record
+sample positions and durations**, including leading/internal gaps, repeated
+source addresses and reordered cuts. The source BWF time-of-day reference
+validates the guide-to-original correspondence; it does not overwrite the
+editor's record positions. A take's alternate files cover the contiguous
+union of all requested original native edit ranges and real handles; the
+separate ordinary editable clips point into that union. Source metadata,
+including actual recorder name/function, day, adjusted native BWF reference
+and immediate parent UID, is transported by the same verified channel
+extraction routine described above. New file identities are absent rather
+than invented; no original UMID or stale loudness is reused. `takes/` also
+contains the complete byte-exact original recorder and editorial guide
+files, and `matchback-map.json` describes the original/derived native sample
+addresses for every old guide clip and each new alternate edit. All new
+project media paths are relative and full-pinned; tracks start muted and
+can be soloed or explicitly selected for sound post and native embedded AAF
+turnover. The active guide/picture project is never modified or replaced.
+The blank sound canvas inherits the current project picture rate/dimensions,
+but the sound extent is the selected guide lane's end, not automatic padding
+to an unrelated picture end.
+
+Bounded initial profile: up to eight distinct reviewed take/guide pairs,
+64 non-overlapping straight guide cuts and eight explicitly named alternate
+lanes, 120 seconds per guide and per take's extracted union, 300 seconds
+record extent, 256 MiB per original, 64 MiB per guide and 512 MiB total
+admitted package bytes including all metadata. Native sample and other
+session limits also apply. No clip mute, gain, fades, split audio offsets,
+transition, retiming, nested/multicam guide, guide mixer processing or
+unresolved linked guide control. Unsupported/ambiguous metadata, wrong
+sample mapping, stale full pin, off-grid edit, overlapping cuts, absent
+handles or an occupied destination refuse without changing the source
+project or prior output. Publication verifies staged native WAVs, complete
+source bytes and the reopened editable project before atomic create-only
+rename.
+
+Run the independent mixed-rate proof with:
+
+```
+KIMO_BIN=/path/to/kimo-mcp python3 tests/production_guide_matchback_stdio.py
+```
+
+It authors actual distinct 96/48 kHz guide and original polyphonic recordings
+from deterministic nonmusical PCM, with different physical/recorder maps,
+checks a five-cut repeated/reordered dialogue edit, exact native handles and
+BWF/iXML provenance, offset/word/clock refusals, independently filtered
+solo/crop/mix samples, and actual offline embedded AAF return. Set
+`KIMO_VERIFY_PYAAF2=1` with MIT pyaaf2 installed for a second independent AAF
+interoperability oracle. These measured original source and edit contracts
+are not a general claim of automatic dialogue synchronization or recovery.
