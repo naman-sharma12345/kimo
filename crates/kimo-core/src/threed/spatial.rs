@@ -51,7 +51,7 @@ impl Occluders {
 /// Shear along the dominant ray axis (Woop/Benthin/Wald ray-space formulation).
 /// The edge equations are two-sided, use no scene-scale-dependent determinant epsilon,
 /// and accept shared boundaries. Input mesh/ray validated by the caller.
-fn watertight_segment(p:[[f64;3];3],r:&Ray)->Option<(f64,[f64;3])>{
+pub(super) fn watertight_segment(p:[[f64;3];3],r:&Ray)->Option<(f64,[f64;3])>{
  let kz=(0..3).max_by(|&a,&b|r.direction[a].abs().total_cmp(&r.direction[b].abs())).unwrap();
  let(mut kx,mut ky)=((kz+1)%3,(kz+2)%3);if r.direction[kz]<0.{std::mem::swap(&mut kx,&mut ky);}
  let sx=r.direction[kx]/r.direction[kz];let sy=r.direction[ky]/r.direction[kz];

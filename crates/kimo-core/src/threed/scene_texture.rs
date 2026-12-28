@@ -690,6 +690,18 @@ impl TextureSet {
         }
         Ok(())
     }
+    /// All opaque integer TIFF data texels have already been normalized to [0,1].
+    pub(super) fn validate_absorber_map(&self, slot:&Slot)->Result<(),String>{
+        let image=self.textures.get(slot.image).ok_or("invalid_thin_absorber: map index missing")?;
+        if !matches!(image.domain,Domain::Data){return Err("invalid_thin_absorber: map must be dedicated raw data".into())}
+        Ok(())
+    }
+    pub(super) fn absorber_map(&self,slot:&Slot,uv:[f64;2])->Result<V3,String>{
+        let image=self.textures.get(slot.image).ok_or("invalid_thin_absorber: map index missing")?;
+        let uv=image.transform.uv(uv)?;
+        let value=sample_level(&image.levels[0],slot,uv,false,[0.;2]);
+        Ok([value[0],value[1],value[2]])
+    }
     /// Dedicated raw grayscale mask, not a packed material/data/color slot.
     /// Alpha=1 on every original texel was already checked at preparation.
     pub(super) fn validate_cutout(&self, slot: &Slot) -> Result<(), String> {

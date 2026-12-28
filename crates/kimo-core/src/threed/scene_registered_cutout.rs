@@ -159,6 +159,14 @@ impl CutoutPlan {
         if self.is_empty() {
             return Ok(0);
         }
+        let rays = Self::ray_bound(primary, scene, opts)?;
+        self.fetch_bound(rays)
+    }
+    pub(super) fn ray_bound(
+        primary: u64,
+        scene: &Scene,
+        opts: &shadow_catcher::Options,
+    ) -> Result<u64, String> {
         let mut beams = scene.lights.len() as u64;
         for sun in &opts.suns {
             beams = beams
@@ -178,7 +186,7 @@ impl CutoutPlan {
                     .ok_or("limit_exceeded: cutout ray plan")?,
             )
             .ok_or("limit_exceeded: cutout ray plan")?;
-        self.fetch_bound(rays)
+        Ok(rays)
     }
     pub(super) fn fetch_bound(&self, rays: u64) -> Result<u64, String> {
         rays.checked_mul(self.weighted_triangles)
@@ -251,7 +259,7 @@ impl CutoutPlan {
         stats: &mut CutoutCandidates,
     ) -> Result<bool, String> {
         let face = &geometry.triangles[hit.triangle];
-        let Some(b) = &self.by_draw[face.surface] else {
+        let Some(b) = self.by_draw.get(face.surface).and_then(Option::as_ref) else {
             return Ok(true);
         };
         *remaining = remaining

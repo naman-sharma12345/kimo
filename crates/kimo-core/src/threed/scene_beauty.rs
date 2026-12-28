@@ -27,7 +27,7 @@ pub use indirect::{Indirect, IndirectKind};
 #[path = "scene_registered_composite.rs"]
 mod registered_composite;
 pub use registered_composite::{render_registered_composite, CompositeOutput, CompositeStats};
-pub(crate) use registered_composite::{CutoutMaterial, RegisteredSequenceRunner, RegisteredShutter};
+pub(crate) use registered_composite::{CutoutMaterial, ThinAbsorber, RegisteredSequenceRunner, RegisteredShutter};
 
 fn default_grid() -> usize {
     2
@@ -667,6 +667,22 @@ fn shade_with_visibility(
     work: &mut u64,
     mut blocked: impl FnMut(&Ray, &mut u64, usize) -> Result<bool, String>,
 ) -> Result<V3, String> {
+    shade_with_transmission(p,geometry,beams,environment,mesh,ambient,stats,work,|ray,work,skip|{
+        Ok((!blocked(ray,work,skip)?).then_some([1.;3]))
+    })
+}
+
+fn shade_with_transmission(
+    p: &ShadingPoint,
+    geometry: &Geometry,
+    beams: &[Beam],
+    environment: &[Beam],
+    mesh: &MeshLights,
+    ambient: V3,
+    stats: &mut Stats,
+    work: &mut u64,
+    mut visibility: impl FnMut(&Ray, &mut u64, usize) -> Result<Option<V3>, String>,
+) -> Result<V3, String> {
     // Explicit unoccluded Lambertian fill; no environment reflection or GI.
     let mut rgb = std::array::from_fn(|j| {
         ambient[j] * p.material.albedo[j] * (1. - p.material.metallic) * p.ao / std::f64::consts::PI
@@ -721,7 +737,7 @@ fn shade_with_visibility(
         };
         stats.shadow_rays += 1;
         stats.environment_shadow_rays += u64::from(index >= beams.len());
-        if blocked(
+        let Some(transmittance) = visibility(
             &Ray {
                 origin: p.origin,
                 direction: shadow_dir,
@@ -730,14 +746,14 @@ fn shade_with_visibility(
             },
             work,
             p.triangle,
-        )? {
+        )? else {
             stats.blocked_rays += 1;
             stats.environment_blocked_rays += u64::from(index >= beams.len());
             continue;
-        }
+        };
         let f = pbr::sample(&p.material, p.n, dir, p.view)?;
         for j in 0..3 {
-            rgb[j] += (f.diffuse[j] + f.specular[j]) * incident[j] * nl;
+            rgb[j] += (f.diffuse[j] + f.specular[j]) * (incident[j] * transmittance[j]) * nl;
         }
     }
     mesh.add_direct(p, geometry, &mut rgb, stats, work)?;

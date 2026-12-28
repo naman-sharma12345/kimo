@@ -16,6 +16,10 @@ pub(crate) use registered_sequence::{RegisteredSequenceRunner, RegisteredShutter
 mod cutout;
 pub(crate) use cutout::CutoutMaterial;
 use cutout::{CutoutPlan, CutoutStats};
+#[path = "scene_registered_absorber.rs"]
+mod absorber;
+pub(crate) use absorber::ThinAbsorber;
+use absorber::{AbsorberPlan, AbsorberStats};
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct CompositeStats {
@@ -46,6 +50,8 @@ pub struct CompositeStats {
     pub validated_normal_chart_triangles: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cutout: Option<CutoutStats>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thin_absorbers: Option<AbsorberStats>,
 }
 fn zero_u64(v: &u64) -> bool {
     *v == 0
@@ -138,6 +144,7 @@ fn texture_plan(
     count: Option<usize>,
     primary: u64,
     cutouts: &[CutoutMaterial],
+    absorbers: &[ThinAbsorber],
 ) -> Result<u64, String> {
     let Some(count) = count else {
         if !cutouts.is_empty() {
@@ -176,8 +183,15 @@ fn texture_plan(
     for binding in cutouts {
         used.insert(binding.slot.image);
     }
+    for binding in absorbers {
+        if let Some(slot) = &binding.slot {
+            used.insert(slot.image);
+        }
+    }
     // Cutout-only maps are consumed by geometric intersections, not GGX.
-    if (per_hit == 0 && cutouts.is_empty()) || used.len() != count {
+    if (per_hit == 0 && cutouts.is_empty() && absorbers.iter().all(|b| b.slot.is_none()))
+        || used.len() != count
+    {
         return Err(
             "reviewed registered texture inputs must all bind actual scene node material slots"
                 .into(),
@@ -222,6 +236,8 @@ pub fn render_registered_composite(
         &mut texture_work,
         &CutoutPlan::default(),
         &mut cutout_work,
+        &AbsorberPlan::default(),
+        &mut 0,
         None,
     )?;
     Ok(CompositeOutput {
@@ -376,6 +392,8 @@ fn render_raw(
     texture_work: &mut u64,
     cutouts: &CutoutPlan,
     cutout_work: &mut u64,
+    absorbers: &AbsorberPlan,
+    absorber_work: &mut u64,
     mut exposure: Option<&mut [ExposurePixel]>,
 ) -> Result<CompositeStats, String> {
     let (w, h) = (plate.w, plate.h);
@@ -414,6 +432,15 @@ fn render_raw(
             .ok_or("internal: missing instantiated cutout geometry")?;
         cutout_stats.validated_chart_triangles = cutouts.validate_geometry(g, textures)?;
     }
+    let sheets = match &geometry {
+        Some(g) => absorbers.compile(g, textures)?,
+        None => Vec::new(),
+    };
+    let mut absorber_stats = AbsorberStats {
+        validated_sheets: sheets.len() as u64,
+        ..AbsorberStats::default()
+    };
+    let start_absorber_work = *absorber_work;
     let mesh = MeshLights::default();
     let differential = camera.differential();
     let mut beauty_stats = Stats::default();
@@ -449,14 +476,18 @@ fn render_raw(
                     stats.primary_rays += 1;
                     let receiver = plane.hit_depth(camera.origin, dir, camera.near);
                     let foreground = match &geometry {
-                        Some(g) if ray.t_min <= ray.t_max && !cutouts.is_empty() => {
+                        Some(g)
+                            if ray.t_min <= ray.t_max
+                                && (!cutouts.is_empty() || !sheets.is_empty()) =>
+                        {
                             g.index.closest_hit(
                                 &ray,
                                 work,
                                 |id| {
                                     let t = &g.triangles[id];
-                                    g.surfaces[t.surface].double_sided
-                                        || dot(t.geometric, ray.direction) < 0.
+                                    !absorbers.is_sheet(t.surface)
+                                        && (g.surfaces[t.surface].double_sided
+                                            || dot(t.geometric, ray.direction) < 0.)
                                 },
                                 |hit| {
                                     cutouts.accepts(
@@ -472,6 +503,19 @@ fn render_raw(
                         Some(g) if ray.t_min <= ray.t_max => g.closest(&ray, work)?,
                         _ => None,
                     };
+                    let terminal = foreground
+                        .as_ref()
+                        .map_or(ray.t_max, |h| h.t)
+                        .min(receiver.map_or(ray.t_max, |(z, _)| z));
+                    let cam_t = absorber::transmission(
+                        &sheets,
+                        textures,
+                        &ray,
+                        terminal,
+                        absorber_work,
+                        work,
+                        &mut absorber_stats.primary_crossings,
+                    )?;
                     let lin = match (&geometry, &foreground, receiver) {
                         (Some(g), Some(hit), plane_hit)
                             if plane_hit.is_none_or(|(z, _)| hit.t < z) =>
@@ -494,7 +538,34 @@ fn render_raw(
                                 stats.textured_subsamples += 1;
                                 stats.charged_texture_fetches += fetches;
                             }
-                            let rgb = if cutouts.is_empty() {
+                            let rgb = if !sheets.is_empty() {
+                                super::shade_with_transmission(
+                                    &p,
+                                    g,
+                                    &beauty_beams,
+                                    &[],
+                                    &mesh,
+                                    opts.ambient_irradiance,
+                                    &mut beauty_stats,
+                                    work,
+                                    |r, w, skip| {
+                                        segment(
+                                            g,
+                                            textures,
+                                            absorbers,
+                                            &sheets,
+                                            cutouts,
+                                            r,
+                                            Some(skip),
+                                            w,
+                                            cutout_work,
+                                            &mut cutout_stats.foreground_shadow,
+                                            absorber_work,
+                                            &mut absorber_stats.foreground_shadow_crossings,
+                                        )
+                                    },
+                                )?
+                            } else if cutouts.is_empty() {
                                 shade(
                                     &p,
                                     g,
@@ -544,7 +615,36 @@ fn render_raw(
                             // Nearest planar receiver (receiver wins an exact
                             // depth tie). It remains an invisible diffuse
                             // target, not a fabricated photographed material.
-                            let ratio = if cutouts.is_empty() {
+                            let ratio = if !sheets.is_empty() {
+                                let g = geometry
+                                    .as_ref()
+                                    .ok_or("internal: missing absorber scene")?;
+                                shadow_catcher::transfer_at_transmission(
+                                    point,
+                                    plane.n,
+                                    &receiver_beams,
+                                    opts.ambient_irradiance,
+                                    true,
+                                    &mut receiver_stats,
+                                    work,
+                                    |r, w| {
+                                        segment(
+                                            g,
+                                            textures,
+                                            absorbers,
+                                            &sheets,
+                                            cutouts,
+                                            r,
+                                            None,
+                                            w,
+                                            cutout_work,
+                                            &mut cutout_stats.receiver_shadow,
+                                            absorber_work,
+                                            &mut absorber_stats.receiver_shadow_crossings,
+                                        )
+                                    },
+                                )?
+                            } else if cutouts.is_empty() {
                                 shadow_catcher::transfer_at(
                                     point,
                                     plane.n,
@@ -598,7 +698,12 @@ fn render_raw(
                         }
                     };
                     for j in 0..3 {
-                        sum[j] += lin[j];
+                        if cam_t[j] != 1. {
+                            untouched[j] = false;
+                            sum[j] += lin[j] * cam_t[j];
+                        } else {
+                            sum[j] += lin[j];
+                        }
                     }
                 }
             }
@@ -613,6 +718,10 @@ fn render_raw(
             }
         }
     }
+    if !sheets.is_empty() {
+        absorber_stats.charged_intersections_and_texels = start_absorber_work - *absorber_work;
+        stats.thin_absorbers = Some(absorber_stats);
+    }
     stats.foreground_shadow_rays = beauty_stats.shadow_rays;
     stats.foreground_blocked_rays = beauty_stats.blocked_rays;
     stats.receiver_shadow_rays = receiver_stats.shadow_rays;
@@ -623,4 +732,39 @@ fn render_raw(
         stats.cutout = Some(cutout_stats);
     }
     Ok(stats)
+}
+
+// Find the nearest accepted ordinary surface (including true cutouts), not the
+// first arbitrary BVH candidate. Nothing behind it, or the emitter, transmits.
+#[allow(clippy::too_many_arguments)]
+fn segment(
+    g: &Geometry,
+    textures: &TextureSet,
+    plan: &AbsorberPlan,
+    sheets: &[absorber::Sheet<'_>],
+    cutouts: &CutoutPlan,
+    ray: &Ray,
+    skip: Option<usize>,
+    work: &mut u64,
+    mask_work: &mut u64,
+    mask_stats: &mut cutout::CutoutCandidates,
+    sheet_work: &mut u64,
+    crossings: &mut u64,
+) -> Result<Option<V3>, String> {
+    let opaque = g.index.closest_hit(
+        ray,
+        work,
+        |i| Some(i) != skip && !plan.is_sheet(g.triangles[i].surface),
+        |h| cutouts.accepts(g, textures, h, mask_work, mask_stats),
+    )?;
+    let t = absorber::transmission(
+        sheets,
+        textures,
+        ray,
+        opaque.as_ref().map_or(ray.t_max, |h| h.t),
+        sheet_work,
+        work,
+        crossings,
+    )?;
+    Ok(opaque.is_none().then_some(t))
 }

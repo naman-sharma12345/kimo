@@ -4,8 +4,8 @@
 //! shutter taps; no fictional subframe camera/plate reconstruction.
 use super::{
     admit_total_rays, checked_pixels, prepare_plan, render_raw, resolve_pixel, shadow_catcher,
-    texture_plan, validate_plate, CompositeOutput, CompositeStats, CutoutMaterial, CutoutPlan,
-    ExposurePixel, Frame, Scene, TextureSet, MAX_TRAVERSAL,
+    texture_plan, validate_plate, AbsorberPlan, CompositeOutput, CompositeStats, CutoutMaterial,
+    CutoutPlan, ExposurePixel, Frame, Scene, TextureSet, ThinAbsorber, MAX_TRAVERSAL,
 };
 use crate::{
     camera_projection::Camera,
@@ -96,6 +96,9 @@ pub(crate) struct RegisteredSequenceRunner<'a> {
     cutouts: CutoutPlan,
     planned_cutout_fetches: u64,
     cutout_work: u64,
+    absorbers: AbsorberPlan,
+    planned_absorber_work: u64,
+    absorber_work: u64,
 }
 fn apply_sample(
     sampled: &mut Scene,
@@ -131,6 +134,12 @@ fn add_tap_stats(total: &mut CompositeStats, tap: CompositeStats) {
     total.textured_subsamples += tap.textured_subsamples;
     total.charged_texture_fetches += tap.charged_texture_fetches;
     total.validated_normal_chart_triangles += tap.validated_normal_chart_triangles;
+    if let Some(sheet) = tap.thin_absorbers {
+        total
+            .thin_absorbers
+            .get_or_insert_with(Default::default)
+            .add(sheet);
+    }
     if let Some(mask) = tap.cutout {
         total.cutout.get_or_insert_with(Default::default).add(mask);
     }
@@ -149,6 +158,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
         shutter: RegisteredShutter,
         map_count: usize,
         cutouts: &[CutoutMaterial],
+        absorbers: &[ThinAbsorber],
     ) -> Result<(), String> {
         shutter.validate()?;
         if !(1..=16).contains(&count)
@@ -164,7 +174,11 @@ impl<'a> RegisteredSequenceRunner<'a> {
             .ok_or("limit_exceeded: registered shot primary sample count")?;
         let cutout_plan = CutoutPlan::new(scene, cutouts, Some(map_count))?;
         cutout_plan.preflight(primary, scene, opts)?;
-        texture_plan(scene, Some(map_count), primary, cutouts)?;
+        let sheet = AbsorberPlan::new(scene, absorbers, cutouts, Some(map_count))?;
+        if !sheet.is_empty() {
+            sheet.bound(CutoutPlan::ray_bound(primary, scene, opts)?)?;
+        }
+        texture_plan(scene, Some(map_count), primary, cutouts, absorbers)?;
         Ok(())
     }
 
@@ -182,6 +196,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
         shutter: RegisteredShutter,
         textures: Option<&'a TextureSet>,
         cutout_bindings: &[CutoutMaterial],
+        absorber_bindings: &[ThinAbsorber],
     ) -> Result<Self, String> {
         shutter.validate()?;
         if !(1..=16).contains(&count)
@@ -216,14 +231,25 @@ impl<'a> RegisteredSequenceRunner<'a> {
             .ok_or("limit_exceeded: registered shot primary sample count")?;
         let cutouts = CutoutPlan::new(scene, cutout_bindings, textures.map(TextureSet::len))?;
         let conservative_cutout_fetches = cutouts.preflight(primary, scene, opts)?;
+        let absorbers = AbsorberPlan::new(
+            scene,
+            absorber_bindings,
+            cutout_bindings,
+            textures.map(TextureSet::len),
+        )?;
+        if !absorbers.is_empty() {
+            absorbers.bound(CutoutPlan::ray_bound(primary, scene, opts)?)?;
+        }
         let planned_texture_fetches = texture_plan(
             scene,
             textures.map(TextureSet::len),
             primary,
             cutout_bindings,
+            absorber_bindings,
         )?;
         if let Some(set) = textures {
             cutouts.validate_textures(set)?;
+            absorbers.validate_maps(set)?;
             // Complete role validation before any plate checkout.
             for surface in &scene.materials {
                 set.validate_surface(surface)?;
@@ -274,6 +300,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
                 tap_planned_rays,
             });
         }
+        let planned_absorber_work = absorbers.bound(planned_rays)?;
         let planned_cutout_fetches = cutouts.fetch_bound(planned_rays)?;
         if planned_cutout_fetches > conservative_cutout_fetches {
             return Err("internal: registered cutout ray plan exceeded preflight".into());
@@ -297,7 +324,16 @@ impl<'a> RegisteredSequenceRunner<'a> {
             cutouts,
             planned_cutout_fetches,
             cutout_work: planned_cutout_fetches,
+            absorbers,
+            planned_absorber_work,
+            absorber_work: planned_absorber_work,
         })
+    }
+    pub(crate) fn planned_absorber_work(&self) -> u64 {
+        self.planned_absorber_work
+    }
+    pub(crate) fn charged_absorber_work(&self) -> u64 {
+        self.planned_absorber_work - self.absorber_work
     }
     pub(crate) fn frames(&self) -> &[RegisteredFramePlan] {
         &self.frames
@@ -366,6 +402,8 @@ impl<'a> RegisteredSequenceRunner<'a> {
                 &mut self.texture_work,
                 &self.cutouts,
                 &mut self.cutout_work,
+                &self.absorbers,
+                &mut self.absorber_work,
                 None,
             )?;
         } else {
@@ -399,6 +437,8 @@ impl<'a> RegisteredSequenceRunner<'a> {
                     &mut self.texture_work,
                     &self.cutouts,
                     &mut self.cutout_work,
+                    &self.absorbers,
+                    &mut self.absorber_work,
                     Some(&mut accum),
                 )?;
                 add_tap_stats(&mut stats, tap);

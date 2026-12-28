@@ -619,6 +619,21 @@ pub(super) fn transfer_at_visibility(
     work: &mut u64,
     mut blocked: impl FnMut(&Ray, &mut u64) -> Result<bool, String>,
 ) -> Result<V3, String> {
+    transfer_at_transmission(p,n,beams,ambient,has_geometry,stats,work,|ray,work|{
+        Ok((!blocked(ray,work)?).then_some([1.;3]))
+    })
+}
+
+pub(super) fn transfer_at_transmission(
+    p: V3,
+    n: V3,
+    beams: &[Beam],
+    ambient: V3,
+    has_geometry: bool,
+    stats: &mut Stats,
+    work: &mut u64,
+    mut visibility: impl FnMut(&Ray, &mut u64) -> Result<Option<V3>, String>,
+) -> Result<V3, String> {
     // Accumulate visible and total irradiance independently: all-lit terms are
     // bit-identical, and ambient much dimmer than the blocked emitter is not lost
     // to catastrophic cancellation (unlike 1 - removed/total).
@@ -658,12 +673,12 @@ pub(super) fn transfer_at_visibility(
         for j in 0..3 {
             total[j] += e[j];
         }
-        let blocked = if has_geometry {
+        let transmitted = if has_geometry {
             stats.shadow_rays += 1;
             // Finite point-light segment; a blocker beyond the emitter is irrelevant.
             // No map-resolution, normal or constant world-scale bias. The receiver is
             // not part of caster geometry and a shared contact boundary is closed.
-            blocked(
+            visibility(
                 &Ray {
                     origin: p,
                     direction: dir,
@@ -673,15 +688,13 @@ pub(super) fn transfer_at_visibility(
                 work,
             )?
         } else {
-            false
+            Some([1.;3])
         };
-        if blocked {
-            stats.blocked_rays += 1;
-        } else {
+        if let Some(t)=transmitted {
             for j in 0..3 {
-                visible[j] += e[j];
+                visible[j] += e[j]*t[j];
             }
-        }
+        }else{stats.blocked_rays+=1;}
     }
     Ok(std::array::from_fn(|j| {
         if total[j] == 0. {
