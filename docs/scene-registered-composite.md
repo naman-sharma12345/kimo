@@ -619,3 +619,43 @@ spherical integral and actual foreground/receiver connection counters.
 The black-probe identity and opaque previous workflows retain exact words.
 SDK and real stock fixtures:
 `tools/validation/scene_registered_probe_{reference,stock}.py`.
+
+### Native articulated character geometry (registered sequence only)
+
+A registered shot may now include the existing editable native `skin`
+source described in [skin rig](skin-rig.md). Joint keys, inverse binds,
+normalized influences, linear blend or rigid dual quaternion skinning,
+and sparse additive pre-skin morph tracks are evaluated at every actual
+rational shutter midpoint. There is no preliminary center-pose warp or
+averaged RGBA deformation. Original editable descriptors and keys remain
+unchanged in the output provenance.
+
+Every distinct referenced rig produces exactly **one** actual posed
+indexed stream per shutter tap. All instances of that source share it, and
+then apply their own sampled scene-node world transforms before building
+the same native ray geometry. As a result, camera coverage, highlights,
+foreground occlusion, receiver casts, true geometric UV cutouts, direct
+lights and reviewed spherical probes all address the actual deformed
+triangles. Existing native authored UV/tangent validation and strict
+normal/geometry admission still apply. Skinning is compatible with a
+separate rigid absorbing optical sheet, but a deforming rig may not itself
+bind the pure planar optical-sheet role.
+
+Whole-shot admission bounds actual topology, including instances, unique
+rig sources (max16), influence rows (max8), joint/morph keys (max262144
+aggregate), sparse corrections and a conservative pose evaluation limit
+(64M operation units or session max_samples), plus existing camera/light,
+geometry and traversal caps. The native sampler does not clone the immutable
+rig and keys per tap; it replaces a private posed source in the compiler
+shell. Folded/singular/degenerate native geometry is refused rather than
+approximated (including failures late in a shot; no partial package is
+published). Per-frame and total pose counts provide the actual unique
+stream and instanced triangle evidence. Native normal/tangent interpolation
+retains the existing skin differential approximation, not strain or cloth
+simulation. No topology-varying mesh cache, automatic tracking, inverse
+rigging or arbitrary USD deformation graph claim is made.
+
+Actual independent SDK pose, camera, shadow and physical lighting proof:
+`tools/validation/scene_registered_rig_reference.py`. Real CC0 textured
+articulated studio sculpture:
+`tools/validation/scene_registered_rig_stock.py`.
