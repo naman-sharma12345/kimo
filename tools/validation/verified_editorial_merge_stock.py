@@ -119,12 +119,17 @@ def panel(out,proof):
     d.text((20,532),f"{proof['complete_rgba_float32_comparisons']} exact full-frame comparisons / {proof['exact_pcm16_codes']:,} native PCM16 channel codes",font_size=20,fill="#65e5cf")
     d.text((20,568),"One atomic merge, not a clip sort: current dual-system J cut and fixed multicam mic bed preserved.",font_size=16,fill="#bfe2ee")
     x0=135;unit=26
-    for label,y in [("Current",625),("Incoming edit",672),("Merged",719)]:
+    blue,neutral,green="#207b95","#557794","#58aa90"
+    before_tail=[(10,16,neutral),(16,22,neutral),(25,30,neutral),(30,35,neutral)]
+    incoming_tail=[(10,12,neutral),(12,19,green),(19,22,neutral),(25,27,neutral),(27,35,green)]
+    rows=[("Current",625,[(1,7,blue),(7,10,blue),*before_tail]),
+          ("Incoming edit",672,[(1,6,neutral),(6,10,neutral),*incoming_tail]),
+          ("Merged",719,[(1,7,blue),(7,10,blue),*incoming_tail])]
+    for label,y,segments in rows:
         d.text((20,y+2),label,font_size=16,fill="white")
-        for a,b,color in ([(1,7,"#207b95"),(7,10,"#207b95"),(10,16,"#557794"),(16,22,"#557794"),(25,35,"#557794")] if label=="Current" else
-            [(1,10,"#207b95"),(10,12,"#557794"),(12,19,"#58aa90"),(19,22,"#557794"),(25,27,"#557794"),(27,35,"#58aa90")]):
-            d.rectangle((x0+a*unit,y,x0+b*unit-2,y+22),fill=color)
-        for f in [1,7,12,19,25,27]:d.text((x0+f*unit,y+24),str(f),fill="#d3e8e9",font_size=12)
+        for a,b,color in segments:d.rectangle((x0+a*unit,y,x0+b*unit-2,y+22),fill=color)
+        for f in sorted({v for a,b,_ in segments for v in (a,b)}):
+            d.text((x0+f*unit,y+24),str(f),fill="#d3e8e9",font_size=12)
     im.save(out/"verified-editorial-merge-stock.png")
 
 
