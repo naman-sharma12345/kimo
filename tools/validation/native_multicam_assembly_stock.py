@@ -106,7 +106,7 @@ def cross_guard(exe,out):
     # registry flag; the asset's real immutable evidence must be admitted.
     path=out/"cross-guard-original-vfr.mp4"
     subprocess.run(["ffmpeg","-v","error","-nostdin","-f","lavfi","-i","testsrc2=s=96x64:r=25:d=1.2",
-        "-vf","select=not(eq(n\,4)+eq(n\,12)),setsar=1","-filter_threads","1","-an","-c:v","libx264","-qp","0","-g","1","-bf","0",
+        "-vf",r"select=not(eq(n\,4)+eq(n\,12)),setsar=1","-filter_threads","1","-an","-c:v","libx264","-qp","0","-g","1","-bf","0",
         "-pix_fmt","yuv420p","-threads:v","1","-x264-params","colorprim=bt709:transfer=bt709:colormatrix=bt709",
         "-color_range","tv","-colorspace","bt709","-color_primaries","bt709","-color_trc","bt709","-chroma_sample_location","left",
         "-enc_time_base","1:1000","-video_track_timescale","1000","-fps_mode","passthrough",str(path)],check=True)
