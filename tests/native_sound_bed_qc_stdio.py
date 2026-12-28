@@ -54,7 +54,7 @@ def oracle(folder,r,lanes,encoding):
     m=json.loads((folder/'manifest.json').read_bytes())
     assert r['manifest_schema']==m['schema']
     assert (r['sample_frames'],r['sample_rate'],r['bwf_time_reference'],r['manifest_sha256'])==(COUNT,SR,ZERO+START,digest(folder/'manifest.json'))
-    total=0;momerr=peakerr=pairerr=0.;details={};distinct=0
+    total=0;momerr=peakerr=peakdberr=pairerr=0.;details={};distinct=0
     for j,(row,manifest,layout) in enumerate(zip(r['outputs'],m['outputs'],LAYOUTS)):
         name,ff_layout,names,mask=layout
         assert (row['layout'],row['channel_mask'],row['file'],row['encoding'])==(name,mask,name+'.wav',encoding)
@@ -91,7 +91,7 @@ def oracle(folder,r,lanes,encoding):
             rms=math.sqrt(math.fsum(v*v for v in x)/COUNT);abspeak=max(map(abs,x))
             tp=independent_peak(x);trues.append(tp)
             momerr=max(momerr,almost(speaker['mean_dc_linear'],means[i]),almost(speaker['rms_linear'],rms))
-            peakerr=max(peakerr,almost(speaker['estimated_true_peak_linear'],tp),almost(speaker['estimated_true_peak_dbtp'],db(tp)))
+            peakerr=max(peakerr,almost(speaker['estimated_true_peak_linear'],tp));peakdberr=max(peakdberr,almost(speaker['estimated_true_peak_dbtp'],db(tp)))
             assert speaker['sample_peak_linear']==abspeak;almost(speaker['sample_peak_dbfs'],db(abspeak))
             assert speaker['digital_zero_samples']==sum(v==0 for v in x)
             assert speaker['digital_silence']==all(v==0 for v in x)
@@ -111,7 +111,7 @@ def oracle(folder,r,lanes,encoding):
         almost(row['estimated_true_peak_linear'],max(trues));almost(row['estimated_true_peak_dbtp'],db(max(trues)))
         details[name]={'peaks':trues,'samples':[max(map(abs,x)) for x in channels]}
         total+=len(raw)
-    return dict(bytes=total,moment_error=momerr,peak_error=peakerr,pair_error=pairerr,pairs=distinct,details=details)
+    return dict(bytes=total,moment_error=momerr,peak_error=peakerr,peak_db_error=peakdberr,pair_error=pairerr,pairs=distinct,details=details)
 
 def late_race(c,folder,d):
     """Opt-in Linux actual closed-handle race: mutate stereo only after
@@ -249,7 +249,8 @@ def proof(k,d):
     assert inspect(c,nominal,digest(nominal/'manifest.json'))['outputs']==r['outputs'] and c('get_project')==before
     result=dict(verified_actual_payload_bytes=nom['bytes']+flt['bytes'],layouts=3,named_pairs_per_package=nom['pairs'],
                 maximum_moment_absolute_error=max(nom['moment_error'],flt['moment_error']),
-                maximum_peak_absolute_error=max(nom['peak_error'],flt['peak_error']),
+                maximum_peak_linear_absolute_error=max(nom['peak_error'],flt['peak_error']),
+                maximum_peak_dbtp_absolute_error=max(nom['peak_db_error'],flt['peak_db_error']),
                 maximum_correlation_absolute_error=max(nom['pair_error'],flt['pair_error']),
                 pcm24=nom['details'],float32=flt['details'],source_offline_recheck=True,late_member_rehash_race=race,refusals=refusals,
                 no_loudness_certification=True)

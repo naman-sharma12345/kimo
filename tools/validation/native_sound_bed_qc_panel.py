@@ -46,7 +46,7 @@ def main():
     txt(1050,329,'Verified package facts',27,fg,True)
     entries=[(f"{m['verified_actual_payload_bytes']:,} exact PCM bytes",'Independent original-word + FFmpeg oracle.'),
              (f"{m['named_pairs_per_package']} named correlations",'Constant or silent correlations undefined.'),
-             (f"{m['maximum_peak_absolute_error']:.2e} peak error",'Compared with independent finite convolution.'),
+             (f"{m['maximum_peak_linear_absolute_error']:.2e} peak error",'Compared with independent finite convolution.'),
              (f"{m['refusals']} rejected QC cases",'Incorrect metadata, hashes and speaker gates.'),
              ('Original sources offline','Delivery QC never pretends to replay source edits.')]
     for i,(a,b) in enumerate(entries):
