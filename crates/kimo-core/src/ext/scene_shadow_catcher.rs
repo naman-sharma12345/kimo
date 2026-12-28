@@ -242,10 +242,10 @@ pub fn commands() -> Vec<Command> {
     }
 },Command{
     name:"render_scene3d_registered_composite_sequence",
-    description:"Render an exact reviewed opaque scene-linear FLOAT32 EXR plate shot into a new verified timeline-ingestible EXR sequence. Explicit per_frame_frozen_pinhole registration: native authored camera rails sampled at each exact rational record frame timestamp and frozen during that already-exposed plate frame. Actual native node TRS and direct light animation evaluated at 1 center or 2/4/8 rational box-shutter taps; each joint subpixel chooses nearest actual CGI or finite authored planar receiver/holdout, evaluates native GGX/actual geometric shadows, accumulates raw f64 radiance across all taps then converts to FLOAT32 once. Plate pixels held constant within each frame exposure; no optical flow, interpolated photographic depth, actual moving plate-camera shutter reconstruction, textures or recursive transport. 1..16 contiguous reviewed frames, <=64 total taps, shared whole-shot ray/traversal and geometry budgets. Each source is privately copied with exact manifest SHA before decode; originals reverified at final publication. Canonically numbered opaque straight EXRs reopened and word-hashed, manifest.json and editable scene/animation/exposure provenance.json, atomic no-clobber new directory on Windows/Linux. Not a timeline mutation.",
+    description:"Render an exact reviewed opaque scene-linear FLOAT32 EXR plate shot into a new verified timeline-ingestible EXR sequence. Explicit per_frame_frozen_pinhole registration: native authored camera rails sampled at each exact rational record frame timestamp and frozen during that already-exposed plate frame. Actual native node TRS and direct light animation evaluated at 1 center or 2/4/8 rational box-shutter taps; each joint subpixel chooses nearest actual CGI or finite authored planar receiver/holdout, evaluates native GGX/actual geometric shadows, accumulates raw f64 radiance across all taps then converts to FLOAT32 once. Plate pixels held constant within each frame exposure. Optional reviewed_textures binds exact SHA/byte-verified opaque TIFF base/packed metal-rough/AO/normal maps; immutable working-linear/data mip set prepared once per shot from private snapshots, actual ray UV derivatives and native tangent-frame shading per correlated sample; declared authored normal tangents required. No texture alpha/cutout/displacement, optical flow, inferred photographic depth, moving plate-camera shutter reconstruction or recursive transport. 1..16 contiguous reviewed frames, <=64 total taps, shared whole-shot ray/traversal and geometry budgets. Each source is privately copied with exact manifest SHA before decode; originals reverified at final publication. Canonically numbered opaque straight EXRs reopened and word-hashed, manifest.json and editable scene/animation/exposure provenance.json, atomic no-clobber new directory on Windows/Linux. Not a timeline mutation.",
     mutates:false,
     schema:obj(vec![
-        ("scene",json!({"type":"object","description":"Explicit native primitive/indexed stream scene, ordinary untextured opaque GGX; authored pinhole camera-v2."})),
+        ("scene",json!({"type":"object","description":"Explicit native primitive/indexed stream scene, opaque GGX with optional reviewed material texture slots; authored pinhole camera-v2."})),
         ("animation",json!({"type":"object","description":"Existing native Animation: node TRS, centered per-frame camera pose and direct light tracks. Camera held frozen within each already-exposed plate frame."})),
         ("options",json!({"type":"object","properties":{
             "receiver":{"type":"object"},
@@ -263,6 +263,14 @@ pub fn commands() -> Vec<Command> {
             "denominator":{"type":"integer","minimum":1,"maximum":4096},
             "samples":{"type":"integer","enum":[1,2,4,8]}},
             "required":["open_offset","close_offset","denominator","samples"],"additionalProperties":false})),
+        ("reviewed_textures",json!({"type":"array","minItems":1,"maxItems":16,"items":{"type":"object",
+            "properties":{"source_path":{"type":"string","description":"Absolute reviewed original opaque TIFF"},
+                "bytes":{"type":"integer","minimum":1,"maximum":536870912},
+                "sha256":{"type":"string","description":"Exact reviewed original SHA256"},
+                "domain":{"type":"object","description":"Native {kind:color,gamut_id,transfer} or {kind:data}"},
+                "transform":{"type":"object","description":"Existing explicit UV offset, signed scale, rotation degrees"}},
+            "required":["source_path","bytes","sha256","domain"],"additionalProperties":false}})),
+        ("normal_tangent_contract",json!({"type":"string","const":"authored_native_uv_tangent_frame","description":"Required only when a referenced material has a normal map; caller asserts actual tangent-space UV basis, not an arbitrary placeholder."})),
         ("output_dir",s("new absolute directory; verified EXR sequence plus provenance; no overwrite")),
     ],&["scene","animation","options","plate_directory","manifest_sha256","registration","shutter","output_dir"]),
     run:run_composite_sequence
@@ -270,11 +278,11 @@ pub fn commands() -> Vec<Command> {
 }
 
 fn run_composite_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
-    use crate::ext::verified_exr_sequence::{hash_frame,input_plate::ReviewedPlateSequence,output_package::OutputSequence};
+    use crate::ext::verified_exr_sequence::{hash_frame,input_plate::ReviewedPlateSequence,output_package::OutputSequence,shot_textures::{ReviewedTexture,ReviewedTextures}};
     use crate::threed::{animate::Animation,scene_beauty::{RegisteredSequenceRunner,RegisteredShutter}};
-    let keys=["scene","animation","options","plate_directory","manifest_sha256","registration","shutter","output_dir"];
+    let keys=["scene","animation","options","plate_directory","manifest_sha256","registration","shutter","output_dir","reviewed_textures","normal_tangent_contract"];
     if a.as_object().is_none_or(|m|m.keys().any(|k|!keys.contains(&k.as_str()))) {
-        return Err("unsupported_registered_composite_sequence: unknown argument (retime, motion camera, texture and transport are not admitted)".into());
+        return Err("unsupported_registered_composite_sequence: unknown argument (retime, motion camera, unreviewed texture and transport are not admitted)".into());
     }
     if str_arg(a,"registration")?!="per_frame_frozen_pinhole"{
         return Err("invalid_registered_composite_sequence: explicitly register each plate to the authored center-camera pose; no moving-camera shutter reconstruction".into());
@@ -285,11 +293,41 @@ fn run_composite_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
     let shutter:RegisteredShutter=read(a,"shutter")?;
     let reviewed=ReviewedPlateSequence::open(Path::new(str_arg(a,"plate_directory")?),str_arg(a,"manifest_sha256")?)?;
     let spec=reviewed.spec();
+    let reviewed_maps=if a.get("reviewed_textures").is_some(){
+        Some(ReviewedTextures::new(read::<Vec<ReviewedTexture>>(a,"reviewed_textures")?)?)
+    }else{None};
+    let mut early_package=None;
+    if let Some(maps)=&reviewed_maps{
+        // Preflight the same authored geometry and whole-shot texture fetch
+        // bound before reading any TIFF. Role domains/texels are validated
+        // against the prepared immutable set before the first plate checkout.
+        RegisteredSequenceRunner::preflight_reviewed_textures(&scene,&options,spec.width as usize,
+            spec.height as usize,spec.frame_count,shutter,maps.len())?;
+        let needs_normal_basis=scene.nodes.iter().any(|n|scene.materials[n.material].normal.is_some());
+        if needs_normal_basis && a.get("normal_tangent_contract").and_then(Value::as_str)!=Some("authored_native_uv_tangent_frame"){
+            return Err("reviewed registered normal maps require explicit authored_native_uv_tangent_frame contract; no inferred placeholder tangent frame".into());
+        }
+        if !needs_normal_basis && a.get("normal_tangent_contract").is_some(){
+            return Err("normal_tangent_contract is only admitted with a referenced normal map".into());
+        }
+        early_package=Some(OutputSequence::new(Path::new(str_arg(a,"output_dir")?),spec)?);
+    }else if a.get("normal_tangent_contract").is_some(){
+        return Err("normal_tangent_contract requires reviewed_textures".into());
+    }
+    let prepared=match reviewed_maps{
+        Some(maps)=>Some(maps.prepare(early_package.as_ref().ok_or("missing private texture stage")?.stage(),spec.gamut)?),
+        None=>None,
+    };
     let mut runner=RegisteredSequenceRunner::prepare(
         &scene,&animation,&options,spec.width as usize,spec.height as usize,
         spec.first_frame,spec.frame_count,(spec.rate_num,spec.rate_den),shutter,
+        prepared.as_ref().map(|p|&p.set),
     )?;
-    let mut package=OutputSequence::new(Path::new(str_arg(a,"output_dir")?),spec)?;
+    // Preserve the old untextured admission-before-output-stage order.
+    let mut package=match early_package{
+        Some(p)=>p,
+        None=>OutputSequence::new(Path::new(str_arg(a,"output_dir")?),spec)?,
+    };
     let scratch=package.stage().join("reviewed-inputs");
     std::fs::create_dir(&scratch).map_err(|e|e.to_string())?;
     let mut frame_stats=Vec::with_capacity(spec.frame_count);
@@ -312,18 +350,37 @@ fn run_composite_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
     let samples=runner.samples_per_pixel();
     // Preserve original editable descriptor/animation/options and exact clock
     // as a sidecar. Only canonical EXRs + these two JSONs are published.
-    let provenance=json!({"schema":"kimo.registered-cg-shot.1",
+    let mut provenance=json!({"schema":"kimo.registered-cg-shot.1",
         "registration":"per_frame_frozen_pinhole","camera_model":"pinhole frozen per reviewed frame across exposure taps",
         "source":reviewed.provenance(),"scene":scene,"animation":animation,"options":options,"shutter":shutter,
         "frame_plan":runner.frames(),"time_sampling":"exact rational source frame timestamp and rational interior box-shutter midpoints, one f64 time conversion",
         "joint_before_resolve":true,"plate_sampling":"original plate pixel constant across authored frame exposure and subpixels",
         "ray_plan":planned,"actual_traversal_work":traversal,"compiled_triangle_samples":triangles,"samples_per_pixel":samples,"frame_stats":frame_stats});
-    let receipt=package.finish_checked(provenance,||reviewed.verify_originals())?;
-    Ok(json!({"package":receipt,"size":[spec.width,spec.height],"first_frame":spec.first_frame,"frame_count":spec.frame_count,
+    let texture_stats=prepared.as_ref().map(|maps|json!({
+        "profile":"reviewed_opaque_native_pbr_tiff",
+        "texture_count":maps.set.len(),"texture_mip_bytes":maps.set.mip_bytes(),
+        "prepared_once_per_shot":true,"source_snapshot_sha_verified":true,
+        "planned_texture_fetches":runner.planned_texture_fetches(),
+        "charged_texture_fetches":runner.charged_texture_fetches(),
+        "normal_tangent_contract":a.get("normal_tangent_contract"),
+        "texture_alpha":"opaque_only_no_cutout_or_displacement",
+        "filtering":"native ray-footprint isotropic area-correct mip sampling"}));
+    if let (Some(maps),Some(stats))=(&prepared,&texture_stats){
+        provenance["reviewed_textures"]=json!(maps.inputs());
+        provenance["texture_stats"]=stats.clone();
+    }
+    let receipt=package.finish_checked(provenance,||{
+        reviewed.verify_originals()?;
+        if let Some(maps)=&prepared{maps.verify_originals()?;}
+        Ok(())
+    })?;
+    let mut response=json!({"package":receipt,"size":[spec.width,spec.height],"first_frame":spec.first_frame,"frame_count":spec.frame_count,
         "rate":{"num":spec.rate_num,"den":spec.rate_den},"gamut_id":spec.gamut,"reference_white_nits":spec.reference_white_nits,
         "registration":"per_frame_frozen_pinhole","shutter":shutter,"samples_per_pixel":samples,
         "planned_rays":planned,"actual_traversal_work":traversal,"compiled_triangle_samples":triangles,
         "joint_before_resolve":true,"source_snapshot_sha_verified":true,"output_words_reopened_verified":true,
         "output":"canonical verified straight opaque FLOAT32 EXR sequence and editable native provenance",
-        "frame_stats":frame_stats,"frame_plan":runner.frames()}))
+        "frame_stats":frame_stats,"frame_plan":runner.frames()});
+    if let Some(stats)=texture_stats{response["texture_stats"]=stats;}
+    Ok(response)
 }

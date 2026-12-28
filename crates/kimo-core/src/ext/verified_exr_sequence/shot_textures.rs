@@ -63,6 +63,10 @@ impl ReviewedTextures {
         Ok(Self { inputs })
     }
 
+    pub(crate) fn len(&self) -> usize {
+        self.inputs.len()
+    }
+
     pub(crate) fn prepare(self, stage: &Path, gamut: usize) -> Result<PreparedTextures, String> {
         // OutputSequence uses a private no-clobber stage. These intermediates
         // never enter its final member manifest or editable source provenance.
@@ -135,7 +139,7 @@ impl PreparedTextures {
             crate::guard::check();
             let f =
                 bounded_fingerprint(Path::new(&entry.source_path), entry.bytes, MAX_FILE, None)?;
-            if f.sha256 != entry.sha256 || f.stamp != *stamp {
+            if f.sha256 != entry.sha256 || &f.stamp != stamp {
                 return Err("reviewed shot texture original changed before publication".into());
             }
         }

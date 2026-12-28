@@ -4,7 +4,8 @@
 //! shutter taps; no fictional subframe camera/plate reconstruction.
 use super::{
     admit_total_rays, checked_pixels, prepare_plan, render_raw, resolve_pixel, shadow_catcher,
-    validate_plate, CompositeOutput, CompositeStats, ExposurePixel, Frame, Scene, MAX_TRAVERSAL,
+    texture_plan, validate_plate, CompositeOutput, CompositeStats, ExposurePixel, Frame, Scene,
+    TextureSet, MAX_TRAVERSAL,
 };
 use crate::{
     camera_projection::Camera,
@@ -80,6 +81,7 @@ pub(crate) struct RegisteredSequenceRunner<'a> {
     original: &'a Scene,
     animation: &'a Animation,
     opts: &'a shadow_catcher::Options,
+    textures: Option<&'a TextureSet>,
     sampled: Scene,
     w: usize,
     h: usize,
@@ -89,6 +91,8 @@ pub(crate) struct RegisteredSequenceRunner<'a> {
     compiled_triangle_samples: u64,
     next: usize,
     work: u64,
+    planned_texture_fetches: u64,
+    texture_work: u64,
 }
 fn apply_sample(
     sampled: &mut Scene,
@@ -121,9 +125,39 @@ fn add_tap_stats(total: &mut CompositeStats, tap: CompositeStats) {
     total.area_samples = total.area_samples.max(tap.area_samples);
     total.planned_rays += tap.planned_rays;
     total.traversal_work += tap.traversal_work;
+    total.textured_subsamples += tap.textured_subsamples;
+    total.charged_texture_fetches += tap.charged_texture_fetches;
 }
 
 impl<'a> RegisteredSequenceRunner<'a> {
+    /// Reject invalid bindings and whole-shot fetch work before opening any
+    /// TIFF or constructing its mip pyramid. The prepared set separately
+    /// validates actual role domains and normal texels.
+    pub(crate) fn preflight_reviewed_textures(
+        scene: &Scene,
+        opts: &shadow_catcher::Options,
+        w: usize,
+        h: usize,
+        count: usize,
+        shutter: RegisteredShutter,
+        map_count: usize,
+    ) -> Result<(), String> {
+        shutter.validate()?;
+        if !(1..=16).contains(&count)
+            || count.checked_mul(shutter.samples).is_none_or(|v| v > 64)
+            || !matches!(opts.pixel_grid, 1 | 2 | 4)
+        {
+            return Err("invalid registered textured shot frame/shutter/grid bounds".into());
+        }
+        crate::threed::scene::validate(scene)?;
+        let primary = (checked_pixels(w, h)? as u64)
+            .checked_mul((opts.pixel_grid * opts.pixel_grid) as u64)
+            .and_then(|n| n.checked_mul((count * shutter.samples) as u64))
+            .ok_or("limit_exceeded: registered shot primary sample count")?;
+        texture_plan(scene, Some(map_count), primary)?;
+        Ok(())
+    }
+
     /// Pre-plan every tap before a plate snapshot, output frame or geometry
     /// build. One shot-wide ray/geometry plan and actual traversal counter.
     pub(crate) fn prepare(
@@ -136,6 +170,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
         count: usize,
         rate: (i64, i64),
         shutter: RegisteredShutter,
+        textures: Option<&'a TextureSet>,
     ) -> Result<Self, String> {
         shutter.validate()?;
         if !(1..=16).contains(&count)
@@ -164,6 +199,17 @@ impl<'a> RegisteredSequenceRunner<'a> {
         }
         crate::threed::scene::validate(scene)?;
         super::super::validate_shutter_animation(scene, animation)?;
+        let primary = (pixels as u64)
+            .checked_mul((opts.pixel_grid * opts.pixel_grid) as u64)
+            .and_then(|n| n.checked_mul((count * shutter.samples) as u64))
+            .ok_or("limit_exceeded: registered shot primary sample count")?;
+        let planned_texture_fetches = texture_plan(scene, textures.map(TextureSet::len), primary)?;
+        if let Some(set) = textures {
+            // Complete role validation before any plate checkout.
+            for surface in &scene.materials {
+                set.validate_surface(surface)?;
+            }
+        }
         let (clone_bytes, compiled_triangle_samples) =
             super::super::shutter_clone_budget(scene, count * shutter.samples)?;
         let accum_bytes = if shutter.samples > 1 {
@@ -190,7 +236,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
             let mut frame_rays = 0u64;
             for &t in &tap_times_seconds {
                 apply_sample(&mut sampled, scene, animation, t, camera_at_center)?;
-                let plan = prepare_plan(&sampled, w, h, opts)?;
+                let plan = prepare_plan(&sampled, w, h, opts, textures)?;
                 frame_rays = frame_rays
                     .checked_add(plan.planned)
                     .ok_or("limit_exceeded: registered frame planned rays")?;
@@ -213,6 +259,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
             original: scene,
             animation,
             opts,
+            textures,
             sampled,
             w,
             h,
@@ -222,6 +269,8 @@ impl<'a> RegisteredSequenceRunner<'a> {
             compiled_triangle_samples,
             next: 0,
             work: MAX_TRAVERSAL,
+            planned_texture_fetches,
+            texture_work: planned_texture_fetches,
         })
     }
     pub(crate) fn frames(&self) -> &[RegisteredFramePlan] {
@@ -238,6 +287,12 @@ impl<'a> RegisteredSequenceRunner<'a> {
     }
     pub(crate) fn traversal_work(&self) -> u64 {
         MAX_TRAVERSAL - self.work
+    }
+    pub(crate) fn planned_texture_fetches(&self) -> u64 {
+        self.planned_texture_fetches
+    }
+    pub(crate) fn charged_texture_fetches(&self) -> u64 {
+        self.planned_texture_fetches - self.texture_work
     }
     pub(crate) fn render_next(
         &mut self,
@@ -265,7 +320,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
                 fp.tap_times_seconds[0],
                 fp.camera_at_center,
             )?;
-            let p = prepare_plan(&self.sampled, self.w, self.h, self.opts)?;
+            let p = prepare_plan(&self.sampled, self.w, self.h, self.opts, self.textures)?;
             if p.planned != fp.tap_planned_rays[0] {
                 return Err("internal: registered shot sampled ray plan changed".into());
             }
@@ -275,6 +330,8 @@ impl<'a> RegisteredSequenceRunner<'a> {
                 &mut plate,
                 p,
                 &mut self.work,
+                self.textures,
+                &mut self.texture_work,
                 None,
             )?;
         } else {
@@ -294,7 +351,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
                     t,
                     fp.camera_at_center,
                 )?;
-                let p = prepare_plan(&self.sampled, self.w, self.h, self.opts)?;
+                let p = prepare_plan(&self.sampled, self.w, self.h, self.opts, self.textures)?;
                 if p.planned != expected {
                     return Err("internal: registered shot sampled ray plan changed".into());
                 }
@@ -304,6 +361,8 @@ impl<'a> RegisteredSequenceRunner<'a> {
                     &mut plate,
                     p,
                     &mut self.work,
+                    self.textures,
+                    &mut self.texture_work,
                     Some(&mut accum),
                 )?;
                 add_tap_stats(&mut stats, tap);

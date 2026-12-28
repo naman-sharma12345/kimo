@@ -2,6 +2,7 @@
 //! Visibility, lighting and alpha coverage must be evaluated on the same
 //! subpixel sample before resolving. Independent averaged RGBA and shadow
 //! transfer cannot generally reconstruct this result.
+use super::super::texture_material::Surface;
 use super::{
     admit_total_rays, bounded_vec, checked_pixels, shade, shadow_catcher, Beam, CameraRays,
     Geometry, MeshLights, Ray, Scene, Stats, TextureSet, MAX_TRAVERSAL, V3,
@@ -32,6 +33,76 @@ pub struct CompositeStats {
     pub area_samples: usize,
     pub planned_rays: u64,
     pub traversal_work: u64,
+    // Absent from the legacy untextured stats/serialization.
+    #[serde(skip_serializing_if = "zero_u64")]
+    pub textured_subsamples: u64,
+    #[serde(skip_serializing_if = "zero_u64")]
+    pub charged_texture_fetches: u64,
+}
+fn zero_u64(v: &u64) -> bool {
+    *v == 0
+}
+
+/// Conservative native trilinear bound: up to four texels from each of
+/// two mip levels per linear slot; nearest uses one. ORM may be sampled
+/// twice if two distinct slots refer to the same prepared map.
+fn texture_fetches(surface: &Surface) -> u64 {
+    [
+        &surface.base,
+        &surface.metal_rough,
+        &surface.occlusion,
+        &surface.normal,
+    ]
+    .into_iter()
+    .flatten()
+    .map(|slot| if slot.linear { 8 } else { 1 })
+    .sum()
+}
+
+const MAX_TEXTURE_FETCHES: u64 = 128_000_000;
+
+fn texture_plan(scene: &Scene, count: Option<usize>, primary: u64) -> Result<u64, String> {
+    let Some(count) = count else {
+        return Ok(0);
+    };
+    let mut used = std::collections::BTreeSet::new();
+    // No unreviewed map indices, including otherwise unused material slots.
+    for surface in &scene.materials {
+        for slot in [
+            &surface.base,
+            &surface.metal_rough,
+            &surface.occlusion,
+            &surface.normal,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if slot.image >= count {
+                return Err("invalid_texture_binding: reviewed texture image index missing".into());
+            }
+        }
+    }
+    let mut per_hit = 0u64;
+    for node in &scene.nodes {
+        let surf = &scene.materials[node.material];
+        per_hit = per_hit.max(texture_fetches(surf));
+        for slot in [&surf.base, &surf.metal_rough, &surf.occlusion, &surf.normal]
+            .into_iter()
+            .flatten()
+        {
+            used.insert(slot.image);
+        }
+    }
+    if per_hit == 0 || used.len() != count {
+        return Err(
+            "reviewed registered texture inputs must all bind actual scene node material slots"
+                .into(),
+        );
+    }
+    primary
+        .checked_mul(per_hit)
+        .filter(|&n| n <= MAX_TEXTURE_FETCHES)
+        .ok_or_else(|| "limit_exceeded: registered shot texture fetch budget".into())
 }
 pub struct CompositeOutput {
     pub picture: Frame,
@@ -52,10 +123,20 @@ pub fn render_registered_composite(
     mut plate: Frame,
 ) -> Result<CompositeOutput, String> {
     validate_plate(&plate)?;
-    let plan = prepare_plan(scene, plate.w, plate.h, opts)?;
+    let plan = prepare_plan(scene, plate.w, plate.h, opts, None)?;
     admit_total_rays(plan.planned)?;
     let mut work = MAX_TRAVERSAL;
-    let stats = render_raw(scene, opts, &mut plate, plan, &mut work, None)?;
+    let mut texture_work = 0;
+    let stats = render_raw(
+        scene,
+        opts,
+        &mut plate,
+        plan,
+        &mut work,
+        None,
+        &mut texture_work,
+        None,
+    )?;
     Ok(CompositeOutput {
         picture: plate,
         stats,
@@ -90,6 +171,7 @@ fn prepare_plan(
     w: usize,
     h: usize,
     opts: &shadow_catcher::Options,
+    textures: Option<&TextureSet>,
 ) -> Result<CompositePlan, String> {
     let pixels = checked_pixels(w, h)?;
     super::super::scene::validate(scene)?;
@@ -102,11 +184,13 @@ fn prepare_plan(
     }) {
         return Err("unsupported_registered_composite: explicit static primitive or indexed stream geometry required; bake other sources first".into());
     }
-    if scene.materials.iter().any(|m| {
-        [&m.base, &m.metal_rough, &m.occlusion, &m.normal]
-            .iter()
-            .any(|s| s.is_some())
-    }) {
+    if textures.is_none()
+        && scene.materials.iter().any(|m| {
+            [&m.base, &m.metal_rough, &m.occlusion, &m.normal]
+                .iter()
+                .any(|s| s.is_some())
+        })
+    {
         return Err(
             "unsupported_registered_composite: ordinary untextured opaque GGX materials required"
                 .into(),
@@ -201,6 +285,8 @@ fn render_raw(
     plate: &mut Frame,
     plan: CompositePlan,
     work: &mut u64,
+    textures: Option<&TextureSet>,
+    texture_work: &mut u64,
     mut exposure: Option<&mut [ExposurePixel]>,
 ) -> Result<CompositeStats, String> {
     let (w, h) = (plate.w, plate.h);
@@ -213,8 +299,15 @@ fn render_raw(
         planned,
     } = plan;
     let start_work = *work;
-    let textures = TextureSet::prepare(&[], 0)?;
-    let geometry = Geometry::compile(scene, &textures, &[])?;
+    let empty;
+    let textures = match textures {
+        Some(t) => t,
+        None => {
+            empty = TextureSet::prepare(&[], 0)?;
+            &empty
+        }
+    };
+    let geometry = Geometry::compile(scene, textures, &[])?;
     let mesh = MeshLights::default();
     let differential = camera.differential();
     let mut beauty_stats = Stats::default();
@@ -258,10 +351,21 @@ fn render_raw(
                         {
                             // Same exact native material shade and geometry
                             // visibility as independent beauty, on this sample.
+                            // Charge the conservative fetch bound before
+                            // sampling; unchanged untextured calls spend zero.
+                            let fetches = if textures.is_empty() {
+                                0
+                            } else {
+                                texture_fetches(&g.surfaces[g.triangles[hit.triangle].surface])
+                            };
+                            *texture_work = texture_work.checked_sub(fetches).ok_or(
+                                "limit_exceeded: registered shot actual texture fetch work",
+                            )?;
                             let p =
-                                g.surface(hit, &ray, differential, opts.pixel_grid, &textures)?;
+                                g.surface(hit, &ray, differential, opts.pixel_grid, textures)?;
                             if p.textured {
-                                return Err("unsupported_registered_composite: unexpected texture evaluation".into());
+                                stats.textured_subsamples += 1;
+                                stats.charged_texture_fetches += fetches;
                             }
                             let rgb = shade(
                                 &p,
