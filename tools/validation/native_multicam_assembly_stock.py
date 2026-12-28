@@ -122,7 +122,7 @@ def panel(out,p):
     for i,(label,segments)in enumerate([("Assembled",INITIAL),("Re-angled",REANGLE)]):
         y=508+i*50;d.text((20,y+3),label,font_size=18,fill="white")
         bar(y,[(a,b,cols[k])for k,a,b in segments])
-        for k,a,b in segments:d.text((x0+a*unit+5,y+4),f"{a}–{b}",font_size=15,fill="white")
+        for k,a,b in segments:d.text((x0+a*unit+5,y+4),f"[{a}, {b})",font_size=15,fill="white")
     for i,(label,src)in enumerate(zip(["Boom recorder","Radio recorder"],MIC_ORIGINS)):
         y=622+i*49;d.text((20,y+3),label,font_size=18,fill="white")
         bar(y,[(1,19,"#9a7445")]);d.text((x0+unit+8,y+4),f"Record samples [1602, 30430); independent source starts {src}",font_size=16,fill="white")
