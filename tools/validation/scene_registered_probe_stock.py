@@ -39,8 +39,8 @@ def render_panel(out,a,b,c,probe,report):
     t(48,569,'Ambient only — no traced probe',23);t(736,569,'Authored full-sphere HDR light',23)
     pic(c[1],48,633,445,250);t(48,897,'Same radiance map, rotated 180°',20)
     for i,(x,y) in enumerate([(518,633),(518,771)]):
-        pic(b[i],[518,518][i],y,220,124)
-    p=Image.open(out/'probe-display-map.png').resize((220,110));C.paste(p,(779,633));t(779,754,'Authored RGB spherical source',17)
+        pic(b[i],518,y,220,124)
+    p=Image.open(out/'probe-display-map.png').resize((220,110));C.paste(p,(779,633));t(779,754,'Authored spherical source',17)
     d.rounded_rectangle((1030,631,1392,895),radius=12,fill='#1a3040')
     t(1054,650,f"{report['timeline']['timeline_exact_bit_words']:,}",39,'#7ce2d6')
     t(1054,696,'exact FLOAT32 words on replay',18)
