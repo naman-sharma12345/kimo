@@ -457,3 +457,69 @@ exposure. The 884,664-byte immutable prepared mip set was reused through
 the complete shot, and all 388,800 native timeline replay FLOAT32 words
 matched exactly. This is a bounded measured material/shot workflow, not
 cross-renderer or complete DCC material parity.
+
+## Reviewed geometric cutout contours in animated registered shots
+
+The optional `cutout_materials` argument to
+`render_scene3d_registered_composite_sequence` adds deterministic geometric
+cutouts without introducing fractional opacity or changing the static/ordinary
+opaque renderer. Supply the mask as one of the exact reviewed `reviewed_textures`
+TIFF entries, with `domain: {"kind":"data"}` and optional explicit UV transform.
+It must be a dedicated opaque RGB(A) grayscale texture (R=G=B and source alpha
+exactly one everywhere), not a base-color/ORM/normal map. It may be reused by
+multiple unique **instantiated double-sided** native materials, but not by
+ordinary PBR slots. For example:
+
+```json
+{
+  "reviewed_textures": [
+    {"source_path":"/shot/reviewed-mask.tiff", "bytes":123456,
+     "sha256":"<reviewed lowercase SHA256>", "domain":{"kind":"data"}}
+  ],
+  "cutout_materials": [
+    {"material":0, "slot":{"image":0,"wrap_s":"clamp","wrap_t":"clamp","linear":true},
+     "cutoff":0.5}
+  ]
+}
+```
+
+At a watertight triangle intersection, interpolate the actual authored UV
+using normalized hit barycentrics and apply the reviewed texture's transform,
+wrap and base-level nearest or bilinear filter. An intersection is solid iff
+`mask >= cutoff`, with finite `0 < cutoff <= 1`. A rejected intersection
+cannot terminate a ray, shrink the closest-hit traversal bound or displace a
+coplanar accepted candidate. This exact decision runs at the primary camera
+intersection, at the real foreground numerical-origin-to-light segment, and
+at every actual finite receiver-to-light segment. Cutout-only shadows cast by
+off-camera geometry therefore work; an otherwise visible hole does not erase
+its neighbouring solid material from lighting. Ordinary shading, GGX,
+receiver irradiance ratios, and the joint sample/time accumulation are reused.
+The finished plate remains opaque straight FLOAT32 RGBA.
+
+There is intentionally no averaged-alpha mip threshold, stochastic
+alpha-to-coverage, screen-space post-mask, partial transmission, displacement,
+or claim that a limited 1/2/4 spatial grid and 1/2/4/8 shutter taps reproduce
+arbitrarily fine subpixel contours. The selected scalar level-zero geometry
+is evaluated consistently for camera and all physical light segments. Increase
+the actual sample grid within bounds or author/bake appropriate detail upstream.
+Existing ordinary PBR slots retain their own footprint-driven mip filter.
+
+Each mask's exact original bytes are privately checked out, decoded and
+reverified with the established reviewed TIFF workflow. The renderer validates
+nondegenerate transformed-instance UV charts on every masked triangle at every
+actual shutter tap, including off-camera casters; no inferred UVs. Before TIFF
+checkout, the conservative whole-shot plan bounds all camera/light segments
+(including every authored sun/area light sample) times the total instanced
+masked triangle texel charges at 128 million texel fetches. Runtime charges
+actual candidate intersections before sampling and retains independent native
+ray/traversal limits. Explicit profile and per-path mask candidate/hole counts
+are included in editable provenance and result receipts only when enabled.
+A refused source, chart, limit or render never publishes a partial package.
+
+Reproduction with official OpenEXR and tifffile SDKs:
+`tools/validation/scene_registered_cutout_reference.py` independently computes
+planar intersections, UV contours, GGX, finite point/area illumination and
+joint exposure, validates exact timeline replay and solid/absent/cutoff
+metamorphic controls. `tools/validation/scene_registered_cutout_stock.py`
+renders original ornamental cutout geometry into real CC0 stock frames and
+compares the actual opaque and cutout paths and native center/exposure.

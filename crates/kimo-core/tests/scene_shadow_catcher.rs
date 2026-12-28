@@ -1791,3 +1791,90 @@ fn reviewed_textured_registered_shot_refuses_unbound_domain_sha_and_normal_basis
         assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
     }
 }
+
+// A true geometric hole at the camera UV can still be crossed by a
+// different solid UV on a physical light segment through the same card.
+#[test]
+fn reviewed_cutout_camera_hole_does_not_erase_actual_receiver_or_foreground_shadow() {
+    let d = FixtureDir::new("geometric-cutout-visibility");
+    let root = Path::new(d.as_ref());
+    let plates = root.join("plates");
+    let (_, digest) = write_shot_sequence(&plates, 1, 1, 1, |_, _, _| [1.; 4]);
+    let dest = root.join("receiver-shadow");
+    let mut a = shot_args(&plates, &digest, &dest);
+    let vertex = |p: [f64; 3], uv: [f64; 2]| json!({"position":p,"normal":[0,0,-1],"uv":uv,"tangent":[1,0,0,-1]});
+    a["scene"]["sources"][0]["stream"]["vertices"] = json!([
+        vertex([-1., -1., 0.], [0., 0.]),
+        vertex([1., -1., 0.], [1., 0.]),
+        vertex([1., 1., 0.], [1., 1.]),
+        vertex([-1., 1., 0.], [0., 1.])
+    ]);
+    a["scene"]["materials"][0]["double_sided"] = json!(true);
+    a["scene"]["lights"] = json!([{"kind":"directional","travel_direction":[0.25,0,1],
+        "radiance":vec![1.0625f64.sqrt();3]}]);
+    a["animation"] = json!({});
+    a["options"]["ambient_irradiance"] = json!(vec![1.; 3]);
+    a["options"]["pixel_grid"] = json!(1);
+    a["shutter"] = json!({"open_offset":0,"close_offset":0,"denominator":1,"samples":1});
+    let map = reviewed_texture16(
+        &root.join("mask.tiff"),
+        2,
+        1,
+        &[65535, 65535, 65535, 0, 0, 0],
+        json!({"kind":"data"}),
+        json!({}),
+    );
+    a["reviewed_textures"] = json!([map]);
+    a["cutout_materials"] = json!([{"material":0,"slot":{"image":0,"wrap_s":"clamp","wrap_t":"clamp","linear":true},"cutoff":0.6}]);
+    let mut s = Session::new();
+    let before = serde_json::to_vec(&s.project).unwrap();
+    let r = dispatch(&mut s, "render_scene3d_registered_composite_sequence", &a).unwrap();
+    let st = &r["frame_stats"][0]["stats"];
+    assert_eq!(st["foreground_subsamples"], 0);
+    assert_eq!(st["receiver_blocked_rays"], 1);
+    assert!(st["cutout"]["primary"]["holes"].as_u64().unwrap() > 0);
+    assert_eq!(
+        read_shot_frame(&dest.join("frame_00000101.exr"))[0],
+        [0.5, 0.5, 0.5, 1.]
+    );
+    // Same rejected primary intersection leaves a deeper actual CGI surface.
+    // Its shadow ray reaches the card at x=-0.25 (raw mask=0.75).
+    let deeper = root.join("foreground-shadow");
+    a["output_dir"] = json!(deeper);
+    let mut rear = a["scene"]["materials"][0].clone();
+    rear["double_sided"] = json!(false);
+    a["scene"]["materials"].as_array_mut().unwrap().push(rear);
+    a["scene"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"source":0,"material":1,
+        "world":[[1,0,0,0],[0,1,0,0],[0,0,1,3],[0,0,0,1]]}));
+    let r = dispatch(&mut s, "render_scene3d_registered_composite_sequence", &a).unwrap();
+    let st = &r["frame_stats"][0]["stats"];
+    assert_eq!(st["foreground_subsamples"], 1);
+    assert_eq!(st["foreground_blocked_rays"], 1);
+    let pixel = read_shot_frame(&deeper.join("frame_00000101.exr"))[0];
+    assert_eq!(
+        pixel,
+        [
+            (0.5 / std::f64::consts::PI) as f32,
+            (0.5 / std::f64::consts::PI) as f32,
+            (0.5 / std::f64::consts::PI) as f32,
+            1.
+        ]
+    );
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
+    // A material with an omitted authored chart must refuse even when its
+    // masked instance is deliberately far outside the camera frustum.
+    a["output_dir"] = json!(root.join("refused"));
+    a["scene"]["nodes"][0]["world"][0][3] = json!(1000);
+    for v in a["scene"]["sources"][0]["stream"]["vertices"]
+        .as_array_mut()
+        .unwrap()
+    {
+        v["uv"] = json!([0, 0]);
+    }
+    let e = dispatch(&mut s, "render_scene3d_registered_composite_sequence", &a).unwrap_err();
+    assert!(e.contains("nondegenerate authored UV"), "{e}");
+    assert!(!root.join("refused").exists());
+}
