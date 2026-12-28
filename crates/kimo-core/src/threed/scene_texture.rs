@@ -690,6 +690,34 @@ impl TextureSet {
         }
         Ok(())
     }
+    /// Dedicated raw grayscale mask, not a packed material/data/color slot.
+    /// Alpha=1 on every original texel was already checked at preparation.
+    pub(super) fn validate_cutout(&self, slot: &Slot) -> Result<(), String> {
+        let image = self.textures.get(slot.image).ok_or("invalid_cutout_mask: image index missing")?;
+        if !matches!(image.domain, Domain::Data) {
+            return Err("invalid_cutout_mask: dedicated raw-data grayscale TIFF required".into());
+        }
+        for (i, p) in image.levels[0].texels.iter().enumerate() {
+            if i % 65536 == 0 { crate::guard::check(); }
+            if p[0] != p[1] || p[0] != p[2] {
+                return Err("invalid_cutout_mask: all original RGB mask channels must be equal".into());
+            }
+        }
+        Ok(())
+    }
+    /// A deterministic geometric contour in UV space, independent of camera
+    /// and shadow footprints. The caller integrates actual spatial and
+    /// temporal samples. Never threshold an averaged alpha mip: that changes
+    /// the shape and can erase arbitrarily thin solid features.
+    pub(super) fn cutout_mask(&self, slot: &Slot, uv: [f64; 2]) -> Result<f64, String> {
+        let image = self.textures.get(slot.image).ok_or("invalid_cutout_mask: image index missing")?;
+        let uv = image.transform.uv(uv)?;
+        Ok(sample_level(&image.levels[0], slot, uv, false, [0.;2])[0])
+    }
+    pub(super) fn validate_cutout_uv(&self, slot: &Slot, uv: [f64;2]) -> Result<(), String> {
+        let image = self.textures.get(slot.image).ok_or("invalid_cutout_mask: image index missing")?;
+        image.transform.uv(uv).map(|_| ())
+    }
     pub(super) fn evaluate(
         &self,
         s: &Surface,

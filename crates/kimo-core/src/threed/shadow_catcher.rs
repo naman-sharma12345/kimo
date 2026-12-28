@@ -603,6 +603,22 @@ pub(super) fn transfer_at(
     stats: &mut Stats,
     work: &mut u64,
 ) -> Result<V3, String> {
+    transfer_at_visibility(p, n, beams, ambient, geometry.is_some(), stats, work,
+        |ray, work| geometry.ok_or("internal: missing receiver geometry")?.blocked(ray, work))
+}
+
+/// Exact same radiometry and finite segments; the registered geometric cutout
+/// route can supply actual UV-hit-dependent visibility instead of always-solid.
+pub(super) fn transfer_at_visibility(
+    p: V3,
+    n: V3,
+    beams: &[Beam],
+    ambient: V3,
+    has_geometry: bool,
+    stats: &mut Stats,
+    work: &mut u64,
+    mut blocked: impl FnMut(&Ray, &mut u64) -> Result<bool, String>,
+) -> Result<V3, String> {
     // Accumulate visible and total irradiance independently: all-lit terms are
     // bit-identical, and ambient much dimmer than the blocked emitter is not lost
     // to catastrophic cancellation (unlike 1 - removed/total).
@@ -642,12 +658,12 @@ pub(super) fn transfer_at(
         for j in 0..3 {
             total[j] += e[j];
         }
-        let blocked = if let Some(g) = geometry {
+        let blocked = if has_geometry {
             stats.shadow_rays += 1;
             // Finite point-light segment; a blocker beyond the emitter is irrelevant.
             // No map-resolution, normal or constant world-scale bias. The receiver is
             // not part of caster geometry and a shared contact boundary is closed.
-            g.blocked(
+            blocked(
                 &Ray {
                     origin: p,
                     direction: dir,

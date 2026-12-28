@@ -12,6 +12,10 @@ use serde::Serialize;
 #[path = "scene_registered_sequence.rs"]
 mod registered_sequence;
 pub(crate) use registered_sequence::{RegisteredSequenceRunner, RegisteredShutter};
+#[path = "scene_registered_cutout.rs"]
+mod cutout;
+pub(crate) use cutout::CutoutMaterial;
+use cutout::{CutoutPlan, CutoutStats};
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct CompositeStats {
@@ -40,6 +44,8 @@ pub struct CompositeStats {
     pub charged_texture_fetches: u64,
     #[serde(skip_serializing_if = "zero_u64")]
     pub validated_normal_chart_triangles: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cutout: Option<CutoutStats>,
 }
 fn zero_u64(v: &u64) -> bool {
     *v == 0
@@ -127,8 +133,16 @@ fn validate_normal_charts(geometry: &Geometry) -> Result<u64, String> {
     Ok(checked)
 }
 
-fn texture_plan(scene: &Scene, count: Option<usize>, primary: u64) -> Result<u64, String> {
+fn texture_plan(
+    scene: &Scene,
+    count: Option<usize>,
+    primary: u64,
+    cutouts: &[CutoutMaterial],
+) -> Result<u64, String> {
     let Some(count) = count else {
+        if !cutouts.is_empty() {
+            return Err("invalid_cutout_mask: reviewed_textures required".into());
+        }
         return Ok(0);
     };
     let mut used = std::collections::BTreeSet::new();
@@ -159,7 +173,11 @@ fn texture_plan(scene: &Scene, count: Option<usize>, primary: u64) -> Result<u64
             used.insert(slot.image);
         }
     }
-    if per_hit == 0 || used.len() != count {
+    for binding in cutouts {
+        used.insert(binding.slot.image);
+    }
+    // Cutout-only maps are consumed by geometric intersections, not GGX.
+    if (per_hit == 0 && cutouts.is_empty()) || used.len() != count {
         return Err(
             "reviewed registered texture inputs must all bind actual scene node material slots"
                 .into(),
@@ -193,6 +211,7 @@ pub fn render_registered_composite(
     admit_total_rays(plan.planned)?;
     let mut work = MAX_TRAVERSAL;
     let mut texture_work = 0;
+    let mut cutout_work = 0;
     let stats = render_raw(
         scene,
         opts,
@@ -201,6 +220,8 @@ pub fn render_registered_composite(
         &mut work,
         None,
         &mut texture_work,
+        &CutoutPlan::default(),
+        &mut cutout_work,
         None,
     )?;
     Ok(CompositeOutput {
@@ -353,6 +374,8 @@ fn render_raw(
     work: &mut u64,
     textures: Option<&TextureSet>,
     texture_work: &mut u64,
+    cutouts: &CutoutPlan,
+    cutout_work: &mut u64,
     mut exposure: Option<&mut [ExposurePixel]>,
 ) -> Result<CompositeStats, String> {
     let (w, h) = (plate.w, plate.h);
@@ -383,6 +406,14 @@ fn render_raw(
             .transpose()?
             .unwrap_or(0)
     };
+    let mut cutout_stats = CutoutStats::default();
+    let start_cutout_work = *cutout_work;
+    if !cutouts.is_empty() {
+        let g = geometry
+            .as_ref()
+            .ok_or("internal: missing instantiated cutout geometry")?;
+        cutout_stats.validated_chart_triangles = cutouts.validate_geometry(g, textures)?;
+    }
     let mesh = MeshLights::default();
     let differential = camera.differential();
     let mut beauty_stats = Stats::default();
@@ -418,6 +449,26 @@ fn render_raw(
                     stats.primary_rays += 1;
                     let receiver = plane.hit_depth(camera.origin, dir, camera.near);
                     let foreground = match &geometry {
+                        Some(g) if ray.t_min <= ray.t_max && !cutouts.is_empty() => {
+                            g.index.closest_hit(
+                                &ray,
+                                work,
+                                |id| {
+                                    let t = &g.triangles[id];
+                                    g.surfaces[t.surface].double_sided
+                                        || dot(t.geometric, ray.direction) < 0.
+                                },
+                                |hit| {
+                                    cutouts.accepts(
+                                        g,
+                                        textures,
+                                        hit,
+                                        cutout_work,
+                                        &mut cutout_stats.primary,
+                                    )
+                                },
+                            )?
+                        }
                         Some(g) if ray.t_min <= ray.t_max => g.closest(&ray, work)?,
                         _ => None,
                     };
@@ -443,16 +494,40 @@ fn render_raw(
                                 stats.textured_subsamples += 1;
                                 stats.charged_texture_fetches += fetches;
                             }
-                            let rgb = shade(
-                                &p,
-                                g,
-                                &beauty_beams,
-                                &[],
-                                &mesh,
-                                opts.ambient_irradiance,
-                                &mut beauty_stats,
-                                work,
-                            )?;
+                            let rgb = if cutouts.is_empty() {
+                                shade(
+                                    &p,
+                                    g,
+                                    &beauty_beams,
+                                    &[],
+                                    &mesh,
+                                    opts.ambient_irradiance,
+                                    &mut beauty_stats,
+                                    work,
+                                )?
+                            } else {
+                                super::shade_with_visibility(
+                                    &p,
+                                    g,
+                                    &beauty_beams,
+                                    &[],
+                                    &mesh,
+                                    opts.ambient_irradiance,
+                                    &mut beauty_stats,
+                                    work,
+                                    |ray, work, skip| {
+                                        g.index.blocked_hit_except(ray, work, Some(skip), |hit| {
+                                            cutouts.accepts(
+                                                g,
+                                                textures,
+                                                hit,
+                                                cutout_work,
+                                                &mut cutout_stats.foreground_shadow,
+                                            )
+                                        })
+                                    },
+                                )?
+                            };
                             stats.foreground_subsamples += 1;
                             untouched = [false; 3];
                             rgb
@@ -469,15 +544,41 @@ fn render_raw(
                             // Nearest planar receiver (receiver wins an exact
                             // depth tie). It remains an invisible diffuse
                             // target, not a fabricated photographed material.
-                            let ratio = shadow_catcher::transfer_at(
-                                point,
-                                plane.n,
-                                &receiver_beams,
-                                opts.ambient_irradiance,
-                                geometry.as_ref().map(|g| &g.index),
-                                &mut receiver_stats,
-                                work,
-                            )?;
+                            let ratio = if cutouts.is_empty() {
+                                shadow_catcher::transfer_at(
+                                    point,
+                                    plane.n,
+                                    &receiver_beams,
+                                    opts.ambient_irradiance,
+                                    geometry.as_ref().map(|g| &g.index),
+                                    &mut receiver_stats,
+                                    work,
+                                )?
+                            } else {
+                                let g = geometry
+                                    .as_ref()
+                                    .ok_or("internal: cutout receiver missing geometry")?;
+                                shadow_catcher::transfer_at_visibility(
+                                    point,
+                                    plane.n,
+                                    &receiver_beams,
+                                    opts.ambient_irradiance,
+                                    true,
+                                    &mut receiver_stats,
+                                    work,
+                                    |ray, work| {
+                                        g.index.blocked_hit_except(ray, work, None, |hit| {
+                                            cutouts.accepts(
+                                                g,
+                                                textures,
+                                                hit,
+                                                cutout_work,
+                                                &mut cutout_stats.receiver_shadow,
+                                            )
+                                        })
+                                    },
+                                )?
+                            };
                             if ratio
                                 .iter()
                                 .any(|r| !r.is_finite() || !(0. ..=1.).contains(r))
@@ -517,5 +618,9 @@ fn render_raw(
     stats.receiver_shadow_rays = receiver_stats.shadow_rays;
     stats.receiver_blocked_rays = receiver_stats.blocked_rays;
     stats.traversal_work = start_work - *work;
+    if !cutouts.is_empty() {
+        cutout_stats.charged_mask_texel_fetches = start_cutout_work - *cutout_work;
+        stats.cutout = Some(cutout_stats);
+    }
     Ok(stats)
 }

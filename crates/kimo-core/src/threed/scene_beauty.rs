@@ -27,7 +27,7 @@ pub use indirect::{Indirect, IndirectKind};
 #[path = "scene_registered_composite.rs"]
 mod registered_composite;
 pub use registered_composite::{render_registered_composite, CompositeOutput, CompositeStats};
-pub(crate) use registered_composite::{RegisteredSequenceRunner, RegisteredShutter};
+pub(crate) use registered_composite::{CutoutMaterial, RegisteredSequenceRunner, RegisteredShutter};
 
 fn default_grid() -> usize {
     2
@@ -649,6 +649,24 @@ fn shade(
     stats: &mut Stats,
     work: &mut u64,
 ) -> Result<V3, String> {
+    shade_with_visibility(p, geometry, beams, environment, mesh, ambient, stats, work,
+        |ray, work, skip| geometry.index.blocked_except(ray, work, Some(skip)))
+}
+
+/// The direct-light kernel is shared unchanged. A registered geometric cutout
+/// overrides the blocker predicate only; all exact incident/segment/self
+/// contact and GGX math remains in this common implementation.
+fn shade_with_visibility(
+    p: &ShadingPoint,
+    geometry: &Geometry,
+    beams: &[Beam],
+    environment: &[Beam],
+    mesh: &MeshLights,
+    ambient: V3,
+    stats: &mut Stats,
+    work: &mut u64,
+    mut blocked: impl FnMut(&Ray, &mut u64, usize) -> Result<bool, String>,
+) -> Result<V3, String> {
     // Explicit unoccluded Lambertian fill; no environment reflection or GI.
     let mut rgb = std::array::from_fn(|j| {
         ambient[j] * p.material.albedo[j] * (1. - p.material.metallic) * p.ao / std::f64::consts::PI
@@ -703,7 +721,7 @@ fn shade(
         };
         stats.shadow_rays += 1;
         stats.environment_shadow_rays += u64::from(index >= beams.len());
-        if geometry.index.blocked_except(
+        if blocked(
             &Ray {
                 origin: p.origin,
                 direction: shadow_dir,
@@ -711,7 +729,7 @@ fn shade(
                 t_max: shadow_limit,
             },
             work,
-            Some(p.triangle),
+            p.triangle,
         )? {
             stats.blocked_rays += 1;
             stats.environment_blocked_rays += u64::from(index >= beams.len());

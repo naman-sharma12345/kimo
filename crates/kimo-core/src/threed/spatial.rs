@@ -26,9 +26,14 @@ impl Occluders {
  pub(super) fn triangles(&self)->usize{self.mesh.indices.len()}
  pub(super) fn triangle_points(&self,id:usize)->[[f64;3];3]{self.mesh.indices[id].map(|i|self.mesh.positions[i as usize])}
  pub(super) fn blocked(&self,r:&Ray,work:&mut u64)->Result<bool,String>{self.blocked_except(r,work,None)}
- pub(super) fn blocked_except(&self,r:&Ray,work:&mut u64,skip:Option<usize>)->Result<bool,String>{Ok(self.query(r,work,true,|id|Some(id)!=skip)?.is_some())}
- pub(super) fn closest(&self,r:&Ray,work:&mut u64,accept:impl Fn(usize)->bool)->Result<Option<Hit>,String>{self.query(r,work,false,accept)}
- fn query(&self,r:&Ray,work:&mut u64,any:bool,accept:impl Fn(usize)->bool)->Result<Option<Hit>,String>{
+ pub(super) fn blocked_except(&self,r:&Ray,work:&mut u64,skip:Option<usize>)->Result<bool,String>{Ok(self.query(r,work,true,|id|Some(id)!=skip,|_|Ok(true))?.is_some())}
+ pub(super) fn closest(&self,r:&Ray,work:&mut u64,accept:impl Fn(usize)->bool)->Result<Option<Hit>,String>{self.query(r,work,false,accept,|_|Ok(true))}
+ /// An authored geometric cutout is decided only after the actual watertight
+ /// barycentric intersection. Rejecting a hit never advances t_min, prunes
+ /// further geometry or prevents an accepted coplanar candidate winning.
+ pub(super) fn closest_hit(&self,r:&Ray,work:&mut u64,accept:impl Fn(usize)->bool,hit:impl FnMut(&Hit)->Result<bool,String>)->Result<Option<Hit>,String>{self.query(r,work,false,accept,hit)}
+ pub(super) fn blocked_hit_except(&self,r:&Ray,work:&mut u64,skip:Option<usize>,hit:impl FnMut(&Hit)->Result<bool,String>)->Result<bool,String>{Ok(self.query(r,work,true,|id|Some(id)!=skip,hit)?.is_some())}
+ fn query(&self,r:&Ray,work:&mut u64,any:bool,accept:impl Fn(usize)->bool,mut accept_hit:impl FnMut(&Hit)->Result<bool,String>)->Result<Option<Hit>,String>{
   valid_ray(r)?;
   fn charge(work:&mut u64)->Result<(),String>{*work=work.checked_sub(1).ok_or("limit_exceeded: native opaque ray traversal work budget")?;if *work%4096==0{crate::guard::check();}Ok(())}
   // Median-split tree over <=1M triangles has depth <=20. Fixed stack avoids
@@ -37,7 +42,7 @@ impl Occluders {
   while count>0{count-=1;let i=stack[count];charge(work)?;let n=&self.bvh.nodes[i];if !slab(n.bounds,r,best.as_ref().map(|h|h.t).unwrap_or(r.t_max)){continue;}
    if let Some([a,b])=n.children{if count+2>stack.len(){return Err("internal: native opaque ray BVH depth exceeded".into());}stack[count]=a;stack[count+1]=b;count+=2;}
    for &id in &n.triangles{charge(work)?;if !accept(id){continue;}if let Some((t,barycentric))=watertight_segment(self.triangle_points(id),r){
-    let h=Hit{triangle:id,t,barycentric};if any{return Ok(Some(h));}
+    let h=Hit{triangle:id,t,barycentric};if !accept_hit(&h)?{continue;}if any{return Ok(Some(h));}
     if best.as_ref().map(|b|t<b.t||(t==b.t&&id<b.triangle)).unwrap_or(true){best=Some(h);}
    }}
   }Ok(best)
@@ -125,6 +130,24 @@ mod shadow_segments {
   let mut clipped=ray.clone();clipped.t_min=0.6;
   assert_eq!(g.closest(&clipped,&mut work,|_|true).unwrap().unwrap().triangle,0);
   assert!(g.blocked_except(&ray,&mut work,Some(1)).unwrap()); // duplicate remains a real caster
+ }
+ #[test]
+ fn post_hit_cutout_does_not_prune_deeper_or_coplanar_candidates(){
+  let m=Mesh{positions:vec![[0.,0.,1.],[2.,0.,1.],[0.,2.,1.],[0.,0.,2.],[2.,0.,2.],[0.,2.,2.]],indices:vec![[0,1,2],[0,1,2],[3,4,5]]};
+  let g=Occluders::build(m).unwrap();
+  let r=Ray{origin:[0.4,0.6,0.],direction:[0.,0.,1.],t_min:0.,t_max:3.};
+  let mut work=1000;
+  let h=g.closest_hit(&r,&mut work,|_|true,|h|Ok(h.triangle!=0)).unwrap().unwrap();
+  assert_eq!((h.triangle,h.t),(1,1.)); // rejected coincident triangle cannot hide a solid one
+  let h=g.closest_hit(&r,&mut work,|_|true,|h|Ok(h.triangle==2)).unwrap().unwrap();
+  assert_eq!((h.triangle,h.t),(2,2.)); // rejection did not prune actual deeper surface
+  for (a,b) in h.barycentric.into_iter().zip([0.5,0.2,0.3]){assert!((a-b).abs()<1e-14);}
+  assert!(!g.blocked_hit_except(&r,&mut work,None,|_|Ok(false)).unwrap());
+  assert!(g.blocked_hit_except(&r,&mut work,None,|h|Ok(h.triangle==2)).unwrap());
+  assert!(!g.blocked_hit_except(&r,&mut work,Some(2),|h|Ok(h.triangle==2)).unwrap());
+  let short=Ray{t_max:1.5,..r.clone()};
+  assert!(!g.blocked_hit_except(&short,&mut work,None,|h|Ok(h.triangle==2)).unwrap());
+  assert!(g.closest_hit(&r,&mut work,|_|true,|_|Err("typed mask error".into())).unwrap_err().contains("typed mask error"));
  }
  #[test]
  fn watertight_shared_edge_axial_rays_and_scale_independence(){
