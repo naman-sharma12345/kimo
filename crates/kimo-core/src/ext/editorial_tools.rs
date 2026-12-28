@@ -857,6 +857,7 @@ fn check_unbound(p:&Project,names:&[String])->Result<(),String>{
 }
 fn rebuild(ss:&mut Session,id:&str)->Result<(),String>{
     let mut g=ss.project.editorial.multicams.get(id).ok_or("no multicam")?.clone();
+    if !g.native_audio_angles.is_empty(){return Err("legacy multicam rebuild cannot regenerate reviewed native recorder strips".into());}
     let mut made=vec![];let mut ids=std::collections::BTreeMap::new();
     for (i,(t,angle)) in g.switches.iter().enumerate(){
         let end=g.switches.get(i+1).map(|v|v.0).unwrap_or(g.duration);
@@ -901,7 +902,7 @@ fn add_multicam_inner(ss:&mut Session,a:&Value)->Result<Value,String>{
     let initial=angles.iter().position(|c|angle_has_picture(&ss.project,c)).unwrap_or(0);
     let id=ss.project.gen_id("multicam");let tid=ss.project.gen_id("track");
     ss.project.editorial.multicams.insert(id.clone(),Multicam{
-        track_id:tid.clone(),angles,switches:vec![(0.,initial)],audio_angle,start,duration:end-start,
+        track_id:tid.clone(),angles,switches:vec![(0.,initial)],audio_angle,native_audio_angles:vec![],start,duration:end-start,
         grid_fps:Some(fps),generated_ids:Default::default(),generated_digest:None,
     });
     for t in &mut ss.project.tracks {t.clips.retain(|c|!names.contains(&c.id));}
@@ -917,6 +918,7 @@ fn switch_angle_inner(ss:&mut Session,a:&Value)->Result<Value,String>{
     let requested=num_arg(a,"t")?;
     let angle=a["angle"].as_u64().ok_or("zero-based integer angle required")? as usize;
     let mut g=ss.project.editorial.multicams.get(id).ok_or("no multicam")?.clone();
+    if !g.native_audio_angles.is_empty(){return Err("reviewed native multicam must use plan_multicam_picture_range/apply_multicam_picture_range to preserve every fixed recorder strip".into());}
     let track=ss.project.tracks.iter().find(|t|t.id==g.track_id).ok_or("multicam track deleted")?;
     if track.locked{return Err("multicam track is locked".into());}
     if let Some(digest)=&g.generated_digest{

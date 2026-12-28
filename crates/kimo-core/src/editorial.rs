@@ -70,6 +70,11 @@ pub struct Multicam {
     pub angles: Vec<Clip>,
     pub switches: Vec<(f64, usize)>,
     pub audio_angle: usize,
+    /// Native reviewed dailies: complete ordered fixed sound angle suffix.
+    /// Empty is the legacy single-bed profile; nonempty uses exact nearest
+    /// sample boundaries at the picture group's absolute frame edges.
+    #[serde(default,skip_serializing_if="Vec::is_empty")]
+    pub native_audio_angles: Vec<usize>,
     pub start: f64,
     pub duration: f64,
 }

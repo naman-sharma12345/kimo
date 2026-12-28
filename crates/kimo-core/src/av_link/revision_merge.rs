@@ -17,7 +17,7 @@ use std::{
 };
 
 #[path = "revision_merge/sealed_sources.rs"]
-mod sealed_sources;
+pub(super) mod sealed_sources;
 
 const MAX_FILE: usize = 16 << 20;
 const MAX_NODES: usize = 32768;
@@ -505,26 +505,28 @@ fn multicam_review(
                 return Err("verified editorial merge cannot change a multicam angle inventory or fixed audio recipe".into());
             }
             ext_add(ext, multicam_range::verify_committed(p, id, k)?);
-            let fixed_id = g
-                .generated_ids
-                .get("audio")
-                .ok_or("missing fixed multicam audio")?;
-            let orig_id = base.editorial.multicams[id]
-                .generated_ids
-                .get("audio")
-                .ok_or("missing base multicam audio")?;
-            if fixed_id != orig_id
-                || !same(
-                    &p.find_clip(fixed_id)
-                        .ok_or("missing fixed multicam strip")?,
-                    &base
-                        .find_clip(orig_id)
-                        .ok_or("missing base multicam strip")?,
-                )?
-            {
-                return Err(
-                    "fixed multicam audio must be unchanged across editorial revisions".into(),
-                );
+            for (key, _) in multicam_range::audio_keys(g)? {
+                let fixed_id = g
+                    .generated_ids
+                    .get(&key)
+                    .ok_or("missing fixed multicam audio")?;
+                let orig_id = base.editorial.multicams[id]
+                    .generated_ids
+                    .get(&key)
+                    .ok_or("missing base multicam audio")?;
+                if fixed_id != orig_id
+                    || !same(
+                        &p.find_clip(fixed_id)
+                            .ok_or("missing fixed multicam strip")?,
+                        &base
+                            .find_clip(orig_id)
+                            .ok_or("missing base multicam strip")?,
+                    )?
+                {
+                    return Err(
+                        "fixed multicam audio must be unchanged across editorial revisions".into(),
+                    );
+                }
             }
         }
     }

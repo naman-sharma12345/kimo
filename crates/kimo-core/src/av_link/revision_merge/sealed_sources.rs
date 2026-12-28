@@ -212,13 +212,13 @@ impl Stage {
     }
 }
 
-pub(super) struct BoundOriginals {
+pub(in crate::av_link) struct BoundOriginals {
     originals: Vec<Original>,
-    pub(super) total_bytes: u64,
+    pub(in crate::av_link) total_bytes: u64,
 }
 
 impl BoundOriginals {
-    pub(super) fn capture(
+    pub(in crate::av_link) fn capture(
         p: &Project,
         ids: &BTreeSet<String>,
         ext: &BTreeMap<source_patch::ProofKey, i64>,
@@ -286,7 +286,7 @@ impl BoundOriginals {
             total_bytes,
         })
     }
-    pub(super) fn verify_live(&self, p: &Project) -> Result<(), String> {
+    pub(in crate::av_link) fn verify_live(&self, p: &Project) -> Result<(), String> {
         for original in &self.originals {
             let current = Original::admit(p, &original.id)?;
             if original.authored != current.authored

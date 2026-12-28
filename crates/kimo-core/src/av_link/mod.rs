@@ -177,6 +177,7 @@ fn media_check(p: &Project, c: &Clip, m: &Member, k: Clock) -> Result<(), String
 /// Called by normal project admission and save/load, even for offline media
 /// with valid stored handles. A legacy trim may not quietly break one member.
 pub fn validate(p: &Project) -> Result<(), String> {
+    multicam_range::validate_native_profiles(p)?;
     let bin = &p.editorial.av_links;
     if bin.is_empty() {
         return Ok(());

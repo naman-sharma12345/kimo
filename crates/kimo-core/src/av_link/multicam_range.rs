@@ -3,7 +3,7 @@
 use super::*;
 use crate::editorial::Multicam;
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     sync::Arc,
 };
 
@@ -32,15 +32,15 @@ fn request(a: &Value, apply: bool) -> Result<Request, String> {
     }
     Ok(r)
 }
-fn digest(clips: &[Arc<Clip>]) -> Result<String, String> {
+pub(super) fn digest(clips: &[Arc<Clip>]) -> Result<String, String> {
     Ok(crate::deps::sha256_hex(
         &serde_json::to_vec(clips).map_err(|e| e.to_string())?,
     ))
 }
-fn key(t: f64, angle: usize) -> String {
+pub(super) fn key(t: f64, angle: usize) -> String {
     format!("{:016x}:{angle}", t.to_bits())
 }
-fn af(k: Clock, t: f64) -> Result<i64, String> {
+pub(super) fn af(k: Clock, t: f64) -> Result<i64, String> {
     Ok(k.admit(t, k.frame)? / k.frame)
 }
 fn normal(p: &Project, c: &Clip) -> Result<String, String> {
@@ -63,7 +63,7 @@ fn normal(p: &Project, c: &Clip) -> Result<String, String> {
     source_patch::static_appearance(p, c)?;
     Ok(asset.clone())
 }
-fn picture_clip(
+pub(super) fn picture_clip(
     p: &Project,
     g: &Multicam,
     k: Clock,
@@ -130,17 +130,74 @@ fn same_picture(actual: &Clip, mut want: Clip, k: Clock) -> Result<(), String> {
     }
     Ok(())
 }
+/// Ordered persistent sound identities, with the original "audio" alias
+/// retained for the first recorder for legacy consumers.
+pub(super) fn audio_keys(g: &Multicam) -> Result<Vec<(String, usize)>, String> {
+    if g.native_audio_angles.is_empty() {
+        return Ok(vec![("audio".into(), g.audio_angle)]);
+    }
+    let n = g.native_audio_angles.len();
+    let pics = g
+        .angles
+        .len()
+        .checked_sub(n)
+        .ok_or("invalid native recorder angle count")?;
+    if !(1..=4).contains(&n)
+        || !(2..=8).contains(&pics)
+        || g.audio_angle != pics
+        || g.native_audio_angles
+            .iter()
+            .copied()
+            .ne(pics..g.angles.len())
+    {
+        return Err("invalid reviewed native multicam fixed recorder angle inventory".into());
+    }
+    Ok(g.native_audio_angles
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(i, a)| {
+            (
+                if i == 0 {
+                    "audio".into()
+                } else {
+                    format!("audio:{a}")
+                },
+                a,
+            )
+        })
+        .collect())
+}
+pub(super) fn audio_bounds(k: Clock, start: i64, end: i64) -> Result<(i64, i64), String> {
+    let left = k.delta(start)?;
+    let right = k.delta(end)?;
+    if left < 0 || right <= left {
+        return Err("invalid native multicam record frame range".into());
+    }
+    // Absolute picture edges are independently rounded once. Never round a
+    // duration or an offset incrementally at fractional NTSC boundaries.
+    let a = k
+        .nearest_sample(left)
+        .checked_mul(k.sample)
+        .ok_or("native sound boundary overflow")?;
+    let b = k
+        .nearest_sample(right)
+        .checked_mul(k.sample)
+        .ok_or("native sound boundary overflow")?;
+    Ok((Clock::checked(a)?, Clock::checked(b)?))
+}
 fn audio_extent(
     p: &Project,
     g: &Multicam,
     k: Clock,
     c: &Clip,
+    angle: usize,
     start: i64,
     end: i64,
 ) -> Result<(String, i64), String> {
     let recipe = g
         .angles
-        .get(g.audio_angle)
+        .get(angle)
         .ok_or("missing fixed multicam audio recipe")?;
     let asset = normal(p, recipe)?;
     if normal(p, c)? != asset
@@ -159,7 +216,12 @@ fn audio_extent(
     let rec_in = k.admit(c.start, k.sample)?;
     let rec_out = k.admit(c.start + c.duration, k.sample)?;
     let src = k.admit(c.in_point, k.sample)?;
-    if rec_in != k.delta(start)? || rec_out != k.delta(end)? || rec_out <= rec_in {
+    let (want_in, want_out) = if g.native_audio_angles.is_empty() {
+        (k.delta(start)?, k.delta(end)?)
+    } else {
+        audio_bounds(k, start, end)?
+    };
+    if rec_in != want_in || rec_out != want_out || rec_out <= rec_in {
         return Err("fixed audio bed must span the exact group on native 48 kHz samples".into());
     }
     let orig_start = k.admit(recipe.start, k.sample)?;
@@ -170,6 +232,25 @@ fn audio_extent(
         || Clock::add(orig_src, rec_in - orig_start)? != src
     {
         return Err("fixed audio bed source sample origin disagrees with its recipe".into());
+    }
+    if !g.native_audio_angles.is_empty() {
+        if (orig_start, orig_end) != (rec_in, rec_out) || orig_src != src {
+            return Err(
+                "reviewed fixed recorder recipe must match exact independent sample window".into(),
+            );
+        }
+        let mut want = recipe.clone();
+        want.id = c.id.clone();
+        want.name = None;
+        (want.start, want.duration, want.in_point) = (c.start, c.duration, c.in_point);
+        if serde_json::to_vec(&want).map_err(|e| e.to_string())?
+            != serde_json::to_vec(c).map_err(|e| e.to_string())?
+        {
+            return Err(
+                "reviewed fixed recorder strip state differs from its committed original recipe"
+                    .into(),
+            );
+        }
     }
     Ok((asset, Clock::add(src, rec_out - rec_in)? / k.sample))
 }
@@ -189,7 +270,7 @@ fn record_source(ext: &mut BTreeMap<source_patch::ProofKey, i64>, c: &Clip, excl
     let e = ext.entry((asset.clone(), true)).or_default();
     *e = (*e).max(exclusive);
 }
-fn reserve_ids(p: &Project) -> Result<HashSet<String>, String> {
+pub(super) fn reserve_ids(p: &Project) -> Result<HashSet<String>, String> {
     fn tracks(
         t: &[crate::model::Track],
         ids: &mut HashSet<String>,
@@ -198,6 +279,7 @@ fn reserve_ids(p: &Project) -> Result<HashSet<String>, String> {
         if depth > 32 {
             return Err("multicam ID scope exceeds nested depth bound".into());
         }
+        ids.extend(t.iter().map(|t| t.id.clone()));
         for c in t.iter().flat_map(|t| &t.clips) {
             crate::guard::check();
             ids.insert(c.id.clone());
@@ -219,13 +301,14 @@ fn reserve_ids(p: &Project) -> Result<HashSet<String>, String> {
             }
         }
     }
-    for g in p.editorial.multicams.values() {
+    for (gid, g) in &p.editorial.multicams {
+        ids.insert(gid.clone());
         ids.extend(g.angles.iter().map(|c| c.id.clone()));
         ids.extend(g.generated_ids.values().cloned());
     }
     Ok(ids)
 }
-fn allocate(p: &mut Project, ids: &mut HashSet<String>) -> Result<String, String> {
+pub(super) fn allocate(p: &mut Project, ids: &mut HashSet<String>) -> Result<String, String> {
     let n = p.next_id;
     let id = format!("clip{n}");
     if !ids.insert(id.clone()) {
@@ -310,7 +393,7 @@ struct Existing<'a> {
     end: i64,
     index: usize,
     old: BTreeMap<i64, Old>,
-    audio: &'a Arc<Clip>,
+    audio: Vec<(String, &'a Arc<Clip>)>,
     extents: BTreeMap<source_patch::ProofKey, i64>,
 }
 fn inspect_committed<'a>(p: &'a Project, gid: &str, k: Clock) -> Result<Existing<'a>, String> {
@@ -345,13 +428,34 @@ fn inspect_committed<'a>(p: &'a Project, gid: &str, k: Clock) -> Result<Existing
         return Err("ambiguous multicam track identity".into());
     }
     super::index(p)?;
-    if g.generated_ids.len() != g.switches.len() + 1
-        || track.clips.len() != g.switches.len() + 1
+    let sound_keys = audio_keys(g)?;
+    if g.generated_ids.len() != g.switches.len() + sound_keys.len()
+        || track.clips.len() != g.switches.len() + sound_keys.len()
         || g.generated_digest.as_deref() != Some(digest(&track.clips)?.as_str())
     {
         return Err("generated multicam track was manually modified or lacks a complete committed recipe; flatten or restore it first".into());
     }
     let mut extents = BTreeMap::new();
+    if !g.native_audio_angles.is_empty() {
+        // Preserve the full usable source coverage, including cameras not
+        // currently selected anywhere. The interval may be staggered; only
+        // an actual selected switch requires a given camera's availability.
+        let mut ids = HashSet::new();
+        for (angle, c) in g.angles.iter().enumerate() {
+            if c.id.is_empty() || !ids.insert(&c.id) || p.find_clip(&c.id).is_some() {
+                return Err("reviewed native multicam angle identity is ambiguous".into());
+            }
+            if angle < g.audio_angle {
+                let a = af(k, c.start)?;
+                let b = af(k, c.start + c.duration)?;
+                if a < start || b > end {
+                    return Err("reviewed native camera availability outside group".into());
+                }
+                let (want, stop) = picture_clip(p, g, k, angle, "", a, b)?;
+                record_source(&mut extents, &want, stop);
+            }
+        }
+    }
     let mut old = BTreeMap::new();
     for (i, (relative, angle)) in g.switches.iter().enumerate() {
         crate::guard::check();
@@ -362,7 +466,12 @@ fn inspect_committed<'a>(p: &'a Project, gid: &str, k: Clock) -> Result<Existing
             .map(|v| af(k, g.start + v.0))
             .transpose()?
             .unwrap_or(end);
-        if (i == 0 && a != start) || a < start || b > end || b <= a || *angle == g.audio_angle {
+        if (i == 0 && a != start)
+            || a < start
+            || b > end
+            || b <= a
+            || sound_keys.iter().any(|(_, n)| n == angle)
+        {
             return Err("malformed exact multicam switch geometry".into());
         }
         let id = g
@@ -390,12 +499,20 @@ fn inspect_committed<'a>(p: &'a Project, gid: &str, k: Clock) -> Result<Existing
             },
         );
     }
-    let audio = track.clips.last().ok_or("missing fixed audio clip")?;
-    if g.generated_ids.get("audio") != Some(&audio.id) || is_member(p, &audio.id) {
-        return Err("fixed multicam audio identity disagrees".into());
+    let mut audio = vec![];
+    for (i, (key, angle)) in sound_keys.into_iter().enumerate() {
+        let c = track
+            .clips
+            .get(g.switches.len() + i)
+            .ok_or("missing fixed recorder strip")?;
+        if g.generated_ids.get(&key) != Some(&c.id) || is_member(p, &c.id) {
+            return Err("fixed multicam audio identity disagrees".into());
+        }
+        let (asset, stop) = audio_extent(p, g, k, c, angle, start, end)?;
+        let e = extents.entry((asset, false)).or_default();
+        *e = (*e).max(stop);
+        audio.push((key, c));
     }
-    let (asset, end_audio) = audio_extent(p, g, k, audio, start, end)?;
-    extents.insert((asset, false), end_audio);
     Ok(Existing {
         g,
         start,
@@ -412,6 +529,30 @@ pub(super) fn verify_committed(
     k: Clock,
 ) -> Result<BTreeMap<source_patch::ProofKey, i64>, String> {
     Ok(inspect_committed(p, gid, k)?.extents)
+}
+/// Saved schema25 requires a complete coherent native recipe projection,
+/// never a malformed partial sound inventory that an older rebuild could
+/// silently lose. Offline pins remain valid structurally.
+pub(super) fn validate_native_profiles(p: &Project) -> Result<(), String> {
+    let mut n = 0usize;
+    for (id, g) in &p.editorial.multicams {
+        if g.native_audio_angles.is_empty() {
+            continue;
+        }
+        n += 1;
+        if n > 128 {
+            return Err("reviewed native multicam group bound exceeded".into());
+        }
+        let k = Clock::from_fps(p.fps)?;
+        let ext = verify_committed(p, id, k)?;
+        if ext
+            .keys()
+            .any(|(asset, _)| !p.editorial.pinned_media.contains_key(asset))
+        {
+            return Err("reviewed native multicam requires every original pin".into());
+        }
+    }
+    Ok(())
 }
 fn run(s: &mut Session, a: &Value, apply: bool) -> Result<Value, String> {
     let r = request(a, apply)?;
@@ -437,7 +578,7 @@ fn run(s: &mut Session, a: &Value, apply: bool) -> Result<Value, String> {
         return Err("generated multicam track is locked".into());
     }
     if r.angle >= g.angles.len()
-        || r.angle == g.audio_angle
+        || audio_keys(g)?.iter().any(|(_, n)| *n == r.angle)
         || r.record_in_frame < start
         || r.record_out_frame > end
     {
@@ -530,8 +671,10 @@ fn run(s: &mut Session, a: &Value, apply: bool) -> Result<Value, String> {
     }
     // The real audio strip is carried unchanged, rather than reconstructed
     // from source recipe or mapped into the new picture segments.
-    new_clips.push(audio.clone());
-    generated.insert("audio".into(), audio.id.clone());
+    for (key, c) in &audio {
+        new_clips.push((*c).clone());
+        generated.insert(key.clone(), c.id.clone());
+    }
     recipe.generated_ids = generated;
     recipe.generated_digest = Some(digest(&new_clips)?);
     candidate.tracks[index].clips = new_clips;
@@ -567,22 +710,49 @@ fn run(s: &mut Session, a: &Value, apply: bool) -> Result<Value, String> {
             })
         || candidate.tracks[index]
             .clips
-            .last()
-            .is_none_or(|c| !Arc::ptr_eq(c, audio))
+            .iter()
+            .rev()
+            .zip(audio.iter().rev())
+            .any(|(c, (_, old))| !Arc::ptr_eq(c, old))
     {
         return Err("multicam range would alter the fixed audio bed or an external track".into());
     }
     validate(&candidate)?;
     crate::guard::check_project(&candidate, crate::guard::limits())?;
-    source_patch::check_sources(p, &extents, k)?;
-    for (id, _) in extents.keys() {
-        crate::guard::check();
-        crate::media_pins::verify_asset(p, id)?;
-    }
-    let report = json!({"applied":apply&&changed,"no_history":!apply||!changed,"plan_sha256":h,"multicam_id":r.multicam_id,"track_id":g.track_id,
+    let source_proof = if g.native_audio_angles.is_empty() {
+        source_patch::check_sources(p, &extents, k)?;
+        for (id, _) in extents.keys() {
+            crate::guard::check();
+            crate::media_pins::verify_asset(p, id)?;
+        }
+        None
+    } else {
+        let ids = extents
+            .keys()
+            .map(|(id, _)| id.clone())
+            .collect::<BTreeSet<_>>();
+        Some(revision_merge::sealed_sources::BoundOriginals::capture(
+            p, &ids, &extents, k,
+        )?)
+    };
+    let sound_rows = audio
+        .iter()
+        .map(|(key, c)| {
+            Ok(json!({"key":key,"clip_id":c.id,
+        "sha256":crate::deps::sha256_hex(&serde_json::to_vec(c).map_err(|e|e.to_string())?)}))
+        })
+        .collect::<Result<Vec<Value>, String>>()?;
+    let primary = &sound_rows[0];
+    let mut report = json!({"applied":apply&&changed,"no_history":!apply||!changed,"plan_sha256":h,"multicam_id":r.multicam_id,"track_id":g.track_id,
         "record_in_frame":lo,"record_out_frame":hi,"picture_angle":r.angle,"rate_num":k.num,"rate_den":k.den,"segments":rows,
-        "fixed_audio_clip_id":audio.id,"fixed_audio_sha256":crate::deps::sha256_hex(&serde_json::to_vec(audio).map_err(|e|e.to_string())?),
+        "fixed_audio_clip_id":primary["clip_id"],"fixed_audio_sha256":primary["sha256"],
         "fixed_audio_unchanged":true,"other_tracks_unchanged":true});
+    if let Some(proof) = source_proof {
+        proof.verify_live(p)?;
+        report["fixed_audio_clips"] = json!(sound_rows);
+        report["native_source_proof"] = json!("private_sha256_snapshot_v1");
+    }
+    crate::guard::check();
     if apply && changed {
         s.project = candidate;
         s.cache = crate::render::Cache::new();
