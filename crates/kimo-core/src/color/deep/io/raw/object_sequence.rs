@@ -1012,6 +1012,11 @@ fn inner(req: Request, grade: Option<grade::Grade>) -> Res<Value> {
         reader.source.unchanged()?;
         let part = reader.source.part_index;
         drop(reader);
+        // record_frame performs a full independent ordinary decode. Release
+        // the live opaque backing and per-frame ID table BEFORE that decode,
+        // not merely at the end of this loop's lexical scope.
+        drop(picture);
+        drop(map);
         writer.finish()?;
         snapshot.verify(&plate)?;
         if canonical_regular(&job.source_path)? != canonical {
