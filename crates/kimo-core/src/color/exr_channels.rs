@@ -749,6 +749,15 @@ pub(crate) struct SequenceFrameSpec {
 pub(crate) fn verified_sequence_frame(
     path: &Path, spec: &SequenceFrameSpec, budget: usize,
 ) -> Result<crate::effects::Frame,String> {
+    verified_sequence_registered_frame(path, spec, budget).map(|(frame, _)| frame)
+}
+
+/// Same verified ordinary reader, retaining its exact registration for an
+/// explicitly paired auxiliary on the sealed original. This avoids applying
+/// the unrelated static-beauty timing profile to a reviewed sequence frame.
+pub(crate) fn verified_sequence_registered_frame(
+    path: &Path, spec: &SequenceFrameSpec, budget: usize,
+) -> Result<(crate::effects::Frame, Registration),String> {
     let r=Request{source_path:String::new(),path:String::new(),part_index:0,
         channels:Channels{r:"R".into(),g:"G".into(),b:"B".into(),a:None},domain:Domain::Color,
         alpha_mode:Some(Alpha::Straight)};
@@ -802,7 +811,8 @@ pub(crate) fn verified_sequence_frame(
             else {false};
         if !accepted{return Err("EXR sequence has unknown custom metadata or a contradicting frame/clock marker".into());}
     }
-    Ok(crate::effects::Frame{w:dims.0,h:dims.1,d:loaded.pixels.into_flattened()})
+    let reg = registration(h);
+    Ok((crate::effects::Frame{w:dims.0,h:dims.1,d:loaded.pixels.into_flattened()}, reg))
 }
 
 /// Raw ST maps intentionally do not accept a color encoding or ambiguous

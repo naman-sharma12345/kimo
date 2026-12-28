@@ -5,7 +5,7 @@
 use crate::{
     color::exr_channels::{self, CryptoLayer, SequenceFrameSpec},
     effects::Frame,
-    ext::verified_exr_sequence::{hash_frame, input_plate::bounded_fingerprint},
+    ext::verified_exr_sequence::input_plate::bounded_fingerprint,
     proxy::Fingerprint,
 };
 use std::{
@@ -126,30 +126,27 @@ pub(crate) fn review(
     let aux_copy = stage.0.join("crypto.exr");
     let beauty_fp = snapshot(&beauty, &beauty_copy)?;
     let aux_fp = snapshot(&aux, &aux_copy)?;
-    let sequence_hash = if let Some(sequence) = spec.sequence {
+    let (picture, reg) = if let Some(sequence) = spec.sequence {
         let budget =
             usize::try_from(crate::resource_limits::current().memory_bytes).unwrap_or(usize::MAX);
-        let pic = exr_channels::verified_sequence_frame(&beauty_copy, sequence, budget)?;
-        let digest = hash_frame(&pic);
-        drop(pic);
+        // Ordinary verified decoder has already established full square-pixel
+        // scene-linear registration and exact allowed source clock. Retain
+        // its actual registration, not a second static profile which forbids
+        // even matching frame and rate tags.
+        let verified =
+            exr_channels::verified_sequence_registered_frame(&beauty_copy, sequence, budget)?;
         exr_channels::verify_crypto_shot_header(&aux_copy, spec.part, spec.layer, spec.dims)?;
-        Some(digest)
+        verified
     } else {
-        None
+        exr_channels::registered_beauty(
+            &beauty_copy,
+            spec.dims,
+            spec.associated,
+            spec.gamut,
+            spec.white,
+            true,
+        )?
     };
-    let (picture, reg) = exr_channels::registered_beauty(
-        &beauty_copy,
-        spec.dims,
-        spec.associated,
-        spec.gamut,
-        spec.white,
-        true,
-    )?;
-    if sequence_hash.is_some_and(|h| h != hash_frame(&picture)) {
-        return Err(
-            "ordinary reviewed frame and registered Cryptomatte beauty decode disagree".into(),
-        );
-    }
     let (crypto, aux_reg) =
         exr_channels::registered_crypto(&aux_copy, spec.part, spec.layer, spec.dims, &picture)?;
     if aux_reg != reg {

@@ -88,7 +88,9 @@ look up external JSON manifests, or reconstruct mixed-pixel object's RGB.
 For this initial shot profile, beauty is ordinary unlayered scene-linear FLOAT
 RGBA, explicit straight or tagged associated alpha, matching chromaticities
 and reference white, centered square pixels, and no camera/view/projection or
-embedded timing/unknown semantic fields. Sidecar rank-only full-display data
+unknown semantic fields. Optional standard frame rate and recognized native
+frame/clock markers must exactly match the reviewed frame and rational rate.
+Sidecar rank-only full-display data
 has no color, camera or timing semantics; optional `colorInteropID:"data"` is
 accepted. A renderer with camera or other metadata must prepare this reviewed
 ordinary raster profile explicitly. The paired manifest defines the shot's

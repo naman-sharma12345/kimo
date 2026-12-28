@@ -241,6 +241,9 @@ pub(crate) fn verify_crypto_shot_header(
         || a.film_key_code.is_some()
         || s.chromaticities.is_some()
         || a.white_luminance.is_some()
+        || a.adopted_neutral.is_some()
+        || a.rendering_transform_name.is_some()
+        || a.look_modification_transform_name.is_some()
     {
         return Err("Cryptomatte shot requires full zero-origin rank-only display part without camera or color semantics".into());
     }
