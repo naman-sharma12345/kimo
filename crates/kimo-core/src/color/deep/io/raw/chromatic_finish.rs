@@ -189,7 +189,11 @@ fn explicit_layout(layout: &Layout, spec: SequencePackageSpec) -> Res<()> {
     }
     Ok(())
 }
-fn opaque_header(a: &Attrs, expected: &Layout, spec: SequencePackageSpec) -> Res<&'static str> {
+pub(super) fn opaque_header(
+    a: &Attrs,
+    expected: &Layout,
+    spec: SequencePackageSpec,
+) -> Res<&'static str> {
     if a.contains_key(TAG) {
         return err(
             "opaque background must be ordinary scene-linear RGB(A), not tagged component opacity",

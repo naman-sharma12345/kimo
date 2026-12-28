@@ -162,16 +162,30 @@ pub(super) fn visibility_weights(
     budget: &mut usize,
     out: &mut Vec<f64>,
 ) -> Res<()> {
-    out.clear();
     if primary.is_empty() {
+        out.clear();
         return Ok(());
+    }
+    visibility_weights_and_transmission(primary, holdout, budget, out).map(|_| ())
+}
+/// Original-sample visibility and full remaining optical transmission from
+/// the SAME solve. Do not reconstruct T by subtracting a rounded alpha.
+pub(super) fn visibility_weights_and_transmission(
+    primary: &[Sample],
+    holdout: &[Sample],
+    budget: &mut usize,
+    out: &mut Vec<f64>,
+) -> Res<f64> {
+    out.clear();
+    if primary.is_empty() && holdout.is_empty() {
+        return Ok(1.);
     }
     if primary.len() == 1 && holdout.is_empty() {
         out.push(1.);
-        return Ok(());
+        return Ok(1. - f64::from(primary[0].rgba[3]));
     }
     let mut weights = vec![Sum::default(); primary.len()];
-    sweep_impl(
+    let t = sweep_impl(
         &[(primary, false), (holdout, true)],
         budget,
         Some(Attribution::Primary(&mut weights)),
@@ -186,7 +200,7 @@ pub(super) fn visibility_weights(
         }
         out.push(v.clamp(0., 1.));
     }
-    Ok(())
+    Ok(t)
 }
 /// Accumulate each *original plate's* contribution without tidying or
 /// writing intermediate deep samples. Holdout alpha measures absorbed ray

@@ -13,6 +13,9 @@ use crate::deps::{sha256_hex, Sha256};
 use crate::ext::verified_exr_sequence::output_package::{OutputSequence, SequencePackageSpec};
 use serde::Serialize;
 
+#[path = "chromatic_object_grade.rs"]
+mod grade;
+
 const MAX_FRAMES: usize = 128;
 const MAX_BYTES: u64 = 4 << 30;
 const MAX_PIXELS: u64 = 64_000_000;
@@ -82,11 +85,16 @@ impl Request {
             Domain::Uint32
         }
     }
-    fn admit(&self) -> Res<()> {
+    fn admit(&self, chromatic: bool) -> Res<()> {
         self.package_spec().validate()?;
         self.domain()
             .validate_route(&self.id_channel, self.id_high_channel.as_deref())?;
-        if self.association != "scalar_associated_scene_linear"
+        if self.association
+            != if chromatic {
+                "component_associated_scene_linear"
+            } else {
+                "scalar_associated_scene_linear"
+            }
             || self.overlap_model != "homogeneous_optical_depth"
             || self.coincident_points != "simultaneous_optical_samples"
             || self.width > 4096
@@ -277,13 +285,14 @@ fn mapping(reader: &RawReader, req: &Request) -> Res<Mapping> {
 }
 
 struct Routes {
+    component_a: Option<[usize; 3]>,
     rgba: [usize; 4],
     z: usize,
     back: Option<usize>,
     ids: Slots,
 }
 impl Routes {
-    fn new(reader: &RawReader, req: &Request) -> Res<Self> {
+    fn new(reader: &RawReader, req: &Request, chromatic: bool) -> Res<Self> {
         let ch = &reader.output_channels;
         let ids = req
             .domain()
@@ -293,7 +302,20 @@ impl Routes {
         let rgba = [get(b"R")?, get(b"G")?, get(b"B")?, get(b"A")?];
         let z = get(b"Z")?;
         let back = find(b"ZBack");
-        let slots: Vec<_> = rgba.into_iter().chain([z]).chain(back).collect();
+        let component_a = if chromatic {
+            if back.is_none() {
+                return err("chromatic object grade requires explicit ZBack");
+            }
+            Some([get(b"AR")?, get(b"AG")?, get(b"AB")?])
+        } else {
+            None
+        };
+        let slots: Vec<_> = rgba
+            .into_iter()
+            .chain([z])
+            .chain(back)
+            .chain(component_a.into_iter().flatten())
+            .collect();
         if ch.len() != slots.len() + ids.word_count()
             || slots
                 .iter()
@@ -301,7 +323,13 @@ impl Routes {
         {
             return err("deep object shot requires exactly native HALF/FLOAT base RGBA,Z[,ZBack] and selected UINT ID word(s); no extra/component opacity or ambiguous AOVs");
         }
-        Ok(Self { rgba, z, back, ids })
+        Ok(Self {
+            component_a,
+            rgba,
+            z,
+            back,
+            ids,
+        })
     }
     fn sample(&self, row: &RawRow, ch: &[Channel], j: usize) -> Res<Sample> {
         let f = |i: usize| -> Res<f32> {
@@ -339,7 +367,7 @@ impl Routes {
     }
 }
 
-fn attrs(reader: &RawReader, req: &Request, frame: i64) -> Res<Attrs> {
+fn attrs(reader: &RawReader, req: &Request, frame: i64, chromatic: bool) -> Res<Attrs> {
     let src = &reader.source.lay;
     if src.data != [0, 0, req.width as i32 - 1, req.height as i32 - 1]
         || src.display != src.data
@@ -395,11 +423,25 @@ fn attrs(reader: &RawReader, req: &Request, frame: i64) -> Res<Attrs> {
             continue;
         }
         match key.as_slice() {
-            b"kimoAlphaMode" => {
+            super::chromatic::TAG if chromatic => {
                 if !reader
                     .attrs
                     .get(key)
-                    .is_some_and(|(t, v)| t == b"string" && v == b"associated")
+                    .is_some_and(|(t, v)| t == b"string" && v == super::chromatic::PROFILE)
+                {
+                    return err("conflicting deep chromatic profile metadata");
+                }
+            }
+            b"kimoAlphaMode" => {
+                let expected: &[u8] = if chromatic {
+                    b"component_associated"
+                } else {
+                    b"associated"
+                };
+                if !reader
+                    .attrs
+                    .get(key)
+                    .is_some_and(|(t, v)| t == b"string" && v == expected)
                 {
                     return err("deep shot original alpha marker contradicts scalar associated optical contract");
                 }
@@ -439,7 +481,14 @@ fn attrs(reader: &RawReader, req: &Request, frame: i64) -> Res<Attrs> {
     let mut out = metadata(reader, true, &[])?;
     out.insert(
         b"kimoAlphaMode".to_vec(),
-        (b"string".to_vec(), b"associated".to_vec()),
+        (
+            b"string".to_vec(),
+            if chromatic {
+                b"straight".to_vec()
+            } else {
+                b"associated".to_vec()
+            },
+        ),
     );
     for (key, value) in [
         (b"kimoPlateFrame".as_slice(), frame),
@@ -511,7 +560,12 @@ impl Sum {
         Ok(())
     }
     fn product(&mut self, w: f64, v: f32, work: &mut usize) -> Res<()> {
-        let scaled = f64::from(v) * ROUND_SCALE;
+        self.weighted(w, f64::from(v), work)
+    }
+    // v is an exact binary32 sample or its exact binary32 × binary32 gain
+    // product (at most 48 significant bits); no intermediate FLOAT rounding.
+    fn weighted(&mut self, w: f64, v: f64, work: &mut usize) -> Res<()> {
+        let scaled = v * ROUND_SCALE;
         let p = w * scaled;
         self.add(p, work)?;
         self.add(w.mul_add(scaled, -p), work)
@@ -758,11 +812,20 @@ fn verify_originals(pins: &[Pin]) -> Res<()> {
 }
 
 pub(super) fn run(a: &Value) -> Result<Value, String> {
-    inner(a).map_err(|e| format!("verified deep object shot: {e}"))
+    inner(
+        serde_json::from_value(a.clone()).map_err(|e| e.to_string())?,
+        None,
+    )
+    .map_err(|e| format!("verified deep object shot: {e}"))
 }
-fn inner(a: &Value) -> Res<Value> {
-    let req: Request = serde_json::from_value(a.clone())?;
-    req.admit()?;
+pub(super) fn run_grade(a: &Value) -> Result<Value, String> {
+    grade::request(a)
+        .and_then(|(req, g)| inner(req, Some(g)))
+        .map_err(|e| format!("chromatic deep object grade: {e}"))
+}
+fn inner(req: Request, grade: Option<grade::Grade>) -> Res<Value> {
+    let chromatic = grade.is_some();
+    req.admit(chromatic)?;
     let limits = crate::resource_limits::current();
     let available = limits
         .memory_bytes
@@ -778,7 +841,12 @@ fn inner(a: &Value) -> Res<Value> {
     let mut encoded_remaining = MAX_BYTES;
     let mut decoded_remaining = MAX_BYTES;
     let mut work = MAX_WORK;
-    let mut package = OutputSequence::new_associated(&req.output_dir, req.package_spec())?;
+    let mut package = if chromatic {
+        OutputSequence::new(&req.output_dir, req.package_spec())?
+    } else {
+        OutputSequence::new_associated(&req.output_dir, req.package_spec())?
+    };
+    let mut registration = None;
     let scratch = package.stage().join("reviewed-original.exr");
     let mut pins = Vec::with_capacity(req.frames.len());
     let mut source_names = BTreeSet::new();
@@ -792,7 +860,7 @@ fn inner(a: &Value) -> Res<Value> {
         })
         .collect();
 
-    for job in &req.frames {
+    for (index, job) in req.frames.iter().enumerate() {
         crate::guard::check();
         let canonical = canonical_regular(&job.source_path)?;
         if !source_names.insert(canonical.clone()) {
@@ -844,7 +912,7 @@ fn inner(a: &Value) -> Res<Value> {
             );
         }
         crate::resource_limits::reserve(usize::try_from(FIXED_MEMORY + retained)?)?;
-        let route = Routes::new(&reader, &req)?;
+        let route = Routes::new(&reader, &req, chromatic)?;
         let map = mapping(&reader, &req)?;
         if mapping_ref
             .as_ref()
@@ -856,7 +924,35 @@ fn inner(a: &Value) -> Res<Value> {
             mapping_ref = Some((map.semantic_sha256.clone(), map.rows.clone(), map.lifetime));
         }
         let layout = reader.source.lay.clone();
-        let attrs = attrs(&reader, &req, job.frame)?;
+        let attrs = attrs(&reader, &req, job.frame, chromatic)?;
+        let backing = grade.as_ref().and_then(|g| g.backings[index].as_ref());
+        let picture = if chromatic {
+            if registration.as_ref().is_some_and(|l| l != &layout) {
+                return err("deep chromatic registration changed across reviewed shot");
+            }
+            if registration.is_none() {
+                registration = Some(layout.clone());
+            }
+            backing
+                .map(|b| {
+                    grade::background(
+                        b,
+                        &layout,
+                        req.package_spec(),
+                        job.frame,
+                        &package.stage().join("reviewed-background.exr"),
+                        available.saturating_sub(retained),
+                        &mut encoded_remaining,
+                        &mut pins,
+                    )
+                })
+                .transpose()?
+        } else {
+            None
+        };
+        let bg_bytes = picture.as_ref().map_or(0, |f| (f.d.len() as u64) * 4);
+        let mut extinction = Sha256::new();
+        let mut grade_counts = grade::GradeCounts::default();
         let path = package.frame_path(job.frame)?;
         let mut writer = FlatAovWriter::create(
             path.to_str().ok_or("invalid output frame path")?,
@@ -870,7 +966,8 @@ fn inner(a: &Value) -> Res<Value> {
         for y in 0..layout.h {
             crate::guard::check();
             let plan = retained
-                .checked_add(reader.plan(y))
+                .checked_add(bg_bytes)
+                .and_then(|n| n.checked_add(reader.plan(y)))
                 .and_then(|n| n.checked_add(writer.retained()))
                 .and_then(|n| n.checked_add(2 << 20))
                 .ok_or("reviewed deep object shot row memory plan overflow")?;
@@ -879,16 +976,35 @@ fn inner(a: &Value) -> Res<Value> {
             }
             crate::resource_limits::reserve(usize::try_from(FIXED_MEMORY + plan)?)?;
             let row = reader.row(y)?;
-            writer.row(&row_pixels(
-                &reader,
-                &row,
-                &route,
-                &map,
-                &mut work,
-                &mut counts,
-                &mut assoc,
-                &mut straight,
-            )?)?;
+            if let Some(g) = &grade {
+                let bg = picture
+                    .as_ref()
+                    .map(|f| &f.d[y * layout.w * 4..(y + 1) * layout.w * 4]);
+                writer.row(&grade::row_pixels(
+                    &reader,
+                    &row,
+                    &route,
+                    &map,
+                    g.gain,
+                    bg,
+                    &mut work,
+                    &mut counts,
+                    &mut grade_counts,
+                    &mut extinction,
+                    &mut straight,
+                )?)?;
+            } else {
+                writer.row(&row_pixels(
+                    &reader,
+                    &row,
+                    &route,
+                    &map,
+                    &mut work,
+                    &mut counts,
+                    &mut assoc,
+                    &mut straight,
+                )?)?;
+            }
         }
         if counts.source_samples != declared || reader.source.samples as u64 != declared {
             return err("reviewed deep object shot failed to consume every original sample");
@@ -905,9 +1021,16 @@ fn inner(a: &Value) -> Res<Value> {
         let assoc_sha = assoc.finish_hex();
         let straight_sha = straight.finish_hex();
         let row = package.record_frame(job.frame, Some(&straight_sha))?;
-        reports.push(json!({"source":job,"source_part_index":part,"source_decoded_bytes":decoded,
+        if chromatic {
+            reports.push(json!({"source":job,"source_part_index":part,"source_decoded_bytes":decoded,
+            "opaque_background":backing,"selected_original_records":counts.selected_samples,"original_records":counts.source_samples,
+            "extinction":grade_counts,"transmission_r_g_b_general_f64le_sha256":extinction.finish_hex(),
+            "decoded_straight_rgba_f32le_sha256":straight_sha,"output":row}));
+        } else {
+            reports.push(json!({"source":job,"source_part_index":part,"source_decoded_bytes":decoded,
             "native_associated_rgba_f32le_sha256":assoc_sha,"decoded_straight_rgba_f32le_sha256":straight_sha,
             "counts":counts,"output":row}));
+        }
         pins.push(Pin {
             requested: job.source_path.clone(),
             canonical,
@@ -917,7 +1040,7 @@ fn inner(a: &Value) -> Res<Value> {
         });
     }
     let (semantic, selected, lifetime) = mapping_ref.ok_or("empty reviewed deep object shot")?;
-    let provenance = json!({
+    let mut provenance = json!({
         "model":MODEL, "scope":"visible additive associated contribution from selected original native deep samples; nonselected still occlude; not an OVER reconstruction or isolated unobstructed object",
         "source_profile":req.association,"overlap_model":req.overlap_model,"coincident_points":req.coincident_points,
         "id_channel":req.id_channel,"id_high_channel":req.id_high_channel,"id_domain":req.domain().label(),
@@ -927,6 +1050,13 @@ fn inner(a: &Value) -> Res<Value> {
         "aggregate_source_decoded_bytes":MAX_BYTES-decoded_remaining,"aggregate_optical_work":MAX_WORK-work,
         "output_contract":"associated FLOAT32, canonical verified ordinary scene-linear sequence; original contribution additive, not independent OVER or revealed geometry"
     });
+    if let Some(g) = grade {
+        provenance["model"] = json!("reviewed_chromatic_deep_object_radiance_grade_v1");
+        provenance["scope"]=json!("diagonal gain on selected original associated scene-linear RGB, full other radiance and all four extinction fields unchanged; not object reveal or an independent OVER foreground");
+        provenance["gain_rgb_binary32"] = json!(g.gain);
+        provenance["output_contract"]=json!("ordinary opaque straight FLOAT32; background RGB weighted by native full R/G/B transmittances (not scalar A); absent backing requires an actually opaque source sample in each of all four sweeps");
+        provenance["aggregate_encoded_input_bytes"] = json!(MAX_BYTES - encoded_remaining);
+    }
     let receipt = package.finish_checked(provenance.clone(), || {
         verify_originals(&pins).map_err(|e| e.to_string())
     })?;

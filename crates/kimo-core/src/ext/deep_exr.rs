@@ -165,16 +165,40 @@ pub fn commands() -> Vec<Command> {
         ("metadata_keys",json!({"type":"array","maxItems":64,"uniqueItems":true,"items":{"type":"string"}})),
         ("tile_size",json!({"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1,"maximum":1024}})),
     ], &["source_path","path","opacity_channel","visibility_channel"]);
-    let resolve_ids = obj(vec![
-        ("source_path",s("Deep EXR containing the standard embedded idManifest metadata attribute")),
-        ("source_part_index",json!({"type":"integer","minimum":0})),
-        ("id_channel",s("Native UINT identity channel or low word of the id2 group")),
-        ("id_high_channel",s("Second native UINT channel for an id2 group; omit for single-channel id")),
-        ("match_components",json!({"type":"object","maxProperties":16,"additionalProperties":{"type":"string","maxLength":4096},"description":"Exact component-name to text filters, combined with AND; omit to list"})),
-        ("ids",json!({"type":"array","minItems":1,"maxItems":1024,"uniqueItems":true,"items":{"type":"string"},"description":"Optional exact hex IDs of the declared width, intersected with component filters"})),
-        ("after_id",s("Exclusive numeric page cursor, exact 0x-prefixed hexadecimal ID")),
-        ("limit",json!({"type":"integer","minimum":1,"maximum":128,"description":"Max rows per page; default 64. Use returned next_after_id for another page"})),
-    ], &["source_path","id_channel"]);
+    let resolve_ids = obj(
+        vec![
+            (
+                "source_path",
+                s("Deep EXR containing the standard embedded idManifest metadata attribute"),
+            ),
+            ("source_part_index", json!({"type":"integer","minimum":0})),
+            (
+                "id_channel",
+                s("Native UINT identity channel or low word of the id2 group"),
+            ),
+            (
+                "id_high_channel",
+                s("Second native UINT channel for an id2 group; omit for single-channel id"),
+            ),
+            (
+                "match_components",
+                json!({"type":"object","maxProperties":16,"additionalProperties":{"type":"string","maxLength":4096},"description":"Exact component-name to text filters, combined with AND; omit to list"}),
+            ),
+            (
+                "ids",
+                json!({"type":"array","minItems":1,"maxItems":1024,"uniqueItems":true,"items":{"type":"string"},"description":"Optional exact hex IDs of the declared width, intersected with component filters"}),
+            ),
+            (
+                "after_id",
+                s("Exclusive numeric page cursor, exact 0x-prefixed hexadecimal ID"),
+            ),
+            (
+                "limit",
+                json!({"type":"integer","minimum":1,"maximum":128,"description":"Max rows per page; default 64. Use returned next_after_id for another page"}),
+            ),
+        ],
+        &["source_path", "id_channel"],
+    );
     let id_mattes = obj(vec![
         ("source_path",s("Original deep EXR with native identity, opacity and physical base depths")),
         ("source_part_index",json!({"type":"integer","minimum":0})),
@@ -348,34 +372,120 @@ pub fn commands() -> Vec<Command> {
             "frames",
         ],
     );
-    let chromatic_finish = obj(vec![
-        ("output_dir",s("New absolute verified ordinary opaque EXR sequence package directory")),
-        ("width",json!({"type":"integer","minimum":1,"maximum":8192})),
-        ("height",json!({"type":"integer","minimum":1,"maximum":8192})),
-        ("first_frame",json!({"type":"integer","minimum":0})),
-        ("rate",json!({"type":"object","properties":{"num":{"type":"integer","minimum":1},"den":{"type":"integer","minimum":1}},"required":["num","den"],"additionalProperties":false})),
-        ("gamut",json!({"type":"integer","minimum":0,"maximum":4})),
-        ("reference_white_nits",json!({"type":"number","minimum":1,"maximum":10000})),
-        ("frames",json!({"type":"array","minItems":1,"maxItems":512,"items":{"type":"object","properties":{"frame":{"type":"integer","minimum":0},"source_path":{"type":"string"},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"opaque_background":{"type":"object","properties":{"path":{"type":"string"},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}},"required":["path","sha256"],"additionalProperties":false}},"required":["frame","source_path","sha256"],"additionalProperties":false}})),
-    ], &["output_dir","width","height","first_frame","rate","gamut","reference_white_nits","frames"]);
-    let chromatic_stack = obj(vec![
-        ("plates",json!({"type":"array","minItems":2,"maxItems":8,"description":"Distinct single-part reviewed registered component-associated deep EXRs, matching scene-linear basis and native optical/depth declarations","items":{"type":"object","additionalProperties":false,"properties":{"source_path":{"type":"string"},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}},"required":["source_path","sha256"]}})),
-        ("path",s("New tagged component-alpha FLOAT EXR; no clobber")),
-        ("association",json!({"type":"string","enum":["component_associated_scene_linear"]})),
-        ("overlap_model",json!({"type":"string","enum":["homogeneous_optical_depth"],"description":"Intersecting depth intervals contribute simultaneous homogeneous optical density and associated radiance, independently for R/AR, G/AG, B/AB and general A"})),
-        ("coincident_points",json!({"type":"string","enum":["simultaneous_optical_samples"],"description":"Coincident point records retain their simultaneous optical multiplicity until the final solve; not ordered OVER"})),
-    ], &["plates","path","association","overlap_model","coincident_points"]);
-    let chromatic_merge = obj(vec![
-        ("plates",json!({"type":"array","minItems":2,"maxItems":8,"description":"Distinct single-part reviewed deep EXRs with identical registered metadata and native component-alpha/depth channel declarations","items":{"type":"object","additionalProperties":false,"properties":{"source_path":{"type":"string"},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}},"required":["source_path","sha256"]}})),
-        ("path",s("New tagged deep EXR; no clobber")),
-        ("association",json!({"type":"string","enum":["component_associated_scene_linear"]})),
-        ("coincident_points",json!({"type":"string","enum":["preserve_simultaneous_samples"],"description":"Coincident points retain separate native records in stable request/native order, not ordered OVER; reject intersecting volumes or interior points"})),
-        ("compression",compression()),
-    ], &["plates","path","association","coincident_points"]);
-    let chromatic_over = obj(vec![
-        ("plates",json!({"type":"array","minItems":2,"maxItems":8,"description":"Explicit foreground-to-background order, each exact reviewed tagged native component-alpha FLOAT scanline plate","items":{"type":"object","additionalProperties":false,"properties":{"source_path":{"type":"string"},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}},"required":["source_path","sha256"]}})),
-        ("path",s("New tagged component-alpha FLOAT EXR destination; no clobber")),
-    ], &["plates","path"]);
+    let mut chromatic_object_grade = object_sequence.clone();
+    chromatic_object_grade["properties"]["output_dir"] =
+        s("New absolute verified opaque scene-linear FLOAT sequence package");
+    chromatic_object_grade["properties"]["association"]["enum"] =
+        json!(["component_associated_scene_linear"]);
+    chromatic_object_grade["properties"]["gain_rgb"] = json!({"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":0,"maximum":64},"description":"Per-component linear gains (binary32) on selected original radiance only"});
+    chromatic_object_grade["required"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("gain_rgb"));
+    chromatic_object_grade["properties"]["frames"]["items"]["properties"]["opaque_background"] = json!({"type":"object","properties":{"path":{"type":"string"},"bytes":{"type":"integer","minimum":8},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}},"required":["path","bytes","sha256"],"additionalProperties":false});
+    let chromatic_finish = obj(
+        vec![
+            (
+                "output_dir",
+                s("New absolute verified ordinary opaque EXR sequence package directory"),
+            ),
+            (
+                "width",
+                json!({"type":"integer","minimum":1,"maximum":8192}),
+            ),
+            (
+                "height",
+                json!({"type":"integer","minimum":1,"maximum":8192}),
+            ),
+            ("first_frame", json!({"type":"integer","minimum":0})),
+            (
+                "rate",
+                json!({"type":"object","properties":{"num":{"type":"integer","minimum":1},"den":{"type":"integer","minimum":1}},"required":["num","den"],"additionalProperties":false}),
+            ),
+            ("gamut", json!({"type":"integer","minimum":0,"maximum":4})),
+            (
+                "reference_white_nits",
+                json!({"type":"number","minimum":1,"maximum":10000}),
+            ),
+            (
+                "frames",
+                json!({"type":"array","minItems":1,"maxItems":512,"items":{"type":"object","properties":{"frame":{"type":"integer","minimum":0},"source_path":{"type":"string"},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"opaque_background":{"type":"object","properties":{"path":{"type":"string"},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}},"required":["path","sha256"],"additionalProperties":false}},"required":["frame","source_path","sha256"],"additionalProperties":false}}),
+            ),
+        ],
+        &[
+            "output_dir",
+            "width",
+            "height",
+            "first_frame",
+            "rate",
+            "gamut",
+            "reference_white_nits",
+            "frames",
+        ],
+    );
+    let chromatic_stack = obj(
+        vec![
+            (
+                "plates",
+                json!({"type":"array","minItems":2,"maxItems":8,"description":"Distinct single-part reviewed registered component-associated deep EXRs, matching scene-linear basis and native optical/depth declarations","items":{"type":"object","additionalProperties":false,"properties":{"source_path":{"type":"string"},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}},"required":["source_path","sha256"]}}),
+            ),
+            (
+                "path",
+                s("New tagged component-alpha FLOAT EXR; no clobber"),
+            ),
+            (
+                "association",
+                json!({"type":"string","enum":["component_associated_scene_linear"]}),
+            ),
+            (
+                "overlap_model",
+                json!({"type":"string","enum":["homogeneous_optical_depth"],"description":"Intersecting depth intervals contribute simultaneous homogeneous optical density and associated radiance, independently for R/AR, G/AG, B/AB and general A"}),
+            ),
+            (
+                "coincident_points",
+                json!({"type":"string","enum":["simultaneous_optical_samples"],"description":"Coincident point records retain their simultaneous optical multiplicity until the final solve; not ordered OVER"}),
+            ),
+        ],
+        &[
+            "plates",
+            "path",
+            "association",
+            "overlap_model",
+            "coincident_points",
+        ],
+    );
+    let chromatic_merge = obj(
+        vec![
+            (
+                "plates",
+                json!({"type":"array","minItems":2,"maxItems":8,"description":"Distinct single-part reviewed deep EXRs with identical registered metadata and native component-alpha/depth channel declarations","items":{"type":"object","additionalProperties":false,"properties":{"source_path":{"type":"string"},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}},"required":["source_path","sha256"]}}),
+            ),
+            ("path", s("New tagged deep EXR; no clobber")),
+            (
+                "association",
+                json!({"type":"string","enum":["component_associated_scene_linear"]}),
+            ),
+            (
+                "coincident_points",
+                json!({"type":"string","enum":["preserve_simultaneous_samples"],"description":"Coincident points retain separate native records in stable request/native order, not ordered OVER; reject intersecting volumes or interior points"}),
+            ),
+            ("compression", compression()),
+        ],
+        &["plates", "path", "association", "coincident_points"],
+    );
+    let chromatic_over = obj(
+        vec![
+            (
+                "plates",
+                json!({"type":"array","minItems":2,"maxItems":8,"description":"Explicit foreground-to-background order, each exact reviewed tagged native component-alpha FLOAT scanline plate","items":{"type":"object","additionalProperties":false,"properties":{"source_path":{"type":"string"},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}},"required":["source_path","sha256"]}}),
+            ),
+            (
+                "path",
+                s("New tagged component-alpha FLOAT EXR destination; no clobber"),
+            ),
+        ],
+        &["plates", "path"],
+    );
     let chromatic = obj(vec![
         ("source_path",s("Original deep EXR with explicit component-alpha associated scene-linear optical samples")),
         ("source_part_index",json!({"type":"integer","minimum":0})),
@@ -415,6 +525,7 @@ pub fn commands() -> Vec<Command> {
         Command{name:"merge_deep_stack",description:"Merge up to 16 original deep plates in one optical-depth sweep, preserving coincident opaque multiplicity before one tidy EXR write.",mutates:false,schema:stack_merge,run:|_,a|deep::stack::run(true,a)},
         Command{name:"flatten_deep_stack",description:"Composite original deep beauty and optional holdout plates together in depth, without intermediate deep-write rounding, to associated RGBA.",mutates:false,schema:stack_flat,run:|_,a|deep::stack::run(false,a)},
         Command{name:"merge_deep_exr",description:"Combine deep RGBA,Z[,ZBack] EXRs in optical depth, split overlapping volumes and write a tidy float32 deep scanline or one-level tiled EXR. No flat-layer approximation.",mutates:false,schema:obj(two,&["source_path","other_path","path"]),run:|_,a|deep::run(Op::Merge,a)},
+        Command{name:"grade_verified_chromatic_deep_object_sequence",description:"Grade named original deep objects through colored extinction and finish a verified opaque scene-linear shot. All original A/AR/AG/AB and depth records remain in the optical solve. Supply reviewed ordinary opaque backing unless every ray is truly opaque in all four channels; no scalar-alpha or isolated-foreground approximation.",mutates:false,schema:chromatic_object_grade,run:|_,a|deep::grade_chromatic_object_sequence(a)},
         Command{name:"render_verified_deep_object_sequence",description:"Render selected visible original deep-object contributions into a verified scene-linear FLOAT sequence. Associated RGBA comes from original deep sample RGB/opacity and stable standard IDManifest UINT/id2 mappings across all reviewed frames. All original samples participate in optical occlusion; no mixed-beauty RGB mask, object reveal, or independent OVER reconstruction. Exact source SHA/byte counts, rational clock, full origin-zero profile, native reopen, new package only.",mutates:false,schema:object_sequence,run:|_,a|deep::render_verified_object_sequence(a)},
         Command{name:"reweight_deep_light_groups",description:"Adjust reviewed additive native FLOAT deep light-group contributions inside each existing scalar-associated sample. Apply signed HDR beauty deltas with compensated f64, update the selected groups, and retain original opacity, depths, IDs/manifest, sample order and unedited words. Exact source SHA, new native deep output only. Not new lighting or inferred renderer AOV semantics.",mutates:false,schema:light_groups,run:|_,a|deep::reweight_light_groups(a)},
         Command{name:"finish_chromatic_exr_sequence",description:"Finish reviewed component-alpha optical planes to a verified opaque scene-linear FLOAT32 EXR sequence for exact native timeline ingest. Require all four original alphas to be one or explicitly resolve each color against a reviewed ordinary opaque matching backing. Preserve original opaque/clear channel words; no resampling, scalar transparency guess or color conversion. Atomic canonical sequence manifest and provenance, new package only.",mutates:false,schema:chromatic_finish,run:|_,a|deep::finish_chromatic_sequence(a)},
