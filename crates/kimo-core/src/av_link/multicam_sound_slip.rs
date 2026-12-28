@@ -254,7 +254,7 @@ pub(super) fn commands() -> Vec<Command> {
         },
         Command {
             name: "apply_multicam_recorder_slip",
-            description: "Apply exact confirmed native sample slip to one fixed recorder, retaining its stable generated and recipe identities and all unrelated clip objects; one undo, no inferred sync or phase rounding.",
+            description: "Apply a confirmed native sample slip to one fixed recorder. Retains stable generated and recipe IDs and every unrelated clip; one undo, no inferred sync or phase rounding.",
             mutates: true,
             schema: confirm,
             run: |s, a| run(s, a, true),
