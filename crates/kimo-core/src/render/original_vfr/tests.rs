@@ -410,3 +410,215 @@ fn inferred_or_disagreeing_presentation_ticks_are_not_native_ordinal_evidence() 
     assert!(explicit_native_pts(&json!({"pts":440})).is_err());
     assert!(explicit_native_pts(&json!({"pts":"N/A","best_effort_timestamp":440})).is_err());
 }
+
+fn managed_settings(gamut: usize) -> Value {
+    json!({"enabled":true,"linear_resample":true,"input_gamut":0,"input_transfer":8,
+        "working_gamut":gamut,"output_gamut":0,"output_transfer":1,
+        "tone_map":false,"gamut_compress":false,"reference_white":100})
+}
+fn set_managed(s: &mut Session, gamut: usize) {
+    op(
+        s,
+        "set_color_pipeline",
+        json!({"settings":managed_settings(gamut)}),
+    );
+}
+fn compare_float(got: &[f32], want: &[f32], label: &str) {
+    assert_eq!(got.len(), want.len(), "{label}");
+    let error = got
+        .iter()
+        .zip(want)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0., f32::max);
+    assert!(error < 1e-6, "{label}: max complete channel error {error}");
+}
+fn managed_reference(source: &[u8], local: usize, gamut: usize) -> Vec<f32> {
+    let frame_bytes = W * H * 3 / 2;
+    let j = oracle(local);
+    managed::Converter::new(W, H, gamut)
+        .unwrap()
+        .decode(&source[j * frame_bytes..(j + 1) * frame_bytes])
+        .unwrap()
+}
+
+#[test]
+fn managed_native_vfr_actual_distinct_clock_color_cache_split_reopen_and_float_publication() {
+    let d = Temp::new();
+    let src = d.path("source.mp4");
+    movie(&src, true);
+    let (mut s, id, _, clip) = setup(&src);
+    op(&mut s, "project_set", json!({"render_quality":"current"}));
+    set_managed(&mut s, 0);
+    let report = enroll(&mut s, &id);
+    assert_eq!(report["working_color"]["unsigned_rgb_intermediate"], false);
+    assert_eq!(report["working_color"]["source_excursions_clamped"], false);
+    assert!(has_managed_project(&s.project));
+    let source = raw(&src, "yuv420p");
+    assert_eq!(source.len(), 28 * W * H * 3 / 2);
+    let mut cache = Cache::new();
+    let mut negative = 0;
+    let mut over = 0;
+    for i in 4..24 {
+        let want = managed_reference(&source, i - 4, 0);
+        render::prepare_range(&s.project, &mut cache, at(i), at(i)).unwrap();
+        let ff = cache.frames_of(&clip).unwrap();
+        assert!(ff.working_linear && ff.buf.is_empty() && ff.covers(i - 4, i - 4));
+        compare_float(
+            ff.get_float(i - 4).unwrap(),
+            &want,
+            "verified native working bytes",
+        );
+        let actual = render::render_frame(&s.project, at(i), &cache).unwrap();
+        compare_float(&actual.d, &want, "ordinary managed compositor");
+        negative += actual.d.iter().filter(|x| **x < 0.).count();
+        over += actual.d.iter().filter(|x| **x > 1.).count();
+        assert!(cache.proxy_assets().is_empty());
+    }
+    // Saturated independently authored YUV test pattern produces signed
+    // RGB excursions; these must survive normal managed picture rendering.
+    assert!(
+        negative > 0 && over > 0,
+        "native signed/overunity evidence {negative}, {over}"
+    );
+    let previous = render::render_frame(&s.project, at(23), &cache).unwrap().d;
+    set_managed(&mut s, 3);
+    // Retained caller cache cannot silently serve Rec709 working words as ACEScg.
+    assert!(render::render_frame(&s.project, at(23), &cache).is_err());
+    render::prepare_range(&s.project, &mut cache, at(23), at(23)).unwrap();
+    let got = render::render_frame(&s.project, at(23), &cache).unwrap().d;
+    compare_float(
+        &got,
+        &managed_reference(&source, 19, 3),
+        "fresh ACEScg decode",
+    );
+    assert_ne!(got, previous);
+    let right = op(&mut s, "split_clip", json!({"clip_id":clip,"at":at(11)}))["right_clip_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let path = d.path("managed-vfr.kimo");
+    op(&mut s, "save_project", json!({"path":path}));
+    let v: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(v["kimo"]["schema_version"], 26);
+    let mut old = v.clone();
+    old["kimo"]["schema_version"] = json!(25);
+    let old_path = d.path("old-schema.kimo");
+    fs::write(&old_path, serde_json::to_vec(&old).unwrap()).unwrap();
+    let mut r = Session::new();
+    assert!(dispatch(&mut r, "load_project", &json!({"path":old_path})).is_err());
+    op(&mut r, "load_project", json!({"path":path}));
+    let mut cache = Cache::new();
+    for i in 4..24 {
+        render::prepare_range(&r.project, &mut cache, at(i), at(i)).unwrap();
+        compare_float(
+            &render::render_frame(&r.project, at(i), &cache).unwrap().d,
+            &managed_reference(&source, i - 4, 3),
+            "split/reopen native scene linear",
+        );
+    }
+    for (key, value) in [
+        ("linear_resample", json!(false)),
+        ("input_transfer", json!(1)),
+        ("input_gamut", json!(1)),
+        ("working_gamut", json!(1)),
+        ("output_transfer", json!(6)),
+        ("tone_map", json!(true)),
+        ("gamut_compress", json!(true)),
+    ] {
+        let mut q = managed_settings(3);
+        q[key] = value;
+        refused(&mut r, "set_color_pipeline", json!({"settings":q}));
+    }
+    refused(
+        &mut r,
+        "set_clip_input_color",
+        json!({"clip_id":right,"gamut":0,"transfer":8}),
+    );
+    refused(&mut r, "project_set", json!({"frame_blend_conform":true}));
+    refused(&mut r, "project_set", json!({"render_quality":"legacy"}));
+    refused(
+        &mut r,
+        "trim_clip",
+        json!({"clip_id":right,"in_point":0.12345}),
+    );
+    refused(&mut r, "set_speed", json!({"clip_id":right,"speed":2}));
+    // Actual generated native float stills/sequence are stage-published;
+    // stale same-stat originals cannot replace the prior valid output.
+    let still = d.path("working.exr");
+    let tiff = d.path("working.tiff");
+    op(
+        &mut r,
+        "render_float_exr",
+        json!({"time":at(11),"path":still}),
+    );
+    op(
+        &mut r,
+        "render_float_tiff",
+        json!({"time":at(11),"path":tiff}),
+    );
+    let still_bytes = fs::read(&still).unwrap();
+    let tiff_bytes = fs::read(&tiff).unwrap();
+    let seq = d.path("working-sequence");
+    op(
+        &mut r,
+        "export_scene_linear_exr_sequence",
+        json!({"dest_dir":seq,"start_frame":11,"frame_count":2,"alpha_mode":"straight"}),
+    );
+    assert!(seq.join("frame_00000011.exr").is_file());
+    let original = fs::read(&src).unwrap();
+    let mtime = fs::metadata(&src).unwrap().modified().unwrap();
+    let mut changed = original.clone();
+    *changed.last_mut().unwrap() ^= 1;
+    fs::write(&src, &changed).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&src)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(mtime))
+        .unwrap();
+    assert!(dispatch(
+        &mut r,
+        "render_float_exr",
+        &json!({"time":at(11),"path":still})
+    )
+    .is_err());
+    assert!(dispatch(
+        &mut r,
+        "render_float_tiff",
+        &json!({"time":at(11),"path":tiff})
+    )
+    .is_err());
+    assert_eq!(fs::read(&still).unwrap(), still_bytes);
+    assert_eq!(fs::read(&tiff).unwrap(), tiff_bytes);
+    let badseq = d.path("unpublished-sequence");
+    assert!(dispatch(
+        &mut r,
+        "export_scene_linear_exr_sequence",
+        &json!({"dest_dir":badseq,"start_frame":11,"frame_count":2,"alpha_mode":"straight"})
+    )
+    .is_err());
+    assert!(!badseq.exists());
+    fs::write(&src, original).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&src)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(mtime))
+        .unwrap();
+    // Explicitly return to the historic unmanaged profile without changing
+    // source PTS interpretation, and never serve old working-space floats.
+    op(
+        &mut r,
+        "set_color_pipeline",
+        json!({"settings":{"enabled":false}}),
+    );
+    assert!(!has_managed_project(&r.project));
+    assert!(render::render_frame(&r.project, at(23), &cache).is_err());
+    render::prepare_range(&r.project, &mut cache, at(23), at(23)).unwrap();
+    let native = raw(&src, "rgba");
+    let j = oracle(19);
+    assert_eq!(
+        render::export_frame_rgba8(&r.project, at(23), &cache).unwrap(),
+        &native[j * BYTES..(j + 1) * BYTES]
+    );
+}
