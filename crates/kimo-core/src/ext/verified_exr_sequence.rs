@@ -21,6 +21,8 @@ use std::{
 pub(crate) mod output_package;
 #[path = "verified_exr_sequence/input_plate.rs"]
 pub(crate) mod input_plate;
+#[path = "verified_exr_sequence/shot_textures.rs"]
+pub(crate) mod shot_textures;
 
 const MAX_ROWS: usize = 512;
 const MAX_JSON: usize = 1 << 20;
