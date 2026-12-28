@@ -15,7 +15,8 @@ pub const SCHEMA_VERSION: u32 = 25;
 pub const BASE_SCHEMA_VERSION: u32 = 2;
 
 pub(crate) fn project_schema_version(project: &crate::model::Project) -> u32 {
-    if project.editorial.multicams.values().any(|g| !g.native_audio_angles.is_empty()) { return 25; }
+    if project.editorial.multicams.values().any(|g| !g.native_audio_angles.is_empty())
+        || crate::render::original_vfr::has_project(project) { return 25; }
     if crate::audio::native_pcm::schema_has(project) { return 24; }
     if crate::vfx_graph::project_has_multi_plane_roto(project) { return 23; }
     if crate::vfx_graph::project_has_multi_backing(project) { return 22; }
@@ -51,6 +52,7 @@ pub(crate) fn validate_project_schema(project: &crate::model::Project, declared:
     crate::sequence::revisions::validate_persisted(project)?;
     crate::media_pins::validate(project)?;
     crate::proxy::verified::validate_project(project)?;
+    crate::render::original_vfr::validate_project(project)?;
     crate::sequence::pins::validate(project)?;
     crate::sequence::validate_snapshot(project)?;
     crate::av_link::validate(project)?;
