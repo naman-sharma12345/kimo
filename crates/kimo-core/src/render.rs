@@ -1934,7 +1934,7 @@ pub fn render_png_with(p: &Project, t: f64, path: &str, cache: &mut Cache, fc: O
     let mut f = match fc { Some(fc) => crate::framecache::render_cached(fc, p, t, cache)?, None => render_frame(p, t, cache)? };
     let finish=crate::color::display_finish::Prepared::for_project(p)?;
     crate::color::display_finish::output(p,&mut f,(t*p.fps).round() as u64,finish.as_ref())?;
-    if original_vfr::has_project(p){return staged_output::publish_completed(path,|draft|{write_image(&f,draft)?;original_vfr::verify_used(p)})}
+    if original_vfr::has_project(p)||crate::ext::flat_exr_aux::project_has_crypto(p){return staged_output::publish_completed(path,|draft|{write_image(&f,draft)?;original_vfr::verify_used(p)?;crate::ext::flat_exr_aux::verify_crypto_project(p)})}
     write_image(&f,path)
 }
 
