@@ -189,6 +189,11 @@ pub(super) fn audio_bounds(k: Clock, start: i64, end: i64) -> Result<(i64, i64),
         .ok_or("native sound boundary overflow")?;
     Ok((Clock::checked(a)?, Clock::checked(b)?))
 }
+#[derive(Default)]
+pub(super) struct VerifiedExtents {
+    pub packet: BTreeMap<source_patch::ProofKey, i64>,
+    pub native: revision_merge::sealed_sources::NativeExtents,
+}
 fn audio_extent(
     p: &Project,
     g: &Multicam,
@@ -197,7 +202,8 @@ fn audio_extent(
     angle: usize,
     start: i64,
     end: i64,
-) -> Result<(String, i64), String> {
+    ext: &mut VerifiedExtents,
+) -> Result<(), String> {
     let recipe = g
         .angles
         .get(angle)
@@ -218,7 +224,6 @@ fn audio_extent(
     }
     let rec_in = k.admit(c.start, k.sample)?;
     let rec_out = k.admit(c.start + c.duration, k.sample)?;
-    let src = k.admit(c.in_point, k.sample)?;
     let (want_in, want_out) = if g.native_audio_angles.is_empty() {
         (k.delta(start)?, k.delta(end)?)
     } else {
@@ -229,17 +234,11 @@ fn audio_extent(
     }
     let orig_start = k.admit(recipe.start, k.sample)?;
     let orig_end = k.admit(recipe.start + recipe.duration, k.sample)?;
-    let orig_src = k.admit(recipe.in_point, k.sample)?;
-    if orig_start > rec_in
-        || orig_end < rec_out
-        || Clock::add(orig_src, rec_in - orig_start)? != src
-    {
-        return Err("fixed audio bed source sample origin disagrees with its recipe".into());
-    }
     if !g.native_audio_angles.is_empty() {
-        if (orig_start, orig_end) != (rec_in, rec_out) || orig_src != src {
+        if (orig_start, orig_end) != (rec_in, rec_out) {
             return Err(
-                "reviewed fixed recorder recipe must match exact independent sample window".into(),
+                "reviewed fixed recorder recipe must match exact independent record sample window"
+                    .into(),
             );
         }
         let mut want = recipe.clone();
@@ -255,7 +254,73 @@ fn audio_extent(
             );
         }
     }
-    Ok((asset, Clock::add(src, rec_out - rec_in)? / k.sample))
+    if let Some(clock) = &c.audio.native_pcm_clock {
+        // Native source phase and record time are independent. An odd 96k
+        // sample source origin is valid even though it has no 48k coordinate.
+        if g.native_audio_angles.is_empty()
+            || recipe.audio.native_pcm_clock.as_ref() != Some(clock)
+            || !matches!(clock.rate, 48000 | 96000)
+        {
+            return Err(
+                "reviewed native recorder certificate disagrees with managed recipe".into(),
+            );
+        }
+        let pin = p
+            .editorial
+            .pinned_media
+            .get(&asset)
+            .ok_or("missing native recorder original pin")?;
+        if pin.sha256 != clock.sha256
+            || pin.bytes != clock.bytes
+            || !matches!(pin.extension.as_str(), "wav" | "wave")
+        {
+            return Err(
+                "native recorder certificate disagrees with reviewed WAVE original identity".into(),
+            );
+        }
+        let first =
+            crate::audio::native_pcm::samples(c.in_point, clock.rate).map_err(|e| e.to_string())?;
+        if crate::audio::native_pcm::samples(recipe.in_point, clock.rate)
+            .map_err(|e| e.to_string())?
+            != first
+        {
+            return Err(
+                "fixed native recorder source sample origin disagrees with its recipe".into(),
+            );
+        }
+        let record_count = (rec_out - rec_in) / k.sample;
+        let count = u64::try_from(record_count)
+            .map_err(|_| "negative fixed audio duration")?
+            .checked_mul(u64::from(clock.rate) / 48000)
+            .ok_or("native recorder extent overflow")?;
+        let extent = revision_merge::sealed_sources::NativeExtent {
+            rate: clock.rate,
+            first,
+            exclusive: first
+                .checked_add(count)
+                .ok_or("native recorder extent overflow")?,
+            expected: Some(clock.clone()),
+        };
+        extent.check_clock(clock)?;
+        revision_merge::sealed_sources::add_native(&mut ext.native, asset, extent)?;
+    } else {
+        if recipe.audio.native_pcm_clock.is_some() {
+            return Err("missing generated native recorder certificate".into());
+        }
+        let src = k.admit(c.in_point, k.sample)?;
+        let orig_src = k.admit(recipe.in_point, k.sample)?;
+        if orig_start > rec_in
+            || orig_end < rec_out
+            || Clock::add(orig_src, rec_in - orig_start)? != src
+            || (!g.native_audio_angles.is_empty() && orig_src != src)
+        {
+            return Err("fixed audio bed source sample origin disagrees with its recipe".into());
+        }
+        let stop = Clock::add(src, rec_out - rec_in)? / k.sample;
+        let e = ext.packet.entry((asset, false)).or_default();
+        *e = (*e).max(stop);
+    }
+    Ok(())
 }
 #[derive(Clone)]
 struct Old {
@@ -397,7 +462,7 @@ struct Existing<'a> {
     index: usize,
     old: BTreeMap<i64, Old>,
     audio: Vec<(String, &'a Arc<Clip>)>,
-    extents: BTreeMap<source_patch::ProofKey, i64>,
+    extents: VerifiedExtents,
 }
 fn inspect_committed<'a>(p: &'a Project, gid: &str, k: Clock) -> Result<Existing<'a>, String> {
     let g = p
@@ -438,7 +503,7 @@ fn inspect_committed<'a>(p: &'a Project, gid: &str, k: Clock) -> Result<Existing
     {
         return Err("generated multicam track was manually modified or lacks a complete committed recipe; flatten or restore it first".into());
     }
-    let mut extents = BTreeMap::new();
+    let mut extents = VerifiedExtents::default();
     if !g.native_audio_angles.is_empty() {
         // Preserve the full usable source coverage, including cameras not
         // currently selected anywhere. The interval may be staggered; only
@@ -455,7 +520,7 @@ fn inspect_committed<'a>(p: &'a Project, gid: &str, k: Clock) -> Result<Existing
                     return Err("reviewed native camera availability does not overlap group".into());
                 }
                 let (want, stop) = picture_clip(p, g, k, angle, "", a, b)?;
-                record_source(&mut extents, &want, stop);
+                record_source(&mut extents.packet, &want, stop);
             }
         }
     }
@@ -489,7 +554,7 @@ fn inspect_committed<'a>(p: &'a Project, gid: &str, k: Clock) -> Result<Existing
         }
         let (want, stop) = picture_clip(p, g, k, *angle, id, a, b)?;
         same_picture(c, want, k)?;
-        record_source(&mut extents, c, stop);
+        record_source(&mut extents.packet, c, stop);
         old.insert(
             a,
             Old {
@@ -511,9 +576,7 @@ fn inspect_committed<'a>(p: &'a Project, gid: &str, k: Clock) -> Result<Existing
         if g.generated_ids.get(&key) != Some(&c.id) || is_member(p, &c.id) {
             return Err("fixed multicam audio identity disagrees".into());
         }
-        let (asset, stop) = audio_extent(p, g, k, c, angle, start, end)?;
-        let e = extents.entry((asset, false)).or_default();
-        *e = (*e).max(stop);
+        audio_extent(p, g, k, c, angle, start, end, &mut extents)?;
         audio.push((key, c));
     }
     Ok(Existing {
@@ -530,7 +593,7 @@ pub(super) fn verify_committed(
     p: &Project,
     gid: &str,
     k: Clock,
-) -> Result<BTreeMap<source_patch::ProofKey, i64>, String> {
+) -> Result<VerifiedExtents, String> {
     Ok(inspect_committed(p, gid, k)?.extents)
 }
 /// Saved schema25 requires a complete coherent native recipe projection,
@@ -572,7 +635,7 @@ pub(super) fn validate_native_profiles(p: &Project) -> Result<(), String> {
         }
         let k = Clock::from_fps(p.fps)?;
         let ext = verify_committed(p, id, k)?;
-        for ((asset, picture), extent) in ext {
+        for ((asset, picture), extent) in ext.packet {
             if !p.editorial.pinned_media.contains_key(&asset) {
                 return Err("reviewed native multicam requires every original pin".into());
             }
@@ -591,6 +654,24 @@ pub(super) fn validate_native_profiles(p: &Project) -> Result<(), String> {
                 );
             }
         }
+        for (asset, extent) in ext.native {
+            let a = p
+                .assets
+                .get(&asset)
+                .ok_or("reviewed native recorder original missing")?;
+            if !p.editorial.pinned_media.contains_key(&asset)
+                || !a.duration.is_finite()
+                || a.duration <= 0.
+                || extent.exclusive as f64 / f64::from(extent.rate) > a.duration + 1e-6
+            {
+                return Err(
+                    "reviewed native recorder source extent exceeds pinned metadata".into(),
+                );
+            }
+        }
+    }
+    if super::managed_native_recorder_has(p) {
+        crate::audio::native_pcm::validate_project(p)?;
     }
     Ok(())
 }
@@ -639,7 +720,7 @@ fn run(s: &mut Session, a: &Value, apply: bool) -> Result<Value, String> {
         .any(|o| o.start < hi && o.end > lo && o.angle != r.angle);
     // Even a no-op plan checks the explicit requested original's handles.
     let (want, stop) = picture_clip(p, g, k, r.angle, "", lo, hi)?;
-    record_source(&mut extents, &want, stop);
+    record_source(&mut extents.packet, &want, stop);
     let mut switches = old
         .iter()
         .map(|(f, o)| (*f, o.angle))
@@ -701,7 +782,7 @@ fn run(s: &mut Session, a: &Value, apply: bool) -> Result<Value, String> {
             o.c.clone()
         } else {
             let (c, stop) = picture_clip(p, g, k, angle, &id, st, en)?;
-            record_source(&mut extents, &c, stop);
+            record_source(&mut extents.packet, &c, stop);
             Arc::new(c)
         };
         recipe.switches.push((relative, angle));
@@ -760,20 +841,14 @@ fn run(s: &mut Session, a: &Value, apply: bool) -> Result<Value, String> {
     validate(&candidate)?;
     crate::guard::check_project(&candidate, crate::guard::limits())?;
     let source_proof = if g.native_audio_angles.is_empty() {
-        source_patch::check_sources(p, &extents, k)?;
-        for (id, _) in extents.keys() {
+        source_patch::check_sources(p, &extents.packet, k)?;
+        for (id, _) in extents.packet.keys() {
             crate::guard::check();
             crate::media_pins::verify_asset(p, id)?;
         }
         None
     } else {
-        let ids = extents
-            .keys()
-            .map(|(id, _)| id.clone())
-            .collect::<BTreeSet<_>>();
-        Some(revision_merge::sealed_sources::BoundOriginals::capture(
-            p, &ids, &extents, k,
-        )?)
+        Some(prove_native_extents(p, &extents, k)?)
     };
     let sound_rows = audio
         .iter()
@@ -800,6 +875,25 @@ fn run(s: &mut Session, a: &Value, apply: bool) -> Result<Value, String> {
         s.audio_decode_cache.clear();
     }
     Ok(report)
+}
+pub(super) fn prove_native_extents(
+    p: &Project,
+    ext: &VerifiedExtents,
+    k: Clock,
+) -> Result<revision_merge::sealed_sources::BoundOriginals, String> {
+    let ids = ext
+        .packet
+        .keys()
+        .map(|(id, _)| id.clone())
+        .chain(ext.native.keys().cloned())
+        .collect::<BTreeSet<_>>();
+    revision_merge::sealed_sources::BoundOriginals::capture_with_native(
+        p,
+        &ids,
+        &ext.packet,
+        &ext.native,
+        k,
+    )
 }
 pub(super) fn commands() -> Vec<Command> {
     let names = [

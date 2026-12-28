@@ -212,16 +212,87 @@ impl Stage {
     }
 }
 
+/// A native WAVE role is distinct from legacy 48 kHz packet proof. Its
+/// extent is counted on the actual recorder sample clock, not record time.
+#[derive(Clone, PartialEq, Eq)]
+pub(in crate::av_link) struct NativeExtent {
+    pub rate: u32,
+    pub first: u64,
+    pub exclusive: u64,
+    pub expected: Option<crate::audio::native_pcm::Clock>,
+}
+pub(in crate::av_link) type NativeExtents = BTreeMap<String, NativeExtent>;
+impl NativeExtent {
+    pub(in crate::av_link) fn check_clock(
+        &self,
+        clock: &crate::audio::native_pcm::Clock,
+    ) -> Result<(), String> {
+        if !matches!(self.rate, 48000 | 96000)
+            || clock.rate != self.rate
+            || self.expected.as_ref().is_some_and(|c| c != clock)
+        {
+            return Err("reviewed native recorder clock/rate or original identity disagrees with actual WAVE".into());
+        }
+        if self.exclusive <= self.first || self.exclusive > clock.frames {
+            return Err(
+                "reviewed native recorder source window exceeds exact WAVE sample extent".into(),
+            );
+        }
+        if self.rate == 96000
+            && (self.first < 128
+                || self
+                    .exclusive
+                    .checked_add(128)
+                    .is_none_or(|n| n > clock.frames))
+        {
+            return Err("96 kHz native recorder requires 128 real native FIR handles before and after requested source window".into());
+        }
+        Ok(())
+    }
+}
+/// Multiple uses of one actual recorder may have different native source
+/// offsets. Retain both exterior bounds and one coherent certificate.
+pub(in crate::av_link) fn add_native(
+    map: &mut NativeExtents,
+    id: String,
+    extent: NativeExtent,
+) -> Result<(), String> {
+    if extent.exclusive <= extent.first || !matches!(extent.rate, 48000 | 96000) {
+        return Err("invalid reviewed native recorder source extent".into());
+    }
+    if let Some(old) = map.get_mut(&id) {
+        if old.rate != extent.rate
+            || old
+                .expected
+                .as_ref()
+                .zip(extent.expected.as_ref())
+                .is_some_and(|(a, b)| a != b)
+        {
+            return Err("inconsistent native recorder source clocks or certificates".into());
+        }
+        old.first = old.first.min(extent.first);
+        old.exclusive = old.exclusive.max(extent.exclusive);
+        if old.expected.is_none() {
+            old.expected = extent.expected;
+        }
+    } else {
+        map.insert(id, extent);
+    }
+    Ok(())
+}
+
 pub(in crate::av_link) struct BoundOriginals {
     originals: Vec<Original>,
     pub(in crate::av_link) total_bytes: u64,
+    pub(in crate::av_link) native_clocks: BTreeMap<String, crate::audio::native_pcm::Clock>,
 }
 
 impl BoundOriginals {
-    pub(in crate::av_link) fn capture(
+    pub(in crate::av_link) fn capture_with_native(
         p: &Project,
         ids: &BTreeSet<String>,
         ext: &BTreeMap<source_patch::ProofKey, i64>,
+        native: &NativeExtents,
         k: Clock,
     ) -> Result<Self, String> {
         // Charge every referenced pin before any source read or private disk
@@ -249,13 +320,18 @@ impl BoundOriginals {
                 return Err("native proof role has no reviewed original asset".into());
             }
         }
+        if native.keys().any(|id| !ids.contains(id)) {
+            return Err("native WAVE proof role has no reviewed original asset".into());
+        }
+        let mut native_clocks = BTreeMap::new();
         let mut originals = Vec::with_capacity(ids.len());
         for id in ids {
             crate::guard::check();
             let original = Original::admit(p, id)?;
             let picture = ext.get(&(id.clone(), true));
             let sound = ext.get(&(id.clone(), false));
-            if picture.is_some() || sound.is_some() {
+            let recorder = native.get(id);
+            if picture.is_some() || sound.is_some() || recorder.is_some() {
                 let stage = Stage::snapshot(&original)?;
                 let asset = &p.assets[id];
                 if let Some(end) = picture {
@@ -274,6 +350,18 @@ impl BoundOriginals {
                 if let Some(end) = sound {
                     crate::editorial::ltc::verify_patch_pcm_strict(&stage.member, *end)?;
                 }
+                if let Some(extent) = recorder {
+                    if !matches!(original.extension.as_str(), "wav" | "wave") {
+                        return Err("certified native recorder requires original WAVE PCM".into());
+                    }
+                    let clock = crate::audio::native_pcm::inspect_source(
+                        &stage.member,
+                        original.bytes,
+                        &original.sha,
+                    )?;
+                    extent.check_clock(&clock)?;
+                    native_clocks.insert(id.clone(), clock);
+                }
                 // Verify the exact private file after all extent probes.
                 stage.verify(&original)?;
             } else {
@@ -284,6 +372,7 @@ impl BoundOriginals {
         Ok(Self {
             originals,
             total_bytes,
+            native_clocks,
         })
     }
     pub(in crate::av_link) fn verify_live(&self, p: &Project) -> Result<(), String> {

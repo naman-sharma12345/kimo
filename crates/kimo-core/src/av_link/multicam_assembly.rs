@@ -7,7 +7,7 @@ use crate::{
     keyframe::Prop,
     model::{Audio, Track},
 };
-use std::{collections::BTreeSet, sync::Arc};
+use std::sync::Arc;
 
 const MAX_SEGMENTS: usize = 4096;
 
@@ -20,12 +20,31 @@ struct Camera {
     record_out_frame: i64,
     source_in_frame: i64,
 }
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RecorderClock {
+    LegacyPcm48,
+    NativeWave,
+}
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Recorder {
     role: String,
     asset_id: String,
     source_in_sample: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_clock: Option<RecorderClock>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_rate_hz: Option<u32>,
+}
+impl Recorder {
+    fn native_rate(&self) -> Result<Option<u32>, String> {
+        match (self.source_clock,self.source_rate_hz) {
+            (None|Some(RecorderClock::LegacyPcm48),None)=>Ok(None),
+            (Some(RecorderClock::NativeWave),Some(rate @ (48000|96000)))=>Ok(Some(rate)),
+            _=>Err("native_wave recorder needs explicit source_rate_hz 48000 or 96000; legacy_pcm48 has no alternate source rate".into()),
+        }
+    }
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -95,6 +114,9 @@ fn request(a: &Value, apply: bool) -> Result<Request, String> {
         .any(|c| c.source_in_sample < 0 || c.asset_id.is_empty())
     {
         return Err("recorder needs nonnegative reviewed native sample origin".into());
+    }
+    for c in &r.sound {
+        c.native_rate()?;
     }
     let mut at = r.record_in_frame;
     let mut previous = None;
@@ -244,6 +266,7 @@ fn run(s: &mut Session, a: &Value, apply: bool) -> Result<Value, String> {
     let gid = id(&mut candidate, &mut used, "multicam")?;
     let tid = id(&mut candidate, &mut used, "track")?;
     let mut angles = vec![];
+    let mut ext = multicam_range::VerifiedExtents::default();
     let mut camera_rows = vec![];
     for c in &r.cameras {
         crate::guard::check();
@@ -259,6 +282,8 @@ fn run(s: &mut Session, a: &Value, apply: bool) -> Result<Value, String> {
         let src = frame_tick(k, c.source_in_frame)?;
         let stop = Clock::add(src, co - ci)?;
         check_extent(a, k.seconds(stop))?;
+        let e = ext.packet.entry((c.asset_id.clone(), true)).or_default();
+        *e = (*e).max(stop / k.frame);
         let cid = id(&mut candidate, &mut used, "clip")?;
         angles.push(clip(
             cid.clone(),
@@ -283,9 +308,40 @@ fn run(s: &mut Session, a: &Value, apply: bool) -> Result<Value, String> {
                 "fixed native recorder must be a separate audio-only original asset".into(),
             );
         }
-        let src = sample_tick(k, c.source_in_sample)?;
-        let stop = Clock::add(src, audio_out - audio_in)?;
-        check_extent(a, k.seconds(stop))?;
+        let rate = c.native_rate()?;
+        let (source_seconds, source_out) = if let Some(rate) = rate {
+            let first =
+                u64::try_from(c.source_in_sample).map_err(|_| "negative native source sample")?;
+            let count = u64::try_from(audio_count)
+                .map_err(|_| "negative record sound count")?
+                .checked_mul(u64::from(rate) / 48000)
+                .ok_or("native recorder extent overflow")?;
+            let stop = first
+                .checked_add(count)
+                .ok_or("native recorder extent overflow")?;
+            check_extent(a, stop as f64 / f64::from(rate))?;
+            revision_merge::sealed_sources::add_native(
+                &mut ext.native,
+                c.asset_id.clone(),
+                revision_merge::sealed_sources::NativeExtent {
+                    rate,
+                    first,
+                    exclusive: stop,
+                    expected: None,
+                },
+            )?;
+            (first as f64 / f64::from(rate), stop)
+        } else {
+            let src = sample_tick(k, c.source_in_sample)?;
+            let stop = Clock::add(src, audio_out - audio_in)?;
+            check_extent(a, k.seconds(stop))?;
+            let e = ext.packet.entry((c.asset_id.clone(), false)).or_default();
+            *e = (*e).max(stop / k.sample);
+            (
+                k.seconds(src),
+                u64::try_from(stop / k.sample).map_err(|_| "negative recorder sample")?,
+            )
+        };
         let cid = id(&mut candidate, &mut used, "clip")?;
         angles.push(clip(
             cid.clone(),
@@ -293,14 +349,36 @@ fn run(s: &mut Session, a: &Value, apply: bool) -> Result<Value, String> {
             &c.role,
             k.seconds(audio_in),
             k.seconds(audio_out - audio_in),
-            k.seconds(src),
+            source_seconds,
             false,
         ));
-        sound_rows.push(
-            json!({"role":c.role,"angle":angles.len()-1,"recipe_clip_id":cid,"asset_id":c.asset_id,
+        let mut row = json!({"role":c.role,"angle":angles.len()-1,"recipe_clip_id":cid,"asset_id":c.asset_id,
             "record_in_sample":audio_in/k.sample,"record_out_sample":audio_out/k.sample,
-            "source_in_sample":c.source_in_sample,"source_out_sample":stop/k.sample}),
-        );
+            "source_in_sample":c.source_in_sample,"source_out_sample":source_out});
+        if let Some(rate) = rate {
+            row["source_clock"] = json!("native_wave");
+            row["source_rate_hz"] = json!(rate);
+        }
+        sound_rows.push(row);
+    }
+    // One immutable strict proof for all planned source roles, including the
+    // certificate of each explicitly requested native recorder. The actual
+    // generated recipe below must reproduce these exact extents before apply.
+    let proof = multicam_range::prove_native_extents(p, &ext, k)?;
+    for (i, c) in r.sound.iter().enumerate() {
+        if c.native_rate()?.is_some() {
+            let clock = proof
+                .native_clocks
+                .get(&c.asset_id)
+                .ok_or("missing reviewed native recorder certificate")?
+                .clone();
+            angles[first_sound + i].audio.native_pcm_clock = Some(clock.clone());
+            ext.native
+                .get_mut(&c.asset_id)
+                .ok_or("missing reviewed native recorder extent")?
+                .expected = Some(clock.clone());
+            sound_rows[i]["native_pcm_clock"] = json!(clock);
+        }
     }
     let mut g = Multicam {
         grid_fps: Some(p.fps),
@@ -356,14 +434,14 @@ fn run(s: &mut Session, a: &Value, apply: bool) -> Result<Value, String> {
         name: gid.clone(),
     });
     candidate.editorial.multicams.insert(gid.clone(), g);
-    // Prove the complete native recipe (including all available camera
-    // handles) from the exact immutable private source copies.
-    let ext = multicam_range::verify_committed(&candidate, &gid, k)?;
-    let ids = ext
-        .keys()
-        .map(|(id, _)| id.clone())
-        .collect::<BTreeSet<_>>();
-    let proof = revision_merge::sealed_sources::BoundOriginals::capture(p, &ids, &ext, k)?;
+    // The exact authored recipe, all currently available camera handles
+    // and independently clocked recorder windows must reproduce the proof.
+    let committed = multicam_range::verify_committed(&candidate, &gid, k)?;
+    if committed.packet != ext.packet || committed.native != ext.native {
+        return Err(
+            "native multicam committed projection differs from immutable source proof".into(),
+        );
+    }
     validate(&candidate)?;
     crate::sequence::reconcile(p, &mut candidate, "apply_native_multicam_assembly")?;
     crate::sequence::revisions::check_discarded_bindings(p, &candidate)?;
@@ -405,7 +483,9 @@ fn fields() -> Vec<(&'static str, Value)> {
     let camera = json!({"type":"object","additionalProperties":false,"required":["role","asset_id","record_in_frame","record_out_frame","source_in_frame"],"properties":{
         "role":role,"asset_id":s("pinned original native camera asset"),"record_in_frame":frame,"record_out_frame":frame,"source_in_frame":frame}});
     let sound = json!({"type":"object","additionalProperties":false,"required":["role","asset_id","source_in_sample"],"properties":{
-        "role":role,"asset_id":s("pinned separate mono/stereo native 48k PCM recorder"),"source_in_sample":json!({"type":"integer","minimum":0,"description":"native sample at nearest record-in picture edge"})}});
+         "role":role,"asset_id":s("pinned separate mono/stereo original PCM recorder"),"source_in_sample":json!({"type":"integer","minimum":0,"description":"native source sample at nearest record-in picture edge"}),
+        "source_clock":json!({"type":"string","enum":["legacy_pcm48","native_wave"],"default":"legacy_pcm48","description":"native_wave explicitly requests content-bound original WAVE native PCM playback certificate"}),
+        "source_rate_hz":json!({"type":"integer","enum":[48000,96000],"description":"required only for native_wave and verified against actual native sample rate"})}});
     let segment = json!({"type":"object","additionalProperties":false,"required":["angle","record_in_frame","record_out_frame"],"properties":{
         "angle":json!({"type":"integer","minimum":0,"maximum":7}),"record_in_frame":frame,"record_out_frame":frame}});
     vec![
@@ -444,7 +524,7 @@ pub(super) fn commands() -> Vec<Command> {
     vec![
         Command {
             name: "plan_native_multicam_assembly",
-            description: "Preview a managed dailies reel with staggered camera availability and independent fixed PCM recorder strips. Explicit exact native frame/sample anchors and complete reviewed picture switch coverage; no sync or genlock inference. Checks all pinned native source extents via private SHA snapshots and rounds absolute NTSC sound edges once on 48k grid. No mutation.",
+            description: "Preview a managed dailies reel with staggered camera availability and independent fixed PCM recorder strips. Explicit exact native frame/sample anchors and complete reviewed picture switch coverage; no sync or genlock inference. Checks all pinned native source extents via private SHA snapshots and rounds absolute NTSC sound edges once on 48k grid; explicit native_wave admits actual 48/96k PCM WAVE with exact source phase and real 96k FIR handles. No mutation.",
             mutates: false,
             schema: p,
             run: |s, a| run(s, a, false),

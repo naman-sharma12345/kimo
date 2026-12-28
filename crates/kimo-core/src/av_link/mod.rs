@@ -229,6 +229,14 @@ pub fn validate(p: &Project) -> Result<(), String> {
     }
     Ok(())
 }
+/// A managed multicam with native PCM recorder certificates needs a newer
+/// reader than schema25: its source origin may be an odd 96k native sample.
+pub(crate) fn managed_native_recorder_has(p: &Project) -> bool {
+    p.editorial.multicams.values().any(|g| !g.native_audio_angles.is_empty() &&
+        (g.angles.iter().any(|c|c.audio.native_pcm_clock.is_some()) ||
+        p.tracks.iter().filter(|t|t.id==g.track_id).flat_map(|t|&t.clips)
+            .any(|c|c.audio.native_pcm_clock.is_some())))
+}
 pub(crate) fn has_links(p: &Project) -> bool {
     !p.editorial.av_links.is_empty()
 }

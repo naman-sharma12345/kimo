@@ -489,6 +489,7 @@ fn multicam_review(
     ps: [&Project; 3],
     k: Clock,
     ext: &mut BTreeMap<source_patch::ProofKey, i64>,
+    native: &mut sealed_sources::NativeExtents,
 ) -> Result<(), String> {
     let base = ps[0];
     for p in ps {
@@ -504,7 +505,11 @@ fn multicam_review(
             if recipe_fixed(g)? != recipe_fixed(&base.editorial.multicams[id])? {
                 return Err("verified editorial merge cannot change a multicam angle inventory or fixed audio recipe".into());
             }
-            ext_add(ext, multicam_range::verify_committed(p, id, k)?);
+            let proven = multicam_range::verify_committed(p, id, k)?;
+            ext_add(ext, proven.packet);
+            for (asset, extent) in proven.native {
+                sealed_sources::add_native(native, asset, extent)?;
+            }
             for (key, _) in multicam_range::audio_keys(g)? {
                 let fixed_id = g
                     .generated_ids
@@ -831,7 +836,8 @@ fn build(
     let mo = clip_map(o)?;
     let mt = clip_map(t)?;
     let mut ext = BTreeMap::new();
-    multicam_review([b, o, t], k, &mut ext)?;
+    let mut native = sealed_sources::NativeExtents::new();
+    multicam_review([b, o, t], k, &mut ext, &mut native)?;
     let parts = components([b, o, t], [&mb, &mo, &mt])?;
     let mut merged = Unit::default();
     let mut affected = BTreeSet::new();
@@ -943,10 +949,15 @@ fn build(
         audit(p, &affected, k, &mut ext)?;
     }
     let originals = pins([b, o, t])?;
-    if ext.len() > MAX_ORIGINALS {
+    let role_count = ext
+        .len()
+        .checked_add(native.len())
+        .ok_or("native proof role count overflow")?;
+    if role_count > MAX_ORIGINALS {
         return Err("verified editorial merge exceeds 64 native source-role extents".into());
     }
-    let source_proof = sealed_sources::BoundOriginals::capture(o, &originals, &ext, k)?;
+    let source_proof =
+        sealed_sources::BoundOriginals::capture_with_native(o, &originals, &ext, &native, k)?;
     validate(&candidate)?;
     new_overlap(o, t, &candidate)?;
     sequence::reconcile(o, &mut candidate, "verified_editorial_project_merge")?;
@@ -983,7 +994,7 @@ fn build(
         candidate,
         json!({"units":rows,"changed_order_tracks":orders_changed,
         "created_clip_ids":fresh.iter().collect::<BTreeSet<_>>(),"removed_clip_ids":removed.iter().collect::<BTreeSet<_>>(),
-        "verified_original_asset_ids":originals,"native_source_roles":ext.len(),"track_stacking_order_preserved":true,
+        "verified_original_asset_ids":originals,"native_source_roles":role_count,"track_stacking_order_preserved":true,
         "coherent_linked_groups":true,"verified_managed_multicam":true,
         "native_source_proof":"private_sha256_snapshot_v1","verified_original_bytes":source_proof.total_bytes}),
         true,
