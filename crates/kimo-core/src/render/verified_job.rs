@@ -47,6 +47,47 @@ fn same(a: &Fingerprint, b: &Fingerprint) -> bool {
 pub(crate) fn fresh_chunk(path: &Path) -> Result<Fingerprint, String> {
     certified_seek::fresh_chunk_fingerprint(path, MAX_FRESH_PART, deadline()?)
 }
+/// Verify the real native packet count independently of the index and
+/// before joining. Each bound reader consumes its immutable checkout;
+/// stderr diagnostics, partial stdout and failed native exit never count.
+pub(crate) fn fresh_packet_count(path: &Path) -> Result<u64, String> {
+    let mut cmd = std::process::Command::new("ffprobe");
+    cmd.args([
+        "-v",
+        "error",
+        "-threads",
+        "1",
+        "-protocol_whitelist",
+        "file,pipe",
+        "-format_whitelist",
+        "mov",
+        "-count_packets",
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "stream=nb_read_packets",
+        "-of",
+        "json",
+    ])
+    .arg(path);
+    let out = crate::color::process::capture_strict(
+        &mut cmd,
+        4096,
+        Duration::from_secs(60.min(crate::guard::limits().export_timeout_s)),
+    )?;
+    let v: Value =
+        serde_json::from_slice(&out).map_err(|_| "invalid canonical chunk count evidence")?;
+    let stream = v["streams"]
+        .as_array()
+        .filter(|x| x.len() == 1)
+        .and_then(|x| x.first())
+        .ok_or("missing canonical picture count stream")?;
+    stream["nb_read_packets"]
+        .as_u64()
+        .or_else(|| stream["nb_read_packets"].as_str()?.parse().ok())
+        .filter(|n| *n > 0)
+        .ok_or("invalid canonical chunk packet count".into())
+}
 
 struct SourceReceipt {
     original: PathBuf,
@@ -172,6 +213,7 @@ struct Part {
 }
 pub(crate) struct JobParts {
     parts: Vec<Part>,
+    pub(crate) expected_frames: u64,
 }
 impl JobParts {
     pub(crate) fn capture(
@@ -184,11 +226,26 @@ impl JobParts {
             .filter(|e| e.len() == paths.len())
             .ok_or("verified join missing chunk identity index")?;
         let mut sum = Some(0u64);
+        let mut expected_frames = 0u64;
         let mut private = paths.len() <= MAX_JOIN_PARTS;
         for i in 0..paths.len() {
             let e = entries
                 .get(&i.to_string())
                 .ok_or("verified join missing indexed chunk")?;
+            let range = e["range"]
+                .as_array()
+                .filter(|r| r.len() == 2)
+                .ok_or("missing canonical indexed record range")?;
+            let start = range[0].as_u64().ok_or("invalid canonical indexed start")?;
+            let end = range[1].as_u64().ok_or("invalid canonical indexed end")?;
+            let frames = end
+                .checked_sub(start)
+                .filter(|n| *n > 0)
+                .ok_or("invalid canonical indexed frame extent")?;
+            if start != expected_frames || e["frames"].as_u64() != Some(frames) {
+                return Err("join_unverified: canonical indexed record ranges do not cover exact expected frames".into());
+            }
+            expected_frames = end;
             let n = e["bytes"]
                 .as_u64()
                 .ok_or("verified join indexed chunk missing byte length")?;
@@ -220,13 +277,24 @@ impl JobParts {
             {
                 return Err(format!("join_unverified: actual canonical chunk {i} bytes differ from the indexed receipt"));
             }
+            let actual_path = snapshot.as_ref().map(Snapshot::member).unwrap_or(&original);
+            let want = entry["frames"]
+                .as_u64()
+                .ok_or("missing canonical chunk frame receipt")?;
+            let got = fresh_packet_count(actual_path)?;
+            if got != want {
+                return Err(format!("join_unverified: actual canonical chunk {i} has {got} packets, expected {want} indexed record frames"));
+            }
             parts.push(Part {
                 original,
                 fingerprint,
                 snapshot,
             });
         }
-        let that = Self { parts };
+        let that = Self {
+            parts,
+            expected_frames,
+        };
         that.verify_current()?;
         Ok(that)
     }

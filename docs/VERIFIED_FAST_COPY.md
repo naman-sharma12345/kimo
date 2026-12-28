@@ -55,8 +55,10 @@ validation remains in effect.
 Before joining, actual indexed chunk bytes are freshly fingerprinted from
 bounded regular handles. Certified reusable deliveries join only private
 immutable chunk checkouts (256 MiB per chunk, 4 GiB total, up to 4096 parts)
-with the expected complete SHA-256; the actual source and chunk identities
-are rechecked before publication. Over-bound fresh/unqualified jobs retain
+with the expected complete SHA-256 and actual native packet count for each
+exact indexed record range; the final decoded picture count must equal the
+authored project frame extent. Actual source and chunk identities are
+rechecked before publication. Over-bound fresh/unqualified jobs retain
 ordinary render with bounded uncached full pre/post chunk digests, never a
 certified reusable index. A same-size/mtime replacement is not a matching
 source or chunk identity.

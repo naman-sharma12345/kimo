@@ -143,7 +143,8 @@ fn reuse_check(dir: &std::path::Path, idx: u64, key: &str, range:[u64;2], crf: u
     if Some(md.len()) != o["bytes"].as_u64() { return Some("size_mismatch"); }
     let actual=if fresh { vjob::fresh_chunk(&f).ok().map(|x|x.sha256) } else { file_sha(&f) };
     if actual.is_none() || actual.as_deref() != o["sha256"].as_str() { return Some("file_hash_mismatch"); }
-    if packet_count(&f) != o["frames"].as_u64() { return Some("frame_count_mismatch"); }
+    let actual_count=if fresh { vjob::fresh_packet_count(&f).ok() } else { packet_count(&f) };
+    if actual_count != o["frames"].as_u64() { return Some("frame_count_mismatch"); }
     None
 }
 /// A canonical fallback must not silently reuse a chunk produced by an
@@ -301,10 +302,14 @@ pub fn join_verified(p: &crate::model::Project, parts: &[String], out: &str) -> 
 fn join_canonical(p:&crate::model::Project,parts:&[String],index:&Value,bound:Option<&vjob::JobSources>,out:&str)->Result<Value,String>{
     if let Some(b)=bound{b.verify_current()?;}
     let receipts=vjob::JobParts::capture(parts,index,bound.is_some())?;
+    let fps=if p.fps>0.0{p.fps}else{30.0};
+    let expected=(em::project_end(p)*fps).ceil()as u64;
+    if receipts.expected_frames!=expected{return Err("join_unverified: indexed record extent differs from authored project extent".into());}
     let actual=receipts.paths()?;
     crate::media_pins::verify_used(p)?;
     let result=crate::render::staged_output::publish_completed(out,|draft|{
         let joined=join_verified_at(p,&actual,draft)?;
+        if joined["verify"]["decoded_frames"].as_u64()!=Some(receipts.expected_frames){return Err("join_unverified: final decoded frame count differs from exact indexed record extent".into());}
         receipts.verify_current()?;
         if let Some(b)=bound{b.verify_current()?;}
         Ok(joined)
@@ -785,5 +790,21 @@ mod canonical_chunk_producer_tests {
         assert_eq!(reuse_check(std::path::Path::new("unused"),0,"same",[0,50],18,&Some(idx.clone()),false,true),Some("range_changed"));
         let mut wrong=idx;wrong["chunks"]["0"]["frames"]=json!(24);
         assert_eq!(reuse_check(std::path::Path::new("unused"),0,"same",[0,25],18,&Some(wrong),false,true),Some("frame_count_mismatch"));
+    }
+    #[test]
+    fn actual_valid_short_chunk_cannot_publish_shorter_canonical_master() {
+        let mut ss=Session::new();let call=|s:&mut Session,n:&str,v:Value|crate::commands::dispatch(s,n,&v).unwrap();
+        call(&mut ss,"project_set",json!({"width":96,"height":64,"fps":25}));let tr=call(&mut ss,"add_track",json!({}))["track_id"].clone();
+        call(&mut ss,"add_shape",json!({"track_id":tr,"shape":"rect","width":20,"height":20,"start":0,"duration":1}));
+        let dir=std::env::temp_dir().join(format!("kimo-short-canonical-part-{}",std::process::id()));let _=std::fs::remove_dir_all(&dir);std::fs::create_dir(&dir).unwrap();
+        let part=dir.join("actual-24-frame.mp4");let master=dir.join("master.mp4");let prior=b"prior completed master";std::fs::write(&master,prior).unwrap();
+        let o=std::process::Command::new("ffmpeg").args(["-v","error","-nostdin","-f","lavfi","-i","testsrc2=s=96x64:r=25:d=1","-frames:v","24","-an","-c:v","libx264","-pix_fmt","yuv420p","-threads:v","1"]).arg(&part).output().unwrap();assert!(o.status.success(),"{}",String::from_utf8_lossy(&o.stderr));
+        let fp=vjob::fresh_chunk(&part).unwrap();assert_eq!(vjob::fresh_packet_count(&part).unwrap(),24);
+        let index=json!({"chunks":{"0":{"bytes":fp.stamp.bytes,"sha256":fp.sha256,"range":[0,25],"frames":25,"producer":vjob::PRODUCER}}});
+        let bound=vjob::JobSources::prepare(&ss.project).unwrap();
+        let e=join_canonical(&bound.project,&[part.to_str().unwrap().to_owned()],&index,Some(&bound),master.to_str().unwrap()).unwrap_err();
+        assert!(e.contains("actual canonical chunk 0 has 24 packets, expected 25"),"{e}");assert_eq!(std::fs::read(&master).unwrap(),prior);
+        assert!(!std::fs::read_dir(&dir).unwrap().flatten().any(|e|e.file_name().to_string_lossy().starts_with(".kimo-render-")));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

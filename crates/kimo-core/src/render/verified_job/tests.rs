@@ -202,7 +202,7 @@ fn immutable_join_rejects_different_valid_same_stat_indexed_chunk() {
     let (src, a, b) = equal_files(&t);
     let before = fresh_chunk(&src).unwrap();
     let stale = crate::deps::hash_file(&src, true).unwrap().0;
-    let index = json!({"chunks":{"0":{"bytes":before.stamp.bytes,"sha256":before.sha256,"producer":PRODUCER}}});
+    let index = json!({"chunks":{"0":{"bytes":before.stamp.bytes,"sha256":before.sha256,"range":[0,25],"frames":25,"producer":PRODUCER}}});
     let paths = vec![src.to_str().unwrap().to_owned()];
     let receipts = JobParts::capture(&paths, &index, true).unwrap();
     let inputs = receipts.paths().unwrap();
