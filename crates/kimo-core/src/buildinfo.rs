@@ -15,7 +15,8 @@ pub const SCHEMA_VERSION: u32 = 26;
 pub const BASE_SCHEMA_VERSION: u32 = 2;
 
 pub(crate) fn project_schema_version(project: &crate::model::Project) -> u32 {
-    if crate::render::original_vfr::has_managed_project(project) { return 26; }
+    if crate::render::original_vfr::has_managed_project(project)
+        || crate::av_link::managed_native_recorder_has(project) { return 26; }
     if project.editorial.multicams.values().any(|g| !g.native_audio_angles.is_empty())
         || crate::render::original_vfr::has_project(project)
         || crate::vfx_graph::project_has_plate_insert(project)
