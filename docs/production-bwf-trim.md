@@ -276,7 +276,7 @@ not an inferred pan law):
   "dest_dir": "C:/prints/dialogue-v1",
   "record_start_sample": 48000,
   "sample_frames": 96000,
-  "record_zero_bwf_time_reference": 172800000,
+  "record_zero_bwf_time_reference": "172800000",
   "encoding": "pcm24",
   "routes": [{
     "track_id": "track1",
@@ -311,7 +311,8 @@ gain normalization, limiter, LFE crossover, noise shaping or measured true
 peak is implied.
 
 The BWF sample time reference is the supplied record-zero reference plus the
-start sample. The complete range must fit in one 48 kHz day. All outputs are
+start sample. Both clock positions accept integers or exact unsigned decimal
+strings (use text for large time origins above the session numeric limit). The complete range must fit in one 48 kHz day. All outputs are
 new RIFF WAVEFORMATEXTENSIBLE files (masks `0x3`, `0x60f`, `0x63f`; the
 7.1 order is FL FR FC LFE BL BR SL SR). They are reopened before publication:
 `manifest.json` records original/input SHA, native clocks and FIR support

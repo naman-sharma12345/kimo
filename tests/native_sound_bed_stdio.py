@@ -104,7 +104,7 @@ def proof(k, d):
     manifest=json.loads((turn/'matchback-map.json').read_text())
     trids=[x['track_id'] for x in manifest['takes'][0]['channels']]
     c('load_project',path=str(turn/'sound.kimo'))
-    args=dict(record_start_sample=0,sample_frames=END,record_zero_bwf_time_reference=ZERO,encoding='pcm24',routes=[route(t,g) for t,g in zip(trids,GAINS)])
+    args=dict(record_start_sample=0,sample_frames=END,record_zero_bwf_time_reference=str(ZERO),encoding='pcm24',routes=[route(t,g) for t,g in zip(trids,GAINS)])
     refusals=0
     def reject(q, phrase):
         nonlocal refusals
@@ -151,6 +151,8 @@ def proof(k, d):
     assert lanes[0][98]*8388608 == -2689
     at=(98*6+4)*3;assert int.from_bytes(pcm[1][at:at+3],'little',signed=True)==1345
     render('float-full','float32',0,END,GAINS)
+    assert lanes[0][607]*8388608 == -2103
+    at=(607*6+4)*3;assert int.from_bytes(pcm[1][at:at+3],'little',signed=True)==1052
     start,count=151,4877
     cut=render('pcm-crop','pcm24',start,count,GAINS,True)
     for j,b in enumerate(cut):
@@ -164,7 +166,9 @@ def proof(k, d):
     q=copy.deepcopy(args);q['routes'][0]['surround51']['BL']=q['routes'][0]['surround51'].pop('SL');reject(q,'')
     q=copy.deepcopy(args);q['routes'][0]['stereo']['FL']=16.01;reject(q,'')
     reject(args|dict(routes=args['routes']*2),'duplicate bed track')
-    reject(args|dict(record_zero_bwf_time_reference=SR*86400-1),'record day')
+    reject(args|dict(record_zero_bwf_time_reference=str(SR*86400-1)),'record day')
+    reject(args|dict(record_zero_bwf_time_reference='1.0'),'')
+    reject(args|dict(record_start_sample='-12'),'')
     reject(args|dict(encoding='atmos'),'')
     for opts,phrase in [(dict(solo=True),'solo'),(dict(muted=True),'unmuted')]:
         c('set_track',track_id=trids[0],**opts);reject(args,phrase);c('undo')

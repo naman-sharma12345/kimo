@@ -72,12 +72,30 @@ impl Encoding {
         }
     }
 }
+/// A full 48 kHz BWF day exceeds the ordinary numeric argument envelope.
+/// Preserve the exact integer via strict decimal text on that transport;
+/// never cast a float or accept signs, exponents, or whitespace.
+fn clock_sample<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    let v = Value::deserialize(d)?;
+    let n = v.as_u64().or_else(|| {
+        let s = v.as_str()?;
+        if s.is_empty() || s.len() > 10 || !s.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        s.parse::<u64>().ok()
+    });
+    n.filter(|n| *n <= 86400 * RATE).ok_or_else(|| {
+        serde::de::Error::custom("bed clock must be an exact native 48k sample count in one day")
+    })
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
     dest_dir: String,
+    #[serde(deserialize_with = "clock_sample")]
     record_start_sample: u64,
     sample_frames: u64,
+    #[serde(deserialize_with = "clock_sample")]
     record_zero_bwf_time_reference: u64,
     encoding: Encoding,
     routes: Vec<Route>,
@@ -512,7 +530,7 @@ pub(super) fn command() -> Command {
             .collect::<serde_json::Map<_, _>>();
         route["properties"][name] = json!({"type":"object","additionalProperties":false,"required":speakers,"properties":properties});
     }
-    let clock = json!({"type":"integer","minimum":0,"maximum":4147200000u64});
+    let clock = json!({"oneOf":[{"type":"integer","minimum":0,"maximum":4147200000u64},{"type":"string","pattern":"^[0-9]{1,10}$"}],"description":"exact 48k sample count in one day; use decimal text when above the session numeric ceiling"});
     let mut schema = obj(
         vec![
             ("dest_dir", s("new absolute bed package directory")),
