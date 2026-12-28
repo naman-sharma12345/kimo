@@ -204,6 +204,41 @@ def run(exe,out):
         for f in range(FIRST,FIRST+3):np.testing.assert_array_equal(read(out/'rig-rest'/fname(f)).view('u4'),read(out/'legacy-rest'/fname(f)).view('u4'))
         report['legacy_rest_exact_words']=4608
 
+        # A genuinely 3D twist around X, not a planar motion shortcut:
+        # equal weights blend identity with a 160° child rotation. DQ
+        # retains radius and rotates by 80°, while LBS scales by cos80.
+        twist=copy.deepcopy(a)
+        for key in ['reviewed_textures','cutout_materials','thin_absorbers','reviewed_environment']:twist.pop(key)
+        twist['animation']={};twist['scene']['materials']=twist['scene']['materials'][:1]
+        twist['scene']['nodes']=[dict(source=0,material=0,world=matrix(0,0,2.35))]
+        twist['scene']['lights']=[dict(kind='directional',travel_direction=[.17,-.93,1.],radiance=[1.5,2.4,3.1])]
+        twsrc=uv_quad((-1.35,1.35,-1.1,1.1))['stream']
+        t0=FIRST*D/N
+        sc=dict(stream=twsrc,joints=[dict(id='root',parent=None,bind_local=trx([0]*3),pose_local=None,keys=[]),
+            dict(id='twist',parent='root',bind_local=trx([0]*3),pose_local=None,keys=[dict(time=t0,local=dict(trx([0]*3),rotation=[math.cos(math.radians(80)),math.sin(math.radians(80)),0,0]))])],
+            weights=[[dict(joint='root',weight=.5),dict(joint='twist',weight=.5)] for _ in twsrc['vertices']],morphs=[],method='linear_blend')
+        twist['shutter']=dict(open_offset=0,close_offset=0,denominator=1,samples=1)
+        rad=math.radians(80);c=math.cos(rad);ss=math.sin(rad)
+        measured={}
+        for method in ['linear_blend','dual_quaternion']:
+            sc['method']=method;twist['scene']['sources']=[dict(kind='skin',skin=sc)];twist['output_dir']=str(out/(method+'-3d'))
+            rr=k.call(C,**twist);expected=copy.deepcopy(twist);stream3=copy.deepcopy(twsrc)
+            shrink=c if method=='linear_blend' else 1.
+            for v in stream3['vertices']:
+                x,y,z=np.array(v['position'],dtype='f4').astype(float)
+                v['position']=np.array([x,shrink*(c*y-ss*z),shrink*(ss*y+c*z)],dtype='f4').astype(float).tolist()
+                v['normal']=np.array([0,ss,-c],dtype='f4').astype(float).tolist()
+            expected['scene']['sources']=[dict(kind='stream',stream=stream3)];expected['output_dir']=str(out/(method+'-independent-3d'))
+            k.call(C,**expected);err=0.
+            for f in range(FIRST,FIRST+3):
+                x=read(out/(method+'-3d')/fname(f));y=read(out/(method+'-independent-3d')/fname(f))
+                np.testing.assert_allclose(x,y,atol=5e-7,rtol=0);err=max(err,float(np.max(abs(x.astype(float)-y))))
+            measured[method]=dict(max_abs=err,actual_camera_coverage=rr['frame_stats'][0]['stats']['foreground_subsamples'],actual_receiver_shadow_blocks=rr['frame_stats'][0]['stats']['receiver_blocked_rays'],
+                independently_expected_yz_radius_scale=shrink)
+        assert measured['dual_quaternion']['actual_camera_coverage']>measured['linear_blend']['actual_camera_coverage']
+        assert measured['dual_quaternion']['actual_receiver_shadow_blocks']!=measured['linear_blend']['actual_receiver_shadow_blocks']
+        report['true_3d_twist']=measured
+
         def fail(name,q,needle):
             target=out/f'refused-{name}';q=dict(q,output_dir=str(target))
             try:k.call(C,**q)
