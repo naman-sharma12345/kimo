@@ -10,6 +10,80 @@ pub(super) const MAX_EMBEDDED_SOURCES: usize = 256;
 const MAX_ORIGINAL_BYTES: u64 = 4 << 30;
 const IO_BLOCK: usize = 64 << 10;
 
+fn original_cap() -> usize {
+    usize::try_from(MAX_ORIGINAL_BYTES).unwrap_or(usize::MAX)
+}
+fn regular_stamp(path: &Path) -> Result<(u64, std::time::SystemTime), String> {
+    super::super::audio_ingest::regular_stamp(
+        &std::fs::symlink_metadata(path).map_err(|e| e.to_string())?,
+        original_cap(),
+    )
+}
+/// Refuse symlink/reparse/special inputs before canonicalization would erase
+/// the evidence. Recheck the entered name and the canonical name afterwards.
+pub(super) fn canonical_original(path: &Path) -> Result<PathBuf, String> {
+    let before = regular_stamp(path)?;
+    let canonical =
+        std::fs::canonicalize(path).map_err(|e| format!("embedded original unavailable: {e}"))?;
+    if regular_stamp(path)? != before || regular_stamp(&canonical)? != before {
+        return Err("embedded original regular pathname changed during resolution".into());
+    }
+    Ok(canonical)
+}
+fn matches_stamp(
+    s: (u64, std::time::SystemTime),
+    want: &crate::proxy::Stamp,
+) -> Result<bool, String> {
+    let modified =
+        s.1.duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_nanos()
+            .to_string();
+    Ok(s.0 == want.bytes && modified == want.modified_ns)
+}
+pub(super) fn open_original(
+    path: &Path,
+    want: &crate::proxy::Stamp,
+) -> Result<std::fs::File, String> {
+    let (file, stamp) = super::super::audio_ingest::input(path, original_cap())?;
+    if !matches_stamp(stamp, want)? {
+        return Err("embedded original regular handle differs from planned source stamp".into());
+    }
+    Ok(file)
+}
+pub(super) fn check_original_handle(
+    file: &std::fs::File,
+    path: &Path,
+    want: &crate::proxy::Stamp,
+) -> Result<(), String> {
+    let handle = super::super::audio_ingest::regular_stamp(
+        &file.metadata().map_err(|e| e.to_string())?,
+        original_cap(),
+    )?;
+    if !matches_stamp(handle, want)? || !matches_stamp(regular_stamp(path)?, want)? {
+        return Err("embedded original regular handle/path changed during read".into());
+    }
+    Ok(())
+}
+fn hash_original(path: &Path, want: &crate::proxy::Stamp) -> Result<String, String> {
+    let mut file = open_original(path, want)?;
+    let mut hash = Sha256::new();
+    let mut buf = vec![0; IO_BLOCK];
+    let mut remaining = want.bytes;
+    while remaining > 0 {
+        crate::guard::check();
+        let n = remaining.min(buf.len() as u64) as usize;
+        file.read_exact(&mut buf[..n]).map_err(|e| e.to_string())?;
+        hash.update(&buf[..n]);
+        remaining -= n as u64;
+    }
+    if file.read(&mut [0u8; 1]).map_err(|e| e.to_string())? != 0 {
+        return Err("embedded original grew during bounded final SHA verification".into());
+    }
+    check_original_handle(&file, path, want)?;
+    Ok(hash.finish_hex())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Span {
     start: i64,
@@ -94,9 +168,7 @@ impl<R: Read> Stream<R> {
 // pass through the same streaming SHA256. A stale same-size/mtime data read or
 // a header/geometry race cannot pass against the reviewed whole-file pin.
 fn capture(w: &Wave, spans: &[Span], expected_sha: &str) -> Result<Vec<Vec<u8>>, String> {
-    w.check_stamp()?;
-    let input =
-        std::fs::File::open(&w.path).map_err(|e| format!("open embedded original WAV: {e}"))?;
+    let input = open_original(&w.path, &w.stamp)?;
     let mut s = Stream {
         input,
         hash: Sha256::new(),
@@ -214,7 +286,7 @@ fn capture(w: &Wave, spans: &[Span], expected_sha: &str) -> Result<Vec<Vec<u8>>,
     {
         return Err("embedded original full SHA256 differs from reviewed pin".into());
     }
-    w.check_stamp()?;
+    check_original_handle(&s.input, &w.path, &w.stamp)?;
     captured.ok_or("embedded original PCM data missing".into())
 }
 
@@ -390,19 +462,23 @@ fn consolidate(
 fn fresh_sources(p: &Project, q: &Planned, sources: &[PlannedSource]) -> Result<(), String> {
     for sel in sources {
         let w = &q.waves[&sel.path];
-        for id in &sel.assets {
-            let a = p
-                .assets
-                .get(id)
-                .ok_or("embedded original asset disappeared")?;
-            if crate::media_pins::resolved_original(p, a)? != sel.path {
-                return Err("embedded original path changed before publication".into());
+        let aliases = || -> Result<(), String> {
+            for id in &sel.assets {
+                let a = p
+                    .assets
+                    .get(id)
+                    .ok_or("embedded original asset disappeared")?;
+                if canonical_original(Path::new(&p.resolve(&a.path)))? != sel.path {
+                    return Err("embedded original path changed before publication".into());
+                }
             }
-        }
-        let fp = crate::proxy::fingerprint(&sel.path)?;
-        if fp.stamp != w.stamp || fp.sha256 != sel.pin {
+            Ok(())
+        };
+        aliases()?;
+        if hash_original(&sel.path, &w.stamp)? != sel.pin {
             return Err("embedded original full SHA256 changed before publication".into());
         }
+        aliases()?;
     }
     Ok(())
 }

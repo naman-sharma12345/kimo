@@ -196,9 +196,20 @@ fn parse_wave_fmt(f: &[u8]) -> Result<(u32, u32, u16, u32), String> {
 // decimal duration or guessed defaults. Non-audio chunks (BWF bext, iXML,
 // JUNK, LIST, etc.) are skipped without allocating their bodies.
 fn wave(path: &Path) -> Result<Wave, String> {
-    let path = std::fs::canonicalize(path).map_err(|e| format!("original WAV unavailable: {e}"))?;
+    wave_with_policy(path, false)
+}
+fn wave_with_policy(path: &Path, strict_embedded: bool) -> Result<Wave, String> {
+    let path = if strict_embedded {
+        path.to_path_buf()
+    } else {
+        std::fs::canonicalize(path).map_err(|e| format!("original WAV unavailable: {e}"))?
+    };
     let stamp = crate::proxy::stamp(&path)?;
-    let mut file = std::fs::File::open(&path).map_err(|e| e.to_string())?;
+    let mut file = if strict_embedded {
+        embedded::open_original(&path, &stamp)?
+    } else {
+        std::fs::File::open(&path).map_err(|e| e.to_string())?
+    };
     let mut head = [0u8; 12];
     file.read_exact(&mut head)
         .map_err(|_| "truncated WAV header")?;
@@ -258,17 +269,21 @@ fn wave(path: &Path) -> Result<Wave, String> {
         frames: (len / align as u64) as i64,
         stamp,
     };
-    w.check_stamp()?;
+    if strict_embedded {
+        embedded::check_original_handle(&file, &w.path, &w.stamp)?;
+    } else {
+        w.check_stamp()?;
+    }
     w.length()?;
     Ok(w)
 }
-fn source_wave(path: &Path) -> Result<Option<Wave>, String> {
+fn source_wave(path: &Path, strict_embedded: bool) -> Result<Option<Wave>, String> {
     if path.extension().is_some_and(|e| {
         e.eq_ignore_ascii_case("wav")
             || e.eq_ignore_ascii_case("wave")
             || e.eq_ignore_ascii_case("bwf")
     }) {
-        return wave(path).map(Some);
+        return wave_with_policy(path, strict_embedded).map(Some);
     }
     // Ignore real silent video; never fabricate stereo sound from it.
     let p = path.to_str().ok_or("source path is not UTF-8")?;
@@ -474,15 +489,19 @@ fn plan(p: &Project, embedded: bool) -> Result<Planned, String> {
             if crate::render::is_still_path(&source) || source.ends_with(".kimopx") {
                 continue;
             }
-            let path = std::fs::canonicalize(&source)
-                .map_err(|e| format!("original media unavailable {source}: {e}"))?;
+            let path = if embedded {
+                embedded::canonical_original(Path::new(&source))?
+            } else {
+                std::fs::canonicalize(&source)
+                    .map_err(|e| format!("original media unavailable {source}: {e}"))?
+            };
             let index = if let Some(&i) = indices.get(&path) {
                 i
             } else {
                 if silent.contains(&path) {
                     continue;
                 }
-                let Some(w) = source_wave(&path)? else {
+                let Some(w) = source_wave(&path, embedded)? else {
                     silent.insert(path);
                     continue;
                 };

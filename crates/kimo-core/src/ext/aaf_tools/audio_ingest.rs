@@ -60,7 +60,10 @@ fn lower_hash(v: &str) -> bool {
 }
 // Match the native certified-seek regular handle contract: the path's
 // metadata alone cannot admit a swapped Windows reparse point or Unix FIFO.
-fn regular_stamp(meta: &fs::Metadata, cap: usize) -> Result<(u64, std::time::SystemTime), String> {
+pub(super) fn regular_stamp(
+    meta: &fs::Metadata,
+    cap: usize,
+) -> Result<(u64, std::time::SystemTime), String> {
     if !meta.is_file() || meta.file_type().is_symlink() {
         return Err("AAF source must be a regular non-symlink file".into());
     }
@@ -77,7 +80,10 @@ fn regular_stamp(meta: &fs::Metadata, cap: usize) -> Result<(u64, std::time::Sys
     }
     Ok((meta.len(), meta.modified().map_err(|e| e.to_string())?))
 }
-fn input(path: &Path, cap: usize) -> Result<(File, (u64, std::time::SystemTime)), String> {
+pub(super) fn input(
+    path: &Path,
+    cap: usize,
+) -> Result<(File, (u64, std::time::SystemTime)), String> {
     let before = regular_stamp(&fs::symlink_metadata(path).map_err(|e| e.to_string())?, cap)?;
     let mut options = OpenOptions::new();
     options.read(true);

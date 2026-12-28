@@ -149,10 +149,13 @@ impl Wave {
                         "duplicate or malformed native PCM format/data/fact chunk",
                     ));
                 }
-                b"LIST" if n < 4 || &v[..4] == b"wavl" => {
-                    return Err(err("unsupported alternate WAVE sample timeline"));
+                b"bext" | b"iXML" | b"JUNK" | b"PAD " | b"axml" | b"cue " => {}
+                b"LIST" if n >= 4 && matches!(&v[..4], b"INFO" | b"adtl") => {}
+                _ => {
+                    return Err(err(
+                        "unsupported structural WAVE chunk in certified native PCM clock",
+                    ));
                 }
-                _ => {}
             }
         }
         let fmt = fmt.ok_or_else(|| err("native PCM WAVE missing fmt"))?;
