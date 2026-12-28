@@ -624,3 +624,5 @@ rust verified_proxy fast
 py native_pcm_clock_stdio.py fast
 py native_pcm_clock_fixture.py helper # independent test-only pyaaf2 fixture generator
 py native_pcm_clock_aaf_stdio.py fast
+
+rust native_multicam_assembly full
