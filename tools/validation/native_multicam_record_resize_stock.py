@@ -56,9 +56,9 @@ def panel(out, proof):
         sheet.paste(tile, (x, y));d.text((x, y+H+7), title, font_size=15, fill="white")
     for label, x, title in [("assembled",22,"Before trim"),("trimmed",356,"Trimmed"),("restored",690,"Restored")]:
         box(label, 3, x, 104, title+"  |  frame 3")
-        box(label, 9, x, 344, title+"  |  frame 9")
+        box(label, 8, x, 344, title+"  |  frame 8")
     d.text((22, 572), "Top: the wide camera drops out of the reel, not out of the source inventory.", fill="white", font_size=19)
-    d.text((22, 608), "Bottom: retained frame 9 has identical scene-linear RGBA in all three states.", fill="#b0d3de", font_size=17)
+    d.text((22, 608), "Bottom: the other camera is still live at frame 8, with identical RGBA in all three states.", fill="#b0d3de", font_size=17)
     d.text((22, 649), f"{proof['exact_complete_f32_frames']} complete frames verified  |  {proof['exact_pcm16_codes']:,} exact PCM16 codes",
            fill="#77e5c6", font_size=21)
     d.text((22, 689), "Independent flat edits and original native recorder words. No automatic sync assumed.", fill="#b0d3de", font_size=15)
@@ -149,7 +149,7 @@ def main():
         p=c("plan_native_multicam_assembly",**req)
         base=c("apply_native_multicam_assembly",**req,expected_plan_sha256=p["plan_sha256"]);g=base["multicam_id"];tr=base["track_id"]
         before=snap(c,out,"assembled");assert before["kimo"]["schema_version"]==26
-        compare(c,"assembled","flat-base",1,13,(3,9))
+        compare(c,"assembled","flat-base",1,13,(3,8))
         req,p=resize(c,g,8,12,apply=False)
         refuse(c,"apply_multicam_record_resize","stale",**(req|{"record_out_frame":11}),expected_plan_sha256=p["plan_sha256"])
         c("set_track",track_id=tr,locked=True);refuse(c,"plan_multicam_record_resize","locked",**req)
@@ -165,7 +165,7 @@ def main():
             assert q["clip_id"]==base["fixed_audio_clips"][i]["clip_id"]
             assert q["source_in_sample"]==[A,B][i]+(i+1)*(samp(8)-samp(1))
             assert trim_recipe["angles"][3+i]["audio"]["native_pcm_clock"]==originals[3+i]["audio"]["native_pcm_clock"]
-        compare(c,"trimmed","flat-trim",8,12,(3,9))
+        compare(c,"trimmed","flat-trim",8,12,(3,8))
         c("undo");compare(c,"undo","flat-base",1,13)
         c("redo");compare(c,"redo","flat-trim",8,12)
     with Kimo(exe=exe,timeout=240) as k:
@@ -181,7 +181,7 @@ def main():
         finally:
             path.write_bytes(orig_file);os.utime(path,ns=(stat.st_atime_ns,stat.st_mtime_ns))
         c("apply_multicam_record_resize",**req,expected_plan_sha256=p["plan_sha256"])
-        compare(c,"restored","flat-base",1,13,(3,9))
+        compare(c,"restored","flat-base",1,13,(3,8))
         result=resize(c,g,0,14,[(0,0,1)],[(2,13,14)])
         assert result["fixed_audio_clips"][1]["source_in_sample"]==B-2*samp(1)
         assert result["record_out_sample"]==samp(14)!=samp(13)+samp(1)
