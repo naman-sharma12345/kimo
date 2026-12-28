@@ -155,6 +155,9 @@ def proof(k,d):
  stat=v['source'].stat();wrong=bytearray(v['source_bytes']);wrong[one.index(b'data')+8]^=1;v['source'].write_bytes(wrong);os.utime(v['source'],ns=(stat.st_atime_ns,stat.st_mtime_ns))
  try:deny(req,'reviewed production recording full SHA256')
  finally:v['source'].write_bytes(v['source_bytes']);os.utime(v['source'],ns=(stat.st_atime_ns,stat.st_mtime_ns))
+ gst=v['guide'].stat();gwrong=bytearray(v['guide_bytes']);gwrong[gwrong.index(b'data')+8]^=1;v['guide'].write_bytes(gwrong);os.utime(v['guide'],ns=(gst.st_atime_ns,gst.st_mtime_ns))
+ try:deny(req,'reviewed production recording full SHA256')
+ finally:v['guide'].write_bytes(v['guide_bytes']);os.utime(v['guide'],ns=(gst.st_atime_ns,gst.st_mtime_ns))
  link=d/'alias-original.wav'
  try:link.symlink_to(v['source'])
  except (OSError,NotImplementedError):pass
@@ -166,13 +169,22 @@ def proof(k,d):
  c('set_audio',clip_id=ids[1],volume=.5);deny(req,'straight enabled unity');c('undo')
  c('add_audio_clip',asset_id=aids[1],track_id=track,start=2123/SR,duration=7/SR,in_point=3/SR);deny(req,'overlapping guide record cuts');c('undo')
  c('add_audio_clip',asset_id=aids[1],track_id=track,start=(END+.5)/SR,duration=9/SR,in_point=3/SR);deny(req,'exact 48000 Hz sample lattice');c('undo')
+ c('add_audio_clip',asset_id=aids[1],track_id=track,start=(END+1)/SR,duration=9/SR,in_point=3.5/SR);deny(req,'exact 48000 Hz sample lattice');c('undo')
+ c('trim_clip',clip_id=ids[2],in_point=1/96000);deny(req,'actual guide cut lacks real source FIR radius');c('undo')
  assert c('get_project')==before
  # Fresh unrelated metadata contradictions on independent guide file, explicit
  # native96 source and phase certificate. No assumptions about filename.
- for kind,xml,phrase in [('wrong-parent',xml_for(t,True,parent='OTHER-RECORDER'),'file/parent UID contradicts'),('wrong-role',xml_for(t,True,name='Unrelated input'),'declared name or function differs')]:
+ for kind,xml,phrase in [('wrong-parent',xml_for(t,True,parent='OTHER-RECORDER'),'file/parent UID contradicts'),('wrong-role',xml_for(t,True,name='Unrelated input'),'declared name or function differs'),('no-track-map',None,'requires actual complete iXML TRACK_LIST')]:
   c('new_project',width=64,height=64,fps=25);f=d/(kind+'.wav');payload=wave(v['guide_pcm'],reference=t['reference']+t['offset'],ixml=xml,rate=t['rate'],channels=1,rf64=False);f.write_bytes(payload)
   a=c('import_media',path=str(f))['asset_id'];c('pin_original_media',asset_ids=[a]);g=c('add_audio_clip',asset_id=a,start=0,duration=100/SR,in_point=367/96000);c('set_native_pcm_clock',clip_id=g['clip_id'])
   q=binding(v|{'guide_bytes':payload},a);deny(dict(guide_track_id=g['track_id'],takes=[q],handle_before=BEFORE,handle_after=AFTER),phrase)
+ # Distinct fully reviewed original/guide bytes can still declare the same
+ # actual file UID; without a legitimate distinct metadata identity refuse.
+ b=data[1];t2=b['t']|{'uid':data[0]['t']['uid']};src2=d/'duplicate-uid-original.wav';g2=d/'duplicate-uid-guide.wav'
+ srcbytes=wave(b['raw'],reference=t2['reference'],ixml=xml_for(t2),rate=t2['rate'],rf64=False);src2.write_bytes(srcbytes)
+ gbytes=wave(b['guide_pcm'],reference=t2['reference']+t2['offset'],ixml=xml_for(t2,True),rate=t2['rate'],channels=1,rf64=False);g2.write_bytes(gbytes)
+ dupdata=[data[0],b|dict(t=t2,source=src2,source_bytes=srcbytes,guide=g2,guide_bytes=gbytes)]
+ aa,tt,_=build_guide(c,dupdata);deny(dict(guide_track_id=tt,takes=[binding(v,a) for v,a in zip(dupdata,aa)],handle_before=BEFORE,handle_after=AFTER),'duplicate declared guide/original iXML file UID')
  # All external source paths and package originals offline; the editable
  # alternate PCM sources remain independently pinned and fully portable.
  for v in data:
