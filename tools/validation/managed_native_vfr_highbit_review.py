@@ -7,7 +7,7 @@ import numpy as np
 from PIL import Image,ImageDraw
 from managed_native_vfr_highbit import P420,P422,native,frames
 from managed_vfr_creative_stock import pixels
-from managed_native_vfr_stock import RATE,START
+from managed_native_vfr_stock import RATE,START,WORK
 from verified_vfr_stock import file_sha
 
 def view(rgb):
@@ -19,7 +19,7 @@ def native_stock(root,proof,i):
     got=pixels(root/(P422+"-real")/"associated"/f"frame_{rf:08}.exr",3,"associated",rf)
     assert hashlib.sha256(got.tobytes()).hexdigest()==r["associated"][i]["rgba_sha256"]
     h,w,_=got.shape;y,x=np.indices((h,w));check=np.where(((x//12+y//12)%2)[...,None],.42,.16)
-    return view(got[...,:3]+(1-got[...,3,None])*check)
+    return view((got[...,:3]+(1-got[...,3,None])*check) @ np.linalg.inv(WORK).T)
 
 def main():
     ap=argparse.ArgumentParser(description=__doc__);ap.add_argument("--proof",required=True,type=Path)
@@ -38,7 +38,7 @@ def main():
         for j,v in enumerate(r["low_bit_linear_values"]):
             d.text((x+298,450+j*14),f"{500+j} -> linear {v:.8f}",fill=(255,214,139))
         if pf==P422:d.text((x+298,510),"Every alternating native chroma row retained",fill=(232,244,231))
-    d.text((8,550),"Display-only conversion; independent native FLOAT32 evidence is not this display image. Stock was an 8-bit capture derivative.",fill=(198,211,225))
+    d.text((8,550),"Display-only conversion; independent native FLOAT32 evidence is not this display image. Available stock file is 8-bit; this derivative does not establish captured extra detail.",fill=(198,211,225))
     contact=root/"native-10bit-vfr-stock-and-chroma-panel.png";assert not contact.exists();panel.save(contact)
 
     # Review actual native 10-bit 4:2:2 grade and alpha over checker beside
@@ -50,13 +50,13 @@ def main():
     for i,query in enumerate(r["retimed_source_queries"]):
         j=bisect_right(r["pts"],Fraction(query))-1;record=START+i
         page=Image.new("RGB",(1280,424),(17,24,31));dr=ImageDraw.Draw(page)
-        before=view(ref[j][...,:3]).resize((640,360),Image.Resampling.LANCZOS)
+        before=view(ref[j][...,:3] @ np.linalg.inv(WORK).T).resize((640,360),Image.Resampling.LANCZOS)
         after=native_stock(root,p,i).resize((640,360),Image.Resampling.LANCZOS)
         page.paste(before,(0,31));page.paste(after,(640,31))
         dr.text((12,9),"Source | independent 10-bit 4:2:2 reconstruction",fill=(210,227,241))
         dr.text((652,9),"Kimo | native exact retime, grade, pixel crop and 62.5% opacity",fill=(255,224,160))
         dr.text((12,402),f"Record {record:02d} | native query {query} ms | PTS {r['pts'][j]} ms",fill=(226,236,245))
-        dr.text((652,402),"Native associated FLOAT32 EXR over checker | display only",fill=(226,236,245))
+        dr.text((652,402),"Native associated AP1 EXR over checker | Rec709 display view",fill=(226,236,245))
         rendered.append(np.asarray(page,dtype=np.uint8))
     movie=root/"native-10bit-vfr-stock-review.mp4";loops=5;count=len(rendered)*loops
     subprocess.run(["ffmpeg","-v","error","-nostdin","-f","rawvideo","-pix_fmt","rgb24","-s","1280x424","-r",str(RATE),"-i","-","-an","-c:v","libx264","-pix_fmt","yuv420p","-crf","15","-threads:v","1","-movflags","+faststart","-n",str(movie)],input=b"".join(x.tobytes() for x in rendered)*loops,check=True)
