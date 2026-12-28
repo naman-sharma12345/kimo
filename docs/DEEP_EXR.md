@@ -767,3 +767,131 @@ optical depth. The real-stock driver `tools/validation/deep_light_groups_stock.p
 compares a native CC0 camera-plate composite before/after reweighting with
 independent Beer–Lambert integration and checks exact original/unedited words.
 Depth volumes/lighting groups are explicitly authored, not captured or inferred.
+
+## Reviewed deep object contribution shot turnover
+
+`render_verified_deep_object_sequence` turns a shot's actual native deep
+samples into one transparent, scene-linear FLOAT image sequence of chosen
+objects' **visible associated RGBA contributions**. This is not a
+Cryptomatte cutout of mixed beauty RGB: the original sample owns its own
+RGB. It is also not `mask_deep_ids` followed by a flatten, which would
+remove unselected extinction and reveal otherwise hidden selected objects.
+Every original point and homogeneous volume remains in the optical sweep.
+For an original sample with associated (C,A) and visibility coefficient
+(w), the selected contribution is (w(C,A)). Accumulate these terms
+for the exact chosen IDs in the same original ray, in compensated float64
+and round the final associated FLOAT32 words once. Concurrent fully opaque
+samples follow the existing equal-weight limiting model. Signed radiance and
+HDR are retained; there is no view/gamut transform, alpha normalization,
+sample merging, guessed object color or automatic segmentation.
+
+This result represents the selected objects **as actually visible in the
+original composite**. The mutually exclusive contributions of all objects
+are additive (including their visibility-weighted alpha); compositing
+separately visible contributions with independent OVER would attenuate
+some colors twice. Editing the flattened transparent picture will not
+recompute source deep occlusion or reveal hidden surfaces. Keep the original
+deep plates for a new optical solve.
+
+The initial strict review profile supports:
+
+- One explicit selected deep part per frame (part index mandatory for a
+  multipart original), exact base `R,G,B,A,Z[,ZBack]` native HALF/FLOAT
+  optical channels plus one native UINT ID or paired native UINT low/high
+  words. No additional optical/component-alpha or unrelated AOV channels
+  accepted by this profile. The chosen part's full sample payload is decoded;
+  whole original file bytes, including multipart siblings, are hash-bound,
+  not an assertion that every sibling's sample payload was interpreted.
+- One embedded standard `idManifest` group using `id` or `id2`, shot or
+  stable lifetime, and complete exact component-name/value selection tuples.
+  The ordered native ID mapping, components, encoding, hash scheme and
+  lifetime must remain semantically identical across the shot. Different
+  dictionary positions/delta representations do not alter this semantic
+  digest. Duplicate selected tuples, name-to-multiple-ID ambiguity, partial
+  component matching, undeclared sample IDs and frame-lifetime maps fail
+  closed. A valid selected name can have no presence in a particular frame;
+  that output is exactly transparent. Two 64-bit IDs sharing a low word
+  remain distinct. No hashing names to guess absent IDs.
+- Full origin-zero square raster, centered standard screen, explicit
+  matching supported scene-linear color ID, chromaticities and reference
+  white. The caller declares scalar-associated optical RGB and the existing
+  homogeneous depth/point model. A present alpha tag must agree. Initial
+  profile refuses camera/view/timecode/ACES-container and unknown semantic
+  metadata rather than guessing. A supported optional standard
+  `framesPerSecond` or `kimoPlateFrame`/`kimoPlateRateNum`/`kimoPlateRateDen`
+  must exactly agree with the reviewed shot clock. Missing clock tags do
+  not independently prove an external renderer's frame assignment.
+- Contiguous explicit source frame rows, exact canonical rational rate,
+  individual absolute original path, byte count, full lowercase SHA256.
+  No symlink/reparse file targets, repeated canonical originals or guessed
+  filenames. Read the actual original handle into a bounded private
+  snapshot, validate every selected sample, rehash the consumed private
+  snapshot and original, and recheck every original at the last atomic
+  prepublish boundary.
+- At most 128 frames, 4096 per axis, 64 million pixel visits, at most
+  64 million actual native sample records (lower session limits respected),
+  4 GiB aggregate encoded and decoded originals, and bounded native strip,
+  chunk, per-pixel and optical work budgets. No truncated work or partial
+  published sequence.
+
+Example for a reviewed two-frame shot (supply the real original byte extents
+and SHA256 values, not placeholders):
+
+```json
+{
+  "output_dir": "/absolute/new/hero-visible",
+  "width": 1920,
+  "height": 1080,
+  "first_frame": 1001,
+  "rate": {"num": 24000, "den": 1001},
+  "gamut": 3,
+  "reference_white_nits": 100,
+  "association": "scalar_associated_scene_linear",
+  "overlap_model": "homogeneous_optical_depth",
+  "coincident_points": "simultaneous_optical_samples",
+  "id_channel": "objectid0",
+  "id_high_channel": "objectid1",
+  "selection": [{"asset": "hero", "material": "red"}],
+  "frames": [
+    {"frame": 1001, "source_path": "/absolute/render/hero.1001.exr", "bytes": 1234567, "sha256": "<reviewed exact SHA256>"},
+    {"frame": 1002, "source_path": "/absolute/render/hero.1002.exr", "bytes": 1234568, "sha256": "<reviewed exact SHA256>"}
+  ]
+}
+```
+
+The new directory contains `frame_00001001.exr` etc., canonical
+`manifest.json` (`alpha:"associated"`, `storage:"float32"`) and separately
+hashed `provenance.json` (original source receipts, stable semantic ID
+mapping digest and selected tuples, exact native associated and decoded
+straight RGBA hashes, source/selected/occluded counts and model). The
+ordinary picture importer unassociates to straight FLOAT internally; the
+producer supplies the independent exact decoded-word hash and the
+publisher reopens the actual output with the same verified ordinary
+decoder. A selected contribution whose rounded alpha is zero but RGB
+is nonzero, or whose FLOAT unassociation is nonfinite, is not representable
+by this ordinary editable profile and is refused before publication. The
+original deep emission is never silently discarded. For finite
+non-dyadic fractional alpha, native associated source words are preserved
+in the package; timeline replay has the explicit ordinary FLOAT divide
+then multiply rounding, not a claim that unassociation is bit-invertible.
+
+The normal `ingest_verified_exr_sequence` command takes the finished
+directory and returned `package.manifest_sha256`, an empty unlocked track,
+and an explicit record start frame in a same-raster, same-gamut/white,
+exact-rate managed timeline. Ordinary source pins bind the produced EXR
+bytes, not a promise that editing still reads or changes the original deep
+plates. The package publication is atomic, no-clobber; failures at the last
+frame or original-source recheck cannot expose partial output.
+
+The independent OpenEXR SDK proof is
+`tools/validation/deep_object_sequence_reference.py`: mixed scanline/tile
+fixtures, separate original UINT32 and paired UINT64 routes, same-low
+different-high IDs, unsorted/overlapping/opaque samples, signed HDR and
+tiny positive alpha, exact complete associated native words against the
+independent Beer–Lambert endpoint oracle (one FLOAT step for non-dyadic
+libm differences), native editable import/replay, and malformed/stale
+source refusals. `tools/validation/deep_object_sequence_stock.py` authors
+stable boat/wake ID and intervening optical-pane records using four
+distinct CC0 stock frames and verifies the actual native full composite,
+visible selected contribution and saved project replay. These are authored
+deep records, not captured depth or inferred segmentation.

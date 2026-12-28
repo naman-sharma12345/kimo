@@ -5779,3 +5779,190 @@ fn sdk_deep_light_group_exact_float_midpoints_subnormal_gain_and_overflow() {
     assert_eq!(fs::read(&source).unwrap(), original);
     assert_eq!(fs::read(&overflow_source).unwrap(), other_original);
 }
+
+fn object_shot_row(frame: i64, p: &Path) -> Value {
+    let bytes = fs::read(p).unwrap();
+    json!({"frame":frame,"source_path":p,"bytes":bytes.len(),"sha256":kimo_core::deps::sha256_hex(&bytes)})
+}
+fn object_shot_sources() -> Vec<PathBuf> {
+    (1001..=1004)
+        .map(|f| fixture(&format!("object_sequence/object_{f}.exr")))
+        .collect()
+}
+fn object_shot_args(out: &Path, sources: &[PathBuf]) -> Value {
+    json!({"output_dir":out,"width":8,"height":4,"first_frame":1001,
+        "rate":{"num":24000,"den":1001},"gamut":0,"reference_white_nits":100.,
+        "association":"scalar_associated_scene_linear","overlap_model":"homogeneous_optical_depth",
+        "coincident_points":"simultaneous_optical_samples","id_channel":"objectid0","id_high_channel":"objectid1",
+        "selection":[{"asset":"hero","material":"red"},{"asset":"wake","material":"foam"}],
+        "frames":sources.iter().enumerate().map(|(i,p)|object_shot_row(1001+i as i64,p)).collect::<Vec<_>>()})
+}
+fn raw_rgba_sha(values: &[[f32; 4]]) -> String {
+    let bytes: Vec<_> = values
+        .iter()
+        .flat_map(|p| p.iter().flat_map(|v| v.to_le_bytes()))
+        .collect();
+    kimo_core::deps::sha256_hex(&bytes)
+}
+#[test]
+fn sdk_verified_deep_object_shot_exact_original_colors_occlusion_and_transparent_replay() {
+    let d = Dir::new();
+    let out = d.path("object");
+    let source = object_shot_sources();
+    let originals: Vec<_> = source.iter().map(|p| fs::read(p).unwrap()).collect();
+    let r = call(
+        "render_verified_deep_object_sequence",
+        object_shot_args(&out, &source),
+    )
+    .unwrap();
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(out.join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest["alpha"], "associated");
+    assert_eq!(manifest["rate"], json!({"num":24000,"den":1001}));
+    assert_eq!(r["proof"]["selected"][0]["id"], "0x80000001ffffffff");
+    assert_eq!(r["proof"]["selected"][1]["id"], "0x70000001abcdef01");
+    assert_eq!(r["proof"]["id_manifest_lifetime"], "shot");
+    assert_eq!(r["proof"]["aggregate_source_samples"], 256);
+    let frames: Vec<_> = (1001..=1004)
+        .map(|f| pixels(&out.join(format!("frame_{f:08}.exr"))))
+        .collect();
+    for (i, px) in frames.iter().enumerate() {
+        assert_eq!(px.len(), 32);
+        // Complete independently authored associated FLOAT oracle. Non-dyadic
+        // Beer-Lambert intervals permit one adjacent FLOAT code for platform
+        // libm differences, never a broad epsilon which could hide tiny alpha.
+        let raw = fs::read(fixture(&format!(
+            "object_sequence/expected_{}.f32le",
+            1001 + i
+        )))
+        .unwrap();
+        assert_eq!(raw.len(), px.len() * 16);
+        for (actual, bits) in px.iter().flatten().zip(raw.chunks_exact(4)) {
+            let expected = f32::from_le_bytes(bits.try_into().unwrap());
+            assert!(
+                *actual == expected
+                    || (actual.is_finite()
+                        && expected.is_finite()
+                        && actual.is_sign_negative() == expected.is_sign_negative()
+                        && actual.to_bits().abs_diff(expected.to_bits()) <= 1),
+                "frame {i}: got {actual}, expected {expected}"
+            );
+        }
+        assert_eq!(
+            r["proof"]["frames"][i]["native_associated_rgba_f32le_sha256"],
+            raw_rgba_sha(px)
+        );
+        let mut straight = px.clone();
+        for p in &mut straight {
+            if p[3] != 0. {
+                let a = p[3];
+                p[..3].iter_mut().for_each(|v| *v /= a);
+            }
+        }
+        assert_eq!(
+            r["package"]["frames"][i]["straight_rgba_f32le_sha256"],
+            raw_rgba_sha(&straight)
+        );
+    }
+    assert_eq!(frames[0][0], [1., -0.125, 0.25, 0.25]);
+    assert_eq!(frames[0][1], [0.; 4]); // other ID has same low UINT
+    assert_eq!(frames[0][2], [2., -0.25, 0.125, 0.5]); // coincident opaque limit
+    let tiny = 2f32.powi(-100);
+    assert_eq!(frames[0][6], [2. * tiny, -tiny, tiny / 2., tiny]);
+    assert!(frames[3].iter().all(|p| *p == [0.; 4]));
+    let mut s = Session::new();
+    dispatch(
+        &mut s,
+        "new_project",
+        &json!({"width":8,"height":4,"fps":24000./1001.,"render_quality":"current"}),
+    )
+    .unwrap();
+    dispatch(&mut s,"set_color_pipeline",&json!({"settings":{"enabled":true,"working_gamut":0,"input_gamut":0,"input_transfer":0,"tone_map":false,"gamut_compress":false}})).unwrap();
+    let track = dispatch(&mut s, "add_track", &json!({})).unwrap()["track_id"].clone();
+    let mut q = json!({"directory":out,"manifest_sha256":r["package"]["manifest_sha256"],"track_id":track,"record_start_frame":7,"dry_run":true});
+    let before = serde_json::to_vec(&s.project).unwrap();
+    let plan = dispatch(&mut s, "ingest_verified_exr_sequence", &q).unwrap();
+    assert_eq!(before, serde_json::to_vec(&s.project).unwrap());
+    q["dry_run"] = json!(false);
+    let data = dispatch(&mut s, "ingest_verified_exr_sequence", &q).unwrap();
+    assert_eq!(plan["frames"], data["frames"]);
+    let after = serde_json::to_vec(&s.project).unwrap();
+    dispatch(&mut s, "undo", &json!({})).unwrap();
+    assert_eq!(before, serde_json::to_vec(&s.project).unwrap());
+    dispatch(&mut s, "redo", &json!({})).unwrap();
+    assert_eq!(after, serde_json::to_vec(&s.project).unwrap());
+    let saved = d.path("reviewed.kimo");
+    dispatch(&mut s, "save_project", &json!({"path":saved})).unwrap();
+    for label in ["native", "reloaded"] {
+        if label == "reloaded" {
+            dispatch(&mut s, "load_project", &json!({"path":saved})).unwrap();
+        }
+        let replay = d.path(label);
+        dispatch(
+            &mut s,
+            "export_scene_linear_exr_sequence",
+            &json!({"dest_dir":replay,"start_frame":7,"frame_count":4,"alpha_mode":"associated"}),
+        )
+        .unwrap();
+        for (i, px) in frames.iter().enumerate() {
+            // Ordinary picture pipeline explicitly stores straight internally;
+            // its exact associated replay is the two native FLOAT operations,
+            // not a promise of inverse rounding for every arbitrary pixel.
+            let mut want = px.clone();
+            for p in &mut want {
+                let a = p[3];
+                if a != 0. {
+                    p[..3].iter_mut().for_each(|v| *v = (*v / a) * a);
+                }
+            }
+            let got = pixels(&replay.join(format!("frame_{:08}.exr", 7 + i)));
+            assert_eq!(got, want, "{label} frame {i}");
+        }
+    }
+    for (p, bytes) in source.iter().zip(originals) {
+        assert_eq!(fs::read(p).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn verified_deep_object_shot_rejects_late_identity_clock_and_unrepresentable_optics() {
+    let d = Dir::new();
+    let source = object_shot_sources();
+    let out = d.path("rejected");
+    for (fault, expected) in [
+        ("remap", "mapping"),
+        ("frame_lifetime", "lifetime"),
+        ("ambiguous", "ambiguous"),
+        ("unknown", "undeclared"),
+        ("emission", "zero-alpha emission"),
+        ("unassociate_overflow", "unassociation overflow"),
+        ("clock", "clock marker"),
+        ("rate", "frame rate"),
+        ("wrong_color", "Color Interop ID"),
+        ("straight", "alpha marker"),
+    ] {
+        let mut bad = source.clone();
+        bad[3] = fixture(&format!("object_sequence/{fault}.exr"));
+        let got = call(
+            "render_verified_deep_object_sequence",
+            object_shot_args(&out, &bad),
+        )
+        .unwrap_err();
+        assert!(got.contains(expected), "{fault}: {got}");
+        assert!(!out.exists());
+        assert!(fs::read_dir(&d.0).unwrap().next().is_none());
+    }
+    let single = fixture("object_sequence/single_uint32.exr");
+    let mut q = object_shot_args(&out, &[single]);
+    q["id_channel"] = json!("objectid");
+    q.as_object_mut().unwrap().remove("id_high_channel");
+    let result = call("render_verified_deep_object_sequence", q.clone()).unwrap();
+    assert_eq!(result["proof"]["selected"][0]["id"], "0xf1111111");
+    assert_eq!(
+        pixels(&out.join("frame_00001001.exr"))[0],
+        [1., -0.125, 0.25, 0.25]
+    );
+    let prior = fs::read(out.join("manifest.json")).unwrap();
+    assert!(call("render_verified_deep_object_sequence", q).is_err());
+    assert_eq!(fs::read(out.join("manifest.json")).unwrap(), prior);
+}

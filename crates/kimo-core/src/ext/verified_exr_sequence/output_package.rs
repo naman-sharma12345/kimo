@@ -459,12 +459,15 @@ mod tests {
         }
     }
     fn exr(path: &Path, alpha: f32) {
+        exr_mode(path, alpha, "straight")
+    }
+    fn exr_mode(path: &Path, alpha: f32, tag: &str) {
         use exr::meta::attribute::{AttributeValue, Chromaticities, Text};
         let mut attr = LayerAttributes::named("joint-picture");
         attr.white_luminance = Some(100.);
         attr.other.insert(
             Text::from("kimoAlphaMode"),
-            AttributeValue::Text(Text::from("straight")),
+            AttributeValue::Text(Text::from(tag)),
         );
         let layer = Layer::new(
             (1, 1),
@@ -507,6 +510,45 @@ mod tests {
         assert_eq!(fs::read_dir(&dest).unwrap().count(), 3);
         assert!(OutputSequence::new(&dest, spec()).is_err());
     }
+    #[test]
+    fn associated_package_validates_nonopaque_straight_reopen_hash_without_weakening_opaque() {
+        let d = Temp::new();
+        let dest = d.0.join("associated");
+        let raw = hash_frame(&crate::effects::Frame {
+            w: 1,
+            h: 1,
+            d: vec![-0.0, -4., 16., 0.5],
+        });
+        let mut o = OutputSequence::new_associated(&dest, spec()).unwrap();
+        let p = o.frame_path(101).unwrap();
+        exr_mode(&p, 0.5, "associated");
+        assert!(o.record_frame(101, None).is_err());
+        assert_eq!(
+            o.record_frame(101, Some(&raw))
+                .unwrap()
+                .straight_rgba_f32le_sha256,
+            raw
+        );
+        let result = o
+            .finish(serde_json::json!({"scope":"explicit transparent associated"}))
+            .unwrap();
+        let (_, _, manifest) =
+            super::super::reviewed_manifest(&dest, &result.manifest_sha256).unwrap();
+        assert_eq!(manifest.alpha, Alpha::Associated);
+        for (i, alpha, tag) in [
+            (0, 0.5, "straight"),
+            (1, 0., "associated"),
+            (2, f32::from_bits(1), "associated"),
+        ] {
+            let refused = d.0.join(format!("refused-{i}"));
+            let mut o = OutputSequence::new_associated(&refused, spec()).unwrap();
+            exr_mode(&o.frame_path(101).unwrap(), alpha, tag);
+            assert!(o.record_frame(101, Some(&raw)).is_err());
+            drop(o);
+            assert!(!refused.exists());
+        }
+    }
+
     #[test]
     fn package_refuses_partial_changed_or_hidden_stage_without_publication() {
         let d = Temp::new();
