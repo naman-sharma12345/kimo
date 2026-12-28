@@ -224,22 +224,27 @@ def compare_package(receipt,dest,paths,expected,single=False,selection=SELECTION
     assert proof["source_sample_bits_untouched"] and proof["reviewed_snapshot_and_final_original_sha256"]
     expected_ids=SINGLE_IDS if single else IDS
     assert proof["selected"]==[dict(id=f"0x{expected_ids[j]:0{8 if single else 16}x}",components=selection[i]) for i,j in enumerate(selected_indices)]
-    actual=[];absmax=0.;exact=0;words=0
+    actual=[];absmax=0.;exact=0;words=0;max_code_distance=0
     for i,(row,want,p) in enumerate(zip(manifest["frames"],expected,paths)):
         f=dest/row["file"];actual_rgba=read_rgba(f);assert sha(f)==row["sha256"] and row["bytes"]==f.stat().st_size
         # Direct SDK associated FLOAT words against independent true optical
         # oracle. No broad absolute tolerance that hides tiny HDR details:
         # one storage step only for non-dyadic f64 implementation variants.
         diff=np.abs(actual_rgba.astype(np.float64)-want.astype(np.float64))
-        ulp=np.abs(np.spacing(want)).astype(np.float64)
-        assert np.all(diff <= ulp),(i,float(diff.max()),np.unravel_index(np.argmax(diff),diff.shape))
-        exact+=int(np.count_nonzero(actual_rgba.view(np.uint32)==want.view(np.uint32)));words+=want.size
+        # Compare actual adjacent binary32 codes, not spacing() at MAX or
+        # powers of two (where spacing may be infinite or asymmetric).
+        aa=actual_rgba.view(np.uint32);ww=want.view(np.uint32)
+        distances=np.abs(aa.astype(np.int64)-ww.astype(np.int64))
+        distances=np.where(actual_rgba==want,0,distances) # numeric signed zero
+        assert np.all(distances<=1),(i,int(distances.max()),np.unravel_index(np.argmax(distances),diff.shape))
+        max_code_distance=max(max_code_distance,int(distances.max()))
+        exact+=int(np.count_nonzero(aa==ww));words+=want.size
         absmax=max(absmax,float(diff.max()));actual.append(actual_rgba)
         report=proof["frames"][i];assert report["source"]["sha256"]==sha(p)
         assert report["native_associated_rgba_f32le_sha256"]==raw_sha(actual_rgba)
         assert report["decoded_straight_rgba_f32le_sha256"]==raw_sha(unassoc(actual_rgba))
         assert receipt["package"]["frames"][i]["straight_rgba_f32le_sha256"]==raw_sha(unassoc(actual_rgba))
-    return actual,dict(associated_words=words,associated_exact_words=exact,max_associated_absolute_error=absmax)
+    return actual,dict(associated_words=words,associated_exact_words=exact,max_associated_absolute_error=absmax,max_associated_adjacent_float_code_distance=max_code_distance)
 def replay(call,dest,receipt,actual,out,w,h):
     call("new_project",width=w,height=h,fps=FPS,render_quality="current")
     call("set_color_pipeline",settings=dict(enabled=True,working_gamut=0,input_gamut=0,input_transfer=0,tone_map=False,gamut_compress=False))
