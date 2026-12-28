@@ -103,7 +103,7 @@ fn write_exr(
 /// Finished opaque picture, not independently resolved foreground coverage
 /// or shadow-transfer data. Ordinary still/verified EXR sequence consumers
 /// can ingest this lossless scene-linear picture without a utility transform.
-fn write_composite(frame: &Frame, path: &str, gamut: usize, white: f64, clock: Option<(i64,i64,i64)>) -> Result<(), String> {
+fn write_composite(frame: &Frame, path: &str, gamut: usize, white: f64, clock: Option<(i64,i64,i64)>, calibrated_lens:bool) -> Result<(), String> {
     use exr::{meta::attribute::Chromaticities, prelude::*};
     crate::color::frame::validate(frame)?;
     let (p,w) = crate::color::managed::chroma(gamut);
@@ -115,6 +115,9 @@ fn write_composite(frame: &Frame, path: &str, gamut: usize, white: f64, clock: O
     attributes.other.insert(Text::from("kimoAlphaMode"), AttributeValue::Text(Text::from("straight")));
     if let Some((frame,rate_num,rate_den))=clock {
         attributes.comments=Some(Text::from("Finished scene-linear opaque registered CG shot picture; per-frame matched pinhole frozen across actual animated geometry/light shutter taps. Joint foreground/receiver sample resolve, plate RGB constant within the authored exposure. Straight RGBA, A=1. Exact verified sequence frame clock, no view/tone transform."));
+        if calibrated_lens{
+            attributes.comments=Some(Text::from("Finished scene-linear opaque registered CG shot picture; certified Brown-Conrady inverse rays in the original still-distorted plate raster, per-frame camera pose frozen across actual animated geometry/light shutter taps. Joint foreground/receiver sample resolve, original plate RGB never resampled. Straight RGBA, A=1. Exact verified sequence frame clock, no view/tone transform."));
+        }
         let color_id=["lin_rec709_scene","lin_rec2020_scene","lin_p3d65_scene","lin_ap1_scene","lin_ap0_scene"].get(gamut).ok_or("registered shot requires supported canonical scene-linear ColorInteropID")?;
         attributes.other.insert(Text::from("colorInteropID"),AttributeValue::Text(Text::from(*color_id)));
         attributes.other.insert(Text::from("kimoPlateFrame"),AttributeValue::I32(i32::try_from(frame).map_err(|e|e.to_string())?));
@@ -230,7 +233,7 @@ pub fn commands() -> Vec<Command> {
         crate::render::staged_output::publish_new(path,|draft|{
             let input=load_plate(&plate,w,h,gamut,white,true)?;
             let out=crate::threed::scene_beauty::render_registered_composite(&scene,&options,input)?;
-            write_composite(&out.picture,draft,gamut,white,None)?;
+            write_composite(&out.picture,draft,gamut,white,None,false)?;
             Ok(json!({"path":path,"size":[w,h],"gamut_id":gamut,"reference_white_nits":white,
                 "mode":"scene_linear_sample_correlated_cg_plate","alpha_mode":"straight","alpha_policy":"finished opaque picture, A=1",
                 "registration":"caller-asserted origin-zero centered square-pixel static pinhole plate; no tracking or warp",
@@ -242,7 +245,7 @@ pub fn commands() -> Vec<Command> {
     }
 },Command{
     name:"render_scene3d_registered_composite_sequence",
-    description:"Render an exact reviewed opaque scene-linear FLOAT32 EXR plate shot into a new verified timeline-ingestible EXR sequence. Explicit per_frame_frozen_pinhole registration: native authored camera rails sampled at each exact rational record frame timestamp and frozen during that already-exposed plate frame. Actual native editable articulated Skin joint LBS/DQ and sparse morph tracks, node TRS and direct light animation evaluated at 1 center or 2/4/8 rational box-shutter taps; each tap deforms one shared indexed stream per unique native rig before ray tracing (rigs cannot be optical sheets); each joint subpixel chooses nearest actual CGI or finite authored planar receiver/holdout, evaluates native GGX/actual geometric shadows, accumulates raw f64 radiance across all taps then converts to FLOAT32 once. Plate pixels held constant within each frame exposure. Optional reviewed_textures binds exact SHA/byte-verified opaque TIFF base/packed metal-rough/AO/normal maps; immutable working-linear/data mip set prepared once per shot from private snapshots, actual ray UV derivatives and native tangent-frame shading per correlated sample; declared authored normal tangents required. Optional cutout_materials binds dedicated reviewed grayscale raw TIFF masks to instantiated double-sided materials: actual watertight barycentric UV level-zero nearest/bilinear threshold (solid iff mask >= cutoff) for primary, foreground shadow and receiver shadow intersections; rejected hits do not stop traversal or prune deeper geometry. Deterministic finite geometric contour, actual joint spatial/shutter resolve; optional thin_absorbers supplies reviewed index-matched pure RGB Beer-Lambert sheets in actual pinhole and direct-light segments. Optional reviewed_environment supplies a static hash-bound native scene-linear spherical light probe: exact solid-angle source-bin overlap, real unobstructed/blocked/optically attenuated directional samples for foreground GGX and cosine-correct receiver transfer; no source-plate sky or ambient recovery. No general alpha/translucency, coverage mipmaps/displacement, optical flow, inferred photographic depth, moving plate-camera shutter reconstruction or recursive transport. 1..16 contiguous reviewed frames, <=64 total taps, shared whole-shot ray/traversal and geometry budgets. Each source is privately copied with exact manifest SHA before decode; originals reverified at final publication. Canonically numbered opaque straight EXRs reopened and word-hashed, manifest.json and editable scene/animation/exposure provenance.json, atomic no-clobber new directory on Windows/Linux. Not a timeline mutation.",
+    description:"Render an exact reviewed opaque scene-linear FLOAT32 EXR plate shot into a new verified timeline-ingestible EXR sequence. Explicit per_frame_frozen_pinhole or per_frame_frozen_brown_conrady registration: native authored camera rails sampled at each exact rational record frame timestamp and frozen during that already-exposed plate frame. Actual native editable articulated Skin joint LBS/DQ and sparse morph tracks, node TRS and direct light animation evaluated at 1 center or 2/4/8 rational box-shutter taps; each tap deforms one shared indexed stream per unique native rig before ray tracing (rigs cannot be optical sheets); each joint subpixel chooses nearest actual CGI or finite authored planar receiver/holdout, evaluates native GGX/actual geometric shadows, accumulates raw f64 radiance across all taps then converts to FLOAT32 once. For an original still-distorted plate, supply exact-raster calibrated_lens (static authored Brown-Conrady coefficients, focal and off-axis principal point). Reuse the globally certified f64 inverse and actual inverse Jacobian once per subpixel across the shot, no whole-picture warp or inferred calibration. Plate pixels held constant within each frame exposure. Optional reviewed_textures binds exact SHA/byte-verified opaque TIFF base/packed metal-rough/AO/normal maps; immutable working-linear/data mip set prepared once per shot from private snapshots, actual ray UV derivatives and native tangent-frame shading per correlated sample; declared authored normal tangents required. Optional cutout_materials binds dedicated reviewed grayscale raw TIFF masks to instantiated double-sided materials: actual watertight barycentric UV level-zero nearest/bilinear threshold (solid iff mask >= cutoff) for primary, foreground shadow and receiver shadow intersections; rejected hits do not stop traversal or prune deeper geometry. Deterministic finite geometric contour, actual joint spatial/shutter resolve; optional thin_absorbers supplies reviewed index-matched pure RGB Beer-Lambert sheets in actual primary camera and direct-light segments. Optional reviewed_environment supplies a static hash-bound native scene-linear spherical light probe: exact solid-angle source-bin overlap, real unobstructed/blocked/optically attenuated directional samples for foreground GGX and cosine-correct receiver transfer; no source-plate sky or ambient recovery. No general alpha/translucency, coverage mipmaps/displacement, optical flow, inferred photographic depth, moving plate-camera shutter reconstruction or recursive transport. 1..16 contiguous reviewed frames, <=64 total taps, shared whole-shot ray/traversal and geometry budgets. Each source is privately copied with exact manifest SHA before decode; originals reverified at final publication. Canonically numbered opaque straight EXRs reopened and word-hashed, manifest.json and editable scene/animation/exposure provenance.json, atomic no-clobber new directory on Windows/Linux. Not a timeline mutation.",
     mutates:false,
     schema:obj(vec![
         ("scene",json!({"type":"object","description":"Explicit native primitive, indexed stream or editable native Skin (joint LBS/DQ and sparse morph keys) scene; opaque GGX, optional reviewed textures, authored pinhole camera-v2."})),
@@ -256,7 +259,16 @@ pub fn commands() -> Vec<Command> {
             "required":["receiver","ambient_irradiance"],"additionalProperties":false})),
         ("plate_directory",s("absolute directory with reviewed verified EXR sequence manifest.json and exact canonical original frames")),
         ("manifest_sha256",s("reviewed SHA256 of exact input manifest bytes")),
-        ("registration",json!({"const":"per_frame_frozen_pinhole","type":"string","description":"Explicit caller assertion: each original is matched to the authored center-camera state at its reviewed source frame timestamp; no subframe camera/plate reconstruction."})),
+        ("registration",json!({"enum":["per_frame_frozen_pinhole","per_frame_frozen_brown_conrady"],"type":"string","description":"Each original matches the authored center-time camera. Brown-Conrady mode keeps the original distorted raster and requires static explicit calibrated_lens; pinhole forbids calibrated_lens."})),
+        ("calibrated_lens",json!({"type":"object","description":"Exact original plate raster, explicit reviewed calibration and certified normalized disk. Brown-Conrady OpenCV order, top-origin pixel principal point; no refit/reframing or image resampling.",
+            "properties":{
+                "width":{"type":"integer","minimum":1,"maximum":4096},"height":{"type":"integer","minimum":1,"maximum":4096},
+                "focal_px":{"type":"number","minimum":1,"maximum":1000000},
+                "cx_px":{"type":"number"},"cy_px":{"type":"number"},
+                "k1":{"type":"number","minimum":-1,"maximum":1},"k2":{"type":"number","minimum":-1,"maximum":1},
+                "p1":{"type":"number","minimum":-0.2,"maximum":0.2},"p2":{"type":"number","minimum":-0.2,"maximum":0.2},
+                "certified_radius":{"type":"number","minimum":0.01,"maximum":8}},
+            "required":["width","height","focal_px","cx_px","cy_px","k1","k2","p1","p2","certified_radius"],"additionalProperties":false})),
         ("shutter",json!({"type":"object","properties":{
             "open_offset":{"type":"integer","description":"rational numerator in exact frame periods within [-denominator,0]"},
             "close_offset":{"type":"integer","description":"rational numerator in exact frame periods within [0,denominator]"},
@@ -296,14 +308,19 @@ pub fn commands() -> Vec<Command> {
 
 fn run_composite_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
     use crate::ext::verified_exr_sequence::{hash_frame,input_plate::ReviewedPlateSequence,output_package::OutputSequence,shot_probe::ReviewedProbe,shot_textures::{ReviewedTexture,ReviewedTextures}};
-    use crate::threed::{animate::Animation,scene_beauty::{CutoutMaterial,ThinAbsorber,RegisteredSequenceRunner,RegisteredShutter}};
-    let keys=["scene","animation","options","plate_directory","manifest_sha256","registration","shutter","output_dir","reviewed_textures","normal_tangent_contract","cutout_materials","thin_absorbers","reviewed_environment"];
+    use crate::threed::{animate::Animation,scene_beauty::{CalibratedGrid,CalibratedLens,CutoutMaterial,ThinAbsorber,RegisteredSequenceRunner,RegisteredShutter}};
+    let keys=["scene","animation","options","plate_directory","manifest_sha256","registration","shutter","output_dir","reviewed_textures","normal_tangent_contract","cutout_materials","thin_absorbers","reviewed_environment","calibrated_lens"];
     if a.as_object().is_none_or(|m|m.keys().any(|k|!keys.contains(&k.as_str()))) {
         return Err("unsupported_registered_composite_sequence: unknown argument (retime, motion camera, unreviewed texture and transport are not admitted)".into());
     }
-    if str_arg(a,"registration")?!="per_frame_frozen_pinhole"{
-        return Err("invalid_registered_composite_sequence: explicitly register each plate to the authored center-camera pose; no moving-camera shutter reconstruction".into());
-    }
+    let registration=str_arg(a,"registration")?;
+    let lens_description=match (registration,a.get("calibrated_lens")){
+        ("per_frame_frozen_pinhole",None)=>None,
+        ("per_frame_frozen_brown_conrady",Some(_))=>Some(read::<CalibratedLens>(a,"calibrated_lens")?),
+        ("per_frame_frozen_pinhole",Some(_))=>return Err("invalid_calibrated_lens: pinhole registration forbids calibrated_lens".into()),
+        ("per_frame_frozen_brown_conrady",None)=>return Err("invalid_calibrated_lens: explicit calibrated_lens required for still-distorted registration".into()),
+        _=>return Err("invalid_registered_composite_sequence: explicitly register each plate to the authored center-camera pose; no moving-camera shutter reconstruction".into())
+    };
     let scene:Scene=read(a,"scene")?;
     let animation:Animation=read(a,"animation")?;
     let options:Options=read(a,"options")?;
@@ -326,12 +343,16 @@ fn run_composite_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
     let reviewed_probe=a.get("reviewed_environment").map(|_|read::<ReviewedProbe>(a,"reviewed_environment")).transpose()?;
     let probe_directions=reviewed_probe.as_ref().map(ReviewedProbe::direction_bound).transpose()?.unwrap_or(0);
     let mut early_package=None;
-    if reviewed_maps.is_some()||reviewed_probe.is_some(){
+    if reviewed_maps.is_some()||reviewed_probe.is_some()||lens_description.is_some(){
         // Preflight all possible spherical directions and all material-role
         // work before reading any original EXR or TIFF.
         RegisteredSequenceRunner::preflight_reviewed_inputs(&scene,&options,spec.width as usize,
-            spec.height as usize,spec.frame_count,shutter,reviewed_maps.as_ref().map(ReviewedTextures::len),probe_directions,&cutouts,&absorbers)?;
+            spec.height as usize,spec.frame_count,shutter,reviewed_maps.as_ref().map(ReviewedTextures::len),probe_directions,lens_description.is_some(),&cutouts,&absorbers)?;
     }
+    let calibrated=match lens_description{
+        Some(desc)=>Some(CalibratedGrid::prepare(desc,&scene.camera,spec.width as usize,spec.height as usize,options.pixel_grid)?),
+        None=>None,
+    };
     if reviewed_maps.is_some(){
         let needs_normal_basis=scene.nodes.iter().any(|n|scene.materials[n.material].normal.is_some());
         if needs_normal_basis && a.get("normal_tangent_contract").and_then(Value::as_str)!=Some("authored_native_uv_tangent_frame"){
@@ -360,7 +381,7 @@ fn run_composite_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
     let mut runner=RegisteredSequenceRunner::prepare(
         &scene,&animation,&options,spec.width as usize,spec.height as usize,
         spec.first_frame,spec.frame_count,(spec.rate_num,spec.rate_den),shutter,
-        prepared.as_ref().map(|p|&p.set),prepared_probe.as_ref().map(|p|&p.native),&cutouts,&absorbers,
+        prepared.as_ref().map(|p|&p.set),prepared_probe.as_ref().map(|p|&p.native),calibrated.as_ref(),&cutouts,&absorbers,
     )?;
     // Preserve the old untextured admission-before-output-stage order.
     let mut package=match early_package{
@@ -377,7 +398,7 @@ fn run_composite_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
         let out=runner.render_next(frame,plate)?;
         let digest=hash_frame(&out.picture);
         let dst=package.frame_path(frame)?;
-        write_composite(&out.picture,dst.to_str().ok_or("invalid UTF-8 staged frame")?,spec.gamut,spec.reference_white_nits,Some((frame,spec.rate_num,spec.rate_den)))?;
+        write_composite(&out.picture,dst.to_str().ok_or("invalid UTF-8 staged frame")?,spec.gamut,spec.reference_white_nits,Some((frame,spec.rate_num,spec.rate_den)),calibrated.is_some())?;
         drop(out.picture);
         package.record_frame(frame,Some(&digest))?;
         frame_stats.push(json!({"frame":frame,"stats":out.stats}));
@@ -390,7 +411,7 @@ fn run_composite_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
     // Preserve original editable descriptor/animation/options and exact clock
     // as a sidecar. Only canonical EXRs + these two JSONs are published.
     let mut provenance=json!({"schema":"kimo.registered-cg-shot.1",
-        "registration":"per_frame_frozen_pinhole","camera_model":"pinhole frozen per reviewed frame across exposure taps",
+        "registration":registration,"camera_model":if calibrated.is_some(){"certified Brown-Conrady inverse camera in the original distorted raster, frozen per reviewed frame across exposure taps"}else{"pinhole frozen per reviewed frame across exposure taps"},
         "source":reviewed.provenance(),"scene":scene,"animation":animation,"options":options,"shutter":shutter,
         "frame_plan":runner.frames(),"time_sampling":"exact rational source frame timestamp and rational interior box-shutter midpoints, one f64 time conversion",
         "joint_before_resolve":true,"plate_sampling":"original plate pixel constant across authored frame exposure and subpixels",
@@ -444,6 +465,10 @@ fn run_composite_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
     }
     let rig_stats=runner.articulated_stats();
     if let Some(stats)=&rig_stats{provenance["articulated_stats"]=stats.clone();}
+    if let Some(grid)=&calibrated{
+        provenance["calibrated_lens"]=json!(grid.descriptor());
+        provenance["calibrated_lens_stats"]=json!(grid.stats());
+    }
     let receipt=package.finish_checked(provenance,||{
         reviewed.verify_originals()?;
         if let Some(maps)=&prepared{maps.verify_originals()?;}
@@ -452,7 +477,7 @@ fn run_composite_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
     })?;
     let mut response=json!({"package":receipt,"size":[spec.width,spec.height],"first_frame":spec.first_frame,"frame_count":spec.frame_count,
         "rate":{"num":spec.rate_num,"den":spec.rate_den},"gamut_id":spec.gamut,"reference_white_nits":spec.reference_white_nits,
-        "registration":"per_frame_frozen_pinhole","shutter":shutter,"samples_per_pixel":samples,
+        "registration":registration,"shutter":shutter,"samples_per_pixel":samples,
         "planned_rays":planned,"actual_traversal_work":traversal,"compiled_triangle_samples":triangles,
         "joint_before_resolve":true,"source_snapshot_sha_verified":true,"output_words_reopened_verified":true,
         "output":"canonical verified straight opaque FLOAT32 EXR sequence and editable native provenance",
@@ -462,5 +487,6 @@ fn run_composite_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
     if let Some(stats)=sheet_stats{response["thin_absorber_stats"]=stats;}
     if let Some(stats)=probe_stats{response["environment_stats"]=stats;}
     if let Some(stats)=rig_stats{response["articulated_stats"]=stats;}
+    if let Some(grid)=&calibrated{response["calibrated_lens_stats"]=json!(grid.stats());}
     Ok(response)
 }

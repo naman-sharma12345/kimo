@@ -659,3 +659,90 @@ Actual independent SDK pose, camera, shadow and physical lighting proof:
 `tools/validation/scene_registered_rig_reference.py`. Real CC0 textured
 articulated studio sculpture:
 `tools/validation/scene_registered_rig_stock.py`.
+
+### Rendering into an original distorted plate
+
+If a shot is still in camera space, use
+`registration: "per_frame_frozen_brown_conrady"` and supply a single
+`calibrated_lens` object. This changes the camera rays, **not the plate**.
+The compositor takes each scene-linear plate pixel at its original raster
+address. Virtual characters, receiver shadows and filtered material textures
+are computed on the calibrated subpixel rays. Do not use this mode on an
+already undistorted plate unless that is also the intended camera model.
+
+Example for a 1920 × 1080 raster, a 1000 px focal length and an authored
+off-center principal point (illustrative, not a measured camera):
+
+```json
+{
+  "registration": "per_frame_frozen_brown_conrady",
+  "calibrated_lens": {
+    "width": 1920, "height": 1080, "focal_px": 1000.0,
+    "cx_px": 960.0, "cy_px": 542.0,
+    "k1": 0.12, "k2": 0.02, "p1": 0.001, "p2": -0.002,
+    "certified_radius": 1.5
+  }
+}
+```
+
+Coordinates start at the top-left raster **boundary**, with the center of
+pixel (0,0) at (.5,.5), x right, y down. The four Brown-Conrady coefficients
+map ideal normalized coordinates to distorted coordinates using radial
+terms k1/k2 and tangential terms p1/p2. Camera focal length in pixels is
+`height * (camera.focal_length / camera.sensor_height)` and must match the
+declared calibration. Use the actual calibration for the supplied raster,
+including any crop or scale; the engine does not infer that transformation.
+The declared normalized radius must certify a nonfolding map and enclose
+the full ideal and distorted raster domains. Out-of-profile coefficients,
+ambiguous/folded or incomplete domains and unbudgeted work are refused.
+
+For every spatial sample the native solver finds the ideal ray with a
+certified inverse error bound of at most 1e-7 px. Its local inverse
+Jacobian gives the texture-filter footprint in the original distorted
+raster. A shot reuses this camera-local lattice across frames and actual
+shutter taps; each frame still uses its own center-time camera pose.
+Exactly centered zero distortion with bit-identical focal scale uses the
+legacy pinhole arithmetic and allocates no lattice. For normal calibrated
+operation the cap is 8,388,608 spatial samples (or a lower session limit),
+in addition to the whole-shot ray, geometry, traversal and memory budgets.
+Fixed calibration only: no anamorphic/non-square focal model, coefficient
+fitting, rolling shutter, automatic lens tracking or reconstruction of the
+photograph's geometry/exposure. Calibration and inversion statistics are
+saved in editable provenance.
+
+From the repository root, with NumPy, Pillow, tifffile, the official
+OpenEXR Python SDK and FFmpeg available:
+
+```sh
+python tools/validation/scene_registered_lens_reference.py --exe /path/to/kimo-mcp --out NEW_SDK_DIRECTORY
+python tools/validation/scene_registered_lens_stock.py --exe /path/to/kimo-mcp --stock /path/to/clean-rgb16.mkv --out NEW_STOCK_DIRECTORY
+```
+
+The stock input is the reviewed first-seven-frame, 320 × 180 lossless FFV1
+GBRP16LE derivative, not the original VP8 WebM. Its SHA256 is
+`a141bf709f247f846bec6e49d4f7576702e448fe2089607a3fc47749c2615296`.
+Both the original and derivative are credited in the stock report.
+
+The first driver uses a numerical inverse and numerical ray derivatives
+independent of the native analytic Jacobian. It checks the actual rendered
+articulation, occlusion, textured minification, old-pinhole identity, EXR
+timeline replay and typed refusals. The second compares two virtual cameras
+on the same licensed footage and checks the complete independently predicted
+coverage of a flat test patch, including all uncovered original pixels.
+The stock test deliberately uses an authored lens, not an asserted recovered
+camera calibration.
+
+Optional silent 0.8-second native animation study (20 distinct exposures at
+25 fps, 384 × 216) using the exact reviewed **original** speedboat WebM
+rather than the three-frame proof's lossless derivative:
+
+```sh
+python tools/validation/scene_registered_rig_clip.py --calibrated --exe /path/to/kimo-mcp --stock /path/to/speedboat.webm --out NEW_CLIP_DIRECTORY
+```
+
+The clip driver selects original source photographs by their rational PTS,
+renders animated articulated geometry through the authored calibrated lens,
+audits the untouched pixel counts and complete native FLOAT32 image/EXR
+hashes, then encodes a silent display-only H.264 preview. The preview
+encoder checks distinct decoded frames and bounded RGB code error; it is
+not advertised as a lossless master.

@@ -97,3 +97,67 @@ positive-triangle double winding, same-stat valid-SDK decoy, late alpha
 failure without publishing and an existing-destination no-clobber gate.
 The comparison panel composites actual native warped plates over a
 display-only checkerboard; original FLOAT files are never clamped.
+
+## Continuous translational shutter (explicit opt-in)
+
+Use `warp_verified_mesh_shutter_sequence` with the same verified source,
+clock, destination and topology fields. Every frame must specify its
+**shutter-open** vertices and its own **full open-to-close displacement**
+in destination pixels:
+
+```json
+{"source_frame":801,"vertices":[[0,0],[60,0],[0,40],[60,40]],
+ "shutter_displacement":[-2.375,1.875]}
+```
+
+The reviewed texture and mesh shape are held for that frame. Across a uniform
+normalized exposure `0 <= t <= 1`, all its vertices translate by
+`t * shutter_displacement`. Displacement is **not** pixels per second or
+derived from neighboring frames. Either component can be zero; nonzero
+components below 1/4096 pixel refuse, as do non-finite or out-of-extent
+sweeps (the entire sweep must fit ±16 × largest destination axis).
+An explicit [0,0] dispatches the original static kernel with identical
+arithmetic. No shutter angle inference, flow estimation, fixed shutter taps,
+synthetic newly revealed scenery, changing within-frame shape, oscillation,
+rotation, rolling shutter or time-varying source illumination.
+
+For each source reconstruction patch and destination pixel, the set of times
+during which a point is inside the pixel is an interval. Entry is a maximum
+of affine functions; exit is a minimum. Partition the patch into disjoint
+polygons where each bound dominates, clip to positive duration, then
+integrate the product of this linear duration and a bilinear associated
+texture basis. Over each fan triangle, the product of its three affine
+factors has degree three; positive barycentric moments avoid subtracting
+large nearly equal weighted color terms. No temporal raster sequence is
+interpolated or averaged. A separate continuous Green integral uses each
+outer edge’s parameter jointly with shutter time to check geometric mass
+at **every** touched pixel. Work is debited for swept patch candidates,
+clipping, dominance partitions, positive moments, and the independent
+swept-edge audit. The same explicit raster, source, and aggregate work
+limits apply as on the static route. Large/full-frame fast motions can
+exceed this CPU reference profile and refuse rather than reduce quality.
+
+`tools/validation/verified_mesh_shutter_stock_proof.py BINARY STOCK_DIR OUT_DIR`
+requires the reviewed CC0 speedboat and Mount Hood videos, ffmpeg, NumPy,
+Pillow and the OpenEXR Python SDK. It reopens native associated EXRs and
+checks all pixels of four exposures (signed HDR, authored partial alpha,
+clipped geometry, reverse path and static control). Its tensor oracle
+uses **destination-axis tent antiderivatives** over nonlinear mesh axes,
+splits time at footprint/texel events and integrates the resulting
+degree-four polynomial exactly on each interval. A separate genuinely
+nonseparable crooked mesh on a small stock crop is verified by splitting
+at moving vertices vs pixel edges and moving edges vs stationary pixel
+corners, clipping at each temporal quadrature point and evaluating inverse
+UV directly. The output panel is silent and display-only.
+
+**Measured checkpoint `511d07821c5f`** ([machine-readable results and
+source attribution](assets/verified-mesh-shutter-proof-511d0782.json)).
+OpenEXR 3.5.5 independently read all four native 96×64 outputs:
+98,304/98,304 associated FLOAT32 words matched the temporal antiderivative
+oracle. A separate 7×5 crooked-grid crop matched 140/140. The reversed
+path matched the original exposure; the explicit-zero output matched the
+static route bit-for-bit. Eleven refusals left project and destinations
+unmodified; verified native EXR import accepted all four swept frames.
+These are bounded CPU checks, not workstation performance claims.
+
+![Native shutter-open and full-exposure plates on real CC0 coastal and mountain footage.](assets/verified-mesh-shutter-stock-w32.png)

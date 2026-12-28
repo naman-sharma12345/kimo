@@ -104,8 +104,8 @@ def read_float(c,target,n):
     raw=base64.b64decode(p["data"]);assert hashlib.sha256(raw).hexdigest()==p["hash"]
     return np.frombuffer(raw,dtype="<f4").reshape(2,n)
 
-def sound(c,out,label,want):
-    actual=read_float(c,"mix",PROJECT_SAMPLES);f=out/f"{label}-mix.f32";f.write_bytes(actual.tobytes())
+def sound(c,out,label,want,*,sample_count=PROJECT_SAMPLES):
+    actual=read_float(c,"mix",sample_count);f=out/f"{label}-mix.f32";f.write_bytes(actual.tobytes())
     err=float(np.max(np.abs(actual-want)));assert err<=1e-7,(label,err)
     p=out/f"{label}.wav";c("export_audio",path=str(p))
     with wave.open(str(p),"rb")as fd:

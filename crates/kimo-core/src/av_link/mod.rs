@@ -13,6 +13,7 @@ mod multicam_sound_slip;
 mod multicam_record_resize;
 mod multicam_camera_replace;
 mod multicam_split;
+mod multicam_relocate;
 mod multicam_assembly;
 mod source_range;
 mod turnover;
@@ -682,6 +683,7 @@ pub fn commands() -> Vec<Command> {
     commands.extend(multicam_record_resize::commands());
     commands.extend(multicam_camera_replace::commands());
     commands.extend(multicam_split::commands());
+    commands.extend(multicam_relocate::commands());
     commands.extend(source_range::commands());
     commands.extend(turnover::commands());
     commands

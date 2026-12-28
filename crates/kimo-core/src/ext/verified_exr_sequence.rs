@@ -556,5 +556,5 @@ pub fn commands() -> Vec<Command> {
     schema:obj(vec![("directory",s("absolute local directory with manifest.json and exact numbered EXRs")),
         ("manifest_sha256",s("reviewed SHA-256 of exact manifest.json bytes")),("track_id",s("existing empty active unlocked destination track")),
         ("record_start_frame",json!({"type":"integer","minimum":0,"maximum":MAX_FRAME-1})),
-        ("dry_run",json!({"type":"boolean","description":"verify and return planned IDs without mutating the project"}))],&["directory","manifest_sha256","track_id","record_start_frame"]),run},crypto_shot::command(),mesh_warp::command()]
+        ("dry_run",json!({"type":"boolean","description":"verify and return planned IDs without mutating the project"}))],&["directory","manifest_sha256","track_id","record_start_frame"]),run},crypto_shot::command(),mesh_warp::command(),mesh_warp::shutter_command()]
 }

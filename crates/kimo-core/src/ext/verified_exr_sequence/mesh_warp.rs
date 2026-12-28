@@ -20,6 +20,8 @@ const TOTAL_WORK: usize = 1_000_000_000;
 struct Key {
     source_frame: i64,
     vertices: Vec<kernel::P>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shutter_displacement: Option<kernel::P>,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -126,7 +128,7 @@ fn write_associated(
         .to_file(path)
         .map_err(|e| e.to_string())
 }
-fn run(a: &Value) -> Result<Value, String> {
+fn run(a: &Value, shutter: bool) -> Result<Value, String> {
     // Check shape before constructing any extra deserialized vertex arrays.
     let entries = a["frames"]
         .as_array()
@@ -140,6 +142,18 @@ fn run(a: &Value) -> Result<Value, String> {
         return Err(
             "mesh warp requires 4..289 explicit shared destination vertices per exact frame".into(),
         );
+    }
+    for row in entries {
+        if shutter {
+            if !row.get("shutter_displacement").is_some_and(|d| {
+                d.as_array()
+                    .is_some_and(|v| v.len() == 2 && v.iter().all(Value::is_number))
+            }) {
+                return Err("mesh shutter requires an explicit finite full-exposure shutter_displacement [dx,dy] for every open grid".into());
+            }
+        } else if row.get("shutter_displacement").is_some() {
+            return Err("static mesh warp does not accept shutter_displacement".into());
+        }
     }
     let req = Request::deserialize(a).map_err(|e| format!("mesh warp request: {e}"))?;
     if !(2..=17).contains(&req.columns)
@@ -192,6 +206,10 @@ fn run(a: &Value) -> Result<Value, String> {
         }
         let m = kernel::validate(req.columns, req.rows, &k.vertices, tw, th, w, h)
             .map_err(|e| format!("mesh warp source frame {}: {e}", k.source_frame))?;
+        if let Some(d) = k.shutter_displacement {
+            kernel::validate_motion(&m, d, w, h)
+                .map_err(|e| format!("mesh shutter source frame {}: {e}", k.source_frame))?;
+        }
         preflight = preflight
             .checked_add(m.topology_work())
             .filter(|v| *v <= TOTAL_WORK)
@@ -206,8 +224,12 @@ fn run(a: &Value) -> Result<Value, String> {
         crate::guard::check();
         let frame = input.insert_checkout(k.source_frame)?;
         let source_digest = hash_frame(&frame);
-        let r = kernel::raster(mesh, tw, th, &frame.d, w, h, TOTAL_WORK - work)
-            .map_err(|e| format!("mesh warp source frame {}: {e}", k.source_frame))?;
+        let r = if let Some(d) = k.shutter_displacement {
+            kernel::raster_shutter(mesh, d, tw, th, &frame.d, w, h, TOTAL_WORK - work)
+        } else {
+            kernel::raster(mesh, tw, th, &frame.d, w, h, TOTAL_WORK - work)
+        }
+        .map_err(|e| format!("mesh warp source frame {}: {e}", k.source_frame))?;
         drop(frame);
         work = work
             .checked_add(r.work)
@@ -224,16 +246,19 @@ fn run(a: &Value) -> Result<Value, String> {
         package.record_frame(k.source_frame, Some(&expected))?;
         metrics.push(row);
     }
-    let provenance = json!({"profile":"reviewed_regular_uv_piecewise_affine_mesh_v1","source":input.provenance(),
+    let profile = if shutter {
+        "reviewed_regular_uv_mesh_translational_box_shutter_v1"
+    } else {
+        "reviewed_regular_uv_piecewise_affine_mesh_v1"
+    };
+    let provenance = json!({"profile":profile,"source":input.provenance(),
         "authored":req,"raster_spec":spec,"frame_metrics":metrics,"aggregate_analytic_work":work,
-        "sampling":"sample-center edge clamp; exact positive associated bilinear triangle moments over clipped patch/pixel intersection",
-        "seam_audit":"independent directed exterior boundary Green integral per destination pixel",
+        "sampling":if shutter {"continuous uniform translation during normalized box exposure; sample-center clamp; nonnegative associated bilinear weights integrated with exact cubic triangle moments over disjoint entry/exit time-dominance regions"} else {"sample-center edge clamp; exact positive associated bilinear triangle moments over clipped patch/pixel intersection"},
+        "seam_audit":if shutter {"independent swept directed boundary Green integral in edge/exposure coordinates per destination pixel"} else {"independent directed exterior boundary Green integral per destination pixel"},
         "scope":"Explicit artist-authored exact frame vertices. No automatic motion inference, extrapolation, holes, temporal interpolation, working color conversion, or recovered scene geometry."});
     let receipt = package.finish_checked(provenance, || input.verify_originals())?;
-    Ok(
-        json!({"published":true,"receipt":receipt,"profile":"reviewed_regular_uv_piecewise_affine_mesh_v1",
-        "frame_metrics":metrics,"aggregate_analytic_work":work,"alpha_mode":"associated"}),
-    )
+    Ok(json!({"published":true,"receipt":receipt,"profile":profile,
+        "frame_metrics":metrics,"aggregate_analytic_work":work,"alpha_mode":"associated"}))
 }
 
 pub(super) fn command() -> Command {
@@ -247,6 +272,19 @@ pub(super) fn command() -> Command {
             ("frames",json!({"type":"array","minItems":1,"maxItems":120,"items":{"type":"object","additionalProperties":false,"required":["source_frame","vertices"],
                 "properties":{"source_frame":{"type":"integer","minimum":0,"maximum":999999},"vertices":{"type":"array","minItems":4,"maxItems":289,"description":"Complete row-major destination pixel vertex positions; one position per shared source-grid vertex. No inferred/missing keys.","items":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number"}}}}}}))],
             &["directory","manifest_sha256","dest_dir","output_width","output_height","columns","rows","rate_num","rate_den","frames"]),
-        run:|_,a|run(a)
+        run:|_,a|run(a, false)
     }
+}
+
+/// The new command intentionally requires *every* frame to declare its
+/// displacement (including zero). W31's original API remains static.
+pub(super) fn shutter_command() -> Command {
+    let mut cmd = command();
+    cmd.name = "warp_verified_mesh_shutter_sequence";
+    cmd.description = "Integrate continuous full-exposure rigid translation of a reviewed per-frame mesh and its held EXR texture. Vertices describe the OPEN grid; each frame must declare shutter_displacement in output pixels over one normalized box exposure. No shutter taps, rotation, changing topology, changing texture, temporal interpolation or inferred optical flow. Produces a content-verified ordinary associated FLOAT32 EXR package with exact rational frame clock. Reject invalid/folded topology, unresolved seam closure, ambiguous inputs and work/extent overruns.";
+    let frame = &mut cmd.schema["properties"]["frames"]["items"];
+    frame["required"] = json!(["source_frame", "vertices", "shutter_displacement"]);
+    frame["properties"]["shutter_displacement"] = json!({"type":"array","minItems":2,"maxItems":2,"items":{"type":"number"},"description":"Full OPEN-to-CLOSE translation [dx,dy] in destination pixels. Each component is either exactly zero or at least 1/4096 pixel in magnitude. Swept bounds must fit the admitted raster extent."});
+    cmd.run = |_, a| run(a, true);
+    cmd
 }

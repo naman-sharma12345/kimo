@@ -447,3 +447,77 @@ correlation moments, and exercises reviewed, same-stat and malformed
 refusals. On Linux, `KIMO_VERIFY_BED_LATE_RACE=1` additionally mutates an
 actual first speaker file after its measurement handle has closed and
 requires the final scored member rehash to refuse it.
+
+### Assemble reviewed cue prints into a continuous BWF reel
+
+Use `assemble_verified_native_sound_bed_reel` when the cue edits and
+speaker routing have already been printed and reviewed. It takes 2–64
+existing three-layout cue packages from `export_native_sound_bed_package`,
+in explicit record order. It writes three masters and a provenance/QC
+manifest to a **new** directory. It does not require the original
+microphones, project, or clips to be online.
+
+```json
+{
+  "dest_dir": "C:/prints/reel-01",
+  "cues": [
+    {"directory": "C:/prints/cue-A", "expected_manifest_sha256": "<reviewed A manifest SHA-256>"},
+    {"directory": "C:/prints/cue-B", "expected_manifest_sha256": "<reviewed B manifest SHA-256>"}
+  ],
+  "container": "auto",
+  "max_output_mib": 1024,
+  "requirements": [{"layout": "surround71", "max_true_peak_dbtp": -1}]
+}
+```
+
+Supply complete lowercase 64-digit SHA-256 values. All cues must be
+native 48 kHz stereo, 5.1(side), and 7.1 beds in the **same** encoding,
+PCM24 or FLOAT32, with matching BWF clock origin. The next cue must start
+at the previous cue's exclusive end on both record and BWF sample clocks;
+there is no implicit sorting, gap fill, overlap trimming or midnight
+rollover. Compatible v1 and v2 cue manifests can be mixed. This is not a
+general third-party WAV importer. Plain RIFF is used if the largest
+member fits; otherwise auto selects RF64 for all three. Explicit
+`riff` refuses a too-large reel; `rf64` also works on small reels. RF64
+writes a real `ds64` with 64-bit RIFF, payload and sample-frame counts;
+FLOAT32 also writes the whole-reel `fact` count. The output byte budget
+(16–32768 MiB, default 1024) covers all three layouts together, including
+headers and the sidecar. Preflight reserves 1 MiB for metadata. The
+active session sample limit also applies across all 16 output channels.
+
+The operation checks actual cue headers, full files, payloads, and
+reported sample metrics while copying the native words unchanged. It
+reopens each private master, checks that its PCM bytes are exactly the
+ordered concatenation, and measures the whole stream. For example, two
+individually passing cues can produce a reconstructed peak over the
+ceiling where their last and first samples meet. The 4× meter does not
+reset at that boundary; it includes the LFE and flushes only at the true
+reel end. It never normalizes the master to make a failing ceiling pass.
+Source and staged files are rehashed before create-only publication.
+Failures leave the destination unpublished (or an existing directory
+untouched); the project is not changed.
+
+`manifest.json` (`kimo.native-production-bed-reel.1`) records reviewed
+cue digests, source/reel offsets, BWF clock, output header and PCM hashes,
+and per-speaker/pair QC. Use the returned complete manifest SHA-256 to
+identify that print. These checks concern sample identity and the stated
+finite peak estimator; they do not certify loudness, delivery compliance,
+the upstream mix, or the acoustic quality of a movie soundtrack.
+
+**Reproduce.** Requires the native MCP binary plus FFmpeg and FFprobe:
+
+```sh
+KIMO_BIN=/path/to/kimo-mcp python3 tests/native_sound_bed_reel_stdio.py
+# Linux only: also force a live source mutation after its copy handle closes.
+KIMO_VERIFY_REEL_LATE_RACE=1 KIMO_BIN=/path/to/kimo-mcp python3 tests/native_sound_bed_reel_stdio.py
+# Retain the actual technical cue/reel WAVs, manifests, result JSON and PNG.
+KIMO_VERIFY_REEL_LATE_RACE=1 python3 tools/validation/native_sound_bed_reel_panel.py /path/to/kimo-mcp /new/evidence-dir
+```
+
+The test uses original technical impulses and deterministic mixed-rate
+input, not music. It compares PCM words with an independent 48/96 kHz
+route oracle and FFmpeg, parses actual RIFF/RF64 headers, and compares
+continuous 4× peaks and named correlations with an independent reference.
+Small forced RF64 files exercise decoding; the Rust test
+`large_rf64_header_retains_u64_sizes_and_native_fact` separately checks
+header arithmetic beyond 4 GiB without claiming a multi-gigabyte render.

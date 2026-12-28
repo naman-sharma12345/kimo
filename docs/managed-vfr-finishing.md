@@ -40,3 +40,83 @@ This is high-bit **SDR** source ingest. Signed/over-white working values and art
 The same source pin, native PTS, W30 exact forward rational speed and W29 static grade/pixel-grid placement contracts apply. A timeline can mix content-reviewed v1 8-bit 4:2:0 and v2 10-bit 4:2:0/4:2:2 clips at the same native project size and working gamut. Clear the high-bit bindings explicitly before reverting to the legacy unmanaged route.
 
 The independent proof `tools/validation/managed_native_vfr_highbit.py` uses actual CC0 stock derivatives and lossless independently authored native 10-bit fixtures, source framehash/PTS verification, independent chroma/OETF/gamut calculations and official OpenEXR SDK FLOAT32 comparison. The stock input itself is 8-bit; the derivative proves ingest, not captured extra detail. The authored fixtures prove adjacent native sub-8-bit codes and alternating 4:2:2 chroma rows. Use `--engine`, `--stock`, and new `--out`.
+
+## Explicit 10-bit BT.2100 HLG source, scene-relative (schema 30)
+
+For a supported silent MOV/MP4 original, first enable the same current-quality
+managed project as above. Keep the existing project input default (BT.709
+gamut 0 / transfer 8). Then explicitly bind the HLG asset:
+
+```json
+{"asset_id":"asset1","enabled":true,"source_color":"bt2020_hlg_scene"}
+```
+
+Pass this to `set_original_vfr_conform`. Omission still means BT.709 SDR;
+a filename or HDR-looking image never opts an asset in. The reviewed asset
+must have limited-range left-sited progressive 10-bit 4:2:0 or 4:2:2 with
+BT.2020 non-constant-luminance matrix, BT.2020 primaries and ARIB STD-B67
+transfer on the stream and **every** presented picture. Contradictory
+metadata, mastering side data, 8-bit HLG, PQ, display-referred modes and
+unmanaged fallback are outside this contract.
+
+The native code words and presentation clock are pinned before rendering.
+Chroma is reconstructed at native sample positions, the BT.2020 matrix is
+inverted, and the inverse HLG scene OETF runs **per encoded RGB channel**.
+This is relative light: signal 0.5 maps to 1/12, signal 1 to approximately
+1.0. Negative RGB ringing uses an explicit odd extension of the inverse
+function, and values above nominal white are not clipped. This is not an
+absolute-brightness master: there is no display OOTF, screen peak, diffuse
+white rescale, or conversion to nits. Changing EXR white-luminance metadata
+does not change light represented by native RGB samples. The engine transforms
+to working linear Rec.709 or ACEScg (Bradford for the D60 white).
+
+Bit-exact PTS selection, the bounded rational retimes, grades, opacity,
+pixel-grid placement and hard canvas crops above remain the admitted edit
+surface. A single timeline may cut between v1 SDR, v2 high-bit SDR and v3 HLG.
+`inspect_color_pipeline` reports the reviewed per-asset source separately
+from the project default; this does not enable general reference-display
+delivery. The new binding carries a source-color identity and requires schema
+30 even while unused. Legacy v1/v2 bindings don't gain a new color field.
+
+Reproduce the independent full-frame proof (an empty output directory name
+is required; dependencies: FFmpeg/ffprobe with 8/10-bit libx264, NumPy, Pillow
+and ASWF OpenEXR 3.5.5 Python bindings):
+
+```sh
+python tools/validation/managed_native_scene_hlg.py \
+  --engine /path/to/candidate/kimo-mcp --legacy-engine /path/to/W31/kimo-mcp \
+  --stock /path/to/speedboat.webm --out /new/scene-hlg-proof
+```
+
+The original is [bellergy’s silent CC0 speedboat plate](https://commons.wikimedia.org/wiki/File:Aerial_Shot_Of_Sea_With_Speedboat.webm);
+the authored HLG derivative is **not** 10-bit HDR camera acquisition. The driver
+writes original native word/PTS checks, SDK-read FLOAT32 EXRs, mixed-cut and
+legacy wire/pixel comparisons, same-stat mutation and actual per-picture transfer
+change refusals, a stock contact sheet and a machine-readable result. Use
+`--fixtures-only` without `--engine` to validate the fixture/legacy baseline
+alone; such a preflight is not evidence that the candidate passed.
+
+### Measured native checkpoint
+
+![The stock plate in working Rec.709 and after a native ACEScg grade and hard crop](assets/native-vfr-hlg-stock-w32.png)
+
+On native checkpoint `0140a6e7a34f` (Linux CPU), OpenEXR SDK 3.5.5 read 70
+complete rendered frames for the direct, edited and mixed-cut comparisons:
+21,700,608 FLOAT32 RGBA bytes matched the independent oracle without a single
+differing word. This includes 18 actual stock-frame comparisons; the rest
+include deliberately extreme codewords and SDR/HLG cuts. Changing reference
+white from 100 to 203 changed the EXR header but not the source-derived pixels.
+The control's neutral 10-bit luma codes 64, 502 and 940 produced 0, 0.083333336
+and 1; code 32 was negative and code 1023 was above unity. The W31 candidate
+comparison preserved 6,102 serialized legacy binding bytes and all 786,432
+rendered legacy RGBA bytes on the same authored inputs. The mux with genuine
+per-picture HLG→PQ metadata changes failed at ordinal 28 as expected. This is
+a scoped ingest and editing proof, not a reference-display, camera, Windows,
+GPU-performance or competing-editor benchmark.
+
+[Full checkpoint measurements, failure receipts, source hashes and native binary identity](assets/native-vfr-hlg-proof-0140a6e7.json)
+
+The integrated six-lane native checkpoint `511d07821c5f` independently
+reproduced every frame hash and all of the above measurements, with zero
+differing RGBA words. The stock contact sheet is byte-identical to the
+first checkpoint. [Final integrated proof, SHA256 and receipts](assets/native-vfr-hlg-proof-511d0782.json).

@@ -9,7 +9,7 @@ use crate::effects::{Frame, Params};
 use crate::sfm;
 use std::collections::BTreeMap;
 #[path = "camera_tracker/verified_lens.rs"]
-mod verified_lens;
+pub(crate) mod verified_lens;
 
 /// Layer scale that makes a solid/text placed at point `pi` show at its nominal pixel size on the solve's first registered frame: the
 /// layer sits at camera depth z = (R X + t)_z * scale_px px, where kimo's pinhole (focal f) draws it at f / z, so scale = z / f. 1 if the

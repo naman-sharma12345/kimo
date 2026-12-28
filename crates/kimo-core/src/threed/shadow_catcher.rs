@@ -237,6 +237,13 @@ impl CameraRays {
     pub(super) fn aperture_extent(&self, radius: f64) -> V3 {
         std::array::from_fn(|j| radius * self.right[j].hypot(self.down[j]))
     }
+    /// Actual inverse calibrated camera ray and its distorted-raster
+    /// pixel derivatives. The local +Z remains one, as for pinhole rays.
+    pub(super) fn calibrated(&self,xy:[f64;2],diff:[[f64;2];2])->(V3,[V3;2]){
+        let dir=std::array::from_fn(|j|self.forward[j]+xy[0]*self.right[j]+xy[1]*self.down[j]);
+        let derivative=diff.map(|v|std::array::from_fn(|j|v[0]*self.right[j]+v[1]*self.down[j]));
+        (dir,derivative)
+    }
     pub(super) fn direction(&self, x: f64, y: f64) -> V3 {
         let (u, v) = (
             (x - self.half[0]) / self.focal,

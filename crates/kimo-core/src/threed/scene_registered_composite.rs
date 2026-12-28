@@ -20,6 +20,9 @@ use cutout::{CutoutPlan, CutoutStats};
 mod absorber;
 pub(crate) use absorber::ThinAbsorber;
 use absorber::{AbsorberPlan, AbsorberStats};
+#[path = "scene_registered_lens.rs"]
+mod lens;
+pub(crate) use lens::{CalibratedGrid, CalibratedLens};
 #[path = "scene_registered_rigs.rs"]
 mod rigs;
 use rigs::{RigPlan, RigStats};
@@ -253,6 +256,7 @@ pub fn render_registered_composite(
         opts,
         &mut plate,
         plan,
+        None,
         &mut work,
         None,
         &mut texture_work,
@@ -438,6 +442,7 @@ fn render_raw(
     opts: &shadow_catcher::Options,
     plate: &mut Frame,
     plan: CompositePlan<'_>,
+    lens: Option<&CalibratedGrid>,
     work: &mut u64,
     textures: Option<&TextureSet>,
     texture_work: &mut u64,
@@ -496,7 +501,7 @@ fn render_raw(
     };
     let start_absorber_work = *absorber_work;
     let mesh = MeshLights::default();
-    let differential = camera.differential();
+    let pinhole_differential = camera.differential();
     let mut beauty_stats = Stats::default();
     let mut receiver_stats = shadow_catcher::Stats::default();
     let mut probe_rays = shadow_catcher::ProbeRays::default();
@@ -521,7 +526,13 @@ fn render_raw(
             let off = |i| (i as f64 + 0.5) / opts.pixel_grid as f64;
             for v in 0..opts.pixel_grid {
                 for u in 0..opts.pixel_grid {
-                    let dir = camera.direction(x as f64 + off(u), y as f64 + off(v));
+                    let (dir, differential) = match lens.and_then(|g| g.at(x, y, u, v)) {
+                        Some(s) => camera.calibrated(s.xy, s.differential),
+                        None => (
+                            camera.direction(x as f64 + off(u), y as f64 + off(v)),
+                            pinhole_differential,
+                        ),
+                    };
                     let ray = Ray {
                         origin: camera.origin,
                         direction: dir,

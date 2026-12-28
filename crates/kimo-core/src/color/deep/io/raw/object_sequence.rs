@@ -26,6 +26,12 @@ pub(super) fn run_density_delivery(a: &Value) -> Result<Value, String> {
     delivery::run_density(a).map_err(|e| format!("verified chromatic density delivery: {e}"))
 }
 
+#[path = "chromatic_contribution_sequence.rs"]
+mod decomposition;
+pub(super) fn run_decomposition(a: &Value) -> Result<Value, String> {
+    decomposition::run(a).map_err(|e| format!("verified chromatic deep contributions: {e}"))
+}
+
 const MAX_FRAMES: usize = 128;
 const MAX_BYTES: u64 = 4 << 30;
 const MAX_PIXELS: u64 = 64_000_000;

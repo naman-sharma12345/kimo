@@ -1,0 +1,1145 @@
+{
+  "openexr_sdk": "3.5.5",
+  "stock_sha256": "54ae5e5fc70a655c78605ff5e4d3570dc16f136af60baaa6d64a78733b36cacb",
+  "fixtures_only": false,
+  "stock_provenance": "bellergy, CC0: Aerial Shot Of Sea With Speedboat (Wikimedia Commons); explicitly scene-encoded derivative of untagged 8-bit footage, no HDR capture claim",
+  "source_semantics": "signed inverse BT.2100 HLG scene OETF only; no viewing OOTF, nits or photographic highlight recovery",
+  "fixture_sha256": {
+    "legacy-v1.mp4": "02323c28af0e5430895911721c5566d73328e652866bc6f9d976488899c64f95",
+    "hlg-8bit.mp4": "18abcec2373bf733e1508667ef2cc8dc2cc748c0e0a1e465e22ff6f9a0170a80",
+    "dynamic-hlg-to-pq.mp4": "b36c4dbc415c0ea723a348fd22c71a223148de1be0735c15613d7ad6e089f02d",
+    "authored-yuv420p10le.mp4": "7ba6164c697c863e57be46d595070edd082460981c07ae6b88e6f9c369ab1040",
+    "legacy-v2.mp4": "c0f326963817d89161c4bd0470ae4f5d122eb017b7a1a3f6197efa36b4d4c370",
+    "authored-yuv422p10le.mp4": "2fa25736a90a04c0a358f0932ef37ec6e14ca1f985d060355b1d99f3aa21d726",
+    "stock-hlg.mp4": "9950642cbfa032114b98b163805b85a4520c264757809010c52888a9cbae452f",
+    "pq.mp4": "4e18603856687057fc2e80a2515273c4f41bc4fd03e3a52370072072f361e58d"
+  },
+  "genuine_transfer_change": {
+    "initial_stream": "arib-std-b67",
+    "first_conflicting_pq_ordinal": 28,
+    "native_frames": 56
+  },
+  "legacy_engine_sha256": "8020bf8898200b1b42488b787069c5ef98fd000a1f925766d11550531fdaaca9",
+  "legacy_refusal": {
+    "legacy_has_no_scene_hlg": {
+      "tool": "set_original_vfr_conform",
+      "message": "native original VFR requires zero-origin progressive square-pixel explicitly limited-range left-sited tagged BT.709 silent SDR without display transforms",
+      "code": "other"
+    }
+  },
+  "legacy_checkpoint_wire_sha256": "b2c806cb525c5bba0b470c7b1d544e6daa540d264fca0ab241781db7f7cfb74b",
+  "engine_sha256": "a83d31ee23dcf78d7230f3426ccc86ada762769f0e857b272a0a2ce599328a98",
+  "yuv420p10le": {
+    "source_sha256": "7ba6164c697c863e57be46d595070edd082460981c07ae6b88e6f9c369ab1040",
+    "hz": "24000/1001",
+    "native_frames": 28,
+    "native_format": "yuv420p10le",
+    "native_bytes": 516096,
+    "comparisons": {
+      "plain-g0": {
+        "rgba_bytes": 98304,
+        "unequal_words": 0,
+        "max_error": 0.0,
+        "negative_rgb": 6474,
+        "overunity_rgb": 3337,
+        "transparent_pixels": 0,
+        "rgb_min": -87.46035766601562,
+        "rgb_max": 1360.1427001953125,
+        "rgba_sha256": "b16017771e4663420abc4c59d21072c1ebe4fbaaf2ccc44c61a7e3abe58a243f"
+      },
+      "plain-g3": {
+        "rgba_bytes": 98304,
+        "unequal_words": 0,
+        "max_error": 0.0,
+        "negative_rgb": 2860,
+        "overunity_rgb": 3432,
+        "transparent_pixels": 0,
+        "rgb_min": -7.6508259773254395,
+        "rgb_max": 1180.208740234375,
+        "rgba_sha256": "1d22705d1d257c1cf0b7c21eb4bfa63c5e5247a68b84935c1f70b29d3947838a"
+      },
+      "associated": [
+        {
+          "record": 4,
+          "native_ordinal": 3,
+          "rgba_bytes": 98304,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 4012,
+          "overunity_rgb": 3733,
+          "transparent_pixels": 893,
+          "rgb_min": -6.624639511108398,
+          "rgb_max": 1012.0789794921875,
+          "rgba_sha256": "1fae8f2871db378119dffa08bdc4f42e85a34a062ab6dfe3b45c0427c71b1dcd"
+        },
+        {
+          "record": 5,
+          "native_ordinal": 3,
+          "rgba_bytes": 98304,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 4012,
+          "overunity_rgb": 3733,
+          "transparent_pixels": 893,
+          "rgb_min": -6.624639511108398,
+          "rgb_max": 1012.0789794921875,
+          "rgba_sha256": "1fae8f2871db378119dffa08bdc4f42e85a34a062ab6dfe3b45c0427c71b1dcd"
+        },
+        {
+          "record": 6,
+          "native_ordinal": 4,
+          "rgba_bytes": 98304,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 4153,
+          "overunity_rgb": 3700,
+          "transparent_pixels": 893,
+          "rgb_min": -7.192180633544922,
+          "rgb_max": 1077.46142578125,
+          "rgba_sha256": "5940e44ef6c1e097c08f30c4a8ea56d577ae2de607df3e23a983611e15e12c9b"
+        },
+        {
+          "record": 7,
+          "native_ordinal": 5,
+          "rgba_bytes": 98304,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 4085,
+          "overunity_rgb": 3692,
+          "transparent_pixels": 893,
+          "rgb_min": -9.599923133850098,
+          "rgb_max": 1148.359619140625,
+          "rgba_sha256": "90d9cbbaa3a5091e4f39b71b8d6f6925f79e6cd2c9d10094f1f99b3076d98c7e"
+        },
+        {
+          "record": 8,
+          "native_ordinal": 6,
+          "rgba_bytes": 98304,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 4027,
+          "overunity_rgb": 3742,
+          "transparent_pixels": 893,
+          "rgb_min": -5.475754261016846,
+          "rgb_max": 1796.6591796875,
+          "rgba_sha256": "8cd283a3d420086c75254b854eae4e197556716dd6f8fee9db0bebf1b114a61b"
+        },
+        {
+          "record": 9,
+          "native_ordinal": 7,
+          "rgba_bytes": 98304,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 4049,
+          "overunity_rgb": 3757,
+          "transparent_pixels": 893,
+          "rgb_min": -4.776192665100098,
+          "rgb_max": 1232.0836181640625,
+          "rgba_sha256": "972e51a863e297739ab81febebf1a87a2eb8cc908c954e29ef8033c9440188c5"
+        },
+        {
+          "record": 10,
+          "native_ordinal": 8,
+          "rgba_bytes": 98304,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 4078,
+          "overunity_rgb": 3686,
+          "transparent_pixels": 893,
+          "rgb_min": -6.031057834625244,
+          "rgb_max": 701.11669921875,
+          "rgba_sha256": "38b710859c0008d2f9130d4bec07424da4bd80182759576b3cf65151c0a97ab1"
+        },
+        {
+          "record": 11,
+          "native_ordinal": 9,
+          "rgba_bytes": 98304,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 4194,
+          "overunity_rgb": 3748,
+          "transparent_pixels": 893,
+          "rgb_min": -6.962452411651611,
+          "rgb_max": 1145.021240234375,
+          "rgba_sha256": "786b52b2d59988c6a34bbfe2a23c01df1f9fe9eaf5615c9bf348326f996d2a90"
+        }
+      ],
+      "straight-reopen": [
+        {
+          "record": 4,
+          "native_ordinal": 3,
+          "rgba_bytes": 98304,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 4012,
+          "overunity_rgb": 4741,
+          "transparent_pixels": 893,
+          "rgb_min": -10.5994234085083,
+          "rgb_max": 1619.326416015625,
+          "rgba_sha256": "1893edc60af5e48c696328b6c5210e455fbb4d7f46b4a3ffb8c7bc3e977f818b"
+        },
+        {
+          "record": 5,
+          "native_ordinal": 3,
+          "rgba_bytes": 98304,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 4012,
+          "overunity_rgb": 4741,
+          "transparent_pixels": 893,
+          "rgb_min": -10.5994234085083,
+          "rgb_max": 1619.326416015625,
+          "rgba_sha256": "1893edc60af5e48c696328b6c5210e455fbb4d7f46b4a3ffb8c7bc3e977f818b"
+        },
+        {
+          "record": 6,
+          "native_ordinal": 4,
+          "rgba_bytes": 98304,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 4153,
+          "overunity_rgb": 4679,
+          "transparent_pixels": 893,
+          "rgb_min": -11.507489204406738,
+          "rgb_max": 1723.938232421875,
+          "rgba_sha256": "ac8062840dcf4da23097d19acfae6c7b8557f9b5f291bfd662b8cf5629b19682"
+        },
+        {
+          "record": 7,
+          "native_ordinal": 5,
+          "rgba_bytes": 98304,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 4085,
+          "overunity_rgb": 4666,
+          "transparent_pixels": 893,
+          "rgb_min": -15.35987663269043,
+          "rgb_max": 1837.3753662109375,
+          "rgba_sha256": "8b4e0e0b1894866f6bc97cb6f9bbb5a52a7c66067b070f0952fab71a3656810d"
+        },
+        {
+          "record": 8,
+          "native_ordinal": 6,
+          "rgba_bytes": 98304,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 4027,
+          "overunity_rgb": 4740,
+          "transparent_pixels": 893,
+          "rgb_min": -8.76120662689209,
+          "rgb_max": 2874.65478515625,
+          "rgba_sha256": "7497300d0c364a7de280103e222c50257c74c047a21f7a5ad5412e0999997dfe"
+        },
+        {
+          "record": 9,
+          "native_ordinal": 7,
+          "rgba_bytes": 98304,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 4049,
+          "overunity_rgb": 4812,
+          "transparent_pixels": 893,
+          "rgb_min": -7.641908168792725,
+          "rgb_max": 1971.333740234375,
+          "rgba_sha256": "7e51d7bafbfada9b2a7adca5090a6e4354008395af3f49b9c885c9a3f2e32723"
+        },
+        {
+          "record": 10,
+          "native_ordinal": 8,
+          "rgba_bytes": 98304,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 4078,
+          "overunity_rgb": 4695,
+          "transparent_pixels": 893,
+          "rgb_min": -9.64969253540039,
+          "rgb_max": 1121.7867431640625,
+          "rgba_sha256": "475a48f871b15b2873a963d6be4a040a4ef21986f1595584b3fbc9be9acaa9f7"
+        },
+        {
+          "record": 11,
+          "native_ordinal": 9,
+          "rgba_bytes": 98304,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 4194,
+          "overunity_rgb": 4745,
+          "transparent_pixels": 893,
+          "rgb_min": -11.139924049377441,
+          "rgb_max": 1832.033935546875,
+          "rgba_sha256": "055aed08017329f2a7c6c6a6d6d94ece1c813a39026cff10adf73546f5481e53"
+        }
+      ]
+    },
+    "refusals": {
+      "unmanaged": {
+        "tool": "set_color_pipeline",
+        "message": "native 10-bit VFR requires an explicit managed scene-linear project; no unsigned fallback",
+        "code": "other"
+      },
+      "clip_override": {
+        "tool": "set_clip_input_color",
+        "message": "original-native VFR requires plain forward unity-speed picture clip; clear conform before transforms/retimes/effects",
+        "code": "other"
+      },
+      "missing_color": {
+        "tool": "load_project",
+        "message": "original VFR binding version/layout/native hash inventories conflict",
+        "code": "other"
+      },
+      "downgraded_binding": {
+        "tool": "load_project",
+        "message": "original VFR binding version/layout/native hash inventories conflict",
+        "code": "other"
+      },
+      "downgraded_schema": {
+        "tool": "load_project",
+        "message": "project contains features requiring schema_version 30, but declares 29",
+        "code": "other"
+      },
+      "forged_legacy_color": {
+        "tool": "render_float_exr",
+        "message": "native original VFR requires zero-origin progressive square-pixel explicitly limited-range left-sited tagged BT.709 silent SDR without display transforms",
+        "code": "other"
+      },
+      "stale": {
+        "tool": "render_float_exr",
+        "message": "reviewed original-native VFR source content identity changed; no legacy/proxy fallback",
+        "code": "other"
+      }
+    },
+    "neutral_controls": [
+      [
+        0,
+        -0.0017792234430089593
+      ],
+      [
+        32,
+        -0.0004448058607522398
+      ],
+      [
+        64,
+        0.0
+      ],
+      [
+        501,
+        0.08295325189828873
+      ],
+      [
+        502,
+        0.0833333358168602
+      ],
+      [
+        503,
+        0.08371506631374359
+      ],
+      [
+        939,
+        0.993787944316864
+      ],
+      [
+        940,
+        1.0
+      ],
+      [
+        941,
+        1.0062519311904907
+      ],
+      [
+        1023,
+        1.6820504665374756
+      ]
+    ]
+  },
+  "yuv422p10le": {
+    "source_sha256": "2fa25736a90a04c0a358f0932ef37ec6e14ca1f985d060355b1d99f3aa21d726",
+    "hz": "24000/1001",
+    "native_frames": 28,
+    "native_format": "yuv422p10le",
+    "native_bytes": 688128,
+    "comparisons": {
+      "plain-g0": {
+        "rgba_bytes": 98304,
+        "unequal_words": 0,
+        "max_error": 0.0,
+        "negative_rgb": 7075,
+        "overunity_rgb": 3631,
+        "transparent_pixels": 0,
+        "rgb_min": -79.43594360351562,
+        "rgb_max": 1502.7457275390625,
+        "rgba_sha256": "e4961468f26155d5e0056002bbf43049d73d5b0ca9374fcee9a16e2222b7ffb0"
+      },
+      "plain-g3": {
+        "rgba_bytes": 98304,
+        "unequal_words": 0,
+        "max_error": 0.0,
+        "negative_rgb": 2924,
+        "overunity_rgb": 3712,
+        "transparent_pixels": 0,
+        "rgb_min": -4.22161865234375,
+        "rgb_max": 1308.2181396484375,
+        "rgba_sha256": "e715862b152cd86834cdb4340ad5bdea09ba8bfe80c012a4c35d903cc2513d49"
+      },
+      "associated": [
+        {
+          "record": 4,
+          "native_ordinal": 3,
+          "rgba_bytes": 98304,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 4055,
+          "overunity_rgb": 3955,
+          "transparent_pixels": 893,
+          "rgb_min": -3.4284353256225586,
+          "rgb_max": 1039.754638671875,
+          "rgba_sha256": "8fe7a1e9f92139278c632c93b5ffee34754a7c47d3d5554c61831977ce6125cd"
+        },
+        {
+          "record": 5,
+          "native_ordinal": 3,
+          "rgba_bytes": 98304,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 4055,
+          "overunity_rgb": 3955,
+          "transparent_pixels": 893,
+          "rgb_min": -3.4284353256225586,
+          "rgb_max": 1039.754638671875,
+          "rgba_sha256": "8fe7a1e9f92139278c632c93b5ffee34754a7c47d3d5554c61831977ce6125cd"
+        },
+        {
+          "record": 6,
+          "native_ordinal": 4,
+          "rgba_bytes": 98304,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 4065,
+          "overunity_rgb": 3856,
+          "transparent_pixels": 893,
+          "rgb_min": -3.550673007965088,
+          "rgb_max": 1226.4349365234375,
+          "rgba_sha256": "4591ee887b8736243b66a04ea6ab223c6c87a2a5585475fc47801d5206deed93"
+        },
+        {
+          "record": 7,
+          "native_ordinal": 5,
+          "rgba_bytes": 98304,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 4106,
+          "overunity_rgb": 3872,
+          "transparent_pixels": 893,
+          "rgb_min": -3.2207770347595215,
+          "rgb_max": 1169.3338623046875,
+          "rgba_sha256": "e2b836f1cd27bfa065916b23e670dc6623e4419a4e7ddef80d8cec222e342894"
+        },
+        {
+          "record": 8,
+          "native_ordinal": 6,
+          "rgba_bytes": 98304,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 4037,
+          "overunity_rgb": 3939,
+          "transparent_pixels": 893,
+          "rgb_min": -3.4747095108032227,
+          "rgb_max": 1155.725341796875,
+          "rgba_sha256": "9fe8217a76f2debc0c76fa683bd8e0334680c6092b4df464193597b36baa1269"
+        },
+        {
+          "record": 9,
+          "native_ordinal": 7,
+          "rgba_bytes": 98304,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 4024,
+          "overunity_rgb": 4004,
+          "transparent_pixels": 893,
+          "rgb_min": -3.434483766555786,
+          "rgb_max": 1142.2247314453125,
+          "rgba_sha256": "48f1bb26048bc7adc83b97c212dec9c72a01636a49dbb870c003472ecde8acac"
+        },
+        {
+          "record": 10,
+          "native_ordinal": 8,
+          "rgba_bytes": 98304,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 4079,
+          "overunity_rgb": 3934,
+          "transparent_pixels": 893,
+          "rgb_min": -3.817610263824463,
+          "rgb_max": 1003.7647705078125,
+          "rgba_sha256": "9d44451f0571d30d9559433ed6a71620acfd1d7669e14428a4b5e5f1f30765d8"
+        },
+        {
+          "record": 11,
+          "native_ordinal": 9,
+          "rgba_bytes": 98304,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 4153,
+          "overunity_rgb": 3857,
+          "transparent_pixels": 893,
+          "rgb_min": -2.8328750133514404,
+          "rgb_max": 1225.5126953125,
+          "rgba_sha256": "69dbdc699a81212166dc5b29ff9479a49c159fcafc5dff290f9e1739b07a5ec1"
+        }
+      ],
+      "straight-reopen": [
+        {
+          "record": 4,
+          "native_ordinal": 3,
+          "rgba_bytes": 98304,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 4055,
+          "overunity_rgb": 4925,
+          "transparent_pixels": 893,
+          "rgb_min": -5.485496520996094,
+          "rgb_max": 1663.607421875,
+          "rgba_sha256": "6853fa883f419666362c694cb458aca19217ed7fff122c2763bd6ce4929511cf"
+        },
+        {
+          "record": 5,
+          "native_ordinal": 3,
+          "rgba_bytes": 98304,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 4055,
+          "overunity_rgb": 4925,
+          "transparent_pixels": 893,
+          "rgb_min": -5.485496520996094,
+          "rgb_max": 1663.607421875,
+          "rgba_sha256": "6853fa883f419666362c694cb458aca19217ed7fff122c2763bd6ce4929511cf"
+        },
+        {
+          "record": 6,
+          "native_ordinal": 4,
+          "rgba_bytes": 98304,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 4065,
+          "overunity_rgb": 4804,
+          "transparent_pixels": 893,
+          "rgb_min": -5.681077003479004,
+          "rgb_max": 1962.2958984375,
+          "rgba_sha256": "bf802b047ec8092bd08a5a8b1e9bdd45d1bc05b7bb73b803c0b67b63bea16275"
+        },
+        {
+          "record": 7,
+          "native_ordinal": 5,
+          "rgba_bytes": 98304,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 4106,
+          "overunity_rgb": 4816,
+          "transparent_pixels": 893,
+          "rgb_min": -5.153243064880371,
+          "rgb_max": 1870.9342041015625,
+          "rgba_sha256": "288641242500e301e975da34700aaaa1228e2cf78831d3c5ef4e294535767380"
+        },
+        {
+          "record": 8,
+          "native_ordinal": 6,
+          "rgba_bytes": 98304,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 4037,
+          "overunity_rgb": 4886,
+          "transparent_pixels": 893,
+          "rgb_min": -5.559535026550293,
+          "rgb_max": 1849.1605224609375,
+          "rgba_sha256": "991e4947e5ee0a3e0779562e846f54b6b3562eed986d95e326461baa27b56a21"
+        },
+        {
+          "record": 9,
+          "native_ordinal": 7,
+          "rgba_bytes": 98304,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 4024,
+          "overunity_rgb": 4934,
+          "transparent_pixels": 893,
+          "rgb_min": -5.495173931121826,
+          "rgb_max": 1827.5595703125,
+          "rgba_sha256": "d6ac6064b87bb177037681a0f3da3ba55364900b5e09d95b9a5eacbd5ccf8055"
+        },
+        {
+          "record": 10,
+          "native_ordinal": 8,
+          "rgba_bytes": 98304,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 4079,
+          "overunity_rgb": 4870,
+          "transparent_pixels": 893,
+          "rgb_min": -6.108176231384277,
+          "rgb_max": 1606.023681640625,
+          "rgba_sha256": "4826301b462e76b770080618e8e0cd6193606c098a7e400b2a5c5a2543adac81"
+        },
+        {
+          "record": 11,
+          "native_ordinal": 9,
+          "rgba_bytes": 98304,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 4153,
+          "overunity_rgb": 4779,
+          "transparent_pixels": 893,
+          "rgb_min": -4.532599925994873,
+          "rgb_max": 1960.8203125,
+          "rgba_sha256": "7d03d6f361026d8bb7746e40ecf630efb5cdaeb6b6447305a274d38d26b32e2d"
+        }
+      ]
+    },
+    "refusals": {
+      "unmanaged": {
+        "tool": "set_color_pipeline",
+        "message": "native 10-bit VFR requires an explicit managed scene-linear project; no unsigned fallback",
+        "code": "other"
+      },
+      "clip_override": {
+        "tool": "set_clip_input_color",
+        "message": "original-native VFR requires plain forward unity-speed picture clip; clear conform before transforms/retimes/effects",
+        "code": "other"
+      },
+      "missing_color": {
+        "tool": "load_project",
+        "message": "original VFR binding version/layout/native hash inventories conflict",
+        "code": "other"
+      },
+      "downgraded_binding": {
+        "tool": "load_project",
+        "message": "original VFR binding version/layout/native hash inventories conflict",
+        "code": "other"
+      },
+      "downgraded_schema": {
+        "tool": "load_project",
+        "message": "project contains features requiring schema_version 30, but declares 29",
+        "code": "other"
+      },
+      "forged_legacy_color": {
+        "tool": "render_float_exr",
+        "message": "native original VFR requires zero-origin progressive square-pixel explicitly limited-range left-sited tagged BT.709 silent SDR without display transforms",
+        "code": "other"
+      },
+      "stale": {
+        "tool": "render_float_exr",
+        "message": "reviewed original-native VFR source content identity changed; no legacy/proxy fallback",
+        "code": "other"
+      }
+    },
+    "neutral_controls": [
+      [
+        0,
+        -0.0017792234430089593
+      ],
+      [
+        32,
+        -0.0004448058607522398
+      ],
+      [
+        64,
+        0.0
+      ],
+      [
+        501,
+        0.08295325189828873
+      ],
+      [
+        502,
+        0.0833333358168602
+      ],
+      [
+        503,
+        0.08371506631374359
+      ],
+      [
+        939,
+        0.993787944316864
+      ],
+      [
+        940,
+        1.0
+      ],
+      [
+        941,
+        1.0062519311904907
+      ],
+      [
+        1023,
+        1.6820504665374756
+      ]
+    ]
+  },
+  "stock": {
+    "source_sha256": "9950642cbfa032114b98b163805b85a4520c264757809010c52888a9cbae452f",
+    "hz": "24000/1001",
+    "native_frames": 28,
+    "native_format": "yuv420p10le",
+    "native_bytes": 4838400,
+    "comparisons": {
+      "plain-g0": {
+        "rgba_bytes": 921600,
+        "unequal_words": 0,
+        "max_error": 0.0,
+        "negative_rgb": 0,
+        "overunity_rgb": 13,
+        "transparent_pixels": 0,
+        "rgb_min": 0.007414644584059715,
+        "rgb_max": 1.2157200574874878,
+        "rgba_sha256": "80746211f432e6ac7420aaf5c022d2b0255fae336d25aa1ee5065b6935f534df"
+      },
+      "plain-g3": {
+        "rgba_bytes": 921600,
+        "unequal_words": 0,
+        "max_error": 0.0,
+        "negative_rgb": 0,
+        "overunity_rgb": 8,
+        "transparent_pixels": 0,
+        "rgb_min": 0.02439774200320244,
+        "rgb_max": 1.1812695264816284,
+        "rgba_sha256": "8fc83c46cc6e1259259a3edd3545c0c08e4870ae7e8adde2734ead7564846e9d"
+      },
+      "associated": [
+        {
+          "record": 4,
+          "native_ordinal": 3,
+          "rgba_bytes": 921600,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 0,
+          "overunity_rgb": 578,
+          "transparent_pixels": 2825,
+          "rgb_min": 0.0,
+          "rgb_max": 1.932451844215393,
+          "rgba_sha256": "3b1814558d1c0ad2c9a095c78ca605fadd313c4d04f713d5be019862c43399a9"
+        },
+        {
+          "record": 5,
+          "native_ordinal": 3,
+          "rgba_bytes": 921600,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 0,
+          "overunity_rgb": 578,
+          "transparent_pixels": 2825,
+          "rgb_min": 0.0,
+          "rgb_max": 1.932451844215393,
+          "rgba_sha256": "3b1814558d1c0ad2c9a095c78ca605fadd313c4d04f713d5be019862c43399a9"
+        },
+        {
+          "record": 6,
+          "native_ordinal": 4,
+          "rgba_bytes": 921600,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 0,
+          "overunity_rgb": 577,
+          "transparent_pixels": 2825,
+          "rgb_min": 0.0,
+          "rgb_max": 1.9476161003112793,
+          "rgba_sha256": "92df3b149d220904038bdc70313139179d29d796af16707ed45c15e16961070f"
+        },
+        {
+          "record": 7,
+          "native_ordinal": 5,
+          "rgba_bytes": 921600,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 0,
+          "overunity_rgb": 575,
+          "transparent_pixels": 2825,
+          "rgb_min": 0.0,
+          "rgb_max": 1.9221155643463135,
+          "rgba_sha256": "87bc9f27df538a3bccfbbb162973255ecbf425364ca8508c953d2cd13543cf78"
+        },
+        {
+          "record": 8,
+          "native_ordinal": 6,
+          "rgba_bytes": 921600,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 0,
+          "overunity_rgb": 584,
+          "transparent_pixels": 2825,
+          "rgb_min": 0.0,
+          "rgb_max": 1.9191601276397705,
+          "rgba_sha256": "924d397719ffb4e333e19f39df32f28ed3c738b75ace53f7333ec117971704a8"
+        },
+        {
+          "record": 9,
+          "native_ordinal": 7,
+          "rgba_bytes": 921600,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 0,
+          "overunity_rgb": 582,
+          "transparent_pixels": 2825,
+          "rgb_min": 0.0,
+          "rgb_max": 1.927638053894043,
+          "rgba_sha256": "b0cc92b6868c05e4fee1696c87c97009f2cd27f95a22a60abefa4d0df33f3f82"
+        },
+        {
+          "record": 10,
+          "native_ordinal": 8,
+          "rgba_bytes": 921600,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 0,
+          "overunity_rgb": 586,
+          "transparent_pixels": 2825,
+          "rgb_min": 0.0,
+          "rgb_max": 1.986603856086731,
+          "rgba_sha256": "b4544d52a9471bf1ed04eb1c4fd7d04803a710f8b6345ec77724a2a7cd10072c"
+        },
+        {
+          "record": 11,
+          "native_ordinal": 9,
+          "rgba_bytes": 921600,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 0,
+          "overunity_rgb": 591,
+          "transparent_pixels": 2825,
+          "rgb_min": 0.0,
+          "rgb_max": 1.9942671060562134,
+          "rgba_sha256": "a042abdc28096acd8a2282439af3ee25eae69097301c375bfd4e398cc9edae15"
+        }
+      ],
+      "straight-reopen": [
+        {
+          "record": 4,
+          "native_ordinal": 3,
+          "rgba_bytes": 921600,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 0,
+          "overunity_rgb": 29079,
+          "transparent_pixels": 2825,
+          "rgb_min": 0.0,
+          "rgb_max": 3.0919229984283447,
+          "rgba_sha256": "3c31b2ce9e3094f6def287fa2e43260102250a076528a9d35e06afdd612d07fa"
+        },
+        {
+          "record": 5,
+          "native_ordinal": 3,
+          "rgba_bytes": 921600,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 0,
+          "overunity_rgb": 29079,
+          "transparent_pixels": 2825,
+          "rgb_min": 0.0,
+          "rgb_max": 3.0919229984283447,
+          "rgba_sha256": "3c31b2ce9e3094f6def287fa2e43260102250a076528a9d35e06afdd612d07fa"
+        },
+        {
+          "record": 6,
+          "native_ordinal": 4,
+          "rgba_bytes": 921600,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 0,
+          "overunity_rgb": 29076,
+          "transparent_pixels": 2825,
+          "rgb_min": 0.0,
+          "rgb_max": 3.1161856651306152,
+          "rgba_sha256": "e08de727c9713f552f4d762db94c8cbc1d205fb418d2a0752272f8a48a143640"
+        },
+        {
+          "record": 7,
+          "native_ordinal": 5,
+          "rgba_bytes": 921600,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 0,
+          "overunity_rgb": 29055,
+          "transparent_pixels": 2825,
+          "rgb_min": 0.0,
+          "rgb_max": 3.0753848552703857,
+          "rgba_sha256": "b7fad87ca9217b6e796c1bd9dbc11bf22b44d4ca81c9095930ec9bf806fe93d3"
+        },
+        {
+          "record": 8,
+          "native_ordinal": 6,
+          "rgba_bytes": 921600,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 0,
+          "overunity_rgb": 29102,
+          "transparent_pixels": 2825,
+          "rgb_min": 0.0,
+          "rgb_max": 3.0706562995910645,
+          "rgba_sha256": "6beebc2e32497c2cd9e70b9695457d4b3faaacda2785142c31358cbce475000d"
+        },
+        {
+          "record": 9,
+          "native_ordinal": 7,
+          "rgba_bytes": 921600,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 0,
+          "overunity_rgb": 29074,
+          "transparent_pixels": 2825,
+          "rgb_min": 0.0,
+          "rgb_max": 3.0842208862304688,
+          "rgba_sha256": "653e15ed716815157c608bccd1fdcef0759d7d740a9a081c10fa29a1e2a879bf"
+        },
+        {
+          "record": 10,
+          "native_ordinal": 8,
+          "rgba_bytes": 921600,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 0,
+          "overunity_rgb": 29065,
+          "transparent_pixels": 2825,
+          "rgb_min": 0.0,
+          "rgb_max": 3.1785662174224854,
+          "rgba_sha256": "1abfdecfa5403824f72359e2634bc53f6e497cdfa616acd10330a63e6f0eaa56"
+        },
+        {
+          "record": 11,
+          "native_ordinal": 9,
+          "rgba_bytes": 921600,
+          "unequal_words": 0,
+          "max_error": 0.0,
+          "negative_rgb": 0,
+          "overunity_rgb": 29062,
+          "transparent_pixels": 2825,
+          "rgb_min": 0.0,
+          "rgb_max": 3.1908273696899414,
+          "rgba_sha256": "c4adfb9d75e46596bf9026172f09a2469a6e73c5dab88a5fc0b224c4e246dd0e"
+        }
+      ]
+    },
+    "refusals": {}
+  },
+  "legacy_bit_identity": {
+    "wire_bytes": 6102,
+    "wire_sha256": "b2c806cb525c5bba0b470c7b1d544e6daa540d264fca0ab241781db7f7cfb74b",
+    "output_f32_rgba_bytes": 786432,
+    "frame_sha256": [
+      "b49d7041e46d4292253df58c0cab9ff6472cd2d22bb3770c72df5672583eea46",
+      "b49d7041e46d4292253df58c0cab9ff6472cd2d22bb3770c72df5672583eea46",
+      "62d916edeebb1aaf2418309627fd5e8ddff4226d54152af4f3db319e21b7dbc9",
+      "b38a77e8e64e34af79d0c4af8dcc6c0ac8f9ecf78cd44d66c888330edf08d950",
+      "2ce3c245beb2c2f1caae2abe0b9a50595fe50aebfd45a7884c565104d497f5c4",
+      "2ce3c245beb2c2f1caae2abe0b9a50595fe50aebfd45a7884c565104d497f5c4",
+      "11a3124fc89234ef9d19f310618426f57e4d7f68825ec54e5c2665996ccffc28",
+      "f5fba20b01abb0795f9326a1d286621c5435c72fb350f2fbdfee007b87f1cb77"
+    ]
+  },
+  "mixed_cuts": [
+    {
+      "rgba_bytes": 98304,
+      "unequal_words": 0,
+      "max_error": 0.0,
+      "negative_rgb": 2190,
+      "overunity_rgb": 2969,
+      "transparent_pixels": 0,
+      "rgb_min": -1.150547981262207,
+      "rgb_max": 4.6415791511535645,
+      "rgba_sha256": "b49d7041e46d4292253df58c0cab9ff6472cd2d22bb3770c72df5672583eea46"
+    },
+    {
+      "rgba_bytes": 98304,
+      "unequal_words": 0,
+      "max_error": 0.0,
+      "negative_rgb": 2190,
+      "overunity_rgb": 2969,
+      "transparent_pixels": 0,
+      "rgb_min": -1.150547981262207,
+      "rgb_max": 4.6415791511535645,
+      "rgba_sha256": "b49d7041e46d4292253df58c0cab9ff6472cd2d22bb3770c72df5672583eea46"
+    },
+    {
+      "rgba_bytes": 98304,
+      "unequal_words": 0,
+      "max_error": 0.0,
+      "negative_rgb": 2214,
+      "overunity_rgb": 2970,
+      "transparent_pixels": 0,
+      "rgb_min": -1.0830307006835938,
+      "rgb_max": 4.887565612792969,
+      "rgba_sha256": "62d916edeebb1aaf2418309627fd5e8ddff4226d54152af4f3db319e21b7dbc9"
+    },
+    {
+      "rgba_bytes": 98304,
+      "unequal_words": 0,
+      "max_error": 0.0,
+      "negative_rgb": 2178,
+      "overunity_rgb": 2978,
+      "transparent_pixels": 0,
+      "rgb_min": -1.173645257949829,
+      "rgb_max": 4.585466384887695,
+      "rgba_sha256": "b38a77e8e64e34af79d0c4af8dcc6c0ac8f9ecf78cd44d66c888330edf08d950"
+    },
+    {
+      "rgba_bytes": 98304,
+      "unequal_words": 0,
+      "max_error": 0.0,
+      "negative_rgb": 2861,
+      "overunity_rgb": 3503,
+      "transparent_pixels": 0,
+      "rgb_min": -7.0454487800598145,
+      "rgb_max": 1207.74072265625,
+      "rgba_sha256": "5f5100ca116027677d76c3c57fb5cbcdb10b566e6a983e3187e96347c45af6ec"
+    },
+    {
+      "rgba_bytes": 98304,
+      "unequal_words": 0,
+      "max_error": 0.0,
+      "negative_rgb": 2861,
+      "overunity_rgb": 3503,
+      "transparent_pixels": 0,
+      "rgb_min": -7.0454487800598145,
+      "rgb_max": 1207.74072265625,
+      "rgba_sha256": "5f5100ca116027677d76c3c57fb5cbcdb10b566e6a983e3187e96347c45af6ec"
+    },
+    {
+      "rgba_bytes": 98304,
+      "unequal_words": 0,
+      "max_error": 0.0,
+      "negative_rgb": 2860,
+      "overunity_rgb": 3432,
+      "transparent_pixels": 0,
+      "rgb_min": -7.6508259773254395,
+      "rgb_max": 1180.208740234375,
+      "rgba_sha256": "1d22705d1d257c1cf0b7c21eb4bfa63c5e5247a68b84935c1f70b29d3947838a"
+    },
+    {
+      "rgba_bytes": 98304,
+      "unequal_words": 0,
+      "max_error": 0.0,
+      "negative_rgb": 2785,
+      "overunity_rgb": 3442,
+      "transparent_pixels": 0,
+      "rgb_min": -10.219084739685059,
+      "rgb_max": 1224.9378662109375,
+      "rgba_sha256": "ea1bdc1be1c92bf0e2f326cbf68ba47ca02d0cf2e14a75f431aa88c7ceea7a17"
+    },
+    {
+      "rgba_bytes": 98304,
+      "unequal_words": 0,
+      "max_error": 0.0,
+      "negative_rgb": 2089,
+      "overunity_rgb": 2705,
+      "transparent_pixels": 0,
+      "rgb_min": -1.0661492347717285,
+      "rgb_max": 4.368401050567627,
+      "rgba_sha256": "2ce3c245beb2c2f1caae2abe0b9a50595fe50aebfd45a7884c565104d497f5c4"
+    },
+    {
+      "rgba_bytes": 98304,
+      "unequal_words": 0,
+      "max_error": 0.0,
+      "negative_rgb": 2089,
+      "overunity_rgb": 2705,
+      "transparent_pixels": 0,
+      "rgb_min": -1.0661492347717285,
+      "rgb_max": 4.368401050567627,
+      "rgba_sha256": "2ce3c245beb2c2f1caae2abe0b9a50595fe50aebfd45a7884c565104d497f5c4"
+    },
+    {
+      "rgba_bytes": 98304,
+      "unequal_words": 0,
+      "max_error": 0.0,
+      "negative_rgb": 2122,
+      "overunity_rgb": 2710,
+      "transparent_pixels": 0,
+      "rgb_min": -1.1775318384170532,
+      "rgb_max": 4.321950912475586,
+      "rgba_sha256": "11a3124fc89234ef9d19f310618426f57e4d7f68825ec54e5c2665996ccffc28"
+    },
+    {
+      "rgba_bytes": 98304,
+      "unequal_words": 0,
+      "max_error": 0.0,
+      "negative_rgb": 2116,
+      "overunity_rgb": 2706,
+      "transparent_pixels": 0,
+      "rgb_min": -1.1139519214630127,
+      "rgb_max": 4.48004674911499,
+      "rgba_sha256": "f5fba20b01abb0795f9326a1d286621c5435c72fb350f2fbdfee007b87f1cb77"
+    },
+    {
+      "rgba_bytes": 98304,
+      "unequal_words": 0,
+      "max_error": 0.0,
+      "negative_rgb": 2957,
+      "overunity_rgb": 3788,
+      "transparent_pixels": 0,
+      "rgb_min": -3.7454330921173096,
+      "rgb_max": 1109.0924072265625,
+      "rgba_sha256": "eb970177cd082fee5699a5339592cb3e7b7cfb1c0631232ad43900f51c8131e3"
+    },
+    {
+      "rgba_bytes": 98304,
+      "unequal_words": 0,
+      "max_error": 0.0,
+      "negative_rgb": 2957,
+      "overunity_rgb": 3788,
+      "transparent_pixels": 0,
+      "rgb_min": -3.7454330921173096,
+      "rgb_max": 1109.0924072265625,
+      "rgba_sha256": "eb970177cd082fee5699a5339592cb3e7b7cfb1c0631232ad43900f51c8131e3"
+    },
+    {
+      "rgba_bytes": 98304,
+      "unequal_words": 0,
+      "max_error": 0.0,
+      "negative_rgb": 2924,
+      "overunity_rgb": 3712,
+      "transparent_pixels": 0,
+      "rgb_min": -4.22161865234375,
+      "rgb_max": 1308.2181396484375,
+      "rgba_sha256": "e715862b152cd86834cdb4340ad5bdea09ba8bfe80c012a4c35d903cc2513d49"
+    },
+    {
+      "rgba_bytes": 98304,
+      "unequal_words": 0,
+      "max_error": 0.0,
+      "negative_rgb": 2938,
+      "overunity_rgb": 3733,
+      "transparent_pixels": 0,
+      "rgb_min": -3.4146618843078613,
+      "rgb_max": 1247.310302734375,
+      "rgba_sha256": "006dd73c83d5c90a69c3177214af2bf04edf9fc1a2c7e29f41ae01f713eab3a3"
+    }
+  ],
+  "legacy_reader_refusal": {
+    "tool": "load_project",
+    "message": "project schema_version 30 is newer than this build supports (29); it was saved by kimo 26.12.1 (commit 511d07821c5f). Update kimo to open it.",
+    "code": "other"
+  },
+  "source_refusals": {
+    "no_inference": {
+      "tool": "set_original_vfr_conform",
+      "message": "native original VFR requires zero-origin progressive square-pixel explicitly limited-range left-sited tagged BT.709 silent SDR without display transforms",
+      "code": "other"
+    },
+    "genuine_pq": {
+      "tool": "set_original_vfr_conform",
+      "message": "explicit native scene HLG requires zero-origin progressive square-pixel limited-range left-sited BT2020nc matrix, BT2020 primaries, arib-std-b67 transfer; no display transforms or mastering metadata",
+      "code": "other"
+    },
+    "hlg8": {
+      "tool": "set_original_vfr_conform",
+      "message": "explicit native BT2020 scene HLG requires 10-bit planar 4:2:0 or 4:2:2",
+      "code": "other"
+    },
+    "sdr_tag": {
+      "tool": "set_original_vfr_conform",
+      "message": "explicit native scene HLG requires zero-origin progressive square-pixel limited-range left-sited BT2020nc matrix, BT2020 primaries, arib-std-b67 transfer; no display transforms or mastering metadata",
+      "code": "other"
+    },
+    "dynamic_hlg_to_pq": {
+      "tool": "set_original_vfr_conform",
+      "message": "unsupported native original VFR per-picture interpretation at ordinal 28",
+      "code": "other"
+    }
+  }
+}

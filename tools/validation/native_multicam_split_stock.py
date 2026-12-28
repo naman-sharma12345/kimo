@@ -24,14 +24,14 @@ SPLIT=7
 REANGLED=[(0,1,4),(1,4,8),(2,8,13)]
 CAPTURE={4,7,8}
 
-def overlay(c,track):
-    clip=c("add_clip",track_id=track,source_type="solid",start=0.,duration=t(END),color=[.2,.05,.15])["clip_id"]
+def overlay(c,track,*,end_frame=END):
+    clip=c("add_clip",track_id=track,source_type="solid",start=0.,duration=t(end_frame),color=[.2,.05,.15])["clip_id"]
     c("set_property",clip_id=clip,property="opacity",value=.23)
     c("set_property",clip_id=clip,property="scale",value=.67)
     return clip
 
-def external_audio(c,asset,track,first):
-    clip=c("add_audio_clip",asset_id=asset,track_id=track,start=0.,duration=samp(END)/48000,in_point=first/48000,volume=.5)["clip_id"]
+def external_audio(c,asset,track,first,*,end_frame=END):
+    clip=c("add_audio_clip",asset_id=asset,track_id=track,start=0.,duration=samp(end_frame)/48000,in_point=first/48000,volume=.5)["clip_id"]
     c("set_native_pcm_clock",clip_id=clip);return clip
 
 def independent_picture(c,reels,cuts):

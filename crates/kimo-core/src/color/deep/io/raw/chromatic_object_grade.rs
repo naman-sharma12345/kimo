@@ -9,9 +9,9 @@ use super::*;
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Background {
-    path: PathBuf,
-    bytes: u64,
-    sha256: String,
+    pub(super) path: PathBuf,
+    pub(super) bytes: u64,
+    pub(super) sha256: String,
 }
 pub(super) struct Grade {
     pub(super) gain: [f32; 3],

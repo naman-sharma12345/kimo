@@ -49,3 +49,6 @@ managed mixer processor, the adjacent disjoint tracks preserve draw and
 sample-addition ordering. Tests explicitly compare all pixels and all PCM
 with simultaneous unrelated PCM tracks above/below and a real translucent
 overlay, then exercise independent re-angle, undo/redo and project reload.
+
+To translate either whole reel and its retained camera inventory instead, see
+[Move a managed multicamera reel](multicam-relocate.md).

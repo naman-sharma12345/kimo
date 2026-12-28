@@ -6414,3 +6414,143 @@ fn sdk_chromatic_density_unity_zero_finite_and_ambiguous_or_unrepresentable_refu
         }
     }
 }
+
+const CHROMATIC_CONTRIBUTIONS: &str = "render_verified_chromatic_deep_contribution_sequence";
+
+fn chromatic_shot_contribution_args(out: &Path, finish: bool) -> Value {
+    let rows = (0..2)
+        .map(|i| {
+            let file = |layer: &str| fixture(&format!("chromatic_contributions/{layer}-{i}.exr"));
+            let sources = ["Veil", "Flare", "Core"].map(|plate| {
+                let p = file(plate);
+                let bytes = fs::read(&p).unwrap();
+                json!({"plate":plate, "source_path":p,"bytes":bytes.len(),
+                    "sha256":kimo_core::deps::sha256_hex(&bytes)})
+            });
+            let mut row = json!({"frame":1001+i,"sources":sources});
+            if finish {
+                let p = file("back");
+                let bytes = fs::read(&p).unwrap();
+                row["opaque_background"] = json!({"path":p, "bytes":bytes.len(),
+                    "sha256":kimo_core::deps::sha256_hex(&bytes)});
+            }
+            row
+        })
+        .collect::<Vec<_>>();
+    let plates = ["Core", "Flare", "Veil"].map(|n| {
+        json!({"name":n, "role":if n == "Veil" {"holdout"} else {"beauty"},
+            "id_channel":"objectid0","id_high_channel":"objectid1"})
+    });
+    json!({"output_dir":out, "width":8,"height":2,"first_frame":1001,
+        "rate":{"num":24000,"den":1001},"gamut":0,"reference_white_nits":100.0,
+        "association":"component_associated_scene_linear","overlap_model":"homogeneous_optical_depth",
+        "coincident_points":"simultaneous_optical_samples","plates":plates,"frames":rows})
+}
+
+#[test]
+fn sdk_chromatic_contributions_joint_light_absorption_and_opaque_backing() {
+    let d = Dir::new();
+    let out = d.path("joint");
+    let cfg = chromatic_shot_contribution_args(&out, true);
+    let r = call(CHROMATIC_CONTRIBUTIONS, cfg).unwrap();
+    assert_eq!(
+        r["package"]["manifest"]["profile"],
+        "named_additive_radiance_absorbed_fractions_and_full_transmission_not_over"
+    );
+    let plain = d.path("utilities-only");
+    call(
+        CHROMATIC_CONTRIBUTIONS,
+        chromatic_shot_contribution_args(&plain, false),
+    )
+    .unwrap();
+    assert!(!plain.join("beauty").exists());
+    for i in 0..2 {
+        let frame = format!("frame_{:08}.exr", 1001 + i);
+        let path = out.join(&frame);
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            fs::read(plain.join(&frame)).unwrap()
+        );
+        let (planes, flags) = named_flat_planes(&path, 8, 2, 0);
+        assert_eq!(planes.len(), 28);
+        assert!(flags
+            .iter()
+            .all(|(n, flag)| *flag == u8::from(n.starts_with("ray.") || n.starts_with("abs."))));
+        assert!(!planes.contains_key("A"));
+        for c in ["R", "G", "B", "A"] {
+            let t = &planes[&format!("ray.T{c}")];
+            for x in 0..16 {
+                let mass = ["Core", "Flare", "Veil"]
+                    .iter()
+                    .fold(f64::from(t[x]), |a, n| {
+                        a + f64::from(planes[&format!("abs.{n}.{c}")][x])
+                    });
+                assert!((mass - 1.).abs() < 2e-7);
+            }
+            if c != "A" {
+                assert!(planes[&format!("rad.Veil.{c}")].iter().all(|&v| v == 0.));
+            }
+        }
+        // Exact analytic cases independent of either decoder: adding rounded
+        // plate radiance would erase +1; general A cannot substitute for RGB.
+        let at = |case: usize| (case + 6 - i) % 6;
+        let x = at(0);
+        assert_eq!(planes["rad.Core.R"][x] + planes["rad.Flare.R"][x], 0.);
+        assert_eq!(planes["joint.R"][x], 1.);
+        assert_eq!(
+            pixels(&out.join("beauty").join(&frame))[x],
+            [1.25, 0.375, -1.5, 1.]
+        );
+        let y = at(4);
+        assert_eq!(planes["ray.TA"][y], 0.);
+        assert_eq!(planes["ray.TR"][y], 1.);
+        assert_eq!(planes["joint.R"][y], 2.);
+        assert_eq!(planes["abs.Veil.A"][y], 1.);
+        assert_eq!(planes["ray.TR"][at(2)], 0.);
+        assert_eq!(planes["abs.Veil.R"][at(2)], 1. / 3.);
+        assert_eq!(planes["joint.R"][at(2)], 0.5);
+    }
+}
+
+#[test]
+fn chromatic_contribution_refusals_preserve_prior_package_and_discard_staging() {
+    let d = Dir::new();
+    let keep = d.path("keep");
+    let q = chromatic_shot_contribution_args(&keep, true);
+    call(CHROMATIC_CONTRIBUTIONS, q.clone()).unwrap();
+    let saved = fs::read(keep.join("manifest.json")).unwrap();
+    assert!(call(CHROMATIC_CONTRIBUTIONS, q).is_err());
+    let out = d.path("must-not-publish");
+    for n in 0..4 {
+        let mut q = chromatic_shot_contribution_args(&out, true);
+        match n {
+            0 => q["frames"][1]["sources"][0]["sha256"] = json!("0".repeat(64)),
+            1 => q["plates"][1]["role"] = json!("holdout"),
+            2 => q["frames"][1]
+                .as_object_mut()
+                .unwrap()
+                .remove("opaque_background")
+                .map(drop)
+                .unwrap(),
+            _ => {
+                q["frames"][1]["sources"][1]["source_path"] =
+                    q["frames"][0]["sources"][1]["source_path"].clone()
+            }
+        }
+        let err = call(CHROMATIC_CONTRIBUTIONS, q).unwrap_err();
+        assert!(
+            err.contains(
+                [
+                    "SHA256",
+                    "nonzero emission",
+                    "all or no",
+                    "duplicate original"
+                ][n]
+            ),
+            "{err}"
+        );
+        assert!(!out.exists());
+        assert_eq!(fs::read_dir(&d.0).unwrap().count(), 1);
+    }
+    assert_eq!(fs::read(keep.join("manifest.json")).unwrap(), saved);
+}

@@ -7,6 +7,7 @@ mod matchback;
 mod bed_print;
 pub(super) fn bed_command() -> Command { bed_print::command() }
 pub(super) fn bed_qc_command() -> Command { bed_print::qc_command() }
+pub(super) fn bed_reel_command() -> Command { bed_print::reel_command() }
 pub(super) fn matchback_command() -> Command {
     matchback::command()
 }

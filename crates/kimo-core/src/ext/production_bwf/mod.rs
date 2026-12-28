@@ -250,6 +250,7 @@ pub fn commands() -> Vec<Command> {
         expand::matchback_command(),
         expand::bed_command(),
         expand::bed_qc_command(),
+        expand::bed_reel_command(),
         Command {
             name: "trim_bwf_recording",
             description: "Create a new verified sample-exact BWF recording slice while retaining reviewed recorder metadata. Advances native BWF and supported iXML time-reference words, keeps recorder/interleave/name/function values, requires original file SHA256; removes stale file identity/loudness and records actual parent. Refuses complex or contradictory metadata, existing destination and missing native handles. No resampling, channel remapping or source editing.",

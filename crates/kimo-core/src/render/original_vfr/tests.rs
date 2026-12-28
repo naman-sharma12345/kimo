@@ -866,6 +866,9 @@ fn managed_rational_retime_exact_native_boundaries_split_and_stale_speed_cache()
 }
 
 fn highbit_movie(path: &Path, layout: Layout) -> Vec<u8> {
+    highbit_movie_color(path, layout, SourceColor::Bt709Sdr)
+}
+fn highbit_movie_color(path: &Path, layout: Layout, source_color: SourceColor) -> Vec<u8> {
     let ch = layout.chroma_rows(H);
     let mut all = vec![];
     let mut expected = vec![];
@@ -894,15 +897,17 @@ fn highbit_movie(path: &Path, layout: Layout) -> Vec<u8> {
             expected.extend_from_slice(&raw);
         }
     }
+    let (matrix, primaries, transfer) = source_color.tags();
+    let x264 = format!("colorprim={primaries}:transfer={transfer}:colormatrix={matrix}");
     let tag = [
         "-color_range",
         "tv",
         "-colorspace",
-        "bt709",
+        matrix,
         "-color_primaries",
-        "bt709",
+        primaries,
         "-color_trc",
-        "bt709",
+        transfer,
         "-chroma_sample_location",
         "left",
     ];
@@ -942,7 +947,7 @@ fn highbit_movie(path: &Path, layout: Layout) -> Vec<u8> {
         "-threads:v",
         "1",
         "-x264-params",
-        "colorprim=bt709:transfer=bt709:colormatrix=bt709",
+        &x264,
     ])
     .args(tag)
     .args([
@@ -1035,4 +1040,89 @@ fn native_ten_bit_420_and_422_exact_evidence_and_managed_only() {
             assert_eq!(actual.d, want);
         }
     }
+}
+
+#[test]
+fn explicit_native_scene_hlg_tags_mixed_color_report_and_reference_white_invariance() {
+    let d = Temp::new();
+    let src = d.path("scene-hlg.mp4");
+    let color = SourceColor::Bt2020HlgScene;
+    let layout = Layout::Yuv422p10le;
+    let raw = highbit_movie_color(&src, layout, color);
+    let (mut s, id, _, clip) = setup(&src);
+    let args = json!({"asset_id":id,"enabled":true,"source_color":"bt2020_hlg_scene"});
+    refused(&mut s, "set_original_vfr_conform", args.clone());
+    op(&mut s, "project_set", json!({"render_quality":"current"}));
+    set_managed(&mut s, 3);
+    // Literal HLG metadata is not an automatic inference or opt-in.
+    refused(
+        &mut s,
+        "set_original_vfr_conform",
+        json!({"asset_id":id,"enabled":true}),
+    );
+    let receipt = op(&mut s, "set_original_vfr_conform", args);
+    assert_eq!(receipt["working_color"]["binding_version"], 3);
+    assert_eq!(receipt["working_color"]["source_gamut"], 1);
+    assert_eq!(receipt["working_color"]["source_transfer"], 7);
+    assert_eq!(receipt["working_color"]["display_ootf_applied"], false);
+    assert_eq!(
+        receipt["working_color"]["reference_white_applied_to_source"],
+        false
+    );
+    let b = &s.project.editorial.original_vfr[&id];
+    assert_eq!(b.color().unwrap(), color);
+    assert_eq!(b.version, 3);
+    assert!(has_hlg_project(&s.project) && has_highbit_project(&s.project));
+    assert_eq!(crate::buildinfo::project_schema_version(&s.project), 30);
+    let mut malformed = b.clone();
+    malformed.version = 2;
+    assert!(malformed.validate().is_err());
+    let mut malformed = b.clone();
+    malformed.source_color = None;
+    assert!(malformed.validate().is_err());
+    let bytes = layout.frame_bytes(W, H).unwrap();
+    for (i, frame) in raw.chunks_exact(bytes).enumerate() {
+        assert_eq!(b.hashes()[i], crate::deps::sha256_hex(frame));
+    }
+    let inspect = op(&mut s, "inspect_color_pipeline", json!({}));
+    let c = &inspect["media_input_contracts"][0];
+    assert_eq!(c["input_gamut_id"].as_f64(), Some(1.));
+    assert_eq!(c["input_transfer_id"].as_f64(), Some(7.));
+    assert_eq!(c["source_domain"], "scene_relative");
+    assert_eq!(c["display_ootf_applied"], false);
+    assert_eq!(c["reference_delivery_input_supported"], false);
+    let mut cache = Cache::new();
+    let i = 11;
+    let j = oracle(i - 4);
+    let want = managed::Converter::new_profile(W, H, 3, layout, color)
+        .unwrap()
+        .decode(&raw[j * bytes..(j + 1) * bytes])
+        .unwrap();
+    render::prepare_range(&s.project, &mut cache, at(i), at(i)).unwrap();
+    let original = render::render_frame(&s.project, at(i), &cache).unwrap();
+    compare_float(&original.d, &want, "actual HLG source frame");
+    let mut q = managed_settings(3);
+    q["reference_white"] = json!(203.);
+    op(&mut s, "set_color_pipeline", json!({"settings":q}));
+    let again = render::render_frame(&s.project, at(i), &cache).unwrap();
+    assert!(again
+        .d
+        .iter()
+        .zip(&original.d)
+        .all(|(a, b)| a.to_bits() == b.to_bits()));
+    refused(
+        &mut s,
+        "set_color_pipeline",
+        json!({"settings":{"enabled":false}}),
+    );
+    refused(
+        &mut s,
+        "set_clip_input_color",
+        json!({"clip_id":clip,"gamut":1,"transfer":7}),
+    );
+    refused(
+        &mut s,
+        "set_original_vfr_conform",
+        json!({"asset_id":id,"enabled":false,"source_color":"bt2020_hlg_scene"}),
+    );
 }

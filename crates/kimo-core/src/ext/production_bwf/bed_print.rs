@@ -11,6 +11,9 @@ mod qc;
 pub(super) fn qc_command() -> Command {
     qc::command()
 }
+pub(super) fn reel_command() -> Command {
+    qc::reel_command()
+}
 
 const LAYOUTS: [(&str, &[&str], u32); 3] = [
     ("stereo", &["FL", "FR"], 0x3),

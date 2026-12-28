@@ -6,6 +6,9 @@
 //! polynomial moments. Independent directed boundary integration audits
 //! geometric seams; neither source color nor alpha determines that audit.
 use crate::{guard, resource_limits};
+#[path = "kernel/shutter.rs"]
+mod shutter;
+pub(super) use shutter::{raster_shutter, validate_motion};
 pub(super) type P = [f64; 2];
 const MAX_WORK: usize = 160_000_000;
 const MAX_CANVAS: usize = 8_388_608;
@@ -652,6 +655,16 @@ pub(super) fn raster(
                     continue;
                 }
                 let [xl, yl, xh, yh] = canvas_box(q.b(), w, h);
+                // Barycentric mapping may overshoot an exactly integral boundary
+                // by an ulp. The actual polygon is contained by the exterior
+                // bounds: never index outside its allocated accumulator window.
+                let (xl, yl, xh, yh) = (
+                    xl.clamp(x0, x1),
+                    yl.clamp(y0, y1),
+                    xh.clamp(x0, x1),
+                    yh.clamp(y0, y1),
+                );
+
                 spend(&mut work, (xh - xl) * (yh - yl))?;
                 let [u0, u1] = samples(tw, i);
                 let [v0, v1] = samples(th, j);

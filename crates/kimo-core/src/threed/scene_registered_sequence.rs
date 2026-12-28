@@ -4,9 +4,9 @@
 //! shutter taps; no fictional subframe camera/plate reconstruction.
 use super::{
     admit_total_rays, checked_pixels, prepare_plan, render_raw, resolve_pixel, shadow_catcher,
-    texture_plan, validate_plate, AbsorberPlan, CompositeOutput, CompositeStats, CutoutMaterial,
-    CutoutPlan, ExposurePixel, Frame, RigPlan, RigStats, Scene, TextureSet, ThinAbsorber,
-    MAX_TRAVERSAL,
+    texture_plan, validate_plate, AbsorberPlan, CalibratedGrid, CompositeOutput, CompositeStats,
+    CutoutMaterial, CutoutPlan, ExposurePixel, Frame, RigPlan, RigStats, Scene, TextureSet,
+    ThinAbsorber, MAX_TRAVERSAL,
 };
 use crate::{
     camera_projection::Camera,
@@ -85,6 +85,7 @@ pub(crate) struct RegisteredSequenceRunner<'a> {
     opts: &'a shadow_catcher::Options,
     textures: Option<&'a TextureSet>,
     probe: Option<&'a Prepared>,
+    lens: Option<&'a CalibratedGrid>,
     sampled: Scene,
     rigs: RigPlan,
     actual_rig_work: RigStats,
@@ -175,6 +176,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
         shutter: RegisteredShutter,
         map_count: Option<usize>,
         probe_directions: u64,
+        require_conservative_rays: bool,
         cutouts: &[CutoutMaterial],
         absorbers: &[ThinAbsorber],
     ) -> Result<(), String> {
@@ -206,7 +208,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
             )?)?;
         }
         texture_plan(scene, map_count, primary, cutouts, absorbers)?;
-        if probe_directions != 0 {
+        if probe_directions != 0 || require_conservative_rays {
             let rays = CutoutPlan::ray_bound(primary, scene, opts, probe_directions)?;
             admit_total_rays(rays)?;
         }
@@ -227,6 +229,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
         shutter: RegisteredShutter,
         textures: Option<&'a TextureSet>,
         probe: Option<&'a Prepared>,
+        lens: Option<&'a CalibratedGrid>,
         cutout_bindings: &[CutoutMaterial],
         absorber_bindings: &[ThinAbsorber],
     ) -> Result<Self, String> {
@@ -354,6 +357,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
             opts,
             textures,
             probe,
+            lens,
             sampled,
             rigs,
             actual_rig_work: RigStats::default(),
@@ -470,6 +474,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
                 self.opts,
                 &mut plate,
                 p,
+                self.lens,
                 &mut self.work,
                 self.textures,
                 &mut self.texture_work,
@@ -514,6 +519,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
                     self.opts,
                     &mut plate,
                     p,
+                    self.lens,
                     &mut self.work,
                     self.textures,
                     &mut self.texture_work,

@@ -11,9 +11,9 @@ const SCHEMA: &str = "kimo.verified-deep-exr-sequence.1";
 const MAX_JSON: u64 = 8 << 20;
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
-struct Stage {
-    dir: PathBuf,
-    dest: PathBuf,
+pub(super) struct Stage {
+    pub(super) dir: PathBuf,
+    pub(super) dest: PathBuf,
     published: bool,
 }
 impl Drop for Stage {
@@ -24,7 +24,7 @@ impl Drop for Stage {
     }
 }
 impl Stage {
-    fn new(dest: &Path) -> Res<Self> {
+    pub(super) fn new(dest: &Path) -> Res<Self> {
         if !cfg!(any(target_os = "linux", windows))
             || !dest.is_absolute()
             || dest.to_str().is_none_or(|s| s.len() > 4096)
@@ -71,7 +71,7 @@ impl Stage {
         }
         err("could not allocate native deep delivery staging directory")
     }
-    fn commit(mut self) -> Res<bool> {
+    pub(super) fn commit(mut self) -> Res<bool> {
         crate::guard::check();
         publish::publish(&self.dir, &self.dest)?;
         self.published = true;
@@ -507,7 +507,7 @@ fn reserve_row(reader: &RawReader, y: usize, writer_bytes: u64, available: u64) 
     crate::resource_limits::reserve(usize::try_from(need + FIXED_MEMORY)?)?;
     Ok(())
 }
-fn json_file(path: &Path, v: &Value) -> Res<(u64, String)> {
+pub(super) fn json_file(path: &Path, v: &Value) -> Res<(u64, String)> {
     // Profile bounds (<=128 rows, <=11 planes per view, <4KiB source
     // paths) are small; keep the serialized manifest additionally bounded.
     let bytes = serde_json::to_vec_pretty(v)?;

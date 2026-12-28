@@ -33,6 +33,10 @@ pub(crate) use retime::{
 mod layout;
 use layout::Layout;
 
+#[path = "original_vfr/source_color.rs"]
+mod source_color;
+pub(crate) use source_color::SourceColor;
+
 #[path = "original_vfr/managed.rs"]
 mod managed;
 
@@ -62,13 +66,31 @@ pub struct Binding {
     native_layout: Option<Layout>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     native_10bit_yuv_frame_sha256: Vec<String>,
+    /// V3 explicitly reviewed, scene-relative HLG asset signal; older
+    /// bindings have implicit, immutable BT709 SDR and identical wire bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_color: Option<SourceColor>,
 }
 pub(crate) fn has_project(p: &Project) -> bool {
     !p.editorial.original_vfr.is_empty()
 }
 /// Old readers must refuse v2 native high-bit bindings, including unused assets.
 pub(crate) fn has_highbit_project(p: &Project) -> bool {
-    p.editorial.original_vfr.values().any(|b| b.version == 2)
+    p.editorial
+        .original_vfr
+        .values()
+        .any(|b| matches!(b.version, 2 | 3))
+}
+/// Explicit source scene-HLG binding remains a schema gate while unused.
+pub(crate) fn has_hlg_project(p: &Project) -> bool {
+    p.editorial.original_vfr.values().any(|b| b.version == 3)
+}
+/// Public-to-color-inspection evidence, never inferred from a media name.
+pub(crate) fn reviewed_hlg_asset(p: &Project, asset: &str) -> bool {
+    p.editorial
+        .original_vfr
+        .get(asset)
+        .is_some_and(|b| b.version == 3 && b.source_color == Some(SourceColor::Bt2020HlgScene))
 }
 /// Managed native VFR requires the W28 project-schema gate even if the
 /// enrolled asset is temporarily unused. Old readers must not reinterpret it.
@@ -161,15 +183,19 @@ fn ratio(v: &Value) -> Result<(i64, i64), String> {
 }
 impl Binding {
     fn layout(&self) -> Result<Layout, String> {
-        match (self.version, self.native_layout) {
-            (1, None) if self.native_10bit_yuv_frame_sha256.is_empty() => Ok(Layout::Yuv420p),
-            (2, Some(layout))
+        match (self.version, self.native_layout, self.source_color) {
+            (1, None, None) if self.native_10bit_yuv_frame_sha256.is_empty() => Ok(Layout::Yuv420p),
+            (2, Some(layout), None) | (3, Some(layout), Some(SourceColor::Bt2020HlgScene))
                 if layout.highbit() && self.native_yuv420p_frame_sha256.is_empty() =>
             {
                 Ok(layout)
             }
             _ => Err("original VFR binding version/layout/native hash inventories conflict".into()),
         }
+    }
+    fn color(&self) -> Result<SourceColor, String> {
+        self.layout()?;
+        Ok(self.source_color.unwrap_or(SourceColor::Bt709Sdr))
     }
     fn hashes(&self) -> &[String] {
         if self.version == 1 {
@@ -327,15 +353,16 @@ fn ffmpeg(path: &Path) -> Command {
     .arg(path);
     cmd
 }
-fn strict_interpretation(v: &Value, w: u32, h: u32, layout: Layout) -> bool {
+fn strict_interpretation(v: &Value, w: u32, h: u32, layout: Layout, color: SourceColor) -> bool {
+    let (matrix, primaries, transfer) = color.tags();
     int(&v["width"]) == Some(i64::from(w))
         && int(&v["height"]) == Some(i64::from(h))
         && v["pix_fmt"] == layout.name()
         && v["sample_aspect_ratio"] == "1:1"
         && v["color_range"] == "tv"
-        && v["color_space"] == "bt709"
-        && v["color_primaries"] == "bt709"
-        && v["color_transfer"] == "bt709"
+        && v["color_space"] == matrix
+        && v["color_primaries"] == primaries
+        && v["color_transfer"] == transfer
         && v["chroma_location"] == "left"
 }
 // FFmpeg best-effort timestamps may be reconstructed when a malformed source
@@ -353,7 +380,7 @@ fn explicit_native_pts(frame: &Value) -> Result<i64, String> {
 }
 /// Measure the actual source PTS and every decoded native YUV word from the
 /// private content-bound original. No previously stored proxy map is used.
-fn observe(snapshot: &Snapshot, d: Instant) -> Result<Binding, String> {
+fn observe(snapshot: &Snapshot, d: Instant, color: SourceColor) -> Result<Binding, String> {
     snapshot.verify_snapshot(d)?;
     let hdr = probe(
         snapshot.member(),
@@ -375,6 +402,11 @@ fn observe(snapshot: &Snapshot, d: Instant) -> Result<Binding, String> {
         .filter(|x| *x > 0 && *x <= 4096 && *x % 2 == 0)
         .ok_or("invalid original VFR height")?;
     let layout = Layout::parse(v["pix_fmt"].as_str().unwrap_or(""))?;
+    if color.hlg() && !layout.highbit() {
+        return Err(
+            "explicit native BT2020 scene HLG requires 10-bit planar 4:2:0 or 4:2:2".into(),
+        );
+    }
     if layout.highbit()
         && v.get("bits_per_raw_sample")
             .is_some_and(|v| !v.is_null() && v.as_str() != Some("N/A") && int(v) != Some(10))
@@ -383,7 +415,7 @@ fn observe(snapshot: &Snapshot, d: Instant) -> Result<Binding, String> {
     }
     if v["codec_type"] != "video"
         || v["field_order"] != "progressive"
-        || !strict_interpretation(v, w, h, layout)
+        || !strict_interpretation(v, w, h, layout, color)
         || int(&v["start_pts"]) != Some(0)
         || hdr["format"]["start_time"]
             .as_str()
@@ -396,7 +428,11 @@ fn observe(snapshot: &Snapshot, d: Instant) -> Result<Binding, String> {
             .as_array()
             .is_some_and(|x| !x.is_empty())
     {
-        return Err("native original VFR requires zero-origin progressive square-pixel explicitly limited-range left-sited tagged BT.709 silent SDR without display transforms".into());
+        return Err(if color.hlg(){
+            "explicit native scene HLG requires zero-origin progressive square-pixel limited-range left-sited BT2020nc matrix, BT2020 primaries, arib-std-b67 transfer; no display transforms or mastering metadata"
+        }else{
+            "native original VFR requires zero-origin progressive square-pixel explicitly limited-range left-sited tagged BT.709 silent SDR without display transforms"
+        }.into());
     }
     let count = int(&v["nb_frames"])
         .and_then(|n| usize::try_from(n).ok())
@@ -415,7 +451,7 @@ fn observe(snapshot: &Snapshot, d: Instant) -> Result<Binding, String> {
     let mut prior_duration = None;
     for (i, f) in rows.iter().enumerate() {
         crate::guard::check();
-        if !strict_interpretation(f, w, h, layout)
+        if !strict_interpretation(f, w, h, layout, color)
             || int(&f["interlaced_frame"]) != Some(0)
             || int(&f["repeat_pict"]) != Some(0)
             || f["side_data_list"].as_array().is_some_and(|r| {
@@ -491,7 +527,13 @@ fn observe(snapshot: &Snapshot, d: Instant) -> Result<Binding, String> {
         (hashes, Vec::new())
     };
     let binding = Binding {
-        version: if layout.highbit() { 2 } else { 1 },
+        version: if color.hlg() {
+            3
+        } else if layout.highbit() {
+            2
+        } else {
+            1
+        },
         original_sha256: fp.sha256.clone(),
         original_bytes: fp.stamp.bytes,
         width: w,
@@ -503,6 +545,7 @@ fn observe(snapshot: &Snapshot, d: Instant) -> Result<Binding, String> {
         native_yuv420p_frame_sha256: legacy_hashes,
         native_layout: layout.highbit().then_some(layout),
         native_10bit_yuv_frame_sha256: highbit_hashes,
+        source_color: color.hlg().then_some(color),
     };
     binding.validate()?;
     snapshot.verify_snapshot(d)?;
@@ -850,7 +893,7 @@ pub(super) fn prepare_identity(
         if !same_fp(s.original_fingerprint(), &fp) {
             return Err("original-native VFR changed during native map admission".into());
         }
-        if observe(&s, d)? != *b {
+        if observe(&s, d, b.color()?)? != *b {
             return Err("persisted original-native VFR map differs from actual original decoded PTS or ordinal pixels".into());
         }
         s.verify_original(&path, d)?;
@@ -941,6 +984,7 @@ pub(super) fn cache_signature(
     path: &str,
     profile: DecodeProfile,
     map_key: &str,
+    binding: &Binding,
 ) -> String {
     format!(
         "original_vfr|{asset}|{}|{}|{}|{}|{}|{}|{}|{path}|{}|{map_key}",
@@ -951,7 +995,19 @@ pub(super) fn cache_signature(
         c.speed.to_bits(),
         fps.to_bits(),
         clock.begin,
-        profile.cache_tag()
+        if binding.version == 3 {
+            match profile {
+                DecodeProfile::Managed { working_gamut: 0 } => {
+                    "original_vfr_bt2020_hlg_scene_rec709_v3"
+                }
+                DecodeProfile::Managed { working_gamut: 3 } => {
+                    "original_vfr_bt2020_hlg_scene_acescg_v3"
+                }
+                _ => "unadmitted_native_hlg",
+            }
+        } else {
+            profile.cache_tag()
+        }
     )
 }
 pub(super) struct Window<'a> {
@@ -1086,11 +1142,12 @@ impl Window<'_> {
         // signed-source code words directly, never unsigned RGB or a proxy.
         let mut converter = match self.profile {
             DecodeProfile::Unmanaged => None,
-            DecodeProfile::Managed { working_gamut } => Some(managed::Converter::new_layout(
+            DecodeProfile::Managed { working_gamut } => Some(managed::Converter::new_profile(
                 b.width as usize,
                 b.height as usize,
                 working_gamut,
                 layout,
+                b.color()?,
             )?),
         };
         let mut linear = Vec::<f32>::new();
@@ -1217,7 +1274,7 @@ pub(super) fn validate_render_cache(
             let marker = b.digest()?;
             let path = absolute_source(p, asset)?;
             let path = path.to_str().ok_or("non-UTF8 original VFR source")?;
-            let expected = cache_signature(asset, c, p.fps, &clock, path, profile, &marker);
+            let expected = cache_signature(asset, c, p.fps, &clock, path, profile, &marker, b);
             if i >= clock.len
                 || cache.original_vfr_proofs.get(asset) != Some(&marker)
                 || !cache.frames.get(&c.id).is_some_and(|(sig, fr, _)| {
@@ -1230,7 +1287,12 @@ pub(super) fn validate_render_cache(
     }
     Ok(())
 }
-pub(crate) fn set_conform(p: &Project, id: &str, enable: bool) -> Result<(Project, Value), String> {
+pub(crate) fn set_conform(
+    p: &Project,
+    id: &str,
+    enable: bool,
+    source_color: Option<SourceColor>,
+) -> Result<(Project, Value), String> {
     if p.tracks.iter().any(|t| {
         t.locked
             && t.clips
@@ -1243,6 +1305,9 @@ pub(crate) fn set_conform(p: &Project, id: &str, enable: bool) -> Result<(Projec
     }
     let mut candidate = p.clone();
     if !enable {
+        if source_color.is_some() {
+            return Err("clearing original-native VFR must not supply source_color".into());
+        }
         if candidate.editorial.original_vfr.remove(id).is_none() {
             return Err("asset has no original-native VFR conform to clear".into());
         }
@@ -1252,13 +1317,17 @@ pub(crate) fn set_conform(p: &Project, id: &str, enable: bool) -> Result<(Projec
             json!({"asset_id":id,"original_native_vfr":false,"original_media_pin_retained":true}),
         ));
     }
+    let color = source_color.unwrap_or(SourceColor::Bt709Sdr);
+    if color.hlg() && !decode_profile(p)?.is_managed() {
+        return Err("explicit native scene HLG requires an admitted managed scene-linear project; no unsigned/display fallback".into());
+    }
     let path = absolute_source(p, id)?;
     let d = deadline()?;
     let snapshot = Snapshot::capture(&path, d)?;
     if let Some(old) = p.editorial.original_vfr.get(id) {
         old.matches(snapshot.original_fingerprint())?;
     }
-    let b = observe(&snapshot, d)?;
+    let b = observe(&snapshot, d, color)?;
     let fp = snapshot.original_fingerprint();
     if p.editorial
         .original_vfr
@@ -1306,7 +1375,22 @@ pub(crate) fn set_conform(p: &Project, id: &str, enable: bool) -> Result<(Projec
             report["working_color"]["native_code_bits"] = json!(10);
             report["working_color"]["native_word_endian"] = json!("little");
             report["working_color"]["native_pixel_format"] = json!(layout.name());
-            report["working_color"]["binding_version"] = json!(2);
+            report["working_color"]["binding_version"] = json!(b.version);
+            if b.color()?.hlg() {
+                report["working_color"]["profile"] = json!(format!(
+                    "original_vfr_bt2020_hlg_scene_signed_{}_gamut{}_v3",
+                    layout.name(),
+                    working_gamut
+                ));
+                report["working_color"]["native_color"]=json!(format!("BT2020 nonconstant-luminance HLG scene OETF, limited-range left-sited progressive 10-bit {}",layout.name()));
+                report["working_color"]["source_color"] = json!("bt2020_hlg_scene");
+                report["working_color"]["source_gamut"] = json!(1);
+                report["working_color"]["source_transfer"] = json!(7);
+                report["working_color"]["source_domain"] = json!("scene_relative");
+                report["working_color"]["display_ootf_applied"] = json!(false);
+                report["working_color"]["reference_white_applied_to_source"] = json!(false);
+                report["working_color"]["signed_extension"]=json!("odd extension of positive inverse scene OETF for reconstructed RGB undershoot; same exponential above nominal signal");
+            }
         }
     }
     Ok((candidate, report))

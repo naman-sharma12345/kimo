@@ -29,6 +29,11 @@ pub(crate) fn remap_chromatic_density_sequence(
 ) -> Result<serde_json::Value, String> {
     io::raw::remap_chromatic_density_sequence(a)
 }
+pub(crate) fn chromatic_contribution_sequence(
+    a: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    io::raw::chromatic_contribution_sequence(a)
+}
 pub(crate) fn reweight_light_groups(a: &serde_json::Value) -> Result<serde_json::Value, String> {
     io::raw::reweight_light_groups(a)
 }
