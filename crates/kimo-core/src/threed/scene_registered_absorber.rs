@@ -14,6 +14,7 @@ const GRAZING: f64 = 1e-7;
 pub(crate) struct ThinAbsorber {
     pub material: usize,
     pub normal_optical_depth: V3,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub slot: Option<Slot>,
 }
 

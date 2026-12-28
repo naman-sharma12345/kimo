@@ -136,6 +136,8 @@ def run(exe,out):
     with Kimo(exe=str(exe),timeout=300.) as k:
         r=k.call(C,**a);pics,replay=verify_package(k,r,out/'native',plates,m)
         assert replay['timeline_exact_bit_words']==3072,replay
+        prov=json.loads((out/'native'/'provenance.json').read_text())
+        assert prov['thin_absorbers']==a['thin_absorbers'] and prov['thin_absorber_stats']==r['thin_absorber_stats']
         report['timeline']=replay
         for i,p in enumerate(pics):
             f=FIRST+i;want,metrics=oracle(f,plates[i],tex);err=float(np.max(np.abs(p.astype(float)-want)))
