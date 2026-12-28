@@ -258,3 +258,71 @@ solo/crop/mix samples, and actual offline embedded AAF return. Set
 `KIMO_VERIFY_PYAAF2=1` with MIT pyaaf2 installed for a second independent AAF
 interoperability oracle. These measured original source and edit contracts
 are not a general claim of automatic dialogue synchronization or recovery.
+
+## Discrete native production-sound bed print
+
+`export_native_sound_bed_package` prints the **same edited sample range** to
+three distinct 48 kHz BWFs: stereo, 5.1(side), and 7.1. The caller assigns
+each microphone to named speakers separately in each deliverable. This is not
+a stereo upmix, a stereo fold-down, a replacement for the existing surround
+mix graph, a loudness pass, an object-based mix, or an Atmos encoder.
+
+For example, for one boom track, straight to the center in both surround
+prints and evenly split in stereo (the stereo split is the author's choice,
+not an inferred pan law):
+
+```json
+{
+  "dest_dir": "C:/prints/dialogue-v1",
+  "record_start_sample": 48000,
+  "sample_frames": 96000,
+  "record_zero_bwf_time_reference": 172800000,
+  "encoding": "pcm24",
+  "routes": [{
+    "track_id": "track1",
+    "stereo":     {"FL":0.5,"FR":0.5},
+    "surround51": {"FL":0,"FR":0,"FC":1,"LFE":0,"SL":0,"SR":0},
+    "surround71": {"FL":0,"FR":0,"FC":1,"LFE":0,"BL":0,"BR":0,"SL":0,"SR":0}
+  }]
+}
+```
+
+Supply the actual track IDs. Unmute the selected alternate tracks after
+opening a guide-matchback package; do not solo them. Only selected tracks
+contribute. Each must have 1–64 nonoverlapping top-level straight mono PCM24
+edits with a full original pin and enabled `set_native_pcm_clock`; clip/strip
+processing, playback changes, fades, level/pan automation, multicam control,
+links, muted inputs, a saved surround graph, active solo, or master processing
+are refused, not ignored. Timeline gaps print as exact digital silence. There
+is no mandatory 48k proxy: 48 kHz native samples are read at unity; a 96 kHz
+source uses the absolute native center (including odd phases) and the 257-tap
+centered Kaiser reconstruction. Every touched center must have all its actual
+source taps: leave 128 native samples of handles on either side, even across
+edit and output crop boundaries. There is no zero-extension at a missing take
+edge in this delivery profile. The 48k bed clock does not change the media.
+
+Every route names every speaker, explicitly including zeros. Signed linear
+coefficients range from -16 to 16. Tracks are summed in ascending track-ID
+order in f64; all three layouts consume the same scalar before any output
+cast. FLOAT32 retains over-unity program values with measured sample peaks.
+PCM24 refuses signal outside [-1, 8388607/8388608] instead of saturating;
+otherwise it rounds once to nearest, ties away from zero, without dither. No
+gain normalization, limiter, LFE crossover, noise shaping or measured true
+peak is implied.
+
+The BWF sample time reference is the supplied record-zero reference plus the
+start sample. The complete range must fit in one 48 kHz day. All outputs are
+new RIFF WAVEFORMATEXTENSIBLE files (masks `0x3`, `0x60f`, `0x63f`; the
+7.1 order is FL FR FC LFE BL BR SL SR). They are reopened before publication:
+`manifest.json` records original/input SHA, native clocks and FIR support
+intervals, exact edit/route map, sample peaks/over-unity counts, and header,
+entire-file and raw sample SHA-256 per deliverable. Output changes neither
+the edit nor the old mixer, and publication refuses an existing destination.
+
+This is a bounded production-sound **cue** printer, not a feature-length
+streaming dub stage: 1–16 tracks, 120 seconds maximum per print, at most
+192 MiB of unique native sources and 320 million source-word reads per job,
+with lower active session budgets respected. It uses blockwise output and
+single-pass shared FIR evaluation, with memory bounded by admitted physical
+source data plus one render block. Use exact contiguous crops for longer
+eligible takes. Windows/Linux create-only directory publication.

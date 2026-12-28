@@ -113,6 +113,7 @@ fn plan(p: &Project, req: &Request, end: u64) -> Result<Plan, String> {
                 .into(),
         );
     }
+    crate::media_pins::validate(p)?;
     native_pcm::validate_project(p)?;
     let mut media = BTreeMap::<String, Media>::new();
     let mut lanes = vec![];
@@ -405,7 +406,7 @@ fn run(s: &mut Session, args: &Value) -> Result<Value, String> {
         || !(1..=16).contains(&req.routes.len())
         || req.sample_frames * WIDTH as u64 > crate::guard::effective_limits().max_samples
     {
-        return Err("bed requires 1..16 routes, 1..120 seconds (or a shorter exact sample range), within aggregate session sample budget".into());
+        return Err("bed requires 1..16 routes and 1..5760000 record samples, within the aggregate session sample budget".into());
     }
     let end = req
         .record_start_sample
