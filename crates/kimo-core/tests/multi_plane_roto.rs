@@ -1154,6 +1154,7 @@ fn sealed_projective_bilinear_insert_native_magnification_and_schema() {
     let mut req = req;
     req["texture_filter"] = json!("projected_bilinear_integral");
     let mut soft_req = req.clone();
+    let mut moving_req = req.clone();
     let plan = c(&mut s, "apply_track_fit_plate_insert", req.clone());
     assert_eq!(plan["measurement_source"]["batch_id"], sealed["batch_id"]);
     for row in plan["area_rows"].as_array().unwrap() {
@@ -1301,4 +1302,130 @@ fn sealed_projective_bilinear_insert_native_magnification_and_schema() {
             .unwrap_err()
             .contains("schema_version 27")
     );
+
+    // Same measured raw host, this time with a four-member reviewed
+    // moving texture on the exact original 25/1 clock.
+    c(&mut s, "undo", json!({}));
+    let directory = d.0.join("moving-exr");
+    std::fs::create_dir(&directory).unwrap();
+    let mut members = Vec::new();
+    let mut seq_textures = Vec::new();
+    for i in 0..FRAMES {
+        let mut tex = texture_frame(9, 160);
+        for p in tex.d.chunks_exact_mut(4) {
+            p[0] += i as f32 * 0.75;
+            p[1] -= i as f32 * 0.125;
+        }
+        let n = 101 + i;
+        let file = format!("frame_{n:08}.exr");
+        let path = directory.join(&file);
+        kimo_core::color::interchange::write_exr(
+            &tex,
+            path.to_str().unwrap(),
+            0,
+            s.project.color_pipeline.reference_white,
+        )
+        .unwrap();
+        let raw = std::fs::read(&path).unwrap();
+        members.push(json!({"frame":n,"file":file,"bytes":raw.len(),"sha256":kimo_core::deps::sha256_hex(&raw)}));
+        seq_textures.push(tex);
+    }
+    let manifest = directory.join("manifest.json");
+    let m = json!({"schema":"kimo.verified-exr-sequence.1","width":9,"height":160,"first_frame":101,"rate":{"num":25,"den":1},"transfer":"scene_linear","gamut":0,"reference_white_nits":s.project.color_pipeline.reference_white,"storage":"float32","alpha":"straight","frames":members});
+    let mb = serde_json::to_vec(&m).unwrap();
+    std::fs::write(&manifest, &mb).unwrap();
+    moving_req["texture_path"] = json!(manifest);
+    moving_req["expect_texture_sha256"] = json!(kimo_core::deps::sha256_hex(&mb));
+    moving_req["texture_sequence"] = json!({"first_frame":101,"rate_num":25,"rate_den":1});
+    let before = serde_json::to_vec(&s.project).unwrap();
+    let history = s.undo.len();
+    let mut wrong = moving_req.clone();
+    wrong["texture_sequence"]["rate_num"] = json!(24);
+    assert!(dispatch(&mut s, "apply_track_fit_plate_insert", &wrong)
+        .unwrap_err()
+        .contains("exact matched rational clock"));
+    assert_eq!(before, serde_json::to_vec(&s.project).unwrap());
+    assert_eq!(history, s.undo.len());
+    let moving = c(&mut s, "apply_track_fit_plate_insert", moving_req.clone());
+    for (i, r) in moving["area_rows"].as_array().unwrap().iter().enumerate() {
+        assert_eq!(r["insert_frame"], 101 + i);
+    }
+    moving_req["dry_run"] = json!(false);
+    moving_req["expect_revision"] = moving["revision"].clone();
+    moving_req["expect_plan_sha256"] = moving["plan_sha256"].clone();
+    assert_eq!(
+        c(&mut s, "apply_track_fit_plate_insert", moving_req)["applied"],
+        true
+    );
+    let mut words = Vec::new();
+    let mut err: f64 = 0.;
+    for i in 0..FRAMES {
+        let native = frame(&mut s, i).d;
+        let (expected, untouched) =
+            independent_bilinear_insert(&original[i], &seq_textures[i], hs[0][i], hs[1][i]);
+        for (n, e) in native.iter().zip(&expected) {
+            err = err.max((*n as f64 - *e as f64).abs());
+        }
+        for (j, z) in untouched.iter().enumerate() {
+            if *z {
+                assert_eq!(&native[4 * j..4 * j + 4], &original[i][4 * j..4 * j + 4]);
+            }
+        }
+        words.push(native);
+    }
+    assert!(
+        err < 2e-6,
+        "moving verified texture all words max error {err}"
+    );
+    let refs = s.project.external_refs();
+    assert_eq!(
+        refs.iter()
+            .filter(|r| r.field.contains(".strings.insert_member_"))
+            .count(),
+        FRAMES
+    );
+    // Deliberately reposition the prepared cache and query fractional
+    // subframes held by the same native source-frame clock, not texture time.
+    for i in [3, 0, 2, 1, 0, 3] {
+        let t = (i as f64 + 0.375) / FPS;
+        render::prepare_at(&s.project, &mut s.cache, Some(t)).unwrap();
+        assert_eq!(
+            render::render_frame_opts(&s.project, t, &s.cache, true)
+                .unwrap()
+                .d,
+            words[i]
+        );
+    }
+    let saved = d.0.join("moving.kimo");
+    c(&mut s, "save_project", json!({"path":saved}));
+    let mut doc: Value = serde_json::from_slice(&std::fs::read(&saved).unwrap()).unwrap();
+    assert_eq!(doc["kimo"]["schema_version"], 28);
+    let mut loaded = Session::new();
+    c(&mut loaded, "load_project", json!({"path":saved}));
+    for i in [2, 0, 3, 1] {
+        assert_eq!(frame(&mut loaded, i).d, words[i]);
+    }
+    doc["kimo"]["schema_version"] = json!(27);
+    std::fs::write(&saved, serde_json::to_vec(&doc).unwrap()).unwrap();
+    assert!(
+        dispatch(&mut loaded, "load_project", &json!({"path":saved}))
+            .unwrap_err()
+            .contains("schema_version 28")
+    );
+    // Same verified frame on the warm cache must not bypass dependency check.
+    let path = directory.join("frame_00000103.exr");
+    let bytes = std::fs::read(&path).unwrap();
+    let mut changed = bytes.clone();
+    let last = changed.len() - 1;
+    changed[last] ^= 1;
+    std::fs::write(&path, changed).unwrap();
+    let t = 2. / FPS;
+    render::prepare_at(&loaded.project, &mut loaded.cache, Some(t)).unwrap();
+    assert!(
+        render::render_frame_opts(&loaded.project, t, &loaded.cache, true)
+            .unwrap_err()
+            .contains("reviewed SHA256")
+    );
+    std::fs::write(&path, bytes).unwrap();
+    assert_eq!(frame(&mut loaded, 2).d, words[2]);
 }
