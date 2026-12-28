@@ -101,6 +101,7 @@ enum Profile {
     Environment { gamut: usize, white: f64, reviewed: bool },
     StMap((usize, usize)),
     AuxDepth((usize, usize)),
+    HoldoutDepth { dims: (usize, usize), concurrent_bytes: usize },
     AuxNormal((usize, usize)),
     AuxMotion((usize, usize)),
     AuxBeauty((usize, usize), bool, Alpha),
@@ -125,12 +126,21 @@ impl Profile {
         match self {
             Self::Extraction | Self::NativeStill(_) | Self::Environment { .. } => None,
             Self::StMap(d) | Self::AuxDepth(d) | Self::AuxNormal(d) | Self::AuxMotion(d) | Self::AuxBeauty(d, _, _) | Self::Crypto(d) => Some(d),
-            Self::ReturnBeauty { dims, .. } | Self::CompositePlate { dims, .. } => Some(dims),
+            Self::ReturnBeauty { dims, .. } | Self::CompositePlate { dims, .. } | Self::HoldoutDepth { dims, .. } => Some(dims),
         }
     }
     fn depth_inf(self, mask: u8, v: f32) -> bool {
         matches!(self, Self::AuxDepth(_)) && mask & 8 == 0 && v == f32::INFINITY
     }
+}
+/// Exact arithmetic used by the registered EXR decoder's workspace
+/// admission. Native producers can preflight the same bound from their
+/// known writer encoding before retaining optional scene caches.
+pub(crate) fn registered_workspace_bytes(pixels: usize, raw_block: usize, chunks: usize) -> Result<usize, String> {
+    pixels.checked_mul(32)
+        .and_then(|v| raw_block.checked_mul(6).and_then(|b| v.checked_add(b)))
+        .and_then(|v| chunks.checked_mul(24).and_then(|b| v.checked_add(b)))
+        .ok_or_else(|| "EXR extraction memory overflow".into())
 }
 fn load_registered(r: &Request, src: &Path, profile: Profile) -> Result<Loaded, String> {
     let native = matches!(profile, Profile::NativeStill(_) | Profile::Environment { .. });
@@ -228,6 +238,18 @@ fn load_registered(r: &Request, src: &Path, profile: Profile) -> Result<Loaded, 
         Profile::StMap(_) => validate_st_header(part, &r.channels)?,
         Profile::AuxDepth(_) | Profile::AuxNormal(_) | Profile::AuxMotion(_) => {
             validate_aux_header(part, &r.channels, false, false)?
+        }
+        Profile::HoldoutDepth { .. } => {
+            // This native profile is a complete two-channel raw data raster,
+            // not a beauty image, an inferred crop or a lens transform.
+            if meta.headers.len()!=1 || part.channels.list.len()!=2
+                || part.data_window()!=display || display.position!=Vec2(0,0)
+                || part.own_attributes.world_to_camera.is_some()
+                || part.own_attributes.world_to_normalized_device.is_some()
+                || explicit_kimo_alpha(part)?.is_some() {
+                return Err("registered foreground holdout requires one full origin-zero Z/M FLOAT32 raster with no embedded camera matrices or alpha association".into());
+            }
+            validate_aux_header(part,&r.channels,true,false)?;
         }
         Profile::Crypto(_) => validate_aux_header(part, &r.channels, false, true)?,
         Profile::AuxBeauty(_, crypto, declared_alpha) => {
@@ -329,17 +351,14 @@ fn load_registered(r: &Request, src: &Path, profile: Profile) -> Result<Loaded, 
     }
     let n = checked_pixels(w, h)?;
     // Output and coverage bits, plus bounded block decompression/work tables.
-    let bytes = n
-        .checked_mul(32)
-        .and_then(|v| v.checked_add(raw.saturating_mul(6)))
-        .and_then(|v| v.checked_add(chunks * 24))
-        .ok_or("EXR extraction memory overflow")?;
+    let bytes = registered_workspace_bytes(n, raw, chunks)?;
     if let Profile::NativeStill(budget) = profile {
         if bytes > budget {
             return Err(format!("ordinary EXR needs {bytes} bytes for bounded native decoding; cache budget is {budget}"));
         }
     }
-    crate::resource_limits::reserve(bytes)?;
+    let margin=match profile { Profile::HoldoutDepth{concurrent_bytes,..}=>concurrent_bytes,_=>0 };
+    crate::resource_limits::reserve(bytes.checked_add(margin).ok_or("registered holdout decode workspace overflow")?)?;
 
     let alpha_name = if native {
         part.channels.list.iter().any(|c| c.name.eq("A")).then_some("A")
@@ -962,6 +981,16 @@ fn registration(h: &exr::meta::header::Header) -> Registration {
 /// ordinary picture, but its pixel footprints/visibility cannot be paired
 /// with a single pinhole depth/ID/normal/motion ray or planar shadow map.
 fn validate_registered_camera_marker(h: &exr::meta::header::Header) -> Result<(), String> {
+    // Classify an explicitly aperture-resolved producer before checking its
+    // dependent lens fields. EXR attributes are hash maps: otherwise a radius
+    // or sample count could be visited before the camera model, leading to
+    // inconsistent, less actionable diagnostics for the same valid image.
+    if h.own_attributes.other.iter().chain(h.shared_attributes.other.iter()).any(
+        |(key, value)| key.eq("kimoCameraModel")
+            && matches!(value, AttributeValue::Text(t) if t.eq("thin_lens_uniform_disk")),
+    ) {
+        return Err("registered EXR requires pinhole projection; an explicitly finite-aperture resolved image cannot be paired with pinhole geometry or shadow registration".into());
+    }
     let mut pinhole = false;
     let mut focus = None;
     let mut radius = None;
@@ -1404,6 +1433,23 @@ pub(crate) fn registered_composite_plate(
     let declared_alpha=if associated {Alpha::Associated} else {Alpha::Straight};
     let x=load_registered(&r,src,Profile::CompositePlate {dims,declared_alpha,gamut,white})?;
     Ok(crate::effects::Frame {w:dims.0,h:dims.1,d:x.pixels.into_flattened()})
+}
+
+/// Strict raw native foreground holdout from a private verified stage member.
+/// Exactly Z/M channels, full display/data raster, no transfer, color matrix,
+/// alpha association, crop fill, guessed registration or channel normalization.
+/// The caller verifies byte identity and explicitly validates coverage/depth.
+pub(crate) fn registered_holdout(
+    src:&Path,dims:(usize,usize),concurrent_bytes:usize
+)->Result<Vec<[f32;4]>,String>{
+    let r=Request{source_path:String::new(),path:String::new(),part_index:0,
+        channels:Channels{r:"Z".into(),g:"Z".into(),b:"Z".into(),a:Some("M".into())},
+        domain:Domain::Data,alpha_mode:Some(Alpha::Straight)};
+    let loaded=load_registered(&r,src,Profile::HoldoutDepth{dims,concurrent_bytes})?;
+    if loaded.mapped!=dims.0.checked_mul(dims.1).ok_or("registered holdout raster size overflow")?{
+        return Err("registered foreground holdout must decode every Z/M sample".into());
+    }
+    Ok(loaded.pixels)
 }
 
 pub(crate) fn registered_aux(

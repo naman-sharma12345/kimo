@@ -174,6 +174,15 @@ pub fn export_high(p:&Project,path:&str,format:&str,crf:u32)->Result<f64,String>
 pub(crate) fn export_high_with(p:&Project,path:&str,format:&str,crf:u32,delivery_settings:&Pipeline,transform:impl FnMut(&mut Frame,u64)->Result<(),String>)->Result<f64,String>{
     crate::render::staged_output::publish_completed(path,|dest|encode_high_with(p,dest,format,crf,delivery_settings,None,true,transform))
 }
+/// Explicit post-encode verification of the staged complete master, including
+/// its audio mux if present. A failed verifier does not publish the output.
+#[cfg(feature="native-ocio")]
+pub(crate) fn export_high_with_postverify<T>(p:&Project,path:&str,format:&str,crf:u32,delivery_settings:&Pipeline,transform:impl FnMut(&mut Frame,u64)->Result<(),String>,verify:impl FnOnce(&str)->Result<T,String>)->Result<(f64,T),String>{
+    crate::render::staged_output::publish_completed(path,|dest|{
+        let duration=encode_high_with(p,dest,format,crf,delivery_settings,None,true,transform)?;
+        Ok((duration,verify(dest)?))
+    })
+}
 /// The same high-bit compositor/output transform as existing masters, on
 /// an exact frame interval, without the independent legacy stereo mix.
 /// PNG RGB48 in MOV and FFV1 RGB16 in MKV are lossless integer display

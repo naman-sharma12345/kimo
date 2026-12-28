@@ -294,6 +294,7 @@ fn valid_clock(c: &Clock) -> bool {
 fn bounds(c: &Clip, clock: &Clock) -> Result<(usize, usize), AudioError> {
     let a = &c.audio;
     if !valid_clock(clock)
+        || a.tempo_conform.is_some()
         || !matches!(c.source, Source::Media { .. })
         || c.speed != 1.
         || c.speed_curve.is_some()

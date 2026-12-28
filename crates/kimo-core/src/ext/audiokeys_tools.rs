@@ -54,7 +54,7 @@ pub fn commands() -> Vec<Command> { vec![
             let Source::Media { asset } = &src.source else { return Err(format!("source clip {sid} is not a media clip: its audio cannot be read")) };
             crate::media_pins::verify_asset(&ss.project, asset)?;
             let ast = ss.project.assets.get(asset).ok_or_else(|| format!("asset {asset} missing"))?;
-            let pcm = crate::audio::decode_clip(&ss.project.resolve(&ast.path), src);
+            let pcm = if src.audio.tempo_conform.is_some(){crate::audio::strict_decode_asset(&ss.project,&ss.project.resolve(&ast.path),src).map_err(|e|e.to_string())?}else{crate::audio::decode_clip(&ss.project.resolve(&ast.path), src)};
             if pcm.len() < 2 { return Err(format!("clip {sid} has no audio to read")); }
             let sig = crate::audiokeys::band_signal(&pcm, crate::audio::SR as f64, &channel, &band);
             let n = (((end - start) * fps) + 1e-6).floor() as usize + 1; let lts: Vec<f64> = (0..n).map(|i| (start + i as f64 / fps).min(end)).collect();

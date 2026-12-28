@@ -38,13 +38,35 @@ pub fn deep_glow_tints(n: usize, a: [f32; 3], b: [f32; 3]) -> Vec<[f32; 3]> { (0
 pub(crate) fn mode(pr: &Params, t: f64) -> bool { p(pr, "mode", 0.0, t) >= 0.5 }
 pub(crate) fn support_of(pr: &Params, t: f64) -> usize { deep_glow_support(p(pr, "falloff", 0.0, t).round().max(0.0) as u32, p(pr, "radius", 12.0, t).clamp(0.1, 512.0), p(pr, "iterations", 5.0, t).round().max(1.0) as usize) }
 
-/// One separable pass of 3-channel data (stride 3) with clamped edges, src -> dst.
-fn pass(src: &[f32], dst: &mut [f32], w: usize, h: usize, k: &[f32], horiz: bool) {
-    let r = ((k.len() - 1) / 2) as isize;
-    crate::par::rows_mut(dst, w * 3, |y, out| { for x in 0..w { let mut acc = [0f32; 3];
-        for (i, kv) in k.iter().enumerate() { let o = i as isize - r; let (sx, sy) = if horiz { ((x as isize + o).clamp(0, w as isize - 1) as usize, y) } else { (x, (y as isize + o).clamp(0, h as isize - 1) as usize) };
-            let s = (sy * w + sx) * 3; acc[0] += src[s] * kv; acc[1] += src[s + 1] * kv; acc[2] += src[s + 2] * kv; }
-        out[x * 3..x * 3 + 3].copy_from_slice(&acc); } });
+mod convolve;
+
+pub(crate) fn gaussian_pass<const C: usize>(
+    src: &[f32], dst: &mut [f32], w: usize, h: usize, k: &[f32], horiz: bool,
+) {
+    debug_assert_eq!(src.len(), w * h * C);
+    debug_assert_eq!(src.len(), dst.len());
+    crate::par::rows_mut(dst, w * C, |y, out| convolve::row::<C>(src, out, y, k, horiz));
+}
+
+fn accumulate_glow(bp: &[f32], w: usize, h: usize, comps: &[(f32, f32)], tints: &[[f32; 3]], scale: f32) -> Vec<f32> {
+    #[cfg(all(feature = "gpu2d", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    if std::env::var("KIMO_GPU_GLOW").as_deref() == Ok("1") {
+        if let Ok(rgb) = crate::gpu2d::deep::accumulate(bp, w, h, comps, tints, scale) {
+            return rgb;
+        }
+    }
+    let n = w * h;
+    let (mut tmp, mut out, mut acc) = (vec![0f32; n * 3], vec![0f32; n * 3], vec![0f32; n * 3]);
+    for (ci, &(sigma, weight)) in comps.iter().enumerate() {
+        crate::guard::check();
+        let taps = gaussian_kernel_1d(sigma * scale);
+        gaussian_pass::<3>(bp, &mut tmp, w, h, &taps, true);
+        gaussian_pass::<3>(&tmp, &mut out, w, h, &taps, false);
+        for i in 0..n {
+            for j in 0..3 { acc[i * 3 + j] += out[i * 3 + j] * weight * tints[ci][j]; }
+        }
+    }
+    acc
 }
 
 /// glow mode 1. Params: amount, radius, threshold, knee, falloff, iterations, exposure, color_a_r/g/b, color_b_r/g/b, linear.
@@ -64,17 +86,11 @@ pub fn apply_deep(pr: &Params, f: &mut Frame, t: f64) {
         // half the sigma (one half-res pixel spans two full-res pixels, so this targets the same
         // real-world blur extent), accumulate at half res, upsample the SUM once at the end (cheaper
         // than upsampling every component separately, and avoids compounding upsample blur per tap).
-        let (bp_half, hw, hh) = downsample2x(&bp, w, h); let hn = hw * hh;
-        let (mut tmp, mut out) = (vec![0f32; hn * 3], vec![0f32; hn * 3]); let mut acc_half = vec![0f32; hn * 3];
-        for (ci, &(s, wt)) in comps.iter().enumerate() { crate::guard::check(); let k = gaussian_kernel_1d((s * 0.5).max(1e-3));
-            pass(&bp_half, &mut tmp, hw, hh, &k, true); pass(&tmp, &mut out, hw, hh, &k, false);
-            let tn = tints[ci]; for i in 0..hn { for j in 0..3 { acc_half[i * 3 + j] += out[i * 3 + j] * wt * tn[j]; } } }
+        let (bp_half, hw, hh) = downsample2x(&bp, w, h);
+        let acc_half = accumulate_glow(&bp_half, hw, hh, &comps, &tints, 0.5);
         upsample2x(&acc_half, hw, hh, w, h)
     } else {
-        let (mut tmp, mut out, mut acc) = (vec![0f32; n * 3], vec![0f32; n * 3], vec![0f32; n * 3]);
-        for (ci, &(s, wt)) in comps.iter().enumerate() { crate::guard::check(); let k = gaussian_kernel_1d(s); pass(&bp, &mut tmp, w, h, &k, true); pass(&tmp, &mut out, w, h, &k, false);
-            let tn = tints[ci]; for i in 0..n { for j in 0..3 { acc[i * 3 + j] += out[i * 3 + j] * wt * tn[j]; } } }
-        acc
+        accumulate_glow(&bp, w, h, &comps, &tints, 1.0)
     };
     for i in 0..n { let gl = [acc[i * 3] * gain, acc[i * 3 + 1] * gain, acc[i * 3 + 2] * gain]; if gl == [0.0; 3] { continue; }
         let a = f.d[i * 4 + 3]; let an = a + (1.0 - a) * gl[0].max(gl[1]).max(gl[2]).clamp(0.0, 1.0); if an <= 1e-6 { continue; }

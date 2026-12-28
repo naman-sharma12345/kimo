@@ -7,6 +7,9 @@
 use super::kit::*;
 use crate::keyframe::{Handle, Prop};
 
+#[path = "keyframe_graph/smooth.rs"]
+mod smooth;
+
 fn prop_mut<'a>(ss: &'a mut Session, a: &Value) -> Result<&'a mut Prop, String> {
     let cid = str_arg(a, "clip_id")?.to_string(); let k = str_arg(a, "property")?.to_string();
     let c = ss.project.find_clip_mut(&cid).ok_or_else(|| format!("no such clip '{cid}'"))?;
@@ -93,7 +96,12 @@ pub fn commands() -> Vec<Command> {
         ("out_speed", n("units per second leaving the key")), ("out_influence", n("percent 0.1..100 of the next segment the outgoing handle reaches"))]);
     let mut ce = target(); ce.push(("to", json!({"type":"array","items":{"type":"object","properties":{"clip_id":{"type":"string"},"property":{"type":"string"},"effect_id":{"type":"string"}},"required":["property"]},"description":"properties to receive the ease, key by key"})));
     let mut kg = target(); kg.push(("samples", n("graph samples, default 48")));
+    let mut smooth_args = target();
+    smooth_args.push(("tension", n("0..1, from continuous shape-preserving velocity to a full stop at each key. Default 0.")));
+    smooth_args.push(("endpoints", json!({"type":"string","enum":["rest","linear"],"description":"Start and end at rest (default) or use adjacent segment speed."})));
     vec![
+        Command { name: "smooth_keyframes", description: "Smooth a clip or effect curve without overshoot using editable Bezier velocity handles. Preserves times, values, holds and local extrema. Rejects expression-driven properties. Use batch for multiple properties and key_graph to inspect results.", mutates: true,
+            schema: obj(smooth_args, &["clip_id","property"]), run: smooth::apply },
         Command { name: "set_key_velocity", description: "Graph-editor control of one key: speed (units/s) and influence (%) of its incoming and outgoing handles, like After Effects' Keyframe Velocity. speed 0 + influence 33.3 = easy ease; higher influence = a longer, softer ease; a non-zero speed carries momentum through the key.", mutates: true,
             schema: obj(sv, &["clip_id","property","time"]), run: set_key_velocity },
         Command { name: "copy_ease", description: "Copy one property's keyframe easing (preset ease, bezier, handle speed and influence) onto other properties key by key. Easing is rescaled to each target's own timing and values, so x, y, scale and opacity move with the same feel.", mutates: true,

@@ -18,7 +18,7 @@ enum Alpha {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Plate {
+pub(super) struct Plate {
     path: String,
     camera_registered: bool,
     alpha_mode: Alpha,
@@ -30,7 +30,7 @@ fn read<T: serde::de::DeserializeOwned>(a: &Value, k: &str) -> Result<T, String>
     )
     .map_err(|e| format!("{k}: {e}"))
 }
-fn load_plate(p: &Plate, w: usize, h: usize, gamut: usize, white: f64, joint: bool) -> Result<Frame, String> {
+pub(super) fn load_plate(p: &Plate, w: usize, h: usize, gamut: usize, white: f64, joint: bool) -> Result<Frame, String> {
     if !p.camera_registered {
         return Err("invalid_registration: assert the plate is already matched to scene.camera (undistorted pinhole, centered square pixels, no reframe)".into());
     }

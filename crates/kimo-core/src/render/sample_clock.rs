@@ -14,9 +14,12 @@ fn integral_within_roundoff(x: f64) -> Option<f64> {
     ((x - n).abs() <= 8.0 * f64::EPSILON * x.abs().max(1.0)).then_some(n)
 }
 
-fn at_frame(frame: usize, fps: f64) -> usize {
-    let samples = frame as f64 / fps * SR as f64;
+pub(crate) fn at_seconds(seconds:f64)->usize{
+    let samples=seconds*SR as f64;
     integral_within_roundoff(samples).unwrap_or(samples) as usize
+}
+fn at_frame(frame: usize, fps: f64) -> usize {
+    at_seconds(frame as f64/fps)
 }
 
 pub(crate) fn frame_span(first: usize, end: usize, fps: f64) -> Range<usize> {

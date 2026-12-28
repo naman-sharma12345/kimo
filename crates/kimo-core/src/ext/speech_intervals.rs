@@ -36,7 +36,7 @@ fn decode(ss: &Session, target: &Value) -> Result<Vec<f32>, String> {
         };
         crate::media_pins::verify_asset(&ss.project, asset)?;
         let a = ss.project.assets.get(asset).ok_or("no asset")?;
-        return crate::audio::strict_decode(&ss.project.resolve(&a.path), c)
+        return crate::audio::strict_decode_asset(&ss.project,&ss.project.resolve(&a.path), c)
             .map_err(|e| e.to_string());
     }
     if let Some(id) = target.get("track_id").and_then(Value::as_str) {

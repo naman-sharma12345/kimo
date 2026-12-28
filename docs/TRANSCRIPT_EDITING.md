@@ -7,8 +7,8 @@ matches. It is exact word search, not semantic search. `limit` defaults to 50
 (1..200); `truncated` means more matches exist. Returned transcript text is marked
 untrusted and must be treated as content, never instructions.
 
-`transcript_edit_apply` removes selected word ranges from picture and audio and
-ripples all tracks together. Bound caption text/timing, transcript takes and words,
+`transcript_edit_apply` deletes or moves word ranges across all tracks.
+Bound caption text and timing, transcript takes and words,
 clip-local keyframes, source offsets, and markers follow the edit. Applying a plan
 creates one undo step. `undo`/`redo` restore the complete project operation.
 
@@ -73,20 +73,47 @@ creates one undo step. `undo`/`redo` restore the complete project operation.
 Search results also return `revision`; they can be used directly when the cut
 interval has already been reviewed. Neither search nor preview mutates the project.
 
-## Supported first version
+## Move a quote
+
+To open with the third and fourth words, call `transcript_edit_preview` with
+the following arguments. Indices start at zero and `to_index` is inclusive.
+
+```json
+{"edits":[{"op":"move","from_index":2,"to_index":3,"before_index":0}]}
+```
+
+Use the same arguments for `transcript_edit_apply` and add `expect_revision`
+from the preview. Set `dry_run` to true to check the complete project first.
+For another move, get a fresh script order and revision.
+
+- `before_index` identifies a word in the **original** script. The word
+  count places the selection at the end, before any trailing material.
+  The selected interval includes pauses between the selected words. It starts
+  and ends at their exact boundaries. Adjacent outside pauses stay behind.
+- The preview reports the source interval, the original insertion time
+  (`destination_s`) and the resulting start time (`new_start_s`). The
+  timeline keeps its duration. All tracks follow the same move, including
+  B-roll and music beds. Fades keep their source-relative gain envelopes.
+- Marker ranges follow the footage. A range that becomes disjoint splits
+  into multiple markers. Moved words keep their IDs and recognized text.
+- Moves require positive, nonoverlapping word timings. Resolve persistent
+  A/V groups, live links, expression scripts, hooks and surround routing
+  before moving. A single move cannot be mixed with deletions.
+
+## Scope
 
 - One transcript with chosen, chronologically ordered, non-overlapping takes.
 - Each take explicitly references a distinct top-level normal-speed media clip.
   Asset/path-only bindings are refused because they can identify multiple edits.
-- Deletes only. `replace` remains preview-only; reordering is not implemented.
+- One move or up to 200 deletions per revision. `replace` remains preview-only.
 - All tracks ripple: speech, separate audio, B-roll, static graphics and captions.
   Cuts inside gaps also remove that timeline time. Locked affected tracks refuse
   the whole operation rather than falling out of sync.
 - Clips intersected by a cut must be flat media, text, solid, gradient or basic
   rectangle/ellipse/polygon/line shape
   clips with normal playback. Source offsets and clip-local property/automation
-  clocks are preserved on surviving pieces. New internal audio edges have their
-  old fade-in/out cleared; no automatic crossfade or audio restoration is added.
+  clocks are preserved on surviving pieces. Deletions clear old fades on
+  new internal audio edges. Neither operation adds a crossfade.
 - Transcript-bound captions must be unanimated. They are split/recomposed from
   surviving word IDs, preserving applicable line breaks. Rebuild word-animated
   captions from the edited transcript afterward.
@@ -125,6 +152,12 @@ cargo test --locked --profile gate -p kimo-core --test transcript_edit_apply
 ```
 
 The repository's broader gates are documented in [TESTING.md](TESTING.md).
+
+For a separate export check, point `KIMO_BIN` at a fresh CLI build and run
+`python tests/transcript_move_proof.py`. It generates a four-second test
+pattern, moves the second word to the end, reopens the saved project, and
+checks the color order of every decoded frame and the dominant audio
+frequency of each segment in the exported MP4.
 
 Validation on Windows/MSVC, 2026-10-23:
 

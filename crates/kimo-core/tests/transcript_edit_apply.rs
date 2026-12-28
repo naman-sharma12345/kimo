@@ -454,6 +454,193 @@ fn search_limit_reports_truncation_and_respects_whole_words() {
 }
 
 #[test]
+fn transcript_move_reorders_all_tracks_cues_and_markers_in_one_undo() {
+    let (mut ss, _, clip) = fixture();
+    let t = call(&mut ss, "add_track", json!({}))["track_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let cue = caption(&mut ss, &t, &["w1", "w2", "w3", "w4"], 0., 4.);
+    call(&mut ss, "add_marker", json!({"time":2.25,"name":"point"}));
+    call(
+        &mut ss,
+        "add_marker",
+        json!({"time":1.5,"duration":1.0,"name":"span"}),
+    );
+    for (time, value) in [(0., 0.), (4., 40.)] {
+        call(
+            &mut ss,
+            "set_keyframe",
+            json!({"clip_id":clip,"property":"x","time":time,"value":value,"ease":"linear"}),
+        );
+    }
+    let before = project(&ss);
+    let depth = ss.undo.len();
+    let edits = json!([{"op":"move","from_index":2,"to_index":3,"before_index":0}]);
+    let preview = preview(&mut ss, edits.clone());
+    assert_eq!(preview["plan"][0]["new_start_s"], 0.);
+    assert_eq!(preview["affected_cues"][0]["words_touched"], 4);
+    let mut args = json!({"edits":edits,"expect_revision":preview["revision"],"dry_run":true});
+    let dry = call(&mut ss, "transcript_edit_apply", args.clone());
+    assert_eq!(project(&ss), before);
+    assert_eq!(ss.undo.len(), depth);
+    args["dry_run"] = json!(false);
+    let applied = call(&mut ss, "transcript_edit_apply", args.clone());
+    assert_eq!(applied["created_clip_ids"], dry["created_clip_ids"]);
+    assert_eq!(applied["removed_words"], 0);
+    assert_eq!(ss.project.duration(), 4.);
+    assert_eq!(ss.undo.len(), depth + 1);
+    let tr = &ss.project.editorial.transcripts["tr1"];
+    let words = tr.script_words();
+    assert_eq!(
+        words.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(),
+        ["w3", "w4", "w1", "w2"]
+    );
+    for (i, w) in words.iter().enumerate() {
+        assert_eq!(w.start, i as f64);
+    }
+    let slice = ss
+        .project
+        .find_clip(tr.takes[0].source.clip_id.as_ref().unwrap())
+        .unwrap();
+    assert_eq!((slice.start, slice.in_point, slice.duration), (0., 2., 2.));
+    assert!((slice.props["x"].at(0.5) - 25.).abs() < 1e-6);
+    let group = &ss.project.editorial.captions[&cue];
+    assert_eq!(group.clips.len(), 2);
+    let texts = group
+        .clips
+        .iter()
+        .map(|id| match &ss.project.find_clip(id).unwrap().source {
+            Source::Text { text, .. } => text.as_str(),
+            _ => panic!(),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(texts, ["world again", "Hello um"]);
+    let spans = ss
+        .project
+        .markers
+        .iter()
+        .map(|m| (m.time, m.duration))
+        .collect::<Vec<_>>();
+    assert_eq!(spans, [(0., 0.5), (0.25, 0.), (3.5, 0.5)]);
+    assert_ne!(ss.project.markers[0].id, ss.project.markers[2].id);
+    let after = project(&ss);
+    fails_unchanged(&mut ss, args, "project_drift");
+    call(&mut ss, "undo", json!({}));
+    assert_eq!(project(&ss), before);
+    call(&mut ss, "redo", json!({}));
+    assert_eq!(project(&ss), after);
+    delete(&mut ss, 1, 1);
+    assert_eq!(ss.project.duration(), 3.);
+}
+
+#[test]
+fn transcript_move_original_indices_in_both_directions_and_to_end() {
+    for from in 0..4usize {
+        for to in from..4 {
+            for before in 0..=4 {
+                if (from..=to + 1).contains(&before) {
+                    continue;
+                }
+                let (mut ss, _, _) = fixture();
+                let edits =
+                    json!([{"op":"move","from_index":from,"to_index":to,"before_index":before}]);
+                let p = preview(&mut ss, edits.clone());
+                call(
+                    &mut ss,
+                    "transcript_edit_apply",
+                    json!({"edits":edits,"expect_revision":p["revision"]}),
+                );
+                let mut expected = vec![0, 1, 2, 3];
+                let moved: Vec<_> = expected.drain(from..=to).collect();
+                let insert = if before < from {
+                    before
+                } else {
+                    before - moved.len()
+                };
+                expected.splice(insert..insert, moved);
+                let script = ss.project.editorial.transcripts["tr1"].script_words();
+                for (i, old) in expected.into_iter().enumerate() {
+                    assert_eq!(script[i].id, format!("w{}", old + 1));
+                    assert_eq!(script[i].start, i as f64);
+                    assert_eq!(script[i].src_start, old as f64);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn decimal_move_preserves_each_caption_binding_once_and_keeps_trailing_video() {
+    let (mut ss, _, _) = fixture();
+    let tr = ss.project.editorial.transcripts.get_mut("tr1").unwrap();
+    for (w, (start, end)) in
+        tr.words
+            .iter_mut()
+            .zip([(0.1, 0.3), (0.3, 0.7), (0.9, 1.4), (1.5, 2.7)])
+    {
+        w.src_start = start;
+        w.src_end = end;
+    }
+    tr.derive_times();
+    let t = call(&mut ss, "add_track", json!({}))["track_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let cue = caption(&mut ss, &t, &["w1", "w2", "w3", "w4"], 0.1, 2.7);
+    let edits = json!([{"op":"move","from_index":0,"before_index":4}]);
+    let plan = preview(&mut ss, edits.clone());
+    call(
+        &mut ss,
+        "transcript_edit_apply",
+        json!({"edits":edits,"expect_revision":plan["revision"]}),
+    );
+    let e = &ss.project.editorial;
+    let ids = e.captions[&cue]
+        .clips
+        .iter()
+        .flat_map(|id| e.cue_words[id].word_ids.iter().map(String::as_str))
+        .collect::<Vec<_>>();
+    assert_eq!(ids, ["w2", "w3", "w4", "w1"]);
+    let w = e.transcripts["tr1"].script_words();
+    assert!((w[3].end - 2.7).abs() < 1e-9);
+    assert!((ss.project.duration() - 4.).abs() < 1e-9);
+}
+
+#[test]
+fn invalid_mixed_and_locked_moves_are_atomic() {
+    let (mut ss, _, _) = fixture();
+    let edits = json!([{"op":"move","from_index":1,"before_index":4}]);
+    let revision = preview(&mut ss, edits.clone())["revision"].clone();
+    for v in [
+        json!(-1),
+        json!(1),
+        json!(2),
+        json!(1.5),
+        json!(5),
+        Value::Null,
+    ] {
+        fails_unchanged(
+            &mut ss,
+            json!({"edits":[{"op":"move","from_index":1,"before_index":v}],"expect_revision":revision}),
+            "",
+        );
+    }
+    fails_unchanged(
+        &mut ss,
+        json!({"edits":[edits[0],{"op":"delete","from_index":0}],"expect_revision":revision}),
+        "one edit",
+    );
+    ss.project.tracks[0].locked = true;
+    let revision = preview(&mut ss, edits.clone())["revision"].clone();
+    fails_unchanged(
+        &mut ss,
+        json!({"edits":edits,"expect_revision":revision}),
+        "locked",
+    );
+}
+
+#[test]
 fn real_ffmpeg_media_keeps_surviving_frames_and_audio_in_sync() {
     use kimo_core::{audio, render};
     if std::process::Command::new("ffmpeg")
@@ -522,6 +709,43 @@ fn real_ffmpeg_media_keeps_surviving_frames_and_audio_in_sync() {
         .map(|(a, b)| (a - b).abs())
         .fold(0.0_f32, f32::max);
     assert!(error < 1e-4, "audio alignment error {error}");
+    call(&mut ss, "undo", json!({}));
+    // The cut passes through both envelopes, so resetting or restarting
+    // either fade changes the decoded audio even with exact source offsets.
+    let audio = &mut ss.project.tracks[0].cm(0).audio;
+    audio.fade_in = 2.5;
+    audio.fade_out = 2.5;
+    audio.fade_curve = "equal_power".into();
+    let old = audio::mix_strict(&ss.project).unwrap();
+    let edits = json!([{"op":"move","from_index":1,"before_index":4}]);
+    let revision = preview(&mut ss, edits.clone())["revision"].clone();
+    call(
+        &mut ss,
+        "transcript_edit_apply",
+        json!({"edits":edits,"expect_revision":revision}),
+    );
+    let reordered = audio::mix_strict(&ss.project).unwrap();
+    assert_eq!(reordered.len(), old.len());
+    for (index, source) in [0usize, 2, 3, 1].into_iter().enumerate() {
+        let stride = 48000 * 2;
+        let error = reordered[index * stride..][..stride]
+            .iter()
+            .zip(&old[source * stride..][..stride])
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            error < 1e-4,
+            "moved audio mismatch at second {index}: {error}"
+        );
+        let (now, then) = (index as f64 + 0.5, source as f64 + 0.5);
+        let (mut a, mut b) = (render::Cache::new(), render::Cache::new());
+        render::prepare_at(&original, &mut a, Some(then)).unwrap();
+        render::prepare_at(&ss.project, &mut b, Some(now)).unwrap();
+        assert_eq!(
+            render::render_frame(&original, then, &a).unwrap().d,
+            render::render_frame(&ss.project, now, &b).unwrap().d
+        );
+    }
     std::fs::remove_file(path).unwrap();
 }
 

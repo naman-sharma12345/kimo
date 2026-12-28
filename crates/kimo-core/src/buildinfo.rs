@@ -31,9 +31,13 @@ pub(crate) fn project_schema_version(project: &crate::model::Project) -> u32 {
     if crate::audio::native_pcm::schema_has(project) { return 24; }
     if crate::vfx_graph::project_has_multi_plane_roto(project) { return 23; }
     if crate::vfx_graph::project_has_multi_backing(project) { return 22; }
+    if crate::color::view_video::project_uses_pinned_ocio_hlg(project) { return 21; }
     if crate::proxy::verified::has_vfr(project) { return 21; }
+    if crate::audio::tempo::project_has(project) { return 20; }
     if project.surround_mix.as_ref().is_some_and(|g| g.uses_pitch_conform()) || crate::proxy::verified::has_verified(project) { return 20; }
+    if crate::color::view_video::project_uses_pinned_ocio_pq(project) { return 19; }
     if crate::vfx_graph::projective_roto::project_has_shapes(project) { return 19; }
+    if crate::color::view_video::project_uses_pinned_ocio(project) { return 18; }
     if crate::vfx_graph::projective_roto::project_has_feather(project) { return 18; }
     if crate::reverse_picture::project_has(project) || crate::vfx_graph::project_has_compound_roto(project) { return 17; }
     if project.surround_mix.as_ref().is_some_and(|g|g.uses_tape_conform()) || crate::vfx_graph::project_has_poisson_patch(project) || crate::sequence::has_mixed_rates(project) || crate::vfx_graph::project_has_roto_resample(project) { return 16; }
@@ -69,6 +73,7 @@ pub(crate) fn validate_project_schema(project: &crate::model::Project, declared:
     crate::av_link::validate(project)?;
     crate::audio::crossfade::validate_project(project)?;
     crate::audio::native_pcm::validate_project(project)?;
+    crate::audio::tempo::validate_project(project)?;
     if let Some(g)=&project.surround_mix{g.validate(&project.tracks)?;g.validate_assets(&project.assets)?;}
     crate::scene3d::validate_holdout_project(project)?;
     crate::ext::st_map::validate_project(project)?;
@@ -81,6 +86,7 @@ pub(crate) fn validate_project_schema(project: &crate::model::Project, declared:
     project.validate_analytic_speed_clocks()?;
     crate::reverse_picture::validate_project(project)?;
     crate::color::pipeline::validate_hlg_reference_input_project(project)?;
+    crate::color::view_video::validate_pinned_ocio_project(project)?;
     crate::ext::camera_tracker::validate_calibrated_lens_project(project)?;
     if project_schema_version(project) > BASE_SCHEMA_VERSION && declared < project_schema_version(project) {
         return Err(format!("project contains features requiring schema_version {}, but declares {declared}", project_schema_version(project)));

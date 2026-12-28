@@ -317,7 +317,8 @@ fn envelope(
     max_error: &mut f64,
 ) -> Result<Option<Gain>, String> {
     let a = &c.audio;
-    if c.speed != 1.
+    if c.audio.tempo_conform.is_some()
+        || c.speed != 1.
         || c.retimed()
         || !matches!(c.time_mode, TimeMode::Normal)
         || a.reverse

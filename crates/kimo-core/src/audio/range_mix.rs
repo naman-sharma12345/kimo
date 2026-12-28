@@ -6,6 +6,7 @@ use super::{audio_view, conform, filter_chain, limiter, mix_validated, validate_
 use super::{mix,mix_checked};
 use crate::model::{effective_mute, Clip, Project, Source};
 use std::{collections::HashSet, ops::Range, process::Command};
+mod islands;
 
 fn bytes(frames: usize) -> Result<usize, String> {
     frames
@@ -34,13 +35,29 @@ fn audible<'a>(p: &'a Project) -> impl Iterator<Item = (&'a Clip, &'a str)> + 'a
         .flat_map(|t| {
             t.clips.iter().filter_map(|c| match &c.source {
                 Source::Media { asset } if !c.audio.mute && !conform::picture_hold(c) => {
-                    p.assets.get(asset).map(|a| (&**c, a.path.as_str()))
+                    // Native KIMOPX is the engine's header + finite RGBA
+                    // float words, never an FFmpeg audio-bearing container.
+                    // Match the exact native picture and audio pin policy.
+                    // Do not classify arbitrary FFmpeg paths/extensions as
+                    // silent: an unknown or failed stream probe must still
+                    // surface the normal strict sparse-decode error.
+                    p.assets.get(asset).filter(|a| {
+                        let native_picture=a.path.ends_with(".kimopx")
+                            && !c.props.get("audio_only").is_some_and(|q|q.at(0.)>=0.5)
+                            && c.audio.tempo_conform.is_none()
+                            && !crate::av_link::sound_member(p,&c.id);
+                        // An explicit sound-only/tempo/linked sound route
+                        // must still validate/decode rather than silently
+                        // accept a misdeclared native picture source.
+                        !native_picture
+                    }).map(|a| (&**c, a.path.as_str()))
                 }
                 _ => None,
             })
         })
 }
 fn ordinary(c: &Clip) -> bool {
+    if c.audio.tempo_conform.is_some(){return super::tempo::Plan::new(c).is_ok()}
     if conform::picture_conform(c) { return conform::ReversePlan::new(c).is_ok(); }
     c.speed == 1.0
         && c.time_remap.is_none()
@@ -164,8 +181,9 @@ fn reference(
             // Original immutable byte snapshot, exact native FIR window,
             // decoded stereo buffer. No legacy seek estimate may omit these.
             source_need = (native.bytes as usize).saturating_add(samples.saturating_mul(if native.rate == 96000 { 40 } else { 8 })).saturating_add(8192);
-        }
-        if conform::picture_conform(&v) {
+        } else if v.audio.tempo_conform.is_some() {
+            source_need=super::tempo::Plan::new(&v).and_then(|p|p.working_bytes()).map_err(|e|e.to_string())?;
+        } else if conform::picture_conform(&v) {
             if let Ok(plan) = conform::ReversePlan::new(&v) {
                 source_need = plan.decode_bytes().map_err(|e|e.to_string())?
                     .checked_add(bytes(clock(v.duration,true)?)?).ok_or("reverse PCM estimate overflow")?;
@@ -179,6 +197,16 @@ fn reference(
     }
     crate::guard::reserve(need);
     Ok(trim(mix_validated(p,plan,false).map_err(|e|e.to_string())?, 0, wanted))
+}
+// Preserve all previously admitted reference paths, not just the existing
+// successful contiguous range path. The initial disjoint alternative is
+// attempted only when the full reference's raw output alone cannot fit.
+fn reference_or_islands(p:&Project,total:usize,wanted:Range<usize>,end:usize,available:usize,
+    plan:&super::nested::Plan,silent:&HashSet<&str>,ordinary_over_budget:bool)->Result<Vec<f32>,String>{
+    if ordinary_over_budget&&bytes(total.max(wanted.len()))?>available{
+        if let Some(pcm)=islands::try_mix(p,wanted.clone(),end,total,silent,available)?{return Ok(pcm);}
+    }
+    reference(p,total,wanted,available,plan)
 }
 #[cfg(test)]
 fn mix_export_range(p: &Project, wanted: Range<usize>) -> Result<Vec<f32>, String> {
@@ -235,7 +263,9 @@ fn mix_range_validated(p: &Project, wanted: Range<usize>,plan:&super::nested::Pl
             intersects |= stop > wanted.start && start < wanted.end;
             first = first.min(start);
             supported &= ordinary(&v);
-            let need = if conform::picture_conform(&v) {
+            let need = if v.audio.tempo_conform.is_some(){
+                super::tempo::Plan::new(&v).and_then(|p|p.working_bytes()).map_err(|e|e.to_string())?
+            } else if conform::picture_conform(&v) {
                 match conform::ReversePlan::new(&v) {
                     Ok(plan) => plan.decode_bytes().map_err(|e|e.to_string())?,
                     Err(_) => bytes(count.saturating_add(SR))?,
@@ -261,15 +291,16 @@ fn mix_range_validated(p: &Project, wanted: Range<usize>,plan:&super::nested::Pl
         {
             break (origin, reserve);
         }
+        let ordinary_over_budget=supported && max_decode<=crate::color::process::decode_capture_cap() && reserve>available;
         if probed {
-            return reference(p, total, wanted, available,plan);
+            return reference_or_islands(p,total,wanted,end,available,plan,&silent,ordinary_over_budget);
         }
         probed = true;
         let mut seen = HashSet::new();
         for (c, path) in audible(p) {
             crate::guard::check();
             let (v, _) = audio_view(c);
-            if clock(v.start, false)? >= end || !seen.insert(path) {
+            if v.audio.tempo_conform.is_some() || clock(v.start, false)? >= end || !seen.insert(path) {
                 continue;
             }
             // Retain unknown/failing probes: only a verified no-audio result
@@ -279,7 +310,7 @@ fn mix_range_validated(p: &Project, wanted: Range<usize>,plan:&super::nested::Pl
             }
         }
         if silent.is_empty() {
-            return reference(p, total, wanted, available,plan);
+            return reference_or_islands(p,total,wanted,end,available,plan,&silent,ordinary_over_budget);
         }
     };
     crate::guard::reserve(reserve);
@@ -293,6 +324,15 @@ fn mix_range_validated(p: &Project, wanted: Range<usize>,plan:&super::nested::Pl
         let off = clock(v.start, false)?;
         let count = clock(v.duration, false)?;
         if off >= end || count == 0 || off.saturating_add(count) <= origin {
+            continue;
+        }
+        if v.audio.tempo_conform.is_some(){
+            let decoded=super::tempo::decode_pinned(p,&v).map_err(|e|e.to_string())?.pcm;
+            for i in origin.saturating_sub(off)..count.min(decoded.len()/2).min(end-off){
+                if i%32768==0{crate::guard::check();}
+                let at=(off+i-origin)*2;
+                super::add_stereo(&v,ko,i,[decoded[2*i],decoded[2*i+1]],&mut out[at..at+2]);
+            }
             continue;
         }
         if conform::picture_conform(&v) {
@@ -524,6 +564,140 @@ mod tests {
         assert!(observed.iter().any(|v| v.abs() > 0.1));
         std::fs::remove_file(path).unwrap();
         std::fs::remove_file(wav).unwrap();
+    }
+    #[test]
+    fn native_still_reel_last_four_exact_ntsc_frames_with_real_pcm_and_no_false_history() {
+        // Independently author native KIMOPX and exact nonmusical PCM words.
+        // These are the same actual source/read/render paths as the returned
+        // native plate timeline, not synthetic successful decoder responses.
+        struct Dir(PathBuf);
+        impl Drop for Dir {fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+        let root=std::env::temp_dir().join(format!("kimo-range-native-still-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&root).unwrap();let dir=Dir(root);
+        let mut l=crate::resource_limits::current();l.memory_bytes=360*1024*1024;
+        let _guard=crate::resource_limits::install(l);
+        const N:usize=4;
+        const PER:usize=2002; // 48000 * 1001 / 24000 exact stereo frames.
+        let fps=24000./1001.;
+        let time=|f:usize|f as f64*1001./24000.;
+        let off=7200*24000/1001-N; // last four complete frame intervals.
+        let mut s=Session::new();
+        dispatch(&mut s,"project_set",&json!({"width":32,"height":16,"fps":fps})).unwrap();
+        let track=dispatch(&mut s,"add_track",&json!({})).unwrap()["track_id"].clone();
+        let mut pics=Vec::new();let mut assets=Vec::new();
+        for f in 0..N {
+            let path=dir.0.join(format!("frame-{f}.kimopx"));
+            let frame=crate::effects::Frame{w:32,h:16,d:[0.125+0.125*f as f32,0.25,0.75,1.].repeat(32*16)};
+            std::fs::write(&path,crate::pixels::encode(&frame).unwrap()).unwrap();
+            let a=dispatch(&mut s,"import_media",&json!({"path":path})).unwrap()["asset_id"].clone();
+            let id=dispatch(&mut s,"add_clip",&json!({"track_id":track,"source_type":"media","asset_id":a,"start":time(f),"duration":time(1)})).unwrap()["clip_id"].clone();
+            assets.push(a);pics.push(id);
+        }
+        let wave=dir.0.join("diagnostic.wav");let n=(N*PER*4) as u32;
+        let mut b=vec![];b.extend(b"RIFF");b.extend((36+n).to_le_bytes());b.extend(b"WAVEfmt ");b.extend(16u32.to_le_bytes());b.extend(1u16.to_le_bytes());b.extend(2u16.to_le_bytes());
+        b.extend((SR as u32).to_le_bytes());b.extend((SR as u32*4).to_le_bytes());b.extend(4u16.to_le_bytes());b.extend(16u16.to_le_bytes());b.extend(b"data");b.extend(n.to_le_bytes());
+        let mut oracle=Vec::with_capacity(N*PER*2);
+        for i in 0..N*PER {for v in [((i*7919+337)%4096) as i16-2048,((i*2411+991)%4096) as i16-2048] {b.extend(v.to_le_bytes());oracle.push(v as f32/32768.);}}
+        std::fs::write(&wave,b).unwrap();
+        let a=dispatch(&mut s,"import_media",&json!({"path":wave})).unwrap()["asset_id"].clone();
+        let sound=dispatch(&mut s,"add_audio_clip",&json!({"asset_id":a,"start":0.,"duration":time(N)})).unwrap()["clip_id"].clone();
+        let mut pins=assets.clone();pins.push(a);
+        dispatch(&mut s,"pin_original_media",&json!({"asset_ids":pins})).unwrap();
+        let frames=|p:&Project,first:usize| {
+            let mut cache=crate::render::Cache::new();
+            crate::render::prepare_range(p,&mut cache,time(first),time(first+N-1)).unwrap();
+            (first..first+N).map(|f|crate::render::export_frame_rgba8(p,time(f),&cache).unwrap()).collect::<Vec<_>>()
+        };
+        let control=frames(&s.project,0);
+        assert_eq!(control.iter().collect::<HashSet<_>>().len(),N);
+        same(&mix_export_range(&s.project,0..N*PER).unwrap(),&oracle);
+        assert!(audible(&s.project).all(|(_,path)|!path.ends_with(".kimopx")));
+        for (i,id) in pics.iter().enumerate(){dispatch(&mut s,"move_clip",&json!({"clip_id":id,"start":time(off+i)})).unwrap();}
+        dispatch(&mut s,"move_clip",&json!({"clip_id":sound,"start":time(off)})).unwrap();
+        let want=off*PER..(off+N)*PER;
+        // The actual Plan5 red contains only short native pictures at the
+        // late tail. Prove decode success before adding the long still.
+        same(&mix_export_range(&s.project,want.clone()).unwrap(),&oracle);
+        // A held native picture used as leading filler also cannot force two
+        // hours of fictitious audio limiter history/decoder allocation.
+        dispatch(&mut s,"add_clip",&json!({"track_id":track,"source_type":"media","asset_id":assets[0],"start":0.,"duration":time(off)})).unwrap();
+        let save=dir.0.join("late.kimo");
+        dispatch(&mut s,"save_project",&json!({"path":save})).unwrap();
+        let mut reopened=Session::new();dispatch(&mut reopened,"load_project",&json!({"path":save})).unwrap();
+        let p=&mut reopened.project;
+        assert_eq!(frames(p,off),control);
+        same(&mix_for_studio(p,want.clone()).unwrap().unwrap(),&oracle);
+        // Skipping non-audio native pictures does not relax the independent
+        // pinned-image verifier in the actual picture preparation route.
+        let photo=dir.0.join("frame-1.kimopx");let original=std::fs::read(&photo).unwrap();
+        let mut changed=original.clone();let last=changed.len()-1;changed[last]^=1;std::fs::write(&photo,changed).unwrap();
+        let mut cache=crate::render::Cache::new();
+        let err=crate::render::prepare_range(p,&mut cache,time(off),time(off+N-1)).unwrap_err();
+        std::fs::write(&photo,original).unwrap();assert!(err.contains("SHA-256"),"{err}");
+        p.find_clip_mut(sound.as_str().unwrap()).unwrap().audio.mute=true;
+        assert!(mix_for_studio(p,want.clone()).unwrap().is_none(),"image-only reel requires no audio allocation");
+        p.find_clip_mut(sound.as_str().unwrap()).unwrap().audio.mute=false;
+        // An explicitly misdeclared native still on an audio-only route
+        // retains its existing strict failure rather than becoming silence.
+        let pic=p.find_clip_mut(pics[1].as_str().unwrap()).unwrap();
+        let prior=pic.props.insert("audio_only".into(),crate::keyframe::Prop::new(1.));
+        assert!(mix_export_range(p,want.clone()).unwrap_err().contains("audio range decode failed"));
+        let pic=p.find_clip_mut(pics[1].as_str().unwrap()).unwrap();
+        if let Some(q)=prior{pic.props.insert("audio_only".into(),q);}else{pic.props.remove("audio_only");}
+        // Do not turn an unknown/malformed FFmpeg input into silence. The
+        // same bytes with a .mkv path are not the engine-native source route.
+        let id=assets[1].as_str().unwrap();let bad=dir.0.join("unreadable.mkv");std::fs::copy(&photo,&bad).unwrap();
+        p.editorial.pinned_media.remove(id);
+        p.assets.get_mut(id).unwrap().path=bad.to_string_lossy().into_owned();
+        assert!(audible(p).any(|(_,path)|path.ends_with(".mkv")));
+        assert!(mix_export_range(p,want).unwrap_err().contains("audio range decode failed"));
+    }
+    #[test]
+    fn disjoint_ordinary_cues_near_two_hours_preserve_exact_limiter_and_sample_clock(){
+        struct Dir(PathBuf);impl Drop for Dir{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+        let root=std::env::temp_dir().join(format!("kimo-island-cues-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&root).unwrap();let dir=Dir(root);
+        let words=|path:&std::path::Path,loud:bool|{
+            let frames=12000;let n=frames as u32*4;let mut b=vec![];
+            b.extend(b"RIFF");b.extend((36+n).to_le_bytes());b.extend(b"WAVEfmt ");b.extend(16u32.to_le_bytes());b.extend(1u16.to_le_bytes());b.extend(2u16.to_le_bytes());
+            b.extend((SR as u32).to_le_bytes());b.extend((SR as u32*4).to_le_bytes());b.extend(4u16.to_le_bytes());b.extend(16u16.to_le_bytes());b.extend(b"data");b.extend(n.to_le_bytes());
+            for i in 0..frames{let vals=if loud{[if i%11==0{-16384i16}else{16384},if i%13==0{14336i16}else{-14336}]}
+                else{[((i*137+777)%2001) as i16-1000,((i*173+313)%3001) as i16-1500]};for v in vals{b.extend(v.to_le_bytes());}}
+            std::fs::write(path,b).unwrap();
+        };
+        let early=dir.0.join("early.wav");let tail=dir.0.join("tail.wav");words(&early,true);words(&tail,false);
+        let mut s=Session::new();let mut ids=vec![];
+        for(i,path)in [&early,&tail].into_iter().enumerate(){
+            let a=dispatch(&mut s,"import_media",&json!({"path":path})).unwrap()["asset_id"].clone();
+            ids.push(dispatch(&mut s,"add_audio_clip",&json!({"asset_id":a,"start":if i==0{0.125}else{2.},"duration":0.25,"volume":if i==0{4.}else{1.}})).unwrap()["clip_id"].as_str().unwrap().to_owned());
+        }
+        let short=s.project.clone();let full=mix_checked(&short).unwrap();let old=2*SR;
+        let expected=&full[old*2..(old+12000)*2];
+        // Short contiguous path keeps the exact same result as the full mix.
+        same(&mix_export_range(&short,old..old+12000).unwrap(),expected);
+        let mut l=crate::resource_limits::current();l.memory_bytes=360*1024*1024;let _g=crate::resource_limits::install(l);
+        let late=7199*SR+30000;let p=&mut s.project;
+        p.find_clip_mut(&ids[1]).unwrap().start=late as f64/SR as f64;
+        let actual=mix_export_range(p,late..late+12000).unwrap();same(&actual,expected);
+        // The old false unity reset is measurably wrong for this quiet tail.
+        let mut reset=short.clone();reset.find_clip_mut(&ids[0]).unwrap().audio.mute=true;
+        let wrong=mix_checked(&reset).unwrap();assert!(wrong[old*2..(old+12000)*2].iter().zip(&actual).any(|(a,b)|a.to_bits()!=b.to_bits()));
+        let mut joined=mix_export_range(p,late..late+5999).unwrap();joined.extend(mix_export_range(p,late+5999..late+12000).unwrap());same(&joined,&actual);
+        let padded=mix_export_range(p,late..late+12011).unwrap();same(&padded[..actual.len()],&actual);assert!(padded[actual.len()..].iter().all(|v|v.to_bits()==0));
+        // A short J/L view with nonzero source in-point and automation uses
+        // the exact same absolute sample lattice/key offset in both paths.
+        let configure=|p:&mut Project|{let c=p.find_clip_mut(&ids[1]).unwrap();c.in_point=0.025;c.duration=0.2;c.audio.lead=0.01;c.audio.tail=0.01;
+            c.audio.fade_in=0.02;c.audio.fade_out=0.015;c.audio.volume.set_key(0.04,0.9,Ease::Linear);c.audio.pan.set_key(0.13,0.25,Ease::Linear);};
+        let mut local=short;configure(&mut local);configure(p);
+        let a=old-480;let b=old+9600;let full=mix_checked(&local).unwrap();
+        same(&mix_export_range(p,late-480..late+9600).unwrap(),&full[a*2..b*2]);
+        // Unsupported clip processing remains reference/refusal, rather
+        // than resetting its history or dropping an earlier invalid source.
+        p.find_clip_mut(&ids[0]).unwrap().audio.compress=true;
+        let err=mix_export_range(p,late..late+1000).unwrap_err();assert!(err.contains("continuous reference mix"),"{err}");
+        p.find_clip_mut(&ids[0]).unwrap().audio.compress=false;
+        std::fs::write(&early,b"bad unpinned early source").unwrap();
+        let err=mix_export_range(p,late..late+1000).unwrap_err();assert!(err.contains("audio range decode failed"),"{err}");
     }
     #[test]
     fn stateful_processing_uses_full_reference_or_an_explicit_budget_error() {

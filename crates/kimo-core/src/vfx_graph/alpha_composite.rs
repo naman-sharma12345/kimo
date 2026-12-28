@@ -1,6 +1,6 @@
 //! Porter–Duff coverage operators. Unlike a blend mode, an operator decides
 //! which parts of the two silhouettes survive; it does not modify their RGB.
-use super::{composite, studio::scalar, Frame, GNode, Value};
+use super::{composite, studio::scalar, Frame, GNode, PictureView, Value};
 
 #[derive(Clone, Copy)]
 enum Op {
@@ -142,11 +142,18 @@ fn pixel(d: &mut [f32], s: &[f32], op: Op, opacity: f32, encoded: bool) {
     d[3] = coverage.min(1.);
 }
 
-pub(super) fn apply(
+pub(super) fn apply(backdrop:Frame,source:&Frame,p:&Value,t:f64)->Result<Frame,String>{
+    apply_view(backdrop,source.into(),p,t,true)
+}
+
+/// Same Porter-Duff pixel kernel for a borrowed stripe or a full picture.
+/// Stripe execution is serial within an already-admitted frame worker.
+pub(super) fn apply_view(
     mut backdrop: Frame,
-    source: &Frame,
+    source: PictureView<'_>,
     p: &Value,
     t: f64,
+    parallel:bool,
 ) -> Result<Frame, String> {
     let s = Settings::read(p, t)?;
     let (w, h) = (backdrop.w, backdrop.h);
@@ -163,7 +170,7 @@ pub(super) fn apply(
     // Managed projects already have linear working buffers.
     let encoded = s.linear && crate::quality::working_space().0;
     let stride = w * 4;
-    crate::par::rows_mut(&mut backdrop.d, stride, |y, row| {
+    let row_kernel=|y:usize,row:&mut [f32]|{
         if y % 16 == 0 {
             crate::guard::check();
         }
@@ -171,7 +178,12 @@ pub(super) fn apply(
         for (d, src) in row.chunks_exact_mut(4).zip(other.chunks_exact(4)) {
             pixel(d, src, s.op, s.opacity, encoded);
         }
-    });
+    };
+    if parallel{
+        crate::par::rows_mut(&mut backdrop.d,stride,row_kernel);
+    }else{
+        for (y,row) in backdrop.d.chunks_exact_mut(stride).enumerate(){row_kernel(y,row);}
+    }
     Ok(backdrop)
 }
 

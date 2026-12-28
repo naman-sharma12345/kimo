@@ -29,6 +29,12 @@ pub fn spawn_with_token<F, T>(f: F) -> std::thread::JoinHandle<T> where F: FnOnc
 pub fn spawn_builder_with_token<F, T>(b: std::thread::Builder, f: F) -> std::io::Result<std::thread::JoinHandle<T>> where F: FnOnce() -> T + Send + 'static, T: Send + 'static { let tok = current_token(); b.spawn(move || inherit(tok, f)) }
 /// Scoped spawn whose child inherits the caller's token.
 pub fn scope_spawn<'scope, 'env, F, T>(sc: &'scope std::thread::Scope<'scope, 'env>, f: F) -> std::thread::ScopedJoinHandle<'scope, T> where F: FnOnce() -> T + Send + 'scope, T: Send + 'scope { let tok = current_token(); sc.spawn(move || inherit(tok, f)) }
+/// Fallible scoped spawn with an explicitly admitted stack reservation.
+pub fn scope_spawn_with_stack<'scope,'env,F,T>(sc:&'scope std::thread::Scope<'scope,'env>,stack_bytes:usize,f:F)->std::io::Result<std::thread::ScopedJoinHandle<'scope,T>>
+where F:FnOnce()->T+Send+'scope,T:Send+'scope{
+    let tok=current_token();
+    std::thread::Builder::new().stack_size(stack_bytes).spawn_scoped(sc,move||inherit(tok,f))
+}
 /// Hard allocation ceiling (backstop). Set in `init`: never above 85% of physical RAM, so the guard refuses before the kernel OOM killer fires.
 pub static HARD: AtomicUsize = AtomicUsize::new(usize::MAX);
 
@@ -153,6 +159,7 @@ pub fn check_project(p: &crate::model::Project, l: &Limits) -> Result<(), String
     crate::media_pins::validate(p)?;
     crate::av_link::validate(p)?;
     crate::audio::crossfade::validate_project(p)?;
+    crate::audio::tempo::validate_project(p)?;
     if let Some(g)=&p.surround_mix{g.validate(&p.tracks)?;g.validate_assets(&p.assets)?;}
     p.grade_scopes.validate(p)?;
     crate::scene3d::validate_holdout_project(p)?;
@@ -166,6 +173,7 @@ pub fn check_project(p: &crate::model::Project, l: &Limits) -> Result<(), String
     p.validate_analytic_speed_clocks()?;
     crate::reverse_picture::validate_project(p)?;
     crate::color::pipeline::validate_hlg_reference_input_project(p)?;
+    crate::color::view_video::validate_pinned_ocio_project(p)?;
     crate::ext::camera_tracker::validate_calibrated_lens_project(p)?;
     if (p.width as u64) * (p.height as u64) > l.max_pixels { return Err(format!("canvas {}x{} is over the {} pixel limit (KIMO_MAX_PIXELS)", p.width, p.height, l.max_pixels)); }
     if !(p.fps > 0.0 && p.fps <= l.max_fps) { return Err(format!("fps {} outside 0..{}", p.fps, l.max_fps)); }

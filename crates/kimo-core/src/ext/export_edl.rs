@@ -41,6 +41,7 @@ fn gather(ss: &Session, a: &Value) -> Result<(String, Vec<ExEvent>, Vec<Value>),
     clips.sort_by(|a, b| a.start.partial_cmp(&b.start).unwrap_or(std::cmp::Ordering::Equal));
     let mut events = vec![]; let mut skipped = vec![];
     for c in &clips {
+        if c.audio.tempo_conform.is_some(){return Err("EDL does not carry the clip-local tempo source clock; print the audio before exporting this track".into())}
         let Source::Media { asset } = &c.source else { skipped.push(json!({"clip_id": c.id, "name": c.name, "start": c.start, "duration": c.duration, "reason": "not a media clip (no source file to reference)"})); continue; };
         let Some(a) = ss.project.assets.get(asset) else { skipped.push(json!({"clip_id": c.id, "name": c.name, "reason": "media asset no longer in the project"})); continue; };
         let path = ss.project.resolve(&a.path);

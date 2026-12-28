@@ -6,11 +6,13 @@ const MAX_CONFIG: usize = 4 * 1024 * 1024;
 unsafe extern "C" {
     fn kimo_ocio_version() -> *const c_char;
     fn kimo_ocio_load(text:*const c_char, err:*mut c_char, cap:usize)->*mut c_void;
+    fn kimo_ocio_load_pinned(text:*const c_char, err:*mut c_char, cap:usize)->*mut c_void;
     fn kimo_ocio_config_free(p:*mut c_void);
     fn kimo_ocio_count(p:*const c_void, catalog:i32)->usize;
     fn kimo_ocio_name(p:*const c_void,catalog:i32,index:usize)->*const c_char;
     fn kimo_ocio_processor(p:*const c_void,src:*const c_char,dst:*const c_char,err:*mut c_char,cap:usize)->*mut c_void;
     fn kimo_ocio_display_processor(p:*const c_void,src:*const c_char,display:*const c_char,view:*const c_char,err:*mut c_char,cap:usize)->*mut c_void;
+    fn kimo_ocio_pinned_linear_display_processor(p:*const c_void,src:*const c_char,display:*const c_char,view:*const c_char,output_space:*const c_char,err:*mut c_char,cap:usize)->*mut c_void;
     fn kimo_ocio_cdl(slope:*const f64,offset:*const f64,power:*const f64,sat:f64,err:*mut c_char,cap:usize)->*mut c_void;
     fn kimo_ocio_processor_free(p:*mut c_void);
     fn kimo_ocio_noop(p:*const c_void)->i32;
@@ -25,11 +27,24 @@ pub struct View { pub display:String, pub view:String }
 pub struct Config { handle:NonNull<c_void> }
 impl Drop for Config { fn drop(&mut self){unsafe{kimo_ocio_config_free(self.handle.as_ptr())}} }
 impl Config {
-    pub fn from_text(text:&str)->Result<Self,String>{
+    pub fn from_text(text:&str)->Result<Self,String>{Self::load_text(text,false)}
+    /// Pinned forward-view route. Require fixed patched OCIO version and
+    /// prohibit configurable ambient context rather than silently sanitizing it.
+    pub(crate) fn from_pinned_text(text:&str)->Result<Self,String>{
+        if version()!=super::view_video::PINNED_OCIO_VERSION{return Err("pinned view requires exact patched OCIO 2.5.2".into())}
+        if text.contains('$')||text.contains('%'){return Err("pinned OCIO requires literal config text; context variables unsupported".into())}
+        // The library documents environment overrides for optimization and
+        // view visibility. Reject them instead of changing global environment.
+        for name in ["OCIO_OPTIMIZATION_FLAGS","OCIO_ACTIVE_DISPLAYS","OCIO_ACTIVE_VIEWS","OCIO_INACTIVE_COLORSPACES"] {
+            if std::env::var_os(name).is_some_and(|v|!v.is_empty()){return Err(format!("pinned OCIO rejects ambient override {name}"))}
+        }
+        Self::load_text(text,true)
+    }
+    fn load_text(text:&str,pinned:bool)->Result<Self,String>{
         if text.len()>MAX_CONFIG || text.is_empty(){return Err("OCIO config size must be 1..4MiB".into())}
         let text=CString::new(text).map_err(|_|"NUL in OCIO config")?;
         let mut err=[0;4096];
-        let handle=NonNull::new(unsafe{kimo_ocio_load(text.as_ptr(),err.as_mut_ptr(),err.len())}).ok_or_else(||diagnostic(&err))?;
+        let handle=NonNull::new(unsafe{if pinned{kimo_ocio_load_pinned(text.as_ptr(),err.as_mut_ptr(),err.len())}else{kimo_ocio_load(text.as_ptr(),err.as_mut_ptr(),err.len())}}).ok_or_else(||diagnostic(&err))?;
         Ok(Self{handle})
     }
     pub fn from_file(path:impl AsRef<Path>)->Result<Self,String>{
@@ -52,6 +67,14 @@ impl Config {
     pub fn display_processor(&self,src:&str,display:&str,view:&str)->Result<Processor,String>{
         let (src,display,view)=(name(src)?,name(display)?,name(view)?);let mut err=[0;4096];
         let handle=NonNull::new(unsafe{kimo_ocio_display_processor(self.handle.as_ptr(),src.as_ptr(),display.as_ptr(),view.as_ptr(),err.as_mut_ptr(),err.len())}).ok_or_else(||diagnostic(&err))?;
+        Ok(Processor{handle})
+    }
+    /// Terminate the exact pinned forward view in declared display-linear
+    /// identity destination; native ST2084 signal encoding is separate.
+    pub(crate) fn pinned_linear_display_processor(&self,src:&str,display:&str,view:&str,output_space:&str)->Result<Processor,String>{
+        let (src,display,view,output_space)=(name(src)?,name(display)?,name(view)?,name(output_space)?);
+        let mut err=[0;4096];
+        let handle=NonNull::new(unsafe{kimo_ocio_pinned_linear_display_processor(self.handle.as_ptr(),src.as_ptr(),display.as_ptr(),view.as_ptr(),output_space.as_ptr(),err.as_mut_ptr(),err.len())}).ok_or_else(||diagnostic(&err))?;
         Ok(Processor{handle})
     }
     /// Processor owns OCIO's CPU handle and may outlive this Config.

@@ -43,7 +43,7 @@ fn closest(v: f64, prior: f64) -> f64 {
 /// R = Ry(pan) Rx(tilt) Rz(roll). The two regular solutions plus
 /// free roll at gimbal lock allow a continuous representative of control
 /// angles wherever possible. Output rotation is correct at every sample.
-fn decompose(m: M, previous: Option<[f64; 3]>) -> [f64; 3] {
+pub(super) fn decompose(m: M, previous: Option<[f64; 3]>) -> [f64; 3] {
     let cos_tilt = m[1][0].hypot(m[1][1]);
     let tilt = (-m[1][2]).atan2(cos_tilt).to_degrees();
     let prior = previous.unwrap_or([0.0; 3]);

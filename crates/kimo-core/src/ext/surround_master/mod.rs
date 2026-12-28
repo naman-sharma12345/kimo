@@ -426,6 +426,9 @@ enum Print { Pcm24, StemPackage, Float32 }
 fn run_print(ss: &mut Session, a: &Value, mode: Print) -> Result<Value, String> {
     let stem_package = mode == Print::StemPackage;
     let p = &ss.project;
+    if p.tracks.iter().flat_map(|t|&t.clips).any(|c|c.audio.tempo_conform.is_some()){
+        return Err("clip-local tempo must be printed to ordinary audio before surround delivery (including one-shot routes)".into());
+    }
     let dst = str_arg(a, "path")?;
     let ext = if stem_package { "tar" } else { "wav" };
     if !Path::new(dst)

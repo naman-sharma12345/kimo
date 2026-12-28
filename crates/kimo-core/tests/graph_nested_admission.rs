@@ -42,6 +42,7 @@ fn nested_shifted_driven_wrapper_charges_retained_ancestor_graph_pictures(){
     c(&mut s,"add_vfx_graph",json!({"clip_id":matte,"graph":reduction(leaves)}));
     let wrapper=solid(&mut s,1.,[0.8,0.2,0.6]);
     c(&mut s,"set_matte",json!({"clip_id":wrapper,"matte_clip_id":matte,"channel":"alpha","hide_matte":true}));
+    let child_estimate=render::frame_buffers(&s.project); // selected weighted child schedule
     let mut nodes=Vec::new();let mut bindings=serde_json::Map::new();
     for i in 0..20{
         let id=format!("input_{i:02}");let cl=solid(&mut s,1.,[0.1,0.2,0.3]);
@@ -75,6 +76,6 @@ fn nested_shifted_driven_wrapper_charges_retained_ancestor_graph_pictures(){
     });
     let fb=(w*h*16) as usize;let peak=high.load(Relaxed).saturating_sub(base);
     eprintln!("nested held graph: measured {peak} B = {:.3} full-float buffers, estimated {estimate}",peak as f64/fb as f64);
-    assert!(estimate>=20+24+1+3,"missing nested acquired pictures in planner: {estimate}");
+    assert!(estimate>=child_estimate+21+4,"missing nested acquired pictures in planner: {estimate} vs child {child_estimate} plus 21 bound inputs and 4 ancestor scratch");
     assert!(peak<=estimate*fb,"nested graph actual peak exceeds planner: {peak} > {}",estimate*fb);
 }

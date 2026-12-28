@@ -45,6 +45,7 @@ fn remix_music(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let Source::Media { asset } = &c.source else { return Err("remix_music needs a media clip (music)".into()) };
     crate::media_pins::verify_asset(&ss.project, asset)?; let a0 = ss.project.assets.get(asset).ok_or("the clip's media is missing")?.clone(); let path = ss.project.resolve(&a0.path);
     // the whole piece, decoded at 1x with no clip effects
+    if c.audio.tempo_conform.is_some(){return Err("print clip-local tempo audio before whole-source remix analysis".into())}
     let mut whole = c.clone(); whole.in_point = 0.0; whole.duration = a0.duration; whole.speed = 1.0; whole.time_remap = None; whole.analytic_speed_curve=None; whole.audio.effects.clear();
     let pcm = crate::audio::decode_clip(&path, &whole); if pcm.len() < SR * 4 { return Err("the clip has no audio (or under 2 seconds of it)".into()); }
     let l: Vec<f32> = pcm.chunks_exact(2).map(|f| f[0]).collect(); let r: Vec<f32> = pcm.chunks_exact(2).map(|f| f[1]).collect();

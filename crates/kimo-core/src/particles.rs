@@ -44,31 +44,125 @@ pub const EMIT_BIN: f64 = 0.1;
 /// Spawn points for shape "layer": every pixel with alpha >= 0.5 (or only outline pixels when `edge`), subsampled to at most 60k points.
 /// A silhouette alpha plane shared with the renderer's cache: (width, height, alpha).
 pub type Plane = (usize, usize, std::sync::Arc<Vec<f32>>);
-thread_local! { static PTS_CACHE: std::cell::RefCell<Vec<(std::sync::Arc<Vec<f32>>, bool, std::rc::Rc<Vec<(f32, f32)>>)>> = Default::default(); static U8_CACHE: std::cell::RefCell<Vec<(std::sync::Arc<Vec<f32>>, Mask)>> = Default::default(); }
-/// Derived forms are cached per source plane (the Rc is held, so its address cannot be reused); at most 96 of each.
-fn points_cached(pl: Plane, edge: bool) -> std::rc::Rc<Vec<(f32, f32)>> {
-    if let Some(h) = PTS_CACHE.with(|c| c.borrow().iter().find(|(r, e, _)| std::sync::Arc::ptr_eq(r, &pl.2) && *e == edge).map(|(_, _, v)| v.clone())) { return h; }
-    let v = std::rc::Rc::new(mask_points(Some((pl.0, pl.1, &pl.2[..])), edge)); PTS_CACHE.with(|c| { let mut c = c.borrow_mut(); if c.len() >= 96 { c.remove(0); } c.push((pl.2.clone(), edge, v.clone())); }); v }
-fn u8_cached(pl: Plane) -> Mask {
-    if let Some(h) = U8_CACHE.with(|c| c.borrow().iter().find(|(r, _)| std::sync::Arc::ptr_eq(r, &pl.2)).map(|(_, v)| v.clone())) { return h; }
-    let v = to_u8((pl.0, pl.1, &pl.2[..])); U8_CACHE.with(|c| { let mut c = c.borrow_mut(); if c.len() >= 96 { c.remove(0); } c.push((pl.2.clone(), v.clone())); }); v }
-fn mask_points(m: Option<(usize, usize, &[f32])>, edge: bool) -> Vec<(f32, f32)> {
-    let mut pts = Vec::new(); if let Some((w, h, d)) = m { let a = |x: usize, y: usize| d[y * w + x] >= 0.5;
-        for y in 0..h { for x in 0..w { if !a(x, y) { continue; } if edge { let b = x == 0 || y == 0 || x + 1 >= w || y + 1 >= h || !a(x - 1, y) || !a(x + 1, y) || !a(x, y - 1) || !a(x, y + 1); if !b { continue; } } pts.push((x as f32 + 0.5, y as f32 + 0.5)); } }
-        if pts.len() > 60000 { let st = pts.len() / 60000 + 1; pts = pts.into_iter().step_by(st).collect(); } }
-    pts }
-pub fn set_emit_mask(m: Option<Plane>, edge: bool) { let pts = match m { Some(pl) => (*points_cached(pl, edge)).clone(), None => Vec::new() }; EMIT_PTS.with(|e| *e.borrow_mut() = pts); }
-/// emit_follow: one silhouette per time bin (bin index = floor(birth time / EMIT_BIN)); a particle spawns on the silhouette of its own birth bin.
-pub fn set_emit_bins(bins: Vec<(i64, Option<Plane>)>, edge: bool) { let map = bins.into_iter().map(|(b, m)| (b, match m { Some(pl) => points_cached(pl, edge), None => std::rc::Rc::new(Vec::new()) })).collect(); EMIT_BINS.with(|e| *e.borrow_mut() = map); }
-pub fn clear_emit_bins() { EMIT_BINS.with(|e| e.borrow_mut().clear()); }
-type Mask = std::rc::Rc<(usize, usize, Vec<u8>)>;
-thread_local! { static LAYER_MASKS: std::cell::RefCell<Vec<Option<Mask>>> = Default::default(); static LAYER_BINS: std::cell::RefCell<std::collections::HashMap<(usize, i64), Mask>> = Default::default(); }
-fn to_u8(m: (usize, usize, &[f32])) -> Mask { std::rc::Rc::new((m.0, m.1, m.2.iter().map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8).collect())) }
-/// Silhouette masks for the emitter's `layer` colliders, indexed like `colliders`; set by the renderer around the emitter render.
-pub fn set_layer_masks(m: Vec<Option<Plane>>) { LAYER_MASKS.with(|l| *l.borrow_mut() = m.into_iter().map(|o| o.map(u8_cached)).collect()); }
-/// collide_follow: one silhouette per (collider index, time bin) so a moving obstacle is solid where it was at the particle's own time.
-pub fn set_layer_bins(b: Vec<(usize, i64, Option<Plane>)>) { LAYER_BINS.with(|l| *l.borrow_mut() = b.into_iter().filter_map(|(i, k, m)| m.map(|m| ((i, k), u8_cached(m)))).collect()); }
-pub fn clear_layer_bins() { LAYER_BINS.with(|l| l.borrow_mut().clear()); }
+// The alpha memo belongs to an immutable prepared render generation. Derived
+// masks/points belong only to this emitter invocation; never keep independent
+// TLS strong plane references alive after generation eviction.
+fn mask_points(m:Option<(usize,usize,&[f32])>,edge:bool)->Vec<(f32,f32)>{
+    let Some((w,h,d))=m else{return Vec::new()};
+    let a=|x:usize,y:usize|d[y*w+x]>=0.5;
+    let keep=|x:usize,y:usize|a(x,y)&&(!edge||x==0||y==0||x+1>=w||y+1>=h
+        ||!a(x-1,y)||!a(x+1,y)||!a(x,y-1)||!a(x,y+1));
+    // Preserve the original row-major step_by rule exactly, without first
+    // allocating a tuple for every opaque UHD pixel.
+    let mut count=0usize;
+    for y in 0..h{if y%32==0{crate::guard::check();}for x in 0..w{count+=usize::from(keep(x,y));}}
+    let step=if count>60000{count/60000+1}else{1};
+    let n=count.div_ceil(step);
+    crate::guard::reserve(n.saturating_mul(std::mem::size_of::<(f32,f32)>()));
+    let mut pts=Vec::with_capacity(n);let mut i=0usize;
+    for y in 0..h{if y%32==0{crate::guard::check();}for x in 0..w{
+        if keep(x,y){if i%step==0{pts.push((x as f32+0.5,y as f32+0.5));}i+=1;}
+    }}
+    pts
+}
+fn points(pl:Plane,edge:bool)->Vec<(f32,f32)>{mask_points(Some((pl.0,pl.1,&pl.2[..])),edge)}
+pub fn set_emit_mask(m:Option<Plane>,edge:bool){
+    let pts=m.map(|pl|points(pl,edge)).unwrap_or_default();
+    EMIT_PTS.with(|e|*e.borrow_mut()=pts);
+}
+/// emit_follow: one silhouette per birth-time bin. Consume incoming planes
+/// incrementally, retaining only their bounded derived point lists.
+pub fn set_emit_bins(bins:impl IntoIterator<Item=(i64,Option<Plane>)>,edge:bool){
+    let map=bins.into_iter().map(|(b,m)|(b,std::rc::Rc::new(m.map(|pl|points(pl,edge)).unwrap_or_default()))).collect();
+    EMIT_BINS.with(|e|*e.borrow_mut()=map);
+}
+pub fn clear_emit_bins(){EMIT_BINS.with(|e|e.borrow_mut().clear());}
+type Mask=std::rc::Rc<(usize,usize,Vec<u8>)>;
+thread_local!{static LAYER_MASKS:std::cell::RefCell<Vec<Option<Mask>>>=Default::default();
+    static LAYER_BINS:std::cell::RefCell<std::collections::HashMap<(usize,i64),Mask>>=Default::default();}
+fn to_u8(m:(usize,usize,&[f32]))->Mask{
+    crate::guard::reserve(m.2.len());
+    let mut out=Vec::with_capacity(m.2.len());
+    for chunk in m.2.chunks(65536){
+        crate::guard::check();
+        out.extend(chunk.iter().map(|v|(v.clamp(0.,1.)*255.+0.5) as u8));
+    }
+    std::rc::Rc::new((m.0,m.1,out))
+}
+fn bytes(pl:Plane)->Mask{to_u8((pl.0,pl.1,&pl.2[..]))}
+pub fn set_layer_masks(m:impl IntoIterator<Item=Option<Plane>>){
+    let masks=m.into_iter().map(|o|o.map(bytes)).collect();LAYER_MASKS.with(|l|*l.borrow_mut()=masks);
+}
+/// Consume the historical collider alpha planes one at a time; the active
+/// collision simulation needs their derived u8 masks, not all f32 inputs.
+pub fn set_layer_bins(b:impl IntoIterator<Item=(usize,i64,Option<Plane>)>){
+    let masks=b.into_iter().filter_map(|(i,k,m)|m.map(|m|((i,k),bytes(m)))).collect();
+    LAYER_BINS.with(|l|*l.borrow_mut()=masks);
+}
+pub fn clear_layer_bins(){LAYER_BINS.with(|l|l.borrow_mut().clear());}
+
+// Exact historical media checkout can return errors. Convert each plane
+// immediately into its derived representation, but propagate a failed input
+// before installing partial particle state.
+pub(crate) fn set_emit_bins_checked(bins:impl IntoIterator<Item=Result<(i64,Option<Plane>),String>>,edge:bool)->Result<(),String>{
+    let map=bins.into_iter().map(|r|{
+        let (b,m)=r?;
+        Ok((b,std::rc::Rc::new(m.map(|pl|points(pl,edge)).unwrap_or_default())))
+    }).collect::<Result<std::collections::HashMap<_,_>,String>>()?;
+    EMIT_BINS.with(|e|*e.borrow_mut()=map);Ok(())
+}
+pub(crate) fn set_layer_masks_checked(m:impl IntoIterator<Item=Result<Option<Plane>,String>>)->Result<(),String>{
+    let masks=m.into_iter().map(|r|r.map(|o|o.map(bytes))).collect::<Result<Vec<_>,String>>()?;
+    LAYER_MASKS.with(|l|*l.borrow_mut()=masks);Ok(())
+}
+pub(crate) fn set_layer_bins_checked(b:impl IntoIterator<Item=Result<(usize,i64,Option<Plane>),String>>)->Result<(),String>{
+    let mut masks=std::collections::HashMap::new();
+    for r in b{let (i,k,m)=r?;if let Some(pl)=m{masks.insert((i,k),bytes(pl));}}
+    LAYER_BINS.with(|l|*l.borrow_mut()=masks);Ok(())
+}
+
+/// Per-invocation state, restored even when a nested layer, panic or
+/// cancellation interrupts the emitter. A graph emitter starts with no
+/// leftover birth/collider bins from a parent timeline emitter.
+pub(crate) struct MaskScope{
+    pts:Vec<(f32,f32)>,
+    emit:std::collections::HashMap<i64,std::rc::Rc<Vec<(f32,f32)>>>,
+    layers:Vec<Option<Mask>>,
+    bins:std::collections::HashMap<(usize,i64),Mask>,
+}
+impl MaskScope{
+    pub(crate) fn enter()->Self{Self{
+        pts:EMIT_PTS.with(|s|std::mem::take(&mut *s.borrow_mut())),
+        emit:EMIT_BINS.with(|s|std::mem::take(&mut *s.borrow_mut())),
+        layers:LAYER_MASKS.with(|s|std::mem::take(&mut *s.borrow_mut())),
+        bins:LAYER_BINS.with(|s|std::mem::take(&mut *s.borrow_mut())),
+    }}
+}
+impl Drop for MaskScope{
+    fn drop(&mut self){
+        EMIT_PTS.with(|s|*s.borrow_mut()=std::mem::take(&mut self.pts));
+        EMIT_BINS.with(|s|*s.borrow_mut()=std::mem::take(&mut self.emit));
+        LAYER_MASKS.with(|s|*s.borrow_mut()=std::mem::take(&mut self.layers));
+        LAYER_BINS.with(|s|*s.borrow_mut()=std::mem::take(&mut self.bins));
+    }
+}
+
+/// Conservative active silhouette bytes (not optional cache retention).
+/// A point list has at most 60k entries. A collider retains one u8 plane
+/// per live bin; separately allow the one in-flight f32 source alpha.
+pub(crate) fn silhouette_workspace(e:&Emitter,w:usize,h:usize,bins:usize)->usize{
+    let pixels=w.saturating_mul(h);
+    let emit=e.shape=="layer"&&!e.emit_clip.is_empty();
+    let layer=e.colliders.iter().filter(|c|c.kind=="layer").count();
+    if !emit&&layer==0{return 0}
+    let pts=if emit{1usize.saturating_add(if e.emit_follow{bins}else{0})}else{0};
+    let masks=e.colliders.iter().filter(|c|c.kind=="layer").fold(0usize,|n,c|
+        n.saturating_add(1usize.saturating_add(if c.follow{bins}else{0})));
+    pts.saturating_mul(pixels.min(60000).saturating_mul(8).saturating_add(256))
+        .saturating_add(masks.saturating_mul(pixels.saturating_add(256)))
+        .saturating_add(pixels.saturating_mul(4))
+        .saturating_add(e.colliders.len().saturating_mul(64))
+}
 fn layer_hit(idx: usize, follow: bool, tt: f64, thr: f64, px: f64, py: f64, v: (f64, f64)) -> Option<((f64, f64), f64)> {
     let m: Mask = if follow { let bin = (tt / EMIT_BIN).floor() as i64; LAYER_BINS.with(|l| l.borrow().get(&(idx, bin)).cloned()).or_else(|| LAYER_MASKS.with(|l| l.borrow().get(idx).cloned().flatten()))? } else { LAYER_MASKS.with(|l| l.borrow().get(idx).cloned().flatten())? };
     let (mw, mh, d) = (m.0, m.1, &m.2); let thr = thr as f32;
@@ -236,4 +330,59 @@ pub fn preset(name: &str) -> Result<serde_json::Value, String> {
     };
     cfg.as_object_mut().unwrap().extend(changes.as_object().unwrap().clone());
     Ok(cfg)
+}
+
+#[cfg(test)]
+mod silhouette_memory_tests{
+    use super::*;
+    #[test]
+    fn streamed_points_equal_original_row_major_subsample(){
+        for (w,h) in [(31,17),(250,240),(251,241),(400,200)]{
+            for opaque in [false,true]{
+            let data:Vec<f32>=(0..w*h).map(|i|if !opaque&&i%13==0{0.3}else{1.}).collect();
+            for edge in [false,true]{
+                let a=|x:usize,y:usize|data[y*w+x]>=0.5;
+                let mut old=Vec::new();
+                for y in 0..h{for x in 0..w{
+                    if !a(x,y){continue}
+                    if edge&&!(x==0||y==0||x+1>=w||y+1>=h||!a(x-1,y)||!a(x+1,y)||!a(x,y-1)||!a(x,y+1)){continue}
+                    old.push((x as f32+0.5,y as f32+0.5));
+                }}
+                if old.len()>60000{let n=old.len()/60000+1;old=old.into_iter().step_by(n).collect();}
+                let new=mask_points(Some((w,h,&data)),edge);
+                assert_eq!(old,new);assert!(new.len()<=60000);
+            }
+            }
+        }
+    }
+    #[test]
+    fn nested_masks_restore_all_parent_state(){
+        let _outer=MaskScope::enter();
+        let plane=(2,1,std::sync::Arc::new(vec![1.,0.]));
+        set_emit_mask(Some(plane.clone()),false);
+        set_emit_bins([(1,Some(plane.clone()))],false);
+        set_layer_masks([Some(plane.clone())]);
+        set_layer_bins([(0,1,Some(plane))]);
+        {
+            let _inner=MaskScope::enter();
+            assert!(EMIT_PTS.with(|s|s.borrow().is_empty()));
+            assert!(EMIT_BINS.with(|s|s.borrow().is_empty()));
+            assert!(LAYER_MASKS.with(|s|s.borrow().is_empty()));
+            assert!(LAYER_BINS.with(|s|s.borrow().is_empty()));
+            set_emit_mask(None,false);
+        }
+        assert_eq!(EMIT_PTS.with(|s|s.borrow().len()),1);
+        assert_eq!(EMIT_BINS.with(|s|s.borrow().len()),1);
+        assert_eq!(LAYER_MASKS.with(|s|s.borrow().len()),1);
+        assert_eq!(LAYER_BINS.with(|s|s.borrow().len()),1);
+    }
+    #[test]
+    fn follows_derived_planes_are_charged_separately_from_alpha_cache(){
+        let mut e=Emitter::default();e.shape="layer".into();e.emit_clip="m".into();e.emit_follow=true;
+        e.colliders.push(Collider{kind:"layer".into(),clip_id:"c".into(),follow:true,..Default::default()});
+        let bytes=silhouette_workspace(&e,3840,2160,21);
+        assert!(bytes>=22*3840*2160+22*60000*8+3840*2160*4);
+        assert_eq!(silhouette_workspace(&e,usize::MAX,usize::MAX,usize::MAX),usize::MAX);
+        assert_eq!(silhouette_workspace(&Emitter::default(),3840,2160,1000),0);
+    }
 }

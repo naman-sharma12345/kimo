@@ -8,7 +8,7 @@ use super::{
     spatial::{Occluders, Ray},
     vertex_stream::unit,
 };
-use crate::{camera_projection::Camera, effects::Frame};
+use crate::{camera_projection::{Camera,NativePinholeGate}, effects::Frame};
 use serde::{Deserialize, Serialize};
 
 const MAX_TRIANGLES: usize = 250_000;
@@ -218,6 +218,30 @@ impl CameraRays {
             near: c.near,
             half: [w as f64 / 2., h as f64 / 2.],
         })
+    }
+    /// Exact reviewed gate for the native off-axis sharp-only route. The
+    /// legacy centered constructor and every other ray consumer stay unchanged.
+    pub(super) fn new_with_gate(c:&Camera,w:usize,h:usize,gate:&NativePinholeGate)->Result<Self,String>{
+        gate.validate(c,w,h)?;
+        let mut rays=Self::new(c,w,h)?;
+        // Preserve the reviewed focal length itself, not h*(focal_px/h),
+        // which may differ by one ULP. The existing basis is camera-v2.
+        rays.focal=gate.focal_px;
+        rays.half=[gate.cx_px,gate.cy_px];
+        Ok(rays)
+    }
+    /// Convert declared positive camera-axis depth to the actual parameter
+    /// of this unnormalized world ray. Ideal Camera-v2 rays have axis speed
+    /// one; use the computed forward basis to account for finite rotations.
+    /// Do NOT normalize direction or compare Euclidean distance.
+    pub(super) fn ray_parameter_from_camera_z(&self,direction:V3,z:f64)->Result<f64,String>{
+        let axis=dot(direction,self.forward);
+        if !z.is_finite()||z<=0.||!axis.is_finite()||axis<=0.{
+            return Err("invalid foreground holdout camera-axis ray depth".into());
+        }
+        let t=z/axis;
+        if !t.is_finite()||t<=0.{return Err("invalid foreground holdout ray parameter".into())}
+        Ok(t)
     }
     /// World ray-direction derivative per full output pixel, shared with
     /// the primary-ray UV footprint.
@@ -886,6 +910,51 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn reviewed_offaxis_rays_preserve_exact_focal_and_rotated_pixel_centers(){
+        use crate::camera_projection::NativePixelConvention;
+        let mut gate=NativePinholeGate{width:211,height:137,focal_px:100.01,cx_px:17.125,cy_px:111.75,
+            coordinate_convention:NativePixelConvention::OriginZeroEdgesCentersHalf,k1:0.,k2:0.,p1:0.,p2:0.};
+        let camera=Camera{eye:[3.4,-2.1,0.7],pan:37.,tilt:-23.,roll:16.,
+            sensor_height:1.,focal_length:gate.focal_px/137.,near:0.125};
+        // This fixture deliberately differs by 1 ULP if reconstructed.
+        assert_ne!((137.*camera.focal_length).to_bits(),gate.focal_px.to_bits());
+        let rays=CameraRays::new_with_gate(&camera,211,137,&gate).unwrap();
+        assert_eq!(rays.focal.to_bits(),gate.focal_px.to_bits());
+        for (x,y) in [(0.5,0.5),(100.5,11.5),(210.5,136.5),(17.125,111.75)]{
+            let d=rays.direction(x,y);
+            for z in [0.25,1.,9.,300.]{
+                // Independent chart uses Camera-v2 world->view and the
+                // explicit edge-origin pinhole, not CameraRays projection.
+                let q=camera.view(at(camera.eye,d,z)).unwrap();
+                let want=[gate.cx_px+gate.focal_px*q[0]/q[2],gate.cy_px+gate.focal_px*q[1]/q[2],q[2]];
+                let projected=gate.project(&camera,at(camera.eye,d,z),211,137).unwrap().unwrap();
+                for ((g,e),actual) in want.into_iter().zip([x,y,z]).zip(projected){
+                    assert!((g-e).abs()<1e-10,"{g} vs {e}");
+                    assert!((actual-e).abs()<1e-10,"actual forward projection {actual} vs native ray {e}");
+                }
+                assert!((rays.ray_parameter_from_camera_z(d,z).unwrap()-z).abs()<1e-10);
+            }
+            let dd=rays.differential();
+            for (delta,expect) in [(sub(rays.direction(x+1.,y),d),dd[0]),(sub(rays.direction(x,y+1.),d),dd[1])]{
+                assert!(delta.into_iter().zip(expect).all(|(a,b)|(a-b).abs()<1e-14));
+            }
+        }
+        assert!(CameraRays::new_with_gate(&camera,212,137,&gate).is_err());
+        gate.k1=-0.;
+        assert!(CameraRays::new_with_gate(&camera,211,137,&gate).is_err());
+        gate.k1=0.;gate.cx_px=211.01;
+        assert!(CameraRays::new_with_gate(&camera,211,137,&gate).is_err());
+        // A centered gate whose exact focal round-trips through the legacy
+        // focal ratio must have bit-identical ray directions/derivatives.
+        gate.cx_px=105.5;gate.cy_px=68.5;gate.focal_px=171.25;
+        let c=Camera{focal_length:1.25,..camera};
+        let old=CameraRays::new(&c,211,137).unwrap();let new=CameraRays::new_with_gate(&c,211,137,&gate).unwrap();
+        for (x,y) in [(0.5,0.5),(100.5,20.5),(210.5,136.5)]{
+            assert_eq!(old.direction(x,y).map(f64::to_bits),new.direction(x,y).map(f64::to_bits));
+        }
+        assert_eq!(old.differential().map(|v|v.map(f64::to_bits)),new.differential().map(|v|v.map(f64::to_bits)));
     }
     #[test]
     fn rectangular_quadrature_matches_closed_projected_irradiance_and_one_sided_emission() {

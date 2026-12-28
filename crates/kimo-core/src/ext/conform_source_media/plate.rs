@@ -243,6 +243,15 @@ fn run(s: &mut Session, a: &Value) -> Result<Value, String> {
         "trim=start_frame={}:end_frame={},settb=expr={}/{},setpts=N",
         x.plate_in, x.plate_out, rate.den, rate.num
     );
+    // The muxer must know the duration of the final encoded packet. With
+    // timestamp-only passthrough x264 can emit a zero terminal packet
+    // duration (observed at 24000/1001); MOV then hides that final sample
+    // through its edit list. Author exactly one project-frame packet duration
+    // in the encoder's packet time base, without changing PTS/DTS or pixels.
+    // rate is already positive, reduced, and bounded above. The integer
+    // stream-duration and per-decoded-picture PTS/duration/hash checks below
+    // remain authoritative, so an unsupported muxer/BSF still fails closed.
+    let packet_duration = format!("setts=duration=round({}/({}*TB))", rate.den, rate.num);
     cmd.args([
         "-map",
         "0:v:0",
@@ -271,6 +280,8 @@ fn run(s: &mut Session, a: &Value) -> Result<Value, String> {
         "2",
         "-pix_fmt",
         &format!("+{}", r.pix_fmt),
+        "-bsf:v",
+        &packet_duration,
     ]);
     r.color_args(&mut cmd)?;
     cmd.args([

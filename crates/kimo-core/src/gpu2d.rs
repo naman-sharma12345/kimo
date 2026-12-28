@@ -6,11 +6,14 @@
 //! flat-sah / material-textures machinery.
 //!
 //! The CPU functions here (`cpu_gaussian_blur`, `cpu_color_matrix`) are the implementation every existing
-//! effect, golden and the default render path uses (nothing new calls the GPU path automatically). They
+//! effect, golden and the default render path uses. Deep Glow can opt into GPU accumulation. They
 //! also serve as the tolerance test's ground truth: `gpu_vs_cpu_tolerance.rs` renders both and asserts the
 //! GPU result matches the CPU reference within a small per-channel epsilon (wgpu/lavapipe float rounding,
 //! not bit-exact -- the CPU path is what stays byte-exact for goldens).
 use crate::effects::Frame;
+
+#[cfg(all(feature = "gpu2d", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+pub mod deep;
 
 /// What actually ran. `backend` is wgpu's adapter name/backend string (e.g. a lavapipe llvmpipe string) when
 /// the GPU path ran; `fallback_reason` is set (and backend is "cpu") when gpu2d is not compiled in, or no
@@ -36,21 +39,10 @@ pub fn probe() -> Gpu2dStatus {
 /// so the two blur implementations in this codebase (glow's and this one) agree on what "sigma" means.
 pub fn cpu_gaussian_blur(f: &Frame, sigma: f32) -> Frame {
     let taps = crate::glow::gaussian_kernel_1d(sigma);
-    let r = (taps.len() / 2) as i64;
-    let (w, h) = (f.w as i64, f.h as i64);
-    let clampi = |v: i64, lo: i64, hi: i64| v.max(lo).min(hi);
     let mut mid = vec![0f32; f.d.len()];
-    for y in 0..h { for x in 0..w {
-        let mut acc = [0f32; 4];
-        for (k, wt) in taps.iter().enumerate() { let xx = clampi(x + k as i64 - r, 0, w - 1); let idx = ((y * w + xx) * 4) as usize; for c in 0..4 { acc[c] += wt * f.d[idx + c]; } }
-        let o = ((y * w + x) * 4) as usize; for c in 0..4 { mid[o + c] = acc[c]; }
-    } }
     let mut out = vec![0f32; f.d.len()];
-    for y in 0..h { for x in 0..w {
-        let mut acc = [0f32; 4];
-        for (k, wt) in taps.iter().enumerate() { let yy = clampi(y + k as i64 - r, 0, h - 1); let idx = ((yy * w + x) * 4) as usize; for c in 0..4 { acc[c] += wt * mid[idx + c]; } }
-        let o = ((y * w + x) * 4) as usize; for c in 0..4 { out[o + c] = acc[c]; }
-    } }
+    crate::glow::gaussian_pass::<4>(&f.d, &mut mid, f.w, f.h, &taps, true);
+    crate::glow::gaussian_pass::<4>(&mid, &mut out, f.w, f.h, &taps, false);
     Frame { w: f.w, h: f.h, d: out }
 }
 
@@ -108,14 +100,14 @@ mod gpu_impl {
         Ok((device, queue, name))
     }
 
-    fn storage_init(device: &wgpu::Device, label: &str, data: &[f32], extra: wgpu::BufferUsages) -> wgpu::Buffer {
+    pub(super) fn storage_init(device: &wgpu::Device, label: &str, data: &[f32], extra: wgpu::BufferUsages) -> wgpu::Buffer {
         device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents: bytemuck_cast(data), usage: wgpu::BufferUsages::STORAGE | extra })
     }
     // No bytemuck dependency: reinterpret the f32 slice as bytes for upload (native-endian round trip via
     // to_le_bytes on readback keeps this honest on any host, little-endian in practice on this box).
     fn bytemuck_cast(data: &[f32]) -> &[u8] { unsafe { std::slice::from_raw_parts(data.as_ptr() as *const u8, data.len() * 4) } }
 
-    fn readback(device: &wgpu::Device, queue: &wgpu::Queue, encoder_src: &wgpu::Buffer, len_f32: usize) -> Result<Vec<f32>, String> {
+    pub(super) fn readback(device: &wgpu::Device, queue: &wgpu::Queue, encoder_src: &wgpu::Buffer, len_f32: usize) -> Result<Vec<f32>, String> {
         let size = (len_f32 * 4) as u64;
         let staging = device.create_buffer(&wgpu::BufferDescriptor { label: Some("gpu2d readback"), size, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
         let mut enc = device.create_command_encoder(&Default::default());

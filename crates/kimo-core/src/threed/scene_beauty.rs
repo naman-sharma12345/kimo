@@ -29,6 +29,8 @@ mod registered_composite;
 pub use registered_composite::{render_registered_composite, CompositeOutput, CompositeStats};
 pub(crate) use registered_composite::{CutoutMaterial, ThinAbsorber, RegisteredSequenceRunner, RegisteredShutter};
 
+pub mod composite;
+
 fn default_grid() -> usize {
     2
 }

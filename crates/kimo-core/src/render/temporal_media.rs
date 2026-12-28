@@ -53,6 +53,9 @@ impl Origin {
             && self.path == original
             && self.independent == Some(ExactGrid::for_clip(c, fps))
     }
+    pub(super) fn matches_history(&self, original:&str)->bool{
+        self.canonical_grid&&self.path==original&&self.stamp.is_some()
+    }
     pub(super) fn verify(&self, id: &str) -> Result<(), String> {
         if self.stamp.is_some() && stamp(&self.path) != self.stamp {
             return Err(format!(
@@ -60,6 +63,12 @@ impl Origin {
             ));
         }
         Ok(())
+    }
+    /// Capture exactly the metadata used to prepare a decode signature,
+    /// rather than taking a new stamp after the pixels were decoded.
+    pub(super) fn from_metadata(path:&str,canonical_grid:bool,m:&std::fs::Metadata)->Self{
+        Self{path:path.to_owned(),canonical_grid,independent:None,
+            stamp:m.modified().ok().map(|t|(m.len(),t))}
     }
     pub(super) fn new(path: &str, canonical_grid: bool) -> Self {
         Self {

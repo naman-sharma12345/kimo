@@ -142,7 +142,7 @@ fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
         Some(v) => { let id = v.as_str().ok_or("clip_id must be a string")?; let c = ss.project.find_clip(id).ok_or_else(|| format!("no clip '{id}'"))?;
             let Source::Media { asset } = &c.source else { return Err("no audio: media clip required".into()) };
             crate::media_pins::verify_asset(&ss.project, asset)?;
-            let path = ss.project.resolve(&ss.project.assets.get(asset).ok_or("no asset")?.path); crate::audio::strict_decode(&path, c).map_err(|e| e.to_string())? }
+            let path = ss.project.resolve(&ss.project.assets.get(asset).ok_or("no asset")?.path); crate::audio::strict_decode_asset(&ss.project,&path, c).map_err(|e| e.to_string())? }
     };
     if pcm.len() < 2 { return Err("no audio in this target".into()); }
     let total = pcm.len() as f64 / 2. / SR;

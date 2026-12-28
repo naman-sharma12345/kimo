@@ -46,7 +46,7 @@ fn preview(ss: &mut Session, a: &Value) -> Result<Value, String> {
         proxy_assets.extend(cache.proxy_assets());
         let next = std::sync::atomic::AtomicUsize::new(i); let slots: Vec<std::sync::Mutex<Option<Result<Vec<u8>, String>>>> = (i..end_i).map(|_| std::sync::Mutex::new(None)).collect();
         std::thread::scope(|sc| { for _ in 0..nt.min(end_i - i) { let (cache, next, slots, idxs) = (&cache, &next, &slots, &idxs); crate::guard::scope_spawn(sc, move || loop { let k = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst); if k >= end_i { break; }
-            let r = crate::render::export_frame_rgba8_prepared(p, idxs[k] as f64 / fps, cache, finish).map(|f| box_downscale(&f, w, h, nw, nh)); *slots[k - i].lock().unwrap() = Some(r); }); } });
+            let r = crate::render::display_frame_prepared(p, idxs[k] as f64 / fps, cache, finish).map(|f| pixels::range_rgba(&f.d, w, h, nw, nh)); *slots[k - i].lock().unwrap() = Some(r); }); } });
         if i == 0 { first_ms = t_all.elapsed().as_secs_f64() * 1000.0; }
         for s in slots { match s.into_inner().unwrap().unwrap() { Ok(f) => { if want_hashes && hashes.len() < 4000 { hashes.push(sha256_hex(&f)); } if werr.is_none() { if let Err(e) = stdin.write_all(&f) { werr = Some(e.to_string()); } } } Err(e) => { werr = Some(e); break; } } }
         i = end_i;
@@ -55,18 +55,30 @@ fn preview(ss: &mut Session, a: &Value) -> Result<Value, String> {
     if let Some(e) = werr { let _ = std::fs::remove_file(&tmp); return Err(if o.status.success() { e } else { format!("encoder_failed: {} {}", e, String::from_utf8_lossy(&o.stderr).trim()) }); }
     if !o.status.success() { let _ = std::fs::remove_file(&tmp); return Err(format!("encoder_failed: {}", String::from_utf8_lossy(&o.stderr).trim())); }
     // Resolve conform failures before replacing the requested preview file.
-    let full = if want_audio {
-        match crate::audio::mix_checked(&ss.project) {
-            Ok(pcm) => pcm,
-            Err(e) => { let _ = std::fs::remove_file(&tmp); return Err(e.to_string()); }
-        }
-    } else { Vec::new() };
     let mut audio = json!({"included": false});
     if want_audio {
-        let sr = crate::audio::SR as f64; let (s0, s1) = if crate::audio::native_pcm::project_has(p) {
-            let span=crate::render::sample_clock::frame_span(f0,f1,fps); (span.start*2,span.end*2)
-        } else { ((f0 as f64 / fps * sr) as usize * 2, (f1 as f64 / fps * sr) as usize * 2) };
-        let (x, y) = (s0.min(full.len()), s1.min(full.len())); let mut pcm = full[x..y].to_vec(); pcm.resize(s1 - s0, 0.0);
+        let pcm = if crate::audio::tempo::has_live(p) {
+            // Use the same rational picture-frame endpoints and absolute
+            // sparse mixer as master export; do not restart time stretching
+            // or allocate a whole continuous movie just for a short draft.
+            let span=crate::render::sample_clock::frame_span(f0,f1,fps);
+            let count=span.len();
+            match crate::audio::mix_for_studio(p,span){
+                Ok(Some(v))=>v,
+                Ok(None)=>vec![0.;count*2],
+                Err(e)=>{let _=std::fs::remove_file(&tmp);return Err(e)}
+            }
+        } else {
+            let full=match crate::audio::mix_checked(p){
+                Ok(v)=>v,
+                Err(e)=>{let _=std::fs::remove_file(&tmp);return Err(e.to_string())}
+            };
+            let sr = crate::audio::SR as f64; let (s0, s1) = if crate::audio::native_pcm::project_has(p) {
+                let span=crate::render::sample_clock::frame_span(f0,f1,fps); (span.start*2,span.end*2)
+            } else { ((f0 as f64 / fps * sr) as usize * 2, (f1 as f64 / fps * sr) as usize * 2) };
+            let (x, y) = (s0.min(full.len()), s1.min(full.len())); let mut pcm = full[x..y].to_vec(); pcm.resize(s1 - s0, 0.0);
+            pcm
+        };
         let bytes: Vec<u8> = pcm.iter().flat_map(|v| v.to_le_bytes()).collect(); let audible = pcm.iter().any(|v| v.abs() > 1e-6);
         if audible { crate::color::mux::legacy_audio(stage, &pcm, n)?; }
         audio = json!({"included": audible, "samples": pcm.len() / 2, "pcm_sha256": sha256_hex(&bytes), "audible": audible});

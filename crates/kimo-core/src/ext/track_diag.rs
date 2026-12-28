@@ -11,7 +11,7 @@ mod apply_fit;
 mod donor_plate;
 #[path = "track_diag/masked_tracking.rs"]
 mod masked_tracking;
-pub(super) use apply_fit::{SourceBinding,source_geometry};
+pub(super) use apply_fit::{SourceBinding,source_geometry,authored_static_property};
 // The surveyed camera command accepts the same exact original video raster
 // and native source clock profile. No masked-tracker state is consulted.
 pub(crate) fn check_survey_plate_clock(path: &str, w: usize, h: usize, fps: f64, count: usize) -> Result<(), String> {

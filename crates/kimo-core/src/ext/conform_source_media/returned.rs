@@ -2,6 +2,10 @@
 //! Original plate and facility EXR bytes are retained, with a separately
 //! verified working-linear record project and exact native-frame placement.
 use super::*;
+#[path = "returned/native_composite.rs"]
+pub(super) mod native_composite;
+#[path = "returned/native_solve.rs"]
+pub(super) mod native_solve;
 use crate::{
     deps::{DepRecord, Sha256},
     media_pins::Pin,
@@ -489,13 +493,34 @@ fn validate_facility(
     }
     Ok(())
 }
+// A reviewed byte digest is identity, not a safe media type. Native turnover
+// owns the fixed MOV container; never auto-probe a copied input that could be
+// an external-reference playlist or permit QuickTime data-reference following.
+fn native_plate_input_options(cmd: &mut Process) -> &mut Process {
+    cmd.args(["-protocol_whitelist", "file", "-f", "mov", "-enable_drefs", "0", "-use_absolute_path", "0"])
+}
+pub(super) fn native_plate_header(path: &Path, deadline: Instant) -> Result<Value, String> {
+    let cap = 1 << 20;
+    let mut cmd = Process::new("ffprobe");
+    cmd.args(["-v", "error", "-threads", "2"]);
+    native_plate_input_options(&mut cmd).args(["-show_streams", "-show_format", "-of", "json", "-i"]).arg(path);
+    crate::resource_limits::reserve(cap * 4)?;
+    let data = capture_bounded(&mut cmd, cap, deadline).map_err(|e| format!("native verified MOV probe refused: {e}"))?;
+    serde_json::from_slice(&data).map_err(|e| format!("invalid native verified MOV probe: {e}"))
+}
+pub(super) fn native_plate_ffmpeg(path: &Path) -> Process {
+    let mut cmd = Process::new("ffmpeg");
+    cmd.args(["-v", "error", "-nostdin", "-copyts", "-noautorotate", "-threads", "2"]);
+    native_plate_input_options(&mut cmd).arg("-i").arg(path);
+    cmd
+}
 fn verify_original_movie(
     path: &Path,
     p: &OriginalPlate,
     rate: Rat,
     deadline: Instant,
 ) -> Result<(), String> {
-    let meta = header(path, deadline)?;
+    let meta = native_plate_header(path, deadline)?;
     let vid = streams(&meta, "video")?;
     if vid.len() != 1
         || meta["streams"].as_array().is_none_or(|x| x.len() != 1)
@@ -516,7 +541,7 @@ fn verify_original_movie(
     let pix = p.decoded_picture["pix_fmt"]
         .as_str()
         .ok_or("original plate pixel format missing")?;
-    let (tb, got) = hashes(path, pix, deadline)?;
+    let (tb, got) = hashes_with_input(native_plate_ffmpeg(path), pix, deadline)?;
     if got.len() != p.plate_frames.len() {
         return Err("original plate movie decoded picture count differs from manifest".into());
     }

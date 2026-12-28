@@ -97,7 +97,13 @@ fn acquire(dir: &std::path::Path) -> Result<LockGuard, String> {
     Err(format!("job_locked: could not take job.lock in {} (another process is racing for it)", dir.display()))
 }
 fn read_json(path: &std::path::Path) -> Option<Value> { serde_json::from_slice(&std::fs::read(path).ok()?).ok() }
-fn file_sha(p: &std::path::Path) -> Option<String> { deps::hash_file(p, true).ok().map(|x| x.0) }
+/// A durable index must never vouch for an unreadable, unstable or short encode.
+fn completed_fingerprint(p: &std::path::Path, expected_frames: u64) -> Result<crate::proxy::Fingerprint, String> {
+    if packet_count(p) != Some(expected_frames) {
+        return Err(format!("encoder_failed: completed chunk {} has the wrong packet count (expected {expected_frames})", p.display()));
+    }
+    crate::proxy::fingerprint(p).map_err(|e| format!("cannot verify completed chunk {}: {e}", p.display()))
+}
 fn chunk_name(i: u64) -> String { format!("chunk_{i:05}.mp4") }
 /// Rename, retried for about a second: on Windows a file that was just closed can stay locked for a moment (an antivirus
 /// scanning it), and that must not fail a finished chunk or leave an unfinished one looking like an encode in progress.
@@ -130,18 +136,18 @@ fn status_json(j: &Job) -> Value {
 }
 fn set<F: FnOnce(&mut State)>(j: &Job, f: F) { f(&mut j.st.lock().unwrap_or_else(|e| e.into_inner())); }
 
-fn packet_count(p: &std::path::Path) -> Option<u64> { let o = std::process::Command::new("ffprobe").args(["-v", "error", "-count_packets", "-select_streams", "v:0", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0"]).arg(p).output().ok()?; String::from_utf8_lossy(&o.stdout).trim().parse().ok() }
+fn packet_count(p: &std::path::Path) -> Option<u64> { let o = std::process::Command::new("ffprobe").args(["-v", "error", "-count_packets", "-select_streams", "v:0", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0"]).arg(p).output().ok()?; if !o.status.success() {return None} String::from_utf8_lossy(&o.stdout).trim().parse().ok() }
 /// Why a chunk must be rendered, or None when the recorded one is verified: it is indexed, key and crf match, the file exists with the recorded size,
 /// its sha256 matches and ffprobe counts the recorded number of frames. Duration is never evidence.
 fn reuse_check(dir: &std::path::Path, idx: u64, key: &str, range:[u64;2], crf: u32, old: &Option<Value>, force: bool, fresh: bool) -> Option<&'static str> {
     if force { return Some("forced"); }
     let Some(o) = old.as_ref().and_then(|o| o["chunks"].get(idx.to_string())) else { return Some("no_previous") };
     if o["key"] != json!(key) || o["crf"] != json!(crf) { return Some("key_changed"); }
-    if o["range"]!=json!(range){return Some("range_changed");}
+    if range[1]<=range[0] || o["range"]!=json!(range){return Some("range_changed");}
     if o["frames"].as_u64()!=range[1].checked_sub(range[0]){return Some("frame_count_mismatch");}
     let f = dir.join(chunk_name(idx)); let Ok(md) = std::fs::metadata(&f) else { return Some("file_missing") }; if !md.is_file() { return Some("file_missing"); }
     if Some(md.len()) != o["bytes"].as_u64() { return Some("size_mismatch"); }
-    let actual=if fresh { vjob::fresh_chunk(&f).ok().map(|x|x.sha256) } else { file_sha(&f) };
+    let actual=if fresh { vjob::fresh_chunk(&f).ok().map(|x|x.sha256) } else { crate::proxy::fingerprint(&f).ok().filter(|x|x.stamp.bytes==md.len()).map(|x|x.sha256) };
     if actual.is_none() || actual.as_deref() != o["sha256"].as_str() { return Some("file_hash_mismatch"); }
     let actual_count=if fresh { vjob::fresh_packet_count(&f).ok() } else { packet_count(&f) };
     if actual_count != o["frames"].as_u64() { return Some("frame_count_mismatch"); }
@@ -157,7 +163,7 @@ fn canonical_producer_check(base: Option<&'static str>, entry: Option<&Value>, c
 /// An engine-produced canonical chunk receives its actual uncached digest,
 /// not the cached SHA of some earlier same-stat file at that path.
 fn chunk_entry(file:&std::path::Path,idx:u64,c:&Value,range:[u64;2],crf:u32,fresh:bool,producer:&str)->Result<Value,String>{
-    let (sha,bytes)=if fresh {let f=vjob::fresh_chunk(file)?;(Some(f.sha256),f.stamp.bytes)}else{(file_sha(file),std::fs::metadata(file).map(|m|m.len()).unwrap_or(0))};
+    let (sha,bytes)=if fresh {let f=vjob::fresh_chunk(file)?;(Some(f.sha256),f.stamp.bytes)}else{let f=completed_fingerprint(file,range[1]-range[0])?;(Some(f.sha256),f.stamp.bytes)};
     Ok(json!({"file":chunk_name(idx),"frames":range[1]-range[0],"key":c["key"],"range":range,"crf":crf,"sha256":sha,"bytes":bytes,"producer":producer}))
 }
 /// Crash recovery: anything on disk that the index does not vouch for is untrusted. A `*.partial.mp4` (an encode that never finished) and a finished-looking
@@ -294,8 +300,12 @@ fn check_packet_times(rows: &str, expected: u64) -> Result<(), String> {
 /// RV-20 join: contract check, then concat demuxer -c copy (audio rendered ONCE and muxed in the same ffmpeg step) into `<out>.joining.tmp`, fsync,
 /// verify, atomic rename. A failure leaves nothing at `out` (an earlier good output is not touched) and removes the temp file.
 pub fn join_verified(p: &crate::model::Project, parts: &[String], out: &str) -> Result<Value, String> {
+    // The public join supports arbitrary caller-provided picture spans.
+    join_verified_expected(p,parts,out,None)
+}
+fn join_verified_expected(p: &crate::model::Project, parts: &[String], out: &str, expected: Option<u64>) -> Result<Value, String> {
     crate::media_pins::verify_used(p)?;
-    let result = crate::render::staged_output::publish_completed(out, |draft| join_verified_at(p, parts, draft))?;
+    let result = crate::render::staged_output::publish_completed(out, |draft| join_verified_at(p, parts, draft, expected))?;
     sync_dir(std::path::Path::new(out).parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new(".")));
     Ok(result)
 }
@@ -308,7 +318,7 @@ fn join_canonical(p:&crate::model::Project,parts:&[String],index:&Value,bound:Op
     let actual=receipts.paths()?;
     crate::media_pins::verify_used(p)?;
     let result=crate::render::staged_output::publish_completed(out,|draft|{
-        let joined=join_verified_at(p,&actual,draft)?;
+        let joined=join_verified_at(p,&actual,draft,Some(expected))?;
         if joined["verify"]["decoded_frames"].as_u64()!=Some(receipts.expected_frames){return Err("join_unverified: final decoded frame count differs from exact indexed record extent".into());}
         receipts.verify_current()?;
         crate::render::original_vfr::verify_used(p)?;
@@ -319,10 +329,13 @@ fn join_canonical(p:&crate::model::Project,parts:&[String],index:&Value,bound:Op
     sync_dir(std::path::Path::new(out).parent().filter(|d|!d.as_os_str().is_empty()).unwrap_or(std::path::Path::new(".")));
     Ok(result)
 }
-fn join_verified_at(p: &crate::model::Project, parts: &[String], out: &str) -> Result<Value, String> {
+fn join_verified_at(p: &crate::model::Project, parts: &[String], out: &str, expected: Option<u64>) -> Result<Value, String> {
     if parts.is_empty() { return Err("parts must list at least one picture-only export".into()); }
     chunk_contract(parts)?;
     let fps = if p.fps > 0.0 { p.fps } else { 30.0 }; let mut frames = 0u64; for f in parts { frames += ffprobe(&["-count_packets", "-select_streams", "v:0", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0"], std::path::Path::new(f))?.0.trim().parse::<u64>().map_err(|_| format!("cannot count frames of {f}"))?; }
+    if let Some(wanted) = expected { if frames != wanted {
+        return Err(format!("join_contract: picture chunks contain {frames} frames, export job requires {wanted}"));
+    } }
     let outp = std::path::Path::new(out); let tmp = std::path::PathBuf::from(format!("{out}.joining.tmp")); let wav = std::path::PathBuf::from(format!("{out}.joining.wav")); let list = std::path::PathBuf::from(format!("{out}.joining.txt"));
     let cleanup = |tmp: &std::path::Path| { let _ = std::fs::remove_file(tmp); let _ = std::fs::remove_file(&wav); let _ = std::fs::remove_file(&list); };
     cleanup(&tmp);
@@ -524,7 +537,7 @@ fn run(j: Arc<Job>, p: crate::model::Project, dir: std::path::PathBuf, out: Stri
         let parts: Vec<String> = (0..chunks.len() as u64).map(|i| dir.join(chunk_name(i)).to_string_lossy().into_owned()).collect();
         set(&j, |s| s.stage = "joining chunks and mixing audio".into());
         if let Some(h) = hworker { h.finish(); }
-        let joined = match if hybrid{join_verified(render_p,&parts,&out)}else{join_canonical(render_p,&parts,&index,bound.as_ref(),&out)} {
+        let joined = match if hybrid{join_verified_expected(render_p,&parts,&out,Some(total))}else{join_canonical(render_p,&parts,&index,bound.as_ref(),&out)} {
             Err(e) if e.contains("join_contract") && !by_ffmpeg.is_empty() => {
                 // the ffmpeg-made chunks do not match the rendered ones closely enough to stream-copy together: render them too
                 set(&j, |s| { s.warnings.push(json!(format!("the join refused the ffmpeg-encoded chunks ({e}); rendering them instead"))); s.stage = "rendering the clean chunks after all".into(); });
@@ -539,7 +552,7 @@ fn run(j: Arc<Job>, p: crate::model::Project, dir: std::path::PathBuf, out: Stri
                     if let Some(r) = rendered.iter_mut().find(|r| r["index"] == json!(idx)) { r["via"] = json!("render"); }
                 }
                 by_ffmpeg.clear();
-                join_verified(render_p, &parts, &out)?
+                join_verified_expected(render_p, &parts, &out, Some(total))?
             }
             r => r?,
         };

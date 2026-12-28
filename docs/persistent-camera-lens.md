@@ -58,3 +58,50 @@ does not make apply_camera_solve reproduce off-axis 3D projection. Full
 pose/point-cloud persistence and automatic legacy session-effect migration
 are not implemented by this feature. Existing strings.solve_id routes
 remain available for backward compatibility.
+
+## Registered Camera-v2 scene packets
+
+The legacy timeline camera uses a focal-dependent pivot, but native scene
+renderers use an explicit optical eye. Do not copy `cam_z` or `points_kimo`
+from the legacy timeline solve into a Camera-v2 scene.
+
+For the native beauty/catcher scene pipeline, solve an isolated raw plate,
+then, if its measured Brown-Conrady distortion is nonzero, apply
+`attach_camera_lens` to that **same** source using its usual dry run and
+revision. The strict packet checks the source's original bytes and state,
+the exact static attached correction, and current project raster/clock.
+Its centered pinhole route refuses refined off-axis principal points instead
+of pretending to align the CG.
+
+```json
+{
+  "solve_id": "solve1",
+  "scene_packet": {
+    "world_units_per_solver_unit": 2.75,
+    "near": 0.025,
+    "count": 64
+  }
+}
+```
+
+Pass this to `camera_solve_info`. Each returned sample includes
+`timeline_frame`, `source_clip_frame` (clip-local displayed frame, not a
+file packet index), `timeline_seconds`, a native `scene.camera` object
+and measured reprojection RMS in calibration-grid pixels. The integer
+`sample_step_frames` identifies subsampled solves. Copy the complete camera
+object into the static scene descriptor for that measured sample, with the
+same undistorted, origin-zero square-pixel raster gate. A full solve's
+`export_camera_solve.points` are in solver-world coordinates; multiply by the
+same explicit scene-unit scale. Rotation-only points are sight directions,
+not reconstructed object placement or depth. The scale is not a metric
+calibration unless you established it from external measurements.
+
+For later pages, set `offset` to the returned `next_offset` and
+`expect_packet_id` to the first packet's ID, keeping scale and near unchanged.
+The token pins the source binding, project revision and measured geometry
+(including the point basis). A change requires restarting at offset zero.
+Unregistered/nonfinite requested samples fail explicitly; no guessed poses
+in gaps and no claim of alignment between subsampled frames. Source hash
+and clip state are verified when requesting the packet, not continuously.
+The packet does not itself export a rectified EXR or validate a later exported
+plate, composite, rolling shutter, or scene-light registration.

@@ -31,7 +31,7 @@ pub fn decode(ss: &Session, target: &Value) -> Result<AudioTarget, String> {
             .get(asset)
             .ok_or("decode_failed: asset missing")?;
         return Ok(AudioTarget {
-            pcm: crate::audio::strict_decode(&ss.project.resolve(&a.path), c).map_err(error)?,
+            pcm: crate::audio::strict_decode_asset(&ss.project,&ss.project.resolve(&a.path), c).map_err(error)?,
             origin: c.start,
             source: "clip post-filter pre-volume/pan",
         });
