@@ -543,3 +543,262 @@ fn historical_crypto_revision_keeps_reader_gate_and_validates_offline_structure(
     near(pixel(&restored, 13, 18), pixel(&expected, 13, 18));
     near(pixel(&restored, 29, 18), pixel(&expected, 29, 18));
 }
+
+// These authored SDK shot files are independent of the Rust EXR writer and
+// have genuinely lossless mixed ZIP scanlines / PIZ clipped tiles, stable
+// paired manifest names including exponent-normalized tiny negative IDs.
+const SHOT_FPS: f64 = 24000. / 1001.;
+const SHOT_FIRST: i64 = 1001;
+const SHOT_RECORD: usize = 7;
+const SHOT_W: usize = 32;
+const SHOT_H: usize = 24;
+fn shot_copy(d: &Temp) -> PathBuf {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/crypto_shot");
+    let out = d.file("shot");
+    std::fs::create_dir(&out).unwrap();
+    for e in std::fs::read_dir(source).unwrap() {
+        let e = e.unwrap();
+        std::fs::copy(e.path(), out.join(e.file_name())).unwrap();
+    }
+    out
+}
+fn shot_setup() -> (Session, Value) {
+    let mut s = Session::new();
+    call(
+        &mut s,
+        "new_project",
+        json!({"width":SHOT_W,"height":SHOT_H,"fps":SHOT_FPS,"render_quality":"current"}),
+    );
+    call(
+        &mut s,
+        "set_color_pipeline",
+        json!({"settings":{"enabled":true,"working_gamut":0,"input_gamut":0,"input_transfer":0,"tone_map":false,"gamut_compress":false}}),
+    );
+    let t = call(&mut s, "add_track", json!({}))["track_id"].clone();
+    (s, t)
+}
+fn shot_args(path: &Path, track: &Value, mode: &str) -> Value {
+    let h = |n: &str| kimo_core::deps::sha256_hex(&std::fs::read(path.join(n)).unwrap());
+    json!({"directory":path,"manifest_sha256":h("manifest.json"),"cryptomatte_manifest_sha256":h("cryptomatte.json"),"track_id":track,
+        "record_start_frame":SHOT_RECORD,"selection":["ship,hero","edge_298"],"mode":mode})
+}
+fn shot_oracle(i: usize, x: usize, y: usize) -> ([f32; 4], f32) {
+    let a = [0., 0.25, 0.5, 1.][(x + y + i) % 4];
+    let hero = (x + 2 * i) % 9 < 4 && i != 3;
+    let edge = (y + i) % 7 < 3 && i != 3;
+    let m = a * ((if hero { 0.375 } else { 0. }) + (if edge { 0.125 } else { 0. }));
+    (
+        [
+            1. + (x % 4) as f32 * 0.25 + i as f32 * 0.125,
+            -0.5 + (y % 5) as f32 * 0.25,
+            ((x + y) % 9) as f32 * 0.125,
+            a,
+        ],
+        m,
+    )
+}
+fn shot_frames(s: &mut Session, result: &Value, mode: &str) {
+    for (i, row) in result["frames"].as_array().unwrap().iter().enumerate() {
+        assert_eq!(row["source_frame"], SHOT_FIRST + i as i64);
+        assert_eq!(row["record_frame"], SHOT_RECORD + i);
+        let c = s
+            .project
+            .find_clip(row["clip_id"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(c.effects.len(), 2);
+        assert_eq!(c.effects[0].kind, "flat_exr_aux");
+        assert_eq!(c.effects[1].kind, "cryptomatte_select");
+        let spec: Value = serde_json::from_str(&c.effects[0].strings["profile"]).unwrap();
+        assert_eq!(spec["crypto_shot"]["source_frame"], row["source_frame"]);
+        assert_eq!(
+            spec["crypto_shot"]["inline_manifest_sha256"],
+            row["inline_manifest_sha256"]
+        );
+        assert_eq!(
+            spec["crypto_shot"]["crypto_manifest_sha256"],
+            result["verified_cryptomatte_manifest_sha256"]
+        );
+        assert_eq!(spec["beauty_sha256"], row["beauty_sha256"]);
+        assert_eq!(spec["aux_sha256"], row["crypto_sha256"]);
+        let asset = row["asset_id"].as_str().unwrap();
+        assert_eq!(
+            s.project.editorial.pinned_media[asset].sha256,
+            row["beauty_sha256"].as_str().unwrap()
+        );
+        let t = (SHOT_RECORD + i) as f64 / SHOT_FPS;
+        assert_eq!(c.start, t);
+        render::prepare_at(&s.project, &mut s.cache, Some(t)).unwrap();
+        let f = render::render_frame_opts(&s.project, t, &s.cache, true).unwrap();
+        let mut raw = Vec::new();
+        let mut beauty_raw = Vec::new();
+        for y in 0..SHOT_H {
+            for x in 0..SHOT_W {
+                let (beauty, m) = shot_oracle(i, x, y);
+                raw.extend(m.to_le_bytes());
+                beauty_raw.extend(beauty.into_iter().flat_map(f32::to_le_bytes));
+                let expected = if mode == "matte" {
+                    [m, m, m, 1.]
+                } else if m == 0. {
+                    [0.; 4]
+                } else {
+                    [beauty[0] * m, beauty[1] * m, beauty[2] * m, m]
+                };
+                assert_eq!(
+                    pixel(&f, x, y).map(f32::to_bits),
+                    expected.map(f32::to_bits),
+                    "frame {i} ({x},{y})"
+                );
+            }
+        }
+        assert_eq!(
+            row["selected_coverage_f32le_sha256"],
+            kimo_core::deps::sha256_hex(&raw)
+        );
+        assert_eq!(
+            row["decoded_straight_rgba_f32le_sha256"],
+            kimo_core::deps::sha256_hex(&beauty_raw)
+        );
+    }
+}
+#[test]
+fn sdk_verified_cryptomatte_shot_editable_exact_mattes_schema_and_warm_pair_refusals() {
+    let d = Temp::new();
+    let root = shot_copy(&d);
+    let (mut s, track) = shot_setup();
+    let q = shot_args(&root, &track, "matte");
+    let initial = serde_json::to_vec(&s.project).unwrap();
+    let hist = call(&mut s, "history_list", json!({}));
+    let mut dry = q.clone();
+    dry["dry_run"] = json!(true);
+    let planned = call(&mut s, "ingest_verified_cryptomatte_sequence", dry);
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(), initial);
+    assert_eq!(call(&mut s, "history_list", json!({})), hist);
+    let r = call(&mut s, "ingest_verified_cryptomatte_sequence", q);
+    assert_eq!(planned["frames"], r["frames"]);
+    let after = serde_json::to_vec(&s.project).unwrap();
+    call(&mut s, "undo", json!({}));
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(), initial);
+    call(&mut s, "redo", json!({}));
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(), after);
+    shot_frames(&mut s, &r, "matte");
+    // Actual native editable precomp command must not put this strict shot
+    // into an unsupported canonical/nested ownership profile.
+    let ids: Vec<_> = r["frames"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["clip_id"].clone())
+        .collect();
+    assert!(dispatch(&mut s, "group_clips", &json!({"clip_ids":ids}))
+        .unwrap_err()
+        .contains("top-level"));
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(), after);
+    assert!(dispatch(&mut s, "project_set", &json!({"fps":24.})).is_err());
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(), after);
+    let path = d.file("shot.kimo");
+    call(&mut s, "save_project", json!({"path":path}));
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved["kimo"]["schema_version"], 25);
+    saved["kimo"]["schema_version"] = json!(24);
+    let weak = d.file("weak.kimo");
+    std::fs::write(&weak, serde_json::to_vec(&saved).unwrap()).unwrap();
+    let before = serde_json::to_vec(&s.project).unwrap();
+    assert!(dispatch(&mut s, "load_project", &json!({"path":weak})).is_err());
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
+    call(&mut s, "load_project", json!({"path":path}));
+    shot_frames(&mut s, &r, "matte");
+    let at = (SHOT_RECORD + 3) as f64 / SHOT_FPS;
+    for label in ["crypto", "frame"] {
+        let path = root.join(format!("{label}_{:08}.exr", SHOT_FIRST + 3));
+        let bytes = std::fs::read(&path).unwrap();
+        let stamp = std::fs::metadata(&path).unwrap().modified().unwrap();
+        render::prepare_at(&s.project, &mut s.cache, Some(at)).unwrap();
+        render::render_frame_opts(&s.project, at, &s.cache, true).unwrap();
+        let mut changed = bytes.clone();
+        let n = changed.len();
+        changed[n - 1] ^= 1;
+        std::fs::write(&path, &changed).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(stamp)
+            .unwrap();
+        assert!(
+            render::prepare_at(&s.project, &mut s.cache, Some(at)).is_err(),
+            "same-stat warm {label} accepted"
+        );
+        std::fs::write(&path, &bytes).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(stamp)
+            .unwrap();
+        render::prepare_at(&s.project, &mut s.cache, Some(at)).unwrap();
+        render::render_frame_opts(&s.project, at, &s.cache, true).unwrap();
+    }
+}
+#[test]
+fn sdk_verified_cryptomatte_shot_failed_late_pair_no_partial_project_and_cutout() {
+    let d = Temp::new();
+    let root = shot_copy(&d);
+    let (mut s, track) = shot_setup();
+    let before = serde_json::to_vec(&s.project).unwrap();
+    let hist = call(&mut s, "history_list", json!({}));
+    let cp = root.join("cryptomatte.json");
+    let original_manifest = std::fs::read(&cp).unwrap();
+    let mut manifest: Value = serde_json::from_slice(&original_manifest).unwrap();
+    manifest["frames"][3]["beauty_sha256"] = manifest["frames"][0]["beauty_sha256"].clone();
+    std::fs::write(&cp, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    assert!(dispatch(
+        &mut s,
+        "ingest_verified_cryptomatte_sequence",
+        &shot_args(&root, &track, "cutout")
+    )
+    .unwrap_err()
+    .contains("pair"));
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
+    assert_eq!(call(&mut s, "history_list", json!({})), hist);
+    let last = root.join(format!("crypto_{:08}.exr", SHOT_FIRST + 3));
+    let bytes = std::fs::read(&last).unwrap();
+    let shortened = &bytes[..bytes.len() - 17];
+    std::fs::write(&last, shortened).unwrap();
+    let mut manifest: Value = serde_json::from_slice(&original_manifest).unwrap();
+    manifest["frames"][3]["bytes"] = json!(shortened.len());
+    manifest["frames"][3]["sha256"] = json!(kimo_core::deps::sha256_hex(shortened));
+    std::fs::write(&cp, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    assert!(dispatch(
+        &mut s,
+        "ingest_verified_cryptomatte_sequence",
+        &shot_args(&root, &track, "cutout")
+    )
+    .is_err());
+    assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
+    assert_eq!(call(&mut s, "history_list", json!({})), hist);
+    std::fs::write(&last, &bytes).unwrap();
+    std::fs::write(&cp, &original_manifest).unwrap();
+    #[cfg(unix)]
+    {
+        let alias = d.file("linked.exr");
+        std::fs::rename(&last, &alias).unwrap();
+        std::os::unix::fs::symlink(&alias, &last).unwrap();
+        assert!(dispatch(
+            &mut s,
+            "ingest_verified_cryptomatte_sequence",
+            &shot_args(&root, &track, "cutout")
+        )
+        .is_err());
+        assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
+        std::fs::remove_file(&last).unwrap();
+        std::fs::rename(&alias, &last).unwrap();
+    }
+    let r = call(
+        &mut s,
+        "ingest_verified_cryptomatte_sequence",
+        shot_args(&root, &track, "cutout"),
+    );
+    shot_frames(&mut s, &r, "cutout");
+    assert_eq!(std::fs::read(&last).unwrap(), bytes);
+    assert_eq!(std::fs::read(&cp).unwrap(), original_manifest);
+}
