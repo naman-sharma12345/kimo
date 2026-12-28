@@ -7,6 +7,10 @@ Usage: deep_object_sequence_stock.py KIMO_MCP CLEAN_RGB16_MKV NEW_DIR
 """
 import argparse
 import json
+import os
+import shutil
+import threading
+import time
 import sys
 from pathlib import Path
 import numpy as np
@@ -43,6 +47,39 @@ def authored(i,src):
         grid.append(p)
     return grid,selected,hidden
 
+def verify_late_original_refusal(call,sources,out):
+    # Mutate the first reviewed original only AFTER the second output frame
+    # begins in the private stage. The first source snapshot has thus been
+    # consumed, independently verified and disposed; only the final
+    # all-original guard should reject this old-hash/same-stat decoy.
+    first=out/"late-guard-copy.exr";shutil.copyfile(sources[0],first)
+    originals=[first,*sources[1:]];target=out/"late-refused"
+    q=request(originals,target,W,H);raw=first.read_bytes();stamp=first.stat()
+    changed=bytearray(raw);changed[-1]^=1
+    stop=threading.Event();did_mutate=threading.Event();errors=[]
+    def alter():
+        try:
+            while not stop.wait(.001):
+                for stage in out.glob(".kimo-verified-sequence-*"):
+                    if (stage/f"frame_{FIRST+1:08}.exr").is_file():
+                        first.write_bytes(changed);os.utime(first,ns=(stamp.st_atime_ns,stamp.st_mtime_ns))
+                        assert first.stat().st_size==stamp.st_size and first.stat().st_mtime_ns==stamp.st_mtime_ns
+                        did_mutate.set();return
+        except Exception as e:errors.append(e)
+    thread=threading.Thread(target=alter);thread.start()
+    try:
+        try:call("render_verified_deep_object_sequence",**q)
+        except RuntimeError as e:
+            assert "original bytes changed before shot publication" in str(e),str(e)
+        else:raise AssertionError("late same-stat original mutation unexpectedly published")
+    finally:
+        stop.set();thread.join()
+        first.write_bytes(raw);os.utime(first,ns=(stamp.st_atime_ns,stamp.st_mtime_ns))
+    assert did_mutate.is_set() and not errors and not target.exists()
+    assert sha(first)==q["frames"][0]["sha256"]
+    assert not any(p.name.startswith(".kimo-verified-sequence-") for p in out.iterdir())
+    return True
+
 def panel(path,frames,full,visible,metrics):
     from PIL import Image,ImageDraw,ImageFont
     def display(x):
@@ -78,10 +115,11 @@ def run(call,stock,out):
     assert [int(np.count_nonzero(f[:,:,3])) for f in actual]==[a-b for a,b in zip(counts,hidden)]
     assert all(np.array_equal(f[:,:,3],np.ones((H,W),np.float32)) for f in full)
     replay_count=replay(call,target,receipt,actual,out,W,H)
+    late_refused=verify_late_original_refusal(call,sources,out)
     assert all(sha(p)==v for p,v in original.items())
     metrics=dict(sdk=exr.__version__,source="CC0 bellergy flat stock plus independently authored native deep boat/wake IDs and occluding pane, not inferred geometry",stock_sha256=STOCK_SHA,
         original_frames=4,source_sample_records_per_frame=totals,selected_pixels_per_frame=counts,hidden_selected_pixels_per_frame=hidden,
-        depth_occlusion_preserved=True,**stats,full_deep_composite=full_stats,native_editable_replay_RGBA_words_exact=replay_count,originals_unchanged=True)
+        depth_occlusion_preserved=True,**stats,full_deep_composite=full_stats,native_editable_replay_RGBA_words_exact=replay_count,late_same_stat_original_refused_atomically=late_refused,originals_unchanged=True)
     (out/"evidence.json").write_text(json.dumps(metrics,indent=2));(out/"native-receipts.json").write_text(json.dumps(receipt,indent=2))
     panel(out/"deep-object-shot-stock.png",frames,full,actual,metrics);return metrics
 if __name__=="__main__":
