@@ -833,7 +833,7 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
             // Decode admission re-probes the immutable bytes (one native
             // FFV1 video, full RGB/gray, zero-origin exact CFR), not the
             // live pathname or a codec trusted merely from its suffix.
-            crate::ext::track_diag::check_survey_plate_clock(member,p.width as usize,p.height as usize,j.fps,total)?;
+            crate::ext::track_diag::check_sealed_plate_clock(member,p.width as usize,p.height as usize,j.fps,total)?;
             p.color_pipeline.validate_hlg_reference_media(p,j.c,member)?;
             let fr=decode_grid_at(p,j.c,member,j.start,j.count,None,false,limit,true,j.fps,false)?;
             if fr.still||fr.first!=j.start||fr.len()!=j.count||!fr.covers(j.ia,j.ib){return Err("multi-plane roto immutable snapshot did not decode exact requested window".into())}
