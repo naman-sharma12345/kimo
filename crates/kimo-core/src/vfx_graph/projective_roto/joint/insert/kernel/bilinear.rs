@@ -4,6 +4,7 @@
 //! nonnegative basis weights on each actual visible triangle before over.
 //! No center-only UV sample, separately averaged alpha, or screen-space UV.
 use super::*;
+mod soft;
 
 const MAX_PATCHES: usize = 1_060_000;
 const MAX_BILINEAR_WORK: usize = 160_000_000;
@@ -281,6 +282,19 @@ pub(in super::super) fn raster(
     holdouts: &[Vec<P>],
     inverse: impl Fn(P) -> Result<H, String>,
 ) -> Result<Raster, String> {
+    raster_profile(w, h, tw, th, lattice, texture, holdouts, &[], inverse)
+}
+pub(in super::super) fn raster_profile(
+    w: usize,
+    h: usize,
+    tw: usize,
+    th: usize,
+    lattice: &[P],
+    texture: &[f32],
+    holdouts: &[Vec<P>],
+    widths: &[Option<Vec<[f64; 2]>>],
+    inverse: impl Fn(P) -> Result<H, String>,
+) -> Result<Raster, String> {
     let n = w
         .checked_mul(h)
         .filter(|n| {
@@ -343,7 +357,11 @@ pub(in super::super) fn raster(
     a.try_reserve_exact(count).map_err(|e| e.to_string())?;
     a.resize(count, Acc::default());
     let mut holds = Vec::new();
-    for hold in holdouts {
+    let mut soft_roles = Vec::new();
+    if !widths.is_empty() && widths.len() != holdouts.len() {
+        return Err("plate insert soft holdout role count mismatch".into());
+    }
+    for (i, hold) in holdouts.iter().enumerate() {
         if !(3..=16).contains(&hold.len())
             || !strict_convex(hold)
             || hold.iter().flatten().any(|v| v.abs() > extent)
@@ -352,6 +370,10 @@ pub(in super::super) fn raster(
                 "plate insert bilinear holdouts require bounded positive convex straight paths"
                     .into(),
             );
+        }
+        if let Some(Some(ws)) = widths.get(i) {
+            soft_roles.push(soft::Role::new(hold, ws)?);
+            continue;
         }
         let poly = Poly::from(hold)?;
         holds.push(Hold {
@@ -430,7 +452,21 @@ pub(in super::super) fn raster(
                         continue;
                     }
                     let acc = &mut a[(y - y0) * rw + x - x0];
-                    if constant {
+                    if !soft_roles.is_empty() {
+                        let q = soft::integrate(
+                            &pieces,
+                            vis,
+                            &soft_roles,
+                            uv,
+                            &inverse,
+                            constant,
+                            &mut work,
+                            &mut meter,
+                        )?;
+                        for j in 0..4 {
+                            acc.add(q[j], tex[j]);
+                        }
+                    } else if constant {
                         acc.add(vis, tex[0]);
                     } else {
                         let weights =

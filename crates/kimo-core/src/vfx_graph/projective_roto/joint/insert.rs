@@ -22,15 +22,45 @@ struct TextureBinding {
     working_gamut: usize,
     alpha_mode: String,
     filter: String,
+    #[serde(default)]
+    soft_holdouts: Vec<SoftHold>,
     sealed_batch_id: String,
     acquisition_sha256: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SoftHold {
+    role_id: String,
+    edges: Vec<EdgeWidth>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EdgeWidth {
+    inner_px: f64,
+    outer_px: f64,
 }
 struct Insert {
     joint: Joint,
     texture: TextureBinding,
+    widths: Vec<Option<Vec<[f64; 2]>>>,
     screen: usize,
 }
 fn texture(v: &Value) -> Result<TextureBinding, String> {
+    if let Some(soft) = v["insert"].get("soft_holdouts") {
+        let roles = soft
+            .as_array()
+            .filter(|a| (1..=3).contains(&a.len()))
+            .ok_or("plate insert soft_holdouts requires 1..3 explicit occluder roles")?;
+        for role in roles {
+            if role
+                .get("edges")
+                .and_then(Value::as_array)
+                .is_none_or(|a| !(3..=16).contains(&a.len()))
+            {
+                return Err("plate insert soft holdout requires 3..16 edge width pairs".into());
+            }
+        }
+    }
     let t = TextureBinding::deserialize(
         v.get("insert")
             .ok_or("plate insert missing reviewed texture binding")?,
@@ -53,6 +83,9 @@ fn texture(v: &Value) -> Result<TextureBinding, String> {
         || !sha_ok(&t.acquisition_sha256)
     {
         return Err("plate insert requires bounded exact SHA FLOAT straight texture, explicit working gamut and recognized projected texture filter profile".into());
+    }
+    if !t.soft_holdouts.is_empty() && t.filter != BILINEAR {
+        return Err("plate insert soft holdouts require projected_bilinear_integral".into());
     }
     Ok(t)
 }
@@ -108,7 +141,44 @@ fn parse(v: &Value) -> Result<Insert, String> {
             return Err("plate insert admits four straight screen corners and 3..16 convex straight occluder vertices; no curves, holes, feather or shape-key animation".into());
         }
     }
+    let mut seen = std::collections::BTreeSet::new();
+    for h in &texture.soft_holdouts {
+        let idx = roles
+            .iter()
+            .position(|&s| s == h.role_id)
+            .ok_or("plate insert unknown soft holdout role")?;
+        if idx == screen || !seen.insert(idx) || h.edges.len() != joint.planes[idx].points.len() {
+            return Err("plate insert soft holdout role must be a unique occluder with one width pair per ordered edge".into());
+        }
+        if h.edges.iter().any(|e| {
+            [e.inner_px, e.outer_px]
+                .into_iter()
+                .any(|w| !(1. / 256. ..=4096.).contains(&w))
+        }) {
+            return Err(
+                "plate insert soft holdout widths must each be 1/256..4096 projected pixels".into(),
+            );
+        }
+    }
+    let widths: Vec<_> = roles
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != screen)
+        .map(|(_, id)| {
+            texture
+                .soft_holdouts
+                .iter()
+                .find(|h| h.role_id == **id)
+                .map(|h| {
+                    h.edges
+                        .iter()
+                        .map(|e| [e.inner_px, e.outer_px])
+                        .collect::<Vec<_>>()
+                })
+        })
+        .collect();
     Ok(Insert {
+        widths,
         joint,
         texture,
         screen,
@@ -189,6 +259,19 @@ impl Insert {
                 }
             }
             let inverse = chart.inverse_unit_chart()?;
+            if !self.texture.soft_holdouts.is_empty() {
+                return kernel::bilinear::raster_profile(
+                    self.joint.width,
+                    self.joint.height,
+                    tw,
+                    th,
+                    &lattice,
+                    &tex.d,
+                    &holds,
+                    &self.widths,
+                    |p| inverse.homogeneous(p),
+                );
+            }
             return kernel::bilinear::raster(
                 self.joint.width,
                 self.joint.height,
@@ -301,6 +384,13 @@ pub(crate) fn rehearse(params: &Value, tex: &Frame) -> Result<Value, String> {
             row.as_object_mut()
                 .unwrap()
                 .remove("max_projected_texel_edge_px");
+        }
+        if !s.texture.soft_holdouts.is_empty() {
+            row.as_object_mut()
+                .unwrap()
+                .remove("visible_geometric_area");
+            row["integrated_holdout_transmission_area"] = serde_json::json!(area);
+            row["visibility_profile"] = serde_json::json!("projected_convex_miter_smoothstep_v1");
         }
         rows.push(row);
     }
@@ -425,4 +515,22 @@ fn declares_bilinear(v: &Value) -> bool {
 }
 pub(crate) fn project_has_bilinear(p: &Project) -> bool {
     project_declares(p, declares_bilinear)
+}
+
+// Persisted graphs and deferred authoring requests must not silently downgrade.
+fn declares_soft(v: &Value) -> bool {
+    match v {
+        Value::String(s) => {
+            s.contains("soft_holdouts")
+                && serde_json::from_str::<Value>(s)
+                    .ok()
+                    .is_some_and(|x| !x.is_string() && declares_soft(&x))
+        }
+        Value::Array(a) => a.iter().any(declares_soft),
+        Value::Object(o) => o.contains_key("soft_holdouts") || o.values().any(declares_soft),
+        _ => false,
+    }
+}
+pub(crate) fn project_has_soft(p: &Project) -> bool {
+    project_declares(p, declares_soft)
 }
