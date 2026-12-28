@@ -174,6 +174,30 @@ def run(exe,out):
         diag=read(out/'native-diagonal'/fname(101))[0,0,:3]
         np.testing.assert_array_equal(diag,np.exp(-TAU.sum(0)).astype('f4'));report['shared_diagonal_exact_rgb']=diag.tolist()
 
+        # Nearest CG and receiver are distinct camera terminals. A sheet
+        # behind either terminal cannot tint its radiance.
+        rear=copy.deepcopy(one);rear['output_dir']=str(out/'rear-solid')
+        rear['options']['ambient_irradiance']=[math.pi]*3
+        rear['scene']['materials'].append(dict(mat(),albedo=[.25,.5,.75],double_sided=True))
+        rear['scene']['nodes'].append(dict(material=2,source=0,world=matrix(0,0,2.)))
+        rr=k.call(C,**rear)
+        rgb=read(out/'rear-solid'/fname(101))[0,0,:3]
+        np.testing.assert_array_equal(rgb,([.25,.5,.75]*np.exp(-TAU[0])).astype('f4'))
+        assert rr['frame_stats'][0]['stats']['thin_absorbers']['primary_crossings']==1
+        hold=copy.deepcopy(one);hold['options']['receiver']['center'][2]=2.;hold['output_dir']=str(out/'rear-receiver')
+        k.call(C,**hold);rgb=read(out/'rear-receiver'/fname(101))[0,0,:3]
+        np.testing.assert_array_equal(rgb,np.exp(-TAU[0]).astype('f4'))
+        report['behind_terminal_exact_words']=6
+
+        # Same legacy compatibility for ordinary GGX without ANY cutout/TIFF.
+        zero=copy.deepcopy(rear);zero['output_dir']=str(out/'ordinary-zero')
+        for b in zero['thin_absorbers']:b['normal_optical_depth']=[0]*3
+        k.call(C,**zero)
+        plain=copy.deepcopy(zero);plain.pop('thin_absorbers');plain['scene']['nodes']=plain['scene']['nodes'][-1:]
+        plain['output_dir']=str(out/'ordinary-no-sheet');k.call(C,**plain)
+        np.testing.assert_array_equal(read(out/'ordinary-zero'/fname(101)).view('u4'),read(out/'ordinary-no-sheet'/fname(101)).view('u4'))
+        report['zero_tau_untextured_exact_words']=4
+
         def refuse(label,b,needle):
             dest=out/('refused-'+label);b=dict(b,output_dir=str(dest))
             try:k.call(C,**b)
