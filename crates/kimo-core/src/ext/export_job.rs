@@ -311,6 +311,7 @@ fn join_canonical(p:&crate::model::Project,parts:&[String],index:&Value,bound:Op
         let joined=join_verified_at(p,&actual,draft)?;
         if joined["verify"]["decoded_frames"].as_u64()!=Some(receipts.expected_frames){return Err("join_unverified: final decoded frame count differs from exact indexed record extent".into());}
         receipts.verify_current()?;
+        crate::render::original_vfr::verify_used(p)?;
         if let Some(b)=bound{b.verify_current()?;}
         Ok(joined)
     })?;
@@ -623,7 +624,7 @@ fn start(ss: &Session, a: &Value, resume: bool) -> Result<Value, String> {
     // older unqualified direct encode or speculative hybrid cut bypass.
     let try_copy = !resume && a.get("fast").and_then(|v| v.as_bool()) != Some(false);
     let fast = if try_copy { crate::render::certified_copy::CertifiedCopy::prepare(&ss.project) } else { Err("off".to_string()) };
-    let hybrid = hybrid && !try_copy;
+    let hybrid = hybrid && !try_copy && !crate::render::original_vfr::has_project(&ss.project);
     // Certified reuse is separately qualified from lossless copy. Only
     // actual bound original checkouts may seed exact dependency keys.
     let mut bound=if fast.is_err()&&!hybrid{vjob::JobSources::prepare(&ss.project).ok()}else{None};

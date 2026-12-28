@@ -19,11 +19,11 @@ impl std::ops::Index<usize> for Frames { type Output = [u8]; fn index(&self, i: 
 pub struct Cache { frames: HashMap<String, (String, std::sync::Arc<Frames>, temporal_media::Origin)>, /// Code clip frames per clip id: (signature, last slot asked for, slot -> canvas-size RGBA8). See codeclip.rs.
     code: HashMap<String, CodeSlots>, pub size: (u32, u32, f64), /// Export-only static layer cache (project is immutable for the cache's lifetime).
     pub export_mode: bool, proxy_clips: std::collections::BTreeMap<String,String>, /// Decode cache byte budget for this cache (None = the default `decode_cache_limit`); the real-time preview raises it so playback decodes in full windows.
-    pub decode_budget: Option<usize>, decode_window_misses:u64, continuation:std::sync::Mutex<continuation::State>, temporal: std::sync::Mutex<temporal_media::Recent>, temporal_scope: bool, independent_rate_scope: bool, temporal_pins: HashMap<String,temporal_media::Origin>, static_insert_enabled: bool, sequence_inputs: std::sync::Arc<crate::sequence::pins::Prepared>, media_verified: crate::media_pins::Proofs, media_scope: bool, statics: std::sync::RwLock<HashMap<String, std::sync::Arc<StaticCrop>>> }
+    pub decode_budget: Option<usize>, decode_window_misses:u64, continuation:std::sync::Mutex<continuation::State>, temporal: std::sync::Mutex<temporal_media::Recent>, temporal_scope: bool, independent_rate_scope: bool, temporal_pins: HashMap<String,temporal_media::Origin>, static_insert_enabled: bool, sequence_inputs: std::sync::Arc<crate::sequence::pins::Prepared>, media_verified: crate::media_pins::Proofs, original_vfr_proofs: std::collections::BTreeMap<String,String>, media_scope: bool, statics: std::sync::RwLock<HashMap<String, std::sync::Arc<StaticCrop>>> }
 /// Rendered frames of one code clip: (signature, last slot prepared, slot -> canvas-size straight-alpha RGBA8).
 type CodeSlots = (String, usize, std::collections::BTreeMap<usize, std::sync::Arc<Vec<u8>>>);
 pub struct StaticCrop { x0: usize, y0: usize, x1: usize, y1: usize, d: Vec<f32> }
-impl Cache { pub fn new() -> Self { Cache { frames: HashMap::new(), code: HashMap::new(), size: (0, 0, 0.0), export_mode: false, proxy_clips: Default::default(), decode_budget: None, decode_window_misses:0, continuation:Default::default(), temporal: Default::default(), temporal_scope: false, independent_rate_scope: false, temporal_pins: Default::default(), static_insert_enabled: true, sequence_inputs: Default::default(), media_verified: Default::default(), media_scope: false, statics: std::sync::RwLock::new(HashMap::new()) } } pub fn new_export() -> Self { let mut c = Cache::new(); c.export_mode = true; c } pub fn frames_of(&self, id: &str) -> Option<&Frames> { self.frames.get(id).map(|x| x.1.as_ref()) }
+impl Cache { pub fn new() -> Self { Cache { frames: HashMap::new(), code: HashMap::new(), size: (0, 0, 0.0), export_mode: false, proxy_clips: Default::default(), decode_budget: None, decode_window_misses:0, continuation:Default::default(), temporal: Default::default(), temporal_scope: false, independent_rate_scope: false, temporal_pins: Default::default(), static_insert_enabled: true, sequence_inputs: Default::default(), media_verified: Default::default(), original_vfr_proofs: Default::default(), media_scope: false, statics: std::sync::RwLock::new(HashMap::new()) } } pub fn new_export() -> Self { let mut c = Cache::new(); c.export_mode = true; c } pub fn frames_of(&self, id: &str) -> Option<&Frames> { self.frames.get(id).map(|x| x.1.as_ref()) }
     pub(crate) fn multi_plane_snapshot_verified(&self,id:&str,sha:&str,index:usize)->bool{
         let marker=format!("|multi_plane_immutable_sha256={sha}");
         self.frames.get(id).is_some_and(|(sig,fr,_)|sig.ends_with(&marker)&&fr.covers(index,index))
@@ -46,7 +46,7 @@ impl Cache { pub fn new() -> Self { Cache { frames: HashMap::new(), code: HashMa
     /// A cheap point-in-time copy for overlapping export: shares every decoded frame/code-slot buffer by
     /// Arc (no pixel data is duplicated), so a prefetch thread can decode the next window into its own
     /// `Cache` instance without aliasing the one the current batch's compose threads are reading.
-    pub fn snapshot(&self) -> Cache { Cache { frames: self.frames.clone(), code: self.code.clone(), size: self.size, export_mode: self.export_mode, proxy_clips: self.proxy_clips.clone(), decode_budget: self.decode_budget, decode_window_misses:self.decode_window_misses, continuation:Default::default(), temporal: Default::default(), temporal_scope: self.temporal_scope, independent_rate_scope: self.independent_rate_scope, temporal_pins: self.temporal_pins.clone(), static_insert_enabled:self.static_insert_enabled, sequence_inputs:self.sequence_inputs.clone(), media_verified:self.media_verified.clone(), media_scope:self.media_scope, statics: std::sync::RwLock::new(self.statics.read().map(|g| g.clone()).unwrap_or_default()) } }
+    pub fn snapshot(&self) -> Cache { Cache { frames: self.frames.clone(), code: self.code.clone(), size: self.size, export_mode: self.export_mode, proxy_clips: self.proxy_clips.clone(), decode_budget: self.decode_budget, decode_window_misses:self.decode_window_misses, continuation:Default::default(), temporal: Default::default(), temporal_scope: self.temporal_scope, independent_rate_scope: self.independent_rate_scope, temporal_pins: self.temporal_pins.clone(), static_insert_enabled:self.static_insert_enabled, sequence_inputs:self.sequence_inputs.clone(), media_verified:self.media_verified.clone(), original_vfr_proofs:self.original_vfr_proofs.clone(), media_scope:self.media_scope, statics: std::sync::RwLock::new(self.statics.read().map(|g| g.clone()).unwrap_or_default()) } }
 }
 
 /// Still-image extensions the decoder holds as one looped frame (ffmpeg `-loop 1`). One list, read by
@@ -378,6 +378,7 @@ fn decode_grid(p: &Project, c: &Clip, path: &str, a: usize, n: usize, seek_base:
     decode_grid_at(p,c,path,a,n,seek_base,via_file,limit,strict,p.fps,false)
 }
 fn decode_grid_at(p: &Project,c: &Clip,path:&str,a:usize,n:usize,seek_base:Option<(f64,i64)>,via_file:bool,limit:usize,strict:bool,fps:f64,independent:bool)->Result<Frames,String>{
+    if matches!(&c.source,Source::Media{asset} if original_vfr::has_binding(p,asset)){return Err("bound original-native VFR requires exact presentation record-grid preparation; legacy FPS decoder refused".into())}
     let (w, h) = (p.width, p.height);
     if crate::ext::flat_exr_aux::bound(c) {
         let f=crate::ext::flat_exr_aux::beauty_frame(p,c,path,limit)?;
@@ -650,10 +651,11 @@ fn decode_cost(p:&Project, a:&Asset, path:&str, count:usize)->memory_plan::Decod
         memory_plan::DecodeCost { heap, child }
 }
 /// One clip's decode window, collected by `prepare_window` and decoded after its loop (`alias`: same window as an earlier job).
-struct DecodeJob<'a> { c: &'a Clip, apath: String, orig: String, start: usize, count: usize, seek_base: Option<(f64, i64)>, sig: String, ia: usize, ib: usize, selected: bool, using_preview_proxy: bool, alias: Option<usize>, via_file: bool, fps:f64, independent:bool, joint_snapshot:Option<(std::path::PathBuf,crate::proxy::Fingerprint)> }
+struct DecodeJob<'a> { c: &'a Clip, apath: String, orig: String, start: usize, count: usize, seek_base: Option<(f64, i64)>, sig: String, ia: usize, ib: usize, selected: bool, using_preview_proxy: bool, alias: Option<usize>, via_file: bool, fps:f64, independent:bool, joint_snapshot:Option<(std::path::PathBuf,crate::proxy::Fingerprint)>, original_vfr:Option<original_vfr::Window<'a>> }
 fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize, preview:bool, analysis:bool) -> Result<(), String> {
     crate::sequence::validate_snapshot(p)?;
     crate::reverse_picture::validate_project(p)?;
+    original_vfr::validate_project(p)?;
     cache.sequence_inputs=crate::sequence::pins::prepare(p,&cache.sequence_inputs,cache.export_mode)?;
     if !cache.export_mode&&!cache.temporal_scope&&!cache.media_scope {cache.media_verified.clear();}
     crate::color::pipeline::validate_hlg_reference_input_project(p)?;
@@ -678,7 +680,8 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
     }
     let (adapted_limit, media_count) = decode_budget::active_budget(p, &flat, &active, cache.export_mode);
     let joint_active=flat.iter().any(|c| active.contains(&c.id)&&crate::vfx_graph::projective_roto::joint::clip_has(c));
-    let mut continuation_allowed=!joint_active&&!all&&!preview&&!analysis&&!cache.temporal_scope&&!cache.independent_rate_scope&&media_count==1&&cache.continuation.get_mut().unwrap_or_else(|e|e.into_inner()).enabled;
+    let native_vfr_active=flat.iter().any(|c|active.contains(&c.id)&&matches!(&c.source,Source::Media{asset}if original_vfr::has_binding(p,asset)));
+    let mut continuation_allowed=!native_vfr_active&&!joint_active&&!all&&!preview&&!analysis&&!cache.temporal_scope&&!cache.independent_rate_scope&&media_count==1&&cache.continuation.get_mut().unwrap_or_else(|e|e.into_inner()).enabled;
     let stale_cursor=cache.continuation.get_mut().unwrap_or_else(|e|e.into_inner()).id().is_some_and(|id|!active.contains(id));
     if !continuation_allowed||stale_cursor||cache.original_continuation_expired(){
         cache.clear_original_continuation();
@@ -709,6 +712,30 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
         let Source::Media { asset } = &c.source else { continue };
         if !active.contains(&c.id) || c.props.get("audio_only").map(|q| q.at(0.0)).unwrap_or(0.0) >= 0.5 { continue; }
         let owner=owners[&c.id];let fps=owner.fps;let exact_reverse=c.reverse_picture.is_some();let independent=owner.independent||exact_reverse;
+        if let Some(binding)=p.editorial.original_vfr.get(asset){
+            // Exclusive original-native half-open conform: before any
+            // ordinary preview/analysis proxy, decoder mode, speculative
+            // seek or fps filter can reinterpret the authored source.
+            let clock=original_vfr::clock_for(p,c,binding,fps,independent)?;
+            if cache.temporal_scope||cache.independent_rate_scope{return Err("bound original-native VFR currently requires ordinary top-level record-grid preparation".into())}
+            let (t0,t1)=times[&c.id];let total=clock.len;
+            let (ia,ib)=if all{(0,total-1)}else{(media_index(c,(t0-c.start).max(0.),fps).min(total-1),(((t1-c.start).max(0.)*fps).ceil()as usize).min(total-1))};
+            let fs=(p.width as usize).checked_mul(p.height as usize).and_then(|n|n.checked_mul(4)).ok_or("native VFR canvas overflow")?;
+            let room=(limit/media_count/fs.max(1)).min(256);
+            let count=if all{total}else{(ib-ia+1).max(window.min(256)).min(total-ia).min(room)};
+            if count==0||count>room||count<ib-ia+1{return Err("original-native VFR requested exact range exceeds bounded cache budget".into())}
+            let checked=original_vfr::prepare_identity(p,asset,binding,&mut cache.original_vfr_proofs);
+            let (original,fp,map_key)=match checked{Ok(v)=>v,Err(e)=>{cache.frames.remove(&c.id);return Err(e)}};
+            let a=p.assets.get(asset).ok_or("missing original VFR asset")?;
+            let canonical=crate::media_pins::resolved_original(p,a)?;
+            crate::media_pins::prepare_verified_snapshot_fingerprint(p,asset,&canonical,&fp,&mut cache.media_verified)?;
+            let path=original.to_str().ok_or("non-UTF8 original VFR source")?.to_owned();
+            let sig=format!("original_vfr|{asset}|{}|{}|{}|{}|{}|{}|{path}|{map_key}",c.id,c.start.to_bits(),c.in_point.to_bits(),c.duration.to_bits(),fps.to_bits(),clock.begin);
+            if let Some((old,fr,_))=cache.frames.get(&c.id){if old==&sig&&fr.covers(ia,ib){continue}}
+            cache.frames.remove(&c.id);
+            jobs.push(DecodeJob{c,apath:path.clone(),orig:path,start:ia,count,seek_base:None,sig,ia,ib,selected:false,using_preview_proxy:false,alias:None,via_file:false,fps,independent:false,joint_snapshot:None,original_vfr:Some(original_vfr::Window{binding,original,fingerprint:fp,clock})});
+            continue;
+        }
         c.validate_analytic_picture_span(fps)?;
         let joint=crate::vfx_graph::projective_roto::joint::clip_has(c);
         let total = if joint { let frames=c.duration*fps;let rounded=frames.round();if (frames-rounded).abs()<1e-6{(rounded as usize).max(1)}else{media_total(c,fps)} }else{media_total(c,fps)};
@@ -821,10 +848,15 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
         // A still holds frame zero across the whole clip, so different local
         // timeline windows with the same decode signature may share it too.
         let alias = jobs.iter().position(|j| j.sig == sig && j.start == start && j.count == count && (still || (j.ia == ia && j.ib == ib)) && j.apath == apath);
-        jobs.push(DecodeJob { c, apath, orig: original_path, start, count, seek_base, sig, ia, ib, selected: selected.is_some(), using_preview_proxy, alias, via_file: !joint && !independent && preview && analysis, fps, independent, joint_snapshot });
+        jobs.push(DecodeJob { c, apath, orig: original_path, start, count, seek_base, sig, ia, ib, selected: selected.is_some(), using_preview_proxy, alias, via_file: !joint && !independent && preview && analysis, fps, independent, joint_snapshot, original_vfr:None });
     }
     let strict_scope = cache.temporal_scope;
     let run = |j: &DecodeJob| -> Result<(Frames, String, bool), String> {
+        if let Some(native)=&j.original_vfr {
+            let fr=native.decode(j.start,j.count,limit/media_count)?;
+            if fr.still||fr.first!=j.start||fr.len()!=j.count||!fr.covers(j.ia,j.ib){return Err("native VFR original did not reproduce complete authored record buffer".into())}
+            return Ok((fr,j.sig.clone(),false));
+        }
         if let Some((original,expected))=&j.joint_snapshot {
             if j.selected||j.seek_base.is_some()||j.via_file||j.independent{return Err("multi-plane roto snapshot requires canonical native original decode only".into())}
             let deadline=std::time::Instant::now()+crate::color::process::decode_deadline(j.count.max(1)).max(std::time::Duration::from_secs(120));
@@ -935,7 +967,7 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
             // seek are not proof of the canonical VFR grid for later temporal reads.
             let fallback = j.selected && sig != j.sig;
             let path = if fallback { &j.orig } else { &j.apath };
-            let strict = j.joint_snapshot.is_some() || strict_scope || j.independent || (fallback || j.seek_base.is_none()) && (j.start as f64) < 2.0*j.fps
+            let strict = j.original_vfr.is_some() || j.joint_snapshot.is_some() || strict_scope || j.independent || (fallback || j.seek_base.is_none()) && (j.start as f64) < 2.0*j.fps
                 && std::env::var("KIMO_DECODER").ok().as_deref()!=Some("libav");
             cache.frames.insert(c.id.clone(), (sig, std::sync::Arc::new(fr), temporal_media::Origin::new(path, strict).with_independent(j.independent,c,j.fps)));
         }
@@ -1641,6 +1673,7 @@ pub fn render_frame_opts(p_in: &Project, t: f64, cache: &Cache, transparent: boo
     let _memo = MemoScope::enter();
     let _pinned_inputs=crate::sequence::pins::enter(p,&cache.sequence_inputs)?;
     p.color_pipeline.validate()?;p.grade_scopes.validate(p)?;
+    original_vfr::validate_render_cache(p,t,cache)?;
     crate::sequence::validate_snapshot(p)?;
     crate::scene3d::validate_holdout_project(p)?;
     crate::ext::st_map::validate_project(p)?;
@@ -1901,6 +1934,7 @@ pub fn render_png_with(p: &Project, t: f64, path: &str, cache: &mut Cache, fc: O
     let mut f = match fc { Some(fc) => crate::framecache::render_cached(fc, p, t, cache)?, None => render_frame(p, t, cache)? };
     let finish=crate::color::display_finish::Prepared::for_project(p)?;
     crate::color::display_finish::output(p,&mut f,(t*p.fps).round() as u64,finish.as_ref())?;
+    if original_vfr::has_project(p){return staged_output::publish_completed(path,|draft|{write_image(&f,draft)?;original_vfr::verify_used(p)})}
     write_image(&f,path)
 }
 
@@ -2022,7 +2056,7 @@ fn export_alpha_at(p: &Project, path: &str, format: &str, t_in: f64, t_out: f64,
         for m in slots { encoder.write(m.into_inner().unwrap().unwrap()?)?; }
         i = end;
     }
-    encoder.finish()?; cache.finish_original_continuation_delivery()?; crate::ext::flat_exr_aux::verify_crypto_project(p)?; if audio { crate::audio::native_pcm::verify_current(p)?; } Ok(n as f64 / p.fps)
+    encoder.finish()?; cache.finish_original_continuation_delivery()?; original_vfr::verify_used(p)?; crate::ext::flat_exr_aux::verify_crypto_project(p)?; if audio { crate::audio::native_pcm::verify_current(p)?; } Ok(n as f64 / p.fps)
 }
 
 /// Join picture-only range exports (`export` with `audio:false`) in order with a stream copy, then mux ONE continuous audio stream for the same
@@ -2529,6 +2563,7 @@ fn export_range_cmd_inner(p: &Project, path: &str, f0: usize, f1: usize, mut com
         crate::audio::native_pcm::verify_current(p)?;
         stage(8, ta);
     }
+    original_vfr::verify_used(p)?;
     crate::ext::flat_exr_aux::verify_crypto_project(p)?;
     Ok(n as f64 / p.fps)
 }

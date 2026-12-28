@@ -878,6 +878,48 @@ impl Window<'_> {
         })
     }
 }
+/// An ordinary compositor may only consume a complete cache window that
+/// was actually prepared against this persisted interpretation. Never let
+/// Frames::get's ordinary clamping turn an unavailable record frame into a
+/// silently held legacy neighbor.
+pub(super) fn validate_render_cache(
+    p: &Project,
+    t: f64,
+    cache: &super::Cache,
+) -> Result<(), String> {
+    if !has_project(p) {
+        return Ok(());
+    }
+    validate_project(p)?;
+    for tr in &p.tracks {
+        if crate::model::effective_mute(&p.tracks, tr) {
+            continue;
+        }
+        for c in &tr.clips {
+            let Source::Media { asset } = &c.source else {
+                continue;
+            };
+            let Some(b) = p.editorial.original_vfr.get(asset) else {
+                continue;
+            };
+            if t < c.start || t >= c.start + c.duration {
+                continue;
+            }
+            let clock = plan(p, c, b)?;
+            let i = super::media_index(c, (t - c.start).max(0.), p.fps);
+            let marker = b.digest()?;
+            if i >= clock.len
+                || cache.original_vfr_proofs.get(asset) != Some(&marker)
+                || !cache.frames.get(&c.id).is_some_and(|(sig, fr, _)| {
+                    sig.starts_with("original_vfr|") && sig.ends_with(&marker) && fr.covers(i, i)
+                })
+            {
+                return Err("original-native VFR exact authored record frame has not been prepared; no implicit hold/proxy fallback".into());
+            }
+        }
+    }
+    Ok(())
+}
 pub(crate) fn set_conform(p: &Project, id: &str, enable: bool) -> Result<(Project, Value), String> {
     if p.tracks.iter().any(|t| {
         t.locked
