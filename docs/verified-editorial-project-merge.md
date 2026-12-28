@@ -59,7 +59,12 @@ are also available.
 - Changed material requires source-local static unity-rate native CFR
   picture (muted), separate native 48 kHz PCM sound, or simple static graphics.
   Exact picture/sample source extents are verified against full reviewed
-  media original pins. Nonlocal/procedural source edits, temporal effects,
+  media original pins. Each affected original is copied from a bounded
+  regular file handle into one private read-only SHA-256-verified snapshot;
+  native picture and PCM proofs consume those exact bytes, not mutable
+  original pathnames. The snapshot is rehashed after probing; all referenced
+  authored originals are freshly rechecked again before publication.
+  Source links/reparse points and changed original identities are refused. Nonlocal/procedural source edits, temporal effects,
   transitions, project-local dependencies and unsupported live/bound
   metadata are refused. Existing unchanged canonical source placements
   remain possible; changing their source revisions is a separate reviewed
@@ -73,7 +78,9 @@ are also available.
 A verified conflict preview never edits the project. Successful publication
 uses one ordinary project undo entry; existing source files, input revision
 files, noncovered project settings and original authored paint order are
-unchanged. The scoped profile is bounded to 64 used originals, 32768 unit
-identities, 16 MiB per file snapshot and a bounded overlap comparison budget.
+unchanged. The scoped profile is bounded to 64 used originals, 4 GiB
+total pinned original bytes (one affected source's private copy at a time),
+32768 unit identities, 16 MiB per project revision file and a bounded overlap
+comparison budget. Divide larger projects into reels for this workflow.
 It does not automatically rekey divergent branch additions, merge unrelated
 project configuration, or make a collaborative editing conflict disappear.

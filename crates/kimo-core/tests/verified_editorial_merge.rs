@@ -467,6 +467,19 @@ fn merge_file_branches_keeps_atomic_groups_generated_multicam_and_authored_paint
     std::fs::write(&paths[6], altered).unwrap();
     bad(&mut s, "project_merge", apply_args(&args, &p), "identity");
     std::fs::write(&paths[6], original).unwrap();
+    // A byte-identical target is still not an admitted authored regular
+    // original if the direct path is replaced by a symlink after rehearsal.
+    // The strict private proof must not follow it, even with a matching pin.
+    #[cfg(unix)]
+    {
+        let p = plan(&mut s, &args);
+        let saved = paths[6].with_extension("original-backup.wav");
+        std::fs::rename(&paths[6], &saved).unwrap();
+        std::os::unix::fs::symlink(&saved, &paths[6]).unwrap();
+        bad(&mut s, "project_merge", apply_args(&args, &p), "nonsymlink");
+        std::fs::remove_file(&paths[6]).unwrap();
+        std::fs::rename(saved, &paths[6]).unwrap();
+    }
 
     let mut conflict = branch(&base);
     op(
@@ -501,6 +514,16 @@ fn merge_file_branches_keeps_atomic_groups_generated_multicam_and_authored_paint
     assert_eq!(p["admissible"], true, "{p}");
     let h = s.undo.len();
     let merged = op(&mut s, "project_merge", apply_args(&args, &p));
+    assert_eq!(
+        merged["changes"]["native_source_proof"],
+        "private_sha256_snapshot_v1"
+    );
+    assert!(
+        merged["changes"]["verified_original_bytes"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
     assert_eq!(s.undo.len(), h + 1);
     assert_eq!(merged["changes"], p["changes"]);
     assert_eq!(

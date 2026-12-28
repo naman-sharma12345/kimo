@@ -16,6 +16,9 @@ use std::{
     sync::Arc,
 };
 
+#[path = "revision_merge/sealed_sources.rs"]
+mod sealed_sources;
+
 const MAX_FILE: usize = 16 << 20;
 const MAX_NODES: usize = 32768;
 const MAX_PAIRS: usize = 2_000_000;
@@ -759,7 +762,7 @@ fn used(
     }
     Ok(())
 }
-fn pins(ps: [&Project; 3], current: &Project) -> Result<BTreeSet<String>, String> {
+fn pins(ps: [&Project; 3]) -> Result<BTreeSet<String>, String> {
     let mut ids = BTreeSet::new();
     for p in ps {
         used(&p.tracks, &mut ids, 0)?;
@@ -773,14 +776,6 @@ fn pins(ps: [&Project; 3], current: &Project) -> Result<BTreeSet<String>, String
     }
     if ids.len() > MAX_ORIGINALS {
         return Err("verified editorial merge exceeds 64 used originals; divide into separate reel projects".into());
-    }
-    for id in &ids {
-        if !current.editorial.pinned_media.contains_key(id) {
-            return Err(format!(
-                "verified editorial merge requires reviewed full original pin for '{id}'"
-            ));
-        }
-        crate::media_pins::verify_asset(current, id)?;
     }
     Ok(ids)
 }
@@ -809,7 +804,11 @@ fn max_counter(p: &Project, c: &ClipMap) -> Result<u64, String> {
         .ok_or("editorial ID counter overflow".into())
 }
 
-fn build(b: &Project, o: &Project, t: &Project) -> Result<(Project, Value, bool), String> {
+fn build(
+    b: &Project,
+    o: &Project,
+    t: &Project,
+) -> Result<(Project, Value, bool, Option<sealed_sources::BoundOriginals>), String> {
     let k = Clock::from_fps(o.fps)?;
     for p in [b, o, t] {
         validate(p)?;
@@ -925,6 +924,7 @@ fn build(b: &Project, o: &Project, t: &Project) -> Result<(Project, Value, bool)
             candidate,
             json!({"units":rows,"changed_order_tracks":orders_changed,"note":"nothing to merge"}),
             false,
+            None,
         ));
     }
     // Stable IDs newly imported from the incoming branch must also be absent
@@ -940,11 +940,11 @@ fn build(b: &Project, o: &Project, t: &Project) -> Result<(Project, Value, bool)
     for p in [b, o, t] {
         audit(p, &affected, k, &mut ext)?;
     }
-    let originals = pins([b, o, t], o)?;
+    let originals = pins([b, o, t])?;
     if ext.len() > MAX_ORIGINALS {
         return Err("verified editorial merge exceeds 64 native source-role extents".into());
     }
-    source_patch::check_sources(o, &ext, k)?;
+    let source_proof = sealed_sources::BoundOriginals::capture(o, &originals, &ext, k)?;
     validate(&candidate)?;
     new_overlap(o, t, &candidate)?;
     sequence::reconcile(o, &mut candidate, "verified_editorial_project_merge")?;
@@ -977,16 +977,15 @@ fn build(b: &Project, o: &Project, t: &Project) -> Result<(Project, Value, bool)
     if fixed_digest(&candidate)? != fixed {
         return Err("verified editorial merge would modify an unreviewed project field".into());
     }
-    for id in &originals {
-        crate::media_pins::verify_asset(o, id)?;
-    }
     Ok((
         candidate,
         json!({"units":rows,"changed_order_tracks":orders_changed,
         "created_clip_ids":fresh.iter().collect::<BTreeSet<_>>(),"removed_clip_ids":removed.iter().collect::<BTreeSet<_>>(),
         "verified_original_asset_ids":originals,"native_source_roles":ext.len(),"track_stacking_order_preserved":true,
-        "coherent_linked_groups":true,"verified_managed_multicam":true}),
+        "coherent_linked_groups":true,"verified_managed_multicam":true,
+        "native_source_proof":"private_sha256_snapshot_v1","verified_original_bytes":source_proof.total_bytes}),
         true,
+        Some(source_proof),
     ))
 }
 
@@ -1019,9 +1018,13 @@ pub(crate) fn run(s: &mut Session, a: &Value) -> Result<Value, String> {
     let mut response = json!({"ok":true,"admissible":true,"applied":false,"dry_run":preview,"no_history":true,"merge_profile":"verified_editorial",
         "plan_sha256":digest,"base_snapshot_sha256":b.sha,"incoming_snapshot_sha256":t.sha,"blocker":Value::Null,"conflicts":[]});
     match build(&b.p, &s.project, &t.p) {
-        Ok((candidate, report, changed)) => {
+        Ok((candidate, report, changed, source_proof)) => {
             assert_still_reviewed(&b)?;
             assert_still_reviewed(&t)?;
+            if let Some(proof) = source_proof {
+                proof.verify_live(&s.project)?;
+            }
+            crate::guard::check();
             response["changes"] = report;
             if !preview && changed {
                 s.project = candidate;
