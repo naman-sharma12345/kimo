@@ -248,6 +248,9 @@ fn run(s: &mut Session, a: &Value, apply: bool) -> Result<Value, String> {
     for c in &r.cameras {
         crate::guard::check();
         let a = record_asset(p, &c.asset_id)?;
+        if crate::render::original_vfr::has_binding(p, &c.asset_id) {
+            return Err("native multicam assembly needs CFR picture; conform registered native VFR original explicitly".into());
+        }
         if a.width == 0 || a.height == 0 || (a.fps - p.fps).abs() > 1e-10 {
             return Err("native multicam camera original must have matching native CFR picture rate; conform mixed rates first".into());
         }

@@ -77,6 +77,9 @@ pub(super) fn picture_clip(
         .get(angle)
         .ok_or("unknown multicam picture angle")?;
     let asset = normal(p, r)?;
+    if crate::render::original_vfr::has_binding(p, &asset) {
+        return Err("verified multicam needs CFR picture; registered native VFR original must be conformed explicitly".into());
+    }
     let a = p
         .assets
         .get(&asset)
