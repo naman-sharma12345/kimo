@@ -5966,3 +5966,46 @@ fn verified_deep_object_shot_rejects_late_identity_clock_and_unrepresentable_opt
     assert!(call("render_verified_deep_object_sequence", q).is_err());
     assert_eq!(fs::read(out.join("manifest.json")).unwrap(), prior);
 }
+
+#[test]
+fn sdk_deep_object_contribution_exact_rational_midpoints_subnormals_and_overflow() {
+    let d = Dir::new();
+    let path = fixture("object_sequence/rounding.exr");
+    let out = d.path("rounded");
+    call(
+        "render_verified_deep_object_sequence",
+        object_shot_args(&out, &[path]),
+    )
+    .unwrap();
+    let actual = pixels(&out.join("frame_00001001.exr"));
+    // Official SDK original point samples, exact independent rational
+    // weighted contributions and IEEE nearest-even storage. A binary64
+    // midpoint would round the first two adversarial colors incorrectly.
+    let raw = fs::read(fixture("object_sequence/expected_rounding.f32le")).unwrap();
+    let words: Vec<_> = actual
+        .iter()
+        .flatten()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    assert_eq!(words, raw);
+    assert_eq!(
+        actual[0].map(f32::to_bits),
+        [0x3f800001, 0xbf800001, 0x3f800000, 0x3f000000]
+    );
+    assert_eq!(
+        actual[1].map(f32::to_bits),
+        [0x3f800000, 0xbf800000, 0x3f800000, 0x3f000000]
+    );
+    assert_eq!(
+        actual[2].map(f32::to_bits),
+        [0x7f7fffff, 0xff7fffff, 0, 0x3f800000]
+    );
+    let invalid = d.path("overflow");
+    let err = call(
+        "render_verified_deep_object_sequence",
+        object_shot_args(&invalid, &[fixture("object_sequence/overflow.exr")]),
+    )
+    .unwrap_err();
+    assert!(err.contains("finite FLOAT storage"), "{err}");
+    assert!(!invalid.exists());
+}

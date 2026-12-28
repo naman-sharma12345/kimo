@@ -638,6 +638,11 @@ fn output_pixel(sums: [Sum; 4], work: &mut usize) -> Res<([f32; 4], [f32; 4])> {
         if p[..3] != [0.; 3] {
             return err("selected visible zero-alpha emission cannot be represented by ordinary editable RGBA");
         }
+        // The ordinary compositor intentionally skips transparent pixels;
+        // canonicalize numeric zero here so empty contribution pixels replay
+        // identically (no undefined hidden signed-zero distinction).
+        p = [0.; 4];
+        straight = p;
     } else {
         for c in &mut straight[..3] {
             *c /= a;

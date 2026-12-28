@@ -779,8 +779,11 @@ remove unselected extinction and reveal otherwise hidden selected objects.
 Every original point and homogeneous volume remains in the optical sweep.
 For an original sample with associated (C,A) and visibility coefficient
 (w), the selected contribution is (w(C,A)). Accumulate these terms
-for the exact chosen IDs in the same original ray, in compensated float64
-and round the final associated FLOAT32 words once. Concurrent fully opaque
+for the exact chosen IDs in the same original ray. After the float64
+optical solve, accumulate the derived binary64 weights times native optical
+words in bounded error-free scaled expansions, preserving signed HDR
+cancellation and deciding final FLOAT32 rounding at exact binary32
+midpoints rather than double-rounding a float64 sum. Concurrent fully opaque
 samples follow the existing equal-weight limiting model. Signed radiance and
 HDR are retained; there is no view/gamut transform, alpha normalization,
 sample merging, guessed object color or automatic segmentation.
@@ -870,7 +873,8 @@ publisher reopens the actual output with the same verified ordinary
 decoder. A selected contribution whose rounded alpha is zero but RGB
 is nonzero, or whose FLOAT unassociation is nonfinite, is not representable
 by this ordinary editable profile and is refused before publication. The
-original deep emission is never silently discarded. For finite
+original deep emission is never silently discarded. Numeric zero at zero
+coverage is canonical transparent zero. For finite
 non-dyadic fractional alpha, native associated source words are preserved
 in the package; timeline replay has the explicit ordinary FLOAT divide
 then multiply rounding, not a claim that unassociation is bit-invertible.

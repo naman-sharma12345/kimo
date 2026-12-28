@@ -25,7 +25,7 @@ NAMES=("hero","foreground","wake","background")
 MATERIAL=("red","glass","foam","water")
 SELECTION=[dict(asset="hero",material="red"),dict(asset="wake",material="foam")]
 COLOR=dict(colorInteropID="lin_rec709_scene",chromaticities=(.64,.33,.30,.60,.15,.06,.3127,.329),whiteLuminance=100.,kimoAlphaMode="associated")
-TINY=float(np.float32(2**-100))
+TINY=float(np.float32(2**-100)); SUB=float(np.nextafter(np.float32(0),np.float32(1)))
 MAX=float(np.finfo(np.float32).max)
 def sha(path):return hashlib.sha256(path.read_bytes()).hexdigest()
 def raw_sha(a):return hashlib.sha256(np.asarray(a,dtype="<f4").tobytes()).hexdigest()
@@ -66,6 +66,22 @@ def fixture(i):
             allgrid.append(p)
     return allgrid
 
+def rounding_fixture():
+    # Original native binary32 terms and dyadic extinction weights. The
+    # exact rational answer is distinct from a rounded f64 midpoint.
+    n=float(np.nextafter(np.float32(1),np.float32(2)))
+    rows=[
+        [sample(0,0,0.,(2**-24,-2**-24,2**-24)),sample(.5,.5,0.,(2**-60,-2**-60,0.)),sample(1,1,.5,(1.,-1.,1.))],
+        [sample(0,0,0.,(-2**-24,2**-24,-2**-24)),sample(.5,.5,0.,(-2**-60,2**-60,0.)),sample(1,1,.5,(n,-n,n))],
+        [sample(0,0,0.,(2**103,-2**103,0.)),sample(.5,.5,0.,(-2**60,2**60,0.)),sample(1,1,1.,(MAX,-MAX,0.))],
+        [sample(0,0,.5,(0.,0.,0.),1),sample(1,1,0.,(SUB,-SUB,SUB)),sample(2,2,1.,(0.,0.,0.))],
+        [sample(0,0,.5,(0.,0.,0.),1),sample(1,1,0.,(SUB,-SUB,SUB)),sample(2,2,.5,(0.,0.,0.),1),sample(3,3,0.,(SUB,-SUB,-SUB)),sample(4,4,1.,(0.,0.,0.))],
+        [sample(0,0,0.,(MAX,-MAX,MAX)),sample(.5,.5,0.,(2**-60,-2**-60,0.)),sample(1,1,1.,(-MAX,MAX,-MAX))],
+    ]
+    return rows+[[] for _ in range(W*H-len(rows))]
+def overflow_fixture():
+    rows=[[sample(0,0,0.,(2**103,-2**103,0.)),sample(1,1,1.,(MAX,-MAX,0.))]]
+    return rows+[[] for _ in range(W*H-1)]
 def write(path,grid,w=W,h=H,i=0,single=False,man=None,extra=None):
     ids=SINGLE_IDS if single else IDS;names=["R","G","B","A","Z","ZBack"]+(["objectid"] if single else ["objectid0","objectid1"])
     arrays={n:np.empty((h,w),object) for n in names}
@@ -110,6 +126,9 @@ def generate(folder):
     write(folder/"rate.exr",fixture(3),i=3,extra={"framesPerSecond":Fraction(24,1)})
     write(folder/"wrong_color.exr",fixture(3),i=3,extra={"colorInteropID":"lin_ap1_scene"})
     write(folder/"straight.exr",fixture(3),i=3,extra={"kimoAlphaMode":"straight"})
+    rd=folder/"rounding.exr";write(rd,rounding_fixture())
+    (folder/"expected_rounding.f32le").write_bytes(rational_oracle(rd).astype("<f4").tobytes())
+    write(folder/"overflow.exr",overflow_fixture())
 def read_deep(path):
     with exr.File(str(path),separate_channels=True) as f:
         hdr=f.header();c={n:a.pixels.copy() for n,a in f.channels().items()}
@@ -156,6 +175,30 @@ def oracle(path,all_ids=False):
     px,shape,ids=read_deep(path)
     if all_ids:ids={p[-1] for row in px for p in row}
     return np.array([optical_pixel(row,ids) for row in px],np.float32).reshape(*shape,4),sum(map(len,px))
+def rational_float32(x):
+    # Exact rational distance to the immediate IEEE binary32 neighbors,
+    # ties-even. Dividing through binary64 is only a candidate nomination.
+    if not x:return np.float32(0.)
+    negative=x<0;x=abs(x)
+    if x>=Fraction(MAX)+2**103:raise OverflowError("nearest FLOAT is infinite")
+    with np.errstate(over="ignore"):
+        bits=min(int(np.float32(float(x)).view(np.uint32)),0x7f7fffff)
+    candidates=[]
+    for b in range(max(0,bits-1),min(0x7f7fffff,bits+1)+1):
+        v=np.uint32(b).view(np.float32);candidates.append((abs(Fraction(float(v))-x),b&1,b))
+    b=min(candidates)[2]
+    return np.uint32(b|(0x80000000 if negative else 0)).view(np.float32)
+def rational_oracle(path):
+    records,shape,ids=read_deep(path);values=[]
+    for pixel in records:
+        assert all(p[0]==p[1] for p in pixel) and len({p[0] for p in pixel})==len(pixel)
+        trans=Fraction(1);acc=[Fraction(0)]*4
+        for p in sorted(pixel,key=lambda p:p[0]):
+            if p[-1] in ids:
+                for i,k in enumerate((3,4,5,2)):acc[i]+=trans*Fraction(p[k])
+            trans*=1-Fraction(p[2])
+        values.append([rational_float32(v) for v in acc])
+    return np.array(values,np.float32).reshape(*shape,4)
 def read_rgba(path):
     with exr.File(str(path),separate_channels=True) as f:
         assert f.header()["kimoAlphaMode"]=="associated" and set(f.channels())==set("RGBA")
@@ -229,6 +272,13 @@ def run(call,out,fixtures=FIX):
     words=replay(call,target,receipt,actual,out,W,H)
     single=ds/"single_uint32.exr";sg=out/"single-id";sr=call("render_verified_deep_object_sequence",**request([single],sg,single=True))
     _,sstats=compare_package(sr,sg,[single],[oracle(single)[0]],True)
+    rounding=ds/"rounding.exr";rr=out/"exact-rounding";expect_round=rational_oracle(rounding)
+    rs=call("render_verified_deep_object_sequence",**request([rounding],rr))
+    rd,rstats=compare_package(rs,rr,[rounding],[expect_round])
+    assert np.array_equal(rd[0].view(np.uint32),expect_round.view(np.uint32))
+    assert list(rd[0][0,0].view(np.uint32))==[0x3f800001,0xbf800001,0x3f800000,0x3f000000]
+    assert list(rd[0][0,1].view(np.uint32))==[0x3f800000,0xbf800000,0x3f800000,0x3f000000]
+    assert list(rd[0][0,2].view(np.uint32))==[0x7f7fffff,0xff7fffff,0,0x3f800000]
     neg=[];before=call("get_project");hist=call("history_list")
     def refuse(label,q,contains=None,prior=None):
         try:call("render_verified_deep_object_sequence",**q)
@@ -249,6 +299,10 @@ def run(call,out,fixtures=FIX):
         ("reversed-id",lambda q:q.update(id_channel="objectid1",id_high_channel="objectid0"),"canonical"),
         ("partial-name",lambda q:q.update(selection=[{"asset":"hero"}]),"every exact component")]:
         q=request(sources,out/f"bad-{lab}");edit(q);refuse(lab,q,needle)
+    try:rational_oracle(ds/"overflow.exr")
+    except OverflowError:pass
+    else:raise AssertionError("invalid rational overflow adversary")
+    refuse("float-overflow-midpoint",request([ds/"overflow.exr"],out/"bad-overflow-midpoint"),"finite FLOAT storage")
     truncated=out/"truncated.exr";truncated.write_bytes(sources[-1].read_bytes()[:-17])
     refuse("truncated",request(sources[:3]+[truncated],out/"bad-truncated"))
     p=out/"same-stat.exr";shutil.copyfile(sources[-1],p);q=request(sources[:3]+[p],out/"bad-same-stat")
@@ -260,7 +314,7 @@ def run(call,out,fixtures=FIX):
     prior=sha(target/"manifest.json");refuse("prior-package",request(sources,target),prior=prior)
     assert all(sha(p)==v for p,v in original.items())
     assert not any(p.name.startswith(".kimo-verified-sequence-") for p in out.iterdir())
-    evidence=dict(sdk=exr.__version__,frames=4,rational_rate="24000/1001",**stats,single_uint32=sstats,exact_native_replay_words=words,negative_transactions=neg,
+    evidence=dict(sdk=exr.__version__,frames=4,rational_rate="24000/1001",**stats,single_uint32=sstats,exact_rational_rounding=rstats,exact_native_replay_words=words,negative_transactions=neg,
         tiny_alpha_signed_hdr_exact=True,same_low_distinct_high=True,absent_selected_frame_exact_zero=True,originals_unchanged=True,project_undo_redo_and_reload=True)
     (out/"evidence.json").write_text(json.dumps(evidence,indent=2));(out/"native-receipts.json").write_text(json.dumps(receipt,indent=2))
     return evidence
