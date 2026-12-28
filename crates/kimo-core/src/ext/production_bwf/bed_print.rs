@@ -4,6 +4,8 @@ use super::*;
 use crate::ext::verified_project_package as publish;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+#[path = "bed_envelope.rs"]
+mod envelope;
 
 const LAYOUTS: [(&str, &[&str], u32); 3] = [
     ("stereo", &["FL", "FR"], 0x3),
@@ -88,6 +90,13 @@ fn clock_sample<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Error>
         serde::de::Error::custom("bed clock must be an exact native 48k sample count in one day")
     })
 }
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum EnvelopeMode {
+    #[default]
+    UnityOnly,
+    NativeSampleV1,
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
@@ -98,6 +107,8 @@ struct Request {
     #[serde(deserialize_with = "clock_sample")]
     record_zero_bwf_time_reference: u64,
     encoding: Encoding,
+    #[serde(default)]
+    clip_envelopes: EnvelopeMode,
     routes: Vec<Route>,
 }
 struct Media {
@@ -111,6 +122,7 @@ struct Edit {
     end: u64,
     first: u64,
     step: u64,
+    envelope: Option<envelope::Envelope>,
 }
 struct Lane {
     gains: [f64; WIDTH],
@@ -173,6 +185,11 @@ fn plan(p: &Project, req: &Request, end: u64) -> Result<Plan, String> {
                 .native_pcm_clock
                 .take()
                 .ok_or("bed requires set_native_pcm_clock on every selected source clip")?;
+            let envelope = if req.clip_envelopes == EnvelopeMode::NativeSampleV1 {
+                Some(envelope::Envelope::take(&mut audio)?)
+            } else {
+                None
+            };
             if clock.channels != 1
                 || clock.bits != 24
                 || clock.float
@@ -232,16 +249,21 @@ fn plan(p: &Project, req: &Request, end: u64) -> Result<Plan, String> {
             } else {
                 None
             };
+            let mut row = json!({"clip_id":c.id,"asset_id":asset,"source_sha256":clock.sha256,"source_bytes":clock.bytes,"source_rate":clock.rate,
+                "source_frames":clock.frames,"source_in_sample":native,"source_out_exclusive":native+count*step,
+                "record_start_sample":start,"record_end_exclusive":clip_end,"evaluated":window});
+            if let Some(e) = &envelope {
+                row["clip_envelope"] = serde_json::to_value(e).map_err(|e| e.to_string())?;
+            }
+            rows.push(row);
             cuts.push(Edit {
                 asset: asset.clone(),
                 start,
                 end: clip_end,
                 first: native,
                 step,
+                envelope,
             });
-            rows.push(json!({"clip_id":c.id,"asset_id":asset,"source_sha256":clock.sha256,"source_bytes":clock.bytes,"source_rate":clock.rate,
-                "source_frames":clock.frames,"source_in_sample":native,"source_out_exclusive":native+count*step,
-                "record_start_sample":start,"record_end_exclusive":clip_end,"evaluated":window}));
         }
         cuts.sort_by_key(|c| c.start);
         if cuts.windows(2).any(|w| w[0].end > w[1].start) {
@@ -477,7 +499,11 @@ fn run(s: &mut Session, args: &Value) -> Result<Value, String> {
                     if frame % 256 == 0 {
                         crate::guard::check();
                     }
-                    let x = src.sample(cut.first + (frame - cut.start) * cut.step);
+                    let local = frame - cut.start;
+                    let mut x = src.sample(cut.first + local * cut.step);
+                    if let Some(e) = &cut.envelope {
+                        x *= e.gain(local, cut.end - cut.start);
+                    }
                     let dest = &mut block[(frame - start) as usize];
                     for (y, g) in dest.iter_mut().zip(lane.gains) {
                         *y += x * g;
@@ -496,10 +522,17 @@ fn run(s: &mut Session, args: &Value) -> Result<Value, String> {
     for (i, w) in writers.into_iter().enumerate() {
         outs.push(w.finish(&stage.0, &req, i, time)?)
     }
-    let manifest = json!({"schema":"kimo.native-production-bed.1","record_start_sample":req.record_start_sample,"record_end_exclusive":end,"sample_frames":req.sample_frames,
+    let mut manifest = json!({"schema":"kimo.native-production-bed.1","record_start_sample":req.record_start_sample,"record_end_exclusive":end,"sample_frames":req.sample_frames,
         "record_zero_bwf_time_reference":req.record_zero_bwf_time_reference,"bwf_time_reference":time,"rate":RATE,"encoding":req.encoding,"tracks":plan.report,"outputs":outs,
         "policy":"Explicit signed linear matrices by speaker; canonical track-id order f64 sum, no normalization or limiting; 48k unity / 96k centered Kaiser257 full physical handles.",
         "pcm24_rounding":"nearest, ties away from zero, no dither; outside [-1,8388607/8388608] refuses","routing_inferred":false,"atmos":false,"loudness_certified":false});
+    if req.clip_envelopes == EnvelopeMode::NativeSampleV1 {
+        manifest["schema"] = json!("kimo.native-production-bed.2");
+        manifest["clip_envelopes"] = json!("native_sample_v1");
+        manifest["envelope_policy"] = json!(
+            "Authored clip-local integer 48k volume and fades; linear/hold keys, linear/equal_power/smooth edges, exact retained offsets. Native mono scalar times f64 envelope before explicit speaker gain; separate ISO lanes may overlap, no inferred correlation or loudness."
+        );
+    }
     let mh = write_exact(
         &stage.0.join("manifest.json"),
         &serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?,
@@ -542,6 +575,10 @@ pub(super) fn command() -> Command {
             ("record_zero_bwf_time_reference", clock),
             ("encoding", json!({"enum":["pcm24","float32"]})),
             (
+                "clip_envelopes",
+                json!({"enum":["unity_only","native_sample_v1"],"default":"unity_only","description":"Opt-in exact 48k sample-local 0..4 clip gain, linear/hold keys and independent edge fades; complementary handoff across distinct ISO lanes. No split audio offsets, typed overlap laws, pan or other automation."}),
+            ),
+            (
                 "routes",
                 json!({"type":"array","minItems":1,"maxItems":16,"items":route}),
             ),
@@ -558,7 +595,7 @@ pub(super) fn command() -> Command {
     schema["additionalProperties"] = json!(false);
     Command {
         name: "export_native_sound_bed_package",
-        description: "Print verified stereo, 5.1(side) and 7.1 speaker beds directly from certified mono production sound edits. Explicit per-track signed linear gains for every named speaker, same exact 48 kHz record range and BWF time reference. Straight native PCM24 inputs at 48/96 kHz; real centered FIR handles, no stereo downmix coefficient. FLOAT32 or overload-refusing PCM24, sample peaks not true peak or loudness certification. Reopened layout, bytes and full source SHA before atomic create-only publication. No inferred routing, normalization, Atmos, project mutation or existing mix graph changes.",
+        description: "Print verified stereo, 5.1(side) and 7.1 speaker beds directly from certified mono production sound edits. Explicit per-track signed linear gains for every named speaker, same exact 48 kHz record range and BWF time reference. Straight native PCM24 inputs at 48/96 kHz; real centered FIR handles, no stereo downmix coefficient. Optional native_sample_v1 evaluates authored exact sample-volume keys and independent fades before speaker routing; default unity-only unchanged. FLOAT32 or overload-refusing PCM24, sample peaks not true peak or loudness certification. Reopened layout, bytes and full source SHA before atomic create-only publication. No inferred routing, normalization, Atmos, project mutation or existing mix graph changes.",
         schema,
         mutates: false,
         run,
