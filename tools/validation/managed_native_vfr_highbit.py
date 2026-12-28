@@ -244,6 +244,29 @@ def mixed(engine,folder,src8,raw8,src420,raw420,src422,raw422,synthpts):
         assert json.loads((folder/"legacy-v1-only.kimo").read_text())["kimo"]["schema_version"]==26
     return {"records":records,"output":cmp,"legacy_binding":b}
 
+def dynamic_siting(engine,folder,left,center):
+    # Actual AVC per-picture metadata change behind a stream-level left tag.
+    # Copy encoded NAL units, not a fabricated persisted binding.
+    folder.mkdir()
+    manifest=folder/"concat.txt"
+    # The generated basenames contain no quoting characters. Relative links
+    # keep the manifest relocatable even when the outer work path contains spaces.
+    rel=[os.path.relpath(v,folder).replace("\\","/") for v in (left,center)]
+    assert all("'" not in x for x in rel)
+    manifest.write_text("".join(f"file '{x}'\n" for x in rel))
+    movie=folder/"changed-per-picture-siting.mp4"
+    subprocess.run(["ffmpeg","-v","error","-nostdin","-f","concat","-safe","0","-i",str(manifest),"-c","copy","-an","-n",str(movie)],check=True)
+    q=json.loads(subprocess.check_output(["ffprobe","-v","error","-select_streams","v:0","-show_streams","-show_frames","-of","json",str(movie)]))
+    assert q["streams"][0]["pix_fmt"]==P420 and q["streams"][0]["chroma_location"]=="left"
+    assert [f["chroma_location"] for f in q["frames"]]==["left"]*28+["center"]*28
+    with Kimo(str(engine)) as k:
+        k.call("new_project",width=96,height=64,fps=float(RATE),render_quality="current")
+        k.call("set_color_pipeline",settings=settings(3))
+        aid=k.call("import_media",path=str(movie))["asset_id"]
+        error=checked_refusal(k,"set_original_vfr_conform","per-picture interpretation at ordinal 28",asset_id=aid,enabled=True)
+    return {"source_sha256":file_sha(movie),"initial_stream_tag":"left","decoded_left_pictures":28,
+            "decoded_center_pictures":28,"first_conflicting_native_ordinal":28,"refusal":error}
+
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
     for key in ("engine","stock","out"):ap.add_argument("--"+key,required=True,type=Path)
@@ -274,5 +297,6 @@ def main():
             for label,src,reason in [("wrong_center",wrong,"left-sited"),("unsupported_444",bad_layout,"explicit yuv420p")]:
                 aid=k.call("import_media",path=str(src))["asset_id"]
                 result[label]=checked_refusal(k,"set_original_vfr_conform",reason,asset_id=aid,enabled=True)
+        result["dynamic_per_picture_siting"]=dynamic_siting(engine,out/"dynamic-siting",synth[P420][0],wrong)
     (out/"proof.json").write_text(json.dumps(result,indent=2));print("proof SHA256",file_sha(out/"proof.json"))
 if __name__=="__main__":main()
