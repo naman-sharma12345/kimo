@@ -313,6 +313,7 @@ fn join_canonical(p:&crate::model::Project,parts:&[String],index:&Value,bound:Op
         receipts.verify_current()?;
         crate::render::original_vfr::verify_used(p)?;
         if let Some(b)=bound{b.verify_current()?;}
+        crate::ext::flat_exr_aux::verify_crypto_project(p)?;
         Ok(joined)
     })?;
     sync_dir(std::path::Path::new(out).parent().filter(|d|!d.as_os_str().is_empty()).unwrap_or(std::path::Path::new(".")));
@@ -345,6 +346,7 @@ fn join_verified_at(p: &crate::model::Project, parts: &[String], out: &str) -> R
     let v = verify_output(&tmp, frames, fps, if audible { Some(secs) } else { None });
     if v["verified"] != json!(true) { cleanup(&tmp); return Err(format!("join_unverified: the joined file failed verification and was discarded: {}", v["problems"])); }
     if let Err(e)=crate::audio::native_pcm::verify_current(p){cleanup(&tmp);return Err(e);}
+    if let Err(e)=crate::ext::flat_exr_aux::verify_crypto_project(p){cleanup(&tmp);return Err(e);}
     std::fs::rename(&tmp, outp).map_err(|e| { cleanup(&tmp); format!("cannot move the verified join into place: {e}") })?; sync_dir(outp.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."))); cleanup(&tmp);
     Ok(json!({"duration": secs, "verified": true, "verify": v}))
 }
@@ -607,6 +609,14 @@ fn run_copy(j: Arc<Job>, plan: crate::render::certified_copy::CertifiedCopy, out
 
 fn start(ss: &Session, a: &Value, resume: bool) -> Result<Value, String> {
     crate::media_pins::verify_used(&ss.project)?;
+    crate::ext::flat_exr_aux::verify_crypto_project(&ss.project)?;
+    // Legacy hybrid reuse does not bind sidecar identity even when its
+    // picture mapping falls back to canonical render. Strict shot delivery
+    // needs fresh canonical chunks; ordinary JobSources already refuses
+    // this pinned/complex scope, so no trusted prior-chunk reuse is claimed.
+    if crate::ext::flat_exr_aux::project_has_crypto_shot(&ss.project) && a.get("hybrid").and_then(|v|v.as_bool())==Some(true) {
+        return Err("reviewed Cryptomatte shot requires canonical fresh chunk rendering; legacy hybrid reuse is unsupported".into());
+    }
     crate::audio::validate_project_audio(&ss.project).map_err(|e|e.to_string())?;
     crate::color::pipeline::reject_reference_route(&ss.project,"background/resumable export job")?;
     crate::color::display_finish::reject_unsupported(&ss.project,"background/resumable export job")?;
