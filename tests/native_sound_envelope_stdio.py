@@ -73,7 +73,14 @@ def proof(k,d):
     c('load_project',path=str(turn/'sound.kimo'))
     for t in tids:c('set_track',track_id=t,muted=False)
     lanes=independent(data);original=[x.copy() for x in lanes]
-    keys_for={};original_edits={}
+    # A completely neutral opt-in must be exactly the old unmarked/native
+    # unity route; compare actual codec bytes and header SHA at equal clock.
+    prior,mp,np=print_bed(c,d,'unity-default',tids,lanes,GAINS,1291,start=73,encoding='float32',mode=None)
+    marked,mm,nm=print_bed(c,d,'unity-opt-in',tids,lanes,GAINS,1291,start=73,encoding='float32')
+    assert prior==marked and [x['file_sha256'] for x in mp['outputs']]==[x['file_sha256'] for x in mm['outputs']]
+    assert all('clip_envelope' not in e for t in mp['tracks'] for e in t['edits'])
+    verified+=np+nm
+    original_edits={}
     for i in range(2):
         for take in meta['takes']:
             for e in take['channels'][i]['edits']:
@@ -87,7 +94,7 @@ def proof(k,d):
                 if idx==0:keys=[(15,.25,'linear'),(n//2,.875,'hold'),(n-13,.5,'linear')]
                 g=author(c,cid,n,base,fade1,fade2,curve,keys)
                 lanes[i][start:start+n]=[v*a for v,a in zip(original[i][start:start+n],g)]
-                keys_for[cid]=keys;original_edits[cid]=(i,start,n,fade1,fade2)
+                original_edits[cid]=(i,start,n,fade1,fade2)
     # Source parent packets are offline; exact retained native mono pinned ISO
     # media alone must reconstruct the printed dialogue. No proxy, no stereo decode.
     for v in data:
@@ -210,7 +217,7 @@ def proof(k,d):
     clip(c,ai[1],1,10,begin,SR,tid=left['track_id'])
     reject(base_args|dict(sample_frames=N,routes=[route(t,g) for t,g in zip(pair,gains2)]),'overlapping edits')
     result=dict(independent_verified_payload_bytes=verified,refusals=negatives,matched_mixed_rate_edits=10,
-                exact_split_crop_reopen=True,coherent_unattenuated_odd_phase_samples=4096,
+                exact_split_crop_reopen=True,unity_opt_in_byte_exact=True,coherent_unattenuated_odd_phase_samples=4096,
                 independent_equal_power_records=N,relative_measured_power_error=powererr,
                 headroom_peak=hm['outputs'][0]['sample_absolute_peaks'][0],
                 no_automatic_loudness_claim=True)
