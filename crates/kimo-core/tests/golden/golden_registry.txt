@@ -85,7 +85,7 @@ apply_sequence_revision_merge ea56626bc80b0b05
 apply_source_scene_razor 950ab33f398fa418
 apply_track_fit 74c6d9729218d521
 apply_track_fit_matte a5fcb91eab2326ef
-apply_track_fit_roto_set cb703f39cf4ded60
+apply_track_fit_roto_set 37a580013a3ff5e0
 apply_verified_media_relink 32a30898e3e7eeeb
 apply_vfx_preset d710ba04806b42c4
 assemble_deep_parts 64b8ebe4b6ad9c13
@@ -229,7 +229,7 @@ export_format 7d31a468003ebc51
 export_gif e3829ad88866844c
 export_grade_lut c25c05b9400b97b1
 export_high_bit c67d5e5efd756824
-export_job_start 74344231cadf0cab
+export_job_start ad110d5ab98df45a
 export_lottie 1b50ced76d6d74a7
 export_ltc_recorder_conform 0a269bb000ea916e
 export_manifest ba5041cada0f270e
@@ -315,7 +315,7 @@ import_timeline 2a852abf69ccbadf
 import_verified_linked_otio ef29b0f033124832
 import_verified_otio 003ba76c8bd939cf
 ingest_native_shot_return 45d95063cf874b81
-ingest_verified_embedded_sound_aaf afa3ebf2bd3b975b
+ingest_verified_embedded_sound_aaf f015a082c32fb804
 ingest_verified_exr_sequence d4f0543bcbcceb40
 ingest_vertex_stream ea0e4b037307853d
 insert_edit 988d4cab347527e5
@@ -450,7 +450,7 @@ preview_range 27365e61d374a963
 preview_stream eddb00e7c52a1c00
 preview_subject_match 8fbee66dc3095cb4
 project_diff 9156e2b0c03e1a9a
-project_merge 992b01703be15a3d
+project_merge 44f0d65bf1d8299f
 project_set 49d480d84554fa34
 project_stats bad08dfe04a7688f
 proxy_generate 7704814ae86f6208
@@ -542,8 +542,9 @@ replace_sequence_instance 594bd299116ab48f
 resolve_deep_ids 0eb4b7ecb8ee5a40
 restore dab5b50df493b4be
 restore_sequence_revision 26926b432622900d
-resume_job ddf7317d0c4d5591
+resume_job a814e7ae0c69d9e7
 review_export 01faaf79df6bf84c
+reweight_deep_light_groups 80e1aaf37900ab3a
 ripple_delete af7455d513b9e3c9
 ripple_trim 5be54654d9c33c34
 roll_edit 6b0329ead4107025
@@ -629,6 +630,7 @@ set_meta 5db27fa9975b8d4d
 set_motion_blur c8944c73b4082baa
 set_motion_path 144fc4c2b6370cdb
 set_motion_rail_3d 67c00499249d832f
+set_native_pcm_clock 72d068c64b3c5695
 set_node_mask 19c5bb5789c89632
 set_node_param 20b86ed963a1e02c
 set_ocio_view_delivery f6f2f235a93c3d77
@@ -694,6 +696,7 @@ track_beats 91bef51f0456917f
 track_feature_residuals c91589589f2b376d
 track_features b974af641ca806b4
 track_features_masked a24edd270655db18
+track_features_masked_set b898fa93c5d4ea73
 track_jitter_metrics 2b1708fe8a243be9
 track_long_gap cf716014ba055a84
 track_mask ac9dfef40c7e5746
