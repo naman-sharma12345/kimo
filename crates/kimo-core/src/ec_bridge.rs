@@ -388,6 +388,17 @@ pub(crate) fn projective_roto_bound_clock(params:&Params,node_params:&serde_json
     crate::vfx_graph::projective_roto::host_frame_clock(p,c,&c.effects[i],node_params,local,cache,ctx.exact_source)
 }
 
+/// The tracked plate insert uses the owning effect's registered aux_path
+/// (normal external_refs/relocation), and verifies the ACTUAL texture bytes
+/// against its explicit typed graph hash before reading any texel.
+pub(crate) fn tracked_insert_texture(params:&Params,node_params:&serde_json::Value)->Result<Frame,String>{
+    let ctx=HOST.with(|h|h.get()).filter(|h|h.thread==std::thread::current().id()).ok_or("plate insert requires owning timeline graph host")?;
+    let(p,c)=unsafe{(&*ctx.p,&*ctx.c)};
+    let i=effect_index(c,"vfx_graph",params).ok_or("plate insert requires actual owning graph effect")?;
+    let path=c.effects[i].strings.get("aux_path").ok_or("plate insert missing registered texture dependency")?;
+    crate::vfx_graph::projective_roto::joint::insert::read_texture(&p.resolve(path),node_params)
+}
+
 /// Direct tracked temporal denoise must sample adjacent ordered source
 /// prefixes in the same scoped timeline host, never a generic RGB frame.
 pub(crate) fn apply_tracked_denoise(params:&Params,strings:&std::collections::BTreeMap<String,String>,f:&mut Frame,lt:f64)->Result<(),String>{

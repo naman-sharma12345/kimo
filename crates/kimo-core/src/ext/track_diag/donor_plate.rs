@@ -190,7 +190,11 @@ fn open_mask_checked(path: &Path, before: &MaskStamp) -> Result<fs::File, String
     }
     Ok(f)
 }
-pub(super) fn read_mask(r: &MaskRef, w: usize, h: usize) -> Result<Vec<u8>, String> {
+pub(super) fn read_reviewed_pixel_bytes(
+    r: &MaskRef,
+    w: usize,
+    h: usize,
+) -> Result<Vec<u8>, String> {
     if !sha_ok(&r.sha256) || !r.path.to_ascii_lowercase().ends_with(".kimopx") {
         return Err("donor plate masks require .kimopx and lowercase full SHA256".into());
     }
@@ -233,6 +237,11 @@ pub(super) fn read_mask(r: &MaskRef, w: usize, h: usize) -> Result<Vec<u8>, Stri
     {
         return Err("donor mask requires exact KIMOPX01 dimensions".into());
     }
+    Ok(bytes)
+}
+pub(super) fn read_mask(r: &MaskRef, w: usize, h: usize) -> Result<Vec<u8>, String> {
+    let n = w.checked_mul(h).ok_or("donor mask size overflow")?;
+    let bytes = read_reviewed_pixel_bytes(r, w, h)?;
     crate::resource_limits::reserve(n)?;
     let mut out = Vec::new();
     out.try_reserve_exact(n).map_err(|e| e.to_string())?;

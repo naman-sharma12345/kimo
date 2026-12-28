@@ -26,6 +26,13 @@ pub(crate) fn check_sealed_plate_clock(path:&str,w:usize,h:usize,fps:f64,count:u
     masked_tracking::check_masked_format_strict(path)
 }
 
+/// Decode an explicit exact SHA-bound local FLOAT RGBA KIMOPX texture using
+/// the same bounded nofollow regular handle as reviewed visibility masks.
+pub(crate) fn read_reviewed_texture(path:&str,sha:&str,w:usize,h:usize)->Result<crate::effects::Frame,String>{
+    let r=donor_plate::MaskRef{path:path.into(),sha256:sha.into()};
+    crate::pixels::decode(&donor_plate::read_reviewed_pixel_bytes(&r,w,h)?)
+}
+
 use crate::sfm;
 use crate::trackmath::*;
 use std::collections::BTreeMap;
@@ -344,6 +351,7 @@ pub fn commands() -> Vec<Command> { vec![
     apply_fit::command(),
     apply_fit::matte_command(),
     apply_fit::roto_set_command(),
+    apply_fit::plate_insert_command(),
     donor_plate::command(),
     masked_tracking::command(),
     masked_tracking::sealed_command(),

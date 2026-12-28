@@ -347,10 +347,11 @@ impl Spec {
     }
 }
 pub(super) fn has_bound(n: &GNode) -> bool {
-    (n.kind == KIND || n.kind == joint::KIND)
+    (n.kind == KIND || n.kind == joint::KIND || n.kind == joint::insert::KIND)
         && n.params.get("bound_target").is_some_and(|b| !b.is_null())
 }
 pub(super) fn validate_graph_bindings(g: &Graph) -> Result<(), String> {
+    joint::insert::validate_graph_binding(g)?;
     for n in g.nodes.iter().filter(|n| has_bound(n)) {
         if n.inputs.get("source").map(String::as_str) != Some(SOURCE_FRAME) {
             return Err("projective roto fitted source contract requires the direct owning clip source, not another graph branch".into());
@@ -489,7 +490,7 @@ pub(super) fn validate_wrapper(strings: &BTreeMap<String, String>) -> Result<(),
     if strings.contains_key("wrapper_working_gamut") || strings.contains_key("ocio_domain") {
         if let Some(text) = strings
             .get("graph")
-            .filter(|t| t.contains(KIND) || t.contains(joint::KIND))
+            .filter(|t| t.contains(KIND) || joint::kind_text(t))
         {
             let v: Value =
                 serde_json::from_str(text).map_err(|e| format!("invalid graph JSON: {e}"))?;
@@ -507,7 +508,7 @@ fn graphs(c: &crate::model::Clip) -> impl Iterator<Item = (Value, Option<&Effect
         .filter_map(|e| {
             e.strings
                 .get("graph")
-                .filter(|s| s.contains(KIND) || s.contains(joint::KIND))
+                .filter(|s| s.contains(KIND) || joint::kind_text(s))
                 .and_then(|s| serde_json::from_str::<Value>(s).ok())
                 .filter(graph_has)
                 .map(|g| (g, Some(e)))
@@ -852,7 +853,7 @@ fn live_binding(p: &Project, t: &[Track]) -> Result<(), String> {
         // opt-in fitted source-clock contract needs pre-render verification.
         for e in c.effects.iter().filter(|e| e.kind == "vfx_graph") {
             let Some(raw) = e.strings.get("graph").filter(|s| {
-                (s.contains(KIND) || s.contains(joint::KIND)) && s.contains("bound_target")
+                (s.contains(KIND) || joint::kind_text(s)) && s.contains("bound_target")
             }) else {
                 continue;
             };
@@ -866,12 +867,12 @@ fn live_binding(p: &Project, t: &[Track]) -> Result<(), String> {
                 .filter(|n| {
                     matches!(
                         n.get("type").and_then(Value::as_str),
-                        Some(KIND) | Some(joint::KIND)
+                        Some(KIND) | Some(joint::KIND) | Some(joint::insert::KIND)
                     )
                 })
             {
                 let params = n.get("params").unwrap_or(&Value::Null);
-                if n.get("type").and_then(Value::as_str) == Some(joint::KIND) {
+                if matches!(n.get("type").and_then(Value::as_str),Some(joint::KIND)|Some(joint::insert::KIND)) {
                     joint::check_bound(p, c, e, params)?;
                 }
                 check_bound_target(p, c, e, params)?;
@@ -921,7 +922,7 @@ pub(crate) fn validate_project(p: &Project) -> Result<(), String> {
                         .filter(|n| {
                             matches!(
                                 n.get("type").and_then(Value::as_str),
-                                Some(KIND) | Some(joint::KIND)
+                                Some(KIND) | Some(joint::KIND) | Some(joint::insert::KIND)
                             )
                         })
                     {
@@ -933,7 +934,7 @@ pub(crate) fn validate_project(p: &Project) -> Result<(), String> {
                             return Err("projective roto registered graph canvas differs from project; re-track or remove/rebuild graph before resize".into());
                         }
                         let params = n.get("params").unwrap_or(&Value::Null);
-                        if n.get("type").and_then(Value::as_str) == Some(joint::KIND) {
+                        if matches!(n.get("type").and_then(Value::as_str),Some(joint::KIND)|Some(joint::insert::KIND)) {
                             joint::check_bound(p, c, e, params)?;
                         }
                         check_bound_target(p, c, e, params)?;

@@ -504,3 +504,43 @@ fn run_roto_set(ss:&mut Session,a:&Value)->Result<Value,String>{
     let applied=crate::ext::vfx_graph_tools::attach(ss,&json!({"clip_id":target_id,"graph":graph,"fade":0}),true)?;
     report["applied"]=json!(true);report["effect_id"]=applied["effect_id"].clone();Ok(report)
 }
+
+/// One editable studio insert, using the SAME sealed acquisition role and
+/// measured source-clock checks as the strict joint Boolean authoring tool.
+/// Persist the exact external texture dependency and reviewed bytes/gamut.
+pub(super) fn plate_insert_command()->Command {
+    let mut schema=roto_set_command().schema;
+    let props=schema["properties"].as_object_mut().unwrap();for k in ["expression","output","require_sealed_measurement"]{props.remove(k);}
+    props.insert("screen_id".into(),s("role ID of measured four-corner screen; all other planes are independent convex holdouts"));
+    props.insert("texture_path".into(),s("explicit local FLOAT straight RGBA KIMOPX texture path, stored as relocatable clip external dependency"));
+    props.insert("expect_texture_sha256".into(),s("reviewed lowercase SHA256 of exact original KIMOPX bytes"));
+    props.insert("texture_width".into(),json!({"type":"integer","minimum":1,"maximum":4096}));props.insert("texture_height".into(),json!({"type":"integer","minimum":1,"maximum":4096}));props.insert("texture_working_gamut".into(),json!({"type":"integer","minimum":0,"maximum":7,"description":"explicit scene-linear texture gamut must equal actual project working gamut"}));
+    if let Some(plane)=props.get_mut("planes").and_then(|v|v.pointer_mut("/items/properties")).and_then(Value::as_object_mut){plane.remove("contours");plane.remove("shape_keys");}
+    let required=schema["required"].as_array_mut().unwrap();required.retain(|v|!matches!(v.as_str(),Some("expression")|Some("output")));for k in ["screen_id","texture_path","expect_texture_sha256","texture_width","texture_height","texture_working_gamut"]{required.push(json!(k));}
+    Command{name:"apply_track_fit_plate_insert",description:"Author an actual tracked plate/screen replacement with independently tracked convex occluders from ONE sealed measured batch (track_features_masked_set). Existing verified immutable native host pin and exact source frame clock; explicit reviewed SHA native FLOAT straight RGBA KIMOPX texture in project working gamut, no auto relight or retime. Exact projected texel-cell area minification filter integrates joint visible geometry and associated alpha/color before source-over, preserves untouched host words. Four straight screen corners, 1..3 convex straight occluder paths. Full measured rehearsal+revision+exact plan SHA; append one editable graph transaction. No magnification, feather, detached host or fake captured geometry.",mutates:true,schema,run:run_plate_insert}
+}
+fn run_plate_insert(ss:&mut Session,a:&Value)->Result<Value,String>{
+    keys(a,&["target_clip_id","expect_source_sha256","planes","screen_id","texture_path","expect_texture_sha256","texture_width","texture_height","texture_working_gamut","min_heldout","max_heldout_p95_px","dry_run","expect_revision","expect_plan_sha256","include_rows"])?;
+    let screen=required_id(a,"screen_id")?;let path=required_id(a,"texture_path")?;let cid=required_id(a,"target_clip_id")?;let dry=boolean(a,"dry_run",true)?;let include_rows=boolean(a,"include_rows",false)?;
+    let revision=crate::ext::batch::revision(ss);if !dry&&a.get("expect_revision").and_then(Value::as_str)!=Some(revision.as_str()){return Err("plate insert project_drift since reviewed rehearsal".into());}
+    if a.get("expect_revision").is_some_and(|v|v.as_str()!=Some(revision.as_str())){return Err("plate insert project_drift since reviewed rehearsal".into());}
+    let roles=a["planes"].as_array().filter(|v|(2..=4).contains(&v.len())).ok_or("plate insert requires 2..4 measured screen/holdout roles")?.iter().map(|p|required_id(p,"id")).collect::<Result<Vec<_>,_>>()?;
+    if !roles.contains(&screen){return Err("plate insert screen role missing".into());}
+    let expression=crate::vfx_graph::projective_roto::joint::insert::expression_for(screen,&roles)?;
+    let request=json!({"target_clip_id":cid,"expect_source_sha256":a["expect_source_sha256"],"planes":a["planes"],"expression":expression,"output":"matte","min_heldout":a["min_heldout"],"max_heldout_p95_px":a["max_heldout_p95_px"],"dry_run":true,"include_rows":true,"require_sealed_measurement":true});
+    let base=run_roto_set(ss,&request)?;let mut graph=base["graph"].clone();let receipt=&base["measurement_source"];
+    let gamut=a["texture_working_gamut"].as_u64().filter(|n|*n==ss.project.color_pipeline.working_gamut as u64).ok_or("plate insert texture working gamut must equal project working gamut")?;
+    graph["output"]=json!("plate-insert");let node=&mut graph["nodes"][0];node["id"]=json!("plate-insert");node["type"]=json!("tracked_plate_insert");node["params"]["insert"]=json!({"screen_id":screen,"texture_width":a["texture_width"],"texture_height":a["texture_height"],"texture_sha256":a["expect_texture_sha256"],"working_gamut":gamut,"alpha_mode":"straight","filter":"projected_texel_area_minify","sealed_batch_id":receipt["batch_id"],"acquisition_sha256":receipt["acquisition_sha256"]});
+    let parsed=crate::vfx_graph::parse_graph(&graph)?;crate::vfx_graph::validate(&parsed)?;
+    let resolved=ss.project.resolve(path);let tex=crate::vfx_graph::projective_roto::joint::insert::read_texture(&resolved,&graph["nodes"][0]["params"])?;
+    let rows=crate::vfx_graph::projective_roto::joint::insert::rehearse(&graph["nodes"][0]["params"],&tex)?;drop(tex);
+    let plan=crate::deps::sha256_hex(json!({"graph":graph,"texture_path":path,"measurement_source":receipt}).to_string().as_bytes());
+    let mut report=json!({"ready":true,"applied":false,"dry_run":dry,"revision":revision,"plan_sha256":plan,"source_media_sha256":a["expect_source_sha256"],"texture_sha256":a["expect_texture_sha256"],"measurement_source":receipt,"measured_geometry_frames":base["measured_geometry_frames"],"area_rows":rows,"caveat":"Screen texture uses exact projected piecewise-constant texel area minification over authored convex holdouts; source host is pixel-constant backdrop, not reconstructed latent subpixel scene. Sealed byte provenance and measured held-out agreement do not prove physical captured geometry."});
+    if include_rows{report["graph"]=graph.clone();}
+    if dry{report["no_history"]=json!(true);return Ok(report);}
+    if a.get("expect_plan_sha256").and_then(Value::as_str)!=Some(plan.as_str()){return Err("plate insert plan_drift: reviewed texture/geometry/measurement plan changed".into());}
+    // Actual verified texture recheck after full rehearsal before appending.
+    crate::vfx_graph::projective_roto::joint::insert::read_texture(&resolved,&graph["nodes"][0]["params"])?;
+    let applied=crate::ext::vfx_graph_tools::attach(ss,&json!({"clip_id":cid,"graph":graph,"fade":0,"insert_aux_path":path}),true)?;
+    report["applied"]=json!(true);report["effect_id"]=applied["effect_id"].clone();Ok(report)
+}

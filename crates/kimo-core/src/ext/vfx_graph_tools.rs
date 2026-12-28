@@ -176,6 +176,7 @@ pub(super) fn attach(ss: &mut Session, a: &Value, append: bool) -> Result<Value,
     let end = num(a, "end_time", dur, start, dur)?;
     let full_backing=vfx_graph::graph_has_multi_backing(&g);
     let full_joint=vfx_graph::graph_has_multi_plane_roto(&g);
+    let full_insert=vfx_graph::graph_has_plate_insert(&g);
     let full_graph=full_backing||full_joint;
     let default_fade = if full_graph{0.}else{((end - start) * 0.15).max(0.05)};
     if end <= start { return Err("add_vfx_graph requires end_time greater than start_time".into()); }
@@ -188,6 +189,14 @@ pub(super) fn attach(ss: &mut Session, a: &Value, append: bool) -> Result<Value,
     graph_clock(a, &mut params)?;
     let mut strings: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
     strings.insert("graph".into(), graph_v.to_string());
+    if full_insert {
+        // Only the measured plate authoring tool can supply a new reviewed
+        // dependency. An edit of the same already-bound graph may preserve
+        // its existing texture; the typed node still checks the actual SHA.
+        let path=if append {a.get("insert_aux_path").and_then(Value::as_str).map(str::to_owned)}else{eid_in.as_ref().and_then(|id|ss.project.find_clip(&cid)?.effects.iter().find(|e|&e.id==id&&e.kind=="vfx_graph")?.strings.get("aux_path").cloned())};
+        strings.insert("aux_path".into(),path.ok_or("use apply_track_fit_plate_insert to author a reviewed texture dependency")?);
+    }
+
     if let Some(mid) = a.get("mask_clip_id").and_then(|v| v.as_str()) {
         strings.insert("mask_clip_id".into(), mid.to_string());
     }

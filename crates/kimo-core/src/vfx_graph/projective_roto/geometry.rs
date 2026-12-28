@@ -122,6 +122,9 @@ impl Map {
         }
         Ok(map)
     }
+    pub(super) fn point(&self, p: Point) -> Result<Point, String> {
+        project(self.homogeneous(p)?)
+    }
     fn homogeneous(&self, p: Point) -> Result<HPoint, String> {
         let [x, y] = sub(p, self.origin);
         let h = &self.m;

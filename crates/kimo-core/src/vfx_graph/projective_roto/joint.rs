@@ -4,6 +4,7 @@ use super::{geometry, BoundTarget, Frame, GNode, Graph, Mode, Spec, Value};
 use crate::model::{Clip, Effect, Project, Source, Track};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
+pub(crate) mod insert;
 mod sweep;
 pub(in crate::vfx_graph) const KIND: &str = "multi_plane_roto_matte";
 pub(crate) const TOOL: &str = "apply_track_fit_roto_set";
@@ -358,6 +359,9 @@ pub(super) fn check_bound(p: &Project, c: &Clip, e: &Effect, params: &Value) -> 
     // The measured fit is per exact original picture and coverage; don't
     // blend it with carrier RGB or hide a fitted frame under an effect mask.
     validate_effect(e)?;
+    if params.get("insert").is_some() {
+        insert::check_bound(p, c, e, params)?;
+    }
     if p.links.iter().any(|x| {
         x.clip_id == c.id && x.effect_id.as_deref() == Some(e.id.as_str()) && x.property == "mix"
     }) || p.expr_scripts.iter().any(|x| {
@@ -368,13 +372,14 @@ pub(super) fn check_bound(p: &Project, c: &Clip, e: &Effect, params: &Value) -> 
     Ok(())
 }
 pub(super) fn validate_effect(e: &Effect) -> Result<(), String> {
-    validate_controls(&e.params, &e.strings)
+    validate_controls(&e.params, &e.strings)?;
+    insert::validate_effect(e)
 }
 pub(in crate::vfx_graph) fn validate_controls(
     params: &crate::effects::Params,
     strings: &BTreeMap<String, String>,
 ) -> Result<(), String> {
-    if let Some(raw) = strings.get("graph").filter(|s| s.contains(KIND)) {
+    if let Some(raw) = strings.get("graph").filter(|s| kind_text(s)) {
         let g: Value =
             serde_json::from_str(raw).map_err(|e| format!("multi-plane roto graph JSON: {e}"))?;
         if graph_has(&g) {
@@ -391,14 +396,18 @@ pub(in crate::vfx_graph) fn validate_controls(
     }
     Ok(())
 }
+pub(super) fn kind_text(s: &str) -> bool {
+    s.contains(KIND) || s.contains(insert::KIND)
+}
 pub(super) fn graph_has(v: &Value) -> bool {
     v.get("nodes").and_then(Value::as_array).is_some_and(|a| {
         a.iter().any(|n| {
-            n.get("type").and_then(Value::as_str) == Some(KIND)
-                || (n.get("type").and_then(Value::as_str) == Some("effect")
-                    && n.pointer("/params/effect_kind").and_then(Value::as_str)
-                        == Some("vfx_graph")
-                    && n.pointer("/params/graph").is_some_and(declares))
+            matches!(
+                n.get("type").and_then(Value::as_str),
+                Some(KIND) | Some(insert::KIND)
+            ) || (n.get("type").and_then(Value::as_str) == Some("effect")
+                && n.pointer("/params/effect_kind").and_then(Value::as_str) == Some("vfx_graph")
+                && n.pointer("/params/graph").is_some_and(declares))
         })
     })
 }
@@ -407,7 +416,9 @@ pub(super) fn declares(v: &Value) -> bool {
         Value::String(s) => {
             s == KIND
                 || s == TOOL
-                || ((s.contains(KIND) || s.contains(TOOL))
+                || s == insert::KIND
+                || s == insert::TOOL
+                || ((kind_text(s) || s.contains(TOOL) || s.contains(insert::TOOL))
                     && serde_json::from_str::<Value>(s)
                         .ok()
                         .is_some_and(|x| !x.is_string() && declares(&x)))
@@ -418,7 +429,9 @@ pub(super) fn declares(v: &Value) -> bool {
     }
 }
 pub(crate) fn graph_has_typed(g: &Graph) -> bool {
-    g.nodes.iter().any(|n| n.kind == KIND)
+    g.nodes
+        .iter()
+        .any(|n| n.kind == KIND || n.kind == insert::KIND)
 }
 pub(crate) fn clip_has(c: &Clip) -> bool {
     super::graphs(c).any(|(v, _)| graph_has(&v))
