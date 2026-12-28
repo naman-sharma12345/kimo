@@ -46,7 +46,10 @@ LK work and shared aggregate admission bound computation. A batch caps
 aggregate mask data at 4 GiB and aggregate KLT work at 1.4 billion work
 units, plus native session memory/resource/cancellation limits.
 
-At completion require exact frame count, clean child exit, sealed member
+Both the native prefix clock audit and actual measurement decode must
+have empty error-level diagnostic streams, not merely zero exit status.
+This rejects FFV1 checksum damage even if concealed complete pictures were
+returned. At completion require exact frame count, clean child exit, sealed member
 identity and original identity again, then recheck every declared mask and
 original before publishing all track IDs under the single track-store lock.
 On refusal, no new track IDs are published. A transient change to the
@@ -89,7 +92,9 @@ registered picture acquisition, not naturally inferred motion or scene depth.
   time. After opening a private source stream, the live original is changed
   mid-acquisition. Every later actual registered picture remains identical
   to the reviewed original in both managed resample modes. Restoration
-  passes; leaving the decoy in place refuses completion. No test-only
+  passes; leaving the decoy in place refuses completion. An actual FFV1
+  slice-CRC damaged fixture exercises both strict prefix and strict decoder
+  rejection even when the native codec returns complete zero-exit output. No test-only
   production mutation knobs.
 - `multi_plane_roto` integration test compares complete registered RGBA
   digests, full raw feature records and independent fit matrices, proves

@@ -75,7 +75,7 @@ impl SealedShot {
             .member()
             .to_str()
             .ok_or("sealed shot private member path is not UTF8")?;
-        crate::ext::track_diag::check_survey_plate_clock(
+        crate::ext::track_diag::check_sealed_plate_clock(
             member,
             p.width as usize,
             p.height as usize,
@@ -144,7 +144,7 @@ impl SealedShot {
             "-",
         ]);
         let timeout = Duration::from_secs(crate::guard::limits().timeout_s.min(600));
-        let stream = crate::color::process::DecodeStream::new_continuation(
+        let stream = crate::color::process::DecodeStream::new_continuation_strict(
             &mut cmd,
             frame_bytes,
             n,
@@ -279,15 +279,18 @@ mod tests {
         }
     }
     fn encode(path: &Path, seed: u8) {
-        let mut child = Command::new("ffmpeg")
-            .args([
-                "-v", "error", "-f", "rawvideo", "-pix_fmt", "gray", "-s", "32x32", "-r", "25",
-                "-i", "pipe:0", "-an", "-c:v", "ffv1", "-threads", "1", "-n",
-            ])
-            .arg(path)
-            .stdin(Stdio::piped())
-            .spawn()
-            .unwrap();
+        encode_profile(path, seed, false)
+    }
+    fn encode_profile(path: &Path, seed: u8, crc: bool) {
+        let mut command = Command::new("ffmpeg");
+        command.args([
+            "-v", "error", "-f", "rawvideo", "-pix_fmt", "gray", "-s", "32x32", "-r", "25", "-i",
+            "pipe:0", "-an", "-c:v", "ffv1", "-threads", "1", "-n",
+        ]);
+        if crc {
+            command.args(["-level", "3", "-slicecrc", "1"]);
+        }
+        let mut child = command.arg(path).stdin(Stdio::piped()).spawn().unwrap();
         let mut pipe = child.stdin.take().unwrap();
         for i in 0..4 {
             let f = (0..1024)
@@ -406,5 +409,103 @@ mod tests {
             replace(&aa);
         }
         assert_eq!(std::fs::read(&a).unwrap(), aa);
+    }
+    #[test]
+    fn crc_damaged_reviewed_ffv1_is_never_a_sealed_measurement_even_with_complete_zero_exit_decode()
+    {
+        let t = Temp::new();
+        let path = t.0.join("crc.mkv");
+        encode_profile(&path, 20, true);
+        let (s, id) = fixture(&path);
+        let clip = s.project.find_clip(&id).unwrap().clone();
+        let packets = Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-show_packets",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "packet=pos,size",
+                "-of",
+                "json",
+            ])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(packets.status.success());
+        let v: serde_json::Value = serde_json::from_slice(&packets.stdout).unwrap();
+        let packet = &v["packets"][2];
+        let pos = packet["pos"].as_str().unwrap().parse::<usize>().unwrap();
+        let size = packet["size"].as_str().unwrap().parse::<usize>().unwrap();
+        assert!(size > 13);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[pos + 12] ^= 1;
+        std::fs::write(&path, &bytes).unwrap();
+        // This is a corruption of the reviewed bytes themselves, not a bad
+        // external hash. FFV1 commonly emits a slice checksum error and
+        // still reports a full native frame count with exit status zero.
+        // We explicitly audit the actual native diagnostic channel.
+        let make_cmd = || {
+            let mut cmd = Command::new("ffmpeg");
+            cmd.args(["-v","error","-threads","1","-filter_threads","1","-protocol_whitelist","file,pipe","-format_whitelist","matroska","-ss","0","-i"]).arg(&path).args(["-map","0:v:0","-an","-sn","-dn","-vf","setpts=PTS/1,fps=25,trim=start_frame=0:end_frame=4,setpts=PTS-STARTPTS,format=rgba64le","-frames:v","4","-fps_mode","passthrough","-f","rawvideo","-pix_fmt","rgba64le","-threads","1","-"]);
+            cmd
+        };
+        let actual = make_cmd().output().unwrap();
+        let err = String::from_utf8_lossy(&actual.stderr);
+        assert!(
+            err.to_ascii_lowercase().contains("crc"),
+            "fixture must actually produce a native CRC diagnostic: {err}"
+        );
+        if actual.status.success() {
+            assert_eq!(
+                actual.stdout.len(),
+                4 * 32 * 32 * 8,
+                "actual zero-exit fixture exposes concealed complete RGBA16 pixels"
+            );
+        }
+        let sha = crate::deps::sha256_hex(&bytes);
+        let refusal = SealedShot::open(&s.project, &clip, &sha, 0, 3)
+            .err()
+            .expect("sealed FFV1 prefix audit accepted CRC-damaged reviewed bytes");
+        assert!(
+            refusal.contains("strict native media error diagnostic"),
+            "{refusal}"
+        );
+        // Independently exercise actual strict sequential decode itself, not
+        // only the prefix probe. All returned frames remain tentative until
+        // clean stderr EOF and exit; complete concealed pixels cannot pass.
+        let mut strict = crate::color::process::DecodeStream::new_continuation_strict(
+            &mut make_cmd(),
+            32 * 32 * 8,
+            4,
+            Duration::from_secs(15),
+        )
+        .unwrap();
+        let mut read = 0;
+        let mut early_failure = false;
+        loop {
+            match strict.next() {
+                Ok(Some(f)) => {
+                    assert_eq!(f.len(), 32 * 32 * 8);
+                    read += 1;
+                }
+                Ok(None) => break,
+                Err(_) => {
+                    early_failure = true;
+                    break;
+                }
+            }
+        }
+        if actual.status.success() {
+            assert!(!early_failure);
+            assert_eq!(read, 4);
+            assert!(strict
+                .finish()
+                .unwrap_err()
+                .contains("strict native media error diagnostic"));
+        } else if !early_failure {
+            assert!(strict.finish().is_err());
+        }
     }
 }

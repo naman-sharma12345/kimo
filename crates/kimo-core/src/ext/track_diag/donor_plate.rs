@@ -266,6 +266,25 @@ pub(super) fn check_native_clock(
     fps: f64,
     count: usize,
 ) -> Result<(), String> {
+    check_native_clock_inner(path, w, h, fps, count, false)
+}
+pub(super) fn check_native_clock_strict(
+    path: &str,
+    w: usize,
+    h: usize,
+    fps: f64,
+    count: usize,
+) -> Result<(), String> {
+    check_native_clock_inner(path, w, h, fps, count, true)
+}
+fn check_native_clock_inner(
+    path: &str,
+    w: usize,
+    h: usize,
+    fps: f64,
+    count: usize,
+    strict: bool,
+) -> Result<(), String> {
     // Actual container/demux, not a .mkv suffix that could hide a playlist.
     // Single all-intra FFV1 video stream permits a bounded decoded-prefix
     // frame-clock audit without audio packet ambiguity or predicted pictures.
@@ -273,11 +292,19 @@ pub(super) fn check_native_clock(
     cmd.args(["-v","error","-protocol_whitelist","file,pipe","-format_whitelist","matroska",
         "-read_intervals",&format!("%+#{count}"),"-show_frames","-show_streams","-show_format",
         "-show_entries","stream=codec_type,codec_name,width,height,time_base,avg_frame_rate:frame=media_type,best_effort_timestamp:format=format_name","-of","json"]).arg(path);
-    let bytes = crate::color::process::decode_capture(
-        &mut cmd,
-        1 << 20,
-        std::time::Duration::from_secs(60),
-    )?;
+    let bytes = if strict {
+        crate::color::process::capture_strict(
+            &mut cmd,
+            1 << 20,
+            std::time::Duration::from_secs(60),
+        )?
+    } else {
+        crate::color::process::decode_capture(
+            &mut cmd,
+            1 << 20,
+            std::time::Duration::from_secs(60),
+        )?
+    };
     let v: Value =
         serde_json::from_slice(&bytes).map_err(|e| format!("donor native clock JSON: {e}"))?;
     let streams = v["streams"]

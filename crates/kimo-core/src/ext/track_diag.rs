@@ -19,6 +19,13 @@ pub(crate) fn check_survey_plate_clock(path: &str, w: usize, h: usize, fps: f64,
     masked_tracking::check_masked_format(path)
 }
 
+/// Sealed measurement profile: complete prefix/media admission must also
+/// produce no native error-level diagnostics, not merely exit status zero.
+pub(crate) fn check_sealed_plate_clock(path:&str,w:usize,h:usize,fps:f64,count:usize)->Result<(),String>{
+    donor_plate::check_native_clock_strict(path,w,h,fps,count)?;
+    masked_tracking::check_masked_format_strict(path)
+}
+
 use crate::sfm;
 use crate::trackmath::*;
 use std::collections::BTreeMap;

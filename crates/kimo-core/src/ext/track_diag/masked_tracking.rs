@@ -267,6 +267,12 @@ fn audit(
 // could mix a hidden original pixel into a visible pixel before masking.
 // Matroska FFV1 is lossless but can still store subsampled YUV.
 pub(super) fn check_masked_format(path: &str) -> Result<(), String> {
+    check_masked_format_inner(path, false)
+}
+pub(super) fn check_masked_format_strict(path: &str) -> Result<(), String> {
+    check_masked_format_inner(path, true)
+}
+fn check_masked_format_inner(path: &str, strict: bool) -> Result<(), String> {
     let mut cmd = std::process::Command::new("ffprobe");
     cmd.args([
         "-v",
@@ -282,11 +288,19 @@ pub(super) fn check_masked_format(path: &str) -> Result<(), String> {
         "json",
     ])
     .arg(path);
-    let bytes = crate::color::process::decode_capture(
-        &mut cmd,
-        1 << 20,
-        std::time::Duration::from_secs(30),
-    )?;
+    let bytes = if strict {
+        crate::color::process::capture_strict(
+            &mut cmd,
+            1 << 20,
+            std::time::Duration::from_secs(30),
+        )?
+    } else {
+        crate::color::process::decode_capture(
+            &mut cmd,
+            1 << 20,
+            std::time::Duration::from_secs(30),
+        )?
+    };
     let v: Value = serde_json::from_slice(&bytes)
         .map_err(|e| format!("masked tracking native source format JSON: {e}"))?;
     let ss = v["streams"]

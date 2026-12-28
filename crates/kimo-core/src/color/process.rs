@@ -3,8 +3,8 @@ use std::{process::{Command,Stdio},thread,sync::mpsc,io::{Read,Write},time::{Dur
 #[path="process/owned_child.rs"] mod owned_child;
 use owned_child::OwnedChild;
 #[cfg(test)] #[path="process/test_child.rs"] pub(crate) mod test_child;
-struct Capture{child:OwnedChild,reader:Option<thread::JoinHandle<()>>,errors:Option<thread::JoinHandle<()>>,stderr:std::sync::Arc<std::sync::Mutex<Vec<u8>>>}
-impl Drop for Capture{fn drop(&mut self){self.child.stop();if let Some(h)=self.reader.take(){let _=h.join();}if let Some(h)=self.errors.take(){let _=h.join();}}}
+struct Capture{child:OwnedChild,reader:Option<thread::JoinHandle<()>>,errors:Option<thread::JoinHandle<()>>,stderr:std::sync::Arc<std::sync::Mutex<Vec<u8>>>,strict_errors:Option<StrictStderr>}
+impl Drop for Capture{fn drop(&mut self){self.child.stop();if let Some(h)=self.reader.take(){let _=h.join();}if let Some(h)=self.errors.take(){let _=h.join();}if let Some(mut e)=self.strict_errors.take(){e.join_after_stop();}}}
 /// How much of a failed capture command's stderr its error message keeps (the end, where ffmpeg says why).
 const CAPTURE_STDERR:usize=2048;
 impl Capture{fn failed(&mut self,status:std::process::ExitStatus)->String{if let Some(h)=self.errors.take(){let _=h.join();}let tail=self.stderr.lock().map(|v|String::from_utf8_lossy(&v).trim().to_string()).unwrap_or_default();if tail.is_empty(){format!("capture command failed: {status}")}else{format!("capture command failed: {status}; stderr: {tail}")}}}
@@ -13,11 +13,35 @@ fn drain_stderr(child:&mut OwnedChild)->(Option<thread::JoinHandle<()>>,std::syn
  let tail=std::sync::Arc::new(std::sync::Mutex::new(Vec::with_capacity(CAPTURE_STDERR)));let Some(mut errs)=child.take_stderr() else{return(None,tail)};let sink=tail.clone();
  (Some(crate::guard::spawn_with_token(move||{let mut b=[0u8;512];while let Ok(n)=errs.read(&mut b){if n==0{break}if let Ok(mut t)=sink.lock(){let excess=t.len().saturating_add(n).saturating_sub(CAPTURE_STDERR);if excess>0{let k=excess.min(t.len());t.drain(..k);}t.extend_from_slice(&b[..n.min(CAPTURE_STDERR)]);}}})),tail)
 }
+/// Opt-in readers invoke native tools with error-only diagnostics (-v
+/// error). FFmpeg/ffprobe can log decoder corruption and still exit zero
+/// with concealed complete pictures. Drain concurrently, retain a bounded
+/// tail, and require the complete diagnostic stream to be empty at finish.
+/// The owner kills/reaps descendants before joining on an error/drop.
+struct StrictStderr{rx:mpsc::Receiver<Result<Vec<u8>,String>>,reader:Option<thread::JoinHandle<()>>}
+impl StrictStderr{
+ fn start(child:&mut OwnedChild)->Result<Self,String>{
+  let mut errs=child.take_stderr().ok_or("strict native stderr pipe missing")?;let(tx,rx)=mpsc::channel();
+  let reader=crate::guard::spawn_with_token(move||{let result=(||->Result<Vec<u8>,String>{let mut tail=Vec::with_capacity(CAPTURE_STDERR);let mut b=[0u8;512];loop{match errs.read(&mut b){Ok(0)=>return Ok(tail),Ok(n)=>{let excess=tail.len().saturating_add(n).saturating_sub(CAPTURE_STDERR);if excess>0{let k=excess.min(tail.len());tail.drain(..k);}tail.extend_from_slice(&b[..n]);},Err(e) if e.kind()==std::io::ErrorKind::Interrupted=>continue,Err(e)=>return Err(format!("strict native diagnostic read failed: {e}"))}}})();let _=tx.send(result);});
+  Ok(Self{rx,reader:Some(reader)})
+ }
+ fn finish(&mut self,deadline:Instant)->Result<(),String>{
+  let result=loop{crate::guard::check();let remaining=deadline.saturating_duration_since(Instant::now());if remaining.is_zero(){return Err("strict native diagnostic deadline exceeded".into());}match self.rx.recv_timeout(remaining.min(Duration::from_millis(100))){Ok(r)=>break r,Err(mpsc::RecvTimeoutError::Timeout)=>continue,Err(_)=>return Err("strict native diagnostic reader disconnected".into())}};
+  if let Some(h)=self.reader.take(){h.join().map_err(|_|"strict native diagnostic reader failed".to_string())?;}
+  let tail=result?;if !tail.is_empty(){return Err(format!("strict native media error diagnostic on stderr: {}",String::from_utf8_lossy(&tail).trim()));}Ok(())
+ }
+ fn join_after_stop(&mut self){if let Some(h)=self.reader.take(){let _=h.join();}}
+}
+/// Strict error-level probe/capture. Ordinary legacy capture deliberately
+/// keeps its prior stderr/exit behavior; callers choose this profile.
+pub(crate) fn capture_strict(cmd:&mut Command,max:usize,timeout:Duration)->Result<Vec<u8>,String>{
+ if max==0||max>16*1024*1024||timeout.is_zero(){return Err("invalid strict capture bounds".into())}capture_bounded(cmd,max,timeout,true)
+}
 pub fn capture(cmd:&mut Command,max:usize,timeout:Duration)->Result<Vec<u8>,String>{
- if max==0||max>16*1024*1024||timeout.is_zero(){return Err("invalid capture bounds".into())}capture_bounded(cmd,max,timeout)
+ if max==0||max>16*1024*1024||timeout.is_zero(){return Err("invalid capture bounds".into())}capture_bounded(cmd,max,timeout,false)
 }
 pub(crate) fn decode_capture(cmd:&mut Command,max:usize,deadline:Duration)->Result<Vec<u8>,String>{
- if max==0||max>decode_capture_cap()||deadline.is_zero(){return Err(format!("decode needs {} MB, over the {} MB decode cap (a quarter of the memory budget; raise KIMO_MEM_MB)",max>>20,decode_capture_cap()>>20))}capture_bounded(cmd,max,deadline)
+ if max==0||max>decode_capture_cap()||deadline.is_zero(){return Err(format!("decode needs {} MB, over the {} MB decode cap (a quarter of the memory budget; raise KIMO_MEM_MB)",max>>20,decode_capture_cap()>>20))}capture_bounded(cmd,max,deadline,false)
 }
 /// One decode may use up to a quarter of the memory budget (at least the old 256 MB): a 30-minute WAV decodes whole.
 pub(crate) fn decode_capture_cap()->usize{(crate::guard::limits().mem_bytes/4).max(256*1024*1024)}
@@ -30,10 +54,10 @@ fn read_chunked(r:&mut impl Read,bytes:&mut Vec<u8>,max:usize)->Result<(),String
  loop{let want=CH.min(max+1-bytes.len().min(max+1));if want==0{return Ok(())}
   match r.read(&mut chunk[..want]){Ok(0)=>return Ok(()),Ok(k)=>bytes.extend_from_slice(&chunk[..k]),Err(e) if e.kind()==std::io::ErrorKind::Interrupted=>continue,Err(e)=>return Err(e.to_string())}}
 }
-fn capture_bounded(cmd:&mut Command,max:usize,timeout:Duration)->Result<Vec<u8>,String>{
- let deadline=Instant::now().checked_add(timeout).ok_or("capture deadline overflow")?;crate::guard::reserve(max+1);let mut child=OwnedChild::spawn(cmd.stdout(Stdio::piped()).stderr(Stdio::piped())).map_err(|e|e.to_string())?;let mut output=child.take_stdout().ok_or("capture stdout missing")?;let(errors,stderr)=drain_stderr(&mut child);let(tx,rx)=mpsc::channel();let reader=crate::guard::spawn_with_token(move||{let mut bytes=Vec::with_capacity(max+1);let result=read_chunked(&mut output,&mut bytes,max).and_then(|_|if bytes.len()>max{Err("capture stdout limit exceeded".into())}else{Ok(bytes)});let _=tx.send(result);});let mut c=Capture{child,reader:Some(reader),errors,stderr};
+fn capture_bounded(cmd:&mut Command,max:usize,timeout:Duration,strict:bool)->Result<Vec<u8>,String>{
+ let deadline=Instant::now().checked_add(timeout).ok_or("capture deadline overflow")?;crate::guard::reserve(max+1);let mut child=OwnedChild::spawn(cmd.stdout(Stdio::piped()).stderr(Stdio::piped())).map_err(|e|e.to_string())?;let mut output=child.take_stdout().ok_or("capture stdout missing")?;let (errors,stderr,strict_errors)=if strict{(None,std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),Some(StrictStderr::start(&mut child)?))}else{let (e,s)=drain_stderr(&mut child);(e,s,None)};let(tx,rx)=mpsc::channel();let reader=crate::guard::spawn_with_token(move||{let mut bytes=Vec::with_capacity(max+1);let result=read_chunked(&mut output,&mut bytes,max).and_then(|_|if bytes.len()>max{Err("capture stdout limit exceeded".into())}else{Ok(bytes)});let _=tx.send(result);});let mut c=Capture{child,reader:Some(reader),errors,stderr,strict_errors};
  let bytes=loop{crate::guard::check();let remaining=deadline.saturating_duration_since(Instant::now());if remaining.is_zero(){return Err("capture deadline exceeded".into())}match rx.recv_timeout(remaining.min(Duration::from_millis(100))){Ok(v)=>break v?,Err(mpsc::RecvTimeoutError::Timeout)=>{c.child.try_wait().map_err(|e|e.to_string())?;continue},Err(_)=>return Err("capture reader disconnected".into())}};
- loop{crate::guard::check();if let Some(status)=c.child.try_wait().map_err(|e|e.to_string())?{if !status.success(){return Err(c.failed(status))}return Ok(bytes)}let remaining=deadline.saturating_duration_since(Instant::now());if remaining.is_zero(){return Err("capture deadline exceeded after stdout".into())}thread::sleep(remaining.min(Duration::from_millis(20)));}
+ loop{crate::guard::check();if let Some(status)=c.child.try_wait().map_err(|e|e.to_string())?{if let Some(e)=&mut c.strict_errors{e.finish(deadline)?;}if !status.success(){return Err(c.failed(status))}return Ok(bytes)}let remaining=deadline.saturating_duration_since(Instant::now());if remaining.is_zero(){return Err("capture deadline exceeded after stdout".into())}thread::sleep(remaining.min(Duration::from_millis(20)));}
 }
 #[cfg(test)]mod tests{use super::*;
 #[test]fn chunked_read_keeps_every_byte_and_stops_one_past_the_limit(){let data:Vec<u8>=(0..200_000u32).map(|i|(i%251) as u8).collect();let mut out=vec![];read_chunked(&mut &data[..],&mut out,data.len()).unwrap();assert_eq!(out,data);let mut cut=vec![];read_chunked(&mut &data[..],&mut cut,1000).unwrap();assert_eq!(cut.len(),1001,"one byte past max, so the caller can tell the limit was exceeded");}
@@ -46,11 +70,11 @@ fn capture_bounded(cmd:&mut Command,max:usize,timeout:Duration)->Result<Vec<u8>,
 }
 
 /// Rendezvous reader keeps at most main-held + worker-held raw frames.
-pub(crate) struct DecodeStream{child:OwnedChild,rx:Option<mpsc::Receiver<Result<Option<Vec<u8>>,String>>>,reader:Option<thread::JoinHandle<()>>,deadline:Instant}
+pub(crate) struct DecodeStream{child:OwnedChild,rx:Option<mpsc::Receiver<Result<Option<Vec<u8>>,String>>>,reader:Option<thread::JoinHandle<()>>,deadline:Instant,strict_errors:Option<StrictStderr>}
 impl DecodeStream{
  pub(crate) fn new(cmd:&mut Command,frame_bytes:usize,frames:usize,timeout:Duration)->Result<Self,String>{
   if frame_bytes==0||frames==0||timeout.is_zero()||frame_bytes.checked_mul(frames).filter(|n|*n<=256*1024*1024).is_none(){return Err("invalid native stream bounds".into())}
-  Self::spawn_bounded(cmd,frame_bytes,frames,timeout)
+  Self::spawn_bounded(cmd,frame_bytes,frames,timeout,false)
  }
  /// An exclusively owned continuation never stores the entire decode: its
  /// rendezvous reader retains at most one upcoming frame, while the caller
@@ -58,22 +82,29 @@ impl DecodeStream{
  /// and per-window deadlines remain finite, and Drop reaps the process tree.
  pub(crate) fn new_continuation(cmd:&mut Command,frame_bytes:usize,frames:usize,timeout:Duration)->Result<Self,String>{
   if frame_bytes==0||frame_bytes>64*1024*1024||frames==0||frames>216_000||timeout.is_zero()||timeout>Duration::from_secs(600){return Err("invalid sequential native decoder bounds".into())}
-  Self::spawn_bounded(cmd,frame_bytes,frames,timeout)
+  Self::spawn_bounded(cmd,frame_bytes,frames,timeout,false)
  }
- fn spawn_bounded(cmd:&mut Command,frame_bytes:usize,frames:usize,timeout:Duration)->Result<Self,String>{
+ /// Exact sealed measurement stream: error-only diagnostics are evidence of
+ /// an unsupported/corrupt picture even if all frame bytes and exit status
+ /// look complete. Require diagnostic pipe EOF and silence before publish.
+ pub(crate) fn new_continuation_strict(cmd:&mut Command,frame_bytes:usize,frames:usize,timeout:Duration)->Result<Self,String>{
+  if frame_bytes==0||frame_bytes>64*1024*1024||frames==0||frames>216_000||timeout.is_zero()||timeout>Duration::from_secs(600){return Err("invalid strict sequential native decoder bounds".into())}
+  Self::spawn_bounded(cmd,frame_bytes,frames,timeout,true)
+ }
+ fn spawn_bounded(cmd:&mut Command,frame_bytes:usize,frames:usize,timeout:Duration,strict:bool)->Result<Self,String>{
   let deadline=Instant::now().checked_add(timeout).ok_or("native deadline overflow")?;
   crate::guard::reserve(frame_bytes.checked_mul(2).ok_or("native queue allocation overflow")?);
-  let mut child=OwnedChild::spawn(cmd.stdout(Stdio::piped()).stderr(Stdio::null())).map_err(|e|e.to_string())?;
+  let mut child=OwnedChild::spawn(cmd.stdout(Stdio::piped()).stderr(if strict{Stdio::piped()}else{Stdio::null()})).map_err(|e|e.to_string())?;let strict_errors=if strict{Some(StrictStderr::start(&mut child)?)}else{None};
   let mut output=child.take_stdout().ok_or("native stdout missing")?;let(tx,rx)=mpsc::sync_channel(0);
   let reader=crate::guard::spawn_with_token(move||{for _ in 0..frames{let mut frame=vec![0u8;frame_bytes];let mut have=0;while have<frame_bytes{match output.read(&mut frame[have..]){Ok(0)=>break,Ok(n)=>have+=n,Err(e)=>{let _=tx.send(Err(e.to_string()));return}}}if have==0{let _=tx.send(Ok(None));return}if have!=frame_bytes{let _=tx.send(Err("truncated native decode".into()));return}if tx.send(Ok(Some(frame))).is_err(){return}}let _=tx.send(Ok(None));});
-  Ok(Self{child,rx:Some(rx),reader:Some(reader),deadline})
+  Ok(Self{child,rx:Some(rx),reader:Some(reader),deadline,strict_errors})
  }
  pub(crate) fn next(&mut self)->Result<Option<Vec<u8>>,String>{self.next_until(self.deadline)}
  pub(crate) fn next_until(&mut self,window_deadline:Instant)->Result<Option<Vec<u8>>,String>{let deadline=self.deadline.min(window_deadline);loop{crate::guard::check();let remaining=deadline.saturating_duration_since(Instant::now());if remaining.is_zero(){return Err("native decode deadline exceeded".into())}match self.rx.as_ref().ok_or("native reader closed")?.recv_timeout(remaining.min(Duration::from_millis(100))){Ok(v)=>return v,Err(mpsc::RecvTimeoutError::Timeout)=>{self.child.try_wait().map_err(|e|e.to_string())?;continue},Err(_)=>return Err("native reader disconnected".into())}}}
  pub(crate) fn finish(&mut self)->Result<(),String>{self.finish_until(self.deadline)}
- pub(crate) fn finish_until(&mut self,window_deadline:Instant)->Result<(),String>{self.rx.take();let deadline=self.deadline.min(window_deadline);loop{crate::guard::check();if let Some(status)=self.child.try_wait().map_err(|e|e.to_string())?{return if status.success(){Ok(())}else{Err("native media decode failed".into())}}let remaining=deadline.saturating_duration_since(Instant::now());if remaining.is_zero(){return Err("native decode deadline exceeded after stdout".into())}thread::sleep(remaining.min(Duration::from_millis(20)));}}
+ pub(crate) fn finish_until(&mut self,window_deadline:Instant)->Result<(),String>{self.rx.take();let deadline=self.deadline.min(window_deadline);loop{crate::guard::check();if let Some(status)=self.child.try_wait().map_err(|e|e.to_string())?{if let Some(e)=&mut self.strict_errors{e.finish(deadline)?;}return if status.success(){Ok(())}else{Err("native media decode failed".into())}}let remaining=deadline.saturating_duration_since(Instant::now());if remaining.is_zero(){return Err("native decode deadline exceeded after stdout".into())}thread::sleep(remaining.min(Duration::from_millis(20)));}}
 }
-impl Drop for DecodeStream{fn drop(&mut self){self.rx.take();self.child.stop();if let Some(reader)=self.reader.take(){let _=reader.join();}}}
+impl Drop for DecodeStream{fn drop(&mut self){self.rx.take();self.child.stop();if let Some(reader)=self.reader.take(){let _=reader.join();}if let Some(mut e)=self.strict_errors.take(){e.join_after_stop();}}}
 #[cfg(test)]mod stream_tests{use super::*;
 #[test]fn stream_exact_frames_and_partial_rejection(){let mut s=DecodeStream::new(test_child::command("print").arg("abcdefgh"),4,2,Duration::from_secs(2)).unwrap();assert_eq!(s.next().unwrap().unwrap(),b"abcd");assert_eq!(s.next().unwrap().unwrap(),b"efgh");assert!(s.next().unwrap().is_none());s.finish().unwrap();let mut s=DecodeStream::new(test_child::command("print").arg("abc"),4,1,Duration::from_secs(2)).unwrap();assert!(s.next().unwrap_err().contains("truncated"));}
 #[test]fn stalled_stream_killed_reaped_and_joined(){let mut s=DecodeStream::new(&mut test_child::command("sleep"),4,1,test_child::STALL_DEADLINE).unwrap();let id=s.child.id();let start=Instant::now();assert!(s.next().unwrap_err().contains("deadline"));drop(s);assert!(start.elapsed()<test_child::MAX_REAP);test_child::assert_reaped(id);}
