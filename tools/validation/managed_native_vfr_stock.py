@@ -48,7 +48,8 @@ def make_synthetic(path,w,h,location="left",tag="bt709"):
     params=f"colorprim={tag}:transfer={tag}:colormatrix={tag}"
     if location=="center":params+=":chromaloc=1"
     subprocess.run(["ffmpeg","-v","error","-nostdin","-f","rawvideo","-pix_fmt","yuv420p",
-        "-s",f"{w}x{h}","-r","25","-i","-","-vf","select=not(eq(n\\,4)+eq(n\\,12)),setsar=1",
+        "-s",f"{w}x{h}","-r","25","-color_range","tv","-colorspace",tag,"-color_primaries",tag,"-color_trc",tag,
+        "-chroma_sample_location",location,"-i","-","-vf","select=not(eq(n\\,4)+eq(n\\,12)),setsar=1",
         "-filter_threads","1","-an","-c:v","libx264","-qp","0","-g","1","-bf","0","-pix_fmt","yuv420p",
         "-threads:v","1","-x264-params",params,"-color_range","tv","-colorspace",tag,
         "-color_primaries",tag,"-color_trc",tag,"-chroma_sample_location",location,
