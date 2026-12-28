@@ -457,31 +457,154 @@ fn attrs(reader: &RawReader, req: &Request, frame: i64) -> Res<Attrs> {
     Ok(out)
 }
 
-// Neumaier compensation, with a product residual to prevent signed HDR
-// cancellation from being needlessly lost before checking FLOAT storage.
-#[derive(Default, Clone, Copy)]
+// Error-free accumulation of the ALREADY derived binary64 optical weights
+// times the native binary32 sample words. The transcendental optical solve
+// remains binary64. Scaling by 2^512 makes even a product of the smallest
+// positive f64 and f32 normal in the working domain, with generous exponent
+// headroom for 4096 finite samples. Retain product residual and TwoSum low
+// words; f64 rounding must not decide a final f32 midpoint or overflow tie.
+const ROUND_SCALE: f64 = f64::from_bits(1535u64 << 52);
+const MAX_FLOAT_BITS: u32 = 0x7f7f_ffff;
+const OVERFLOW_MIDPOINT: f64 = f32::MAX as f64 + f64::from_bits(1126u64 << 52);
+const PARTS: usize = 64;
+#[derive(Clone, Copy)]
 struct Sum {
-    hi: f64,
-    lo: f64,
+    parts: [f64; PARTS],
+    n: usize,
+}
+impl Default for Sum {
+    fn default() -> Self {
+        Self {
+            parts: [0.; PARTS],
+            n: 0,
+        }
+    }
 }
 impl Sum {
-    fn add(&mut self, x: f64) {
-        let t = self.hi + x;
-        self.lo += if self.hi.abs() >= x.abs() {
-            (self.hi - t) + x
-        } else {
-            (x - t) + self.hi
-        };
-        self.hi = t;
+    fn add(&mut self, mut x: f64, work: &mut usize) -> Res<()> {
+        if x == 0. {
+            return Ok(());
+        }
+        charge(work, self.n + 1)?;
+        let mut n = 0;
+        for j in 0..self.n {
+            let mut y = self.parts[j];
+            if x.abs() < y.abs() {
+                std::mem::swap(&mut x, &mut y);
+            }
+            let hi = x + y;
+            let lo = y - (hi - x);
+            if lo != 0. {
+                self.parts[n] = lo;
+                n += 1;
+            }
+            x = hi;
+        }
+        if x != 0. {
+            if n >= PARTS {
+                return err("reviewed deep object contribution expansion bound exceeded");
+            }
+            self.parts[n] = x;
+            n += 1;
+        }
+        self.n = n;
+        Ok(())
     }
-    fn product(&mut self, w: f64, v: f32) {
-        let v = f64::from(v);
-        let p = w * v;
-        self.add(p);
-        self.add(w.mul_add(v, -p));
+    fn product(&mut self, w: f64, v: f32, work: &mut usize) -> Res<()> {
+        let scaled = f64::from(v) * ROUND_SCALE;
+        let p = w * scaled;
+        self.add(p, work)?;
+        self.add(w.mul_add(scaled, -p), work)
     }
-    fn value(self) -> f64 {
-        self.hi + self.lo
+    fn value(&self) -> f64 {
+        self.parts[..self.n].iter().copied().sum::<f64>() / ROUND_SCALE
+    }
+    fn sign(&self) -> std::cmp::Ordering {
+        self.parts[..self.n]
+            .iter()
+            .rev()
+            .find(|x| **x != 0.)
+            .map_or(std::cmp::Ordering::Equal, |x| {
+                if *x < 0. {
+                    std::cmp::Ordering::Less
+                } else {
+                    std::cmp::Ordering::Greater
+                }
+            })
+    }
+    fn compare_abs(
+        &self,
+        midpoint: f64,
+        negative: bool,
+        work: &mut usize,
+    ) -> Res<std::cmp::Ordering> {
+        let mut residual = *self;
+        residual.add(
+            if negative {
+                midpoint * ROUND_SCALE
+            } else {
+                -midpoint * ROUND_SCALE
+            },
+            work,
+        )?;
+        let sign = residual.sign();
+        Ok(if negative { sign.reverse() } else { sign })
+    }
+    fn f32(&self, work: &mut usize) -> Res<f32> {
+        use std::cmp::Ordering as Cmp;
+        if self.n == 0 {
+            return Ok(0.);
+        }
+        if self.n == 1 {
+            // One exact scaled binary64 term: direct cast has no f64 sum
+            // roundoff. Values below f64 range are also below f32 range.
+            let v = (self.parts[0] / ROUND_SCALE) as f32;
+            return if v.is_finite() {
+                Ok(v)
+            } else {
+                err("deep selected visible contribution exceeds finite FLOAT storage")
+            };
+        }
+        let sign = self.sign();
+        if sign == Cmp::Equal {
+            return Ok(0.);
+        }
+        let negative = sign == Cmp::Less;
+        let sign_bit = if negative { 0x8000_0000 } else { 0 };
+        let mut bits = (self.value().abs() as f32).to_bits();
+        for _ in 0..3 {
+            if bits > MAX_FLOAT_BITS {
+                if self.compare_abs(OVERFLOW_MIDPOINT, negative, work)? == Cmp::Less {
+                    bits = MAX_FLOAT_BITS;
+                    continue;
+                }
+                return err("deep selected visible contribution exceeds finite FLOAT storage");
+            }
+            let cur = f64::from(f32::from_bits(bits));
+            if bits > 0 {
+                let lower = (cur + f64::from(f32::from_bits(bits - 1))) * 0.5;
+                let c = self.compare_abs(lower, negative, work)?;
+                if c == Cmp::Less || (c == Cmp::Equal && bits & 1 != 0) {
+                    bits -= 1;
+                    continue;
+                }
+            }
+            let upper = if bits == MAX_FLOAT_BITS {
+                OVERFLOW_MIDPOINT
+            } else {
+                (cur + f64::from(f32::from_bits(bits + 1))) * 0.5
+            };
+            let c = self.compare_abs(upper, negative, work)?;
+            if c == Cmp::Greater || (c == Cmp::Equal && bits & 1 != 0) {
+                if bits == MAX_FLOAT_BITS {
+                    return err("deep selected visible contribution exceeds finite FLOAT storage");
+                }
+                bits += 1;
+                continue;
+            }
+            return Ok(f32::from_bits(bits | sign_bit));
+        }
+        err("reviewed deep object contribution final FLOAT rounding candidate did not converge")
     }
 }
 #[derive(Default, Serialize)]
@@ -492,13 +615,17 @@ struct Counts {
     occluded_selected_samples: u64,
     nonzero_pixels: u64,
 }
-fn output_pixel(sums: [Sum; 4]) -> Res<([f32; 4], [f32; 4])> {
-    let v = sums.map(Sum::value);
+fn output_pixel(sums: [Sum; 4], work: &mut usize) -> Res<([f32; 4], [f32; 4])> {
+    let v = sums.map(|s| s.value());
     if v.iter().any(|x| !x.is_finite()) || !(-1e-12..=1. + 1e-12).contains(&v[3]) {
         return err("deep selected visible contribution exceeds finite scalar RGBA");
     }
-    let mut p = v.map(|x| x as f32);
-    p[3] = v[3].clamp(0., 1.) as f32;
+    let mut p = [0.; 4];
+    for (dst, s) in p.iter_mut().zip(&sums) {
+        *dst = s.f32(work)?;
+    }
+    // Numerical tolerance is only for the mathematically bounded alpha.
+    p[3] = p[3].clamp(0., 1.);
     if p.iter().any(|x| !x.is_finite()) {
         return err("deep selected visible contribution exceeds finite FLOAT storage");
     }
@@ -576,11 +703,11 @@ fn row_pixels(
                     counts.occluded_selected_samples += 1;
                 }
                 for (s, v) in sums.iter_mut().zip(samples[i].rgba) {
-                    s.product(w, v);
+                    s.product(w, v, work)?;
                 }
             }
         }
-        let (assoc, straight) = output_pixel(sums)?;
+        let (assoc, straight) = output_pixel(sums, work)?;
         if assoc.iter().any(|x| *x != 0.) {
             counts.nonzero_pixels += 1;
         }
