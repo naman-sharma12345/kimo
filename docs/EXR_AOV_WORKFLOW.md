@@ -41,3 +41,88 @@ With the managed color pipeline enabled, straight float RGB (including signed va
 Reference: [OpenEXR Technical Introduction](https://openexr.com/en/latest/TechnicalIntroduction.html) (channels, display/data windows, associated alpha, deep vs. flat); existing dependency [exr 1.74.2](https://docs.rs/crate/exr/1.74.2) (flat multipart support and codec limitations).
 
 For actual deep RGBA plates rather than flat named-channel extraction, see [deep merge, flatten and holdout](DEEP_EXR.md). The deep commands have a different file/channel contract.
+
+## Reviewed Cryptomatte shot turnover (native editable timeline)
+
+External CGI facilities often deliver an image sequence and separate per-frame
+standard Cryptomatte ranks. `ingest_verified_cryptomatte_sequence` verifies a
+whole reviewed shot in one transaction, instead of attaching dozens of stills
+one at a time (a mixed or incomplete shot is refused). Kimo retains the original
+beauty and ranks, and puts one editable, source-bound still plus the existing
+native `cryptomatte_select` effect on the destination track per frame.
+
+Use `manifest.json` in the canonical `kimo.verified-exr-sequence.1` profile,
+with ordinary full-origin-zero FLOAT32 RGBA scene-linear frames
+`frame_00001001.exr`, etc. The new `cryptomatte.json` file explicitly binds the
+same reviewed beauty manifest and the exact per-frame original file hashes:
+
+```json
+{"schema":"kimo.verified-cryptomatte-sequence.1",
+ "beauty_manifest_sha256":"<exact reviewed manifest.json SHA256>",
+ "width":1920,"height":1080,"first_frame":1001,
+ "rate":{"num":24000,"den":1001},"part_index":0,"layer":"cryptoObject",
+ "frames":[{"frame":1001,"beauty_sha256":"<exact reviewed beauty SHA256>",
+            "file":"crypto_00001001.exr","bytes":123456,
+            "sha256":"<exact reviewed crypto SHA256>"}]}
+```
+
+```json
+{"directory":"/absolute/reviewed/shot","manifest_sha256":"<exact SHA256>",
+ "cryptomatte_manifest_sha256":"<exact SHA256>","track_id":"track_1",
+ "record_start_frame":7,"selection":["character/hero","vehicle/wake"],
+ "mode":"matte","dry_run":true}
+```
+
+Both strict manifests must give consecutive frames in identical order, exact
+canonical names and explicit matching rational project frame rate/raster. Each
+original rank file is a lossless flat selected part containing only the named
+standard full FLOAT rank sets (contiguous 00..07), one full origin-zero display
+window, and exact inline MurmurHash3_32/uint32_to_float32 manifest. The complete
+inline **name-to-ID bit mapping remains the same across the shot**; an absent
+object may have zero weight but its artist name must still be in the reviewed
+manifest. The chosen names must exist on every frame and positive coverage
+must sum within the real beauty's alpha using the existing strict native rank
+reader. This deliberately does not infer IDs, normalize mixtures, resample maps,
+look up external JSON manifests, or reconstruct mixed-pixel object's RGB.
+
+For this initial shot profile, beauty is ordinary unlayered scene-linear FLOAT
+RGBA, explicit straight or tagged associated alpha, matching chromaticities
+and reference white, centered square pixels, and no camera/view/projection or
+embedded timing/unknown semantic fields. Sidecar rank-only full-display data
+has no color, camera or timing semantics; optional `colorInteropID:"data"` is
+accepted. A renderer with camera or other metadata must prepare this reviewed
+ordinary raster profile explicitly. The paired manifest defines the shot's
+raster and source-frame clock; it is **not** proof of external renderer camera
+or segmentation accuracy. Additional Cryptomatte layers may be separate
+reviewed shots, not silently combined; arbitrary pass stacks are not claimed.
+
+The track must be empty, active and unlocked in a matching managed scene-linear
+project. `dry_run:true` verifies everything without any project/history change.
+Applying false creates the complete set of exact source identities and ordinary
+editable effects in one transaction. Matte mode renders absolute selected
+coverage as opaque grayscale; cutout mode replaces alpha with that coverage,
+retaining the original straight beauty where nonzero (unmixing is not claimed).
+Receipt includes original beauty and sidecar SHA, source and record frame, stable
+inline manifest digest, native decoded beauty F32LE and absolute selected
+coverage F32LE SHA for every frame. Persisted schema25 shot marker keeps reviewed
+manifest/inline-map IDs, bytes and source clock distinct from editable record
+placement; original beauty media pin is required and sidecar SHA retained. A
+project FPS change that would reinterpret the reviewed source frame clock is
+refused. The shot's record placement and existing selection effect remain
+editable; the underlying original source and its hash are unchanged.
+
+Each decode uses actual bounded, guarded SHA-verified private beauty **and** rank
+snapshots on the same checked pair (for the legacy still Cryptomatte path too).
+No independent reopen of mutable beauty behind cached rank samples. Warm
+Cryptomatte cache hits reverify full named original SHA, not a path/mtime-only
+proof; render preparation and final native picture-sequence/video output
+recheck the original sidecars as well. Unix nofollow/nonblocking and Windows
+open-reparse-point regular-handle checks protect named file input; unsupported
+links/reparse files fail closed. Before a new shot transaction commits, every
+original and both manifest digests are rechecked. Late failures, stale
+same-stat media, or changed pair membership cannot partially paste a shot.
+Encoded original aggregate 4 GiB, at most 128 frames/4096 axis, 16 GiB decoded
+aggregate, bounded rank pixel visits and the existing session/process memory
+limits; native runtime retains at most the bounded one-frame cache, not the
+whole shot's pixel data. No automatic high-end GPU or external facility
+interoperability beyond this explicit verified profile is asserted.

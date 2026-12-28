@@ -199,8 +199,7 @@ fn routes(h: &exr::meta::header::Header, layer: &str) -> Result<Vec<[String; 4]>
         .collect()
 }
 
-// The command can return exact manifest names without retaining a decoded
-// rank raster while nested add_effect validates the actual pinned source.
+// Bounded selected-header read from a sealed reviewed original snapshot.
 fn crypto_header(src: &Path) -> Result<MetaData, String> {
     if !std::fs::metadata(src).map_err(|e| e.to_string())?.is_file() {
         return Err("Cryptomatte source must be regular EXR".into());
@@ -210,18 +209,62 @@ fn crypto_header(src: &Path) -> Result<MetaData, String> {
         .map_err(|e| format!("Cryptomatte EXR header: {e}"))?;
     Ok(meta)
 }
-pub(crate) fn crypto_manifest_names(
+/// New shot-turnover profile permits only one explicitly selected full-window
+/// single-layer rank part, no unrelated color/projection/time semantics. The
+/// reviewed manifest supplies exact frame pairing and rate; neither matching
+/// pixels nor matching filenames imply an independently captured camera clock.
+pub(crate) fn verify_crypto_shot_header(
     src: &Path,
     part: usize,
     layer: &str,
-) -> Result<Vec<String>, String> {
+    dims: (usize, usize),
+) -> Result<(), String> {
     let meta = crypto_header(src)?;
     let h = meta
         .headers
         .get(part)
-        .ok_or("Cryptomatte part out of range")?;
-    routes(h, layer)?;
-    Ok(manifest(h, layer)?.into_keys().collect())
+        .ok_or("Cryptomatte shot part out of range")?;
+    let a = &h.own_attributes;
+    let s = &h.shared_attributes;
+    let routes = routes(h, layer)?;
+    if s.display_window.position != Vec2(0, 0)
+        || h.data_window() != s.display_window
+        || (h.layer_size.width(), h.layer_size.height()) != dims
+        || h.channels.list.len() != routes.len() * 4
+        || a.world_to_camera.is_some()
+        || a.world_to_normalized_device.is_some()
+        || a.near_clip_plane.is_some()
+        || a.far_clip_plane.is_some()
+        || a.horizontal_field_of_view.is_some()
+        || a.vertical_field_of_view.is_some()
+        || a.deep_image_state.is_some()
+        || a.film_key_code.is_some()
+        || s.chromaticities.is_some()
+        || a.white_luminance.is_some()
+    {
+        return Err("Cryptomatte shot requires full zero-origin rank-only display part without camera or color semantics".into());
+    }
+    let key_prefix = format!(
+        "cryptomatte/{}/",
+        kimo_ec::craft_exr::cryptomatte::key(layer)
+    );
+    for (key, value) in s.other.iter().chain(a.other.iter()) {
+        if key.as_slice().starts_with(key_prefix.as_bytes()) && known_attribute(key) {
+            continue;
+        }
+        if key.eq("colorInteropID") && matches!(value, AttributeValue::Text(t) if t.eq("data")) {
+            continue;
+        }
+        return Err(
+            "Cryptomatte shot sidecar contains unsupported/contradictory extra semantic metadata"
+                .into(),
+        );
+    }
+    // The same header is subsequently checked by the actual lossless rank
+    // reader for complete channels, compression, windows, alpha and inline
+    // hash manifest. Explicit matching or missing custom frame metadata is
+    // never guessed here: unsupported tags fail closed.
+    Ok(())
 }
 pub(crate) fn registered_crypto(
     src: &Path,

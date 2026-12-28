@@ -328,6 +328,7 @@ fn attach(ss: &mut Session, a: &Value) -> Result<Value, String> {
         beauty_white_bits: ss.project.color_pipeline.reference_white.to_bits(),
         crypto_layer: None,
         motion: Some(motion),
+        crypto_shot: None,
     };
     spec.check()?;
     let profile = serde_json::to_string(&spec).map_err(|e| e.to_string())?;

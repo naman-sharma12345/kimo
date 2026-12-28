@@ -21,6 +21,8 @@ use std::{
 pub(crate) mod output_package;
 #[path = "verified_exr_sequence/input_plate.rs"]
 pub(crate) mod input_plate;
+#[path = "verified_exr_sequence/crypto_shot.rs"]
+mod crypto_shot;
 #[path = "verified_exr_sequence/shot_textures.rs"]
 pub(crate) mod shot_textures;
 
@@ -550,5 +552,5 @@ pub fn commands() -> Vec<Command> {
     schema:obj(vec![("directory",s("absolute local directory with manifest.json and exact numbered EXRs")),
         ("manifest_sha256",s("reviewed SHA-256 of exact manifest.json bytes")),("track_id",s("existing empty active unlocked destination track")),
         ("record_start_frame",json!({"type":"integer","minimum":0,"maximum":MAX_FRAME-1})),
-        ("dry_run",json!({"type":"boolean","description":"verify and return planned IDs without mutating the project"}))],&["directory","manifest_sha256","track_id","record_start_frame"]),run}]
+        ("dry_run",json!({"type":"boolean","description":"verify and return planned IDs without mutating the project"}))],&["directory","manifest_sha256","track_id","record_start_frame"]),run},crypto_shot::command()]
 }
