@@ -248,6 +248,7 @@ fn open_sites_are_classified() {
         ("color/deep/io/raw/manifest.rs", 1, "explicit caller-selected regular deep EXR, bounded header-only manifest resolver without sample reads or persisted project path"),
         ("color/deep/io/raw/chromatic_finish.rs", 1, "header inspection reads engine-owned bounded SHA-verified private backdrop snapshot; not a mutable original or Project path"),
         ("color/deep/io/raw/chromatic_object_grade.rs", 1, "header inspection reads the engine-owned exact reviewed private opaque backdrop snapshot, not a mutable original or Project path"),
+        ("color/deep/io/raw/deep_delivery.rs", 1, "reopens engine-authored bounded JSON in its private delivery staging directory after exact digest/byte-length verification, no persisted project path"),
         ("color/exr_channels.rs", 4, "caller extraction or header-probe path, or PROJECT-DERIVED native EXR media path supplied by project resolver and original media pin preflight (registered AOV/STMap through exact host resolver); bounded regular-file header and block reads; extraction destination is staged caller output"),
         ("color/deep/io.rs", 1, "deep EXR reader receives explicit caller source, other or holdout path; checked regular and parsed with bounded row/offset tables (multipart selects a part, not another path); no persisted project path"),
         ("ext/roto_subject.rs", 1, "PROJECT-DERIVED scene-cut detector resolves selected clip asset via Project::resolve before FFmpeg"),
