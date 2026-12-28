@@ -326,7 +326,7 @@ pub(crate) fn wait_command(cmd:&mut Command,timeout:Duration)->Result<(),String>
  let mut child=OwnedChild::spawn(cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped())).map_err(|e|e.to_string())?;
  let mut errors=child.take_stderr().ok_or("process stderr missing")?;let(tx,rx)=mpsc::channel();
  let reader=crate::guard::spawn_with_token(move||{let mut tail=Vec::with_capacity(8192);let mut b=[0u8;1024];while let Ok(n)=errors.read(&mut b){if n==0{break}let excess=tail.len().saturating_add(n).saturating_sub(8192);if excess>0{tail.drain(..excess);}tail.extend_from_slice(&b[..n]);}let _=tx.send(tail);});
- let mut owner=Capture{child,reader:Some(reader),errors:None,stderr:Default::default()};
+ let mut owner=Capture{child,reader:Some(reader),errors:None,stderr:Default::default(),strict_errors:None};
  let result=(||{loop{crate::guard::check();if let Some(status)=owner.child.try_wait().map_err(|e|e.to_string())?{return if status.success(){Ok(())}else{Err(format!("process failed: {status}"))}}let remaining=deadline.saturating_duration_since(Instant::now());if remaining.is_zero(){return Err("process deadline exceeded".into())}thread::sleep(remaining.min(Duration::from_millis(100)));}})();
  owner.child.stop();if let Some(h)=owner.reader.take(){let _=h.join();}let tail=rx.try_recv().unwrap_or_default();result.map_err(|e|{let tail=String::from_utf8_lossy(&tail);if tail.trim().is_empty(){e}else{format!("{e}; process stderr: {}",tail.trim())}})
 }
