@@ -62,7 +62,10 @@ are also available.
   media original pins. Each affected original is copied from a bounded
   regular file handle into one private read-only SHA-256-verified snapshot;
   native picture and PCM proofs consume those exact bytes, not mutable
-  original pathnames. The snapshot is rehashed after probing; all referenced
+  original pathnames. Native decoder/demux error diagnostics are refused
+  even if the process exits successfully (e.g. concealed CRC-corrupted
+  pictures). A picture probe is bounded to 16 MiB of JSON clock evidence.
+  The snapshot is rehashed after probing; all referenced
   authored originals are freshly rechecked again before publication.
   Source links/reparse points and changed original identities are refused. Nonlocal/procedural source edits, temporal effects,
   transitions, project-local dependencies and unsupported live/bound

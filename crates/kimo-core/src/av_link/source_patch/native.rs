@@ -25,7 +25,16 @@ fn ratio(v: &Value) -> Result<(i128, i128), String> {
     };
     Ok((pos(n)?, pos(d)?))
 }
-fn probe(path: &Path, args: &[&str], cap: usize, deadline: Instant) -> Result<Value, String> {
+fn probe(
+    path: &Path,
+    args: &[&str],
+    cap: usize,
+    deadline: Instant,
+    strict: bool,
+) -> Result<Value, String> {
+    // The verified merge uses the opt-in error-diagnostic capture. It is
+    // deliberately capped at the strict reader's 16MiB JSON bound.
+    let cap = if strict { cap.min(16 << 20) } else { cap };
     crate::resource_limits::reserve(cap * 5)?;
     let mut cmd = Command::new("ffprobe");
     cmd.args([
@@ -44,7 +53,11 @@ fn probe(path: &Path, args: &[&str], cap: usize, deadline: Instant) -> Result<Va
     let remaining = deadline
         .checked_duration_since(Instant::now())
         .ok_or("source patch clock deadline exceeded")?;
-    let bytes = crate::color::process::decode_capture(&mut cmd, cap, remaining)?;
+    let bytes = if strict {
+        crate::color::process::capture_strict(&mut cmd, cap, remaining)?
+    } else {
+        crate::color::process::decode_capture(&mut cmd, cap, remaining)?
+    };
     serde_json::from_slice(&bytes).map_err(|e| format!("invalid source picture clock: {e}"))
 }
 
@@ -54,7 +67,7 @@ pub(in crate::av_link) fn picture(
     width: u32,
     height: u32,
 ) -> Result<i64, String> {
-    picture_profile(path, k, width, height, false)
+    picture_profile(path, k, width, height, false, false)
 }
 pub(in crate::av_link) fn silent_picture(
     path: &Path,
@@ -62,7 +75,17 @@ pub(in crate::av_link) fn silent_picture(
     width: u32,
     height: u32,
 ) -> Result<i64, String> {
-    picture_profile(path, k, width, height, true)
+    picture_profile(path, k, width, height, true, false)
+}
+/// Private reviewed merge snapshot: refuse decoder errors even when an
+/// error-concealing native decoder reports success and plausible timestamps.
+pub(in crate::av_link) fn strict_picture(
+    path: &Path,
+    k: Clock,
+    width: u32,
+    height: u32,
+) -> Result<i64, String> {
+    picture_profile(path, k, width, height, false, true)
 }
 fn picture_profile(
     path: &Path,
@@ -70,9 +93,16 @@ fn picture_profile(
     width: u32,
     height: u32,
     silent: bool,
+    strict: bool,
 ) -> Result<i64, String> {
     let deadline = Instant::now() + Duration::from_secs(120);
-    let h = probe(path, &["-show_streams", "-show_format"], 1 << 20, deadline)?;
+    let h = probe(
+        path,
+        &["-show_streams", "-show_format"],
+        1 << 20,
+        deadline,
+        strict,
+    )?;
     let rows = h["streams"]
         .as_array()
         .ok_or("missing source picture streams")?;
@@ -121,6 +151,7 @@ fn picture_profile(
         ],
         32 << 20,
         deadline,
+        strict,
     )?;
     let frames = f["frames"]
         .as_array()
@@ -137,7 +168,9 @@ fn picture_profile(
             || number(&f["height"]) != Some(i64::from(height))
             || number(&f["interlaced_frame"]).unwrap_or(0) != 0
         {
-            return Err(format!("native picture {i} is not on the progressive constant-raster project frame lattice"));
+            return Err(format!(
+                "native picture {i} is not on the progressive constant-raster project frame lattice"
+            ));
         }
     }
     let total = frames.len() as i64;

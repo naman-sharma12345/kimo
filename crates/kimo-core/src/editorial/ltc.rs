@@ -34,7 +34,7 @@ fn ratio(v: &Value) -> Result<(i64, i64), String> {
     }
     Ok((n, d))
 }
-fn json_probe(path: &Path, args: &[&str], cap: usize) -> Result<Value, String> {
+fn json_probe(path: &Path, args: &[&str], cap: usize, strict: bool) -> Result<Value, String> {
     crate::resource_limits::reserve(cap.saturating_mul(5))?;
     let mut cmd = Command::new("ffprobe");
     cmd.args([
@@ -50,7 +50,12 @@ fn json_probe(path: &Path, args: &[&str], cap: usize) -> Result<Value, String> {
     .args(args)
     .args(["-of", "json"])
     .arg(path);
-    let raw = crate::color::process::decode_capture(&mut cmd, cap, Duration::from_secs(120))?;
+    let timeout = Duration::from_secs(120);
+    let raw = if strict {
+        crate::color::process::capture_strict(&mut cmd, cap, timeout)?
+    } else {
+        crate::color::process::decode_capture(&mut cmd, cap, timeout)?
+    };
     serde_json::from_slice(&raw).map_err(|e| format!("invalid native LTC PCM probe: {e}"))
 }
 #[derive(Clone, Copy)]
@@ -62,8 +67,8 @@ struct Native {
 fn zero_time(v: &Value) -> bool {
     v.is_null() || v.as_str().and_then(|x| x.parse::<f64>().ok()) == Some(0.)
 }
-fn header(path: &Path, channel: usize) -> Result<Native, String> {
-    let h=json_probe(path,&["-show_entries","stream=codec_type,codec_name,channels,sample_rate,time_base,start_pts,start_time:format=start_time","-show_streams","-show_format"],1<<20)?;
+fn header(path: &Path, channel: usize, strict: bool) -> Result<Native, String> {
+    let h=json_probe(path,&["-show_entries","stream=codec_type,codec_name,channels,sample_rate,time_base,start_pts,start_time:format=start_time","-show_streams","-show_format"],1<<20,strict)?;
     let streams = h["streams"]
         .as_array()
         .ok_or("LTC needs native source streams")?;
@@ -100,7 +105,7 @@ fn header(path: &Path, channel: usize) -> Result<Native, String> {
         tb: ratio(&s["time_base"])?,
     })
 }
-fn validate_packets(path: &Path, n: Native, end: i64) -> Result<(), String> {
+fn validate_packets(path: &Path, n: Native, end: i64, strict: bool) -> Result<(), String> {
     // Decode and prove the PCM prefix only, bounded at one hour and packet
     // capture/count. Start from source zero, never re-seek a shifted grid.
     let span = format!("%+{:.6}", end as f64 / SR as f64 + 2.);
@@ -116,6 +121,7 @@ fn validate_packets(path: &Path, n: Native, end: i64) -> Result<(), String> {
             "-show_packets",
         ],
         MAX_CAPTURE,
+        strict,
     )?;
     let packets = h["packets"]
         .as_array()
@@ -139,7 +145,7 @@ fn validate_packets(path: &Path, n: Native, end: i64) -> Result<(), String> {
         let duration = dur * numerator;
         if pts * numerator != next * denom
             || duration % denom != 0
-            || packet["flags"].as_str().is_some_and(|s| s.contains('D'))
+            || packet["flags"].as_str().is_some_and(|s| s.contains('D') || (strict && s.contains('C')))
             || packet["side_data_list"]
                 .as_array()
                 .is_some_and(|q| !q.is_empty())
@@ -162,20 +168,29 @@ fn validate_packets(path: &Path, n: Native, end: i64) -> Result<(), String> {
 /// The editorial patcher uses the same physical packet/byte evidence as LTC,
 /// but needs no timecode channel and must never synthesize a resampled clock.
 pub(crate) fn verify_patch_pcm(path: &Path, end_sample: i64) -> Result<usize, String> {
+    verify_patch_pcm_profile(path, end_sample, false)
+}
+/// Reviewed merge snapshot opts into the same native demux packet clock
+/// with strict error-level diagnostic admission, without changing LTC or
+/// legacy source-edit behavior.
+pub(crate) fn verify_patch_pcm_strict(path: &Path, end_sample: i64) -> Result<usize, String> {
+    verify_patch_pcm_profile(path, end_sample, true)
+}
+fn verify_patch_pcm_profile(path: &Path, end_sample: i64, strict: bool) -> Result<usize, String> {
     if !(1..=MAX_PREFIX).contains(&end_sample) {
         return Err("source patch PCM prefix exceeds the one-hour native packet proof bound".into());
     }
-    let n = header(path, 0)?;
+    let n = header(path, 0, strict)?;
     if n.channels > 2 {
         return Err("source patch supports mono/stereo production PCM; use discrete track stems".into());
     }
-    validate_packets(path, n, end_sample)?;
+    validate_packets(path, n, end_sample, strict)?;
     Ok(n.channels)
 }
 /// Sound-post turnover represents a standalone original PCM WAV. Verify
 /// the actual demux and sole stream before applying the native packet gate.
 pub(crate) fn verify_turnover_wav(path: &Path, end_sample: i64) -> Result<usize, String> {
-    let h=json_probe(path,&["-show_entries","stream=codec_type:format=format_name"],1<<20)?;
+    let h=json_probe(path,&["-show_entries","stream=codec_type:format=format_name"],1<<20,false)?;
     if h["format"]["format_name"]!="wav" || !h["streams"].as_array().is_some_and(|s|s.len()==1&&s[0]["codec_type"]=="audio"){
         return Err("linked OTIO microphone requires one self-contained native WAV PCM stream".into());
     }
@@ -192,7 +207,7 @@ fn read_slice(
         .checked_add(count)
         .filter(|e| *e <= MAX_PREFIX)
         .ok_or("LTC source prefix exceeds one-hour exact packet verification bound")?;
-    validate_packets(path, n, end)?;
+    validate_packets(path, n, end, false)?;
     let cap = usize::try_from(count)
         .ok()
         .and_then(|n| n.checked_mul(4))
@@ -298,7 +313,7 @@ pub(crate) fn measure(
     // external project file actually pinned a single valid native file.
     crate::media_pins::inspect(asset, &path)
         .map_err(|e| format!("LTC requires a verified self-contained native original: {e}"))?;
-    let n = header(&path, channel)?;
+    let n = header(&path, channel, false)?;
     let pcm = read_slice(&path, n, channel, first, count)?;
     let lock = decode::decode(&pcm, first, rate)?;
     let after = crate::proxy::fingerprint(&path)?;

@@ -259,8 +259,12 @@ impl BoundOriginals {
                 let stage = Stage::snapshot(&original)?;
                 let asset = &p.assets[id];
                 if let Some(end) = picture {
-                    if source_patch::native::picture(&stage.member, k, asset.width, asset.height)?
-                        < *end
+                    if source_patch::native::strict_picture(
+                        &stage.member,
+                        k,
+                        asset.width,
+                        asset.height,
+                    )? < *end
                     {
                         return Err(format!(
                             "native source picture '{id}' cannot cover requested exclusive frame {end}"
@@ -268,7 +272,7 @@ impl BoundOriginals {
                     }
                 }
                 if let Some(end) = sound {
-                    crate::editorial::ltc::verify_patch_pcm(&stage.member, *end)?;
+                    crate::editorial::ltc::verify_patch_pcm_strict(&stage.member, *end)?;
                 }
                 // Verify the exact private file after all extent probes.
                 stage.verify(&original)?;

@@ -602,3 +602,125 @@ fn independent_nonoverlapping_branch_moves_cannot_create_new_overlap() {
     op(&mut s, "move_clip", json!({"clip_id":a,"start":t(2)}));
     blocked(&mut s, &merge_args(&base, &incoming), "overlap");
 }
+
+#[test]
+fn reviewed_merge_rejects_pinned_concealed_ffv1_crc_error_even_when_native_clock_survives() {
+    let dir = Dir::new();
+    let raw = dir.0.join("raw.gray");
+    let path = dir.0.join("concealed.mkv");
+    // Independent four-frame lossless FFV1 fixture with explicit slice CRC.
+    let mut signal = Vec::new();
+    for i in 0..4 {
+        for y in 0..32 {
+            for x in 0..32 {
+                signal.push(((x * 19 + y * 7 + i * 13) % 256) as u8);
+            }
+        }
+    }
+    std::fs::write(&raw, signal).unwrap();
+    assert!(
+        Command::new("ffmpeg")
+            .args([
+                "-v", "error", "-f", "rawvideo", "-pix_fmt", "gray", "-s", "32x32", "-r", "25",
+                "-i"
+            ])
+            .arg(&raw)
+            .args([
+                "-an",
+                "-c:v",
+                "ffv1",
+                "-level",
+                "3",
+                "-slicecrc",
+                "1",
+                "-threads",
+                "1",
+                "-n"
+            ])
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let packets = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_packets",
+            "-show_entries",
+            "packet=pos,size",
+            "-of",
+            "json",
+        ])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(packets.status.success(), "{:?}", packets.stderr);
+    let p: Value = serde_json::from_slice(&packets.stdout).unwrap();
+    let pos = p["packets"][2]["pos"]
+        .as_str()
+        .unwrap()
+        .parse::<usize>()
+        .unwrap();
+    let mut damaged = std::fs::read(&path).unwrap();
+    damaged[pos + 12] ^= 33;
+    std::fs::write(&path, &damaged).unwrap();
+    // Establish the dangerous premise independently: this actual damaged
+    // source still yields complete clock rows with success status while the
+    // native decoder logs an error.
+    let probe = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-threads",
+            "1",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "frame=best_effort_timestamp,duration,pkt_duration,width,height,interlaced_frame",
+            "-of",
+            "json",
+        ])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(
+        probe.status.success(),
+        "{}",
+        String::from_utf8_lossy(&probe.stderr)
+    );
+    assert!(String::from_utf8_lossy(&probe.stderr).contains("CRC mismatch"));
+    let clock: Value = serde_json::from_slice(&probe.stdout).unwrap();
+    assert_eq!(clock["frames"].as_array().unwrap().len(), 4);
+
+    let mut s = fresh();
+    op(&mut s, "project_set", json!({"fps":25.0}));
+    let asset = id(&mut s, "import_media", json!({"path":path}), "asset_id");
+    // Pin *after* corruption: a matching full reviewed SHA is not proof
+    // that the source is decodable without concealed/repaired pictures.
+    op(&mut s, "pin_original_media", json!({"asset_ids":[asset]}));
+    let tr = track(&mut s, "reviewed picture");
+    let clip = id(
+        &mut s,
+        "add_clip",
+        json!({"track_id":tr,"source_type":"media","asset_id":asset,"start":0.,"duration":3./25.}),
+        "clip_id",
+    );
+    op(&mut s, "set_audio", json!({"clip_id":clip,"mute":true}));
+    let base = dir.0.join("base.kimo");
+    op(&mut s, "save_project", json!({"path":base}));
+    let mut theirs = branch(&base);
+    op(
+        &mut theirs,
+        "move_clip",
+        json!({"clip_id":clip,"start":1./25.}),
+    );
+    let incoming = dir.0.join("incoming.kimo");
+    op(&mut theirs, "save_project", json!({"path":incoming}));
+    blocked(
+        &mut s,
+        &merge_args(&base, &incoming),
+        "strict native media error diagnostic",
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), damaged);
+}
