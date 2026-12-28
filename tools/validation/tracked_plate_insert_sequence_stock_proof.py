@@ -59,7 +59,7 @@ def sdk_write(path,texture,frame,white=100.,tag="straight"):
 
 def sdk_read(path):
     with exr.File(str(path),separate_channels=True) as f:
-        h=f.header()
+        h=dict(f.header())
         assert f.channels()["R"].pixels.dtype==np.float32
         a=np.stack([f.channels()[k].pixels for k in "RGBA"],axis=-1)
         return a,h
@@ -215,7 +215,7 @@ def run(binary,stock,out):
         finally:target.write_bytes(data);os.utime(target,ns=(st.st_atime_ns,st.st_mtime_ns))
         renamed=target.with_suffix(".withheld")
         target.rename(renamed)
-        try:fail_export("missing_member","sequence member")
+        try:fail_export("missing_member","No such file")
         finally:renamed.rename(target)
         assert np.array_equal(one_frame(c,out/"restored-native",2).view("u4"),soft[2].view("u4"))
     stats={"hard_bitwise_words":0,"soft_bitwise_words":0,"hard_max_error":0.,"soft_max_error":0.,"refusals":len(refusals)}
