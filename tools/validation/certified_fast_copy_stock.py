@@ -26,9 +26,10 @@ def ff(args):
     return subprocess.check_output(["ffmpeg","-v","error","-nostdin","-threads","1"]+list(args))
 
 
-def author(stock,dest,b=2,sar="1",tag="bt709"):
-    ff(["-stream_loop","10","-i",str(stock),"-an","-vf",f"fps=25,scale={W}:{H}:in_range=tv:out_range=tv:in_color_matrix=bt709:out_color_matrix=bt709,setsar={sar}","-t","4","-filter_threads","1",
-        "-c:v","libx264","-preset","veryfast","-crf","17","-g","50","-bf",str(b),"-sc_threshold","0","-threads:v","1","-pix_fmt","yuv420p",
+def author(stock,dest,b=2,sar="1",tag="bt709",crf=17,flip=False):
+    vf=f"fps=25,scale={W}:{H}:in_range=tv:out_range=tv:in_color_matrix=bt709:out_color_matrix=bt709,setsar={sar}"+(",hflip" if flip else "")
+    ff(["-stream_loop","10","-i",str(stock),"-an","-vf",vf,"-t","4","-filter_threads","1",
+        "-c:v","libx264","-preset","veryfast","-crf",str(crf),"-g","50","-bf",str(b),"-sc_threshold","0","-threads:v","1","-pix_fmt","yuv420p",
         "-x264-params",f"colorprim={tag}:transfer={tag}:colormatrix={tag}:open-gop=0:repeat-headers=1","-color_range","tv","-colorspace",tag,"-color_primaries",tag,"-color_trc",tag,"-chroma_sample_location","left","-video_track_timescale","1000","-n",str(dest)])
 
 
@@ -38,6 +39,15 @@ def info(p):
 
 def native_raw(p):
     return ff(["-xerror","-err_detect","explode","-i",str(p),"-map","0:v:0","-an","-sn","-dn","-pix_fmt","yuv420p","-threads:v","1","-fps_mode","passthrough","-f","rawvideo","-"])
+
+
+def fit_same_stat(path, valid_smaller_bytes):
+    """Append an ordinary ISO-BMFF free atom to exactly retain file length."""
+    md=path.stat();gap=md.st_size-len(valid_smaller_bytes);assert gap>=8,(gap,path)
+    data=valid_smaller_bytes+gap.to_bytes(4,"big")+b"free"+bytes(gap-8)
+    path.write_bytes(data);os.utime(path,ns=(md.st_atime_ns,md.st_mtime_ns))
+    assert path.stat().st_size==md.st_size and path.stat().st_mtime_ns==md.st_mtime_ns
+    return md
 
 
 def set_project(k,src,dur):
@@ -87,7 +97,9 @@ def main():
     h=info(mid_sps)["streams"][0];assert h["color_space"]=="bt709" and h["avg_frame_rate"]=="25/1" and h["nb_frames"]==str(N*2)
     changes=json.loads(subprocess.check_output(["ffprobe","-v","error","-select_streams","v:0","-show_frames","-show_entries","frame=best_effort_timestamp,color_space,color_primaries,color_transfer","-of","json",str(mid_sps)]))["frames"]
     assert len(changes)==N*2 and changes[N-1]["color_space"]=="bt709" and changes[N]["color_space"]=="smpte170m"
-    srcs=[cfr,no_b,vfr,sar,sd,sd_no_b,mid_sps];sha={str(p):file_sha(p) for p in srcs};native=info(cfr);vfr_info=info(vfr)
+    decoy=out/"valid-different-pixel-decoy.mp4";author(stock,decoy,b=0,crf=35,flip=True)
+    assert decoy.stat().st_size<=vfr.stat().st_size-8 and native_raw(decoy)!=native_raw(vfr)
+    srcs=[cfr,no_b,vfr,sar,sd,sd_no_b,mid_sps,decoy];sha={str(p):file_sha(p) for p in srcs};native=info(cfr);vfr_info=info(vfr)
     assert native["streams"][0]["nb_frames"]==str(N) and native["streams"][0]["has_b_frames"]>0
     ticks=sorted(p["pts"] for p in vfr_info["packets"]);gaps=sorted(set(y-x for x,y in zip(ticks,ticks[1:])))
     assert gaps==[20,40,60] and vfr_info["streams"][0]["avg_frame_rate"]=="25/1" and vfr_info["streams"][0]["duration_ts"]==4000
@@ -109,7 +121,7 @@ def main():
             reports[name]={"mode":d["path_used"]["mode"],"why_not_fast":d["path_used"]["why_not_fast"],"canonical_native_yuv420p_bytes":len(x),"equal_raw_sha256":hashlib.sha256(x).hexdigest(),"record_frames":frames,"seconds_default":td,"seconds_explicit_canonical":tc}
             masters.append((name.replace("_"," ")+" canonical",default))
             if name=="same_average_VFR":
-                ip=Path(str(default)+".chunks")/"index.json";index=json.loads(ip.read_text());entries=list(index["chunks"].values());assert len(entries)==2 and all(e["producer"]=="canonical_v1" for e in entries)
+                ip=Path(str(default)+".chunks")/"index.json";index=json.loads(ip.read_text());entries=list(index["chunks"].values());assert len(entries)==2 and all(e["producer"]=="canonical_bound_v1" for e in entries)
                 # Identical previously indexed media bytes/dependency hashes,
                 # but absent/legacy producer proof: default fallback must
                 # re-render, never bless the old cache as canonical.
@@ -118,8 +130,38 @@ def main():
                 assert not result["reused"] and all(r["reason"]=="unverified_prior_route" for r in result["rendered"]),result
                 assert native_raw(default)==x
                 rr,_=actual_job(k,default);r=rr["status"]["result"];assert rr["status"]["state"]=="done" and sorted(r["reused"])==[0,1] and not r["rendered"],rr
-                assert native_raw(default)==x and all(e["producer"]=="canonical_v1" for e in json.loads(ip.read_text())["chunks"].values())
+                assert native_raw(default)==x and all(e["producer"]=="canonical_bound_v1" for e in json.loads(ip.read_text())["chunks"].values())
                 reports[name]["prior_unknown_and_hybrid_re_rendered_then_canonical_reused"]=True
+                # The previous run verified exact actual chunk hashes. Replace
+                # the larger indexed chunk with the other *valid* native
+                # chunk, keeping the former length and modification time.
+                # Both remain fully decodable AVC, and frame counts match.
+                chunk_folder=ip.parent;parts=sorted(chunk_folder.glob("chunk_*.mp4"));assert len(parts)==2
+                bigger,smaller=sorted(parts,key=lambda p:p.stat().st_size,reverse=True);i=int(bigger.stem.split("_")[1]);other=int(smaller.stem.split("_")[1]);assert len(info(bigger)["packets"])==len(info(smaller)["packets"])==50
+                assert native_raw(bigger)!=native_raw(smaller)
+                damaged=bigger.read_bytes();fit_same_stat(bigger,smaller.read_bytes());assert native_raw(bigger)==native_raw(smaller)
+                assert file_sha(bigger)!=hashlib.sha256(damaged).hexdigest()
+                cr,_=actual_job(k,default);result=cr["status"]["result"];assert cr["status"]["state"]=="done" and result["reused"]==[other] and len(result["rendered"])==1 and result["rendered"][0]["index"]==i and result["rendered"][0]["reason"]=="file_hash_mismatch",cr
+                assert native_raw(default)==x;reports[name]["same_stat_valid_chunk_mutation_re_rendered_index"]=i
+                # Replace the actual authored source with different valid
+                # pixels under the same size/date, in the same persistent
+                # MCP session (no process restart or project re-import).
+                old_source=vfr.read_bytes();md=fit_same_stat(vfr,decoy.read_bytes());assert native_raw(vfr)==native_raw(decoy)
+                try:
+                    mut,_=actual_job(k,default);assert_rendered(mut);result=mut["status"]["result"]
+                    assert result["reuse_profile"]=="bound_originals" and not result["reused"] and all(r["reason"]=="key_changed" for r in result["rendered"]),mut
+                    changed=out/"same-stat-source-canonical.mp4";ordinary_change,_=actual_job(k,changed,{"fast":False,"hybrid":False});assert_rendered(ordinary_change)
+                    z=native_raw(default);assert z==native_raw(changed) and z!=x and len(z)==len(x)
+                    reports[name]["same_stat_valid_source_mutation_all_keys_changed"]=True;reports[name]["changed_source_canonical_sha256"]=hashlib.sha256(z).hexdigest()
+                finally:vfr.write_bytes(old_source);os.utime(vfr,ns=(md.st_atime_ns,md.st_mtime_ns))
+                restore,_=actual_job(k,default);assert_rendered(restore);assert native_raw(default)==x
+        # A non-admitted external dependency profile is always a fully
+        # supported fresh canonical render, not a falsely certified cache.
+        set_project(k,stock,2);unbound=out/"unbound_webm_fresh.mp4";first,_=actual_job(k,unbound);assert_rendered(first);old_pixels=native_raw(unbound)
+        second,_=actual_job(k,unbound);assert_rendered(second);r=second["status"]["result"]
+        assert r["reuse_profile"]=="fresh_unbound_dependencies" and not r["reused"] and all(c["reason"]=="unverified_dependency_scope" for c in r["rendered"]),second
+        assert native_raw(unbound)==old_pixels
+        reports["unbound_original_dependency"]={"canonical_fresh_twice":True,"no_certified_reuse":True,"record_frames":50,"canonical_native_yuv420p_bytes":len(old_pixels)}
     # Real copy subprocess completes against immutable original A, then the
     # authored original name changes to same-size/mtime B before final proof.
     if os.name=="posix":

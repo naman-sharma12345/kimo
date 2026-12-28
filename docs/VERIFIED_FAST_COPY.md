@@ -39,8 +39,25 @@ Unsupported initial qualification uses canonical rendering, rather than the
 old average-rate stream-copy or optimistic one-pass direct encode. The
 legacy hybrid chunk optimization is not implicitly used for that refusal.
 A canonical fallback does not reuse a chunk with unknown or legacy hybrid
-producer provenance. Old unlabelled indexes migrate once by rendering; newly
-recorded `canonical_v1` chunks retain incremental hash/key-verified reuse.
+producer provenance. Certified incremental reuse currently binds all used
+plain top-level MOV/MP4 media originals (up to eight, 256 MiB each, 2 GiB
+total) with regular-handle immutable content snapshots used by the actual
+render and audio mixer. Manifest keys use these new full-byte receipts, not
+the legacy path/size/mtime hash cache. Old unlabelled or earlier-producer
+indexes migrate once; only `canonical_bound_v1` records with a newly verified
+source dependency key and actual uncached chunk digest can be reused. Other,
+more complicated or over-bound dependencies still render canonically fresh
+and are never stamped as certified reusable; the previous ordinary media
+validation remains in effect.
+
+Before joining, actual indexed chunk bytes are freshly fingerprinted from
+bounded regular handles. Certified reusable deliveries join only private
+immutable chunk checkouts (256 MiB per chunk, 4 GiB total, up to 4096 parts)
+with the expected complete SHA-256; the actual source and chunk identities
+are rechecked before publication. Over-bound fresh/unqualified jobs retain
+ordinary render with bounded uncached full pre/post chunk digests, never a
+certified reusable index. A same-size/mtime replacement is not a matching
+source or chunk identity.
 An explicit `fast:false`/resume follows the canonical render path too; set
 `hybrid:true` explicitly to select its legacy plain-chunk optimization. Every
 ordinary supported edit remains renderable; the narrow lossless path simply
@@ -62,5 +79,5 @@ checks transactional background publication against failed/incomplete output
 packet evidence. `tools/validation/certified_fast_copy_stock.py` exercises
 real licensed CC0 stock-derived whole CFR positive, same-average genuine
 20/40/60ms VFR, B-picture trimmed tail and SAR/color mismatch fallback against
-explicit canonical output, and an actual late mutation after copy completes.
+explicit canonical output, actual valid same-stat source and chunk replacements inside one persistent MCP session, no reuse for unsupported original dependencies, and an actual late mutation after copy completes.
 Stock is silent; no sound or captured depth is invented.
