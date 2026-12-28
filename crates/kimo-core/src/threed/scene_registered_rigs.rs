@@ -72,6 +72,7 @@ impl RigPlan {
         let mut keys = 0u64;
         let mut cost = 0u64;
         for (index, source) in scene.sources.iter().enumerate() {
+            crate::guard::check();
             let Source::Skin { skin } = source else {
                 continue;
             };
@@ -102,7 +103,10 @@ impl RigPlan {
             let v = skin.stream.vertices.len() as u64;
             let t = skin.stream.indices.len() as u64;
             let mut influences = 0u64;
-            for row in &skin.weights {
+            for (i, row) in skin.weights.iter().enumerate() {
+                if i % 4096 == 0 {
+                    crate::guard::check();
+                }
                 if row.len() > 8 {
                     return Err(limited("at most eight influences per vertex"));
                 }
