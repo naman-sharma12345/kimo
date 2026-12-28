@@ -76,6 +76,11 @@ pub fn apply(pr:&Params,f:&mut Frame,t:f64)->Result<(),String> {super::frame::va
     let from=id("from_gamut",7)?;let to=id("to_gamut",7)?;let m=conversion(from,to);let weights=luma_weights(to);let a=id("from_transfer",8)?;let b=id("to_transfer",8)?;
     let white=get("reference_white",100.)?;if !(1. ..=10000.).contains(&white){return Err("reference_white outside 1..10000".into())}
     let e=2f64.powf(get("exposure",0.)?.clamp(-20.,20.));let tone=get("tone_map",0.)?>0.5;let compress=get("gamut_compress",0.)?>0.5;
+    // A verified same-gamut scene-linear identity is a word-preserving
+    // operation, including the sign of zero. Do not sum identity matrix
+    // cross-terms (which normalize -0 to +0). All parameters and frame
+    // shape/finite/alpha checks above still apply.
+    if from==to && a==0 && b==0 && e==1. && !tone && !compress {return Ok(())}
     for(i,px) in f.d.chunks_exact_mut(4).enumerate() {if i%65536==0{crate::guard::check()}
         let mut c=mv(m,[decode(a,px[0] as f64,white),decode(a,px[1] as f64,white),decode(a,px[2] as f64,white)]).map(|v|v*e);
         if tone {let y=(weights[0]*c[0]+weights[1]*c[1]+weights[2]*c[2]).max(0.);c=c.map(|v|v/(1.+y));}
@@ -86,3 +91,22 @@ pub fn apply(pr:&Params,f:&mut Frame,t:f64)->Result<(),String> {super::frame::va
 
 /// Explicit Bradford adaptation in one linear RGB gamut, source and target xy declared.
 pub fn white_adaptation(g:usize,source:[f64;2],target:[f64;2])->Result<Mat,String>{if g>7||[source,target].iter().any(|p|p.iter().any(|v|!v.is_finite())||p[0]<=0.||p[1]<=0.||p[0]+p[1]>=1.){return Err("physical white xy requires x>0,y>0,x+y<1".into())}let a=mv(BRADFORD,xyz(source));let b=mv(BRADFORD,xyz(target));if a.iter().any(|v|v.abs()<1e-8){return Err("singular white adaptation".into())}let diag=std::array::from_fn(|i|std::array::from_fn(|j|if i==j{b[i]/a[i]}else{0.}));Ok(mm(inv(rgb_xyz(g)),mm(mm(inv(BRADFORD),mm(diag,BRADFORD)),rgb_xyz(g))))}
+
+
+// True unchanged scene-linear interchange must preserve signed zero and
+// HDR finite words, not just numerically equal values.
+#[cfg(test)]
+mod identity_words {
+    use super::*;
+    #[test]
+    fn managed_linear_identity_retains_every_rgba_word() {
+        let mut params=Params::new();
+        for (key,value) in [("from_gamut",0.),("to_gamut",0.),("from_transfer",0.),("to_transfer",0.)] {
+            params.insert(key.into(),crate::keyframe::Prop::new(value));
+        }
+        let words=[-0.0f32,0.,-2.,1.,4.,-0.0,0.25,0.5];
+        let mut frame=Frame{w:2,h:1,d:words.to_vec()};
+        apply(&params,&mut frame,0.).unwrap();
+        assert_eq!(frame.d.iter().map(|v|v.to_bits()).collect::<Vec<_>>(),words.map(f32::to_bits));
+    }
+}
