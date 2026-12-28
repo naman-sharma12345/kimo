@@ -113,6 +113,37 @@ def oracle(folder,r,lanes,encoding):
         total+=len(raw)
     return dict(bytes=total,moment_error=momerr,peak_error=peakerr,pair_error=pairerr,pairs=distinct,details=details)
 
+def late_race(c,folder,d):
+    """Opt-in Linux actual closed-handle race: mutate stereo only after
+    its independent measuring handle closes, while later layouts are read.
+    Must fail at final second digest, not initial stat/metadata inspection."""
+    import ctypes,select,threading
+    from mcp_client import KimoError
+    root=d/'late-rehash-race';shutil.copytree(folder,root)
+    wav=root/'stereo.wav';original=wav.read_bytes();st=wav.stat();changed=bytearray(original);changed[-1]^=1
+    want=digest(root/'manifest.json');lib=ctypes.CDLL(None,use_errno=True)
+    for attempt in range(3):
+        fd=lib.inotify_init1(0);assert fd>=0
+        try:
+            assert lib.inotify_add_watch(fd,os.fsencode(wav),0x10)>=0
+            event=threading.Event()
+            def mutate_after_close():
+                if select.select([fd],[],[],15)[0]:
+                    os.read(fd,4096)
+                    wav.write_bytes(changed);os.utime(wav,ns=(st.st_atime_ns,st.st_mtime_ns));event.set()
+            t=threading.Thread(target=mutate_after_close,daemon=True);t.start()
+            err=None
+            try:c(TOOL,directory=str(root),expected_manifest_sha256=want)
+            except KimoError as e:err=str(e)
+            t.join(16);assert not t.is_alive()
+            if event.is_set() and err and 'reviewed production recording full SHA256' in err:
+                return True
+            # A worker may have been descheduled until after the entire QC
+            # call; repeat rather than misclassify that as a race refusal.
+        finally:
+            os.close(fd);wav.write_bytes(original);os.utime(wav,ns=(st.st_atime_ns,st.st_mtime_ns))
+    raise AssertionError('late post-measurement source mutation did not exercise final full member rehash')
+
 def proof(k,d):
     c=k.call;c('new_project',width=64,height=64,fps=25)
     # Technical near-Nyquist square quadrature sample pattern, one arbitrary
@@ -204,17 +235,23 @@ def proof(k,d):
     forge('fresh-invalid-float',f32,lambda m,d:modify(m,d,690,struct.pack('<f',float('nan'))),'nonfinite actual')
     forge('fresh-wrong-hash',nominal,lambda m,_:m['outputs'][0].update(data_sha256='1'*64),'full file/payload SHA256')
     forge('fresh-wrong-header-sha',nominal,lambda m,_:m['outputs'][0].update(header_sha256='2'*64),'header SHA256')
+    def add_trailing(m,where):
+        q=m['outputs'][0];f=where/q['file'];b=f.read_bytes()+b'\0';f.write_bytes(b);q['file_sha256']=sha(b)
+    forge('trailing-undisclosed-byte',nominal,add_trailing,'actual file size differs')
     target=d/'alias';shutil.copytree(nominal,target);dst=target/'surround71.wav'
     try:
         dst.unlink();dst.symlink_to(nominal/'surround71.wav')
     except (OSError,NotImplementedError):pass
     else:reject(target,'bounded regular')
+    race=False
+    if os.environ.get('KIMO_VERIFY_BED_LATE_RACE')=='1':
+        race=late_race(c,nominal,d);refusals+=int(race)
     assert inspect(c,nominal,digest(nominal/'manifest.json'))['outputs']==r['outputs'] and c('get_project')==before
     result=dict(verified_actual_payload_bytes=nom['bytes']+flt['bytes'],layouts=3,named_pairs_per_package=nom['pairs'],
                 maximum_moment_absolute_error=max(nom['moment_error'],flt['moment_error']),
                 maximum_peak_absolute_error=max(nom['peak_error'],flt['peak_error']),
                 maximum_correlation_absolute_error=max(nom['pair_error'],flt['pair_error']),
-                pcm24=nom['details'],float32=flt['details'],source_offline_recheck=True,refusals=refusals,
+                pcm24=nom['details'],float32=flt['details'],source_offline_recheck=True,late_member_rehash_race=race,refusals=refusals,
                 no_loudness_certification=True)
     (d/'qc-nominal.json').write_text(json.dumps(r,indent=2));(d/'qc-float.json').write_text(json.dumps(r2,indent=2))
     print(json.dumps(result));return result

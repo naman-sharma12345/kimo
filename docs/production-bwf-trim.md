@@ -384,3 +384,66 @@ It exercises genuine mixed 48/96 kHz guide-derived ISO clips, exact
 edits and native speaker print, coherent 96 kHz odd-phase linear
 handoff, orthogonal 48 kHz equal-power handoff, explicit silent/difference
 speaker routes, split/crop/save/reopen, source staleness and overload.
+
+### Independently verify the delivered three-layout bed package
+
+`inspect_native_sound_bed_package` is a separate **read-only** delivery QC.
+It needs the caller-reviewed complete SHA-256 of an actual package's
+`manifest.json`, rather than trusting a cached file stamp or its own
+self-reported sample peaks. It admits native bed manifest v1 (unity-only)
+and v2 (authored sample envelope) with their exact canonical
+`stereo.wav`, `surround51.wav`, and `surround71.wav` members. Read-only
+example:
+
+```json
+{
+  "directory":"C:/prints/dialogue-v1",
+  "expected_manifest_sha256":"<reviewed 64 lower-case hex digits>",
+  "requirements":[
+    {"layout":"surround71","max_true_peak_dbtp":-1,
+     "required_silent":["LFE"],"required_signal":["FL","FR","FC"]}
+  ]
+}
+```
+
+The actual RIFF bytes, WAVEFORMATEXTENSIBLE sample representation/valid
+bits/byte rate/mask, BWF sample-time reference, FLOAT32 fact sample count,
+header SHA, complete file SHA and raw sample SHA are independently
+checked. Renamed, truncated, padded, substituted, nonfinite, or
+contradictory members refuse even with a freshly reviewed manifest SHA.
+The stored sample-absolute peaks and over-unity counts must agree
+exactly with a second native decode of every actual word. The output
+reports real per-speaker mean/DC, RMS, sample peaks, digital zero/silence,
+over-unity counts, PCM24 rails (not a clipping diagnosis), and all named
+centered correlations: one stereo, fifteen 5.1(side), twenty-eight 7.1
+pairs. Constant or silent channel correlations are undefined/null.
+
+Estimated true peaks use the existing ITU-R BS.1770 Annex 2 example
+four-phase 12-tap polyphase reconstruction at 48 kHz, including original
+sample peaks and eleven zero-padded trailing input ticks. Every declared
+speaker is metered including LFE, with no speaker-layout loudness
+weights. This finite reconstruction is an estimator, **not** a certified
+analogue peak or arbitrary standard loudness/compliance meter. Optional
+explicit per-layout ceilings (-120..+24 dBTP) and required digital
+silence/signal speaker names fail closed if unmet. No gain, normalization,
+editing or downmix is applied; passing a ceiling does not certify
+loudness, Atmos, playback quality or source provenance. Original project
+and source media can be offline: the reviewed manifest binds the
+delivered output bytes, QC does not re-render or replay source claims.
+
+All package members use guarded bounded regular-file reads, refused
+symlink/reparse inputs, streaming native samples and complete final
+rehashes including the manifest after all layouts have been measured.
+There is no stat-only cache. No package files or session state are
+modified. The profile keeps the bed printer's same 120-second cue and
+aggregate active sample bounds.
+
+Independent native acceptance:
+`KIMO_BIN=/path/to/kimo-mcp python3 tests/native_sound_bed_qc_stdio.py`.
+This actually prints integer and float speaker beds, independently decodes
+every word with FFmpeg, compares source and route math, direct 4x finite
+convolution (including LFE and end-of-file support), stable DC/RMS and
+correlation moments, and exercises reviewed, same-stat and malformed
+refusals. On Linux, `KIMO_VERIFY_BED_LATE_RACE=1` additionally mutates an
+actual first speaker file after its measurement handle has closed and
+requires the final scored member rehash to refuse it.
