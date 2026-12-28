@@ -238,3 +238,65 @@ Verification:
   known authored motion, interpolation edge widths, actual error, work,
   quadrature bound and typed refusals. Neither geometry nor absent source
   resolution is inferred from capture.
+
+## Opt-in projected soft foreground holdouts (schema 27)
+
+With `texture_filter: "projected_bilinear_integral"`, name the occluders
+that have authored soft edges. Remaining occluders are hard as before.
+The screen remains hard. Example for a four-edge role:
+
+```json
+{"soft_holdouts":[{"role_id":"occluder","edges":[
+  {"inner_px":2.5,"outer_px":7.25},{"inner_px":5.75,"outer_px":1.25},
+  {"inner_px":11,"outer_px":4.5},{"inner_px":3,"outer_px":9.75}
+]}]}
+```
+
+Pair *i* applies from the *i*th tracked projected vertex to its successor
+(wrapping at the end). Both widths are 1/256 to 4096 **destination pixels**;
+they do not scale with the source texture or the moving plane. Duplicate
+roles, a screen role, empty lists, missing or extra edges, and unrecognized
+fields refuse. Hard-only graphs retain their previous schema, rendering
+and footprint. Editing widths changes the rehearsal digest.
+
+For each straight convex role, let `d_i` be the inward signed perpendicular
+distance to the projected edge line and
+`r_i = (d_i + outer_i)/(inner_i + outer_i)`. Alpha is
+`smoothstep(clamp(min_i r_i, 0, 1))`. Corners are mitered by this definition,
+not rounded Euclidean offsets. A role transmits 1-alpha; overlapping roles
+multiply transmission. This is an artist-defined attenuation of the
+insert over an already photographed pixel. It does not recover physical
+foreground opacity, reconstruct missing backdrop, remove spill, blur
+motion, or track unobserved geometry.
+
+Inside each pixel and sample-center reconstruction patch, intersect actual
+hard visibility first. Partition by affine edge ownership and saturation
+thresholds. Every shared line cut checks geometric area conservation.
+A partial soft role contributes the nonnegative cubic `(1-r)^2(1+2r)`;
+for K active roles each bilinear basis integral has numerator degree at
+most 2+3K over affine Q². Positive Duffy/Gauss rules evaluate the joint
+product. The truncation bound uses m=2k-4-3K, not the hard-profile degree;
+the implementation admits rules up to order 16 and at most 12 adaptive
+bisections. This analytic approximation bound is distinct from floating-
+point arithmetic checks. Up to three roles/16 edges each, 256 final emitted
+pieces per clipped pixel/patch, per-frame work and rehearsal caps; requests
+that exceed the bounded profile refuse.
+
+An independent positive Bernstein polynomial moment computes **transmitted
+area**, including for constant textures. Four positive rational weights
+close only against this mass, never the unattenuated geometric area.
+The diagnostic `integrated_holdout_transmission_area` is distinct from both
+geometric area and integrated source alpha. Changing texture or host
+samples with nonzero weight is the only way to affect a protected pixel.
+
+Validation: exact polynomial unit tests cover signed/HDR partial-alpha
+reconstruction with 1–3 overlapping soft roles, exact hard/soft intersections
+and mitered corners. Run
+`tools/validation/tracked_plate_insert_soft_stock_proof.py BINARY STOCK_DIR OUT_DIR`
+for real CC0 plates, measured screen and foreground tracking, a partial-alpha
+reviewed HDR texture, rendered hard/soft controls and a native EXR comparison.
+The independent global ownership atlas and positive symmetric rule use direct
+source reconstruction and signed distances, with 4-way quadrature refinement.
+The script verifies all four native frames, untouched pixels, transmission/
+alpha totals, width-change plan refusal, old-schema refusal, undo/redo and
+reopen, and writes a display-only three-column comparison panel.

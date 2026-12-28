@@ -1153,6 +1153,7 @@ fn sealed_projective_bilinear_insert_native_magnification_and_schema() {
     assert_eq!(history, s.undo.len());
     let mut req = req;
     req["texture_filter"] = json!("projected_bilinear_integral");
+    let mut soft_req = req.clone();
     let plan = c(&mut s, "apply_track_fit_plate_insert", req.clone());
     assert_eq!(plan["measurement_source"]["batch_id"], sealed["batch_id"]);
     for row in plan["area_rows"].as_array().unwrap() {
@@ -1225,5 +1226,79 @@ fn sealed_projective_bilinear_insert_native_magnification_and_schema() {
         dispatch(&mut loaded, "load_project", &json!({"path":downgraded}))
             .unwrap_err()
             .contains("schema_version 26")
+    );
+
+    // Exercise soft authoring with this SAME measured two-plane fixture.
+    // Hard-only document and rendered controls above still require schema 26.
+    c(&mut s, "undo", json!({}));
+    soft_req["soft_holdouts"] = json!([{"role_id":"holdout","edges":[
+        {"inner_px":1.25,"outer_px":4.0},{"inner_px":2.0,"outer_px":0.5},
+        {"inner_px":3.5,"outer_px":1.25},{"inner_px":0.75,"outer_px":5.0}]}]);
+    let before = serde_json::to_vec(&s.project).unwrap();
+    let history = s.undo.len();
+    for invalid in [
+        json!([]),
+        json!([{"role_id":"screen","edges":soft_req["soft_holdouts"][0]["edges"]}]),
+        json!([{"role_id":"holdout","edges":[]}]),
+    ] {
+        let mut bad = soft_req.clone();
+        bad["soft_holdouts"] = invalid;
+        assert!(dispatch(&mut s, "apply_track_fit_plate_insert", &bad).is_err());
+        assert_eq!(serde_json::to_vec(&s.project).unwrap(), before);
+        assert_eq!(s.undo.len(), history);
+    }
+    let soft = c(&mut s, "apply_track_fit_plate_insert", soft_req.clone());
+    assert_ne!(soft["plan_sha256"], plan["plan_sha256"]);
+    for row in soft["area_rows"].as_array().unwrap() {
+        assert!(
+            row["integrated_holdout_transmission_area"]
+                .as_f64()
+                .unwrap()
+                > 0.
+        );
+        assert!(row.get("visible_geometric_area").is_none());
+        assert_eq!(
+            row["visibility_profile"],
+            "projected_convex_miter_smoothstep_v1"
+        );
+    }
+    soft_req["dry_run"] = json!(false);
+    soft_req["expect_revision"] = soft["revision"].clone();
+    soft_req["expect_plan_sha256"] = soft["plan_sha256"].clone();
+    let mut changed = soft_req.clone();
+    changed["soft_holdouts"][0]["edges"][0]["outer_px"] = json!(7.0);
+    assert!(dispatch(&mut s, "apply_track_fit_plate_insert", &changed)
+        .unwrap_err()
+        .contains("plan_drift"));
+    assert_eq!(
+        c(&mut s, "apply_track_fit_plate_insert", soft_req)["applied"],
+        true
+    );
+    let soft_frame = frame(&mut s, 0).d;
+    assert!(
+        soft_frame
+            .chunks_exact(4)
+            .zip(actual[0].chunks_exact(4))
+            .filter(|(a, b)| *a != *b)
+            .count()
+            > 50
+    );
+    c(&mut s, "undo", json!({}));
+    assert_eq!(frame(&mut s, 0).d, original[0]);
+    c(&mut s, "redo", json!({}));
+    assert_eq!(frame(&mut s, 0).d, soft_frame);
+    let saved = d.0.join("soft.kimo");
+    c(&mut s, "save_project", json!({"path":saved}));
+    let mut doc: Value = serde_json::from_slice(&std::fs::read(&saved).unwrap()).unwrap();
+    assert_eq!(doc["kimo"]["schema_version"], 27);
+    let mut loaded = Session::new();
+    c(&mut loaded, "load_project", json!({"path":saved}));
+    assert_eq!(frame(&mut loaded, 0).d, soft_frame);
+    doc["kimo"]["schema_version"] = json!(26);
+    std::fs::write(&saved, serde_json::to_vec(&doc).unwrap()).unwrap();
+    assert!(
+        dispatch(&mut loaded, "load_project", &json!({"path":saved}))
+            .unwrap_err()
+            .contains("schema_version 27")
     );
 }
