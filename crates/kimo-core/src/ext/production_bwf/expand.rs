@@ -1,6 +1,12 @@
 //! Verified field-recorder channel expansion. Native BWF sample bytes and
 //! declared recorder identity stay authoritative; a reviewed same-day sample
 //! anchor places independent mic clips without guessing camera synchronization.
+#[path = "matchback.rs"]
+mod matchback;
+pub(super) fn matchback_command() -> Command {
+    matchback::command()
+}
+
 use super::{confirm, exact, identity, ixml, origin_ref, read_meta, report, uid, wire};
 use crate::{
     audio::native_pcm,
@@ -499,6 +505,89 @@ fn verify_mono(
     }
     Ok(())
 }
+fn install_channel_asset(p: &mut Project, r: &Row, rate: u32, frames: u64) {
+    let dur = frames as f64 / f64::from(rate);
+    p.assets.insert(
+        r.asset.clone(),
+        Asset {
+            id: r.asset.clone(),
+            path: r.path.clone(),
+            width: 0,
+            height: 0,
+            duration: dur,
+            fps: 0.,
+            origin: None,
+            hash: None,
+            kind: None,
+            bin: None,
+        },
+    );
+    p.editorial.pinned_media.insert(
+        r.asset.clone(),
+        Pin {
+            sha256: r.wav_hash.clone(),
+            bytes: r.wav_bytes,
+            extension: "wav".into(),
+            width: 0,
+            height: 0,
+            duration: dur,
+            fps: 0.,
+        },
+    );
+    p.deps.get_or_insert_with(Default::default).insert(
+        r.path.clone(),
+        DepRecord {
+            kind: "audio".into(),
+            rel_path: r.path.clone(),
+            size: r.wav_bytes,
+            sha256: r.wav_hash.clone(),
+            hash_mode: "full".into(),
+            status: "ok".into(),
+            ..Default::default()
+        },
+    );
+}
+fn channel_clip(r: &Row, record: u64, record_count: u64, handle_before: u64, rate: u32) -> Clip {
+    let mut props = crate::model::default_props();
+    props.insert("audio_only".into(), Prop::new(1.));
+    props.insert("opacity".into(), Prop::new(0.));
+    let mut audio = Audio::default();
+    audio.native_pcm_clock = r.clock.clone();
+    Clip {
+        id: r.clip.clone(),
+        source: Source::Media {
+            asset: r.asset.clone(),
+        },
+        start: record as f64 / 48000.,
+        duration: record_count as f64 / 48000.,
+        in_point: handle_before as f64 / f64::from(rate),
+        speed: 1.,
+        speed_curve: None,
+        analytic_speed_curve: None,
+        time_remap: None,
+        speed_blend: Default::default(),
+        props,
+        effects: vec![],
+        grade_graph: None,
+        blend: "normal".into(),
+        mask: None,
+        time_mode: TimeMode::Normal,
+        reverse_picture: None,
+        corners: None,
+        audio,
+        motion_blur: 0.,
+        echo: None,
+        motion_path: None,
+        posterize_fps: 0.,
+        text_fx: None,
+        parent: None,
+        inherit: Default::default(),
+        name: Some(format!("recorder_{}_physical_{}", r.recorder, r.physical)),
+        role: None,
+        tags: vec![],
+        transition_in: None,
+    }
+}
 fn create_project(
     stage: &Path,
     rows: &mut [Row],
@@ -517,89 +606,12 @@ fn create_project(
     p.height = h;
     p.fps = fps;
     p.base_dir = Some(stage.to_path_buf());
-    let dur = frames as f64 / f64::from(rate);
     for r in rows.iter_mut() {
         r.asset = p.gen_id("asset");
         r.track = p.gen_id("track");
         r.clip = p.gen_id("clip");
-        p.assets.insert(
-            r.asset.clone(),
-            Asset {
-                id: r.asset.clone(),
-                path: r.path.clone(),
-                width: 0,
-                height: 0,
-                duration: dur,
-                fps: 0.,
-                origin: None,
-                hash: None,
-                kind: None,
-                bin: None,
-            },
-        );
-        p.editorial.pinned_media.insert(
-            r.asset.clone(),
-            Pin {
-                sha256: r.wav_hash.clone(),
-                bytes: r.wav_bytes,
-                extension: "wav".into(),
-                width: 0,
-                height: 0,
-                duration: dur,
-                fps: 0.,
-            },
-        );
-        p.deps.get_or_insert_with(Default::default).insert(
-            r.path.clone(),
-            DepRecord {
-                kind: "audio".into(),
-                rel_path: r.path.clone(),
-                size: r.wav_bytes,
-                sha256: r.wav_hash.clone(),
-                hash_mode: "full".into(),
-                status: "ok".into(),
-                ..Default::default()
-            },
-        );
-        let mut props = crate::model::default_props();
-        props.insert("audio_only".into(), Prop::new(1.));
-        props.insert("opacity".into(), Prop::new(0.));
-        let mut audio = Audio::default();
-        audio.native_pcm_clock = r.clock.clone();
-        let clip = Clip {
-            id: r.clip.clone(),
-            source: Source::Media {
-                asset: r.asset.clone(),
-            },
-            start: record as f64 / 48000.,
-            duration: record_count as f64 / 48000.,
-            in_point: handle_before as f64 / f64::from(rate),
-            speed: 1.,
-            speed_curve: None,
-            analytic_speed_curve: None,
-            time_remap: None,
-            speed_blend: Default::default(),
-            props,
-            effects: vec![],
-            grade_graph: None,
-            blend: "normal".into(),
-            mask: None,
-            time_mode: TimeMode::Normal,
-            reverse_picture: None,
-            corners: None,
-            audio,
-            motion_blur: 0.,
-            echo: None,
-            motion_path: None,
-            posterize_fps: 0.,
-            text_fx: None,
-            parent: None,
-            inherit: Default::default(),
-            name: Some(format!("recorder_{}_physical_{}", r.recorder, r.physical)),
-            role: None,
-            tags: vec![],
-            transition_in: None,
-        };
+        install_channel_asset(&mut p, r, rate, frames);
+        let clip = channel_clip(r, record, record_count, handle_before, rate);
         // Mic ISOs are not a mix recommendation. Solo wins over track mute
         // in Kimo, so selected individual channels can be auditioned safely.
         p.tracks.push(Track {
