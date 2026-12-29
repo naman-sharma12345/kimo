@@ -1,6 +1,12 @@
 //! Verified field-recorder channel expansion. Native BWF sample bytes and
 //! declared recorder identity stay authoritative; a reviewed same-day sample
 //! anchor places independent mic clips without guessing camera synchronization.
+#[path = "reviewed_stage.rs"]
+mod reviewed_stage;
+use reviewed_stage::ReviewedStage;
+#[path = "binaural_monitor.rs"]
+mod binaural_monitor;
+pub(super) fn binaural_monitor_command()->Command{binaural_monitor::command()}
 #[path = "room_response.rs"]
 mod room_response;
 pub(super) fn room_response_command()->Command{room_response::command()}

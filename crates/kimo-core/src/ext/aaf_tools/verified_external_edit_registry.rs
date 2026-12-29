@@ -197,7 +197,9 @@ pub(crate) fn verify_used_sound(p:&Project)->Result<(),String>{
 }
 pub(crate) fn verify_used(p:&Project)->Result<(),String>{
     if !has_project(p){return Ok(())}
-    let ids=p.tracks.iter().filter(|t|!crate::model::effective_mute(&p.tracks,t)).flat_map(|t|&t.clips).filter_map(|c|match &c.source{Source::Media{asset}if registered_asset(p,asset)=>Some(asset.as_str()),_=>None}).collect::<BTreeSet<_>>();
+    // Track mute controls audio, not the visibility of a picture. Conservatively
+    // pin all registered source members, including those on muted tracks.
+    let ids=p.tracks.iter().flat_map(|t|&t.clips).filter_map(|c|match &c.source{Source::Media{asset}if registered_asset(p,asset)=>Some(asset.as_str()),_=>None}).collect::<BTreeSet<_>>();
     let mut parents=BTreeSet::new();
     for id in ids{if let Some((original,_,_))=member(p,id){if parents.insert(original){full(p,original)?;}full(p,id)?;}}
     Ok(())
@@ -234,4 +236,18 @@ pub(crate) fn guard_editorial_handoff(p:&Project,name:&str,args:&Value)->Result<
         };
         if relevant{return Err("generic locator handoff cannot preserve reviewed foreign AAF MobID/slot provenance; keep original verified project/package".into())}
     }Ok(())
+}
+
+/// Actual admitted picture source identity for a native transition. Never
+/// authorize an arbitrary regular decoder, a different source role or proxy.
+pub(crate) fn picture_transition_identity(p:&Project,id:&str)->Result<(u64,String),String>{
+    let (original,b,Some(m))=member(p,id).ok_or("reviewed AAF transition picture binding missing")? else{return Err("reviewed AAF transition requires a native picture member".into())};
+    if m.kind!="picture"||m.native_count<=0{return Err("reviewed AAF transition source is not native picture".into())}
+    pin_asset(p,original)?;pin_asset(p,id)?;
+    Ok((m.native_count as u64,sha256_hex(&serde_json::to_vec(&(original,b,m)).map_err(|e|e.to_string())?)))
+}
+pub(crate) fn verify_picture_transition_source(p:&Project,id:&str)->Result<(),String>{
+    picture_transition_identity(p,id)?;
+    let (orig,_,_)=member(p,id).ok_or("reviewed AAF transition source missing")?;
+    full(p,orig)?;full(p,id)?;Ok(())
 }

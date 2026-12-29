@@ -378,6 +378,8 @@ struct R<'a> {
     path_bytes: usize,
     /// Only the verified embedded sound profile requires exact set identity.
     strict_sets: bool,
+    /// Exact external return only accepts forms this object writer preserves.
+    strict_return: bool,
 }
 
 const MAX_DEPTH: usize = 200;
@@ -389,21 +391,51 @@ const MAX_PATH_BYTES: usize = 64 << 20;
 
 /// Parse the object tree of an AAF compound file (the root object).
 pub(crate) fn read(bytes: &[u8]) -> Result<Obj, String> {
-    read_with_set_validation(bytes, false)
+    read_with_set_validation(bytes, false, false)
 }
 
 /// Embedded sound transfer must agree with a reader which resolves StrongSet
 /// objects by their serialized search keys, not just their local storage names.
 /// Keep permissive historical interchange behavior separate.
 pub(crate) fn read_verified(bytes: &[u8]) -> Result<Obj, String> {
-    read_with_set_validation(bytes, true)
+    read_with_set_validation(bytes, true, false)
 }
 
-fn read_with_set_validation(bytes: &[u8], strict_sets: bool) -> Result<Obj, String> {
+/// A returned edited document must not silently canonicalize an unsupported
+/// property stored form or stream representation in the source graph.
+pub(crate) fn read_verified_return_template(bytes: &[u8]) -> Result<Obj, String> {
+    read_with_set_validation(bytes, true, true)
+}
+
+fn read_with_set_validation(bytes: &[u8], strict_sets: bool, strict_return: bool) -> Result<Obj, String> {
     let cf = CompoundFile::open(bytes).map_err(|e| e.to_string())?;
     cf.validate_root_chain().map_err(|e| e.to_string())?;
     let mut paths = Vec::new();
-    if let Ok(rp) = cf.read_path("referenced properties")
+    let referenced = cf.read_path("referenced properties");
+    if strict_return {
+        let rp=referenced.as_ref().map_err(|_|bad("external return missing referenced-properties table"))?;
+        if rp.len()<7||rp[0]!=BYTE_ORDER_LE {
+            return Err(bad("external return invalid referenced-properties table header"));
+        }
+        let count=usize::from(u16::from_le_bytes([rp[1],rp[2]]));
+        let pid_count=u32::from_le_bytes(rp[3..7].try_into().unwrap()) as usize;
+        if pid_count.checked_mul(2).and_then(|n|n.checked_add(7))!=Some(rp.len()) {
+            return Err(bad("external return referenced-properties PID extent mismatch"));
+        }
+        let mut cur=Vec::new();
+        for c in rp[7..].as_chunks::<2>().0 {
+            let pid=u16::from_le_bytes([c[0],c[1]]);
+            if pid==0 {
+                if cur.is_empty()||paths.len()>=count {
+                    return Err(bad("external return referenced-properties path count/framing mismatch"));
+                }
+                paths.push(std::mem::take(&mut cur));
+            }else{cur.push(pid);}
+        }
+        if !cur.is_empty()||paths.len()!=count {
+            return Err(bad("external return referenced-properties path extent mismatch"));
+        }
+    } else if let Ok(rp) = referenced
         && rp.len() >= 7
     {
         let count = u16::from_le_bytes([rp[1], rp[2]]) as usize;
@@ -420,7 +452,7 @@ fn read_with_set_validation(bytes: &[u8], strict_sets: bool) -> Result<Obj, Stri
             }
         }
     }
-    let mut r = R { cf, paths, objects: 0, materialized_stream_bytes: 0, owned: Default::default(), path_bytes: 0, strict_sets };
+    let mut r = R { cf, paths, objects: 0, materialized_stream_bytes: 0, owned: Default::default(), path_bytes: 0, strict_sets, strict_return };
     r.obj(0, 0)
 }
 
@@ -476,6 +508,9 @@ impl R<'_> {
 
     /// A copy of weak-reference path `tag`, counted against [`MAX_PATH_BYTES`].
     fn path(&mut self, tag: u16) -> Result<Vec<u16>, String> {
+        if self.strict_return && self.paths.get(tag as usize).is_none_or(Vec::is_empty) {
+            return Err(bad("external return weak reference has unresolved referenced-properties tag"));
+        }
         let path = self.paths.get(tag as usize).cloned().unwrap_or_default();
         self.path_bytes = self.path_bytes.saturating_add(path.len() * 2);
         if self.path_bytes > MAX_PATH_BYTES {
@@ -509,6 +544,10 @@ impl R<'_> {
             PropertyError::TruncatedValue => bad("truncated property value"),
         };
         let mut records = Properties::new(&props).map_err(framing)?;
+        if self.strict_return && props[1] != FORMAT_VERSION {
+            return Err(bad("unsupported external return property format version"));
+        }
+        let mut consumed = 4 + 6 * records.remaining_count();
         // A properties stream can name tens of thousands of ids: do not rescan all earlier ids.
         let mut seen = std::collections::HashSet::with_capacity(records.remaining_count());
         while let Some(pid) = records.next_id() {
@@ -516,6 +555,10 @@ impl R<'_> {
                 return Err(bad("duplicate property id"));
             }
             let Property { form: sf, payload: v, .. } = records.next().ok_or_else(|| bad("truncated property index"))?.map_err(framing)?;
+            consumed += v.len();
+            if self.strict_return && !matches!(sf, SF_DATA | SF_STRONG | SF_STRONG_VECTOR | SF_STRONG_SET | SF_WEAK | SF_WEAK_VECTOR) {
+                return Err(bad("external return template has unsupported property stored form; no lossy graph conversion"));
+            }
             let value = match sf {
                 SF_STRONG => {
                     let c = self.child(entry, &utf16_of(v))?;
@@ -527,6 +570,9 @@ impl R<'_> {
                     let count = rd_u32(&idx, 0).ok_or_else(|| bad("short collection index"))? as usize;
                     let mut items = Vec::new();
                     if sf == SF_STRONG_VECTOR {
+                        if self.strict_return && count.checked_mul(4).and_then(|n| n.checked_add(12)) != Some(idx.len()) {
+                            return Err(bad("external return strong vector count/length mismatch"));
+                        }
                         for k in 0..count {
                             let key = rd_u32(&idx, 12 + k * 4).ok_or_else(|| bad("short vector index"))?;
                             let c = self.child(entry, &format!("{name}{{{key:x}}}"))?;
@@ -579,6 +625,9 @@ impl R<'_> {
                     let (Some(tag), Some(key_pid), Some(&size)) = (rd_u16(v, 0), rd_u16(v, 2), v.get(4)) else {
                         return Err(bad("short weak reference"));
                     };
+                    if self.strict_return && (size == 0 || v.len() != 5 + size as usize) {
+                        return Err(bad("external return weak reference has unsupported key framing"));
+                    }
                     let key = v.get(5..5 + size as usize).ok_or_else(|| bad("short weak reference"))?.to_vec();
                     Value::Weak(self.path(tag)?, key_pid, key)
                 }
@@ -589,6 +638,9 @@ impl R<'_> {
                         return Err(bad("short weak collection index"));
                     };
                     let size = size as usize;
+                    if self.strict_return && ((count == 0 && size != 0) || (count as usize).checked_mul(size).and_then(|n| n.checked_add(9)) != Some(idx.len())) {
+                        return Err(bad("external return weak-vector index width/count/length not exactly representable"));
+                    }
                     if count > 0 && size == 0 {
                         return Err(bad("zero-size weak collection key"));
                     }
@@ -618,6 +670,9 @@ impl R<'_> {
                 _ => Value::Data(v.to_vec()),
             };
             o.props.push((pid, value));
+        }
+        if self.strict_return && consumed != props.len() {
+            return Err(bad("external return property stream has unrepresented trailing data"));
         }
         Ok(o)
     }

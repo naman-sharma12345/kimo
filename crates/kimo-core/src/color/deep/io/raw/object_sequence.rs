@@ -61,6 +61,8 @@ pub(super) fn run_asset_patch(a:&Value)->Result<Value,String>{delivery::run_asse
 
 pub(super) fn run_diffuse_texture(a:&Value)->Result<Value,String>{delivery::run_diffuse_texture(a).map_err(|e|format!("reviewed native deep diffuse material retexture: {e}"))}
 
+pub(super) fn run_spatial_coverage(a:&Value)->Result<Value,String>{decomposition::run_spatial(a).map_err(|e|format!("reviewed native deep correlated spatial coverage: {e}"))}
+
 const MAX_FRAMES: usize = 128;
 const MAX_BYTES: u64 = 4 << 30;
 const MAX_PIXELS: u64 = 64_000_000;

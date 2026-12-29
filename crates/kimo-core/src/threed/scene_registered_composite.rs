@@ -34,6 +34,9 @@ pub(crate) use interactive_light::{InteractiveMeshEmitter,InteractiveLightOption
 #[path = "scene_registered_radiosity.rs"]
 mod registered_radiosity;
 pub(crate) use registered_radiosity::{RadiosityPhotoOptions,RegisteredRadiosityRunner};
+#[path = "scene_registered_glossy.rs"]
+mod registered_glossy;
+pub(crate) use registered_glossy::{GlossyPhotoOptions,RegisteredGlossyRunner};
 pub(crate) use photographic_glass::{PhotographicGlass,PhotographicGlassOptions,PhotographicGlassRunner,PhotoEscape};
 #[path = "scene_registered_proxies.rs"]
 mod proxy;

@@ -4,6 +4,8 @@
 use super::{ids::{self,cls,def,ddef,path,pid,guid},store::{self,Auid,Obj,Value}};
 use crate::{Error,Result};
 use std::collections::{BTreeMap,BTreeSet};
+#[path="verified_external_return.rs"]
+pub mod return_edit;
 
 pub const MAX_AAF_BYTES:usize=32<<20;
 pub const MAX_SOURCE_FRAMES:i64=4096;

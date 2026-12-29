@@ -13,6 +13,9 @@ mod shutter;
 pub(super) fn run_shutter(a: &Value) -> Res<Value> {
     shutter::run(a)
 }
+#[path = "chromatic_spatial.rs"]
+mod spatial;
+pub(super) fn run_spatial(a:&Value)->Res<Value>{spatial::run(a)}
 #[path = "chromatic_multipart_sequence.rs"]
 mod multipart;
 pub(super) fn run_multipart(a: &Value) -> Res<Value> {
@@ -351,6 +354,9 @@ impl Route {
         targets: &[(usize, &GroupMatch)],
         fallback: usize,
     ) -> Res<Self> {
+        Self::new_with_extra(r,q,l,targets,fallback,0)
+    }
+    fn new_with_extra(r:&RawReader,q:&Request,l:&Layer,targets:&[(usize,&GroupMatch)],fallback:usize,extra:usize)->Res<Self> {
         let ch = &r.output_channels;
         let slot = |n: &[u8]| ch.iter().position(|c| c.name.as_slice() == n);
         let get = |n: &[u8]| -> Res<usize> {
@@ -411,7 +417,7 @@ impl Route {
             .chain([z, back])
             .chain(rgba.into_iter().flatten())
             .collect();
-        if ch.len() != declared.len() + ids.map_or(0, Slots::word_count)
+        if ch.len() != declared.len() + ids.map_or(0, Slots::word_count) + extra
             || declared.iter().any(|&i| ids.is_some_and(|x| x.contains(i)))
         {
             return err("joint contribution requires only explicit original component opacity, RGB (beauty or explicit-zero holdout), Z/ZBack and reviewed UINT identity words");
@@ -541,6 +547,26 @@ impl FrameSnapshots {
         unique: &mut BTreeSet<PathBuf>,
         source_bytes: &mut u64,
     ) -> Res<&SharedSource> {
+        self.get_in_checked(src, snapshot_dir, unique, source_bytes, |_| Ok(()))
+    }
+    fn get_checked(
+        &mut self,
+        src: &Source,
+        stage: &Stage,
+        unique: &mut BTreeSet<PathBuf>,
+        source_bytes: &mut u64,
+        check_handle: impl FnOnce(&File) -> Res<()>,
+    ) -> Res<&SharedSource> {
+        self.get_in_checked(src, &stage.dir, unique, source_bytes, check_handle)
+    }
+    fn get_in_checked(
+        &mut self,
+        src: &Source,
+        snapshot_dir: &Path,
+        unique: &mut BTreeSet<PathBuf>,
+        source_bytes: &mut u64,
+        check_handle: impl FnOnce(&File) -> Res<()>,
+    ) -> Res<&SharedSource> {
         let canonical = canonical_regular(&src.source_path)?;
         if let Some(old) = self.original.get_mut(&canonical) {
             if old.requested != src.source_path
@@ -565,10 +591,11 @@ impl FrameSnapshots {
                 sha256: src.sha256.clone(),
             };
             let mut budget = src.bytes.min(*source_bytes);
-            let snapshot = Snapshot::copy(
+            let snapshot = Snapshot::copy_checked(
                 &plate,
                 snapshot_dir.join(format!("reviewed-original-{}.exr", self.original.len())),
                 &mut budget,
+                check_handle,
             )?;
             if budget != 0 || snapshot.stamp.len() != src.bytes {
                 return err("joint contribution original byte count changed");

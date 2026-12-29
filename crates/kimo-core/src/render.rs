@@ -19,11 +19,11 @@ impl std::ops::Index<usize> for Frames { type Output = [u8]; fn index(&self, i: 
 pub struct Cache { frames: HashMap<String, (String, std::sync::Arc<Frames>, temporal_media::Origin)>, /// Code clip frames per clip id: (signature, last slot asked for, slot -> canvas-size RGBA8). See codeclip.rs.
     code: HashMap<String, CodeSlots>, pub size: (u32, u32, f64), /// Export-only static layer cache (project is immutable for the cache's lifetime).
     pub export_mode: bool, proxy_clips: std::collections::BTreeMap<String,String>, /// Decode cache byte budget for this cache (None = the default `decode_cache_limit`); the real-time preview raises it so playback decodes in full windows.
-    pub decode_budget: Option<usize>, decode_window_misses:u64, continuation:std::sync::Mutex<continuation::State>, temporal: std::sync::Mutex<temporal_media::Recent>, temporal_scope: bool, independent_rate_scope: bool, temporal_pins: HashMap<String,temporal_media::Origin>, static_insert_enabled: bool, sequence_inputs: std::sync::Arc<crate::sequence::pins::Prepared>, media_verified: crate::media_pins::Proofs, original_vfr_proofs: std::collections::BTreeMap<String,String>, media_scope: bool, statics: std::sync::RwLock<HashMap<String, std::sync::Arc<StaticCrop>>> }
+    pub decode_budget: Option<usize>, decode_window_misses:u64, continuation:std::sync::Mutex<continuation::State>, temporal: std::sync::Mutex<temporal_media::Recent>, temporal_scope: bool, independent_rate_scope: bool, temporal_pins: HashMap<String,temporal_media::Origin>, static_insert_enabled: bool, sequence_inputs: std::sync::Arc<crate::sequence::pins::Prepared>, media_verified: crate::media_pins::Proofs, original_vfr_proofs: std::collections::BTreeMap<String,String>, picture_dissolve: Option<crate::ext::verified_op1a_source::PreparedPictureDissolve>, media_scope: bool, statics: std::sync::RwLock<HashMap<String, std::sync::Arc<StaticCrop>>> }
 /// Rendered frames of one code clip: (signature, last slot prepared, slot -> canvas-size straight-alpha RGBA8).
 type CodeSlots = (String, usize, std::collections::BTreeMap<usize, std::sync::Arc<Vec<u8>>>);
 pub struct StaticCrop { x0: usize, y0: usize, x1: usize, y1: usize, d: Vec<f32> }
-impl Cache { pub fn new() -> Self { Cache { frames: HashMap::new(), code: HashMap::new(), size: (0, 0, 0.0), export_mode: false, proxy_clips: Default::default(), decode_budget: None, decode_window_misses:0, continuation:Default::default(), temporal: Default::default(), temporal_scope: false, independent_rate_scope: false, temporal_pins: Default::default(), static_insert_enabled: true, sequence_inputs: Default::default(), media_verified: Default::default(), original_vfr_proofs: Default::default(), media_scope: false, statics: std::sync::RwLock::new(HashMap::new()) } } pub fn new_export() -> Self { let mut c = Cache::new(); c.export_mode = true; c } pub fn frames_of(&self, id: &str) -> Option<&Frames> { self.frames.get(id).map(|x| x.1.as_ref()) }
+impl Cache { pub fn new() -> Self { Cache { frames: HashMap::new(), code: HashMap::new(), size: (0, 0, 0.0), export_mode: false, proxy_clips: Default::default(), decode_budget: None, decode_window_misses:0, continuation:Default::default(), temporal: Default::default(), temporal_scope: false, independent_rate_scope: false, temporal_pins: Default::default(), static_insert_enabled: true, sequence_inputs: Default::default(), media_verified: Default::default(), original_vfr_proofs: Default::default(), picture_dissolve: None, media_scope: false, statics: std::sync::RwLock::new(HashMap::new()) } } pub fn new_export() -> Self { let mut c = Cache::new(); c.export_mode = true; c } pub fn frames_of(&self, id: &str) -> Option<&Frames> { self.frames.get(id).map(|x| x.1.as_ref()) }
     pub(crate) fn multi_plane_snapshot_verified(&self,id:&str,sha:&str,index:usize)->bool{
         let marker=format!("|multi_plane_immutable_sha256={sha}");
         self.frames.get(id).is_some_and(|(sig,fr,_)|sig.ends_with(&marker)&&fr.covers(index,index))
@@ -46,7 +46,7 @@ impl Cache { pub fn new() -> Self { Cache { frames: HashMap::new(), code: HashMa
     /// A cheap point-in-time copy for overlapping export: shares every decoded frame/code-slot buffer by
     /// Arc (no pixel data is duplicated), so a prefetch thread can decode the next window into its own
     /// `Cache` instance without aliasing the one the current batch's compose threads are reading.
-    pub fn snapshot(&self) -> Cache { Cache { frames: self.frames.clone(), code: self.code.clone(), size: self.size, export_mode: self.export_mode, proxy_clips: self.proxy_clips.clone(), decode_budget: self.decode_budget, decode_window_misses:self.decode_window_misses, continuation:Default::default(), temporal: Default::default(), temporal_scope: self.temporal_scope, independent_rate_scope: self.independent_rate_scope, temporal_pins: self.temporal_pins.clone(), static_insert_enabled:self.static_insert_enabled, sequence_inputs:self.sequence_inputs.clone(), media_verified:self.media_verified.clone(), original_vfr_proofs:self.original_vfr_proofs.clone(), media_scope:self.media_scope, statics: std::sync::RwLock::new(self.statics.read().map(|g| g.clone()).unwrap_or_default()) } }
+    pub fn snapshot(&self) -> Cache { Cache { frames: self.frames.clone(), code: self.code.clone(), size: self.size, export_mode: self.export_mode, proxy_clips: self.proxy_clips.clone(), decode_budget: self.decode_budget, decode_window_misses:self.decode_window_misses, continuation:Default::default(), temporal: Default::default(), temporal_scope: self.temporal_scope, independent_rate_scope: self.independent_rate_scope, temporal_pins: self.temporal_pins.clone(), static_insert_enabled:self.static_insert_enabled, sequence_inputs:self.sequence_inputs.clone(), media_verified:self.media_verified.clone(), original_vfr_proofs:self.original_vfr_proofs.clone(), picture_dissolve:self.picture_dissolve.clone(), media_scope:self.media_scope, statics: std::sync::RwLock::new(self.statics.read().map(|g| g.clone()).unwrap_or_default()) } }
 }
 
 /// Still-image extensions the decoder holds as one looped frame (ffmpeg `-loop 1`). One list, read by
@@ -728,7 +728,29 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
     }
 
     // Explicit preview/stream callers retain control of their decode budget.
-    let limit = cache.decode_budget.unwrap_or(adapted_limit);
+    let mut limit = cache.decode_budget.unwrap_or(adapted_limit);
+    // Explicit reviewed AAF transition windows reserve their peak separately
+    // and share the immutable prepared blend across render-worker snapshots.
+    if let Some(range)=crate::ext::verified_op1a_source::aaf_dissolve_intersection(p,t0,t1,all) {
+        let (single_resident,single_peak,_)=crate::ext::verified_op1a_source::aaf_dissolve_prepare_cost(p,1)?;
+        if cache.decode_budget.is_none(){
+            limit=decode_budget::budget_for_need(limit,decode_budget::effective_heap(),cache.export_mode,single_peak.max(adapted_limit.saturating_add(single_resident)));
+        }
+        let reuse=cache.picture_dissolve.as_ref().is_some_and(|v|v.reusable(p,range,limit));
+        if !reuse {
+            cache.frames.clear(); cache.picture_dissolve=None;
+            let count=usize::try_from(range.1-range.0+1).map_err(|_|"AAF dissolve decode count overflow")?;
+            let (_,peak,child)=crate::ext::verified_op1a_source::aaf_dissolve_prepare_cost(p,count)?;
+            let mem=crate::guard::MemProfile::host();
+            if memory_plan::decode_wave(&[Some(memory_plan::DecodeCost{heap:peak,child})],0,1,mem.budget.saturating_sub(mem.live),mem.available.unwrap_or(usize::MAX))==0 {
+                return Err("reviewed AAF dissolve exceeds cache budget or sequential decoder host headroom".into());
+            }
+        }
+        let prepared=crate::ext::verified_op1a_source::prepare_aaf_picture_dissolve(p,range,cache.picture_dissolve.take(),&mut cache.original_vfr_proofs,limit)?;
+        limit=limit.checked_sub(prepared.bytes()).ok_or("reviewed AAF dissolve uses all decoder cache budget")?;
+        cache.picture_dissolve=Some(prepared);
+    }else{cache.picture_dissolve=None;}
+
     if !all{let budget=limit/media_count;cache.frames.retain(|_,(_,fr,_)|fr.buf.len()+fr.linear_buf.as_ref().map(|b|b.len()*5).unwrap_or(0)<=budget);}
     // The windows to decode are collected first and decoded after the loop: one at a time as before, or in parallel (each its
     // own ffmpeg) when several clips need one; results go into the cache in clip order, so the cache ends up exactly as before.
@@ -1759,7 +1781,7 @@ pub fn render_frame_opts(p_in: &Project, t: f64, cache: &Cache, transparent: boo
         }
         if matches!(&c.source, Source::Precomp {..}) {crate::nested_clock::picture_at_for_scope(p,c,0.)?;}
         let first = !drew_any; drew_any = true;
-        if let Some(rgb)=crate::ext::verified_op1a_source::render_picture_dissolve(p,c,t)? {
+        if let Some(rgb)=crate::ext::verified_op1a_source::render_picture_dissolve(p,c,t,cache.picture_dissolve.as_ref())? {
             crate::comp3d::flush(&mut out,&mut g3,p,t); out.d=rgb; continue;
         }
         // Capture the actual underlay once, outside the echo loop. Each side

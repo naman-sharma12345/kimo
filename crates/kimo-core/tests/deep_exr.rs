@@ -7650,3 +7650,111 @@ fn native_deep_diffuse_texture_refuses_wrong_chart_selection_reuse_and_applied_r
     assert!(!bad.exists());
     assert_eq!(fs::read(out.join("manifest.json")).unwrap(), old);
 }
+
+const DEEP_SPATIAL_COVERAGE: &str = "render_verified_chromatic_deep_spatial_coverage_sequence";
+fn spatial_coverage_args(out: &Path, back: bool) -> Value {
+    let frames=(0..2).map(|i|{
+        let sources=["Core","Flare","Veil"].into_iter().map(|n|{
+            let p=fixture(&format!("spatial_coverage/{n}-{i}.exr"));let bytes=fs::read(&p).unwrap();
+            json!({"plate":n,"source_path":p,"bytes":bytes.len(),"sha256":kimo_core::deps::sha256_hex(&bytes)})
+        }).collect::<Vec<_>>();
+        let grid=kimo_core::deps::sha256_hex(format!("independently reviewed actual 4x4 camera projection grid {}",1001+i).as_bytes());
+        let mut v=json!({"frame":1001+i,"camera_sample_grid_id":grid,"sources":sources});
+        if back {
+            let p=fixture(&format!("spatial_coverage/back-{i}.exr"));let bytes=fs::read(&p).unwrap();
+            v["opaque_background"]=json!({"path":p,"bytes":bytes.len(),"sha256":kimo_core::deps::sha256_hex(&bytes)});
+        }v
+    }).collect::<Vec<_>>();
+    let plates=["Core","Flare","Veil"].into_iter().map(|n|json!({"name":n,"role":if n=="Veil"{"holdout"}else{"beauty"},"id_channel":"objectid0","id_high_channel":"objectid1"})).collect::<Vec<_>>();
+    json!({"output_dir":out,"width":8,"height":2,"first_frame":1001,"rate":{"num":24000,"den":1001},
+        "gamut":0,"reference_white_nits":100.,"association":"component_associated_scene_linear","overlap_model":"homogeneous_optical_depth","coincident_points":"simultaneous_optical_samples",
+        "spatial_grid_model":"renderer_4x4_equal_texel_center_row_major_v1","coverage_contract":"reviewed_unaveraged_constant_optics_on_native_mask_lanes","plates":plates,"frames":frames})
+}
+#[test]
+fn sdk_native_deep_spatial_coverage_resolves_correlated_masks_hdr_and_same_lane_backing() {
+    let d = Dir::new();
+    let out = d.path("spatial");
+    let utility = d.path("utility");
+    let r = call(DEEP_SPATIAL_COVERAGE, spatial_coverage_args(&out, true)).unwrap();
+    assert_eq!(
+        r["proof"]["model"],
+        "reviewed_native_chromatic_deep_correlated_micro_ray_v1"
+    );
+    let (p, _) = named_flat_planes(&out.join("frame_00001001.exr"), 8, 2, 0);
+    assert_eq!(p["spatial.TR"][0], 0.5);
+    assert_eq!(p["spatial.TR"][1], 0.);
+    assert_eq!(p["spatial.LR"][3].to_bits(), (1f32 / 16.).to_bits());
+    assert_eq!(p["spatial.LG"][3].to_bits(), (-0.5f32 / 16.).to_bits());
+    let pic = pixels(&out.join("beauty/frame_00001001.exr"));
+    assert_eq!(pic[0][0], 0.625);
+    assert_eq!(pic[1], [0.5, 0.5, 0., 1.]);
+    assert_eq!(
+        pic[5].map(f32::to_bits),
+        [-0., 0.25, -0., 1.].map(f32::to_bits)
+    );
+    for i in 0..2 {
+        let row = &r["proof"]["frames"][i];
+        assert_eq!(row["stats"]["micro_rays"], 256);
+        let visits = row["stats"]["lane_point_records"].as_u64().unwrap()
+            + row["stats"]["lane_volume_records"].as_u64().unwrap();
+        assert_eq!(row["stats"]["active_mask_lane_records"], visits);
+        for s in row["sources"].as_array().unwrap() {
+            assert!(
+                s["consumed_original_raw"]["native_planes_sha256"]["coverage.mask"]
+                    .as_str()
+                    .is_some()
+            );
+        }
+    }
+    call(
+        DEEP_SPATIAL_COVERAGE,
+        spatial_coverage_args(&utility, false),
+    )
+    .unwrap();
+    assert!(!utility.join("beauty").exists());
+    for i in 0..2 {
+        let f = format!("frame_{:08}.exr", 1001 + i);
+        assert_eq!(
+            fs::read(out.join(&f)).unwrap(),
+            fs::read(utility.join(&f)).unwrap()
+        );
+    }
+}
+#[test]
+fn native_deep_spatial_coverage_refuses_unknown_mask_lanes_wrong_grid_and_cross_frame_reuse() {
+    let d = Dir::new();
+    let out = d.path("spatial");
+    let bad = d.path("reject");
+    call(DEEP_SPATIAL_COVERAGE, spatial_coverage_args(&out, true)).unwrap();
+    let prior = fs::read(out.join("manifest.json")).unwrap();
+    let mut q = spatial_coverage_args(&bad, true);
+    q["frames"][0]["camera_sample_grid_id"] = json!("0".repeat(64));
+    assert!(call(DEEP_SPATIAL_COVERAGE, q)
+        .unwrap_err()
+        .contains("grid identity/model"));
+    let mut q = spatial_coverage_args(&bad, true);
+    q["frames"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("opaque_background");
+    assert!(call(DEEP_SPATIAL_COVERAGE, q)
+        .unwrap_err()
+        .contains("all or no reviewed opaque backgrounds"));
+    let mut q = spatial_coverage_args(&bad, true);
+    q["frames"][1]["sources"][0]["source_path"] =
+        q["frames"][0]["sources"][0]["source_path"].clone();
+    assert!(call(DEEP_SPATIAL_COVERAGE, q)
+        .unwrap_err()
+        .contains("duplicate original source path reused across frames"));
+    let mut q = spatial_coverage_args(&bad, true);
+    let p = fixture("spatial_coverage/Core-highmask.exr");
+    let bytes = fs::read(&p).unwrap();
+    q["frames"][0]["sources"][0]["source_path"] = json!(p);
+    q["frames"][0]["sources"][0]["bytes"] = json!(bytes.len());
+    q["frames"][0]["sources"][0]["sha256"] = json!(kimo_core::deps::sha256_hex(&bytes));
+    assert!(call(DEEP_SPATIAL_COVERAGE, q)
+        .unwrap_err()
+        .contains("nonzero low 16 bits"));
+    assert!(!bad.exists());
+    assert_eq!(fs::read(out.join("manifest.json")).unwrap(), prior);
+}

@@ -1818,3 +1818,71 @@ contain artifact hashes and exact reproducibility scope. The visible
 finite authored photographic receiver footprint is not recovered real
 geometry; no unknown captured illumination, full path tracing, artistic
 quality comparison or continuous GI error guarantee is asserted.
+
+## W42: actual one-bounce isotropic rough metallic reflections
+
+`inspect_scene3d_glossy_quadrature` exposes the actual deterministic
+visible-GGX-normal (VNDF) sample directions, unconditional accepted and
+below-hemisphere labels, individual weights, and measured directional
+single-scatter albedo. `render_scene3d_registered_glossy_sequence`
+renders true reflected native geometry at the same exact rational frame
+and authored geometry/light shutter samples as the original registered
+ray workflow. Explicit selected one-sided opaque metallic=1 materials
+have F0=albedo RGB, isotropic roughness 0.12–1, and the actual finite
+geometric normal, not an inferred normal/texture footprint. All scene
+material roles are one-sided untextured opaque. Other ordinary virtual
+surfaces may receive existing actual analytic finite and directional
+direct GGX lighting, and explicit emission termination material has
+black base/metallic zero/roughness one and declared radiance. The
+constant virtual escape is explicit and is not separately added as
+primary direct environment or camera background.
+
+For each unconditional equal-probability 16/64/256/1024 disk stratum,
+stretch the actual view by alpha=roughness², sample its visible projected
+normal disk and unstretch the microfacet normal. The reflected direction
+is the actual reflection about that visible microfacet. A below-geometric
+hemisphere direction contributes zero, never conditioned or
+renormalized. Visible-normal reflection PDF transforms as
+`p(l)=D(h)G1(v)/(4 NoV)`. The specular BRDF/cosine/PDF weight cancels the
+NDF, giving `F_Schlick G2_height_correlated/G1(v)`. The implementation
+rationalizes the nonnegative Smith difference to evaluate a denominator
+at least its numerator, so each actual represented RGB sample weight is
+within [0,1] without post-hoc energy clipping. It is the ordinary
+single-scatter isotropic model, not anisotropic brushing or multiple
+microfacet scattering; no continuous quadrature error is certified.
+
+Each admitted actual reflected ray searches the native opaque nearest
+BVH, excluding only the originating triangle and using the existing
+outward contact origin. An opaque backside is a black termination,
+never a hole. Front explicit emission returns its authored radiance,
+ordinary secondary geometry returns actual direct GGX from the
+reflected view with finite/directional shadow visibility, and misses
+return only the explicitly known virtual escape. A secondary selected
+glossy surface terminates at geometric-normal direct GGX; it does
+not recursively sample reflections. Primary ordinary/selected direct
+lighting is virtual-only and no mesh-emitter double count or hidden
+ambient appears. The finite authored photograph plane is a primary
+terminal only, not an unknown reflected photographed source;
+unaffected original channels retain exact original words. All actual
+virtual triangles must lie in front of that terminal. The profile
+does not guess existing captured reflections, photo lighting or
+geometry. Exact geometric shutter and spatial resolve, source/instance
+clone and candidate/ray bounds, actual native traversal and canonical
+immutable reviewed EXR publication are enforced.
+
+The independent driver `tools/validation/scene_registered_glossy_reference.py`
+uses raw BRDF and explicit outgoing VNDF PDF rather than the native
+cancelled Smith ratio, dense outgoing-solid-angle integration and the
+analytic white roughness-one normal-incidence integral 1−ln2. It checks
+actual complete reflection ray/primary geometry against plane/Gram
+barycentric intersections, true off-camera emission, reflected direct-lit
+ordinary geometry with actual shadow blockers, black backside blocking
+and its removal, and direct-only secondary glossy termination.
+Full independently generated native stock raster/timeline/provenance
+checks and strict refusals complete the proof. The licensed
+`tools/validation/scene_registered_glossy_stock.py` uses the same actual
+moving photographic frames and an authored same-geometry roughness
+sweep; corresponding native black-emitter controls hold actual geometry,
+occlusion and known escape fixed while measuring spread and peak of
+reflected emission. No picture blur, screen-space reflection or
+competitive software superiority is asserted.

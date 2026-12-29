@@ -24,6 +24,9 @@ use mesh_emitter::{Emitter as MeshEmitter, MeshLights};
 mod indirect;
 #[path = "scene_radiosity.rs"]
 mod radiosity;
+#[path = "scene_glossy.rs"]
+mod glossy;
+pub(crate) use glossy::{diagnostic as inspect_glossy_quadrature,GlossyConfig,GlossyEmission};
 pub(crate) use radiosity::{diagnostic as solve_diffuse_radiosity,RadiosityConfig,RadiosityMaterial};
 use indirect::Quadrature as IndirectQuadrature;
 pub use indirect::{Indirect, IndirectKind};
@@ -32,6 +35,7 @@ mod registered_composite;
 pub use registered_composite::{render_registered_composite, CompositeOutput, CompositeStats};
 pub(crate) use registered_composite::{CalibratedGrid,CalibratedLens,CutoutMaterial, ThinAbsorber, PhotographicProxies, PhotographicGlass, PhotographicGlassOptions, PhotographicGlassRunner, PhotoEscape, ParticipatingVolume, VolumeSceneOptions, RegisteredVolumeRunner, RegisteredSequenceRunner, RegisteredShutter, InteractiveMeshEmitter, InteractiveLightOptions, RegisteredInteractiveLightRunner};
 pub(crate) use registered_composite::{RadiosityPhotoOptions,RegisteredRadiosityRunner};
+pub(crate) use registered_composite::{GlossyPhotoOptions,RegisteredGlossyRunner};
 
 fn default_grid() -> usize {
     2

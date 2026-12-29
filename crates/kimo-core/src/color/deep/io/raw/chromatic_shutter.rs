@@ -259,7 +259,7 @@ fn add_response(dst: &mut Sum, src: &Sum, w: u32, work: &mut usize) -> Res<()> {
 // integer total fit exactly in binary64. Compare the original scaled
 // expansion with each midpoint×denominator before the final nearest/even
 // FLOAT decision. A binary64 approximated quotient is only a search seed.
-fn normalized(s: &Sum, den: u32, work: &mut usize) -> Res<f32> {
+pub(super) fn normalized(s: &Sum, den: u32, work: &mut usize) -> Res<f32> {
     use std::cmp::Ordering as Cmp;
     if den == 0 || den > MAX_WEIGHT * MAX_PHASES as u32 {
         return err("invalid shutter exact normalization divisor");

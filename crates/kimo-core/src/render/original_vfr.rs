@@ -1475,10 +1475,10 @@ pub(super) fn validate_render_cache(
     }
     validate_project(p)?;
     let profile = decode_profile(p)?;
+    // A track mute is audio-only; its visible native picture still needs
+    // actual prepared source evidence. Match nominal render/prep half-open
+    // boundaries, including f64 addition at exact picture-frame cuts.
     for tr in &p.tracks {
-        if crate::model::effective_mute(&p.tracks, tr) {
-            continue;
-        }
         for c in &tr.clips {
             let Source::Media { asset } = &c.source else {
                 continue;
@@ -1489,7 +1489,7 @@ pub(super) fn validate_render_cache(
             if if has_retimed_clip(p, c) {
                 !retime::contains(c, p.fps, t)
             } else {
-                t < c.start || t >= c.start + c.duration
+                t < c.start - 1e-9 || t >= c.start + c.duration - 1e-9
             } {
                 continue;
             }
@@ -1678,3 +1678,53 @@ pub(crate) fn set_conform(
 #[cfg(test)]
 #[path = "original_vfr/tests.rs"]
 mod tests;
+
+/// Exact physical AAF CFR ordinals for a prepared picture transition. This
+/// is not exposed as generic native VFR enrollment or a synthetic clip.
+pub(crate) fn aaf_dissolve_identity(p:&Project,id:&str)->Result<(u64,String),String>{
+    let b=p.editorial.original_vfr.get(id).ok_or("reviewed AAF native picture evidence missing")?;
+    b.validate()?;
+    let (count,parent)=crate::ext::aaf_tools::verified_external_edit::picture_transition_identity(p,id)?;
+    if !b.reviewed_aaf_cfr25||b.layout()?!=Layout::Yuv422p10le||b.reformat.is_some()||b.source_color.is_some()
+        || p.fps!=25.||p.width!=b.width||p.height!=b.height||!matches!(decode_profile(p)?,DecodeProfile::Managed{working_gamut:0})
+        || count!=b.presentation_ticks.len() as u64 {
+        return Err("reviewed AAF dissolve requires exact native-size 25fps BT709 10bit CFR source membership".into())
+    }
+    Ok((count,crate::deps::sha256_hex(format!("{}:{}",b.digest()?,parent).as_bytes())))
+}
+pub(crate) fn decode_aaf_dissolve_ordinals(p:&Project,id:&str,first:usize,count:usize,limit:usize,proofs:&mut BTreeMap<String,String>)->Result<Vec<f32>,String>{
+    let (n,_)=aaf_dissolve_identity(p,id)?;
+    if count==0||first.checked_add(count).is_none_or(|v|v as u64>n){return Err("reviewed AAF dissolve actual hidden-source ordinal range outside native evidence".into())}
+    let b=&p.editorial.original_vfr[id];
+    let (path,fp,_)=prepare_identity(p,id,b,proofs)?;
+    let clock=Clock{begin:0,len:count,base:i128::from(b.presentation_ticks[first]),step:i128::from(b.presentation_ticks[1]),den:1,timewarp:None,timewarp_digest:None};
+    for i in 0..count{if clock.ordinal(b,i)?!=first+i{return Err("reviewed AAF dissolve physical source ordinal selection differs".into())}}
+    let window=Window{binding:b,original:path,fingerprint:fp,clock,profile:decode_profile(p)?};
+    let f=window.decode(0,count,limit)?;
+    if f.still||!f.working_linear||f.first!=0||!f.covers(0,count-1)||f.len()!=count{return Err("reviewed AAF dissolve immutable native record window incomplete".into())}
+    f.linear_buf.ok_or("reviewed AAF dissolve missing actual native working FLOAT32 words".into())
+}
+/// The complete output resident bytes and single native decoder heap estimate
+/// use the same managed converter scratch and quantized cache accounting.
+pub(crate) fn aaf_dissolve_window_cost(p:&Project,id:&str,count:usize)->Result<(usize,usize),String>{
+    aaf_dissolve_identity(p,id)?;
+    let b=&p.editorial.original_vfr[id];let px=(b.width as usize).checked_mul(b.height as usize).ok_or("AAF dissolve pixel count overflow")?;
+    let resident=px.checked_mul(count).and_then(|n|n.checked_mul(16)).ok_or("AAF dissolve resident bytes overflow")?;
+    let cached=px.checked_mul(count).and_then(|n|n.checked_mul(20)).ok_or("AAF dissolve decode bytes overflow")?;
+    let scratch=managed::scratch_bytes(b.width as usize,b.height as usize,b.layout()?)?;
+    Ok((resident,cached.checked_add(scratch).ok_or("AAF dissolve decode scratch overflow")?))
+}
+
+#[cfg(test)]
+mod aaf_dissolve_budget_tests {
+    use super::*;
+    #[test]
+    fn one_standard_hd_native_transition_fits_reasonable_default_or_bounded_expansion(){
+        let px=1920usize*1080;let scratch=managed::scratch_bytes(1920,1080,Layout::Yuv422p10le).unwrap();
+        let resident=16*px;let peak=resident+20*px+scratch;
+        let ordinary=256usize<<20;let heap=2usize<<30;
+        let cap=super::super::decode_budget::budget_for_need(ordinary,heap,false,peak.max(ordinary+resident));
+        assert!(peak>ordinary/2);assert!(peak<=cap);assert!(cap<=heap/3);
+        let four_peak=4*resident+4*20*px+scratch;assert!(four_peak>cap);
+    }
+}

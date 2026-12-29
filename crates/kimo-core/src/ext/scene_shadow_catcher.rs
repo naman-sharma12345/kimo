@@ -323,7 +323,7 @@ pub fn commands() -> Vec<Command> {
         ("output_dir",s("new absolute directory; verified EXR sequence plus provenance; no overwrite")),
     ],&["scene","animation","options","plate_directory","manifest_sha256","registration","shutter","output_dir"]),
     run:run_composite_sequence
-},photographic_glass_command(),participating_volume_command(),geometric_displacement_command(),interactive_mesh_light_command(),cloth_sequence_command(),cloth_cache_command(),curve_sequence_command(),curve_stream_command(),radiosity_diagnostic_command(),radiosity_sequence_command()]
+},photographic_glass_command(),participating_volume_command(),geometric_displacement_command(),interactive_mesh_light_command(),cloth_sequence_command(),cloth_cache_command(),curve_sequence_command(),curve_stream_command(),radiosity_diagnostic_command(),radiosity_sequence_command(),glossy_diagnostic_command(),glossy_sequence_command()]
 }
 
 fn run_composite_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
@@ -1246,6 +1246,126 @@ fn run_radiosity_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
         "actual_traversal_work":runner.traversal_work(),"samples_per_pixel":runner.samples_per_pixel(),
         "solved_once_static_geometry":true,"joint_before_resolve":true,"source_snapshot_sha_verified":true,
         "output_words_reopened_verified":true,"continuous_transport_error_certified":false});
+    if let Some(grid)=&calibrated{response["calibrated_lens_stats"]=json!(grid.stats());}
+    Ok(response)
+}
+
+fn glossy_emissions_schema()->Value{
+    json!({"type":"array","maxItems":64,"items":{"type":"object","properties":{
+        "material":{"type":"integer","minimum":0},
+        "radiance":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":0,"maximum":1000000000}}},
+        "required":["material","radiance"],"additionalProperties":false}})
+}
+fn glossy_config_schema()->Value{
+    json!({"type":"object","properties":{
+        "samples":{"type":"integer","enum":[16,64,256,1024],"description":"Deterministic unconditional equal-probability visible GGX normal sample strata."},
+        "escape_radiance_rgb":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":0,"maximum":1000000000},
+            "description":"Explicit constant virtual reflected escape radiance; no primary background, inferred photo or second direct environment."}},
+        "required":["samples","escape_radiance_rgb"],"additionalProperties":false})
+}
+fn glossy_diagnostic_command()->Command{
+    Command{
+        name:"inspect_scene3d_glossy_quadrature",
+        description:"Measure deterministic visible-GGX-normal (VNDF) isotropic metallic single-scatter quadrature for one explicit normal/view/F0/roughness. Returns all microfacet and reflection directions, unconditional acceptance/rejection, bounded F-Schlick times height-correlated Smith G2/G1 sample weights, and measured directional single-scatter albedo. Below geometric hemisphere is zero without renormalization. Not a claimed universal continuous angular error bound, anisotropic or multiple-scatter microfacet model.",
+        mutates:false,
+        schema:obj(vec![
+            ("normal",json!({"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}})),
+            ("view",json!({"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}})),
+            ("f0_rgb",json!({"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":0,"maximum":1}})),
+            ("roughness",json!({"type":"number","minimum":0.12,"maximum":1})),
+            ("samples",json!({"type":"integer","enum":[16,64,256,1024]})),
+        ],&["normal","view","f0_rgb","roughness","samples"]),
+        run:run_glossy_diagnostic
+    }
+}
+fn run_glossy_diagnostic(_: &mut Session,a:&Value)->Result<Value,String>{
+    use crate::threed::scene_beauty::inspect_glossy_quadrature;
+    let keys=["normal","view","f0_rgb","roughness","samples"];
+    if a.as_object().is_none_or(|m|m.keys().any(|k|!keys.contains(&k.as_str()))){return Err("unsupported_native_glossy: unknown quadrature argument".into());}
+    let receipt=inspect_glossy_quadrature(read(a,"normal")?,read(a,"view")?,read(a,"f0_rgb")?,read(a,"roughness")?,read(a,"samples")?)?;
+    Ok(json!({"quadrature":receipt,"profile":"isotropic_visible_ggx_single_scatter","below_hemisphere_zero":true,
+        "pdf_cancelled_weight":"F_Schlick * G2_height_correlated / G1_view","continuous_error_certified":false}))
+}
+fn glossy_sequence_command()->Command{
+    Command{
+        name:"render_scene3d_registered_glossy_sequence",
+        description:"Render ray-traced isotropic rough metallic reflections on actual native triangles in a reviewed photo shot, not a blurred mirror. Explicit selected opaque metallic=1 F0=albedo RGB and roughness .12..1 use actual facet normals and unconditional deterministic visible-GGX-normal samples, physically bounded single-scatter height-correlated Smith G2/G1 times Schlick weight. Each valid reflected ray resolves nearest actual opaque BVH face excluding only origin triangle; front explicit emission, ordinary direct GGX from reflected view through actual finite/directional shadow rays, or known constant virtual escape. Opaque backs black, secondary glossy terminates at direct-only, no recursive, anisotropic, microfacet multiple scattering, textures or mesh emitter double counting. Exact rational geometric/analytic-light shutter taps with registered frozen center camera. Explicit authored photo plane is a primary terminal only, never unknown reflected photo radiance or inferred old illumination; unmodified original exterior bit-identical. Bounded candidate/ray/topology and traversal work, canonical atomic verified FLOAT32 EXR sequence.",
+        mutates:false,
+        schema:obj(vec![
+            ("scene",json!({"type":"object","description":"Explicit opaque one-sided untextured native primitive/stream scene with analytic direct lights only; selected glossy metallic 1, others ordinary or explicit emission termination."})),
+            ("animation",json!({"type":"object","description":"Native rigid node/direct-light and frame-center camera rails evaluated at exact rational shutter taps."})),
+            ("glossy_materials",json!({"type":"array","minItems":1,"maxItems":64,"items":{"type":"integer","minimum":0}})),
+            ("emission_sources",glossy_emissions_schema()),
+            ("glossy",glossy_config_schema()),
+            ("options",json!({"type":"object","properties":{
+                "receiver":{"type":"object","description":"Explicit finite authored photo plane for primary holdout only."},
+                "photo_contract":{"type":"string","const":"primary_photo_terminal_only_known_virtual_reflection"},
+                "pixel_grid":{"type":"integer","enum":[1,2,4]},
+                "suns":{"type":"array","items":{"type":"object"}},
+                "area_lights":area_light_array_schema()},
+                "required":["receiver","photo_contract","pixel_grid"],"additionalProperties":false})),
+            ("plate_directory",s("absolute verified original opaque scene-linear EXR sequence directory")),
+            ("manifest_sha256",s("exact reviewed original manifest SHA256")),
+            ("registration",json!({"type":"string","enum":["per_frame_frozen_pinhole","per_frame_frozen_brown_conrady"]})),
+            ("calibrated_lens",json!({"type":"object","description":"Authored original raster calibration for matching still-distorted center registration only."})),
+            ("shutter",json!({"type":"object","description":"Exact rational frame offset shutter 1/2/4/8 samples."})),
+            ("output_dir",s("new absolute verified EXR output directory; no overwrite")),
+        ],&["scene","animation","glossy_materials","emission_sources","glossy","options","plate_directory","manifest_sha256","registration","shutter","output_dir"]),
+        run:run_glossy_sequence
+    }
+}
+fn run_glossy_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
+    use crate::ext::verified_exr_sequence::{hash_frame,input_plate::ReviewedPlateSequence,output_package::OutputSequence};
+    use crate::threed::{animate::Animation,scene_beauty::{CalibratedGrid,CalibratedLens,GlossyConfig,GlossyEmission,GlossyPhotoOptions,RegisteredGlossyRunner,RegisteredShutter}};
+    let keys=["scene","animation","glossy_materials","emission_sources","glossy","options","plate_directory","manifest_sha256",
+        "registration","calibrated_lens","shutter","output_dir"];
+    if a.as_object().is_none_or(|m|m.keys().any(|k|!keys.contains(&k.as_str()))){return Err("unsupported_photographic_glossy: unknown material or transport argument".into());}
+    let registration=str_arg(a,"registration")?;
+    let lens=match(registration,a.get("calibrated_lens")){
+        ("per_frame_frozen_pinhole",None)=>None,
+        ("per_frame_frozen_brown_conrady",Some(_))=>Some(read::<CalibratedLens>(a,"calibrated_lens")?),
+        _=>return Err("invalid_photographic_glossy: explicit matching pinhole or Brown-Conrady center registration required".into()),
+    };
+    let scene:Scene=read(a,"scene")?;let animation:Animation=read(a,"animation")?;
+    let materials:Vec<usize>=read(a,"glossy_materials")?;let emissions:Vec<GlossyEmission>=read(a,"emission_sources")?;
+    let cfg:GlossyConfig=read(a,"glossy")?;let options:GlossyPhotoOptions=read(a,"options")?;let shutter:RegisteredShutter=read(a,"shutter")?;
+    let reviewed=ReviewedPlateSequence::open(Path::new(str_arg(a,"plate_directory")?),str_arg(a,"manifest_sha256")?)?;
+    let spec=reviewed.spec();let(w,h)=(spec.width as usize,spec.height as usize);
+    let mut runner=RegisteredGlossyRunner::prepare(&scene,&animation,&options,&materials,&emissions,cfg,w,h,spec.first_frame,
+        spec.frame_count,(spec.rate_num,spec.rate_den),shutter)?;
+    let calibrated=lens.map(|l|CalibratedGrid::prepare(l,&scene.camera,w,h,options.pixel_grid)).transpose()?;
+    let mut package=OutputSequence::new(Path::new(str_arg(a,"output_dir")?),spec)?;
+    let scratch=package.stage().join("reviewed-inputs");std::fs::create_dir(&scratch).map_err(|e|e.to_string())?;
+    let mut frame_stats=Vec::with_capacity(spec.frame_count);
+    for i in 0..spec.frame_count{
+        crate::guard::check();let frame=spec.first_frame+i as i64;
+        let plate=reviewed.checkout(frame,&scratch)?;
+        let (picture,stats)=runner.render_next(frame,plate,calibrated.as_ref())?;
+        let digest=hash_frame(&picture);let dst=package.frame_path(frame)?;
+        write_composite_profile(&picture,dst.to_str().ok_or("invalid UTF-8 staged frame")?,spec.gamut,spec.reference_white_nits,
+            Some((frame,spec.rate_num,spec.rate_den)),calibrated.is_some(),false,false,false)?;
+        drop(picture);package.record_frame(frame,Some(&digest))?;
+        frame_stats.push(json!({"frame":frame,"stats":stats}));
+    }
+    std::fs::remove_dir(&scratch).map_err(|e|format!("remove private glossy input scratch: {e}"))?;
+    let mut provenance=json!({"schema":"kimo.registered-rough-metallic-reflection.1","registration":registration,
+        "source":reviewed.provenance(),"scene":scene,"animation":animation,"glossy_materials":materials,"emission_sources":emissions,
+        "glossy":cfg,"options":options,"shutter":shutter,"frame_plan":runner.frames(),"frame_stats":frame_stats,
+        "planned_rays":runner.planned_rays(),"actual_native_rays":runner.actual_rays(),"planned_primary":runner.planned_primary(),
+        "planned_vndf_candidates":runner.planned_vndf_candidates(),"actual_traversal_work":runner.traversal_work(),
+        "compiled_triangle_samples":runner.compiled_triangle_samples(),"samples_per_pixel":runner.samples_per_pixel(),
+        "transport":"unconditional isotropic visible GGX normal quadrature, actual facet normal, bounded Schlick Smith G2/G1, below hemisphere zero, nearest opaque geometric reflection, explicit emission or direct-only secondary ordinary GGX, known constant virtual escape",
+        "photo_contract":"explicit authored primary-only photographic plane; no photo radiance in reflection, no inferred photo lighting or secondary environment direct double count",
+        "single_bounce":true,"continuous_angular_error_certified":false,"joint_before_resolve":true});
+    if let Some(grid)=&calibrated{provenance["calibrated_lens"]=json!(grid.descriptor());provenance["calibrated_lens_stats"]=json!(grid.stats());}
+    let receipt=package.finish_checked(provenance,||reviewed.verify_originals())?;
+    let mut response=json!({"package":receipt,"size":[w,h],"first_frame":spec.first_frame,"frame_count":spec.frame_count,
+        "rate":{"num":spec.rate_num,"den":spec.rate_den},"registration":registration,"frame_stats":frame_stats,"frame_plan":runner.frames(),
+        "planned_primary":runner.planned_primary(),"planned_rays":runner.planned_rays(),"actual_native_rays":runner.actual_rays(),
+        "planned_vndf_candidates":runner.planned_vndf_candidates(),"actual_traversal_work":runner.traversal_work(),
+        "compiled_triangle_samples":runner.compiled_triangle_samples(),"samples_per_pixel":runner.samples_per_pixel(),
+        "single_bounce":true,"joint_before_resolve":true,"source_snapshot_sha_verified":true,
+        "output_words_reopened_verified":true,"continuous_angular_error_certified":false});
     if let Some(grid)=&calibrated{response["calibrated_lens_stats"]=json!(grid.stats());}
     Ok(response)
 }

@@ -151,4 +151,5 @@ pub fn commands() -> Vec<Command> { vec![
     audio_ingest::command(),
     verified_external_edit::inspect_command(),
     verified_external_edit::command(),
+    verified_external_edit::return_command(),
 ] }

@@ -8,6 +8,9 @@ use std::{collections::{BTreeMap,BTreeSet},fs,path::{Path,PathBuf},process::Comm
 #[path="verified_external_edit_registry.rs"]
 mod registry;
 pub(crate) use registry::*;
+#[path="verified_edited_aaf_return.rs"]
+mod return_editorial;
+pub(super) fn return_command()->Command{return_editorial::command()}
 const MAX_FILE:u64=256<<20;
 const MAX_RECORD:u64=2_160_000;
 const PCM_ROLE:&str="stereo_FL_FR";

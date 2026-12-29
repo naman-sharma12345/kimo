@@ -18,7 +18,7 @@ use std::{
 };
 
 #[path="verified_op1a_source/dissolve.rs"] mod dissolve;
-pub(crate) use dissolve::{Dissolve,has as has_picture_dissolves,validate as validate_picture_dissolves,render_active as render_picture_dissolve,isolated_editorial};
+pub(crate) use dissolve::{Dissolve,Prepared as PreparedPictureDissolve,has as has_picture_dissolves,has_aaf as has_aaf_picture_dissolves,aaf_intersection as aaf_dissolve_intersection,aaf_prepare_cost as aaf_dissolve_prepare_cost,prepare_aaf as prepare_aaf_picture_dissolve,validate as validate_picture_dissolves,render_active as render_picture_dissolve,isolated_editorial};
 
 const W: usize = 1920;
 const H: usize = 1080;

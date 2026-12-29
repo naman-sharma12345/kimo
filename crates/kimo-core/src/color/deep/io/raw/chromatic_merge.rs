@@ -40,7 +40,18 @@ pub(super) struct Snapshot {
 }
 impl Snapshot {
     pub(super) fn copy(plate: &Plate, path: PathBuf, remaining: &mut u64) -> Res<Self> {
+        Self::copy_checked(plate, path, remaining, |_| Ok(()))
+    }
+    // Opt-in identity guard for a caller with a retained physical pin.
+    // The original File checked here is exactly the handle subsequently
+    // copied and hashed. All existing unchecked callers keep their
+    // original behavior.
+    pub(super) fn copy_checked(
+        plate: &Plate, path: PathBuf, remaining: &mut u64,
+        check_handle: impl FnOnce(&File) -> Res<()>,
+    ) -> Res<Self> {
         let mut original = open_regular(&plate.source_path)?;
+        check_handle(&original)?;
         let stamp = regular_handle_metadata(&original)?;
         *remaining = remaining
             .checked_sub(stamp.len())
