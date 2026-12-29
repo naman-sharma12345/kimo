@@ -16,6 +16,9 @@ pub(super) fn run_shutter(a: &Value) -> Res<Value> {
 #[path = "chromatic_spatial.rs"]
 mod spatial;
 pub(super) fn run_spatial(a:&Value)->Res<Value>{spatial::run(a)}
+#[path = "chromatic_volume.rs"]
+mod volume;
+pub(super) fn run_volume(a: &Value) -> Res<Value> { volume::run(a) }
 #[path = "chromatic_multipart_sequence.rs"]
 mod multipart;
 pub(super) fn run_multipart(a: &Value) -> Res<Value> {

@@ -230,7 +230,7 @@ struct PhysicalPin {
     _handle: File,
 }
 #[derive(Default)]
-struct PhysicalOriginals {
+pub(super) struct PhysicalOriginals {
     originals: Vec<PhysicalPin>,
 }
 impl PhysicalOriginals {
@@ -249,7 +249,7 @@ impl PhysicalOriginals {
         }
         Ok((canonical, id, h))
     }
-    fn admit(&mut self, path: &Path) -> Res<()> {
+    pub(super) fn admit(&mut self, path: &Path) -> Res<()> {
         let (canonical, id, handle) = Self::handle(path)?;
         for old in &self.originals {
             if old.canonical == canonical {
@@ -275,7 +275,7 @@ impl PhysicalOriginals {
         });
         Ok(())
     }
-    fn verify(&self, path: &Path) -> Res<()> {
+    pub(super) fn verify(&self, path: &Path) -> Res<()> {
         let old = self
             .originals
             .iter()
@@ -301,7 +301,7 @@ impl PhysicalOriginals {
         }
         Ok(())
     }
-    fn verify_all(&self) -> Res<()> {
+    pub(super) fn verify_all(&self) -> Res<()> {
         for p in &self.originals {
             crate::guard::check();
             self.verify(&p.requested)?;

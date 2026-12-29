@@ -42,6 +42,7 @@ pub fn chromatic_light_space_shadow(a:&Value)->Result<Value,String>{object_seque
 pub fn chromatic_asset_patch(a:&Value)->Result<Value,String>{object_sequence::run_asset_patch(a)}
 pub fn chromatic_diffuse_texture(a:&Value)->Result<Value,String>{object_sequence::run_diffuse_texture(a)}
 pub fn chromatic_spatial_coverage(a:&Value)->Result<Value,String>{object_sequence::run_spatial_coverage(a)}
+pub fn chromatic_volume(a:&Value)->Result<Value,String>{object_sequence::run_volume(a)}
 #[path = "raw/light_groups.rs"]
 mod light_groups;
 pub fn reweight_light_groups(a: &Value) -> Result<Value, String> {

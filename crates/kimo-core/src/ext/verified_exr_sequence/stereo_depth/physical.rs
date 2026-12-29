@@ -127,7 +127,7 @@ fn handle_identity(_: &fs::File) -> Result<Identity, String> {
 fn identity(_: &Path) -> Result<(Identity, fs::File), String> {
     Err("stereo physical original identity requires Linux/Windows native file ID support".into())
 }
-pub(super) struct Pin {
+pub(in crate::ext::verified_exr_sequence) struct Pin {
     path: PathBuf,
     id: Identity,
     // Keep the actual reviewed physical handle alive until transaction
@@ -135,16 +135,16 @@ pub(super) struct Pin {
     // file-index lifetime constraints. At most 4*(120+1) handles.
     _handle: fs::File,
 }
-pub(super) struct Registry {
+pub(in crate::ext::verified_exr_sequence) struct Registry {
     seen: BTreeSet<Identity>,
 }
 impl Registry {
-    pub(super) fn new() -> Self {
+    pub(in crate::ext::verified_exr_sequence) fn new() -> Self {
         Self {
             seen: BTreeSet::new(),
         }
     }
-    pub(super) fn pin(&mut self, path: PathBuf) -> Result<Pin, String> {
+    pub(in crate::ext::verified_exr_sequence) fn pin(&mut self, path: PathBuf) -> Result<Pin, String> {
         let (id, handle) = identity(&path)?;
         if !self.seen.insert(id) {
             return Err("stereo independently reviewed originals require distinct physical source files; hardlink alias refused".into());
@@ -157,13 +157,13 @@ impl Registry {
     }
 }
 impl Pin {
-    pub(super) fn check_handle(&self, handle: &fs::File) -> Result<(), String> {
+    pub(in crate::ext::verified_exr_sequence) fn check_handle(&self, handle: &fs::File) -> Result<(), String> {
         if handle_identity(handle)? != self.id {
             return Err("stereo actual consumed original handle differs from reviewed physical file identity".into());
         }
         Ok(())
     }
-    pub(super) fn check(&self) -> Result<(), String> {
+    pub(in crate::ext::verified_exr_sequence) fn check(&self) -> Result<(), String> {
         if identity(&self.path)?.0 != self.id {
             return Err("stereo reviewed physical original file identity changed".into());
         }

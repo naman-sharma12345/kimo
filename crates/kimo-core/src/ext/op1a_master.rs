@@ -19,6 +19,8 @@ use std::{
 };
 #[path = "op1a_master/wire.rs"]
 pub(crate) mod wire;
+#[path = "op1a_master/avid_atom.rs"]
+mod avid_atom;
 
 const W: usize = 1920;
 const H: usize = 1080;
@@ -1109,7 +1111,7 @@ fn export(_: &mut Session, a: &Value) -> Result<Value, String> {
 }
 pub fn commands() -> Vec<Command> {
     vec![Command{name:"export_verified_op1a_master",mutates:false,description:"Publish a verified reviewed 1080p25 VC-3 DNxHD185x OP1a master with exact 48k PCM24 FL/FR. Detached native Kimo FLOAT32 Rec709 100-nit picture print plus explicitly reviewed audio print (exact 1920 samples/frame and caller record start) with non-drop timecode. Native legal 10-bit co-sited YCbCr, no RGB8 or hidden grade/clamp; BBC BMX physical partition/index/CDCI and stereo MCA labels, all actual decoded YUV10 rasters quality-checked and exact PCM24 bytes, private SHA-pinned tools and source snapshots. Strict single profile, no overwrite, no generic timeline transfer/AS-11 certification.",
-schema:obj(vec![("picture_directory",s("absolute native Kimo picture print directory")),("picture_manifest_sha256",s("externally reviewed exact SHA256 of manifest.json")),("audio_path",s("absolute detached 48k stereo PCM24 .wav with no BWF acquisition timing")),("audio_sha256",s("externally reviewed full exact audio print SHA256")),("audio_record_start_frame",json!({"type":"integer","minimum":0,"maximum":MAX_RECORD-1})),("input_profile",json!({"type":"string","enum":[PROFILE]})),("audio_role",json!({"type":"string","enum":[ROLE]})),("record_zero_timecode",s("explicit 25fps non-drop timeline-zero HH:MM:SS:FF")),("dest_dir",s("new absolute verified OP1a output directory")),("max_work_mib",json!({"type":"integer","minimum":128,"maximum":1024,"default":512})),("max_component_rmse_codes",json!({"type":"number","minimum":0.01,"maximum":4,"default":4})),("max_error_codes",json!({"type":"integer","minimum":1,"maximum":64,"default":64}))],&["picture_directory","picture_manifest_sha256","audio_path","audio_sha256","audio_record_start_frame","input_profile","audio_role","record_zero_timecode","dest_dir"]),run:export}]
+schema:obj(vec![("picture_directory",s("absolute native Kimo picture print directory")),("picture_manifest_sha256",s("externally reviewed exact SHA256 of manifest.json")),("audio_path",s("absolute detached 48k stereo PCM24 .wav with no BWF acquisition timing")),("audio_sha256",s("externally reviewed full exact audio print SHA256")),("audio_record_start_frame",json!({"type":"integer","minimum":0,"maximum":MAX_RECORD-1})),("input_profile",json!({"type":"string","enum":[PROFILE]})),("audio_role",json!({"type":"string","enum":[ROLE]})),("record_zero_timecode",s("explicit 25fps non-drop timeline-zero HH:MM:SS:FF")),("dest_dir",s("new absolute verified OP1a output directory")),("max_work_mib",json!({"type":"integer","minimum":128,"maximum":1024,"default":512})),("max_component_rmse_codes",json!({"type":"number","minimum":0.01,"maximum":4,"default":4})),("max_error_codes",json!({"type":"integer","minimum":1,"maximum":64,"default":64}))],&["picture_directory","picture_manifest_sha256","audio_path","audio_sha256","audio_record_start_frame","input_profile","audio_role","record_zero_timecode","dest_dir"]),run:export},avid_atom::command()]
 }
 
 #[cfg(test)]

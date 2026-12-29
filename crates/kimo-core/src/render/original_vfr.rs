@@ -1692,6 +1692,13 @@ pub(crate) fn aaf_dissolve_identity(p:&Project,id:&str)->Result<(u64,String),Str
     }
     Ok((count,crate::deps::sha256_hex(format!("{}:{}",b.digest()?,parent).as_bytes())))
 }
+/// Force fresh complete native source-map evidence for a reviewed editorial
+/// plan, rather than trusting previously persisted ordinal metadata.
+pub(crate) fn verify_aaf_cfr25_physical_map(p:&Project,id:&str)->Result<(),String>{
+    aaf_dissolve_identity(p,id)?;
+    let b=p.editorial.original_vfr.get(id).ok_or("missing reviewed AAF map")?;
+    prepare_identity(p,id,b,&mut BTreeMap::new())?;Ok(())
+}
 pub(crate) fn decode_aaf_dissolve_ordinals(p:&Project,id:&str,first:usize,count:usize,limit:usize,proofs:&mut BTreeMap<String,String>)->Result<Vec<f32>,String>{
     let (n,_)=aaf_dissolve_identity(p,id)?;
     if count==0||first.checked_add(count).is_none_or(|v|v as u64>n){return Err("reviewed AAF dissolve actual hidden-source ordinal range outside native evidence".into())}

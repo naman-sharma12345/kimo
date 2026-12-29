@@ -324,7 +324,17 @@ impl Input {
     }
 }
 pub(super) fn digest_file(path: &Path, expected_bytes: Option<u64>) -> Res<(Metadata, String)> {
+    digest_file_checked(path, expected_bytes, |_| Ok(()))
+}
+/// Opt-in actual handle identity binding: the caller's guard runs on the
+/// same safe regular File that this fingerprint subsequently streams.
+pub(super) fn digest_file_checked(
+    path: &Path,
+    expected_bytes: Option<u64>,
+    check_handle: impl FnOnce(&File) -> Res<()>,
+) -> Res<(Metadata, String)> {
     let mut file = open_regular(path)?;
+    check_handle(&file)?;
     let stamp = regular_handle_metadata(&file)?;
     if expected_bytes.is_some_and(|n| n != stamp.len()) || stamp.len() > MAX_INPUT_BYTES {
         return err("chromatic reviewed file length changed or exceeds limit");

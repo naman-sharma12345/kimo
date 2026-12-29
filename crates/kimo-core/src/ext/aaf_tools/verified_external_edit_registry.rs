@@ -251,3 +251,25 @@ pub(crate) fn verify_picture_transition_source(p:&Project,id:&str)->Result<(),St
     let (orig,_,_)=member(p,id).ok_or("reviewed AAF transition source missing")?;
     full(p,orig)?;full(p,id)?;Ok(())
 }
+
+/// Exact role/count and original parent for explicit linked slide admission.
+/// The proof verifies actual sealed source bytes and independently admitted
+/// native clock, not a duration inferred from a decoder or clip.
+pub(crate) fn slide_source_extent(p:&Project,id:&str,picture:bool)->Result<(String,i64),String>{
+    let (original,_,Some(m))=member(p,id).ok_or("reviewed AAF slide source binding missing")? else{return Err("slide requires physical AAF picture/sound source".into())};
+    if (m.kind=="picture")!=picture || m.native_count<=0 || !matches!(m.kind.as_str(),"picture"|"sound"){return Err("reviewed AAF slide source role differs".into())}
+    pin_asset(p,original)?;
+    let(_,a)=pin_asset(p,id)?;
+    if !inspect_reviewed_member(p,a,&source_path(p,a)?)?{return Err("missing reviewed native AAF slide source clock".into())}
+    if picture {
+        if crate::render::original_vfr::aaf_dissolve_identity(p,id)?.0!=m.native_count as u64{return Err("reviewed AAF slide physical picture inventory differs".into())}
+        crate::render::original_vfr::verify_aaf_cfr25_physical_map(p,id)?;
+    }
+    Ok((original.to_owned(),m.native_count))
+}
+pub(crate) fn slide_verify_parent(p:&Project,id:&str)->Result<(),String>{
+    if !is_document_asset(p,id){return Err("reviewed AAF slide has no physical parent document".into())}
+    let(_,a)=pin_asset(p,id)?;
+    if !inspect_reviewed_member(p,a,&source_path(p,a)?)?{return Err("reviewed AAF slide original graph is unavailable".into())}Ok(())
+}
+pub(crate) fn slide_verify_live(p:&Project,id:&str)->Result<(),String>{full(p,id)}

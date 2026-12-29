@@ -15,7 +15,7 @@ use std::{
 #[path = "stereo_depth/kernel.rs"]
 mod kernel;
 #[path = "stereo_depth/physical.rs"]
-mod physical;
+pub(super) mod physical;
 #[path = "stereo_depth/raw_package.rs"]
 mod raw;
 const TOTAL_WORK: usize = 640_000_000;

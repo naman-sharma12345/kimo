@@ -56,6 +56,7 @@ pub(crate) fn chromatic_light_space_shadow(a:&serde_json::Value)->Result<serde_j
 pub(crate) fn chromatic_asset_patch(a:&serde_json::Value)->Result<serde_json::Value,String>{io::raw::chromatic_asset_patch(a)}
 pub(crate) fn chromatic_diffuse_texture(a:&serde_json::Value)->Result<serde_json::Value,String>{io::raw::chromatic_diffuse_texture(a)}
 pub(crate) fn chromatic_spatial_coverage(a:&serde_json::Value)->Result<serde_json::Value,String>{io::raw::chromatic_spatial_coverage(a)}
+pub(crate) fn chromatic_volume(a:&serde_json::Value)->Result<serde_json::Value,String>{io::raw::chromatic_volume(a)}
 pub(crate) fn chromatic_group_sequence(
     a: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {

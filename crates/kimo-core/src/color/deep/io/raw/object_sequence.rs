@@ -63,6 +63,8 @@ pub(super) fn run_diffuse_texture(a:&Value)->Result<Value,String>{delivery::run_
 
 pub(super) fn run_spatial_coverage(a:&Value)->Result<Value,String>{decomposition::run_spatial(a).map_err(|e|format!("reviewed native deep correlated spatial coverage: {e}"))}
 
+pub(super) fn run_volume(a:&Value)->Result<Value,String>{decomposition::run_volume(a).map_err(|e|format!("reviewed native chromatic deep volume: {e}"))}
+
 const MAX_FRAMES: usize = 128;
 const MAX_BYTES: u64 = 4 << 30;
 const MAX_PIXELS: u64 = 64_000_000;

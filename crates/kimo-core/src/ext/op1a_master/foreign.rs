@@ -17,6 +17,10 @@ pub(crate) struct Foreign {
     pub count: u64,
     pub timecode: u64,
     pub track_ids: [u32; 3],
+    // Actual physical package identities from the same full guarded scan.
+    // Internal evidence only; not part of the public review document.
+    pub material_umid: [u8;32],
+    pub source_umid: [u8;32],
     pub rows: Vec<ForeignUnit>,
     pub left: Vec<u8>,
     pub right: Vec<u8>,
@@ -585,7 +589,7 @@ fn wave(s: &Set, count: u64) -> Result<(), String> {
     }
     s.l(0x3004, PCM_EC)
 }
-fn graph(sets: &BTreeMap<[u8; 16], Set>) -> Result<(u64, u64, [u32; 3]), String> {
+fn graph(sets: &BTreeMap<[u8; 16], Set>) -> Result<(u64, u64, [u32; 3], [u8;32], [u8;32]), String> {
     let mut cnt = BTreeMap::new();
     for s in sets.values() {
         *cnt.entry(s.kind).or_insert(0) += 1
@@ -755,7 +759,7 @@ fn graph(sets: &BTreeMap<[u8; 16], Set>) -> Result<(u64, u64, [u32; 3]), String>
             "foreign OP1a unreachable/extra metadata allocation or MCA graph differs".into(),
         );
     }
-    Ok((count, t, ids))
+    Ok((count, t, ids, material_umid.try_into().unwrap(), source_umid.try_into().unwrap()))
 }
 
 pub(crate) fn inspect_foreign(
@@ -800,7 +804,7 @@ pub(crate) fn inspect_foreign(
     if s.pos != end {
         return Err("foreign OP1a header metadata extent differs".into());
     }
-    let (count, tc, track_ids) = graph(&sets)?;
+    let (count, tc, track_ids, material_umid, source_umid) = graph(&sets)?;
     let ix = s.next()?;
     let pi = part(&ix, BODY, 0, Some(header.footer))?;
     if pi.header != 0
@@ -918,6 +922,8 @@ pub(crate) fn inspect_foreign(
         count,
         timecode: tc,
         track_ids,
+        material_umid,
+        source_umid,
         rows,
         left,
         right,

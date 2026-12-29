@@ -656,7 +656,7 @@ fn check_preserved(
     }
     Ok(())
 }
-fn open(
+pub(super) fn open(
     path: &Path,
     part: Option<usize>,
     available: u64,
@@ -681,7 +681,7 @@ fn open(
     drop(restore);
     RawReader::new(r, None)
 }
-fn reserve_row(reader: &RawReader, y: usize, writer_bytes: u64, available: u64) -> Res<()> {
+pub(super) fn reserve_row(reader: &RawReader, y: usize, writer_bytes: u64, available: u64) -> Res<()> {
     let need = (reader.source.retained_chunks_bytes() as u64)
         .checked_add(reader.plan(y))
         .and_then(|n| n.checked_add(writer_bytes))

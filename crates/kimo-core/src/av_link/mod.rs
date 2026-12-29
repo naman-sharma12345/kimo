@@ -3,6 +3,7 @@
 //! renderer or timeline. Generic editing fails closed if it would invalidate
 //! a link; one plan validates all changed members before publishing.
 pub(crate) mod clock;
+mod linked_slide;
 mod multicam_assembly;
 mod multicam_camera_replace;
 mod multicam_extract;
@@ -808,6 +809,7 @@ pub fn commands() -> Vec<Command> {
     commands.extend(recorder_crossfade::commands());
     commands.extend(source_patch::commands());
     commands.extend(sound_roll::commands());
+    commands.extend(linked_slide::commands());
     commands.extend(multicam_range::commands());
     commands.extend(multicam_assembly::commands());
     commands.extend(multicam_sound_slip::commands());

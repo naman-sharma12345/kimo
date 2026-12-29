@@ -1,0 +1,806 @@
+{
+  "binary_sha256": "404e56753c936df2ca2896bdb83db6d3b853600de6e51bb15b48a6ec2df61c5d",
+  "sdk": "3.5.5",
+  "stock_provenance": {
+    "speedboat.webm": {
+      "sha1": "c696ff910e3b1f0812b418f39902f472d5be1b8b",
+      "sha256": "54ae5e5fc70a655c78605ff5e4d3570dc16f136af60baaa6d64a78733b36cacb",
+      "author": "bellergy",
+      "page": "https://commons.wikimedia.org/wiki/File:Aerial_Shot_Of_Sea_With_Speedboat.webm",
+      "license": "CC0 1.0"
+    },
+    "mthood.webm": {
+      "sha1": "3835d09b8ed499b1f808c39789da5be9c7990381",
+      "sha256": "594a274c6913561522863d3b0cf0e2e7721805813bf17d6ed4e9a3310bab3ba6",
+      "author": "Pastelitodepapa",
+      "page": "https://commons.wikimedia.org/wiki/File:Mt_Hood_Aerial_View.webm",
+      "license": "CC0 1.0"
+    }
+  },
+  "scope": "Controlled real CC0 stock surfaces with authored physical stereo plane labels and independent fully withheld camera rendering, not inferred photographed 3D. Unknown hidden content remains unknown.",
+  "request_params": {
+    "rectification_profile": "parallel_common_focal_equal_principal_point_horizontal",
+    "surface_model": "reviewed_opaque_front_parallel_piecewise_constant_camera_cells",
+    "radiance_model": "reviewed_view_independent_scene_linear_radiance",
+    "rate_num": 24000,
+    "rate_den": 1001,
+    "common_focal_px": 800.0,
+    "baseline_meters": 0.06,
+    "disparities_near_to_far": [
+      14,
+      8,
+      2
+    ],
+    "target_num": 2,
+    "target_den": 5,
+    "max_pair_rgb_disagreement": 0.0,
+    "min_known_fraction": 0.65
+  },
+  "stats": {
+    "raw_exact_f32_words": 266112,
+    "view_exact_f32_words": 152064,
+    "total_microcells": 190080,
+    "surface_units": 184005,
+    "empty_units": 4620,
+    "unknown_units": 1455,
+    "known_fraction": 0.9923453282828283,
+    "false_known_geometry_units": 0,
+    "wrong_actual_visible_witness_words": 0,
+    "true_double_occluded_units": 1185,
+    "preserved_double_occluded_unknown_units": 1185,
+    "true_target_complete_visible_exact_pixels": 36616,
+    "naive_crossfade_mean_absolute_error": 0.18366038804994106,
+    "max_accepted_pair_control_disagreement": 0.0004000067710876465,
+    "pair_control_exact_view_f32_words": 152064,
+    "negative_requests": 34,
+    "late_output_race_witnesses": 3,
+    "routed_exact_f32_words": 50688,
+    "verified_view_ingest_frames": 3,
+    "timeline_associated_max_error": 0.0,
+    "warm_replay_exact_words": 152064
+  },
+  "rows": [
+    {
+      "frame": 2101,
+      "raw_exact_f32_words": 88704,
+      "view_exact_f32_words": 50688,
+      "oracle": {
+        "total_coverage_units": 63360,
+        "surface_coverage_units": 61388,
+        "known_empty_units": 1540,
+        "unknown_units": 432,
+        "single_left_surface_units": 4769,
+        "single_right_surface_units": 3336,
+        "dual_visible_surface_units": 53283,
+        "plane_surface_units": [
+          11310,
+          6309,
+          43769
+        ],
+        "fully_known_pixels": 12548,
+        "fully_unknown_pixels": 48,
+        "max_observed_dual_visible_rgb_disagreement": 0.0,
+        "known_fraction": 0.9931818181818182,
+        "false_known_geometry_units": 0,
+        "double_occluded_actual_visible_units": 359,
+        "double_occluded_unknown_units": 359,
+        "wrong_actual_visible_witness_words": 0
+      },
+      "native": {
+        "coverage_denominator": 5,
+        "dual_visible_surface_units": 53283,
+        "exact_constant_straight_pixels": 116,
+        "fully_known_pixels": 12548,
+        "fully_unknown_pixels": 48,
+        "input_rgba_f32le_sha256": {
+          "left": "4bbb0010fe90f757a9cdfcef3764d7cb0a5ad36ddedbf3035064baef7347f82b",
+          "left_labels": "dd85c6fcbe6328b2e72baf906ea29171ff86fab7e1a332b2f10495393539cc10",
+          "right": "52a0bc1b0cf964614b4e07048fb7e81b0efec53e636aebc954cd294fe819823b",
+          "right_labels": "b73077b2ad2e2868fb667ae3bce766e65d8f2ac440adb645fd44c6ed47b86500"
+        },
+        "known_empty_units": 1540,
+        "known_fraction": 0.9931818181818182,
+        "max_observed_dual_visible_rgb_disagreement": 0.0,
+        "plane_surface_units": [
+          11310,
+          6309,
+          43769
+        ],
+        "plane_tests": 152064,
+        "raw_interleaved_f32le_sha256": "eb24fca3300004a9bfad8b1032206ecb84661605da52df36b9aee0e34e4b5e77",
+        "single_left_surface_units": 4769,
+        "single_right_surface_units": 3336,
+        "source_frame": 2101,
+        "surface_coverage_units": 61388,
+        "target_intervals": 50688,
+        "total_coverage_units": 63360,
+        "unknown_units": 432,
+        "view_straight_rgba_f32le_sha256": "62ec5c01d91cddcc2cff9073fd50415df0b645fbd14a47f14ab43655b0611479"
+      }
+    },
+    {
+      "frame": 2102,
+      "raw_exact_f32_words": 88704,
+      "view_exact_f32_words": 50688,
+      "oracle": {
+        "total_coverage_units": 63360,
+        "surface_coverage_units": 61351,
+        "known_empty_units": 1540,
+        "unknown_units": 469,
+        "single_left_surface_units": 4831,
+        "single_right_surface_units": 3319,
+        "dual_visible_surface_units": 53201,
+        "plane_surface_units": [
+          11310,
+          6810,
+          43231
+        ],
+        "fully_known_pixels": 12535,
+        "fully_unknown_pixels": 59,
+        "max_observed_dual_visible_rgb_disagreement": 0.0,
+        "known_fraction": 0.9925978535353536,
+        "false_known_geometry_units": 0,
+        "double_occluded_actual_visible_units": 386,
+        "double_occluded_unknown_units": 386,
+        "wrong_actual_visible_witness_words": 0
+      },
+      "native": {
+        "coverage_denominator": 5,
+        "dual_visible_surface_units": 53201,
+        "exact_constant_straight_pixels": 123,
+        "fully_known_pixels": 12535,
+        "fully_unknown_pixels": 59,
+        "input_rgba_f32le_sha256": {
+          "left": "0244de1d7116bfc0fb18fffd85e782ffc81916da6101066eb3d149214a622fb1",
+          "left_labels": "598a02e5262446da8fc6f14c7d4c659cce937f7459640883e90b7bf624abe25f",
+          "right": "37fe68abfb862115df20f141c273ba675d7b1e24671f9fde979d1ea6121fba8c",
+          "right_labels": "c252b47ba51a39edc69546e32733fdd010ba4b9712e9370f7acc425ca09f18e3"
+        },
+        "known_empty_units": 1540,
+        "known_fraction": 0.9925978535353536,
+        "max_observed_dual_visible_rgb_disagreement": 0.0,
+        "plane_surface_units": [
+          11310,
+          6810,
+          43231
+        ],
+        "plane_tests": 152064,
+        "raw_interleaved_f32le_sha256": "5ae11f09c76b906341e87681a79633e556e7a40f3963adb856dec362ff53e8a0",
+        "single_left_surface_units": 4831,
+        "single_right_surface_units": 3319,
+        "source_frame": 2102,
+        "surface_coverage_units": 61351,
+        "target_intervals": 50688,
+        "total_coverage_units": 63360,
+        "unknown_units": 469,
+        "view_straight_rgba_f32le_sha256": "1c21df540cb80611f8adbf82fdd3d19d325de6cb12606d8c53fe2b749b66e8f8"
+      }
+    },
+    {
+      "frame": 2103,
+      "raw_exact_f32_words": 88704,
+      "view_exact_f32_words": 50688,
+      "oracle": {
+        "total_coverage_units": 63360,
+        "surface_coverage_units": 61266,
+        "known_empty_units": 1540,
+        "unknown_units": 554,
+        "single_left_surface_units": 4827,
+        "single_right_surface_units": 3266,
+        "dual_visible_surface_units": 53173,
+        "plane_surface_units": [
+          11310,
+          7196,
+          42760
+        ],
+        "fully_known_pixels": 12511,
+        "fully_unknown_pixels": 73,
+        "max_observed_dual_visible_rgb_disagreement": 0.0,
+        "known_fraction": 0.9912563131313131,
+        "false_known_geometry_units": 0,
+        "double_occluded_actual_visible_units": 440,
+        "double_occluded_unknown_units": 440,
+        "wrong_actual_visible_witness_words": 0
+      },
+      "native": {
+        "coverage_denominator": 5,
+        "dual_visible_surface_units": 53173,
+        "exact_constant_straight_pixels": 135,
+        "fully_known_pixels": 12511,
+        "fully_unknown_pixels": 73,
+        "input_rgba_f32le_sha256": {
+          "left": "397b7186f6559834327fe11d9d999556c238578f9e1e060efc6a1853876f29c5",
+          "left_labels": "911f5ed4808aeb7118e82b34c32774b0da14a7ae3f5dbf7844a7ef07675d74d5",
+          "right": "69930b868d32576434fbb16de1114f0409ddba79959d916da3f7c28913176442",
+          "right_labels": "a428d2c08d6db8af213ee8c34b14a5d587c89cc9889118be46a7ced63e7a94b7"
+        },
+        "known_empty_units": 1540,
+        "known_fraction": 0.9912563131313131,
+        "max_observed_dual_visible_rgb_disagreement": 0.0,
+        "plane_surface_units": [
+          11310,
+          7196,
+          42760
+        ],
+        "plane_tests": 152064,
+        "raw_interleaved_f32le_sha256": "124f987c0316b00864a9d8aac1508918b50810f1417afd746887eb2bcea63b32",
+        "single_left_surface_units": 4827,
+        "single_right_surface_units": 3266,
+        "source_frame": 2103,
+        "surface_coverage_units": 61266,
+        "target_intervals": 50688,
+        "total_coverage_units": 63360,
+        "unknown_units": 554,
+        "view_straight_rgba_f32le_sha256": "53a4788e6c21157e2fc61e120b5e4a13a9b32ab3257049ae6a68beddc5c71255"
+      }
+    }
+  ],
+  "pair_tolerance_rows": [
+    {
+      "frame": 2101,
+      "raw_exact_f32_words": 88704,
+      "view_exact_f32_words": 50688,
+      "oracle": {
+        "total_coverage_units": 63360,
+        "surface_coverage_units": 61388,
+        "known_empty_units": 1540,
+        "unknown_units": 432,
+        "single_left_surface_units": 4769,
+        "single_right_surface_units": 3336,
+        "dual_visible_surface_units": 53283,
+        "plane_surface_units": [
+          11310,
+          6309,
+          43769
+        ],
+        "fully_known_pixels": 12548,
+        "fully_unknown_pixels": 48,
+        "max_observed_dual_visible_rgb_disagreement": 0.0004000067710876465,
+        "known_fraction": 0.9931818181818182
+      },
+      "native": {
+        "coverage_denominator": 5,
+        "dual_visible_surface_units": 53283,
+        "exact_constant_straight_pixels": 116,
+        "fully_known_pixels": 12548,
+        "fully_unknown_pixels": 48,
+        "input_rgba_f32le_sha256": {
+          "left": "4bbb0010fe90f757a9cdfcef3764d7cb0a5ad36ddedbf3035064baef7347f82b",
+          "left_labels": "dd85c6fcbe6328b2e72baf906ea29171ff86fab7e1a332b2f10495393539cc10",
+          "right": "258b664984a42ffa458c06e3d7e796cfa43cd086c7c5f1a6fb4c85509c7417b9",
+          "right_labels": "b73077b2ad2e2868fb667ae3bce766e65d8f2ac440adb645fd44c6ed47b86500"
+        },
+        "known_empty_units": 1540,
+        "known_fraction": 0.9931818181818182,
+        "max_observed_dual_visible_rgb_disagreement": 0.0004000067710876465,
+        "plane_surface_units": [
+          11310,
+          6309,
+          43769
+        ],
+        "plane_tests": 152064,
+        "raw_interleaved_f32le_sha256": "eb24fca3300004a9bfad8b1032206ecb84661605da52df36b9aee0e34e4b5e77",
+        "single_left_surface_units": 4769,
+        "single_right_surface_units": 3336,
+        "source_frame": 2101,
+        "surface_coverage_units": 61388,
+        "target_intervals": 50688,
+        "total_coverage_units": 63360,
+        "unknown_units": 432,
+        "view_straight_rgba_f32le_sha256": "04455307e72551b28b3d0411be73c5b2b741a422ae4dbeacbc926cd827dc94d9"
+      }
+    },
+    {
+      "frame": 2102,
+      "raw_exact_f32_words": 88704,
+      "view_exact_f32_words": 50688,
+      "oracle": {
+        "total_coverage_units": 63360,
+        "surface_coverage_units": 61351,
+        "known_empty_units": 1540,
+        "unknown_units": 469,
+        "single_left_surface_units": 4831,
+        "single_right_surface_units": 3319,
+        "dual_visible_surface_units": 53201,
+        "plane_surface_units": [
+          11310,
+          6810,
+          43231
+        ],
+        "fully_known_pixels": 12535,
+        "fully_unknown_pixels": 59,
+        "max_observed_dual_visible_rgb_disagreement": 0.0,
+        "known_fraction": 0.9925978535353536
+      },
+      "native": {
+        "coverage_denominator": 5,
+        "dual_visible_surface_units": 53201,
+        "exact_constant_straight_pixels": 123,
+        "fully_known_pixels": 12535,
+        "fully_unknown_pixels": 59,
+        "input_rgba_f32le_sha256": {
+          "left": "0244de1d7116bfc0fb18fffd85e782ffc81916da6101066eb3d149214a622fb1",
+          "left_labels": "598a02e5262446da8fc6f14c7d4c659cce937f7459640883e90b7bf624abe25f",
+          "right": "37fe68abfb862115df20f141c273ba675d7b1e24671f9fde979d1ea6121fba8c",
+          "right_labels": "c252b47ba51a39edc69546e32733fdd010ba4b9712e9370f7acc425ca09f18e3"
+        },
+        "known_empty_units": 1540,
+        "known_fraction": 0.9925978535353536,
+        "max_observed_dual_visible_rgb_disagreement": 0.0,
+        "plane_surface_units": [
+          11310,
+          6810,
+          43231
+        ],
+        "plane_tests": 152064,
+        "raw_interleaved_f32le_sha256": "5ae11f09c76b906341e87681a79633e556e7a40f3963adb856dec362ff53e8a0",
+        "single_left_surface_units": 4831,
+        "single_right_surface_units": 3319,
+        "source_frame": 2102,
+        "surface_coverage_units": 61351,
+        "target_intervals": 50688,
+        "total_coverage_units": 63360,
+        "unknown_units": 469,
+        "view_straight_rgba_f32le_sha256": "1c21df540cb80611f8adbf82fdd3d19d325de6cb12606d8c53fe2b749b66e8f8"
+      }
+    },
+    {
+      "frame": 2103,
+      "raw_exact_f32_words": 88704,
+      "view_exact_f32_words": 50688,
+      "oracle": {
+        "total_coverage_units": 63360,
+        "surface_coverage_units": 61266,
+        "known_empty_units": 1540,
+        "unknown_units": 554,
+        "single_left_surface_units": 4827,
+        "single_right_surface_units": 3266,
+        "dual_visible_surface_units": 53173,
+        "plane_surface_units": [
+          11310,
+          7196,
+          42760
+        ],
+        "fully_known_pixels": 12511,
+        "fully_unknown_pixels": 73,
+        "max_observed_dual_visible_rgb_disagreement": 0.0,
+        "known_fraction": 0.9912563131313131
+      },
+      "native": {
+        "coverage_denominator": 5,
+        "dual_visible_surface_units": 53173,
+        "exact_constant_straight_pixels": 135,
+        "fully_known_pixels": 12511,
+        "fully_unknown_pixels": 73,
+        "input_rgba_f32le_sha256": {
+          "left": "397b7186f6559834327fe11d9d999556c238578f9e1e060efc6a1853876f29c5",
+          "left_labels": "911f5ed4808aeb7118e82b34c32774b0da14a7ae3f5dbf7844a7ef07675d74d5",
+          "right": "69930b868d32576434fbb16de1114f0409ddba79959d916da3f7c28913176442",
+          "right_labels": "a428d2c08d6db8af213ee8c34b14a5d587c89cc9889118be46a7ced63e7a94b7"
+        },
+        "known_empty_units": 1540,
+        "known_fraction": 0.9912563131313131,
+        "max_observed_dual_visible_rgb_disagreement": 0.0,
+        "plane_surface_units": [
+          11310,
+          7196,
+          42760
+        ],
+        "plane_tests": 152064,
+        "raw_interleaved_f32le_sha256": "124f987c0316b00864a9d8aac1508918b50810f1417afd746887eb2bcea63b32",
+        "single_left_surface_units": 4827,
+        "single_right_surface_units": 3266,
+        "source_frame": 2103,
+        "surface_coverage_units": 61266,
+        "target_intervals": 50688,
+        "total_coverage_units": 63360,
+        "unknown_units": 554,
+        "view_straight_rgba_f32le_sha256": "53a4788e6c21157e2fc61e120b5e4a13a9b32ab3257049ae6a68beddc5c71255"
+      }
+    }
+  ],
+  "neutral_rows": {
+    "unknown": [
+      {
+        "frame": 2101,
+        "raw_exact_f32_words": 88704,
+        "view_exact_f32_words": 50688,
+        "oracle": {
+          "total_coverage_units": 63360,
+          "surface_coverage_units": 0,
+          "known_empty_units": 0,
+          "unknown_units": 63360,
+          "single_left_surface_units": 0,
+          "single_right_surface_units": 0,
+          "dual_visible_surface_units": 0,
+          "plane_surface_units": [
+            0,
+            0,
+            0
+          ],
+          "fully_known_pixels": 0,
+          "fully_unknown_pixels": 12672,
+          "max_observed_dual_visible_rgb_disagreement": 0.0,
+          "known_fraction": 0.0
+        },
+        "native": {
+          "coverage_denominator": 5,
+          "dual_visible_surface_units": 0,
+          "exact_constant_straight_pixels": 0,
+          "fully_known_pixels": 0,
+          "fully_unknown_pixels": 12672,
+          "input_rgba_f32le_sha256": {
+            "left": "4bbb0010fe90f757a9cdfcef3764d7cb0a5ad36ddedbf3035064baef7347f82b",
+            "left_labels": "e7a3fa893dcd1ae7b11c0e80a875aad5ebf03e6bc0e7d9ce3200fc6d4cea036d",
+            "right": "52a0bc1b0cf964614b4e07048fb7e81b0efec53e636aebc954cd294fe819823b",
+            "right_labels": "e7a3fa893dcd1ae7b11c0e80a875aad5ebf03e6bc0e7d9ce3200fc6d4cea036d"
+          },
+          "known_empty_units": 0,
+          "known_fraction": 0.0,
+          "max_observed_dual_visible_rgb_disagreement": 0.0,
+          "plane_surface_units": [
+            0,
+            0,
+            0
+          ],
+          "plane_tests": 152064,
+          "raw_interleaved_f32le_sha256": "12a3ad3ad4590766fe5a7b15252d31835a6773425943fcb4819d38529438d592",
+          "single_left_surface_units": 0,
+          "single_right_surface_units": 0,
+          "source_frame": 2101,
+          "surface_coverage_units": 0,
+          "target_intervals": 50688,
+          "total_coverage_units": 63360,
+          "unknown_units": 63360,
+          "view_straight_rgba_f32le_sha256": "e7a3fa893dcd1ae7b11c0e80a875aad5ebf03e6bc0e7d9ce3200fc6d4cea036d"
+        }
+      },
+      {
+        "frame": 2102,
+        "raw_exact_f32_words": 88704,
+        "view_exact_f32_words": 50688,
+        "oracle": {
+          "total_coverage_units": 63360,
+          "surface_coverage_units": 0,
+          "known_empty_units": 0,
+          "unknown_units": 63360,
+          "single_left_surface_units": 0,
+          "single_right_surface_units": 0,
+          "dual_visible_surface_units": 0,
+          "plane_surface_units": [
+            0,
+            0,
+            0
+          ],
+          "fully_known_pixels": 0,
+          "fully_unknown_pixels": 12672,
+          "max_observed_dual_visible_rgb_disagreement": 0.0,
+          "known_fraction": 0.0
+        },
+        "native": {
+          "coverage_denominator": 5,
+          "dual_visible_surface_units": 0,
+          "exact_constant_straight_pixels": 0,
+          "fully_known_pixels": 0,
+          "fully_unknown_pixels": 12672,
+          "input_rgba_f32le_sha256": {
+            "left": "0244de1d7116bfc0fb18fffd85e782ffc81916da6101066eb3d149214a622fb1",
+            "left_labels": "e7a3fa893dcd1ae7b11c0e80a875aad5ebf03e6bc0e7d9ce3200fc6d4cea036d",
+            "right": "37fe68abfb862115df20f141c273ba675d7b1e24671f9fde979d1ea6121fba8c",
+            "right_labels": "e7a3fa893dcd1ae7b11c0e80a875aad5ebf03e6bc0e7d9ce3200fc6d4cea036d"
+          },
+          "known_empty_units": 0,
+          "known_fraction": 0.0,
+          "max_observed_dual_visible_rgb_disagreement": 0.0,
+          "plane_surface_units": [
+            0,
+            0,
+            0
+          ],
+          "plane_tests": 152064,
+          "raw_interleaved_f32le_sha256": "12a3ad3ad4590766fe5a7b15252d31835a6773425943fcb4819d38529438d592",
+          "single_left_surface_units": 0,
+          "single_right_surface_units": 0,
+          "source_frame": 2102,
+          "surface_coverage_units": 0,
+          "target_intervals": 50688,
+          "total_coverage_units": 63360,
+          "unknown_units": 63360,
+          "view_straight_rgba_f32le_sha256": "e7a3fa893dcd1ae7b11c0e80a875aad5ebf03e6bc0e7d9ce3200fc6d4cea036d"
+        }
+      },
+      {
+        "frame": 2103,
+        "raw_exact_f32_words": 88704,
+        "view_exact_f32_words": 50688,
+        "oracle": {
+          "total_coverage_units": 63360,
+          "surface_coverage_units": 0,
+          "known_empty_units": 0,
+          "unknown_units": 63360,
+          "single_left_surface_units": 0,
+          "single_right_surface_units": 0,
+          "dual_visible_surface_units": 0,
+          "plane_surface_units": [
+            0,
+            0,
+            0
+          ],
+          "fully_known_pixels": 0,
+          "fully_unknown_pixels": 12672,
+          "max_observed_dual_visible_rgb_disagreement": 0.0,
+          "known_fraction": 0.0
+        },
+        "native": {
+          "coverage_denominator": 5,
+          "dual_visible_surface_units": 0,
+          "exact_constant_straight_pixels": 0,
+          "fully_known_pixels": 0,
+          "fully_unknown_pixels": 12672,
+          "input_rgba_f32le_sha256": {
+            "left": "397b7186f6559834327fe11d9d999556c238578f9e1e060efc6a1853876f29c5",
+            "left_labels": "e7a3fa893dcd1ae7b11c0e80a875aad5ebf03e6bc0e7d9ce3200fc6d4cea036d",
+            "right": "69930b868d32576434fbb16de1114f0409ddba79959d916da3f7c28913176442",
+            "right_labels": "e7a3fa893dcd1ae7b11c0e80a875aad5ebf03e6bc0e7d9ce3200fc6d4cea036d"
+          },
+          "known_empty_units": 0,
+          "known_fraction": 0.0,
+          "max_observed_dual_visible_rgb_disagreement": 0.0,
+          "plane_surface_units": [
+            0,
+            0,
+            0
+          ],
+          "plane_tests": 152064,
+          "raw_interleaved_f32le_sha256": "12a3ad3ad4590766fe5a7b15252d31835a6773425943fcb4819d38529438d592",
+          "single_left_surface_units": 0,
+          "single_right_surface_units": 0,
+          "source_frame": 2103,
+          "surface_coverage_units": 0,
+          "target_intervals": 50688,
+          "total_coverage_units": 63360,
+          "unknown_units": 63360,
+          "view_straight_rgba_f32le_sha256": "e7a3fa893dcd1ae7b11c0e80a875aad5ebf03e6bc0e7d9ce3200fc6d4cea036d"
+        }
+      }
+    ],
+    "empty": [
+      {
+        "frame": 2101,
+        "raw_exact_f32_words": 88704,
+        "view_exact_f32_words": 50688,
+        "oracle": {
+          "total_coverage_units": 63360,
+          "surface_coverage_units": 0,
+          "known_empty_units": 63360,
+          "unknown_units": 0,
+          "single_left_surface_units": 0,
+          "single_right_surface_units": 0,
+          "dual_visible_surface_units": 0,
+          "plane_surface_units": [
+            0,
+            0,
+            0
+          ],
+          "fully_known_pixels": 12672,
+          "fully_unknown_pixels": 0,
+          "max_observed_dual_visible_rgb_disagreement": 0.0,
+          "known_fraction": 1.0
+        },
+        "native": {
+          "coverage_denominator": 5,
+          "dual_visible_surface_units": 0,
+          "exact_constant_straight_pixels": 0,
+          "fully_known_pixels": 12672,
+          "fully_unknown_pixels": 0,
+          "input_rgba_f32le_sha256": {
+            "left": "5965578255e460a1a31c83fd77c03feebe57450219fdda351e02a85e6e8cbd7f",
+            "left_labels": "131c7252e860f75cb937b004c642704d80df2c6a2cca0a1969dcb1cc43ea8be2",
+            "right": "5b9474bb326aa12c4483ea8375b5617fcf37b7f532b4079e4504124e4262c50d",
+            "right_labels": "131c7252e860f75cb937b004c642704d80df2c6a2cca0a1969dcb1cc43ea8be2"
+          },
+          "known_empty_units": 63360,
+          "known_fraction": 1.0,
+          "max_observed_dual_visible_rgb_disagreement": 0.0,
+          "plane_surface_units": [
+            0,
+            0,
+            0
+          ],
+          "plane_tests": 152064,
+          "raw_interleaved_f32le_sha256": "f1def5867a3bb0968f5a9269ff8e0a07e6db2c1f0965889a078f2b992474768e",
+          "single_left_surface_units": 0,
+          "single_right_surface_units": 0,
+          "source_frame": 2101,
+          "surface_coverage_units": 0,
+          "target_intervals": 50688,
+          "total_coverage_units": 63360,
+          "unknown_units": 0,
+          "view_straight_rgba_f32le_sha256": "e7a3fa893dcd1ae7b11c0e80a875aad5ebf03e6bc0e7d9ce3200fc6d4cea036d"
+        }
+      },
+      {
+        "frame": 2102,
+        "raw_exact_f32_words": 88704,
+        "view_exact_f32_words": 50688,
+        "oracle": {
+          "total_coverage_units": 63360,
+          "surface_coverage_units": 0,
+          "known_empty_units": 63360,
+          "unknown_units": 0,
+          "single_left_surface_units": 0,
+          "single_right_surface_units": 0,
+          "dual_visible_surface_units": 0,
+          "plane_surface_units": [
+            0,
+            0,
+            0
+          ],
+          "fully_known_pixels": 12672,
+          "fully_unknown_pixels": 0,
+          "max_observed_dual_visible_rgb_disagreement": 0.0,
+          "known_fraction": 1.0
+        },
+        "native": {
+          "coverage_denominator": 5,
+          "dual_visible_surface_units": 0,
+          "exact_constant_straight_pixels": 0,
+          "fully_known_pixels": 12672,
+          "fully_unknown_pixels": 0,
+          "input_rgba_f32le_sha256": {
+            "left": "473d7e9ad2f5e4a5cf1f09e8cff676836c7d8d13fae7b3bed67b5a351401f7f7",
+            "left_labels": "131c7252e860f75cb937b004c642704d80df2c6a2cca0a1969dcb1cc43ea8be2",
+            "right": "b61472f991453c7e2d82483a68c7483a6285260181e72061d14d82bf12618144",
+            "right_labels": "131c7252e860f75cb937b004c642704d80df2c6a2cca0a1969dcb1cc43ea8be2"
+          },
+          "known_empty_units": 63360,
+          "known_fraction": 1.0,
+          "max_observed_dual_visible_rgb_disagreement": 0.0,
+          "plane_surface_units": [
+            0,
+            0,
+            0
+          ],
+          "plane_tests": 152064,
+          "raw_interleaved_f32le_sha256": "f1def5867a3bb0968f5a9269ff8e0a07e6db2c1f0965889a078f2b992474768e",
+          "single_left_surface_units": 0,
+          "single_right_surface_units": 0,
+          "source_frame": 2102,
+          "surface_coverage_units": 0,
+          "target_intervals": 50688,
+          "total_coverage_units": 63360,
+          "unknown_units": 0,
+          "view_straight_rgba_f32le_sha256": "e7a3fa893dcd1ae7b11c0e80a875aad5ebf03e6bc0e7d9ce3200fc6d4cea036d"
+        }
+      },
+      {
+        "frame": 2103,
+        "raw_exact_f32_words": 88704,
+        "view_exact_f32_words": 50688,
+        "oracle": {
+          "total_coverage_units": 63360,
+          "surface_coverage_units": 0,
+          "known_empty_units": 63360,
+          "unknown_units": 0,
+          "single_left_surface_units": 0,
+          "single_right_surface_units": 0,
+          "dual_visible_surface_units": 0,
+          "plane_surface_units": [
+            0,
+            0,
+            0
+          ],
+          "fully_known_pixels": 12672,
+          "fully_unknown_pixels": 0,
+          "max_observed_dual_visible_rgb_disagreement": 0.0,
+          "known_fraction": 1.0
+        },
+        "native": {
+          "coverage_denominator": 5,
+          "dual_visible_surface_units": 0,
+          "exact_constant_straight_pixels": 0,
+          "fully_known_pixels": 12672,
+          "fully_unknown_pixels": 0,
+          "input_rgba_f32le_sha256": {
+            "left": "b34bf794f85ec6f1684f857b76a31ce367fc21f7b6896f3963e0f90503512733",
+            "left_labels": "131c7252e860f75cb937b004c642704d80df2c6a2cca0a1969dcb1cc43ea8be2",
+            "right": "9a3edb99a9d776da63f8be560b69eabbf38d74a8ff37de1832d8eb39e7ec48a5",
+            "right_labels": "131c7252e860f75cb937b004c642704d80df2c6a2cca0a1969dcb1cc43ea8be2"
+          },
+          "known_empty_units": 63360,
+          "known_fraction": 1.0,
+          "max_observed_dual_visible_rgb_disagreement": 0.0,
+          "plane_surface_units": [
+            0,
+            0,
+            0
+          ],
+          "plane_tests": 152064,
+          "raw_interleaved_f32le_sha256": "f1def5867a3bb0968f5a9269ff8e0a07e6db2c1f0965889a078f2b992474768e",
+          "single_left_surface_units": 0,
+          "single_right_surface_units": 0,
+          "source_frame": 2103,
+          "surface_coverage_units": 0,
+          "target_intervals": 50688,
+          "total_coverage_units": 63360,
+          "unknown_units": 0,
+          "view_straight_rgba_f32le_sha256": "e7a3fa893dcd1ae7b11c0e80a875aad5ebf03e6bc0e7d9ce3200fc6d4cea036d"
+        }
+      }
+    ]
+  },
+  "negative": {
+    "bad_manifest_pin": "synthesize_verified_rectified_stereo_intermediate_view_sequence: stereo view left: reviewed registered plate manifest SHA256 mismatch",
+    "canonical_role_alias": "synthesize_verified_rectified_stereo_intermediate_view_sequence: stereo view requires distinct actual canonical role directories; original view/labels cannot alias",
+    "physical_role_alias": "synthesize_verified_rectified_stereo_intermediate_view_sequence: stereo view right_labels: stereo independently reviewed originals require distinct physical source files; hardlink alias refused",
+    "wrong_rectification": "synthesize_verified_rectified_stereo_intermediate_view_sequence: stereo view request: unknown variant `guess`, expected `parallel_common_focal_equal_principal_point_horizontal`\narguments of synthesize_verified_rectified_stereo_intermediate_view_sequence: left: object (required); right: object (required); left_labels: object (required); right_labels: object (required); dest_dir: string (required) \u2014 Absolute absent combined raw coverage and verified observed\u2026; rectification_profile: parallel_common_focal_equal_principal_point_horizontal (required); surface_model: reviewed_opaque_front_parallel_piecewise_constant_camera_cells (required); radiance_model: reviewed_view_independent_scene_linear_radiance (required); rate_num: integer (required); rate_den: integer (required); common_focal_px: number (required); baseline_meters: number (required); disparities_near_to_far: [integer] (required) \u2014 Exact strictly descending reviewed positive integer endpoint\u2026; target_num: integer (required); target_den: integer (required); max_pair_rgb_disagreement: number (required); min_known_fraction: number (required)",
+    "unsupported_surface_model": "synthesize_verified_rectified_stereo_intermediate_view_sequence: stereo view request: unknown variant `general_3d`, expected `reviewed_opaque_front_parallel_piecewise_constant_camera_cells`\narguments of synthesize_verified_rectified_stereo_intermediate_view_sequence: left: object (required); right: object (required); left_labels: object (required); right_labels: object (required); dest_dir: string (required) \u2014 Absolute absent combined raw coverage and verified observed\u2026; rectification_profile: parallel_common_focal_equal_principal_point_horizontal (required); surface_model: reviewed_opaque_front_parallel_piecewise_constant_camera_cells (required); radiance_model: reviewed_view_independent_scene_linear_radiance (required); rate_num: integer (required); rate_den: integer (required); common_focal_px: number (required); baseline_meters: number (required); disparities_near_to_far: [integer] (required) \u2014 Exact strictly descending reviewed positive integer endpoint\u2026; target_num: integer (required); target_den: integer (required); max_pair_rgb_disagreement: number (required); min_known_fraction: number (required)",
+    "unsupported_radiance_model": "synthesize_verified_rectified_stereo_intermediate_view_sequence: stereo view request: unknown variant `specular_view_dependent`, expected `reviewed_view_independent_scene_linear_radiance`\narguments of synthesize_verified_rectified_stereo_intermediate_view_sequence: left: object (required); right: object (required); left_labels: object (required); right_labels: object (required); dest_dir: string (required) \u2014 Absolute absent combined raw coverage and verified observed\u2026; rectification_profile: parallel_common_focal_equal_principal_point_horizontal (required); surface_model: reviewed_opaque_front_parallel_piecewise_constant_camera_cells (required); radiance_model: reviewed_view_independent_scene_linear_radiance (required); rate_num: integer (required); rate_den: integer (required); common_focal_px: number (required); baseline_meters: number (required); disparities_near_to_far: [integer] (required) \u2014 Exact strictly descending reviewed positive integer endpoint\u2026; target_num: integer (required); target_den: integer (required); max_pair_rgb_disagreement: number (required); min_known_fraction: number (required)",
+    "wrong_source_clock": "synthesize_verified_rectified_stereo_intermediate_view_sequence: stereo view exact synchronized pictures/labels raster, rational rate, frame identities/count, gamut and white reference required\narguments of synthesize_verified_rectified_stereo_intermediate_view_sequence: left: object (required); right: object (required); left_labels: object (required); right_labels: object (required); dest_dir: string (required) \u2014 Absolute absent combined raw coverage and verified observed\u2026; rectification_profile: parallel_common_focal_equal_principal_point_horizontal (required); surface_model: reviewed_opaque_front_parallel_piecewise_constant_camera_cells (required); radiance_model: reviewed_view_independent_scene_linear_radiance (required); rate_num: integer (required); rate_den: integer (required); common_focal_px: number (required); baseline_meters: number (required); disparities_near_to_far: [integer] (required) \u2014 Exact strictly descending reviewed positive integer endpoint\u2026; target_num: integer (required); target_den: integer (required); max_pair_rgb_disagreement: number (required); min_known_fraction: number (required)",
+    "wrong_source_frame_identity": "synthesize_verified_rectified_stereo_intermediate_view_sequence: stereo view exact synchronized pictures/labels raster, rational rate, frame identities/count, gamut and white reference required\narguments of synthesize_verified_rectified_stereo_intermediate_view_sequence: left: object (required); right: object (required); left_labels: object (required); right_labels: object (required); dest_dir: string (required) \u2014 Absolute absent combined raw coverage and verified observed\u2026; rectification_profile: parallel_common_focal_equal_principal_point_horizontal (required); surface_model: reviewed_opaque_front_parallel_piecewise_constant_camera_cells (required); radiance_model: reviewed_view_independent_scene_linear_radiance (required); rate_num: integer (required); rate_den: integer (required); common_focal_px: number (required); baseline_meters: number (required); disparities_near_to_far: [integer] (required) \u2014 Exact strictly descending reviewed positive integer endpoint\u2026; target_num: integer (required); target_den: integer (required); max_pair_rgb_disagreement: number (required); min_known_fraction: number (required)",
+    "invalid_disparity_order": "synthesize_verified_rectified_stereo_intermediate_view_sequence: stereo view requires 2..8 distinct reviewed positive integer disparities 128..1 in strict near-to-far order",
+    "duplicate_plane": "synthesize_verified_rectified_stereo_intermediate_view_sequence: stereo view requires 2..8 distinct reviewed positive integer disparities 128..1 in strict near-to-far order",
+    "one_plane": "synthesize_verified_rectified_stereo_intermediate_view_sequence: stereo view requires 2..8 distinct reviewed positive integer disparities 128..1 in strict near-to-far order",
+    "endpoint_extrapolation": "synthesize_verified_rectified_stereo_intermediate_view_sequence: stereo view requires canonical strict interior rational target camera fraction with denominator 2..4096",
+    "unreduced_target_clock": "synthesize_verified_rectified_stereo_intermediate_view_sequence: stereo view requires canonical strict interior rational target camera fraction with denominator 2..4096",
+    "invalid_physical_baseline": "synthesize_verified_rectified_stereo_intermediate_view_sequence: stereo view requires finite reviewed physical focal/baseline and bounded RGB-agreement/known-coverage gates",
+    "invalid_radiance_gate": "synthesize_verified_rectified_stereo_intermediate_view_sequence: stereo view requires finite reviewed physical focal/baseline and bounded RGB-agreement/known-coverage gates",
+    "required_full_coverage": "synthesize_verified_rectified_stereo_intermediate_view_sequence: stereo view frame 2101: stereo view actual known coverage 0.9931818181818182 below reviewed minimum 1; no unknown rays invented\narguments of synthesize_verified_rectified_stereo_intermediate_view_sequence: left: object (required); right: object (required); left_labels: object (required); right_labels: object (required); dest_dir: string (required) \u2014 Absolute absent combined raw coverage and verified observed\u2026; rectification_profile: parallel_common_focal_equal_principal_point_horizontal (required); surface_model: reviewed_opaque_front_parallel_piecewise_constant_camera_cells (required); radiance_model: reviewed_view_independent_scene_linear_radiance (required); rate_num: integer (required); rate_den: integer (required); common_focal_px: number (required); baseline_meters: number (required); disparities_near_to_far: [integer] (required) \u2014 Exact strictly descending reviewed positive integer endpoint\u2026; target_num: integer (required); target_den: integer (required); max_pair_rgb_disagreement: number (required); min_known_fraction: number (required)",
+    "actual_coverage_roundup_boundary": "synthesize_verified_rectified_stereo_intermediate_view_sequence: stereo view frame 2102: stereo view actual known coverage 0.9925978535353536 below reviewed minimum 0.9925978535353536; no unknown rays invented\narguments of synthesize_verified_rectified_stereo_intermediate_view_sequence: left: object (required); right: object (required); left_labels: object (required); right_labels: object (required); dest_dir: string (required) \u2014 Absolute absent combined raw coverage and verified observed\u2026; rectification_profile: parallel_common_focal_equal_principal_point_horizontal (required); surface_model: reviewed_opaque_front_parallel_piecewise_constant_camera_cells (required); radiance_model: reviewed_view_independent_scene_linear_radiance (required); rate_num: integer (required); rate_den: integer (required); common_focal_px: number (required); baseline_meters: number (required); disparities_near_to_far: [integer] (required) \u2014 Exact strictly descending reviewed positive integer endpoint\u2026; target_num: integer (required); target_den: integer (required); max_pair_rgb_disagreement: number (required); min_known_fraction: number (required)",
+    "noncanonical_label": "synthesize_verified_rectified_stereo_intermediate_view_sequence: stereo view frame 2101: stereo view reviewed labels require exact canonical RGB disparity and binary known alpha at (18,20)",
+    "unknown_label_payload": "synthesize_verified_rectified_stereo_intermediate_view_sequence: stereo view frame 2101: stereo view reviewed labels require exact canonical RGB disparity and binary known alpha at (18,20)",
+    "unreviewed_visible_disparity": "synthesize_verified_rectified_stereo_intermediate_view_sequence: stereo view frame 2101: stereo view original visible label not in reviewed disparity planes at (18,20)",
+    "partial_visible_picture": "synthesize_verified_rectified_stereo_intermediate_view_sequence: stereo view frame 2101: stereo view reviewed visible surface must have actual opaque bounded signed HDR RGB [-64,64] at (18,20)\narguments of synthesize_verified_rectified_stereo_intermediate_view_sequence: left: object (required); right: object (required); left_labels: object (required); right_labels: object (required); dest_dir: string (required) \u2014 Absolute absent combined raw coverage and verified observed\u2026; rectification_profile: parallel_common_focal_equal_principal_point_horizontal (required); surface_model: reviewed_opaque_front_parallel_piecewise_constant_camera_cells (required); radiance_model: reviewed_view_independent_scene_linear_radiance (required); rate_num: integer (required); rate_den: integer (required); common_focal_px: number (required); baseline_meters: number (required); disparities_near_to_far: [integer] (required) \u2014 Exact strictly descending reviewed positive integer endpoint\u2026; target_num: integer (required); target_den: integer (required); max_pair_rgb_disagreement: number (required); min_known_fraction: number (required)",
+    "unbounded_visible_picture": "synthesize_verified_rectified_stereo_intermediate_view_sequence: stereo view frame 2101: stereo view reviewed visible surface must have actual opaque bounded signed HDR RGB [-64,64] at (18,20)\narguments of synthesize_verified_rectified_stereo_intermediate_view_sequence: left: object (required); right: object (required); left_labels: object (required); right_labels: object (required); dest_dir: string (required) \u2014 Absolute absent combined raw coverage and verified observed\u2026; rectification_profile: parallel_common_focal_equal_principal_point_horizontal (required); surface_model: reviewed_opaque_front_parallel_piecewise_constant_camera_cells (required); radiance_model: reviewed_view_independent_scene_linear_radiance (required); rate_num: integer (required); rate_den: integer (required); common_focal_px: number (required); baseline_meters: number (required); disparities_near_to_far: [integer] (required) \u2014 Exact strictly descending reviewed positive integer endpoint\u2026; target_num: integer (required); target_den: integer (required); max_pair_rgb_disagreement: number (required); min_known_fraction: number (required)",
+    "known_empty_nonzero_alpha": "synthesize_verified_rectified_stereo_intermediate_view_sequence: stereo view frame 2101: stereo view reviewed empty ray requires actual zero picture alpha at (5,0)",
+    "actual_presence_absence_contradiction": "synthesize_verified_rectified_stereo_intermediate_view_sequence: stereo view frame 2101: stereo view actual presence/free-space contradiction at target (8,12) plane disparity 14",
+    "actual_dual_radiance_mismatch": "synthesize_verified_rectified_stereo_intermediate_view_sequence: stereo view frame 2101: stereo view actual dual visible radiance disagreement at target (6,12) disparity 2 channel 0: 0.0004000067710876465",
+    "actual_dual_rgb_subnormal_threshold": "synthesize_verified_rectified_stereo_intermediate_view_sequence: stereo view frame 2101: stereo view actual dual visible radiance disagreement at target (6,12) disparity 2 channel 0: 0.03125",
+    "decoded_role_plane_budget": "synthesize_verified_rectified_stereo_intermediate_view_sequence: stereo view bounded decoded source/view/raw plane work or output bytes exceeded",
+    "actual_original_same_stat_pin": "synthesize_verified_rectified_stereo_intermediate_view_sequence: stereo view left: registered plate original bytes differ from reviewed SHA256",
+    "late_consumed_original": "synthesize_verified_rectified_stereo_intermediate_view_sequence: stereo view left: registered plate original bytes differ from reviewed SHA256",
+    "late_staged_raw": "synthesize_verified_rectified_stereo_intermediate_view_sequence: stereo view actual staged raw utility bytes changed before publication",
+    "late_staged_extra": "synthesize_verified_rectified_stereo_intermediate_view_sequence: stereo view staged view contains an unexpected member or file type\narguments of synthesize_verified_rectified_stereo_intermediate_view_sequence: left: object (required); right: object (required); left_labels: object (required); right_labels: object (required); dest_dir: string (required) \u2014 Absolute absent combined raw coverage and verified observed\u2026; rectification_profile: parallel_common_focal_equal_principal_point_horizontal (required); surface_model: reviewed_opaque_front_parallel_piecewise_constant_camera_cells (required); radiance_model: reviewed_view_independent_scene_linear_radiance (required); rate_num: integer (required); rate_den: integer (required); common_focal_px: number (required); baseline_meters: number (required); disparities_near_to_far: [integer] (required) \u2014 Exact strictly descending reviewed positive integer endpoint\u2026; target_num: integer (required); target_den: integer (required); max_pair_rgb_disagreement: number (required); min_known_fraction: number (required)",
+    "late_staged_view": "synthesize_verified_rectified_stereo_intermediate_view_sequence: stereo view staged view frame changed before outer publication",
+    "occupied_destination": "synthesize_verified_rectified_stereo_intermediate_view_sequence: stereo view verified raw/view destination or staged member already exists",
+    "raw_not_picture_manifest": "ingest_verified_exr_sequence: invalid EXR sequence manifest: unknown field `channels`, expected one of `schema`, `width`, `height`, `first_frame`, `rate`, `transfer`, `gamut`, `reference_white_nits`, `alpha`, `storage`, `frames` at line 2 column 12\narguments of ingest_verified_exr_sequence: directory: string (required) \u2014 absolute local directory with manifest.json and exact numbered\u2026; manifest_sha256: string (required) \u2014 reviewed SHA-256 of exact manifest.json bytes; track_id: string (required) \u2014 existing empty active unlocked destination track; record_start_frame: integer (required); dry_run: boolean \u2014 verify and return planned IDs without mutating the project"
+  },
+  "late_output_race_witness": {
+    "raw": "<WORKSPACE>/w43-stereo-view-e6927a3b/left/frame_00002101.exr",
+    "extra": "<WORKSPACE>/w43-stereo-view-e6927a3b/left/frame_00002101.exr",
+    "view": "<WORKSPACE>/w43-stereo-view-e6927a3b/left/frame_00002101.exr"
+  },
+  "complete_external_receipt_sha256": "b911c899cacbcf01175fa6fd5334a25e6c3ae959cadc3ae2d0c8172413eadb39",
+  "published_native_manifest_sha256": "fcf4f13501b41ebaa5932413c1ee6fb49b74a8a104856f24670595af1e5f3331",
+  "published_view_manifest_sha256": "12f6daf0e8e48b5904d5ac305f6e56b957e7c4f05412a8750e154d02d9888d34",
+  "primary_files_sha256": {
+    "disocclusion-detail.png": "d726e8af4e9aa4db079172b439dc47b4d510ee1f14507add1023989cc41733ac",
+    "comparison.png": "25d0eafc608fb5a517fc5f9ec3c749196e00b448cb3dd410633452145241f122",
+    "right_labels/frame_00002103.exr": "43405e4de07ebd1e90079f4f1a49728cfbb3ba69f79e15a8d4e5564f9b2dc568",
+    "right_labels/manifest.json": "bd499d2de620a4cc08ccccef6e165f7b58793d69b6522180dc69e7451f6b943c",
+    "right_labels/frame_00002101.exr": "36846482075e4893ddba5f4c9ec599c3ac0933da9a7cbb80d383a0e8a57ba862",
+    "right_labels/frame_00002102.exr": "ab8f09fdc0a7a946803fe94976480095cb9029ebbc0c4c7532d76652e3ce42c2",
+    "right/frame_00002103.exr": "298a27aeafbe9c2ba5e1c0bb370b62ed68f1763cb9e969a095d0e27cb76bb91a",
+    "right/manifest.json": "28a624c42e530773ffd68c334a2046bb89b416b4bd210c082b505e5e7d88f157",
+    "right/frame_00002101.exr": "927e95e619e9a560201698efeb9dc237c934a7078679af1f2bee0b23ca6a4ecd",
+    "right/frame_00002102.exr": "32024c9712da328689d1383e0157ed9de8e04236602fd2213317509cde59c3a4",
+    "left/frame_00002103.exr": "2483c20aae52975f9afcd1cb10e5ff177f4d8d398b380f2cf63c45d8df1085d7",
+    "left/manifest.json": "59c599a8d4a4eff5108fff2874645a2b0ced25e1b985e289fa68c691470acfa7",
+    "left/frame_00002101.exr": "6e928a093a0f0fd38e9d4f8195b6974e0008569f9f8050a035dc6b2ca40bd7ff",
+    "left/frame_00002102.exr": "72c884aed080840c1b1e538425fbd86ca1d9b06c841545c9acfefefb508d9c96",
+    "intermediate/frame_00002103.exr": "a5923a77f79a0a3629be910d4993a5a997d6f73a20fc17f96d50119c9af9c469",
+    "intermediate/manifest.json": "fcf4f13501b41ebaa5932413c1ee6fb49b74a8a104856f24670595af1e5f3331",
+    "intermediate/provenance.json": "df1455ac3cc03f5f05676cddcd27662463b19749ef96ab24b989847470eb29a9",
+    "intermediate/frame_00002101.exr": "1271e8229a30804b1f475f52651ec10e1a17ac679ab7cf14841e53802ff706dc",
+    "intermediate/frame_00002102.exr": "fc294f4bbc7b1af42e2972f03f59a76152e58bb94a6c7e39b5cce8c658303038",
+    "left_labels/frame_00002103.exr": "14d71227a22ba9f78b3dac977850a12c4535d2a5b724ac68a0c71f2b3c66a85e",
+    "left_labels/manifest.json": "0ea56b4f77f3999c8eede326d3ef2891e3ec356a7aa15107fff8ca0a56de5539",
+    "left_labels/frame_00002101.exr": "0c54fa33efad151d551b0d17ae30de41de3f6b2dd70cf034dddf3cac73d5d0b2",
+    "left_labels/frame_00002102.exr": "16dbf5164f8989c160632dfe67dab0978cd6902a5a2ace8634a91f007d3cb93e",
+    "intermediate/view/frame_00002103.exr": "688094bbb0824452fbe52f74ba469f382f23f88db3d3f3541b954f8bd080de90",
+    "intermediate/view/manifest.json": "12f6daf0e8e48b5904d5ac305f6e56b957e7c4f05412a8750e154d02d9888d34",
+    "intermediate/view/provenance.json": "56f1341a83674b964f193a423c8558acbc1431f2f1641a32c5e83651f2ff81d3",
+    "intermediate/view/frame_00002101.exr": "7b604dd6618822f344013a6dddd0d4959fba732d611c364a1445a94e01d683d8",
+    "intermediate/view/frame_00002102.exr": "10413b51aeeabe7c6e9eedc4d306e97e440f857f09149b9ff7f3ab056fcfa89c"
+  }
+}

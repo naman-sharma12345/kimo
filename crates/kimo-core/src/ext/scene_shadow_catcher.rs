@@ -107,6 +107,9 @@ fn write_composite(frame: &Frame, path: &str, gamut: usize, white: f64, clock: O
     write_composite_profile(frame,path,gamut,white,clock,calibrated_lens,false,false,false)
 }
 fn write_composite_profile(frame: &Frame, path: &str, gamut: usize, white: f64, clock: Option<(i64,i64,i64)>, calibrated_lens:bool, photographic_glass:bool, photographic_reflection:bool, photographic_volume:bool) -> Result<(), String> {
+    write_composite_optical_profile(frame,path,gamut,white,clock,calibrated_lens,photographic_glass,photographic_reflection,photographic_volume,false)
+}
+fn write_composite_optical_profile(frame: &Frame, path: &str, gamut: usize, white: f64, clock: Option<(i64,i64,i64)>, calibrated_lens:bool, photographic_glass:bool, photographic_reflection:bool, photographic_volume:bool, photographic_multiscatter:bool) -> Result<(),String> {
     use exr::{meta::attribute::Chromaticities, prelude::*};
     crate::color::frame::validate(frame)?;
     let (p,w) = crate::color::managed::chroma(gamut);
@@ -129,6 +132,9 @@ fn write_composite_profile(frame: &Frame, path: &str, gamut: usize, white: f64, 
         }
         if photographic_volume {
             attributes.comments=Some(Text::from("Finished opaque scene-linear registered heterogeneous volume shot. Exact world voxel Beer-Lambert optical depth, deterministic actual single scattering and emission, native opaque real/virtual visibility and finite light segments; author-declared frozen original radiance terminal. No inferred depth or multiple scattering. Straight RGBA A=1, canonical frame clock."));
+        }
+        if photographic_multiscatter {
+            attributes.comments=Some(Text::from("Finished opaque scene-linear registered heterogeneous multiple-scattering medium. Conservative positive finite-volume discrete ordinates, certified represented radiance fixed point, exact piecewise-constant world voxel Beer reconstruction with known incoming boundary separate from immutable photographed camera terminal. No inferred plate lighting, embedded surface coupling or continuum error claim. Straight RGBA A=1, canonical frame clock."));
         }
         let color_id=["lin_rec709_scene","lin_rec2020_scene","lin_p3d65_scene","lin_ap1_scene","lin_ap0_scene"].get(gamut).ok_or("registered shot requires supported canonical scene-linear ColorInteropID")?;
         attributes.other.insert(Text::from("colorInteropID"),AttributeValue::Text(Text::from(*color_id)));
@@ -323,7 +329,7 @@ pub fn commands() -> Vec<Command> {
         ("output_dir",s("new absolute directory; verified EXR sequence plus provenance; no overwrite")),
     ],&["scene","animation","options","plate_directory","manifest_sha256","registration","shutter","output_dir"]),
     run:run_composite_sequence
-},photographic_glass_command(),participating_volume_command(),geometric_displacement_command(),interactive_mesh_light_command(),cloth_sequence_command(),cloth_cache_command(),curve_sequence_command(),curve_stream_command(),radiosity_diagnostic_command(),radiosity_sequence_command(),glossy_diagnostic_command(),glossy_sequence_command()]
+},photographic_glass_command(),participating_volume_command(),geometric_displacement_command(),interactive_mesh_light_command(),cloth_sequence_command(),cloth_cache_command(),curve_sequence_command(),curve_stream_command(),radiosity_diagnostic_command(),radiosity_sequence_command(),glossy_diagnostic_command(),glossy_sequence_command(),multiscatter_diagnostic_command(),multiscatter_sequence_command()]
 }
 
 fn run_composite_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
@@ -1366,6 +1372,113 @@ fn run_glossy_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
         "compiled_triangle_samples":runner.compiled_triangle_samples(),"samples_per_pixel":runner.samples_per_pixel(),
         "single_bounce":true,"joint_before_resolve":true,"source_snapshot_sha_verified":true,
         "output_words_reopened_verified":true,"continuous_angular_error_certified":false});
+    if let Some(grid)=&calibrated{response["calibrated_lens_stats"]=json!(grid.stats());}
+    Ok(response)
+}
+
+fn multiscatter_volume_schema()->Value{
+    let rgb=|cap:f64|json!({"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":0,"maximum":cap}});
+    json!({"type":"object","properties":{
+        "bounds_min":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}},
+        "bounds_max":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}},
+        "dimensions":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"integer","minimum":1,"maximum":32}},
+        "density":{"type":"array","maxItems":4096,"items":{"type":"number","minimum":0,"maximum":64},"description":"Complete x-fast, then y, then z world-axis F32 cell densities."},
+        "extinction_per_density_unit":rgb(1e4),"scattering_albedo_rgb":rgb(0.85),
+        "emission_per_density_unit":{"type":"array","maxItems":4096,"items":rgb(1e6),"description":"Complete same-order per-cell per-density emitted radiance per unit world length; zero in empty cells."},
+        "incoming_face_radiance":{"type":"array","minItems":6,"maxItems":6,"items":rgb(1e6),"description":"Known incoming constant radiance for each boundary face in -X,+X,-Y,+Y,-Z,+Z order, not inferred from the photo."},
+        "directions":{"type":"integer","enum":[8,24,48]},"max_iterations":{"type":"integer","minimum":2,"maximum":128},
+        "absolute_radiance_tolerance":{"type":"number","minimum":1e-12,"maximum":1e-3}},
+        "required":["bounds_min","bounds_max","dimensions","density","extinction_per_density_unit","scattering_albedo_rgb",
+            "emission_per_density_unit","incoming_face_radiance","directions","max_iterations","absolute_radiance_tolerance"],"additionalProperties":false})
+}
+fn multiscatter_diagnostic_command()->Command{
+    Command{name:"solve_scene3d_multiscatter_volume",
+        description:"Solve a native heterogeneous stationary RGB multiple-scattering medium with known six-face incoming radiance and per-cell emission. Positive conservative first-order finite-volume upwind discrete ordinates, isotropic scattering, albedo <=.85, exact rational equal weights on 8/24/48 cube-symmetric directions. Directed-rounding residual and contraction certify the represented linear system; shared face flux cancels exactly, energy bounds include absorption and escaping radiance. Return complete represented cell coefficients, unscattered and converged angular means, error and energy enclosures. Refuse nonconvergence and unsupported data, no clipping. No continuum accuracy, arbitrary boundary transport or surface coupling claim.",
+        mutates:false,schema:obj(vec![("volume",multiscatter_volume_schema())],&["volume"]),run:run_multiscatter_diagnostic}
+}
+fn run_multiscatter_diagnostic(_: &mut Session,a:&Value)->Result<Value,String>{
+    use crate::threed::scene_beauty::{MultiScatterVolume,solve_multiscatter_volume};
+    if a.as_object().is_none_or(|m|m.keys().any(|k|k!="volume")){return Err("unsupported_multiscatter_volume: unknown transport argument".into());}
+    let v:MultiScatterVolume=read(a,"volume")?;
+    Ok(json!({"solution":solve_multiscatter_volume(&v)?,"profile":"conservative_upwind_finite_volume_isotropic_rgb_discrete_ordinates",
+        "energy_solid_angle_measure":"normalized_4pi","continuous_transport_error_certified":false,"embedded_surface_coupling":false}))
+}
+fn multiscatter_sequence_command()->Command{
+    Command{name:"render_scene3d_registered_multiscatter_volume_sequence",
+        description:"Physically render repeated isotropic scattering and emission over a verified photograph. Uses one static explicitly authored heterogeneous RGB world voxel medium. Native certified positive conservative finite-volume upwind discrete ordinate stationary solve with known six-face boundary radiance, clearly separate from captured photo. Actual registered world-length voxel camera Beer-Lambert segment reconstruction from converged angular mean and authored per-cell emission; frozen frame-center camera-only rails, optional calibrated Brown-Conrady original raster, correlated spatial resolve, exact untouched original words. Entire medium before known finite photo terminal; no embedded surfaces, inferred plate illumination/depth, arbitrary anisotropy, scattering outside the volume or universal continuous transport error claim. Strict bounded solve and camera work before plate decode, atomic verified opaque FLOAT32 EXR sequence.",
+        mutates:false,
+        schema:obj(vec![
+            ("scene",json!({"type":"object","description":"Native camera-v2; sources, nodes, materials and lights must all be empty."})),
+            ("animation",json!({"type":"object","description":"Frame-center camera rails only, no geometry or light animation."})),
+            ("volume",multiscatter_volume_schema()),
+            ("options",json!({"type":"object","properties":{
+                "receiver":{"type":"object","description":"Explicit known finite photo terminal wholly behind authored medium."},
+                "pixel_grid":{"type":"integer","enum":[1,2,4]},
+                "photo_terminal_contract":{"type":"string","const":"frozen_photo_terminal_separate_from_known_incoming_volume_boundary"}},
+                "required":["receiver","pixel_grid","photo_terminal_contract"],"additionalProperties":false})),
+            ("plate_directory",s("absolute verified opaque nonnegative scene-linear original FLOAT32 EXR sequence directory")),
+            ("manifest_sha256",s("exact reviewed original manifest SHA256")),
+            ("registration",json!({"type":"string","enum":["per_frame_frozen_pinhole","per_frame_frozen_brown_conrady"]})),
+            ("calibrated_lens",json!({"type":"object","description":"Exact reviewed original-raster calibration for still-distorted plates."})),
+            ("shutter",json!({"type":"object","description":"One exact center sample only (open and close offsets both zero)."})),
+            ("output_dir",s("new absolute verified FLOAT32 EXR sequence output directory; no overwrite"))],
+            &["scene","animation","volume","options","plate_directory","manifest_sha256","registration","shutter","output_dir"]),
+        run:run_multiscatter_sequence}
+}
+fn run_multiscatter_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
+    use crate::ext::verified_exr_sequence::{hash_frame,input_plate::ReviewedPlateSequence,output_package::OutputSequence};
+    use crate::threed::{animate::Animation,scene_beauty::{CalibratedGrid,CalibratedLens,MultiScatterVolume,MultiScatterPhotoOptions,RegisteredMultiScatterRunner,RegisteredShutter,multiscatter_grid_descriptor}};
+    let keys=["scene","animation","volume","options","plate_directory","manifest_sha256","registration","calibrated_lens","shutter","output_dir"];
+    if a.as_object().is_none_or(|m|m.keys().any(|k|!keys.contains(&k.as_str()))){return Err("unsupported_multiscatter_volume: unknown argument or transport role".into());}
+    let registration=str_arg(a,"registration")?;
+    let lens=match(registration,a.get("calibrated_lens")){
+        ("per_frame_frozen_pinhole",None)=>None,
+        ("per_frame_frozen_brown_conrady",Some(_))=>Some(read::<CalibratedLens>(a,"calibrated_lens")?),
+        _=>return Err("invalid_multiscatter_volume: explicit matching known center-camera registration required".into())
+    };
+    let scene:Scene=read(a,"scene")?;let animation:Animation=read(a,"animation")?;
+    let volume:MultiScatterVolume=read(a,"volume")?;let options:MultiScatterPhotoOptions=read(a,"options")?;
+    let shutter:RegisteredShutter=read(a,"shutter")?;
+    let desc=multiscatter_grid_descriptor(&volume)?;
+    let reviewed=ReviewedPlateSequence::open(Path::new(str_arg(a,"plate_directory")?),str_arg(a,"manifest_sha256")?)?;
+    let spec=reviewed.spec();let(w,h)=(spec.width as usize,spec.height as usize);
+    // Complete positive transport solve, strict convergence, energy, all
+    // actual camera/finite terminal support and work admission before decode.
+    let mut runner=RegisteredMultiScatterRunner::prepare(&scene,&animation,&options,&volume,&desc,w,h,
+        spec.first_frame,spec.frame_count,(spec.rate_num,spec.rate_den),shutter)?;
+    let calibrated=lens.map(|l|CalibratedGrid::prepare(l,&scene.camera,w,h,options.pixel_grid)).transpose()?;
+    runner.admit_camera_lattice(calibrated.as_ref())?;
+    let mut package=OutputSequence::new(Path::new(str_arg(a,"output_dir")?),spec)?;
+    let scratch=package.stage().join("reviewed-inputs");std::fs::create_dir(&scratch).map_err(|e|e.to_string())?;
+    let mut frame_stats=Vec::with_capacity(spec.frame_count);
+    for i in 0..spec.frame_count{
+        crate::guard::check();let frame=spec.first_frame+i as i64;
+        let plate=reviewed.checkout(frame,&scratch)?;
+        let(picture,stats)=runner.render_next(frame,plate,calibrated.as_ref())?;
+        let digest=hash_frame(&picture);let dst=package.frame_path(frame)?;
+        write_composite_optical_profile(&picture,dst.to_str().ok_or("invalid UTF-8 staged frame")?,spec.gamut,spec.reference_white_nits,
+            Some((frame,spec.rate_num,spec.rate_den)),calibrated.is_some(),false,false,false,true)?;
+        drop(picture);package.record_frame(frame,Some(&digest))?;
+        frame_stats.push(json!({"frame":frame,"stats":stats}));
+    }
+    std::fs::remove_dir(&scratch).map_err(|e|format!("remove private multiscatter photograph scratch: {e}"))?;
+    let mut provenance=json!({"schema":"kimo.registered-multiscatter-volume.1","registration":registration,"source":reviewed.provenance(),
+        "scene":scene,"animation":animation,"volume":volume,"options":options,"shutter":shutter,"solution":runner.receipt(),
+        "frame_plan":runner.frames(),"frame_stats":frame_stats,"planned_camera_grid_work":runner.planned_camera_work(),
+        "actual_camera_grid_work":runner.actual_camera_work(),"planned_camera_transport_channel_updates":runner.planned_transport_updates(),
+        "actual_camera_transport_channel_updates":runner.actual_transport_updates(),"transport":"positive conservative first-order finite-volume upwind discrete ordinate isotropic RGB multiple scattering, represented contraction-residual and discrete energy enclosures",
+        "camera_reconstruction":"actual unit world ray voxel Beer-Lambert integrals of represented piecewise constant scattering source and emission, original photo is a known frozen camera terminal only",
+        "energy_solid_angle_measure":"normalized_4pi","continuous_transport_error_certified":false,"embedded_surface_coupling":false,
+        "inferred_plate_illumination":false,"solved_once_static_medium":true,"joint_before_resolve":true});
+    if let Some(grid)=&calibrated{provenance["calibrated_lens"]=json!(grid.descriptor());provenance["calibrated_lens_stats"]=json!(grid.stats());}
+    let receipt=package.finish_checked(provenance,||reviewed.verify_originals())?;
+    let mut response=json!({"package":receipt,"size":[w,h],"first_frame":spec.first_frame,"frame_count":spec.frame_count,
+        "rate":{"num":spec.rate_num,"den":spec.rate_den},"registration":registration,"frame_plan":runner.frames(),"frame_stats":frame_stats,
+        "solution":runner.receipt(),"planned_camera_grid_work":runner.planned_camera_work(),"actual_camera_grid_work":runner.actual_camera_work(),
+        "planned_camera_transport_channel_updates":runner.planned_transport_updates(),"actual_camera_transport_channel_updates":runner.actual_transport_updates(),
+        "energy_solid_angle_measure":"normalized_4pi","continuous_transport_error_certified":false,"embedded_surface_coupling":false,
+        "inferred_plate_illumination":false,"solved_once_static_medium":true,"joint_before_resolve":true,
+        "source_snapshot_sha_verified":true,"output_words_reopened_verified":true});
     if let Some(grid)=&calibrated{response["calibrated_lens_stats"]=json!(grid.stats());}
     Ok(response)
 }

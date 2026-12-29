@@ -4,6 +4,9 @@
 #[path = "reviewed_stage.rs"]
 mod reviewed_stage;
 use reviewed_stage::ReviewedStage;
+#[path = "elastic_dialogue.rs"]
+mod elastic_dialogue;
+pub(super) fn elastic_dialogue_command()->Command{elastic_dialogue::command()}
 #[path = "binaural_monitor.rs"]
 mod binaural_monitor;
 pub(super) fn binaural_monitor_command()->Command{binaural_monitor::command()}

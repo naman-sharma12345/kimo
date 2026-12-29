@@ -36,6 +36,7 @@ pub use registered_composite::{render_registered_composite, CompositeOutput, Com
 pub(crate) use registered_composite::{CalibratedGrid,CalibratedLens,CutoutMaterial, ThinAbsorber, PhotographicProxies, PhotographicGlass, PhotographicGlassOptions, PhotographicGlassRunner, PhotoEscape, ParticipatingVolume, VolumeSceneOptions, RegisteredVolumeRunner, RegisteredSequenceRunner, RegisteredShutter, InteractiveMeshEmitter, InteractiveLightOptions, RegisteredInteractiveLightRunner};
 pub(crate) use registered_composite::{RadiosityPhotoOptions,RegisteredRadiosityRunner};
 pub(crate) use registered_composite::{GlossyPhotoOptions,RegisteredGlossyRunner};
+pub(crate) use registered_composite::{MultiScatterVolume,MultiScatterPhotoOptions,RegisteredMultiScatterRunner,solve_multiscatter_volume,multiscatter_grid_descriptor};
 
 fn default_grid() -> usize {
     2

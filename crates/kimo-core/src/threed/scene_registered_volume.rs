@@ -16,6 +16,12 @@ use crate::{
     },
 };
 use serde::{Deserialize, Serialize};
+#[path = "scene_registered_multiscatter.rs"]
+mod multiple_scattering;
+pub(crate) use multiple_scattering::{
+    solve_multiscatter_volume, multiscatter_grid_descriptor, MultiScatterVolume, MultiScatterPhotoOptions,
+    RegisteredMultiScatterRunner,
+};
 const MAX_AXIS: usize = 32;
 const MAX_INTERVALS: usize = 3 * MAX_AXIS;
 const MAX_GRID_WORK: u64 = 160_000_000;
@@ -54,6 +60,7 @@ struct Segment {
     a: f64,
     b: f64,
     density: f64,
+    cell: usize,
 }
 struct Segments {
     rows: [Segment; MAX_INTERVALS],
@@ -258,11 +265,13 @@ impl<'a> Grid<'a> {
                 if x >= nx || y >= ny || z >= nz {
                     return Err("internal: optical voxel index outside grid".into());
                 }
-                let density = f64::from(self.desc.density[(z * ny + y) * nx + x]);
+                let cell = (z * ny + y) * nx + x;
+                let density = f64::from(self.desc.density[cell]);
                 out.rows[out.len] = Segment {
                     a: here,
                     b: next,
                     density,
+                    cell,
                 };
                 out.len += 1;
                 out.work += 1;

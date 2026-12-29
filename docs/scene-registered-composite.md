@@ -1886,3 +1886,43 @@ sweep; corresponding native black-emitter controls hold actual geometry,
 occlusion and known escape fixed while measuring spread and peak of
 reflected emission. No picture blur, screen-space reflection or
 competitive software superiority is asserted.
+
+### Stationary heterogeneous multiple-scattering medium
+
+`solve_scene3d_multiscatter_volume` solves repeated isotropic RGB scattering
+and authored volumetric emission in one finite world-axis Cartesian volume.
+Complete x-fast density and per-cell emission arrays, explicit extinction and
+albedo (at most .85) and six known incoming boundary-face radiances are required.
+The latter are ordered -X,+X,-Y,+Y,-Z,+Z; they are not guessed from a photograph.
+Choose 8, 24 or 48 positive cube-symmetric equal-probability discrete ordinates.
+The first-order finite-volume upwind profile is a discrete approximation, not a
+claimed bound on continuous angular or spatial transport accuracy.
+
+For each cell, ordinate and channel, the actual equation is
+`(E+sum(F)) I = Q + S J + sum(F I_up)`, where E, S and Q are represented
+extinction, scattering and emission times volume, F is the represented
+normal-direction cosine times common transverse face area, and J is the exact
+rational equal angular average. Adjacent cells use the same represented
+F; internal flux cancels exactly. The sweep is positive. The outward-rounded
+maximum S/E bounds the angular fixed-point contraction; re-evaluating every
+iterate with outward arithmetic certifies its actual represented residual
+and discrete mean error (residual/(1-q)). No radiance, energy or residual is
+clipped to meet a threshold. Energy enclosures include normalized-solid-angle
+known incoming flux, volume emission, absorption and outgoing flux for the
+exact represented solution. Zero scattering is a direct transport case.
+Unresolved, nonfinite and excessive allocations/updates fail before output.
+
+`render_scene3d_registered_multiscatter_volume_sequence` uses that stationary
+solution to reconstruct actual calibrated unit world camera rays with stable
+piecewise-constant Beer-Lambert extinction, emission and in-scattering.
+The known frozen original opaque photograph is a camera terminal only:
+`P*T + integrated emission + integrated scattering`. It never illuminates
+the simulated medium; no previously hidden photographic depth is fabricated.
+Only frame-center camera animation, one shutter sample and 1/2/4 spatial grid
+are admitted. The complete medium must be in front of the authored finite
+photo terminal and beyond the camera near plane; every occupied sampled
+ray must have corresponding finite terminal support. No embedded opaque
+surfaces, reflective boundaries, anisotropy, temporal volume deformation,
+coupled surface-volume transport or global continuum error claim. Unaffected
+photograph words remain bit-identical; original source and reopened lossless
+scene-linear FLOAT32 output are transactionally verified.

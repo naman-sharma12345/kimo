@@ -27,7 +27,7 @@ pub(crate) use lens::{CalibratedGrid, CalibratedLens};
 mod photographic_glass;
 #[path = "scene_registered_volume.rs"]
 mod participating_volume;
-pub(crate) use participating_volume::{ParticipatingVolume,VolumeSceneOptions,RegisteredVolumeRunner};
+pub(crate) use participating_volume::{ParticipatingVolume,VolumeSceneOptions,RegisteredVolumeRunner,MultiScatterVolume,MultiScatterPhotoOptions,RegisteredMultiScatterRunner,solve_multiscatter_volume,multiscatter_grid_descriptor};
 #[path = "scene_registered_interactive_light.rs"]
 mod interactive_light;
 pub(crate) use interactive_light::{InteractiveMeshEmitter,InteractiveLightOptions,RegisteredInteractiveLightRunner};
