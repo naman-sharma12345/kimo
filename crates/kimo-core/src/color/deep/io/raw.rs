@@ -37,6 +37,9 @@ pub fn chromatic_group_sequence(a: &Value) -> Result<Value, String> {
 }
 pub fn chromatic_affine_transport(a:&Value)->Result<Value,String>{object_sequence::run_affine_transport(a)}
 pub fn apply_chromatic_affine_transport(a:&Value)->Result<Value,String>{object_sequence::apply_affine_transport(a)}
+pub fn chromatic_shutter_exposure(a:&Value)->Result<Value,String>{object_sequence::run_shutter_exposure(a)}
+pub fn chromatic_light_space_shadow(a:&Value)->Result<Value,String>{object_sequence::run_light_space_shadow(a)}
+pub fn chromatic_asset_patch(a:&Value)->Result<Value,String>{object_sequence::run_asset_patch(a)}
 #[path = "raw/light_groups.rs"]
 mod light_groups;
 pub fn reweight_light_groups(a: &Value) -> Result<Value, String> {

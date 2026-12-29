@@ -8,6 +8,11 @@ use crate::ext::verified_project_package as publish;
 
 #[path = "chromatic_affine.rs"]
 mod affine;
+#[path = "chromatic_shutter.rs"]
+mod shutter;
+pub(super) fn run_shutter(a: &Value) -> Res<Value> {
+    shutter::run(a)
+}
 #[path = "chromatic_multipart_sequence.rs"]
 mod multipart;
 pub(super) fn run_multipart(a: &Value) -> Res<Value> {
@@ -527,6 +532,15 @@ impl FrameSnapshots {
         unique: &mut BTreeSet<PathBuf>,
         source_bytes: &mut u64,
     ) -> Res<&SharedSource> {
+        self.get_in(src, &stage.dir, unique, source_bytes)
+    }
+    fn get_in(
+        &mut self,
+        src: &Source,
+        snapshot_dir: &Path,
+        unique: &mut BTreeSet<PathBuf>,
+        source_bytes: &mut u64,
+    ) -> Res<&SharedSource> {
         let canonical = canonical_regular(&src.source_path)?;
         if let Some(old) = self.original.get_mut(&canonical) {
             if old.requested != src.source_path
@@ -553,9 +567,7 @@ impl FrameSnapshots {
             let mut budget = src.bytes.min(*source_bytes);
             let snapshot = Snapshot::copy(
                 &plate,
-                stage
-                    .dir
-                    .join(format!("reviewed-original-{}.exr", self.original.len())),
+                snapshot_dir.join(format!("reviewed-original-{}.exr", self.original.len())),
                 &mut budget,
             )?;
             if budget != 0 || snapshot.stamp.len() != src.bytes {

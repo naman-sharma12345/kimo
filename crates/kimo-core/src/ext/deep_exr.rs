@@ -401,6 +401,40 @@ pub fn commands() -> Vec<Command> {
     chromatic_recorded_light_shot["properties"]["groups"]=json!({"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","properties":{"name":{"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_]{0,31}$"},"gain_rgb":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":0,"maximum":64}}},"required":["name","gain_rgb"],"additionalProperties":false},"description":"Declare every native stored additive group as NAME.R/G/B; use unity to retain a group. All groups inherit the original component opacities."});
     let required=chromatic_recorded_light_shot["required"].as_array_mut().unwrap();
     required.retain(|v|v!="gain_rgb"); required.extend([json!("groups"),json!("additive_group_contract")]);
+    let mut light_space_shadow=object_sequence.clone();
+    let props=light_space_shadow["properties"].as_object_mut().unwrap();props.remove("gain_rgb");
+    props.insert("association".into(),json!({"type":"string","enum":["component_associated_scene_linear"]}));
+    props.insert("shadow_width".into(),json!({"type":"integer","minimum":1,"maximum":4096}));
+    props.insert("shadow_height".into(),json!({"type":"integer","minimum":1,"maximum":4096}));
+    props.insert("light_projection_id".into(),json!({"type":"string","pattern":"^[0-9a-f]{64}$","description":"Reviewed calibrated shared external orthographic directional light-space projection identity"}));
+    props.insert("light_depth_units".into(),json!({"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_]{0,31}$"}));
+    props.insert("light_ray_model".into(),json!({"type":"string","enum":["orthographic_directional_texel_center_dyadic_65536_v1"]}));
+    props.insert("direct_light_group".into(),json!({"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_]{0,31}$"}));
+    props.insert("recorded_light_groups".into(),json!({"type":"array","minItems":1,"maxItems":8,"uniqueItems":true,"items":{"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_]{0,31}$"}}));
+    props.insert("direct_light_contract".into(),json!({"type":"string","enum":["reviewed_unshadowed_selected_direct_light_group_in_beauty"]}));
+    props.insert("receiver_part_name".into(),json!({"type":"string","minLength":1,"maxLength":255}));
+    props.insert("compression".into(),compression());
+    props.insert("output_dir".into(),s("New reviewed native camera deep receiver delivery; no overwrite"));
+    let frame=&mut props.get_mut("frames").unwrap()["items"];
+    frame["properties"].as_object_mut().unwrap().remove("opaque_background");
+    frame["properties"]["shadow_map"]=json!({"type":"object","additionalProperties":false,"properties":{"source_path":{"type":"string"},"bytes":{"type":"integer","minimum":8},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"source_part_index":{"type":"integer","minimum":0,"maximum":63},"source_part_name":{"type":"string","minLength":1,"maxLength":255}},"required":["source_path","bytes","sha256"]});
+    frame["required"].as_array_mut().unwrap().push(json!("shadow_map"));
+    let required=light_space_shadow["required"].as_array_mut().unwrap();required.retain(|x|x!="gain_rgb");
+    required.extend(["shadow_width","shadow_height","light_projection_id","light_depth_units","light_ray_model","direct_light_group","recorded_light_groups","direct_light_contract"].map(|x|json!(x)));
+    let mut asset_patch=object_sequence.clone();
+    let props=asset_patch["properties"].as_object_mut().unwrap();
+    props.insert("association".into(),json!({"type":"string","enum":["component_associated_scene_linear"]}));
+    props.insert("output_dir".into(),s("New sealed native selective render-version replacement delivery; never overwrite"));
+    props.insert("camera_depth_units".into(),json!({"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_]{0,31}$"}));
+    props.insert("replacement_contract".into(),json!({"type":"string","enum":["reviewed_unculled_independent_native_camera_samples"]}));
+    props.insert("native_aov_channels".into(),json!({"type":"array","maxItems":16,"uniqueItems":true,"items":{"type":"string","pattern":"^[A-Za-z0-9_.-]{1,128}$"},"description":"All additional native words explicitly admitted as opaque original AOVs; may be empty. No inferred AOV meaning."}));
+    props.insert("base_part_name".into(),json!({"type":"string","minLength":1,"maxLength":255}));
+    props.insert("compression".into(),compression());
+    let f=&mut props.get_mut("frames").unwrap()["items"];
+    f["properties"]["camera_projection_id"]=json!({"type":"string","pattern":"^[0-9a-f]{64}$","description":"Actual matching calibrated camera-ray projection SHA256 of both original sources at this frame"});
+    f["properties"]["replacement"]=json!({"type":"object","additionalProperties":false,"properties":{"source_path":{"type":"string"},"bytes":{"type":"integer","minimum":8},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"source_part_index":{"type":"integer","minimum":0,"maximum":63},"source_part_name":{"type":"string","minLength":1,"maxLength":255}},"required":["source_path","bytes","sha256"]});
+    f["required"].as_array_mut().unwrap().extend([json!("camera_projection_id"),json!("replacement")]);
+    asset_patch["required"].as_array_mut().unwrap().extend(["camera_depth_units","replacement_contract","native_aov_channels"].map(|x|json!(x)));
     let mut chromatic_depth_partition=deep_delivery.clone();
     let p=chromatic_depth_partition["properties"].as_object_mut().unwrap();
     for n in ["gain_rgb","selection","tile_size"] {p.remove(n);}
@@ -419,6 +453,19 @@ pub fn commands() -> Vec<Command> {
     let required=chromatic_contribution_shot["required"].as_array_mut().unwrap();
     required.retain(|v|v!="id_channel" && v!="selection");required.push(json!("plates"));
     chromatic_contribution_shot["properties"]["frames"]["items"]["properties"]["sources"]["items"]["properties"]["source_part_name"]=json!({"type":"string","minLength":1,"maxLength":255,"description":"Exact original standard multipart part name for explicit part index; required when multiple selected parts share a physical source file"});
+    let mut chromatic_shutter=chromatic_contribution_shot.clone();
+    let phase_sources=chromatic_contribution_shot["properties"]["frames"]["items"]["properties"]["sources"].clone();
+    let phase_background=chromatic_contribution_shot["properties"]["frames"]["items"]["properties"]["opaque_background"].clone();
+    chromatic_shutter["properties"]["plates"]["maxItems"]=json!(4);
+    chromatic_shutter["properties"]["source_first_frame"]=json!({"type":"integer","minimum":0,"description":"Exact source high-rate frame ID anchoring bin zero of the first output frame"});
+    chromatic_shutter["properties"]["source_rate"]=chromatic_shutter["properties"]["rate"].clone();
+    chromatic_shutter["properties"]["source_bins_per_frame"]=json!({"type":"integer","minimum":2,"maximum":8});
+    for n in ["shutter_open_bin","shutter_close_bin"]{chromatic_shutter["properties"][n]=json!({"type":"integer","minimum":0,"maximum":8});}
+    chromatic_shutter["properties"]["exposure_response_weights"]=json!({"type":"array","minItems":2,"maxItems":8,"items":{"type":"integer","minimum":1,"maximum":65535},"description":"Positive exact integer response weights over the aligned whole open shutter bins"});
+    chromatic_shutter["properties"]["phase_model"]=json!({"type":"string","enum":["reviewed_held_source_bin_representatives"]});
+    chromatic_shutter["properties"]["named_plate_ledgers"]=json!({"type":"boolean","description":"Optional time-integrated original plate radiance and absorbed fractions, not OVER layers"});
+    chromatic_shutter["properties"]["frames"]=json!({"type":"array","minItems":1,"maxItems":128,"items":{"type":"object","additionalProperties":false,"properties":{"frame":{"type":"integer","minimum":0},"phases":{"type":"array","minItems":2,"maxItems":8,"items":{"type":"object","additionalProperties":false,"properties":{"bin":{"type":"integer","minimum":0,"maximum":7},"source_frame":{"type":"integer","minimum":0},"sources":phase_sources,"opaque_background":phase_background},"required":["bin","source_frame","sources"]}}},"required":["frame","phases"]}});
+    chromatic_shutter["required"].as_array_mut().unwrap().extend(["source_first_frame","source_rate","source_bins_per_frame","shutter_open_bin","shutter_close_bin","exposure_response_weights","phase_model"].map(|v|json!(v)));
     let mut chromatic_affine_shot=chromatic_contribution_shot.clone();
     chromatic_affine_shot["properties"]["target_gamut"]=json!({"type":"integer","minimum":0,"maximum":4,"description":"Explicit target scene-linear RGB basis"});
     chromatic_affine_shot["properties"]["adaptation"]=json!({"type":"string","enum":["bradford"]});
@@ -580,6 +627,9 @@ pub fn commands() -> Vec<Command> {
         Command{name:"merge_deep_stack",description:"Merge up to 16 original deep plates in one optical-depth sweep, preserving coincident opaque multiplicity before one tidy EXR write.",mutates:false,schema:stack_merge,run:|_,a|deep::stack::run(true,a)},
         Command{name:"flatten_deep_stack",description:"Composite original deep beauty and optional holdout plates together in depth, without intermediate deep-write rounding, to associated RGBA.",mutates:false,schema:stack_flat,run:|_,a|deep::stack::run(false,a)},
         Command{name:"merge_deep_exr",description:"Combine deep RGBA,Z[,ZBack] EXRs in optical depth, split overlapping volumes and write a tidy float32 deep scanline or one-level tiled EXR. No flat-layer approximation.",mutates:false,schema:obj(two,&["source_path","other_path","path"]),run:|_,a|deep::run(Op::Merge,a)},
+        Command{name:"replace_verified_chromatic_deep_object_sequence",description:"Replace selected original material/object IDs in reviewed unculled camera-native deep layers with a separately rendered selected-only asset. Exact registered native camera projection, complete dictionary and native declarations, preserve every original base survivor and donor word and order, atomic verified native shot. No inferred missing geometry, altered indirect lighting, depth merging, scalar matte or flatten.",mutates:false,schema:asset_patch,run:|_,a|deep::chromatic_asset_patch(a)},
+        Command{name:"transfer_verified_chromatic_deep_shadow_sequence",description:"Transfer reviewed light-space deep shadows onto selected camera-deep point surfaces. Edit recorded unshadowed direct-light group and original beauty using external orthographic absorption maps and exact native receiver texel coordinates. Evaluate point-before/partial volume optical transmission per dyadic filter tap, retain stable thin loss and near-opaque residual; preserve every other original sample, opacity, depth, IDs and manifest. No inferred light/geometry.",mutates:false,schema:light_space_shadow,run:|_,a|deep::chromatic_light_space_shadow(a)},
+        Command{name:"render_verified_chromatic_deep_shutter_sequence",description:"Integrate reviewed original high-rate deep render phases at exact aligned shutter bins. Solve each simultaneous original optical scene only within its own time; exact integer-weighted unrounded light and independent RGB/general-A residuals plus optional original plate ledgers. Moving reviewed opaque background multiplies its own phase transmission before one final rational FLOAT round. No guessed motion, cross-time depth merge or scalar OVER.",mutates:false,schema:chromatic_shutter,run:|_,a|deep::chromatic_shutter_exposure(a)},
         Command{name:"render_verified_chromatic_deep_affine_transport_sequence",description:"Deliver full signed target-basis affine transport from joint original component-associated deep optics. One reviewed linear RGB basis; M diag(T) M inverse, target radiance, separate source residuals and optional direct opaque target-basis finish from unrounded optical expansions. Explicit Bradford only. Not a scalar or per-color alpha picture.",mutates:false,schema:chromatic_affine_shot,run:|_,a|deep::chromatic_affine_transport(a)},
         Command{name:"apply_verified_chromatic_deep_affine_transport_sequence",description:"Apply a sealed native affine optical utility to reviewed opaque target-basis backgrounds. FLOAT radiance and full signed 3x3 coefficients, one final FLOAT round and conservative coefficient-storage error bounds. No claim of original optical rerender or alpha OVER.",mutates:false,schema:apply_chromatic_affine,run:|_,a|deep::apply_chromatic_affine_transport(a)},
         Command{name:"assemble_verified_chromatic_deep_multipart_sequence",description:"Publish verified native original deep parts as a standard named multipart EXR shot, preserving exact compressed payload blocks and ID manifests. Reopen every selected original part independently; strict registration, reviewed SHA256 and atomic no-clobber delivery. No recompression or optical merge.",mutates:false,schema:verified_chromatic_multipart,run:|_,a|deep::assemble_verified_chromatic_multipart_sequence(a)},

@@ -161,8 +161,10 @@ fn reference(
                 _ => {}
             }
         }
-        if crate::av_link::sound_member(p,&clip.id) { span += v.in_point+2.; }
+        let reviewed_audio = matches!(&clip.source, Source::Media { asset } if crate::ext::verified_op1a_source::is_audio_member(p, asset));
+        if crate::av_link::sound_member(p,&clip.id) || reviewed_audio { span += v.in_point+2.; }
         let mut source_need = bytes(clock(span, true)?)?.saturating_mul(4);
+        if reviewed_audio { source_need = source_need.saturating_add(128*1920*6+44); }
         if let Some(native) = &v.audio.native_pcm_clock {
             let samples = clock(v.duration, true)?;
             // Original immutable byte snapshot, exact native FIR window,
@@ -206,6 +208,10 @@ fn mix_range_validated(p: &Project, wanted: Range<usize>,plan:&super::nested::Pl
     }
     if plan.audible() || !p.track_mix.is_empty()
         || super::native_pcm::project_has(p)
+        // Reviewed OP1a source sound must be consumed only through its immutable
+        // private snapshot, including partial range/mux requests. The existing
+        // bounded reference mixer invokes the same registered exact decoder.
+        || crate::ext::verified_op1a_source::uses_sound(p)
         || p.master_speech_level > 0.0
         || (wanted.start == 0 && wanted.end >= total)
     {

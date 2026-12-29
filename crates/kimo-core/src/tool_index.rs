@@ -267,10 +267,27 @@ fn osa(a: &str, b: &str, max: usize) -> usize {
     d[a.len()][b.len()]
 }
 
+/// Disambiguate common editor speech by context rather than treating polysemous
+/// words such as "turn" as rotation in every request. This is intentionally
+/// limited to explicit gain adjustment and source-sound alignment; a volume
+/// scatter graph, beat sync, or explicitly timecode-based sync keeps its own terms.
+fn editing_intent(q: &str) -> (bool, bool) {
+    let ts: Vec<String> = words(q).iter().map(|w| stem(spell(w))).collect();
+    let any = |keys: &[&str]| ts.iter().any(|t| keys.contains(&t.as_str()));
+    let gain = any(&["volume", "gain"]) && any(&["turn", "adjust", "raise", "reduce", "lower", "increase", "decrease", "up", "down"])
+        && !any(&["volumetric", "scatter", "scattering", "fog", "density", "voxel", "shader", "3d"]);
+    let source_sync = any(&["sync", "synchronize", "synchronise", "synchroniz", "synchronis", "align"])
+        && any(&["audio", "sound", "waveform", "dialogue", "dialog"])
+        && any(&["camera", "recording", "record", "clip", "footage", "microphone"])
+        && !any(&["ltc", "timecode", "beat", "bpm", "music", "resize", "replace", "permutation", "drift"]);
+    (gain, source_sync)
+}
+
 /// A query becomes weighted terms: its own words (1.0), the vocabulary's reading of them (0.7), close spellings of words
 /// no tool uses (0.8), and other forms of the same word (0.6, shared prefix of at least 4 letters).
 pub fn expand(q: &str) -> Vec<(String, f64)> {
     let ix = index();
+    let (gain, source_sync) = editing_intent(q);
     // words only (keeping & for "b&w"), single spaces, padded so a phrase matches whole words
     let clean: String = q.to_lowercase().chars().map(|c| if c.is_alphanumeric() || c == '&' { c } else { ' ' }).collect();
     let mut text = format!(" {} ", clean.split_whitespace().collect::<Vec<_>>().join(" "));
@@ -279,7 +296,14 @@ pub fn expand(q: &str) -> Vec<(String, f64)> {
     let mut out: HashMap<String, f64> = HashMap::new();
     let add = |t: String, w: f64, out: &mut HashMap<String, f64>| { if t.is_empty() || STOP.contains(&t.as_str()) { return; } let e = out.entry(t).or_insert(0.0); if w > *e { *e = w; } };
     let pre4 = |x: &str| -> String { x.chars().take(4).collect() };
-    let raw: Vec<String> = words(&text).into_iter().flat_map(|w| spell(&w).split(' ').map(String::from).collect::<Vec<_>>()).collect();
+    let mut raw: Vec<String> = words(&text).into_iter().flat_map(|w| spell(&w).split(' ').map(String::from).collect::<Vec<_>>()).collect();
+    if gain {
+        raw.retain(|w| !matches!(w.as_str(), "turn" | "up" | "down"));
+        raw.extend(["set", "audio", "volume", "gain"].into_iter().map(String::from));
+    }
+    if source_sync {
+        raw.extend(["sync", "clips", "waveform"].into_iter().map(String::from));
+    }
     for w in &raw {
         if STOP.contains(&w.as_str()) { continue; }
         let s = stem(w);
@@ -302,9 +326,13 @@ pub fn expand(q: &str) -> Vec<(String, f64)> {
 pub fn rank(q: &str) -> Vec<(&'static str, f64)> {
     let ix = index(); let terms = expand(q); let reg = registry_ref();
     let exact = q.trim().to_lowercase().replace([' ', '-'], "_");
+    let (_, source_sync) = editing_intent(q);
     let mut out: Vec<(&'static str, f64)> = score_all(ix, &terms).into_iter().map(|(i, mut sc)| {
         let name = reg[i].name;
         if name == exact { sc *= 3.0; }
+        // Prefer commands whose primary action actually synchronizes sources,
+        // not waveform inspection or downstream edits mentioning synchronized media.
+        if source_sync && name.starts_with("sync_") { sc *= 1.3; }
         (name, sc * prior(name))
     }).collect();
     out.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(b.0)));

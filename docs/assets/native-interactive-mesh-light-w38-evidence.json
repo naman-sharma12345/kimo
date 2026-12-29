@@ -1,0 +1,929 @@
+{
+  "production_candidate": "ecd1674e2f37",
+  "binary_sha256": "c93ff830a693d3d6395454b41bdc9bb0e06690bcea8aa1642767e074fe724bf4",
+  "reference_driver": "tools/validation/scene_registered_mesh_light_reference.py",
+  "stock_driver": "tools/validation/scene_registered_mesh_light_stock.py",
+  "sdk_original_receipt_sha256": "007ccc910866e5aecce8129b6319deebf942bec1351c527de2d63f66020fbb74",
+  "stock_original_receipt_sha256": "4ed2db1df1287b03e3fbc673c5598bcbbd1dd48af2906f753689ce3739a8869f",
+  "stock_panel_sha256": "4641273e5096029b9c3a2a3cc0e9c2e34c26b191df127d13e65be49d45f31fcf",
+  "sdk": {
+    "binary_sha256": "c93ff830a693d3d6395454b41bdc9bb0e06690bcea8aa1642767e074fe724bf4",
+    "sdk": "3.5.5",
+    "continuous": {
+      "independent_continuous_addition_rgb": [
+        0.0344917675116896,
+        0.022770539158150062,
+        0.004180820304447224
+      ],
+      "actual_addition_rgb": [
+        0.034491926431655884,
+        0.02277064323425293,
+        0.004180848598480225
+      ],
+      "max_relative_error": 6.7675793120614e-06,
+      "wrong_point_max_relative_error": 0.006765108144541232,
+      "convergence": [
+        {
+          "subdivisions": 2,
+          "max_relative_error": 0.0011710636509416616
+        },
+        {
+          "subdivisions": 4,
+          "max_relative_error": 0.0002925089731911079
+        },
+        {
+          "subdivisions": 8,
+          "max_relative_error": 7.286676259954383e-05
+        },
+        {
+          "subdivisions": 16,
+          "max_relative_error": 2.102426590355755e-05
+        },
+        {
+          "subdivisions": 32,
+          "max_relative_error": 6.7675793120614e-06
+        }
+      ],
+      "actual_native": [
+        {
+          "max_abs": 0.0,
+          "exact_words": 1156,
+          "total_words": 1156,
+          "exact_exterior_pixels": 119,
+          "native": {
+            "active_emitter_area_max": 0.287999979972839,
+            "active_emitter_sample_tap_sum": 2048,
+            "active_emitter_triangle_tap_sum": 2,
+            "actual_native_rays": 328258,
+            "actual_primary_geometry_queries": 289,
+            "actual_traversal_work": 974665,
+            "black_opaque_cg_backface_subsamples": 0,
+            "black_opaque_emitter_backface_subsamples": 10,
+            "certified_front_geometry_triangle_tap_sum": 2,
+            "cg_direct_blocked_rays": 0,
+            "cg_direct_shadow_rays": 0,
+            "cg_mesh_blocked_rays": 0,
+            "cg_mesh_shadow_rays": 0,
+            "changed_pixels": 170,
+            "max_photo_addition_rgb": [
+              0.04272774968373623,
+              0.028207713535799865,
+              0.005179121173786193
+            ],
+            "ordinary_cg_subsamples": 0,
+            "outside_receiver_subsamples": 119,
+            "photo_lit_subsamples": 160,
+            "photo_mesh": {
+              "blocked_rays": 0,
+              "groups_tested": 320,
+              "sample_candidates": 327680,
+              "shadow_rays": 327680
+            },
+            "photo_receiver_subsamples": 160,
+            "plane_queries": 289,
+            "primary_subsamples": 289,
+            "real_holdout_subsamples": 0,
+            "unchanged_original_channel_words": 357,
+            "unchanged_original_pixels": 119,
+            "visible_mesh_emitter_subsamples": 0
+          },
+          "independent": {
+            "primary_subsamples": 289,
+            "ordinary_cg_subsamples": 0,
+            "visible_mesh_emitter_subsamples": 0,
+            "black_opaque_emitter_backface_subsamples": 10,
+            "real_holdout_subsamples": 0,
+            "photo_receiver_subsamples": 160,
+            "outside_receiver_subsamples": 119,
+            "photo_lit_subsamples": 160,
+            "photo_shadow_rays": 327680,
+            "photo_blocked_rays": 0,
+            "cg_direct_shadow_rays": 0,
+            "cg_direct_blocked_rays": 0,
+            "cg_mesh_shadow_rays": 0,
+            "cg_mesh_blocked_rays": 0
+          }
+        }
+      ]
+    },
+    "finite_visibility": {
+      "blocked_rays": 128,
+      "incorrect_infinite_segment_max_abs": 0.01900576986372471,
+      "records": {
+        "finite-lit": [
+          {
+            "max_abs": 0.0,
+            "exact_words": 4,
+            "total_words": 4,
+            "exact_exterior_pixels": 0,
+            "native": {
+              "active_emitter_area_max": 0.16000001668930075,
+              "active_emitter_sample_tap_sum": 128,
+              "active_emitter_triangle_tap_sum": 2,
+              "actual_native_rays": 130,
+              "actual_primary_geometry_queries": 1,
+              "actual_traversal_work": 385,
+              "black_opaque_cg_backface_subsamples": 0,
+              "black_opaque_emitter_backface_subsamples": 0,
+              "certified_front_geometry_triangle_tap_sum": 2,
+              "cg_direct_blocked_rays": 0,
+              "cg_direct_shadow_rays": 0,
+              "cg_mesh_blocked_rays": 0,
+              "cg_mesh_shadow_rays": 0,
+              "changed_pixels": 1,
+              "max_photo_addition_rgb": [
+                0.01900577046303725,
+                0.012547099548109003,
+                0.0023037297530954233
+              ],
+              "ordinary_cg_subsamples": 0,
+              "outside_receiver_subsamples": 0,
+              "photo_lit_subsamples": 1,
+              "photo_mesh": {
+                "blocked_rays": 0,
+                "groups_tested": 2,
+                "sample_candidates": 128,
+                "shadow_rays": 128
+              },
+              "photo_receiver_subsamples": 1,
+              "plane_queries": 1,
+              "primary_subsamples": 1,
+              "real_holdout_subsamples": 0,
+              "unchanged_original_channel_words": 0,
+              "unchanged_original_pixels": 0,
+              "visible_mesh_emitter_subsamples": 0
+            },
+            "independent": {
+              "primary_subsamples": 1,
+              "ordinary_cg_subsamples": 0,
+              "visible_mesh_emitter_subsamples": 0,
+              "black_opaque_emitter_backface_subsamples": 0,
+              "real_holdout_subsamples": 0,
+              "photo_receiver_subsamples": 1,
+              "outside_receiver_subsamples": 0,
+              "photo_lit_subsamples": 1,
+              "photo_shadow_rays": 128,
+              "photo_blocked_rays": 0,
+              "cg_direct_shadow_rays": 0,
+              "cg_direct_blocked_rays": 0,
+              "cg_mesh_shadow_rays": 0,
+              "cg_mesh_blocked_rays": 0
+            }
+          }
+        ],
+        "finite-blocked": [
+          {
+            "max_abs": 0.0,
+            "exact_words": 4,
+            "total_words": 4,
+            "exact_exterior_pixels": 1,
+            "native": {
+              "active_emitter_area_max": 0.16000001668930075,
+              "active_emitter_sample_tap_sum": 128,
+              "active_emitter_triangle_tap_sum": 2,
+              "actual_native_rays": 131,
+              "actual_primary_geometry_queries": 2,
+              "actual_traversal_work": 642,
+              "black_opaque_cg_backface_subsamples": 0,
+              "black_opaque_emitter_backface_subsamples": 0,
+              "certified_front_geometry_triangle_tap_sum": 4,
+              "cg_direct_blocked_rays": 0,
+              "cg_direct_shadow_rays": 0,
+              "cg_mesh_blocked_rays": 0,
+              "cg_mesh_shadow_rays": 0,
+              "changed_pixels": 0,
+              "max_photo_addition_rgb": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "ordinary_cg_subsamples": 0,
+              "outside_receiver_subsamples": 0,
+              "photo_lit_subsamples": 0,
+              "photo_mesh": {
+                "blocked_rays": 128,
+                "groups_tested": 2,
+                "sample_candidates": 128,
+                "shadow_rays": 128
+              },
+              "photo_receiver_subsamples": 1,
+              "plane_queries": 1,
+              "primary_subsamples": 1,
+              "real_holdout_subsamples": 0,
+              "unchanged_original_channel_words": 3,
+              "unchanged_original_pixels": 1,
+              "visible_mesh_emitter_subsamples": 0
+            },
+            "independent": {
+              "primary_subsamples": 1,
+              "ordinary_cg_subsamples": 0,
+              "visible_mesh_emitter_subsamples": 0,
+              "black_opaque_emitter_backface_subsamples": 0,
+              "real_holdout_subsamples": 0,
+              "photo_receiver_subsamples": 1,
+              "outside_receiver_subsamples": 0,
+              "photo_lit_subsamples": 0,
+              "photo_shadow_rays": 128,
+              "photo_blocked_rays": 128,
+              "cg_direct_shadow_rays": 0,
+              "cg_direct_blocked_rays": 0,
+              "cg_mesh_shadow_rays": 0,
+              "cg_mesh_blocked_rays": 0
+            }
+          }
+        ],
+        "finite-beyond": [
+          {
+            "max_abs": 0.0,
+            "exact_words": 4,
+            "total_words": 4,
+            "exact_exterior_pixels": 0,
+            "native": {
+              "active_emitter_area_max": 0.16000001668930075,
+              "active_emitter_sample_tap_sum": 128,
+              "active_emitter_triangle_tap_sum": 2,
+              "actual_native_rays": 131,
+              "actual_primary_geometry_queries": 2,
+              "actual_traversal_work": 642,
+              "black_opaque_cg_backface_subsamples": 0,
+              "black_opaque_emitter_backface_subsamples": 0,
+              "certified_front_geometry_triangle_tap_sum": 4,
+              "cg_direct_blocked_rays": 0,
+              "cg_direct_shadow_rays": 0,
+              "cg_mesh_blocked_rays": 0,
+              "cg_mesh_shadow_rays": 0,
+              "changed_pixels": 1,
+              "max_photo_addition_rgb": [
+                0.01900577046303725,
+                0.012547099548109003,
+                0.0023037297530954233
+              ],
+              "ordinary_cg_subsamples": 0,
+              "outside_receiver_subsamples": 0,
+              "photo_lit_subsamples": 1,
+              "photo_mesh": {
+                "blocked_rays": 0,
+                "groups_tested": 2,
+                "sample_candidates": 128,
+                "shadow_rays": 128
+              },
+              "photo_receiver_subsamples": 1,
+              "plane_queries": 1,
+              "primary_subsamples": 1,
+              "real_holdout_subsamples": 0,
+              "unchanged_original_channel_words": 0,
+              "unchanged_original_pixels": 0,
+              "visible_mesh_emitter_subsamples": 0
+            },
+            "independent": {
+              "primary_subsamples": 1,
+              "ordinary_cg_subsamples": 0,
+              "visible_mesh_emitter_subsamples": 0,
+              "black_opaque_emitter_backface_subsamples": 0,
+              "real_holdout_subsamples": 0,
+              "photo_receiver_subsamples": 1,
+              "outside_receiver_subsamples": 0,
+              "photo_lit_subsamples": 1,
+              "photo_shadow_rays": 128,
+              "photo_blocked_rays": 0,
+              "cg_direct_shadow_rays": 0,
+              "cg_direct_blocked_rays": 0,
+              "cg_mesh_shadow_rays": 0,
+              "cg_mesh_blocked_rays": 0
+            }
+          }
+        ]
+      }
+    },
+    "neutral_controls": {
+      "baseline_exact_words": 4,
+      "zero_mesh_exact_words": 4,
+      "black_reflectance_exact_words": 4
+    },
+    "mixed": [
+      {
+        "max_abs": 2.9802322387695312e-08,
+        "exact_words": 3839,
+        "total_words": 3840,
+        "exact_exterior_pixels": 556,
+        "native": {
+          "active_emitter_area_max": 0.385200002151727,
+          "active_emitter_sample_tap_sum": 384,
+          "active_emitter_triangle_tap_sum": 6,
+          "actual_native_rays": 319012,
+          "actual_primary_geometry_queries": 7680,
+          "actual_traversal_work": 2631488,
+          "black_opaque_cg_backface_subsamples": 0,
+          "black_opaque_emitter_backface_subsamples": 195,
+          "certified_front_geometry_triangle_tap_sum": 12,
+          "cg_direct_blocked_rays": 0,
+          "cg_direct_shadow_rays": 9252,
+          "cg_mesh_blocked_rays": 0,
+          "cg_mesh_shadow_rays": 9216,
+          "changed_pixels": 404,
+          "max_photo_addition_rgb": [
+            0.027642336353148823,
+            0.025581850174558673,
+            0.013428967962266234
+          ],
+          "ordinary_cg_subsamples": 36,
+          "outside_receiver_subsamples": 2210,
+          "photo_lit_subsamples": 1165,
+          "photo_mesh": {
+            "blocked_rays": 18405,
+            "groups_tested": 6990,
+            "sample_candidates": 298240,
+            "shadow_rays": 298240
+          },
+          "photo_receiver_subsamples": 1165,
+          "plane_queries": 3840,
+          "primary_subsamples": 3840,
+          "real_holdout_subsamples": 162,
+          "unchanged_original_channel_words": 1668,
+          "unchanged_original_pixels": 556,
+          "visible_mesh_emitter_subsamples": 72
+        },
+        "independent": {
+          "primary_subsamples": 3840,
+          "ordinary_cg_subsamples": 36,
+          "visible_mesh_emitter_subsamples": 72,
+          "black_opaque_emitter_backface_subsamples": 195,
+          "real_holdout_subsamples": 162,
+          "photo_receiver_subsamples": 1165,
+          "outside_receiver_subsamples": 2210,
+          "photo_lit_subsamples": 1165,
+          "photo_shadow_rays": 298240,
+          "photo_blocked_rays": 18405,
+          "cg_direct_shadow_rays": 9252,
+          "cg_direct_blocked_rays": 0,
+          "cg_mesh_shadow_rays": 9216,
+          "cg_mesh_blocked_rays": 0
+        }
+      },
+      {
+        "max_abs": 2.9802322387695312e-08,
+        "exact_words": 3839,
+        "total_words": 3840,
+        "exact_exterior_pixels": 556,
+        "native": {
+          "active_emitter_area_max": 0.385200002151727,
+          "active_emitter_sample_tap_sum": 384,
+          "active_emitter_triangle_tap_sum": 6,
+          "actual_native_rays": 319012,
+          "actual_primary_geometry_queries": 7680,
+          "actual_traversal_work": 2631488,
+          "black_opaque_cg_backface_subsamples": 0,
+          "black_opaque_emitter_backface_subsamples": 195,
+          "certified_front_geometry_triangle_tap_sum": 12,
+          "cg_direct_blocked_rays": 0,
+          "cg_direct_shadow_rays": 9252,
+          "cg_mesh_blocked_rays": 0,
+          "cg_mesh_shadow_rays": 9216,
+          "changed_pixels": 404,
+          "max_photo_addition_rgb": [
+            0.027642336353148823,
+            0.025581850174558673,
+            0.013428967962266234
+          ],
+          "ordinary_cg_subsamples": 36,
+          "outside_receiver_subsamples": 2210,
+          "photo_lit_subsamples": 1165,
+          "photo_mesh": {
+            "blocked_rays": 18405,
+            "groups_tested": 6990,
+            "sample_candidates": 298240,
+            "shadow_rays": 298240
+          },
+          "photo_receiver_subsamples": 1165,
+          "plane_queries": 3840,
+          "primary_subsamples": 3840,
+          "real_holdout_subsamples": 162,
+          "unchanged_original_channel_words": 1668,
+          "unchanged_original_pixels": 556,
+          "visible_mesh_emitter_subsamples": 72
+        },
+        "independent": {
+          "primary_subsamples": 3840,
+          "ordinary_cg_subsamples": 36,
+          "visible_mesh_emitter_subsamples": 72,
+          "black_opaque_emitter_backface_subsamples": 195,
+          "real_holdout_subsamples": 162,
+          "photo_receiver_subsamples": 1165,
+          "outside_receiver_subsamples": 2210,
+          "photo_lit_subsamples": 1165,
+          "photo_shadow_rays": 298240,
+          "photo_blocked_rays": 18405,
+          "cg_direct_shadow_rays": 9252,
+          "cg_direct_blocked_rays": 0,
+          "cg_mesh_shadow_rays": 9216,
+          "cg_mesh_blocked_rays": 0
+        }
+      }
+    ],
+    "mixed_timeline": {
+      "ingest_record_frames": [
+        7,
+        8
+      ],
+      "timeline_exact_numeric_words": 7680,
+      "timeline_exact_bit_words": 7680,
+      "timeline_max_abs": 0.0,
+      "manifest_sha256": "7d8375d66d420bc7b79e5547242d4b260820161cfc36697ae82ae3e7f86c45af"
+    },
+    "moving": [
+      {
+        "max_abs": 0.0,
+        "exact_words": 3840,
+        "total_words": 3840,
+        "exact_exterior_pixels": 603,
+        "native": {
+          "active_emitter_area_max": 0.3852000057280054,
+          "active_emitter_sample_tap_sum": 768,
+          "active_emitter_triangle_tap_sum": 12,
+          "actual_native_rays": 157848,
+          "actual_primary_geometry_queries": 3840,
+          "actual_traversal_work": 1305106,
+          "black_opaque_cg_backface_subsamples": 0,
+          "black_opaque_emitter_backface_subsamples": 80,
+          "certified_front_geometry_triangle_tap_sum": 24,
+          "cg_direct_blocked_rays": 198,
+          "cg_direct_shadow_rays": 6168,
+          "cg_mesh_blocked_rays": 198,
+          "cg_mesh_shadow_rays": 6144,
+          "changed_pixels": 357,
+          "max_photo_addition_rgb": [
+            0.027403180081529904,
+            0.02534662841991968,
+            0.014160132614025323
+          ],
+          "ordinary_cg_subsamples": 24,
+          "outside_receiver_subsamples": 1138,
+          "photo_lit_subsamples": 570,
+          "photo_mesh": {
+            "blocked_rays": 8499,
+            "groups_tested": 3420,
+            "sample_candidates": 145920,
+            "shadow_rays": 145920
+          },
+          "photo_receiver_subsamples": 570,
+          "plane_queries": 1920,
+          "primary_subsamples": 1920,
+          "real_holdout_subsamples": 76,
+          "unchanged_original_channel_words": 1809,
+          "unchanged_original_pixels": 603,
+          "visible_mesh_emitter_subsamples": 32
+        },
+        "independent": {
+          "primary_subsamples": 1920,
+          "ordinary_cg_subsamples": 24,
+          "visible_mesh_emitter_subsamples": 32,
+          "black_opaque_emitter_backface_subsamples": 80,
+          "real_holdout_subsamples": 76,
+          "photo_receiver_subsamples": 570,
+          "outside_receiver_subsamples": 1138,
+          "photo_lit_subsamples": 570,
+          "photo_shadow_rays": 145920,
+          "photo_blocked_rays": 8499,
+          "cg_direct_shadow_rays": 6168,
+          "cg_direct_blocked_rays": 198,
+          "cg_mesh_shadow_rays": 6144,
+          "cg_mesh_blocked_rays": 198
+        }
+      },
+      {
+        "max_abs": 2.9802322387695312e-08,
+        "exact_words": 3839,
+        "total_words": 3840,
+        "exact_exterior_pixels": 584,
+        "native": {
+          "active_emitter_area_max": 0.38520002360939953,
+          "active_emitter_sample_tap_sum": 768,
+          "active_emitter_triangle_tap_sum": 12,
+          "actual_native_rays": 163992,
+          "actual_primary_geometry_queries": 3840,
+          "actual_traversal_work": 1360910,
+          "black_opaque_cg_backface_subsamples": 0,
+          "black_opaque_emitter_backface_subsamples": 87,
+          "certified_front_geometry_triangle_tap_sum": 24,
+          "cg_direct_blocked_rays": 368,
+          "cg_direct_shadow_rays": 6168,
+          "cg_mesh_blocked_rays": 368,
+          "cg_mesh_shadow_rays": 6144,
+          "changed_pixels": 376,
+          "max_photo_addition_rgb": [
+            0.02759119147511921,
+            0.02515848934091746,
+            0.013369053418211171
+          ],
+          "ordinary_cg_subsamples": 24,
+          "outside_receiver_subsamples": 1107,
+          "photo_lit_subsamples": 594,
+          "photo_mesh": {
+            "blocked_rays": 10385,
+            "groups_tested": 3564,
+            "sample_candidates": 152064,
+            "shadow_rays": 152064
+          },
+          "photo_receiver_subsamples": 594,
+          "plane_queries": 1920,
+          "primary_subsamples": 1920,
+          "real_holdout_subsamples": 76,
+          "unchanged_original_channel_words": 1752,
+          "unchanged_original_pixels": 584,
+          "visible_mesh_emitter_subsamples": 32
+        },
+        "independent": {
+          "primary_subsamples": 1920,
+          "ordinary_cg_subsamples": 24,
+          "visible_mesh_emitter_subsamples": 32,
+          "black_opaque_emitter_backface_subsamples": 87,
+          "real_holdout_subsamples": 76,
+          "photo_receiver_subsamples": 594,
+          "outside_receiver_subsamples": 1107,
+          "photo_lit_subsamples": 594,
+          "photo_shadow_rays": 152064,
+          "photo_blocked_rays": 10385,
+          "cg_direct_shadow_rays": 6168,
+          "cg_direct_blocked_rays": 368,
+          "cg_mesh_shadow_rays": 6144,
+          "cg_mesh_blocked_rays": 368
+        }
+      }
+    ],
+    "real_exact_depth_tie_words": 4,
+    "ordinary_opaque_backface_exact_black": true,
+    "refusals": {
+      "near-field": "render_scene3d_registered_mesh_light_sequence: invalid_mesh_emitter: photographic receiver too close to finite triangle for sample grid; increase subdivisions or separate emitter",
+      "behind-receiver": "render_scene3d_registered_mesh_light_sequence: invalid_photographic_mesh_light: instantiated mesh geometry crosses or lies behind known photo receiver plane",
+      "ordinary-behind-receiver": "render_scene3d_registered_mesh_light_sequence: invalid_photographic_mesh_light: instantiated mesh geometry crosses or lies behind known photo receiver plane",
+      "negative-emission": "render_scene3d_registered_mesh_light_sequence: invalid_mesh_emitter: finite nonnegative RGB radiance <=1e9 and subdivisions 1/2/4/8/16/32 required",
+      "invalid-reflectance": "render_scene3d_registered_mesh_light_sequence: invalid_photographic_mesh_light: explicit finite known Lambertian RGB reflectance 0..1 required",
+      "unknown-baseline": "render_scene3d_registered_mesh_light_sequence: invalid_photographic_mesh_light: canonical 1..16 frames, <=64 taps, grid 1/2/4 and explicit additive virtual mesh only baseline contract required",
+      "two-sided-emission": "render_scene3d_registered_mesh_light_sequence: unsupported_mesh_emitter: one-sided native winding required for both emission and camera visibility",
+      "emitter-sample-budget": "render_scene3d_registered_mesh_light_sequence: limit_exceeded: native mesh emitters max8192 finite triangle samples",
+      "moving-real-holdout": "render_scene3d_registered_mesh_light_sequence: invalid_photographic_mesh_light: real holdout needs static double-sided opaque nonemitter geometry",
+      "unsupported-transport": "render_scene3d_registered_mesh_light_sequence: unsupported_photographic_mesh_light: unknown argument, no arbitrary transparent/recursive/other optical transport or inferred baseline; ignored unknown argument 'reviewed_environment' (valid: animation, calibrated_lens, manifest_sha256, mesh_emitters, options, output_dir, plate_directory, registration, scene, shutter)",
+      "negative-radiance-plate": "render_scene3d_registered_mesh_light_sequence: invalid_photographic_mesh_light: explicit known photographed scene-linear nonnegative radiance required",
+      "same-stat-stale-photo": "render_scene3d_registered_mesh_light_sequence: registered plate original bytes differ from reviewed SHA256",
+      "shot-ray-budget": "render_scene3d_registered_mesh_light_sequence: limit_exceeded: native scene beauty planned camera/light rays exceed 48000000 (including optional mirror, temporal, dielectric or indirect rays) or session max_samples"
+    }
+  },
+  "stock": {
+    "binary_sha256": "c93ff830a693d3d6395454b41bdc9bb0e06690bcea8aa1642767e074fe724bf4",
+    "sdk": "3.5.5",
+    "source": "bellergy / CC0 1.0",
+    "source_page": "https://commons.wikimedia.org/wiki/File:Aerial_Shot_Of_Sea_With_Speedboat.webm",
+    "original_sha256": "54ae5e5fc70a655c78605ff5e4d3570dc16f136af60baaa6d64a78733b36cacb",
+    "reviewed_derivative_sha256": "a141bf709f247f846bec6e49d4f7576702e448fe2089607a3fc47749c2615296",
+    "stock_oracle": [
+      {
+        "max_abs": 1.4901161193847656e-08,
+        "exact_words": 12092,
+        "total_words": 12096,
+        "exact_exterior_pixels": 1895,
+        "native": {
+          "active_emitter_area_max": 0.385200002151727,
+          "active_emitter_sample_tap_sum": 384,
+          "active_emitter_triangle_tap_sum": 6,
+          "actual_native_rays": 247684,
+          "actual_primary_geometry_queries": 6048,
+          "actual_traversal_work": 2034316,
+          "black_opaque_cg_backface_subsamples": 0,
+          "black_opaque_emitter_backface_subsamples": 141,
+          "certified_front_geometry_triangle_tap_sum": 12,
+          "cg_direct_blocked_rays": 0,
+          "cg_direct_shadow_rays": 5140,
+          "cg_mesh_blocked_rays": 0,
+          "cg_mesh_shadow_rays": 5120,
+          "changed_pixels": 1129,
+          "max_photo_addition_rgb": [
+            0.027428147802417546,
+            0.02550555149415678,
+            0.013468311672377336
+          ],
+          "ordinary_cg_subsamples": 20,
+          "outside_receiver_subsamples": 1767,
+          "photo_lit_subsamples": 912,
+          "photo_mesh": {
+            "blocked_rays": 14189,
+            "groups_tested": 5472,
+            "sample_candidates": 233472,
+            "shadow_rays": 233472
+          },
+          "photo_receiver_subsamples": 912,
+          "plane_queries": 3024,
+          "primary_subsamples": 3024,
+          "real_holdout_subsamples": 128,
+          "unchanged_original_channel_words": 5685,
+          "unchanged_original_pixels": 1895,
+          "visible_mesh_emitter_subsamples": 56
+        },
+        "independent": {
+          "primary_subsamples": 3024,
+          "ordinary_cg_subsamples": 20,
+          "visible_mesh_emitter_subsamples": 56,
+          "black_opaque_emitter_backface_subsamples": 141,
+          "real_holdout_subsamples": 128,
+          "photo_receiver_subsamples": 912,
+          "outside_receiver_subsamples": 1767,
+          "photo_lit_subsamples": 912,
+          "photo_shadow_rays": 233472,
+          "photo_blocked_rays": 14189,
+          "cg_direct_shadow_rays": 5140,
+          "cg_direct_blocked_rays": 0,
+          "cg_mesh_shadow_rays": 5120,
+          "cg_mesh_blocked_rays": 0
+        }
+      },
+      {
+        "max_abs": 1.4901161193847656e-08,
+        "exact_words": 12093,
+        "total_words": 12096,
+        "exact_exterior_pixels": 1895,
+        "native": {
+          "active_emitter_area_max": 0.385200002151727,
+          "active_emitter_sample_tap_sum": 384,
+          "active_emitter_triangle_tap_sum": 6,
+          "actual_native_rays": 247684,
+          "actual_primary_geometry_queries": 6048,
+          "actual_traversal_work": 2034316,
+          "black_opaque_cg_backface_subsamples": 0,
+          "black_opaque_emitter_backface_subsamples": 141,
+          "certified_front_geometry_triangle_tap_sum": 12,
+          "cg_direct_blocked_rays": 0,
+          "cg_direct_shadow_rays": 5140,
+          "cg_mesh_blocked_rays": 0,
+          "cg_mesh_shadow_rays": 5120,
+          "changed_pixels": 1129,
+          "max_photo_addition_rgb": [
+            0.027428147802417546,
+            0.02550555149415678,
+            0.013468311672377336
+          ],
+          "ordinary_cg_subsamples": 20,
+          "outside_receiver_subsamples": 1767,
+          "photo_lit_subsamples": 912,
+          "photo_mesh": {
+            "blocked_rays": 14189,
+            "groups_tested": 5472,
+            "sample_candidates": 233472,
+            "shadow_rays": 233472
+          },
+          "photo_receiver_subsamples": 912,
+          "plane_queries": 3024,
+          "primary_subsamples": 3024,
+          "real_holdout_subsamples": 128,
+          "unchanged_original_channel_words": 5685,
+          "unchanged_original_pixels": 1895,
+          "visible_mesh_emitter_subsamples": 56
+        },
+        "independent": {
+          "primary_subsamples": 3024,
+          "ordinary_cg_subsamples": 20,
+          "visible_mesh_emitter_subsamples": 56,
+          "black_opaque_emitter_backface_subsamples": 141,
+          "real_holdout_subsamples": 128,
+          "photo_receiver_subsamples": 912,
+          "outside_receiver_subsamples": 1767,
+          "photo_lit_subsamples": 912,
+          "photo_shadow_rays": 233472,
+          "photo_blocked_rays": 14189,
+          "cg_direct_shadow_rays": 5140,
+          "cg_direct_blocked_rays": 0,
+          "cg_mesh_shadow_rays": 5120,
+          "cg_mesh_blocked_rays": 0
+        }
+      },
+      {
+        "max_abs": 1.4901161193847656e-08,
+        "exact_words": 12093,
+        "total_words": 12096,
+        "exact_exterior_pixels": 1895,
+        "native": {
+          "active_emitter_area_max": 0.385200002151727,
+          "active_emitter_sample_tap_sum": 384,
+          "active_emitter_triangle_tap_sum": 6,
+          "actual_native_rays": 247684,
+          "actual_primary_geometry_queries": 6048,
+          "actual_traversal_work": 2034316,
+          "black_opaque_cg_backface_subsamples": 0,
+          "black_opaque_emitter_backface_subsamples": 141,
+          "certified_front_geometry_triangle_tap_sum": 12,
+          "cg_direct_blocked_rays": 0,
+          "cg_direct_shadow_rays": 5140,
+          "cg_mesh_blocked_rays": 0,
+          "cg_mesh_shadow_rays": 5120,
+          "changed_pixels": 1129,
+          "max_photo_addition_rgb": [
+            0.027428147802417546,
+            0.02550555149415678,
+            0.013468311672377336
+          ],
+          "ordinary_cg_subsamples": 20,
+          "outside_receiver_subsamples": 1767,
+          "photo_lit_subsamples": 912,
+          "photo_mesh": {
+            "blocked_rays": 14189,
+            "groups_tested": 5472,
+            "sample_candidates": 233472,
+            "shadow_rays": 233472
+          },
+          "photo_receiver_subsamples": 912,
+          "plane_queries": 3024,
+          "primary_subsamples": 3024,
+          "real_holdout_subsamples": 128,
+          "unchanged_original_channel_words": 5685,
+          "unchanged_original_pixels": 1895,
+          "visible_mesh_emitter_subsamples": 56
+        },
+        "independent": {
+          "primary_subsamples": 3024,
+          "ordinary_cg_subsamples": 20,
+          "visible_mesh_emitter_subsamples": 56,
+          "black_opaque_emitter_backface_subsamples": 141,
+          "real_holdout_subsamples": 128,
+          "photo_receiver_subsamples": 912,
+          "outside_receiver_subsamples": 1767,
+          "photo_lit_subsamples": 912,
+          "photo_shadow_rays": 233472,
+          "photo_blocked_rays": 14189,
+          "cg_direct_shadow_rays": 5140,
+          "cg_direct_blocked_rays": 0,
+          "cg_mesh_shadow_rays": 5120,
+          "cg_mesh_blocked_rays": 0
+        }
+      }
+    ],
+    "timeline": {
+      "ingest_record_frames": [
+        7,
+        8,
+        9
+      ],
+      "timeline_exact_numeric_words": 36288,
+      "timeline_exact_bit_words": 36288,
+      "timeline_max_abs": 0.0,
+      "manifest_sha256": "d0fae29eed8d54a654669bbcabbadbcb6643fbdff3ee41e8019d2cc50da80126"
+    },
+    "artwork": {
+      "native": {
+        "active_emitter_area_max": 3.758084590193968,
+        "active_emitter_sample_tap_sum": 336,
+        "active_emitter_triangle_tap_sum": 336,
+        "actual_native_rays": 3432553,
+        "actual_primary_geometry_queries": 32640,
+        "actual_traversal_work": 163428728,
+        "black_opaque_cg_backface_subsamples": 0,
+        "black_opaque_emitter_backface_subsamples": 0,
+        "certified_front_geometry_triangle_tap_sum": 660,
+        "cg_direct_blocked_rays": 3,
+        "cg_direct_shadow_rays": 15440,
+        "cg_mesh_blocked_rays": 3,
+        "cg_mesh_shadow_rays": 15298,
+        "changed_pixels": 21760,
+        "max_photo_addition_rgb": [
+          0.1546349668563514,
+          0.07678525796353017,
+          0.152099582493196
+        ],
+        "ordinary_cg_subsamples": 156,
+        "outside_receiver_subsamples": 10880,
+        "photo_lit_subsamples": 20427,
+        "photo_mesh": {
+          "blocked_rays": 364154,
+          "groups_tested": 6863472,
+          "sample_candidates": 3351833,
+          "shadow_rays": 3351833
+        },
+        "photo_receiver_subsamples": 20427,
+        "plane_queries": 32640,
+        "primary_subsamples": 32640,
+        "real_holdout_subsamples": 0,
+        "unchanged_original_channel_words": 32640,
+        "unchanged_original_pixels": 10880,
+        "visible_mesh_emitter_subsamples": 1177
+      },
+      "exact_exterior_original_pixels": 10756,
+      "independent_photo_only_added_pixels": 18762,
+      "maximum_photo_only_extra_linear_rgb": 0.14809607341885567,
+      "independent_nonplanar_sparse": {
+        "sample_count": 19,
+        "independent_actual_world_emitter_triangles": 336,
+        "independent_actual_emitter_area": 3.758084590193966,
+        "independent_positive_finite_rays": 3080,
+        "independent_blocked_finite_rays": 373,
+        "independent_max_abs_rgb_error": 0.0,
+        "sample_pixel_xy": [
+          [
+            0,
+            46
+          ],
+          [
+            70,
+            51
+          ],
+          [
+            47,
+            57
+          ],
+          [
+            201,
+            63
+          ],
+          [
+            48,
+            70
+          ],
+          [
+            117,
+            76
+          ],
+          [
+            235,
+            81
+          ],
+          [
+            195,
+            86
+          ],
+          [
+            110,
+            91
+          ],
+          [
+            36,
+            96
+          ],
+          [
+            152,
+            100
+          ],
+          [
+            13,
+            105
+          ],
+          [
+            114,
+            109
+          ],
+          [
+            215,
+            113
+          ],
+          [
+            75,
+            118
+          ],
+          [
+            176,
+            122
+          ],
+          [
+            37,
+            127
+          ],
+          [
+            138,
+            131
+          ],
+          [
+            239,
+            135
+          ]
+        ]
+      },
+      "authored_finite_receiver": {
+        "center": [
+          0.0,
+          2.0,
+          6.2
+        ],
+        "normal": [
+          0,
+          0,
+          -1
+        ],
+        "u_axis": [
+          1,
+          0,
+          0
+        ],
+        "half_size": [
+          6.0,
+          3.0
+        ]
+      },
+      "independent_receiver_raster_pixels": 21600,
+      "timeline": {
+        "ingest_record_frames": [
+          7
+        ],
+        "timeline_exact_numeric_words": 130560,
+        "timeline_exact_bit_words": 130560,
+        "timeline_max_abs": 0.0,
+        "manifest_sha256": "cd8cda23d22b77a878280b0819ffdad19da3640093466da9bac5b29fdc9d2ef5"
+      }
+    },
+    "authored": "explicit mesh radiance, calibrated reflectance units and finite proxy plane; immutable captured baseline, no inferred scene lighting or ocean reflectance"
+  }
+}

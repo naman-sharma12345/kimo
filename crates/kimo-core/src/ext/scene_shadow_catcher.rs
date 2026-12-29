@@ -323,26 +323,33 @@ pub fn commands() -> Vec<Command> {
         ("output_dir",s("new absolute directory; verified EXR sequence plus provenance; no overwrite")),
     ],&["scene","animation","options","plate_directory","manifest_sha256","registration","shutter","output_dir"]),
     run:run_composite_sequence
-},photographic_glass_command(),participating_volume_command(),geometric_displacement_command()]
+},photographic_glass_command(),participating_volume_command(),geometric_displacement_command(),interactive_mesh_light_command(),cloth_sequence_command(),cloth_cache_command(),curve_sequence_command(),curve_stream_command()]
 }
 
 fn run_composite_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
-    run_registered_sequence(a,false)
+    run_registered_sequence(a,false,false,false)
 }
 fn run_displacement_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
-    run_registered_sequence(a,true)
+    run_registered_sequence(a,true,false,false)
 }
-fn run_registered_sequence(a:&Value,displacement:bool)->Result<Value,String>{
+fn run_cloth_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
+    run_registered_sequence(a,false,true,false)
+}
+fn run_curve_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
+    run_registered_sequence(a,false,false,true)
+}
+fn run_registered_sequence(a:&Value,displacement:bool,cloth:bool,curves:bool)->Result<Value,String>{
     use crate::ext::verified_exr_sequence::{hash_frame,input_plate::ReviewedPlateSequence,output_package::OutputSequence,shot_probe::ReviewedProbe,shot_textures::{ReviewedTexture,ReviewedTextures}};
     use crate::threed::{animate::Animation,scene_beauty::{CalibratedGrid,CalibratedLens,CutoutMaterial,ThinAbsorber,PhotographicProxies,RegisteredSequenceRunner,RegisteredShutter}};
     use crate::threed::{scene_displacement::{Binding,Plan},scene_texture::Domain};
     let base_keys=["scene","animation","options","plate_directory","manifest_sha256","registration","shutter","output_dir","calibrated_lens"];
     let ordinary_keys=["reviewed_textures","normal_tangent_contract","cutout_materials","thin_absorbers","reviewed_environment","photographic_proxies"];
     let displacement_keys=["displacements","reviewed_displacement_maps"];
+    let curve_keys=["curve_sources","curve_nodes"];
     if a.as_object().is_none_or(|m|m.keys().any(|k|{
-        let k=k.as_str(); !base_keys.contains(&k) && !(if displacement{displacement_keys.contains(&k)}else{ordinary_keys.contains(&k)})
+        let k=k.as_str(); !base_keys.contains(&k) && !(if cloth{k=="cloth"}else if displacement{displacement_keys.contains(&k)}else if curves{curve_keys.contains(&k)}else{ordinary_keys.contains(&k)})
     })) {
-        return Err(if displacement{"unsupported_geometric_displacement: unknown argument or incompatible combined material/optical transport"}else{"unsupported_registered_composite_sequence: unknown argument (retime, motion camera, unreviewed texture and transport are not admitted)"}.into());
+        return Err(if cloth{"unsupported_native_cloth: unknown argument or incompatible material/optical/rig/other simulation"}else if displacement{"unsupported_geometric_displacement: unknown argument or incompatible combined material/optical transport"}else if curves{"unsupported_native_curve: unknown argument or incompatible material/optical/rig/simulation"}else{"unsupported_registered_composite_sequence: unknown argument (retime, motion camera, unreviewed texture and transport are not admitted)"}.into());
     }
     let registration=str_arg(a,"registration")?;
     let lens_description=match (registration,a.get("calibrated_lens")){
@@ -354,6 +361,19 @@ fn run_registered_sequence(a:&Value,displacement:bool)->Result<Value,String>{
     };
     let mut scene:Scene=read(a,"scene")?;
     let animation:Animation=read(a,"animation")?;
+    // Actual finite source-space curve meshes, never screen ribbons. Count
+    // aggregate source and instance topology before generation. The ordinary
+    // runner consumes these exact streams and adds all per-tap budgets.
+    let curve_stats=if curves{
+        let sources:Vec<crate::threed::scene_curves::CurveSource>=read(a,"curve_sources")?;
+        let nodes:Vec<crate::threed::scene_curves::CurveNode>=read(a,"curve_nodes")?;
+        Some(crate::threed::scene_curves::append(&mut scene,&animation,&sources,&nodes)?)
+    }else{None};
+    let cloth_config=if cloth{
+        let cfg:crate::threed::scene_cloth::Config=read(a,"cloth")?;
+        validate_cloth_scene(&scene,&cfg)?;
+        Some(cfg)
+    }else{None};
     let proxies=a.get("photographic_proxies").map(|_|read::<PhotographicProxies>(a,"photographic_proxies")).transpose()?;
     let options:Options=if proxies.as_ref().is_some_and(|p|!p.include_planar_receiver){
         // The standalone catcher options type requires one plane. Omit
@@ -394,11 +414,11 @@ fn run_registered_sequence(a:&Value,displacement:bool)->Result<Value,String>{
     let reviewed_probe=a.get("reviewed_environment").map(|_|read::<ReviewedProbe>(a,"reviewed_environment")).transpose()?;
     let probe_directions=reviewed_probe.as_ref().map(ReviewedProbe::direction_bound).transpose()?.unwrap_or(0);
     let mut early_package=None;
-    if displacement||reviewed_maps.is_some()||reviewed_probe.is_some()||lens_description.is_some()||proxies.is_some(){
+    if cloth||displacement||curves||reviewed_maps.is_some()||reviewed_probe.is_some()||lens_description.is_some()||proxies.is_some(){
         // Preflight all possible spherical directions and all material-role
         // work before reading any original EXR or TIFF.
         RegisteredSequenceRunner::preflight_reviewed_inputs(&scene,&animation,&options,spec.width as usize,
-            spec.height as usize,spec.frame_count,shutter,reviewed_maps.as_ref().map(ReviewedTextures::len),probe_directions,displacement||lens_description.is_some(),&cutouts,&absorbers,proxies.as_ref())?;
+            spec.height as usize,spec.frame_count,shutter,reviewed_maps.as_ref().map(ReviewedTextures::len),probe_directions,cloth||displacement||curves||lens_description.is_some(),&cutouts,&absorbers,proxies.as_ref())?;
     }
     let calibrated=match lens_description{
         Some(desc)=>Some(CalibratedGrid::prepare(desc,&scene.camera,spec.width as usize,spec.height as usize,options.pixel_grid)?),
@@ -455,6 +475,11 @@ fn run_registered_sequence(a:&Value,displacement:bool)->Result<Value,String>{
         spec.first_frame,spec.frame_count,(spec.rate_num,spec.rate_den),shutter,
         prepared.as_ref().map(|p|&p.set),prepared_probe.as_ref().map(|p|&p.native),calibrated.as_ref(),&cutouts,&absorbers,proxies.as_ref(),
     )?;
+    if let Some(cfg)=&cloth_config{
+        let clocks:Vec<_>=runner.frames().iter().map(|f|(f.frame,f.tap_times_seconds.clone())).collect();
+        let bake=crate::threed::scene_cloth::ShotCloth::new(&scene,&animation,cfg,(spec.rate_num,spec.rate_den),spec.first_frame,spec.frame_count,shutter,&clocks)?;
+        runner.attach_cloth(bake)?;
+    }
     // Preserve the old untextured admission-before-output-stage order.
     let mut package=match early_package{
         Some(p)=>p,
@@ -484,13 +509,23 @@ fn run_registered_sequence(a:&Value,displacement:bool)->Result<Value,String>{
     // as a sidecar. Only canonical EXRs + these two JSONs are published.
     // Do not allocate a massive transient JSON of the baked diced mesh
     // merely to replace it with its original source chart.
-    let editable_scene=if displacement{a["scene"].clone()}else{json!(&scene)};
+    let editable_scene=if displacement||curves{a["scene"].clone()}else{json!(&scene)};
     let mut provenance=json!({"schema":"kimo.registered-cg-shot.1",
         "registration":registration,"camera_model":if calibrated.is_some(){"certified Brown-Conrady inverse camera in the original distorted raster, frozen per reviewed frame across exposure taps"}else{"pinhole frozen per reviewed frame across exposure taps"},
         "source":reviewed.provenance(),"scene":editable_scene,"animation":animation,"options":options,"shutter":shutter,
         "frame_plan":runner.frames(),"time_sampling":"exact rational source frame timestamp and rational interior box-shutter midpoints, one f64 time conversion",
         "joint_before_resolve":true,"plate_sampling":"original plate pixel constant across authored frame exposure and subpixels",
         "ray_plan":planned,"actual_traversal_work":traversal,"compiled_triangle_samples":triangles,"samples_per_pixel":samples,"frame_stats":frame_stats});
+    if let Some(stats)=&curve_stats{
+        provenance["native_curves"]=json!({
+            "profile":"native_open_c1_tapered_cubic_curve_sweep",
+            "curve_sources":a["curve_sources"],"curve_nodes":a["curve_nodes"],"stats":stats,
+            "geometry":"explicit C1 cubic Hermite center and radius; fixed axial/radial rings, minimal-rotation transported frames, actual FLOAT32 UV seams and hard end caps",
+            "frames":"actual finite facet area-weighted normals and UV differential tangents; exact coincident side seam and split cap ring positions",
+            "rendering":"actual opaque indexed triangles through ordinary native GGX, visibility, geometric receiver shadows and exact shutter taps",
+            "prepared_once_per_source":true,"local_regular_source_profile":true,
+            "no_global_intersection_or_pixel_error_claim":true,"hair_multiple_scattering_or_transmission":false});
+    }
     if let (Some(maps),Some(stats))=(&displacement_prepared,&displacement_stats){
         // Keep the source cage, not a misleading editable already-diced
         // mesh. The exact finite resulting stream hash lives in the receipt.
@@ -553,6 +588,16 @@ fn run_registered_sequence(a:&Value,displacement:bool)->Result<Value,String>{
         provenance["reviewed_environment"]=json!(p.input());
         provenance["environment_stats"]=stats.clone();
     }
+    let cloth_stats=runner.cloth_stats();
+    if let (Some(cfg),Some(stats))=(&cloth_config,&cloth_stats){
+        provenance["native_cloth"]=json!({"profile":"deterministic_area_mass_xpbd_membrane",
+            "parameters":cfg,"stats":stats,
+            "constraints":"actual rest-edge distances and signed rest-dihedral hinge angular compliance, deterministic Gauss-Seidel XPBD, area-lumped masses",
+            "wind":"explicit source-local relative-air triangle normal pressure, area distributed to vertices",
+            "collision":"optional frictionless inelastic axis-plane halfspace, exact native FLOAT32 triangle certificate; no self-collision/tearing",
+            "clock":"exact aligned rational simulation ticks at every actual shutter tap; no interpolation or image warp",
+            "source":"original editable fabric/pin/solver parameters, shared cached posed native triangle stream per requested tick"});
+    }
     let rig_stats=runner.articulated_stats();
     if let Some(stats)=&rig_stats{provenance["articulated_stats"]=stats.clone();}
     if let Some(grid)=&calibrated{
@@ -593,6 +638,8 @@ fn run_registered_sequence(a:&Value,displacement:bool)->Result<Value,String>{
     if let Some(stats)=sheet_stats{response["thin_absorber_stats"]=stats;}
     if let Some(stats)=probe_stats{response["environment_stats"]=stats;}
     if let Some(stats)=rig_stats{response["articulated_stats"]=stats;}
+    if let Some(stats)=cloth_stats{response["cloth_stats"]=stats;}
+    if let Some(stats)=curve_stats{response["native_curve_stats"]=json!(stats);}
     if let Some(grid)=&calibrated{response["calibrated_lens_stats"]=json!(grid.stats());}
     if let Some(p)=&proxies{response["photographic_proxies"]=json!(p);}
     Ok(response)
@@ -856,4 +903,229 @@ fn run_participating_volume(_: &mut Session,a:&Value)->Result<Value,String>{
         "joint_before_resolve":true,"source_snapshot_sha_verified":true,"output_words_reopened_verified":true,"multiple_scattering":false});
     if let Some(grid)=&calibrated{response["calibrated_lens_stats"]=json!(grid.stats());}
     Ok(response)
+}
+
+fn interactive_mesh_light_command()->Command{
+    Command{
+        name:"render_scene3d_registered_mesh_light_sequence",
+        description:"Render true finite native virtual mesh emitters and their interactive colored lighting into a reviewed registered photographic shot. Explicit material-bound actual transformed triangle emitters, one-sided emitted radiance, opaque black single-sided backs, equal-area centroid samples, genuine geometric occlusion and finite emitter endpoints. Actual ordinary virtual CGI direct GGX receives the same mesh light. A finite authored known Lambertian photographic receiver with explicit RGB reflectance adds only rho/pi times visible virtual mesh irradiance to immutable original baseline, no guessed captured light or reflectance, no legacy multiplicative shadow ratio or screen glow. Optional static authored opaque real holdouts preserve original photo and block light. Native rigid node/camera/direct baseline light animation, exact rational shutter and matched pinhole or Brown-Conrady center camera; baseline ordinary direct lights shade CG only. Strict underresolved near-field, crossing/behind geometry, unsupported transport, invalid radiance/reflectance and conservative whole-shot sample/ray/geometry budgets refuse. Atomic canonical verified opaque FLOAT32 EXR sequence, exact original pixels outside explicit influence.",
+        mutates:false,
+        schema:obj(vec![
+            ("scene",json!({"type":"object","description":"Explicit rigid native untextured opaque primitive/indexed stream scene, one-sided geometry/material for emitters."})),
+            ("animation",json!({"type":"object","description":"Existing rigid native node TRS, frame-center camera and baseline direct light animation. Real holdout nodes static."})),
+            ("options",json!({"type":"object","properties":{
+                "receiver":{"type":"object","description":"Explicit finite authored one-sided photograph-matched rectangle; no inferred geometry."},
+                "reflectance_rgb":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":0,"maximum":1}},
+                "photo_light_contract":{"type":"string","const":"additive_virtual_mesh_only_preserve_original_baseline"},
+                "pixel_grid":{"type":"integer","enum":[1,2,4]},
+                "real_holdout_nodes":{"type":"array","maxItems":64,"items":{"type":"integer","minimum":0}},
+                "suns":{"type":"array","items":{"type":"object"}},
+                "area_lights":area_light_array_schema()},
+                "required":["receiver","reflectance_rgb","photo_light_contract","pixel_grid"],"additionalProperties":false})),
+            ("mesh_emitters",json!({"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","properties":{
+                "material":{"type":"integer","minimum":0,"description":"Unique instantiated one-sided native material index"},
+                "radiance":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":0,"maximum":1000000000}},
+                "subdivisions":{"type":"integer","enum":[1,2,4,8,16,32],"description":"n^2 equal-area interior samples per actual transformed emitting triangle"}},
+                "required":["material","radiance","subdivisions"],"additionalProperties":false}})),
+            ("plate_directory",s("absolute verified original scene-linear opaque nonnegative EXR sequence")),
+            ("manifest_sha256",s("exact reviewed original manifest SHA256")),
+            ("registration",json!({"type":"string","enum":["per_frame_frozen_pinhole","per_frame_frozen_brown_conrady"]})),
+            ("calibrated_lens",json!({"type":"object","description":"Exact authored original raster Brown-Conrady calibration; required only in matching registration."})),
+            ("shutter",json!({"type":"object","description":"Exact rational frame-period offsets, denominator 1..4096, 1/2/4/8 samples."})),
+            ("output_dir",s("new absolute verified EXR sequence directory; no overwrite")),
+        ],&["scene","animation","options","mesh_emitters","plate_directory","manifest_sha256","registration","shutter","output_dir"]),
+        run:run_interactive_mesh_light
+    }
+}
+fn run_interactive_mesh_light(_: &mut Session,a:&Value)->Result<Value,String>{
+    use crate::ext::verified_exr_sequence::{hash_frame,input_plate::ReviewedPlateSequence,output_package::OutputSequence};
+    use crate::threed::{animate::Animation,scene_beauty::{CalibratedGrid,CalibratedLens,InteractiveMeshEmitter,InteractiveLightOptions,RegisteredInteractiveLightRunner,RegisteredShutter}};
+    let keys=["scene","animation","options","mesh_emitters","plate_directory","manifest_sha256","registration","calibrated_lens","shutter","output_dir"];
+    if a.as_object().is_none_or(|m|m.keys().any(|k|!keys.contains(&k.as_str()))){
+        return Err("unsupported_photographic_mesh_light: unknown argument, no arbitrary transparent/recursive/other optical transport or inferred baseline".into());
+    }
+    let registration=str_arg(a,"registration")?;
+    let lens=match (registration,a.get("calibrated_lens")){
+        ("per_frame_frozen_pinhole",None)=>None,
+        ("per_frame_frozen_brown_conrady",Some(_))=>Some(read::<CalibratedLens>(a,"calibrated_lens")?),
+        _=>return Err("invalid_photographic_mesh_light: explicit matched camera registration and calibrated_lens agreement required".into())
+    };
+    let scene:Scene=read(a,"scene")?;let animation:Animation=read(a,"animation")?;
+    let options:InteractiveLightOptions=read(a,"options")?;let emitters:Vec<InteractiveMeshEmitter>=read(a,"mesh_emitters")?;
+    let shutter:RegisteredShutter=read(a,"shutter")?;
+    let reviewed=ReviewedPlateSequence::open(Path::new(str_arg(a,"plate_directory")?),str_arg(a,"manifest_sha256")?)?;
+    let spec=reviewed.spec();let w=spec.width as usize;let h=spec.height as usize;
+    let mut runner=RegisteredInteractiveLightRunner::prepare(&scene,&animation,&options,&emitters,w,h,spec.first_frame,spec.frame_count,(spec.rate_num,spec.rate_den),shutter)?;
+    let calibrated=lens.map(|l|CalibratedGrid::prepare(l,&scene.camera,w,h,options.pixel_grid)).transpose()?;
+    let mut package=OutputSequence::new(Path::new(str_arg(a,"output_dir")?),spec)?;
+    let scratch=package.stage().join("reviewed-inputs");std::fs::create_dir(&scratch).map_err(|e|e.to_string())?;
+    let mut frame_stats=Vec::with_capacity(spec.frame_count);
+    for i in 0..spec.frame_count{
+        crate::guard::check();let frame=spec.first_frame+i as i64;
+        let plate=reviewed.checkout(frame,&scratch)?;
+        let (picture,stats)=runner.render_next(frame,plate,calibrated.as_ref())?;
+        let digest=hash_frame(&picture);let dst=package.frame_path(frame)?;
+        write_composite_profile(&picture,dst.to_str().ok_or("invalid UTF-8 staged frame")?,spec.gamut,spec.reference_white_nits,Some((frame,spec.rate_num,spec.rate_den)),calibrated.is_some(),false,false,false)?;
+        drop(picture);package.record_frame(frame,Some(&digest))?;
+        frame_stats.push(json!({"frame":frame,"stats":stats}));
+    }
+    std::fs::remove_dir(&scratch).map_err(|e|format!("remove private active mesh light plate scratch: {e}"))?;
+    let mut provenance=json!({"schema":"kimo.registered-interactive-mesh-light.1","registration":registration,
+        "source":reviewed.provenance(),"scene":scene,"animation":animation,"options":options,"mesh_emitters":emitters,"shutter":shutter,
+        "frame_plan":runner.frames(),"frame_stats":frame_stats,"planned_primary_subsamples":runner.planned_primary(),
+        "planned_rays":runner.planned_rays(),"actual_native_rays":runner.actual_rays(),"planned_evaluation_envelope":runner.planned_evaluations(),
+        "actual_traversal_work":runner.traversal_work(),"compiled_triangle_samples":runner.compiled_triangle_samples(),"samples_per_pixel":runner.samples_per_pixel(),
+        "transport":"actual transformed finite mesh triangles with exact area-weighted deterministic centroid quadrature, emitted geometric cosine and finite physical visibility; native GGX ordinary virtual shading",
+        "photo_contract":"immutable original captured baseline P + explicit diffuse RGB reflectance/pi times newly inserted visible mesh irradiance. Baseline direct lights for CG only; no subtraction or legacy multiplicative ratio; known opaque real holdouts preserve original photographed pixels",
+        "emitter_camera_contract":"front emits authored RGB radiance, single-sided backfaces are black opaque; all actual triangles on the declared photo-facing side at each shutter tap; no glow effect",
+        "joint_before_resolve":true,"inferred_photo_reflectance":false,"inferred_photo_lighting":false});
+    if let Some(grid)=&calibrated{provenance["calibrated_lens"]=json!(grid.descriptor());provenance["calibrated_lens_stats"]=json!(grid.stats());}
+    let receipt=package.finish_checked(provenance,||reviewed.verify_originals())?;
+    let mut response=json!({"package":receipt,"size":[w,h],"first_frame":spec.first_frame,"frame_count":spec.frame_count,
+        "rate":{"num":spec.rate_num,"den":spec.rate_den},"registration":registration,"frame_stats":frame_stats,"frame_plan":runner.frames(),
+        "planned_primary_subsamples":runner.planned_primary(),"planned_rays":runner.planned_rays(),"actual_native_rays":runner.actual_rays(),
+        "planned_evaluation_envelope":runner.planned_evaluations(),"actual_traversal_work":runner.traversal_work(),
+        "compiled_triangle_samples":runner.compiled_triangle_samples(),"samples_per_pixel":runner.samples_per_pixel(),
+        "joint_before_resolve":true,"source_snapshot_sha_verified":true,"output_words_reopened_verified":true,
+        "photo_light_contract":"additive_virtual_mesh_only_preserve_original_baseline"});
+    if let Some(grid)=&calibrated{response["calibrated_lens_stats"]=json!(grid.stats());}
+    Ok(response)
+}
+
+fn validate_cloth_scene(scene:&Scene,cfg:&crate::threed::scene_cloth::Config)->Result<(),String>{
+    use crate::threed::scene::Source;
+    if scene.sources.len()>64||scene.materials.len()>64||scene.nodes.len()>256{
+        return Err("limit_exceeded: native cloth scene descriptor count".into());
+    }
+    let Some(Source::Stream{stream})=scene.sources.get(cfg.source)else{return Err("invalid_native_cloth: explicit indexed cloth source required".into());};
+    if stream.vertices.len()>4096||stream.indices.len()>8192{return Err("limit_exceeded: native cloth source topology".into());}
+    if scene.sources.iter().any(|s|!matches!(s,Source::Stream{..}|Source::Primitive{..}))||
+        scene.materials.iter().any(|m|[&m.base,&m.metal_rough,&m.occlusion,&m.normal].iter().any(|s|s.is_some())){
+        return Err("unsupported_native_cloth: first profile explicit untextured rigid primitive/stream plus one coherent fabric; no combined skin/optical/mapped roles".into());
+    }
+    let(mut v,mut t)=(0usize,0usize);
+    for src in &scene.sources{
+        let(nv,nt)=match src{Source::Stream{stream}=>(stream.vertices.len(),stream.indices.len()),Source::Primitive{primitive}=>primitive.counts()?,_=>unreachable!()};
+        v=v.checked_add(nv).ok_or("limit_exceeded: native cloth source vertices")?;
+        t=t.checked_add(nt).ok_or("limit_exceeded: native cloth source triangles")?;
+        if v>500_000||t>250_000{return Err("limit_exceeded: native cloth scene topology".into());}
+    }
+    crate::threed::scene::validate(scene)?;
+    Ok(())
+}
+fn cloth_params_schema()->Value{
+    json!({"type":"object","description":"One native explicit fabric source; source-local units, exact tick-zero rest pins, physical XPBD stretch/dihedral, optional exact axis plane.",
+        "properties":{
+            "source":{"type":"integer","minimum":0},"start_frame":{"type":"integer","minimum":0,"maximum":1000000},
+            "steps_per_frame":{"type":"integer","minimum":1,"maximum":64},"iterations":{"type":"integer","minimum":1,"maximum":32},
+            "surface_density":{"type":"number","minimum":0.0001,"maximum":100000},
+            "stretch_compliance":{"type":"number","minimum":0,"maximum":1000},"bend_compliance":{"type":"number","minimum":0,"maximum":1000},
+            "gravity":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}},
+            "initial_velocity":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}},
+            "velocity_damping_per_second":{"type":"number","minimum":0,"maximum":100},
+            "wind_velocity":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}},
+            "air_density":{"type":"number","minimum":0,"maximum":100},"drag_coefficient":{"type":"number","minimum":0,"maximum":10},
+            "pins":{"type":"array","items":{"type":"object","description":"vertex and strictly increasing keys [{tick, position}], first exact original vertex at tick zero."}},
+            "plane":{"type":["object","null"],"description":"Optional frictionless inward-velocity-canceling halfspace {axis:0/1/2,positive:bool,offset,thickness}; offset+thickness exactly FLOAT32 representable."}},
+        "required":["source","start_frame","steps_per_frame","iterations","surface_density","stretch_compliance","bend_compliance","gravity","initial_velocity","velocity_damping_per_second","wind_velocity","air_density","drag_coefficient","pins","plane"],"additionalProperties":false})
+}
+fn cloth_sequence_command()->Command{
+    Command{
+        name:"render_scene3d_registered_cloth_sequence",
+        description:"Simulate actual triangulated fabric and render the resulting native geometry at each shutter tap. Area masses, authored gravity, relative-air facet pressure, deterministic XPBD rest-edge stretch and rest-dihedral hinge bending, exact tick-indexed pins and optional frictionless axis-plane contact. Every exact registered shutter midpoint must align to the explicit rational simulation substep grid. Actual cached posed native indexed triangles and recomputed smooth normals/UV tangents are used before real BVH visibility, lighting and shadow resolve, not picture warps. Strict coherent indexed fabric, static proper rigid source placement, bounded fixed topology, no self-collision/tearing/arbitrary body contact or inferred photographed wind/depth. Whole-shot typed limits/refusals, exact reviewed original photograph and verified opaque FLOAT32 EXR sequence atomic publication.",
+        mutates:false,
+        schema:obj(vec![
+            ("scene",json!({"type":"object","description":"Native explicit opaque untextured primitive/stream scene; one coherent open cloth stream."})),
+            ("animation",json!({"type":"object","description":"Native camera/direct lights and noncloth rigid node rails. Cloth placements must be static proper rigid transforms."})),
+            ("options",json!({"type":"object","description":"Ordinary native finite planar registered photo shadow receiver, explicit ambient/pixel grid and direct light options."})),
+            ("cloth",cloth_params_schema()),
+            ("plate_directory",s("absolute verified original opaque scene-linear EXR sequence directory")),
+            ("manifest_sha256",s("exact reviewed manifest SHA256")),
+            ("registration",json!({"type":"string","enum":["per_frame_frozen_pinhole","per_frame_frozen_brown_conrady"]})),
+            ("calibrated_lens",json!({"type":"object","description":"Exact original raster authored Brown-Conrady calibration, only in matching registration."})),
+            ("shutter",json!({"type":"object","description":"Exact rational frame offset shutter; all tap times must equal integer cloth simulation ticks."})),
+            ("output_dir",s("new absolute verified output directory; no overwrite")),
+        ],&["scene","animation","options","cloth","plate_directory","manifest_sha256","registration","shutter","output_dir"]),
+        run:run_cloth_sequence
+    }
+}
+fn cloth_cache_command()->Command{
+    Command{
+        name:"simulate_scene3d_cloth_cache",
+        description:"Simulate deterministic native indexed fabric and return the bounded source-local tick cache. Includes positions, velocities, posed indexed streams and exact hashes. Same rational substep clock, area mass, aerodynamic pressure, XPBD stretch/rest-dihedral bending, pin and optional exact plane contact as registered cloth geometry. Explicit sampled ticks, no image mutation or inferred cloth motion/self-collision/tearing.",
+        mutates:false,
+        schema:obj(vec![
+            ("scene",json!({"type":"object","description":"Explicit native source scene containing a coherent indexed cloth stream at static proper rigid placement."})),
+            ("cloth",cloth_params_schema()),
+            ("rate",json!({"type":"object","properties":{"num":{"type":"integer"},"den":{"type":"integer"}},"required":["num","den"],"additionalProperties":false})),
+            ("sample_ticks",json!({"type":"array","minItems":1,"maxItems":256,"items":{"type":"integer","minimum":0,"maximum":4096}})),
+        ],&["scene","cloth","rate","sample_ticks"]),
+        run:run_cloth_cache
+    }
+}
+fn run_cloth_cache(_: &mut Session,a:&Value)->Result<Value,String>{
+    #[derive(Deserialize)]#[serde(deny_unknown_fields)]struct Rate{num:i64,den:i64}
+    let keys=["scene","cloth","rate","sample_ticks"];
+    if a.as_object().is_none_or(|m|m.keys().any(|k|!keys.contains(&k.as_str()))){return Err("unsupported_native_cloth: unknown simulation input".into());}
+    let scene:Scene=read(a,"scene")?;let cfg:crate::threed::scene_cloth::Config=read(a,"cloth")?;
+    validate_cloth_scene(&scene,&cfg)?;
+    let rate:Rate=read(a,"rate")?;let ticks:Vec<u32>=read(a,"sample_ticks")?;
+    let b=crate::threed::scene_cloth::bake(&scene,&cfg,(rate.num,rate.den),&ticks,true)?;
+    let samples:Vec<Value>=b.poses.iter().zip(&b.ticks).zip(&b.receipt.samples).map(|((p,tick),r)|json!({"tick":tick,"positions":p.positions,"velocities":p.velocities,"stream":p.stream,"receipt":r})).collect();
+    Ok(json!({"simulation":b.receipt,"samples":samples,"source_local":true,"no_interpolated_motion":true,"self_collision":false}))
+}
+
+fn curve_source_schema()->Value{
+    let vector=json!({"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}});
+    let knot=json!({"type":"object","properties":{"position":vector.clone(),"tangent":vector.clone(),
+        "radius":{"type":"number","minimum":0.00001,"maximum":100},"radius_tangent":{"type":"number"}},
+        "required":["position","tangent","radius","radius_tangent"],"additionalProperties":false});
+    json!({"type":"object","properties":{"strands":{"type":"array","minItems":1,"maxItems":256,"items":{
+        "type":"object","properties":{
+            "knots":{"type":"array","minItems":2,"maxItems":33,"items":knot},"seam_reference":vector,
+            "axial_steps_per_segment":{"type":"integer","minimum":2,"maximum":32},
+            "radial_sides":{"type":"integer","minimum":8,"maximum":32}},
+        "required":["knots","seam_reference","axial_steps_per_segment","radial_sides"],"additionalProperties":false}}},
+        "required":["strands"],"additionalProperties":false})
+}
+fn curve_stream_command()->Command{
+    Command{
+        name:"generate_scene3d_curve_sweeps",
+        description:"Generate actual indexed native FLOAT32 opaque tapered cubic open C1 strand/tube geometry, not screen-space lines or cards. Explicit shared center and radius derivatives at knots, positive cubic radius controls, finite derivative cone and conservative local radius-curvature admission, discrete minimal-rotation transported circular rings, exact coincident UV seam, hard planar end caps, smooth normals and longitudinal tangents from actual rounded facets/UV derivatives. Returns bounded reusable native stream and geometry/hash/regularity receipt. No closed loops, global self-intersection guarantee, hair multiple scattering or transmission.",
+        mutates:false,
+        schema:obj(vec![("curve_source",curve_source_schema())],&["curve_source"]),
+        run:run_curve_stream
+    }
+}
+fn run_curve_stream(_: &mut Session,a:&Value)->Result<Value,String>{
+    if a.as_object().is_none_or(|m|m.keys().any(|k|k!="curve_source")){return Err("unsupported_native_curve: unknown source argument".into());}
+    let s:crate::threed::scene_curves::CurveSource=read(a,"curve_source")?;
+    let(stream,stats)=crate::threed::scene_curves::diagnostic(&s)?;
+    Ok(json!({"stream":stream,"stats":stats,"opaque_finite_geometry":true,"source_local":true,
+        "global_self_intersection_certificate":false,"hair_multiple_scattering_or_transmission":false}))
+}
+fn curve_sequence_command()->Command{
+    Command{
+        name:"render_scene3d_registered_curve_sequence",
+        description:"Render true native finite tapered cubic curve/strand swept triangle sources into a reviewed photographic shot. Append bounded curve_sources and explicit rigid curve_nodes to the ordinary opaque untextured scene. Shared C1 cubic Hermite position/radius knots, locally regular derivative cone/radius-curvature envelope, actual transported round rings, exact side UV seam, hard end caps and rounded-facet smooth frames. Actual generated native triangles enter ordinary GGX, nearest BVH visibility, depth and geometric shadows at exact rational shutter taps, including rigid curve node translation/rotation animation. No cards, screen-space glow, hair transmission/multiple scattering, skin/deformation/other optical roles, self-intersection or global pixel-error claim. Strict bounded source/instance/tap work, verified original photo and atomic canonical FLOAT32 EXR sequence.",
+        mutates:false,
+        schema:obj(vec![
+            ("scene",json!({"type":"object","description":"Ordinary explicit untextured opaque native primitive/stream scene; curve sources/nodes appended separately."})),
+            ("curve_sources",json!({"type":"array","minItems":1,"maxItems":64,"items":curve_source_schema()})),
+            ("curve_nodes",json!({"type":"array","minItems":1,"maxItems":256,"items":{"type":"object","properties":{
+                "source":{"type":"integer","minimum":0,"description":"Relative index into curve_sources"},
+                "material":{"type":"integer","minimum":0,"description":"Index into ordinary scene.materials"},
+                "world":{"type":"array","minItems":4,"maxItems":4,"items":{"type":"array","minItems":4,"maxItems":4,"items":{"type":"number"}}}},
+                "required":["source","material","world"],"additionalProperties":false}})),
+            ("animation",json!({"type":"object","description":"Ordinary native node/camera/light rails; appended curve node index equals ordinary scene.nodes length plus relative curve_nodes index; curve nodes rigid TR only, unit scale."})),
+            ("options",json!({"type":"object","description":"Ordinary native finite authored photographic planar receiver, explicit ambient, pixel grid and direct light options."})),
+            ("plate_directory",s("absolute verified original opaque scene-linear EXR sequence directory")),
+            ("manifest_sha256",s("exact reviewed manifest SHA256")),
+            ("registration",json!({"type":"string","enum":["per_frame_frozen_pinhole","per_frame_frozen_brown_conrady"]})),
+            ("calibrated_lens",json!({"type":"object","description":"Exact authored Brown-Conrady calibration for still-distorted matching registration only."})),
+            ("shutter",json!({"type":"object","description":"Exact rational source shutter offsets and interior midpoint samples."})),
+            ("output_dir",s("new absolute verified output directory; no overwrite")),
+        ],&["scene","curve_sources","curve_nodes","animation","options","plate_directory","manifest_sha256","registration","shutter","output_dir"]),
+        run:run_curve_sequence
+    }
 }

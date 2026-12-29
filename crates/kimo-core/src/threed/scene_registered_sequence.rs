@@ -90,6 +90,7 @@ pub(crate) struct RegisteredSequenceRunner<'a> {
     sampled: Scene,
     rigs: RigPlan,
     actual_rig_work: RigStats,
+    cloth:Option<crate::threed::scene_cloth::ShotCloth>,
     w: usize,
     h: usize,
     samples_per_pixel: u64,
@@ -371,6 +372,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
             sampled,
             rigs,
             actual_rig_work: RigStats::default(),
+            cloth:None,
             w,
             h,
             samples_per_pixel: (opts.pixel_grid * opts.pixel_grid * shutter.samples) as u64,
@@ -433,7 +435,24 @@ impl<'a> RegisteredSequenceRunner<'a> {
             "camera_and_light_geometry_at_same_shutter_tap":true
         }))
     }
+    /// The simulation has already baked/validated every selected native
+    /// stream before any reviewed photo payload checkout. Insert exactly
+    /// one shared source stream at each actual planned shutter tap.
+    pub(crate) fn attach_cloth(&mut self,cloth:crate::threed::scene_cloth::ShotCloth)->Result<(),String>{
+        if !self.rigs.is_empty()||self.cloth.is_some()||self.next!=0
+            ||cloth.taps.len()!=self.frames.iter().map(|f|f.tap_times_seconds.len()).sum::<usize>(){
+            return Err("invalid_native_cloth: incompatible articulations or cloth shutter plan".into());
+        }
+        self.cloth=Some(cloth);Ok(())
+    }
+    pub(crate) fn cloth_stats(&self)->Option<serde_json::Value>{
+        self.cloth.as_ref().map(|c|serde_json::json!({
+            "simulation":c.bake.receipt,"actual_tap_stream_uses":c.next,"tap_plan":c.taps,
+            "shared_source_stream_per_tap":true,"actual_deformed_geometry_before_bvh":true
+        }))
+    }
     fn pose(&mut self, t: f64) -> Result<Option<RigStats>, String> {
+        if let Some(c)=&mut self.cloth{c.apply_next(&mut self.sampled,t)?;}
         if self.rigs.is_empty() {
             return Ok(None);
         }
@@ -572,6 +591,9 @@ impl<'a> RegisteredSequenceRunner<'a> {
             {
                 return Err("internal: registered rig actual pose count differs from exact planned source/tap topology".into());
             }
+        }
+        if self.next+1==self.frames.len() && self.cloth.as_ref().is_some_and(|c|c.next!=c.taps.len()){
+            return Err("internal: actual cloth shutter stream count differed from plan".into());
         }
         self.next += 1;
         Ok(CompositeOutput {

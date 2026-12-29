@@ -13,7 +13,7 @@ const MAX_PINS: usize = 4096;
 const SINGLE_EXT: &[&str] = &[
     "wav", "wave", "aif", "aiff", "flac", "mp3", "aac", "m4a", "ogg", "opus", "mp4", "m4v", "mov",
     "mxf", "mkv", "webm", "avi", "nut", "mpg", "mpeg", "mts", "m2ts", "ts", "png", "jpg", "jpeg",
-    "webp", "bmp", "tif", "tiff", "exr", "dpx", "kimopx",
+    "webp", "bmp", "tif", "tiff", "exr", "dpx", "dng", "kimopx", "kimoyuv10",
 ];
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Pin {
@@ -87,6 +87,8 @@ pub(crate) fn validate(p: &Project) -> Result<(), String> {
             return Err(format!("malformed pinned original asset '{id}'"));
         }
         metadata(pin, a)?;
+        if pin.extension=="kimoyuv10" && !p.editorial.verified_op1a.contains_key(id){return Err("native timed OP1a code plate pin requires reviewed source binding".into())}
+        if pin.extension=="dng" && !p.editorial.verified_dng.contains_key(id){return Err("DNG media pins require explicit reviewed CFA calibration".into())}
         if !p
             .deps
             .as_ref()
@@ -179,6 +181,8 @@ fn untimed_still_duration_alias(still: bool, pool: f64, actual: f64, fps: f64) -
 pub(crate) fn inspect(a: &Asset, path: &Path) -> Result<(), String> {
     let native = path.to_str().ok_or("non-UTF8 media path")?;
     let ext = extension(native)?;
+    if ext=="kimoyuv10"{return Err("native timed OP1a code plate requires existing reviewed source binding".into())}
+    if ext=="dng"{return Err("DNG requires an existing reviewed native CFA calibration binding".into())}
     if ext != extension(&a.path)? {
         return Err(
             "candidate extension changes the original's media decoding interpretation".into(),
@@ -270,6 +274,8 @@ pub(crate) fn verify_asset(p: &Project, id: &str) -> Result<(), String> {
     };
     let a = p.assets.get(id).ok_or("pinned original asset missing")?;
     metadata(pin, a)?;
+    if let Some((_,fp))=crate::ext::verified_op1a_source::original_identity(p,id)?{return check_fingerprint(pin,&fp,id)}
+    if let Some((_,fp))=crate::ext::verified_dng::original_identity(p,id)?{return check_fingerprint(pin,&fp,id)}
     let path = resolved_original(p, a)?;
     let fp = crate::proxy::fingerprint(&path)?;
     check_fingerprint(pin, &fp, id)
@@ -307,6 +313,11 @@ pub(crate) fn prepare_asset(p: &Project, id: &str, proofs: &mut Proofs) -> Resul
     let Some(pin) = p.editorial.pinned_media.get(id) else {
         return Ok(());
     };
+    if crate::ext::verified_op1a_source::registered_asset(p,id){
+        if let Some(proof)=proofs.get(id){return checked_proof(p,id,proof)}
+        if let Some((path,fp))=crate::ext::verified_op1a_source::original_identity(p,id)?{return prepare_verified_snapshot_fingerprint(p,id,&path,&fp,proofs)}
+    }
+    if let Some((path,fp))=crate::ext::verified_dng::original_identity(p,id)?{return prepare_verified_snapshot_fingerprint(p,id,&path,&fp,proofs)}
     if let Some(proof) = proofs.get(id) {
         return checked_proof(p, id, proof);
     }

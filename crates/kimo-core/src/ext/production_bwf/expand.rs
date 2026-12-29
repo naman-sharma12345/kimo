@@ -1,6 +1,12 @@
 //! Verified field-recorder channel expansion. Native BWF sample bytes and
 //! declared recorder identity stay authoritative; a reviewed same-day sample
 //! anchor places independent mic clips without guessing camera synchronization.
+#[path = "mic_alignment.rs"]
+mod mic_alignment;
+pub(super) fn mic_alignment_command()->Command{mic_alignment::command()}
+#[path = "declipping.rs"]
+mod declipping;
+pub(super) fn declipping_command()->Command{declipping::command()}
 #[path = "matchback.rs"]
 mod matchback;
 #[path = "bed_print.rs"]

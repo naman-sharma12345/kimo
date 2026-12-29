@@ -53,6 +53,12 @@ pub(super) fn run_multipart_turnover(a: &Value) -> Result<Value, String> {
 pub(super) fn run_affine_transport(a:&Value)->Result<Value,String>{decomposition::run_affine(a).map_err(|e|format!("verified chromatic affine transport: {e}"))}
 pub(super) fn apply_affine_transport(a:&Value)->Result<Value,String>{decomposition::apply_affine(a).map_err(|e|format!("verified stored affine transport: {e}"))}
 
+pub(super) fn run_shutter_exposure(a:&Value)->Result<Value,String>{decomposition::run_shutter(a).map_err(|e|format!("verified native chromatic deep shutter: {e}"))}
+
+pub(super) fn run_light_space_shadow(a:&Value)->Result<Value,String>{delivery::run_light_space_shadow(a).map_err(|e|format!("reviewed native deep light-space shadow: {e}"))}
+
+pub(super) fn run_asset_patch(a:&Value)->Result<Value,String>{delivery::run_asset_patch(a).map_err(|e|format!("reviewed native deep asset replacement: {e}"))}
+
 const MAX_FRAMES: usize = 128;
 const MAX_BYTES: u64 = 4 << 30;
 const MAX_PIXELS: u64 = 64_000_000;

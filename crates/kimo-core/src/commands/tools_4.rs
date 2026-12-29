@@ -153,7 +153,13 @@ pub(super) fn tools(eff_kinds: &[&str]) -> Vec<Command> {
             // Validate before publishing provenance, history, source marks or proxy jobs.
             crate::guard::check_project(&proj, crate::guard::limits()).map_err(|e| format!("rejected by sandbox (project rolled back): {e}"))?;
             for (id, asset) in &proj.assets {
-                if proj.editorial.verified_dpx.contains_key(id) {
+                if crate::ext::verified_op1a_source::registered_asset(&proj,id) {
+                    let path=crate::deps::resolve_path(crate::deps::dir_of(&pth).as_deref(), &asset.path).path;
+                    match std::fs::symlink_metadata(&path) { Ok(_) => {crate::ext::verified_op1a_source::inspect_reviewed_member(&proj,asset,&path).map_err(|e|format!("asset {id}: {e}"))?;},Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},Err(e)=>return Err(e.to_string()) }
+                } else if proj.editorial.verified_dng.contains_key(id) {
+                    let path=crate::deps::resolve_path(crate::deps::dir_of(&pth).as_deref(), &asset.path).path;
+                    match std::fs::symlink_metadata(&path) { Ok(_) => {crate::ext::verified_dng::inspect_reviewed_member(&proj,asset,&path).map_err(|e|format!("asset {id}: {e}"))?;},Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},Err(e)=>return Err(e.to_string()) }
+                } else if proj.editorial.verified_dpx.contains_key(id) {
                     // Only a valid persisted native binding escapes the ordinary still gate.
                     // Resolve package-relative paths against the project being loaded, not
                     // the previous session's base. Offline members remain relinkable.

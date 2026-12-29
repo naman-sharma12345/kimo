@@ -51,6 +51,9 @@ pub(crate) fn chromatic_contribution_sequence(
 }
 pub(crate) fn chromatic_affine_transport(a:&serde_json::Value)->Result<serde_json::Value,String>{io::raw::chromatic_affine_transport(a)}
 pub(crate) fn apply_chromatic_affine_transport(a:&serde_json::Value)->Result<serde_json::Value,String>{io::raw::apply_chromatic_affine_transport(a)}
+pub(crate) fn chromatic_shutter_exposure(a:&serde_json::Value)->Result<serde_json::Value,String>{io::raw::chromatic_shutter_exposure(a)}
+pub(crate) fn chromatic_light_space_shadow(a:&serde_json::Value)->Result<serde_json::Value,String>{io::raw::chromatic_light_space_shadow(a)}
+pub(crate) fn chromatic_asset_patch(a:&serde_json::Value)->Result<serde_json::Value,String>{io::raw::chromatic_asset_patch(a)}
 pub(crate) fn chromatic_group_sequence(
     a: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {

@@ -9,6 +9,8 @@ use crate::{guard, resource_limits};
 #[path = "kernel/shutter.rs"]
 mod shutter;
 pub(super) use shutter::{raster_shutter, validate_motion};
+#[path = "kernel/retime.rs"]
+pub(super) mod retime;
 #[path = "kernel/rolling_scan.rs"]
 pub(super) mod rolling_scan;
 pub(super) type P = [f64; 2];
@@ -585,7 +587,18 @@ pub(super) struct ResultFrame {
     pub partial: usize,
     pub full: usize,
 }
-pub(super) fn raster(
+// The existing raster and the reviewed two-endpoint retime share
+// exactly the same source-cell/destination-pixel area accumulation.
+// Retime retains the f64 associated accumulators until the temporal
+// blend; the original raster's f32 finalization below is unchanged.
+struct RasterAccum {
+    canvas: [usize; 4],
+    acc: Vec<Acc>,
+    diff: Vec<Sum>,
+    cap: usize,
+    work: usize,
+}
+fn raster_accumulate(
     mesh: &Mesh,
     tw: usize,
     th: usize,
@@ -593,7 +606,8 @@ pub(super) fn raster(
     w: usize,
     h: usize,
     budget: usize,
-) -> Result<ResultFrame, String> {
+    result_bytes_per_pixel: usize,
+) -> Result<RasterAccum, String> {
     if tw
         .checked_mul(th)
         .filter(|n| *n > 0 && *n <= MAX_TEXTURE)
@@ -621,7 +635,11 @@ pub(super) fn raster(
         .ok_or("mesh warp output raster exceeds budget")?;
     let bytes = n
         .checked_mul(std::mem::size_of::<Acc>() + std::mem::size_of::<Sum>())
-        .and_then(|v| v.checked_add(pixels * 16))
+        .and_then(|v| {
+            pixels
+                .checked_mul(result_bytes_per_pixel)
+                .and_then(|n| v.checked_add(n))
+        })
         .ok_or("mesh warp workspace byte overflow")?;
     resource_limits::reserve(bytes)?;
     let mut a = Vec::new();
@@ -703,6 +721,33 @@ pub(super) fn raster(
         }
     }
     coverage(mesh, canvas, &mut diff, &mut work)?;
+    Ok(RasterAccum {
+        canvas,
+        acc: a,
+        diff,
+        cap,
+        work,
+    })
+}
+pub(super) fn raster(
+    mesh: &Mesh,
+    tw: usize,
+    th: usize,
+    tex: &[f32],
+    w: usize,
+    h: usize,
+    budget: usize,
+) -> Result<ResultFrame, String> {
+    let RasterAccum {
+        canvas,
+        acc: a,
+        diff,
+        cap,
+        mut work,
+    } = raster_accumulate(mesh, tw, th, tex, w, h, budget, 16)?;
+    let [x0, y0, x1, y1] = canvas;
+    let rw = x1 - x0;
+    let pixels = w * h;
     let mut out = Vec::new();
     out.try_reserve_exact(pixels * 4)
         .map_err(|e| e.to_string())?;

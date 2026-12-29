@@ -27,6 +27,12 @@ pub struct Editorial {
     /// Reviewed native packed DPX source interpretation; paths stay on ordinary assets.
     #[serde(default,skip_serializing_if="BTreeMap::is_empty")]
     pub(crate) verified_dpx: BTreeMap<String,crate::ext::verified_dpx::Binding>,
+    /// Reviewed physical native DNG CFA calibration and source inventory.
+    #[serde(default,skip_serializing_if="BTreeMap::is_empty")]
+    pub(crate) verified_dng: BTreeMap<String,crate::ext::verified_dng::Binding>,
+    /// Reviewed foreign OP1a source: original MXF, native timed decoded-code plate and PCM24 sound.
+    #[serde(default,skip_serializing_if="BTreeMap::is_empty")]
+    pub(crate) verified_op1a: BTreeMap<String,crate::ext::verified_op1a_source::Binding>,
     #[serde(skip)] pub(crate) sequence_proof: std::sync::OnceLock<std::sync::Arc<std::sync::RwLock<crate::sequence::Proof>>>,
     /// Original track and next untouched layer for each grouped run. Optional
     /// project data, not a graphic property; old groups fall back to their

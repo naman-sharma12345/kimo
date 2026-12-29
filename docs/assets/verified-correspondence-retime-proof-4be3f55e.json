@@ -1,0 +1,601 @@
+{
+  "binary_sha256": "b975b2c346661f3f22439c4c19679e248af983324fbf3d4bee8b7bb1445a83ee",
+  "sdk": "3.5.5",
+  "stock_provenance": {
+    "speedboat.webm": {
+      "sha1": "c696ff910e3b1f0812b418f39902f472d5be1b8b",
+      "sha256": "54ae5e5fc70a655c78605ff5e4d3570dc16f136af60baaa6d64a78733b36cacb",
+      "author": "bellergy",
+      "page": "https://commons.wikimedia.org/wiki/File:Aerial_Shot_Of_Sea_With_Speedboat.webm",
+      "license": "CC0 1.0"
+    },
+    "mthood.webm": {
+      "sha1": "3835d09b8ed499b1f808c39789da5be9c7990381",
+      "sha256": "594a274c6913561522863d3b0cf0e2e7721805813bf17d6ed4e9a3310bab3ba6",
+      "author": "Pastelitodepapa",
+      "page": "https://commons.wikimedia.org/wiki/File:Mt_Hood_Aerial_View.webm",
+      "license": "CC0 1.0"
+    }
+  },
+  "source_rate": [
+    30000,
+    1001
+  ],
+  "output_rate": [
+    60000,
+    1001
+  ],
+  "authored_grids": [
+    [
+      [
+        0.0,
+        0.0
+      ],
+      [
+        40.0,
+        0.0
+      ],
+      [
+        80.0,
+        0.0
+      ],
+      [
+        120.0,
+        0.0
+      ],
+      [
+        160.0,
+        0.0
+      ],
+      [
+        0.0,
+        32.0
+      ],
+      [
+        40.0,
+        32.0
+      ],
+      [
+        80.0,
+        32.0
+      ],
+      [
+        120.0,
+        32.0
+      ],
+      [
+        160.0,
+        32.0
+      ],
+      [
+        0.0,
+        64.0
+      ],
+      [
+        40.0,
+        64.0
+      ],
+      [
+        80.0,
+        64.0
+      ],
+      [
+        120.0,
+        64.0
+      ],
+      [
+        160.0,
+        64.0
+      ],
+      [
+        0.0,
+        96.0
+      ],
+      [
+        40.0,
+        96.0
+      ],
+      [
+        80.0,
+        96.0
+      ],
+      [
+        120.0,
+        96.0
+      ],
+      [
+        160.0,
+        96.0
+      ]
+    ],
+    [
+      [
+        0.0,
+        0.0
+      ],
+      [
+        40.0,
+        0.0
+      ],
+      [
+        80.0,
+        0.0
+      ],
+      [
+        120.0,
+        0.0
+      ],
+      [
+        160.0,
+        0.0
+      ],
+      [
+        0.0,
+        32.0
+      ],
+      [
+        51.0,
+        29.0
+      ],
+      [
+        93.0,
+        36.0
+      ],
+      [
+        128.0,
+        30.0
+      ],
+      [
+        160.0,
+        32.0
+      ],
+      [
+        0.0,
+        64.0
+      ],
+      [
+        50.0,
+        68.0
+      ],
+      [
+        93.0,
+        60.0
+      ],
+      [
+        128.0,
+        66.0
+      ],
+      [
+        160.0,
+        64.0
+      ],
+      [
+        0.0,
+        96.0
+      ],
+      [
+        40.0,
+        96.0
+      ],
+      [
+        80.0,
+        96.0
+      ],
+      [
+        120.0,
+        96.0
+      ],
+      [
+        160.0,
+        96.0
+      ]
+    ],
+    [
+      [
+        0.0,
+        0.0
+      ],
+      [
+        40.0,
+        0.0
+      ],
+      [
+        80.0,
+        0.0
+      ],
+      [
+        120.0,
+        0.0
+      ],
+      [
+        160.0,
+        0.0
+      ],
+      [
+        0.0,
+        32.0
+      ],
+      [
+        31.0,
+        34.0
+      ],
+      [
+        68.0,
+        29.0
+      ],
+      [
+        112.0,
+        34.0
+      ],
+      [
+        160.0,
+        32.0
+      ],
+      [
+        0.0,
+        64.0
+      ],
+      [
+        30.0,
+        60.0
+      ],
+      [
+        68.0,
+        67.0
+      ],
+      [
+        112.0,
+        62.0
+      ],
+      [
+        160.0,
+        64.0
+      ],
+      [
+        0.0,
+        96.0
+      ],
+      [
+        40.0,
+        96.0
+      ],
+      [
+        80.0,
+        96.0
+      ],
+      [
+        120.0,
+        96.0
+      ],
+      [
+        160.0,
+        96.0
+      ]
+    ]
+  ],
+  "gates": {
+    "max_associated_rgb_abs_error": 0.025,
+    "max_associated_rgb_relative_error": 0.035,
+    "max_alpha_abs_error": 0.015
+  },
+  "stats": {
+    "original_anchor_exact_words": 184320,
+    "midpoint_words": 122880,
+    "midpoint_exact_oracle_words": 122840,
+    "max_midpoint_oracle_error": 5.960464477539063e-08,
+    "minimum_certified_determinant": 807.9999999941792,
+    "max_native_seam": 2.842170943040401e-14,
+    "max_transported_rgb_disagreement": 0.021580276195954484,
+    "max_transported_alpha_disagreement": 0.009361897378724726,
+    "max_transported_rgb_gate_fraction": 0.3620145748990332,
+    "zero_alpha_midpoint_pixels": 38,
+    "naive_rms_by_interval": [
+      0.08854056446912516,
+      0.16161561921565884
+    ],
+    "native_rms_by_interval": [
+      0.0006063361058750219,
+      0.0010653986811497895
+    ],
+    "max_landmark_rms_px": 0.002483020662062502,
+    "native_aggregate_work": 14927289,
+    "negative_requests": 21,
+    "verified_ingest_frames": 5,
+    "timeline_replay_max_associated_error": 0.0,
+    "warm_replay_exact_words": 307200
+  },
+  "rows": [
+    {
+      "output_frame": 3603,
+      "words": 61440,
+      "exact_oracle_words": 61420,
+      "max_midpoint_oracle_error": 5.960464477539063e-08,
+      "independent_exact_continuous_min_determinant": "840",
+      "independent_exact_midpoint_min_determinant": "1050",
+      "native_known_associated_rms": 0.0006063361058750219,
+      "naive_known_associated_rms": 0.08854056446912516,
+      "landmark_rms_px": 0.0009941691949397035,
+      "oracle": {
+        "max_independent_transport_rgb_disagreement": 0.018548481516260207,
+        "max_independent_transport_alpha_disagreement": 0.009361897378724504,
+        "max_independent_gate_fraction": 0.29995532960850724,
+        "max_independent_coverage_error": 1.509903313490213e-14,
+        "naive_known_associated_rms": 0.0885405644137782,
+        "transported_known_associated_rms": 0.0006063361678177812
+      },
+      "native": {
+        "actual_midpoint_min_determinant": 1050.0,
+        "bernstein_certificate_nodes": 24,
+        "blend_work": 15360,
+        "close_analytic_work": 3712231,
+        "close_integrated_geometric_area": 15360.0,
+        "close_source_rgba_f32le_sha256": "76d55222f1cda79452d36f254c388aae8f78b1d40da70d2ca8f3ffa8adfadaf9",
+        "close_validity_rgba_f32le_sha256": "1855a28c4dcfcb89d10aa3d7cf4565b205d86deeac805ef25fbd4285be25119e",
+        "continuous_min_certified_determinant": 839.9999999941792,
+        "kind": "motion_midpoint",
+        "max_independent_boundary_seam": 2.842170943040401e-14,
+        "max_independent_full_coverage_error": 2.842170943040401e-14,
+        "max_rgb_gate_fraction": 0.29995532960850557,
+        "max_transported_alpha_disagreement": 0.009361897378724726,
+        "max_transported_associated_rgb_disagreement": 0.01854848151626065,
+        "open_analytic_work": 3644198,
+        "open_integrated_geometric_area": 15360.0,
+        "open_source_rgba_f32le_sha256": "1cf0015c5ce32c6826da16ce608e729f82e82d4d731fbb3d6198504183982ecf",
+        "open_validity_rgba_f32le_sha256": "1855a28c4dcfcb89d10aa3d7cf4565b205d86deeac805ef25fbd4285be25119e",
+        "output_frame": 3603,
+        "output_rgba_f32le_sha256": "ae85c26cb79505423ca3cd2189aa79f78b646e62980b2f1533a1d4b80040e20a",
+        "phase": {
+          "den": 2,
+          "num": 1
+        },
+        "source_close_frame": 1802,
+        "source_open_frame": 1801,
+        "topology_work": 24263,
+        "zero_alpha_midpoint_pixels": 23
+      }
+    },
+    {
+      "output_frame": 3605,
+      "words": 61440,
+      "exact_oracle_words": 61420,
+      "max_midpoint_oracle_error": 5.960464477539063e-08,
+      "independent_exact_continuous_min_determinant": "808",
+      "independent_exact_midpoint_min_determinant": "2449/2",
+      "native_known_associated_rms": 0.0010653986811497895,
+      "naive_known_associated_rms": 0.16161561921565884,
+      "landmark_rms_px": 0.002483020662062502,
+      "oracle": {
+        "max_independent_transport_rgb_disagreement": 0.021580276195955594,
+        "max_independent_transport_alpha_disagreement": 0.008716809729410357,
+        "max_independent_gate_fraction": 0.3620145748990624,
+        "max_independent_coverage_error": 1.1213252548714081e-14,
+        "naive_known_associated_rms": 0.16161561928090068,
+        "transported_known_associated_rms": 0.0010653987475674183
+      },
+      "native": {
+        "actual_midpoint_min_determinant": 1224.5,
+        "bernstein_certificate_nodes": 24,
+        "blend_work": 15360,
+        "close_analytic_work": 3741251,
+        "close_integrated_geometric_area": 15360.0,
+        "close_source_rgba_f32le_sha256": "a2ac08c7853249201aa133d7262fc418c9c38df6b5c3ad95051c574fc3a689dd",
+        "close_validity_rgba_f32le_sha256": "1855a28c4dcfcb89d10aa3d7cf4565b205d86deeac805ef25fbd4285be25119e",
+        "continuous_min_certified_determinant": 807.9999999941792,
+        "kind": "motion_midpoint",
+        "max_independent_boundary_seam": 2.4091839634365897e-14,
+        "max_independent_full_coverage_error": 2.4091839634365897e-14,
+        "max_rgb_gate_fraction": 0.3620145748990332,
+        "max_transported_alpha_disagreement": 0.008716809729410135,
+        "max_transported_associated_rgb_disagreement": 0.021580276195954484,
+        "open_analytic_work": 3751067,
+        "open_integrated_geometric_area": 15360.0,
+        "open_source_rgba_f32le_sha256": "76d55222f1cda79452d36f254c388aae8f78b1d40da70d2ca8f3ffa8adfadaf9",
+        "open_validity_rgba_f32le_sha256": "1855a28c4dcfcb89d10aa3d7cf4565b205d86deeac805ef25fbd4285be25119e",
+        "output_frame": 3605,
+        "output_rgba_f32le_sha256": "09f4ce79f7e1e939e17351615c53913b6db9a42773c663d7d361834ea21d7d47",
+        "phase": {
+          "den": 2,
+          "num": 1
+        },
+        "source_close_frame": 1803,
+        "source_open_frame": 1802,
+        "topology_work": 23559,
+        "zero_alpha_midpoint_pixels": 15
+      }
+    }
+  ],
+  "continuous_fold_negative_control": {
+    "exact_minimum_determinant": "-20215/991",
+    "exact_open_minimum": "125",
+    "exact_midpoint_minimum": "57/4",
+    "exact_close_minimum": "41",
+    "triangle": [
+      6,
+      12,
+      11
+    ],
+    "phase": "725/991"
+  },
+  "files_sha256": {
+    "same-stat-decoy.exr": "6355da9d4bad794379f95ec309236faa0014976693bf105fae963175c65efcfb",
+    "comparison.png": "271526d472c34b27234fcd5f1a122596c7a8167eaccac4ca2954687df29c2346",
+    "foreign-validity/frame_00001801.exr": "672de099bbc8b086b8cc3175289e4e133feddfcc7b1473e166ade8211ac77777",
+    "foreign-validity/manifest.json": "9babdc879067047e435f950a3b74e09707e3c9ca5fcd7ebee93ff0c17f429a3e",
+    "foreign-validity/frame_00001802.exr": "c50e804f171a81a555fe9be50d7497710d94f02330f108122c107e6f8e302126",
+    "foreign-validity/frame_00001803.exr": "54ab5054f3e3a348de6a7d7e8bfecb70991976cba13dbaf4a46410857386d419",
+    "source/frame_00001801.exr": "1771a33dfea1bdf1ce829d9082be9daaa639d1504ac19074c7e8c1e4b9e1aecf",
+    "source/manifest.json": "505f28bea5d3001323ef8042b0c96ba453b25f972cab52e038c3729996873086",
+    "source/frame_00001802.exr": "4412d7110abf3109f19fcce15b098894c00d364aa25785c18ef0d4058c3b4118",
+    "source/frame_00001803.exr": "241a594f3cd4f9595972ac51a0a283052ccb103e1c547110487241bd8af0c955",
+    "validity/frame_00001801.exr": "672de099bbc8b086b8cc3175289e4e133feddfcc7b1473e166ade8211ac77777",
+    "validity/manifest.json": "c192100d4223f7f909ca2b4c5cb2b5057e5a56a6b2ceb184a923b44388be9fce",
+    "validity/frame_00001802.exr": "c50e804f171a81a555fe9be50d7497710d94f02330f108122c107e6f8e302126",
+    "validity/frame_00001803.exr": "54ab5054f3e3a348de6a7d7e8bfecb70991976cba13dbaf4a46410857386d419",
+    "invalid-mask-input/frame_00001801.exr": "672de099bbc8b086b8cc3175289e4e133feddfcc7b1473e166ade8211ac77777",
+    "invalid-mask-input/manifest.json": "be9cb0d4d89be15c22e0fff979564cf45437f2edd45a34fb9693fa0c28e86b02",
+    "invalid-mask-input/frame_00001802.exr": "c50e804f171a81a555fe9be50d7497710d94f02330f108122c107e6f8e302126",
+    "invalid-mask-input/frame_00001803.exr": "c5f58b6c5a8b6ca4d54e9660b2252902e43f71d05f6e3cc992497a5f05e9f110",
+    "source24/frame_00001801.exr": "d425ee36636a9b3639e7fa8039e4369c3595bd875c8a8481a5556d15575c6974",
+    "source24/manifest.json": "f60e10f3a12988bcad5e7b90269d32539d182e70c52168efe11bfa9b30b8fc80",
+    "source24/frame_00001802.exr": "75e0035b6abf5e411768b058e04b5f2fbd800fa6b9ebd489aeabf37a52c7cb50",
+    "missing-support-input/frame_00001801.exr": "672de099bbc8b086b8cc3175289e4e133feddfcc7b1473e166ade8211ac77777",
+    "missing-support-input/manifest.json": "ea0b171dd16e8ab0031419d8fe4ea60e5fc66b3ad66c3c584f66ce0f7a763af5",
+    "missing-support-input/frame_00001802.exr": "c50e804f171a81a555fe9be50d7497710d94f02330f108122c107e6f8e302126",
+    "missing-support-input/frame_00001803.exr": "0511df427895a15e07d6728572bbee72ce82e925e3a9451fef1523a0d24ced6e",
+    "rgb-disagree-input/frame_00001801.exr": "1771a33dfea1bdf1ce829d9082be9daaa639d1504ac19074c7e8c1e4b9e1aecf",
+    "rgb-disagree-input/manifest.json": "d34afe0279965c7c323e7423bf09100027a245ec1356302f7b90e1aecdc2d561",
+    "rgb-disagree-input/frame_00001802.exr": "4412d7110abf3109f19fcce15b098894c00d364aa25785c18ef0d4058c3b4118",
+    "rgb-disagree-input/frame_00001803.exr": "9f663704bb59619ed195933b64ee93ea8e21172738bf73ce40bcf1c4473da72b",
+    "validity24/frame_00001801.exr": "8fc16382c7ad6f908bcb8dffc61c79497a21e0a0cf4f50bcb344cef6a82ceef1",
+    "validity24/manifest.json": "4f99ae897ae7c86855ce1a6e29775f0a7783f743f37774d3256ceaa2bb2242c6",
+    "validity24/frame_00001802.exr": "99a1aa8281373b3a4b03093aaaaab7437fc74b392bc92889ed541911f0bc95ef",
+    "bad-alpha-input/frame_00001801.exr": "1771a33dfea1bdf1ce829d9082be9daaa639d1504ac19074c7e8c1e4b9e1aecf",
+    "bad-alpha-input/manifest.json": "2abf69baeaa98b51b7d0b676ecc648492666aaa745ba48e445fdd4ab3cc2f58a",
+    "bad-alpha-input/frame_00001802.exr": "4412d7110abf3109f19fcce15b098894c00d364aa25785c18ef0d4058c3b4118",
+    "bad-alpha-input/frame_00001803.exr": "7fea58d7de3f95661e99d4c7cad3c0db45e72dcb4a2d8f95a388bf37e0396d76",
+    "withheld-known-midpoint/frame_00003603.exr": "26b9dbc6d20a528d07475e03692c40c552f76b31b87df2334b69458262c75f1c",
+    "withheld-known-midpoint/frame_00003605.exr": "c943cad64bd62bc2840332b4f3e7a25d65c04dfeda4588338081e7d99fd35f31",
+    "timeline-replay/frame_00000001.exr": "4d32165adb73501b32a897422d6e9cbc9e8adad467f53c6cbf148f6d99f9db7d",
+    "timeline-replay/manifest.json": "b8475069c81bdeaf012013eb0af12f040b36b8d10c590ddc3e5fffbc7c9809c8",
+    "timeline-replay/frame_00000002.exr": "ab94be23641053e7b87a0e27186b6dcaec68db8056efc9f6a2739579dd687ed9",
+    "timeline-replay/frame_00000004.exr": "d05198ecbd0e3767c7aca598a573ea27c10b5c1420f006c504ec1dba4a3a90d6",
+    "timeline-replay/frame_00000000.exr": "4fc7d3788cb29086cfc4e188b86bdba3b22ddd635808ff55232be6fbb4e850f9",
+    "timeline-replay/frame_00000003.exr": "224d603dd646d9ccbcbad2beafe28a42ea6b231bb3c3dbb2c935c97d6585405f",
+    "retimed/frame_00003606.exr": "1ff152060671d661806cce45e1152ec85c957267dbb1f048afee2083860caa26",
+    "retimed/frame_00003603.exr": "a09699f242432869255e0f69ca96ddad6dc604c53d1fb01644017704c615edea",
+    "retimed/frame_00003605.exr": "0cfc7affbf3354595450cc2424ec79b5d4be713901fbc85c5c85340156f2a6b9",
+    "retimed/frame_00003602.exr": "a0cf27dd54842844d724ad282496a552182f1a9666548d85ceb86a8a3c015a80",
+    "retimed/manifest.json": "51435df568cd06b2f1adbb29ae655426f5cfe02eec4118a5e6d1d70ee12ce41e",
+    "retimed/provenance.json": "b7c895de74c3646f48e69c187ce3daa94d7e9c8578bcceccbb4d6ee53efbed5b",
+    "retimed/frame_00003604.exr": "9175c2096de5d3f39b2a87925977e309c342cad7bf2fd5b640507bc447a5f295",
+    "alpha-disagree-input/frame_00001801.exr": "1771a33dfea1bdf1ce829d9082be9daaa639d1504ac19074c7e8c1e4b9e1aecf",
+    "alpha-disagree-input/manifest.json": "33a0ad5a64fbd41a9e4a1f2790ab7c09b3e7b3bf2d5305c34b298c846402c219",
+    "alpha-disagree-input/frame_00001802.exr": "4412d7110abf3109f19fcce15b098894c00d364aa25785c18ef0d4058c3b4118",
+    "alpha-disagree-input/frame_00001803.exr": "ac8796a931919a4eddf31d9407ef85ac51d68548b3abf61a0cb043cdd9392ea7",
+    "timeline-warm-replay/frame_00000001.exr": "3f03e04bda5fe31cdd82853feedaae48740c5f911ea27506c762de9bca46fc61",
+    "timeline-warm-replay/manifest.json": "3ce929543b459178c4ec61ae2d7ab186aa998d9d0387695bf1c60af75e1c395b",
+    "timeline-warm-replay/frame_00000002.exr": "1d9356249f8eac8e5fe86ecaf7f60e756fad1056bf12aeee9aa80ae7cdd269d2",
+    "timeline-warm-replay/frame_00000004.exr": "59790bd374e52b64016001f95c6a199bd05863bc992e4410e79331e7ec293897",
+    "timeline-warm-replay/frame_00000000.exr": "75633085a4d3e4934ae0e78cf8e219d8b8b8f58a09d40a76e2d3e683003e90c2",
+    "timeline-warm-replay/frame_00000003.exr": "7b125365bf42dcf40c018cd5947de8bbedf12b0d0cef3cbf41f4ddaa7c364b31"
+  },
+  "source_revision": "4be3f55eb6d4990a28fc2097783643077dc0cfee",
+  "prior_verified_candidate": {
+    "source_revision": "6a73824d2e8663287e4d3e5d92dc505b130f378f",
+    "binary_sha256": "77d78318296f76ae2d9b8fd846ba157fab430dcf01f65e6b502393908c7eda92"
+  },
+  "prior_candidate_complete_native_decoded_words_exact": 307200,
+  "prior_candidate_measurement_rows_identical": true,
+  "controlled_profile": {
+    "width": 160,
+    "height": 96,
+    "input_frames": [
+      1801,
+      1802,
+      1803
+    ],
+    "output_frames": [
+      3602,
+      3603,
+      3604,
+      3605,
+      3606
+    ],
+    "columns": 5,
+    "rows": 4,
+    "scope": "real CC0 controlled authored mesh deformation and withheld known intermediate area control; no inferred optical flow or photographed high-speed capture"
+  },
+  "output_receipt": {
+    "frames": [
+      {
+        "bytes": 181317,
+        "file": "frame_00003602.exr",
+        "frame": 3602,
+        "sha256": "a0cf27dd54842844d724ad282496a552182f1a9666548d85ceb86a8a3c015a80",
+        "straight_rgba_f32le_sha256": "1cf0015c5ce32c6826da16ce608e729f82e82d4d731fbb3d6198504183982ecf"
+      },
+      {
+        "bytes": 183041,
+        "file": "frame_00003603.exr",
+        "frame": 3603,
+        "sha256": "a09699f242432869255e0f69ca96ddad6dc604c53d1fb01644017704c615edea",
+        "straight_rgba_f32le_sha256": "ae85c26cb79505423ca3cd2189aa79f78b646e62980b2f1533a1d4b80040e20a"
+      },
+      {
+        "bytes": 182792,
+        "file": "frame_00003604.exr",
+        "frame": 3604,
+        "sha256": "9175c2096de5d3f39b2a87925977e309c342cad7bf2fd5b640507bc447a5f295",
+        "straight_rgba_f32le_sha256": "76d55222f1cda79452d36f254c388aae8f78b1d40da70d2ca8f3ffa8adfadaf9"
+      },
+      {
+        "bytes": 182230,
+        "file": "frame_00003605.exr",
+        "frame": 3605,
+        "sha256": "0cfc7affbf3354595450cc2424ec79b5d4be713901fbc85c5c85340156f2a6b9",
+        "straight_rgba_f32le_sha256": "09f4ce79f7e1e939e17351615c53913b6db9a42773c663d7d361834ea21d7d47"
+      },
+      {
+        "bytes": 181964,
+        "file": "frame_00003606.exr",
+        "frame": 3606,
+        "sha256": "1ff152060671d661806cce45e1152ec85c957267dbb1f048afee2083860caa26",
+        "straight_rgba_f32le_sha256": "a2ac08c7853249201aa133d7262fc418c9c38df6b5c3ad95051c574fc3a689dd"
+      }
+    ],
+    "manifest_sha256": "51435df568cd06b2f1adbb29ae655426f5cfe02eec4118a5e6d1d70ee12ce41e",
+    "parent_directory_synced": true,
+    "provenance_sha256": "b7c895de74c3646f48e69c187ce3daa94d7e9c8578bcceccbb4d6ee53efbed5b"
+  },
+  "anchor_frame_metrics": [
+    {
+      "kind": "original_anchor",
+      "output_frame": 3602,
+      "output_rgba_f32le_sha256": "1cf0015c5ce32c6826da16ce608e729f82e82d4d731fbb3d6198504183982ecf",
+      "source_frame": 1801,
+      "source_rgba_f32le_sha256": "1cf0015c5ce32c6826da16ce608e729f82e82d4d731fbb3d6198504183982ecf",
+      "source_validity_rgba_f32le_sha256": "1855a28c4dcfcb89d10aa3d7cf4565b205d86deeac805ef25fbd4285be25119e"
+    },
+    {
+      "kind": "original_anchor",
+      "output_frame": 3604,
+      "output_rgba_f32le_sha256": "76d55222f1cda79452d36f254c388aae8f78b1d40da70d2ca8f3ffa8adfadaf9",
+      "source_frame": 1802,
+      "source_rgba_f32le_sha256": "76d55222f1cda79452d36f254c388aae8f78b1d40da70d2ca8f3ffa8adfadaf9",
+      "source_validity_rgba_f32le_sha256": "1855a28c4dcfcb89d10aa3d7cf4565b205d86deeac805ef25fbd4285be25119e"
+    },
+    {
+      "kind": "original_anchor",
+      "output_frame": 3606,
+      "output_rgba_f32le_sha256": "a2ac08c7853249201aa133d7262fc418c9c38df6b5c3ad95051c574fc3a689dd",
+      "source_frame": 1803,
+      "source_rgba_f32le_sha256": "a2ac08c7853249201aa133d7262fc418c9c38df6b5c3ad95051c574fc3a689dd",
+      "source_validity_rgba_f32le_sha256": "1855a28c4dcfcb89d10aa3d7cf4565b205d86deeac805ef25fbd4285be25119e"
+    }
+  ],
+  "refusal_categories": {
+    "manifest_hash": "retime_verified_correspondence_plate_sequence: retime source: reviewed registered plate manifest SHA256 mismatch",
+    "alias_independent_validity": "retime_verified_correspondence_plate_sequence: retime picture and independent validity require distinct actual canonical source packages",
+    "non_doubled_clock": "retime_verified_correspondence_plate_sequence: retime requires exact rational doubled output clock without rounding",
+    "wrong_source_clock": "retime_verified_correspondence_plate_sequence: retime exact registered source/validity raster, rational clock, frame identities/count, gamut or white mismatch",
+    "missing_original_frame": "retime_verified_correspondence_plate_sequence: retime exact registered source/validity raster, rational clock, frame identities/count, gamut or white mismatch",
+    "repeated_original_identity": "retime_verified_correspondence_plate_sequence: retime exact ordered original source frame identity mismatch",
+    "unsupported_rgb_gate": "retime_verified_correspondence_plate_sequence: retime requires strict bounded finite transported associated RGB/alpha disagreement gates",
+    "moving_outer_perimeter": "retime_verified_correspondence_plate_sequence: retime interval 1801..1802: retime authored correspondence requires fixed exact regular outer perimeter at every anchor",
+    "coincident_mesh_vertices": "retime_verified_correspondence_plate_sequence: retime interval 1801..1802: retime actual endpoint topology: mesh warp different indexed vertices touch or coincide",
+    "continuous_fold_between_valid_samples": "retime_verified_correspondence_plate_sequence: retime interval 1801..1802: retime linear interval folds, degenerates or cannot certify positive continuous determinant",
+    "missing_actual_source_support": "retime_verified_correspondence_plate_sequence: retime frame 1803: retime requires full actual reviewed source validity, canonical opaque RGB=1; missing/invalid sample (70,43)",
+    "noncanonical_validity": "retime_verified_correspondence_plate_sequence: retime frame 1803: retime requires full actual reviewed source validity, canonical opaque RGB=1; missing/invalid sample (70,43)",
+    "real_transported_rgb_disagreement": "retime_verified_correspondence_plate_sequence: retime actual midpoint 1802..1803: retime actual transported endpoint associated RGB disagreement at (80,42) channel 0: 0.4283647941816817 exceeds 0.042740737091749394",
+    "real_transported_alpha_disagreement": "retime_verified_correspondence_plate_sequence: retime actual midpoint 1802..1803: retime actual transported endpoint alpha disagreement at (80,42): 0.24988190744096217",
+    "nonphysical_input_alpha": "retime_verified_correspondence_plate_sequence: retime source frame 1803: EXR decode: invalid: registered EXR has nonfinite channels or invalid validity/alpha",
+    "validity_clock_mismatch": "retime_verified_correspondence_plate_sequence: retime exact registered source/validity raster, rational clock, frame identities/count, gamut or white mismatch",
+    "unsupported_canonical_double_clock": "retime_verified_correspondence_plate_sequence: retime unsupported exact doubled output clock or extent: strict reel EDL requires exact 24000/1001, 24, 25, 30000/1001, 30, 50, 60000/1001 or 60 fps; rounded decimal labels are not clocks",
+    "decoded_resource_budget": "retime_verified_correspondence_plate_sequence: retime bounded source/validity/output decoded role-pixel work budget exceeded",
+    "same_stat_source_pin": "retime_verified_correspondence_plate_sequence: registered plate original bytes differ from reviewed SHA256",
+    "late_staged_anchor_source_race": "retime_verified_correspondence_plate_sequence: registered plate original bytes differ from reviewed SHA256",
+    "existing_destination": "retime_verified_correspondence_plate_sequence: verified output sequence destination or staged member already exists"
+  },
+  "comparison_sha256": "271526d472c34b27234fcd5f1a122596c7a8167eaccac4ca2954687df29c2346",
+  "full_local_proof_sha256": "16d1be9d57034a165a16bd9643f07295fda9f6423e5b9baed4abc16fffba2b9f"
+}

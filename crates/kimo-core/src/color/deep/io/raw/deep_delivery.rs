@@ -11,6 +11,14 @@ mod depth_bands;
 pub(super) fn run_bands(a: &Value) -> Res<Value> {
     depth_bands::run(a)
 }
+#[path = "light_space_shadow.rs"]
+mod light_space_shadow;
+pub(super) fn run_light_space_shadow(a: &Value) -> Res<Value> {
+    light_space_shadow::run(a)
+}
+#[path = "asset_patch.rs"]
+mod asset_patch;
+pub(super) fn run_asset_patch(a: &Value) -> Res<Value> { asset_patch::run(a) }
 const MODEL: &str = "reviewed_native_chromatic_deep_delivery_v1";
 const SCHEMA: &str = "kimo.verified-deep-exr-sequence.1";
 const MAX_JSON: u64 = 8 << 20;

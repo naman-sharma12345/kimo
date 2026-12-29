@@ -91,6 +91,7 @@ pub(crate) struct OutputSequence {
     stage: PathBuf,
     spec: SequencePackageSpec,
     alpha: Alpha,
+    require_opaque: bool,
     rows: Vec<OutputFrameReceipt>,
     bytes: u64,
     published: bool,
@@ -154,7 +155,17 @@ fn write_json(value: &impl Serialize, path: &Path, limit: u64) -> Result<String,
 impl OutputSequence {
     /// Existing opaque straight contract; never admit partial alpha here.
     pub(crate) fn new(destination: &Path, spec: SequencePackageSpec) -> Result<Self, String> {
-        Self::create(destination, spec, Alpha::Straight)
+        Self::create(destination, spec, Alpha::Straight, true)
+    }
+    /// Explicit straight picture retaining physical, possibly nonopaque
+    /// alpha and hidden signed/HDR RGB. A producer must supply its exact
+    /// straight word digest; the ordinary verified reader must reproduce
+    /// it, without weakening the existing opaque constructor.
+    pub(crate) fn new_straight_preserving_alpha(
+        destination: &Path,
+        spec: SequencePackageSpec,
+    ) -> Result<Self, String> {
+        Self::create(destination, spec, Alpha::Straight, false)
     }
     /// Explicit associated transparent picture. The ordinary verified
     /// decoder must be able to unassociate every pixel to finite straight
@@ -164,9 +175,14 @@ impl OutputSequence {
         destination: &Path,
         spec: SequencePackageSpec,
     ) -> Result<Self, String> {
-        Self::create(destination, spec, Alpha::Associated)
+        Self::create(destination, spec, Alpha::Associated, false)
     }
-    fn create(destination: &Path, spec: SequencePackageSpec, alpha: Alpha) -> Result<Self, String> {
+    fn create(
+        destination: &Path,
+        spec: SequencePackageSpec,
+        alpha: Alpha,
+        require_opaque: bool,
+    ) -> Result<Self, String> {
         if !cfg!(any(target_os = "linux", windows)) {
             return Err(
                 "verified output sequence atomic no-replace publication requires Windows/Linux"
@@ -216,6 +232,7 @@ impl OutputSequence {
                         stage,
                         spec,
                         alpha,
+                        require_opaque,
                         rows: Vec::with_capacity(spec.frame_count),
                         bytes: 0,
                         published: false,
@@ -257,7 +274,7 @@ impl OutputSequence {
         let file = self.next_name(frame)?;
         let path = member(&self.stage, &file)?;
         if expected_f32le_sha256.is_some_and(|v| !hash_ok(v))
-            || (self.alpha == Alpha::Associated && expected_f32le_sha256.is_none())
+            || (!self.require_opaque && expected_f32le_sha256.is_none())
         {
             return Err(
                 "invalid or missing verified output sequence producer FLOAT32 SHA256".into(),
@@ -295,7 +312,7 @@ impl OutputSequence {
             if i % 65536 == 0 {
                 crate::guard::check();
             }
-            if self.alpha == Alpha::Straight && p[3] != 1. {
+            if self.require_opaque && p[3] != 1. {
                 return Err("verified opaque picture sequence produced nonopaque alpha".into());
             }
         }
@@ -547,6 +564,68 @@ mod tests {
             drop(o);
             assert!(!refused.exists());
         }
+    }
+
+    #[test]
+    fn explicit_straight_transparent_package_preserves_hidden_words_and_still_checks_digest() {
+        let d = Temp::new();
+        for (i, alpha) in [0.5, 0.0].into_iter().enumerate() {
+            let dest = d.0.join(format!("straight-{i}"));
+            let mut o = OutputSequence::new_straight_preserving_alpha(&dest, spec()).unwrap();
+            let p = o.frame_path(101).unwrap();
+            exr(&p, alpha);
+            let raw = hash_frame(&crate::effects::Frame {
+                w: 1,
+                h: 1,
+                d: vec![-0.0, -2., 8., alpha],
+            });
+            assert!(o.record_frame(101, None).is_err());
+            let wrong = "0".repeat(64);
+            assert!(o.record_frame(101, Some(&wrong)).is_err());
+            assert_eq!(
+                o.record_frame(101, Some(&raw))
+                    .unwrap()
+                    .straight_rgba_f32le_sha256,
+                raw
+            );
+            let r = o
+                .finish(serde_json::json!({"scope":"explicit transparent straight"}))
+                .unwrap();
+            let (_, _, m) = super::super::reviewed_manifest(&dest, &r.manifest_sha256).unwrap();
+            assert_eq!(m.alpha, Alpha::Straight);
+        }
+        for (i, alpha, tag) in [
+            (0, -0.1, "straight"),
+            (1, 1.1, "straight"),
+            (2, 0.5, "associated"),
+        ] {
+            let dest = d.0.join(format!("bad-straight-{i}"));
+            let mut o = OutputSequence::new_straight_preserving_alpha(&dest, spec()).unwrap();
+            exr_mode(&o.frame_path(101).unwrap(), alpha, tag);
+            let raw = hash_frame(&crate::effects::Frame {
+                w: 1,
+                h: 1,
+                d: vec![-0.0, -2., 8., alpha],
+            });
+            assert!(o.record_frame(101, Some(&raw)).is_err());
+            drop(o);
+            assert!(!dest.exists());
+        }
+        // Preserve the old opaque semantics even for correct raw digest.
+        let dest = d.0.join("old-opaque");
+        let mut o = OutputSequence::new(&dest, spec()).unwrap();
+        exr(&o.frame_path(101).unwrap(), 0.5);
+        let raw = hash_frame(&crate::effects::Frame {
+            w: 1,
+            h: 1,
+            d: vec![-0.0, -2., 8., 0.5],
+        });
+        assert!(o
+            .record_frame(101, Some(&raw))
+            .unwrap_err()
+            .contains("opaque picture"));
+        drop(o);
+        assert!(!dest.exists());
     }
 
     #[test]

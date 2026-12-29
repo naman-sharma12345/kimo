@@ -142,6 +142,12 @@ fn unregistered_path_fields_fail() {
         ("ext/production_bwf/bed_adm.rs", "dest_dir", "transient create-only reviewed native BW64 ADM output package; never persisted in Project"),
         ("ext/production_bwf/bed_shared_master.rs", "dest_dir", "explicit transient new shared mastered localization delivery directory, not a Project field"),
         ("color/deep/io/raw/chromatic_affine.rs", "file", "reviewed sealed utility sequence fixed original member relative to explicit package directory, not persisted in Project"),
+        ("ext/op1a_master.rs", "file", "transient exact reviewed picture print manifest member within explicit pinned original package; not in Project"),
+        ("ext/verified_dng.rs", "file", "transient reviewed original DNG sequence manifest member; actual Asset.path and content pin retain project path identity"),
+        ("ext/production_bwf/mic_alignment.rs", "source_path", "one-shot explicit reviewed physical PCM24/iXML original, fully pinned and privately snapshotted; no project path"),
+        ("ext/production_bwf/mic_alignment.rs", "dest_dir", "transient explicit create-only microphone alignment native package; not persisted in Project"),
+        ("ext/production_bwf/declipping.rs", "source_path", "explicit reviewed PCM24 BWF original bounded and pinned for one restoration call"),
+        ("ext/production_bwf/declipping.rs", "dest_dir", "transient explicit new verified hard clipping restoration package output, not persisted in Project"),
         ("ext/verified_dpx.rs", "file", "transient reviewed manifest member; exact bound canonical original uses registered Asset.path"),
         ("ext/production_bwf/bed_cinema.rs", "dest_dir", "transient explicit new verified cinema sound-track package output, not in Project"),
         ("ext/production_bwf/bed_cinema.rs", "file", "reviewed reel manifest fixed selected original member checked under explicit input directory; not in Project"),
@@ -302,7 +308,7 @@ fn open_sites_are_classified() {
         ("proxy.rs", 4, "PROJECT-DERIVED: stamp metadata and fingerprint open receive resolved original/proxy paths from Project::resolve; hardware and software FFmpeg attempts both receive the resolved source"),
         ("auto_proxy.rs", 3, "PROJECT-DERIVED: the source asset path resolved by Project::resolve at enqueue time, then ffmpeg -i for the edit proxy encode; 2 read_to_string: the cache-local edit proxy sidecar (never stored in the project) and the encoder's own stderr pipe (not a file)"),
         ("analysis_proxy.rs", 3, "PROJECT-DERIVED: the source asset path resolved by Project::resolve before ffprobe keyframe-gap check / ffmpeg transcode / cache-sidecar read; output proxy path is cache-local, never stored in the project"),
-        ("audio.rs", 9, "7 PROJECT-DERIVED, resolved through deps (resolve / resolve_str) at the call site; 2 temp: level_master's own round-trip of the mixed PCM through ffmpeg speechnorm (temp in/out wav, not stored in the project)"),
+        ("audio.rs", 10, "7 PROJECT-DERIVED, resolved through deps (resolve / resolve_str) at the call site; 2 temp: level_master's mixed PCM round-trip; 1 spectral repair only, exact integer sample trim reads a private immutable pinned WAVE original snapshot"),
         ("codeclip.rs", 7, "3 PROJECT-DERIVED, under resolve_dir (Source::Code.dir resolved through deps): kimo.json, the folder walk and hash; 4 temp: the frame cache, the renderer's output frames and logs"),
         ("color/adjust_v2_proof.rs", 2, "caller path (tool argument / output / temp file / test), not stored in the project"),
         ("color/bake.rs", 2, "caller path (tool argument / output / temp file / test), not stored in the project"),
@@ -393,6 +399,8 @@ fn open_sites_are_classified() {
         ("ext/import_edl.rs", 1, "caller path (the EDL/OTIO file named by import_edl's own `path` argument), not resolved through Project::resolve and not stored in the project"),
         ("ext/cinema_picture_track.rs", 2, "trusted FFmpeg encode inputs are private engine-authored XYZ12 intermediates; decode inputs are private staged or exact checked reviewed codestreams"),
         ("color/deep/io/raw/chromatic_affine.rs", 1, "native affine utility read opens only privately copied exact SHA-bound reviewed EXR snapshot"),
+        ("ext/verified_op1a_source.rs", 3, "trusted BBC read and FFmpeg MXF decode use private guarded full-SHA original snapshot; FFmpeg elementary decode uses exact physically checked private VC-3 unit; project replay consumes native pin-resolved reviewed rows, not external input"),
+        ("ext/op1a_master.rs", 6, "four trusted FFmpeg operations encode/decode private staged VC-3/YUV10 and reviewed PCM24/MXF snapshots; two test-only competing-stage sentinel reads"),
     ];
     let pat = ["\"-i\"", "File::open", "fs::read(", "read_to_string", "fs::metadata", "image::open", "from_file("];
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");

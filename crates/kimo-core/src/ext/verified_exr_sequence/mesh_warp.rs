@@ -14,6 +14,9 @@ use std::path::{Path, PathBuf};
 mod kernel;
 #[path = "mesh_warp/rolling_tool.rs"]
 mod rolling_tool;
+#[path = "mesh_warp/retime_tool.rs"]
+mod retime_tool;
+pub(super) fn retime_command() -> Command { retime_tool::command() }
 pub(super) fn rolling_command() -> Command {
     rolling_tool::command()
 }

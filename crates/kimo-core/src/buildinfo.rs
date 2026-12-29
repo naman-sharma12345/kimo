@@ -10,11 +10,14 @@ pub const CODENAME: &str = "Altair";
 pub const COMMIT: &str = env!("KIMO_GIT_COMMIT");
 /// Highest supported saved project schema. Old engines must refuse files
 /// containing new features they would otherwise silently misrender.
-pub const SCHEMA_VERSION: u32 = 33;
+pub const SCHEMA_VERSION: u32 = 36;
 /// Ordinary files remain v2-compatible. Opt-in features use explicit reader gates.
 pub const BASE_SCHEMA_VERSION: u32 = 2;
 
 pub(crate) fn project_schema_version(project: &crate::model::Project) -> u32 {
+    if crate::ext::verified_op1a_source::has_project(project) { return 36; }
+    if project.surround_mix.as_ref().is_some_and(|g|g.uses_spectral_repair()) { return 35; }
+    if crate::ext::verified_dng::has_project(project) { return 34; }
     if crate::av_link::managed_recorder_crossfade_has(project)
         || crate::ext::verified_dpx::has_project(project) { return 33; }
     if crate::render::original_vfr::has_timewarp_project(project) { return 32; }
@@ -68,6 +71,8 @@ pub(crate) fn validate_project_schema(project: &crate::model::Project, declared:
     crate::sequence::revisions::validate_persisted(project)?;
     crate::media_pins::validate(project)?;
     crate::ext::verified_dpx::validate_project(project)?;
+    crate::ext::verified_dng::validate_project(project)?;
+    crate::ext::verified_op1a_source::validate_project(project)?;
     crate::proxy::verified::validate_project(project)?;
     crate::render::original_vfr::validate_project(project)?;
     crate::sequence::pins::validate(project)?;
@@ -75,7 +80,7 @@ pub(crate) fn validate_project_schema(project: &crate::model::Project, declared:
     crate::av_link::validate(project)?;
     crate::audio::crossfade::validate_project(project)?;
     crate::audio::native_pcm::validate_project(project)?;
-    if let Some(g)=&project.surround_mix{g.validate(&project.tracks)?;g.validate_assets(&project.assets)?;}
+    if let Some(g)=&project.surround_mix{g.validate(&project.tracks)?;g.validate_assets(&project.assets)?;g.validate_spectral_project(project)?;}
     crate::scene3d::validate_holdout_project(project)?;
     crate::ext::st_map::validate_project(project)?;
     crate::ext::flat_exr_aux::validate_project(project)?;

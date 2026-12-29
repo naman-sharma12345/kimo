@@ -513,22 +513,30 @@ fn collect(s: &mut Session, a: &Value) -> Result<Value, String> {
         crate::guard::check();
         let pin = &s.project.editorial.pinned_media[id];
         let relative = media_name(pin)?;
-        let original = media_pins::resolved_original(&s.project, old)?;
+        let native_dng=s.project.editorial.verified_dng.contains_key(id);
+        let native_op1a=crate::ext::verified_op1a_source::registered_asset(&s.project,id);
+        let original=if native_dng||native_op1a {deps::resolve_path(s.project.base_dir.as_deref(),&old.path).path}else{media_pins::resolved_original(&s.project,old)?};
         // A duplicate blob is deduplicated only after *this* original
         // verifies its own expected full digest. Offline duplicates still
         // require an explicit verified relink before package collection.
-        let stamp = crate::proxy::stamp(&original)?;
+        let native_fp=if native_op1a{crate::ext::verified_op1a_source::fingerprint_path(&s.project,old,&original)?}else if native_dng{Some(crate::ext::verified_dng::package_fingerprint(&original,pin.bytes)?)}else{None};
+        let stamp=match &native_fp{Some(fp)=>fp.stamp.clone(),None=>crate::proxy::stamp(&original)?};
         if let Some(blob) = blobs.get(&relative) {
-            let fp = crate::proxy::fingerprint(&original)?;
+            let fp = match native_fp {Some(fp)=>fp,None=>crate::proxy::fingerprint(&original)?};
             media_pins::check_fingerprint(pin, &fp, id)?;
             if fp.stamp != stamp || blob.sha256 != pin.sha256 || blob.bytes != pin.bytes {
                 return Err("deduplicated original identity differs".into());
             }
         } else {
-            let blob = copy_original(&original, &stage.path.join(&relative), pin)?;
+            let blob=if native_op1a{crate::ext::verified_op1a_source::package_copy(&s.project,old,&original,&stage.path.join(&relative))?;Blob{bytes:pin.bytes,sha256:pin.sha256.clone()}}else if native_dng{
+                let bytes=crate::ext::verified_dng::package_bytes(&original,pin.bytes,&pin.sha256)?;
+                let mut out=Output::new(&stage.path.join(&relative),pin.bytes)?;
+                out.write_all(&bytes).map_err(|e|e.to_string())?;
+                out.finish()?
+            }else{copy_original(&original,&stage.path.join(&relative),pin)?};
             blobs.insert(relative.clone(), blob);
         }
-        source_checks.push((original, stamp));
+        source_checks.push((id.clone(),original, stamp));
         let asset = copy.assets.get_mut(id).ok_or("package asset missing")?;
         asset.path = relative.clone();
         deps.insert(relative.clone(), full_dep(asset, pin));
@@ -586,8 +594,12 @@ fn collect(s: &mut Session, a: &Value) -> Result<Value, String> {
     // Verify the complete staged project and package layout from disk
     // before making it visible, without relinking the live project.
     let verified = verify(&stage.path, Some(&m.sha256))?;
-    for (path, stamp) in &source_checks {
-        if crate::proxy::stamp(path)? != *stamp {
+    for (id,path,stamp) in &source_checks {
+        let now=if crate::ext::verified_op1a_source::registered_asset(&s.project,id){let a=&s.project.assets[id];let pin=&s.project.editorial.pinned_media[id];let fp=crate::ext::verified_op1a_source::fingerprint_path(&s.project,a,path)?.ok_or("OP1a package binding missing")?;media_pins::check_fingerprint(pin,&fp,id)?;fp.stamp}else if s.project.editorial.verified_dng.contains_key(id){
+            let pin=&s.project.editorial.pinned_media[id];let fp=crate::ext::verified_dng::package_fingerprint(path,pin.bytes)?;
+            media_pins::check_fingerprint(pin,&fp,id)?;fp.stamp
+        }else{crate::proxy::stamp(path)?};
+        if now != *stamp {
             return Err("original path changed while verified package was being written; no package published".into());
         }
     }
@@ -798,7 +810,8 @@ fn verify(directory: &Path, expected: Option<&str>) -> Result<Checked, String> {
         // relative is derived from validated full SHA and media suffix, not a
         // caller path. No manifest file may escape the fixed media directory.
         let blob_path = canonical_blob(&root, relative)?;
-        let actual = crate::proxy::fingerprint(&blob_path)?;
+        let op_asset=p.assets.values().find(|a|a.path==*relative&&crate::ext::verified_op1a_source::registered_asset(&p,&a.id));
+        let actual=if let Some(a)=op_asset{crate::ext::verified_op1a_source::fingerprint_path(&p,a,&blob_path)?.ok_or("OP1a package native member missing")?}else if relative.to_ascii_lowercase().ends_with(".dng"){crate::ext::verified_dng::package_fingerprint(&blob_path,*bytes)?}else{crate::proxy::fingerprint(&blob_path)?};
         if actual.sha256 != *sha || actual.stamp.bytes != *bytes {
             return Err(format!(
                 "verified original-media blob '{relative}' content identity mismatch"

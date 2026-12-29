@@ -274,6 +274,9 @@ fn run_core(ss: &mut Session, name: &str, args: &Value) -> Result<(Value, Option
     let l = crate::guard::limits(); let limit_args; let sanitize_limits = if name=="set_limits" {limit_args={let mut q=l.clone();q.max_num=u64::MAX as f64;q}; &limit_args} else {l}; crate::guard::sanitize(args, sanitize_limits, 0).map_err(|e| format!("rejected by sandbox: {e}"))?;
     crate::av_link::guard_managed_recorder_crossfade_tool(&ss.project, name, args)?;
     crate::ext::verified_dpx::guard_editorial_handoff(&ss.project,name,args)?;
+    crate::ext::verified_dng::guard_editorial_handoff(&ss.project,name,args)?;
+    crate::ext::verified_op1a_source::guard_editorial_handoff(&ss.project,name,args)?;
+    crate::audio::delivery_notice::guard_spectral_delivery(&ss.project,name,args)?;
     // read-only tools skip the whole-project snapshot (it cost O(project) on every call); mutating tools still snapshot for undo and rollback
     // KIMO_AUDIT_READONLY=1: a tool marked read-only must leave the project unchanged (undo, redo, checkpoint and restore manage history themselves and are allowed).
     static AUDIT: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); let audit = !c.mutates && *AUDIT.get_or_init(|| std::env::var("KIMO_AUDIT_READONLY").map(|v| v == "1").unwrap_or(false)) && !matches!(name, "undo" | "redo" | "checkpoint" | "checkpoint_delete" | "restore");

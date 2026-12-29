@@ -988,6 +988,8 @@ fn current(p: &Project, id: &str, b: &Binding) -> Result<(PathBuf, Fingerprint),
 }
 pub(crate) fn verify_used(p: &Project) -> Result<(), String> {
     crate::ext::verified_dpx::verify_used(p)?;
+    crate::ext::verified_dng::verify_used(p)?;
+    crate::ext::verified_op1a_source::verify_used(p)?;
     if !has_project(p) && !has_timewarp_project(p) {
         return Ok(());
     }

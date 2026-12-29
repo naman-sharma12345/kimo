@@ -235,6 +235,8 @@ fn chart(s: &Stream) -> Result<Chart, String> {
         boundary,
     })
 }
+/// Shared strict explicit open indexed chart certificate for cloth sources.
+pub(crate) fn validate_open_chart(s:&Stream)->Result<(),String>{chart(s).map(|_|())}
 fn add(a: u64, b: u64) -> Result<u64, String> {
     a.checked_add(b)
         .ok_or("limit_exceeded: displacement geometry sum".into())
@@ -448,7 +450,7 @@ enum Key {
     Edge(u32, u32, usize),
     Face(usize, usize, usize),
 }
-fn stream_hash(s: &Stream) -> String {
+pub(crate) fn stream_hash(s: &Stream) -> String {
     let mut h = crate::deps::Sha256::new();
     h.update(&(s.vertices.len() as u64).to_le_bytes());
     h.update(&(s.indices.len() as u64).to_le_bytes());

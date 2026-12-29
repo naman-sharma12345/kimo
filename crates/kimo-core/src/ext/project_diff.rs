@@ -54,11 +54,21 @@ fn project_diff(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let canvas = if (pa.width, pa.height, pa.fps) != (pb.width, pb.height, pb.fps) { json!({"before": [pa.width, pa.height, pa.fps], "after": [pb.width, pb.height, pb.fps]}) } else { Value::Null };
     let recorder_crossfades_changed=pa.editorial.managed_recorder_crossfades!=pb.editorial.managed_recorder_crossfades;
     let dpx_interpretations_changed=pa.editorial.verified_dpx!=pb.editorial.verified_dpx;
+    let dng_interpretations_changed=pa.editorial.verified_dng!=pb.editorial.verified_dng;
+    let op1a_changed=pa.editorial.verified_op1a!=pb.editorial.verified_op1a;
     let mut result=json!({"added": added, "removed": removed, "changed": changed, "counts": {"added": n_added, "removed": n_removed, "changed": n_changed}, "tracks": tracks, "reordered": reordered, "canvas": canvas, "truncated": n_added > added.len() || n_removed > removed.len() || n_changed > changed.len(), "identical": n_added + n_removed + n_changed == 0 && tracks["added"].as_array().map_or(true, |x| x.is_empty()) && tracks["removed"].as_array().map_or(true, |x| x.is_empty()) && tracks["renamed"].as_array().map_or(true, |x| x.is_empty()) && reordered.is_empty() && canvas.is_null()});
     if recorder_crossfades_changed || dpx_interpretations_changed {
         result["editorial_changes"]=json!({"managed_recorder_crossfades":recorder_crossfades_changed,"verified_dpx_interpretations":dpx_interpretations_changed});
         result["identical"]=json!(false);
     }
+    if dng_interpretations_changed {if !result["editorial_changes"].is_object(){result["editorial_changes"]=json!({});}result["editorial_changes"]["verified_dng_interpretations"]=json!(true);result["identical"]=json!(false);}
+    let spectral_repair_changed = [&pa,&pb].iter().any(|p|p.surround_mix.as_ref().is_some_and(|g|g.uses_spectral_repair()))
+        && serde_json::to_value(&pa.surround_mix).map_err(|e|e.to_string())? != serde_json::to_value(&pb.surround_mix).map_err(|e|e.to_string())?;
+    if spectral_repair_changed {
+        result["audio_graph_changes"]=json!({"spectral_repair":true});
+        result["identical"]=json!(false);
+    }
+    if op1a_changed {if !result["editorial_changes"].is_object(){result["editorial_changes"]=json!({});}result["editorial_changes"]["verified_op1a_sources"]=json!(true);result["identical"]=json!(false);}
     Ok(result)
 }
 pub fn commands() -> Vec<Command> { vec![

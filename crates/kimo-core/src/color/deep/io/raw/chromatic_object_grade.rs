@@ -86,6 +86,29 @@ pub(super) fn background(
     encoded_remaining: &mut u64,
     pins: &mut Vec<Pin>,
 ) -> Res<crate::effects::Frame> {
+    background_checked(
+        b,
+        l,
+        spec,
+        frame,
+        scratch,
+        available,
+        encoded_remaining,
+        pins,
+        false,
+    )
+}
+pub(super) fn background_checked(
+    b: &Background,
+    l: &Layout,
+    spec: SequencePackageSpec,
+    frame: i64,
+    scratch: &Path,
+    available: u64,
+    encoded_remaining: &mut u64,
+    pins: &mut Vec<Pin>,
+    strict_source_clock: bool,
+) -> Res<crate::effects::Frame> {
     let canonical = canonical_regular(&b.path)?;
     let plate = Plate {
         source_path: canonical.clone(),
@@ -101,6 +124,30 @@ pub(super) fn background(
         .ok_or("graded shot encoded input byte limit")?;
     let attrs = read_single_flat_header(&mut BufReader::new(File::open(&snapshot.path)?), true)?;
     let alpha = opaque_header(&attrs, l, spec)?;
+    if strict_source_clock {
+        for (key, v) in [
+            (b"kimoPlateFrame".as_slice(), frame),
+            (b"kimoPlateRateNum", spec.rate_num),
+            (b"kimoPlateRateDen", spec.rate_den),
+        ] {
+            if i64::from(i32::from_le_bytes(
+                fixed(&attrs, key, b"int", 4)?.try_into()?,
+            )) != v
+            {
+                return err("reviewed shutter backing original source clock/phase differs");
+            }
+        }
+        let fps = fixed(&attrs, b"framesPerSecond", b"rational", 8)?;
+        let n = i64::from(i32::from_le_bytes(fps[..4].try_into()?));
+        let d = i64::from(u32::from_le_bytes(fps[4..].try_into()?));
+        if n <= 0
+            || d == 0
+            || i128::from(n) * i128::from(spec.rate_den)
+                != i128::from(d) * i128::from(spec.rate_num)
+        {
+            return err("reviewed shutter backing standard source frame rate differs");
+        }
+    }
     let cfg = crate::color::exr_channels::SequenceFrameSpec {
         dims: (l.w, l.h),
         gamut: spec.gamut,

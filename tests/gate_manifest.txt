@@ -599,6 +599,7 @@ py surround_convolution_stdio.py fast
 py surround_pinned_sources_stdio.py fast
 py audio_direct_pins_stdio.py fast
 py surround_waveform_repair_stdio.py fast
+py surround_spectral_repair_stdio.py fast
 py surround_multiband_stdio.py fast
 py audio_crossfade_stdio.py fast
 py legacy_audio_delivery_notice_stdio.py fast
@@ -637,6 +638,8 @@ py native_sound_bed_reel_stdio.py fast
 py native_cinema_sound_track_stdio.py fast
 py native_sound_localization_stdio.py fast
 py native_shared_mastering_stdio.py fast
+py native_hard_clipping_stdio.py fast
+py native_mic_phase_alignment_stdio.py fast
 py native_adm_objects_stdio.py fast
 py foreign_adm_object_fixture.py helper # independent optional pinned official EBU EAR ADM fixture generator
 py foreign_adm_objects_stdio.py fast

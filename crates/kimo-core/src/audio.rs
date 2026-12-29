@@ -182,6 +182,7 @@ pub(crate) fn validate_project_audio(p:&Project)->Result<nested::Plan,AudioError
     crate::av_link::validate_recorder_crossfades(p).map_err(AudioError::InvalidInput)?;
     crate::reverse_picture::validate_project(p).map_err(AudioError::InvalidInput)?;
     crate::media_pins::verify_used_audio(p)?;
+    crate::ext::verified_op1a_source::verify_used_sound(p)?;
     let plan=nested::Plan::build(p,&p.tracks,false)?;
     for t in &p.tracks{for clip in &t.clips{
         if clip.analytic_speed_curve.is_none()||!conform::picture_conform(clip)||clip.audio.mute||effective_mute(&p.tracks,t){continue}
@@ -202,6 +203,7 @@ pub(crate) fn mix_validated(p:&Project,plan:&nested::Plan,strict:bool)->Result<V
     let out=nested::tracks(p,&p.tracks,0..frames,plan,strict,0)?;
     let mut out=apply_master_speech_level(p,out);
     strict_limit(&mut out,-1.5);
+    crate::ext::verified_op1a_source::verify_used_sound(p)?;
     Ok(out)
 }
 /// Raw pre-master track/submix rendering for authored surround routing.
@@ -209,7 +211,16 @@ pub(crate) fn mix_unmastered(p:&Project,range:std::ops::Range<usize>)->Result<Ve
     let plan=validate_project_audio(p)?;
     // Unlike the legacy stereo mix, a route must not quietly ignore failed
     // top-level sources. The strict PCM path shares nested track accumulation.
-    nested::tracks(p,&p.tracks,range,&plan,true,0)
+    let out=nested::tracks(p,&p.tracks,range,&plan,true,0)?;
+    crate::ext::verified_op1a_source::verify_used_sound(p)?;
+    Ok(out)
+}
+/// Dedicated admitted direct PCM path for spectral graph snapshot rendering.
+pub(crate) fn mix_unmastered_spectral(p:&Project,range:std::ops::Range<usize>)->Result<Vec<f32>,AudioError>{
+    let plan=validate_project_audio(p)?;
+    let out=nested::tracks_spectral(p,&p.tracks,range,&plan)?;
+    crate::ext::verified_op1a_source::verify_used_sound(p)?;
+    Ok(out)
 }
 /// Shared accumulation rule for full and ranged legacy exports. Source-local
 /// sample and split-edit key clocks are independent of the output interval.
@@ -337,6 +348,22 @@ fn strict_samples(seconds:f64)->Result<usize,AudioError>{
     (frames as usize).checked_mul(2).ok_or_else(||AudioError::ResourceLimit("sample count overflow".into()))
 }
 pub(crate) fn source_info(path:&str)->Result<serde_json::Value,AudioError>{let raw=crate::color::process::capture(Command::new("ffprobe").args(["-v","error","-select_streams","a:0","-show_entries","stream=sample_rate,channels,time_base","-of","json",path]),1024*1024,std::time::Duration::from_secs(30)).map_err(AudioError::DecodeFailed)?;let v:serde_json::Value=serde_json::from_slice(&raw).map_err(|e|AudioError::DecodeFailed(e.to_string()))?;let streams=v["streams"].as_array().ok_or_else(||AudioError::DecodeFailed("ffprobe returned no stream list".into()))?;let stream=streams.first().ok_or(AudioError::NoAudioTrack)?;Ok(serde_json::json!({"native_rate":stream["sample_rate"].as_str().and_then(|v|v.parse::<u32>().ok()),"native_channels":stream["channels"],"time_base":stream["time_base"]}))}
+/// Native spectral-only direct PCM stereo ingress. Physical WAVE extent
+/// and file hash were checked on private snapshots. Exact sample atrim
+/// avoids legacy time-based seek/cache rounding and forbids short output.
+pub(crate) fn strict_decode_spectral(path:&str,c:&Clip)->Result<Vec<f32>,AudioError>{
+    let (_,first,count)=surround_graph::spectral_clip_window(c).map_err(AudioError::InvalidInput)?;
+    let end=first.checked_add(count).ok_or_else(||AudioError::InvalidInput("spectral PCM source interval overflow".into()))?;
+    let bytes=usize::try_from(count).ok().and_then(|n|n.checked_mul(8)).ok_or_else(||AudioError::ResourceLimit("spectral PCM decode extent overflow".into()))?;
+    if bytes>strict_audio_cap(){return Err(AudioError::ResourceLimit("spectral direct PCM decode exceeds audio buffer cap".into()));}
+    reserve_audio(bytes.checked_mul(2).ok_or_else(||AudioError::ResourceLimit("spectral PCM decode allocation overflow".into()))?)?;
+    let filter=format!("atrim=start_sample={first}:end_sample={end},asetpts=PTS-STARTPTS,aformat=sample_fmts=flt:channel_layouts=stereo");
+    let raw=crate::color::process::decode_capture(Command::new("ffmpeg").args(["-v","error","-nostdin","-i",path,"-map","0:a:0","-vn","-af",&filter,"-c:a","pcm_f32le","-f","f32le","-ac","2","-ar","48000","-"]),bytes,crate::color::process::encode_deadline((end as f64/48000.*25.).ceil()as usize)).map_err(AudioError::DecodeFailed)?;
+    if raw.len()!=bytes{return Err(AudioError::DecodeFailed(format!("spectral exact PCM decoded count differs: expected {} frames, got {} bytes",count,raw.len())));}
+    let mut result=Vec::with_capacity(bytes/4);
+    for b in raw.chunks_exact(4){let v=f32::from_le_bytes(b.try_into().unwrap());if !v.is_finite(){return Err(AudioError::DecodeFailed("spectral nonfinite decoded source word".into()));}result.push(v);}
+    Ok(result)
+}
 pub(crate) fn strict_decode(path:&str,c:&Clip)->Result<Vec<f32>,AudioError>{
  if c.audio.native_pcm_clock.is_some(){return native_pcm::decode(path,c)}
  if conform::picture_hold(c){return Ok(Vec::new())}if conform::picture_conform(c){return conform::ReversePcm::decode(path,c)?.collect()}

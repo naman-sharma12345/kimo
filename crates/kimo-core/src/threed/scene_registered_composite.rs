@@ -28,6 +28,9 @@ mod photographic_glass;
 #[path = "scene_registered_volume.rs"]
 mod participating_volume;
 pub(crate) use participating_volume::{ParticipatingVolume,VolumeSceneOptions,RegisteredVolumeRunner};
+#[path = "scene_registered_interactive_light.rs"]
+mod interactive_light;
+pub(crate) use interactive_light::{InteractiveMeshEmitter,InteractiveLightOptions,RegisteredInteractiveLightRunner};
 pub(crate) use photographic_glass::{PhotographicGlass,PhotographicGlassOptions,PhotographicGlassRunner,PhotoEscape};
 #[path = "scene_registered_proxies.rs"]
 mod proxy;

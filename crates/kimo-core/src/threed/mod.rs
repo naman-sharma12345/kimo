@@ -8,6 +8,8 @@ pub mod scene_beauty;
 pub mod scene_environment;
 pub mod scene_texture;
 pub(crate) mod scene_displacement;
+pub(crate) mod scene_cloth;
+pub(crate) mod scene_curves;
 pub mod flat_sah;
 pub mod sdf_graph;
 pub mod contour_wrapped;

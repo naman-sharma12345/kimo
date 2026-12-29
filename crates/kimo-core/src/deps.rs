@@ -30,7 +30,7 @@ pub struct ExtRef {
     #[serde(skip_serializing_if = "std::ops::Not::not")] pub family: bool,
 }
 
-const IMAGE_EXT: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "kimopx", "exr", "tga", "dpx", "heic"];
+const IMAGE_EXT: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "kimopx", "exr", "tga", "dpx", "dng", "heic"];
 const AUDIO_EXT: &[&str] = &["wav", "mp3", "aac", "m4a", "flac", "ogg", "opus", "aif", "aiff"];
 const FONT_EXT: &[&str] = &["ttf", "otf", "ttc", "woff", "woff2"];
 fn ext(p: &str) -> String { p.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default() }

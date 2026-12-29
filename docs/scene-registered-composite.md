@@ -1353,3 +1353,332 @@ unique scalar-map texels and performed 4,356 mapped texel fetches. The
 and [measured independent SDK/stock receipt](assets/native-geometric-displacement-w37-evidence.json)
 provide the exact artifact identification and scope, not a general
 subdivision/renderer parity benchmark.
+
+## Interactive finite geometric mesh-emitter light
+
+`render_scene3d_registered_mesh_light_sequence` renders actual authored
+virtual emissive geometry into a verified registered photographic shot.
+Its first bounded profile is explicitly additive: the source photograph is
+already illuminated, and its captured baseline is preserved. The caller
+declares an authored finite planar Lambertian receiver, RGB reflectance
+in [0,1] in the working scene-linear basis and the exact contract
+`additive_virtual_mesh_only_preserve_original_baseline`. Each one-sided
+instantiated native mesh emitter has explicit RGB radiance and 1/2/4/8/16/32
+equal-area centroid subdivisions per transformed actual triangle. This is
+not a point proxy, glow filter, inferred photograph illumination, or general
+inverse-rendering solver. Nonnegative scene-linear opaque input is required.
+
+The known photograph response is
+
+```
+P_new = P_original + reflectance_RGB/pi * E_visible_virtual_mesh
+E = sum(Le * actual_triangle_area / n² * cos_emitter * cos_receiver / distance²)
+```
+
+Each contributing finite segment starts at the actual analytic receiver
+intersection and resolves actual opaque geometry visibility, excluding
+only the destination triangle. Geometry beyond the finite emitter sample
+does not block it; other triangles of the same emitter or mesh may.
+The same exact transformed emitter samples light ordinary virtual material
+GGX via the native mesh direct-light kernel and its robust source-triangle
+self-skip and finite target exclusion. A camera-visible front face emits
+its authored radiance; its non-emitting backside is **black opaque** rather
+than a hole to hidden photography. Ordinary one-sided opaque CG backs also
+terminate black; explicit double-sided ordinary materials shade both sides. Authored static double-sided real
+holdout nodes preserve original photographed pixels, win primary depth
+ties, and block actual mesh/CG light. The initial profile is rigid native
+primitives/indexed streams, no textures, transparent or recursive optical
+transport, multiple bounces or arbitrary photographic material recovery.
+
+Explicit ordinary authored directional, point, sun and area direct
+lights may illuminate virtual CGI as explicitly authored CGI-only sources (the
+analytic photo plane does not become their reconstructed real silhouette),
+but they do not reilluminate, shadow,
+subtract energy from or multiply the original photograph. No legacy
+shadow ratio is applied: this is a known additional virtual illumination
+component, not a claim that the captured real baseline is measured or
+reconstructed. Zero emission, zero reflectance and unaffected original
+photo channels are bit-preserving. All instantiated native triangles (emitter, ordinary and real holdout)
+must lie strictly on the camera-facing side of the known plane at every
+actual shutter tap, so a straight virtual mesh-to-CG light path cannot
+pass through an unmodeled opaque photograph receiver. Actual finite emitter near-field gaps are refused when
+closer than one full integration-cell diameter; increase subdivisions or
+separate geometry. No universal continuous quadrature error bound is
+claimed. Actual sample/ray, emitter/source topology, geometry/temporal
+memory and shared BVH traversal budgets are explicit and fail closed.
+Actual registered Brown-Conrady inverse or pinhole camera pose is frozen
+at the photographed record center; ordinary virtual node and baseline
+direct-light animation and finite emitter geometry are sampled at the
+exact rational shutter taps before joint FLOAT32 resolve and atomic
+verified EXR publication.
+
+```sh
+python tools/validation/scene_registered_mesh_light_reference.py --exe /path/to/kimo-mcp --out NEW_SDK_DIRECTORY
+python tools/validation/scene_registered_mesh_light_stock.py --exe /path/to/kimo-mcp --stock /path/to/clean-rgb16.mkv --out NEW_STOCK_DIRECTORY
+```
+
+The independent SDK reference integrates actual projected continuous
+rectangular area, verifies finite irradiance convergence and the wrong
+point-source approximation, tests real blocked and beyond-endpoint
+segments, exact photo baseline/zero controls, ordinary native GGX and
+visible emission versus opaque black backside, independently reconstructs
+every controlled photograph pixel and actual geometric ray count, and
+exercises actual moving emitters at exact shutter taps and strict
+transactional refusals. The art study uses real licensed aerial stock
+and an explicitly authored finite plane/diffuse reflectance with actual
+native emissive sculpture and light spill. It does not infer real ocean
+reflectance or measured lighting.
+
+**Actual W38 six-lane native candidate:** `ecd1674e2f37`, executable
+SHA256 `c93ff830a693d3d6395454b41bdc9bb0e06690bcea8aa1642767e074fe724bf4`.
+Official OpenEXR SDK 3.5.5 independent continuous rectangular irradiance
+integration matched the actual finite mesh-light addition within
+`6.76758e-6` relative at 32 subdivisions; the deliberately wrong point
+surrogate differed by `0.00676511`. Relative errors at 2/4/8/16/32 were
+`1.17106e-3`, `2.92509e-4`, `7.28668e-5`, `2.10243e-5`,
+`6.76758e-6`, measured convergence for this admitted geometry rather
+than a global error certificate. All 128 actual finite light connections
+were blocked in the between-emitter witness; independently proved geometry
+beyond the endpoint changed zero words. The deliberately incorrect infinite
+ray differs by 0.01900577 linear RGB. Native full mixed real-holdout/visible
+emission/black opaque backs/ordinary GGX and actual moving shutter witnesses
+matched the independent full raster within 2.98023e-8; mixed output replayed
+all 7,680 timeline words exactly. Thirteen typed refusals included actual
+near-field under-resolution, crossing/behind-receiver geometry, unknown
+baseline, invalid reflectance/emission, stale same-stat original bytes and
+resource bounds; previous destination remained unchanged.
+
+Three real CC0 stock pictures matched the independent full raster within
+1.49012e-8, preserved 1,895 exterior original pixels per picture, and
+replayed all 36,288 timeline FLOAT32 words exactly. A separate native
+authored observable artwork used 336 actual transformed emissive triangles
+with native area 3.758084590193968 versus independent area
+3.758084590193966. It traced 3,351,833 actual photograph receiver light
+rays, 364,154 blocked; 18,762 independently established photo-only pixels
+received appreciable added light, 10,756 conservatively established
+exterior pixels remained bit-identical, and all 130,560 timeline words
+were exactly replayed. The 19 deterministic nonplanar torus/sphere
+physical photo-only witnesses independently reconstructed the actual mesh
+source areas, 3,080 positive finite connections and 373 blocked
+connections with zero RGB error at those pixels. All 32,640 raster pixels
+were checked for exact unchanged word accounting. The explicitly authored
+wide finite receiver footprint places three borders outside the raster
+and one near the horizon for a cleaner art study; it is not measured
+ocean geometry or inferred captured reflectance. Actual native traversal
+work 163,428,728 was below the original admitted 200M cap.
+
+The [actual native stock panel](assets/native-interactive-mesh-light-stock-w38.png)
+and [measured independent SDK/stock receipt](assets/native-interactive-mesh-light-w38-evidence.json)
+contain artifact hashes and exact reproducibility scope. No measured
+photographic lighting recovery, arbitrary indirect transport or vendor
+parity is asserted.
+
+## W39: deterministic physically explicit cloth in registered geometry
+
+`simulate_scene3d_cloth_cache` and
+`render_scene3d_registered_cloth_sequence` admit one explicitly authored
+coherent open indexed untextured cloth mesh. The simulation lives in the
+source's local space, with static proper unit rigid instance placement.
+Rest triangle area times positive surface mass density supplies lumped
+vertex mass. Semi-implicit predicted positions use gravity, exponential
+velocity damping and actual deformed triangle pressure from relative wind:
+`F=0.5 rho Cd A (n·(wind-v)) |n·(wind-v)| n`, distributed equally
+among the triangle vertices. Explicitly authored exact integer tick pin
+tracks move their vertices with infinite mass and piecewise linear positions.
+Sequential deterministic XPBD edge-length and signed rest-dihedral
+constraints reset multipliers each time step and iterate in canonical
+edge order. The signed angle is derived from adjacent oriented triangles,
+and its 12 derivatives are computed by differentiating the actual angle,
+not by a bend spring approximation. Compliance is scaled by the exact
+discrete time step squared. The cache reports actual constraint counts,
+residuals, contact projections, mass and work.
+
+An optional explicit frictionless inelastic axis halfspace projects free
+vertices after each constraint iteration. Its offset plus thickness must
+be exactly representable in FLOAT32. The entire planar-faced cloth lies
+in that halfspace when all vertices do; actual rounded native vertices
+are also checked. This is not a cloth-body, self-collision, tearing or
+arbitrary material simulation. It does not claim a continuum-error bound.
+
+Exact physical time is defined by the verified rational plate frame rate
+and the explicit steps per frame. Every requested native geometric shutter
+midpoint must lie on an admitted integer simulation tick; no hidden
+nearest-frame approximation or interpolated pose. Chronological simulation
+occurs before photograph decoding; unique requested poses form an immutable
+cache, and per-tap actual FLOAT32 native geometry (including recalculated
+smooth normals and tangents) enters the same registered 3D BVH and beauty,
+occlusion, and receiver integrator as ordinary geometry. The underlying
+real photo is frozen and untouched outside actual virtual influences.
+The engine admits only bounded topology, clock, tick, constraint,
+cache-storage and geometric traversal costs. Unsupported seams,
+nonmanifold or degenerate geometry, impossible pins and unsupported
+cloth placement animation are refused. No inference of real photo depth,
+weather, fabric or lighting is performed.
+
+The independent reference driver
+`tools/validation/scene_registered_cloth_reference.py` analytically
+differentiates the signed hinge (native implementation instead uses
+forward-mode dual differentiation), checks an independent full-tick XPBD
+solver, discrete freefall and physical time refinement, every native
+rounded stream normal and tangent, and actual calibrated independent
+explicit geometry at fractional NTSC shutter taps. Actual native full
+raster, independent camera and receiver intersection counts, exact
+exterior photo preservation, timeline replay and transactional refusals are
+checked. The real licensed stock driver
+`tools/validation/scene_registered_cloth_stock.py` exercises the same
+independent complete geometry comparison on an actual three-frame plate
+and a separate authored flag artwork/control with changed real virtual
+silhouette, receiver shadow and bounded plane contact.
+
+**Actual W39 six-lane native candidate:** `85446459b462`, executable
+SHA256 `1ab2c6c88c0768a0e5a35050e6cc2d97dfc154f99217ac428681d73b8497b063`.
+Official OpenEXR SDK 3.5.5 independently reopened the native registered
+frames. On 37 successive full simulation ticks, all 2,220 actual rounded
+position words were bit-identical to the independent analytic-gradient
+XPBD simulation (maximum unrounded position error 2.56739e-16;
+velocity 4.26326e-14). Actual rounded smooth normal error was zero and
+tangent error 2.09957e-19. Independent analytic hinge gradient matched
+central differences within 1.37207e-10. Both solvers agreed on all 482
+plane projections, exact halfspace, 180 pin updates, 43 unique stretch
+edges, 29 hinges and total rest mass 1.225. The actual discrete freefall
+matched its analytic position within 4.11477e-15; measured continuous
+position errors halved under 4, 8 and 16 steps per frame. No global
+continuum convergence guarantee is inferred.
+
+Actual fractional 24000/1001 geometric shutter midpoint ticks
+6/10, 14/18, 22/26 matched independently simulated explicit native
+meshes over every source pixel within 2.98023e-8; actual native center
+samples had zero numerical difference. All independent geometric camera
+and receiver shadow counts agreed, and both outputs replayed all 11,520
+timeline FLOAT32 words exactly. Ten typed transactional refusals,
+including unaligned clocks, invalid mass and pin/plane constraints,
+unsupported self-collision, ambiguous topology, non-rigid placement and
+tick resources, left prior output unchanged.
+
+Three actual licensed CC0 stock frames matched independent full-raster
+posed meshes within 2.98023e-8, preserved 3,310 / 3,341 / 3,337
+outside-original pixels, used six distinct actual native tap stream
+hashes, and replayed all 44,160 timeline words exactly. The separate
+authored 80-triangle six-pin physical fabric art matched all 130,560
+FLOAT32 raster words and all timeline words exactly. It independently
+changed 750 silhouette and 623 receiver-shadow samples versus the rest
+mesh, caused 3,281 appreciable pixel differences, and preserved 30,252
+exterior original pixels bit-identically. Both independent and native
+simulations agreed on 1,038 plane projections with zero minimum gap,
+all 324 rounded positions exactly, and zero rounded normal/tangent
+error. Maximum unrounded position error was 5.55112e-16. This actual
+artwork uses authored wind, cloth, camera and finite photograph
+receiver, not measured weather or recovered ocean geometry.
+
+The [actual native stock panel](assets/native-cloth-stock-w39.png) and
+[measured independent SDK/stock receipt](assets/native-cloth-w39-evidence.json)
+contain artifact hashes and exact reproducibility scope. Neither
+self-collision, garment-body contact, continuum cloth accuracy nor
+competitive software parity is asserted.
+
+## W40: actual native tapered cubic curve strand geometry
+
+`generate_scene3d_curve_sweeps` returns reusable native FLOAT32 indexed
+streams and exact stream ABI hashes. `render_scene3d_registered_curve_sequence`
+appends the explicit `curve_sources` and `curve_nodes` to the ordinary
+untextured opaque native scene; curve node source indices are relative to
+the curve source array, material indices refer to the scene, and animation
+node indices are the ordinary node count plus the appended node index.
+Existing rigid translation/rotation rails and exact registered shutter
+midpoints apply to the actual generated meshes. The generated surface is
+not a screen-space line, ribbon card, blur or glow.
+
+Each open strand specifies 2–33 cubic Hermite knots with explicit shared
+position/tangent and positive radius/radius-tangent derivatives, 2–32
+uniform intervals per segment, 8–32 radial sides and a nonparallel initial
+seam reference. Radius controls of every cubic must all be positive and
+bounded. At each interval the exact restricted quadratic center derivative
+Bernstein controls must occupy a forward 30-degree cone with positive
+minimum projection `m`; their second derivative controls bound `M`.
+The local sufficient regularity check is `rmax M / m² <= 0.5`, bounding
+radius times centerline curvature for an ideal continuously transported
+local tube, not a global self-intersection or finite tessellation error
+certificate. Actual discrete minimal-rotation frames follow the analytic
+sample tangents. Circular ring vertices are cast once into FLOAT32.
+Side U is normalized sampled centerline chord length and V is the angle;
+the seam end vertex is copied exactly except for V=1. Both planar end
+caps duplicate the actual rim positions, have separate hard frames and
+fan centers. Actual rounded side facets' area-weighted normals and UV
+differential tangents merge the two known seam charts by index only.
+The engine rejects collapsed rounded geometry/UVs, incorrect outward
+winding/handedness or finite shading-frame disagreement. No inference or
+spatial welding of unknown vertices occurs. Closed loops and ambiguous
+cusps, radius, seam, placement and geometry parameters are refused.
+
+Checked exact ring, vertex, triangle, source and instance counts precede
+generation; aggregate native topology, diagnostic JSON response and
+existing whole-shot per-tap source/clone/traversal work gates apply before
+photograph payload decoding. Native opaque GGX, depth/nearest BVH
+visibility, real geometry shadow connections and whole-shutter resolve
+are shared with ordinary registered native geometry. The original plate
+is immutable, frozen per reviewed frame, and outside actual influences
+retains exact original words. The editable provenance preserves original
+cubic knots and nodes, not a misleading baked replacement descriptor.
+
+This profile supports modeled opaque hair/filament/wire/cable forms.
+It does not claim hair-specific transmission, anisotropic/multiple fiber
+scattering, grooming or simulation, closed-loop holonomy, global
+intersection-free geometry, or inferred captured depth/lighting.
+The independent SDK driver `tools/validation/scene_registered_curve_reference.py`
+uses cubic Bernstein evaluation and quaternion frame transport instead of
+native Hermite/Rodrigues, validates explicit finite mesh topology and
+frames/caps/seams, compares analytic tapered polygon frustum volume and caps
+under 8/16/32-sided refinement, verifies actual independently generated
+native full raster and geometric rays at fractional shutter taps, and
+proves a fully off-camera strand casts newly inserted real geometric
+receiver shadows. Sixteen distinct interior nearest native raw BVH depth
+and barycentric witnesses are compared to separate direct linear-system
+intersections of the independently authored cubic triangle stream. The licensed stock driver
+`tools/validation/scene_registered_curve_stock.py` verifies the same native
+geometry on three real photographs and a separately authored nine-strand
+opaque filament sculpture.
+
+**Actual W40 six-lane native candidate:** `4be3f55eb6d4`, executable
+SHA256 `b975b2c346661f3f22439c4c19679e248af983324fbf3d4bee8b7bb1445a83ee`.
+Official OpenEXR SDK 3.5.5 independently reopened all registered outputs.
+The 8/16/32-sided straight tapered polygon frusta matched all 4,956
+actual geometry ABI words from independent Bernstein/quaternion streams;
+analytic polygon cap/volume maximum error 7.16195e-9. Independent
+continuous frustum volume differences fell from 0.02283499 to
+0.00584246 and 0.00146909 as radial sides doubled. The nonplanar
+three-knot tapered curve matched all 2,964 actual FLOAT32 position,
+normal, UV and tangent words exactly; 17 rings, 247 vertices, 408
+triangles and independent welded-by-known-index topology Euler 2.
+The native local radius-curvature bound was 0.100409, maximum sampled
+tangent turn 7.89661 degrees. Sixteen distinct nearest actual native
+triangle BVH hits and three misses matched independent direct
+linear-system intersections, with maximum depth error 7.99361e-15
+and barycentric error 2.27596e-14.
+
+Three actual calibrated fractional NTSC moving registered frames matched
+all 16,128 full-raster and timeline FLOAT32 words bit-identically to
+independently authored explicit native meshes. Each frame independently
+established 44 newly inserted receiver shadow samples from a wholly
+off-camera strand. All foreground/receiver geometric counts agreed;
+thirteen typed transactional refusals and previous destination
+invariance passed.
+
+Three real licensed CC0 moving photographs matched all 44,160 actual
+full-raster and timeline words exactly, preserved 3,571/3,572/3,575
+exterior original pixels, and each independently verified 34 newly
+inserted off-camera geometric shadow samples. The separate physically
+2x2-supersampled nine-strand filament sculpture generated 1,485 actual
+vertices and 2,340 native triangles; all 17,820 geometry ABI words
+matched the independent cubic/quaternion streams exactly. All 130,560
+native output and timeline words were bit-identical. Of 130,560 actual
+camera subsamples, independent geometry established 15,246 foreground
+hits and 2,189 blocked receiver samples; 326 actual foreground shadow
+rays were blocked. There were 28,031 unchanged exterior original
+pixels and 4,609 appreciably changed pixels; actual BVH traversal work
+4,088,250. This is explicit authored opaque finite geometric strand
+artwork, not inferred ocean geometry, hair-specific light transport or
+an unproven comparative software claim.
+
+The [actual native stock panel](assets/native-curve-stock-w40.png) and
+[measured SDK/stock receipt](assets/native-curve-w40-evidence.json)
+contain hashes and exact reproducibility scope.

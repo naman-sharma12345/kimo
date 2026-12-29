@@ -58,6 +58,15 @@ fn project_merge(ss: &mut Session, a: &Value) -> Result<Value, String> {
     if base.editorial.verified_dpx!=theirs.editorial.verified_dpx || base.editorial.verified_dpx!=ss.project.editorial.verified_dpx {
         return Err("clip-only project_merge cannot reconcile differing verified DPX source interpretations; preserve the reviewed registry or reconform explicitly".into());
     }
+    if base.editorial.verified_dng!=theirs.editorial.verified_dng || base.editorial.verified_dng!=ss.project.editorial.verified_dng {return Err("clip-only project_merge cannot reconcile differing reviewed DNG CFA source interpretations".into());}
+    if [&base,&theirs,&ss.project].iter().any(|p|p.surround_mix.as_ref().is_some_and(|g|g.uses_spectral_repair())) {
+        let base_graph=serde_json::to_value(&base.surround_mix).map_err(|e|e.to_string())?;
+        if base_graph!=serde_json::to_value(&theirs.surround_mix).map_err(|e|e.to_string())?
+            || base_graph!=serde_json::to_value(&ss.project.surround_mix).map_err(|e|e.to_string())? {
+            return Err("clip-only project_merge cannot reconcile differing spectral repair graph state; preserve the authored graph or print the verified native repair separately".into());
+        }
+    }
+    if base.editorial.verified_op1a!=theirs.editorial.verified_op1a || base.editorial.verified_op1a!=ss.project.editorial.verified_op1a{return Err("clip-only project_merge cannot reconcile differing verified native OP1a source bindings".into())}
     crate::av_link::validate(&base)?;
     crate::av_link::validate(&theirs)?;
     // Clip-only diffs cannot transfer the authoritative link clock. Even

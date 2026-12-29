@@ -1203,6 +1203,8 @@ fn verify_frozen_project(p: &Project) -> Result<(), String> {
     // only on the private regular, size-capped immutable snapshot paths.
     crate::render::original_vfr::validate_project(p)?;
     crate::ext::verified_dpx::validate_project(p)?;
+    crate::ext::verified_dng::validate_project(p)?;
+    crate::ext::verified_op1a_source::validate_project(p)?;
     crate::ext::flat_exr_aux::validate_project(p)?;
     crate::render::original_vfr::verify_used(p)?;
     crate::ext::flat_exr_aux::verify_crypto_project(p)?;

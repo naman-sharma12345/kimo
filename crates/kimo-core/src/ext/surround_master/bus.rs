@@ -4,7 +4,7 @@ use super::dynamics::Dynamics;
 use super::noise_restore::Restorer;
 use crate::audio::delivery_meter::{gain_candidates, Contract, CropPeakBound, Measurements, Meter, Mode, PeakSafe, Report};
 use crate::audio::surround_graph::{
-    Compressor, Convolution, Gain, Insert, Multiband, NoiseRestore, Stage, WaveformRepair,
+    Compressor, Convolution, Gain, Insert, Multiband, NoiseRestore, SpectralRepair, Stage, WaveformRepair,
 };
 use crate::deps::Sha256;
 use std::collections::{BTreeMap, VecDeque};
@@ -309,6 +309,19 @@ impl Bus {
         let old = std::mem::replace(self, next);
         old.release()
     }
+    fn spectral_repair(&mut self,c:&SpectralRepair,origin:u64,dir:&Path)->Result<(),String>{
+        c.validate_span(origin,self.frames)?;
+        if c.strokes.iter().all(|s|s.attenuation_db==0.){return Ok(());}
+        let mut input=self.reader()?;
+        let mut next=Self::new(dir,self.frames)?;
+        {
+            reserve(BLOCK*24)?;
+            let mut out=BufWriter::with_capacity(BLOCK*24,&mut next.f);
+            super::spectral_repair::process(c,origin,self.frames,||read_frame(&mut input),|x|write_frame(&mut out,x))?;
+            out.flush().map_err(|e|e.to_string())?;
+        }
+        drop(input);let old=std::mem::replace(self,next);old.release()
+    }
     fn waveform_repair(
         &mut self,
         c: &WaveformRepair,
@@ -547,6 +560,7 @@ impl Bus {
             match insert {
                 Insert::NoiseRestore(c) => self.noise_restore(c, origin, dir)?,
                 Insert::WaveformRepair(c) => self.waveform_repair(c, origin, dir)?,
+                Insert::SpectralRepair(c) => self.spectral_repair(c,origin,dir)?,
                 Insert::Multiband(c) => self.multiband(c, dir)?,
                 Insert::Convolution(c) => self.convolution(
                     project.ok_or("convolution requires the authored project")?,

@@ -346,6 +346,14 @@ pub(super) fn tracks(
     strict: bool,
     depth: usize,
 ) -> Result<Vec<f32>> {
+    tracks_inner(p,tracks,span,plan,strict,depth,false)
+}
+pub(super) fn tracks_spectral(p:&Project,tracks:&[Track],span:Range<usize>,plan:&Plan)->Result<Vec<f32>>{
+    tracks_inner(p,tracks,span,plan,true,0,true)
+}
+fn tracks_inner(
+    p:&Project,tracks:&[Track],span:Range<usize>,plan:&Plan,strict:bool,depth:usize,spectral_exact:bool
+)->Result<Vec<f32>>{
     depth_ok(depth)?;
     let mut out = zeros(span.len())?;
     for t in tracks.iter().filter(|t| !effective_mute(tracks, t)) {
@@ -402,6 +410,9 @@ pub(super) fn tracks(
             let transition = if depth==0 {
                 crate::av_link::managed_recorder_crossfade_view(p,original).map_err(AudioError::InvalidInput)?
             } else {None};
+            if spectral_exact&&(transition.is_some()||is_group||original.audio.lead!=0.||original.audio.tail!=0.){
+                return Err(AudioError::InvalidInput("spectral direct PCM refuses managed/nested/J/L clock at render".into()));
+            }
             let (v,ko) = match transition.as_ref() {
                 Some((v,_)) => (std::borrow::Cow::Borrowed(v),0.),
                 None => audio_view(original),
@@ -456,10 +467,19 @@ pub(super) fn tracks(
                         )));
                     };
                     let path = p.resolve(&a.path);
-                    if plan.streams.get(&path) == Some(&None) {
+                    let reviewed_audio = crate::ext::verified_op1a_source::is_audio_member(p, asset);
+                    if !reviewed_audio && plan.streams.get(&path) == Some(&None) {
+                        if spectral_exact{return Err(AudioError::DecodeFailed("spectral verified direct PCM unexpectedly lacks audio".into()));}
                         continue;
                     }
-                    let s = if depth > 0 {
+                    let s = if reviewed_audio {
+                        if depth > 0 || spectral_exact {
+                            return Err(AudioError::InvalidInput("OP1a reviewed linked sound requires top-level ordinary stereo decode".into()));
+                        }
+                        crate::ext::verified_op1a_source::decode_reviewed_audio(p, asset, c)
+                    } else if spectral_exact {
+                        super::strict_decode_spectral(&path,c)
+                    } else if depth > 0 {
                         let timebase =
                             plan.streams.get(&path).copied().flatten().ok_or_else(|| {
                                 AudioError::InvalidInput(format!(
@@ -475,7 +495,7 @@ pub(super) fn tracks(
                     };
                     let s = match s {
                         Ok(s) => s,
-                        Err(AudioError::NoAudioTrack) => continue,
+                        Err(AudioError::NoAudioTrack) if !spectral_exact => continue,
                         Err(e) => return Err(e),
                     };
                     let source_phase = if depth > 0 && !conform::picture_conform(c) {

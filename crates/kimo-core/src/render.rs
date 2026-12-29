@@ -61,6 +61,8 @@ pub fn is_still_path(path: &str) -> bool { let l = path.to_lowercase(); STILL_EX
 /// A still is what ffprobe reads with an image demuxer ("image2" or "*_pipe"); a numbered sequence (a %d path)
 /// is read the same way and judged by its extension. Video, audio, animated GIF and .kimopx are not refused here.
 pub fn check_importable(path: &str) -> Result<(), String> {
+    if path.to_ascii_lowercase().ends_with(".kimoyuv10"){return Err("native .kimoyuv10 requires explicit reviewed foreign OP1a source binding; generic import refused".into())}
+    if path.to_ascii_lowercase().ends_with(".dng"){return Err("DNG requires ingest_verified_dng_sequence and reviewed explicit native CFA calibration; generic import is refused".into())}
     // A numbered still sequence ("f_%04d.png") probed and imported, then failed only at render ("media stat: No such
     // file"), because an asset is one file. Refuse it here, at import / project load, with the way out (Naman m:48b79971).
     if is_still_path(path) && crate::deps::seq_frame(path, 0).is_some() {
@@ -90,6 +92,8 @@ fn check_decodable(path: &str) -> Result<(), String> {
 }
 
 pub fn probe(path: &str) -> Result<(u32, u32, f64, f64), String> {
+    if path.to_ascii_lowercase().ends_with(".kimoyuv10"){return Err("native .kimoyuv10 requires reviewed foreign OP1a source admission".into())}
+    if path.to_ascii_lowercase().ends_with(".dng"){return Err("DNG requires explicit reviewed native CFA source admission".into())}
     if path.ends_with(".kimopx") { let f=crate::pixels::read(path)?; return Ok((f.w as u32,f.h as u32,0.,25.)); }
     if [".tif",".tiff"].iter().any(|e|path.to_lowercase().ends_with(e)){let(w,h)=crate::color::interchange::tiff_size(path)?;return Ok((w,h,0.,25.))}
     if path.to_ascii_lowercase().ends_with(".exr"){let(w,h)=crate::color::exr_channels::native_still_size(path,false)?;return Ok((w,h,0.,25.))}
@@ -381,6 +385,15 @@ fn decode_grid(p: &Project, c: &Clip, path: &str, a: usize, n: usize, seek_base:
 fn decode_grid_at(p: &Project,c: &Clip,path:&str,a:usize,n:usize,seek_base:Option<(f64,i64)>,via_file:bool,limit:usize,strict:bool,fps:f64,independent:bool)->Result<Frames,String>{
     if c.native_vfr_timewarp.is_some()||matches!(&c.source,Source::Media{asset} if original_vfr::has_binding(p,asset)){return Err("bound original-native VFR requires exact presentation record-grid preparation; legacy FPS decoder refused".into())}
     let (w, h) = (p.width, p.height);
+    if crate::ext::verified_op1a_source::binding(p,c).is_some(){
+        if fps!=25.||independent{return Err("verified OP1a picture requires exact top-level 25fps native record clock".into())}
+        let d=crate::ext::verified_op1a_source::decode_bound(p,c,path,a,n,limit)?;
+        return Ok(Frames{still:false,working_linear:true,quantized:Default::default(),linear_buf:Some(d),buf:vec![],fs:w as usize*h as usize*4,first:a});
+    }
+    if crate::ext::verified_dng::binding(p,c).is_some(){
+        let f=crate::ext::verified_dng::decode_bound(p,c,path,limit)?;
+        return Ok(Frames{still:true,working_linear:true,quantized:Default::default(),linear_buf:Some(f.d),buf:vec![],fs:w as usize*h as usize*4,first:0});
+    }
     if crate::ext::verified_dpx::binding(p,c).is_some(){
         let f=crate::ext::verified_dpx::decode_bound(p,c,path,limit)?;
         return Ok(Frames{still:true,working_linear:true,quantized:Default::default(),linear_buf:Some(f.d),buf:vec![],fs:w as usize*h as usize*4,first:0});
@@ -630,6 +643,8 @@ impl Cache {
     }
 }
 fn decode_cost(p:&Project, a:&Asset, path:&str, count:usize)->memory_plan::DecodeCost {
+        if let Some(heap)=crate::ext::verified_op1a_source::decode_heap(p,&a.id,count){return memory_plan::DecodeCost{heap,child:0}}
+        if let Some(heap)=crate::ext::verified_dng::decode_heap(p,&a.id){return memory_plan::DecodeCost{heap,child:0}}
         let canvas = (p.width as usize).saturating_mul(p.height as usize).saturating_mul(4);
         let source = (a.width as usize).saturating_mul(a.height as usize).saturating_mul(4).max(canvas);
         let lower = path.to_ascii_lowercase();
@@ -662,6 +677,8 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
     crate::reverse_picture::validate_project(p)?;
     original_vfr::validate_project(p)?;
     crate::ext::verified_dpx::validate_project(p)?;
+    crate::ext::verified_dng::validate_project(p)?;
+    crate::ext::verified_op1a_source::validate_project(p)?;
     cache.sequence_inputs=crate::sequence::pins::prepare(p,&cache.sequence_inputs,cache.export_mode)?;
     if !cache.export_mode&&!cache.temporal_scope&&!cache.media_scope {cache.media_verified.clear();}
     crate::color::pipeline::validate_hlg_reference_input_project(p)?;
@@ -744,7 +761,7 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
         }
         c.validate_analytic_picture_span(fps)?;
         let joint=crate::vfx_graph::projective_roto::joint::clip_has(c);
-        let total = if joint { let frames=c.duration*fps;let rounded=frames.round();if (frames-rounded).abs()<1e-6{(rounded as usize).max(1)}else{media_total(c,fps)} }else{media_total(c,fps)};
+        let total = if crate::ext::verified_op1a_source::binding(p,c).is_some(){crate::ext::verified_op1a_source::clip_span(c)?.1}else if joint { let frames=c.duration*fps;let rounded=frames.round();if (frames-rounded).abs()<1e-6{(rounded as usize).max(1)}else{media_total(c,fps)} }else{media_total(c,fps)};
         let (t0,t1) = times[&c.id];
         let temporal_instant = (cache.temporal_scope && !all && t0==t1).then(||clip_local_time(c,t0));
         let (ta, tb) = match c.time_mode { _ if c.time_remap.is_some() => (t0, t1), TimeMode::Normal => (t0, t1), TimeMode::Reverse if exact_reverse => (t0,t1), TimeMode::Reverse if c.analytic_speed_curve.is_some() => (c.start+c.display_time_at_fps(t1-c.start,fps),c.start+c.display_time_at_fps(t0-c.start,fps)), TimeMode::Reverse => (c.start + c.duration - (t1 - c.start), c.start + c.duration - (t0 - c.start)), TimeMode::Freeze { at } => (c.start + at, c.start + at) };
@@ -765,7 +782,7 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
         // Vector flow blur also needs the previous frame.
         let mut ia=if !all&&c.props.get("flow_mode").map(|v|v.base.round()==1.).unwrap_or(false){ia.saturating_sub(1)}else{ia};
         if let Some(lt)=temporal_instant {
-            let still=p.assets.get(asset).is_some_and(|a|is_still_path(&a.path)||a.path.ends_with(".kimopx"));
+            let still=crate::ext::verified_dng::binding(p,c).is_some()||p.assets.get(asset).is_some_and(|a|is_still_path(&a.path)||a.path.ends_with(".kimopx"));
             if still {ia=0;ib=0;} else {let (lo,hi,_)=temporal_media::request(c,lt,fps)?;ia=lo;ib=hi;}
         }
         // Stabilize, Synthesize Edges (stab_fill, see synth_edges) reads up to stab_fill frames before and after; other clips decode as before.
@@ -827,6 +844,8 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
         }else{sig};
         let sig=if crate::ext::flat_exr_aux::bound(c){format!("{sig}|registered-exr|{:?}",c.effects[0].strings)}else{sig};
         let sig = if let Some(media_pin)=original_pin {format!("{sig}|pinned_original|{}",media_pin.sha256)} else {sig};
+        let sig=if let Some(op)=crate::ext::verified_op1a_source::signature(p,c){format!("{sig}|native_op1a_verified|{op}|")}else{sig};
+        let sig=if let Some(dng)=crate::ext::verified_dng::signature(p,c){format!("{sig}|native_dng_verified|{dng}|")}else{sig};
         let sig=if let Some(dpx)=crate::ext::verified_dpx::signature(p,c){format!("{sig}|native_dpx_verified|{dpx}|")}else{sig};
         let sig = if let Some(clock)=&c.analytic_speed_curve{format!("{sig}|analytic_v2|{}",clock.signature())}else{sig};
         let sig = if crate::reframe::active(c) { format!("{sig}|reframe|{}", crate::reframe::sig(c)) } else { sig };
@@ -840,10 +859,10 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
         // Ramps cache source-frame windows; constant-speed clips cache output-frame windows.
         // Still images are decoded once regardless of the requested timeline
         // span; do not reject a multi-frame range against a video-window cap.
-        let still = is_still_path(&apath) || apath.ends_with(".kimopx");
+        let still = crate::ext::verified_dng::binding(p,c).is_some() || is_still_path(&apath) || apath.ends_with(".kimopx");
         let (start, count) = if still { (0, 1) } else if all { (ia, ib-ia+1) } else { (ia, (ib - ia + 1).max(window).min(total - ia)) };
         let mut count=count;
-        if !all && !still{let native=p.color_pipeline.enabled&&p.color_pipeline.linear_resample;let pixels=if native{let(dw,dh)=if joint{(a.width,a.height)}else{let(dw,dh,_,_)=probe(&apath)?;(dw,dh)};(dw as usize*dh as usize).max(p.width as usize*p.height as usize)}else{p.width as usize*p.height as usize};let per=pixels*4*if p.color_pipeline.enabled{8}else{1};count=count.min((limit/media_count/per.max(1)).max(1));if count<ib-ia+1{return Err("active decode range exceeds cache budget".into())}}
+        if !all && !still{let native=p.color_pipeline.enabled&&p.color_pipeline.linear_resample;let pixels=if native{let(dw,dh)=if joint||crate::ext::verified_op1a_source::binding(p,c).is_some(){(a.width,a.height)}else{let(dw,dh,_,_)=probe(&apath)?;(dw,dh)};(dw as usize*dh as usize).max(p.width as usize*p.height as usize)}else{p.width as usize*p.height as usize};let per=pixels*4*if p.color_pipeline.enabled{8}else{1};count=count.min((limit/media_count/per.max(1)).max(1));if count<ib-ia+1{return Err("active decode range exceeds cache budget".into())}}
         cache.frames.remove(&c.id);
         // Real-time preview only (prepare_stream_range asks for both proxy kinds): a plain clip seeks straight to its window
         // (1 ms early, so the seek lands on the window's first frame) instead of decoding from its in point and trimming, so a
@@ -1682,6 +1701,8 @@ pub fn render_frame_opts(p_in: &Project, t: f64, cache: &Cache, transparent: boo
     p.color_pipeline.validate()?;p.grade_scopes.validate(p)?;
     original_vfr::validate_render_cache(p,t,cache)?;
     crate::ext::verified_dpx::validate_project(p)?;
+    crate::ext::verified_dng::validate_project(p)?;
+    crate::ext::verified_op1a_source::validate_project(p)?;
     crate::sequence::validate_snapshot(p)?;
     crate::scene3d::validate_holdout_project(p)?;
     crate::ext::st_map::validate_project(p)?;
@@ -1713,6 +1734,17 @@ pub fn render_frame_opts(p_in: &Project, t: f64, cache: &Cache, transparent: boo
         if let Source::Media{asset}=&c.source {
             if actual_picture(p,c){
                 crate::media_pins::require_prepared(p,asset,&cache.media_verified)?;
+                if let Some(op)=crate::ext::verified_op1a_source::signature(p,c){
+                    let idx=media_index(c,clip_local_time(c,t),p.fps);
+                    crate::ext::verified_op1a_source::verify_warm(p,c,idx)?;
+                    let marker=format!("|native_op1a_verified|{op}|");
+                    if !cache.frames.get(&c.id).is_some_and(|(sig,fr,_)|sig.contains(&marker)&&!fr.still&&fr.working_linear&&fr.covers(idx,idx)){return Err("verified OP1a prepared native working record raster unavailable or stale; no fallback".into())}
+                }
+                if let Some(dng)=crate::ext::verified_dng::signature(p,c){
+                    crate::media_pins::verify_asset(p,asset)?;
+                    let marker=format!("|native_dng_verified|{dng}|");
+                    if !cache.frames.get(&c.id).is_some_and(|(sig,fr,_)|sig.contains(&marker)&&fr.still&&fr.working_linear){return Err("verified DNG prepared native working raster unavailable or stale; no fallback".into())}
+                }
                 if let Some(dpx)=crate::ext::verified_dpx::signature(p,c){
                     crate::media_pins::verify_asset(p,asset)?;
                     let marker=format!("|native_dpx_verified|{dpx}|");
@@ -1947,7 +1979,7 @@ pub fn render_png_with(p: &Project, t: f64, path: &str, cache: &mut Cache, fc: O
     let mut f = match fc { Some(fc) => crate::framecache::render_cached(fc, p, t, cache)?, None => render_frame(p, t, cache)? };
     let finish=crate::color::display_finish::Prepared::for_project(p)?;
     crate::color::display_finish::output(p,&mut f,(t*p.fps).round() as u64,finish.as_ref())?;
-    if (original_vfr::has_project(p)||crate::ext::verified_dpx::has_project(p))||crate::ext::flat_exr_aux::project_has_crypto(p){return staged_output::publish_completed(path,|draft|{write_image(&f,draft)?;original_vfr::verify_used(p)?;crate::ext::flat_exr_aux::verify_crypto_project(p)})}
+    if (original_vfr::has_project(p)||crate::ext::verified_dpx::has_project(p)||crate::ext::verified_dng::has_project(p)||crate::ext::verified_op1a_source::has_project(p))||crate::ext::flat_exr_aux::project_has_crypto(p){return staged_output::publish_completed(path,|draft|{write_image(&f,draft)?;original_vfr::verify_used(p)?;crate::ext::flat_exr_aux::verify_crypto_project(p)})}
     write_image(&f,path)
 }
 
@@ -2012,7 +2044,7 @@ pub fn export_alpha_opts(p: &Project, path: &str, format: &str, t_in: f64, t_out
     match format {
         "prores4444" | "webm" => staged_output::publish_completed(path,
             |draft| export_alpha_at(p, draft, format, t_in, t_out, audio)),
-        "png" | "png16" if original_vfr::has_project(p)||crate::ext::verified_dpx::has_project(p) => Err("original-native VFR requires transactional delivery; legacy PNG sequences are not atomic; use staged render_high_bit_still or lossless movie".into()),
+        "png" | "png16" if original_vfr::has_project(p)||crate::ext::verified_dpx::has_project(p)||crate::ext::verified_dng::has_project(p)||crate::ext::verified_op1a_source::has_project(p) => Err("original-native VFR requires transactional delivery; legacy PNG sequences are not atomic; use staged render_high_bit_still or lossless movie".into()),
         "png" | "png16" if crate::ext::flat_exr_aux::project_has_crypto_shot(p) => Err("reviewed Cryptomatte shot requires transactional delivery; legacy PNG sequences are not atomic; use native EXR sequence or staged movie".into()),
         "png" | "png16" if audio => Err("PNG sequences cannot carry audio; use prores4444 or webm, or export audio separately".into()),
         _ => export_alpha_at(p, path, format, t_in, t_out, false),
@@ -2077,7 +2109,7 @@ fn export_alpha_at(p: &Project, path: &str, format: &str, t_in: f64, t_out: f64,
 /// Join picture-only range exports (`export` with `audio:false`) in order with a stream copy, then mux ONE continuous audio stream for the same
 /// timeline span, so no AAC priming gap appears at the seams. `start` is the timeline time of the first part's first frame.
 pub fn join_export(p: &Project, parts: &[String], path: &str, start: f64) -> Result<f64, String> {
-    if original_vfr::has_project(p)||crate::ext::verified_dpx::has_project(p) { return Err("direct picture-part join has no original-native VFR source-frame evidence; use export or export_job_start".into()); }
+    if original_vfr::has_project(p)||crate::ext::verified_dpx::has_project(p)||crate::ext::verified_dng::has_project(p)||crate::ext::verified_op1a_source::has_project(p) { return Err("direct picture-part join has no original-native VFR source-frame evidence; use export or export_job_start".into()); }
     crate::color::pipeline::reject_reference_route(p,"ordinary picture-part join")?;
     staged_output::publish_completed(path, |dst| join_export_at(p, parts, dst, start))
 }
