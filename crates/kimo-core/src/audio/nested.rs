@@ -468,11 +468,17 @@ fn tracks_inner(
                     };
                     let path = p.resolve(&a.path);
                     let reviewed_audio = crate::ext::verified_op1a_source::is_audio_member(p, asset);
-                    if !reviewed_audio && plan.streams.get(&path) == Some(&None) {
+                    let reviewed_aaf = crate::ext::aaf_tools::verified_external_edit::is_audio_member(p,asset);
+                    if !reviewed_audio && !reviewed_aaf && plan.streams.get(&path) == Some(&None) {
                         if spectral_exact{return Err(AudioError::DecodeFailed("spectral verified direct PCM unexpectedly lacks audio".into()));}
                         continue;
                     }
-                    let s = if reviewed_audio {
+                    let s = if reviewed_aaf {
+                        if depth > 0 || spectral_exact {
+                            return Err(AudioError::InvalidInput("reviewed AAF sound requires top-level ordinary linked stereo source".into()));
+                        }
+                        crate::ext::aaf_tools::verified_external_edit::decode_reviewed_audio(p, asset, c)
+                    } else if reviewed_audio {
                         if depth > 0 || spectral_exact {
                             return Err(AudioError::InvalidInput("OP1a reviewed linked sound requires top-level ordinary stereo decode".into()));
                         }

@@ -17,7 +17,7 @@ fn on(a: &Value, k: &str, d: f64) -> f64 { a.get(k).and_then(|v| v.as_f64()).unw
 
 /// Frame of one clip in isolation (its own effects included) at a timeline time.
 fn clip_frame(p: &Project, clip_id: &str, t: f64) -> Result<Frame, String> {
-    let mut q = p.clone(); let mut keep = None; for (ti, tr) in q.tracks.iter().enumerate() { if tr.clips.iter().any(|c| c.id == clip_id) { keep = Some(ti); } }
+    let mut q = p.clone(); q.editorial=crate::ext::verified_op1a_source::isolated_editorial(p); let mut keep = None; for (ti, tr) in q.tracks.iter().enumerate() { if tr.clips.iter().any(|c| c.id == clip_id) { keep = Some(ti); } }
     let ti = keep.ok_or(format!("no clip '{clip_id}'"))?; let mut tr = q.tracks[ti].clone(); tr.clips.retain(|c| c.id == clip_id);
     let c = &mut tr.clips[0]; let local = t - c.start;
     if !local.is_finite() || local < -1e-7 || local >= c.duration { return Err("sample time must be inside clip".into()); }

@@ -515,11 +515,12 @@ fn collect(s: &mut Session, a: &Value) -> Result<Value, String> {
         let relative = media_name(pin)?;
         let native_dng=s.project.editorial.verified_dng.contains_key(id);
         let native_op1a=crate::ext::verified_op1a_source::registered_asset(&s.project,id);
-        let original=if native_dng||native_op1a {deps::resolve_path(s.project.base_dir.as_deref(),&old.path).path}else{media_pins::resolved_original(&s.project,old)?};
+        let native_aaf=crate::ext::aaf_tools::verified_external_edit::registered_asset(&s.project,id);
+        let original=if native_dng||native_op1a||native_aaf {deps::resolve_path(s.project.base_dir.as_deref(),&old.path).path}else{media_pins::resolved_original(&s.project,old)?};
         // A duplicate blob is deduplicated only after *this* original
         // verifies its own expected full digest. Offline duplicates still
         // require an explicit verified relink before package collection.
-        let native_fp=if native_op1a{crate::ext::verified_op1a_source::fingerprint_path(&s.project,old,&original)?}else if native_dng{Some(crate::ext::verified_dng::package_fingerprint(&original,pin.bytes)?)}else{None};
+        let native_fp=if native_op1a{crate::ext::verified_op1a_source::fingerprint_path(&s.project,old,&original)?}else if native_aaf{crate::ext::aaf_tools::verified_external_edit::fingerprint_path(&s.project,old,&original)?}else if native_dng{Some(crate::ext::verified_dng::package_fingerprint(&original,pin.bytes)?)}else{None};
         let stamp=match &native_fp{Some(fp)=>fp.stamp.clone(),None=>crate::proxy::stamp(&original)?};
         if let Some(blob) = blobs.get(&relative) {
             let fp = match native_fp {Some(fp)=>fp,None=>crate::proxy::fingerprint(&original)?};
@@ -528,7 +529,7 @@ fn collect(s: &mut Session, a: &Value) -> Result<Value, String> {
                 return Err("deduplicated original identity differs".into());
             }
         } else {
-            let blob=if native_op1a{crate::ext::verified_op1a_source::package_copy(&s.project,old,&original,&stage.path.join(&relative))?;Blob{bytes:pin.bytes,sha256:pin.sha256.clone()}}else if native_dng{
+            let blob=if native_op1a{crate::ext::verified_op1a_source::package_copy(&s.project,old,&original,&stage.path.join(&relative))?;Blob{bytes:pin.bytes,sha256:pin.sha256.clone()}}else if native_aaf{crate::ext::aaf_tools::verified_external_edit::package_copy(&s.project,old,&original,&stage.path.join(&relative))?;Blob{bytes:pin.bytes,sha256:pin.sha256.clone()}}else if native_dng{
                 let bytes=crate::ext::verified_dng::package_bytes(&original,pin.bytes,&pin.sha256)?;
                 let mut out=Output::new(&stage.path.join(&relative),pin.bytes)?;
                 out.write_all(&bytes).map_err(|e|e.to_string())?;
@@ -595,7 +596,7 @@ fn collect(s: &mut Session, a: &Value) -> Result<Value, String> {
     // before making it visible, without relinking the live project.
     let verified = verify(&stage.path, Some(&m.sha256))?;
     for (id,path,stamp) in &source_checks {
-        let now=if crate::ext::verified_op1a_source::registered_asset(&s.project,id){let a=&s.project.assets[id];let pin=&s.project.editorial.pinned_media[id];let fp=crate::ext::verified_op1a_source::fingerprint_path(&s.project,a,path)?.ok_or("OP1a package binding missing")?;media_pins::check_fingerprint(pin,&fp,id)?;fp.stamp}else if s.project.editorial.verified_dng.contains_key(id){
+        let now=if crate::ext::verified_op1a_source::registered_asset(&s.project,id){let a=&s.project.assets[id];let pin=&s.project.editorial.pinned_media[id];let fp=crate::ext::verified_op1a_source::fingerprint_path(&s.project,a,path)?.ok_or("OP1a package binding missing")?;media_pins::check_fingerprint(pin,&fp,id)?;fp.stamp}else if crate::ext::aaf_tools::verified_external_edit::registered_asset(&s.project,id){let a=&s.project.assets[id];let pin=&s.project.editorial.pinned_media[id];let fp=crate::ext::aaf_tools::verified_external_edit::fingerprint_path(&s.project,a,path)?.ok_or("reviewed AAF package binding missing")?;media_pins::check_fingerprint(pin,&fp,id)?;fp.stamp}else if s.project.editorial.verified_dng.contains_key(id){
             let pin=&s.project.editorial.pinned_media[id];let fp=crate::ext::verified_dng::package_fingerprint(path,pin.bytes)?;
             media_pins::check_fingerprint(pin,&fp,id)?;fp.stamp
         }else{crate::proxy::stamp(path)?};
@@ -811,7 +812,8 @@ fn verify(directory: &Path, expected: Option<&str>) -> Result<Checked, String> {
         // caller path. No manifest file may escape the fixed media directory.
         let blob_path = canonical_blob(&root, relative)?;
         let op_asset=p.assets.values().find(|a|a.path==*relative&&crate::ext::verified_op1a_source::registered_asset(&p,&a.id));
-        let actual=if let Some(a)=op_asset{crate::ext::verified_op1a_source::fingerprint_path(&p,a,&blob_path)?.ok_or("OP1a package native member missing")?}else if relative.to_ascii_lowercase().ends_with(".dng"){crate::ext::verified_dng::package_fingerprint(&blob_path,*bytes)?}else{crate::proxy::fingerprint(&blob_path)?};
+        let aaf_asset=p.assets.values().find(|a|a.path==*relative&&crate::ext::aaf_tools::verified_external_edit::registered_asset(&p,&a.id));
+        let actual=if let Some(a)=op_asset{crate::ext::verified_op1a_source::fingerprint_path(&p,a,&blob_path)?.ok_or("OP1a package native member missing")?}else if let Some(a)=aaf_asset{crate::ext::aaf_tools::verified_external_edit::inspect_reviewed_member(&p,a,&blob_path)?;crate::ext::aaf_tools::verified_external_edit::fingerprint_path(&p,a,&blob_path)?.ok_or("reviewed AAF package member missing")?}else if relative.to_ascii_lowercase().ends_with(".dng"){crate::ext::verified_dng::package_fingerprint(&blob_path,*bytes)?}else{crate::proxy::fingerprint(&blob_path)?};
         if actual.sha256 != *sha || actual.stamp.bytes != *bytes {
             return Err(format!(
                 "verified original-media blob '{relative}' content identity mismatch"

@@ -7540,3 +7540,113 @@ fn native_deep_asset_patch_refuses_invalid_selection_camera_original_role_and_so
     assert!(!bad.exists());
     assert_eq!(fs::read(out.join("manifest.json")).unwrap(), prior);
 }
+
+const DEEP_DIFFUSE_TEXTURE: &str = "replace_verified_chromatic_deep_diffuse_texture_sequence";
+fn diffuse_texture_args(out: &Path) -> Value {
+    let frames=(0..2).map(|i|{
+        let p=fixture(&format!("diffuse_texture/receiver-{i}.exr"));
+        let bytes=fs::read(&p).unwrap();
+        json!({"frame":1001+i,"source_path":p,"bytes":bytes.len(),"sha256":kimo_core::deps::sha256_hex(&bytes)})
+    }).collect::<Vec<_>>();
+    let t = fixture("diffuse_texture/texture.exr");
+    let bytes = fs::read(&t).unwrap();
+    let chart = kimo_core::deps::sha256_hex(
+        b"reviewed original independent renderer material chart texel-center calibration",
+    );
+    json!({"output_dir":out,"width":8,"height":3,"first_frame":1001,"rate":{"num":24000,"den":1001},
+        "gamut":0,"reference_white_nits":100.,"association":"component_associated_scene_linear","overlap_model":"homogeneous_optical_depth","coincident_points":"simultaneous_optical_samples",
+        "id_channel":"objectid0","id_high_channel":"objectid1","selection":[{"asset":"hero","material":"red"}],
+        "uv_chart_id":chart,"uv_coordinate_model":"explicit_texel_center_dyadic_65536_v1","diffuse_contract":"reviewed_diagonal_independent_component_diffuse_in_beauty","native_aov_channels":["aux.word","fill.R","fill.G","fill.B"],
+        "texture":{"source_path":t,"bytes":bytes.len(),"sha256":kimo_core::deps::sha256_hex(&bytes),"width":4,"height":4},"compression":"none","frames":frames})
+}
+#[test]
+fn sdk_native_deep_diffuse_texture_preserves_original_material_and_optics_with_exact_hdr() {
+    let d = Dir::new();
+    let out = d.path("retexture");
+    let r = call(DEEP_DIFFUSE_TEXTURE, diffuse_texture_args(&out)).unwrap();
+    assert_eq!(
+        r["proof"]["model"],
+        "reviewed_native_deep_uv_diffuse_texture_v1"
+    );
+    let (ch, original) = native_scan(&fixture("diffuse_texture/receiver-0.exr"), 8, 3);
+    let (nc, got) = native_scan(&out.join("frame_00001001.exr"), 8, 3);
+    assert_eq!(ch, nc);
+    let slot = |name: &str| ch.iter().position(|v| v.name == name).unwrap();
+    assert_eq!(f32::from_bits(got[0][0][slot("R")]), 8.);
+    assert_eq!(f32::from_bits(got[0][0][slot("material.diffuse.R")]), 8.);
+    assert_eq!(f32::from_bits(got[1][0][slot("R")]), 0.);
+    assert_eq!(f32::from_bits(got[1][0][slot("material.diffuse.R")]), 1.);
+    assert_eq!(f32::from_bits(got[2][0][slot("R")]), 2f32.powi(50));
+    assert_eq!(f32::from_bits(got[2][0][slot("material.albedo.R")]), 0.5);
+    assert_eq!(f32::from_bits(got[3][0][slot("R")]), 2f32.powi(-60));
+    assert_eq!(got[3][0][slot("G")], 0x8000_0000);
+    for (a, b) in original.iter().zip(&got) {
+        assert_eq!(a.len(), b.len());
+        for (old, new) in a.iter().zip(b) {
+            let id = u64::from(old[slot("objectid0")]) | (u64::from(old[slot("objectid1")]) << 32);
+            for (i, n) in ch.iter().enumerate() {
+                if id != 0x8000_0001_ffff_ffff
+                    || ![
+                        "R",
+                        "G",
+                        "B",
+                        "material.albedo.R",
+                        "material.albedo.G",
+                        "material.albedo.B",
+                        "material.diffuse.R",
+                        "material.diffuse.G",
+                        "material.diffuse.B",
+                    ]
+                    .contains(&n.name.as_str())
+                {
+                    assert_eq!(old[i], new[i], "native unrelated {}", n.name);
+                }
+            }
+        }
+    }
+    for i in 0..2 {
+        let p = &r["proof"]["frames"][i];
+        assert_eq!(p["expected_edited_raw"], p["reopened_edited_raw"]);
+        assert_eq!(
+            p["original_raw"]["unselected_native_planes_sha256"],
+            p["reopened_edited_raw"]["unselected_native_planes_sha256"]
+        );
+    }
+    let raw = fs::read(out.join("frame_00001001.exr")).unwrap();
+    let (at, n) = attr(&raw, "kimoDeepMaterialRole");
+    assert_eq!(&raw[at..at + n], b"retextured_diffuse_material_receiver");
+}
+#[test]
+fn native_deep_diffuse_texture_refuses_wrong_chart_selection_reuse_and_applied_role() {
+    let d = Dir::new();
+    let out = d.path("retexture");
+    let bad = d.path("reject");
+    call(DEEP_DIFFUSE_TEXTURE, diffuse_texture_args(&out)).unwrap();
+    let old = fs::read(out.join("manifest.json")).unwrap();
+    let mut q = diffuse_texture_args(&bad);
+    q["uv_chart_id"] = json!("0".repeat(64));
+    assert!(call(DEEP_DIFFUSE_TEXTURE, q)
+        .unwrap_err()
+        .contains("static texture role/UV chart"));
+    let mut q = diffuse_texture_args(&bad);
+    q["selection"] = json!([{"asset":"foreground","material":"glass"}]);
+    assert!(call(DEEP_DIFFUSE_TEXTURE, q)
+        .unwrap_err()
+        .contains("full selected identity"));
+    let mut q = diffuse_texture_args(&bad);
+    q["frames"][1]["source_path"] = q["frames"][0]["source_path"].clone();
+    assert!(call(DEEP_DIFFUSE_TEXTURE, q)
+        .unwrap_err()
+        .contains("distinct absolute original EXR paths"));
+    let mut q = diffuse_texture_args(&bad);
+    let src = out.join("frame_00001001.exr");
+    let b = fs::read(&src).unwrap();
+    q["frames"][0]["source_path"] = json!(src);
+    q["frames"][0]["bytes"] = json!(b.len());
+    q["frames"][0]["sha256"] = json!(kimo_core::deps::sha256_hex(&b));
+    assert!(call(DEEP_DIFFUSE_TEXTURE, q)
+        .unwrap_err()
+        .contains("original independent material role"));
+    assert!(!bad.exists());
+    assert_eq!(fs::read(out.join("manifest.json")).unwrap(), old);
+}

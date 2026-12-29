@@ -1,0 +1,27 @@
+# Reviewed native source-handle picture dissolve
+
+The engine can bind a **picture-only dissolve to an existing exact butt cut**, without moving nominal clips, creating a picture overlap on the timeline, retiming linked recorder sound, or guessing source material beyond the visible edit.
+
+The first certified profile is deliberately narrow: two consecutive opaque, unchanged, current managed 1080p25 clips from reviewed native foreign OP1a sources on the same visible track. Both clips must have physical decoded-code original source handles for the requested half-open interval. The transition refuses absent/exhausted handles, transformed or graded source clips, other transitions or parent links, nested or 3D/live-linked scopes, hidden/caption-source roles, an inactive or locked authoring track, and other records occupying the slot. Other ordinary 2D tracks can still overlay the result in their existing stacking order.
+
+## Authoring
+
+1. `plan_verified_picture_dissolve` with `left_clip_id`, `right_clip_id`, `before_frames`, and `after_frames` (each 1–64). The plan reports the exact record and original source ranges, and a SHA-256 bound to both original source identities and underlying nominal clip geometry. Previewing a plan is read-only.
+2. `apply_verified_picture_dissolve` with the same arguments and the returned `expected_plan_sha256`. This adds only the reviewed transition metadata in one undo transaction. Both picture clips and all linked audio records remain untouched.
+3. `clear_verified_picture_dissolve` with the incoming `right_clip_id` removes the binding without altering the nominal edit; a locked track must be unlocked before clearing. A bound picture edit cannot silently change the transition: clear it and re-plan.
+
+## Exact frame semantics
+
+For record cut **C**, requested before/after counts **B/A**, and left/right source cut ordinals **L/R**, the rendered interval is `[C−B,C+A)`. At frame `f` within that interval, consume the actual native source ordinals `L+f−C` and `R+f−C`, using the original pin-bound native decoder even for source handles outside the nominal visible clips. Blend the opaque working-linear RGB using `w=(f−(C−B))/(B+A)` and `(1−w)*left+w*right` in FLOAT64 with exactly one final FLOAT32 encode. At the first frame the left original words are retained exactly (including zero sign); at the first frame after the interval the ordinary nominal right clip is rendered. The transition does not invent a fractional-frame sample or substitute an endpoint freeze.
+
+Source admission uses the reviewed OP1a display-relative signal interpretation (not a recovered scene-linear acquisition). The blend occurs in the configured managed working-linear basis and does not clip signed HDR values. Every actual decoded handle row is checked against its original recorded code hash, with guarded source pin and original identity checks. Isolated clip analysis still renders the nominal clip, not the output transition.
+
+Persisted transitions require schema 37 (or higher when other explicitly newer features are used). The ordinary project and portable source package retain the transition, while unsupported generic interchange/merge is explicitly refused rather than exported with silently lost picture appearance. The underlying dialogue and recorder PCM source clocks are not changed. This is not yet a generic any-format, any-rate, transformed, graded, or spatial transition implementation.
+
+## Independent native verification
+
+`tools/validation/verified_native_picture_dissolve.py` independently authors a standard native 1080p25 broadcast source using the BBC BMX SDK and actual licensed stock/technical controls, splits and slips real linked A/V groups, and verifies the actual native output against complete independent decoded YUV and FLOAT32 code words. It compares linked PCM before/after and after reload, physical hidden-handle source mutation, stale-plan and missing-handle refusals, locked clear, whole-project handoff guard and overlay stacking. The W40 reader is provided for actual schema-floor refusal. Source scenes, test texture, geometry and nonmusical technical PCM are controlled; no commercial-editor parity is implied.
+
+### Actual W41 final certified source
+
+Exact native production revision `f37522c54aa0`, executable SHA-256 `3b84326787e7f4a15b91685dd8d5e9cacb6c39cc559862457d21289a577cca78`. Across four transition frames and two surrounding boundary frames at native 1920×1080, all **49,766,400** complete FLOAT32 storage words matched the independent oracle using bitwise UINT32 comparison. Every first/final native frame hash matched. All **46,080** linked mixed PCM words remained bit-identical through the actual picture-only transition, undo, redo, save/reload and clear. The actual centered 2D overlay retained 1,536 opaque interior pixels exactly and **2,066,112** exterior pixels matched the underlying expected source transition. Seven typed safety refusals passed, including missing physical handles, stale plan, occupied transition slot, same-stat hidden source mutation, whole-project handoff fake track arguments, and clearing a locked transition. A separate actual W40 executable refused the final saved schema37 project without mutation. The source and actual verified contact sheet are represented by `docs/assets/native-source-handle-dissolve-w41-evidence.json` and `docs/assets/native-source-handle-dissolve-w41.png`.

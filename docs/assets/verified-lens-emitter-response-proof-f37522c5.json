@@ -1,0 +1,531 @@
+{
+  "binary_sha256": "3b84326787e7f4a15b91685dd8d5e9cacb6c39cc559862457d21289a577cca78",
+  "sdk": "3.5.5",
+  "stock_provenance": {
+    "speedboat.webm": {
+      "sha1": "c696ff910e3b1f0812b418f39902f472d5be1b8b",
+      "sha256": "54ae5e5fc70a655c78605ff5e4d3570dc16f136af60baaa6d64a78733b36cacb",
+      "author": "bellergy",
+      "page": "https://commons.wikimedia.org/wiki/File:Aerial_Shot_Of_Sea_With_Speedboat.webm",
+      "license": "CC0 1.0"
+    },
+    "mthood.webm": {
+      "sha1": "3835d09b8ed499b1f808c39789da5be9c7990381",
+      "sha256": "594a274c6913561522863d3b0cf0e2e7721805813bf17d6ed4e9a3310bab3ba6",
+      "author": "Pastelitodepapa",
+      "page": "https://commons.wikimedia.org/wiki/File:Mt_Hood_Aerial_View.webm",
+      "license": "CC0 1.0"
+    }
+  },
+  "static_clock": [
+    24,
+    1
+  ],
+  "target_clock": [
+    24000,
+    1001
+  ],
+  "field_min_xy": [
+    20.0,
+    12.0
+  ],
+  "field_max_xy": [
+    140.0,
+    84.0
+  ],
+  "corners": [
+    [
+      20.0,
+      12.0
+    ],
+    [
+      140.0,
+      12.0
+    ],
+    [
+      20.0,
+      84.0
+    ],
+    [
+      140.0,
+      84.0
+    ]
+  ],
+  "strengths": [
+    [
+      0.75,
+      0.875,
+      0.9375
+    ],
+    [
+      0.9375,
+      0.75,
+      0.8125
+    ],
+    [
+      0.8125,
+      0.9375,
+      0.75
+    ],
+    [
+      0.875,
+      0.875,
+      0.8125
+    ]
+  ],
+  "saturation": [
+    8.0,
+    10.0,
+    12.0
+  ],
+  "heldout_emitters": [
+    {
+      "position": [
+        53.5,
+        34.0
+      ],
+      "energy_rgb": [
+        0.45,
+        0.25,
+        0.12
+      ]
+    },
+    {
+      "position": [
+        104.0,
+        60.0
+      ],
+      "energy_rgb": [
+        0.15,
+        0.42,
+        0.35
+      ]
+    }
+  ],
+  "target_emitters": [
+    [
+      {
+        "position": [
+          45.0,
+          36.0
+        ],
+        "energy_rgb": [
+          0.42,
+          0.18,
+          0.08
+        ]
+      }
+    ],
+    [
+      {
+        "position": [
+          65.0,
+          45.0
+        ],
+        "energy_rgb": [
+          0.28,
+          0.22,
+          0.1
+        ]
+      },
+      {
+        "position": [
+          113.0,
+          59.0
+        ],
+        "energy_rgb": [
+          0.18,
+          0.3,
+          0.25
+        ]
+      }
+    ],
+    [
+      {
+        "position": [
+          108.0,
+          37.0
+        ],
+        "energy_rgb": [
+          0.12,
+          0.25,
+          0.4
+        ]
+      }
+    ],
+    []
+  ],
+  "gates": {
+    "max_heldout_abs_error": 2e-06,
+    "max_pair_superposition_abs_error": 2e-06,
+    "max_residual_relative": 1e-05,
+    "max_uncertainty_abs": 3e-06,
+    "max_uncertainty_relative": 1e-05
+  },
+  "stats": {
+    "native_words": 245760,
+    "exact_tensor_words": 245760,
+    "max_tensor_error": 0.0,
+    "max_known_control_error": 1.1920928955078125e-07,
+    "independent_known_primary_model_error": 2.5012704352178616e-07,
+    "max_actual_heldout_residual": 1.7836864651954443e-07,
+    "actual_pair_superposition_residual": 8.195638656616211e-08,
+    "max_calibration_uncertainty": 3.2037544707000364e-07,
+    "validated_primary_rgb_channels": 552960,
+    "exact_zero_recorded_response_channels": 2304,
+    "protected_exact_pixels": 11712,
+    "max_measured_hdr_increment": 2.02024123085681,
+    "max_fixed_field_control_error": 1.047491192817688,
+    "exact_no_emitter_words": 61440,
+    "negative_requests": 31,
+    "verified_ingest_frames": 4,
+    "timeline_replay_max_associated_error": 0.0,
+    "warm_replay_exact_words": 245760
+  },
+  "rows": [
+    {
+      "frame": 1901,
+      "words": 61440,
+      "tensor_exact_words": 61440,
+      "max_tensor_error": 0.0,
+      "max_known_control_error": 1.1920928955078125e-07,
+      "oracle": {
+        "active": 12432,
+        "protected": 2928,
+        "max_measured_increment": 2.02024123085681,
+        "max_naive_fixed_field_error": 1.047491192817688
+      },
+      "native": {
+        "active_pixels": 12432,
+        "authored_emitters": 1,
+        "base_rgba_f32le_sha256": "87c55224f302772aadd1ffe9ea91d05197cfd4e8f832ec6ad2a4e1f2c2f40dda",
+        "changed_rgb_pixels": 12428,
+        "exact_zero_increment_pixels": 4,
+        "max_measured_added_response": 2.02024123085681,
+        "max_model_uncertainty": 1.095244974882112e-07,
+        "max_output_uncertainty": 2.2873385704287233e-07,
+        "output_rgba_f32le_sha256": "59157f77cce4c8eae3fce8b616ab82cad4cee0ed27a071595d6a8d1412207077",
+        "protected_exact_pixels": 2928,
+        "region_rgba_f32le_sha256": "2c86905c0a083672ba775ca17ac97a964536fff6874c9274ad27cf1c141e0e27",
+        "source_frame": 1901,
+        "weighted_terms": 478272
+      }
+    },
+    {
+      "frame": 1902,
+      "words": 61440,
+      "tensor_exact_words": 61440,
+      "max_tensor_error": 0.0,
+      "max_known_control_error": 1.1920928955078125e-07,
+      "oracle": {
+        "active": 12432,
+        "protected": 2928,
+        "max_measured_increment": 1.4886317477597069,
+        "max_naive_fixed_field_error": 0.4001370668411255
+      },
+      "native": {
+        "active_pixels": 12432,
+        "authored_emitters": 2,
+        "base_rgba_f32le_sha256": "16d1c6382cea414046663315645dd1cfff5cc2ac5cb5f998ff3b748b1fc9971e",
+        "changed_rgb_pixels": 12428,
+        "exact_zero_increment_pixels": 4,
+        "max_measured_added_response": 1.4886317477597069,
+        "max_model_uncertainty": 8.107655877890205e-08,
+        "max_output_uncertainty": 1.406812478103077e-07,
+        "output_rgba_f32le_sha256": "6483b5a2fa27844d248187b27b1e20dcd9ae002097364f3912a36f097e733f8e",
+        "protected_exact_pixels": 2928,
+        "region_rgba_f32le_sha256": "2c86905c0a083672ba775ca17ac97a964536fff6874c9274ad27cf1c141e0e27",
+        "source_frame": 1902,
+        "weighted_terms": 478272
+      }
+    },
+    {
+      "frame": 1903,
+      "words": 61440,
+      "tensor_exact_words": 61440,
+      "max_tensor_error": 0.0,
+      "max_known_control_error": 5.960464477539063e-08,
+      "oracle": {
+        "active": 12432,
+        "protected": 2928,
+        "max_measured_increment": 0.7610968511489584,
+        "max_naive_fixed_field_error": 0.3263818025588989
+      },
+      "native": {
+        "active_pixels": 12432,
+        "authored_emitters": 1,
+        "base_rgba_f32le_sha256": "f2b62256beade15a6f1a7f7784c120fd7d5b8097a4e923e47a3367679eb9e3d1",
+        "changed_rgb_pixels": 12428,
+        "exact_zero_increment_pixels": 4,
+        "max_measured_added_response": 0.7610968511489584,
+        "max_model_uncertainty": 3.9580544811298575e-08,
+        "max_output_uncertainty": 1.2922660486658616e-07,
+        "output_rgba_f32le_sha256": "64622bb9812621a189aea20f83cdb68fc553c467f35b01ddcc579b366ca4d789",
+        "protected_exact_pixels": 2928,
+        "region_rgba_f32le_sha256": "2c86905c0a083672ba775ca17ac97a964536fff6874c9274ad27cf1c141e0e27",
+        "source_frame": 1903,
+        "weighted_terms": 478272
+      }
+    },
+    {
+      "frame": 1904,
+      "words": 61440,
+      "tensor_exact_words": 61440,
+      "max_tensor_error": 0.0,
+      "max_known_control_error": 0.0,
+      "oracle": {
+        "active": 12432,
+        "protected": 2928,
+        "max_measured_increment": 0.0,
+        "max_naive_fixed_field_error": 0.0
+      },
+      "native": {
+        "active_pixels": 12432,
+        "authored_emitters": 0,
+        "base_rgba_f32le_sha256": "acaf8810181c0f508fbd3026f9aceb98a365e78c93f742ee67132ad96c82d4bb",
+        "changed_rgb_pixels": 0,
+        "exact_zero_increment_pixels": 12432,
+        "max_measured_added_response": 0.0,
+        "max_model_uncertainty": 0.0,
+        "max_output_uncertainty": 0.0,
+        "output_rgba_f32le_sha256": "acaf8810181c0f508fbd3026f9aceb98a365e78c93f742ee67132ad96c82d4bb",
+        "protected_exact_pixels": 2928,
+        "region_rgba_f32le_sha256": "2c86905c0a083672ba775ca17ac97a964536fff6874c9274ad27cf1c141e0e27",
+        "source_frame": 1904,
+        "weighted_terms": 30720
+      }
+    }
+  ],
+  "files_sha256": {
+    "same-stat-decoy.exr": "cd24e622daa1440b4a122e4e648ffaef3f82e277d61d768d97a6124c241e64d6",
+    "comparison.png": "e01d838367104383f6b53a8fbc68bd7111b881569201dda01f118321885d829a",
+    "corner1-primary2/manifest.json": "3cfa6f5df35f2a4343280cfc197e205f45bb1bf3e7bb3fb69f32eb52ea9e47ef",
+    "corner1-primary2/frame_00000901.exr": "f578d5b6b00dcf8dd76131fc07ebbf222f8602c1685e10a85f661895086e9e41",
+    "matched/frame_00001902.exr": "001edf47a687a37488ce5998558e3f6de312b3fb70f500261b7976fa471a34ca",
+    "matched/frame_00001904.exr": "0b9f9dd5645707933e293cc443e8b2819612e116e36dfd5c6765eb6aa81d04a3",
+    "matched/manifest.json": "3d6edcc2091502c2eef150970eebb03e56fa0355e1aa1bf474ad484f9962d06f",
+    "matched/provenance.json": "5cb0c28e0f923fb7688d89a24ccd4c080dc44e06564442843296b1d015f30d1d",
+    "matched/frame_00001901.exr": "8a3656767d6a734a58eba969e40a581cca94ad1b671feee0bf311b7a671536a9",
+    "matched/frame_00001903.exr": "b6da1f4cd5228539e430739d5516e59d55c30e24679d61f5fa65c3a857ee15bb",
+    "corner3-primary2/manifest.json": "eea170ec011634fca7c3c8a029a969fb2273e8966fb819c9fcb46298d11ef4bd",
+    "corner3-primary2/frame_00000901.exr": "f611fcb20ffc009d0f01add641283f591f8e999d2fe7654f074f3f8174750b12",
+    "corner0-primary2/manifest.json": "4e423e3d77d85b89c4a46364d7205689956178edf5198718b8a8bba5e812450c",
+    "corner0-primary2/frame_00000901.exr": "ff20763e5f574e558569725f6d56d90db49cb7d0a4edb55f04a3a18bee23f6bc",
+    "heldout-a/manifest.json": "d1299e0f6f686bb49d375f5f6268935ef2569afa8a1e5e7689c3da625bb4aa1f",
+    "heldout-a/frame_00000901.exr": "a453519a59b788bc2e782d6723439e0e6a346448178193269f7a5e5b907701c7",
+    "corner2-primary0/manifest.json": "517994930f04cf6c3ff021b6df2518ddaf2c5716499e5eb624cdaee3e79186b6",
+    "corner2-primary0/frame_00000901.exr": "7b227d8d0a7cc19e8ddc65deca4b63bcb42e40a236a334722a6779764595a0ea",
+    "corner0-primary0/manifest.json": "560248b5d1e1dcf83b9c419f24d279e603f530b4e045e4cefc7c3a97643c7393",
+    "corner0-primary0/frame_00000901.exr": "ae6ecaef7c989e8e75d18c84c5a61e5313b4975b7ab27601d0cd31bf856f76bf",
+    "pair/manifest.json": "71cf2dfc1cfbaed264b765f4ec8db75599008dd26abe55d12ebd850fefa1618c",
+    "pair/frame_00000901.exr": "3122afb9e409c13aada4231a590329977023b7f607a54e65bbbe5584181253a2",
+    "clipped-input/manifest.json": "c2cc46399b2b4e05983cae7176e1370ee925198d9ed86705987eaeed60cf75f0",
+    "clipped-input/frame_00000901.exr": "f3880c87d475e962a869f296f74e7d73e6a45e0d84e386b9e2bcedf3b9b6d014",
+    "corner0-primary1/manifest.json": "b7682ba42d0ddcecad7e5efd54610a48d0478231aa71f6fe578d5a1fd768b3c6",
+    "corner0-primary1/frame_00000901.exr": "e151540e1cb254534f4e94983baf9ad525b93621ab8c901d3e21fee69348f49d",
+    "corner2-primary2/manifest.json": "3c4949a0e0f30e6f187b5ae4c7a1453e192b7cafe47473d91626d2a9c8fa4150",
+    "corner2-primary2/frame_00000901.exr": "7aa53b1edb47d78ffe779bd578c837eb659f89ed44492924bb280078359d9c22",
+    "corner0-primary0-foreign-clock/manifest.json": "c27f6cb0bb5ed2430731b5a4187065b836e651114eacb7744f3cc73a8873aaa7",
+    "corner0-primary0-foreign-clock/frame_00000901.exr": "ae6ecaef7c989e8e75d18c84c5a61e5313b4975b7ab27601d0cd31bf856f76bf",
+    "corner1-primary0/manifest.json": "195214c45eb61c7bcd0a976b18f793e94a505f0464106ad6edffb12171da769f",
+    "corner1-primary0/frame_00000901.exr": "cd81aca40ef9976768d6a528969c914dfc2cb94706f631b999e0ca4c68c8c94f",
+    "partial-base-input/frame_00001902.exr": "846e928dedbc52c0dc3d486dd9429bf554e4cb17c4035bdcbe0b098db4b110b3",
+    "partial-base-input/frame_00001904.exr": "7b65640cdb04d5f5b02b0c4031fed3d41729ab9a462711335d3c5558d0dcaea1",
+    "partial-base-input/manifest.json": "2c8d4615dac88ab574b807fbfcc2af68cf2b2dbb11a0062f50b141230d6530e7",
+    "partial-base-input/frame_00001901.exr": "a39e909a67ca2147058f1b1939cb4267afcfde657065acc57059d3d517cd7322",
+    "partial-base-input/frame_00001903.exr": "4f4bce81e65aac0d0ad2ab46cdbe8cb03abf36f5fb238843f4ffaf27571ba595",
+    "corner2-primary1/manifest.json": "40505f558b11396ec1bb17b92972e6a5c1a31137ec881785a9dbee7276459e17",
+    "corner2-primary1/frame_00000901.exr": "b12843121098473fbe497c9c8c28a3fcd34eff8c3cf08d8088c08aa7fadfb1a8",
+    "region/frame_00001902.exr": "08b391aea65ef42cedcb2e3f2c2fd79199d10e8ec212abcd68efe9eb7bcfbac5",
+    "region/frame_00001904.exr": "2ec73c7aa8a46a39cb75ba1594a721632ac3d177e4c34d289cf254b2c9883a0e",
+    "region/manifest.json": "d6e6900109039d8199d994950dca407327d6c6f92f64576d9d12d155cd6a75ba",
+    "region/frame_00001901.exr": "11ecfb795078ae85d1067899e8e7ac725ed8fd6a4712f814f9d8d047a9e8b21a",
+    "region/frame_00001903.exr": "2501f3cc61429702604b7e95a4cb7a47f7a3730dd01320043e49cb52a7c1c37a",
+    "corrupt-heldout-a-input/manifest.json": "3ad6fc8056458ca56200d8aa38020eb76e6d433356f9c30deb57134339d67f29",
+    "corrupt-heldout-a-input/frame_00000901.exr": "31afefa9154921ae2359b964cc5026e6a318cf9f512c770c8dd4c04820ee664b",
+    "corrupt-heldout-b-input/manifest.json": "2f63113a5a33689fb20d202cf286a8f7b527673ddc1b4077acf1449e91581259",
+    "corrupt-heldout-b-input/frame_00000901.exr": "6b425be2240953cea6eaeb5d9ddcd5d6c0e1e0c96b869cf201b3b868f419fc3b",
+    "region-foreign-clock/frame_00001902.exr": "08b391aea65ef42cedcb2e3f2c2fd79199d10e8ec212abcd68efe9eb7bcfbac5",
+    "region-foreign-clock/frame_00001904.exr": "2ec73c7aa8a46a39cb75ba1594a721632ac3d177e4c34d289cf254b2c9883a0e",
+    "region-foreign-clock/manifest.json": "abbba07caf3f2bd87d3f83f726a01b18b705b7109adeec44efb3dadff720ce8f",
+    "region-foreign-clock/frame_00001901.exr": "11ecfb795078ae85d1067899e8e7ac725ed8fd6a4712f814f9d8d047a9e8b21a",
+    "region-foreign-clock/frame_00001903.exr": "2501f3cc61429702604b7e95a4cb7a47f7a3730dd01320043e49cb52a7c1c37a",
+    "dark/manifest.json": "21ae7a3520b96031a4fff5f6eb061c060f65e826d40490155fc2f4fe6e2620d3",
+    "dark/frame_00000901.exr": "ac65a751f759f71b26dca09705d361d7de01473fdc13cebac3c6aa6a696486bd",
+    "corrupt-pair-input/manifest.json": "a80ce5244917d01ccb61fc9e775e32e5ec61bcc7da694d5c481e7bd4501ddf27",
+    "corrupt-pair-input/frame_00000901.exr": "6975732212bef9f4de7e7afdba82693ee1883f9bfc3138e3641a22609d2c67fb",
+    "timeline-replay/frame_00000001.exr": "3a6c3af1513019c16c8daaf82a0352b2a65393be0a03b05cf1d872dd7e091eb7",
+    "timeline-replay/manifest.json": "8e7506fe92a7be4184dfa4d909fcabff0a5daef57abd9da07b4b5443d746bedc",
+    "timeline-replay/frame_00000002.exr": "55bc394a9d50ea86fc7676f8a1faba034b154ec420732e3d4c8a304ed62971b6",
+    "timeline-replay/frame_00000000.exr": "60b27359af363a075d630d63668ab0359d10a5297811c6ac76f68dab738fdcff",
+    "timeline-replay/frame_00000003.exr": "69d79a0073fef725be099244722afdf8942bd7c12d4a463109501c7857e024f1",
+    "partial-calibration-input/manifest.json": "db4e6aa78cae55a575aea80caf306cc24d1d5eab70a7972389b8782ef5bc7aa4",
+    "partial-calibration-input/frame_00000901.exr": "1712ae16d5cf22c74efa5b2b64b39df40cdefa4aa90cb85f4879f73d2c27cf0e",
+    "corner3-primary0/manifest.json": "701cf9235a74f5de577e1952d443d684ec071094568ac9055ea8cdc8350c9826",
+    "corner3-primary0/frame_00000901.exr": "4daac08926700ab4ef947e093d4fcc8128a2ec0aaf63fc636c44bf1af27775fd",
+    "heldout-b/manifest.json": "dbadccdd125d5f0ed255d9411638ef22e0e9f0c2e0701cef197159110d66e0a9",
+    "heldout-b/frame_00000901.exr": "6437dd85756b9643d04d5d2ec83ca3bee8514c8bac588185285976559dc9be5b",
+    "corner1-primary1/manifest.json": "53c4ef088196400ad4b56c350c51f14139c29c68cb7fcf97b7a0839b690dae49",
+    "corner1-primary1/frame_00000901.exr": "2ed73d4ef3b1caab63f6c5133185c12426a44b8c49ce82b966d944433c8580b7",
+    "bad-region-input/frame_00001902.exr": "08b391aea65ef42cedcb2e3f2c2fd79199d10e8ec212abcd68efe9eb7bcfbac5",
+    "bad-region-input/frame_00001904.exr": "2ec73c7aa8a46a39cb75ba1594a721632ac3d177e4c34d289cf254b2c9883a0e",
+    "bad-region-input/manifest.json": "03a29801828c77a546cbc6627c9cf6f813f48548d0db66f515bf8c06f7bd73e2",
+    "bad-region-input/frame_00001901.exr": "11ecfb795078ae85d1067899e8e7ac725ed8fd6a4712f814f9d8d047a9e8b21a",
+    "bad-region-input/frame_00001903.exr": "3bdc40441e3510928687aa4e2ff2f445c090b7c320fb439c02fb8faf252d65e7",
+    "pair-superposition-input/manifest.json": "c03b7d336bb56b562af887c62cd96b584d0abbe93aedf8cc9ffaf0a84b58c565",
+    "pair-superposition-input/frame_00000901.exr": "a35255aa3c6220ef28b38da2aa565a16c256111727dc5600d03371e281f72c10",
+    "corner3-primary1/manifest.json": "bf3027c13bf06ee7dca78de6ff281453de986bfd2a30c9187008b58a3c372430",
+    "corner3-primary1/frame_00000901.exr": "81676c4727964bd7f01f65e95ea020f2e774457ba781301ae290e186e4023174",
+    "base/frame_00001902.exr": "846e928dedbc52c0dc3d486dd9429bf554e4cb17c4035bdcbe0b098db4b110b3",
+    "base/frame_00001904.exr": "7b65640cdb04d5f5b02b0c4031fed3d41729ab9a462711335d3c5558d0dcaea1",
+    "base/manifest.json": "f6c1500249479204de185741202071cc6e8f5ff584bca5dad6efc4f06c244fee",
+    "base/frame_00001901.exr": "a39e909a67ca2147058f1b1939cb4267afcfde657065acc57059d3d517cd7322",
+    "base/frame_00001903.exr": "2f10a9e2a3fa22d48212e9d4bd581f4f4e282d485f636a2c775ae01d29a34a49",
+    "no-active-region/frame_00001902.exr": "e78f15063fde1a0094c8c5bce81514ff35b8b0a85e478b83eeb8749fad3799c8",
+    "no-active-region/frame_00001904.exr": "9c46b9ea28d753b0cacf63b0aac1208e76694d5f292274088e196d2e681965f1",
+    "no-active-region/manifest.json": "4a05fefd657a2046009aec4d08ed8728a4b5bd2a8e2da0001768734d7f81bb5b",
+    "no-active-region/frame_00001901.exr": "e27955b1af5bc57904cc25c5d4c6111f9f09d8ad66d232d6831ae444077d8b32",
+    "no-active-region/frame_00001903.exr": "050c9d1482865e09e55782cfb77f0c71644c2459421e97400fc05850327a4ba7",
+    "timeline-warm-replay/frame_00000001.exr": "efa8f15fdb0c2051f7fd65d4b24eac8e6efbadce61c0752b0002fc5b2af54df2",
+    "timeline-warm-replay/manifest.json": "fe95f659a57550786dbae4cd05fdf0f1b999a7bc7184451f17e15c64cd267879",
+    "timeline-warm-replay/frame_00000002.exr": "6d16aa0400df90acdff89a9fa924176bdfcf27c1aff2d16a6e1b263a3997d3c4",
+    "timeline-warm-replay/frame_00000000.exr": "887e30a770744e48287133ab96e722b1dcf94cb15b8f312d048025202d57c327",
+    "timeline-warm-replay/frame_00000003.exr": "ed3d092d9639f7c984e5e577e9b1f7ca17e9baf8582074b9b4a6920a9eafa6b9",
+    "negative-response-input/manifest.json": "33970ef30f749ba26e9ffb314d85eeca314238bf6685f7893c69ffb77f7856c3",
+    "negative-response-input/frame_00000901.exr": "5d06a0c7a5aaf8705224ab180a742ad7684b8926190a4feaccaacf27ce28d641"
+  },
+  "source_revision": "f37522c54aa0253fe377fe4078d0d6665f4c8b4b",
+  "prior_verified_candidate": {
+    "source_revision": "73d02f84346aaec26596622ecc0e9eddc7e5e2b7",
+    "binary_sha256": "3c43755b91d718086b0c435fac88b51cf045e2ccf8365dca16af0fec97671cff"
+  },
+  "prior_candidate_complete_native_words_exact": 245760,
+  "prior_candidate_measurement_rows_and_panel_identical": true,
+  "controlled_profile": {
+    "width": 160,
+    "height": 96,
+    "static_frame": 901,
+    "target_frames": [
+      1901,
+      1902,
+      1903,
+      1904
+    ],
+    "response_scope": "reviewed_flare_only_increment",
+    "scope": "known controlled optical residual on licensed CC0 stock; separate direct cores present in base, measured residual absent; no photographed real optical capture or generic flare recovery"
+  },
+  "calibration_metrics": {
+    "admitted_pair_aggregate_energy_rgb": [
+      0.6,
+      0.6699999999999999,
+      0.47
+    ],
+    "calibration_frame": 901,
+    "calibration_terms": 2396160,
+    "exact_zero_recorded_response_channels": 2304,
+    "input_rgba_f32le_sha256": {
+      "corner_0_primary_0": "7d53f48829a85cf8a1aa059f8da43ac3b84002cc25cf3e73740bf0d4d4d6f4e8",
+      "corner_0_primary_1": "ff81d48a60beef11613ada474d8467e3b5009b9c298566ba927c10ee16a1047b",
+      "corner_0_primary_2": "b00c17dfb1d8f10bf4b35bc0046d0449d6451387388598d09f48ec81a4c76ac9",
+      "corner_1_primary_0": "8dcab41f8276905171a371cfbe8f0b45c75d0a92861ac4f2889a598506d95ac3",
+      "corner_1_primary_1": "7b6c0f7bcb7d682fb22b4f528afdcd06acc333dfe2e6694d689170b35f08f45f",
+      "corner_1_primary_2": "4e9da0d6165891c2d895d266a3de7fea417591eb7fffd842d382a0123b49cd92",
+      "corner_2_primary_0": "1a9901273a1234298ab4a8bbad10bc9584f83fe7d0dee98124f26a87dac5bc1d",
+      "corner_2_primary_1": "beb5af0720b0414abf470b9300d5400a669586cba71630080214d924ee85039e",
+      "corner_2_primary_2": "af10c4d6c14fd099cf4050c8cc814fbf101fb20ede7bebe79d43db0bb207d96d",
+      "corner_3_primary_0": "da80e3a349f65e634783b11ce9f66ac014a649a4927ae3bdf099076f0f9e5ea4",
+      "corner_3_primary_1": "fd8ce159c9444f9f5b172485b4b43a752b690161a86c5bd88dfe0427bbad98d9",
+      "corner_3_primary_2": "d080c3ee03e3bbddd391999807d8619837af4d38fc8f3ba06791d84bcbf3db9d",
+      "dark": "02d8357b0b8fb96997b8400ee78d5fc088d03517c915655212c7eea121378264",
+      "heldout_a": "5bb24006e3abb8c7092d62041d4fdce3109ab6dbf74155f651659901e76ee990",
+      "heldout_b": "7d1d7962958518f92c238c82731e7d07071ab2944602643eccd5a2f6095ec6dd",
+      "simultaneous_pair": "a700524ca59e20eaf7c5046d9f2e61660b9ff64b1d73f775d526b791316956af"
+    },
+    "max_actual_heldout_residual": [
+      1.6550970771689322e-07,
+      1.5937976410862476e-08,
+      1.7836864607545522e-07
+    ],
+    "max_actual_heldout_residual_bound": [
+      4.105571043220924e-07,
+      6.68909506979613e-08,
+      4.528745105296407e-07
+    ],
+    "max_actual_pair_superposition_bound": 2.924356983865281e-07,
+    "max_actual_pair_superposition_residual": 8.195638656616211e-08,
+    "max_model_prediction_uncertainty": 1.5343368525599492e-07,
+    "max_normalized_response": 5.617090806365013,
+    "max_normalized_response_uncertainty": 3.2037544707000364e-07,
+    "validated_primary_rgb_channels": 552960
+  },
+  "output_receipt": {
+    "frames": [
+      {
+        "bytes": 186890,
+        "file": "frame_00001901.exr",
+        "frame": 1901,
+        "sha256": "8a3656767d6a734a58eba969e40a581cca94ad1b671feee0bf311b7a671536a9",
+        "straight_rgba_f32le_sha256": "59157f77cce4c8eae3fce8b616ab82cad4cee0ed27a071595d6a8d1412207077"
+      },
+      {
+        "bytes": 186294,
+        "file": "frame_00001902.exr",
+        "frame": 1902,
+        "sha256": "001edf47a687a37488ce5998558e3f6de312b3fb70f500261b7976fa471a34ca",
+        "straight_rgba_f32le_sha256": "6483b5a2fa27844d248187b27b1e20dcd9ae002097364f3912a36f097e733f8e"
+      },
+      {
+        "bytes": 187273,
+        "file": "frame_00001903.exr",
+        "frame": 1903,
+        "sha256": "b6da1f4cd5228539e430739d5516e59d55c30e24679d61f5fa65c3a857ee15bb",
+        "straight_rgba_f32le_sha256": "64622bb9812621a189aea20f83cdb68fc553c467f35b01ddcc579b366ca4d789"
+      },
+      {
+        "bytes": 181586,
+        "file": "frame_00001904.exr",
+        "frame": 1904,
+        "sha256": "0b9f9dd5645707933e293cc443e8b2819612e116e36dfd5c6765eb6aa81d04a3",
+        "straight_rgba_f32le_sha256": "acaf8810181c0f508fbd3026f9aceb98a365e78c93f742ee67132ad96c82d4bb"
+      }
+    ],
+    "manifest_sha256": "3d6edcc2091502c2eef150970eebb03e56fa0355e1aa1bf474ad484f9962d06f",
+    "parent_directory_synced": true,
+    "provenance_sha256": "5cb0c28e0f923fb7688d89a24ccd4c080dc44e06564442843296b1d015f30d1d"
+  },
+  "refusal_categories": {
+    "manifest_hash": "match_verified_lens_emitter_response_sequence: lens response dark: reviewed registered plate manifest SHA256 mismatch",
+    "base_contains_calibrated_response": "match_verified_lens_emitter_response_sequence: lens response requires explicit reviewed declaration that base excludes the entire calibrated additive response; no direct-core double add",
+    "aliased_actual_calibration_roles": "match_verified_lens_emitter_response_sequence: lens response every calibration/heldout/pair/base/region role requires distinct actual canonical source directory",
+    "wrong_field_corner_identity": "match_verified_lens_emitter_response_sequence: lens response requires exact ordered declared rectangular emitter field corners",
+    "invalid_primary_strength": "match_verified_lens_emitter_response_sequence: lens response training requires bounded finite positive individual RGB primary strengths",
+    "noninterior_heldout": "match_verified_lens_emitter_response_sequence: lens response requires two genuinely separate interior mixed-color heldout emitter positions and positive RGB energy",
+    "unreviewed_spectral_mix_diversity": "match_verified_lens_emitter_response_sequence: lens response independent heldouts require distinguishable RGB mixtures, not only brightness scaling",
+    "missing_heldout": "match_verified_lens_emitter_response_sequence: lens response requires four exact RGB field corners, two independent mixed heldouts, their separate pair capture and 1..120 ordered target frames (up to eight emitters each)",
+    "repeated_target_frame_identity": "match_verified_lens_emitter_response_sequence: lens response exact ordered target source frame identity mismatch",
+    "target_frame_count_mismatch": "match_verified_lens_emitter_response_sequence: lens response target base/region exact shot clock and frame count, calibration raster/gamut/white registration mismatch",
+    "off_grid_emitter": "match_verified_lens_emitter_response_sequence: lens response target frame 1901: lens response emitter position outside reviewed calibrated field; no extrapolation",
+    "individual_energy_extrapolation": "match_verified_lens_emitter_response_sequence: lens response target frame 1901: lens response emitter RGB energy exceeds reviewed individual primary calibration range",
+    "aggregate_energy_extrapolation": "match_verified_lens_emitter_response_sequence: lens response target frame 1901: lens response aggregate RGB energy exceeds actual reviewed simultaneous-pair calibration range",
+    "predicted_detector_saturation": "match_verified_lens_emitter_response_sequence: lens response frame 1901: lens response target pixel (19,16) RGB channel 0: lens response predicted combined detector increment exceeds reviewed unsaturated calibration range",
+    "underresolved_calibration_precision": "match_verified_lens_emitter_response_sequence: lens response calibration pixel (0,0) RGB channel 0: normalized primary response exceeds reviewed precision at corner 0 primary 0",
+    "negative_measured_response": "match_verified_lens_emitter_response_sequence: lens response calibration pixel (70,43) RGB channel 0: corner 0 primary 0: lens response measured optical increment below independently recorded dark; no nonphysical negative response clamp",
+    "recorded_clipped_response": "match_verified_lens_emitter_response_sequence: lens response calibration pixel (70,43) RGB channel 1: corner 1 primary 1: lens response actual calibration sample nonfinite, outside bounded raw domain or at/unresolved against saturation",
+    "nonopaque_calibration": "match_verified_lens_emitter_response_sequence: lens response actual static calibration must be finite exactly opaque at (70,43)",
+    "actual_heldout-a_mismatch": "match_verified_lens_emitter_response_sequence: lens response calibration pixel (70,43) RGB channel 0: independent actual single A heldout residual exceeds reviewed gate",
+    "actual_heldout-b_mismatch": "match_verified_lens_emitter_response_sequence: lens response calibration pixel (70,43) RGB channel 0: independent actual single B heldout residual exceeds reviewed gate",
+    "actual_pair_mismatch": "match_verified_lens_emitter_response_sequence: lens response calibration pixel (70,43) RGB channel 0: independent actual simultaneous pair heldout residual exceeds reviewed gate",
+    "actual_pair_superposition_failure": "match_verified_lens_emitter_response_sequence: lens response calibration pixel (70,43) RGB channel 0: independent actual simultaneous pair fails measured optical superposition gate",
+    "partial_active_additive_base": "match_verified_lens_emitter_response_sequence: lens response frame 1903: lens response active additive base must be exactly opaque at (70,43)",
+    "noncanonical_repair_region": "match_verified_lens_emitter_response_sequence: lens response frame 1903: lens response repair region must be canonical opaque scalar RGB in [0,1] at (70,43)",
+    "no_active_region": "match_verified_lens_emitter_response_sequence: lens response sequence contains no active reviewed repair region",
+    "corner0-primary0_clock_mismatch": "match_verified_lens_emitter_response_sequence: lens response all sixteen static calibration roles require one exact same registered frame, clock, raster, gamut and white",
+    "region_clock_mismatch": "match_verified_lens_emitter_response_sequence: lens response target base/region exact shot clock and frame count, calibration raster/gamut/white registration mismatch",
+    "decoded_resource_budget": "match_verified_lens_emitter_response_sequence: lens response decoded calibration/target role-pixel work budget exceeded",
+    "same_stat_calibration_source_pin": "match_verified_lens_emitter_response_sequence: lens response corner_0_primary_0: registered plate original bytes differ from reviewed SHA256",
+    "late_post_snapshot_calibration_source_race": "match_verified_lens_emitter_response_sequence: lens response corner_0_primary_0: registered plate original bytes differ from reviewed SHA256",
+    "existing_destination": "match_verified_lens_emitter_response_sequence: verified output sequence destination or staged member already exists"
+  },
+  "comparison_sha256": "e01d838367104383f6b53a8fbc68bd7111b881569201dda01f118321885d829a",
+  "full_local_proof_sha256": "10e1c51706ab19b4409228a650e3c2c149f1fe131cf3cc81daaa707900d00787"
+}

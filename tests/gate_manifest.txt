@@ -640,6 +640,7 @@ py native_sound_localization_stdio.py fast
 py native_shared_mastering_stdio.py fast
 py native_hard_clipping_stdio.py fast
 py native_mic_phase_alignment_stdio.py fast
+py native_room_response_stdio.py fast
 py native_adm_objects_stdio.py fast
 py foreign_adm_object_fixture.py helper # independent optional pinned official EBU EAR ADM fixture generator
 py foreign_adm_objects_stdio.py fast

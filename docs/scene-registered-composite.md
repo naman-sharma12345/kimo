@@ -1682,3 +1682,139 @@ an unproven comparative software claim.
 The [actual native stock panel](assets/native-curve-stock-w40.png) and
 [measured SDK/stock receipt](assets/native-curve-w40-evidence.json)
 contain hashes and exact reproducibility scope.
+
+## W41: reciprocal finite-area multi-bounce diffuse global illumination
+
+`solve_scene3d_diffuse_radiosity` and
+`render_scene3d_registered_radiosity_sequence` admit a bounded static
+native triangle scene. Every instantiated native material explicitly
+declares one-sided opaque pure Lambertian reflectance RGB in [0,0.95]
+and nonnegative emitted scene-linear radiance; its ordinary descriptor
+must have matching albedo, metallic zero, roughness one and no textures.
+There is no silently omitted GGX, direct analytic/ambient light,
+environment, transmission, recursive specular or unknown photographed
+light role. All native world triangles, including black opaque backs and
+blockers, participate in actual finite BVH visibility. A visible front
+returns its solved radiance; a nearest back is black opaque, never a
+hole to farther geometry.
+
+Each constant-radiance patch is an actual transformed finite native
+triangle with represented area `A_i`, geometric normal and a fixed equal
+area n² interior centroid lattice. Positive mutually facing connection
+terms are
+`G_ij=∑(w_i w_j cos_i cos_j V)/(π distance²)`, where the real finite
+segment visibility excludes only its two actual endpoint triangles.
+The same represented scalar is stored identically in both matrix entries;
+the exact represented discrete form factor is `F_ij=G_ij/A_i`.
+Conservative actual face plane/AABB separation refuses unresolved
+near-field positive pairs before integration, and every represented row
+sum has a directed-rounding upper bound at most one, with no clipping
+or renormalization. This is a piecewise-constant finite patch/quadrature
+approximation, not a continuous surface integration error certificate.
+
+Deterministic nonnegative Jacobi solves
+`L_i = E_i + rho_i/A_i ∑ G_ij L_j`. The engine computes a conservative
+contraction upper bound `q<1`. Directed outward rounding encloses the
+exact represented-equation residual, including actual F64 arithmetic.
+The a-posteriori infinity-norm error bound is
+`||E+rho/A G L-L||∞/(1-q)`; an unmet explicit tolerance refuses rather
+than publishing a questionable solution. Emitted/escaped/absorbed flux
+and interval energy accounting use the same reciprocal exchange and
+represented areas. The certificate concerns this exact represented
+discrete equation, not geometric quadrature, continuous transport or
+the eventual FLOAT32 display/rounding.
+
+The static native solution is built once before photographic payload
+decoding and reused over canonical reviewed frames; authored camera
+rails may move only at each photograph's verified center clock. One
+exact shutter sample is admitted for static geometry/emission. The
+finite known photo plane is an additive-only receiver with explicit
+reflectance `rho_photo`: original captured `P` plus actual newly
+inserted diffuse patch irradiance times `rho_photo/π`. The photo never
+becomes an unknown light emitter or bounce source, no existing captured
+illumination is subtracted, and actual opaque triangle and photo depth
+visibility are resolved at each spatial subsample. Every actual triangle
+must lie strictly in front of the authored plane and outside a
+conservative finite receiver cell gap. Unaffected original channels
+retain exact words. The receiver reports propagated represented-discrete
+solution error, not continuous or captured-light accuracy.
+
+Source/instance counts, exact finite pair lattice, matrix memory,
+iteration terms, actual native per-ray traversal and whole-shot
+photo candidate/evaluation/ray costs are admitted or refused before
+publication. Invalid materials, near field, nonconservative rows,
+unmet convergence and unsupported animation/optical transport are
+strict refusals. The canonical reviewed EXR originals are verified
+again before atomic package publication.
+
+The independent driver
+`tools/validation/scene_registered_radiosity_reference.py` compares
+actual native geometric finite exchange to separate ray-plane and
+barycentric calculations, high-order continuous Gauss-Legendre area
+integration on a separated two-patch witness, analytical two-patch
+solutions, and exact rational Gaussian elimination of the actual
+represented reciprocal matrix/area/reflectance. It checks independently
+the rigorous residual, contraction and energy enclosures, an actual
+three-patch second-bounce target extinguished by a nearer opaque blocker
+but unchanged by geometry beyond the finite endpoint, and a visibly
+black opaque emitting backside. Full native registered raster and
+source/timeline are independently compared. The real licensed stock
+driver `tools/validation/scene_registered_radiosity_stock.py` compares
+actual native moving photographs, emission-only and multibounce controls,
+and a separately authored two-color emitter/neutral diamond sculpture.
+The central receiver's first reflection is exactly zero; only actual
+geometric higher-order bounce paths illuminate it.
+
+**Actual W41 six-lane native candidate:** `f37522c54aa0`, executable
+SHA256 `3b84326787e7f4a15b91685dd8d5e9cacb6c39cc559862457d21289a577cca78`.
+Official OpenEXR SDK 3.5.5 independently reopened the actual registered
+frames. The two separated finite patch reference used 2/4/8/16
+subdivisions; native represented exchange differed from independent
+finite quadrature by at most 4.78784e-16. Differences from independent
+high-order continuous exchange were 6.32496e-4, 1.53701e-4,
+3.81619e-5 and 9.52420e-6 respectively. This is measured geometric
+quadrature convergence for that fixture, not a universal continuous
+transport bound. Exact rational solution errors were 2.10275e-11,
+1.84990e-11, 1.79295e-11 and 1.77907e-11, all within their native
+outward-rounding a-posteriori contraction certificates.
+
+The actual three-patch target first reflected radiance was exactly
+zero RGB; higher bounces yielded [0.0021068422, 0.0003469771,
+0.0000743478]. A nearer black opaque blocker cut 287 finite connections
+and extinguished the target completely; beyond-endpoint geometry left
+the actual solve bit-identical. The actual registered solve's exact
+rational error 5.93145e-11 was within the 6.34393e-11 certified bound.
+All 11,520 calibrated actual full-raster and timeline FLOAT32 words
+matched the independent reference exactly; each frame independently
+counted 995 additive-lit photo samples, 4,805 blocked finite photo
+connections and 630 exact exterior original pixels. Actual nearest
+emitting backs produced 253 black opaque camera samples with no
+false holes. Fourteen typed transactional refusals and previous
+destination invariance passed.
+
+Three actual licensed CC0 photographs matched the independent full raster
+within 1.86265e-9 (44,158 of 44,160 FLOAT32 words exact). All 44,160
+native timeline words matched bit-for-bit; each preserved 2,506
+exterior original pixels, with 947 new photo-lit samples and 4,512 blocked
+finite connections. The emission-only native control had zero photo
+addition. The separate actual authored 10-patch 2x2-supersampled
+transport witness matched 130,559/130,560 independent full-raster words,
+maximum 3.72529e-9, and all 130,560 timeline words exactly. It produced
+130,560 actual primary samples and 1,404,800 independently verified
+finite photo connections, of which 472,688 were blocked; 21,950
+photo receiver samples were lit. The explicit neutral diamond had
+exactly zero first reflection but converged positive red/blue radiance
+on both finite facets. There were 5,552 photo-only pixels newly lit,
+9,638 substantially changed pixels and 23,002 exact exterior
+original pixels. Its exact rational solution error 4.45266e-11 met the
+4.88590e-11 certificate after eight actual diffuse iterations;
+certified energy balance residual upper at most 5.04727e-10 and
+propagated represented-discrete photo addition error upper 1.67902e-12.
+Actual traversal work was 13,758,887 for the artwork frame.
+
+The [actual native physical transport panel](assets/native-radiosity-stock-w41.png)
+and [measured independent SDK/stock receipt](assets/native-radiosity-w41-evidence.json)
+contain artifact hashes and exact reproducibility scope. The visible
+finite authored photographic receiver footprint is not recovered real
+geometry; no unknown captured illumination, full path tracing, artistic
+quality comparison or continuous GI error guarantee is asserted.

@@ -19,6 +19,9 @@ pub(super) fn run_light_space_shadow(a: &Value) -> Res<Value> {
 #[path = "asset_patch.rs"]
 mod asset_patch;
 pub(super) fn run_asset_patch(a: &Value) -> Res<Value> { asset_patch::run(a) }
+#[path = "diffuse_texture.rs"]
+mod diffuse_texture;
+pub(super) fn run_diffuse_texture(a: &Value) -> Res<Value> { diffuse_texture::run(a) }
 const MODEL: &str = "reviewed_native_chromatic_deep_delivery_v1";
 const SCHEMA: &str = "kimo.verified-deep-exr-sequence.1";
 const MAX_JSON: u64 = 8 << 20;

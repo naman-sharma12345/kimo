@@ -183,6 +183,7 @@ pub(crate) fn validate_project_audio(p:&Project)->Result<nested::Plan,AudioError
     crate::reverse_picture::validate_project(p).map_err(AudioError::InvalidInput)?;
     crate::media_pins::verify_used_audio(p)?;
     crate::ext::verified_op1a_source::verify_used_sound(p)?;
+    crate::ext::aaf_tools::verified_external_edit::verify_used_sound(p)?;
     let plan=nested::Plan::build(p,&p.tracks,false)?;
     for t in &p.tracks{for clip in &t.clips{
         if clip.analytic_speed_curve.is_none()||!conform::picture_conform(clip)||clip.audio.mute||effective_mute(&p.tracks,t){continue}
@@ -204,6 +205,7 @@ pub(crate) fn mix_validated(p:&Project,plan:&nested::Plan,strict:bool)->Result<V
     let mut out=apply_master_speech_level(p,out);
     strict_limit(&mut out,-1.5);
     crate::ext::verified_op1a_source::verify_used_sound(p)?;
+    crate::ext::aaf_tools::verified_external_edit::verify_used_sound(p)?;
     Ok(out)
 }
 /// Raw pre-master track/submix rendering for authored surround routing.
@@ -213,6 +215,7 @@ pub(crate) fn mix_unmastered(p:&Project,range:std::ops::Range<usize>)->Result<Ve
     // top-level sources. The strict PCM path shares nested track accumulation.
     let out=nested::tracks(p,&p.tracks,range,&plan,true,0)?;
     crate::ext::verified_op1a_source::verify_used_sound(p)?;
+    crate::ext::aaf_tools::verified_external_edit::verify_used_sound(p)?;
     Ok(out)
 }
 /// Dedicated admitted direct PCM path for spectral graph snapshot rendering.
@@ -220,6 +223,7 @@ pub(crate) fn mix_unmastered_spectral(p:&Project,range:std::ops::Range<usize>)->
     let plan=validate_project_audio(p)?;
     let out=nested::tracks_spectral(p,&p.tracks,range,&plan)?;
     crate::ext::verified_op1a_source::verify_used_sound(p)?;
+    crate::ext::aaf_tools::verified_external_edit::verify_used_sound(p)?;
     Ok(out)
 }
 /// Shared accumulation rule for full and ranged legacy exports. Source-local

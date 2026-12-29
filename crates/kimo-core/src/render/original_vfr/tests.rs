@@ -1522,3 +1522,15 @@ fn native_scene_plate_turnover_keeps_physical_handles_and_exact_retained_timewar
     assert!(forged.validate().is_err());
     assert!(turnover::plan_plate(&s.project, &clip, 1000, 0).is_err());
 }
+
+#[test]
+fn exact_aaf_cfr25_profile_does_not_widen_legacy_vfr_admission() {
+    let s="12".repeat(32);
+    let mut b=Binding{version:2,original_sha256:s.clone(),original_bytes:1234,width:16,height:16,source_time_base_num:1,source_time_base_den:1000,presentation_ticks:vec![0,40,80],exclusive_end_tick:120,native_yuv420p_frame_sha256:vec![],native_layout:Some(Layout::Yuv422p10le),native_10bit_yuv_frame_sha256:vec![s.clone();3],source_color:None,reformat:None,reviewed_aaf_cfr25:false};
+    assert!(b.validate().unwrap_err().contains("genuinely irregular"));
+    assert!(serde_json::to_value(&b).unwrap().get("reviewed_aaf_cfr25").is_none());
+    b.reviewed_aaf_cfr25=true;assert!(b.validate().is_ok());
+    b.presentation_ticks[1]=41;assert!(b.validate().is_err());b.presentation_ticks[1]=40;
+    b.exclusive_end_tick=121;assert!(b.validate().is_err());b.exclusive_end_tick=120;
+    b.native_layout=Some(Layout::Yuv420p10le);assert!(b.validate().is_err());
+}

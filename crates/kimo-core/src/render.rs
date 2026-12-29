@@ -679,6 +679,8 @@ fn prepare_window(p: &Project, cache: &mut Cache, t0: f64, t1: f64, window:usize
     crate::ext::verified_dpx::validate_project(p)?;
     crate::ext::verified_dng::validate_project(p)?;
     crate::ext::verified_op1a_source::validate_project(p)?;
+    crate::ext::verified_op1a_source::validate_picture_dissolves(p)?;
+    crate::ext::aaf_tools::verified_external_edit::validate_project(p)?;
     cache.sequence_inputs=crate::sequence::pins::prepare(p,&cache.sequence_inputs,cache.export_mode)?;
     if !cache.export_mode&&!cache.temporal_scope&&!cache.media_scope {cache.media_verified.clear();}
     crate::color::pipeline::validate_hlg_reference_input_project(p)?;
@@ -1082,7 +1084,7 @@ fn actual_picture(p:&Project,c:&Clip)->bool{
         &&!c.props.get("audio_only").is_some_and(|q|q.at(0.)>=0.5)
 }
 pub(crate) fn nested_project(p: &Project,c:&Clip,tracks:&[Track]) -> Result<Project,String> {
-    Ok(Project { surround_mix:None, track_mix: Default::default(), links: vec![], proxies: p.proxies.clone(), grade_scopes: p.grade_scopes.subset(tracks), lights: p.lights.clone(), materials: p.materials.clone(), editorial: p.editorial.clone(), ocio_view_delivery: None, display_finish: None, occluders: p.occluders.clone(), color_pipeline: p.color_pipeline.clone(), linear_blend: p.linear_blend, render_quality: p.render_quality, auto_motion_blur: p.auto_motion_blur, x264_preset: p.x264_preset.clone(), color_tag_sanity: p.color_tag_sanity, frame_blend_conform: p.frame_blend_conform, adaptive_denoise: p.adaptive_denoise, hdr_tonemap: p.hdr_tonemap, hooks: Default::default(), expr_scripts: Default::default(), tracks: tracks.to_vec(), assets: p.assets.clone(), bins: p.bins.clone(), subclips: p.subclips.clone(), camera: p.camera.clone(), comp3d: p.comp3d.clone(), markers: vec![], name: c.id.clone(), width: p.width, height: p.height, fps: crate::sequence::rate::instance_fps(p,c)?, next_id: 0, deps: p.deps.clone(), templates: vec![], base_dir: p.base_dir.clone(), master_speech_level: 0.0, master_speech_level_scope_end: 0.0 })
+    Ok(Project { surround_mix:None, track_mix: Default::default(), links: vec![], proxies: p.proxies.clone(), grade_scopes: p.grade_scopes.subset(tracks), lights: p.lights.clone(), materials: p.materials.clone(), editorial: crate::ext::verified_op1a_source::isolated_editorial(p), ocio_view_delivery: None, display_finish: None, occluders: p.occluders.clone(), color_pipeline: p.color_pipeline.clone(), linear_blend: p.linear_blend, render_quality: p.render_quality, auto_motion_blur: p.auto_motion_blur, x264_preset: p.x264_preset.clone(), color_tag_sanity: p.color_tag_sanity, frame_blend_conform: p.frame_blend_conform, adaptive_denoise: p.adaptive_denoise, hdr_tonemap: p.hdr_tonemap, hooks: Default::default(), expr_scripts: Default::default(), tracks: tracks.to_vec(), assets: p.assets.clone(), bins: p.bins.clone(), subclips: p.subclips.clone(), camera: p.camera.clone(), comp3d: p.comp3d.clone(), markers: vec![], name: c.id.clone(), width: p.width, height: p.height, fps: crate::sequence::rate::instance_fps(p,c)?, next_id: 0, deps: p.deps.clone(), templates: vec![], base_dir: p.base_dir.clone(), master_speech_level: 0.0, master_speech_level_scope_end: 0.0 })
 }
 
 // Share the exact nested-clock and straight-alpha source conversion on both
@@ -1703,6 +1705,8 @@ pub fn render_frame_opts(p_in: &Project, t: f64, cache: &Cache, transparent: boo
     crate::ext::verified_dpx::validate_project(p)?;
     crate::ext::verified_dng::validate_project(p)?;
     crate::ext::verified_op1a_source::validate_project(p)?;
+    crate::ext::verified_op1a_source::validate_picture_dissolves(p)?;
+    crate::ext::aaf_tools::verified_external_edit::validate_project(p)?;
     crate::sequence::validate_snapshot(p)?;
     crate::scene3d::validate_holdout_project(p)?;
     crate::ext::st_map::validate_project(p)?;
@@ -1755,6 +1759,9 @@ pub fn render_frame_opts(p_in: &Project, t: f64, cache: &Cache, transparent: boo
         }
         if matches!(&c.source, Source::Precomp {..}) {crate::nested_clock::picture_at_for_scope(p,c,0.)?;}
         let first = !drew_any; drew_any = true;
+        if let Some(rgb)=crate::ext::verified_op1a_source::render_picture_dissolve(p,c,t)? {
+            crate::comp3d::flush(&mut out,&mut g3,p,t); out.d=rgb; continue;
+        }
         // Capture the actual underlay once, outside the echo loop. Each side
         // includes its own grading, motion, blend modes, mattes and coverage.
         // Current two-picture transitions receive the finished canvases, including
@@ -2666,7 +2673,7 @@ pub fn render_clip_alone_as(p: &Project, c: &Clip, t: f64, cache: &Cache) -> Opt
     }
     let mut graded=srcs.clone();
     graded.push(std::sync::Arc::new(c.clone()));
-    let sub = Project { surround_mix:None, track_mix: Default::default(), links: vec![], proxies: p.proxies.clone(), grade_scopes: p.grade_scopes.subset(&[crate::model::Track{id:"matte".into(),clips:graded,locked:false,muted:false,solo:false,name:String::new()}]), lights: p.lights.clone(), materials: p.materials.clone(), editorial: p.editorial.clone(), ocio_view_delivery: None, display_finish: None, occluders: p.occluders.clone(), color_pipeline: p.color_pipeline.clone(), linear_blend: p.linear_blend, render_quality: p.render_quality, auto_motion_blur: p.auto_motion_blur, x264_preset: p.x264_preset.clone(), color_tag_sanity: p.color_tag_sanity, frame_blend_conform: p.frame_blend_conform, adaptive_denoise: p.adaptive_denoise, hdr_tonemap: p.hdr_tonemap, hooks: Default::default(), expr_scripts: Default::default(), tracks: std::iter::once(crate::model::Track { id: "matte".into(), clips: vec![std::sync::Arc::new(c)], locked: false, muted: false, solo: false, name: String::new() }).chain((!srcs.is_empty()).then(|| crate::model::Track { id: ALONE_SRC_TRACK.into(), clips: srcs, locked: false, muted: false, solo: false, name: String::new() })).collect(), assets: p.assets.clone(), bins: p.bins.clone(), subclips: p.subclips.clone(), camera: p.camera.clone(), comp3d: p.comp3d.clone(), markers: vec![], name: String::new(), width: p.width, height: p.height, fps: p.fps, next_id: 0, deps: p.deps.clone(), templates: vec![], base_dir: p.base_dir.clone(), master_speech_level: 0.0, master_speech_level_scope_end: 0.0 };
+    let sub = Project { surround_mix:None, track_mix: Default::default(), links: vec![], proxies: p.proxies.clone(), grade_scopes: p.grade_scopes.subset(&[crate::model::Track{id:"matte".into(),clips:graded,locked:false,muted:false,solo:false,name:String::new()}]), lights: p.lights.clone(), materials: p.materials.clone(), editorial: crate::ext::verified_op1a_source::isolated_editorial(p), ocio_view_delivery: None, display_finish: None, occluders: p.occluders.clone(), color_pipeline: p.color_pipeline.clone(), linear_blend: p.linear_blend, render_quality: p.render_quality, auto_motion_blur: p.auto_motion_blur, x264_preset: p.x264_preset.clone(), color_tag_sanity: p.color_tag_sanity, frame_blend_conform: p.frame_blend_conform, adaptive_denoise: p.adaptive_denoise, hdr_tonemap: p.hdr_tonemap, hooks: Default::default(), expr_scripts: Default::default(), tracks: std::iter::once(crate::model::Track { id: "matte".into(), clips: vec![std::sync::Arc::new(c)], locked: false, muted: false, solo: false, name: String::new() }).chain((!srcs.is_empty()).then(|| crate::model::Track { id: ALONE_SRC_TRACK.into(), clips: srcs, locked: false, muted: false, solo: false, name: String::new() })).collect(), assets: p.assets.clone(), bins: p.bins.clone(), subclips: p.subclips.clone(), camera: p.camera.clone(), comp3d: p.comp3d.clone(), markers: vec![], name: String::new(), width: p.width, height: p.height, fps: p.fps, next_id: 0, deps: p.deps.clone(), templates: vec![], base_dir: p.base_dir.clone(), master_speech_level: 0.0, master_speech_level_scope_end: 0.0 };
     struct RestoreDepth;
     impl Drop for RestoreDepth { fn drop(&mut self) { MATTE_DEPTH.with(|d| d.set(d.get() - 1)); } }
     MATTE_DEPTH.with(|d| d.set(d.get() + 1)); let _guard = RestoreDepth;

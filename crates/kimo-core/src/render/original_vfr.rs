@@ -86,7 +86,12 @@ pub struct Binding {
     /// original bytes and presentation evidence. Absent legacy wire is exact.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reformat: Option<Reformat>,
+    /// Explicitly registered verified external AAF CFR25 native source only.
+    /// Absence is the exact existing legacy VFR wire and admission behavior.
+    #[serde(default, skip_serializing_if = "false_value")]
+    reviewed_aaf_cfr25: bool,
 }
+fn false_value(v:&bool)->bool{!*v}
 pub(crate) fn has_project(p: &Project) -> bool {
     !p.editorial.original_vfr.is_empty()
 }
@@ -301,7 +306,16 @@ impl Binding {
             lo = lo.min(gap);
             hi = hi.max(gap);
         }
-        if hi - lo <= 1
+        if self.reviewed_aaf_cfr25 {
+            // An explicitly registered foreign AAF can only admit this
+            // whole native exact CFR lattice. Never accept a regular source
+            // in the ordinary VFR enrollment path.
+            if self.version!=2||self.layout()?!=Layout::Yuv422p10le||self.source_color.is_some()||self.reformat.is_some()
+                || self.presentation_ticks.iter().enumerate().any(|(i,t)| i128::from(*t)*n*25 != i as i128*d)
+                || i128::from(self.exclusive_end_tick)*n*25 != count as i128*d {
+                return Err("reviewed AAF native CFR25 requires exact complete BT709 high10 4:2:2 presentation lattice".into())
+            }
+        } else if hi - lo <= 1
             || (i128::from(self.exclusive_end_tick)
                 - i128::from(*self.presentation_ticks.last().unwrap()))
                 * n
@@ -431,7 +445,7 @@ fn explicit_native_pts(frame: &Value) -> Result<i64, String> {
 }
 /// Measure the actual source PTS and every decoded native YUV word from the
 /// private content-bound original. No previously stored proxy map is used.
-fn observe(snapshot: &Snapshot, d: Instant, color: SourceColor) -> Result<Binding, String> {
+fn observe(snapshot: &Snapshot, d: Instant, color: SourceColor, reviewed_aaf_cfr25:bool) -> Result<Binding, String> {
     snapshot.verify_snapshot(d)?;
     let hdr = probe(
         snapshot.member(),
@@ -598,6 +612,7 @@ fn observe(snapshot: &Snapshot, d: Instant, color: SourceColor) -> Result<Bindin
         native_10bit_yuv_frame_sha256: highbit_hashes,
         source_color: color.hlg().then_some(color),
         reformat: None,
+        reviewed_aaf_cfr25,
     };
     binding.validate()?;
     snapshot.verify_snapshot(d)?;
@@ -902,6 +917,9 @@ pub(crate) fn validate_project(p: &Project) -> Result<(), String> {
     crate::media_pins::validate(p)?;
     for (id, b) in &p.editorial.original_vfr {
         b.validate()?;
+        if b.reviewed_aaf_cfr25 && !crate::ext::aaf_tools::verified_external_edit::is_picture_member(p,id) {
+            return Err("reviewed AAF native CFR25 flag requires the explicit foreign AAF source registry".into());
+        }
         if let Some(spec) = b.reformat {
             if spec.canvas != [p.width, p.height] {
                 return Err("reviewed native aperture canvas conflicts with the record raster; explicitly clear/review before changing dimensions".into());
@@ -990,6 +1008,7 @@ pub(crate) fn verify_used(p: &Project) -> Result<(), String> {
     crate::ext::verified_dpx::verify_used(p)?;
     crate::ext::verified_dng::verify_used(p)?;
     crate::ext::verified_op1a_source::verify_used(p)?;
+    crate::ext::aaf_tools::verified_external_edit::verify_used(p)?;
     if !has_project(p) && !has_timewarp_project(p) {
         return Ok(());
     }
@@ -1029,7 +1048,7 @@ pub(super) fn prepare_identity(
         if !same_fp(s.original_fingerprint(), &fp) {
             return Err("original-native VFR changed during native map admission".into());
         }
-        let mut observed = observe(&s, d, b.color()?)?;
+        let mut observed = observe(&s, d, b.color()?, b.reviewed_aaf_cfr25)?;
         // This is editorial geometry, not a claim observed in the source
         // container. Retain it in the digest/cache key but compare every
         // independently measured native evidence field unchanged.
@@ -1492,6 +1511,29 @@ pub(super) fn validate_render_cache(
     }
     Ok(())
 }
+/// Private verified foreign-Aaf source enrollment. Only the actual admitted
+/// physical member may use the exact regular 25fps profile; the public VFR
+/// control still refuses regular PTS and cannot create this binding.
+pub(crate) fn enroll_verified_aaf_cfr25(p:&Project,id:&str)->Result<Project,String>{
+    if !crate::ext::aaf_tools::verified_external_edit::is_picture_member(p,id)||!decode_profile(p)?.is_managed()||p.editorial.original_vfr.contains_key(id){
+        return Err("explicit reviewed AAF CFR25 original source binding required".into());
+    }
+    let path=absolute_source(p,id)?;
+    let d=deadline()?;
+    let snapshot=Snapshot::capture(&path,d)?;
+    let b=observe(&snapshot,d,SourceColor::Bt709Sdr,true)?;
+    let mut candidate=p.clone();
+    // The source already carries its externally reviewed full pin from the
+    // private detached AAF stage, so installing native evidence first makes
+    // the registry-specific physical source inspection exact.
+    candidate.editorial.original_vfr.insert(id.to_owned(),b);
+    crate::ext::verified_media::pin_reviewed_snapshot(&mut candidate,id,&path,snapshot.member(),snapshot.original_fingerprint())?;
+    validate_project(&candidate)?;
+    snapshot.verify_snapshot(d)?;
+    snapshot.verify_original(&path,d)?;
+    Ok(candidate)
+}
+
 pub(crate) fn set_conform(
     p: &Project,
     id: &str,
@@ -1499,6 +1541,9 @@ pub(crate) fn set_conform(
     source_color: Option<SourceColor>,
     reformat: Option<Reformat>,
 ) -> Result<(Project, Value), String> {
+    if p.editorial.original_vfr.get(id).is_some_and(|b|b.reviewed_aaf_cfr25){
+        return Err("ordinary VFR conform cannot change a reviewed external AAF exact-CFR source binding".into());
+    }
     if p.tracks.iter().any(|t| {
         t.locked
             && t.clips
@@ -1545,7 +1590,7 @@ pub(crate) fn set_conform(
     if let Some(old) = p.editorial.original_vfr.get(id) {
         old.matches(snapshot.original_fingerprint())?;
     }
-    let mut b = observe(&snapshot, d, color)?;
+    let mut b = observe(&snapshot, d, color, false)?;
     let fp = snapshot.original_fingerprint();
     if let Some(old) = p.editorial.original_vfr.get(id) {
         // Explicit new geometry may be reviewed atomically against identical

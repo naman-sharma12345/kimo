@@ -1,6 +1,9 @@
 //! Verified field-recorder channel expansion. Native BWF sample bytes and
 //! declared recorder identity stay authoritative; a reviewed same-day sample
 //! anchor places independent mic clips without guessing camera synchronization.
+#[path = "room_response.rs"]
+mod room_response;
+pub(super) fn room_response_command()->Command{room_response::command()}
 #[path = "mic_alignment.rs"]
 mod mic_alignment;
 pub(super) fn mic_alignment_command()->Command{mic_alignment::command()}

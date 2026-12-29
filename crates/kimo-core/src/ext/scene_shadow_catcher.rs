@@ -323,7 +323,7 @@ pub fn commands() -> Vec<Command> {
         ("output_dir",s("new absolute directory; verified EXR sequence plus provenance; no overwrite")),
     ],&["scene","animation","options","plate_directory","manifest_sha256","registration","shutter","output_dir"]),
     run:run_composite_sequence
-},photographic_glass_command(),participating_volume_command(),geometric_displacement_command(),interactive_mesh_light_command(),cloth_sequence_command(),cloth_cache_command(),curve_sequence_command(),curve_stream_command()]
+},photographic_glass_command(),participating_volume_command(),geometric_displacement_command(),interactive_mesh_light_command(),cloth_sequence_command(),cloth_cache_command(),curve_sequence_command(),curve_stream_command(),radiosity_diagnostic_command(),radiosity_sequence_command()]
 }
 
 fn run_composite_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
@@ -1128,4 +1128,124 @@ fn curve_sequence_command()->Command{
         ],&["scene","curve_sources","curve_nodes","animation","options","plate_directory","manifest_sha256","registration","shutter","output_dir"]),
         run:run_curve_sequence
     }
+}
+
+fn radiosity_materials_schema()->Value{
+    json!({"type":"array","minItems":1,"maxItems":64,"items":{"type":"object","properties":{
+        "material":{"type":"integer","minimum":0},
+        "reflectance_rgb":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":0,"maximum":0.95}},
+        "emitted_radiance":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":0,"maximum":1000000}}},
+        "required":["material","reflectance_rgb","emitted_radiance"],"additionalProperties":false}})
+}
+fn radiosity_config_schema()->Value{
+    json!({"type":"object","properties":{
+        "subdivisions":{"type":"integer","enum":[1,2,4,8,16],"description":"Equal-area interior quadrature n^2 samples per actual finite triangle."},
+        "max_iterations":{"type":"integer","minimum":1,"maximum":128},
+        "max_absolute_error":{"type":"number","minimum":0.000000000001,"maximum":100,"description":"Required certified infinity error for exact represented symmetric discrete exchange/area solution, not continuous quadrature error."}},
+        "required":["subdivisions","max_iterations","max_absolute_error"],"additionalProperties":false})
+}
+fn radiosity_diagnostic_command()->Command{
+    Command{
+        name:"solve_scene3d_diffuse_radiosity",
+        description:"Solve actual finite-area multi-bounce diffuse global illumination on bounded static native opaque triangles. One-sided explicit pure Lambertian materials with known RGB reflectance <=0.95 and emitted radiance; no external direct lights or environment. Actual transformed triangle equal-area quadrature, nearest finite opaque visibility excluding exactly connection endpoints, authoritative reciprocal symmetric represented exchange matrix, strict near-field/cell separation and conservative row sums <=1 without clipping. Deterministic nonnegative Jacobi solution of L=E+rho/A*G L, directed-rounding a-posteriori contraction residual bound on the exact represented discrete equation and energy accounting. Returns native actual patch radiances, exchange/area, work and certificates. No specular/transparency, unknown photographed bounce or universal continuous transport error claim.",
+        mutates:false,
+        schema:obj(vec![
+            ("scene",json!({"type":"object","description":"Static bounded explicit opaque primitive/stream native scene; every used material one-sided untextured metallic 0, roughness 1, albedo equals bound reflectance; lights empty."})),
+            ("radiosity_materials",radiosity_materials_schema()),
+            ("radiosity",radiosity_config_schema()),
+        ],&["scene","radiosity_materials","radiosity"]),
+        run:run_radiosity_diagnostic
+    }
+}
+fn run_radiosity_diagnostic(_: &mut Session,a:&Value)->Result<Value,String>{
+    use crate::threed::scene_beauty::{solve_diffuse_radiosity,RadiosityConfig,RadiosityMaterial};
+    let keys=["scene","radiosity_materials","radiosity"];
+    if a.as_object().is_none_or(|m|m.keys().any(|k|!keys.contains(&k.as_str()))){return Err("unsupported_native_radiosity: unknown input or transport role".into());}
+    let scene:Scene=read(a,"scene")?;
+    let materials:Vec<RadiosityMaterial>=read(a,"radiosity_materials")?;let cfg:RadiosityConfig=read(a,"radiosity")?;
+    let solution=solve_diffuse_radiosity(&scene,&materials,cfg)?;
+    Ok(json!({"solution":solution,"actual_native_finite_geometry":true,"multi_bounce_diffuse":true,
+        "exact_represented_discrete_equation":"L=E+rho/A*G L; symmetric represented G and positive represented areas define exact discrete coefficients",
+        "continuous_transport_error_certified":false,"specular_transmission":false}))
+}
+fn radiosity_sequence_command()->Command{
+    Command{
+        name:"render_scene3d_registered_radiosity_sequence",
+        description:"Render true finite-area multi-bounce native diffuse color bleeding into reviewed opaque photographic frames. Static actual one-sided native triangle patches, explicit known Lambertian reflectance and nonnegative emission, reciprocal symmetric finite area exchange using opaque finite endpoint BVH visibility, strict row sums and near-field admission (never clipped). Contraction-residual certified exact represented discrete radiosity solved once; actual nearest opaque front triangle returns converged piecewise-constant diffuse radiance, back face black opaque. Known finite authored photo receiver adds only newly inserted virtual emitted/reflected light P+rho_photo/pi visible finite irradiance, never subtracts existing captured light or treats photo as inferred emitter. Static geometry and emission; authored frame-center registered camera, one exact center shutter sample, spatial grid; bounded patch/solver/rays, canonical atomic immutable-source FLOAT32 EXR sequence. No GGX/specular/transmission/environment, hidden geometry or continuous GI error claim.",
+        mutates:false,
+        schema:obj(vec![
+            ("scene",json!({"type":"object","description":"Static explicit native primitive/indexed stream scene, one-sided untextured pure Lambertian material, no direct lights."})),
+            ("animation",json!({"type":"object","description":"Optional native frame-center camera rails only; no geometry or light animation."})),
+            ("radiosity_materials",radiosity_materials_schema()),("radiosity",radiosity_config_schema()),
+            ("options",json!({"type":"object","properties":{
+                "receiver":{"type":"object","description":"Explicit finite authored known Lambertian photographic plane, not recovered depth."},
+                "reflectance_rgb":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":0,"maximum":1}},
+                "photo_light_contract":{"type":"string","const":"additive_virtual_diffuse_emission_and_reflection_preserve_original_baseline"},
+                "pixel_grid":{"type":"integer","enum":[1,2,4]}},
+                "required":["receiver","reflectance_rgb","photo_light_contract","pixel_grid"],"additionalProperties":false})),
+            ("plate_directory",s("absolute verified original opaque nonnegative scene-linear EXR sequence directory")),
+            ("manifest_sha256",s("exact reviewed original manifest SHA256")),
+            ("registration",json!({"type":"string","enum":["per_frame_frozen_pinhole","per_frame_frozen_brown_conrady"]})),
+            ("calibrated_lens",json!({"type":"object","description":"Exact reviewed authored original raster calibration for still-distorted registration only."})),
+            ("shutter",json!({"type":"object","description":"Static diffuse scene requires one exact frame-center shutter sample, both offsets zero."})),
+            ("output_dir",s("new absolute verified EXR output directory; no overwrite")),
+        ],&["scene","animation","radiosity_materials","radiosity","options","plate_directory","manifest_sha256","registration","shutter","output_dir"]),
+        run:run_radiosity_sequence
+    }
+}
+fn run_radiosity_sequence(_: &mut Session,a:&Value)->Result<Value,String>{
+    use crate::ext::verified_exr_sequence::{hash_frame,input_plate::ReviewedPlateSequence,output_package::OutputSequence};
+    use crate::threed::{animate::Animation,scene_beauty::{CalibratedGrid,CalibratedLens,RadiosityConfig,RadiosityMaterial,RadiosityPhotoOptions,RegisteredRadiosityRunner,RegisteredShutter}};
+    let keys=["scene","animation","radiosity_materials","radiosity","options","plate_directory","manifest_sha256",
+        "registration","calibrated_lens","shutter","output_dir"];
+    if a.as_object().is_none_or(|m|m.keys().any(|k|!keys.contains(&k.as_str()))){return Err("unsupported_photographic_radiosity: unknown material or transport/animation argument".into());}
+    let registration=str_arg(a,"registration")?;
+    let lens=match(registration,a.get("calibrated_lens")){
+        ("per_frame_frozen_pinhole",None)=>None,
+        ("per_frame_frozen_brown_conrady",Some(_))=>Some(read::<CalibratedLens>(a,"calibrated_lens")?),
+        _=>return Err("invalid_photographic_radiosity: explicit matching pinhole or Brown-Conrady center registration required".into()),
+    };
+    let scene:Scene=read(a,"scene")?;let animation:Animation=read(a,"animation")?;
+    let materials:Vec<RadiosityMaterial>=read(a,"radiosity_materials")?;let cfg:RadiosityConfig=read(a,"radiosity")?;
+    let options:RadiosityPhotoOptions=read(a,"options")?;let shutter:RegisteredShutter=read(a,"shutter")?;
+    let reviewed=ReviewedPlateSequence::open(Path::new(str_arg(a,"plate_directory")?),str_arg(a,"manifest_sha256")?)?;
+    let spec=reviewed.spec();let(w,h)=(spec.width as usize,spec.height as usize);
+    // All finite exchange and convergence, geometry/plane and work gates
+    // are complete before checking out or decoding any original frame.
+    let mut runner=RegisteredRadiosityRunner::prepare(&scene,&animation,&options,&materials,cfg,w,h,spec.first_frame,
+        spec.frame_count,(spec.rate_num,spec.rate_den),shutter)?;
+    let calibrated=lens.map(|l|CalibratedGrid::prepare(l,&scene.camera,w,h,options.pixel_grid)).transpose()?;
+    let mut package=OutputSequence::new(Path::new(str_arg(a,"output_dir")?),spec)?;
+    let scratch=package.stage().join("reviewed-inputs");std::fs::create_dir(&scratch).map_err(|e|e.to_string())?;
+    let mut frame_stats=Vec::with_capacity(spec.frame_count);
+    for i in 0..spec.frame_count{
+        crate::guard::check();let frame=spec.first_frame+i as i64;
+        let plate=reviewed.checkout(frame,&scratch)?;
+        let (picture,stats)=runner.render_next(frame,plate,calibrated.as_ref())?;
+        let digest=hash_frame(&picture);let dst=package.frame_path(frame)?;
+        write_composite_profile(&picture,dst.to_str().ok_or("invalid UTF-8 staged frame")?,spec.gamut,spec.reference_white_nits,
+            Some((frame,spec.rate_num,spec.rate_den)),calibrated.is_some(),false,false,false)?;
+        drop(picture);package.record_frame(frame,Some(&digest))?;
+        frame_stats.push(json!({"frame":frame,"stats":stats}));
+    }
+    std::fs::remove_dir(&scratch).map_err(|e|format!("remove private diffuse radiosity input scratch: {e}"))?;
+    let mut provenance=json!({"schema":"kimo.registered-static-diffuse-radiosity.1","registration":registration,
+        "source":reviewed.provenance(),"scene":scene,"animation":animation,"radiosity_materials":materials,"radiosity":cfg,
+        "options":options,"shutter":shutter,"solution":runner.receipt(),"frame_plan":runner.frames(),"frame_stats":frame_stats,
+        "planned_rays":runner.planned_rays(),"actual_native_rays":runner.actual_rays(),"planned_primary":runner.planned_primary(),
+        "planned_photo_evaluations":runner.planned_photo_evaluations(),"actual_traversal_work":runner.traversal_work(),
+        "samples_per_pixel":runner.samples_per_pixel(),"transport":"actual one-sided finite triangle equal-area reciprocal exchange, opaque finite visibility, represented discrete L=E+rho/A*G L with directed-rounding contraction residual bound",
+        "photo_contract":"additive known diffuse receiver from newly inserted virtual emitted and reflected radiance; no unknown photo emission, existing baseline subtraction, GGX, specular or transmission",
+        "solved_once_static_geometry":true,"continuous_transport_error_certified":false,"joint_before_resolve":true});
+    if let Some(grid)=&calibrated{provenance["calibrated_lens"]=json!(grid.descriptor());provenance["calibrated_lens_stats"]=json!(grid.stats());}
+    let receipt=package.finish_checked(provenance,||reviewed.verify_originals())?;
+    let mut response=json!({"package":receipt,"size":[w,h],"first_frame":spec.first_frame,"frame_count":spec.frame_count,
+        "rate":{"num":spec.rate_num,"den":spec.rate_den},"registration":registration,"frame_stats":frame_stats,"frame_plan":runner.frames(),
+        "radiosity_solution":runner.receipt(),"planned_primary":runner.planned_primary(),"planned_rays":runner.planned_rays(),
+        "actual_native_rays":runner.actual_rays(),"planned_photo_evaluations":runner.planned_photo_evaluations(),
+        "actual_traversal_work":runner.traversal_work(),"samples_per_pixel":runner.samples_per_pixel(),
+        "solved_once_static_geometry":true,"joint_before_resolve":true,"source_snapshot_sha_verified":true,
+        "output_words_reopened_verified":true,"continuous_transport_error_certified":false});
+    if let Some(grid)=&calibrated{response["calibrated_lens_stats"]=json!(grid.stats());}
+    Ok(response)
 }

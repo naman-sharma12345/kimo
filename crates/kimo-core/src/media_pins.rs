@@ -52,8 +52,15 @@ pub(crate) fn extension(path: &str) -> Result<String, String> {
     }
     Ok(lower)
 }
+/// AAF is otherwise deliberately not a single-file playable media suffix.
+/// Only the explicit schema38 inert provenance document can use this check.
+pub(crate) fn reviewed_aaf_document_extension(path:&str)->Result<String,String>{
+    if crate::deps::seq_frame(path,0).is_some()||Path::new(path).extension().and_then(|v|v.to_str()).is_none_or(|v|!v.eq_ignore_ascii_case("aaf")){
+        return Err("reviewed inert original AAF requires exactly one .aaf file".into())
+    }Ok("aaf".into())
+}
 fn metadata(pin: &Pin, a: &Asset) -> Result<(), String> {
-    if pin.extension != extension(&a.path)?
+    if pin.extension != if pin.extension=="aaf"{reviewed_aaf_document_extension(&a.path)?}else{extension(&a.path)?}
         || pin.width != a.width
         || pin.height != a.height
         || pin.duration != a.duration
@@ -87,6 +94,7 @@ pub(crate) fn validate(p: &Project) -> Result<(), String> {
             return Err(format!("malformed pinned original asset '{id}'"));
         }
         metadata(pin, a)?;
+        if pin.extension=="aaf"&&(!crate::ext::aaf_tools::verified_external_edit::is_document_asset(p,id)||a.width!=0||a.height!=0){return Err("AAF document pin requires its explicit inert reviewed source registry; not generic media".into())}
         if pin.extension=="kimoyuv10" && !p.editorial.verified_op1a.contains_key(id){return Err("native timed OP1a code plate pin requires reviewed source binding".into())}
         if pin.extension=="dng" && !p.editorial.verified_dng.contains_key(id){return Err("DNG media pins require explicit reviewed CFA calibration".into())}
         if !p
@@ -241,6 +249,14 @@ pub(crate) fn make_pin(a: &Asset, fp: &crate::proxy::Fingerprint) -> Result<Pin,
         fps: a.fps,
     })
 }
+/// Only called by verified foreign AAF document registration or its already
+/// bound explicit re-pin. Generic make_pin and extension remain unchanged.
+pub(crate) fn make_reviewed_aaf_document_pin(a:&Asset,fp:&crate::proxy::Fingerprint)->Result<Pin,String>{
+    if fp.stamp.bytes==0||a.width!=0||a.height!=0||a.fps!=25.||!a.duration.is_finite()||a.duration<=0.||!good_hash(&fp.sha256){
+        return Err("invalid inert reviewed original AAF document pin".into())
+    }
+    Ok(Pin{sha256:fp.sha256.clone(),bytes:fp.stamp.bytes,extension:reviewed_aaf_document_extension(&a.path)?,width:a.width,height:a.height,duration:a.duration,fps:a.fps})
+}
 pub(crate) fn check_fingerprint(
     pin: &Pin,
     fp: &crate::proxy::Fingerprint,
@@ -275,6 +291,7 @@ pub(crate) fn verify_asset(p: &Project, id: &str) -> Result<(), String> {
     let a = p.assets.get(id).ok_or("pinned original asset missing")?;
     metadata(pin, a)?;
     if let Some((_,fp))=crate::ext::verified_op1a_source::original_identity(p,id)?{return check_fingerprint(pin,&fp,id)}
+    if let Some((_,fp))=crate::ext::aaf_tools::verified_external_edit::original_identity(p,id)?{return check_fingerprint(pin,&fp,id)}
     if let Some((_,fp))=crate::ext::verified_dng::original_identity(p,id)?{return check_fingerprint(pin,&fp,id)}
     let path = resolved_original(p, a)?;
     let fp = crate::proxy::fingerprint(&path)?;
@@ -316,6 +333,10 @@ pub(crate) fn prepare_asset(p: &Project, id: &str, proofs: &mut Proofs) -> Resul
     if crate::ext::verified_op1a_source::registered_asset(p,id){
         if let Some(proof)=proofs.get(id){return checked_proof(p,id,proof)}
         if let Some((path,fp))=crate::ext::verified_op1a_source::original_identity(p,id)?{return prepare_verified_snapshot_fingerprint(p,id,&path,&fp,proofs)}
+    }
+    if crate::ext::aaf_tools::verified_external_edit::registered_asset(p,id){
+        if let Some(proof)=proofs.get(id){return checked_proof(p,id,proof)}
+        if let Some((path,fp))=crate::ext::aaf_tools::verified_external_edit::original_identity(p,id)?{return prepare_verified_snapshot_fingerprint(p,id,&path,&fp,proofs)}
     }
     if let Some((path,fp))=crate::ext::verified_dng::original_identity(p,id)?{return prepare_verified_snapshot_fingerprint(p,id,&path,&fp,proofs)}
     if let Some(proof) = proofs.get(id) {

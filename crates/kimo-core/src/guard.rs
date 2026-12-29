@@ -154,6 +154,8 @@ pub fn check_project(p: &crate::model::Project, l: &Limits) -> Result<(), String
     crate::ext::verified_dpx::validate_project(p)?;
     crate::ext::verified_dng::validate_project(p)?;
     crate::ext::verified_op1a_source::validate_project(p)?;
+    crate::ext::verified_op1a_source::validate_picture_dissolves(p)?;
+    crate::ext::aaf_tools::verified_external_edit::validate_project(p)?;
     crate::av_link::validate(p)?;
     crate::audio::crossfade::validate_project(p)?;
     if let Some(g)=&p.surround_mix{g.validate(&p.tracks)?;g.validate_assets(&p.assets)?;g.validate_spectral_project(p)?;}

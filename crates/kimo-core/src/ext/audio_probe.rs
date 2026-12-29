@@ -16,7 +16,7 @@ pub fn commands() -> Vec<Command> { vec![
             let pcm: Vec<f32> = match a.get("target").and_then(|t| t.get("clip_id")).and_then(|v| v.as_str()) {
                 Some(id) => { let c = ss.project.find_clip(id).ok_or_else(|| format!("no clip '{id}'"))?; let Source::Media { asset } = &c.source else { return Err("no audio: media clip required".into()) };
                     crate::media_pins::verify_asset(&ss.project, asset)?;
-                    let path = ss.project.resolve(&ss.project.assets.get(asset).ok_or("no asset")?.path); if crate::ext::verified_op1a_source::is_audio_member(&ss.project, asset) { crate::ext::verified_op1a_source::decode_reviewed_audio(&ss.project, asset, c) } else { crate::audio::strict_decode(&path, c) }.map_err(|e| e.to_string())? }
+                    let path = ss.project.resolve(&ss.project.assets.get(asset).ok_or("no asset")?.path); if crate::ext::aaf_tools::verified_external_edit::is_audio_member(&ss.project,asset){crate::ext::aaf_tools::verified_external_edit::decode_reviewed_audio(&ss.project,asset,c)} else if crate::ext::verified_op1a_source::is_audio_member(&ss.project, asset) { crate::ext::verified_op1a_source::decode_reviewed_audio(&ss.project, asset, c) } else { crate::audio::strict_decode(&path, c) }.map_err(|e| e.to_string())? }
                 None => crate::audio::mix_strict(&ss.project).map_err(|e| e.to_string())? };
             if pcm.is_empty() { return Err("no audio in this target".into()); }
             let total_s = pcm.len() as f64 / 2.0 / SR; let st = opt_num(a, "start", 0.0); let en = opt_num(a, "end", total_s);

@@ -56,6 +56,7 @@ fn project_diff(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let dpx_interpretations_changed=pa.editorial.verified_dpx!=pb.editorial.verified_dpx;
     let dng_interpretations_changed=pa.editorial.verified_dng!=pb.editorial.verified_dng;
     let op1a_changed=pa.editorial.verified_op1a!=pb.editorial.verified_op1a;
+    let aaf_changed=pa.editorial.verified_external_aaf!=pb.editorial.verified_external_aaf;
     let mut result=json!({"added": added, "removed": removed, "changed": changed, "counts": {"added": n_added, "removed": n_removed, "changed": n_changed}, "tracks": tracks, "reordered": reordered, "canvas": canvas, "truncated": n_added > added.len() || n_removed > removed.len() || n_changed > changed.len(), "identical": n_added + n_removed + n_changed == 0 && tracks["added"].as_array().map_or(true, |x| x.is_empty()) && tracks["removed"].as_array().map_or(true, |x| x.is_empty()) && tracks["renamed"].as_array().map_or(true, |x| x.is_empty()) && reordered.is_empty() && canvas.is_null()});
     if recorder_crossfades_changed || dpx_interpretations_changed {
         result["editorial_changes"]=json!({"managed_recorder_crossfades":recorder_crossfades_changed,"verified_dpx_interpretations":dpx_interpretations_changed});
@@ -68,6 +69,8 @@ fn project_diff(ss: &mut Session, a: &Value) -> Result<Value, String> {
         result["audio_graph_changes"]=json!({"spectral_repair":true});
         result["identical"]=json!(false);
     }
+    if pa.editorial.reviewed_picture_dissolves!=pb.editorial.reviewed_picture_dissolves {if !result["editorial_changes"].is_object(){result["editorial_changes"]=json!({});}result["editorial_changes"]["reviewed_picture_dissolves"]=json!(true);result["identical"]=json!(false);}
+    if aaf_changed{if !result["editorial_changes"].is_object(){result["editorial_changes"]=json!({});}result["editorial_changes"]["verified_external_aaf_sources"]=json!(true);result["identical"]=json!(false);}
     if op1a_changed {if !result["editorial_changes"].is_object(){result["editorial_changes"]=json!({});}result["editorial_changes"]["verified_op1a_sources"]=json!(true);result["identical"]=json!(false);}
     Ok(result)
 }

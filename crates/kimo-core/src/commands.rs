@@ -276,6 +276,7 @@ fn run_core(ss: &mut Session, name: &str, args: &Value) -> Result<(Value, Option
     crate::ext::verified_dpx::guard_editorial_handoff(&ss.project,name,args)?;
     crate::ext::verified_dng::guard_editorial_handoff(&ss.project,name,args)?;
     crate::ext::verified_op1a_source::guard_editorial_handoff(&ss.project,name,args)?;
+    crate::ext::aaf_tools::verified_external_edit::guard_editorial_handoff(&ss.project,name,args)?;
     crate::audio::delivery_notice::guard_spectral_delivery(&ss.project,name,args)?;
     // read-only tools skip the whole-project snapshot (it cost O(project) on every call); mutating tools still snapshot for undo and rollback
     // KIMO_AUDIT_READONLY=1: a tool marked read-only must leave the project unchanged (undo, redo, checkpoint and restore manage history themselves and are allowed).

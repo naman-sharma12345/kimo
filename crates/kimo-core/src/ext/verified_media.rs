@@ -117,7 +117,7 @@ pub(crate) fn pin_reviewed_snapshot(
 ) -> Result<(), String> {
     media_pins::validate(p)?;
     let a = asset(p, id)?.clone();
-    if !crate::ext::verified_op1a_source::inspect_reviewed_member(p,&a,member)? && !crate::ext::verified_dng::inspect_reviewed_member(p, &a, member)? && !crate::ext::verified_dpx::inspect_reviewed_member(p, &a, member)? { media_pins::inspect(&a, member)?; }
+    if !crate::ext::verified_op1a_source::inspect_reviewed_member(p,&a,member)? && !crate::ext::aaf_tools::verified_external_edit::inspect_reviewed_member(p,&a,member)? && !crate::ext::verified_dng::inspect_reviewed_member(p, &a, member)? && !crate::ext::verified_dpx::inspect_reviewed_member(p, &a, member)? { media_pins::inspect(&a, member)?; }
     compare_prior(p, &a, member, fp)?;
     let pin = media_pins::make_pin(&a, fp)?;
     if let Some(existing) = p.editorial.pinned_media.get(id) {
@@ -133,10 +133,10 @@ pub(crate) fn pin_reviewed_snapshot(
     media_pins::validate(p)
 }
 fn native_identity(p:&Project,id:&str)->Result<Option<(PathBuf,Fingerprint)>,String>{
-    if crate::ext::verified_op1a_source::registered_asset(p,id){crate::ext::verified_op1a_source::original_identity(p,id)}else{crate::ext::verified_dng::original_identity(p,id)}
+    if crate::ext::verified_op1a_source::registered_asset(p,id){crate::ext::verified_op1a_source::original_identity(p,id)}else if crate::ext::aaf_tools::verified_external_edit::registered_asset(p,id){crate::ext::aaf_tools::verified_external_edit::original_identity(p,id)}else{crate::ext::verified_dng::original_identity(p,id)}
 }
 fn native_fingerprint(p:&Project,a:&Asset,path:&Path)->Result<Option<Fingerprint>,String>{
-    if crate::ext::verified_op1a_source::registered_asset(p,&a.id){crate::ext::verified_op1a_source::fingerprint_path(p,a,path)}else{crate::ext::verified_dng::fingerprint_path(p,a,path)}
+    if crate::ext::verified_op1a_source::registered_asset(p,&a.id){crate::ext::verified_op1a_source::fingerprint_path(p,a,path)}else if crate::ext::aaf_tools::verified_external_edit::registered_asset(p,&a.id){crate::ext::aaf_tools::verified_external_edit::fingerprint_path(p,a,path)}else{crate::ext::verified_dng::fingerprint_path(p,a,path)}
 }
 fn reset_media(s: &mut Session) {
     s.cache = crate::render::Cache::new();
@@ -154,9 +154,11 @@ fn pin(s: &mut Session, a: &Value) -> Result<Value, String> {
         crate::guard::check();
         let a = asset(&s.project, &id)?;
         let (path,fp)=if let Some(pair)=native_identity(&s.project,&id)?{pair}else{let path=media_pins::resolved_original(&s.project,a)?;let fp=crate::proxy::fingerprint(&path)?;(path,fp)};
-        if !crate::ext::verified_op1a_source::inspect_reviewed_member(&s.project,a,&path)? && !crate::ext::verified_dng::inspect_reviewed_member(&s.project, a, &path)? && !crate::ext::verified_dpx::inspect_reviewed_member(&s.project, a, &path)? { media_pins::inspect(a, &path)?; }
+        if !crate::ext::verified_op1a_source::inspect_reviewed_member(&s.project,a,&path)? && !crate::ext::aaf_tools::verified_external_edit::inspect_reviewed_member(&s.project,a,&path)? && !crate::ext::verified_dng::inspect_reviewed_member(&s.project, a, &path)? && !crate::ext::verified_dpx::inspect_reviewed_member(&s.project, a, &path)? { media_pins::inspect(a, &path)?; }
         let origin = compare_prior(&s.project, a, &path, &fp)?;
-        let pin = media_pins::make_pin(a, &fp)?;
+        let pin = if crate::ext::aaf_tools::verified_external_edit::is_document_asset(&s.project,&id){
+            media_pins::make_reviewed_aaf_document_pin(a,&fp)?
+        }else{media_pins::make_pin(a, &fp)?};
         if let Some(existing) = candidate.editorial.pinned_media.get(&id) {
             if existing != &pin {
                 return Err(format!("existing pin of '{id}' differs; no implicit repin"));
@@ -267,11 +269,14 @@ struct Plan {
     rows: Vec<Row>,
     report: Value,
 }
-fn native_candidate(text: &str) -> Result<PathBuf, String> {
+fn candidate_extension(text:&str,aaf_document:bool)->Result<String,String>{
+    if aaf_document{media_pins::reviewed_aaf_document_extension(text)}else{media_pins::extension(text)}
+}
+fn native_candidate(text: &str,aaf_document:bool) -> Result<PathBuf, String> {
     if text.len() > 4096 || text.contains('\0') {
         return Err("invalid candidate path".into());
     }
-    media_pins::extension(text)?;
+    candidate_extension(text,aaf_document)?;
     let p = Path::new(text);
     if text.to_ascii_lowercase().ends_with(".dng") { let m=std::fs::symlink_metadata(p).map_err(|e|e.to_string())?; if !m.is_file()||m.file_type().is_symlink(){return Err("verified DNG relink requires a regular nonsymlink source".into())} #[cfg(windows)] {use std::os::windows::fs::MetadataExt;if m.file_attributes()&0x400!=0{return Err("verified DNG relink refuses reparse source".into())}} }
     if !p.is_absolute() {
@@ -284,7 +289,7 @@ fn native_candidate(text: &str) -> Result<PathBuf, String> {
         return Err("verified relink candidate is not a regular file".into());
     }
     let shown = q.to_str().ok_or("candidate path is not valid UTF-8")?;
-    if media_pins::extension(shown)? != media_pins::extension(text)? {
+    if candidate_extension(shown,aaf_document)? != candidate_extension(text,aaf_document)? {
         return Err("candidate symlink changes original media interpretation".into());
     }
     Ok(q)
@@ -343,12 +348,13 @@ fn plan(p: &Project, a: &Value) -> Result<Plan, String> {
         let old = asset(p, id)?;
         let (pin, adopted) = expected(p, old, allow)?;
         let supplied=text.as_str().ok_or("candidate path must be a string")?;
-        let pre=if crate::ext::verified_op1a_source::registered_asset(p,id){let fp=crate::ext::verified_op1a_source::fingerprint_path(p,old,Path::new(supplied))?.ok_or("OP1a source binding missing")?;media_pins::check_fingerprint(&pin,&fp,id)?;Some(fp)}else{None};
-        let candidate = native_candidate(supplied)?;
+        let pre=if crate::ext::verified_op1a_source::registered_asset(p,id)||crate::ext::aaf_tools::verified_external_edit::registered_asset(p,id){let fp=native_fingerprint(p,old,Path::new(supplied))?.ok_or("reviewed source binding missing")?;media_pins::check_fingerprint(&pin,&fp,id)?;Some(fp)}else{None};
+        let aaf_document=crate::ext::aaf_tools::verified_external_edit::is_document_asset(p,id);
+        let candidate = native_candidate(supplied,aaf_document)?;
         let shown = candidate
             .to_str()
             .ok_or("candidate path is not valid UTF-8")?;
-        if media_pins::extension(shown)? != pin.extension {
+        if candidate_extension(shown,aaf_document)? != pin.extension {
             return Err(format!(
                 "candidate extension differs from pinned original '{}'",
                 id
@@ -365,7 +371,7 @@ fn plan(p: &Project, a: &Value) -> Result<Plan, String> {
         let fp=if let Some(fp)=native_fingerprint(p,old,&candidate)?{fp}else{if matches!(pin.extension.as_str(),"dng"|"kimoyuv10"){return Err("native DNG/OP1a relink requires existing reviewed source binding".into())}crate::proxy::fingerprint(&candidate)?};
         media_pins::check_fingerprint(&pin, &fp, id)?;
         if pre.as_ref().is_some_and(|v|v.sha256!=fp.sha256||v.stamp!=fp.stamp){return Err("OP1a candidate changed through native path resolution".into())}
-        if !crate::ext::verified_op1a_source::inspect_reviewed_member(p,old,&candidate)? && !crate::ext::verified_dng::inspect_reviewed_member(p,old,&candidate)? && !crate::ext::verified_dpx::inspect_reviewed_member(p, old, &candidate)? { media_pins::inspect(old, &candidate)?; }
+        if !crate::ext::verified_op1a_source::inspect_reviewed_member(p,old,&candidate)? && !crate::ext::aaf_tools::verified_external_edit::inspect_reviewed_member(p,old,&candidate)? && !crate::ext::verified_dng::inspect_reviewed_member(p,old,&candidate)? && !crate::ext::verified_dpx::inspect_reviewed_member(p, old, &candidate)? { media_pins::inspect(old, &candidate)?; }
         if let Some(d) = record(p, shown) {
             if d.size != 0 && d.size != pin.bytes
                 || (!d.sha256.is_empty() && (d.hash_mode != "full" || d.sha256 != pin.sha256))

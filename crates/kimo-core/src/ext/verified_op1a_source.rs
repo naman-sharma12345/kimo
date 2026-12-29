@@ -17,6 +17,9 @@ use std::{
     sync::Arc,
 };
 
+#[path="verified_op1a_source/dissolve.rs"] mod dissolve;
+pub(crate) use dissolve::{Dissolve,has as has_picture_dissolves,validate as validate_picture_dissolves,render_active as render_picture_dissolve,isolated_editorial};
+
 const W: usize = 1920;
 const H: usize = 1080;
 const PIX: usize = W * H;
@@ -375,7 +378,9 @@ pub(crate) fn guard_editorial_handoff(p: &Project, name: &str, args: &Value) -> 
         {
             return Ok(());
         }
-        let selected = args.get("track_id").and_then(Value::as_str);
+        // Only these three exporters actually scope by track ID. Whole-project
+        // and group-scoped exporters must not be bypassed with an ignored key.
+        let selected = matches!(name,"export_edl"|"export_reel_edl"|"export_verified_otio").then(||args.get("track_id").and_then(Value::as_str)).flatten();
         if p.tracks
             .iter()
             .filter(|t| selected.is_none_or(|id| id == t.id))
@@ -1344,8 +1349,9 @@ fn ingest(_: &mut Session, a: &Value) -> Result<Value, String> {
     )
 }
 pub fn commands() -> Vec<Command> {
-    vec![Command{name:"ingest_verified_foreign_op1a_source",mutates:false,description:"Admit a reviewed foreign 1080p25 VC-3 OP1a source into an editable linked picture/PCM project. Strict physical bounded KLV, primer, complete package graph, CBE index/RIP, exact VC3 CID1235, 10-bit legal co-sited BT709 and two physical mono PCM24 FL/FR shared-stereo MCA tracks before optional trusted BBC/FFmpeg decoding. Preserve immutable original full SHA, exact timecode label and complete native YUV10/PCM code inventory; native portable timed .kimoyuv10 plus exact 48k stereo PCM24 WAV, reviewed display-relative signed BT.1886 extension (no RGB8, inferred ODT or clamp), explicit record start, linked native editing, no overwrite.",
-schema:obj(vec![("source_path",s("absolute reviewed foreign MXF source file")),("source_sha256",s("externally reviewed full original SHA-256")),("input_profile",json!({"type":"string","enum":[PROFILE]})),("audio_role",json!({"type":"string","enum":[ROLE]})),("record_start_frame",json!({"type":"integer","minimum":0,"maximum":MAX_RECORD-1})),("dest_dir",s("new absolute portable editable project directory")),("max_work_mib",json!({"type":"integer","minimum":192,"maximum":2048,"default":512}))],&["source_path","source_sha256","input_profile","audio_role","record_start_frame","dest_dir"]),run:ingest}]
+    let mut cmds=vec![Command{name:"ingest_verified_foreign_op1a_source",mutates:false,description:"Admit a reviewed foreign 1080p25 VC-3 OP1a source into an editable linked picture/PCM project. Strict physical bounded KLV, primer, complete package graph, CBE index/RIP, exact VC3 CID1235, 10-bit legal co-sited BT709 and two physical mono PCM24 FL/FR shared-stereo MCA tracks before optional trusted BBC/FFmpeg decoding. Preserve immutable original full SHA, exact timecode label and complete native YUV10/PCM code inventory; native portable timed .kimoyuv10 plus exact 48k stereo PCM24 WAV, reviewed display-relative signed BT.1886 extension (no RGB8, inferred ODT or clamp), explicit record start, linked native editing, no overwrite.",
+schema:obj(vec![("source_path",s("absolute reviewed foreign MXF source file")),("source_sha256",s("externally reviewed full original SHA-256")),("input_profile",json!({"type":"string","enum":[PROFILE]})),("audio_role",json!({"type":"string","enum":[ROLE]})),("record_start_frame",json!({"type":"integer","minimum":0,"maximum":MAX_RECORD-1})),("dest_dir",s("new absolute portable editable project directory")),("max_work_mib",json!({"type":"integer","minimum":192,"maximum":2048,"default":512}))],&["source_path","source_sha256","input_profile","audio_role","record_start_frame","dest_dir"]),run:ingest}];
+    cmds.extend(dissolve::tools()); cmds
 }
 
 #[cfg(test)]

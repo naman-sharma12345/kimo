@@ -1020,6 +1020,12 @@ pub(crate) fn run(s: &mut Session, a: &Value) -> Result<Value, String> {
     let incoming = str_arg(a, "theirs")?;
     let b = read_revision(s, base)?;
     let t = read_revision(s, incoming)?;
+    if [&b.p, &t.p, &s.project].into_iter().any(crate::ext::aaf_tools::verified_external_edit::has_project) {
+        return Err("verified editorial merge cannot transfer reviewed foreign AAF admission state; use coherent portable project delivery".into());
+    }
+    if [&b.p, &t.p, &s.project].into_iter().any(crate::ext::verified_op1a_source::has_picture_dissolves) {
+        return Err("verified editorial merge cannot transfer reviewed native picture dissolve state; clear it explicitly first".into());
+    }
     if [&b.p, &t.p, &s.project]
         .into_iter()
         .any(crate::av_link::managed_recorder_crossfade_has)

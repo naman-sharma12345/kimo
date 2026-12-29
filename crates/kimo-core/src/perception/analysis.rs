@@ -128,6 +128,7 @@ pub fn render(ss: &mut Session, r: &Request) -> Result<Image, String> {
     let mut p = ss.project.clone();
     let t = r.time;
     if let Some(id) = r.source.strip_prefix("clip:") {
+        p.editorial=crate::ext::verified_op1a_source::isolated_editorial(&p);
         let c = p
             .find_clip(id)
             .ok_or("invalid_source: clip not found")?

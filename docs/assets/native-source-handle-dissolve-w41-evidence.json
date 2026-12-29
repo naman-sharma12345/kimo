@@ -1,0 +1,112 @@
+{
+  "binary_sha256": "3b84326787e7f4a15b91685dd8d5e9cacb6c39cc559862457d21289a577cca78",
+  "source_mxf_sha256": "c154f75e94840ee0122e4d5b0c6ffacf369fc1608bbaba4d30460b1a81f7a1e9",
+  "actual_source_order": [
+    0,
+    1,
+    2,
+    0,
+    3,
+    1,
+    0,
+    2,
+    3,
+    0,
+    1,
+    2
+  ],
+  "record_range": [
+    11,
+    15
+  ],
+  "all_picture_words": 49766400,
+  "picture": [
+    {
+      "record_frame": 10,
+      "words": 8294400,
+      "sha256": "343136f3713a6468b0fccdab39301aec87eaaf5235f4e60c1ebbd724e86e5b90"
+    },
+    {
+      "record_frame": 11,
+      "words": 8294400,
+      "sha256": "6cfaa59cd2ec291fa2bde7f42cd2c16e934bf21b400c69bc8dac8cc8771b3e50"
+    },
+    {
+      "record_frame": 12,
+      "words": 8294400,
+      "sha256": "9471b9e28f686368b3f7409ae5425936414d87a0398a69c88107b3f069854bc8"
+    },
+    {
+      "record_frame": 13,
+      "words": 8294400,
+      "sha256": "8e273195b8871cdc6a48efae5dd95f2269a79b002a96dd5ae530cf472e789e44"
+    },
+    {
+      "record_frame": 14,
+      "words": 8294400,
+      "sha256": "1bd05074d27eb0ec4276b8ad8b4cd60ff92190927f88eaf8c18476ac337dc44c"
+    },
+    {
+      "record_frame": 15,
+      "words": 8294400,
+      "sha256": "343136f3713a6468b0fccdab39301aec87eaaf5235f4e60c1ebbd724e86e5b90"
+    }
+  ],
+  "audio_unchanged": {
+    "words": 46080,
+    "sha256": "6ee22cb75503458736819b08f41c487658544263f47a41ace946e598e8ecffb7"
+  },
+  "overlay": {
+    "exterior_pixels": 2066112,
+    "interior_pixels": 1536,
+    "composite_sha256": "9fde71821347a85f9793a44dae56f257d8abde7ebe978cabf953be486c546e82",
+    "nominal_overlay_sha256": "795fd95d65f246fb50be718e32a3b1b54510fae4e8e52d2fca359528619f50d4"
+  },
+  "typed_refusals": [
+    {
+      "tool": "plan_verified_picture_dissolve",
+      "code": "other",
+      "message": "plan_verified_picture_dissolve: reviewed picture dissolve lacks complete original source handles (no freeze or clamp)"
+    },
+    {
+      "tool": "apply_verified_picture_dissolve",
+      "code": "other",
+      "message": "apply_verified_picture_dissolve: reviewed picture dissolve plan digest changed"
+    },
+    {
+      "tool": "plan_verified_picture_dissolve",
+      "code": "invalid_state",
+      "message": "plan_verified_picture_dissolve: reviewed picture dissolve slot already occupied; clear existing transition first"
+    },
+    {
+      "tool": "export_timeline",
+      "code": "other",
+      "message": "export_timeline: editorial locator handoff cannot encode reviewed foreign OP1a native decoded-code source; deliver a rendered reviewed plate or unrelated track; ignored unknown argument 'track_id' (valid: format, overwrite, path, relative_paths)\narguments of export_timeline: path: string (required) \u2014 file to write; format: fcp7|fcpxml|otio; overwrite: boolean; relative_paths: boolean \u2014 write media paths relative to the file where the format allows"
+    },
+    {
+      "tool": "export_aaf",
+      "code": "other",
+      "message": "export_aaf: editorial locator handoff cannot encode reviewed foreign OP1a native decoded-code source; deliver a rendered reviewed plate or unrelated track; ignored unknown argument 'track_id' (valid: audio_post, embedded_handles, format, overwrite, path)\narguments of export_aaf: path: string (required) \u2014 .aaf or .omf file; audio_post: boolean \u2014 strict linked PCM WAV sound edit handoff, AAF only; embedded_handles: integer \u2014 With audio_post:true, create-only AAF: exact embedded PCM\u2026; format: aaf|omf; overwrite: boolean"
+    },
+    {
+      "tool": "render_float_exr",
+      "code": "other",
+      "message": "render_float_exr: pinned original 'asset2' content identity mismatch: expected full SHA-256 41d404bb4b0c062d53f2adb11e1c83bd01ffba6928a6901dc7c37edb1349217a, 99532880 bytes\narguments of render_float_exr: time: number (required) \u2014 timeline seconds; path: string (required) \u2014 output .exr"
+    },
+    {
+      "tool": "clear_verified_picture_dissolve",
+      "code": "track_locked",
+      "message": "clear_verified_picture_dissolve: reviewed picture dissolve track is locked; unlock before clearing"
+    }
+  ],
+  "panel_sha256": "576ba644ab4c2507631d1f63c59c7804e419540ba6411b08b5da5e2edd38e300",
+  "previous_reader_actual": {
+    "new_binary_sha256": "3b84326787e7f4a15b91685dd8d5e9cacb6c39cc559862457d21289a577cca78",
+    "old_binary_sha256": "75046b07eea383d83d5e71c16585476857cd16ae929eccb898f5512c06e15158",
+    "saved_project_sha256": "a38a4d354eccc04e6115e6cd8bfd2a15d77f420a01acb7d5b1c53148a5b95c3b",
+    "error": "load_project: project schema_version 37 is newer than this build supports (36); it was saved by kimo 26.12.1 (commit f37522c54aa0). Update kimo to open it.",
+    "unchanged_on_refusal": true
+  },
+  "first_final_picture_hashes_identical": true,
+  "first_final_pcm_identity": true
+}
