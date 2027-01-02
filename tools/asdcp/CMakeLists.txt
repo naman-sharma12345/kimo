@@ -1,0 +1,22 @@
+cmake_minimum_required(VERSION 3.16)
+project(kimo_asdcp_sound LANGUAGES CXX)
+# Supply a locally source-built, verified CineCert asdcplib checkout.
+# Do not download dependencies or binaries here.
+set(ASDCP_SOURCE_DIR "" CACHE PATH "Pinned asdcplib source directory")
+set(ASDCP_BUILD_DIR "" CACHE PATH "Pinned asdcplib static build directory")
+if(NOT EXISTS "${ASDCP_SOURCE_DIR}/src/AS_DCP.h")
+  message(FATAL_ERROR "Set ASDCP_SOURCE_DIR to pinned asdcplib 2.13.2 source")
+endif()
+find_library(ASDCP_LIBRARY NAMES asdcp libasdcp PATHS "${ASDCP_BUILD_DIR}/src" "${ASDCP_BUILD_DIR}/src/Release" NO_DEFAULT_PATH REQUIRED)
+find_library(KUMU_LIBRARY NAMES kumu libkumu PATHS "${ASDCP_BUILD_DIR}/src" "${ASDCP_BUILD_DIR}/src/Release" NO_DEFAULT_PATH REQUIRED)
+find_package(OpenSSL REQUIRED)
+find_package(Threads REQUIRED)
+add_executable(kimo_asdcp_sound kimo_asdcp_sound.cpp)
+target_compile_features(kimo_asdcp_sound PRIVATE cxx_std_17)
+target_include_directories(kimo_asdcp_sound PRIVATE "${ASDCP_SOURCE_DIR}/src" "${ASDCP_BUILD_DIR}/src")
+target_link_libraries(kimo_asdcp_sound PRIVATE "${ASDCP_LIBRARY}" "${KUMU_LIBRARY}" OpenSSL::Crypto Threads::Threads)
+# Separate executable and digest/environment contract from the sound bridge.
+add_executable(kimo_asdcp_picture kimo_asdcp_picture.cpp)
+target_compile_features(kimo_asdcp_picture PRIVATE cxx_std_17)
+target_include_directories(kimo_asdcp_picture PRIVATE "${ASDCP_SOURCE_DIR}/src" "${ASDCP_BUILD_DIR}/src")
+target_link_libraries(kimo_asdcp_picture PRIVATE "${ASDCP_LIBRARY}" "${KUMU_LIBRARY}" OpenSSL::Crypto Threads::Threads)

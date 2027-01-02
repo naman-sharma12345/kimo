@@ -157,10 +157,15 @@ pub fn check_project(p: &crate::model::Project, l: &Limits) -> Result<(), String
     crate::sequence::revisions::validate(p)?;
     crate::sequence::pins::validate(p)?;
     crate::media_pins::validate(p)?;
+    crate::ext::verified_dpx::validate_project(p)?;
+    crate::ext::verified_dng::validate_project(p)?;
+    crate::ext::verified_op1a_source::validate_project(p)?;
+    crate::ext::verified_op1a_source::validate_picture_dissolves(p)?;
+    crate::ext::aaf_tools::verified_external_edit::validate_project(p)?;
     crate::av_link::validate(p)?;
     crate::audio::crossfade::validate_project(p)?;
     crate::audio::tempo::validate_project(p)?;
-    if let Some(g)=&p.surround_mix{g.validate(&p.tracks)?;g.validate_assets(&p.assets)?;}
+    if let Some(g)=&p.surround_mix{g.validate(&p.tracks)?;g.validate_assets(&p.assets)?;g.validate_spectral_project(p)?;}
     p.grade_scopes.validate(p)?;
     crate::scene3d::validate_holdout_project(p)?;
     crate::ext::st_map::validate_project(p)?;

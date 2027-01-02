@@ -39,7 +39,7 @@ impl FrameCache {
 
 /// Render through the cache: hit = copy of the stored frame, miss = render + store.
 pub fn render_cached(fc: &mut FrameCache, p: &Project, t: f64, cache: &crate::render::Cache) -> Result<Frame, String> {
-    if crate::render::original_vfr::has_project(p)||crate::ext::flat_exr_aux::project_has_crypto(p){crate::render::original_vfr::verify_used(p)?;crate::ext::flat_exr_aux::verify_crypto_project(p)?;return crate::render::render_frame(p,t,cache);}
+    if (crate::render::original_vfr::has_project(p)||crate::ext::verified_dpx::has_project(p)||crate::ext::verified_dng::has_project(p)||crate::ext::verified_op1a_source::has_project(p))||crate::ext::flat_exr_aux::project_has_crypto(p){crate::render::original_vfr::verify_used(p)?;crate::ext::flat_exr_aux::verify_crypto_project(p)?;return crate::render::render_frame(p,t,cache);}
     let k = key(p, t, false) ^ cache.proxy_variant(); if let Some(f) = fc.get(k) { return Ok(f); }
     let f = crate::render::render_frame(p, t, cache)?; fc.put(k, &f); Ok(f)
 }

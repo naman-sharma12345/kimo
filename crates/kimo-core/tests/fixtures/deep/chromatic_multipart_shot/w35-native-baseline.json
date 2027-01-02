@@ -1,0 +1,34 @@
+{
+  "source_commit": "5aedff471434",
+  "native_sha256": "04b5c55d7294ceaba086e8cd74a5c2795c0e8e298de3865168f247032f942d2b",
+  "originals": {
+    "Veil-1.exr": "aeb126c1c5cee806a49ca5ee9184a2a1e5943a539a73f81d3b73e50947e73283",
+    "Flare-0.exr": "a9a9ed012a0e98e258765c7563f4556668381a118e9499422cb68a09cdd3cff3",
+    "back-0.exr": "04fe4740f332cb947d2f118a1e83578056df5f4df216bb5fb7fd8031b6e3dacd",
+    "Flare-1.exr": "c4be3df102d4da30b9a870710f5d9d4601d46cf4f6fe42efa65e603e476969b2",
+    "back-1.exr": "7a0d210e44bc1c26b652587a5076c926bab9995a9a2fd76227d65bf6baa91995",
+    "Core-1.exr": "1344eaae5c372013725e18e47c3be3f40d8eac7574914398e51cf273d2ef0197",
+    "Veil-0.exr": "c56865adc31e9c9fa186bab0f14f4868685fc8109933ae8dfc0c365ab6b4207c",
+    "Core-0.exr": "1097c16dd7459228a481e5f1b7a80bc540eb2071ddcd94b5f12bdfe46b380c7c"
+  },
+  "plates": {
+    "utility": [
+      "2df9ce08137238a3a7d2926a463c4d65c8cb8baa2ba87a744815157a48224337",
+      "4d2b7c60a2c7c79a3dda5270dade5fbaee1099a918ec8b6f3360da0a03a77ed9"
+    ],
+    "beauty": [
+      "3c57d4cf980484312fb649f00a0f30fd3c5faa95f10c161024bf642272ca5782",
+      "01c60cd704c556d09dd728c3b8406a711fdb924062f97dd4f29363f69f4f2d0d"
+    ]
+  },
+  "groups": {
+    "utility": [
+      "23a5d32c951109e5daf8e6e89e2c2be1fc6fcc487038b81bf0844f1ac61c7682",
+      "22b8ea30f03ef12648865be250840b6071ea0ecd420abf80d37391feeabec8e6"
+    ],
+    "beauty": [
+      "3c57d4cf980484312fb649f00a0f30fd3c5faa95f10c161024bf642272ca5782",
+      "01c60cd704c556d09dd728c3b8406a711fdb924062f97dd4f29363f69f4f2d0d"
+    ]
+  }
+}

@@ -395,6 +395,142 @@ pub fn commands() -> Vec<Command> {
     let required=deep_density_delivery["required"].as_array_mut().unwrap();
     required.retain(|v|v!="gain_rgb");
     required.extend([json!("density_scale"),json!("density_contract")]);
+    let mut chromatic_recorded_light_shot=deep_delivery.clone();
+    chromatic_recorded_light_shot["properties"].as_object_mut().unwrap().remove("gain_rgb");
+    chromatic_recorded_light_shot["properties"]["additive_group_contract"]=json!({"type":"string","enum":["reviewed_disjoint_component_associated_contributions_in_beauty"]});
+    chromatic_recorded_light_shot["properties"]["groups"]=json!({"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","properties":{"name":{"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_]{0,31}$"},"gain_rgb":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":0,"maximum":64}}},"required":["name","gain_rgb"],"additionalProperties":false},"description":"Declare every native stored additive group as NAME.R/G/B; use unity to retain a group. All groups inherit the original component opacities."});
+    let required=chromatic_recorded_light_shot["required"].as_array_mut().unwrap();
+    required.retain(|v|v!="gain_rgb"); required.extend([json!("groups"),json!("additive_group_contract")]);
+    let mut light_space_shadow=object_sequence.clone();
+    let props=light_space_shadow["properties"].as_object_mut().unwrap();props.remove("gain_rgb");
+    props.insert("association".into(),json!({"type":"string","enum":["component_associated_scene_linear"]}));
+    props.insert("shadow_width".into(),json!({"type":"integer","minimum":1,"maximum":4096}));
+    props.insert("shadow_height".into(),json!({"type":"integer","minimum":1,"maximum":4096}));
+    props.insert("light_projection_id".into(),json!({"type":"string","pattern":"^[0-9a-f]{64}$","description":"Reviewed calibrated shared external orthographic directional light-space projection identity"}));
+    props.insert("light_depth_units".into(),json!({"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_]{0,31}$"}));
+    props.insert("light_ray_model".into(),json!({"type":"string","enum":["orthographic_directional_texel_center_dyadic_65536_v1"]}));
+    props.insert("direct_light_group".into(),json!({"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_]{0,31}$"}));
+    props.insert("recorded_light_groups".into(),json!({"type":"array","minItems":1,"maxItems":8,"uniqueItems":true,"items":{"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_]{0,31}$"}}));
+    props.insert("direct_light_contract".into(),json!({"type":"string","enum":["reviewed_unshadowed_selected_direct_light_group_in_beauty"]}));
+    props.insert("receiver_part_name".into(),json!({"type":"string","minLength":1,"maxLength":255}));
+    props.insert("compression".into(),compression());
+    props.insert("output_dir".into(),s("New reviewed native camera deep receiver delivery; no overwrite"));
+    let frame=&mut props.get_mut("frames").unwrap()["items"];
+    frame["properties"].as_object_mut().unwrap().remove("opaque_background");
+    frame["properties"]["shadow_map"]=json!({"type":"object","additionalProperties":false,"properties":{"source_path":{"type":"string"},"bytes":{"type":"integer","minimum":8},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"source_part_index":{"type":"integer","minimum":0,"maximum":63},"source_part_name":{"type":"string","minLength":1,"maxLength":255}},"required":["source_path","bytes","sha256"]});
+    frame["required"].as_array_mut().unwrap().push(json!("shadow_map"));
+    let required=light_space_shadow["required"].as_array_mut().unwrap();required.retain(|x|x!="gain_rgb");
+    required.extend(["shadow_width","shadow_height","light_projection_id","light_depth_units","light_ray_model","direct_light_group","recorded_light_groups","direct_light_contract"].map(|x|json!(x)));
+    let mut asset_patch=object_sequence.clone();
+    let props=asset_patch["properties"].as_object_mut().unwrap();
+    props.insert("association".into(),json!({"type":"string","enum":["component_associated_scene_linear"]}));
+    props.insert("output_dir".into(),s("New sealed native selective render-version replacement delivery; never overwrite"));
+    props.insert("camera_depth_units".into(),json!({"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_]{0,31}$"}));
+    props.insert("replacement_contract".into(),json!({"type":"string","enum":["reviewed_unculled_independent_native_camera_samples"]}));
+    props.insert("native_aov_channels".into(),json!({"type":"array","maxItems":16,"uniqueItems":true,"items":{"type":"string","pattern":"^[A-Za-z0-9_.-]{1,128}$"},"description":"All additional native words explicitly admitted as opaque original AOVs; may be empty. No inferred AOV meaning."}));
+    props.insert("base_part_name".into(),json!({"type":"string","minLength":1,"maxLength":255}));
+    props.insert("compression".into(),compression());
+    let f=&mut props.get_mut("frames").unwrap()["items"];
+    f["properties"]["camera_projection_id"]=json!({"type":"string","pattern":"^[0-9a-f]{64}$","description":"Actual matching calibrated camera-ray projection SHA256 of both original sources at this frame"});
+    f["properties"]["replacement"]=json!({"type":"object","additionalProperties":false,"properties":{"source_path":{"type":"string"},"bytes":{"type":"integer","minimum":8},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"source_part_index":{"type":"integer","minimum":0,"maximum":63},"source_part_name":{"type":"string","minLength":1,"maxLength":255}},"required":["source_path","bytes","sha256"]});
+    f["required"].as_array_mut().unwrap().extend([json!("camera_projection_id"),json!("replacement")]);
+    asset_patch["required"].as_array_mut().unwrap().extend(["camera_depth_units","replacement_contract","native_aov_channels"].map(|x|json!(x)));
+    let mut diffuse_texture=object_sequence.clone();
+    let props=diffuse_texture["properties"].as_object_mut().unwrap();
+    props.insert("association".into(),json!({"type":"string","enum":["component_associated_scene_linear"]}));
+    props.insert("output_dir".into(),s("New native selected diffuse material retexture shot; no overwrite"));
+    props.insert("uv_chart_id".into(),json!({"type":"string","pattern":"^[0-9a-f]{64}$"}));
+    props.insert("uv_coordinate_model".into(),json!({"type":"string","enum":["explicit_texel_center_dyadic_65536_v1"]}));
+    props.insert("diffuse_contract".into(),json!({"type":"string","enum":["reviewed_diagonal_independent_component_diffuse_in_beauty"]}));
+    props.insert("native_aov_channels".into(),json!({"type":"array","maxItems":16,"uniqueItems":true,"items":{"type":"string","pattern":"^[A-Za-z0-9_.-]{1,128}$"},"description":"All other original native opaque AOVs (optional values but explicit list, even when empty); unchanged."}));
+    props.insert("receiver_part_name".into(),json!({"type":"string","minLength":1,"maxLength":255}));
+    props.insert("compression".into(),compression());
+    props.insert("texture".into(),json!({"type":"object","additionalProperties":false,"properties":{"source_path":{"type":"string"},"bytes":{"type":"integer","minimum":8},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"width":{"type":"integer","minimum":1,"maximum":4096},"height":{"type":"integer","minimum":1,"maximum":4096}},"required":["source_path","bytes","sha256","width","height"],"description":"Single reviewed static scene-linear FLOAT RGB uncompressed reflectance image; exact material chart declaration, no alpha or time/view transform."}));
+    diffuse_texture["required"].as_array_mut().unwrap().extend(["uv_chart_id","uv_coordinate_model","diffuse_contract","native_aov_channels","texture"].map(|x|json!(x)));
+    let mut chromatic_depth_partition=deep_delivery.clone();
+    let p=chromatic_depth_partition["properties"].as_object_mut().unwrap();
+    for n in ["gain_rgb","selection","tile_size"] {p.remove(n);}
+    p.insert("cuts".into(),json!({"type":"array","minItems":1,"maxItems":7,"items":{"type":"number","exclusiveMinimum":0},"description":"Finite strictly increasing physical depth cuts after canonical binary32 conversion; resulting 2..8 half-open exhaustive native bands"}));
+    p.insert("recorded_light_groups".into(),json!({"type":"array","maxItems":8,"uniqueItems":true,"items":{"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_]{0,31}$"},"description":"Every optional original complete native FLOAT NAME.R/G/B recorded group, sharing the base component opacities"}));
+    p.insert("additive_group_contract".into(),json!({"type":"string","enum":["reviewed_disjoint_component_associated_contributions_in_beauty"]}));
+    let required=chromatic_depth_partition["required"].as_array_mut().unwrap();
+    required.retain(|v|v!="gain_rgb" && v!="selection");required.push(json!("cuts"));
+    let mut chromatic_contribution_shot = object_sequence.clone();
+    let props=chromatic_contribution_shot["properties"].as_object_mut().unwrap();
+    for key in ["id_channel","id_high_channel","selection","source_part_index"]{props.remove(key);}
+    props.insert("association".into(),json!({"type":"string","enum":["component_associated_scene_linear"]}));
+    props.insert("output_dir".into(),s("New verified multi-plate native FLOAT contribution AOV sequence package"));
+    props.insert("plates".into(),json!({"type":"array","minItems":2,"maxItems":8,"items":{"type":"object","properties":{"name":{"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_]{0,31}$"},"role":{"type":"string","enum":["beauty","holdout"]},"id_channel":{"type":"string"},"id_high_channel":{"type":"string"}},"required":["name","role"],"additionalProperties":false}}));
+    props.insert("frames".into(),json!({"type":"array","minItems":1,"maxItems":128,"items":{"type":"object","properties":{"frame":{"type":"integer","minimum":0},"sources":{"type":"array","minItems":2,"maxItems":8,"items":{"type":"object","properties":{"plate":{"type":"string"},"source_path":{"type":"string"},"bytes":{"type":"integer","minimum":8},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"source_part_index":{"type":"integer","minimum":0,"maximum":63}},"required":["plate","source_path","bytes","sha256"],"additionalProperties":false}},"opaque_background":{"type":"object","properties":{"path":{"type":"string"},"bytes":{"type":"integer","minimum":8},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}},"required":["path","bytes","sha256"],"additionalProperties":false}},"required":["frame","sources"],"additionalProperties":false}}));
+    let required=chromatic_contribution_shot["required"].as_array_mut().unwrap();
+    required.retain(|v|v!="id_channel" && v!="selection");required.push(json!("plates"));
+    chromatic_contribution_shot["properties"]["frames"]["items"]["properties"]["sources"]["items"]["properties"]["source_part_name"]=json!({"type":"string","minLength":1,"maxLength":255,"description":"Exact original standard multipart part name for explicit part index; required when multiple selected parts share a physical source file"});
+    let mut chromatic_spatial=chromatic_contribution_shot.clone();
+    chromatic_spatial["properties"]["width"]["maximum"]=json!(1024);
+    chromatic_spatial["properties"]["height"]["maximum"]=json!(1024);
+    chromatic_spatial["properties"]["plates"]["maxItems"]=json!(4);
+    chromatic_spatial["properties"]["frames"]["items"]["properties"]["sources"]["maxItems"]=json!(4);
+    chromatic_spatial["properties"]["spatial_grid_model"]=json!({"type":"string","enum":["renderer_4x4_equal_texel_center_row_major_v1"]});
+    chromatic_spatial["properties"]["coverage_contract"]=json!({"type":"string","enum":["reviewed_unaveraged_constant_optics_on_native_mask_lanes"]});
+    chromatic_spatial["properties"]["frames"]["items"]["properties"]["camera_sample_grid_id"]=json!({"type":"string","pattern":"^[0-9a-f]{64}$","description":"Exact calibrated original camera spatial sample grid identity, physically present on all original parts and actual 4x backing at this frame"});
+    chromatic_spatial["properties"]["frames"]["items"]["properties"]["opaque_background"]["description"]=json!("Optional actual registered 4xW by 4xH original uncompressed native FLOAT opaque RGB(A) backing at the exact original camera micro-ray grid and clock; one source sample per lane");
+    chromatic_spatial["properties"]["frames"]["items"]["required"].as_array_mut().unwrap().push(json!("camera_sample_grid_id"));
+    chromatic_spatial["required"].as_array_mut().unwrap().extend([json!("spatial_grid_model"),json!("coverage_contract")]);
+    let chromatic_volume=obj(vec![
+        ("output_dir",s("New sealed native unculled chromatic deep volume EXR shot directory")),
+        ("width",json!({"type":"integer","minimum":1,"maximum":1024})),
+        ("height",json!({"type":"integer","minimum":1,"maximum":1024})),
+        ("first_frame",json!({"type":"integer","minimum":0})),
+        ("rate",chromatic_contribution_shot["properties"]["rate"].clone()),
+        ("gamut",json!({"type":"integer","minimum":0,"maximum":4})),
+        ("reference_white_nits",json!({"type":"number","minimum":1,"maximum":10000})),
+        ("field_model",json!({"type":"string","enum":["reviewed_camera_space_piecewise_constant_extinction_emission_per_metre_v1"]})),
+        ("camera_model",json!({"type":"string","enum":["centred_dyadic_pinhole_camera_z_metres_v1"]})),
+        ("camera_slope_shift",json!({"type":"integer","minimum":1,"maximum":16,"description":"Exact centered pixel-center camera slopes (2x+1-W, H-2y-1)/2^shift, axial camera Z in metres."})),
+        ("grid",json!({"type":"object","additionalProperties":false,"properties":{
+            "dimensions":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"integer","minimum":1,"maximum":64}},
+            "origin_ticks":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"integer","minimum":-1048576,"maximum":1048576}},
+            "cell_ticks":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"integer","minimum":1,"maximum":2097152}},
+            "position_shift":{"type":"integer","minimum":0,"maximum":20}
+        },"required":["dimensions","origin_ticks","cell_ticks","position_shift"],"description":"Reviewed camera-space x-fast Cartesian field; native positions in exact dyadic metre ticks."})),
+        ("frames",json!({"type":"array","minItems":1,"maxItems":64,"items":{"type":"object","additionalProperties":false,"properties":{
+            "frame":{"type":"integer","minimum":0},"source_path":{"type":"string"},"bytes":{"type":"integer","minimum":92},
+            "sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}
+        },"required":["frame","source_path","bytes","sha256"]},"description":"Actual distinct original KDVOL001 physical coefficient fields; each header binds camera/grid config SHA, frame and exact source clock."})),
+        ("compression",compression())
+    ],&["output_dir","width","height","first_frame","rate","gamut","reference_white_nits","field_model","camera_model","camera_slope_shift","grid","frames"]);
+    let mut chromatic_shutter=chromatic_contribution_shot.clone();
+    let phase_sources=chromatic_contribution_shot["properties"]["frames"]["items"]["properties"]["sources"].clone();
+    let phase_background=chromatic_contribution_shot["properties"]["frames"]["items"]["properties"]["opaque_background"].clone();
+    chromatic_shutter["properties"]["plates"]["maxItems"]=json!(4);
+    chromatic_shutter["properties"]["source_first_frame"]=json!({"type":"integer","minimum":0,"description":"Exact source high-rate frame ID anchoring bin zero of the first output frame"});
+    chromatic_shutter["properties"]["source_rate"]=chromatic_shutter["properties"]["rate"].clone();
+    chromatic_shutter["properties"]["source_bins_per_frame"]=json!({"type":"integer","minimum":2,"maximum":8});
+    for n in ["shutter_open_bin","shutter_close_bin"]{chromatic_shutter["properties"][n]=json!({"type":"integer","minimum":0,"maximum":8});}
+    chromatic_shutter["properties"]["exposure_response_weights"]=json!({"type":"array","minItems":2,"maxItems":8,"items":{"type":"integer","minimum":1,"maximum":65535},"description":"Positive exact integer response weights over the aligned whole open shutter bins"});
+    chromatic_shutter["properties"]["phase_model"]=json!({"type":"string","enum":["reviewed_held_source_bin_representatives"]});
+    chromatic_shutter["properties"]["named_plate_ledgers"]=json!({"type":"boolean","description":"Optional time-integrated original plate radiance and absorbed fractions, not OVER layers"});
+    chromatic_shutter["properties"]["frames"]=json!({"type":"array","minItems":1,"maxItems":128,"items":{"type":"object","additionalProperties":false,"properties":{"frame":{"type":"integer","minimum":0},"phases":{"type":"array","minItems":2,"maxItems":8,"items":{"type":"object","additionalProperties":false,"properties":{"bin":{"type":"integer","minimum":0,"maximum":7},"source_frame":{"type":"integer","minimum":0},"sources":phase_sources,"opaque_background":phase_background},"required":["bin","source_frame","sources"]}}},"required":["frame","phases"]}});
+    chromatic_shutter["required"].as_array_mut().unwrap().extend(["source_first_frame","source_rate","source_bins_per_frame","shutter_open_bin","shutter_close_bin","exposure_response_weights","phase_model"].map(|v|json!(v)));
+    let mut chromatic_affine_shot=chromatic_contribution_shot.clone();
+    chromatic_affine_shot["properties"]["target_gamut"]=json!({"type":"integer","minimum":0,"maximum":4,"description":"Explicit target scene-linear RGB basis"});
+    chromatic_affine_shot["properties"]["adaptation"]=json!({"type":"string","enum":["bradford"]});
+    chromatic_affine_shot["required"].as_array_mut().unwrap().extend([json!("target_gamut"),json!("adaptation")]);
+    let apply_chromatic_affine=obj(vec![
+        ("source_package_dir",s("Reviewed sealed affine transport utility package directory")),
+        ("manifest_sha256",json!({"type":"string","pattern":"^[0-9a-f]{64}$"})),
+        ("provenance_sha256",json!({"type":"string","pattern":"^[0-9a-f]{64}$"})),
+        ("output_dir",s("New ordinary opaque target-basis EXR sequence directory")),
+        ("frames",json!({"type":"array","minItems":1,"maxItems":128,"items":{"type":"object","properties":{"frame":{"type":"integer","minimum":0},"opaque_background":{"type":"object","properties":{"path":{"type":"string"},"bytes":{"type":"integer","minimum":8},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}},"required":["path","bytes","sha256"],"additionalProperties":false}},"required":["frame","opaque_background"],"additionalProperties":false}})),
+    ], &["source_package_dir","manifest_sha256","provenance_sha256","output_dir","frames"]);
+    let mut verified_chromatic_multipart=chromatic_contribution_shot.clone();
+    verified_chromatic_multipart["properties"]["plates"]["items"]["required"]=json!(["name","role","id_channel"]);
+    verified_chromatic_multipart["properties"]["frames"]["items"]["properties"].as_object_mut().unwrap().remove("opaque_background");
+    verified_chromatic_multipart["properties"]["output_dir"]=s("New sealed standard native multipart OpenEXR shot sequence directory");
+    let mut chromatic_group_shot=chromatic_contribution_shot.clone();
+    chromatic_group_shot["properties"]["plates"]["items"]["required"]=json!(["name","role","id_channel"]);
+    chromatic_group_shot["properties"]["groups"]=json!({"type":"array","minItems":1,"maxItems":7,"items":{"type":"object","properties":{"name":{"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_]{0,31}$"},"matches":{"type":"array","minItems":1,"maxItems":64,"items":{"type":"object","properties":{"plate":{"type":"string"},"components":{"type":"object","minProperties":1,"maxProperties":16,"additionalProperties":{"type":"string","maxLength":4096}}},"required":["plate","components"],"additionalProperties":false}}},"required":["name","matches"],"additionalProperties":false}});
+    chromatic_group_shot["required"].as_array_mut().unwrap().push(json!("groups"));
     let chromatic_finish = obj(
         vec![
             (
@@ -537,7 +673,20 @@ pub fn commands() -> Vec<Command> {
         Command{name:"merge_deep_stack",description:"Merge up to 16 original deep plates in one optical-depth sweep, preserving coincident opaque multiplicity before one tidy EXR write.",mutates:false,schema:stack_merge,run:|_,a|deep::stack::run(true,a)},
         Command{name:"flatten_deep_stack",description:"Composite original deep beauty and optional holdout plates together in depth, without intermediate deep-write rounding, to associated RGBA.",mutates:false,schema:stack_flat,run:|_,a|deep::stack::run(false,a)},
         Command{name:"merge_deep_exr",description:"Combine deep RGBA,Z[,ZBack] EXRs in optical depth, split overlapping volumes and write a tidy float32 deep scanline or one-level tiled EXR. No flat-layer approximation.",mutates:false,schema:obj(two,&["source_path","other_path","path"]),run:|_,a|deep::run(Op::Merge,a)},
+        Command{name:"replace_verified_chromatic_deep_diffuse_texture_sequence",description:"Retexture selected native camera-deep point surfaces using recorded chart texel coordinates and independent diagonal diffuse response. Verify original stored diffuse product, preserve signed HDR unrounded response delta, exact identity words and all other native optical/ID/utility records. Static reviewed FLOAT RGB reflectance map; no inferred material/light decomposition, BRDF, GI or geometry.",mutates:false,schema:diffuse_texture,run:|_,a|deep::chromatic_diffuse_texture(a)},
+        Command{name:"replace_verified_chromatic_deep_object_sequence",description:"Replace selected original material/object IDs in reviewed unculled camera-native deep layers with a separately rendered selected-only asset. Exact registered native camera projection, complete dictionary and native declarations, preserve every original base survivor and donor word and order, atomic verified native shot. No inferred missing geometry, altered indirect lighting, depth merging, scalar matte or flatten.",mutates:false,schema:asset_patch,run:|_,a|deep::chromatic_asset_patch(a)},
+        Command{name:"transfer_verified_chromatic_deep_shadow_sequence",description:"Transfer reviewed light-space deep shadows onto selected camera-deep point surfaces. Edit recorded unshadowed direct-light group and original beauty using external orthographic absorption maps and exact native receiver texel coordinates. Evaluate point-before/partial volume optical transmission per dyadic filter tap, retain stable thin loss and near-opaque residual; preserve every other original sample, opacity, depth, IDs and manifest. No inferred light/geometry.",mutates:false,schema:light_space_shadow,run:|_,a|deep::chromatic_light_space_shadow(a)},
+        Command{name:"render_verified_chromatic_deep_volume_sequence",description:"Generate reusable native unculled component-associated deep volume EXRs. Uses reviewed camera-space piecewise-constant physical extinction and emission grids. Exact rational voxel boundary traversal, camera-axial Z/ZBack and physical oblique ray lengths; independent general and RGB extinction and signed emission. Native reopened count and sample-word ledgers. Strict calibrated dyadic pinhole and source SHA/clock; no inferred scattering, geometry or flat picture.",mutates:false,schema:chromatic_volume,run:|_,a|deep::chromatic_volume(a)},
+        Command{name:"render_verified_chromatic_deep_spatial_coverage_sequence",description:"Resolve actual renderer-native UINT low16 coverage masks on a fixed calibrated 4x4 equal spatial micro-ray grid. For each original micro-ray jointly solve unaveraged native chromatic beauty and absorption-only holdout point/volume records, exact /16 unrounded spatial average and named original optical ledgers. Optional actual registered 4x camera backing multiplied by same-lane residual before average. No guessed alpha/coverage/depth, temporal bins or OVER layer.",mutates:false,schema:chromatic_spatial,run:|_,a|deep::chromatic_spatial_coverage(a)},
+        Command{name:"render_verified_chromatic_deep_shutter_sequence",description:"Integrate reviewed original high-rate deep render phases at exact aligned shutter bins. Solve each simultaneous original optical scene only within its own time; exact integer-weighted unrounded light and independent RGB/general-A residuals plus optional original plate ledgers. Moving reviewed opaque background multiplies its own phase transmission before one final rational FLOAT round. No guessed motion, cross-time depth merge or scalar OVER.",mutates:false,schema:chromatic_shutter,run:|_,a|deep::chromatic_shutter_exposure(a)},
+        Command{name:"render_verified_chromatic_deep_affine_transport_sequence",description:"Deliver full signed target-basis affine transport from joint original component-associated deep optics. One reviewed linear RGB basis; M diag(T) M inverse, target radiance, separate source residuals and optional direct opaque target-basis finish from unrounded optical expansions. Explicit Bradford only. Not a scalar or per-color alpha picture.",mutates:false,schema:chromatic_affine_shot,run:|_,a|deep::chromatic_affine_transport(a)},
+        Command{name:"apply_verified_chromatic_deep_affine_transport_sequence",description:"Apply a sealed native affine optical utility to reviewed opaque target-basis backgrounds. FLOAT radiance and full signed 3x3 coefficients, one final FLOAT round and conservative coefficient-storage error bounds. No claim of original optical rerender or alpha OVER.",mutates:false,schema:apply_chromatic_affine,run:|_,a|deep::apply_chromatic_affine_transport(a)},
+        Command{name:"assemble_verified_chromatic_deep_multipart_sequence",description:"Publish verified native original deep parts as a standard named multipart EXR shot, preserving exact compressed payload blocks and ID manifests. Reopen every selected original part independently; strict registration, reviewed SHA256 and atomic no-clobber delivery. No recompression or optical merge.",mutates:false,schema:verified_chromatic_multipart,run:|_,a|deep::assemble_verified_chromatic_multipart_sequence(a)},
+        Command{name:"render_verified_chromatic_deep_contribution_sequence",description:"Render joint chromatic deep beauty and absorption-only holdout contributions into a verified multi-plate FLOAT AOV shot. Named additive radiance and four absorbed-coverage ledgers plus full residual transmission, never independent OVER layers. Optional reviewed opaque backing for all frames yields a verified ordinary picture subpackage from the same optical solve.",mutates:false,schema:chromatic_contribution_shot,run:|_,a|deep::chromatic_contribution_sequence(a)},
+        Command{name:"render_verified_chromatic_deep_group_sequence",description:"Partition a reviewed joint chromatic deep shot into disjoint artist-named object/material groups. Groups use each plate's complete stable UINT IDManifest tuples, plus exhaustive other. Native additive RGB and four absorbed fractions per group, direct joint RGB and full residual; optional reviewed opaque picture subpackage. No OVER layer, inferred IDs or new light transport.",mutates:false,schema:chromatic_group_shot,run:|_,a|deep::chromatic_group_sequence(a)},
         Command{name:"remap_verified_chromatic_deep_density_sequence",description:"Revise selected original chromatic homogeneous volume density in a verified native deep EXR shot. Recompute per-channel and general extinction and distributed associated emission, preserve untouched samples, depths and identities. Refuse selected point coverage, zero-times-infinite, FLOAT endpoint collapse and overflow; native deep delivery, no flatten.",mutates:false,schema:deep_density_delivery,run:|_,a|deep::remap_chromatic_density_sequence(a)},
+        Command{name:"partition_verified_chromatic_deep_depth_sequence",description:"Partition all original registered native component-associated deep samples into 2..8 exhaustive half-open physical depth bands. Preserve original IDs/manifest, sample order and complete uncut native words; clip crossing homogeneous depth intervals and physically scale every color/general opacity and associated original beauty/declared recorded RGB group. Atomic fully reopened native deep band packages, no inferred depth, scalar alpha or universal exact-recombine claim.",mutates:false,schema:chromatic_depth_partition,run:|_,a|deep::partition_chromatic_deep_depth_sequence(a)},
+        Command{name:"reweight_verified_chromatic_deep_light_group_sequence",description:"Revise stored additive native FLOAT light-group RGB in reviewed chromatic deep EXR shots. Select original materials by complete IDManifest and preserve component association. Exact original beauty deltas and binary64 group gains round once; untouched object/group words, per-color/general alpha, depth, sample order and native IDManifest remain intact. Complete native verified deep delivery; no new inferred lighting, density changes or flat picture.",mutates:false,schema:chromatic_recorded_light_shot,run:|_,a|deep::reweight_chromatic_light_group_sequence(a)},
         Command{name:"grade_verified_deep_delivery_sequence",description:"Deliver a reviewed shot of native deep EXRs with selected original object radiance graded. Original sample counts/order, depths, all four opacities, complete UINT identities and compressed IDManifest survive exactly. New lossless deep delivery package, not a flat editorial sequence; fully reopened, sealed source rechecks, explicit full-FLOAT RGB and homogeneous component-associated optics.",mutates:false,schema:deep_delivery,run:|_,a|deep::grade_deep_delivery_sequence(a)},
         Command{name:"grade_verified_chromatic_deep_object_sequence",description:"Grade named original deep objects through colored extinction and finish a verified opaque scene-linear shot. All original A/AR/AG/AB and depth records remain in the optical solve. Supply reviewed ordinary opaque backing unless every ray is truly opaque in all four channels; no scalar-alpha or isolated-foreground approximation.",mutates:false,schema:chromatic_object_grade,run:|_,a|deep::grade_chromatic_object_sequence(a)},
         Command{name:"render_verified_deep_object_sequence",description:"Render selected visible original deep-object contributions into a verified scene-linear FLOAT sequence. Associated RGBA comes from original deep sample RGB/opacity and stable standard IDManifest UINT/id2 mappings across all reviewed frames. All original samples participate in optical occlusion; no mixed-beauty RGB mask, object reveal, or independent OVER reconstruction. Exact source SHA/byte counts, rational clock, full origin-zero profile, native reopen, new package only.",mutates:false,schema:object_sequence,run:|_,a|deep::render_verified_object_sequence(a)},

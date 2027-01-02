@@ -1,0 +1,290 @@
+{
+  "native_source_commit": "f37522c54aa0",
+  "native_sha256": "3b84326787e7f4a15b91685dd8d5e9cacb6c39cc559862457d21289a577cca78",
+  "sdk": {
+    "original_samples": 54,
+    "selected_samples": 42,
+    "native_words_exact": 1404,
+    "raw_untouched_words": 1026,
+    "actually_changed_words": 204,
+    "exact_identity_components": 42,
+    "zero_original_albedo_nonzero_response_components": 12,
+    "filtered_albedo_hash_exact_frames": 2,
+    "sdk": "3.5.5",
+    "native_camera_finish": {
+      "beauty_words": 192,
+      "beauty_exact": 192,
+      "beauty_max_ulps": 0,
+      "utility_words": 1008,
+      "utility_exact": 1008,
+      "utility_max_ulps": 0
+    },
+    "exact_surviving_hdr_8": true,
+    "exact_zero_old_albedo_independent_response": true,
+    "exact_unrounded_bilinear_midpoint": true,
+    "identity_signed_words": true,
+    "refusals": [
+      "no-clobber",
+      "wrong-chart",
+      "wrong-uv-model",
+      "wrong-independent-contract",
+      "wrong-selection",
+      "stale-texture",
+      "wrong-texture-dims",
+      "unbound-aux",
+      "reuse-original",
+      "already-applied",
+      "unqueried-bad-texture",
+      "texture-extra-alpha",
+      "texture-color-declaration",
+      "texture-unsupported-compression",
+      "texture-wrong-static-role",
+      "texture-wrong-color-basis",
+      "invalid-original-diffuse-consistency",
+      "invalid-original-albedo",
+      "invalid-original-response",
+      "selected-camera-volume",
+      "off-grid-chart-coordinate",
+      "out-of-bounds-chart-coordinate",
+      "receiver-wrong-chart",
+      "receiver-wrong-clock",
+      "receiver-UV-color-declaration",
+      "receiver-nonselected-invalid-optical",
+      "receiver-unknown-full-identity",
+      "receiver-missing-physical-clock",
+      "replacement-beauty-overflow"
+    ]
+  },
+  "stock": {
+    "original_samples": 41778,
+    "selected_samples": 10115,
+    "native_words_exact": 1086228,
+    "raw_untouched_words": 995193,
+    "actually_changed_words": 91035,
+    "exact_identity_components": 0,
+    "zero_original_albedo_nonzero_response_components": 1618,
+    "filtered_albedo_hash_exact_frames": 3,
+    "stock_sha256": "54ae5e5fc70a655c78605ff5e4d3570dc16f136af60baaa6d64a78733b36cacb",
+    "license": "Aerial Shot Of Sea With Speedboat / bellergy / CC0 1.0",
+    "source_frame_indices": [
+      0,
+      3,
+      6
+    ],
+    "static_texture_stock_sha256": "594a274c6913561522863d3b0cf0e2e7721805813bf17d6ed4e9a3310bab3ba6",
+    "static_texture_license": "Mt Hood Aerial View / Pastelitodepapa / CC0 1.0",
+    "static_texture_frame": 24,
+    "exact_outside_pixels": [
+      5846,
+      5843,
+      5844
+    ],
+    "changed_pixels": [
+      3370,
+      3373,
+      3372
+    ],
+    "core_retextured_pixels": [
+      3075,
+      3074,
+      3077
+    ],
+    "native_original_camera_finish": {
+      "beauty_words": 110592,
+      "beauty_exact": 110592,
+      "beauty_max_ulps": 0,
+      "utility_words": 580608,
+      "utility_exact": 580608,
+      "utility_max_ulps": 0
+    },
+    "native_retexture_camera_finish": {
+      "beauty_words": 110592,
+      "beauty_exact": 110592,
+      "beauty_max_ulps": 0,
+      "utility_words": 580608,
+      "utility_exact": 580608,
+      "utility_max_ulps": 0
+    },
+    "late_receiver_refused": true,
+    "late_static_texture_refused": true,
+    "competing_destination_preserved": true,
+    "native_camera_timeline_replay_words": 221184,
+    "scope": "real stock controlled material texture and camera original backing, independent artist-authored native UV chart, original albedo, unit diffuse response, opacity and foreground depth; no inferred reflectance, BRDF, lighting or recovered stock geometry"
+  },
+  "sdk_texture_native_plane_hash_and_frame_statistics": {
+    "texture_original_rgb_plane_f32le_sha256": {
+      "B": "ac5163afb2fb6afb831008b191758ae593cfa2953a98c20f3d610bfffe688df4",
+      "G": "07da0bce1905f0550430dc5248717e54dac0c4e8df1be44b4f5703ec5d63e4ab",
+      "R": "2655350d8baf6d580e85bbed9c4c976ac558eade44b11ff0bdfa3607f606be10"
+    },
+    "selected_identity_sha256": "b81326c2af92029e4bc4f330faf74a7afadd93668260abb6ac9f2fc3bfca1a00",
+    "original_manifest_sha256": "62f6ef6d59e061df2aa2f337516f1b623ae8b171f1f4404ff0209a90309176b1",
+    "frame_statistics": [
+      {
+        "frame": 1001,
+        "filtered_albedo_hash": "e7f27652f365647b8774adb6cb080f264863e31d990c5520341b989282e62ade",
+        "stats": {
+          "changed_albedo_words": 33,
+          "changed_beauty_words": 36,
+          "changed_diffuse_words": 33,
+          "exact_identity_components": 21,
+          "nonzero_texture_taps": 42,
+          "selected_samples": 21,
+          "zero_original_albedo_nonzero_response_components": 6
+        }
+      },
+      {
+        "frame": 1002,
+        "filtered_albedo_hash": "db3bec8b5f59e716c7e713543c2a196085f6361bec18856643da8b5d6db779ad",
+        "stats": {
+          "changed_albedo_words": 33,
+          "changed_beauty_words": 36,
+          "changed_diffuse_words": 33,
+          "exact_identity_components": 21,
+          "nonzero_texture_taps": 42,
+          "selected_samples": 21,
+          "zero_original_albedo_nonzero_response_components": 6
+        }
+      }
+    ]
+  },
+  "stock_texture_native_plane_hash_and_frame_statistics": {
+    "texture_original_rgb_plane_f32le_sha256": {
+      "B": "2545131757110417c0376eb468ff01c7c1754cac506b1aeee32acd15ddcef047",
+      "G": "338f7bec274b62a032a600d35bac6b829241037386df73917b26926314975845",
+      "R": "c4692f9bdb59070ab77b0a57eae827b32912c9a956f2b03a8663184da9016ded"
+    },
+    "selected_identity_sha256": "b81326c2af92029e4bc4f330faf74a7afadd93668260abb6ac9f2fc3bfca1a00",
+    "original_manifest_sha256": "62f6ef6d59e061df2aa2f337516f1b623ae8b171f1f4404ff0209a90309176b1",
+    "frame_statistics": [
+      {
+        "frame": 1001,
+        "filtered_albedo_hash": "03d703701703a34f5e1c505185bdd18ef079b6cd3d8b1fe046a0029264b61713",
+        "stats": {
+          "changed_albedo_words": 10110,
+          "changed_beauty_words": 10110,
+          "changed_diffuse_words": 10110,
+          "exact_identity_components": 0,
+          "nonzero_texture_taps": 13478,
+          "selected_samples": 3370,
+          "zero_original_albedo_nonzero_response_components": 539
+        }
+      },
+      {
+        "frame": 1002,
+        "filtered_albedo_hash": "84420b94f7e4e09d3e76eed56b6363fd6704f5f605666629f73b9965f81587e1",
+        "stats": {
+          "changed_albedo_words": 10119,
+          "changed_beauty_words": 10119,
+          "changed_diffuse_words": 10119,
+          "exact_identity_components": 0,
+          "nonzero_texture_taps": 13492,
+          "selected_samples": 3373,
+          "zero_original_albedo_nonzero_response_components": 539
+        }
+      },
+      {
+        "frame": 1003,
+        "filtered_albedo_hash": "bfdd61d9451960c8c0662372ae4854b63411bfa0c97316e7e1843a837474f1f4",
+        "stats": {
+          "changed_albedo_words": 10116,
+          "changed_beauty_words": 10116,
+          "changed_diffuse_words": 10116,
+          "exact_identity_components": 0,
+          "nonzero_texture_taps": 13488,
+          "selected_samples": 3372,
+          "zero_original_albedo_nonzero_response_components": 540
+        }
+      }
+    ]
+  },
+  "sdk_original_exr_sha256": {
+    "back-0.exr": "ee589858ffb9393f64f4d9d9f3543a9546b3a751f31e70257777974122f54e75",
+    "back-1.exr": "62cb629eaee5ebb00e7d502adfd2f5031b34f36159a693e055701028b86e4f8a",
+    "receiver-0.exr": "345b8e97ea160b3ac8f10b8aa4307e94908a1513d28c293f3bda608c48b30aad",
+    "receiver-1.exr": "c6c789c280306a07c8816d8e963f2d89581cb96655c4d144765c46c20f79fcbf",
+    "texture.exr": "8c264f168fd762e6c48e59e708d96badbcbffe50d7628a4e9d9e6fdc2fcf0770",
+    "veil-0.exr": "f259a0450ff5899e0b790596f7bc7f950b2ca197b4632d61f8f65f7c30bcd3a3",
+    "veil-1.exr": "0e0f8ee18b60e384c464aed475d34abddabbb67f2a6ba82d7bf42e6d80d7b24d"
+  },
+  "sdk_native_exr_sha256": {
+    "native-finish/beauty/frame_00001001.exr": "a373926fbab97180c5368c39cee7cd2f28fc08ca0f1212f35b6dd16777e97c97",
+    "native-finish/beauty/frame_00001002.exr": "4af55b7fa9b658619c0e0d85317029ab6fc3e1eda652c518fe20c177304f5e0d",
+    "native-finish/frame_00001001.exr": "740919a551fd00a8985441d6ff6a937c3896e4e77cb8b62e3196af1e86e35599",
+    "native-finish/frame_00001002.exr": "cad0daaddf52e38a125fe371928c95ccb4cb59ff1d6c95d995643ce252215eb3",
+    "native-texture/frame_00001001.exr": "ffa444c5ed78c8943443465f16a20b99ec30fe657096c6b6891ee5bbfddcab51",
+    "native-texture/frame_00001002.exr": "91895e0dd2f50bf2a005b1ec2293af2b150039d63f6ab4fbe01961e93b4e87be"
+  },
+  "sdk_explicit_native_projection_sha256": {
+    "native-finish-base-0.exr": "e09d6a3a134b99d516930892c03722ed85f019c43c6c6a6ae73c483ca876c14e",
+    "native-finish-base-1.exr": "e86b832a6032956b8de429931b63af1a0d766155cf17e2b1d6ebb9880e114053"
+  },
+  "sdk_native_package_manifest_provenance_sha256": {
+    "native-finish/beauty/manifest.json": "d422197e72c4076cb79a0416128616b841fe437f4335b3f29bde8bca39bc707e",
+    "native-finish/beauty/provenance.json": "4f19c6b432a174134f173c6b7d584068dd3336bb73b2d8583eea085d292c3012",
+    "native-finish/manifest.json": "29de0b7b2b225229e6053d5a48f18bd544f9e8dec346ab69936509a117c0dddf",
+    "native-finish/provenance.json": "fe6254b0e80889f903127a9de814dff03bd20acbe4402ca6ae8fafe36cdc9f10",
+    "native-texture/manifest.json": "21d2b13cf442982319df3284969f3726b4f1b6f3f127847f50f04e8b675a0b60",
+    "native-texture/provenance.json": "da9b72c6c5e88754348b787d48bd21a75b40dce083303345a0868ecd7de8bc43"
+  },
+  "stock_original_exr_sha256": {
+    "back-0.exr": "59fe48e0efcd603b7671b550f581fdea47ca51d180f936f382bfd5ab1b8cb3f5",
+    "back-1.exr": "d894fdd4174171124781143b0372ce2d143ab699270d990a7da998c6b189094e",
+    "back-2.exr": "95af4b18f537011410422fb5dcd86d5805f2dec53b912d19d79621e998006363",
+    "original-reflectance-texture.exr": "65b10b02f7ebe2e42d7cb3004421ac1a2160d2fb7968c385ee804ed82653432c",
+    "receiver-0.exr": "29919b1cd6c1aa28c984379bdae7af8cb7bdfc1bb1d0b532f22a95954c4cbeeb",
+    "receiver-1.exr": "7e7ae5aef3f98bea026b738b9a8286e534c69049a65e7ee168ca4b1bf56b8e12",
+    "receiver-2.exr": "3e609c99a32063449e9b8f8931289638e6a60aa07ea526176665ffe0ea4cec4a",
+    "veil-0.exr": "18255782579d764c626d8a2fba5cb82f4f10d4c9afd313f07ae888a4681b765c",
+    "veil-1.exr": "04d342da2d956a3f89d75809c588b0aa6b9c0849002589a47c893ce08481dd7a",
+    "veil-2.exr": "d757e9417c65346230598c225ad4c399e2178a033f5e34b7d9c980520a8f60bc"
+  },
+  "stock_explicit_native_projection_sha256": {
+    "native-new-finish-base-0.exr": "bb962373ec7eaad3fc2c2c8f197741b5ccd0914f391ded73b8527d84073e2aa1",
+    "native-new-finish-base-1.exr": "af19ae1bce882b3c265260cd1091d364a67770bf84af49435e4a24271b42b41c",
+    "native-new-finish-base-2.exr": "be7d669f700cff6a3d3615d25dfc00026f12bcd3be4fbde3db023457ad586ffa",
+    "native-old-finish-base-0.exr": "f2b80201fac60e3a981386dbf3500ce0b686a614dbcab86ad371e7ffb99b5b00",
+    "native-old-finish-base-1.exr": "d9581d2918eb6bbf7f58cdd31293dc1a48e031c15cb4e6722ea5ba782050c525",
+    "native-old-finish-base-2.exr": "eb37a2a03140e76d64b63e66de51f4c30b820d1580db2583c493eef8b9b24d64"
+  },
+  "stock_native_exr_sha256": {
+    "native-new-finish/beauty/frame_00001001.exr": "dfebcf98b2ab3a2ac9b4a0ef30eb5932237a9b2039b93e21715bc44b77ec3c27",
+    "native-new-finish/beauty/frame_00001002.exr": "94644d1d3b9096182de592b54da04a1552cd7438548f3a9b58dd66a3b062b135",
+    "native-new-finish/beauty/frame_00001003.exr": "77377838d1da118836289f36d069d3a91bfbae31a71bacf3b70c79df46c141a0",
+    "native-new-finish/frame_00001001.exr": "33947107622f8a88596fb2ec7bfb736a4af3802cfe8d3b0ee78558adf263f614",
+    "native-new-finish/frame_00001002.exr": "7a61df389a832381a96a12b8b8f0efeaa13989188001dfbd9107e3e5ecfb7d56",
+    "native-new-finish/frame_00001003.exr": "9a4b105bca4d6fe9c3b0c22f40ff3c3de2798ae26b0b95691273a96029132e62",
+    "native-old-finish/beauty/frame_00001001.exr": "ce42dab27109c750fdfcd4deda5551145267783794219a6d64a7fceabec86b62",
+    "native-old-finish/beauty/frame_00001002.exr": "568ac9dc8e31a5a499a0bb4ada975d6f1b55d2a322de4b5e272b2cc33b4f6711",
+    "native-old-finish/beauty/frame_00001003.exr": "3022025b5ffa68fefc3125323885743bb415677158d9c9f185b0dcb80e2e4c22",
+    "native-old-finish/frame_00001001.exr": "06b4b008582729ae81d9f66b695e4533db88498e279cae69d61aa55f35901e1e",
+    "native-old-finish/frame_00001002.exr": "2a88f2402f48cbdb944e46957dce6c8e221f431c472572b5846e5c9093e50173",
+    "native-old-finish/frame_00001003.exr": "f07ebddbd0f295555439e289816375e0369dd3626731c7a8e3b2cf58a82ebe3c",
+    "native-retexture/frame_00001001.exr": "3d826a8e617322435db70ca7c5ef3ec34ad878a5fb865b866e8ec29b2ef1b7c6",
+    "native-retexture/frame_00001002.exr": "a7b17957e5815517a7ea90f9976e9c34931f842b96ac98e268b706ec127d9456",
+    "native-retexture/frame_00001003.exr": "581860f72568bb463fdc4431747086e5a8dc97bca99c52f6c6bc1c41d8d609de"
+  },
+  "stock_native_package_manifest_provenance_sha256": {
+    "native-new-finish/beauty/manifest.json": "3c282e2c70c9d7019fc39e2f2ee772f2fab18d5c0e8085162032bc6a18c85830",
+    "native-new-finish/beauty/provenance.json": "4f19c6b432a174134f173c6b7d584068dd3336bb73b2d8583eea085d292c3012",
+    "native-new-finish/manifest.json": "e2b3bbdca36d9985ffa3cc425568dd4439950bf917ff85b76b445e072b8881ac",
+    "native-new-finish/provenance.json": "a2ce60911552ba1f9fef3668bf274b00f4ad486e74274846e6254a162aebccae",
+    "native-old-finish/beauty/manifest.json": "d165c5025cff05bb14b1d20253459b343392dda562729bd52e7f60d1e7351943",
+    "native-old-finish/beauty/provenance.json": "4f19c6b432a174134f173c6b7d584068dd3336bb73b2d8583eea085d292c3012",
+    "native-old-finish/manifest.json": "abf418f80a7854961e17a3d86a887dec6fc6784f2b4e16ca62f7cf8c67caf545",
+    "native-old-finish/provenance.json": "16e3b327b76e1da6822b46d5b4b4350a636b04a000471f77046cde18c3d8dcc5",
+    "native-retexture/manifest.json": "400bd0c055244cc3e2cd3e427461ec468080d8eaf0829ac5184de460d5c7cb40",
+    "native-retexture/provenance.json": "080f49c45f0df0c305b12881ebd19728e5efcc782999fbce3d39120a38d77201"
+  },
+  "stock_timeline_exr_sha256": {
+    "timeline-native/frame_00000007.exr": "d55ee254ce391b57a2b2bd47cf791065c75478267d7afdca1a8df8de228abf99",
+    "timeline-native/frame_00000008.exr": "0fa3d3d7223b486e9031333d25cb17d1e221ba2c29c5d57978f04ace5cc87785",
+    "timeline-native/frame_00000009.exr": "a34e5a0393b30948676af5406908538828609e4f142c97ac480bd2537b2f6281",
+    "timeline-reloaded/frame_00000007.exr": "584228746e6ec3417d88d0e89bd20b5d6f0b89aa018aba5501846f9b446abf59",
+    "timeline-reloaded/frame_00000008.exr": "110295018bbba42132458d3e64d9e1bd26cf777a7c414480016ccefec04312bb",
+    "timeline-reloaded/frame_00000009.exr": "6efb74380c3164751edc374da6a729779834ceff3323748cf107b0807ae38f3e"
+  },
+  "sdk_native_retextured_projection_utility_and_beauty_frame_bytes_initial_final_identical": true,
+  "stock_native_retextured_projection_original_revised_utility_and_beauty_frame_bytes_initial_final_identical": true,
+  "panel_sha256": "fdc91508331006e68dba79fb401ad54d1de39da272997c83eb2182c86f0f8662"
+}

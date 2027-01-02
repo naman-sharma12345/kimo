@@ -8,6 +8,8 @@ mod plate;
 mod returned;
 // Stateless source-ordinal solve route; keep the reviewed MOV and member readers private.
 pub(crate) use returned::native_solve::{run as solve_native_plate,schema as solve_native_plate_schema};
+#[path="conform_source_media/scene_plate.rs"]
+mod scene_plate;
 use serde::Serialize;
 use std::{
     path::{Path, PathBuf},
@@ -950,5 +952,5 @@ pub fn commands() -> Vec<Command> {
         ("fps_num",n("exact output rate numerator; omit both for exact project rate")),("fps_den",n("exact rate denominator")),
         ("audio_mode",json!({"type":"string","enum":["keep","omit"],"default":"keep"})),
         ("max_output_mib",json!({"type":"integer","minimum":16,"maximum":32768,"default":4096}))],
-        &["asset_id","output_dir"]),run},plate::command(),returned::command(),returned::native_composite::command()]
+        &["asset_id","output_dir"]),run},plate::command(),returned::command(),returned::native_composite::command(),scene_plate::export_command(),scene_plate::return_command()]
 }

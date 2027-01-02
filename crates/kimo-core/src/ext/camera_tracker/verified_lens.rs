@@ -12,7 +12,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 #[path = "verified_lens/kernel.rs"]
-mod kernel;
+pub(crate) mod kernel;
 #[path = "verified_lens/survey_pose.rs"]
 mod survey_pose;
 pub(super) fn survey_command() -> Command { survey_pose::command() }

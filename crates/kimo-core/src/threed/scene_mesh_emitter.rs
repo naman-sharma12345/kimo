@@ -120,6 +120,14 @@ struct Group {
     weight: f64,
     min_gap: f64,
 }
+/// Exact actual geometric work for a photographed Lambertian receiver.
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+pub(crate) struct MeshReceiverStats {
+    pub groups_tested: u64,
+    pub sample_candidates: u64,
+    pub shadow_rays: u64,
+    pub blocked_rays: u64,
+}
 #[derive(Default)]
 pub(super) struct MeshLights {
     groups: Vec<Group>,
@@ -212,6 +220,53 @@ impl MeshLights {
             );
         }
         Ok(result)
+    }
+
+    /// Radiometric irradiance on an explicit analytic photographic plane.
+    /// Uses the exact same actual transformed emitter triangles, geometric
+    /// normals, equal-area samples, near-field certificate and target-face
+    /// finite visibility as mesh GGX. The analytic receiver is not a BVH
+    /// triangle; its exact intersection is the connection origin. All real
+    /// and virtual opaque geometry, including emitter's other triangles,
+    /// can block it. No artificial ambient, inverse-distance twice or
+    /// reconstructed photographic material is used.
+    pub fn receiver_irradiance(
+        &self, point:V3, normal:V3, g:&Geometry,
+        stats:&mut MeshReceiverStats, work:&mut u64,
+    )->Result<V3,String>{
+        if !bounded_vec(point) {return Err("invalid_photographic_mesh_light: receiver point outside world bounds".into());}
+        let mut rgb=[0.;3];
+        for group in &self.groups {
+            stats.groups_tested+=1;
+            let plane=dot(group.normal,sub(point,group.points[0]));
+            if plane<0. {continue;}
+            let gap=triangle_distance(point,group.points,group.normal,plane);
+            if !gap.is_finite()||gap==0.{return Err("invalid_mesh_emitter: photographic receiver intersects actual emitter triangle".into());}
+            if plane==0.{continue;}
+            if gap<group.min_gap{
+                return Err("invalid_mesh_emitter: photographic receiver too close to finite triangle for sample grid; increase subdivisions or separate emitter".into());
+            }
+            for &position in &group.positions{
+                stats.sample_candidates+=1;
+                let delta=sub(position,point);let distance=length(delta);let square=distance*distance;
+                if square<=0.||!square.is_finite(){return Err("invalid_mesh_emitter: photographic sample distance outside representable integration scale".into());}
+                let direction=delta.map(|v|v/distance);
+                let emit=(-dot(group.normal,direction)).clamp(0.,1.);
+                let receive=dot(normal,direction).clamp(0.,1.);
+                if emit==0.||receive==0.{continue;}
+                let ray=Ray{origin:point,direction,t_min:0.,t_max:distance};
+                stats.shadow_rays+=1;
+                if g.index.closest(&ray,work,|id|id!=group.triangle)?.is_some(){
+                    stats.blocked_rays+=1;continue;
+                }
+                // Integrate Le cos(theta_e) cos(theta_r) dA / |p-e|^2.
+                let fac=group.weight/square*emit*receive;
+                if !fac.is_finite()||fac<0.{return Err("invalid_mesh_emitter: projected photographic irradiance overflow".into());}
+                for j in 0..3{rgb[j]+=group.radiance[j]*fac;}
+            }
+        }
+        if rgb.iter().any(|v|!v.is_finite()||*v<0.){return Err("invalid_mesh_emitter: nonfinite photographic irradiance".into());}
+        Ok(rgb)
     }
 
     /// Add physical mesh direct terms after the unchanged analytic/dome beam
@@ -322,6 +377,32 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn photographic_mesh_irradiance_analytic_centroid_and_finite_target_blocking() {
+        use super::super::TextureSet;
+        let triangle=|z:f64|{
+            let v=|p:[f64;3],uv:[f64;2]|serde_json::json!({"position":p,"normal":[0,0,1],"uv":uv,"tangent":[1,0,0,1]});
+            serde_json::json!({"kind":"stream","stream":{"vertices":[v([0.,0.,z],[0.,0.]),v([1.,0.,z],[1.,0.]),v([0.,1.,z],[0.,1.])],"indices":[[0,1,2]]}})
+        };
+        let m=|double_sided|serde_json::json!({"albedo":[0.5,0.5,0.5],"metallic":0,"roughness":0.5,"base":null,"metal_rough":null,"occlusion":null,"normal":null,"ao_strength":1,"normal_scale":1,"double_sided":double_sided});
+        let build=|z:f64|->Geometry{
+            let identity=serde_json::json!([[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]);
+            let scene:Scene=serde_json::from_value(serde_json::json!({
+                "sources":[triangle(1.),triangle(z)],"nodes":[{"source":0,"world":identity,"material":0},{"source":1,"world":identity,"material":1}],
+                "materials":[m(false),m(true)],"lights":[],"camera":{"eye":[0,0,0],"pan":0,"tilt":0,"roll":0,"sensor_height":1,"focal_length":1,"near":0.1}
+            })).unwrap();
+            Geometry::compile(&scene,&TextureSet::prepare(&[],0).unwrap(),&[Role::MeshEmitter(Emitter{radiance:[2.,4.,8.],subdivisions:1}),Role::Ordinary]).unwrap().unwrap()
+        };
+        let receiver=[1./3.,1./3.,3.];let mut stats=MeshReceiverStats::default();let mut work=100_000;
+        let beyond=build(0.);let mesh=MeshLights::build(&beyond,1).unwrap();
+        let actual=mesh.receiver_irradiance(receiver,[0.,0.,-1.],&beyond,&mut stats,&mut work).unwrap();
+        assert_eq!(actual,[0.25,0.5,1.]);assert_eq!((stats.sample_candidates,stats.shadow_rays,stats.blocked_rays),(1,1,0));
+        let between=build(2.);let mesh=MeshLights::build(&between,1).unwrap();let mut stats=MeshReceiverStats::default();
+        assert_eq!(mesh.receiver_irradiance(receiver,[0.,0.,-1.],&between,&mut stats,&mut work).unwrap(),[0.;3]);
+        assert_eq!((stats.shadow_rays,stats.blocked_rays),(1,1));
+        assert!(mesh.receiver_irradiance([1./3.,1./3.,1.5],[0.,0.,-1.],&between,&mut stats,&mut work).unwrap_err().contains("too close"));
+    }
+
     #[test]
     fn actual_triangle_distance_distinguishes_close_plane_from_distant_finite_shape() {
         let pts = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];

@@ -92,6 +92,9 @@ pub struct Clip {
     /// Explicit half-open reverse picture profile, authoring rate preserved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reverse_picture: Option<ReversePictureClock>,
+    /// Explicit exact reviewed native VFR source-tick curve; absent legacy clips keep their original wire.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_vfr_timewarp: Option<crate::render::original_vfr::NativeTimewarp>,
     #[serde(default)]
     pub corners: Option<[[f64; 2]; 4]>,
     #[serde(default)]
@@ -482,7 +485,7 @@ impl Clip {
     pub fn remap_source(&self, lt: f64) -> Option<f64> { self.time_remap.as_ref().map(|r| r.curve.at(lt + r.offset).max(0.0)) }
     /// True when video is indexed by source frame (speed ramp or time remap) rather than by constant speed.
     pub fn has_speed_ramp(&self) -> bool { self.speed_curve.is_some() || self.analytic_speed_curve.is_some() }
-    pub fn retimed(&self) -> bool { self.has_speed_ramp() || self.time_remap.is_some() }
+    pub fn retimed(&self) -> bool { self.has_speed_ramp() || self.time_remap.is_some() || self.native_vfr_timewarp.is_some() }
     /// Remapped source position at clip time `lt`: (frame a, frame b, weight of b). Positions within 1e-6 frame of a whole frame snap to it (0.7*10 -> 6.9999999).
     pub fn remap_pos(&self, lt: f64, fps: f64) -> Option<(usize, usize, f64)> {
         let x = self.remap_source(lt)? * fps; let r = x.round();

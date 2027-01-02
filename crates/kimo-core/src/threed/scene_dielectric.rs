@@ -308,11 +308,43 @@ impl Certified {
         &self,
         g: &Geometry,
         env: Option<&Prepared>,
+        ray: &Ray,
+        skip: usize,
+        work: &mut u64,
+    ) -> Result<V3, String> {
+        if let Some(hit) = g.closest_except(ray, work, Some(skip))? {
+            return match g.role(hit.triangle){
+                Role::Emission(rgb)=>Ok(rgb),
+                _=>Err("unsupported_dielectric: exterior optical ray hit non-emissive or re-entered dielectric geometry".into())
+            };
+        }
+        if let Some(env) = env {
+            env.escape_radiance(ray.direction)
+        } else {
+            Ok([0.; 3])
+        }
+    }
+    /// Every possible exterior source must have a caller-certified bound,
+    /// including a finite camera-projected photographic radiance screen.
+    pub fn include_exterior_bound(&mut self, bound: V3) -> Result<(), String> {
+        if bound
+            .iter()
+            .any(|x| !x.is_finite() || *x < 0. || *x > f32::MAX as f64)
+        {
+            return Err("invalid_dielectric: invalid photographic exterior radiance bound".into());
+        }
+        for j in 0..3 {
+            self.max_exterior[j] = self.max_exterior[j].max(bound[j]);
+        }
+        Ok(())
+    }
+    fn exterior_query(
         at: &Interface,
         dir: V3,
         incident_side: bool,
         stats: &mut Stats,
         work: &mut u64,
+        query: &mut impl FnMut(&Ray, usize, &mut u64) -> Result<V3, String>,
     ) -> Result<V3, String> {
         let ray = Ray {
             origin: at.offset(incident_side)?,
@@ -321,17 +353,7 @@ impl Certified {
             t_max: 4e9,
         };
         stats.dielectric_exterior_rays += 1;
-        if let Some(hit) = g.closest_except(&ray, work, Some(at.triangle))? {
-            return match g.role(hit.triangle){
-                Role::Emission(rgb)=>Ok(rgb),
-                _=>Err("unsupported_dielectric: exterior optical ray hit non-emissive or re-entered dielectric geometry".into())
-            };
-        }
-        if let Some(env) = env {
-            env.escape_radiance(dir)
-        } else {
-            Ok([0.; 3])
-        }
+        query(&ray, at.triangle, work)
     }
     fn omitted(&self, throughput: V3) -> f64 {
         (0..3)
@@ -358,12 +380,29 @@ impl Certified {
         stats: &mut Stats,
         work: &mut u64,
     ) -> Result<V3, String> {
+        self.trace_with_exterior(g, hit, ray, stats, work, |r, skip, w| {
+            self.exterior(g, env, r, skip, w)
+        })
+    }
+
+    /// The same certified convex optical path, with an explicitly supplied
+    /// bounded exterior-radiance query. No independent approximate Fresnel
+    /// or screen-space optical model is introduced.
+    pub fn trace_with_exterior(
+        &self,
+        g: &Geometry,
+        hit: &Hit,
+        ray: &Ray,
+        stats: &mut Stats,
+        work: &mut u64,
+        mut query: impl FnMut(&Ray, usize, &mut u64) -> Result<V3, String>,
+    ) -> Result<V3, String> {
         stats.dielectric_primary_hits += 1;
         let mut current = self.interface(g, hit, ray, false)?;
         let entry = split(current.i, current.n, 1., self.profile.ior)?;
         let mut rgb = [0.; 3];
         if entry.r > 0. {
-            let e = self.exterior(g, env, &current, entry.reflected, true, stats, work)?;
+            let e = Self::exterior_query(&current, entry.reflected, true, stats, work, &mut query)?;
             for j in 0..3 {
                 rgb[j] = entry.r * e[j];
             }
@@ -406,7 +445,7 @@ impl Certified {
             let split = split(exit.i, exit.n, self.profile.ior, 1.)?;
             if let Some(outward) = split.transmitted {
                 if split.r < 1. {
-                    let rad = self.exterior(g, env, &exit, outward, false, stats, work)?;
+                    let rad = Self::exterior_query(&exit, outward, false, stats, work, &mut query)?;
                     // Entry and exit radiance eta-squared factors cancel in
                     // the same exterior medium. Reflected internal segments
                     // do not change refractive index. No extra cosine or

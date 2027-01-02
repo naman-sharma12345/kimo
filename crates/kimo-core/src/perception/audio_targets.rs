@@ -24,14 +24,25 @@ pub fn decode(ss: &Session, target: &Value) -> Result<AudioTarget, String> {
         let Source::Media { asset } = &c.source else {
             return Err("no_audio: media clip required".into());
         };
-        crate::media_pins::verify_asset(&ss.project, asset)?;
+        let reviewed = crate::ext::verified_op1a_source::is_audio_member(&ss.project, asset);
+        let reviewed_aaf=crate::ext::aaf_tools::verified_external_edit::is_audio_member(&ss.project,asset);
+        if !reviewed && !reviewed_aaf {
+            crate::media_pins::verify_asset(&ss.project, asset)?;
+        }
         let a = ss
             .project
             .assets
             .get(asset)
             .ok_or("decode_failed: asset missing")?;
+        let pcm = if reviewed_aaf {
+            crate::ext::aaf_tools::verified_external_edit::decode_reviewed_audio(&ss.project,asset,c)
+        } else if reviewed {
+            crate::ext::verified_op1a_source::decode_reviewed_audio(&ss.project, asset, c)
+        } else {
+            crate::audio::strict_decode_asset(&ss.project,&ss.project.resolve(&a.path), c)
+        }.map_err(error)?;
         return Ok(AudioTarget {
-            pcm: crate::audio::strict_decode_asset(&ss.project,&ss.project.resolve(&a.path), c).map_err(error)?,
+            pcm,
             origin: c.start,
             source: "clip post-filter pre-volume/pan",
         });

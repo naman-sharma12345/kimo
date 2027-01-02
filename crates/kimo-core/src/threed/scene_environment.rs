@@ -55,6 +55,9 @@ impl Prepared {
     ) -> Result<Self, String> {
         Self::load_profile(env, gamut, white, false, true)
     }
+    pub(crate) fn load_reviewed_escape(env:&Environment,gamut:usize,white:f64)->Result<Self,String>{
+        Self::load_profile(env,gamut,white,true,true)
+    }
     fn load_profile(
         env: &Environment,
         gamut: usize,

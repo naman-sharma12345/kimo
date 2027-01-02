@@ -152,7 +152,11 @@ fn reference(
     // remapped source is not automatically a small reference decode.
     let mut largest_source = 0;
     for (clip, _) in audible(p) {
-        let (v, _) = audio_view(clip);
+        let transition=crate::av_link::managed_recorder_crossfade_view(p,clip)?;
+        let (v,_) = match transition.as_ref() {
+            Some((v,_))=>(std::borrow::Cow::Borrowed(v),0.),
+            None=>audio_view(clip),
+        };
         if !v.speed.is_finite() || v.speed <= 0.0 {
             return Err("audio reference mix requires a positive finite clip speed".into());
         }
@@ -174,8 +178,10 @@ fn reference(
                 _ => {}
             }
         }
-        if crate::av_link::sound_member(p,&clip.id) { span += v.in_point+2.; }
+        let reviewed_audio = matches!(&clip.source, Source::Media { asset } if crate::ext::verified_op1a_source::is_audio_member(p, asset)||crate::ext::aaf_tools::verified_external_edit::is_audio_member(p,asset));
+        if crate::av_link::sound_member(p,&clip.id) || reviewed_audio { span += v.in_point+2.; }
         let mut source_need = bytes(clock(span, true)?)?.saturating_mul(4);
+        if reviewed_audio { source_need = source_need.saturating_add(128*1920*6+44); }
         if let Some(native) = &v.audio.native_pcm_clock {
             let samples = clock(v.duration, true)?;
             // Original immutable byte snapshot, exact native FIR window,
@@ -230,6 +236,11 @@ fn mix_range_validated(p: &Project, wanted: Range<usize>,plan:&super::nested::Pl
     }
     if plan.audible() || !p.track_mix.is_empty()
         || super::native_pcm::project_has(p)
+        // Reviewed OP1a source sound must be consumed only through its immutable
+        // private snapshot, including partial range/mux requests. The existing
+        // bounded reference mixer invokes the same registered exact decoder.
+        || crate::ext::verified_op1a_source::uses_sound(p)
+        || crate::ext::aaf_tools::verified_external_edit::uses_sound(p)
         || p.master_speech_level > 0.0
         || (wanted.start == 0 && wanted.end >= total)
     {

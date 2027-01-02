@@ -3,20 +3,27 @@
 //! renderer or timeline. Generic editing fails closed if it would invalidate
 //! a link; one plan validates all changed members before publishing.
 pub(crate) mod clock;
+mod linked_slide;
+mod multicam_assembly;
+mod multicam_camera_replace;
+mod multicam_extract;
+mod multicam_range;
+mod multicam_record_resize;
+mod multicam_relocate;
+mod multicam_sound_slip;
+mod multicam_split;
 mod occupancy;
 mod range_extract;
-mod structure;
-mod source_patch;
-mod sound_roll;
-mod multicam_range;
-mod multicam_sound_slip;
-mod multicam_record_resize;
-mod multicam_camera_replace;
-mod multicam_split;
-mod multicam_assembly;
-mod source_range;
-mod turnover;
+mod recorder_crossfade;
 pub(crate) mod revision_merge;
+mod scene_insert;
+pub use recorder_crossfade::NativeRecorderCrossfade;
+mod section_permutation;
+mod sound_roll;
+mod source_patch;
+mod source_range;
+mod structure;
+mod turnover;
 use crate::commands::Session;
 use crate::ext::kit::*;
 use crate::model::{Clip, Project, Source, TimeMode};
@@ -159,7 +166,10 @@ fn media_check(p: &Project, c: &Clip, m: &Member, k: Clock) -> Result<(), String
         || (m.picture && (!c.audio.mute || ao.is_some_and(|v| v.base >= 0.5)))
         || (!m.picture && ao.is_none_or(|v| v.base < 0.5))
     {
-        return Err(format!("linked clip '{}': use forward unity-rate picture-only or sound-only media without split-edit, transition or time-changing audio processor; unlink before changing clocks/roles", c.id));
+        return Err(format!(
+            "linked clip '{}': use forward unity-rate picture-only or sound-only media without split-edit, transition or time-changing audio processor; unlink before changing clocks/roles",
+            c.id
+        ));
     }
     let (_, dur, src) = m.projected(k)?;
     if !a.duration.is_finite() || a.duration <= 0. || src + dur > a.duration + 1e-7 {
@@ -183,6 +193,7 @@ fn media_check(p: &Project, c: &Clip, m: &Member, k: Clock) -> Result<(), String
 /// with valid stored handles. A legacy trim may not quietly break one member.
 pub fn validate(p: &Project) -> Result<(), String> {
     multicam_range::validate_native_profiles(p)?;
+    recorder_crossfade::validate(p)?;
     let bin = &p.editorial.av_links;
     if bin.is_empty() {
         return Ok(());
@@ -227,7 +238,10 @@ pub fn validate(p: &Project) -> Result<(), String> {
             media_check(p, c, m, k)?;
             let (start, dur, src) = m.projected(k)?;
             if !near(c.start, start) || !near(c.duration, dur) || !near(c.in_point, src) {
-                return Err(format!("linked clip '{}' geometry changed independently; use edit_linked_av or unlink first",m.clip_id));
+                return Err(format!(
+                    "linked clip '{}' geometry changed independently; use edit_linked_av or unlink first",
+                    m.clip_id
+                ));
             }
         }
     }
@@ -236,15 +250,79 @@ pub fn validate(p: &Project) -> Result<(), String> {
 /// A managed multicam with native PCM recorder certificates needs a newer
 /// reader than schema25: its source origin may be an odd 96k native sample.
 pub(crate) fn managed_native_recorder_has(p: &Project) -> bool {
-    p.editorial.multicams.values().any(|g| !g.native_audio_angles.is_empty() &&
-        (g.angles.iter().any(|c|c.audio.native_pcm_clock.is_some()) ||
-        p.tracks.iter().filter(|t|t.id==g.track_id).flat_map(|t|&t.clips)
-            .any(|c|c.audio.native_pcm_clock.is_some())))
+    p.editorial.multicams.values().any(|g| {
+        !g.native_audio_angles.is_empty()
+            && (g.angles.iter().any(|c| c.audio.native_pcm_clock.is_some())
+                || p.tracks
+                    .iter()
+                    .filter(|t| t.id == g.track_id)
+                    .flat_map(|t| &t.clips)
+                    .any(|c| c.audio.native_pcm_clock.is_some()))
+    })
 }
 /// A resized multicam retains the complete original availability inventory,
 /// regardless of whether all cameras happen to overlap its current extent.
+/// Current editorial interchange/stem isolation formats do not carry
+/// independent native recorder transition metadata. Never emit a hard cut
+/// in place of the reviewed crossfade.
+pub(crate) fn guard_managed_recorder_crossfade_tool(
+    p: &Project,
+    name: &str,
+    args: &Value,
+) -> Result<(), String> {
+    if !recorder_crossfade::has(p) {
+        return Ok(());
+    }
+    if matches!(
+        name,
+        "export_aaf"
+            | "export_edl"
+            | "export_timeline"
+            | "export_ale"
+            | "export_reel_edl"
+            | "export_verified_linked_otio"
+            | "export_verified_otio"
+            | "export_native_sound_bed_package"
+            | "export_verified_native_adm_objects"
+            | "export_surround_float_master"
+            | "export_surround_movie"
+            | "export_template_package"
+            | "export_surround_master"
+            | "export_surround_fold_down"
+            | "export_surround_stems"
+            | "project_merge"
+            | "import_clips"
+            | "export_ltc_recorder_conform"
+    ) {
+        return Err("managed recorder crossfade cannot be transferred by this profile; clear it or export the actual native program mix".into());
+    }
+    if name == "read_samples" {
+        let target = args.get("target").and_then(Value::as_str).unwrap_or("mix");
+        let stage =
+            args.get("stage")
+                .and_then(Value::as_str)
+                .unwrap_or(if target.starts_with("track:") {
+                    "post_mix"
+                } else {
+                    "post_filter"
+                });
+        if target.starts_with("track:") || (target.starts_with("clip:") && stage == "post_mix") {
+            return Err("managed recorder crossfade post-mix read requires target mix; isolated source/post_filter clip reads are nominal original source".into());
+        }
+    }
+    Ok(())
+}
+pub(crate) fn managed_recorder_crossfade_has(p: &Project) -> bool {
+    recorder_crossfade::has(p)
+}
+pub(crate) use recorder_crossfade::{
+    validate as validate_recorder_crossfades, view as managed_recorder_crossfade_view,
+};
 pub(crate) fn managed_retained_availability_has(p: &Project) -> bool {
-    p.editorial.multicams.values().any(|g| g.retained_camera_availability)
+    p.editorial
+        .multicams
+        .values()
+        .any(|g| g.retained_camera_availability)
 }
 pub(crate) fn has_links(p: &Project) -> bool {
     !p.editorial.av_links.is_empty()
@@ -545,13 +623,19 @@ fn edit(s: &mut Session, a: &Value) -> Result<Value, String> {
                         continue;
                     }
                     if c.start + c.duration > boundary - 1e-9 {
-                        return Err(format!("linked ripple reaches unlinked material on '{}'; use a complete explicit edit scope",t.id));
+                        return Err(format!(
+                            "linked ripple reaches unlinked material on '{}'; use a complete explicit edit scope",
+                            t.id
+                        ));
                     }
                     if !m.picture
                         && occupancy::audio(p, c, false)?
                             .is_some_and(|(_, end)| end > k.nearest_sample(m.end))
                     {
-                        return Err(format!("linked ripple reaches an unlinked audible tail on '{}'; use a complete explicit edit scope",t.id));
+                        return Err(format!(
+                            "linked ripple reaches an unlinked audible tail on '{}'; use a complete explicit edit scope",
+                            t.id
+                        ));
                     }
                 }
             }
@@ -666,22 +750,73 @@ fn edit(s: &mut Session, a: &Value) -> Result<Value, String> {
     )
 }
 pub fn commands() -> Vec<Command> {
-    let mut commands=vec![
-    Command{name:"link_av_clips",description:"Persist one picture clip and its separate sound clips as an exact frame/sample-linked editorial group. Requires muted picture audio, audio-only sound clips on distinct tracks and supported 1x source handles.",mutates:true,schema:obj(vec![("picture_clip_id",s("picture media clip with audio muted")),("audio_clip_ids",json!({"type":"array","minItems":1,"maxItems":16,"items":{"type":"string"}}))],&["picture_clip_id","audio_clip_ids"]),run:link},
-    Command{name:"inspect_av_links",description:"Inspect persistent A/V group identities, frame-rate rationals, authoritative ticks, sound sample boundaries and project revision.",mutates:false,schema:obj(vec![("group_id",s("optional linked group"))],&[]),run:inspect},
-    Command{name:"unlink_av_clips",description:"Remove a persistent A/V link without moving any media; ordinary independent timeline edits then become available.",mutates:true,schema:obj(vec![("group_id",s("linked group"))],&["group_id"]),run:unlink},
-    Command{name:"edit_linked_av",description:"Atomically move, trim, slip, roll or ripple complete persistent audio/video link groups by exact project frames. Source handles and track locks are checked for every member; unsupported overlapping or unlinked ripple scope is refused.",mutates:true,schema:obj(vec![("group_id",s("target or left linked group")),("kind",json!({"type":"string","enum":["move","trim_head","trim_tail","slip","roll","ripple_tail"]})),("delta_frames",json!({"type":"integer"})),("right_group_id",s("required right group for roll")),("dry_run",json!({"type":"boolean"})),("expect_revision",s("optimistic revision from a preview"))],&["group_id","kind","delta_frames"]),run:edit},
-];
+    let mut commands = vec![
+        Command {
+            name: "link_av_clips",
+            description: "Persist one picture clip and its separate sound clips as an exact frame/sample-linked editorial group. Requires muted picture audio, audio-only sound clips on distinct tracks and supported 1x source handles.",
+            mutates: true,
+            schema: obj(
+                vec![
+                    ("picture_clip_id", s("picture media clip with audio muted")),
+                    (
+                        "audio_clip_ids",
+                        json!({"type":"array","minItems":1,"maxItems":16,"items":{"type":"string"}}),
+                    ),
+                ],
+                &["picture_clip_id", "audio_clip_ids"],
+            ),
+            run: link,
+        },
+        Command {
+            name: "inspect_av_links",
+            description: "Inspect persistent A/V group identities, frame-rate rationals, authoritative ticks, sound sample boundaries and project revision.",
+            mutates: false,
+            schema: obj(vec![("group_id", s("optional linked group"))], &[]),
+            run: inspect,
+        },
+        Command {
+            name: "unlink_av_clips",
+            description: "Remove a persistent A/V link without moving any media; ordinary independent timeline edits then become available.",
+            mutates: true,
+            schema: obj(vec![("group_id", s("linked group"))], &["group_id"]),
+            run: unlink,
+        },
+        Command {
+            name: "edit_linked_av",
+            description: "Atomically move, trim, slip, roll or ripple complete persistent audio/video link groups by exact project frames. Source handles and track locks are checked for every member; unsupported overlapping or unlinked ripple scope is refused.",
+            mutates: true,
+            schema: obj(
+                vec![
+                    ("group_id", s("target or left linked group")),
+                    (
+                        "kind",
+                        json!({"type":"string","enum":["move","trim_head","trim_tail","slip","roll","ripple_tail"]}),
+                    ),
+                    ("delta_frames", json!({"type":"integer"})),
+                    ("right_group_id", s("required right group for roll")),
+                    ("dry_run", json!({"type":"boolean"})),
+                    ("expect_revision", s("optimistic revision from a preview")),
+                ],
+                &["group_id", "kind", "delta_frames"],
+            ),
+            run: edit,
+        },
+    ];
     commands.extend(structure::commands());
     commands.extend(range_extract::commands());
+    commands.extend(section_permutation::commands());
+    commands.extend(scene_insert::commands());
+    commands.extend(recorder_crossfade::commands());
     commands.extend(source_patch::commands());
     commands.extend(sound_roll::commands());
+    commands.extend(linked_slide::commands());
     commands.extend(multicam_range::commands());
     commands.extend(multicam_assembly::commands());
     commands.extend(multicam_sound_slip::commands());
     commands.extend(multicam_record_resize::commands());
     commands.extend(multicam_camera_replace::commands());
     commands.extend(multicam_split::commands());
+    commands.extend(multicam_relocate::commands());
     commands.extend(source_range::commands());
     commands.extend(turnover::commands());
     commands

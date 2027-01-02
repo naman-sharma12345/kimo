@@ -3,10 +3,10 @@
 //! uniqueness certificate and a residual-derived spatial error bound.
 use crate::{guard, resource_limits};
 type P = [f64; 2];
-pub(super) const MAX_PIXELS: usize = 8_388_608;
-const MAX_EVALS: u64 = 240_000_000;
+pub(crate) const MAX_PIXELS: usize = 8_388_608;
+pub(crate) const MAX_EVALS: u64 = 240_000_000;
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Lens {
+pub(crate) struct Lens {
     pub focal: f64,
     pub cx: f64,
     pub cy: f64,
@@ -16,7 +16,7 @@ pub(super) struct Lens {
     pub p2: f64,
 }
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Certificate {
+pub(crate) struct Certificate {
     pub radius: f64,
     pub min_eigenvalue: f64,
     pub min_outward_margin_px: f64,
@@ -69,7 +69,7 @@ impl Lens {
             .iter()
             .all(|v| *v == 0.)
     }
-    pub(super) fn geom(self, p: P) -> (P, [[f64; 2]; 2]) {
+    pub(crate) fn geom(self, p: P) -> (P, [[f64; 2]; 2]) {
         let [x, y] = p;
         let u = x * x + y * y;
         let s = 1. + self.k1 * u + self.k2 * u * u;
@@ -105,7 +105,7 @@ fn quadratic_min(a: f64, b: f64, hi: f64) -> f64 {
     }
     v
 }
-pub(super) fn certify(l: Lens, w: usize, h: usize, r: f64) -> Result<Certificate, String> {
+pub(crate) fn certify(l: Lens, w: usize, h: usize, r: f64) -> Result<Certificate, String> {
     if w == 0
         || h == 0
         || w > 16384
@@ -177,7 +177,7 @@ fn eval(l: Lens, p: P, work: &mut u64) -> Result<(P, [[f64; 2]; 2]), String> {
 /// Unique safeguarded inverse. For strongly monotone F, ||x-x*|| <=
 /// ||F(x)-q||/lambda. The returned error is in source pixels.
 #[inline(never)]
-pub(super) fn inverse(
+pub(crate) fn inverse(
     l: Lens,
     c: Certificate,
     p: P,

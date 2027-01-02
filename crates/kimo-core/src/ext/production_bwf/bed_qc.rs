@@ -4,7 +4,16 @@
 use super::*;
 use crate::audio::delivery_meter::PHASE;
 use std::collections::BTreeSet;
+#[path = "bed_reel.rs"]
+mod reel;
+pub(super) fn reel_command() -> Command {
+    reel::command()
+}
 
+pub(super) fn localization_command() -> Command { reel::localization_command() }
+
+pub(super) fn cinema_command()->Command{reel::cinema_command()}
+pub(super) fn shared_master_command()->Command{reel::shared_master_command()}
 const DAY: u64 = 86400 * RATE;
 const N: usize = 8;
 #[derive(Deserialize)]
@@ -155,8 +164,11 @@ fn validate(m: &Manifest) -> Result<(), String> {
     Ok(())
 }
 fn rules(req: &Request) -> Result<BTreeMap<&str, &Rule>, String> {
+    validate_rules(&req.requirements)
+}
+fn validate_rules(requirements: &[Rule]) -> Result<BTreeMap<&str, &Rule>, String> {
     let mut out = BTreeMap::new();
-    for r in &req.requirements {
+    for r in requirements {
         let (_, names, _) = LAYOUTS
             .iter()
             .find(|(layout, _, _)| *layout == r.layout)
@@ -403,6 +415,12 @@ fn measure(path: &Path, o: &Output, rule: Option<&Rule>) -> Result<Value, String
             "native bed actual sample peaks/over-unity counts contradict reviewed manifest".into(),
         );
     }
+    summarize(meter, o, rule)
+}
+/// The full-program report is shared by cue QC and reopened reel QC.
+/// The only FIR tail is applied after the actual final program word.
+fn summarize(mut meter: Meter, o: &Output, rule: Option<&Rule>) -> Result<Value, String> {
+    let nc = o.speakers.len();
     meter.tail(nc);
     let peak = meter.true_peak[..nc].iter().copied().fold(0., f64::max);
     if let Some(r) = rule {

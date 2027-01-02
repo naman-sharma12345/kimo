@@ -3,6 +3,7 @@
 //! Validate the very byte blocks we publish, then write a new multipart header,
 //! part-index prefix and global offset table with normalized physical ordering.
 use super::*;
+use crate::deps::Sha256;
 
 const MAX_PARTS: usize = 16;
 const MAX_PIXEL_VISITS: u64 = 256_000_000;
@@ -33,6 +34,7 @@ struct Prepared {
     header: Attrs,
     inherited: Vec<String>,
     packed_bytes: u64,
+    copied_payload: Option<Value>,
 }
 fn path_ok(p: &Path) -> Res<()> {
     if p.extension().is_some_and(|v| v.eq_ignore_ascii_case("exr")) {
@@ -58,7 +60,7 @@ fn tile_size(s: Storage) -> Option<[usize; 2]> {
         _ => None,
     }
 }
-fn prepare(input: Input, reader: RawReader) -> Res<Prepared> {
+fn prepare(input: Input, reader: RawReader, reviewed: bool) -> Res<Prepared> {
     // Keep recognized independent camera/color/registration metadata and
     // explicitly requested permitted opaque custom attributes. Structural
     // payload declarations are the original validated attributes, not guessed
@@ -97,6 +99,37 @@ fn prepare(input: Input, reader: RawReader) -> Res<Prepared> {
         b"name".to_vec(),
         (b"string".to_vec(), input.name.as_bytes().to_vec()),
     );
+    if reviewed {
+        if !reader.source.explicit_chromaticities
+            || reader.attrs.contains_key(b"multiView".as_slice())
+            || reader.source.aces_container.is_some()
+            || !input.metadata_keys.is_empty()
+        {
+            return err("reviewed multipart requires explicit physical chromaticities and supported original single-view metadata");
+        }
+        for key in [
+            b"idManifest".as_slice(),
+            b"kimoDeepChromatic",
+            b"kimoAlphaMode",
+            b"kimoPlateFrame",
+            b"kimoPlateRateNum",
+            b"kimoPlateRateDen",
+            b"framesPerSecond",
+        ] {
+            header.insert(key.to_vec(),reader.attrs.get(key).ok_or("missing reviewed multipart per-part identity, chromatic profile or exact frame metadata")?.clone());
+        }
+        let (kind, raw) = &header[b"idManifest".as_slice()];
+        if kind != b"idmanifest" {
+            return err("reviewed multipart standard IDManifest attribute type required");
+        }
+        manifest_wire::decode(raw)?;
+        if let Some((kind, raw)) = reader.attrs.get(b"deepImageState".as_slice()) {
+            if kind != b"deepImageState" || raw.len() != 1 || raw[0] > 3 {
+                return err("unsupported original multipart deepImageState");
+            }
+            header.insert(b"deepImageState".to_vec(), (kind.clone(), raw.clone()));
+        }
+    }
     // Move the original payloads into logical chunk order in the new file;
     // no change to samples within a chunk or to its count table/payload bytes.
     header.insert(b"lineOrder".to_vec(), (b"lineOrder".to_vec(), vec![0]));
@@ -111,6 +144,7 @@ fn prepare(input: Input, reader: RawReader) -> Res<Prepared> {
         header,
         inherited: Vec::new(),
         packed_bytes,
+        copied_payload: None,
     })
 }
 fn shared(parts: &mut [Prepared], inherit: bool) -> Res<()> {
@@ -212,6 +246,56 @@ fn checked_chunk(
     crate::guard::check();
     Ok((counts, data))
 }
+struct PackedHasher {
+    counts: Sha256,
+    samples: Sha256,
+    chunks: usize,
+    bytes: u64,
+}
+impl PackedHasher {
+    fn new() -> Self {
+        Self {
+            counts: Sha256::new(),
+            samples: Sha256::new(),
+            chunks: 0,
+            bytes: 0,
+        }
+    }
+    fn push(&mut self, counts: &[u8], samples: &[u8]) -> Res<()> {
+        self.counts.update(&(counts.len() as u64).to_le_bytes());
+        self.counts.update(counts);
+        self.samples.update(&(samples.len() as u64).to_le_bytes());
+        self.samples.update(samples);
+        self.chunks += 1;
+        self.bytes = self
+            .bytes
+            .checked_add((counts.len() + samples.len()) as u64)
+            .ok_or("reviewed packed payload byte overflow")?;
+        Ok(())
+    }
+    fn finish(self) -> Value {
+        json!({"chunks":self.chunks,"packed_payload_bytes":self.bytes,
+            "packed_count_blocks_length_prefixed_sha256":self.counts.finish_hex(),"packed_sample_blocks_length_prefixed_sha256":self.samples.finish_hex()})
+    }
+}
+/// Independent exact selected packed-block verification on native reopen.
+/// The digest uses the actual compressed/raw block lengths and bytes in
+/// logical coordinate order, not offsets or reconstructed FLOAT values.
+pub(super) fn verify_packed(src: &mut Reader, available: u64) -> Res<Value> {
+    let retained = src.retained_chunks_bytes() as u64;
+    let mut stripe = Vec::new();
+    let mut h = PackedHasher::new();
+    for i in 0..src.chunks.len() {
+        crate::guard::check();
+        let (counts, data) = checked_chunk(src, i, retained, available, &mut stripe)?;
+        h.push(&counts, &data)?;
+    }
+    if src.samples as u64 != src.declared_samples() {
+        return err("reviewed multipart packed reopen missed original records");
+    }
+    src.unchanged()?;
+    Ok(h.finish())
+}
 fn chunk_prefix(f: &mut impl Write, src: &Reader, part: usize, i: usize) -> Res<()> {
     f.write_all(&(part as u32).to_le_bytes())?;
     match src.storage {
@@ -232,14 +316,20 @@ fn chunk_prefix(f: &mut impl Write, src: &Reader, part: usize, i: usize) -> Res<
     Ok(())
 }
 pub fn run(a: &Value) -> Result<Value, String> {
-    inner(a).map_err(|e| format!("multipart deep assembly: {e}"))
+    inner(a, false).map_err(|e| format!("multipart deep assembly: {e}"))
 }
-fn inner(a: &Value) -> Res<Value> {
+pub(super) fn run_reviewed(a: &Value) -> Res<Value> {
+    inner(a, true)
+}
+fn inner(a: &Value, reviewed: bool) -> Res<Value> {
     let r: Request = serde_json::from_value(a.clone())?;
     if !(2..=MAX_PARTS).contains(&r.parts.len()) {
         return err("multipart deep assembly requires 2..16 explicit selected parts");
     }
     path_ok(&r.path)?;
+    if reviewed && r.inherit_missing_shared_metadata {
+        return err("reviewed multipart refuses implicit shared metadata inheritance");
+    }
     let mut names = BTreeSet::new();
     let dst_id = r.path.canonicalize().ok();
     for input in &r.parts {
@@ -293,7 +383,7 @@ fn inner(a: &Value) -> Res<Value> {
         if !source_ids.insert((input.source_path.canonicalize()?, src.part_index)) {
             return err("duplicate selected source part in multipart assembly");
         }
-        let p = prepare(input, RawReader::new(src, None)?)?;
+        let p = prepare(input, RawReader::new(src, None)?, reviewed)?;
         let src = &p.reader.source;
         samples = samples
             .checked_add(src.declared_samples())
@@ -373,10 +463,14 @@ fn inner(a: &Value) -> Res<Value> {
             for (part, p) in prepared.iter_mut().enumerate() {
                 let src = &mut p.reader.source;
                 let mut strip_rows = Vec::new();
+                let mut payload = reviewed.then(PackedHasher::new);
                 for i in 0..src.chunks.len() {
                     crate::guard::check();
                     let (counts, data) =
                         checked_chunk(src, i, retained, available, &mut strip_rows)?;
+                    if let Some(h) = payload.as_mut() {
+                        h.push(&counts, &data)?;
+                    }
                     offsets.push(f.stream_position()?);
                     chunk_prefix(&mut f, src, part, i)?;
                     f.write_all(&counts)?;
@@ -386,6 +480,7 @@ fn inner(a: &Value) -> Res<Value> {
                     return err("multipart source did not consume every declared sample");
                 }
                 src.unchanged()?;
+                p.copied_payload = payload.map(PackedHasher::finish);
             }
             if offsets.len() != selected_chunks {
                 return err("incomplete multipart output offset table");
@@ -404,10 +499,12 @@ fn inner(a: &Value) -> Res<Value> {
     })?;
     let reports:Vec<_>=prepared.iter().enumerate().map(|(i,p)| {
         let src=&p.reader.source;
-        json!({"name":p.input.name,"part_index":i,"source_path":p.input.source_path,"source_part_index":src.part_index,"source_part_name":src.part_name,
+        let mut report=json!({"name":p.input.name,"part_index":i,"source_path":p.input.source_path,"source_part_index":src.part_index,"source_part_name":src.part_name,
                "storage":if src.is_tiled(){"deeptile"}else{"deepscanline"},"tile_size":tile_size(src.storage),"compression":codec_label(src.codec),
                "native_channels":p.reader.output_channels.len(),"samples":src.samples,"chunks":src.chunks.len(),"packed_payload_bytes":p.packed_bytes,"decoded_sample_bytes":src.declared_bytes(),
-               "data_window":src.lay.data,"display_window":src.lay.display,"copied_custom_metadata":p.input.metadata_keys,"inherited_shared_metadata":p.inherited})
+               "data_window":src.lay.data,"display_window":src.lay.display,"copied_custom_metadata":p.input.metadata_keys, "inherited_shared_metadata":p.inherited});
+        if let Some(h)=&p.copied_payload{report["copied_packed_payload"]=h.clone();}
+        report
     }).collect();
     Ok(
         json!({"path":dst,"format":"multipart_deep_exr","part_count":prepared.len(),"parts":reports,"source_files_untouched":true,"native_channel_declarations_preserved":true,"native_sample_bits_and_order_preserved":true,"original_packed_payload_bytes_preserved":true,"optical_merge":false,"recompression_applied":false,"physical_chunk_order":"increasing_y","input_samples":samples,"input_decoded_sample_bytes":raw_bytes,"packed_payload_bytes":packed_bytes,"selected_chunks":selected_chunks,"validated_source_chunks":validated_chunks,"inherit_missing_shared_metadata":r.inherit_missing_shared_metadata}),

@@ -7,6 +7,6 @@ description = "Exact media time, frame rate rational math, and SMPTE timecode fo
 
 
 [dependencies]
-serde = "1"
+serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 

@@ -1,0 +1,1324 @@
+{
+  "production_candidate": "4be3f55eb6d4",
+  "binary_sha256": "b975b2c346661f3f22439c4c19679e248af983324fbf3d4bee8b7bb1445a83ee",
+  "reference_driver": "tools/validation/scene_registered_curve_reference.py",
+  "stock_driver": "tools/validation/scene_registered_curve_stock.py",
+  "sdk_original_receipt_sha256": "257e0e79b54f7511a7ce6fc12df61610714dee50fd1ef995300bfb688cd18850",
+  "stock_original_receipt_sha256": "3a07a98da3abd5deb5e90283a6aa2035d79ca0165242e55609254e1f17895528",
+  "stock_panel_sha256": "2f2f38f00672a5f882565569599d61b29e25eb1853ee6396538eb136aeba9969",
+  "sdk": {
+    "binary_sha256": "b975b2c346661f3f22439c4c19679e248af983324fbf3d4bee8b7bb1445a83ee",
+    "sdk": "3.5.5",
+    "frustum": [
+      {
+        "sides": 8,
+        "actual_volume": 0.20623947594625255,
+        "analytic_polygon_volume": 0.20623947784607632,
+        "continuous_volume": 0.22907446432425574,
+        "analytic_polygon_max_error": 3.0254042604482834e-09,
+        "continuous_volume_error": 0.022834988378003185,
+        "stream": {
+          "independent": [
+            {
+              "max_radius_curvature_bound": 9.992007221626427e-16,
+              "min_derivative_projection": 0.49999999999999956,
+              "min_derivative_cone_cos": 1.0,
+              "length": 2.0,
+              "rings": 5,
+              "vertices": 63,
+              "triangles": 80,
+              "welded_edges": 120,
+              "welded_euler_characteristic": 2
+            }
+          ],
+          "native": {
+            "instances": 1,
+            "rings": 5,
+            "source": 0,
+            "strands": [
+              {
+                "cap_triangles": 16,
+                "first_triangle": 0,
+                "first_vertex": 0,
+                "knots": 2,
+                "max_local_radius_curvature_bound": 0.0,
+                "max_sample_tangent_turn_degrees": 0.0,
+                "min_actual_double_area": 0.011048543266952036,
+                "min_actual_outward_alignment": 0.9889550088027546,
+                "min_actual_shading_alignment": 0.8526849183190125,
+                "min_actual_uv_tangent_alignment": 0.999012356847194,
+                "min_local_derivative_projection": 0.5,
+                "rings": 5,
+                "sampled_centerline_length": 2.0,
+                "side_triangles": 64,
+                "sides": 8,
+                "triangles": 80,
+                "vertices": 63
+              }
+            ],
+            "stream_sha256": "1f31fe16f1b8199416de5ef79ea539df8e58af9c45a06f01ab6e6b037e3c28b5",
+            "triangles": 80,
+            "vertices": 63
+          },
+          "exact_words": 756,
+          "total_words": 756,
+          "exact_position_words": 189,
+          "total_position_words": 189,
+          "max_position": 0.0,
+          "max_normal": 0.0,
+          "max_tangent": 0.0,
+          "max_uv": 0.0
+        }
+      },
+      {
+        "sides": 16,
+        "actual_volume": 0.22323200212821423,
+        "analytic_polygon_volume": 0.22323200221296904,
+        "continuous_volume": 0.22907446432425574,
+        "analytic_polygon_max_error": 7.097135851230618e-09,
+        "continuous_volume_error": 0.005842462196041509,
+        "stream": {
+          "independent": [
+            {
+              "max_radius_curvature_bound": 9.992007221626427e-16,
+              "min_derivative_projection": 0.49999999999999956,
+              "min_derivative_cone_cos": 1.0,
+              "length": 2.0,
+              "rings": 5,
+              "vertices": 119,
+              "triangles": 160,
+              "welded_edges": 240,
+              "welded_euler_characteristic": 2
+            }
+          ],
+          "native": {
+            "instances": 1,
+            "rings": 5,
+            "source": 0,
+            "strands": [
+              {
+                "cap_triangles": 32,
+                "first_triangle": 0,
+                "first_vertex": 0,
+                "knots": 2,
+                "max_local_radius_curvature_bound": 0.0,
+                "max_sample_tangent_turn_degrees": 0.0,
+                "min_actual_double_area": 0.005979428284373395,
+                "min_actual_outward_alignment": 0.9959396872972786,
+                "min_actual_shading_alignment": 0.9631858234885919,
+                "min_actual_uv_tangent_alignment": 0.9997140901925154,
+                "min_local_derivative_projection": 0.5,
+                "rings": 5,
+                "sampled_centerline_length": 2.0,
+                "side_triangles": 128,
+                "sides": 16,
+                "triangles": 160,
+                "vertices": 119
+              }
+            ],
+            "stream_sha256": "8882849af4830f59039be462f05fd9826e3c918a22220730f8436cfb448974f3",
+            "triangles": 160,
+            "vertices": 119
+          },
+          "exact_words": 1428,
+          "total_words": 1428,
+          "exact_position_words": 357,
+          "total_position_words": 357,
+          "max_position": 0.0,
+          "max_normal": 0.0,
+          "max_tangent": 0.0,
+          "max_uv": 0.0
+        }
+      },
+      {
+        "sides": 32,
+        "actual_volume": 0.2276053755277305,
+        "analytic_polygon_volume": 0.22760537568548297,
+        "continuous_volume": 0.22907446432425574,
+        "analytic_polygon_max_error": 7.161949089340425e-09,
+        "continuous_volume_error": 0.001469088796525242,
+        "stream": {
+          "independent": [
+            {
+              "max_radius_curvature_bound": 9.992007221626427e-16,
+              "min_derivative_projection": 0.49999999999999956,
+              "min_derivative_cone_cos": 1.0,
+              "length": 2.0,
+              "rings": 5,
+              "vertices": 231,
+              "triangles": 320,
+              "welded_edges": 480,
+              "welded_euler_characteristic": 2
+            }
+          ],
+          "native": {
+            "instances": 1,
+            "rings": 5,
+            "source": 0,
+            "strands": [
+              {
+                "cap_triangles": 64,
+                "first_triangle": 0,
+                "first_vertex": 0,
+                "knots": 2,
+                "max_local_radius_curvature_bound": 0.0,
+                "max_sample_tangent_turn_degrees": 0.0,
+                "min_actual_double_area": 0.0030482859129049023,
+                "min_actual_outward_alignment": 0.9975337788934024,
+                "min_actual_shading_alignment": 0.9907967930401007,
+                "min_actual_uv_tangent_alignment": 0.9999259069125966,
+                "min_local_derivative_projection": 0.5,
+                "rings": 5,
+                "sampled_centerline_length": 2.0,
+                "side_triangles": 256,
+                "sides": 32,
+                "triangles": 320,
+                "vertices": 231
+              }
+            ],
+            "stream_sha256": "0b60dfa9fffe37b4839564c3ee2075633f6afb22269d4c45945c875e489e78aa",
+            "triangles": 320,
+            "vertices": 231
+          },
+          "exact_words": 2772,
+          "total_words": 2772,
+          "exact_position_words": 693,
+          "total_position_words": 693,
+          "max_position": 0.0,
+          "max_normal": 0.0,
+          "max_tangent": 0.0,
+          "max_uv": 0.0
+        }
+      }
+    ],
+    "curved": {
+      "independent": [
+        {
+          "max_radius_curvature_bound": 0.10040916690306284,
+          "min_derivative_projection": 0.12275526517054257,
+          "min_derivative_cone_cos": 0.9905175909238202,
+          "length": 2.1287918644335106,
+          "rings": 17,
+          "vertices": 247,
+          "triangles": 408,
+          "welded_edges": 612,
+          "welded_euler_characteristic": 2
+        }
+      ],
+      "native": {
+        "instances": 1,
+        "rings": 17,
+        "source": 0,
+        "strands": [
+          {
+            "cap_triangles": 24,
+            "first_triangle": 0,
+            "first_vertex": 0,
+            "knots": 3,
+            "max_local_radius_curvature_bound": 0.10040916690306269,
+            "max_sample_tangent_turn_degrees": 7.8966111325617625,
+            "min_actual_double_area": 0.0006124991986078429,
+            "min_actual_outward_alignment": 0.9936685275398225,
+            "min_actual_shading_alignment": 0.9368409523118799,
+            "min_actual_uv_tangent_alignment": 0.9957439707604938,
+            "min_local_derivative_projection": 0.12275526517054282,
+            "rings": 17,
+            "sampled_centerline_length": 2.1287918644335098,
+            "side_triangles": 384,
+            "sides": 12,
+            "triangles": 408,
+            "vertices": 247
+          }
+        ],
+        "stream_sha256": "6d96c96958dc6696e7bf0a24590a847f4af6f4b5ca0cc21d2a2ab374c1add20c",
+        "triangles": 408,
+        "vertices": 247
+      },
+      "exact_words": 2964,
+      "total_words": 2964,
+      "exact_position_words": 741,
+      "total_position_words": 741,
+      "max_position": 0.0,
+      "max_normal": 0.0,
+      "max_tangent": 0.0,
+      "max_uv": 0.0
+    },
+    "actual_native_depth": {
+      "actual_distinct_nearest_triangles": 16,
+      "misses": 3,
+      "max_depth_abs_error": 7.993605777301127e-15,
+      "max_barycentric_error": 2.275957200481571e-14,
+      "hits": [
+        {
+          "triangle": 10,
+          "expected_depth": 3.4443225910011095,
+          "actual_depth": 3.4443225910011104,
+          "depth_abs_error": 8.881784197001252e-16,
+          "barycentric_max_error": 1.4432899320127035e-15
+        },
+        {
+          "triangle": 6,
+          "expected_depth": 3.5262792094986755,
+          "actual_depth": 3.5262792094986755,
+          "depth_abs_error": 0.0,
+          "barycentric_max_error": 3.2751579226442118e-15
+        },
+        {
+          "triangle": 9,
+          "expected_depth": 3.4544099814145843,
+          "actual_depth": 3.454409981414585,
+          "depth_abs_error": 8.881784197001252e-16,
+          "barycentric_max_error": 1.6653345369377348e-16
+        },
+        {
+          "triangle": 13,
+          "expected_depth": 3.4544315424367,
+          "actual_depth": 3.4544315424367014,
+          "depth_abs_error": 1.3322676295501878e-15,
+          "barycentric_max_error": 1.942890293094024e-15
+        },
+        {
+          "triangle": 15,
+          "expected_depth": 3.508544441694676,
+          "actual_depth": 3.5085444416946743,
+          "depth_abs_error": 1.7763568394002505e-15,
+          "barycentric_max_error": 7.549516567451064e-15
+        },
+        {
+          "triangle": 31,
+          "expected_depth": 3.4720057947100424,
+          "actual_depth": 3.472005794710041,
+          "depth_abs_error": 1.3322676295501878e-15,
+          "barycentric_max_error": 2.2315482794965646e-14
+        },
+        {
+          "triangle": 32,
+          "expected_depth": 3.454079512597621,
+          "actual_depth": 3.4540795125976205,
+          "depth_abs_error": 4.440892098500626e-16,
+          "barycentric_max_error": 1.609823385706477e-15
+        },
+        {
+          "triangle": 36,
+          "expected_depth": 3.4348392290215886,
+          "actual_depth": 3.4348392290215872,
+          "depth_abs_error": 1.3322676295501878e-15,
+          "barycentric_max_error": 1.5543122344752192e-15
+        },
+        {
+          "triangle": 41,
+          "expected_depth": 3.530784697739693,
+          "actual_depth": 3.530784697739685,
+          "depth_abs_error": 7.993605777301127e-15,
+          "barycentric_max_error": 2.275957200481571e-14
+        },
+        {
+          "triangle": 37,
+          "expected_depth": 3.4374545240714056,
+          "actual_depth": 3.437454524071405,
+          "depth_abs_error": 4.440892098500626e-16,
+          "barycentric_max_error": 8.881784197001252e-16
+        },
+        {
+          "triangle": 56,
+          "expected_depth": 3.453871665850016,
+          "actual_depth": 3.4538716658500155,
+          "depth_abs_error": 4.440892098500626e-16,
+          "barycentric_max_error": 1.887379141862766e-15
+        },
+        {
+          "triangle": 54,
+          "expected_depth": 3.4915211054246953,
+          "actual_depth": 3.491521105424696,
+          "depth_abs_error": 8.881784197001252e-16,
+          "barycentric_max_error": 1.0380585280245214e-14
+        },
+        {
+          "triangle": 59,
+          "expected_depth": 3.423349545488855,
+          "actual_depth": 3.4233495454888536,
+          "depth_abs_error": 1.3322676295501878e-15,
+          "barycentric_max_error": 1.7763568394002505e-15
+        },
+        {
+          "triangle": 64,
+          "expected_depth": 3.5076323645767715,
+          "actual_depth": 3.5076323645767697,
+          "depth_abs_error": 1.7763568394002505e-15,
+          "barycentric_max_error": 1.1268763699945339e-14
+        },
+        {
+          "triangle": 61,
+          "expected_depth": 3.442393697430989,
+          "actual_depth": 3.44239369743099,
+          "depth_abs_error": 8.881784197001252e-16,
+          "barycentric_max_error": 1.0824674490095276e-15
+        },
+        {
+          "triangle": 81,
+          "expected_depth": 3.4429291226887067,
+          "actual_depth": 3.442929122688707,
+          "depth_abs_error": 4.440892098500626e-16,
+          "barycentric_max_error": 8.326672684688674e-16
+        }
+      ]
+    },
+    "deterministic_stream_exact": true,
+    "registered": [
+      {
+        "frame": 101,
+        "max_abs_raster": 0.0,
+        "exact_words": 5376,
+        "total_words": 5376,
+        "exact_outside_pixels": 1283,
+        "independent_foreground_samples": 165,
+        "independent_receiver_blocked": 95,
+        "off_camera_independent_shadow_samples": 44,
+        "inserted_off_camera_shadow_samples": 44,
+        "native": {
+          "area_samples": 0,
+          "caster_triangles": 816,
+          "changed_pixels": 61,
+          "foreground_blocked_rays": 0,
+          "foreground_shadow_rays": 150,
+          "foreground_subsamples": 165,
+          "outside_receiver_subsamples": 0,
+          "planned_rays": 32256,
+          "primary_rays": 10752,
+          "receiver_blocked_rays": 95,
+          "receiver_depth_ties": 0,
+          "receiver_holdout_subsamples": 0,
+          "receiver_shadow_rays": 10587,
+          "receiver_shadowed_subsamples": 95,
+          "receiver_subsamples": 10587,
+          "traversal_work": 59145,
+          "unchanged_channel_words": 3849,
+          "unchanged_pixels": 1283
+        }
+      },
+      {
+        "frame": 102,
+        "max_abs_raster": 0.0,
+        "exact_words": 5376,
+        "total_words": 5376,
+        "exact_outside_pixels": 1283,
+        "independent_foreground_samples": 161,
+        "independent_receiver_blocked": 98,
+        "off_camera_independent_shadow_samples": 44,
+        "inserted_off_camera_shadow_samples": 44,
+        "native": {
+          "area_samples": 0,
+          "caster_triangles": 816,
+          "changed_pixels": 61,
+          "foreground_blocked_rays": 0,
+          "foreground_shadow_rays": 144,
+          "foreground_subsamples": 161,
+          "outside_receiver_subsamples": 0,
+          "planned_rays": 32256,
+          "primary_rays": 10752,
+          "receiver_blocked_rays": 98,
+          "receiver_depth_ties": 0,
+          "receiver_holdout_subsamples": 0,
+          "receiver_shadow_rays": 10591,
+          "receiver_shadowed_subsamples": 98,
+          "receiver_subsamples": 10591,
+          "traversal_work": 57664,
+          "unchanged_channel_words": 3849,
+          "unchanged_pixels": 1283
+        }
+      },
+      {
+        "frame": 103,
+        "max_abs_raster": 0.0,
+        "exact_words": 5376,
+        "total_words": 5376,
+        "exact_outside_pixels": 1288,
+        "independent_foreground_samples": 151,
+        "independent_receiver_blocked": 96,
+        "off_camera_independent_shadow_samples": 44,
+        "inserted_off_camera_shadow_samples": 44,
+        "native": {
+          "area_samples": 0,
+          "caster_triangles": 816,
+          "changed_pixels": 56,
+          "foreground_blocked_rays": 0,
+          "foreground_shadow_rays": 136,
+          "foreground_subsamples": 151,
+          "outside_receiver_subsamples": 0,
+          "planned_rays": 32256,
+          "primary_rays": 10752,
+          "receiver_blocked_rays": 96,
+          "receiver_depth_ties": 0,
+          "receiver_holdout_subsamples": 0,
+          "receiver_shadow_rays": 10601,
+          "receiver_shadowed_subsamples": 96,
+          "receiver_subsamples": 10601,
+          "traversal_work": 57003,
+          "unchanged_channel_words": 3864,
+          "unchanged_pixels": 1288
+        }
+      }
+    ],
+    "timeline": {
+      "ingest_record_frames": [
+        7,
+        8,
+        9
+      ],
+      "timeline_exact_numeric_words": 16128,
+      "timeline_exact_bit_words": 16128,
+      "timeline_max_abs": 0.0,
+      "manifest_sha256": "6393ec48bed78d6e8b12057dde1809d17d6bd2e9c40120667885eb490ac0a16b"
+    },
+    "geometry": {
+      "curve_nodes": 2,
+      "generated_sources": [
+        {
+          "instances": 2,
+          "rings": 17,
+          "source": 0,
+          "strands": [
+            {
+              "cap_triangles": 24,
+              "first_triangle": 0,
+              "first_vertex": 0,
+              "knots": 3,
+              "max_local_radius_curvature_bound": 0.10040916690306269,
+              "max_sample_tangent_turn_degrees": 7.8966111325617625,
+              "min_actual_double_area": 0.0006124991986078429,
+              "min_actual_outward_alignment": 0.9936685275398225,
+              "min_actual_shading_alignment": 0.9368409523118799,
+              "min_actual_uv_tangent_alignment": 0.9957439707604938,
+              "min_local_derivative_projection": 0.12275526517054282,
+              "rings": 17,
+              "sampled_centerline_length": 2.1287918644335098,
+              "side_triangles": 384,
+              "sides": 12,
+              "triangles": 408,
+              "vertices": 247
+            }
+          ],
+          "stream_sha256": "6d96c96958dc6696e7bf0a24590a847f4af6f4b5ca0cc21d2a2ab374c1add20c",
+          "triangles": 408,
+          "vertices": 247
+        }
+      ],
+      "generated_triangles": 408,
+      "generated_vertices": 247,
+      "instanced_triangles": 816,
+      "instanced_vertices": 494
+    },
+    "refusals": {
+      "negative-radius": "render_scene3d_registered_curve_sequence: invalid_native_curve: bounded finite knot positions, nonzero C1 tangents and positive radii required",
+      "negative-cubic-radius-control": "render_scene3d_registered_curve_sequence: invalid_native_curve: finite cubic center controls and positive bounded cubic radius controls required",
+      "zero-tangent-cusp": "render_scene3d_registered_curve_sequence: invalid_native_curve: bounded finite knot positions, nonzero C1 tangents and positive radii required",
+      "parallel-seam": "render_scene3d_registered_curve_sequence: invalid_native_curve: initial seam reference nearly parallel to tangent",
+      "curvature-envelope": "render_scene3d_registered_curve_sequence: invalid_native_curve: radius-curvature envelope is not locally regular or resolved; refine smaller radius or curve",
+      "reversal": "render_scene3d_registered_curve_sequence: invalid_native_curve: cusp, reversal or underresolved derivative cone; refine authored axial steps",
+      "closed-endpoints": "render_scene3d_registered_curve_sequence: invalid_native_curve: closed or coincident endpoint strand not admitted",
+      "unknown-transmission": "render_scene3d_registered_curve_sequence: curve_sources: unknown field `transmission`, expected one of `knots`, `seam_reference`, `axial_steps_per_segment`, `radial_sides`",
+      "nonrigid-placement": "render_scene3d_registered_curve_sequence: invalid_native_curve: curve instance needs in-range relative source/material and proper unit rigid world",
+      "nonrigid-rail": "render_scene3d_registered_curve_sequence: invalid_native_curve: appended curve node animation must be rigid translation/rotation, unit scale only",
+      "ambiguous-relative-source": "render_scene3d_registered_curve_sequence: invalid_native_curve: curve instance needs in-range relative source/material and proper unit rigid world",
+      "uninstanced-source": "render_scene3d_registered_curve_sequence: invalid_native_curve: all authored curve sources must be instantiated",
+      "source-budget": "render_scene3d_registered_curve_sequence: limit_exceeded: native curve aggregate strand/mesh or diagnostic JSON budget"
+    }
+  },
+  "stock": {
+    "binary_sha256": "b975b2c346661f3f22439c4c19679e248af983324fbf3d4bee8b7bb1445a83ee",
+    "sdk": "3.5.5",
+    "source": "bellergy / CC0 1.0",
+    "source_page": "https://commons.wikimedia.org/wiki/File:Aerial_Shot_Of_Sea_With_Speedboat.webm",
+    "original_sha256": "54ae5e5fc70a655c78605ff5e4d3570dc16f136af60baaa6d64a78733b36cacb",
+    "reviewed_derivative_sha256": "a141bf709f247f846bec6e49d4f7576702e448fe2089607a3fc47749c2615296",
+    "stock_oracle": [
+      {
+        "frame": 11,
+        "max_abs_raster": 0.0,
+        "exact_words": 14720,
+        "total_words": 14720,
+        "exact_outside_pixels": 3571,
+        "independent_foreground_samples": 111,
+        "independent_receiver_blocked": 68,
+        "off_camera_independent_shadow_samples": 34,
+        "inserted_off_camera_shadow_samples": 34,
+        "native": {
+          "area_samples": 0,
+          "caster_triangles": 816,
+          "changed_pixels": 109,
+          "foreground_blocked_rays": 0,
+          "foreground_shadow_rays": 99,
+          "foreground_subsamples": 111,
+          "outside_receiver_subsamples": 0,
+          "planned_rays": 22080,
+          "primary_rays": 7360,
+          "receiver_blocked_rays": 68,
+          "receiver_depth_ties": 0,
+          "receiver_holdout_subsamples": 0,
+          "receiver_shadow_rays": 7249,
+          "receiver_shadowed_subsamples": 68,
+          "receiver_subsamples": 7249,
+          "traversal_work": 40536,
+          "unchanged_channel_words": 10713,
+          "unchanged_pixels": 3571
+        }
+      },
+      {
+        "frame": 12,
+        "max_abs_raster": 0.0,
+        "exact_words": 14720,
+        "total_words": 14720,
+        "exact_outside_pixels": 3572,
+        "independent_foreground_samples": 108,
+        "independent_receiver_blocked": 72,
+        "off_camera_independent_shadow_samples": 34,
+        "inserted_off_camera_shadow_samples": 34,
+        "native": {
+          "area_samples": 0,
+          "caster_triangles": 816,
+          "changed_pixels": 108,
+          "foreground_blocked_rays": 0,
+          "foreground_shadow_rays": 96,
+          "foreground_subsamples": 108,
+          "outside_receiver_subsamples": 0,
+          "planned_rays": 22080,
+          "primary_rays": 7360,
+          "receiver_blocked_rays": 72,
+          "receiver_depth_ties": 0,
+          "receiver_holdout_subsamples": 0,
+          "receiver_shadow_rays": 7252,
+          "receiver_shadowed_subsamples": 72,
+          "receiver_subsamples": 7252,
+          "traversal_work": 39265,
+          "unchanged_channel_words": 10716,
+          "unchanged_pixels": 3572
+        }
+      },
+      {
+        "frame": 13,
+        "max_abs_raster": 0.0,
+        "exact_words": 14720,
+        "total_words": 14720,
+        "exact_outside_pixels": 3575,
+        "independent_foreground_samples": 104,
+        "independent_receiver_blocked": 70,
+        "off_camera_independent_shadow_samples": 34,
+        "inserted_off_camera_shadow_samples": 34,
+        "native": {
+          "area_samples": 0,
+          "caster_triangles": 816,
+          "changed_pixels": 105,
+          "foreground_blocked_rays": 1,
+          "foreground_shadow_rays": 94,
+          "foreground_subsamples": 104,
+          "outside_receiver_subsamples": 0,
+          "planned_rays": 22080,
+          "primary_rays": 7360,
+          "receiver_blocked_rays": 70,
+          "receiver_depth_ties": 0,
+          "receiver_holdout_subsamples": 0,
+          "receiver_shadow_rays": 7256,
+          "receiver_shadowed_subsamples": 70,
+          "receiver_subsamples": 7256,
+          "traversal_work": 38736,
+          "unchanged_channel_words": 10725,
+          "unchanged_pixels": 3575
+        }
+      }
+    ],
+    "timeline": {
+      "ingest_record_frames": [
+        7,
+        8,
+        9
+      ],
+      "timeline_exact_numeric_words": 44160,
+      "timeline_exact_bit_words": 44160,
+      "timeline_max_abs": 0.0,
+      "manifest_sha256": "fae11e98d1f78c479a8fcf8c56fee9e9eac72614cb1fa6c9cdea85dc6e6ba0eb"
+    },
+    "geometry": {
+      "curve_nodes": 2,
+      "generated_sources": [
+        {
+          "instances": 2,
+          "rings": 17,
+          "source": 0,
+          "strands": [
+            {
+              "cap_triangles": 24,
+              "first_triangle": 0,
+              "first_vertex": 0,
+              "knots": 3,
+              "max_local_radius_curvature_bound": 0.10040916690306269,
+              "max_sample_tangent_turn_degrees": 7.8966111325617625,
+              "min_actual_double_area": 0.0006124991986078429,
+              "min_actual_outward_alignment": 0.9936685275398225,
+              "min_actual_shading_alignment": 0.9368409523118799,
+              "min_actual_uv_tangent_alignment": 0.9957439707604938,
+              "min_local_derivative_projection": 0.12275526517054282,
+              "rings": 17,
+              "sampled_centerline_length": 2.1287918644335098,
+              "side_triangles": 384,
+              "sides": 12,
+              "triangles": 408,
+              "vertices": 247
+            }
+          ],
+          "stream_sha256": "6d96c96958dc6696e7bf0a24590a847f4af6f4b5ca0cc21d2a2ab374c1add20c",
+          "triangles": 408,
+          "vertices": 247
+        }
+      ],
+      "generated_triangles": 408,
+      "generated_vertices": 247,
+      "instanced_triangles": 816,
+      "instanced_vertices": 494
+    },
+    "independent_stream": {
+      "independent": [
+        {
+          "max_radius_curvature_bound": 0.10040916690306284,
+          "min_derivative_projection": 0.12275526517054257,
+          "min_derivative_cone_cos": 0.9905175909238202,
+          "length": 2.1287918644335106,
+          "rings": 17,
+          "vertices": 247,
+          "triangles": 408,
+          "welded_edges": 612,
+          "welded_euler_characteristic": 2
+        }
+      ],
+      "native": {
+        "instances": 1,
+        "rings": 17,
+        "source": 0,
+        "strands": [
+          {
+            "cap_triangles": 24,
+            "first_triangle": 0,
+            "first_vertex": 0,
+            "knots": 3,
+            "max_local_radius_curvature_bound": 0.10040916690306269,
+            "max_sample_tangent_turn_degrees": 7.8966111325617625,
+            "min_actual_double_area": 0.0006124991986078429,
+            "min_actual_outward_alignment": 0.9936685275398225,
+            "min_actual_shading_alignment": 0.9368409523118799,
+            "min_actual_uv_tangent_alignment": 0.9957439707604938,
+            "min_local_derivative_projection": 0.12275526517054282,
+            "rings": 17,
+            "sampled_centerline_length": 2.1287918644335098,
+            "side_triangles": 384,
+            "sides": 12,
+            "triangles": 408,
+            "vertices": 247
+          }
+        ],
+        "stream_sha256": "6d96c96958dc6696e7bf0a24590a847f4af6f4b5ca0cc21d2a2ab374c1add20c",
+        "triangles": 408,
+        "vertices": 247
+      },
+      "exact_words": 2964,
+      "total_words": 2964,
+      "exact_position_words": 741,
+      "total_position_words": 741,
+      "max_position": 0.0,
+      "max_normal": 0.0,
+      "max_tangent": 0.0,
+      "max_uv": 0.0
+    },
+    "artwork": {
+      "physical": {
+        "frame": 0,
+        "max_abs_raster": 0.0,
+        "exact_words": 130560,
+        "total_words": 130560,
+        "exact_outside_pixels": 28031,
+        "independent_foreground_samples": 15246,
+        "independent_receiver_blocked": 2189,
+        "off_camera_independent_shadow_samples": 0,
+        "inserted_off_camera_shadow_samples": 0,
+        "native": {
+          "area_samples": 0,
+          "caster_triangles": 2340,
+          "changed_pixels": 4609,
+          "foreground_blocked_rays": 326,
+          "foreground_shadow_rays": 14763,
+          "foreground_subsamples": 15246,
+          "outside_receiver_subsamples": 0,
+          "planned_rays": 391680,
+          "primary_rays": 130560,
+          "receiver_blocked_rays": 2189,
+          "receiver_depth_ties": 0,
+          "receiver_holdout_subsamples": 0,
+          "receiver_shadow_rays": 115314,
+          "receiver_shadowed_subsamples": 2189,
+          "receiver_subsamples": 115314,
+          "traversal_work": 4088250,
+          "unchanged_channel_words": 84093,
+          "unchanged_pixels": 28031
+        }
+      },
+      "geometry": {
+        "curve_nodes": 3,
+        "generated_sources": [
+          {
+            "instances": 1,
+            "rings": 39,
+            "source": 0,
+            "strands": [
+              {
+                "cap_triangles": 20,
+                "first_triangle": 0,
+                "first_vertex": 0,
+                "knots": 3,
+                "max_local_radius_curvature_bound": 0.25052697413820896,
+                "max_sample_tangent_turn_degrees": 24.840014648190774,
+                "min_actual_double_area": 0.000761768993904201,
+                "min_actual_outward_alignment": 0.9833505839560424,
+                "min_actual_shading_alignment": 0.9086373339549805,
+                "min_actual_uv_tangent_alignment": 0.9749182674476832,
+                "min_local_derivative_projection": 0.2084252640734238,
+                "rings": 13,
+                "sampled_centerline_length": 3.6174178887009525,
+                "side_triangles": 240,
+                "sides": 10,
+                "triangles": 260,
+                "vertices": 165
+              },
+              {
+                "cap_triangles": 20,
+                "first_triangle": 260,
+                "first_vertex": 165,
+                "knots": 3,
+                "max_local_radius_curvature_bound": 0.24238356570405975,
+                "max_sample_tangent_turn_degrees": 25.854094979624055,
+                "min_actual_double_area": 0.0007617688133172839,
+                "min_actual_outward_alignment": 0.983239964130931,
+                "min_actual_shading_alignment": 0.9072939249368834,
+                "min_actual_uv_tangent_alignment": 0.9808854785032171,
+                "min_local_derivative_projection": 0.20657074535604097,
+                "rings": 13,
+                "sampled_centerline_length": 3.448501587007306,
+                "side_triangles": 240,
+                "sides": 10,
+                "triangles": 260,
+                "vertices": 165
+              },
+              {
+                "cap_triangles": 20,
+                "first_triangle": 520,
+                "first_vertex": 330,
+                "knots": 3,
+                "max_local_radius_curvature_bound": 0.22074754613425163,
+                "max_sample_tangent_turn_degrees": 25.869354631292314,
+                "min_actual_double_area": 0.0007617679458367123,
+                "min_actual_outward_alignment": 0.9841465059286607,
+                "min_actual_shading_alignment": 0.9041844609318287,
+                "min_actual_uv_tangent_alignment": 0.9786961408936475,
+                "min_local_derivative_projection": 0.2111795627727926,
+                "rings": 13,
+                "sampled_centerline_length": 3.3450354852064335,
+                "side_triangles": 240,
+                "sides": 10,
+                "triangles": 260,
+                "vertices": 165
+              }
+            ],
+            "stream_sha256": "d9ba3d18f32bbda96d866a9006af3277d443e92727ee5502606eba6d53d895b8",
+            "triangles": 780,
+            "vertices": 495
+          },
+          {
+            "instances": 1,
+            "rings": 39,
+            "source": 1,
+            "strands": [
+              {
+                "cap_triangles": 20,
+                "first_triangle": 0,
+                "first_vertex": 0,
+                "knots": 3,
+                "max_local_radius_curvature_bound": 0.2303512734974436,
+                "max_sample_tangent_turn_degrees": 25.276070096540792,
+                "min_actual_double_area": 0.0009404544985461092,
+                "min_actual_outward_alignment": 0.9833263442316834,
+                "min_actual_shading_alignment": 0.9093241641331828,
+                "min_actual_uv_tangent_alignment": 0.979680306073983,
+                "min_local_derivative_projection": 0.20710997922610716,
+                "rings": 13,
+                "sampled_centerline_length": 3.5544829159164917,
+                "side_triangles": 240,
+                "sides": 10,
+                "triangles": 260,
+                "vertices": 165
+              },
+              {
+                "cap_triangles": 20,
+                "first_triangle": 260,
+                "first_vertex": 165,
+                "knots": 3,
+                "max_local_radius_curvature_bound": 0.21843502928253813,
+                "max_sample_tangent_turn_degrees": 25.977531487435204,
+                "min_actual_double_area": 0.0009404553028753557,
+                "min_actual_outward_alignment": 0.9835694703452571,
+                "min_actual_shading_alignment": 0.9073342859411172,
+                "min_actual_uv_tangent_alignment": 0.9800783217717108,
+                "min_local_derivative_projection": 0.2073800833234946,
+                "rings": 13,
+                "sampled_centerline_length": 3.406288067494437,
+                "side_triangles": 240,
+                "sides": 10,
+                "triangles": 260,
+                "vertices": 165
+              },
+              {
+                "cap_triangles": 20,
+                "first_triangle": 520,
+                "first_vertex": 330,
+                "knots": 3,
+                "max_local_radius_curvature_bound": 0.19511886368697412,
+                "max_sample_tangent_turn_degrees": 25.638908222289345,
+                "min_actual_double_area": 0.0009404542656155937,
+                "min_actual_outward_alignment": 0.984738111789768,
+                "min_actual_shading_alignment": 0.9038185744807788,
+                "min_actual_uv_tangent_alignment": 0.9784314265271565,
+                "min_local_derivative_projection": 0.21415107265902447,
+                "rings": 13,
+                "sampled_centerline_length": 3.326383593779785,
+                "side_triangles": 240,
+                "sides": 10,
+                "triangles": 260,
+                "vertices": 165
+              }
+            ],
+            "stream_sha256": "183a330dcc6b61be7d17bf48cac03b65c72f90cf17f15c078acc7ea29903526b",
+            "triangles": 780,
+            "vertices": 495
+          },
+          {
+            "instances": 1,
+            "rings": 39,
+            "source": 2,
+            "strands": [
+              {
+                "cap_triangles": 20,
+                "first_triangle": 0,
+                "first_vertex": 0,
+                "knots": 3,
+                "max_local_radius_curvature_bound": 0.2089832657438327,
+                "max_sample_tangent_turn_degrees": 25.61760826637162,
+                "min_actual_double_area": 0.0011379510366682436,
+                "min_actual_outward_alignment": 0.9834195134119776,
+                "min_actual_shading_alignment": 0.9095899654473417,
+                "min_actual_uv_tangent_alignment": 0.9815711323777744,
+                "min_local_derivative_projection": 0.20648507363895843,
+                "rings": 13,
+                "sampled_centerline_length": 3.4980311908624495,
+                "side_triangles": 240,
+                "sides": 10,
+                "triangles": 260,
+                "vertices": 165
+              },
+              {
+                "cap_triangles": 20,
+                "first_triangle": 260,
+                "first_vertex": 165,
+                "knots": 3,
+                "max_local_radius_curvature_bound": 0.19418900663365266,
+                "max_sample_tangent_turn_degrees": 25.983052081543065,
+                "min_actual_double_area": 0.0011379508006295344,
+                "min_actual_outward_alignment": 0.9839972568562305,
+                "min_actual_shading_alignment": 0.9070937466113256,
+                "min_actual_uv_tangent_alignment": 0.9793974819113352,
+                "min_local_derivative_projection": 0.20891784738737848,
+                "rings": 13,
+                "sampled_centerline_length": 3.371718432263265,
+                "side_triangles": 240,
+                "sides": 10,
+                "triangles": 260,
+                "vertices": 165
+              },
+              {
+                "cap_triangles": 20,
+                "first_triangle": 520,
+                "first_vertex": 330,
+                "knots": 3,
+                "max_local_radius_curvature_bound": 0.17032944750756748,
+                "max_sample_tangent_turn_degrees": 28.05297522906763,
+                "min_actual_double_area": 0.0011379491961194886,
+                "min_actual_outward_alignment": 0.9853680928347662,
+                "min_actual_shading_alignment": 0.9032154073586345,
+                "min_actual_uv_tangent_alignment": 0.978397005027302,
+                "min_local_derivative_projection": 0.21780865977632788,
+                "rings": 13,
+                "sampled_centerline_length": 3.315802883208636,
+                "side_triangles": 240,
+                "sides": 10,
+                "triangles": 260,
+                "vertices": 165
+              }
+            ],
+            "stream_sha256": "c287745b071ddef45f2981a0a7626e12c564a7869b54ac8711baf35d4bfc4c6e",
+            "triangles": 780,
+            "vertices": 495
+          }
+        ],
+        "generated_triangles": 2340,
+        "generated_vertices": 1485,
+        "instanced_triangles": 2340,
+        "instanced_vertices": 1485
+      },
+      "independent_streams": [
+        {
+          "independent": [
+            {
+              "max_radius_curvature_bound": 0.2505269741382079,
+              "min_derivative_projection": 0.2084252640734237,
+              "min_derivative_cone_cos": 0.9074843171423235,
+              "length": 3.6174178887009534,
+              "rings": 13,
+              "vertices": 165,
+              "triangles": 260,
+              "welded_edges": 390,
+              "welded_euler_characteristic": 2
+            },
+            {
+              "max_radius_curvature_bound": 0.24238356570405967,
+              "min_derivative_projection": 0.20657074535604078,
+              "min_derivative_cone_cos": 0.899907453061833,
+              "length": 3.448501587007306,
+              "rings": 13,
+              "vertices": 165,
+              "triangles": 260,
+              "welded_edges": 390,
+              "welded_euler_characteristic": 2
+            },
+            {
+              "max_radius_curvature_bound": 0.22074754613425102,
+              "min_derivative_projection": 0.21117956277279237,
+              "min_derivative_cone_cos": 0.8997912792056186,
+              "length": 3.3450354852064335,
+              "rings": 13,
+              "vertices": 165,
+              "triangles": 260,
+              "welded_edges": 390,
+              "welded_euler_characteristic": 2
+            }
+          ],
+          "native": {
+            "instances": 1,
+            "rings": 39,
+            "source": 0,
+            "strands": [
+              {
+                "cap_triangles": 20,
+                "first_triangle": 0,
+                "first_vertex": 0,
+                "knots": 3,
+                "max_local_radius_curvature_bound": 0.25052697413820896,
+                "max_sample_tangent_turn_degrees": 24.840014648190774,
+                "min_actual_double_area": 0.000761768993904201,
+                "min_actual_outward_alignment": 0.9833505839560424,
+                "min_actual_shading_alignment": 0.9086373339549805,
+                "min_actual_uv_tangent_alignment": 0.9749182674476832,
+                "min_local_derivative_projection": 0.2084252640734238,
+                "rings": 13,
+                "sampled_centerline_length": 3.6174178887009525,
+                "side_triangles": 240,
+                "sides": 10,
+                "triangles": 260,
+                "vertices": 165
+              },
+              {
+                "cap_triangles": 20,
+                "first_triangle": 260,
+                "first_vertex": 165,
+                "knots": 3,
+                "max_local_radius_curvature_bound": 0.24238356570405975,
+                "max_sample_tangent_turn_degrees": 25.854094979624055,
+                "min_actual_double_area": 0.0007617688133172839,
+                "min_actual_outward_alignment": 0.983239964130931,
+                "min_actual_shading_alignment": 0.9072939249368834,
+                "min_actual_uv_tangent_alignment": 0.9808854785032171,
+                "min_local_derivative_projection": 0.20657074535604097,
+                "rings": 13,
+                "sampled_centerline_length": 3.448501587007306,
+                "side_triangles": 240,
+                "sides": 10,
+                "triangles": 260,
+                "vertices": 165
+              },
+              {
+                "cap_triangles": 20,
+                "first_triangle": 520,
+                "first_vertex": 330,
+                "knots": 3,
+                "max_local_radius_curvature_bound": 0.22074754613425163,
+                "max_sample_tangent_turn_degrees": 25.869354631292314,
+                "min_actual_double_area": 0.0007617679458367123,
+                "min_actual_outward_alignment": 0.9841465059286607,
+                "min_actual_shading_alignment": 0.9041844609318287,
+                "min_actual_uv_tangent_alignment": 0.9786961408936475,
+                "min_local_derivative_projection": 0.2111795627727926,
+                "rings": 13,
+                "sampled_centerline_length": 3.3450354852064335,
+                "side_triangles": 240,
+                "sides": 10,
+                "triangles": 260,
+                "vertices": 165
+              }
+            ],
+            "stream_sha256": "d9ba3d18f32bbda96d866a9006af3277d443e92727ee5502606eba6d53d895b8",
+            "triangles": 780,
+            "vertices": 495
+          },
+          "exact_words": 5940,
+          "total_words": 5940,
+          "exact_position_words": 1485,
+          "total_position_words": 1485,
+          "max_position": 0.0,
+          "max_normal": 0.0,
+          "max_tangent": 0.0,
+          "max_uv": 0.0
+        },
+        {
+          "independent": [
+            {
+              "max_radius_curvature_bound": 0.23035127349744308,
+              "min_derivative_projection": 0.207109979226107,
+              "min_derivative_cone_cos": 0.9042609592102308,
+              "length": 3.5544829159164917,
+              "rings": 13,
+              "vertices": 165,
+              "triangles": 260,
+              "welded_edges": 390,
+              "welded_euler_characteristic": 2
+            },
+            {
+              "max_radius_curvature_bound": 0.21843502928253822,
+              "min_derivative_projection": 0.20738008332349445,
+              "min_derivative_cone_cos": 0.8989658842217217,
+              "length": 3.406288067494437,
+              "rings": 13,
+              "vertices": 165,
+              "triangles": 260,
+              "welded_edges": 390,
+              "welded_euler_characteristic": 2
+            },
+            {
+              "max_radius_curvature_bound": 0.19511886368697456,
+              "min_derivative_projection": 0.2141510726590244,
+              "min_derivative_cone_cos": 0.9015388991751454,
+              "length": 3.326383593779786,
+              "rings": 13,
+              "vertices": 165,
+              "triangles": 260,
+              "welded_edges": 390,
+              "welded_euler_characteristic": 2
+            }
+          ],
+          "native": {
+            "instances": 1,
+            "rings": 39,
+            "source": 0,
+            "strands": [
+              {
+                "cap_triangles": 20,
+                "first_triangle": 0,
+                "first_vertex": 0,
+                "knots": 3,
+                "max_local_radius_curvature_bound": 0.2303512734974436,
+                "max_sample_tangent_turn_degrees": 25.276070096540792,
+                "min_actual_double_area": 0.0009404544985461092,
+                "min_actual_outward_alignment": 0.9833263442316834,
+                "min_actual_shading_alignment": 0.9093241641331828,
+                "min_actual_uv_tangent_alignment": 0.979680306073983,
+                "min_local_derivative_projection": 0.20710997922610716,
+                "rings": 13,
+                "sampled_centerline_length": 3.5544829159164917,
+                "side_triangles": 240,
+                "sides": 10,
+                "triangles": 260,
+                "vertices": 165
+              },
+              {
+                "cap_triangles": 20,
+                "first_triangle": 260,
+                "first_vertex": 165,
+                "knots": 3,
+                "max_local_radius_curvature_bound": 0.21843502928253813,
+                "max_sample_tangent_turn_degrees": 25.977531487435204,
+                "min_actual_double_area": 0.0009404553028753557,
+                "min_actual_outward_alignment": 0.9835694703452571,
+                "min_actual_shading_alignment": 0.9073342859411172,
+                "min_actual_uv_tangent_alignment": 0.9800783217717108,
+                "min_local_derivative_projection": 0.2073800833234946,
+                "rings": 13,
+                "sampled_centerline_length": 3.406288067494437,
+                "side_triangles": 240,
+                "sides": 10,
+                "triangles": 260,
+                "vertices": 165
+              },
+              {
+                "cap_triangles": 20,
+                "first_triangle": 520,
+                "first_vertex": 330,
+                "knots": 3,
+                "max_local_radius_curvature_bound": 0.19511886368697412,
+                "max_sample_tangent_turn_degrees": 25.638908222289345,
+                "min_actual_double_area": 0.0009404542656155937,
+                "min_actual_outward_alignment": 0.984738111789768,
+                "min_actual_shading_alignment": 0.9038185744807788,
+                "min_actual_uv_tangent_alignment": 0.9784314265271565,
+                "min_local_derivative_projection": 0.21415107265902447,
+                "rings": 13,
+                "sampled_centerline_length": 3.326383593779785,
+                "side_triangles": 240,
+                "sides": 10,
+                "triangles": 260,
+                "vertices": 165
+              }
+            ],
+            "stream_sha256": "183a330dcc6b61be7d17bf48cac03b65c72f90cf17f15c078acc7ea29903526b",
+            "triangles": 780,
+            "vertices": 495
+          },
+          "exact_words": 5940,
+          "total_words": 5940,
+          "exact_position_words": 1485,
+          "total_position_words": 1485,
+          "max_position": 0.0,
+          "max_normal": 0.0,
+          "max_tangent": 0.0,
+          "max_uv": 0.0
+        },
+        {
+          "independent": [
+            {
+              "max_radius_curvature_bound": 0.20898326574383244,
+              "min_derivative_projection": 0.20648507363895827,
+              "min_derivative_cone_cos": 0.9016996942663652,
+              "length": 3.4980311908624495,
+              "rings": 13,
+              "vertices": 165,
+              "triangles": 260,
+              "welded_edges": 390,
+              "welded_euler_characteristic": 2
+            },
+            {
+              "max_radius_curvature_bound": 0.1941890066336523,
+              "min_derivative_projection": 0.20891784738737842,
+              "min_derivative_cone_cos": 0.8989236758375534,
+              "length": 3.371718432263266,
+              "rings": 13,
+              "vertices": 165,
+              "triangles": 260,
+              "welded_edges": 390,
+              "welded_euler_characteristic": 2
+            },
+            {
+              "max_radius_curvature_bound": 0.1703294475075681,
+              "min_derivative_projection": 0.21780865977632777,
+              "min_derivative_cone_cos": 0.8825131457871683,
+              "length": 3.3158028832086366,
+              "rings": 13,
+              "vertices": 165,
+              "triangles": 260,
+              "welded_edges": 390,
+              "welded_euler_characteristic": 2
+            }
+          ],
+          "native": {
+            "instances": 1,
+            "rings": 39,
+            "source": 0,
+            "strands": [
+              {
+                "cap_triangles": 20,
+                "first_triangle": 0,
+                "first_vertex": 0,
+                "knots": 3,
+                "max_local_radius_curvature_bound": 0.2089832657438327,
+                "max_sample_tangent_turn_degrees": 25.61760826637162,
+                "min_actual_double_area": 0.0011379510366682436,
+                "min_actual_outward_alignment": 0.9834195134119776,
+                "min_actual_shading_alignment": 0.9095899654473417,
+                "min_actual_uv_tangent_alignment": 0.9815711323777744,
+                "min_local_derivative_projection": 0.20648507363895843,
+                "rings": 13,
+                "sampled_centerline_length": 3.4980311908624495,
+                "side_triangles": 240,
+                "sides": 10,
+                "triangles": 260,
+                "vertices": 165
+              },
+              {
+                "cap_triangles": 20,
+                "first_triangle": 260,
+                "first_vertex": 165,
+                "knots": 3,
+                "max_local_radius_curvature_bound": 0.19418900663365266,
+                "max_sample_tangent_turn_degrees": 25.983052081543065,
+                "min_actual_double_area": 0.0011379508006295344,
+                "min_actual_outward_alignment": 0.9839972568562305,
+                "min_actual_shading_alignment": 0.9070937466113256,
+                "min_actual_uv_tangent_alignment": 0.9793974819113352,
+                "min_local_derivative_projection": 0.20891784738737848,
+                "rings": 13,
+                "sampled_centerline_length": 3.371718432263265,
+                "side_triangles": 240,
+                "sides": 10,
+                "triangles": 260,
+                "vertices": 165
+              },
+              {
+                "cap_triangles": 20,
+                "first_triangle": 520,
+                "first_vertex": 330,
+                "knots": 3,
+                "max_local_radius_curvature_bound": 0.17032944750756748,
+                "max_sample_tangent_turn_degrees": 28.05297522906763,
+                "min_actual_double_area": 0.0011379491961194886,
+                "min_actual_outward_alignment": 0.9853680928347662,
+                "min_actual_shading_alignment": 0.9032154073586345,
+                "min_actual_uv_tangent_alignment": 0.978397005027302,
+                "min_local_derivative_projection": 0.21780865977632788,
+                "rings": 13,
+                "sampled_centerline_length": 3.315802883208636,
+                "side_triangles": 240,
+                "sides": 10,
+                "triangles": 260,
+                "vertices": 165
+              }
+            ],
+            "stream_sha256": "c287745b071ddef45f2981a0a7626e12c564a7869b54ac8711baf35d4bfc4c6e",
+            "triangles": 780,
+            "vertices": 495
+          },
+          "exact_words": 5940,
+          "total_words": 5940,
+          "exact_position_words": 1485,
+          "total_position_words": 1485,
+          "max_position": 0.0,
+          "max_normal": 0.0,
+          "max_tangent": 0.0,
+          "max_uv": 0.0
+        }
+      ],
+      "timeline": {
+        "ingest_record_frames": [
+          7
+        ],
+        "timeline_exact_numeric_words": 130560,
+        "timeline_exact_bit_words": 130560,
+        "timeline_max_abs": 0.0,
+        "manifest_sha256": "7410a59560c6720956c58d2c2e39b36432739bdff9719d40ee8f2b915b93855b"
+      },
+      "authored_strands": 9,
+      "substantial_changed_pixels": 4609
+    },
+    "provenance": "explicit authored opaque strand geometry, camera, lights and finite receiver; no recovered photograph depth, hair scattering or global intersection claim."
+  }
+}

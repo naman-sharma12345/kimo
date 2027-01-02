@@ -7,6 +7,8 @@ use super::kit::*;
 mod audio_post;
 #[path = "aaf_tools/audio_ingest.rs"]
 mod audio_ingest;
+#[path = "aaf_tools/verified_external_edit.rs"]
+pub(crate) mod verified_external_edit;
 use crate::model::Source as KSource;
 use craft_aaf::model::{CClip, CItem, CKind, CMarker, CTrack, CTransition, Composition, Document, Gain, Source};
 use craft_timeline::time::{FrameRate, Tick, TICKS_PER_SECOND};
@@ -202,4 +204,7 @@ pub fn commands() -> Vec<Command> { vec![
         schema: obj(vec![("path", s(".aaf or .omf file")), ("start", n("timeline seconds to place it at, default 0")), ("audio_post", json!({"type":"boolean","description":"strict 48 kHz linked PCM sound AAF import; reject unsupported data"}))], &["path"]),
         run: import_aaf },
     audio_ingest::command(),
+    verified_external_edit::inspect_command(),
+    verified_external_edit::command(),
+    verified_external_edit::return_command(),
 ] }

@@ -24,6 +24,21 @@ pub struct Editorial {
     /// Explicit native VFR presentation interpretation by original asset ID.
     #[serde(default,skip_serializing_if="BTreeMap::is_empty")]
     pub original_vfr: BTreeMap<String,crate::render::original_vfr::Binding>,
+    /// Reviewed native packed DPX source interpretation; paths stay on ordinary assets.
+    #[serde(default,skip_serializing_if="BTreeMap::is_empty")]
+    pub(crate) verified_dpx: BTreeMap<String,crate::ext::verified_dpx::Binding>,
+    /// Reviewed physical native DNG CFA calibration and source inventory.
+    #[serde(default,skip_serializing_if="BTreeMap::is_empty")]
+    pub(crate) verified_dng: BTreeMap<String,crate::ext::verified_dng::Binding>,
+    /// Reviewed foreign OP1a source: original MXF, native timed decoded-code plate and PCM24 sound.
+    #[serde(default,skip_serializing_if="BTreeMap::is_empty")]
+    pub(crate) verified_op1a: BTreeMap<String,crate::ext::verified_op1a_source::Binding>,
+    /// Original-source picture transition, independently of nominal linked sound.
+    #[serde(default,skip_serializing_if="BTreeMap::is_empty")]
+    pub(crate) reviewed_picture_dissolves: BTreeMap<String,crate::ext::verified_op1a_source::Dissolve>,
+    /// Exact foreign AAF MobID/slot source admission, with inert original document and native pinned media.
+    #[serde(default,skip_serializing_if="BTreeMap::is_empty")]
+    pub(crate) verified_external_aaf: BTreeMap<String,crate::ext::aaf_tools::verified_external_edit::Binding>,
     #[serde(skip)] pub(crate) sequence_proof: std::sync::OnceLock<std::sync::Arc<std::sync::RwLock<crate::sequence::Proof>>>,
     /// Original track and next untouched layer for each grouped run. Optional
     /// project data, not a graphic property; old groups fall back to their
@@ -32,6 +47,10 @@ pub struct Editorial {
     pub group_origins: BTreeMap<String, GroupOrigin>,
     pub captions: BTreeMap<String, CaptionGroup>,
     pub multicams: BTreeMap<String, Multicam>,
+    /// Reviewed source-backed native recorder transitions; nominal managed
+    /// reel geometry remains unchanged. Schema 33 readers enforce the map.
+    #[serde(default,skip_serializing_if="BTreeMap::is_empty")]
+    pub managed_recorder_crossfades:BTreeMap<String,crate::av_link::NativeRecorderCrossfade>,
     /// RV-8 transcripts. Absent from saved projects until one is imported, so older files stay byte-identical.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub transcripts: BTreeMap<String, crate::transcript::Transcript>,

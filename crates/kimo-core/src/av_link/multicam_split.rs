@@ -18,7 +18,7 @@ fn bytes<T: Serialize>(x: &T) -> Result<Vec<u8>, String> {
 fn frame_seconds(k: Clock, frame: i64) -> Result<f64, String> {
     Ok(k.seconds(Clock::checked(k.delta(frame)?)?))
 }
-fn side(g: &Multicam, k: Clock, a: i64, b: i64) -> Result<Multicam, String> {
+pub(super) fn side(g: &Multicam, k: Clock, a: i64, b: i64) -> Result<Multicam, String> {
     let mut q = g.clone();
     q.retained_camera_availability = true;
     q.start = if a == mc::af(k, g.start)? {
@@ -32,15 +32,15 @@ fn side(g: &Multicam, k: Clock, a: i64, b: i64) -> Result<Multicam, String> {
     q.generated_digest = None;
     Ok(q)
 }
-struct Projection {
+pub(super) struct Projection {
     lo: i64,
-    recipe: Multicam,
-    clips: Vec<Arc<Clip>>,
-    picture_rows: Vec<Value>,
-    sound_rows: Vec<Value>,
+    pub(super) recipe: Multicam,
+    pub(super) clips: Vec<Arc<Clip>>,
+    pub(super) picture_rows: Vec<Value>,
+    pub(super) sound_rows: Vec<Value>,
 }
 impl Projection {
-    fn new(recipe: Multicam, lo: i64) -> Self {
+    pub(super) fn new(recipe: Multicam, lo: i64) -> Self {
         Self {
             lo,
             recipe,
@@ -49,7 +49,7 @@ impl Projection {
             sound_rows: vec![],
         }
     }
-    fn picture(
+    pub(super) fn picture(
         &mut self,
         p: &Project,
         k: Clock,
@@ -59,8 +59,24 @@ impl Projection {
         id: String,
         preserve_left_relative: bool,
     ) -> Result<(), String> {
+        self.picture_with_copy(p, k, old, a, b, id, preserve_left_relative, false)
+    }
+    pub(super) fn picture_with_copy(
+        &mut self,
+        p: &Project,
+        k: Clock,
+        old: &mc::Old,
+        a: i64,
+        b: i64,
+        id: String,
+        preserve_left_relative: bool,
+        copy: bool,
+    ) -> Result<(), String> {
         let unchanged = old.start == a && old.end == b;
-        let clip = if unchanged {
+        if copy && id == old.id {
+            return Err("donor picture needs a distinct copied identity".into());
+        }
+        let clip = if unchanged && !copy {
             if id != old.id {
                 return Err("multicam split attempted to reidentify an unchanged picture".into());
             }
@@ -70,6 +86,9 @@ impl Projection {
             if a == old.start {
                 q.start = old.c.start;
                 q.in_point = old.c.in_point;
+            }
+            if unchanged {
+                q.duration = old.c.duration;
             }
             Arc::new(q)
         };
@@ -82,11 +101,11 @@ impl Projection {
         self.recipe
             .generated_ids
             .insert(mc::key(relative, old.angle), id.clone());
-        self.picture_rows.push(json!({"clip_id":id,"previous_clip_id":old.id,"angle":old.angle,"record_in_frame":a,"record_out_frame":b,"source_in_frame":mc::af(k,clip.in_point)?,"unchanged_live_object":unchanged}));
+        self.picture_rows.push(json!({"clip_id":id,"previous_clip_id":old.id,"angle":old.angle,"record_in_frame":a,"record_out_frame":b,"source_in_frame":mc::af(k,clip.in_point)?,"unchanged_live_object":unchanged&&!copy}));
         self.clips.push(clip);
         Ok(())
     }
-    fn recorder(
+    pub(super) fn recorder(
         &mut self,
         k: Clock,
         original: &Clip,
@@ -123,7 +142,7 @@ impl Projection {
         self.clips.push(Arc::new(c));
         Ok(())
     }
-    fn seal(&mut self) -> Result<(), String> {
+    pub(super) fn seal(&mut self) -> Result<(), String> {
         self.recipe.generated_digest = Some(mc::digest(&self.clips)?);
         Ok(())
     }

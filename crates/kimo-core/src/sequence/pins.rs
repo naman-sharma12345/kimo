@@ -320,19 +320,25 @@ fn covers(
 pub(crate) fn enter(p: &Project, prepared: &Arc<Prepared>) -> Result<Scope, String> {
     let active = CURRENT.with(|slot| slot.borrow().clone());
     if p.editorial.pinned_sequence_inputs.is_empty() {
-        // A genuinely unpinned nested project must not inherit another
-        // project's path aliases or file bytes by accident.
-        return Ok(if active.is_some() {
-            // Keep independent nested relative-path interpretation even when
-            // the child has no pins. Legacy unscoped root readers are unchanged.
-            Scope::replace(Some(Active {
-                prepared: Arc::new(Prepared::default()),
-                registry: Arc::new(Registry::new()),
-                base_dir: p.base_dir.clone(),
-            }))
-        } else {
-            Scope::unchanged()
-        });
+        // Even ordinary unpinned root frames own their path base. A second
+        // Session loading a project may change deps::BASE_DIR while this
+        // project's parallel export workers are still drawing. Never use
+        // that process-global directory for this frame's font or LUT.
+        if active.as_ref().is_some_and(|a| a.matches_project(p)) {
+            return Ok(Scope::unchanged());
+        }
+        // A genuinely unpinned scope must not inherit another project's
+        // earlier prepared aliases/bytes, including a stale render Cache.
+        // Share empty Arc allocations across these lightweight frame scopes.
+        static EMPTY: std::sync::OnceLock<(Arc<Prepared>, Arc<Registry>)> =
+            std::sync::OnceLock::new();
+        let (prepared, registry) =
+            EMPTY.get_or_init(|| (Arc::new(Prepared::default()), Arc::new(Registry::new())));
+        return Ok(Scope::replace(Some(Active {
+            prepared: prepared.clone(),
+            registry: registry.clone(),
+            base_dir: p.base_dir.clone(),
+        })));
     }
     let (want, aliases) = required(p)?;
     let compatible = active.as_ref().filter(|x| x.matches_project(p));
@@ -376,19 +382,19 @@ fn current(path: &str) -> Option<Loaded> {
     })
 }
 /// Deep font/LUT path readers must use the owning project's directory
-/// while an admitted pin scope is active. A process-global base from a
-/// concurrently loaded project is never an alias for scoped pin identity.
-/// Outside a pin scope, ordinary legacy resolution behavior is unchanged.
+/// while a frame's project resource scope is active (including an unpinned
+/// root). A process-global base from a concurrently loaded project is never
+/// the frame owner's relative resource directory or an alias for its pins.
+/// Outside a frame scope, direct legacy tool resolution is unchanged.
 pub(crate) fn resolve_scoped(path: &str) -> String {
-    let local = CURRENT.with(|slot| {
-        slot.borrow().as_ref().map(|ctx| {
-            crate::deps::resolve_path(ctx.base_dir.as_deref(), path)
-                .path
-                .to_string_lossy()
-                .into_owned()
-        })
-    });
-    local.unwrap_or_else(|| crate::deps::resolve_str(path))
+    crate::deps::resolve_str(path)
+}
+/// None means no frame is active (legacy direct callers use the ambient
+/// session base). Some(None) means an unsaved frame owner explicitly
+/// resolves from the process CWD, not another session's ambient base.
+/// Deliberately only inspect TLS; calling the path resolver here would recurse.
+pub(crate) fn frame_base() -> Option<Option<PathBuf>> {
+    CURRENT.with(|slot| slot.borrow().as_ref().map(|ctx| ctx.base_dir.clone()))
 }
 pub(crate) fn font(path: &str) -> Option<(String, Arc<Vec<u8>>)> {
     let x = current(path)?;

@@ -740,6 +740,14 @@ impl TextureSet {
         let value=sample_level(&image.levels[0],slot,uv,false,[0.;2]);
         Ok([value[0],value[1],value[2]])
     }
+    /// Exact decoded level-zero scalar validation work for reviewed
+    /// displacement; never count only the sampled lattice or scan a reused
+    /// map repeatedly per bound source.
+    pub(super) fn displacement_scalar_texels(&self, index:usize)->Result<usize,String>{
+        let image=self.textures.get(index).ok_or("invalid_geometric_displacement: map index missing")?;
+        if !matches!(image.domain,Domain::Data){return Err("invalid_geometric_displacement: raw scalar data map required".into());}
+        Ok(image.levels[0].texels.len())
+    }
     /// Dedicated raw grayscale mask, not a packed material/data/color slot.
     /// Alpha=1 on every original texel was already checked at preparation.
     pub(super) fn validate_cutout(&self, slot: &Slot) -> Result<(), String> {

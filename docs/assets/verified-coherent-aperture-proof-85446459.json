@@ -1,0 +1,384 @@
+{
+  "binary_sha256": "1ab2c6c88c0768a0e5a35050e6cc2d97dfc154f99217ac428681d73b8497b063",
+  "sdk": "3.5.5",
+  "stock_provenance": {
+    "speedboat.webm": {
+      "sha1": "c696ff910e3b1f0812b418f39902f472d5be1b8b",
+      "sha256": "54ae5e5fc70a655c78605ff5e4d3570dc16f136af60baaa6d64a78733b36cacb",
+      "author": "bellergy",
+      "page": "https://commons.wikimedia.org/wiki/File:Aerial_Shot_Of_Sea_With_Speedboat.webm",
+      "license": "CC0 1.0"
+    },
+    "mthood.webm": {
+      "sha1": "3835d09b8ed499b1f808c39789da5be9c7990381",
+      "sha256": "594a274c6913561522863d3b0cf0e2e7721805813bf17d6ed4e9a3310bab3ba6",
+      "author": "Pastelitodepapa",
+      "page": "https://commons.wikimedia.org/wiki/File:Mt_Hood_Aerial_View.webm",
+      "license": "CC0 1.0"
+    }
+  },
+  "pupil_vertices": [
+    [
+      -1.0,
+      -0.375
+    ],
+    [
+      -0.125,
+      -0.875
+    ],
+    [
+      0.875,
+      -0.5625
+    ],
+    [
+      1.0,
+      0.375
+    ],
+    [
+      0.0,
+      0.875
+    ],
+    [
+      -0.875,
+      0.5625
+    ]
+  ],
+  "signed_defocus_per_frame": [
+    [
+      6.0,
+      -3.5
+    ],
+    [
+      2.5,
+      -6.0
+    ],
+    [
+      0.0,
+      0.0
+    ]
+  ],
+  "stats": {
+    "native_words": 184320,
+    "exact_green_words": 184320,
+    "max_green_rgba_error": 0.0,
+    "protected_exact_pixels": 12000,
+    "zero_alpha_active_pixels": 1413,
+    "max_independent_blur_then_over_error": 0.36570441722869873,
+    "max_independent_blur_alpha_error": 0.12362527847290039,
+    "correlated_difference_pixels": 5599,
+    "max_native_area_error": 0.0,
+    "max_native_first_moment_error": 1.3877787807814457e-17,
+    "max_native_marginal_error": 1.3877787807814457e-17,
+    "native_weighted_work": 28358400,
+    "negative_requests": 22,
+    "verified_ingest_frames": 3,
+    "timeline_replay_max_associated_error": 0.0,
+    "warm_replay_exact_words": 184320
+  },
+  "rows": [
+    {
+      "frame": 1701,
+      "words": 61440,
+      "exact_green_words": 61440,
+      "max_green_rgba_error": 0.0,
+      "oracle": {
+        "pupil_area": 2.54296875,
+        "partition_cells": 324,
+        "nonempty_partition_cells": 231,
+        "foreground_basis_weights": 138,
+        "backing_basis_weights": 64,
+        "correlated_joint_weights": 1147,
+        "exact_green_area": "651/256",
+        "exact_green_centroid_x": "-17/2604",
+        "exact_green_centroid_y": "-29/10416",
+        "max_independent_blur_then_over_error": 0.36570441722869873,
+        "correlated_vs_independent_alpha_error": 0.12362527847290039,
+        "correlated_difference_pixels": 3489,
+        "zero_alpha_active_pixels": 391,
+        "active_pixels": 11360
+      },
+      "native": {
+        "active_pixels": 11360,
+        "backing_basis_weights": 64,
+        "correlated_joint_weights": 1147,
+        "foreground_basis_weights": 138,
+        "fully_opaque_active_pixels": 8807,
+        "independent_pupil_first_moment_error": 1.1275702593849246e-17,
+        "input_rgba_f32le_sha256": {
+          "backing": "dc89c4fd839c6b709f42f4ff2b170a6490cabac29f560f98f69e0a7f4f1999df",
+          "backing_validity": "ad573f1ee8186de84f12742f5723f5616ac6ef02ec5ec0bc745bb2fdf6aa6270",
+          "base": "e824905b0a360aa5d53a195edf78948d4a1883b99f237b7b422d209dd353e813",
+          "foreground": "f7e24dda2d08e5cf4082bcb09b3f81f433baa74085ec281c1945c7c4fd5f33ce",
+          "foreground_validity": "b2b25d25151c106e34b994ef039e2c603285845d7132798b800380012d7a17c4",
+          "repair_region": "102c3b4e477a889ebd9f9a3098488a330e8dd03f67eed946f62752b78c9be9f5"
+        },
+        "max_active_output_alpha": 1.0,
+        "max_independent_marginal_closure": 6.938893903907228e-18,
+        "max_normalized_weight_closure": 0.0,
+        "max_relative_cell_area_error": 2.114710523095536e-17,
+        "min_active_output_alpha": 0.0,
+        "nonempty_partition_cells": 231,
+        "output_rgba_f32le_sha256": "97b4317c7cba644e8e3afd1f4a5c83f8c9c74f3cc1eece5a3f1b2c22136b1ef3",
+        "partition_cells": 324,
+        "protected_exact_pixels": 4000,
+        "pupil_area": 2.54296875,
+        "relative_independent_pupil_area_error": 0.0,
+        "source_frame": 1701,
+        "weighted_contributor_work": 15416800,
+        "zero_alpha_active_pixels": 391
+      }
+    },
+    {
+      "frame": 1702,
+      "words": 61440,
+      "exact_green_words": 61440,
+      "max_green_rgba_error": 0.0,
+      "oracle": {
+        "pupil_area": 2.54296875,
+        "partition_cells": 256,
+        "nonempty_partition_cells": 185,
+        "foreground_basis_weights": 41,
+        "backing_basis_weights": 138,
+        "correlated_joint_weights": 941,
+        "exact_green_area": "651/256",
+        "exact_green_centroid_x": "-17/2604",
+        "exact_green_centroid_y": "-29/10416",
+        "max_independent_blur_then_over_error": 0.14906305074691772,
+        "correlated_vs_independent_alpha_error": 0.08885830640792847,
+        "correlated_difference_pixels": 2110,
+        "zero_alpha_active_pixels": 247,
+        "active_pixels": 11360
+      },
+      "native": {
+        "active_pixels": 11360,
+        "backing_basis_weights": 138,
+        "correlated_joint_weights": 941,
+        "foreground_basis_weights": 41,
+        "fully_opaque_active_pixels": 8357,
+        "independent_pupil_first_moment_error": 1.3877787807814457e-17,
+        "input_rgba_f32le_sha256": {
+          "backing": "86e16377669ce8884d5a0d0eccb2b6ba934a69347daa7425643330e365aea66d",
+          "backing_validity": "ad573f1ee8186de84f12742f5723f5616ac6ef02ec5ec0bc745bb2fdf6aa6270",
+          "base": "11476f6eafa939d910137e4a233f048f4d7803fe958d57ebeeb14d1c307c6e0d",
+          "foreground": "d4d2a55037e16dd1d012423c06fa020f7344381d9250817845ed7b24571cc541",
+          "foreground_validity": "b2b25d25151c106e34b994ef039e2c603285845d7132798b800380012d7a17c4",
+          "repair_region": "102c3b4e477a889ebd9f9a3098488a330e8dd03f67eed946f62752b78c9be9f5"
+        },
+        "max_active_output_alpha": 1.0,
+        "max_independent_marginal_closure": 1.3877787807814457e-17,
+        "max_normalized_weight_closure": 0.0,
+        "max_relative_cell_area_error": 1.8418446491477252e-17,
+        "min_active_output_alpha": 0.0,
+        "nonempty_partition_cells": 185,
+        "output_rgba_f32le_sha256": "1c8129c585822992f1c023899de18fef38ab89096261b99a8f74fc7435ac32a8",
+        "partition_cells": 256,
+        "protected_exact_pixels": 4000,
+        "pupil_area": 2.54296875,
+        "relative_independent_pupil_area_error": 0.0,
+        "source_frame": 1702,
+        "weighted_contributor_work": 12815360,
+        "zero_alpha_active_pixels": 247
+      }
+    },
+    {
+      "frame": 1703,
+      "words": 61440,
+      "exact_green_words": 61440,
+      "max_green_rgba_error": 0.0,
+      "oracle": {
+        "pupil_area": 2.54296875,
+        "partition_cells": 1,
+        "nonempty_partition_cells": 1,
+        "foreground_basis_weights": 1,
+        "backing_basis_weights": 1,
+        "correlated_joint_weights": 1,
+        "exact_green_area": "651/256",
+        "exact_green_centroid_x": "-17/2604",
+        "exact_green_centroid_y": "-29/10416",
+        "max_independent_blur_then_over_error": 0.0,
+        "correlated_vs_independent_alpha_error": 0.0,
+        "correlated_difference_pixels": 0,
+        "zero_alpha_active_pixels": 775,
+        "active_pixels": 11360
+      },
+      "native": {
+        "active_pixels": 11360,
+        "backing_basis_weights": 1,
+        "correlated_joint_weights": 1,
+        "foreground_basis_weights": 1,
+        "fully_opaque_active_pixels": 9980,
+        "independent_pupil_first_moment_error": 1.214306433183765e-17,
+        "input_rgba_f32le_sha256": {
+          "backing": "4f08f8fe75c93ff3f79b663f0d066f62640d9a1981885072d62204dfb0a1f682",
+          "backing_validity": "ad573f1ee8186de84f12742f5723f5616ac6ef02ec5ec0bc745bb2fdf6aa6270",
+          "base": "075ce96b59bc60710b694b171c2b1737f14277c140d961c411a0a6ef4a1dd226",
+          "foreground": "cda05518d8810e29433c464eea5da52939a3370383d87009f3a5511843c7dabc",
+          "foreground_validity": "b2b25d25151c106e34b994ef039e2c603285845d7132798b800380012d7a17c4",
+          "repair_region": "102c3b4e477a889ebd9f9a3098488a330e8dd03f67eed946f62752b78c9be9f5"
+        },
+        "max_active_output_alpha": 1.0,
+        "max_independent_marginal_closure": 0.0,
+        "max_normalized_weight_closure": 0.0,
+        "max_relative_cell_area_error": 0.0,
+        "min_active_output_alpha": 0.0,
+        "nonempty_partition_cells": 1,
+        "output_rgba_f32le_sha256": "075ce96b59bc60710b694b171c2b1737f14277c140d961c411a0a6ef4a1dd226",
+        "partition_cells": 1,
+        "protected_exact_pixels": 4000,
+        "pupil_area": 2.54296875,
+        "relative_independent_pupil_area_error": 0.0,
+        "source_frame": 1703,
+        "weighted_contributor_work": 126240,
+        "zero_alpha_active_pixels": 775
+      }
+    }
+  ],
+  "files_sha256": {
+    "same-stat-decoy.exr": "87fa1b785ce09360de66b0a68f51c1d456f5a7d5d2af758bdb9237f28d13e611",
+    "comparison.png": "dd2b705c61fe7d16c5f361b8682fd43a1d360491a3468c48e07503c330e8ab1f",
+    "foreground_validity/frame_00001703.exr": "3ae246d65651293e0c735e85c31370450ba7bb1b425e9971fdcf7006eece5753",
+    "foreground_validity/manifest.json": "35cfae80fe3b260b9d6101f83b7b626b4f4a86aede39486167cf5c46d6da7e92",
+    "foreground_validity/frame_00001701.exr": "ebc541325f6bda87e911d8e4e5e4cfbc9a1db38c01efd07de3b85fbd1d046fa4",
+    "foreground_validity/frame_00001702.exr": "a0b7e4c217b57eb39e2cca5fb27dc25d1f758b79d34a3b5ab7d2754c9edfc73a",
+    "missing-back-input/frame_00001703.exr": "f1715f73014d0a14ed9a6a73f2ba03752d54d5b7c70a5a1ae8a1c1013fda8f36",
+    "missing-back-input/manifest.json": "5a8f6a38b41510af2116765637c19ec1366d58d22a30c3baf50aa52c15a56a71",
+    "missing-back-input/frame_00001701.exr": "9297058d2a5445024d3fe760b2056d25c3d8d5c974507729376a5b45c293d26e",
+    "missing-back-input/frame_00001702.exr": "0e48b454f8ad426226d1812ae9a261a5962848c5062edf5136cb8771cf560d5f",
+    "clock-mismatch/frame_00001703.exr": "55adb61877c1a30ba745ad1f44eb44fb435c8fa99e136f8daaf4689bedf0bcfd",
+    "clock-mismatch/manifest.json": "0585a386620bff386cd1a9728e75b060fd52dbb70b645299622a5a537741429a",
+    "clock-mismatch/frame_00001701.exr": "b05c047dfddf9ef047ef8454a1490ec827c615afdfcd9fc28acfd8a58f275d39",
+    "clock-mismatch/frame_00001702.exr": "d643b745d7b0279287a6362e6810818b757ce8cee3d19a363c718b30b984fec3",
+    "missing-foreground-input/frame_00001703.exr": "6f4a8bb54c65517abb670158fbc1d32792d35a8589a2c68fc4ed43f87f488d5d",
+    "missing-foreground-input/manifest.json": "b7fc36dcc687ab43d211d7caa2ca671d5a359db0b62eba8c511adf9859e5582e",
+    "missing-foreground-input/frame_00001701.exr": "ebc541325f6bda87e911d8e4e5e4cfbc9a1db38c01efd07de3b85fbd1d046fa4",
+    "missing-foreground-input/frame_00001702.exr": "a0b7e4c217b57eb39e2cca5fb27dc25d1f758b79d34a3b5ab7d2754c9edfc73a",
+    "bad-validity-input/frame_00001703.exr": "6478e46bbd498e4ef46d756bd4452085f5a35710b296227fc905f24e21d29337",
+    "bad-validity-input/manifest.json": "178c7cb3041ce640a3214cf8e27c8458ee1be2dba160a96179d61e937996666f",
+    "bad-validity-input/frame_00001701.exr": "9297058d2a5445024d3fe760b2056d25c3d8d5c974507729376a5b45c293d26e",
+    "bad-validity-input/frame_00001702.exr": "0e48b454f8ad426226d1812ae9a261a5962848c5062edf5136cb8771cf560d5f",
+    "ray-outside-input/frame_00001703.exr": "099822768c0ced0d036ec69926a045b1418a7889451f4363cf578b83d0dc5b60",
+    "ray-outside-input/manifest.json": "8b955b349bd90039e85eccbbbd58e45288476096df99a535423062edca06761e",
+    "ray-outside-input/frame_00001701.exr": "2943cbb7435051de92a847212580eabe4bd5e9c360b4f975bb9a38cd71f3e2d2",
+    "ray-outside-input/frame_00001702.exr": "0915bca1a48a4624f9e3584d57973eee75f6f38b1ddaf0e0dc7a14f1369be7e7",
+    "backing/frame_00001703.exr": "0b5bc5cd40ed6b9a1c487d6d1cec691dccb8f2749ec174681c7f5a5e89e6c19d",
+    "backing/manifest.json": "5250399361f36e921cf5dd3f9febf5a5a500e9e002c818d7b03003241e5e0c28",
+    "backing/frame_00001701.exr": "d9a3a048881307fc10104ceec16b22951a74522169f7ffda2c665654afd6a0c5",
+    "backing/frame_00001702.exr": "46a133b1c9feffffe8e9d5c52b498c232b3beebf818bb319dc3262854746f49d",
+    "bad-alpha-input/frame_00001703.exr": "13ad19c6ec4ee84e0211ac7e654f0daa99698eaca81b77c5aac4159ceda8453c",
+    "bad-alpha-input/manifest.json": "9ecfe2bf6ac6e373c04bbf0addb6686213564337d07f79946e32a7c84f35983a",
+    "bad-alpha-input/frame_00001701.exr": "b05c047dfddf9ef047ef8454a1490ec827c615afdfcd9fc28acfd8a58f275d39",
+    "bad-alpha-input/frame_00001702.exr": "d643b745d7b0279287a6362e6810818b757ce8cee3d19a363c718b30b984fec3",
+    "region/frame_00001703.exr": "099822768c0ced0d036ec69926a045b1418a7889451f4363cf578b83d0dc5b60",
+    "region/manifest.json": "82a455dd9d58b969dc982fedec5ad911262c6e9fa5c1c97327fc92207a38db87",
+    "region/frame_00001701.exr": "5055b5cde2401e5c7e606656076175e3b265a0a2d30cf32b57481b1191d03616",
+    "region/frame_00001702.exr": "0915bca1a48a4624f9e3584d57973eee75f6f38b1ddaf0e0dc7a14f1369be7e7",
+    "foreground/frame_00001703.exr": "55adb61877c1a30ba745ad1f44eb44fb435c8fa99e136f8daaf4689bedf0bcfd",
+    "foreground/manifest.json": "8e3179ff574f7c452ea905f6010bed066c322fc3eef104003a7fb0e9e6c09c80",
+    "foreground/frame_00001701.exr": "b05c047dfddf9ef047ef8454a1490ec827c615afdfcd9fc28acfd8a58f275d39",
+    "foreground/frame_00001702.exr": "d643b745d7b0279287a6362e6810818b757ce8cee3d19a363c718b30b984fec3",
+    "backing_validity/frame_00001703.exr": "57deab9ba6fa9011ca618045f16f471a885e947cc83efa7a9537fd7fd941de6a",
+    "backing_validity/manifest.json": "ed7b6e534d7cbbca0e16130a73f35eea3eafd7778ee18b50a48c0d10a0c2213e",
+    "backing_validity/frame_00001701.exr": "9297058d2a5445024d3fe760b2056d25c3d8d5c974507729376a5b45c293d26e",
+    "backing_validity/frame_00001702.exr": "0e48b454f8ad426226d1812ae9a261a5962848c5062edf5136cb8771cf560d5f",
+    "timeline-replay/frame_00000001.exr": "a0e798bd0eb996fb652305aee507854dfde97e50f8e1d3a83b01cdede0c89638",
+    "timeline-replay/manifest.json": "3ff3d8dba2079d98659a35e0d7b8f6fcbcc5d03cf41d54dfe2adcc70f65f8989",
+    "timeline-replay/frame_00000002.exr": "268e99b7931fe228584f6290aa3811a17e4628b219cedbf0ae0f60392c84652e",
+    "timeline-replay/frame_00000000.exr": "8fca1281301eec35068b72cde9ec77bf146b5855b29b4fadbb14bffc34de3f1e",
+    "bad-region-input/frame_00001703.exr": "b14dd20b47a8c4986212f1b48d3d7a86cd02e29f3e5964093935ba86660ad1ce",
+    "bad-region-input/manifest.json": "b10ab9639539f6cdef1a92b5493b27991ad20e77f909530df1b8b6ce3312ca93",
+    "bad-region-input/frame_00001701.exr": "5055b5cde2401e5c7e606656076175e3b265a0a2d30cf32b57481b1191d03616",
+    "bad-region-input/frame_00001702.exr": "0915bca1a48a4624f9e3584d57973eee75f6f38b1ddaf0e0dc7a14f1369be7e7",
+    "zero-region-input/frame_00001703.exr": "005f96d4a36a8c7dd0751b281751545fb30ff833ad80dd1a69599e0daabe984b",
+    "zero-region-input/manifest.json": "537c9eee8c72d3b989c1cd5433c63a4af104a56db619c3e253fba69d99d86652",
+    "zero-region-input/frame_00001701.exr": "223160167b4ca3bb5adb8df3e0fd455c2930888254e990c85ecc09b54e095469",
+    "zero-region-input/frame_00001702.exr": "ee94efd495129835877aeda7da83196a15ddd2b770cc63610aca8b4b0f58a366",
+    "base/frame_00001703.exr": "5d7665270a1dda891f67e1f56b1c749a9d4bdecc854b6d1debec640d985d2298",
+    "base/manifest.json": "b8994c8225eee0061c058a937af7e0b17e0b03c570fbd12feafcfa6abf5242d3",
+    "base/frame_00001701.exr": "0d23f55be8ef7763ea93ded13faf6650a89ea2a34f7ba1e2a06955b7eec942da",
+    "base/frame_00001702.exr": "0322b2092927406a43361cb4eaa9015cb8de14aeb68df40845097dfec12fb190",
+    "coherent/frame_00001703.exr": "95737ccfe6e594238759b1df21167a22869719c1428d6f72122767aa64cd578f",
+    "coherent/manifest.json": "1bebdff106b266132bb1e072f409991a82f1889ac73d05250733c91088d90b34",
+    "coherent/provenance.json": "8a2a4ebe68040dac5e938e6033f32c1fec0c89e172299cf52bc6d409bd390379",
+    "coherent/frame_00001701.exr": "a402eb25f7f5a7abd9f4a6a5420bc7d72de49c7d9c9ffba4fdb5584e5c98276c",
+    "coherent/frame_00001702.exr": "5da13ba5eea01d2b01ad70db3fb760889f070e53de27a0387ddafcaabea2a001",
+    "timeline-warm-replay/frame_00000001.exr": "a69f7bc75d207c049af69a834bd8e647f2b69a8ee841d57a74f80e8570ceb5ee",
+    "timeline-warm-replay/manifest.json": "cdf7372e9ff9f58d4dec34e0bcab156c706e06379721ee740e5b3e958ef0bc85",
+    "timeline-warm-replay/frame_00000002.exr": "2ad2c56f2dbbc65b06dc9868a3d6a943159ad9a89436f4ec35cb310932aefe66",
+    "timeline-warm-replay/frame_00000000.exr": "7a18d0dada013a9b82cd2de86a7bd3b3c43fe9a9c084fb450ba4344d11534a43"
+  },
+  "source_revision": "85446459b462398b3b4f012737ecc09fc96c327b",
+  "prior_verified_candidate": {
+    "source_revision": "848b884328f0d5daa06728b78dbd96b22b957ed1",
+    "binary_sha256": "ddf5e58271f709680c1dba03989b55affebd2378933fbc481d75fc71e78d58a7"
+  },
+  "prior_candidate_complete_native_words_exact": 184320,
+  "prior_candidate_rows_and_panel_identical": true,
+  "controlled_profile": {
+    "width": 160,
+    "height": 96,
+    "frames": [
+      1701,
+      1702,
+      1703
+    ],
+    "clock": {
+      "num": 24000,
+      "den": 1001
+    },
+    "scope": "controlled separate front/back stock texture plates, authored foreground shapes and HDR point highlights, actual independent support; no physical camera acquisition or inferred depth"
+  },
+  "output_receipt": {
+    "frames": [
+      {
+        "bytes": 186118,
+        "file": "frame_00001701.exr",
+        "frame": 1701,
+        "sha256": "a402eb25f7f5a7abd9f4a6a5420bc7d72de49c7d9c9ffba4fdb5584e5c98276c",
+        "straight_rgba_f32le_sha256": "97b4317c7cba644e8e3afd1f4a5c83f8c9c74f3cc1eece5a3f1b2c22136b1ef3"
+      },
+      {
+        "bytes": 188647,
+        "file": "frame_00001702.exr",
+        "frame": 1702,
+        "sha256": "5da13ba5eea01d2b01ad70db3fb760889f070e53de27a0387ddafcaabea2a001",
+        "straight_rgba_f32le_sha256": "1c8129c585822992f1c023899de18fef38ab89096261b99a8f74fc7435ac32a8"
+      },
+      {
+        "bytes": 180884,
+        "file": "frame_00001703.exr",
+        "frame": 1703,
+        "sha256": "95737ccfe6e594238759b1df21167a22869719c1428d6f72122767aa64cd578f",
+        "straight_rgba_f32le_sha256": "075ce96b59bc60710b694b171c2b1737f14277c140d961c411a0a6ef4a1dd226"
+      }
+    ],
+    "manifest_sha256": "1bebdff106b266132bb1e072f409991a82f1889ac73d05250733c91088d90b34",
+    "parent_directory_synced": true,
+    "provenance_sha256": "8a2a4ebe68040dac5e938e6033f32c1fec0c89e172299cf52bc6d409bd390379"
+  },
+  "refusal_categories": {
+    "manifest_hash": "defocus_verified_aperture_plate_sequence: aperture foreground: reviewed registered plate manifest SHA256 mismatch",
+    "aliased_depth_roles": "defocus_verified_aperture_plate_sequence: aperture all six plate, independent validity, base and repair region roles require different actual canonical directories",
+    "missing_frame": "defocus_verified_aperture_plate_sequence: aperture all roles require exact same registered raster, frame identities/count, rational clock, gamut and white reference",
+    "repeated_frame_identity": "defocus_verified_aperture_plate_sequence: aperture exact ordered source frame identity mismatch",
+    "clockwise_pupil": "defocus_verified_aperture_plate_sequence: aperture pupil must be strictly convex counterclockwise, distinct vertices and unambiguous orientation",
+    "concave_pupil": "defocus_verified_aperture_plate_sequence: aperture pupil must be strictly convex counterclockwise, distinct vertices and unambiguous orientation",
+    "duplicate_pupil_vertex": "defocus_verified_aperture_plate_sequence: aperture pupil must be strictly convex counterclockwise, distinct vertices and unambiguous orientation",
+    "out_of_bounds_pupil": "defocus_verified_aperture_plate_sequence: aperture pupil needs 3..12 bounded finite normalized vertices in [-1,1]",
+    "excessive_defocus": "defocus_verified_aperture_plate_sequence: aperture requires bounded finite signed front/back defocus in [-24,24] and front >= back for reviewed depth order",
+    "contradictory_depth_order": "defocus_verified_aperture_plate_sequence: aperture requires bounded finite signed front/back defocus in [-24,24] and front >= back for reviewed depth order",
+    "actual_ray_outside_raster": "defocus_verified_aperture_plate_sequence: aperture frame 1701: aperture pixel (0,0): aperture actual continuous ray exits reviewed sample-center support; no guessed backing or edge clamp",
+    "missing_foreground_contributor": "defocus_verified_aperture_plate_sequence: aperture frame 1703: aperture pixel (75,45): aperture pupil requires missing independently reviewed source support at (75,45)",
+    "missing_backing_contributor": "defocus_verified_aperture_plate_sequence: aperture frame 1703: aperture pixel (75,45): aperture pupil requires missing independently reviewed source support at (75,45)",
+    "nonbinary_validity": "defocus_verified_aperture_plate_sequence: aperture frame 1703: aperture actual source validity requires exact opaque canonical binary RGB masks at (0,0)",
+    "malformed_repair_mask": "defocus_verified_aperture_plate_sequence: aperture frame 1703: aperture repair region requires exact opaque canonical scalar RGB mask in [0,1] at (75,45)",
+    "nonphysical_input_alpha": "defocus_verified_aperture_plate_sequence: aperture foreground frame 1703: EXR decode: invalid: registered EXR has nonfinite channels or invalid validity/alpha",
+    "no_active_region": "defocus_verified_aperture_plate_sequence: aperture sequence contains no active reviewed region",
+    "registered_clock_mismatch": "defocus_verified_aperture_plate_sequence: aperture all roles require exact same registered raster, frame identities/count, rational clock, gamut and white reference",
+    "reviewed_resource_budget": "defocus_verified_aperture_plate_sequence: aperture reviewed decoded role-pixel work budget exceeded",
+    "same_stat_source_pin": "defocus_verified_aperture_plate_sequence: aperture backing: registered plate original bytes differ from reviewed SHA256",
+    "late_post_snapshot_source_race": "defocus_verified_aperture_plate_sequence: aperture backing: registered plate original bytes differ from reviewed SHA256",
+    "existing_destination": "defocus_verified_aperture_plate_sequence: verified output sequence destination or staged member already exists"
+  },
+  "comparison_sha256": "dd2b705c61fe7d16c5f361b8682fd43a1d360491a3468c48e07503c330e8ab1f",
+  "full_local_proof_sha256": "a861363788c4cd9078effb8092c42905af3e0b6fb899280e1f91f39ba7be7e86"
+}

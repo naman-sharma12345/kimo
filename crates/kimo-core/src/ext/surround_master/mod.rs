@@ -25,6 +25,8 @@ mod native_src;
 mod native_pitch;
 mod native_tape;
 mod noise_restore;
+mod spectral_repair;
+mod spectral_source;
 mod stem_import;
 mod stems;
 mod spatial;
@@ -347,6 +349,7 @@ fn stereo_track(
     m: &Matrix,
     motion: Option<&crate::audio::surround_graph::SpatialPan>,
     range: &std::ops::Range<u64>,
+    spectral_exact:bool,
 ) -> Result<(), String> {
     let Some(example) = t.clips.first() else {
         return Ok(());
@@ -376,8 +379,8 @@ fn stereo_track(
     }
     let n = last - range.start;
     {
-        let stem = crate::audio::mix_unmastered(&q, range.start as usize..last as usize)
-            .map_err(|e| e.to_string())?;
+        let stem = if spectral_exact{crate::audio::mix_unmastered_spectral(&q,range.start as usize..last as usize)}
+            else{crate::audio::mix_unmastered(&q,range.start as usize..last as usize)}.map_err(|e|e.to_string())?;
         if stem.len()
             != (n as usize)
                 .checked_mul(2)
@@ -507,6 +510,12 @@ fn run_print(ss: &mut Session, a: &Value, mode: Print) -> Result<Value, String> 
         return Err("moving spatial automation requires a saved surround graph; use set_surround_mix".into());
     }
     graph.validate_assets(&p.assets)?;
+    let spectral_plan=if graph.uses_spectral_repair(){
+        if !authored||overwrite||a.get("allow_unrouted").and_then(Value::as_bool)==Some(true) {
+            return Err("spectral repair requires saved authored graph, create-only output and complete routed source provenance".into());
+        }
+        Some(spectral_source::Plan::new(p,&graph)?)
+    }else{None};
     let request = if stem_package {
         Some(stems::Request::parse(a, &graph, range.start)?)
     } else {
@@ -577,7 +586,11 @@ fn run_print(ss: &mut Session, a: &Value, mode: Print) -> Result<Value, String> 
     let render = |draft: &str| {
         let path = Path::new(draft);
         let dir = path.parent().ok_or("no output stage")?;
+        let snapshot=spectral_plan.as_ref().map(|plan|plan.snapshot(p,dir)).transpose()?;
+        let live=p;
+        let p=snapshot.as_ref().map_or(p,|s|&s.project);
         let frames = span.end - span.start;
+        let result:Result<Value,String>=(|| {
         let relative = (range.start - span.start)..(range.end - span.start);
         let mut package = request
             .as_ref()
@@ -636,14 +649,14 @@ fn run_print(ss: &mut Session, a: &Value, mode: Print) -> Result<Value, String> 
                 if *native {
                     native_track(p,t,dest,m,&span,dir,&mut conformed_rates,r.tape_conform,&mut tape_report,r.pitch_conform,&mut pitch_report)?;
                 } else {
-                    stereo_track(p, t, dest, m, r.spatial.as_ref(), &span)?;
+                    stereo_track(p, t, dest, m, r.spatial.as_ref(), &span,snapshot.is_some())?;
                 }
             } else {
                 let mut stem = bus::Bus::new(dir, frames)?;
                 if *native {
                     native_track(p,t,&mut stem,m,&span,dir,&mut conformed_rates,r.tape_conform,&mut tape_report,r.pitch_conform,&mut pitch_report)?;
                 } else {
-                    stereo_track(p, t, &mut stem, m, r.spatial.as_ref(), &span)?;
+                    stereo_track(p, t, &mut stem, m, r.spatial.as_ref(), &span,snapshot.is_some())?;
                 }
                 stem.process_project(&r.stage, span.start, dir, &keys, Some(p))?;
                 deliver(&stem, &r.bus, &r.sends, &mut buses)?;
@@ -738,6 +751,23 @@ fn run_print(ss: &mut Session, a: &Value, mode: Print) -> Result<Value, String> 
         } else {
             final_report.ok_or("missing surround master result".into())
         }
+        })();
+        let mut result:Value=result?;
+        if let Some(s)=snapshot.as_ref(){
+            // Every spectral export mode returns here, including FLOAT32's
+            // early inner result; exact final rehash before staged publish.
+            let plans=graph.spectral_repairs().map(|(kind,id,index,c)|{
+                let mut row=spectral_repair::support(c,0,crate::render::sample_clock::frame_span(0,total,p.fps).end as u64)?;
+                row["stage_kind"]=json!(kind);row["stage_id"]=json!(id);row["insert_index"]=json!(index);
+                Ok(row)
+            }).collect::<Result<Vec<Value>,String>>()?;
+            let inputs=s.verify(live)?;
+            result["spectral_repair"]=json!({"authored_support":plans,"source_pins":inputs,
+                "private_exact_source_copies_verified":true,"live_source_pins_reverified":true,
+                "full_programme_absolute_record_clock":true,"outside_support_insert_words_exact":true,
+                "no_inferred_noise_mask":true});
+        }
+        Ok(result)
     };
     if overwrite {
         crate::render::staged_output::publish_completed(dst, render)
@@ -754,6 +784,7 @@ fn set_mix(ss: &mut Session, a: &Value) -> Result<Value, String> {
         let g: Graph = serde_json::from_value(graph.clone())
             .map_err(|e| format!("invalid surround graph: {e}"))?;
         g.validate(&ss.project.tracks)?;
+        g.validate_spectral_project(&ss.project)?;
         convolution::validate_graph(&ss.project, &g)?;
         Some(g)
     };
@@ -902,7 +933,7 @@ pub fn commands() -> Vec<Command> {
         run:inspect_ir
     },
     Command{
-        name:"set_surround_mix",description:"Atomically author or clear a persisted discrete 5.1 print graph. Typed stereo/native ingress, explicit native tape_conform for supported constant pitch-changing and reverse playback or native pitch_conform for bounded pitch-preserving film rates, sample-clock horizontal spatial object panning on stereo routes, named submixes, post-fader sends, absolute-sample dB gain keys, per-speaker trims, compensated FIR, linked compressor/sidechain, learned noise-print restoration, pinned IR convolution, explicit waveform repair and multiband linked dynamics inserts, one optional linked limiter. Reject feedback and invalid track/bus references. Omit routes at export_surround_master to print it. Legacy stereo routes are independent.",
+        name:"set_surround_mix",description:"Atomically author or clear a persisted discrete 5.1 print graph. Typed stereo/native ingress, explicit native tape_conform for supported constant pitch-changing and reverse playback or native pitch_conform for bounded pitch-preserving film rates, sample-clock horizontal spatial object panning on stereo routes, named submixes, post-fader sends, absolute-sample dB gain keys, per-speaker trims, compensated FIR, linked compressor/sidechain, learned noise-print restoration, pinned IR convolution, explicit waveform repair, editable absolute-clock spectral repair brushes and multiband linked dynamics inserts, one optional linked limiter. Reject feedback and invalid track/bus references. Omit routes at export_surround_master to print it. Legacy stereo routes are independent.",
         mutates:true,
         schema:obj(vec![("graph",serde_json::from_str(include_str!("graph.schema.json")).expect("built-in surround graph schema"))],&["graph"]),
         run:set_mix

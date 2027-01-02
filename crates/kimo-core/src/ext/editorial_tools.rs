@@ -433,7 +433,11 @@ fn clip_pcm(ss: &Session, id: &str) -> Result<Vec<f32>, String> {
     };
     crate::media_pins::verify_asset(&ss.project, asset)?;
     let path = &ss.project.resolve(&ss.project.assets.get(asset).ok_or("no asset")?.path);
-    crate::audio::strict_decode_asset(&ss.project,path, c).map_err(|e| e.to_string())
+    if crate::ext::aaf_tools::verified_external_edit::is_audio_member(&ss.project,asset){
+        crate::ext::aaf_tools::verified_external_edit::decode_reviewed_audio(&ss.project,asset,c)
+    }else if crate::ext::verified_op1a_source::is_audio_member(&ss.project,asset){
+        crate::ext::verified_op1a_source::decode_reviewed_audio(&ss.project,asset,c)
+    }else{crate::audio::strict_decode_asset(&ss.project,path,c)}.map_err(|e|e.to_string())
 }
 fn measure_loudness(ss: &mut Session, a: &Value) -> Result<Value, String> {
     let pcm = if let Some(id) = a["clip_id"].as_str() {

@@ -1,0 +1,259 @@
+{
+  "native_source_commit": "85446459b462",
+  "native_sha256": "1ab2c6c88c0768a0e5a35050e6cc2d97dfc154f99217ac428681d73b8497b063",
+  "sdk": {
+    "original_receiver_samples": 48,
+    "original_shadow_samples": 32,
+    "native_words": 960,
+    "native_exact": 960,
+    "raw_untouched_words": 720,
+    "changed_original_words": 100,
+    "max_ulps": 0,
+    "selected_transfer_word_hash_exact_frames": 2,
+    "sdk": "3.5.5",
+    "thin_extinction_hdr_exact": true,
+    "near_opaque_surviving_hdr_exact": true,
+    "exact_point_tie_excluded": true,
+    "refusals": [
+      "no-clobber",
+      "wrong-projection",
+      "wrong-ray-model",
+      "wrong-direct-group",
+      "wrong-unshadowed-contract",
+      "stale-map",
+      "cross-time-source",
+      "already-shadowed-receiver",
+      "hidden-invalid-map",
+      "map-emission",
+      "map-clock",
+      "map-opacity-color-declaration",
+      "map-rgb-data-declaration",
+      "receiver-coordinate-color-declaration",
+      "off-grid-coordinate",
+      "out-of-bounds-coordinate",
+      "selected-volume"
+    ]
+  },
+  "stock": {
+    "original_receiver_samples": 27648,
+    "original_shadow_samples": 2373,
+    "native_words": 552960,
+    "native_exact": 552960,
+    "raw_untouched_words": 396144,
+    "changed_original_words": 42768,
+    "max_ulps": 0,
+    "selected_transfer_word_hash_exact_frames": 3,
+    "stock_sha256": "54ae5e5fc70a655c78605ff5e4d3570dc16f136af60baaa6d64a78733b36cacb",
+    "license": "Aerial Shot Of Sea With Speedboat / bellergy / CC0 1.0",
+    "source_frame_indices": [
+      0,
+      3,
+      6
+    ],
+    "exact_outside_original_pixels": [
+      6840,
+      6840,
+      6840
+    ],
+    "changed_original_pixels": [
+      2376,
+      2376,
+      2376
+    ],
+    "native_camera_finish": {
+      "words": 110592,
+      "bit_exact": 110592,
+      "max_ulps": 0
+    },
+    "late_receiver_refused": true,
+    "late_shadow_map_refused": true,
+    "competing_destination_preserved": true,
+    "native_camera_timeline_replay_words": 221184,
+    "scope": "actual stock as controlled receiver beauty and explicitly authored additive direct group and light-space coordinates; no inferred physical lighting or scene geometry"
+  },
+  "sdk_witness_statistics": [
+    {
+      "changed_group_rgb_words": 24,
+      "changed_receiver_rgb_words": 26,
+      "exact_rgb_unshadowed_samples": 6,
+      "map_blocker_record_visits": 52,
+      "map_ray_queries": 38,
+      "maximum_selected_light_loss": [
+        1.0,
+        0.5745363353767915,
+        0.2928932188134525,
+        0.875
+      ],
+      "minimum_selected_light_transmission": [
+        -0.0,
+        0.4254636646232085,
+        0.7071067811865476,
+        0.12500000000000003
+      ],
+      "partial_volume_visits": 14,
+      "receiver_equal_depth_point_exclusions": 2,
+      "selected_samples": 20,
+      "selected_samples_with_unchanged_rounded_words": 8,
+      "zero_original_direct_group_samples": 2
+    },
+    {
+      "changed_group_rgb_words": 24,
+      "changed_receiver_rgb_words": 26,
+      "exact_rgb_unshadowed_samples": 6,
+      "map_blocker_record_visits": 52,
+      "map_ray_queries": 38,
+      "maximum_selected_light_loss": [
+        1.0,
+        0.5745363353767915,
+        0.2928932188134525,
+        0.875
+      ],
+      "minimum_selected_light_transmission": [
+        -0.0,
+        0.4254636646232085,
+        0.7071067811865476,
+        0.12500000000000003
+      ],
+      "partial_volume_visits": 14,
+      "receiver_equal_depth_point_exclusions": 2,
+      "selected_samples": 20,
+      "selected_samples_with_unchanged_rounded_words": 8,
+      "zero_original_direct_group_samples": 2
+    }
+  ],
+  "stock_native_shadow_statistics": [
+    {
+      "changed_group_rgb_words": 7128,
+      "changed_receiver_rgb_words": 7128,
+      "exact_rgb_unshadowed_samples": 6336,
+      "map_blocker_record_visits": 12656,
+      "map_ray_queries": 34222,
+      "maximum_selected_light_loss": [
+        0.939189422282108,
+        0.7227099945737585,
+        0.5189016969311254,
+        0.8691544918992442
+      ],
+      "minimum_selected_light_transmission": [
+        0.06081057771789194,
+        0.27729000542624155,
+        0.4810983030688746,
+        0.1308455081007558
+      ],
+      "partial_volume_visits": 12048,
+      "receiver_equal_depth_point_exclusions": 0,
+      "selected_samples": 8712,
+      "selected_samples_with_unchanged_rounded_words": 6336,
+      "zero_original_direct_group_samples": 0
+    },
+    {
+      "changed_group_rgb_words": 7128,
+      "changed_receiver_rgb_words": 7128,
+      "exact_rgb_unshadowed_samples": 6336,
+      "map_blocker_record_visits": 12656,
+      "map_ray_queries": 34222,
+      "maximum_selected_light_loss": [
+        0.939189422282108,
+        0.7227099945737585,
+        0.5189016969311254,
+        0.8691544918992442
+      ],
+      "minimum_selected_light_transmission": [
+        0.06081057771789194,
+        0.27729000542624155,
+        0.4810983030688746,
+        0.1308455081007558
+      ],
+      "partial_volume_visits": 12048,
+      "receiver_equal_depth_point_exclusions": 0,
+      "selected_samples": 8712,
+      "selected_samples_with_unchanged_rounded_words": 6336,
+      "zero_original_direct_group_samples": 0
+    },
+    {
+      "changed_group_rgb_words": 7128,
+      "changed_receiver_rgb_words": 7128,
+      "exact_rgb_unshadowed_samples": 6336,
+      "map_blocker_record_visits": 12656,
+      "map_ray_queries": 34222,
+      "maximum_selected_light_loss": [
+        0.939189422282108,
+        0.7227099945737585,
+        0.5189016969311254,
+        0.8691544918992442
+      ],
+      "minimum_selected_light_transmission": [
+        0.06081057771789194,
+        0.27729000542624155,
+        0.4810983030688746,
+        0.1308455081007558
+      ],
+      "partial_volume_visits": 12048,
+      "receiver_equal_depth_point_exclusions": 0,
+      "selected_samples": 8712,
+      "selected_samples_with_unchanged_rounded_words": 6336,
+      "zero_original_direct_group_samples": 0
+    }
+  ],
+  "sdk_original_exr_sha256": {
+    "map-0.exr": "0d4db5e7f806f4d6f367735b0f00279cd0a790f1779ec05494194599d4ca2e0e",
+    "map-1.exr": "a113e1e521cbb4699cf3cf6fe3a608edaa5869c75bcb1b1c056763dbd4001775",
+    "receiver-0.exr": "0c8446e6c99cf042f552119c459101660a58ad1ba6cdd7c6859c9235764e6eeb",
+    "receiver-1.exr": "7056261afdd8062cb5c30b36b37b7c0b7f60225a2f72a954ce8d395d1b252806"
+  },
+  "sdk_native_edited_sha256": {
+    "native-shadow/frame_00001001.exr": "0e9c19c6ba17d57a168d3e1f1596b13f8227cdd0f896c181fa86d1052de36917",
+    "native-shadow/frame_00001002.exr": "410238507dadb40f0c915bf92075b6c9f1012d0db5402570e1417e9d1226a369"
+  },
+  "sdk_native_package_manifest_sha256": "76137f0d8228922f1b152231621598feaf26c087d078e16b548d9d8aba06688f",
+  "sdk_native_package_provenance_sha256": "1948bee9f41f1816188cfd8c79dc9d25832f060c7e0b534fe22fea53ad9a4d50",
+  "stock_original_exr_sha256": {
+    "map-0.exr": "94153e70147668634b26899a39ea909e06907985bd60c6646dcfe48a3ca332e7",
+    "map-1.exr": "47020ce3cb1bf72aaf97a9c9c794e94e2fe598aaed6641f3b9fdc931f954ab57",
+    "map-2.exr": "5d11684aba61f0b63f8d2bf5b1953a2e5b52d9ab9564173736b5ad935b01f68a",
+    "original-back-0.exr": "59fe48e0efcd603b7671b550f581fdea47ca51d180f936f382bfd5ab1b8cb3f5",
+    "original-back-1.exr": "d894fdd4174171124781143b0372ce2d143ab699270d990a7da998c6b189094e",
+    "original-back-2.exr": "95af4b18f537011410422fb5dcd86d5805f2dec53b912d19d79621e998006363",
+    "receiver-0.exr": "9a50fb44bc30ec8004efc6ea50a3aafdd79b1c7859ef513c9932e1339e7ad248",
+    "receiver-1.exr": "3d762cc4a512f9f4115da25721201be3332f33b73feebefa068c0c7654170c65",
+    "receiver-2.exr": "af290091ae9961ac64d05e57ca6e5093fc926444620e1ba10116cac0a9dc7baf",
+    "veil-0.exr": "444faa71e6ca87ea83453458e98da5326a512f16ed813547ab46767f9ae55c17",
+    "veil-1.exr": "9b97b28260d79e5449ce50638ec22904741794e5b4b97559eb3961c5f0546fec",
+    "veil-2.exr": "dc25c2482cfa6177cd910ce37679869209b28fc8c484182248d52450cb59acad"
+  },
+  "stock_explicit_native_camera_base_projection_sha256": {
+    "camera-base-0.exr": "5eec69aaa2d595718139b3c0555588e7e91be0c29f120fa061ef765d11538140",
+    "camera-base-1.exr": "ca3853ee4098fa0736fe5f4c4b0311eda68cd52ae99abeecbe8aa973795e0585",
+    "camera-base-2.exr": "136f7c92cbd23b076a2d0a05200871b116ae98143c3b5cb74b1900d19a308272"
+  },
+  "stock_native_edited_and_camera_finish_exr_sha256": {
+    "native-camera-finish/beauty/frame_00001001.exr": "6fccda7b63ed4cc90a2fa1b06a140eba7264ac3fbd60855519c7fbad471c4bf2",
+    "native-camera-finish/beauty/frame_00001002.exr": "3a775b8640679c34bdbd88450a2742cefec0fc3d044ada1ec52c31c53efe238b",
+    "native-camera-finish/beauty/frame_00001003.exr": "4fd9bbe3e9baae3f803395c72527ab54ba20d141a905852463eb0ed485fb8abf",
+    "native-camera-finish/frame_00001001.exr": "9f655234215b7ca9902fdb302b35e604f96190a01807d2eb4ca26c7c0beaa863",
+    "native-camera-finish/frame_00001002.exr": "7f5537b44a5e288b58b8f7f854dc3b800fe20cb640711fc782c6fd733db0a1a2",
+    "native-camera-finish/frame_00001003.exr": "a65c496380251609f128248d9d6f70ccb4ebc552d68cb0b63731098b424dd200",
+    "native-light-shadow/frame_00001001.exr": "1f629bdb0fd7100c330f35825c43447c0c07f9d637799ad713942e3d0f8b0261",
+    "native-light-shadow/frame_00001002.exr": "e46c7cab85527a17b96378b4648cbeedabb8ff69701dfb613a22a5c7b3129cd9",
+    "native-light-shadow/frame_00001003.exr": "f4353a28b43dcba4984e835671171a2d9c6aada766069c22ef66d3c96f661531"
+  },
+  "stock_native_package_manifest_and_provenance_sha256": {
+    "native-camera-finish/beauty/manifest.json": "b811fc43a874cd2fb750ae882fdd1753c196c5338904f2cca7fc60eb771c79b1",
+    "native-camera-finish/beauty/provenance.json": "4f19c6b432a174134f173c6b7d584068dd3336bb73b2d8583eea085d292c3012",
+    "native-camera-finish/manifest.json": "3e80c5876a3c3fa8218a307d84d1db6cfe83b6ebe33b91ffbbfcf41cdfc1cc5b",
+    "native-camera-finish/provenance.json": "845bd650378c346520836766b2df36daa916171e7e3efdc1bd7a82ea24f93a01",
+    "native-light-shadow/manifest.json": "cf2217ed4bda9c665e1fd92d6dc3eea0516c30f332093ceb16ac9edcc07f6a2d",
+    "native-light-shadow/provenance.json": "7deab8b6fab1c91ad89accb5957e59f3c4a9d1ad989a74087321b4a55f3d63a6"
+  },
+  "stock_timeline_exr_sha256": {
+    "timeline-native/frame_00000007.exr": "a2d820a3f745aa95895f49f8bfac48dfff5ee6a6413cd1c5d514ae60b3d54daf",
+    "timeline-native/frame_00000008.exr": "92476c66b8f32246e403ec5a39588c5d3d14fe343d12752ad3e09e770597b7c0",
+    "timeline-native/frame_00000009.exr": "727914c212b0a4a8a15a9d1a6ca62bc756dfc7e54df42083a9049c1c083c28a2",
+    "timeline-reloaded/frame_00000007.exr": "04090684d581ca74d8108d737300b056260de8ef5ad85d20277476c27245c5a4",
+    "timeline-reloaded/frame_00000008.exr": "7aea3545403f1f856d7018c8057662309ab380ed72335cb146f1e395084b1780",
+    "timeline-reloaded/frame_00000009.exr": "cf9ae9f577b2c1c8d3c620208ba14afef49606073869f815e1d060d54c28e51f"
+  },
+  "sdk_native_edited_frame_bytes_initial_final_identical": true,
+  "stock_native_edited_projection_utility_and_beauty_frame_bytes_initial_final_identical": true,
+  "panel_sha256": "09f3cc8ee5b85cd28fcaa1704d0421c1635d0365304bf2006ac80d96f89d496f"
+}

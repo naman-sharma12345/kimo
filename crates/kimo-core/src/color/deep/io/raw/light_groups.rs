@@ -397,6 +397,58 @@ impl Expansion {
         err("deep light-group exact FLOAT rounding candidate did not converge")
     }
 }
+/// Common original associated-radiance edit used by the reviewed chromatic
+/// shot route. All inputs are genuine native FLOAT words, with independent
+/// bounded binary64 gains. Never derive a beauty delta from rounded group
+/// values; directly retain the baseline plus exact original product tails.
+pub(super) fn reweight_component(
+    beauty: f32,
+    terms: &[(f32, f64)],
+    work: &mut u64,
+) -> Res<(f32, [f32; 8])> {
+    if !beauty.is_finite()
+        || !(1..=8).contains(&terms.len())
+        || terms
+            .iter()
+            .any(|(v, g)| !v.is_finite() || !(0. ..=64.).contains(g))
+    {
+        return err("invalid reviewed original component light-group radiance or gain");
+    }
+    let mut sum = Expansion::new(f64::from(beauty) * ROUND_SCALE);
+    let mut groups = [0.; 8];
+    let mut delta = false;
+    for (i, &(v, g)) in terms.iter().enumerate() {
+        charge(work, 9)?;
+        groups[i] = v;
+        if g == 1. {
+            continue;
+        }
+        let scaled = f64::from(v) * ROUND_SCALE;
+        let product = if g == 0. { 0. } else { g * scaled };
+        let low = if g == 0. {
+            0.
+        } else {
+            g.mul_add(scaled, -product)
+        };
+        groups[i] = if g == 0. {
+            0.
+        } else if v == 0. {
+            v
+        } else {
+            let mut exact = Expansion::new(product);
+            exact.add(low, work)?;
+            exact.f32(work)?
+        };
+        if product != scaled || low != 0. {
+            delta = true;
+            sum.add(-scaled, work)?;
+            sum.add(product, work)?;
+            sum.add(low, work)?;
+        }
+    }
+    Ok((if delta { sum.f32(work)? } else { beauty }, groups))
+}
+
 fn charge(work: &mut u64, amount: u64) -> Res<()> {
     *work = work
         .checked_sub(amount)

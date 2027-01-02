@@ -447,3 +447,585 @@ correlation moments, and exercises reviewed, same-stat and malformed
 refusals. On Linux, `KIMO_VERIFY_BED_LATE_RACE=1` additionally mutates an
 actual first speaker file after its measurement handle has closed and
 requires the final scored member rehash to refuse it.
+
+### Assemble reviewed cue prints into a continuous BWF reel
+
+Use `assemble_verified_native_sound_bed_reel` when the cue edits and
+speaker routing have already been printed and reviewed. It takes 2–64
+existing three-layout cue packages from `export_native_sound_bed_package`,
+in explicit record order. It writes three masters and a provenance/QC
+manifest to a **new** directory. It does not require the original
+microphones, project, or clips to be online.
+
+```json
+{
+  "dest_dir": "C:/prints/reel-01",
+  "cues": [
+    {"directory": "C:/prints/cue-A", "expected_manifest_sha256": "<reviewed A manifest SHA-256>"},
+    {"directory": "C:/prints/cue-B", "expected_manifest_sha256": "<reviewed B manifest SHA-256>"}
+  ],
+  "container": "auto",
+  "max_output_mib": 1024,
+  "requirements": [{"layout": "surround71", "max_true_peak_dbtp": -1}]
+}
+```
+
+Supply complete lowercase 64-digit SHA-256 values. All cues must be
+native 48 kHz stereo, 5.1(side), and 7.1 beds in the **same** encoding,
+PCM24 or FLOAT32, with matching BWF clock origin. The next cue must start
+at the previous cue's exclusive end on both record and BWF sample clocks;
+there is no implicit sorting, gap fill, overlap trimming or midnight
+rollover. Compatible v1 and v2 cue manifests can be mixed. This is not a
+general third-party WAV importer. Plain RIFF is used if the largest
+member fits; otherwise auto selects RF64 for all three. Explicit
+`riff` refuses a too-large reel; `rf64` also works on small reels. RF64
+writes a real `ds64` with 64-bit RIFF, payload and sample-frame counts;
+FLOAT32 also writes the whole-reel `fact` count. The output byte budget
+(16–32768 MiB, default 1024) covers all three layouts together, including
+headers and the sidecar. Preflight reserves 1 MiB for metadata. The
+active session sample limit also applies across all 16 output channels.
+
+The operation checks actual cue headers, full files, payloads, and
+reported sample metrics while copying the native words unchanged. It
+reopens each private master, checks that its PCM bytes are exactly the
+ordered concatenation, and measures the whole stream. For example, two
+individually passing cues can produce a reconstructed peak over the
+ceiling where their last and first samples meet. The 4× meter does not
+reset at that boundary; it includes the LFE and flushes only at the true
+reel end. It never normalizes the master to make a failing ceiling pass.
+Source and staged files are rehashed before create-only publication.
+Failures leave the destination unpublished (or an existing directory
+untouched); the project is not changed.
+
+`manifest.json` (`kimo.native-production-bed-reel.1`) records reviewed
+cue digests, source/reel offsets, BWF clock, output header and PCM hashes,
+and per-speaker/pair QC. Use the returned complete manifest SHA-256 to
+identify that print. These checks concern sample identity and the stated
+finite peak estimator; they do not certify loudness, delivery compliance,
+the upstream mix, or the acoustic quality of a movie soundtrack.
+
+**Reproduce.** Requires the native MCP binary plus FFmpeg and FFprobe:
+
+```sh
+KIMO_BIN=/path/to/kimo-mcp python3 tests/native_sound_bed_reel_stdio.py
+# Linux only: also force a live source mutation after its copy handle closes.
+KIMO_VERIFY_REEL_LATE_RACE=1 KIMO_BIN=/path/to/kimo-mcp python3 tests/native_sound_bed_reel_stdio.py
+# Retain the actual technical cue/reel WAVs, manifests, result JSON and PNG.
+KIMO_VERIFY_REEL_LATE_RACE=1 python3 tools/validation/native_sound_bed_reel_panel.py /path/to/kimo-mcp /new/evidence-dir
+```
+
+The test uses original technical impulses and deterministic mixed-rate
+input, not music. It compares PCM words with an independent 48/96 kHz
+route oracle and FFmpeg, parses actual RIFF/RF64 headers, and compares
+continuous 4× peaks and named correlations with an independent reference.
+Small forced RF64 files exercise decoding; the Rust test
+`large_rf64_header_retains_u64_sizes_and_native_fact` separately checks
+header arithmetic beyond 4 GiB without claiming a multi-gigabyte render.
+
+### Print localization versions with one reviewed, language-neutral M&E
+
+`assemble_verified_native_sound_localization` accepts the actual native
+**FLOAT32** three-layout reels from the preceding assembler. It expects
+the components already to have been authored and printed as separate,
+complete Music, Effects and original Dialogue reels. Optional inputs are
+a replacement Dialogue reel and a separately reviewed original
+printmaster reference.
+
+```json
+{
+  "dest_dir": "C:/prints/localization-01",
+  "music": {"directory": "C:/prints/music", "expected_manifest_sha256": "<reviewed digest>"},
+  "effects": {"directory": "C:/prints/effects", "expected_manifest_sha256": "<reviewed digest>"},
+  "dialogue": {"directory": "C:/prints/original-dialogue", "expected_manifest_sha256": "<reviewed digest>"},
+  "dub_dialogue": {"directory": "C:/prints/french-dialogue", "expected_manifest_sha256": "<reviewed digest>"},
+  "original_reference": {"directory": "C:/prints/reviewed-original", "expected_manifest_sha256": "<reviewed digest>"},
+  "container": "auto",
+  "max_output_mib": 1024,
+  "original_requirements": [{"layout": "surround71", "max_true_peak_dbtp": -1}],
+  "dub_requirements": [{"layout": "surround71", "max_true_peak_dbtp": -1}]
+}
+```
+
+Use complete lowercase SHA-256 pins and distinct native reel directories.
+RIFF and RF64 input packages may be mixed. Every role must agree on the
+complete 48 kHz record range and BWF origin/time reference; layout masks,
+native speaker order, represented sample counts and actual headers are
+validated, not guessed. A caller may label a silent but complete reviewed
+role intentionally; no omitted intervals or arbitrary bus-tap mixtures
+are auto-filled.
+
+This operation writes `me/`, `original/` and, when supplied, `dub/`,
+each with canonical `stereo.wav`, `surround51.wav` and `surround71.wav`.
+The exact staged sample arithmetic for each word is:
+
+1. M&E = round-to-binary32(binary64(Music) + binary64(Effects)).
+2. Original = round-to-binary32(binary64(**actual stored M&E**) +
+   binary64(original Dialogue)).
+3. Dub = the same actual stored M&E plus the replacement Dialogue, with
+   the same binary32 rounding.
+
+Each rounding is IEEE nearest, ties-to-even. The two-stage grouping is
+deliberate; it need not be bit-identical to an arbitrary three-input
+float sum, differently grouped rounding, arbitrary overlapping bus taps,
+or a mix with nonlinear master processing. All finite over-unity values
+are preserved; a sum that overflows FLOAT32 is refused. No normalization,
+limiting, integer requantization, pan, automatic dialogue separation,
+gain, timing reconciliation or hidden processing is performed.
+When a reviewed reference is supplied, actual original output words must
+match the actual reference bit-for-bit on all three layouts, or nothing
+is published. Without a reference the result correctly records
+`original_reference_matched:false`.
+
+The shared M&E is read back from the private stage and reverified while
+each printmaster is created. Each version is reopened and its actual
+native sample digest, continuous 4× true-peak estimate, speaker
+measurements and correlation pairs checked. The optional
+`me_requirements`, `original_requirements`, and `dub_requirements`
+use the same explicit layout/peak/signal/silence checks as native cue
+QC. Source reel QC claims are not trusted as an input-audio identity
+oracle: the actual input header and all PCM/file hashes are checked
+afresh. The source and output files plus manifests are collectively
+rehashed before atomic create-only publication. The manifest records
+the source role bindings, per-version identities and the actual M&E
+payload digest used by each language. The active sample budget covers
+all output layouts/versions; max_output_mib (16–32768) covers the
+entire publication with headers and metadata.
+
+The result does not certify arbitrary M&E source assignment, language
+neutrality, dialogue intelligibility, translation quality, Dolby
+Atmos, source provenance, loudness, or broadcast/film delivery spec.
+It also does not pretend to recover a film score or dialogue from a
+pre-existing mixed soundtrack. Original project media may be offline.
+
+Native acceptance and retained proof:
+
+```sh
+KIMO_BIN=/path/to/kimo-mcp python3 tests/native_sound_localization_stdio.py
+# Linux: also exercise rejection of a real source mutation after copy.
+KIMO_VERIFY_LOCALIZATION_LATE_RACE=1 KIMO_BIN=/path/to/kimo-mcp python3 tests/native_sound_localization_stdio.py
+KIMO_VERIFY_LOCALIZATION_LATE_RACE=1 python3 tools/validation/native_sound_localization_panel.py /path/to/kimo-mcp /new/evidence-dir
+```
+
+The original nonmusical signal fixture uses native mixed 48/96 kHz
+source edits, real W32 cue and reel packages, distinct complete speaker
+routes, cancellation and over-unity floats, and a separately authored
+original reference. An independent original-word and staged binary32
+oracle compares every delivered sample with FFmpeg's actual decode.
+Negative cases exercise reviewed-but-incompatible clocks, identities,
+language reference mismatch, actual wrong headers/nonfinite words,
+speaker/peak gates, no-clobber and a real same-stat late source change.
+
+### Open-standard point-object sound exchange (BW64 + ADM)
+
+`export_verified_native_adm_objects` exports explicitly selected native
+production-sound mono lanes as **independent object essence and position
+metadata**, not as a baked channel-based surround render. It writes a
+new directory containing `programme.wav` (actual BW64), and a reviewed
+`manifest.json` with source edit/clock identities.
+
+```json
+{
+  "dest_dir": "C:/prints/object-scene",
+  "programme_name": "Scene 42 sound objects",
+  "record_start_sample": 24000,
+  "record_zero_bwf_time_reference": "172800000",
+  "sample_frames": 96000,
+  "objects": [
+    {
+      "track_id": "<selected native mono production track>",
+      "name": "Moving sound source",
+      "blocks": [
+        {"start_sample": 0, "sample_frames": 48000,
+         "azimuth_deg": 30, "elevation_deg": 0, "distance": 1},
+        {"start_sample": 48000, "sample_frames": 48000,
+         "azimuth_deg": -30, "elevation_deg": 30, "distance": 1}
+      ]
+    }
+  ]
+}
+```
+
+The object list defines the actual one-based physical PCM track order.
+Object names and track IDs must be distinct. Each selected track uses
+straight, certified native PCM24 mono source edits at 48 or 96 kHz,
+neutral clip/track state and real source FIR handles where required.
+Native 48 kHz samples are retained, 96 kHz sources use the existing
+centered exact-phase native FIR and nearest PCM24 quantization (ties
+away from zero); overload refuses instead of clipping. Explicit gaps
+in selected lanes remain digital zero. No stereo downmix, speaker gain,
+normalization, clip automation, dialogue extraction or inferred object
+position is applied in this deliberately strict route.
+
+The ADM v1 point-object metadata uses **left-positive** polar azimuth
+(−180..180°), upward-positive elevation (−90..90°), and normalized
+distance (0..1, excluding zero). This convention is intentionally
+different from Kimo's separate horizontal 5.1 speaker panner. Block
+times are relative to the start of the exported programme. Every block
+has a positive whole millisecond (48 samples), begins where the
+previous block ends, and collectively fills the exact sample count.
+The XML clock is therefore exact, not a rounded recurring decimal
+sample fraction. Values are held with explicit zero-duration
+position interpolation; this profile does not approximate arbitrary
+smooth trajectories or infer the user's source positions.
+
+The real BW64 wrapper provides 64-bit `ds64` RIFF/data/frame sizes,
+WAVEFORMATEXTENSIBLE PCM24 at 48 kHz with **zero speaker mask** (the
+tracks are not speaker channels), standard binary CHNA track-to-UID/
+track-format/pack-format bindings, and UTF-8 AXML with programme,
+content, audioObject, audioPackFormat, audioChannelFormat, exact
+audioBlockFormat timing/position, PCM stream/track formats and UIDs.
+The record and BWF-origin sample integers are preserved in the
+reviewed sidecar; the AXML programme itself starts at zero. There is
+no invented legacy BWF chunk or wall-clock timestamp.
+
+Scope: 1–16 objects, up to 120 seconds and 4,096 position blocks per
+object (16,384 total), within the active aggregate sample/FIR/source
+and bounded 256 MiB output profile. The BW64 64-bit header is genuine;
+the unit arithmetic test separately checks a larger-than-4-GiB size
+without claiming a large-file output test. The actual reopened XML
+graph and CHNA cross-references, exact file/PCM/header/metadata hashes,
+stored sample peaks and live source SHA-256 checks precede atomic
+create-only publication. Existing output directories are not replaced.
+
+This is a narrow open-standard object-exchange profile, **not Dolby
+Atmos**, a certified delivery profile, automatic speaker rendering,
+binaural/HOA, ADM import, loudness certification or a claim of support
+for every ADM renderer configuration.
+
+Primary standards/guidance:
+- [ITU-R BS.2088 (BW64)](https://www.itu.int/rec/R-REC-BS.2088/en)
+- [ITU-R BS.2076 (ADM)](https://www.itu.int/rec/R-REC-BS.2076/en)
+- [EBU's ADM coordinate system](https://adm.ebu.io/guidelines/reference/excursions/coordinate_system.html)
+- [EBU ADM Renderer, open reference implementation](https://github.com/ebu/ebu_adm_renderer)
+
+Native acceptance (no additional runtime dependency in the engine):
+
+```sh
+KIMO_BIN=/path/to/kimo-mcp python3 tests/native_adm_objects_stdio.py
+KIMO_VERIFY_ADM_LATE_RACE=1 KIMO_BIN=/path/to/kimo-mcp python3 tests/native_adm_objects_stdio.py
+# In an isolated proof Python environment with official ear==2.1.0 and its dependencies:
+KIMO_VERIFY_EAR=1 KIMO_VERIFY_ADM_LATE_RACE=1 KIMO_BIN=/path/to/kimo-mcp python3 tests/native_adm_objects_stdio.py
+KIMO_VERIFY_EAR=1 KIMO_VERIFY_ADM_LATE_RACE=1 python3 tools/validation/native_adm_objects_panel.py /path/to/kimo-mcp /new/evidence-dir
+```
+
+The fixture uses original technical impulses and mixed 48/96 kHz
+pinned edits, with a real record gap and held boundaries. It checks
+all actual essence bytes and metadata/clock/UID references independently.
+When enabled, the unmodified official EBU EAR renderer validates the
+actual exported BW64 and renders it to both BS.2051 0+5+0 and 4+5+0.
+The oracle checks signed speaker anchors, exact held transitions at the
+sample boundary, height channels and zero unintended LFE. Native
+structural tests alone do not claim this external renderer verification.
+
+### Import a reviewed foreign ADM point-object BW64 for native sound editorial
+
+`import_verified_native_adm_objects` is the inverse interchange route
+for the deliberately narrow point-object profile. It does not need a
+Kimo source manifest or Kimo-generated identifiers. Give it an existing
+foreign BW64, its **reviewed complete lowercase SHA-256**, a new absolute
+output directory, and an explicit record placement/BWF record-zero
+sample anchor.
+
+```json
+{
+  "path": "C:/turnover/foreign-object-programme.wav",
+  "expected_sha256": "<reviewed digest>",
+  "dest_dir": "C:/turnover/editable-objects",
+  "record_start_sample": 24000,
+  "record_zero_bwf_time_reference": "172800000"
+}
+```
+
+The actual BW64 ds64, native 48 kHz PCM24 sample representation,
+physical track count, binary CHNA, and UTF-8 EBU/ADM v1 XML graph are
+read from the guarded byte-exact source snapshot. ADM IDs can be
+independently authored nonsequential uppercase hexadecimal values, and
+CHNA rows, XML declarations, object/content references and metadata
+chunks need not occur in physical track order. Each CHNA physical
+column is resolved through the real unique UID, track/stream format,
+channel, pack and object references; no mapping is inferred from ID
+numbers, display names or XML order. Simple PCM and extensible
+zero-speaker-mask PCM24 are admitted. AXML may follow data, and bounded
+JUNK/PAD chunks remain in the byte-exact original. A narrow one-programme,
+one-content, 1–16 complete single-channel object profile requires
+one unique whole-programme object per physical track, explicit
+contiguous whole-millisecond held polar position blocks, zero
+interpolation and exact matching native sample counts. An omitted
+distance uses the ADM normalized default 1. No unknown metadata,
+unsupported gain/interaction/HOA/matrix/direct-speaker/nested/shared
+formats, orphan/duplicate references, or rounded automation timing is
+silently discarded. Nonadmitted files refuse, rather than degrading
+the sound scene.
+
+The package contains:
+
+- `original.bw64.wav` — the complete byte-exact reviewed original,
+  including its actual AXML/CHNA and ancillary chunks.
+- `object-01.wav`, etc. — one independently verified RIFF mono BWF
+  per physical source column, the original PCM24 words without a
+  quantization/downmix pass. Each derives its exact first-sample
+  BWF reference from the caller's explicit record clock.
+- `sound.kimo` — a portable project with native playback clocks,
+  relative media source paths, full pins and editable ordinary mono
+  tracks. The imported tracks are initially **muted**: legacy stereo
+  playback is not a correct object monitor. The importer does not
+  mutate the current project. No persisted project schema change.
+- `object-map.json` — actual source programme/content/object/pack/
+  stream/channel/track/UID bindings, physical column identity, extracted
+  PCM/file hashes, native track/clip IDs and explicit editable position
+  blocks. The embedded `reexport_request_without_dest_dir` gives the
+  native object export arguments in physical order.
+
+Open the relocated `sound.kimo`, unmute the selected tracks
+intentionally, and supply the re-export request plus a new `dest_dir`
+to `export_verified_native_adm_objects`. The object map may be edited
+explicitly (for example, changing the azimuth of a held block); it is
+not a live position automation lane and does not automatically follow
+arbitrary timeline retiming. Review new block/sample alignment when
+editing their common time extent. An unchanged native clip split or
+reordering of project tracks need not change object word/position
+identity. Regenerated ADM IDs are allowed to differ from the original
+IDs; the original remains byte-exact and the object map preserves the
+lineage. The source's relative ADM timeline is not interpreted as
+absolute BWF timecode or recording date.
+
+The actual reopened project, native mono samples/headers/pins and all
+source/package identities are checked before atomic create-only
+publication. The foreign profile retains the writer's 120-second,
+16-object and position block limits, with a bounded 512 MiB portable
+package including the immutable original and mono files. This is
+narrow open-standard point-object interchange, **not** generalized ADM
+import, automatic position retiming, a speaker renderer, Atmos,
+loudness certification, or a claim of all foreign programme/profile
+support.
+
+Reproduction uses real independent foreign metadata generated by the
+official EBU ADM Renderer 2.1.0 model/AXML/CHNA API, retained in
+`tests/data/foreign_adm_point_fixture.json`. Its nonmusical impulse
+fixture wraps those descriptors independently, with intentionally
+nonsequential IDs, permuted CHNA physical columns, and AXML after
+audio. In a standard engine gate the committed independent fixture
+needs no new package dependency. The optional official renderer proof
+regenerates the same source descriptors using the actual SDK, renders
+the foreign and native round-trip BW64 using unmodified strict
+EAR 2.1.0, compares all speaker words, and verifies an explicit
+height-position edit changes only the intended rendered sample
+locations without altering source PCM.
+
+```sh
+KIMO_BIN=/path/to/kimo-mcp python3 tests/foreign_adm_objects_stdio.py
+# With the official ear==2.1.0 proof dependency:
+KIMO_VERIFY_EAR=1 KIMO_VERIFY_ADM_IMPORT_LATE_RACE=1 KIMO_BIN=/path/to/kimo-mcp python3 tests/foreign_adm_objects_stdio.py
+KIMO_VERIFY_EAR=1 KIMO_VERIFY_ADM_IMPORT_LATE_RACE=1 python3 tools/validation/foreign_adm_roundtrip_panel.py /path/to/kimo-mcp /new/evidence-dir
+```
+
+### Verified cinema sound Track File (SMPTE AS-DCP MXF)
+
+`export_verified_cinema_sound_track` wraps the actual selected 5.1(side)
+member of a reviewed **PCM24** native 48 kHz cue-reel package from
+`assemble_verified_native_sound_bed_reel`. It produces a real plaintext
+SMPTE OP-Atom MXF sound Track File at exact **24 frames per second**.
+The optional local, verified CineCert AS-DCP SDK bridge is required;
+see [the build/trust guide](../tools/asdcp/README.md). Missing or mismatched
+bridge configuration refuses, and the application does not automatically
+download or launch any caller-named external executable.
+
+```json
+{
+  "directory": "C:/prints/approved-cinema-reel",
+  "expected_manifest_sha256": "<full reviewed lowercase SHA-256>",
+  "dest_dir": "C:/prints/cinema-sound-mxf",
+  "max_work_mib": 1024
+}
+```
+
+The selected source is the actual canonical `surround51.wav`, with
+declared FL FR FC LFE SL SR order and the exact 5.1(side)
+WAVEFORMATEXTENSIBLE mask. The native reel manifest can reference either
+RIFF or RF64; the actual selected header, full file and physical sample
+payload are independently reverified. Other layout descriptors must be
+canonical but their audio is not read by this specific sound-track tool;
+the manifest explicitly records that scope. The original source project
+and media may be offline. The native record start and entire sample
+extent must be aligned to the 24fps grid: 2,000 sample frames or 36,000
+interleaved PCM bytes per edit unit. No last partial frame is padded or
+trimmed, no channel is inferred/remapped/resampled and no normalization,
+gain or clipping is applied.
+
+The package contains `sound.mxf` and `manifest.json`. The AS-DCP
+bridge authoring profile uses SMPTE labels and actual WaveAudioDescriptor
+5.1 Configuration 1 ChannelAssignment UL
+`060e2b340401010b0402021003010100`, matching the six physical cinema
+channels. The SDK serializes and reopens the actual file, validates
+descriptor/asset identity and index-locates/reads every edit unit, and
+compares each native PCM word against the private exact source. Then
+Kimo's independent native KLV parser checks the actual Primer property
+bindings, SMPTE OP-Atom partitions, audio WaveAudioDescriptor fields
+and assignment, source-package UMID/asset UUID, constant-byte index
+and footer/RIP positions, exact edit-unit length/count and all physical
+PCM payload bytes in order. Source, output and verified bridge binary
+are fully rehashed around publication. A fresh MXF asset UUID is created
+for each successful new export. The absolute BWF and record sample
+clock lineage is retained in the reviewed sidecar, rather than claiming
+an inferred recording timecode in the MXF. Temporary raw PCM and
+private bridge copies are not published.
+
+The native profile is bounded to 1–60,000 edit units within the
+effective sample/day and work-space budget; max_work_mib (32–8192,
+default 1024) covers the temporary exact source PCM, MXF wrap, metadata
+and trusted bridge overhead. The destination must be a new absolute
+directory; competing/existing publications and changed sources
+fail closed. This is one **unencrypted sound Track File**, not a full
+DCP, CPL/PKL/AssetMap authoring, picture or subtitle track, encryption/KDM,
+Dolby Atmos, Dolby licensing, loudness pass, or DCI certification.
+The relevant official reference is
+[Digital Cinema System Specification, sound Track Files](https://dcss.dcimovies.com/latest/dcss.html);
+the wrapping SDK is [CineCert AS-DCP Lib](https://github.com/cinecert/asdcplib).
+
+Native acceptance requires the locally built trusted bridge to verify
+the actual SDK-backed workflow. Without one, the ordinary native gate
+tests safe missing-bridge refusal; a core unit gate also verifies
+a genuine independently authored official asdcp-wrap MXF fixture,
+including short/long edit units, altered actual metadata and PCM,
+index/header contradictions and truncation. The optional full proof
+checks both actual SDK-native RIFF/RF64 source wraps, independent
+FFmpeg entire-payload decoding and a live late source and destination
+competition race (Linux only):
+
+```sh
+KIMO_BIN=/path/to/kimo-mcp python3 tests/native_cinema_sound_track_stdio.py
+# First set KIMO_ASDCP_BRIDGE and KIMO_ASDCP_BRIDGE_SHA256 as documented.
+KIMO_VERIFY_CINEMA_RACE=1 KIMO_BIN=/path/to/kimo-mcp python3 tests/native_cinema_sound_track_stdio.py
+KIMO_VERIFY_CINEMA_RACE=1 python3 tools/validation/native_cinema_sound_track_panel.py /path/to/kimo-mcp /new/evidence-dir
+```
+
+All proof audio is original deterministic nonmusical technical signals.
+A checked sample/data digest can reproduce exactly between exports,
+but the full MXF file hash will differ when the SDK assigns fresh asset
+and metadata instance UUIDs.
+
+### Master all localized versions with one shared gain per speaker layout
+
+`master_verified_native_localization` takes a caller-reviewed existing
+native FLOAT32 localization package produced by
+`assemble_verified_native_sound_localization`. It prints actual
+PCM24 stereo, 5.1(side), and 7.1 BWF masters (a language-neutral M&E,
+the original complete programme, and the optional dub). Instead of
+normalizing each version separately, it selects **one common gain per
+explicitly authored layout**, applied identically to every physical
+speaker word in all versions for that layout.
+
+```json
+{
+  "directory": "C:/prints/localization-float",
+  "expected_manifest_sha256": "<reviewed complete lowercase SHA-256>",
+  "dest_dir": "C:/prints/localization-pcm24",
+  "container": "auto",
+  "min_gain_db": -48,
+  "max_gain_db": 12,
+  "max_output_mib": 1024,
+  "deliveries": [
+    {"layout": "stereo", "target_lufs": -23, "tolerance_lu": 0.2, "max_true_peak_dbtp": -1},
+    {"layout": "surround51", "target_lufs": -23, "tolerance_lu": 0.2, "max_true_peak_dbtp": -1},
+    {"layout": "surround71", "target_lufs": -23, "tolerance_lu": 0.2, "max_true_peak_dbtp": -1}
+  ]
+}
+```
+
+The exact stored W33 version roles, their common BWF clock and shared
+M&E digest bindings must be consistent. All actual source member
+headers and PCM/file digests are reread; this is not a replay of the
+original source project or an automatic dialogue-separation claim.
+
+The native meter uses the **explicit ITU-R BS.1770-5** Annex 1 and
+Annex 3 channel-weighting profile at 48 kHz, with the published
+two-stage K-weighting coefficients, complete 400 ms energy blocks on
+100 ms steps, absolute −70 LUFS gate and relative −10 LU gate. The
+speaker weights are determined by the admitted nominal positions,
+not inferred from arbitrary files:
+
+- Stereo FL, FR: 1, 1.
+- 5.1(side) FL, FR, FC, LFE, SL, SR: 1, 1, 1, 0, 1.41, 1.41.
+- 7.1 FL, FR, FC, LFE, BL, BR, SL, SR: 1, 1, 1, 0, 1, 1, 1.41, 1.41,
+  where rear BL/BR are nominal ±135° and side SL/SR nominal ±90°.
+  The rear channels are **not** weighted like the sides. Heights and
+  arbitrary channel/object layouts are outside this tool.
+
+LFE remains included in sample and continuous example Annex 2 4×
+true-peak reconstruction, including the true end of the programme.
+Its loudness weight is zero. The original and dub each have an actual
+integrated programme target and tolerance. M&E is a component, not a
+complete programme; it is measured, but only its true-peak/PCM headroom
+is constrained, not forcibly normalized to the same LUFS value.
+
+A single gain can change the membership of the absolute loudness gate,
+even when the relative balance is unchanged. The engine enumerates
+the complete, strictly admitted unquantized gain intervals for each
+programme's gate membership, intersects both language versions'
+target tolerances and an all-version/sample/true-peak headroom cap
+(including M&E and LFE), and deterministically chooses the midpoint
+of the widest feasible common interval. It does not just subtract a
+reported integrated loudness or choose an independent per-version
+gain. There is a conservative half-LSB times FIR absolute-sum margin
+in the peak bound for PCM24 quantization. If there is no shared
+feasible gain within the admitted bounds, the operation refuses.
+The actual reopened quantized output is the final authority; an
+unquantized feasible interval does not guarantee that a particular
+integer quantization passes the strict user tolerance.
+
+Each source FLOAT32 word is multiplied by the chosen common linear
+gain and quantized to signed PCM24, nearest ties away from zero,
+with no dither, clipping, limiter or independent programme correction.
+One mastered M&E is published for the layout; both language outputs
+identify that common scaled bed and the actual identical gain.
+Separately quantizing finished programme outputs need not exactly
+equal adding separately quantized component stems. The tool **does
+not claim integer stem-additivity** or re-run the original mix.
+
+All actual PCM24 outputs are reopened, and new physical sample
+digests, integrated loudness and continuous all-speaker true peaks are
+measured on those real words; unmet requested targets or any changed
+source/staged identity prevent publication. No existing path is
+overwritten. The manifest records per-layout gain, target and common
+feasible interval counts, actual input/output measurements, source
+and output hashes, and mastered M&E identities. It preserves the
+reviewed exact sample and BWF clock; RIFF or actual RF64 is chosen.
+The profile admits 3–1800 seconds per programme (within active
+aggregate sample and explicit total output-byte budgets), finite
+gain bounds −96..+24 dB, three named layout targets −40..−8 LUFS,
+tolerances 0.05..3 LU and true-peak ceilings −24..0 dBTP.
+Explicitly reduce the allowed maximum gain if amplification is not
+desired. No-signal, unattainable targets, or unsafe peaks fail closed.
+
+This uses a specifically identified finite BS.1770-5 measurement
+profile, not a certification of a later standard, acoustic hardware,
+EBU broadcast delivery, Atmos, or subjective sound quality.
+Primary references:
+- [ITU-R BS.1770-5 Annex 1, 2 and 3 (including table 4/5)](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1770-5-202311-I!!PDF-E.pdf)
+- [EBU R 128 production recommendation](https://tech.ebu.ch/publications/r128/)
+- [libebur128 independent open implementation](https://github.com/jiixyj/libebur128)
+
+Actual acceptance:
+
+```sh
+KIMO_BIN=/path/to/kimo-mcp python3 tests/native_shared_mastering_stdio.py
+# Optional independent SciPy direct filtering + libebur128 1.2.6
+# (explicit nominal 7.1 channel labels), and Linux live races:
+KIMO_VERIFY_LOUDNESS_REFERENCE=1 KIMO_VERIFY_SHARED_MASTER_RACE=1 KIMO_BIN=/path/to/kimo-mcp python3 tests/native_shared_mastering_stdio.py
+KIMO_VERIFY_LOUDNESS_REFERENCE=1 KIMO_VERIFY_SHARED_MASTER_RACE=1 python3 tools/validation/native_shared_mastering_panel.py /path/to/kimo-mcp /new/evidence-dir
+```
+
+The genuine native four-second localization fixture uses original
+technical sinusoidal segments and impulses (no copyrighted music),
+weak windows crossing the absolute gate, and an M&E-only LFE transient
+which cancels exactly in both complete programmes. The independent
+reference re-evaluates all gain breakpoint regions, directly filters
+and gates the actual words, compares libebur128 with explicit nominal
+speaker labels, and independently reconstructs the finite 4× true
+peak. FFmpeg extracts every final interleaved PCM word, which must
+match the source and common-gain arithmetic. Refusal tests include
+conflicting language levels, M&E-only headroom ceiling, no non-LFE
+programme signal, invalid/stale source identity, a real late source
+mutation and a competing output publisher. The reference package is
+a validation dependency only; it is not silently used by the native
+mastering engine.

@@ -1,12 +1,36 @@
 //! Verified field-recorder channel expansion. Native BWF sample bytes and
 //! declared recorder identity stay authoritative; a reviewed same-day sample
 //! anchor places independent mic clips without guessing camera synchronization.
+#[path = "reviewed_stage.rs"]
+mod reviewed_stage;
+use reviewed_stage::ReviewedStage;
+#[path = "elastic_dialogue.rs"]
+mod elastic_dialogue;
+pub(super) fn elastic_dialogue_command()->Command{elastic_dialogue::command()}
+#[path = "binaural_monitor.rs"]
+mod binaural_monitor;
+pub(super) fn binaural_monitor_command()->Command{binaural_monitor::command()}
+#[path = "room_response.rs"]
+mod room_response;
+pub(super) fn room_response_command()->Command{room_response::command()}
+#[path = "mic_alignment.rs"]
+mod mic_alignment;
+pub(super) fn mic_alignment_command()->Command{mic_alignment::command()}
+#[path = "declipping.rs"]
+mod declipping;
+pub(super) fn declipping_command()->Command{declipping::command()}
 #[path = "matchback.rs"]
 mod matchback;
 #[path = "bed_print.rs"]
 mod bed_print;
 pub(super) fn bed_command() -> Command { bed_print::command() }
 pub(super) fn bed_qc_command() -> Command { bed_print::qc_command() }
+pub(super) fn bed_reel_command() -> Command { bed_print::reel_command() }
+pub(super) fn bed_localization_command() -> Command { bed_print::localization_command() }
+pub(super) fn bed_adm_import_command() -> Command { bed_print::adm_import_command() }
+pub(super) fn bed_shared_master_command()->Command{bed_print::shared_master_command()}
+pub(super) fn bed_cinema_command()->Command{bed_print::cinema_command()}
+pub(super) fn bed_adm_command() -> Command { bed_print::adm_command() }
 pub(super) fn matchback_command() -> Command {
     matchback::command()
 }
@@ -576,7 +600,7 @@ fn channel_clip(r: &Row, record: u64, record_count: u64, handle_before: u64, rat
         blend: "normal".into(),
         mask: None,
         time_mode: TimeMode::Normal,
-        reverse_picture: None,
+        reverse_picture: None, native_vfr_timewarp: None,
         corners: None,
         audio,
         motion_blur: 0.,

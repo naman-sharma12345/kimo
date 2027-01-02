@@ -33,8 +33,24 @@ pub(crate) use retime::{
 mod layout;
 use layout::Layout;
 
+#[path = "original_vfr/source_color.rs"]
+mod source_color;
+pub(crate) use source_color::SourceColor;
+
 #[path = "original_vfr/managed.rs"]
 mod managed;
+
+#[path = "original_vfr/aperture.rs"]
+mod aperture;
+pub(crate) use aperture::Reformat;
+
+#[path = "original_vfr/timewarp.rs"]
+mod timewarp;
+pub use timewarp::NativeTimewarp;
+pub(crate) use timewarp::{configure as configure_timewarp, trim as exact_timewarp_trim};
+
+#[path = "original_vfr/turnover.rs"]
+pub(crate) mod turnover;
 
 const MAX_BYTES: u64 = 256 << 20;
 const MAX_NATIVE: usize = 4096;
@@ -62,13 +78,72 @@ pub struct Binding {
     native_layout: Option<Layout>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     native_10bit_yuv_frame_sha256: Vec<String>,
+    /// V3 explicitly reviewed, scene-relative HLG asset signal; older
+    /// bindings have implicit, immutable BT709 SDR and identical wire bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_color: Option<SourceColor>,
+    /// W33 editorial aperture; distinct from the measured native color,
+    /// original bytes and presentation evidence. Absent legacy wire is exact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reformat: Option<Reformat>,
+    /// Explicitly registered verified external AAF CFR25 native source only.
+    /// Absence is the exact existing legacy VFR wire and admission behavior.
+    #[serde(default, skip_serializing_if = "false_value")]
+    reviewed_aaf_cfr25: bool,
 }
+fn false_value(v:&bool)->bool{!*v}
 pub(crate) fn has_project(p: &Project) -> bool {
     !p.editorial.original_vfr.is_empty()
 }
 /// Old readers must refuse v2 native high-bit bindings, including unused assets.
 pub(crate) fn has_highbit_project(p: &Project) -> bool {
-    p.editorial.original_vfr.values().any(|b| b.version == 2)
+    p.editorial
+        .original_vfr
+        .values()
+        .any(|b| matches!(b.version, 2 | 3))
+}
+/// Explicit source scene-HLG binding remains a schema gate while unused.
+pub(crate) fn has_hlg_project(p: &Project) -> bool {
+    p.editorial.original_vfr.values().any(|b| b.version == 3)
+}
+/// Reformat remains an old-reader schema gate even if currently unused.
+pub(crate) fn has_aperture_project(p: &Project) -> bool {
+    p.editorial
+        .original_vfr
+        .values()
+        .any(|b| b.reformat.is_some())
+}
+pub(crate) fn reviewed_aperture_asset(p: &Project, asset: &str) -> Option<Reformat> {
+    p.editorial.original_vfr.get(asset).and_then(|b| b.reformat)
+}
+/// Old readers must not ignore clip-local exact native source maps, even in
+/// unused canonical/frozen definitions. Such nesting is also refused.
+pub(crate) fn has_timewarp_project(p: &Project) -> bool {
+    timewarp::tracks_have(&p.tracks)
+        || p.editorial
+            .sequences
+            .values()
+            .any(|s| timewarp::tracks_have(&s.tracks))
+        || p.editorial
+            .multicams
+            .values()
+            .any(|m| m.angles.iter().any(timewarp::contains))
+        || p.editorial
+            .sequence_versions
+            .values()
+            .flat_map(|v| v.values())
+            .any(|rev| {
+                rev.sources
+                    .values()
+                    .any(|s| timewarp::tracks_have(&s.tracks))
+            })
+}
+/// Public-to-color-inspection evidence, never inferred from a media name.
+pub(crate) fn reviewed_hlg_asset(p: &Project, asset: &str) -> bool {
+    p.editorial
+        .original_vfr
+        .get(asset)
+        .is_some_and(|b| b.version == 3 && b.source_color == Some(SourceColor::Bt2020HlgScene))
 }
 /// Managed native VFR requires the W28 project-schema gate even if the
 /// enrolled asset is temporarily unused. Old readers must not reinterpret it.
@@ -161,15 +236,19 @@ fn ratio(v: &Value) -> Result<(i64, i64), String> {
 }
 impl Binding {
     fn layout(&self) -> Result<Layout, String> {
-        match (self.version, self.native_layout) {
-            (1, None) if self.native_10bit_yuv_frame_sha256.is_empty() => Ok(Layout::Yuv420p),
-            (2, Some(layout))
+        match (self.version, self.native_layout, self.source_color) {
+            (1, None, None) if self.native_10bit_yuv_frame_sha256.is_empty() => Ok(Layout::Yuv420p),
+            (2, Some(layout), None) | (3, Some(layout), Some(SourceColor::Bt2020HlgScene))
                 if layout.highbit() && self.native_yuv420p_frame_sha256.is_empty() =>
             {
                 Ok(layout)
             }
             _ => Err("original VFR binding version/layout/native hash inventories conflict".into()),
         }
+    }
+    fn color(&self) -> Result<SourceColor, String> {
+        self.layout()?;
+        Ok(self.source_color.unwrap_or(SourceColor::Bt709Sdr))
     }
     fn hashes(&self) -> &[String] {
         if self.version == 1 {
@@ -183,6 +262,9 @@ impl Binding {
         let d = i128::from(self.source_time_base_den);
         let count = self.presentation_ticks.len();
         self.layout()?;
+        if let Some(spec) = self.reformat {
+            spec.validate(self.width, self.height)?;
+        }
         if !good_hash(&self.original_sha256)
             || self.original_bytes == 0
             || self.original_bytes > MAX_BYTES
@@ -224,7 +306,16 @@ impl Binding {
             lo = lo.min(gap);
             hi = hi.max(gap);
         }
-        if hi - lo <= 1
+        if self.reviewed_aaf_cfr25 {
+            // An explicitly registered foreign AAF can only admit this
+            // whole native exact CFR lattice. Never accept a regular source
+            // in the ordinary VFR enrollment path.
+            if self.version!=2||self.layout()?!=Layout::Yuv422p10le||self.source_color.is_some()||self.reformat.is_some()
+                || self.presentation_ticks.iter().enumerate().any(|(i,t)| i128::from(*t)*n*25 != i as i128*d)
+                || i128::from(self.exclusive_end_tick)*n*25 != count as i128*d {
+                return Err("reviewed AAF native CFR25 requires exact complete BT709 high10 4:2:2 presentation lattice".into())
+            }
+        } else if hi - lo <= 1
             || (i128::from(self.exclusive_end_tick)
                 - i128::from(*self.presentation_ticks.last().unwrap()))
                 * n
@@ -327,15 +418,16 @@ fn ffmpeg(path: &Path) -> Command {
     .arg(path);
     cmd
 }
-fn strict_interpretation(v: &Value, w: u32, h: u32, layout: Layout) -> bool {
+fn strict_interpretation(v: &Value, w: u32, h: u32, layout: Layout, color: SourceColor) -> bool {
+    let (matrix, primaries, transfer) = color.tags();
     int(&v["width"]) == Some(i64::from(w))
         && int(&v["height"]) == Some(i64::from(h))
         && v["pix_fmt"] == layout.name()
         && v["sample_aspect_ratio"] == "1:1"
         && v["color_range"] == "tv"
-        && v["color_space"] == "bt709"
-        && v["color_primaries"] == "bt709"
-        && v["color_transfer"] == "bt709"
+        && v["color_space"] == matrix
+        && v["color_primaries"] == primaries
+        && v["color_transfer"] == transfer
         && v["chroma_location"] == "left"
 }
 // FFmpeg best-effort timestamps may be reconstructed when a malformed source
@@ -353,7 +445,7 @@ fn explicit_native_pts(frame: &Value) -> Result<i64, String> {
 }
 /// Measure the actual source PTS and every decoded native YUV word from the
 /// private content-bound original. No previously stored proxy map is used.
-fn observe(snapshot: &Snapshot, d: Instant) -> Result<Binding, String> {
+fn observe(snapshot: &Snapshot, d: Instant, color: SourceColor, reviewed_aaf_cfr25:bool) -> Result<Binding, String> {
     snapshot.verify_snapshot(d)?;
     let hdr = probe(
         snapshot.member(),
@@ -375,6 +467,11 @@ fn observe(snapshot: &Snapshot, d: Instant) -> Result<Binding, String> {
         .filter(|x| *x > 0 && *x <= 4096 && *x % 2 == 0)
         .ok_or("invalid original VFR height")?;
     let layout = Layout::parse(v["pix_fmt"].as_str().unwrap_or(""))?;
+    if color.hlg() && !layout.highbit() {
+        return Err(
+            "explicit native BT2020 scene HLG requires 10-bit planar 4:2:0 or 4:2:2".into(),
+        );
+    }
     if layout.highbit()
         && v.get("bits_per_raw_sample")
             .is_some_and(|v| !v.is_null() && v.as_str() != Some("N/A") && int(v) != Some(10))
@@ -383,7 +480,7 @@ fn observe(snapshot: &Snapshot, d: Instant) -> Result<Binding, String> {
     }
     if v["codec_type"] != "video"
         || v["field_order"] != "progressive"
-        || !strict_interpretation(v, w, h, layout)
+        || !strict_interpretation(v, w, h, layout, color)
         || int(&v["start_pts"]) != Some(0)
         || hdr["format"]["start_time"]
             .as_str()
@@ -396,7 +493,11 @@ fn observe(snapshot: &Snapshot, d: Instant) -> Result<Binding, String> {
             .as_array()
             .is_some_and(|x| !x.is_empty())
     {
-        return Err("native original VFR requires zero-origin progressive square-pixel explicitly limited-range left-sited tagged BT.709 silent SDR without display transforms".into());
+        return Err(if color.hlg(){
+            "explicit native scene HLG requires zero-origin progressive square-pixel limited-range left-sited BT2020nc matrix, BT2020 primaries, arib-std-b67 transfer; no display transforms or mastering metadata"
+        }else{
+            "native original VFR requires zero-origin progressive square-pixel explicitly limited-range left-sited tagged BT.709 silent SDR without display transforms"
+        }.into());
     }
     let count = int(&v["nb_frames"])
         .and_then(|n| usize::try_from(n).ok())
@@ -415,7 +516,7 @@ fn observe(snapshot: &Snapshot, d: Instant) -> Result<Binding, String> {
     let mut prior_duration = None;
     for (i, f) in rows.iter().enumerate() {
         crate::guard::check();
-        if !strict_interpretation(f, w, h, layout)
+        if !strict_interpretation(f, w, h, layout, color)
             || int(&f["interlaced_frame"]) != Some(0)
             || int(&f["repeat_pict"]) != Some(0)
             || f["side_data_list"].as_array().is_some_and(|r| {
@@ -491,7 +592,13 @@ fn observe(snapshot: &Snapshot, d: Instant) -> Result<Binding, String> {
         (hashes, Vec::new())
     };
     let binding = Binding {
-        version: if layout.highbit() { 2 } else { 1 },
+        version: if color.hlg() {
+            3
+        } else if layout.highbit() {
+            2
+        } else {
+            1
+        },
         original_sha256: fp.sha256.clone(),
         original_bytes: fp.stamp.bytes,
         width: w,
@@ -503,6 +610,9 @@ fn observe(snapshot: &Snapshot, d: Instant) -> Result<Binding, String> {
         native_yuv420p_frame_sha256: legacy_hashes,
         native_layout: layout.highbit().then_some(layout),
         native_10bit_yuv_frame_sha256: highbit_hashes,
+        source_color: color.hlg().then_some(color),
+        reformat: None,
+        reviewed_aaf_cfr25,
     };
     binding.validate()?;
     snapshot.verify_snapshot(d)?;
@@ -599,22 +709,27 @@ fn authored(seconds: f64, num: i128, den: i128, max: i128, label: &str) -> Resul
     }
     Ok(k)
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Clock {
     pub(super) begin: i64,
     pub(super) len: usize,
     base: i128,
     step: i128,
     den: i128,
+    timewarp: Option<NativeTimewarp>,
+    timewarp_digest: Option<String>,
 }
 impl Clock {
     pub(super) fn ordinal(&self, b: &Binding, local: usize) -> Result<usize, String> {
         if local >= self.len {
             return Err("original VFR record index outside authored half-open clip".into());
         }
-        let at = self.base + (local as i128) * self.step;
-        let tick =
-            i64::try_from(at / self.den).map_err(|_| "original VFR exact source tick overflow")?;
+        let tick = if let Some(map) = &self.timewarp {
+            map.tick(local, b.exclusive_end_tick)?
+        } else {
+            let at = self.base + (local as i128) * self.step;
+            i64::try_from(at / self.den).map_err(|_| "original VFR exact source tick overflow")?
+        };
         if tick < 0 || tick >= b.exclusive_end_tick {
             return Err("original VFR exact source tick outside native interval".into());
         }
@@ -631,12 +746,34 @@ fn plan(p: &Project, c: &Clip, b: &Binding) -> Result<Clock, String> {
         || p.hdr_tonemap
         || p.color_tag_sanity
         || p.comp3d.as_ref().is_some_and(|v| v.enabled)
-        || p.width != b.width
-        || p.height != b.height
+        || (b.reformat.is_none() && (p.width != b.width || p.height != b.height))
     {
         return Err("explicit original-native VFR requires native-size tagged SDR source on an admitted unmanaged or explicit scene-linear record project without interpolation or display transforms".into());
     }
+    if b.reformat.is_some() {
+        if p.auto_motion_blur != 0.
+            || c.props
+                .get("fit")
+                .is_some_and(|v| v.base != 0. || !v.keys.is_empty() || !v.expr.is_empty())
+        {
+            return Err("native aperture requires project auto_motion_blur=0 and no generic clip fit; use the explicit reviewed aperture".into());
+        }
+    }
     let mut view = creative::admission_view(p, c)?;
+    if c.native_vfr_timewarp.is_some() {
+        if !has_managed_project(p)
+            || p.auto_motion_blur != 0.
+            || c.speed != 1.
+            || c.in_point.to_bits() != 0f64.to_bits()
+            || crate::av_link::is_member(p, &c.id)
+            || p.occluders.contains_key(&c.id)
+        {
+            return Err("reviewed native timewarp requires neutral legacy clock, managed scene-linear project, auto_motion_blur=0, and no A/V link or occluder".into());
+        }
+        // Validate every ordinary picture control exactly as before after
+        // neutralizing only the explicitly admitted native timewarp field.
+        view.to_mut().native_vfr_timewarp = None;
+    }
     let (speed_num, speed_den) = if c.speed == 1. {
         (1, 1)
     } else if has_managed_project(p) {
@@ -689,8 +826,27 @@ fn plan(p: &Project, c: &Clip, b: &Binding) -> Result<Clock, String> {
     {
         return Err("original-native VFR record extent invalid".into());
     }
-    if c.speed != 1. && begin + len > retime::MAX_RETIME_RECORD {
+    if (c.speed != 1. || c.native_vfr_timewarp.is_some()) && begin + len > retime::MAX_RETIME_RECORD
+    {
         return Err("verified rational VFR retime exceeds the million-frame record bound".into());
+    }
+    if let Some(map) = &c.native_vfr_timewarp {
+        let Source::Media { asset } = &c.source else {
+            return Err("native timewarp requires original media picture".into());
+        };
+        map.validate(b, asset, rate.num, rate.den)?;
+        if i128::from(map.window_count) != len {
+            return Err("native timewarp retained record window conflicts with clip duration; use exact split or absolute trim".into());
+        }
+        return Ok(Clock {
+            begin: begin as i64,
+            len: len as usize,
+            base: 0,
+            step: 0,
+            den: 1,
+            timewarp: Some(map.clone()),
+            timewarp_digest: Some(map.digest()?),
+        });
     }
     // Sum of native tick lattice and record-frame lattice, not a rounded
     // source tick. A split at an exact record frame can produce a rational
@@ -715,6 +871,8 @@ fn plan(p: &Project, c: &Clip, b: &Binding) -> Result<Clock, String> {
         base,
         step,
         den,
+        timewarp: None,
+        timewarp_digest: None,
     })
 }
 fn nested_has(p: &Project, tracks: &[Track]) -> bool {
@@ -724,6 +882,9 @@ fn nested_has(p: &Project, tracks: &[Track]) -> bool {
         .any(|c| clip_has_nested(p, c))
 }
 fn clip_has_nested(p: &Project, c: &Clip) -> bool {
+    if c.native_vfr_timewarp.is_some() {
+        return true;
+    }
     match &c.source {
         Source::Media { asset } => has_binding(p, asset),
         Source::Precomp { tracks, .. } => nested_has(p, tracks),
@@ -732,11 +893,22 @@ fn clip_has_nested(p: &Project, c: &Clip) -> bool {
 }
 pub(crate) fn validate_project(p: &Project) -> Result<(), String> {
     if !has_project(p) {
+        if has_timewarp_project(p) {
+            return Err("native timewarp requires reviewed original-native VFR binding; no implicit fallback".into());
+        }
         return Ok(());
     }
     let profile = decode_profile(p)?;
     if has_highbit_project(p) && !profile.is_managed() {
         return Err("native 10-bit VFR requires an explicit managed scene-linear project; no unsigned fallback".into());
+    }
+    if has_timewarp_project(p) && (!profile.is_managed() || p.auto_motion_blur != 0.) {
+        return Err(
+            "native timewarp requires managed scene-linear project and auto_motion_blur=0".into(),
+        );
+    }
+    if has_aperture_project(p) && (!profile.is_managed() || p.auto_motion_blur != 0.) {
+        return Err("native aperture reformat requires an explicit managed scene-linear project and auto_motion_blur=0; no unsigned fallback".into());
     }
     creative::validate_consumers(p)?;
     if p.editorial.original_vfr.len() > MAX_BINDINGS {
@@ -745,6 +917,14 @@ pub(crate) fn validate_project(p: &Project) -> Result<(), String> {
     crate::media_pins::validate(p)?;
     for (id, b) in &p.editorial.original_vfr {
         b.validate()?;
+        if b.reviewed_aaf_cfr25 && !crate::ext::aaf_tools::verified_external_edit::is_picture_member(p,id) {
+            return Err("reviewed AAF native CFR25 flag requires the explicit foreign AAF source registry".into());
+        }
+        if let Some(spec) = b.reformat {
+            if spec.canvas != [p.width, p.height] {
+                return Err("reviewed native aperture canvas conflicts with the record raster; explicitly clear/review before changing dimensions".into());
+            }
+        }
         let a = p
             .assets
             .get(id)
@@ -774,11 +954,25 @@ pub(crate) fn validate_project(p: &Project) -> Result<(), String> {
             .multicams
             .values()
             .any(|m| m.angles.iter().any(|c| clip_has_nested(p, c)))
+        || p.editorial
+            .sequence_versions
+            .values()
+            .flat_map(|v| v.values())
+            .any(|rev| {
+                rev.sources
+                    .values()
+                    .any(|s| timewarp::tracks_have(&s.tracks))
+            })
     {
         return Err("original-native VFR conform does not support nested/shared sequence or unflattened multicam use".into());
     }
     for tr in &p.tracks {
         for c in &tr.clips {
+            if c.native_vfr_timewarp.is_some()
+                && !matches!(&c.source,Source::Media{asset} if has_binding(p,asset))
+            {
+                return Err("native timewarp requires its reviewed original-native media binding; no replacement/fallback".into());
+            }
             match &c.source {
                 Source::Media { asset } => {
                     if let Some(b) = p.editorial.original_vfr.get(asset) {
@@ -811,7 +1005,11 @@ fn current(p: &Project, id: &str, b: &Binding) -> Result<(PathBuf, Fingerprint),
     Ok((path, fp))
 }
 pub(crate) fn verify_used(p: &Project) -> Result<(), String> {
-    if !has_project(p) {
+    crate::ext::verified_dpx::verify_used(p)?;
+    crate::ext::verified_dng::verify_used(p)?;
+    crate::ext::verified_op1a_source::verify_used(p)?;
+    crate::ext::aaf_tools::verified_external_edit::verify_used(p)?;
+    if !has_project(p) && !has_timewarp_project(p) {
         return Ok(());
     }
     validate_project(p)?;
@@ -850,7 +1048,12 @@ pub(super) fn prepare_identity(
         if !same_fp(s.original_fingerprint(), &fp) {
             return Err("original-native VFR changed during native map admission".into());
         }
-        if observe(&s, d)? != *b {
+        let mut observed = observe(&s, d, b.color()?, b.reviewed_aaf_cfr25)?;
+        // This is editorial geometry, not a claim observed in the source
+        // container. Retain it in the digest/cache key but compare every
+        // independently measured native evidence field unchanged.
+        observed.reformat = b.reformat;
+        if observed != *b {
             return Err("persisted original-native VFR map differs from actual original decoded PTS or ordinal pixels".into());
         }
         s.verify_original(&path, d)?;
@@ -877,8 +1080,8 @@ pub(super) fn clock_for(
     }
     plan(p, c, b)
 }
-/// The admitted profile is a native-size fully opaque source with at most
-/// an alpha-preserving grade. Integer translation is an exact row copy, not
+/// The admitted prepared record-grid source has at most an
+/// alpha-preserving grade (and can carry explicit aperture transparency). Integer translation is an exact row copy, not
 /// a four-tap filter: accumulating zero-weight neighbors can erase the sign
 /// of an original -0. Leave generic samplers and all other clips unchanged.
 pub(super) fn place_native_grid(
@@ -941,8 +1144,9 @@ pub(super) fn cache_signature(
     path: &str,
     profile: DecodeProfile,
     map_key: &str,
+    binding: &Binding,
 ) -> String {
-    format!(
+    let mut signature = format!(
         "original_vfr|{asset}|{}|{}|{}|{}|{}|{}|{}|{path}|{}|{map_key}",
         c.id,
         c.start.to_bits(),
@@ -951,8 +1155,25 @@ pub(super) fn cache_signature(
         c.speed.to_bits(),
         fps.to_bits(),
         clock.begin,
-        profile.cache_tag()
-    )
+        if binding.version == 3 {
+            match profile {
+                DecodeProfile::Managed { working_gamut: 0 } => {
+                    "original_vfr_bt2020_hlg_scene_rec709_v3"
+                }
+                DecodeProfile::Managed { working_gamut: 3 } => {
+                    "original_vfr_bt2020_hlg_scene_acescg_v3"
+                }
+                _ => "unadmitted_native_hlg",
+            }
+        } else {
+            profile.cache_tag()
+        }
+    );
+    if let Some(hash) = &clock.timewarp_digest {
+        signature.push_str("|native_timewarp_v1|");
+        signature.push_str(hash);
+    }
+    signature
 }
 pub(super) struct Window<'a> {
     pub(super) binding: &'a Binding,
@@ -1046,7 +1267,16 @@ impl Window<'_> {
         if layout.highbit() && !self.profile.is_managed() {
             return Err("native 10-bit VFR requires managed direct FLOAT32 decode".into());
         }
-        let n = b.width as usize * b.height as usize;
+        let source_n = (b.width as usize)
+            .checked_mul(b.height as usize)
+            .ok_or("original VFR native source frame overflow")?;
+        let source_fs = source_n
+            .checked_mul(4)
+            .ok_or("original VFR native source values overflow")?;
+        let [cw, ch] = b.reformat.map(|v| v.canvas).unwrap_or([b.width, b.height]);
+        let n = (cw as usize)
+            .checked_mul(ch as usize)
+            .ok_or("original VFR record frame overflow")?;
         let fs = n
             .checked_mul(4)
             .ok_or("original VFR output frame overflow")?;
@@ -1058,12 +1288,20 @@ impl Window<'_> {
         let values = count
             .checked_mul(fs)
             .ok_or("original-native VFR record values overflow")?;
-        let scratch = if self.profile.is_managed() {
+        if b.reformat.is_some() && !self.profile.is_managed() {
+            return Err("native aperture requires managed direct FLOAT32 decode".into());
+        }
+        let mut scratch = if self.profile.is_managed() {
             managed::scratch_bytes(b.width as usize, b.height as usize, layout)?
         } else {
             fs.checked_mul(3)
                 .ok_or("original-native VFR scratch overflow")?
         };
+        if let Some(spec) = b.reformat {
+            scratch = scratch
+                .checked_add(spec.scratch_bytes(b.width, b.height)?)
+                .ok_or("native aperture converter and reformat scratch overflow")?;
+        }
         crate::resource_limits::reserve(
             cached_bytes
                 .checked_add(scratch)
@@ -1072,7 +1310,13 @@ impl Window<'_> {
         let ord = (start..start + count)
             .map(|k| self.clock.ordinal(b, k))
             .collect::<Result<Vec<_>, _>>()?;
+        let nonmonotonic = self.clock.timewarp.is_some();
         let mut unique = ord.clone();
+        if nonmonotonic {
+            // Native decoder selection is an ascending physical-frame
+            // inventory even when the authored record curve is not.
+            unique.sort_unstable();
+        }
         unique.dedup();
         let filter = select_expr(&unique);
         let d = deadline()?;
@@ -1086,18 +1330,31 @@ impl Window<'_> {
         // signed-source code words directly, never unsigned RGB or a proxy.
         let mut converter = match self.profile {
             DecodeProfile::Unmanaged => None,
-            DecodeProfile::Managed { working_gamut } => Some(managed::Converter::new_layout(
+            DecodeProfile::Managed { working_gamut } => Some(managed::Converter::new_profile(
                 b.width as usize,
                 b.height as usize,
                 working_gamut,
                 layout,
+                b.color()?,
             )?),
         };
+        let mut mapper = b
+            .reformat
+            .map(|spec| aperture::Mapper::new(spec, b.width, b.height))
+            .transpose()?;
         let mut linear = Vec::<f32>::new();
         if converter.is_some() {
             linear
                 .try_reserve_exact(values)
                 .map_err(|_| "managed native VFR working record allocation refused")?;
+        }
+        if nonmonotonic {
+            if converter.is_none() {
+                return Err("native timewarp requires managed working-linear decode".into());
+            }
+            // Exactly the same already-budgeted record-window allocation,
+            // scatter each unique original into each of its authored slots.
+            linear.resize(values, 0.);
         }
         let mut used_linear = 0usize;
         let mut yuv = decode_selected(
@@ -1117,12 +1374,33 @@ impl Window<'_> {
             }
             if let Some(c) = converter.as_mut() {
                 let working = c.decode(&raw)?;
-                if working.len() != fs {
-                    return Err("managed native VFR returned incomplete working frame".into());
+                if working.len() != source_fs {
+                    return Err(
+                        "managed native VFR returned incomplete native working frame".into(),
+                    );
                 }
-                while ord.get(used_linear) == Some(&i) {
-                    linear.extend_from_slice(&working);
-                    used_linear += 1;
+                let working = match &mut mapper {
+                    Some(mapper) => mapper.apply(&working)?,
+                    None => working,
+                };
+                if working.len() != fs {
+                    return Err(
+                        "managed native VFR returned incomplete record-grid working frame".into(),
+                    );
+                }
+                if nonmonotonic {
+                    for (slot, &wanted) in ord.iter().enumerate() {
+                        if wanted == i {
+                            let at = slot * fs;
+                            linear[at..at + fs].copy_from_slice(&working);
+                            used_linear += 1;
+                        }
+                    }
+                } else {
+                    while ord.get(used_linear) == Some(&i) {
+                        linear.extend_from_slice(&working);
+                        used_linear += 1;
+                    }
                 }
             }
         }
@@ -1190,14 +1468,17 @@ pub(super) fn validate_render_cache(
     cache: &super::Cache,
 ) -> Result<(), String> {
     if !has_project(p) {
+        if timewarp::tracks_have(&p.tracks) {
+            return Err("native timewarp has no reviewed original VFR binding".into());
+        }
         return Ok(());
     }
     validate_project(p)?;
     let profile = decode_profile(p)?;
+    // A track mute is audio-only; its visible native picture still needs
+    // actual prepared source evidence. Match nominal render/prep half-open
+    // boundaries, including f64 addition at exact picture-frame cuts.
     for tr in &p.tracks {
-        if crate::model::effective_mute(&p.tracks, tr) {
-            continue;
-        }
         for c in &tr.clips {
             let Source::Media { asset } = &c.source else {
                 continue;
@@ -1208,7 +1489,7 @@ pub(super) fn validate_render_cache(
             if if has_retimed_clip(p, c) {
                 !retime::contains(c, p.fps, t)
             } else {
-                t < c.start || t >= c.start + c.duration
+                t < c.start - 1e-9 || t >= c.start + c.duration - 1e-9
             } {
                 continue;
             }
@@ -1217,7 +1498,7 @@ pub(super) fn validate_render_cache(
             let marker = b.digest()?;
             let path = absolute_source(p, asset)?;
             let path = path.to_str().ok_or("non-UTF8 original VFR source")?;
-            let expected = cache_signature(asset, c, p.fps, &clock, path, profile, &marker);
+            let expected = cache_signature(asset, c, p.fps, &clock, path, profile, &marker, b);
             if i >= clock.len
                 || cache.original_vfr_proofs.get(asset) != Some(&marker)
                 || !cache.frames.get(&c.id).is_some_and(|(sig, fr, _)| {
@@ -1230,7 +1511,39 @@ pub(super) fn validate_render_cache(
     }
     Ok(())
 }
-pub(crate) fn set_conform(p: &Project, id: &str, enable: bool) -> Result<(Project, Value), String> {
+/// Private verified foreign-Aaf source enrollment. Only the actual admitted
+/// physical member may use the exact regular 25fps profile; the public VFR
+/// control still refuses regular PTS and cannot create this binding.
+pub(crate) fn enroll_verified_aaf_cfr25(p:&Project,id:&str)->Result<Project,String>{
+    if !crate::ext::aaf_tools::verified_external_edit::is_picture_member(p,id)||!decode_profile(p)?.is_managed()||p.editorial.original_vfr.contains_key(id){
+        return Err("explicit reviewed AAF CFR25 original source binding required".into());
+    }
+    let path=absolute_source(p,id)?;
+    let d=deadline()?;
+    let snapshot=Snapshot::capture(&path,d)?;
+    let b=observe(&snapshot,d,SourceColor::Bt709Sdr,true)?;
+    let mut candidate=p.clone();
+    // The source already carries its externally reviewed full pin from the
+    // private detached AAF stage, so installing native evidence first makes
+    // the registry-specific physical source inspection exact.
+    candidate.editorial.original_vfr.insert(id.to_owned(),b);
+    crate::ext::verified_media::pin_reviewed_snapshot(&mut candidate,id,&path,snapshot.member(),snapshot.original_fingerprint())?;
+    validate_project(&candidate)?;
+    snapshot.verify_snapshot(d)?;
+    snapshot.verify_original(&path,d)?;
+    Ok(candidate)
+}
+
+pub(crate) fn set_conform(
+    p: &Project,
+    id: &str,
+    enable: bool,
+    source_color: Option<SourceColor>,
+    reformat: Option<Reformat>,
+) -> Result<(Project, Value), String> {
+    if p.editorial.original_vfr.get(id).is_some_and(|b|b.reviewed_aaf_cfr25){
+        return Err("ordinary VFR conform cannot change a reviewed external AAF exact-CFR source binding".into());
+    }
     if p.tracks.iter().any(|t| {
         t.locked
             && t.clips
@@ -1243,6 +1556,11 @@ pub(crate) fn set_conform(p: &Project, id: &str, enable: bool) -> Result<(Projec
     }
     let mut candidate = p.clone();
     if !enable {
+        if source_color.is_some() || reformat.is_some() {
+            return Err(
+                "clearing original-native VFR must not supply source_color or reformat".into(),
+            );
+        }
         if candidate.editorial.original_vfr.remove(id).is_none() {
             return Err("asset has no original-native VFR conform to clear".into());
         }
@@ -1252,21 +1570,40 @@ pub(crate) fn set_conform(p: &Project, id: &str, enable: bool) -> Result<(Projec
             json!({"asset_id":id,"original_native_vfr":false,"original_media_pin_retained":true}),
         ));
     }
+    let color = source_color.unwrap_or(SourceColor::Bt709Sdr);
+    if color.hlg() && !decode_profile(p)?.is_managed() {
+        return Err("explicit native scene HLG requires an admitted managed scene-linear project; no unsigned/display fallback".into());
+    }
+    if let Some(spec) = reformat {
+        if !decode_profile(p)?.is_managed() || p.auto_motion_blur != 0. {
+            return Err("explicit native aperture requires managed scene-linear project and auto_motion_blur=0".into());
+        }
+        if spec.canvas != [p.width, p.height] {
+            return Err("native aperture canvas conflicts with project record raster".into());
+        }
+        let a = p.assets.get(id).ok_or("missing native aperture asset")?;
+        spec.validate(a.width, a.height)?;
+    }
     let path = absolute_source(p, id)?;
     let d = deadline()?;
     let snapshot = Snapshot::capture(&path, d)?;
     if let Some(old) = p.editorial.original_vfr.get(id) {
         old.matches(snapshot.original_fingerprint())?;
     }
-    let b = observe(&snapshot, d)?;
+    let mut b = observe(&snapshot, d, color, false)?;
     let fp = snapshot.original_fingerprint();
-    if p.editorial
-        .original_vfr
-        .get(id)
-        .is_some_and(|old| old != &b)
-    {
-        return Err("existing original-native VFR evidence differs; clear interpretation explicitly before reviewing".into());
+    if let Some(old) = p.editorial.original_vfr.get(id) {
+        // Explicit new geometry may be reviewed atomically against identical
+        // native evidence. Omitting geometry may not silently revoke it.
+        b.reformat = old.reformat;
+        if old != &b {
+            return Err("existing original-native VFR evidence differs; clear interpretation explicitly before reviewing".into());
+        }
+        if old.reformat.is_some() && reformat.is_none() {
+            return Err("existing native aperture review requires explicitly supplied reformat; clear interpretation explicitly before reverting to native-size legacy geometry".into());
+        }
     }
+    b.reformat = reformat;
     crate::ext::verified_media::pin_reviewed_snapshot(
         &mut candidate,
         id,
@@ -1306,11 +1643,95 @@ pub(crate) fn set_conform(p: &Project, id: &str, enable: bool) -> Result<(Projec
             report["working_color"]["native_code_bits"] = json!(10);
             report["working_color"]["native_word_endian"] = json!("little");
             report["working_color"]["native_pixel_format"] = json!(layout.name());
-            report["working_color"]["binding_version"] = json!(2);
+            report["working_color"]["binding_version"] = json!(b.version);
+            if b.color()?.hlg() {
+                report["working_color"]["profile"] = json!(format!(
+                    "original_vfr_bt2020_hlg_scene_signed_{}_gamut{}_v3",
+                    layout.name(),
+                    working_gamut
+                ));
+                report["working_color"]["native_color"]=json!(format!("BT2020 nonconstant-luminance HLG scene OETF, limited-range left-sited progressive 10-bit {}",layout.name()));
+                report["working_color"]["source_color"] = json!("bt2020_hlg_scene");
+                report["working_color"]["source_gamut"] = json!(1);
+                report["working_color"]["source_transfer"] = json!(7);
+                report["working_color"]["source_domain"] = json!("scene_relative");
+                report["working_color"]["display_ootf_applied"] = json!(false);
+                report["working_color"]["reference_white_applied_to_source"] = json!(false);
+                report["working_color"]["signed_extension"]=json!("odd extension of positive inverse scene OETF for reconstructed RGB undershoot; same exponential above nominal signal");
+            }
         }
+    }
+    if let Some(spec) = b.reformat {
+        report["aperture_reformat"] = json!({
+            "profile":spec,
+            "domain":"working_scene_linear",
+            "source_native_size":[b.width,b.height],
+            "coordinate_convention":"integer_pixel_edges",
+            "source_word_hashes_preserved":true,
+            "transparent_exterior":true,
+            "source_aperture_isolation":"after original full-raster chroma reconstruction",
+            "implicit_fit":false
+        });
     }
     Ok((candidate, report))
 }
 #[cfg(test)]
 #[path = "original_vfr/tests.rs"]
 mod tests;
+
+/// Exact physical AAF CFR ordinals for a prepared picture transition. This
+/// is not exposed as generic native VFR enrollment or a synthetic clip.
+pub(crate) fn aaf_dissolve_identity(p:&Project,id:&str)->Result<(u64,String),String>{
+    let b=p.editorial.original_vfr.get(id).ok_or("reviewed AAF native picture evidence missing")?;
+    b.validate()?;
+    let (count,parent)=crate::ext::aaf_tools::verified_external_edit::picture_transition_identity(p,id)?;
+    if !b.reviewed_aaf_cfr25||b.layout()?!=Layout::Yuv422p10le||b.reformat.is_some()||b.source_color.is_some()
+        || p.fps!=25.||p.width!=b.width||p.height!=b.height||!matches!(decode_profile(p)?,DecodeProfile::Managed{working_gamut:0})
+        || count!=b.presentation_ticks.len() as u64 {
+        return Err("reviewed AAF dissolve requires exact native-size 25fps BT709 10bit CFR source membership".into())
+    }
+    Ok((count,crate::deps::sha256_hex(format!("{}:{}",b.digest()?,parent).as_bytes())))
+}
+/// Force fresh complete native source-map evidence for a reviewed editorial
+/// plan, rather than trusting previously persisted ordinal metadata.
+pub(crate) fn verify_aaf_cfr25_physical_map(p:&Project,id:&str)->Result<(),String>{
+    aaf_dissolve_identity(p,id)?;
+    let b=p.editorial.original_vfr.get(id).ok_or("missing reviewed AAF map")?;
+    prepare_identity(p,id,b,&mut BTreeMap::new())?;Ok(())
+}
+pub(crate) fn decode_aaf_dissolve_ordinals(p:&Project,id:&str,first:usize,count:usize,limit:usize,proofs:&mut BTreeMap<String,String>)->Result<Vec<f32>,String>{
+    let (n,_)=aaf_dissolve_identity(p,id)?;
+    if count==0||first.checked_add(count).is_none_or(|v|v as u64>n){return Err("reviewed AAF dissolve actual hidden-source ordinal range outside native evidence".into())}
+    let b=&p.editorial.original_vfr[id];
+    let (path,fp,_)=prepare_identity(p,id,b,proofs)?;
+    let clock=Clock{begin:0,len:count,base:i128::from(b.presentation_ticks[first]),step:i128::from(b.presentation_ticks[1]),den:1,timewarp:None,timewarp_digest:None};
+    for i in 0..count{if clock.ordinal(b,i)?!=first+i{return Err("reviewed AAF dissolve physical source ordinal selection differs".into())}}
+    let window=Window{binding:b,original:path,fingerprint:fp,clock,profile:decode_profile(p)?};
+    let f=window.decode(0,count,limit)?;
+    if f.still||!f.working_linear||f.first!=0||!f.covers(0,count-1)||f.len()!=count{return Err("reviewed AAF dissolve immutable native record window incomplete".into())}
+    f.linear_buf.ok_or("reviewed AAF dissolve missing actual native working FLOAT32 words".into())
+}
+/// The complete output resident bytes and single native decoder heap estimate
+/// use the same managed converter scratch and quantized cache accounting.
+pub(crate) fn aaf_dissolve_window_cost(p:&Project,id:&str,count:usize)->Result<(usize,usize),String>{
+    aaf_dissolve_identity(p,id)?;
+    let b=&p.editorial.original_vfr[id];let px=(b.width as usize).checked_mul(b.height as usize).ok_or("AAF dissolve pixel count overflow")?;
+    let resident=px.checked_mul(count).and_then(|n|n.checked_mul(16)).ok_or("AAF dissolve resident bytes overflow")?;
+    let cached=px.checked_mul(count).and_then(|n|n.checked_mul(20)).ok_or("AAF dissolve decode bytes overflow")?;
+    let scratch=managed::scratch_bytes(b.width as usize,b.height as usize,b.layout()?)?;
+    Ok((resident,cached.checked_add(scratch).ok_or("AAF dissolve decode scratch overflow")?))
+}
+
+#[cfg(test)]
+mod aaf_dissolve_budget_tests {
+    use super::*;
+    #[test]
+    fn one_standard_hd_native_transition_fits_reasonable_default_or_bounded_expansion(){
+        let px=1920usize*1080;let scratch=managed::scratch_bytes(1920,1080,Layout::Yuv422p10le).unwrap();
+        let resident=16*px;let peak=resident+20*px+scratch;
+        let ordinary=256usize<<20;let heap=2usize<<30;
+        let cap=super::super::decode_budget::budget_for_need(ordinary,heap,false,peak.max(ordinary+resident));
+        assert!(peak>ordinary/2);assert!(peak<=cap);assert!(cap<=heap/3);
+        let four_peak=4*resident+4*20*px+scratch;assert!(four_peak>cap);
+    }
+}

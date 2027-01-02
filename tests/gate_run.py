@@ -4,7 +4,7 @@ Builds the release binaries of this commit (unless --no-build), runs every entry
 {test, status pass|fail|skipped(reason), seconds, counts}, and exits 1 on any fail. Python proofs run with fixed env: KIMO_BIN (release kimo-mcp of this
 commit), KIMO_FONTS, PYTHONPATH=examples. A proof prints 'SKIP: <reason>' and exits 77 to be reported as skipped; a proof that needs the oracle binary
 (KIMO_ORACLE, default /tmp/kimo-oracle) is reported skipped(oracle unavailable) when it is absent. Fails if a proof leaves a stray file in the repo."""
-import os, re, subprocess, sys, tempfile, time
+import json, os, re, subprocess, sys, tempfile, time
 from gate_owned_process import run_owned
 root = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 os.chdir(root)
@@ -27,19 +27,35 @@ def git_state(): return subprocess.run(["git", "status", "--porcelain"], capture
 # output directory. Keep their manual CLIs intact while supplying the real
 # release binary and fresh, automatically cleaned scratch from the gate.
 _BINARY_OUTPUT_PROOFS = frozenset({
-    "analytic_speed_clock_stdio.py", "decode_admission_stdio.py",
+    "analytic_speed_clock_stdio.py", "decode_admission_stdio.py", "export_integrity_stdio.py",
     "feature_length_range_proof.py", "join_sample_clock_stdio.py",
     "picture_audio_conform_stdio.py", "reorder_sections_stdio.py",
     "silence_edit_stdio.py", "sparse_audio_range_proof.py",
 })
 _BINARY_PROOFS = frozenset({
     "axis_motion_proof.py", "batch_memory_stdio.py", "managed_uhd_cache_proof.py",
-    "picture_only_export_proof.py", "discovery_metric.py",
+    "picture_only_export_proof.py", "discovery_metric.py", "vfx_tile_stdio.py",
 })
+# KIMO_NATIVE_REVIEW_FIXTURES is a local JSON file containing absolute paths
+# plate, plan and stage plus their reviewed stage_sha and candidate_sha.
+# The ray A/B proof also requires source, old_binary and reviewed old_sha.
+# A missing fixture declaration is reported, never counted as a passing proof.
+_REVIEWED_PROOFS = {"native_composite_parallel_stdio.py", "native_ray_basis_stdio.py"}
 def proof_args(name, scratch):
     binary = env["KIMO_BIN"]
     # Some proofs require their output path not to exist yet.
     output = os.path.join(scratch, "proof")
+    if name == "particle_history_stdio.py": return [binary, "--repo", root, "--out", output]
+    if name in _REVIEWED_PROOFS:
+        with open(env["KIMO_NATIVE_REVIEW_FIXTURES"], encoding="utf-8") as src:
+            f = json.load(src)
+        common = ["--repo", root, "--out", output]
+        if name == "native_composite_parallel_stdio.py":
+            return [binary, "--binary-sha", f["candidate_sha"], "--plate", f["plate"], "--plan", f["plan"],
+                    "--original-stage", f["stage"], "--expected-stage-sha", f["stage_sha"]] + common
+        return [f["old_binary"], binary, "--old-sha", f["old_sha"], "--new-sha", f["candidate_sha"],
+                "--source", f["source"], "--original-plate", f["plate"], "--original-plan", f["plan"],
+                "--original-stage-exr", f["stage"], "--expected-original-stage-sha", f["stage_sha"]] + common
     if name in _BINARY_OUTPUT_PROOFS: return [binary, output]
     if name in _BINARY_PROOFS: return [binary]
     if name == "apply_track_fit_stdio.py":
@@ -87,10 +103,19 @@ for kind, name, _ in ent:
             rows.append((f"py {name}", f"skipped(oracle unavailable: {env['KIMO_ORACLE']} missing)", 0, "")); continue
         if name == "decode_admission_stdio.py" and sys.platform != "linux":
             rows.append((f"py {name}", "skipped(Linux decoder process/concurrency instrumentation)", 0, "")); continue
+        if name in _REVIEWED_PROOFS and not env.get("KIMO_NATIVE_REVIEW_FIXTURES"):
+            rows.append((f"py {name}", "skipped(reviewed native proof fixtures not configured)", 0, "")); continue
+        proof_env = env
+        if name == "transcript_move_proof.py":
+            proof_env = dict(env, KIMO_BIN=os.path.join(tdir, "release", "kimo"))
         with tempfile.TemporaryDirectory(prefix="kimo-gate-proof-") as scratch:
+            try:
+                args = proof_args(name, scratch)
+            except (OSError, KeyError, ValueError, TypeError) as exc:
+                rows.append((f"py {name}", "fail", 0, f"invalid proof configuration: {exc}")); continue
             rc, out, sec = run_owned(
-                [sys.executable, path] + proof_args(name, scratch),
-                timeout=int(os.environ.get("PROOF_TIMEOUT", "300")), env=env,
+                [sys.executable, path] + args,
+                timeout=int(os.environ.get("PROOF_TIMEOUT", "300")), env=proof_env,
             )
         last = out.strip().splitlines()[-1] if out.strip() else ""
         st = "pass" if rc == 0 else (f"skipped({last.split('SKIP:', 1)[1].strip()})" if rc == 77 and "SKIP:" in last else "fail")

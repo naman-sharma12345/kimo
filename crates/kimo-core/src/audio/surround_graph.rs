@@ -1,7 +1,7 @@
 //! Persisted, explicitly authored 5.1 print graph. No guessed conversion
 //! from a stereo project. Each strip is typed by its input and the graph
 //! processes only FL FR FC LFE SL SR once converted at the ingress.
-use crate::model::{Asset, Track};
+use crate::model::{Asset, Clip, Project, Source, TimeMode, Track};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -123,6 +123,7 @@ pub enum Insert {
     NoiseRestore(NoiseRestore),
     Convolution(Convolution),
     WaveformRepair(WaveformRepair),
+    SpectralRepair(SpectralRepair),
     Multiband(Multiband),
 }
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -309,6 +310,112 @@ impl NoiseRestore {
     }
     pub fn bypass(&self) -> bool {
         self.strength == 0. || self.max_reduction_db == 0.
+    }
+}
+
+/// Reviewed, nondestructive spectral attenuation brush. Coordinates are
+/// the absolute 48 kHz record sample clock, never clip/source-relative or
+/// automatically ripple-shifted. One real frequency gain is shared across
+/// the explicitly linked speakers; independently selected channels outside
+/// this list are not processed by the insert.
+pub const MAX_SPECTRAL_WORK: u64 = 256 * 1024 * 1024;
+pub const MAX_SPECTRAL_PROGRAM_FRAMES: u64 = 1800 * 48000;
+pub const MAX_SPECTRAL_SOURCE_BYTES: u64 = 512 * 1024 * 1024;
+pub const MAX_SPECTRAL_ASSET_BYTES: u64 = 256 * 1024 * 1024;
+/// Exact direct source/record interval on the 48 kHz spectral profile.
+/// Reject both genuine fractional edges and inconsistent endpoint sums
+/// before any source decoding. J/L/managed clock expansion is not admitted.
+pub(crate) fn spectral_clip_window(c:&Clip)->Result<(u64,u64,u64),String>{
+    let exact=|seconds|crate::audio::native_pcm::samples(seconds,48000)
+        .map_err(|e|format!("spectral repair requires exact 48k source and record sample lattice: {e}"));
+    let record=exact(c.start)?;let source=exact(c.in_point)?;let count=exact(c.duration)?;
+    if count==0||record.checked_add(count)!=Some(exact(c.start+c.duration)?)
+        ||source.checked_add(count)!=Some(exact(c.in_point+c.duration)?){
+        return Err("spectral repair requires nonempty consistent exact 48k half-open source and record edges".into());
+    }
+    Ok((record,source,count))
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpectralKey {
+    #[serde(deserialize_with = "read_clock_sample", serialize_with = "write_clock_sample")]
+    pub sample: u64,
+    pub low_hz: f64,
+    pub high_hz: f64,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpectralStroke {
+    pub keys: Vec<SpectralKey>,
+    pub time_feather_samples: u64,
+    pub frequency_feather_hz: f64,
+    pub attenuation_db: f64,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpectralRepair {
+    pub fft_size: usize,
+    pub linked_speakers: Vec<Speaker>,
+    pub strokes: Vec<SpectralStroke>,
+}
+impl SpectralRepair {
+    fn work_upper(&self) -> Result<u64,String> {
+        let hop=(self.fft_size/4) as u64;
+        if hop==0 {return Err("spectral repair invalid hop".into());}
+        let mut windows=0u64;
+        for s in &self.strokes {
+            if s.attenuation_db==0. {continue;}
+            let first=s.keys.first().ok_or("spectral repair needs keys")?;
+            let last=s.keys.last().ok_or("spectral repair needs keys")?;
+            let span=last.sample.checked_sub(first.sample).and_then(|v|v.checked_add(s.time_feather_samples.checked_mul(2)?))
+                .ok_or("spectral repair stroke extent overflow")?;
+            windows=windows.checked_add(span/hop+2).ok_or("spectral repair window budget overflow")?;
+        }
+        if windows>32768{return Err("spectral repair active-window budget exceeded".into());}
+        windows.checked_mul(self.fft_size as u64)
+            .and_then(|v|v.checked_mul((self.linked_speakers.len()+self.strokes.len())as u64))
+            .ok_or("spectral repair FFT/bin budget overflow".into())
+    }
+    pub fn validate(&self)->Result<(),String>{
+        if !matches!(self.fft_size,1024|2048|4096|8192) || !(1..=32).contains(&self.strokes.len()){
+            return Err("spectral repair requires fft_size 1024/2048/4096/8192 and 1..32 strokes".into());
+        }
+        let mut seen=BTreeSet::new();
+        if self.linked_speakers.is_empty()||self.linked_speakers.len()>6||self.linked_speakers.iter().any(|sp|!seen.insert(*sp as usize)){
+            return Err("spectral repair requires 1..6 unique linked speakers".into());
+        }
+        let hop=(self.fft_size/4)as u64;let bin=48000./self.fft_size as f64;
+        for s in &self.strokes{
+            if !(2..=64).contains(&s.keys.len()) || !(hop..=96000).contains(&s.time_feather_samples)
+                || !(bin..=6000.).contains(&s.frequency_feather_hz)
+                || !s.attenuation_db.is_finite() || (s.attenuation_db!=0.&&!(0.1..=60.).contains(&s.attenuation_db)) {
+                return Err("spectral repair strokes need 2..64 keys, time feather >= hop up to 96000, frequency feather >= bin up to 6000, and attenuation 0 or .1..60 dB".into());
+            }
+            let mut prev=None;
+            for k in &s.keys{
+                if k.sample>48000*86400*30 || prev.is_some_and(|v|v>=k.sample)
+                    || !(0.0..=24000.).contains(&k.low_hz) || !(0.0..=24000.).contains(&k.high_hz)
+                    || k.high_hz-k.low_hz<bin {
+                    return Err("spectral repair keys need strictly increasing absolute 48k sample positions and finite 0..24000 Hz core at least one FFT bin wide".into());
+                }
+                prev=Some(k.sample);
+            }
+            if s.keys.last().unwrap().sample-s.keys[0].sample<hop {
+                return Err("spectral repair stroke core time must span at least one hop".into());
+            }
+        }
+        if self.work_upper()?>MAX_SPECTRAL_WORK{return Err("spectral repair active FFT/bin work budget exceeded".into());}
+        Ok(())
+    }
+    pub fn validate_span(&self,origin:u64,frames:u64)->Result<(),String>{
+        self.validate()?;
+        let end=origin.checked_add(frames).ok_or("spectral repair programme extent overflow")?;
+        if frames==0||frames>MAX_SPECTRAL_PROGRAM_FRAMES||end>48000*86400*30{return Err("spectral repair full programme must be 1 sample..1800 seconds".into());}
+        if self.strokes.iter().any(|s|s.keys[0].sample<origin||s.keys.last().unwrap().sample>end){
+            return Err("spectral repair absolute record-clock stroke core extends beyond full programme".into());
+        }
+        Ok(())
     }
 }
 fn default_wet() -> f64 {
@@ -545,6 +652,7 @@ impl Stage {
             .iter()
             .any(|i| matches!(i, Insert::Multiband(_)))
     }
+    pub fn has_spectral_repair(&self) -> bool { self.inserts.iter().any(|i|matches!(i,Insert::SpectralRepair(_))) }
     pub fn has_waveform_repair(&self) -> bool {
         self.inserts
             .iter()
@@ -574,6 +682,7 @@ impl Stage {
                 Insert::NoiseRestore(c) => c.validate()?,
                 Insert::Convolution(c) => c.validate()?,
                 Insert::WaveformRepair(c) => c.validate()?,
+                Insert::SpectralRepair(c) => c.validate()?,
                 Insert::Multiband(c) => c.validate()?,
                 Insert::Fir { coeffs, .. } => {
                     if coeffs.is_empty()
@@ -771,6 +880,81 @@ impl Graph {
             || self.routes.iter().any(|r| r.stage.has_multiband())
             || self.buses.iter().any(|b| b.stage.has_multiband())
     }
+
+    pub fn spectral_repairs(&self) -> impl Iterator<Item=(&'static str,&str,usize,&SpectralRepair)> {
+        std::iter::once(("master",MASTER,&self.master))
+            .chain(self.routes.iter().map(|r|("route",r.track_id.as_str(),&r.stage)))
+            .chain(self.buses.iter().map(|b|("submix",b.id.as_str(),&b.stage)))
+            .flat_map(|(kind,id,stage)|stage.inserts.iter().enumerate().filter_map(move |(i,x)|{
+                if let Insert::SpectralRepair(c)=x {Some((kind,id,i,c))}else{None}
+            }))
+    }
+    pub fn uses_spectral_repair(&self)->bool{
+        self.master.has_spectral_repair()||self.routes.iter().any(|r|r.stage.has_spectral_repair())||self.buses.iter().any(|b|b.stage.has_spectral_repair())
+    }
+    /// Offline structural validation only. The actual PCM format, native
+    /// clock and exact complete source identities are checked on private
+    /// copies at spectral programme export; do not require online media to
+    /// open a project. A graph cannot silently consume a proxy or nested
+    /// source, including muted/sidechain routes the editor may unmute later.
+    pub fn validate_spectral_project(&self,p:&Project)->Result<(),String>{
+        if !self.uses_spectral_repair(){return Ok(());}
+        let t=p.duration()*p.fps;
+        if !p.fps.is_finite()||p.fps<=0.||!t.is_finite()||t<1.||t>usize::MAX as f64 {
+            return Err("spectral repair requires a finite nonempty full programme clock".into());
+        }
+        let frames=crate::render::sample_clock::frame_span(0,t.round() as usize,p.fps).end as u64;
+        for (_,_,_,c) in self.spectral_repairs(){c.validate_span(0,frames)?;}
+        let mut ids=BTreeSet::new();
+        for r in &self.routes{
+            if r.tape_conform||r.pitch_conform {return Err("spectral repair profile requires direct native 48k PCM without tape/pitch conform".into());}
+            let t=p.tracks.iter().find(|t|t.id==r.track_id).ok_or("spectral repair missing routed track")?;
+            if p.track_mix.get(&t.id).is_some_and(|m|!m.effects.is_empty()||m.pan!=0.){
+                return Err("spectral repair profile refuses legacy track inserts; author graph inserts instead".into());
+            }
+            for c in &t.clips{
+                let Source::Media{asset}=&c.source else{return Err("spectral repair requires only direct audio media on routed tracks; no nested/procedural sources".into());};
+                if c.speed!=1.||!matches!(c.time_mode,TimeMode::Normal)||c.time_remap.is_some()||c.speed_curve.is_some()||c.analytic_speed_curve.is_some()
+                    ||c.audio.reverse||!c.audio.effects.is_empty()||c.audio.native_pcm_clock.is_some()
+                    ||c.reverse_picture.is_some()||c.native_vfr_timewarp.is_some()
+                    ||c.audio.lead!=0.||c.audio.tail!=0.||crate::av_link::is_member(p,&c.id){
+                    return Err("spectral repair requires direct forward audio without retime, linked/J/L edges, legacy clip insert or other native clock override".into());
+                }
+                let a=&c.audio;
+                if a.pitch!=0.||a.highpass!=0.||a.lowpass!=0.||a.denoise!=0.||a.compress||a.compress_amount!=1.
+                    ||a.echo!=0.||a.speech_level!=0.||a.pan.base!=0.||!a.pan.keys.is_empty()||!a.pan.expr.is_empty(){
+                    return Err("spectral repair refuses nondefault legacy clip DSP/pan; use explicitly authored graph inserts".into());
+                }
+                let (record,_,count)=spectral_clip_window(c)?;
+                if record.checked_add(count).is_none_or(|v|v>frames){
+                    return Err("spectral repair direct record clip extends beyond exact full programme".into());
+                }
+                ids.insert(asset.as_str());
+            }
+        }
+        for c in self.convolutions(){
+            let pin=p.editorial.pinned_media.get(&c.asset_id).ok_or("spectral repair requires the convolution IR's complete original media pin")?;
+            if pin.sha256!=c.sha256{return Err("spectral repair convolution IR pin differs from authored IR digest".into());}
+            ids.insert(c.asset_id.as_str());
+        }
+        if ids.is_empty()||ids.len()>64{return Err("spectral repair requires 1..64 direct original audio sources".into());}
+        let mut bytes=0u64;
+        for id in ids{
+            let a=p.assets.get(id).ok_or("spectral repair missing routed original")?;
+            let pin=p.editorial.pinned_media.get(id).ok_or("spectral repair requires every routed direct audio original fully pinned")?;
+            let dep=p.deps.as_ref().and_then(|d|d.get(&a.path)).ok_or("spectral repair original needs full reviewed dependency identity")?;
+            if a.width!=0||a.height!=0||p.proxies.entries.contains_key(id)||!matches!(pin.extension.as_str(),"wav"|"wave")
+                ||crate::media_pins::extension(&a.path)?!=pin.extension||pin.width!=0||pin.height!=0
+                ||pin.duration!=a.duration||pin.fps!=a.fps||pin.sha256.len()!=64||!pin.sha256.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))
+                ||dep.sha256!=pin.sha256||dep.size!=pin.bytes||dep.hash_mode!="full"
+                ||!(44..=MAX_SPECTRAL_ASSET_BYTES).contains(&pin.bytes){
+                return Err("spectral repair requires bounded audio-only direct pinned WAVE originals, no proxies or inconsistent identity".into());
+            }
+            bytes=bytes.checked_add(pin.bytes).ok_or("spectral repair source snapshot budget overflow")?;
+        }
+        if bytes>MAX_SPECTRAL_SOURCE_BYTES{return Err("spectral repair aggregate exact source snapshot budget exceeded".into());}
+        Ok(())
+    }
     pub fn uses_waveform_repair(&self) -> bool {
         self.master.has_waveform_repair()
             || self.routes.iter().any(|r| r.stage.has_waveform_repair())
@@ -803,6 +987,13 @@ impl Graph {
     /// and no accidental repeated destinations masquerading as a send.
     pub fn validate(&self, tracks: &[Track]) -> Result<Vec<usize>, String> {
         self.master.validate()?;
+
+        let mut spectral_work=0u64;let mut spectral_count=0;
+        for (_,_,_,c) in self.spectral_repairs(){
+            c.validate()?;spectral_count+=1;
+            spectral_work=spectral_work.checked_add(c.work_upper()?).ok_or("spectral repair graph work overflow")?;
+        }
+        if spectral_count>8||spectral_work>MAX_SPECTRAL_WORK{return Err("spectral repair graph supports at most eight inserts and bounded aggregate FFT/bin work".into());}
         if self.convolutions().count() > 16 {
             return Err("surround graph supports at most sixteen convolution inserts".into());
         }

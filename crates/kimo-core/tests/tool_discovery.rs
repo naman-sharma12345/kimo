@@ -210,3 +210,29 @@ fn camera_depth_atmosphere_is_discoverable() {
         }
     }
 }
+
+/// Spoken editing intent must survive the growing registry: volume controls are
+/// not rotations, and sync by recorded sound is not waveform inspection or a
+/// downstream multicamera edit. Specialist exact action names still work.
+#[test]
+fn spoken_editing_intents_stay_discoverable() {
+    let mut ss = Session::new();
+    let ef = dispatch(&mut ss, "list_effects", &json!({})).unwrap();
+    let tr = dispatch(&mut ss, "list_transitions", &json!({})).unwrap();
+    for q in ["turn my clip volume up", "reduce the gain on this audio clip", "adjust audio volume"] {
+        let r = search_tools(q, 8, None, &ef, &tr);
+        assert!(r["matches"].as_array().unwrap().iter().take(3).any(|h| h["name"] == "set_audio"), "{q}: {r}");
+    }
+    for q in ["align sound from the camera recordings", "sync two clips using audio", "synchronize footage by recorded sound"] {
+        let r = search_tools(q, 8, None, &ef, &tr);
+        assert!(r["matches"].as_array().unwrap().iter().take(3).any(|h| ["sync_clips", "add_multicam"].contains(&h["name"].as_str().unwrap_or(""))), "{q}: {r}");
+    }
+    for name in ["sync_ltc_clips", "apply_multicam_camera_replace", "apply_multicam_record_resize", "set_audio_volume_key"] {
+        let r = search_tools(name, 8, None, &ef, &tr);
+        assert_eq!(r["matches"][0]["name"], name, "{r}");
+    }
+    let rotation = kimo_core::tool_index::expand("turn the clip ninety degrees");
+    assert!(rotation.iter().any(|(word,_)| word == "rotation"));
+    let fog = kimo_core::tool_index::expand("turn down volume scatter fog density");
+    assert!(!fog.iter().any(|(word,_)| word == "audio"));
+}

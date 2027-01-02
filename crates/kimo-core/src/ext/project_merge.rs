@@ -47,6 +47,8 @@ fn project_merge(ss: &mut Session, a: &Value) -> Result<Value, String> {
     if a.get("expected_plan_sha256").is_some() { return Err("expected_plan_sha256 requires merge_profile verified_editorial".into()); }
     let base_rev = str_arg(a, "base")?; let theirs_rev = str_arg(a, "theirs")?;
     let base = resolve_rev(ss, base_rev)?; let theirs = resolve_rev(ss, theirs_rev)?;
+    if [&base,&theirs,&ss.project].into_iter().any(crate::ext::verified_op1a_source::has_picture_dissolves){return Err("project_merge cannot transfer a reviewed native picture dissolve; clear it explicitly first".into());}
+    if [&base,&theirs,&ss.project].into_iter().any(crate::av_link::managed_recorder_crossfade_has){return Err("project_merge cannot transfer a managed recorder crossfade; clear or print the source transition explicitly".into());}
     crate::media_pins::validate(&base)?;crate::media_pins::validate(&theirs)?;
     if base.editorial.pinned_media!=theirs.editorial.pinned_media || base.editorial.pinned_media!=ss.project.editorial.pinned_media{
         return Err("clip-only project_merge cannot reconcile differing original-media pin identities; apply verified relink/pin operations first".into())
@@ -54,6 +56,19 @@ fn project_merge(ss: &mut Session, a: &Value) -> Result<Value, String> {
     if base.editorial.pinned_sequence_inputs!=theirs.editorial.pinned_sequence_inputs || base.editorial.pinned_sequence_inputs!=ss.project.editorial.pinned_sequence_inputs{
         return Err("clip-only project_merge cannot reconcile differing content-pinned font/LUT resource identities; use a verified sequence transfer or coordinated resource pin operations first".into())
     }
+    if base.editorial.verified_dpx!=theirs.editorial.verified_dpx || base.editorial.verified_dpx!=ss.project.editorial.verified_dpx {
+        return Err("clip-only project_merge cannot reconcile differing verified DPX source interpretations; preserve the reviewed registry or reconform explicitly".into());
+    }
+    if base.editorial.verified_dng!=theirs.editorial.verified_dng || base.editorial.verified_dng!=ss.project.editorial.verified_dng {return Err("clip-only project_merge cannot reconcile differing reviewed DNG CFA source interpretations".into());}
+    if [&base,&theirs,&ss.project].iter().any(|p|p.surround_mix.as_ref().is_some_and(|g|g.uses_spectral_repair())) {
+        let base_graph=serde_json::to_value(&base.surround_mix).map_err(|e|e.to_string())?;
+        if base_graph!=serde_json::to_value(&theirs.surround_mix).map_err(|e|e.to_string())?
+            || base_graph!=serde_json::to_value(&ss.project.surround_mix).map_err(|e|e.to_string())? {
+            return Err("clip-only project_merge cannot reconcile differing spectral repair graph state; preserve the authored graph or print the verified native repair separately".into());
+        }
+    }
+    if base.editorial.verified_external_aaf!=theirs.editorial.verified_external_aaf || base.editorial.verified_external_aaf!=ss.project.editorial.verified_external_aaf{return Err("clip-only project_merge cannot detach different reviewed AAF provenance".into())}
+    if base.editorial.verified_op1a!=theirs.editorial.verified_op1a || base.editorial.verified_op1a!=ss.project.editorial.verified_op1a{return Err("clip-only project_merge cannot reconcile differing verified native OP1a source bindings".into())}
     crate::av_link::validate(&base)?;
     crate::av_link::validate(&theirs)?;
     // Clip-only diffs cannot transfer the authoritative link clock. Even

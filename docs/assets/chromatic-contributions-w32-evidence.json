@@ -1,0 +1,81 @@
+{
+  "native_source_commit": "511d07821c5f",
+  "native_sha256": "a83d31ee23dcf78d7230f3426ccc86ada762769f0e857b272a0a2ce599328a98",
+  "sdk": {
+    "sdk": "3.5.5",
+    "with_back": {
+      "frames": 2,
+      "native_pixels": 32,
+      "original_samples": 69,
+      "named_float_words": 992,
+      "bit_exact_float_words": 992,
+      "max_absorption_closure_error": 2.9802322387695312e-08,
+      "max_word_ulps": 0,
+      "nonzero_holdout_absorption_pixels": 21
+    },
+    "without_back": {
+      "frames": 2,
+      "native_pixels": 32,
+      "original_samples": 69,
+      "named_float_words": 896,
+      "bit_exact_float_words": 896,
+      "max_absorption_closure_error": 2.9802322387695312e-08,
+      "max_word_ulps": 0,
+      "nonzero_holdout_absorption_pixels": 21
+    },
+    "refusals": [
+      "existing-package",
+      "promote-emission-to-holdout",
+      "missing-frame-source",
+      "unbound-IDs",
+      "stale-late-digest",
+      "incomplete-finish",
+      "ambiguous-name",
+      "reused-original",
+      "renamed-last-id",
+      "unknown-id-word"
+    ]
+  },
+  "stock": {
+    "frames": 3,
+    "native_pixels": 62208,
+    "original_samples": 10580,
+    "named_float_words": 1928448,
+    "bit_exact_float_words": 1928448,
+    "max_absorption_closure_error": 4.470348358154297e-08,
+    "max_word_ulps": 0,
+    "nonzero_holdout_absorption_pixels": 5809,
+    "verified_original_stock_sha256": "594a274c6913561522863d3b0cf0e2e7721805813bf17d6ed4e9a3310bab3ba6",
+    "source": "Mt Hood Aerial View / Pastelitodepapa / CC0 1.0",
+    "source_frame_indices": [
+      0,
+      3,
+      6
+    ],
+    "original_pixels_exact_outside_authored_region": [
+      18250,
+      18252,
+      18268
+    ],
+    "picture_pixels_changed": [
+      2486,
+      2484,
+      2468
+    ],
+    "scope": "native joint visibility of two authored radiance plates and one absorption-only holdout; footage supplies no depth",
+    "late_same_stat_backing_rejected": true,
+    "racing_existing_destination_preserved": true,
+    "timeline_and_reloaded_rgba_words_exact": 497664,
+    "joint_utility_refused_as_ordinary_picture": true
+  },
+  "stock_utility_encoded_sha256": [
+    "76ddc7e59b5ee86957cb40052bc59167ec622f976d2e561307bc21d3ddc8880b",
+    "dc4e39abb2e37eea6871d204c50aa4fd221031cfec69b32448571350e1bf7947",
+    "6afd2310a61d1266f20f7e047d708683a4f90ec2c4716cbecd0186cd58c67c53"
+  ],
+  "stock_beauty_encoded_sha256": [
+    "26286bcec53a73944ee57037377c61055b43a621c8c9d8dfe6a304f81f2c8ef1",
+    "cb7cf5d8b7c1a34c59eac5ac23fa36be76197adfc601d99980c213658dca013c",
+    "41215c245bfba7f8f48293f33fa2744ed733e0a2ae98ac767d09024b40dfdecb"
+  ]
+}

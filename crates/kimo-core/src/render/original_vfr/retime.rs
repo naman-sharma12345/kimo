@@ -10,7 +10,8 @@ const MAX_RATE_NUM: i128 = 4 * MAX_RATE_DEN;
 pub(super) const MAX_RETIME_RECORD: i128 = 1_000_000;
 
 pub(crate) fn has_retimed_clip(p: &Project, c: &Clip) -> bool {
-    c.speed != 1. && matches!(&c.source, Source::Media { asset } if has_binding(p, asset))
+    (c.speed != 1. || c.native_vfr_timewarp.is_some())
+        && matches!(&c.source, Source::Media { asset } if has_binding(p, asset))
 }
 pub(crate) fn has_retimed_project(p: &Project) -> bool {
     p.tracks
@@ -63,6 +64,7 @@ pub(crate) struct ExactSplit {
     right_duration: f64,
     right_start: f64,
     right_in: f64,
+    timewarp_cut: Option<u32>,
 }
 impl ExactSplit {
     pub(crate) fn apply(self, left: &mut Clip, right: &mut Clip) {
@@ -70,6 +72,25 @@ impl ExactSplit {
         right.duration = self.right_duration;
         right.start = self.right_start;
         right.in_point = self.right_in;
+        if let Some(cut) = self.timewarp_cut {
+            // Generic cut clones both clip fields, then the exact native
+            // map overrides the generic source-in shift with integer window
+            // offsets on the same authored curve.
+            let left_map = left
+                .native_vfr_timewarp
+                .as_mut()
+                .expect("admitted native timewarp split");
+            let right_map = right
+                .native_vfr_timewarp
+                .as_mut()
+                .expect("admitted native timewarp split");
+            let whole = left_map.window_count;
+            left_map.window_count = cut;
+            right_map.window_start += cut;
+            right_map.window_count = whole - cut;
+            left.in_point = 0.;
+            right.in_point = 0.;
+        }
     }
 }
 /// Preserve phase at cuts by subtracting integer *absolute record*
@@ -90,6 +111,16 @@ pub(crate) fn split(p: &Project, c: &Clip, at: f64) -> Result<Option<ExactSplit>
     if local <= 0 || local >= clock.len as i128 {
         return Err("retimed cut must be inside the exact record-frame span".into());
     }
+    let rec = |n: i128| n as f64 * rden as f64 / rnum as f64;
+    if c.native_vfr_timewarp.is_some() {
+        return Ok(Some(ExactSplit {
+            left_duration: rec(local),
+            right_duration: rec(clock.len as i128 - local),
+            right_start: rec(cut),
+            right_in: 0.,
+            timewarp_cut: Some(local as u32),
+        }));
+    }
     let (_, speed_den) = rate(c.speed)?;
     let right_base = clock.base + local * clock.step;
     let g = gcd(clock.den, clock.step);
@@ -106,12 +137,12 @@ pub(crate) fn split(p: &Project, c: &Clip, at: f64) -> Result<Option<ExactSplit>
     {
         return Err("retimed split source in is not exactly representable".into());
     }
-    let rec = |n: i128| n as f64 * rden as f64 / rnum as f64;
     Ok(Some(ExactSplit {
         left_duration: rec(local),
         right_duration: rec(clock.len as i128 - local),
         right_start: rec(cut),
         right_in,
+        timewarp_cut: None,
     }))
 }
 

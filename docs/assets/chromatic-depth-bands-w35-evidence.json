@@ -1,0 +1,174 @@
+{
+  "native_source_commit": "9bdbfabf7802",
+  "native_sha256": "413ddc09382f7596c28726dadddbc5477f75d557854696d05552af6d0e9b1217",
+  "sdk": {
+    "sdk": "3.5.5",
+    "partition": {
+      "words": 2000,
+      "bit_exact": 2000,
+      "unclipped_words": 560,
+      "depth_id_words": 400,
+      "max_ulps": 0,
+      "original_records": 52,
+      "fragments": 100,
+      "split_originals": 24,
+      "clipped_fragments": 72
+    },
+    "empty_tail": {
+      "words": 2000,
+      "bit_exact": 2000,
+      "unclipped_words": 560,
+      "depth_id_words": 400,
+      "max_ulps": 0,
+      "original_records": 52,
+      "fragments": 100,
+      "split_originals": 24,
+      "clipped_fragments": 72
+    },
+    "base_only_optical_partition": {
+      "words": 1100,
+      "bit_exact": 1100,
+      "unclipped_words": 308,
+      "depth_id_words": 400,
+      "max_ulps": 0,
+      "original_records": 52,
+      "fragments": 100,
+      "split_originals": 24,
+      "clipped_fragments": 72
+    },
+    "original_optical": {
+      "words": 128,
+      "bit_exact": 128,
+      "max_ulps": 0,
+      "transmission_words": 128,
+      "transmission_bit_exact": 128,
+      "transmission_max_ulps": 0
+    },
+    "recombined_optical": {
+      "words": 128,
+      "bit_exact": 128,
+      "max_ulps": 0,
+      "transmission_words": 128,
+      "transmission_bit_exact": 128,
+      "transmission_max_ulps": 0
+    },
+    "native_recombine_rounding": {
+      "max_abs_color_error": 0.0,
+      "max_error_relative_to_rgb_or_unity": 0.0,
+      "max_transmission_change": 1.4901161193847656e-08,
+      "exact_words": 128,
+      "total_words": 128
+    },
+    "refusals": [
+      "no-clobber",
+      "tiny-opacity-collapse",
+      "nonrepresentable-half-cut",
+      "duplicate-cuts",
+      "collapsed-float-cuts",
+      "descending-cuts",
+      "stale-original",
+      "missing-group-route",
+      "wrong-group-contract",
+      "late-dictionary",
+      "unknown-paired-id",
+      "nonfinite-group"
+    ]
+  },
+  "stock": {
+    "stock_sha256": "594a274c6913561522863d3b0cf0e2e7721805813bf17d6ed4e9a3310bab3ba6",
+    "source": "Mt Hood Aerial View / Pastelitodepapa / CC0 1.0",
+    "source_frame_indices": [
+      0,
+      3,
+      6
+    ],
+    "native": {
+      "words": 891960,
+      "bit_exact": 891960,
+      "unclipped_words": 0,
+      "depth_id_words": 178392,
+      "max_ulps": 0,
+      "original_records": 17709,
+      "fragments": 44598,
+      "split_originals": 17709,
+      "clipped_fragments": 44598
+    },
+    "original_optical": {
+      "words": 248832,
+      "bit_exact": 248832,
+      "max_ulps": 0,
+      "transmission_words": 248832,
+      "transmission_bit_exact": 248832,
+      "transmission_max_ulps": 0
+    },
+    "recombined_optical": {
+      "words": 248832,
+      "bit_exact": 248832,
+      "max_ulps": 0,
+      "transmission_words": 248832,
+      "transmission_bit_exact": 248832,
+      "transmission_max_ulps": 0
+    },
+    "art_directed_optical": {
+      "words": 248832,
+      "bit_exact": 248832,
+      "max_ulps": 0,
+      "transmission_words": 248832,
+      "transmission_bit_exact": 248832,
+      "transmission_max_ulps": 0
+    },
+    "measured_recombine_rounding": {
+      "max_abs_color_error": 1.1920928955078125e-07,
+      "max_error_relative_to_rgb_or_unity": 1.1901799206887905e-07,
+      "max_transmission_change": 5.960464477539063e-08,
+      "exact_words": 246516,
+      "total_words": 248832
+    },
+    "changed_middle_band_pixels": [
+      3658,
+      3653,
+      3653
+    ],
+    "exact_outside_region": [
+      17078,
+      17083,
+      17083
+    ],
+    "late_same_stat_rejected": true,
+    "racing_destination_preserved": true,
+    "replay_words": 497664,
+    "scope": "three authored native optical depth bands with associated original radiance and IDs, and recorded group words; real stock supplies no depth"
+  },
+  "band_native_exr_sha256": {
+    "band_00": [
+      "635f2fee82881e8eddab0a7762a257e05f5a7249428edb7e5d8931c92e7ae514",
+      "d0557a8fbed3efa1b9e07c3d6180068ba0294181b7ccc896e9485d9c55dea7d2",
+      "e3a871ac38dbaaf76a4a452da0cda42c31bbad14a5d428437b34b7663456d967"
+    ],
+    "band_01": [
+      "06a7526210790c0280cdf84e33d4bdb2ed800253909cc0365c056be1d3e329ae",
+      "4e4e1aebcc938d3a91b021fef668fa0b4f91c26d07a35c3a8b8af1372e159817",
+      "b017e3f2be99d0f7a90426658b8446e8e23eae5540d8e32faa57be013bb1a74e"
+    ],
+    "band_02": [
+      "e8cd10e0b35d0b87c31af6819daad6e465d4692659e832193c550c57e80fac43",
+      "afad2740ecf0e8c4c082583977766b788fdab4015b7f9625bca16cc48c866ea8",
+      "02b636f8741675e21b8b4bef1f718c4896743667d0fce7564f2e7f8b938a64bb"
+    ]
+  },
+  "original_render_opaque_exr_sha256": [
+    "6075866e73a7bba4f0273d1551e78e7ccf64a7b0028c60536d46c2eab6185e0d",
+    "9edf2a08e0e12e437c57b6214e4736484b077055134b45b6bc84343bc009a56e",
+    "3d352152117aab71c7897697991cb13738d7ae0daa43c49cc38bf38143c4c9d7"
+  ],
+  "recombined_render_opaque_exr_sha256": [
+    "9b91fb5b51d4d448e8e97759f1efb5d49280053f3ce18a31553291a98e21a850",
+    "fcba97b0b6426608d575c68d877faf4acde0c4730a1827df984190dbdac221f1",
+    "76cba13ea52f637081cce05ef5dde656ed89328714d2e6626c2008a0da69ea07"
+  ],
+  "art_directed_render_opaque_exr_sha256": [
+    "7d76df36cf7d14981781d0926d06c5b783809f609c65d0568ad193fc05e20a64",
+    "d4674653fd994436b46e2884e73067c3c4b2dd7d8f900cfffc539a55ca56aeb9",
+    "a4ea2083f8b413c10a2c57693dfd7ad977cd7bb9982eabfded9de53c2b1d50ba"
+  ]
+}

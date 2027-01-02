@@ -152,7 +152,24 @@ pub(super) fn tools(eff_kinds: &[&str]) -> Vec<Command> {
             // History restore can return no_history (and skip the outer post-check).
             // Validate before publishing provenance, history, source marks or proxy jobs.
             crate::guard::check_project(&proj, crate::guard::limits()).map_err(|e| format!("rejected by sandbox (project rolled back): {e}"))?;
-            for (id, asset) in &proj.assets { if std::path::Path::new(&asset.path).is_file() || crate::deps::seq_frame(&asset.path, 0).is_some() { render::check_importable(&asset.path).map_err(|e| format!("asset {id}: {e}"))?; } }
+            for (id, asset) in &proj.assets {
+                if crate::ext::aaf_tools::verified_external_edit::registered_asset(&proj,id) {
+                    let path=crate::deps::resolve_path(crate::deps::dir_of(&pth).as_deref(), &asset.path).path;
+                    match std::fs::symlink_metadata(&path) { Ok(_) => {crate::ext::aaf_tools::verified_external_edit::inspect_reviewed_member(&proj,asset,&path).map_err(|e|format!("asset {id}: {e}"))?;},Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},Err(e)=>return Err(e.to_string()) }
+                } else if crate::ext::verified_op1a_source::registered_asset(&proj,id) {
+                    let path=crate::deps::resolve_path(crate::deps::dir_of(&pth).as_deref(), &asset.path).path;
+                    match std::fs::symlink_metadata(&path) { Ok(_) => {crate::ext::verified_op1a_source::inspect_reviewed_member(&proj,asset,&path).map_err(|e|format!("asset {id}: {e}"))?;},Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},Err(e)=>return Err(e.to_string()) }
+                } else if proj.editorial.verified_dng.contains_key(id) {
+                    let path=crate::deps::resolve_path(crate::deps::dir_of(&pth).as_deref(), &asset.path).path;
+                    match std::fs::symlink_metadata(&path) { Ok(_) => {crate::ext::verified_dng::inspect_reviewed_member(&proj,asset,&path).map_err(|e|format!("asset {id}: {e}"))?;},Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},Err(e)=>return Err(e.to_string()) }
+                } else if proj.editorial.verified_dpx.contains_key(id) {
+                    // Only a valid persisted native binding escapes the ordinary still gate.
+                    // Resolve package-relative paths against the project being loaded, not
+                    // the previous session's base. Offline members remain relinkable.
+                    let path = crate::deps::resolve_path(crate::deps::dir_of(&pth).as_deref(), &asset.path).path;
+                    if path.is_file() { crate::ext::verified_dpx::inspect_reviewed_member(&proj, asset, &path).map_err(|e| format!("asset {id}: {e}"))?; }
+                } else if std::path::Path::new(&asset.path).is_file() || crate::deps::seq_frame(&asset.path, 0).is_some() { render::check_importable(&asset.path).map_err(|e| format!("asset {id}: {e}"))?; }
+            }
             let mut ignored: Option<String> = None; let hist = if a.get("with_history").and_then(|v| v.as_bool()).unwrap_or(false) { match std::fs::read(format!("{pth}.history")) { Err(e) => { ignored = Some(format!("missing ({e})")); None } Ok(ht) => { let h: Value = serde_json::from_slice(&ht).map_err(|e| e.to_string())?;
                 let want = h.get("project_sha").and_then(|v| v.as_str()).unwrap_or(""); let have = format!("{:016x}", fnv64(t.as_bytes()));
                 if want != have { ignored = Some(if want.is_empty() { "history file has no project_sha (older format)".to_string() } else { format!("history belongs to a different project save (history sha {want}, project sha {have})") }); None } else {

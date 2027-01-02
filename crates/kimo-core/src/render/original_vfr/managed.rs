@@ -3,7 +3,7 @@
 //! Interpolate chroma in the encoded domain at its actual sample centers,
 //! then apply the signed inverse BT.709 OETF and working-gamut transform.
 //! No intermediate unsigned RGB, clamp, implicit transfer or display map.
-use super::Layout;
+use super::{Layout, SourceColor};
 use crate::color::managed as color;
 
 const TAPS: usize = 6;
@@ -65,19 +65,33 @@ pub(super) struct Converter {
     horizontal: Vec<[f64; 2]>,
     matrix: color::Mat,
     layout: Layout,
+    source_color: SourceColor,
 }
 impl Converter {
     #[cfg(test)]
     pub(super) fn new(w: usize, h: usize, working_gamut: usize) -> Result<Self, String> {
         Self::new_layout(w, h, working_gamut, Layout::Yuv420p)
     }
+    #[cfg(test)]
     pub(super) fn new_layout(
         w: usize,
         h: usize,
         working_gamut: usize,
         layout: Layout,
     ) -> Result<Self, String> {
+        Self::new_profile(w, h, working_gamut, layout, SourceColor::Bt709Sdr)
+    }
+    pub(super) fn new_profile(
+        w: usize,
+        h: usize,
+        working_gamut: usize,
+        layout: Layout,
+        source_color: SourceColor,
+    ) -> Result<Self, String> {
         product(w, h)?;
+        if source_color.hlg() && !layout.highbit() {
+            return Err("explicit native HLG converter requires 10-bit planar layout".into());
+        }
         if ![0, 3].contains(&working_gamut) {
             return Err("managed native VFR working gamut must be Rec.709 or ACEScg".into());
         }
@@ -116,8 +130,9 @@ impl Converter {
             xs,
             ys,
             horizontal,
-            matrix: color::conversion(0, working_gamut),
+            matrix: color::conversion(source_color.gamut(), working_gamut),
             layout,
+            source_color,
         })
     }
     /// Complete straight opaque working-linear RGBA. Signed and >1 values
@@ -173,17 +188,11 @@ impl Converter {
                 };
                 let luma = layout.luma(y, ly * self.w + x);
                 let (u, v) = (uv[0], uv[1]);
-                // From BT.709 Kr=0.2126, Kb=0.0722, Kg=0.7152.
-                let encoded = [
-                    luma + 2. * (1. - 0.2126) * v,
-                    luma - 2. * 0.0722 * (1. - 0.0722) / 0.7152 * u
-                        - 2. * 0.2126 * (1. - 0.2126) / 0.7152 * v,
-                    luma + 2. * (1. - 0.0722) * u,
-                ];
-                // Existing BT.709 inverse OETF with explicit odd/signed
-                // extension for negative reconstructed R'G'B'. BT.709 is
-                // scene-relative: reference white is not an input scale.
-                let rgb = color::mv(self.matrix, encoded.map(|q| color::decode(8, q, 100.)));
+                let encoded = self.source_color.encoded_rgb(luma, u, v);
+                // Source color is reviewed, content-bound metadata. BT709
+                // stays unchanged; HLG is scene-relative with a documented
+                // signed extension, never display OOTF or reference-white scaling.
+                let rgb = color::mv(self.matrix, encoded.map(|q| self.source_color.scene(q)));
                 if rgb
                     .iter()
                     .any(|q| !q.is_finite() || q.abs() > f64::from(f32::MAX))

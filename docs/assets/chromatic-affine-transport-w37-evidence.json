@@ -1,0 +1,317 @@
+{
+  "native_source_commit": "b08da3a87071",
+  "native_sha256": "6af0832ec9dd74814bdac40ea9397870bdd2b230ba2ff1f08326dd76e757a500",
+  "sdk": {
+    "0": {
+      "direct": {
+        "original_samples": 88,
+        "nonzero_cross_transport_pixels": 0,
+        "naive_diagonal_max_abs_difference": 0.0,
+        "utility_words": 512,
+        "utility_exact": 512,
+        "utility_max_ulps": 0,
+        "direct_beauty_words": 128,
+        "direct_beauty_exact": 128,
+        "direct_beauty_max_ulps": 0
+      },
+      "unit_direct": {
+        "original_samples": 88,
+        "nonzero_cross_transport_pixels": 0,
+        "naive_diagonal_max_abs_difference": 0.0,
+        "utility_words": 512,
+        "utility_exact": 512,
+        "utility_max_ulps": 0,
+        "direct_beauty_words": 128,
+        "direct_beauty_exact": 128,
+        "direct_beauty_max_ulps": 0
+      },
+      "stored_new_background": {
+        "words": 128,
+        "exact": 128,
+        "max_direct_reapply_absolute_error": 0.0,
+        "max_proven_storage_error_bound": 6.556511280564337e-07
+      }
+    },
+    "1": {
+      "direct": {
+        "original_samples": 88,
+        "nonzero_cross_transport_pixels": 8,
+        "naive_diagonal_max_abs_difference": 0.046222180128097534,
+        "utility_words": 512,
+        "utility_exact": 512,
+        "utility_max_ulps": 0,
+        "direct_beauty_words": 128,
+        "direct_beauty_exact": 128,
+        "direct_beauty_max_ulps": 0
+      },
+      "unit_direct": {
+        "original_samples": 88,
+        "nonzero_cross_transport_pixels": 8,
+        "naive_diagonal_max_abs_difference": 0.3697774410247803,
+        "utility_words": 512,
+        "utility_exact": 512,
+        "utility_max_ulps": 0,
+        "direct_beauty_words": 128,
+        "direct_beauty_exact": 128,
+        "direct_beauty_max_ulps": 0
+      },
+      "stored_new_background": {
+        "words": 128,
+        "exact": 128,
+        "max_direct_reapply_absolute_error": 1.1920928955078125e-07,
+        "max_proven_storage_error_bound": 6.556511280564337e-07
+      }
+    },
+    "3": {
+      "direct": {
+        "original_samples": 88,
+        "nonzero_cross_transport_pixels": 8,
+        "naive_diagonal_max_abs_difference": 0.047843366861343384,
+        "utility_words": 512,
+        "utility_exact": 512,
+        "utility_max_ulps": 0,
+        "direct_beauty_words": 128,
+        "direct_beauty_exact": 128,
+        "direct_beauty_max_ulps": 0
+      },
+      "unit_direct": {
+        "original_samples": 88,
+        "nonzero_cross_transport_pixels": 8,
+        "naive_diagonal_max_abs_difference": 0.38274678587913513,
+        "utility_words": 512,
+        "utility_exact": 512,
+        "utility_max_ulps": 0,
+        "direct_beauty_words": 128,
+        "direct_beauty_exact": 128,
+        "direct_beauty_max_ulps": 0
+      },
+      "stored_new_background": {
+        "words": 128,
+        "exact": 128,
+        "max_direct_reapply_absolute_error": 5.960464477539063e-08,
+        "max_proven_storage_error_bound": 6.556511280564337e-07
+      }
+    },
+    "utility_only": {
+      "original_samples": 88,
+      "nonzero_cross_transport_pixels": 8,
+      "naive_diagonal_max_abs_difference": 0.0,
+      "utility_words": 512,
+      "utility_exact": 512,
+      "utility_max_ulps": 0
+    },
+    "stored_utility_only_new_backing": {
+      "words": 128,
+      "exact": 128,
+      "max_direct_reapply_absolute_error": 0.0,
+      "max_proven_storage_error_bound": 6.556511280564337e-07
+    },
+    "external_sdk_multipart": {
+      "original_samples": 88,
+      "nonzero_cross_transport_pixels": 8,
+      "naive_diagonal_max_abs_difference": 0.047843366861343384,
+      "utility_words": 512,
+      "utility_exact": 512,
+      "utility_max_ulps": 0,
+      "direct_beauty_words": 128,
+      "direct_beauty_exact": 128,
+      "direct_beauty_max_ulps": 0
+    },
+    "refusals": [
+      "no-clobber",
+      "wrong-adaptation",
+      "unsupported-target",
+      "wrong-source-basis",
+      "wrong-target-backdrop",
+      "stale-part",
+      "stale-manifest",
+      "stale-provenance",
+      "wrong-apply-color",
+      "wrong-frame",
+      "rehash-impossible-operator-3",
+      "rehash-impossible-operator-0"
+    ],
+    "sdk": "3.5.5",
+    "same_basis_legacy_word_exact": true
+  },
+  "stock": {
+    "original_samples": 20472,
+    "nonzero_cross_transport_pixels": 11583,
+    "naive_diagonal_max_abs_difference": 0.07186094587899916,
+    "utility_words": 995328,
+    "utility_exact": 995254,
+    "utility_max_ulps": 1,
+    "direct_beauty_words": 248832,
+    "direct_beauty_exact": 248832,
+    "direct_beauty_max_ulps": 0,
+    "stock_sha256": "54ae5e5fc70a655c78605ff5e4d3570dc16f136af60baaa6d64a78733b36cacb",
+    "license": "Aerial Shot Of Sea With Speedboat / bellergy / CC0 1.0",
+    "source_frame_indices": [
+      0,
+      3,
+      6
+    ],
+    "stored_apply": {
+      "words": 248832,
+      "exact": 248832,
+      "max_direct_reapply_absolute_error": 2.384185791015625e-07,
+      "max_proven_storage_error_bound": 5.088986534312827e-07
+    },
+    "outside_target_backing_pixels_exact": [
+      16873,
+      16875,
+      16877
+    ],
+    "changed": [
+      3863,
+      3861,
+      3859
+    ],
+    "source_basis": "lin_rec709_scene",
+    "target_basis": "lin_ap1_scene",
+    "scope": "actual native separately authored deep optics; CC0 footage supplies opaque target backing only",
+    "late_backing_refused": true,
+    "competing_direct_destination_preserved": true,
+    "late_shared_utility_refused": true,
+    "competing_apply_destination_preserved": true,
+    "native_target_timeline_replay_words": 497664,
+    "utility_picture_import_refused": true
+  },
+  "sdk_native_exr_sha256": {
+    "direct-0": [
+      "2795c46d3782ab185d0182f4f4388097a7a4bf4fe15eed2fe90daeddf44bb14d",
+      "f5f2c816a2b32bd15da1264fc08fd2cc3fde1f1a40217decd96103d24ef9e784"
+    ],
+    "direct-0/beauty": [
+      "3eed940cffff0717e25a98859900e53ecd916cdedcbcca37b3892f130b3d9c22",
+      "8c0edb4d4d7b6268bc55504c2b33a951a804f669f70acf1fba4464ce71558f7c"
+    ],
+    "unit-direct-0": [
+      "2795c46d3782ab185d0182f4f4388097a7a4bf4fe15eed2fe90daeddf44bb14d",
+      "f5f2c816a2b32bd15da1264fc08fd2cc3fde1f1a40217decd96103d24ef9e784"
+    ],
+    "unit-direct-0/beauty": [
+      "e9bc22f7da506747f21ab9135682191120eebe2c358230b8a8a18dbc9495a035",
+      "39dcf3a2fa22c0fd9fd615cadc92c1527812f111c5901d5770754196edfbefde"
+    ],
+    "applied-0": [
+      "e9bc22f7da506747f21ab9135682191120eebe2c358230b8a8a18dbc9495a035",
+      "39dcf3a2fa22c0fd9fd615cadc92c1527812f111c5901d5770754196edfbefde"
+    ],
+    "direct-1": [
+      "39e47cd72e8325cdfe95fd8c94364a271c03c204cc70b6df61ef7135f12f65cd",
+      "7fc7f42e66fa6ea6a130466a2b83cf60896e87363ae7022359f039babb0586f4"
+    ],
+    "direct-1/beauty": [
+      "d9e77323bbe39bfe632306bfe89851551661ed9fbf0af3cf5029c5ca1d9a9f31",
+      "49ba66b01d98ebe405b7ae318ef0e5b084c0d55ff2bdc1b95354873bff0c8f52"
+    ],
+    "unit-direct-1": [
+      "39e47cd72e8325cdfe95fd8c94364a271c03c204cc70b6df61ef7135f12f65cd",
+      "7fc7f42e66fa6ea6a130466a2b83cf60896e87363ae7022359f039babb0586f4"
+    ],
+    "unit-direct-1/beauty": [
+      "2803c4062e46c22bd9ec782b3a9f3c1067417c4ae435d40870345fa06833da3a",
+      "d2bd61c529002dbc6a0e3b15eba50412942251151d4fa958e279555ed15a6155"
+    ],
+    "applied-1": [
+      "bf87e0f14ff2278a119c579542a61cfbf85b8e1b6dd3cb7fd1f94ae12547a056",
+      "abcf44efa619181db3e0e56fe558f30cb243f92d93c57e875480d97e307f94bd"
+    ],
+    "direct-3": [
+      "7e6260dcfd1f19c3f0567603395983c6cab2f10f39f3d661b7abadaa7777195d",
+      "8c5296e9d5edcb5d7446a1490cee38888f55658ab757f611959a2aeac935780f"
+    ],
+    "direct-3/beauty": [
+      "5841a6d0a5bbeb67cde6c6b5cbd9a7991967a042ae67aefb460e489b48a9f97e",
+      "b0631d3e71cc92432e0773c3492b7b65c0829f5a15d9bde804c48a46a2b7b071"
+    ],
+    "unit-direct-3": [
+      "7e6260dcfd1f19c3f0567603395983c6cab2f10f39f3d661b7abadaa7777195d",
+      "8c5296e9d5edcb5d7446a1490cee38888f55658ab757f611959a2aeac935780f"
+    ],
+    "unit-direct-3/beauty": [
+      "924a0a42ffd01591795a815732af2ee5a4742e9e44a4e8f21c3e4c9036ab56d2",
+      "a92caab68f0bd6811f613fec67945706d8aefaeba241fb7a04797a994ca7ca91"
+    ],
+    "applied-3": [
+      "be70234169beddd0e1331e1cc8605130701c29ec9bd6c69b5791540f7d108493",
+      "1435de846980d559989c348414a06457c311ee87c19e093a8a7f7669a74ea060"
+    ],
+    "direct-multipart": [
+      "7e6260dcfd1f19c3f0567603395983c6cab2f10f39f3d661b7abadaa7777195d",
+      "8c5296e9d5edcb5d7446a1490cee38888f55658ab757f611959a2aeac935780f"
+    ],
+    "direct-multipart/beauty": [
+      "5841a6d0a5bbeb67cde6c6b5cbd9a7991967a042ae67aefb460e489b48a9f97e",
+      "b0631d3e71cc92432e0773c3492b7b65c0829f5a15d9bde804c48a46a2b7b071"
+    ],
+    "utility-only": [
+      "7e6260dcfd1f19c3f0567603395983c6cab2f10f39f3d661b7abadaa7777195d",
+      "8c5296e9d5edcb5d7446a1490cee38888f55658ab757f611959a2aeac935780f"
+    ],
+    "applied-utility-only": [
+      "be70234169beddd0e1331e1cc8605130701c29ec9bd6c69b5791540f7d108493",
+      "1435de846980d559989c348414a06457c311ee87c19e093a8a7f7669a74ea060"
+    ],
+    "original-same-basis": [
+      "2df9ce08137238a3a7d2926a463c4d65c8cb8baa2ba87a744815157a48224337",
+      "4d2b7c60a2c7c79a3dda5270dade5fbaee1099a918ec8b6f3360da0a03a77ed9"
+    ],
+    "original-same-basis/beauty": [
+      "3eed940cffff0717e25a98859900e53ecd916cdedcbcca37b3892f130b3d9c22",
+      "8c0edb4d4d7b6268bc55504c2b33a951a804f669f70acf1fba4464ce71558f7c"
+    ]
+  },
+  "stock_native_utility_direct_and_stored_exr_sha256": {
+    "native-affine": [
+      "cf5307806c4d888ef7f9347c4f81865d38bf41487e915be651e74078b7e28fef",
+      "aea4551a4032efda2c5421e81ad4fbf37ba19a525a1b9f32eacf0098696c5d16",
+      "65e5b2712433c619575df062a1c1cd54460bc2a9f51f662602d6051168827137"
+    ],
+    "native-affine/beauty": [
+      "b4c5ced4df5daec74fb53aee99317a1ca3545786c8305ad0af1e7e5660625f7b",
+      "68713cbc90dc151c5a0ab53444fbf068c911a37eaad6aed35a471129eaf7b9c4",
+      "46646e40bc82c4a27dc01b33907a6140693edfe299488ca0e6176d949b5b35e3"
+    ],
+    "stored-applied": [
+      "d9bbb1dd7c39934aceb493bc5563bac173a26dfb7ae61b56d8bbe5f46cf05acb",
+      "00599c83d749834eea1b08ed3c6d4743dec36ee963451f3f581242b6b5981586",
+      "1e9600132a8f5b187b2c8cfb7bc9bc7c772809507459f8eec33406e7f7f3ed85"
+    ]
+  },
+  "stock_timeline_file_sha256": {
+    "timeline-native": [
+      "999344a57482f317781c2cf27e346853afd5666277af2c3273836a23807828cd",
+      "99267421ea2a02780854190892d4b4de10f9d90085332cd3120aa38837ee36fb",
+      "7096f8be52b8ce7f57c3cd88bff5c8b3c4a6724df2d95728e4f8750a67a083a0"
+    ],
+    "timeline-reloaded": [
+      "200eaa58cc016cc910d81d0f4ed2d12ef217f88c087ed81f408cdc50c1e19268",
+      "3ee7663438d6e7fc68548c5d52a8bd61981e4683bd3c62c92421fd2b55c70cae",
+      "70063302d325d199b37124f15654e5835cca9d10d47ad0410cc862f6a69525c5"
+    ]
+  },
+  "stock_native_affine_manifest_sha256": "52f7a45b8c5b6e5fca69f5a5f5367bbd4c26b4ceecee8abb5fc6cbbb27392518",
+  "stock_native_affine_provenance_sha256": "ec955a105535cb206fca70311db1818809d64c053f33dd034119cfdde91bf570",
+  "stock_applied_manifest_sha256": "007d919582378c99bd6e75c77f27ec65c21b07b955ab09cbbf1911f52d8351ba",
+  "stock_applied_provenance_sha256": "8045a73cb72d26823a705621850427dca5fc25f0108a48dc83f560c0a62e8d6c",
+  "stock_native_utility_direct_stored_frame_bytes_initial_final_identical": true,
+  "target_backing_sha256": {
+    "ap1-back-0.exr": "03bf0c25088db73d9e5bc250ce8b757d583eea66bc510132db3a3c2f70c092fa",
+    "ap1-back-1.exr": "b124175b8cfe4fd9a06af18fedef227809fe4eaec6802731d6add8112b4e9543",
+    "ap1-back-2.exr": "c022792fcfc3a5ed9360628ae90d689b5f2aff72a30d058cb59078b0c5e7a5fd"
+  },
+  "original_authored_deep_sha256": {
+    "Core-0.exr": "daa397dadecafec024bfc7a033560a27778a5bc0365e575c4eefcedc8c2990c9",
+    "Core-1.exr": "20e391e7d2d3745e2a93fdbd8e714c7b54231cbde476459a1fafeaa18ff992e4",
+    "Core-2.exr": "62877abd134081b93f3dedbdb3a67a26f526d02b69f16586c74894736099b373",
+    "Flare-0.exr": "e110366f1188ca232d949326a5d87c13272784dfa84c5a8e8f2bf65b034958c4",
+    "Flare-1.exr": "f82f7d913f7b9a69abe6422a7d467488bb72e8b375a4cc1345b370bdd84aa295",
+    "Flare-2.exr": "6c754c4a22fd8a30411987c2ee2b2402eadddca9764890800b4e6a5c704db28b",
+    "Veil-0.exr": "c2bda944d802d47e565e68b41313c3d8cf1a091ba902f7103b966dec846956ad",
+    "Veil-1.exr": "743d1b6ad70d147b99f9cc2cf9ccddd0c95873001805a2c76123737a254ca8d2",
+    "Veil-2.exr": "83064ffb6ecec30cd537774b5e15420c045064a4cf1495f337756737e4de6d07"
+  },
+  "panel_sha256": "85187e4162dea43e651ea788b687c274cbb92129e05f11c3080101f4c3d811f8"
+}

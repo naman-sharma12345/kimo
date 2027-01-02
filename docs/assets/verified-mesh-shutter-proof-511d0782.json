@@ -1,0 +1,112 @@
+{
+  "binary_sha256": "a83d31ee23dcf78d7230f3426ccc86ada762769f0e857b272a0a2ce599328a98",
+  "sdk": "3.5.5",
+  "stock_provenance": {
+    "speedboat.webm": {
+      "sha1": "c696ff910e3b1f0812b418f39902f472d5be1b8b",
+      "sha256": "54ae5e5fc70a655c78605ff5e4d3570dc16f136af60baaa6d64a78733b36cacb",
+      "author": "bellergy",
+      "page": "https://commons.wikimedia.org/wiki/File:Aerial_Shot_Of_Sea_With_Speedboat.webm",
+      "license": "CC0 1.0"
+    },
+    "mthood.webm": {
+      "sha1": "3835d09b8ed499b1f808c39789da5be9c7990381",
+      "sha256": "594a274c6913561522863d3b0cf0e2e7721805813bf17d6ed4e9a3310bab3ba6",
+      "author": "Pastelitodepapa",
+      "page": "https://commons.wikimedia.org/wiki/File:Mt_Hood_Aerial_View.webm",
+      "license": "CC0 1.0"
+    }
+  },
+  "rows": [
+    {
+      "source_frame": 801,
+      "word_count": 24576,
+      "exact_words": 24576,
+      "max_abs_error": 0.0,
+      "oracle_time_slabs": 209,
+      "exact_exterior_pixels": 1068,
+      "analytic_work": 11239184,
+      "full_geometry_pixels": 4576,
+      "integrated_geometric_area": 4845.883593750001,
+      "max_independent_boundary_area_error": 5.995204332975845e-15,
+      "output_straight_rgba_f32le_sha256": "03ca6fc14b7688359f180240e9f5722759874d9493c5fc65f6000d3f7b5fcb6e",
+      "partial_geometry_pixels": 500,
+      "source_straight_rgba_f32le_sha256": "13641cc44c44459eb03f5d8f08b9f549ea193703c4d167911e27a568469d5ee2"
+    },
+    {
+      "source_frame": 802,
+      "word_count": 24576,
+      "exact_words": 24576,
+      "max_abs_error": 0.0,
+      "oracle_time_slabs": 177,
+      "exact_exterior_pixels": 288,
+      "analytic_work": 27109647,
+      "full_geometry_pixels": 4988,
+      "integrated_geometric_area": 5487.838541666669,
+      "max_independent_boundary_area_error": 5.995204332975845e-15,
+      "output_straight_rgba_f32le_sha256": "3ec37c0148ab76e9675f2f640469b9628325f2d77635355d0c0ad06ad6d12fb9",
+      "partial_geometry_pixels": 868,
+      "source_straight_rgba_f32le_sha256": "13d2866023dc43afdf513476a1a9cc749d22de1801b080133123c0b9e21d9cb1"
+    },
+    {
+      "source_frame": 803,
+      "word_count": 24576,
+      "exact_words": 24576,
+      "max_abs_error": 0.0,
+      "oracle_time_slabs": 1,
+      "exact_exterior_pixels": 1707,
+      "analytic_work": 731296,
+      "full_geometry_pixels": 4165,
+      "integrated_geometric_area": 4247.8125,
+      "max_independent_boundary_area_error": 1.4210854715202004e-14,
+      "output_straight_rgba_f32le_sha256": "51c949ea3ac0ec5c654f3c1e934505d0510e505f4b85c21950ae1be1dcf9cdcc",
+      "partial_geometry_pixels": 272,
+      "source_straight_rgba_f32le_sha256": "30f4cab1a37e40b35ca42f2e18f904ea8d7cb31a9329294cc72c05d203ac1772"
+    },
+    {
+      "source_frame": 804,
+      "word_count": 24576,
+      "exact_words": 24576,
+      "max_abs_error": 0.0,
+      "oracle_time_slabs": 179,
+      "exact_exterior_pixels": 288,
+      "analytic_work": 27160454,
+      "full_geometry_pixels": 4988,
+      "integrated_geometric_area": 5487.838541666669,
+      "max_independent_boundary_area_error": 6.8833827526759706e-15,
+      "output_straight_rgba_f32le_sha256": "3ec37c0148ab76e9675f2f640469b9628325f2d77635355d0c0ad06ad6d12fb9",
+      "partial_geometry_pixels": 868,
+      "source_straight_rgba_f32le_sha256": "13d2866023dc43afdf513476a1a9cc749d22de1801b080133123c0b9e21d9cb1"
+    }
+  ],
+  "verified_import_frames": 4,
+  "zero_vs_static_words": 24576,
+  "reversed_exposure_max_abs_error": 0.0,
+  "nonseparable_max_abs_error": 0.0,
+  "nonseparable_oracle_gaussian_evaluations": 9942,
+  "nonseparable_words": 140,
+  "nonseparable_exact_words": 140,
+  "source_revision": "511d07821c5f",
+  "full_receipt_manifest_sha256": "65c437428c58356d9ae4a4cbf2a17f0854fc1e5139c47485c01845822f501a2d",
+  "refusal_categories": [
+    "missing",
+    "null",
+    "tiny",
+    "beyond_extent",
+    "non_numeric",
+    "static_disallows_shutter",
+    "fold",
+    "wrong_hash",
+    "same_stat_original_decoy",
+    "late_nonphysical_alpha",
+    "existing_destination"
+  ],
+  "comparison_png_sha256": "311595d8b75d18cc141da54f3fc17af32e68f9655343aa8f90b91ec1fdce11ad",
+  "ordinary_exr_sha256": {
+    "swept/frame_00000801.exr": "8defae3fee1b940b120fa65d80bdeb86cecc702081ec26ccf5a733a52740c554",
+    "swept/frame_00000804.exr": "a867f429bcbaac26a9bfe9a3fb837846dea79eb8ee75ab7dbb19eb57e8b3c847",
+    "swept/frame_00000803.exr": "96b37ee73ea7d46ddc349748164244021d311219f619fd1e9914e30f62cd1d36",
+    "swept/frame_00000802.exr": "c9dd4d8a0ad5372326e4d18ab3aee7b1d194902fdcf3f20e91dbaf0b511d2ee4",
+    "crooked-swept/frame_00000901.exr": "79b47233fbfd61c70a4057592945550790f83db9da260e1c1af7aacec8548c1f"
+  }
+}

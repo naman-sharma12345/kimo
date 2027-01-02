@@ -6,14 +6,30 @@ use crate::ext::verified_project_package as publish;
 use std::io;
 use std::sync::atomic::AtomicU64;
 
+#[path = "chromatic_depth_bands.rs"]
+mod depth_bands;
+pub(super) fn run_bands(a: &Value) -> Res<Value> {
+    depth_bands::run(a)
+}
+#[path = "light_space_shadow.rs"]
+mod light_space_shadow;
+pub(super) fn run_light_space_shadow(a: &Value) -> Res<Value> {
+    light_space_shadow::run(a)
+}
+#[path = "asset_patch.rs"]
+mod asset_patch;
+pub(super) fn run_asset_patch(a: &Value) -> Res<Value> { asset_patch::run(a) }
+#[path = "diffuse_texture.rs"]
+mod diffuse_texture;
+pub(super) fn run_diffuse_texture(a: &Value) -> Res<Value> { diffuse_texture::run(a) }
 const MODEL: &str = "reviewed_native_chromatic_deep_delivery_v1";
 const SCHEMA: &str = "kimo.verified-deep-exr-sequence.1";
 const MAX_JSON: u64 = 8 << 20;
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
-struct Stage {
-    dir: PathBuf,
-    dest: PathBuf,
+pub(super) struct Stage {
+    pub(super) dir: PathBuf,
+    pub(super) dest: PathBuf,
     published: bool,
 }
 impl Drop for Stage {
@@ -24,7 +40,7 @@ impl Drop for Stage {
     }
 }
 impl Stage {
-    fn new(dest: &Path) -> Res<Self> {
+    pub(super) fn new(dest: &Path) -> Res<Self> {
         if !cfg!(any(target_os = "linux", windows))
             || !dest.is_absolute()
             || dest.to_str().is_none_or(|s| s.len() > 4096)
@@ -71,7 +87,7 @@ impl Stage {
         }
         err("could not allocate native deep delivery staging directory")
     }
-    fn commit(mut self) -> Res<bool> {
+    pub(super) fn commit(mut self) -> Res<bool> {
         crate::guard::check();
         publish::publish(&self.dir, &self.dest)?;
         self.published = true;
@@ -86,6 +102,7 @@ impl Stage {
 enum Edit {
     Radiance([f32; 3]),
     Density(f32),
+    LightGroups,
 }
 impl Edit {
     fn density(self) -> bool {
@@ -97,8 +114,59 @@ struct Config {
     edit: Edit,
     tile: Option<[usize; 2]>,
     compression: OutputCompression,
+    groups: Vec<LightGroup>,
 }
-fn config(a: &Value, density: bool) -> Res<Config> {
+const GROUP_CONTRACT: &str = "reviewed_disjoint_component_associated_contributions_in_beauty";
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct LightGroup {
+    name: String,
+    gain_rgb: [f64; 3],
+}
+struct GroupRoute {
+    slots: [usize; 3],
+    gain: [f64; 3],
+}
+fn bind_groups(reader: &RawReader, route: &Routes, groups: &[LightGroup]) -> Res<Vec<GroupRoute>> {
+    if groups.is_empty() {
+        return Ok(vec![]);
+    }
+    let ch = &reader.output_channels;
+    if route.rgba[..3]
+        .iter()
+        .any(|&i| ch[i].kind != 2 || ch[i].p_linear != 0)
+    {
+        return err("chromatic recorded light groups require original FLOAT color beauty");
+    }
+    let mut claimed = BTreeSet::new();
+    let mut bound = Vec::with_capacity(groups.len());
+    for g in groups {
+        let mut slots = [0; 3];
+        for (i, c) in ["R", "G", "B"].into_iter().enumerate() {
+            let n = format!("{}.{c}", g.name);
+            let slot = ch
+                .iter()
+                .position(|c| c.name == n.as_bytes())
+                .ok_or("missing complete reviewed original light-group RGB triple")?;
+            if ch[slot].kind != 2
+                || ch[slot].p_linear != 0
+                || route.ids.contains(slot)
+                || !claimed.insert(slot)
+            {
+                return err(
+                    "recorded light groups require distinct native FLOAT RGB color channels",
+                );
+            }
+            slots[i] = slot;
+        }
+        bound.push(GroupRoute {
+            slots,
+            gain: g.gain_rgb,
+        });
+    }
+    Ok(bound)
+}
+fn config(a: &Value, density: bool, light: bool) -> Res<Config> {
     let mut v = a.clone();
     let obj = v.as_object_mut().ok_or("expected delivery arguments")?;
     let tile: Option<[usize; 2]> = obj
@@ -113,6 +181,51 @@ fn config(a: &Value, density: bool) -> Res<Config> {
         .map(serde_json::from_value)
         .transpose()?
         .unwrap_or(OutputCompression::Zips);
+    let mut groups = if light {
+        if obj.contains_key("gain_rgb")
+            || obj.contains_key("density_scale")
+            || obj
+                .remove("additive_group_contract")
+                .and_then(|x| x.as_str().map(str::to_owned))
+                .as_deref()
+                != Some(GROUP_CONTRACT)
+        {
+            return err("recorded light-group delivery requires explicit reviewed disjoint additive component association, not beauty gain or density");
+        }
+        let mut groups: Vec<LightGroup> = serde_json::from_value(
+            obj.remove("groups")
+                .ok_or("missing original recorded light groups")?,
+        )?;
+        if !(1..=8).contains(&groups.len()) {
+            return err("requires 1..8 complete reviewed original light groups");
+        }
+        groups.sort_by(|a, b| a.name.cmp(&b.name));
+        let mut seen = BTreeSet::new();
+        for g in &groups {
+            let n = &g.name;
+            if n.is_empty()
+                || n.len() > 32
+                || !n.as_bytes()[0].is_ascii_alphabetic()
+                || !n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                || !seen.insert(n.to_ascii_lowercase())
+                || g.gain_rgb.iter().any(|v| !(0. ..=64.).contains(v))
+            {
+                return err("requires uniquely named bounded original light groups and finite RGB gains in [0,64]");
+            }
+        }
+        obj.insert("gain_rgb".into(), json!([1., 1., 1.]));
+        groups
+    } else {
+        vec![]
+    };
+    // Canonicalize a reviewed negative zero gain to +0.
+    for g in &mut groups {
+        for v in &mut g.gain_rgb {
+            if *v == 0. {
+                *v = 0.;
+            }
+        }
+    }
     let density_scale = if density {
         if obj.contains_key("gain_rgb")
             || obj
@@ -149,11 +262,16 @@ fn config(a: &Value, density: bool) -> Res<Config> {
     let gain = gs.gain.map(|v| if v == 0. { 0. } else { v });
     Ok(Config {
         shot,
-        edit: density_scale
-            .map(Edit::Density)
-            .unwrap_or(Edit::Radiance(gain)),
+        edit: if light {
+            Edit::LightGroups
+        } else {
+            density_scale
+                .map(Edit::Density)
+                .unwrap_or(Edit::Radiance(gain))
+        },
         tile,
         compression,
+        groups,
     })
 }
 fn delivery_metadata(reader: &RawReader, req: &Request, frame: i64) -> Res<Attrs> {
@@ -261,6 +379,10 @@ struct RawProof {
     selected_opacity_bytes_sha256: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     unselected_opacity_bytes_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    selected_group_rgb_bytes_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unselected_group_rgb_bytes_sha256: Option<String>,
     sample_records: u64,
     selected_records: u64,
 }
@@ -271,11 +393,13 @@ struct Audit {
     other: Sha256,
     selected_a: Option<Sha256>,
     other_a: Option<Sha256>,
+    selected_groups: Option<Sha256>,
+    other_groups: Option<Sha256>,
     n: u64,
     picks: u64,
 }
 impl Audit {
-    fn new(ch: &[Channel], density: bool) -> Self {
+    fn new(ch: &[Channel], density: bool, light: bool) -> Self {
         Self {
             counts: Sha256::new(),
             channels: ch.iter().map(|_| Sha256::new()).collect(),
@@ -283,6 +407,8 @@ impl Audit {
             other: Sha256::new(),
             selected_a: density.then(Sha256::new),
             other_a: density.then(Sha256::new),
+            selected_groups: light.then(Sha256::new),
+            other_groups: light.then(Sha256::new),
             n: 0,
             picks: 0,
         }
@@ -326,6 +452,18 @@ impl Audit {
             }
         }
     }
+    fn group_words(&mut self, picked: bool, values: &[[f32; 3]]) {
+        let h = if picked {
+            self.selected_groups.as_mut()
+        } else {
+            self.other_groups.as_mut()
+        };
+        if let Some(h) = h {
+            for v in values.iter().flatten() {
+                h.update(&v.to_le_bytes());
+            }
+        }
+    }
     fn finish(self, ch: &[Channel]) -> Res<RawProof> {
         let native_planes_sha256 = ch
             .iter()
@@ -339,6 +477,8 @@ impl Audit {
             unselected_rgb_bytes_sha256: self.other.finish_hex(),
             selected_opacity_bytes_sha256: self.selected_a.map(Sha256::finish_hex),
             unselected_opacity_bytes_sha256: self.other_a.map(Sha256::finish_hex),
+            selected_group_rgb_bytes_sha256: self.selected_groups.map(Sha256::finish_hex),
+            unselected_group_rgb_bytes_sha256: self.other_groups.map(Sha256::finish_hex),
             sample_records: self.n,
             selected_records: self.picks,
         })
@@ -352,6 +492,7 @@ fn row_edit(
     route: &Routes,
     map: &Mapping,
     edit: Edit,
+    groups: &[GroupRoute],
     apply: bool,
     before: &mut Audit,
     after: Option<&mut Audit>,
@@ -362,7 +503,7 @@ fn row_edit(
     let back = route.back.ok_or("ZBack missing")?;
     charge(
         work,
-        row.ends.len() + row.n() * if edit.density() { 48 } else { 20 },
+        row.ends.len() + row.n() * (if edit.density() { 48 } else { 20 } + groups.len() * 9),
     )?;
     before.native(row)?;
     let mut after = after;
@@ -406,6 +547,13 @@ fn row_edit(
         if edit.density() && picked && z == zb {
             return err("selected native point/coverage sample is not a homogeneous interval; refusing density edit");
         }
+        let mut group_values = [[0.; 3]; 8];
+        for (i, g) in groups.iter().enumerate() {
+            for c in 0..3 {
+                group_values[i][c] = get(g.slots[c])?;
+            }
+        }
+        before.group_words(picked, &group_values[..groups.len()]);
         before.opacity(picked, alphas);
         let mut out_a = alphas;
         if apply && picked {
@@ -428,6 +576,28 @@ fn row_edit(
                         row.planes[route.rgba[k]][j * 4..(j + 1) * 4].copy_from_slice(&words[k]);
                     }
                 }
+                Edit::LightGroups => {
+                    for k in 0..3 {
+                        let mut terms = [(0., 1.); 8];
+                        for (i, g) in groups.iter().enumerate() {
+                            terms[i] = (group_values[i][k], g.gain[k]);
+                        }
+                        let mut n = u64::try_from(*work)?;
+                        let (v, values) = super::super::light_groups::reweight_component(
+                            rgb[k],
+                            &terms[..groups.len()],
+                            &mut n,
+                        )?;
+                        *work = usize::try_from(n)?;
+                        words[k] = v.to_le_bytes();
+                        row.planes[route.rgba[k]][j * 4..(j + 1) * 4].copy_from_slice(&words[k]);
+                        for (i, g) in groups.iter().enumerate() {
+                            group_values[i][k] = values[i];
+                            row.planes[g.slots[k]][j * 4..(j + 1) * 4]
+                                .copy_from_slice(&values[i].to_le_bytes());
+                        }
+                    }
+                }
                 Edit::Density(scale) => {
                     for k in 0..4 {
                         let source = if k < 3 { rgb[k] } else { 0. };
@@ -447,6 +617,7 @@ fn row_edit(
         if let Some(a) = after.as_mut() {
             a.rgb(picked, &words);
             a.opacity(picked, out_a);
+            a.group_words(picked, &group_values[..groups.len()]);
         }
     }
     if let Some(a) = after {
@@ -454,15 +625,30 @@ fn row_edit(
     }
     Ok(())
 }
-fn check_preserved(before: &RawProof, after: &RawProof, density: bool) -> Res<()> {
+fn check_preserved(
+    before: &RawProof,
+    after: &RawProof,
+    density: bool,
+    groups: &[LightGroup],
+) -> Res<()> {
+    let mut edited = BTreeSet::new();
+    for g in groups {
+        for (i, c) in ["R", "G", "B"].iter().enumerate() {
+            if g.gain_rgb[i] != 1. {
+                edited.insert(format!("{}.{c}", g.name));
+            }
+        }
+    }
     if before.pixel_sample_counts_u32le_sha256 != after.pixel_sample_counts_u32le_sha256
         || before.sample_records != after.sample_records
         || before.selected_records != after.selected_records
         || before.unselected_rgb_bytes_sha256 != after.unselected_rgb_bytes_sha256
         || before.unselected_opacity_bytes_sha256 != after.unselected_opacity_bytes_sha256
+        || before.unselected_group_rgb_bytes_sha256 != after.unselected_group_rgb_bytes_sha256
         || before.native_planes_sha256.iter().any(|(name, digest)| {
             !(matches!(name.as_str(), "R" | "G" | "B")
-                || (density && matches!(name.as_str(), "A" | "AR" | "AG" | "AB")))
+                || (density && matches!(name.as_str(), "A" | "AR" | "AG" | "AB"))
+                || edited.contains(name))
                 && after.native_planes_sha256.get(name) != Some(digest)
         })
     {
@@ -470,7 +656,7 @@ fn check_preserved(before: &RawProof, after: &RawProof, density: bool) -> Res<()
     }
     Ok(())
 }
-fn open(
+pub(super) fn open(
     path: &Path,
     part: Option<usize>,
     available: u64,
@@ -495,7 +681,7 @@ fn open(
     drop(restore);
     RawReader::new(r, None)
 }
-fn reserve_row(reader: &RawReader, y: usize, writer_bytes: u64, available: u64) -> Res<()> {
+pub(super) fn reserve_row(reader: &RawReader, y: usize, writer_bytes: u64, available: u64) -> Res<()> {
     let need = (reader.source.retained_chunks_bytes() as u64)
         .checked_add(reader.plan(y))
         .and_then(|n| n.checked_add(writer_bytes))
@@ -507,7 +693,7 @@ fn reserve_row(reader: &RawReader, y: usize, writer_bytes: u64, available: u64) 
     crate::resource_limits::reserve(usize::try_from(need + FIXED_MEMORY)?)?;
     Ok(())
 }
-fn json_file(path: &Path, v: &Value) -> Res<(u64, String)> {
+pub(super) fn json_file(path: &Path, v: &Value) -> Res<(u64, String)> {
     // Profile bounds (<=128 rows, <=11 planes per view, <4KiB source
     // paths) are small; keep the serialized manifest additionally bounded.
     let bytes = serde_json::to_vec_pretty(v)?;
@@ -527,13 +713,16 @@ fn json_file(path: &Path, v: &Value) -> Res<(u64, String)> {
     Ok((stamp.len(), h))
 }
 pub(super) fn run(a: &Value) -> Res<Value> {
-    run_inner(a, false)
+    run_inner(a, false, false)
 }
 pub(super) fn run_density(a: &Value) -> Res<Value> {
-    run_inner(a, true)
+    run_inner(a, true, false)
 }
-fn run_inner(a: &Value, density: bool) -> Res<Value> {
-    let c = config(a, density)?;
+pub(super) fn run_light_groups(a: &Value) -> Res<Value> {
+    run_inner(a, false, true)
+}
+fn run_inner(a: &Value, density: bool, light: bool) -> Res<Value> {
+    let c = config(a, density, light)?;
     let req = &c.shot;
     let limits = crate::resource_limits::current();
     let available = limits
@@ -594,7 +783,8 @@ fn run_inner(a: &Value, density: bool) -> Res<Value> {
         crate::resource_limits::reserve(usize::try_from(
             FIXED_MEMORY + reader.source.retained_chunks_bytes() as u64,
         )?)?;
-        let route = Routes::new(&reader, req, true)?;
+        let route = Routes::new_with_extra(&reader, req, true, c.groups.len() * 3)?;
+        let groups = bind_groups(&reader, &route, &c.groups)?;
         rgba_float(&reader, &route, density)?;
         let map = mapping(&reader, req)?;
         if mapping_ref
@@ -641,8 +831,8 @@ fn run_inner(a: &Value, density: bool) -> Res<Value> {
             (available / 4).min(128 << 20) as usize,
             c.compression,
         )?;
-        let mut original = Audit::new(&channels, density);
-        let mut expected = Audit::new(&channels, density);
+        let mut original = Audit::new(&channels, density, light);
+        let mut expected = Audit::new(&channels, density, light);
         for y in 0..layout.h {
             crate::guard::check();
             reserve_row(&reader, y, writer.retained(), available)?;
@@ -653,6 +843,7 @@ fn run_inner(a: &Value, density: bool) -> Res<Value> {
                 &route,
                 &map,
                 c.edit,
+                &groups,
                 true,
                 &mut original,
                 Some(&mut expected),
@@ -667,7 +858,7 @@ fn run_inner(a: &Value, density: bool) -> Res<Value> {
         let part = reader.source.part_index;
         let src = original.finish(&channels)?;
         let want = expected.finish(&channels)?;
-        check_preserved(&src, &want, density)?;
+        check_preserved(&src, &want, density, &c.groups)?;
         drop(reader);
         drop(map);
         writer.finish()?;
@@ -691,9 +882,10 @@ fn run_inner(a: &Value, density: bool) -> Res<Value> {
         {
             return err("native deep output declaration, layout, clock or exact manifest changed upon reopen");
         }
-        let route = Routes::new(&check, req, true)?;
+        let route = Routes::new_with_extra(&check, req, true, c.groups.len() * 3)?;
+        let groups = bind_groups(&check, &route, &c.groups)?;
         let map = mapping(&check, req)?;
-        let mut verified = Audit::new(&channels, density);
+        let mut verified = Audit::new(&channels, density, light);
         for y in 0..layout.h {
             crate::guard::check();
             reserve_row(&check, y, 0, available)?;
@@ -704,6 +896,7 @@ fn run_inner(a: &Value, density: bool) -> Res<Value> {
                 &route,
                 &map,
                 c.edit,
+                &groups,
                 false,
                 &mut verified,
                 None,
@@ -745,7 +938,7 @@ fn run_inner(a: &Value, density: bool) -> Res<Value> {
         "id_channel":req.id_channel,"id_high_channel":req.id_high_channel,"id_manifest_semantic_sha256":semantic,"frames":frames});
     let gain = match c.edit {
         Edit::Radiance(g) => g,
-        Edit::Density(_) => [1.; 3],
+        Edit::Density(_) | Edit::LightGroups => [1.; 3],
     };
     let mut p = json!({"model":MODEL,"scope":"original deep associated FLOAT RGB gain only; all samples including occluded remain available; no visibility baked, no geometry reconstructed or flat RGBA proxy",
         "id_manifest_lifetime":lifetime,"selected":selected,"gain_rgb_binary32":gain,"compression":c.compression.label(),"tile_size":c.tile,
@@ -764,6 +957,14 @@ fn run_inner(a: &Value, density: bool) -> Res<Value> {
         p["unselected_original_component_and_general_opacity_verified"] = json!(true);
         p["unselected_original_radiance_verified"] = json!(true);
         p["finite_positive_density_endpoint_collapse_refused"] = json!(true);
+    }
+    if light {
+        p["model"] = json!("reviewed_selected_native_chromatic_deep_light_groups_v1");
+        p["scope"]=json!("selected original material records only; reviewed stored disjoint additive component-associated RGB groups and direct original beauty residual; no inferred light decomposition, opacity edits, new BRDF or visibility bake");
+        p.as_object_mut().unwrap().remove("gain_rgb_binary32");
+        p["additive_group_contract"] = json!(GROUP_CONTRACT);
+        p["groups"] = json!(c.groups);
+        p["original_unselected_group_and_unity_channel_words_verified"] = json!(true);
     }
     for (name, v) in [("manifest.json", &m), ("provenance.json", &p)] {
         let path = stage.dir.join(name);

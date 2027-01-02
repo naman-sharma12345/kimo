@@ -175,6 +175,38 @@ mod tests {
         enc.write_image::<RGB16>(1, 1, &rgb).unwrap();
     }
     #[test]
+    fn reviewed_displacement_consumes_frozen_scalar_after_same_stat_substitution_then_refuses_final_gate() {
+        use crate::threed::scene_displacement::{Binding,Plan};
+        let d=Temp::new();let original_map=d.0.join("height.tiff");let alternate=d.0.join("flat.tiff");
+        write(&original_map,[65535;3]);write(&alternate,[0;3]);
+        let original=fs::read(&original_map).unwrap();let substitute=fs::read(&alternate).unwrap();
+        assert_eq!(original.len(),substitute.len());
+        let stamp=fs::metadata(&original_map).unwrap().modified().unwrap();
+        let entry:ReviewedTexture=serde_json::from_value(serde_json::json!({
+            "source_path":original_map,"bytes":original.len(),"sha256":crate::deps::sha256_hex(&original),"domain":{"kind":"data"}
+        })).unwrap();
+        let v=|p:[f64;3],uv:[f64;2]|serde_json::json!({"position":p,"normal":[0,0,-1],"uv":uv,"tangent":[1,0,0,-1]});
+        let mut scene:crate::threed::scene::Scene=serde_json::from_value(serde_json::json!({
+            "sources":[{"kind":"stream","stream":{"vertices":[v([0.,0.,0.],[0.,0.]),v([1.,0.,0.],[1.,0.]),v([1.,1.,0.],[1.,1.]),v([0.,1.,0.],[0.,1.])],"indices":[[0,2,1],[0,3,2]]}}],
+            "nodes":[{"source":0,"world":[[1,0,0,0],[0,1,0,0],[0,0,1,2],[0,0,0,1]],"material":0}],
+            "materials":[{"albedo":[1,1,1],"metallic":0,"roughness":0.5,"base":null,"metal_rough":null,"occlusion":null,"normal":null,"ao_strength":1,"normal_scale":1,"double_sided":false}],
+            "lights":[],"camera":{"eye":[0,0,0],"pan":0,"tilt":0,"roll":0,"sensor_height":1,"focal_length":1,"near":0.1}
+        })).unwrap();
+        let binding:Binding=serde_json::from_value(serde_json::json!({"source":0,"map":0,"subdivisions":2,"amplitude":0.5,"midlevel":0,"direction":{"kind":"constant","unit":[0,0,-1]}})).unwrap();
+        let plan=Plan::new(&scene,&[binding],1,1).unwrap();
+        let mut prepared=ReviewedTextures::new(vec![entry.clone()]).unwrap().prepare(&d.0,0).unwrap();
+        fs::write(&original_map,&substitute).unwrap();
+        fs::OpenOptions::new().write(true).open(&original_map).unwrap().set_times(fs::FileTimes::new().set_modified(stamp)).unwrap();
+        let stats=plan.apply(&mut scene,&prepared.set).unwrap();
+        let crate::threed::scene::Source::Stream{stream}=&scene.sources[0]else{panic!("expected actual displaced stream")};
+        assert_eq!(stream.indices.len(),8);
+        assert!(stream.vertices.iter().all(|p|p.position[2]==-0.5),"displacement uses frozen white map, not replacement");
+        assert_eq!(stats.actual_map_texel_fetches,36);assert_eq!(stats.actual_unique_scalar_validation_texels,1);
+        prepared.set=TextureSet::prepare(&[],0).unwrap();
+        assert!(prepared.verify_originals().unwrap_err().contains("changed"));
+        assert!(ReviewedTextures::new(vec![entry]).unwrap().prepare(&d.0,0).is_err());
+    }
+    #[test]
     fn reviewed_texture_prepared_snapshot_survives_same_stat_substitution_but_final_gate_refuses() {
         let d = Temp::new();
         let red = d.0.join("red.tiff");

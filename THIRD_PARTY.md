@@ -539,3 +539,18 @@ The vision unit tests bundle one picture, `src/vision/testdata/astronaut_176x220
 | `zmij` | 1.0.23 | `MIT` | LWM |
 
 </details>
+
+## Optional CineCert AS-DCP sound-track bridge
+
+The optional `tools/asdcp/kimo_asdcp_sound.cpp` bridge can be built
+locally against the unmodified CineCert AS-DCP Lib release 2.13.2,
+commit `d53aac87d1e52d71bbc47631911e75e01e6ad328`, for cinema PCM24
+sound Track File wrapping and verification. The SDK and compiled
+binary are not bundled or automatically downloaded; the user/operator
+configures an explicitly trusted, hash-pinned local executable. The
+upstream BSD-style copyright/license/disclaimer, including its other
+component notices, is retained in
+[`tools/asdcp/LICENSE.asdcplib.txt`](tools/asdcp/LICENSE.asdcplib.txt).
+See [local build/integration guidance](tools/asdcp/README.md).
+The SDK's authors do not endorse Kimo. No DCI or proprietary-format
+certification is implied.

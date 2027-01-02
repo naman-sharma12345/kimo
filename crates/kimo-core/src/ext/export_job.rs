@@ -647,7 +647,7 @@ fn start(ss: &Session, a: &Value, resume: bool) -> Result<Value, String> {
     // older unqualified direct encode or speculative hybrid cut bypass.
     let try_copy = !resume && a.get("fast").and_then(|v| v.as_bool()) != Some(false);
     let fast = if try_copy { crate::render::certified_copy::CertifiedCopy::prepare(&ss.project) } else { Err("off".to_string()) };
-    let hybrid = hybrid && !try_copy && !crate::render::original_vfr::has_project(&ss.project);
+    let hybrid = hybrid && !try_copy && !crate::render::original_vfr::has_project(&ss.project) && !crate::ext::verified_dpx::has_project(&ss.project) && !crate::ext::verified_dng::has_project(&ss.project) && !crate::ext::verified_op1a_source::has_project(&ss.project);
     // Certified reuse is separately qualified from lossless copy. Only
     // actual bound original checkouts may seed exact dependency keys.
     let mut bound=if fast.is_err()&&!hybrid{vjob::JobSources::prepare(&ss.project).ok()}else{None};

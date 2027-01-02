@@ -115,10 +115,11 @@ def gel(o,d,end):
     x0,x1,y0,y1=GEL;inside=(t>0.)&(t<end)&(p[...,0]>=x0)&(p[...,0]<=x1)&(p[...,1]>=y0)&(p[...,1]<=y1)
     return np.exp(-np.where(inside[...,None],TAU/abs(normalized(d)[...,2,None]),0.))
 
-def oracle(frame,plate,beams,mode=''):
+def oracle(frame,plate,beams,mode='',calibrated_rays=None):
     h,w=plate.shape[:2];origin=np.array([-.177+.49*(frame-100)/4,0.,0.])
     y,x,sy,sx=np.indices((h,w,2,2))
     d=np.stack([(x+(sx+.5)/2-w/2)/h,(y+(sy+.5)/2-h/2)/h,np.ones_like(x)],-1)
+    if calibrated_rays is not None:d=calibrated_rays
     o=np.broadcast_to(origin,d.shape);view=normalized(-d);nv=-view[...,2,None]
     out=np.zeros((h,w,3));untouched=np.ones((h,w,3),bool)
     stats=dict(foreground=0,foreground_blocks=0,receiver_blocks=0,dq_foreground=0,lbs_foreground=0,fg_probe=0,rec_probe=0)

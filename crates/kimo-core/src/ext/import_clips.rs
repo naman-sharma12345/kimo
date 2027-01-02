@@ -65,6 +65,9 @@ fn run(ss: &mut Session, a: &Value) -> Result<Value, String> {
         let new_id = ss.project.gen_id("clip");
 
         if let Source::Media { asset } = &new_clip.source {
+            if crate::ext::aaf_tools::verified_external_edit::registered_asset(&source,asset){return Err("import_clips cannot detach reviewed AAF original MobID/slot provenance; open its verified portable project".into())}
+            if crate::ext::verified_op1a_source::registered_asset(&source,asset){return Err("import_clips cannot detach verified foreign OP1a native source binding; open portable project or render reviewed plates".into())}
+            if source.editorial.verified_dng.contains_key(asset){return Err("import_clips cannot detach verified DNG CFA calibration from its native project; use verified DNG ingest or reviewed rendered plate".into())}
             let src_asset = source.assets.get(asset).ok_or_else(|| format!("clip '{cid}' references asset '{asset}' which is missing from its own source project"))?.clone();
             // Reuse an asset already in the destination with the exact same file path; otherwise import it fresh.
             let dest_asset_id = match ss.project.assets.iter().find(|(_, a)| a.path == src_asset.path).map(|(id, _)| id.clone()) {

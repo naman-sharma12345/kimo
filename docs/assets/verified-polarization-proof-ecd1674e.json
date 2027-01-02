@@ -1,0 +1,1108 @@
+{
+  "binary_sha256": "c93ff830a693d3d6395454b41bdc9bb0e06690bcea8aa1642767e074fe724bf4",
+  "sdk": "3.5.5",
+  "stock_provenance": {
+    "speedboat.webm": {
+      "sha1": "c696ff910e3b1f0812b418f39902f472d5be1b8b",
+      "sha256": "54ae5e5fc70a655c78605ff5e4d3570dc16f136af60baaa6d64a78733b36cacb",
+      "author": "bellergy",
+      "page": "https://commons.wikimedia.org/wiki/File:Aerial_Shot_Of_Sea_With_Speedboat.webm",
+      "license": "CC0 1.0"
+    },
+    "mthood.webm": {
+      "sha1": "3835d09b8ed499b1f808c39789da5be9c7990381",
+      "sha256": "594a274c6913561522863d3b0cf0e2e7721805813bf17d6ed4e9a3310bab3ba6",
+      "author": "Pastelitodepapa",
+      "page": "https://commons.wikimedia.org/wiki/File:Mt_Hood_Aerial_View.webm",
+      "license": "CC0 1.0"
+    }
+  },
+  "stats": {
+    "native_words": 552960,
+    "svd_exact_words": 552960,
+    "max_svd_error": 0.0,
+    "max_known_control_error": 2.384185791015625e-07,
+    "protected_exact_pixels": 32400,
+    "before_clean_rms": 0.8600550560107422,
+    "after_clean_rms": 2.2471084524349777e-08,
+    "max_independent_heldout_residual": 2.269049743652829e-07,
+    "max_model_uncertainty": 5.117509341058209e-07,
+    "max_output_uncertainty": 5.713556546154022e-07,
+    "exact_black_channels_per_removal": 225,
+    "design_condition": 1.4142135623730951,
+    "negative_requests": 27,
+    "verified_ingest_frames": 3,
+    "null_polarization_words": 184320,
+    "null_polarization_exact_oracle_words": 184320,
+    "null_polarization_max_oracle_error": 0.0,
+    "null_polarization_max_base_error": 2.384185791015625e-07,
+    "null_polarization_same_word_distinct_sources": 6,
+    "timeline_replay_max_associated_error": 0.0,
+    "warm_replay_exact_words": 184320
+  },
+  "rows": [
+    {
+      "operation": "removed",
+      "frame": 1601,
+      "words": 61440,
+      "svd_exact_words": 61440,
+      "max_svd_error": 0.0,
+      "max_known_control_error": 1.1920928955078125e-07,
+      "independent_known_stokes_error": 2.1604437356776955e-07,
+      "independent_svd_min_physical_margin": 0.015259018293253379,
+      "protected_exact_pixels": 3600,
+      "native": {
+        "active_pixels": 11760,
+        "exact_all_recorded_dark_channels": 75,
+        "input_rgba_f32le_sha256": {
+          "base": "b275357921c1b896362a74b4c980bf529dbe0eee740a6d00edcfdd9c0711b616",
+          "heldout_0_capture": "91df8fb69303f22a94b0ff8dac69ab9c2e4a8baeb5b19465c35aa841fd787ac1",
+          "heldout_0_visibility": "e22782f71e9848bf45420a2aada59753b33c996964c3489f8a4fb44bf84f4612",
+          "heldout_1_capture": "77c8b0dde3e696993e6b94f0f40831dba4e2461044636dcc2f231c38309aa276",
+          "heldout_1_visibility": "5567d4041418d59df426fe238dac6465ea10f5be4c97918d430f23106ef8ab47",
+          "repair_region": "7cebd2aa98fa3fc07ab0026b0de92c55a01ada6716107105ad2d3213815d865c",
+          "training_0_capture": "fba58b361bb51c29229b59c9002129c5345572c00a15c574c14eb7bf59fa2aa4",
+          "training_0_visibility": "4339b7d0c0222fd0f41d5e04455576c0e5ca9e875190fc70ccc6a4390fd55e14",
+          "training_1_capture": "f952219399eee5581575fd147281be95c457274e44b752fbacaceeafbb72faf1",
+          "training_1_visibility": "024b85993224d301a8049dc14fd33a9c0bc2d5538fd2e78114063da6b862c233",
+          "training_2_capture": "7971b6586331ddbb533e6ecfab211e5b033c3d575672a7e931d485a4c92f8c56",
+          "training_2_visibility": "1ee408e45b32b0baa3aaa8441438a21c57149ee639d2cdfc2559d2c701b5d107",
+          "training_3_capture": "63e2cac1c9cdddf62a5c5718f40f2cf612e90086290bbf0ca527255829bae5c1",
+          "training_3_visibility": "604ef2b3183db6866908f8454b6663cd9dba20ef245bfc3fb6fa42b8bf9696e9"
+        },
+        "max_calibrated_observation_uncertainty": 1.362392532568354e-07,
+        "max_degree_of_linear_polarization": 0.9800944515249546,
+        "max_heldout_residual": [
+          2.139433097347876e-07,
+          9.742002293755547e-08
+        ],
+        "max_heldout_residual_bound": [
+          4.892139806689904e-07,
+          3.170057995999424e-07
+        ],
+        "max_measured_intensity": 2.9189402421315513,
+        "max_measured_linear_polarization": 2.1246866712557777,
+        "max_model_uncertainty": 3.491627952653229e-07,
+        "max_opposing_pair_residual": 2.1507689984545664e-07,
+        "max_opposing_pair_residual_bound": 4.544146214679242e-07,
+        "max_output_uncertainty": 4.087674965189713e-07,
+        "measured_rgb_channels": 35280,
+        "min_certified_physical_margin": 0.015258942154433146,
+        "output_rgba_f32le_sha256": "61a6c50a6240f81e8f850c3ef19c0a263c04fa8dfdf26469ec8cb2921cf43025",
+        "protected_exact_pixels": 3600,
+        "source_frame": 1601
+      }
+    },
+    {
+      "operation": "removed",
+      "frame": 1602,
+      "words": 61440,
+      "svd_exact_words": 61440,
+      "max_svd_error": 0.0,
+      "max_known_control_error": 2.384185791015625e-07,
+      "independent_known_stokes_error": 2.7365810344250926e-07,
+      "independent_svd_min_physical_margin": 0.03143875601022722,
+      "protected_exact_pixels": 3600,
+      "native": {
+        "active_pixels": 11760,
+        "exact_all_recorded_dark_channels": 75,
+        "input_rgba_f32le_sha256": {
+          "base": "e691d4b6bf729e3c23dadeb2909bc623ce63801d985a340f747bdc6a550a7220",
+          "heldout_0_capture": "838893a361fb64988db40b1eca64d23f597ebf0e9c59732e148669ee7054a11c",
+          "heldout_0_visibility": "5567d4041418d59df426fe238dac6465ea10f5be4c97918d430f23106ef8ab47",
+          "heldout_1_capture": "7d4b4701287b213919caa6baf5bec5647a9b5e59d3320bc17db57eb733cb97e1",
+          "heldout_1_visibility": "cbbcee440f5372427b9e127e5278ea02f90f5691a14eaaec0e9e7c7f2a178805",
+          "repair_region": "7cebd2aa98fa3fc07ab0026b0de92c55a01ada6716107105ad2d3213815d865c",
+          "training_0_capture": "1f69998f7d9c9765783aa50e7024b3f29d076881aa3d4448cf044c589c32a479",
+          "training_0_visibility": "024b85993224d301a8049dc14fd33a9c0bc2d5538fd2e78114063da6b862c233",
+          "training_1_capture": "1145977c2ae5cbb24b2a8af1abb3be71e246462727c0e43d6a29ed3f841d11db",
+          "training_1_visibility": "1ee408e45b32b0baa3aaa8441438a21c57149ee639d2cdfc2559d2c701b5d107",
+          "training_2_capture": "46af295ca9c8c56a2e8a269ecd7bff073a18104a1aec516fc34ed04263883e29",
+          "training_2_visibility": "604ef2b3183db6866908f8454b6663cd9dba20ef245bfc3fb6fa42b8bf9696e9",
+          "training_3_capture": "7626d328f5e760b4c448db7e8200ee547072479b45c3f2722c7bfe2a7d2fb33e",
+          "training_3_visibility": "e22782f71e9848bf45420a2aada59753b33c996964c3489f8a4fb44bf84f4612"
+        },
+        "max_calibrated_observation_uncertainty": 1.9073495668531053e-07,
+        "max_degree_of_linear_polarization": 0.9610181421532675,
+        "max_heldout_residual": [
+          2.269049743652829e-07,
+          1.8855026295838684e-07
+        ],
+        "max_heldout_residual_bound": [
+          5.441461021431301e-07,
+          4.871747131202694e-07
+        ],
+        "max_measured_intensity": 3.9481988554909115,
+        "max_measured_linear_polarization": 2.7526509822583267,
+        "max_model_uncertainty": 5.117509341058209e-07,
+        "max_opposing_pair_residual": 2.3160661966059592e-07,
+        "max_opposing_pair_residual_bound": 5.597162529103188e-07,
+        "max_output_uncertainty": 5.713556546154022e-07,
+        "measured_rgb_channels": 35280,
+        "min_certified_physical_margin": 0.03143871026983791,
+        "output_rgba_f32le_sha256": "f6bf39a683ee774ec30f0b3f398dfe1441c8a8b2583342ff920e819c0abfc176",
+        "protected_exact_pixels": 3600,
+        "source_frame": 1602
+      }
+    },
+    {
+      "operation": "removed",
+      "frame": 1603,
+      "words": 61440,
+      "svd_exact_words": 61440,
+      "max_svd_error": 0.0,
+      "max_known_control_error": 1.1920928955078125e-07,
+      "independent_known_stokes_error": 2.0852789891914195e-07,
+      "independent_svd_min_physical_margin": 0.02113714666614097,
+      "protected_exact_pixels": 3600,
+      "native": {
+        "active_pixels": 11760,
+        "exact_all_recorded_dark_channels": 75,
+        "input_rgba_f32le_sha256": {
+          "base": "f2b5f2545a11e459ee39dd2b67924ad835fa34391eaa1b7b0bdba431241dbd14",
+          "heldout_0_capture": "76a7a3818d03eb06f6b46b5b23f3fc46875025867b3ff720fa4ddee60440c58d",
+          "heldout_0_visibility": "cbbcee440f5372427b9e127e5278ea02f90f5691a14eaaec0e9e7c7f2a178805",
+          "heldout_1_capture": "676af9c7ed21777865ef60f383e404f75bdce61d3c4d5fb6dcd5cb9fcd8db873",
+          "heldout_1_visibility": "4339b7d0c0222fd0f41d5e04455576c0e5ca9e875190fc70ccc6a4390fd55e14",
+          "repair_region": "7cebd2aa98fa3fc07ab0026b0de92c55a01ada6716107105ad2d3213815d865c",
+          "training_0_capture": "27a1f3f9990cfabaa56b4a1f941530a29c6f5de5223fd0dd0188e5ab1acfbd27",
+          "training_0_visibility": "1ee408e45b32b0baa3aaa8441438a21c57149ee639d2cdfc2559d2c701b5d107",
+          "training_1_capture": "86689c7a95f03ecfa58b5b3cb846363aa1c9f53148d2bda360a9110d7ab16e45",
+          "training_1_visibility": "604ef2b3183db6866908f8454b6663cd9dba20ef245bfc3fb6fa42b8bf9696e9",
+          "training_2_capture": "950d0ce71f657e8ad70ae6495adac8d394442d476695ba5b0fe4bc1bee59bdf9",
+          "training_2_visibility": "e22782f71e9848bf45420a2aada59753b33c996964c3489f8a4fb44bf84f4612",
+          "training_3_capture": "9ed0b6bdb836cb50d622234770d5c38de52c9a8e6d152eb9a10fe42e9af64da0",
+          "training_3_visibility": "5567d4041418d59df426fe238dac6465ea10f5be4c97918d430f23106ef8ab47"
+        },
+        "max_calibrated_observation_uncertainty": 1.2715664901936842e-07,
+        "max_degree_of_linear_polarization": 0.9872345873466173,
+        "max_heldout_residual": [
+          1.2749157685121304e-07,
+          1.9840242515556383e-07
+        ],
+        "max_heldout_residual_bound": [
+          3.208876104170552e-07,
+          4.485579394447585e-07
+        ],
+        "max_measured_intensity": 3.2482480900628223,
+        "max_measured_linear_polarization": 3.1846395849004026,
+        "max_model_uncertainty": 2.8874004055060325e-07,
+        "max_opposing_pair_residual": 2.0038513914855116e-07,
+        "max_opposing_pair_residual_bound": 4.2262548652264993e-07,
+        "max_output_uncertainty": 3.185424116537878e-07,
+        "measured_rgb_channels": 35280,
+        "min_certified_physical_margin": 0.02113701798992872,
+        "output_rgba_f32le_sha256": "c37ddb9424ce6e570793b171a3f6094481eb108447d8c110a49ba9e53d9b64ed",
+        "protected_exact_pixels": 3600,
+        "source_frame": 1603
+      }
+    },
+    {
+      "operation": "analyzer",
+      "frame": 1601,
+      "words": 61440,
+      "svd_exact_words": 61440,
+      "max_svd_error": 0.0,
+      "max_known_control_error": 2.384185791015625e-07,
+      "independent_known_stokes_error": 2.1604437356776955e-07,
+      "independent_svd_min_physical_margin": 0.015259018293253379,
+      "protected_exact_pixels": 3600,
+      "native": {
+        "active_pixels": 11760,
+        "exact_all_recorded_dark_channels": 75,
+        "input_rgba_f32le_sha256": {
+          "base": "b275357921c1b896362a74b4c980bf529dbe0eee740a6d00edcfdd9c0711b616",
+          "heldout_0_capture": "91df8fb69303f22a94b0ff8dac69ab9c2e4a8baeb5b19465c35aa841fd787ac1",
+          "heldout_0_visibility": "e22782f71e9848bf45420a2aada59753b33c996964c3489f8a4fb44bf84f4612",
+          "heldout_1_capture": "77c8b0dde3e696993e6b94f0f40831dba4e2461044636dcc2f231c38309aa276",
+          "heldout_1_visibility": "5567d4041418d59df426fe238dac6465ea10f5be4c97918d430f23106ef8ab47",
+          "repair_region": "7cebd2aa98fa3fc07ab0026b0de92c55a01ada6716107105ad2d3213815d865c",
+          "training_0_capture": "fba58b361bb51c29229b59c9002129c5345572c00a15c574c14eb7bf59fa2aa4",
+          "training_0_visibility": "4339b7d0c0222fd0f41d5e04455576c0e5ca9e875190fc70ccc6a4390fd55e14",
+          "training_1_capture": "f952219399eee5581575fd147281be95c457274e44b752fbacaceeafbb72faf1",
+          "training_1_visibility": "024b85993224d301a8049dc14fd33a9c0bc2d5538fd2e78114063da6b862c233",
+          "training_2_capture": "7971b6586331ddbb533e6ecfab211e5b033c3d575672a7e931d485a4c92f8c56",
+          "training_2_visibility": "1ee408e45b32b0baa3aaa8441438a21c57149ee639d2cdfc2559d2c701b5d107",
+          "training_3_capture": "63e2cac1c9cdddf62a5c5718f40f2cf612e90086290bbf0ca527255829bae5c1",
+          "training_3_visibility": "604ef2b3183db6866908f8454b6663cd9dba20ef245bfc3fb6fa42b8bf9696e9"
+        },
+        "max_calibrated_observation_uncertainty": 1.362392532568354e-07,
+        "max_degree_of_linear_polarization": 0.9800944515249546,
+        "max_heldout_residual": [
+          2.139433097347876e-07,
+          9.742002293755547e-08
+        ],
+        "max_heldout_residual_bound": [
+          4.892139806689904e-07,
+          3.170057995999424e-07
+        ],
+        "max_measured_intensity": 2.9189402421315513,
+        "max_measured_linear_polarization": 2.1246866712557777,
+        "max_model_uncertainty": 3.491627952653229e-07,
+        "max_opposing_pair_residual": 2.1507689984545664e-07,
+        "max_opposing_pair_residual_bound": 4.544146214679242e-07,
+        "max_output_uncertainty": 2.854009104392559e-07,
+        "measured_rgb_channels": 35280,
+        "min_certified_physical_margin": 0.015258942154433146,
+        "output_rgba_f32le_sha256": "3061e343097d523adfa8682dd6d602e4ac9bc520cddfc943580a6969520484c7",
+        "protected_exact_pixels": 3600,
+        "source_frame": 1601
+      }
+    },
+    {
+      "operation": "analyzer",
+      "frame": 1602,
+      "words": 61440,
+      "svd_exact_words": 61440,
+      "max_svd_error": 0.0,
+      "max_known_control_error": 2.384185791015625e-07,
+      "independent_known_stokes_error": 2.7365810344250926e-07,
+      "independent_svd_min_physical_margin": 0.03143875601022722,
+      "protected_exact_pixels": 3600,
+      "native": {
+        "active_pixels": 11760,
+        "exact_all_recorded_dark_channels": 75,
+        "input_rgba_f32le_sha256": {
+          "base": "e691d4b6bf729e3c23dadeb2909bc623ce63801d985a340f747bdc6a550a7220",
+          "heldout_0_capture": "838893a361fb64988db40b1eca64d23f597ebf0e9c59732e148669ee7054a11c",
+          "heldout_0_visibility": "5567d4041418d59df426fe238dac6465ea10f5be4c97918d430f23106ef8ab47",
+          "heldout_1_capture": "7d4b4701287b213919caa6baf5bec5647a9b5e59d3320bc17db57eb733cb97e1",
+          "heldout_1_visibility": "cbbcee440f5372427b9e127e5278ea02f90f5691a14eaaec0e9e7c7f2a178805",
+          "repair_region": "7cebd2aa98fa3fc07ab0026b0de92c55a01ada6716107105ad2d3213815d865c",
+          "training_0_capture": "1f69998f7d9c9765783aa50e7024b3f29d076881aa3d4448cf044c589c32a479",
+          "training_0_visibility": "024b85993224d301a8049dc14fd33a9c0bc2d5538fd2e78114063da6b862c233",
+          "training_1_capture": "1145977c2ae5cbb24b2a8af1abb3be71e246462727c0e43d6a29ed3f841d11db",
+          "training_1_visibility": "1ee408e45b32b0baa3aaa8441438a21c57149ee639d2cdfc2559d2c701b5d107",
+          "training_2_capture": "46af295ca9c8c56a2e8a269ecd7bff073a18104a1aec516fc34ed04263883e29",
+          "training_2_visibility": "604ef2b3183db6866908f8454b6663cd9dba20ef245bfc3fb6fa42b8bf9696e9",
+          "training_3_capture": "7626d328f5e760b4c448db7e8200ee547072479b45c3f2722c7bfe2a7d2fb33e",
+          "training_3_visibility": "e22782f71e9848bf45420a2aada59753b33c996964c3489f8a4fb44bf84f4612"
+        },
+        "max_calibrated_observation_uncertainty": 1.9073495668531053e-07,
+        "max_degree_of_linear_polarization": 0.9610181421532675,
+        "max_heldout_residual": [
+          2.269049743652829e-07,
+          1.8855026295838684e-07
+        ],
+        "max_heldout_residual_bound": [
+          5.441461021431301e-07,
+          4.871747131202694e-07
+        ],
+        "max_measured_intensity": 3.9481988554909115,
+        "max_measured_linear_polarization": 2.7526509822583267,
+        "max_model_uncertainty": 5.117509341058209e-07,
+        "max_opposing_pair_residual": 2.3160661966059592e-07,
+        "max_opposing_pair_residual_bound": 5.597162529103188e-07,
+        "max_output_uncertainty": 3.70647048474345e-07,
+        "measured_rgb_channels": 35280,
+        "min_certified_physical_margin": 0.03143871026983791,
+        "output_rgba_f32le_sha256": "c54d38e8794b968d3c728b691380c8d2407391187588051886a8b9f155358820",
+        "protected_exact_pixels": 3600,
+        "source_frame": 1602
+      }
+    },
+    {
+      "operation": "analyzer",
+      "frame": 1603,
+      "words": 61440,
+      "svd_exact_words": 61440,
+      "max_svd_error": 0.0,
+      "max_known_control_error": 2.384185791015625e-07,
+      "independent_known_stokes_error": 2.0852789891914195e-07,
+      "independent_svd_min_physical_margin": 0.02113714666614097,
+      "protected_exact_pixels": 3600,
+      "native": {
+        "active_pixels": 11760,
+        "exact_all_recorded_dark_channels": 75,
+        "input_rgba_f32le_sha256": {
+          "base": "f2b5f2545a11e459ee39dd2b67924ad835fa34391eaa1b7b0bdba431241dbd14",
+          "heldout_0_capture": "76a7a3818d03eb06f6b46b5b23f3fc46875025867b3ff720fa4ddee60440c58d",
+          "heldout_0_visibility": "cbbcee440f5372427b9e127e5278ea02f90f5691a14eaaec0e9e7c7f2a178805",
+          "heldout_1_capture": "676af9c7ed21777865ef60f383e404f75bdce61d3c4d5fb6dcd5cb9fcd8db873",
+          "heldout_1_visibility": "4339b7d0c0222fd0f41d5e04455576c0e5ca9e875190fc70ccc6a4390fd55e14",
+          "repair_region": "7cebd2aa98fa3fc07ab0026b0de92c55a01ada6716107105ad2d3213815d865c",
+          "training_0_capture": "27a1f3f9990cfabaa56b4a1f941530a29c6f5de5223fd0dd0188e5ab1acfbd27",
+          "training_0_visibility": "1ee408e45b32b0baa3aaa8441438a21c57149ee639d2cdfc2559d2c701b5d107",
+          "training_1_capture": "86689c7a95f03ecfa58b5b3cb846363aa1c9f53148d2bda360a9110d7ab16e45",
+          "training_1_visibility": "604ef2b3183db6866908f8454b6663cd9dba20ef245bfc3fb6fa42b8bf9696e9",
+          "training_2_capture": "950d0ce71f657e8ad70ae6495adac8d394442d476695ba5b0fe4bc1bee59bdf9",
+          "training_2_visibility": "e22782f71e9848bf45420a2aada59753b33c996964c3489f8a4fb44bf84f4612",
+          "training_3_capture": "9ed0b6bdb836cb50d622234770d5c38de52c9a8e6d152eb9a10fe42e9af64da0",
+          "training_3_visibility": "5567d4041418d59df426fe238dac6465ea10f5be4c97918d430f23106ef8ab47"
+        },
+        "max_calibrated_observation_uncertainty": 1.2715664901936842e-07,
+        "max_degree_of_linear_polarization": 0.9872345873466173,
+        "max_heldout_residual": [
+          1.2749157685121304e-07,
+          1.9840242515556383e-07
+        ],
+        "max_heldout_residual_bound": [
+          3.208876104170552e-07,
+          4.485579394447585e-07
+        ],
+        "max_measured_intensity": 3.2482480900628223,
+        "max_measured_linear_polarization": 3.1846395849004026,
+        "max_model_uncertainty": 2.8874004055060325e-07,
+        "max_opposing_pair_residual": 2.0038513914855116e-07,
+        "max_opposing_pair_residual_bound": 4.2262548652264993e-07,
+        "max_output_uncertainty": 2.4970531965923536e-07,
+        "measured_rgb_channels": 35280,
+        "min_certified_physical_margin": 0.02113701798992872,
+        "output_rgba_f32le_sha256": "f9f1107dd68ed2a2ddf38e42083f2743793dbf9df4f4d2ae0c4350e0e6e82409",
+        "protected_exact_pixels": 3600,
+        "source_frame": 1603
+      }
+    },
+    {
+      "operation": "heldout-analyzer",
+      "frame": 1601,
+      "words": 61440,
+      "svd_exact_words": 61440,
+      "max_svd_error": 0.0,
+      "max_known_control_error": 2.384185791015625e-07,
+      "independent_known_stokes_error": 2.1604437356776955e-07,
+      "independent_svd_min_physical_margin": 0.015259018293253379,
+      "protected_exact_pixels": 3600,
+      "native": {
+        "active_pixels": 11760,
+        "exact_all_recorded_dark_channels": 75,
+        "input_rgba_f32le_sha256": {
+          "base": "b275357921c1b896362a74b4c980bf529dbe0eee740a6d00edcfdd9c0711b616",
+          "heldout_0_capture": "91df8fb69303f22a94b0ff8dac69ab9c2e4a8baeb5b19465c35aa841fd787ac1",
+          "heldout_0_visibility": "e22782f71e9848bf45420a2aada59753b33c996964c3489f8a4fb44bf84f4612",
+          "heldout_1_capture": "77c8b0dde3e696993e6b94f0f40831dba4e2461044636dcc2f231c38309aa276",
+          "heldout_1_visibility": "5567d4041418d59df426fe238dac6465ea10f5be4c97918d430f23106ef8ab47",
+          "repair_region": "7cebd2aa98fa3fc07ab0026b0de92c55a01ada6716107105ad2d3213815d865c",
+          "training_0_capture": "fba58b361bb51c29229b59c9002129c5345572c00a15c574c14eb7bf59fa2aa4",
+          "training_0_visibility": "4339b7d0c0222fd0f41d5e04455576c0e5ca9e875190fc70ccc6a4390fd55e14",
+          "training_1_capture": "f952219399eee5581575fd147281be95c457274e44b752fbacaceeafbb72faf1",
+          "training_1_visibility": "024b85993224d301a8049dc14fd33a9c0bc2d5538fd2e78114063da6b862c233",
+          "training_2_capture": "7971b6586331ddbb533e6ecfab211e5b033c3d575672a7e931d485a4c92f8c56",
+          "training_2_visibility": "1ee408e45b32b0baa3aaa8441438a21c57149ee639d2cdfc2559d2c701b5d107",
+          "training_3_capture": "63e2cac1c9cdddf62a5c5718f40f2cf612e90086290bbf0ca527255829bae5c1",
+          "training_3_visibility": "604ef2b3183db6866908f8454b6663cd9dba20ef245bfc3fb6fa42b8bf9696e9"
+        },
+        "max_calibrated_observation_uncertainty": 1.362392532568354e-07,
+        "max_degree_of_linear_polarization": 0.9800944515249546,
+        "max_heldout_residual": [
+          2.139433097347876e-07,
+          9.742002293755547e-08
+        ],
+        "max_heldout_residual_bound": [
+          4.892139806689904e-07,
+          3.170057995999424e-07
+        ],
+        "max_measured_intensity": 2.9189402421315513,
+        "max_measured_linear_polarization": 2.1246866712557777,
+        "max_model_uncertainty": 3.491627952653229e-07,
+        "max_opposing_pair_residual": 2.1507689984545664e-07,
+        "max_opposing_pair_residual_bound": 4.544146214679242e-07,
+        "max_output_uncertainty": 2.9325798960633634e-07,
+        "measured_rgb_channels": 35280,
+        "min_certified_physical_margin": 0.015258942154433146,
+        "output_rgba_f32le_sha256": "4baa38289cfc3caad1a91b112a7598be2fc2a579c3f110878b642bdd8ea05cd4",
+        "protected_exact_pixels": 3600,
+        "source_frame": 1601
+      }
+    },
+    {
+      "operation": "heldout-analyzer",
+      "frame": 1602,
+      "words": 61440,
+      "svd_exact_words": 61440,
+      "max_svd_error": 0.0,
+      "max_known_control_error": 2.384185791015625e-07,
+      "independent_known_stokes_error": 2.7365810344250926e-07,
+      "independent_svd_min_physical_margin": 0.03143875601022722,
+      "protected_exact_pixels": 3600,
+      "native": {
+        "active_pixels": 11760,
+        "exact_all_recorded_dark_channels": 75,
+        "input_rgba_f32le_sha256": {
+          "base": "e691d4b6bf729e3c23dadeb2909bc623ce63801d985a340f747bdc6a550a7220",
+          "heldout_0_capture": "838893a361fb64988db40b1eca64d23f597ebf0e9c59732e148669ee7054a11c",
+          "heldout_0_visibility": "5567d4041418d59df426fe238dac6465ea10f5be4c97918d430f23106ef8ab47",
+          "heldout_1_capture": "7d4b4701287b213919caa6baf5bec5647a9b5e59d3320bc17db57eb733cb97e1",
+          "heldout_1_visibility": "cbbcee440f5372427b9e127e5278ea02f90f5691a14eaaec0e9e7c7f2a178805",
+          "repair_region": "7cebd2aa98fa3fc07ab0026b0de92c55a01ada6716107105ad2d3213815d865c",
+          "training_0_capture": "1f69998f7d9c9765783aa50e7024b3f29d076881aa3d4448cf044c589c32a479",
+          "training_0_visibility": "024b85993224d301a8049dc14fd33a9c0bc2d5538fd2e78114063da6b862c233",
+          "training_1_capture": "1145977c2ae5cbb24b2a8af1abb3be71e246462727c0e43d6a29ed3f841d11db",
+          "training_1_visibility": "1ee408e45b32b0baa3aaa8441438a21c57149ee639d2cdfc2559d2c701b5d107",
+          "training_2_capture": "46af295ca9c8c56a2e8a269ecd7bff073a18104a1aec516fc34ed04263883e29",
+          "training_2_visibility": "604ef2b3183db6866908f8454b6663cd9dba20ef245bfc3fb6fa42b8bf9696e9",
+          "training_3_capture": "7626d328f5e760b4c448db7e8200ee547072479b45c3f2722c7bfe2a7d2fb33e",
+          "training_3_visibility": "e22782f71e9848bf45420a2aada59753b33c996964c3489f8a4fb44bf84f4612"
+        },
+        "max_calibrated_observation_uncertainty": 1.9073495668531053e-07,
+        "max_degree_of_linear_polarization": 0.9610181421532675,
+        "max_heldout_residual": [
+          2.269049743652829e-07,
+          1.8855026295838684e-07
+        ],
+        "max_heldout_residual_bound": [
+          5.441461021431301e-07,
+          4.871747131202694e-07
+        ],
+        "max_measured_intensity": 3.9481988554909115,
+        "max_measured_linear_polarization": 2.7526509822583267,
+        "max_model_uncertainty": 5.117509341058209e-07,
+        "max_opposing_pair_residual": 2.3160661966059592e-07,
+        "max_opposing_pair_residual_bound": 5.597162529103188e-07,
+        "max_output_uncertainty": 3.748004609910492e-07,
+        "measured_rgb_channels": 35280,
+        "min_certified_physical_margin": 0.03143871026983791,
+        "output_rgba_f32le_sha256": "f77d311c0a9a088ddb78ac6852e1524dc98733d1b6dd54048c309b90ae16048a",
+        "protected_exact_pixels": 3600,
+        "source_frame": 1602
+      }
+    },
+    {
+      "operation": "heldout-analyzer",
+      "frame": 1603,
+      "words": 61440,
+      "svd_exact_words": 61440,
+      "max_svd_error": 0.0,
+      "max_known_control_error": 1.1920928955078125e-07,
+      "independent_known_stokes_error": 2.0852789891914195e-07,
+      "independent_svd_min_physical_margin": 0.02113714666614097,
+      "protected_exact_pixels": 3600,
+      "native": {
+        "active_pixels": 11760,
+        "exact_all_recorded_dark_channels": 75,
+        "input_rgba_f32le_sha256": {
+          "base": "f2b5f2545a11e459ee39dd2b67924ad835fa34391eaa1b7b0bdba431241dbd14",
+          "heldout_0_capture": "76a7a3818d03eb06f6b46b5b23f3fc46875025867b3ff720fa4ddee60440c58d",
+          "heldout_0_visibility": "cbbcee440f5372427b9e127e5278ea02f90f5691a14eaaec0e9e7c7f2a178805",
+          "heldout_1_capture": "676af9c7ed21777865ef60f383e404f75bdce61d3c4d5fb6dcd5cb9fcd8db873",
+          "heldout_1_visibility": "4339b7d0c0222fd0f41d5e04455576c0e5ca9e875190fc70ccc6a4390fd55e14",
+          "repair_region": "7cebd2aa98fa3fc07ab0026b0de92c55a01ada6716107105ad2d3213815d865c",
+          "training_0_capture": "27a1f3f9990cfabaa56b4a1f941530a29c6f5de5223fd0dd0188e5ab1acfbd27",
+          "training_0_visibility": "1ee408e45b32b0baa3aaa8441438a21c57149ee639d2cdfc2559d2c701b5d107",
+          "training_1_capture": "86689c7a95f03ecfa58b5b3cb846363aa1c9f53148d2bda360a9110d7ab16e45",
+          "training_1_visibility": "604ef2b3183db6866908f8454b6663cd9dba20ef245bfc3fb6fa42b8bf9696e9",
+          "training_2_capture": "950d0ce71f657e8ad70ae6495adac8d394442d476695ba5b0fe4bc1bee59bdf9",
+          "training_2_visibility": "e22782f71e9848bf45420a2aada59753b33c996964c3489f8a4fb44bf84f4612",
+          "training_3_capture": "9ed0b6bdb836cb50d622234770d5c38de52c9a8e6d152eb9a10fe42e9af64da0",
+          "training_3_visibility": "5567d4041418d59df426fe238dac6465ea10f5be4c97918d430f23106ef8ab47"
+        },
+        "max_calibrated_observation_uncertainty": 1.2715664901936842e-07,
+        "max_degree_of_linear_polarization": 0.9872345873466173,
+        "max_heldout_residual": [
+          1.2749157685121304e-07,
+          1.9840242515556383e-07
+        ],
+        "max_heldout_residual_bound": [
+          3.208876104170552e-07,
+          4.485579394447585e-07
+        ],
+        "max_measured_intensity": 3.2482480900628223,
+        "max_measured_linear_polarization": 3.1846395849004026,
+        "max_model_uncertainty": 2.8874004055060325e-07,
+        "max_opposing_pair_residual": 2.0038513914855116e-07,
+        "max_opposing_pair_residual_bound": 4.2262548652264993e-07,
+        "max_output_uncertainty": 2.0367448428547746e-07,
+        "measured_rgb_channels": 35280,
+        "min_certified_physical_margin": 0.02113701798992872,
+        "output_rgba_f32le_sha256": "ba20afdaed24c0f9d37a1726fcf3c0f2af9fe11306c37fd0cdb5f0bb9bceec72",
+        "protected_exact_pixels": 3600,
+        "source_frame": 1603
+      }
+    }
+  ],
+  "calibration": {
+    "angles": [
+      0.0,
+      45.0,
+      90.0,
+      135.0,
+      22.5,
+      67.5
+    ],
+    "dark": [
+      [
+        0.03125,
+        0.0625,
+        -0.03125
+      ],
+      [
+        0.046875,
+        0.09375,
+        -0.015625
+      ],
+      [
+        0.03125,
+        0.125,
+        -0.03125
+      ],
+      [
+        0.046875,
+        0.0625,
+        -0.015625
+      ],
+      [
+        0.03125,
+        0.09375,
+        -0.03125
+      ],
+      [
+        0.046875,
+        0.125,
+        -0.015625
+      ]
+    ],
+    "throughput": [
+      [
+        0.5,
+        1.25,
+        1.75
+      ],
+      [
+        0.625,
+        1.375,
+        1.625
+      ],
+      [
+        0.75,
+        1.5,
+        1.5
+      ],
+      [
+        0.875,
+        1.625,
+        1.375
+      ],
+      [
+        1.0,
+        1.75,
+        1.25
+      ],
+      [
+        1.125,
+        1.875,
+        1.125
+      ]
+    ],
+    "saturation": [
+      [
+        32.0,
+        48.0,
+        64.0
+      ],
+      [
+        32.0,
+        48.0,
+        64.0
+      ],
+      [
+        32.0,
+        48.0,
+        64.0
+      ],
+      [
+        32.0,
+        48.0,
+        64.0
+      ],
+      [
+        32.0,
+        48.0,
+        64.0
+      ],
+      [
+        32.0,
+        48.0,
+        64.0
+      ]
+    ],
+    "gates": {
+      "max_pair_abs_error": 2e-06,
+      "max_heldout_abs_error": 2e-06,
+      "max_residual_relative": 1e-05,
+      "max_uncertainty_abs": 2e-06,
+      "max_uncertainty_relative": 1e-05
+    },
+    "virtual_angle": 31.25
+  },
+  "files_sha256": {
+    "same-stat-decoy.exr": "d0207b791a9d1d08bc6e27297867c49ded533a45ab62f7824589e39152efb894",
+    "comparison.png": "9a873052c105045dd6c3b9622c26ff0608d88fc886bde61405f817b9eff0c68f",
+    "unresolved_physical_boundary-3/manifest.json": "bbeef187ba8010454d9db127429875b20f70ade0dca4de9fb619208dd387b69c",
+    "unresolved_physical_boundary-3/frame_00001603.exr": "69c3b82c4270fdffeb48c040c732e2728ae05e8ec7ef0f6c56175b6414cf1cc2",
+    "unresolved_physical_boundary-3/frame_00001602.exr": "f2882eb03d98d4d6f5b577e0e4a67f2190d768d399247ff521860661ac6d80f9",
+    "unresolved_physical_boundary-3/frame_00001601.exr": "2cb573017e3f2307c587c52b0f6e827dc92d02d7171e8af699329b74948cb661",
+    "nonphysical_cone-0/manifest.json": "2cfd717c5675cda3bb8c9006253f962ffb0532b6e2bd04199ce87a738c79a87d",
+    "nonphysical_cone-0/frame_00001603.exr": "c2803b558440a91f66cc2570e65c8ef5c747bef5838a870aea71e3bdcc6497db",
+    "nonphysical_cone-0/frame_00001602.exr": "f1f52533fcae3108d921bf3d16c2e7ab57cc4aaf4d56422225169cead57a8cb8",
+    "nonphysical_cone-0/frame_00001601.exr": "009e152a7bb19f558acd441cf95f88f3c3c36485dde54aac5872601b0be892f5",
+    "visibility0/manifest.json": "cf5d906b9b21457d4c64e7f2259ce95417540ea8ff9ae4b53a32915674841a20",
+    "visibility0/frame_00001603.exr": "a56b2680ef42cb0aef7c883db5c8c7ee9c44f0d5bcbcb044db7b3b8fb9af8b3e",
+    "visibility0/frame_00001602.exr": "ade0a5bfc2b4ac6516cb10b28012447f5740dbbeb2425a414eb2bb44478a8ad5",
+    "visibility0/frame_00001601.exr": "5fa6d1235fd9df7579fd9aabda3b3e0b991884d46015b0316bb38fad2dd37aa0",
+    "capture1/manifest.json": "e3869577c3c01f476bac652b1bbedda60f39021eda0b7bf8bd55f2166abfb803",
+    "capture1/frame_00001603.exr": "60014842b38320c4debaf96741d8bd89a3d9fe3e6bac0b9b8b173815324da7e1",
+    "capture1/frame_00001602.exr": "4ea0b7f4129f51314a13e27eb655c74a26c61dcd70daac2f0b1541021d20e0b8",
+    "capture1/frame_00001601.exr": "04a15025c902620c8180fcf5286e1656593633d6fad63cabc225751c6889e4ff",
+    "capture2/manifest.json": "3c703b375a9bb1e8431c1abc5e6854bc6dc738cf5f11de08a36f2308040c6ed3",
+    "capture2/frame_00001603.exr": "496714b1f8187002ee4473887511857b4573dacad6ad65009b3fd695087b9395",
+    "capture2/frame_00001602.exr": "5ba8851608f82a85733dc5e56e8afaa46f66bd9cac242faa514899a1bf223f6d",
+    "capture2/frame_00001601.exr": "5d42ec4f6128d7673dc35bb173e485e9f9f2739c7038fa3d44f839b7d769a7a8",
+    "visibility1/manifest.json": "77ea53ee1d2e2573a1a0da17bb416a615f541a484390b16763ee179bac931e40",
+    "visibility1/frame_00001603.exr": "c5eccbe2b2eaead0514317462a9d9c66f9a2f4ed33867045b3c67c201e388cf0",
+    "visibility1/frame_00001602.exr": "398decbe3231b80225fe09cd1a620ead9afc7609daee0d4f4511627a477d98e3",
+    "visibility1/frame_00001601.exr": "7a497af0d0f12f361ce576f53376736bc5268b0a9d02a28c7292b4d419e50f26",
+    "capture0/manifest.json": "8c0bd9059b6a0a66d6c128b06a68fb62c56b51e805be039b54b3a0c845393fef",
+    "capture0/frame_00001603.exr": "3132f8ee7f26770510ba886b431b3881f19ef5fb08e0a51738c9875c905e7183",
+    "capture0/frame_00001602.exr": "f1f52533fcae3108d921bf3d16c2e7ab57cc4aaf4d56422225169cead57a8cb8",
+    "capture0/frame_00001601.exr": "009e152a7bb19f558acd441cf95f88f3c3c36485dde54aac5872601b0be892f5",
+    "nonphysical_cone-1/manifest.json": "b16679bb8db053e563c6ec88d5b8d74aef7db206333fac8fbd9ba092d0e64f3d",
+    "nonphysical_cone-1/frame_00001603.exr": "411fed28d7a6164eb878375349f3dcb10d5d83a73d667dd255e05cffd3f10319",
+    "nonphysical_cone-1/frame_00001602.exr": "4ea0b7f4129f51314a13e27eb655c74a26c61dcd70daac2f0b1541021d20e0b8",
+    "nonphysical_cone-1/frame_00001601.exr": "04a15025c902620c8180fcf5286e1656593633d6fad63cabc225751c6889e4ff",
+    "capture3/manifest.json": "a0c6f729664833f41d9599ac8099aa77302a88436dc53fef4d4b7051dfbcf453",
+    "capture3/frame_00001603.exr": "aaf1beb15c8713bf8d21c28fea32ffd5521f75de4fe6bc2192a81e0c297b3608",
+    "capture3/frame_00001602.exr": "f2882eb03d98d4d6f5b577e0e4a67f2190d768d399247ff521860661ac6d80f9",
+    "capture3/frame_00001601.exr": "2cb573017e3f2307c587c52b0f6e827dc92d02d7171e8af699329b74948cb661",
+    "invalid-active-base/manifest.json": "cfecd01ec71f995a55794cea3f943ab5381bcaa6280d7601255a39d791bd73b8",
+    "invalid-active-base/frame_00001603.exr": "9d67e929c39c4b6dbb9502b598dbc645ac2cb1577e7a807bae006b3e30c4f63c",
+    "invalid-active-base/frame_00001602.exr": "7b105d68c7435eaaaed199b09641775d2369ab649b6fecd8d3420e0ffee04cdc",
+    "invalid-active-base/frame_00001601.exr": "b741f96c0c72edfc2af421355c1b7c0e337f09789f24e9313ebcd5a141eb918e",
+    "fractional-visibility-input/manifest.json": "15b33750f5e0848d19af61db1554a0c4158a3f2352cc13d9cec1a991c6ff19ab",
+    "fractional-visibility-input/frame_00001603.exr": "bab50c56a21c05637c82e744ce1be12ca689f4e90fa64169d0b38fff8542e564",
+    "fractional-visibility-input/frame_00001602.exr": "8a15f4430cef7e16952db5c3e5bdb2d5db1e79f3a7cc5e0daa472a3fb09bf706",
+    "fractional-visibility-input/frame_00001601.exr": "75096d31e4d5738b683052258bf8cddde73636ad9a909484753baa1a896fca52",
+    "unresolved_physical_boundary-1/manifest.json": "c653079c97dc9b68b4f52dc4eb4e0c4901db14bd9c2f83405166f1f64e06ec6b",
+    "unresolved_physical_boundary-1/frame_00001603.exr": "a4e9f5f505f2cd8bd8e6cf3a7b544d56f1f7da5916b1d4ad26f51b9861a45e13",
+    "unresolved_physical_boundary-1/frame_00001602.exr": "4ea0b7f4129f51314a13e27eb655c74a26c61dcd70daac2f0b1541021d20e0b8",
+    "unresolved_physical_boundary-1/frame_00001601.exr": "04a15025c902620c8180fcf5286e1656593633d6fad63cabc225751c6889e4ff",
+    "visibility4/manifest.json": "69f43caadc4370b6435f7c1a4b7e6ef35a0a4f88d3c06a42ea5edfa1c503f288",
+    "visibility4/frame_00001603.exr": "a20ab4db8cd5c76917c31e75defdeab5191a0b7f5a73166b6121498ce95bb2a8",
+    "visibility4/frame_00001602.exr": "8a15f4430cef7e16952db5c3e5bdb2d5db1e79f3a7cc5e0daa472a3fb09bf706",
+    "visibility4/frame_00001601.exr": "75096d31e4d5738b683052258bf8cddde73636ad9a909484753baa1a896fca52",
+    "visibility2/manifest.json": "eb24ca4078061b535767161b161d89d51d87e5c22e9cc8cfd31b51a6c68a2023",
+    "visibility2/frame_00001603.exr": "da2774a55f54742944daf863cb6948206cc894a2368e574f785def639efcd849",
+    "visibility2/frame_00001602.exr": "8ead00998d139a390b6b3da97702ad4d00e682ac9c9d38c2439f4ef00cf9ef46",
+    "visibility2/frame_00001601.exr": "d89c9997dc8f8b7d6d908d9b02aa87afa945eaf498c8151e56aa41daeaca771d",
+    "nonphysical_cone-3/manifest.json": "93fb15228a3128e8a12cd0080b590fc22373ea216122f455c3c1570a5d55f917",
+    "nonphysical_cone-3/frame_00001603.exr": "e3fb9623d6b1aed1dad7777ed648a5cff9343b99c251e8410653d0d1f200fc55",
+    "nonphysical_cone-3/frame_00001602.exr": "f2882eb03d98d4d6f5b577e0e4a67f2190d768d399247ff521860661ac6d80f9",
+    "nonphysical_cone-3/frame_00001601.exr": "2cb573017e3f2307c587c52b0f6e827dc92d02d7171e8af699329b74948cb661",
+    "clock-mismatch/manifest.json": "99e7bc909c8354e9638877c05b8a34bccb03806c5dea21d752d7498cd8a3bff0",
+    "clock-mismatch/frame_00001603.exr": "3132f8ee7f26770510ba886b431b3881f19ef5fb08e0a51738c9875c905e7183",
+    "clock-mismatch/frame_00001602.exr": "f1f52533fcae3108d921bf3d16c2e7ab57cc4aaf4d56422225169cead57a8cb8",
+    "clock-mismatch/frame_00001601.exr": "009e152a7bb19f558acd441cf95f88f3c3c36485dde54aac5872601b0be892f5",
+    "clipped-input/manifest.json": "0365f2bafe9e26f3cca24d6d55dcbbc937409f1d4d7732ac130f0eca328228a2",
+    "clipped-input/frame_00001603.exr": "c0a65aa19ef47dd54ecb92fc9c82c21789ef4853be26bf5e85a9459585b50cf8",
+    "clipped-input/frame_00001602.exr": "f2882eb03d98d4d6f5b577e0e4a67f2190d768d399247ff521860661ac6d80f9",
+    "clipped-input/frame_00001601.exr": "2cb573017e3f2307c587c52b0f6e827dc92d02d7171e8af699329b74948cb661",
+    "heldout-5-input/manifest.json": "79690a94d2e4d39d47406051ae3ca856391e0fdf1b53c6f2ffeed39334641cfb",
+    "heldout-5-input/frame_00001603.exr": "9b74f7be26169b9c9f8eed39156a41d40236e79b7f700ebc98966febd56a46f8",
+    "heldout-5-input/frame_00001602.exr": "032166b674491b167ce9a9cdc2a0d91a46c1535d9553bf39f511ca8a4723b1f5",
+    "heldout-5-input/frame_00001601.exr": "a3eaace6d8f12fe601f3b8d0e1a4788c84681ec71ffa869e29513459f88f3d1b",
+    "capture4/manifest.json": "bedde0a872451bd16958770bff1b8c4b987b7bad263a6f23768c1e7547184ecb",
+    "capture4/frame_00001603.exr": "22cd7e019ed5b101e7de673254bc0809478a850f67a7a018082e8ea2a6ea6ce6",
+    "capture4/frame_00001602.exr": "b2d9828a92901580c2026cfc30ff9d2134e497c18567e32c89a7880bf75ff7bb",
+    "capture4/frame_00001601.exr": "3b01bc75f07bed71be1cac0c0bdac95c47ed65c25e40b1d29315451b5b663b5b",
+    "analyzer/manifest.json": "e144dee5ccb5c47bb8382b5410890a6f6c74687bc4e8024b87c1dde4c765b170",
+    "analyzer/frame_00001603.exr": "ffc24b3d48019766d3254544aacd2709f04e3fbb08604d980ec801ad08ef3dec",
+    "analyzer/provenance.json": "d577943aa6ce75c910efae4a525d8af01293b25cc738b7d0186576314bcf3a94",
+    "analyzer/frame_00001602.exr": "f2a8b9841093de8303ca54a654827a92dff0ea088e4b599dae65feb097340554",
+    "analyzer/frame_00001601.exr": "9953ca3a1a7011b7755ce383c3edf89d2128b74c5dc6648190a7c56e64f0faa2",
+    "unresolved_physical_boundary-2/manifest.json": "246adec5698885b12970431316cc3bd2388f8990890610f5c0ff128a8088095e",
+    "unresolved_physical_boundary-2/frame_00001603.exr": "17fe23bcd184fcfcf54939cc9e2c8728ac46f93f08120bcb6de4db024b8eeea5",
+    "unresolved_physical_boundary-2/frame_00001602.exr": "5ba8851608f82a85733dc5e56e8afaa46f66bd9cac242faa514899a1bf223f6d",
+    "unresolved_physical_boundary-2/frame_00001601.exr": "5d42ec4f6128d7673dc35bb173e485e9f9f2739c7038fa3d44f839b7d769a7a8",
+    "neutral-capture-0/manifest.json": "9e941b757a6c2d2e6899857e6be0f3dbd896c9ae756024c855f6cf0c0dc13063",
+    "neutral-capture-0/frame_00001603.exr": "fa60647b417b98d0b8eea4356126bebb067fed7cb9f895bec87abf379f5d6fcc",
+    "neutral-capture-0/frame_00001602.exr": "49bca8c5ad10b1b90875ec09681e40a02382f315f07736a07e8aa77d69522852",
+    "neutral-capture-0/frame_00001601.exr": "bf3c4c13c497654baef9a9be97bb438ce6726138c74e927f5a320048e0731cc3",
+    "neutral-capture-5/manifest.json": "9e941b757a6c2d2e6899857e6be0f3dbd896c9ae756024c855f6cf0c0dc13063",
+    "neutral-capture-5/frame_00001603.exr": "fa60647b417b98d0b8eea4356126bebb067fed7cb9f895bec87abf379f5d6fcc",
+    "neutral-capture-5/frame_00001602.exr": "49bca8c5ad10b1b90875ec09681e40a02382f315f07736a07e8aa77d69522852",
+    "neutral-capture-5/frame_00001601.exr": "bf3c4c13c497654baef9a9be97bb438ce6726138c74e927f5a320048e0731cc3",
+    "visibility3/manifest.json": "d19ad5561c4d9c840364e583008de44e5a86604fa7f4005faec9a1888b2806d7",
+    "visibility3/frame_00001603.exr": "d8122c0e900db5fe05fe4c78fdc7602e30f19f2e3aef7e908cf354e435294427",
+    "visibility3/frame_00001602.exr": "ca87bf2b1ea6ab81339bad3867ee8b7d05c343c26a95ebff0df15096e648a3a5",
+    "visibility3/frame_00001601.exr": "a5130b5e7e2dfd2e60d0fbb68ab0b9aa6cade67b62c9b828aea703b3ca27686c",
+    "neutral-unpolarized/manifest.json": "73a092b7787754ba735c33b9f2ba1eaccf6b810dfa21d6923d26413e4e4115e0",
+    "neutral-unpolarized/frame_00001603.exr": "468a77669e6d753d910657f3db99c533d057831c0f8c06528685699b061f8bab",
+    "neutral-unpolarized/provenance.json": "3ced8016bb8026ff0e28043f85dca9a47c896759a1ddcb3ba9b46ee0f9b22a59",
+    "neutral-unpolarized/frame_00001602.exr": "2c4ea031209e79a0c8fdf9737b0918b86926c6e9ebc108db2fc09e33532cfbd0",
+    "neutral-unpolarized/frame_00001601.exr": "471aaa7b6cad0bb5e15eb9b86daaca8c4facff275dfd649473cf162e64ecc053",
+    "visibility5/manifest.json": "14bea72bde7e778047073cc80d2e45d1fdc37f3ddd940a5cb2a019c7ba54a9b6",
+    "visibility5/frame_00001603.exr": "dbdd24bd315107f5163c91f0a39d04e279cebc17a30aea4d3263bcc06b28c9c9",
+    "visibility5/frame_00001602.exr": "e3260dcc5463c926403dbfa83ed9a511d225838ce122b967cd73fb9a4de8d008",
+    "visibility5/frame_00001601.exr": "a0baf93b436832a65f5e6cd4515deb33453045fd5dbfa80ec5ca6c64c1db6161",
+    "unresolved_physical_boundary-0/manifest.json": "e4066349daf18dc0a2df52a77fa069ea93e6fa58c92de3df469ba7025c8eae75",
+    "unresolved_physical_boundary-0/frame_00001603.exr": "c67e2166d00bea23ff9cec8ed2fe4d0b71bc506059d14e1f52b2185f5b20384d",
+    "unresolved_physical_boundary-0/frame_00001602.exr": "f1f52533fcae3108d921bf3d16c2e7ab57cc4aaf4d56422225169cead57a8cb8",
+    "unresolved_physical_boundary-0/frame_00001601.exr": "009e152a7bb19f558acd441cf95f88f3c3c36485dde54aac5872601b0be892f5",
+    "region/manifest.json": "95944a3704bc6842a0f99f3d1b2bf4d210da2757771a1bf96f5a00a9cab5733f",
+    "region/frame_00001603.exr": "10f1cf39cb4d011a00cfcb04f5615d0db43e30c4940e71d2596e50504165ba4f",
+    "region/frame_00001602.exr": "cb37b3fea2c9cd0b0cd82f070609521808c908352643e7e40d42b601e83b57d7",
+    "region/frame_00001601.exr": "382c195a4998f373fae6b01ccfe5375a724774b718b8f092e29a4925367ad556",
+    "removed/manifest.json": "4b981f6333b5acb9c0bad21861bdf99eeb70260cf7f2b7c228dbfadad7cc0033",
+    "removed/frame_00001603.exr": "e971151473da983aae09e65acf1354c3ba67016e906c249a3d72797d839bcca4",
+    "removed/provenance.json": "837ae2fe7c67db42718c62a13a825abe32255b0f71ec29aab8f77abb4d73344a",
+    "removed/frame_00001602.exr": "385a80f85188cd92f9449afbb272ee70feb94a210c9e243754f3c6df309f06bf",
+    "removed/frame_00001601.exr": "52d1fb383e87194c20eceaca42a3aa90b2c7aaa952ad5d0777da39dd8506d5b6",
+    "neutral-capture-1/manifest.json": "9e941b757a6c2d2e6899857e6be0f3dbd896c9ae756024c855f6cf0c0dc13063",
+    "neutral-capture-1/frame_00001603.exr": "fa60647b417b98d0b8eea4356126bebb067fed7cb9f895bec87abf379f5d6fcc",
+    "neutral-capture-1/frame_00001602.exr": "49bca8c5ad10b1b90875ec09681e40a02382f315f07736a07e8aa77d69522852",
+    "neutral-capture-1/frame_00001601.exr": "bf3c4c13c497654baef9a9be97bb438ce6726138c74e927f5a320048e0731cc3",
+    "nonphysical_cone-2/manifest.json": "9fec4d4fff56591e884263c771e38a8740e77ba61c59542665827d98ad8b373e",
+    "nonphysical_cone-2/frame_00001603.exr": "cd4323e7432c3ecee75794b314dcaa73552ecc3bd97200c727dbc11da2394c13",
+    "nonphysical_cone-2/frame_00001602.exr": "5ba8851608f82a85733dc5e56e8afaa46f66bd9cac242faa514899a1bf223f6d",
+    "nonphysical_cone-2/frame_00001601.exr": "5d42ec4f6128d7673dc35bb173e485e9f9f2739c7038fa3d44f839b7d769a7a8",
+    "timeline-replay/frame_00000001.exr": "7b1f440e7a9dfa32dccac33ddc7a54ed01439acb778b6d69f64c454e92f0c877",
+    "timeline-replay/manifest.json": "dfb2e5e506bba4c060f25c5ee39db5d1a4ad3c5b10b47ad5cbf1ccc30bb20020",
+    "timeline-replay/frame_00000002.exr": "d3fc4e8515e1923369bb09e1294695a7697791d21c22f1a04240a37dfac90fce",
+    "timeline-replay/frame_00000000.exr": "5acf38e1f50012ce3488c107b6eadb471aca9f307ea08160ad88ffa10fba6ec7",
+    "neutral-capture-2/manifest.json": "9e941b757a6c2d2e6899857e6be0f3dbd896c9ae756024c855f6cf0c0dc13063",
+    "neutral-capture-2/frame_00001603.exr": "fa60647b417b98d0b8eea4356126bebb067fed7cb9f895bec87abf379f5d6fcc",
+    "neutral-capture-2/frame_00001602.exr": "49bca8c5ad10b1b90875ec09681e40a02382f315f07736a07e8aa77d69522852",
+    "neutral-capture-2/frame_00001601.exr": "bf3c4c13c497654baef9a9be97bb438ce6726138c74e927f5a320048e0731cc3",
+    "capture5/manifest.json": "802ec8498ad9be2bbdf0a43f3955d679a4dafa127d2f886ae53ed775d9244a01",
+    "capture5/frame_00001603.exr": "202bbd028a91890721464e95ef30842bbaa522d73af6015aef73e3cd62798452",
+    "capture5/frame_00001602.exr": "032166b674491b167ce9a9cdc2a0d91a46c1535d9553bf39f511ca8a4723b1f5",
+    "capture5/frame_00001601.exr": "a3eaace6d8f12fe601f3b8d0e1a4788c84681ec71ffa869e29513459f88f3d1b",
+    "heldout-4-input/manifest.json": "33e6ae5fd2989bfb4013572dceff3599e8e11e1e67a5333aabba5c46744f45fb",
+    "heldout-4-input/frame_00001603.exr": "679cb08dfbcdab4400ebf11d9d3f3d0b508e8afd6129219e6026d7dc7c22e318",
+    "heldout-4-input/frame_00001602.exr": "b2d9828a92901580c2026cfc30ff9d2134e497c18567e32c89a7880bf75ff7bb",
+    "heldout-4-input/frame_00001601.exr": "3b01bc75f07bed71be1cac0c0bdac95c47ed65c25e40b1d29315451b5b663b5b",
+    "base/manifest.json": "c241b3f14735ac3bf68a0621cbc21c6de8cad048aac311944c7a4f2689909842",
+    "base/frame_00001603.exr": "41a9ef0c88145f0e2bca790f8abaf27fb3e25070eea4ad9c50ef6691dc3d7c3c",
+    "base/frame_00001602.exr": "7b105d68c7435eaaaed199b09641775d2369ab649b6fecd8d3420e0ffee04cdc",
+    "base/frame_00001601.exr": "b741f96c0c72edfc2af421355c1b7c0e337f09789f24e9313ebcd5a141eb918e",
+    "heldout-analyzer/manifest.json": "f6c570d24fe1244f5e97492100f4e1814a4417e0b6fa238fb113ae91c2fb81ef",
+    "heldout-analyzer/frame_00001603.exr": "1d0d2ca5986cfadd70003a2a790843e090bc4f3691a1730c07505795fa888aed",
+    "heldout-analyzer/provenance.json": "f250b46db8368d349b483719974e0a0fa5d0bc6c4dd5528e8c25d4b2e2a5b26c",
+    "heldout-analyzer/frame_00001602.exr": "026904f881abd9c96d588927f0cd88b1962f4b60aa7a784685c4a6c2daa9bd04",
+    "heldout-analyzer/frame_00001601.exr": "29da010f9715cd0c74d71354095ec98ff7168cea20abe914652a6ec60fe786e1",
+    "pair-input/manifest.json": "2a7dc1c6ee96ce3909279885c471456a3f9077917a52a48a3dfa3357b166f7c1",
+    "pair-input/frame_00001603.exr": "7d19f804057c909f5890552af7ac6c57025a79a35d175e4188f68881e5822691",
+    "pair-input/frame_00001602.exr": "f1f52533fcae3108d921bf3d16c2e7ab57cc4aaf4d56422225169cead57a8cb8",
+    "pair-input/frame_00001601.exr": "009e152a7bb19f558acd441cf95f88f3c3c36485dde54aac5872601b0be892f5",
+    "neutral-capture-3/manifest.json": "9e941b757a6c2d2e6899857e6be0f3dbd896c9ae756024c855f6cf0c0dc13063",
+    "neutral-capture-3/frame_00001603.exr": "fa60647b417b98d0b8eea4356126bebb067fed7cb9f895bec87abf379f5d6fcc",
+    "neutral-capture-3/frame_00001602.exr": "49bca8c5ad10b1b90875ec09681e40a02382f315f07736a07e8aa77d69522852",
+    "neutral-capture-3/frame_00001601.exr": "bf3c4c13c497654baef9a9be97bb438ce6726138c74e927f5a320048e0731cc3",
+    "partial-alpha-input/manifest.json": "5c2ca76b2e0285ef004705b84aa887826c62fa2a84b49593425ef4ddf3dbfc1d",
+    "partial-alpha-input/frame_00001603.exr": "dd07fa5ad389ef04583bcf77f36dffc4c4dfb63ede13765ac46ed207d3e3587f",
+    "partial-alpha-input/frame_00001602.exr": "5ba8851608f82a85733dc5e56e8afaa46f66bd9cac242faa514899a1bf223f6d",
+    "partial-alpha-input/frame_00001601.exr": "5d42ec4f6128d7673dc35bb173e485e9f9f2739c7038fa3d44f839b7d769a7a8",
+    "below-black-input/manifest.json": "4ed42b20ce200cad3dda1753525165d895b89946cff79058243a1f1e7fd85442",
+    "below-black-input/frame_00001603.exr": "064209fabe35675a7400afa3582512a3c288fa5e195f7fd65f1d692d64f6dd55",
+    "below-black-input/frame_00001602.exr": "4ea0b7f4129f51314a13e27eb655c74a26c61dcd70daac2f0b1541021d20e0b8",
+    "below-black-input/frame_00001601.exr": "04a15025c902620c8180fcf5286e1656593633d6fad63cabc225751c6889e4ff",
+    "missing-visibility-input/manifest.json": "adafc36f6b0efb605cf771afed02d6274922ee3065a51a1804828adc0788720e",
+    "missing-visibility-input/frame_00001603.exr": "faab92ca092990883fd238603fdd1a7d4e663dd9e5a4d3eee8414ba955972eb0",
+    "missing-visibility-input/frame_00001602.exr": "e3260dcc5463c926403dbfa83ed9a511d225838ce122b967cd73fb9a4de8d008",
+    "missing-visibility-input/frame_00001601.exr": "a0baf93b436832a65f5e6cd4515deb33453045fd5dbfa80ec5ca6c64c1db6161",
+    "neutral-capture-4/manifest.json": "9e941b757a6c2d2e6899857e6be0f3dbd896c9ae756024c855f6cf0c0dc13063",
+    "neutral-capture-4/frame_00001603.exr": "fa60647b417b98d0b8eea4356126bebb067fed7cb9f895bec87abf379f5d6fcc",
+    "neutral-capture-4/frame_00001602.exr": "49bca8c5ad10b1b90875ec09681e40a02382f315f07736a07e8aa77d69522852",
+    "neutral-capture-4/frame_00001601.exr": "bf3c4c13c497654baef9a9be97bb438ce6726138c74e927f5a320048e0731cc3",
+    "timeline-warm-replay/frame_00000001.exr": "a533a90cd84710cfeb39ac362d7da787ecc36718fcd9d61d20ce67b238921636",
+    "timeline-warm-replay/manifest.json": "9b13510279db75b2b27417f44daaa0c50fd2b65088ed08ff75f5f0f43bc349cc",
+    "timeline-warm-replay/frame_00000002.exr": "f4fa54b0a7eb1b18341316facd61d86260b6e11142879ecf3b1e0c69bf4bb5ac",
+    "timeline-warm-replay/frame_00000000.exr": "1c6bfa46251afe646b35be43aeb64003cf93cce22758c30015a0407014070ac2",
+    "duplicate-raw/manifest.json": "8c0bd9059b6a0a66d6c128b06a68fb62c56b51e805be039b54b3a0c845393fef",
+    "duplicate-raw/frame_00001603.exr": "3132f8ee7f26770510ba886b431b3881f19ef5fb08e0a51738c9875c905e7183",
+    "duplicate-raw/frame_00001602.exr": "f1f52533fcae3108d921bf3d16c2e7ab57cc4aaf4d56422225169cead57a8cb8",
+    "duplicate-raw/frame_00001601.exr": "009e152a7bb19f558acd441cf95f88f3c3c36485dde54aac5872601b0be892f5"
+  },
+  "source_revision": "ecd1674e2f37eb4c3220807052f4868568055da9",
+  "controlled_profile": {
+    "raster": [
+      160,
+      96
+    ],
+    "frames": [
+      1601,
+      1602,
+      1603
+    ],
+    "rate": {
+      "num": 24000,
+      "den": 1001
+    },
+    "target_operations": [
+      "remove full measured linear polarization amplitude",
+      "virtual ideal analyzer 31.25 degrees",
+      "virtual ideal analyzer independent heldout 22.5 degrees",
+      "valid null polarization, separately authored same-calibration equal-word sources"
+    ],
+    "acquisition_scope": "controlled licensed stock derivatives, not photographed polarized camera evidence"
+  },
+  "neutral_per_frame_metrics": [
+    {
+      "active_pixels": 11760,
+      "exact_all_recorded_dark_channels": 75,
+      "input_rgba_f32le_sha256": {
+        "base": "b275357921c1b896362a74b4c980bf529dbe0eee740a6d00edcfdd9c0711b616",
+        "heldout_0_capture": "3b62df1865a4fb058cbcd0f3fe2c92fe6d6ff8fde54c50de1d80383b2710281b",
+        "heldout_0_visibility": "e22782f71e9848bf45420a2aada59753b33c996964c3489f8a4fb44bf84f4612",
+        "heldout_1_capture": "3b62df1865a4fb058cbcd0f3fe2c92fe6d6ff8fde54c50de1d80383b2710281b",
+        "heldout_1_visibility": "5567d4041418d59df426fe238dac6465ea10f5be4c97918d430f23106ef8ab47",
+        "repair_region": "7cebd2aa98fa3fc07ab0026b0de92c55a01ada6716107105ad2d3213815d865c",
+        "training_0_capture": "3b62df1865a4fb058cbcd0f3fe2c92fe6d6ff8fde54c50de1d80383b2710281b",
+        "training_0_visibility": "4339b7d0c0222fd0f41d5e04455576c0e5ca9e875190fc70ccc6a4390fd55e14",
+        "training_1_capture": "3b62df1865a4fb058cbcd0f3fe2c92fe6d6ff8fde54c50de1d80383b2710281b",
+        "training_1_visibility": "024b85993224d301a8049dc14fd33a9c0bc2d5538fd2e78114063da6b862c233",
+        "training_2_capture": "3b62df1865a4fb058cbcd0f3fe2c92fe6d6ff8fde54c50de1d80383b2710281b",
+        "training_2_visibility": "1ee408e45b32b0baa3aaa8441438a21c57149ee639d2cdfc2559d2c701b5d107",
+        "training_3_capture": "3b62df1865a4fb058cbcd0f3fe2c92fe6d6ff8fde54c50de1d80383b2710281b",
+        "training_3_visibility": "604ef2b3183db6866908f8454b6663cd9dba20ef245bfc3fb6fa42b8bf9696e9"
+      },
+      "max_calibrated_observation_uncertainty": 5.960468803238068e-08,
+      "max_degree_of_linear_polarization": 0.0,
+      "max_heldout_residual": [
+        0.0,
+        0.0
+      ],
+      "max_heldout_residual_bound": [
+        2.035032258133583e-07,
+        2.035032258133583e-07
+      ],
+      "max_measured_intensity": 2.9189400672912598,
+      "max_measured_linear_polarization": 0.0,
+      "max_model_uncertainty": 2.87797034081322e-07,
+      "max_opposing_pair_residual": 0.0,
+      "max_opposing_pair_residual_bound": 2.3841879361015595e-07,
+      "max_output_uncertainty": 4.070064065933697e-07,
+      "measured_rgb_channels": 35280,
+      "min_certified_physical_margin": 0.2919919131067927,
+      "output_rgba_f32le_sha256": "0f2738603b55e2bb285ef13617abd0c1c26cd18ddd433216c8a2c130a4d5cc3c",
+      "protected_exact_pixels": 3600,
+      "source_frame": 1601
+    },
+    {
+      "active_pixels": 11760,
+      "exact_all_recorded_dark_channels": 75,
+      "input_rgba_f32le_sha256": {
+        "base": "e691d4b6bf729e3c23dadeb2909bc623ce63801d985a340f747bdc6a550a7220",
+        "heldout_0_capture": "3fdde31db6e4fdb41848e694b7cbcdffa644712a5e2346873b2ddaac7ce7d1db",
+        "heldout_0_visibility": "5567d4041418d59df426fe238dac6465ea10f5be4c97918d430f23106ef8ab47",
+        "heldout_1_capture": "3fdde31db6e4fdb41848e694b7cbcdffa644712a5e2346873b2ddaac7ce7d1db",
+        "heldout_1_visibility": "cbbcee440f5372427b9e127e5278ea02f90f5691a14eaaec0e9e7c7f2a178805",
+        "repair_region": "7cebd2aa98fa3fc07ab0026b0de92c55a01ada6716107105ad2d3213815d865c",
+        "training_0_capture": "3fdde31db6e4fdb41848e694b7cbcdffa644712a5e2346873b2ddaac7ce7d1db",
+        "training_0_visibility": "024b85993224d301a8049dc14fd33a9c0bc2d5538fd2e78114063da6b862c233",
+        "training_1_capture": "3fdde31db6e4fdb41848e694b7cbcdffa644712a5e2346873b2ddaac7ce7d1db",
+        "training_1_visibility": "1ee408e45b32b0baa3aaa8441438a21c57149ee639d2cdfc2559d2c701b5d107",
+        "training_2_capture": "3fdde31db6e4fdb41848e694b7cbcdffa644712a5e2346873b2ddaac7ce7d1db",
+        "training_2_visibility": "604ef2b3183db6866908f8454b6663cd9dba20ef245bfc3fb6fa42b8bf9696e9",
+        "training_3_capture": "3fdde31db6e4fdb41848e694b7cbcdffa644712a5e2346873b2ddaac7ce7d1db",
+        "training_3_visibility": "e22782f71e9848bf45420a2aada59753b33c996964c3489f8a4fb44bf84f4612"
+      },
+      "max_calibrated_observation_uncertainty": 1.1920934743441756e-07,
+      "max_degree_of_linear_polarization": 0.0,
+      "max_heldout_residual": [
+        0.0,
+        0.0
+      ],
+      "max_heldout_residual_bound": [
+        4.0700629460699174e-07,
+        4.0700629460699174e-07
+      ],
+      "max_measured_intensity": 3.9481987953186035,
+      "max_measured_linear_polarization": 0.0,
+      "max_model_uncertainty": 5.755938382378688e-07,
+      "max_opposing_pair_residual": 0.0,
+      "max_opposing_pair_residual_bound": 4.768374458449497e-07,
+      "max_output_uncertainty": 6.94803240003209e-07,
+      "measured_rgb_channels": 35280,
+      "min_certified_physical_margin": 0.25927456596171594,
+      "output_rgba_f32le_sha256": "3ebf9416823f4a072fedf6b5fd4675c6856ea9ff6a46c1f7c95e95df8cb11186",
+      "protected_exact_pixels": 3600,
+      "source_frame": 1602
+    },
+    {
+      "active_pixels": 11760,
+      "exact_all_recorded_dark_channels": 75,
+      "input_rgba_f32le_sha256": {
+        "base": "f2b5f2545a11e459ee39dd2b67924ad835fa34391eaa1b7b0bdba431241dbd14",
+        "heldout_0_capture": "faf70c91efd71e62530bf335307eb645bd110c464cc9b12cf5de2c5bdb1857df",
+        "heldout_0_visibility": "cbbcee440f5372427b9e127e5278ea02f90f5691a14eaaec0e9e7c7f2a178805",
+        "heldout_1_capture": "faf70c91efd71e62530bf335307eb645bd110c464cc9b12cf5de2c5bdb1857df",
+        "heldout_1_visibility": "4339b7d0c0222fd0f41d5e04455576c0e5ca9e875190fc70ccc6a4390fd55e14",
+        "repair_region": "7cebd2aa98fa3fc07ab0026b0de92c55a01ada6716107105ad2d3213815d865c",
+        "training_0_capture": "faf70c91efd71e62530bf335307eb645bd110c464cc9b12cf5de2c5bdb1857df",
+        "training_0_visibility": "1ee408e45b32b0baa3aaa8441438a21c57149ee639d2cdfc2559d2c701b5d107",
+        "training_1_capture": "faf70c91efd71e62530bf335307eb645bd110c464cc9b12cf5de2c5bdb1857df",
+        "training_1_visibility": "604ef2b3183db6866908f8454b6663cd9dba20ef245bfc3fb6fa42b8bf9696e9",
+        "training_2_capture": "faf70c91efd71e62530bf335307eb645bd110c464cc9b12cf5de2c5bdb1857df",
+        "training_2_visibility": "e22782f71e9848bf45420a2aada59753b33c996964c3489f8a4fb44bf84f4612",
+        "training_3_capture": "faf70c91efd71e62530bf335307eb645bd110c464cc9b12cf5de2c5bdb1857df",
+        "training_3_visibility": "5567d4041418d59df426fe238dac6465ea10f5be4c97918d430f23106ef8ab47"
+      },
+      "max_calibrated_observation_uncertainty": 5.96046927121293e-08,
+      "max_degree_of_linear_polarization": 0.0,
+      "max_heldout_residual": [
+        0.0,
+        0.0
+      ],
+      "max_heldout_residual_bound": [
+        2.0350325211972438e-07,
+        2.0350325211972438e-07
+      ],
+      "max_measured_intensity": 3.2482481002807617,
+      "max_measured_linear_polarization": 0.0,
+      "max_model_uncertainty": 2.8779707265480834e-07,
+      "max_opposing_pair_residual": 0.0,
+      "max_opposing_pair_residual_bound": 2.38418817008899e-07,
+      "max_output_uncertainty": 4.0700645452635325e-07,
+      "measured_rgb_channels": 35280,
+      "min_certified_physical_margin": 0.24618186929499994,
+      "output_rgba_f32le_sha256": "559d1d64d2b380dfeef80c0b24694195ce5766c60887d05c22b3fc5054cd21b0",
+      "protected_exact_pixels": 3600,
+      "source_frame": 1603
+    }
+  ],
+  "output_receipts": {
+    "removed": {
+      "frames": [
+        {
+          "bytes": 186014,
+          "file": "frame_00001601.exr",
+          "frame": 1601,
+          "sha256": "52d1fb383e87194c20eceaca42a3aa90b2c7aaa952ad5d0777da39dd8506d5b6",
+          "straight_rgba_f32le_sha256": "61a6c50a6240f81e8f850c3ef19c0a263c04fa8dfdf26469ec8cb2921cf43025"
+        },
+        {
+          "bytes": 184451,
+          "file": "frame_00001602.exr",
+          "frame": 1602,
+          "sha256": "385a80f85188cd92f9449afbb272ee70feb94a210c9e243754f3c6df309f06bf",
+          "straight_rgba_f32le_sha256": "f6bf39a683ee774ec30f0b3f398dfe1441c8a8b2583342ff920e819c0abfc176"
+        },
+        {
+          "bytes": 186038,
+          "file": "frame_00001603.exr",
+          "frame": 1603,
+          "sha256": "e971151473da983aae09e65acf1354c3ba67016e906c249a3d72797d839bcca4",
+          "straight_rgba_f32le_sha256": "c37ddb9424ce6e570793b171a3f6094481eb108447d8c110a49ba9e53d9b64ed"
+        }
+      ],
+      "manifest_sha256": "4b981f6333b5acb9c0bad21861bdf99eeb70260cf7f2b7c228dbfadad7cc0033",
+      "parent_directory_synced": true,
+      "provenance_sha256": "837ae2fe7c67db42718c62a13a825abe32255b0f71ec29aab8f77abb4d73344a"
+    },
+    "analyzer": {
+      "frames": [
+        {
+          "bytes": 178223,
+          "file": "frame_00001601.exr",
+          "frame": 1601,
+          "sha256": "9953ca3a1a7011b7755ce383c3edf89d2128b74c5dc6648190a7c56e64f0faa2",
+          "straight_rgba_f32le_sha256": "3061e343097d523adfa8682dd6d602e4ac9bc520cddfc943580a6969520484c7"
+        },
+        {
+          "bytes": 180331,
+          "file": "frame_00001602.exr",
+          "frame": 1602,
+          "sha256": "f2a8b9841093de8303ca54a654827a92dff0ea088e4b599dae65feb097340554",
+          "straight_rgba_f32le_sha256": "c54d38e8794b968d3c728b691380c8d2407391187588051886a8b9f155358820"
+        },
+        {
+          "bytes": 180875,
+          "file": "frame_00001603.exr",
+          "frame": 1603,
+          "sha256": "ffc24b3d48019766d3254544aacd2709f04e3fbb08604d980ec801ad08ef3dec",
+          "straight_rgba_f32le_sha256": "f9f1107dd68ed2a2ddf38e42083f2743793dbf9df4f4d2ae0c4350e0e6e82409"
+        }
+      ],
+      "manifest_sha256": "e144dee5ccb5c47bb8382b5410890a6f6c74687bc4e8024b87c1dde4c765b170",
+      "parent_directory_synced": true,
+      "provenance_sha256": "d577943aa6ce75c910efae4a525d8af01293b25cc738b7d0186576314bcf3a94"
+    },
+    "heldout-analyzer": {
+      "frames": [
+        {
+          "bytes": 178076,
+          "file": "frame_00001601.exr",
+          "frame": 1601,
+          "sha256": "29da010f9715cd0c74d71354095ec98ff7168cea20abe914652a6ec60fe786e1",
+          "straight_rgba_f32le_sha256": "4baa38289cfc3caad1a91b112a7598be2fc2a579c3f110878b642bdd8ea05cd4"
+        },
+        {
+          "bytes": 180697,
+          "file": "frame_00001602.exr",
+          "frame": 1602,
+          "sha256": "026904f881abd9c96d588927f0cd88b1962f4b60aa7a784685c4a6c2daa9bd04",
+          "straight_rgba_f32le_sha256": "f77d311c0a9a088ddb78ac6852e1524dc98733d1b6dd54048c309b90ae16048a"
+        },
+        {
+          "bytes": 181206,
+          "file": "frame_00001603.exr",
+          "frame": 1603,
+          "sha256": "1d0d2ca5986cfadd70003a2a790843e090bc4f3691a1730c07505795fa888aed",
+          "straight_rgba_f32le_sha256": "ba20afdaed24c0f9d37a1726fcf3c0f2af9fe11306c37fd0cdb5f0bb9bceec72"
+        }
+      ],
+      "manifest_sha256": "f6c570d24fe1244f5e97492100f4e1814a4417e0b6fa238fb113ae91c2fb81ef",
+      "parent_directory_synced": true,
+      "provenance_sha256": "f250b46db8368d349b483719974e0a0fa5d0bc6c4dd5528e8c25d4b2e2a5b26c"
+    },
+    "neutral-unpolarized": {
+      "frames": [
+        {
+          "bytes": 178689,
+          "file": "frame_00001601.exr",
+          "frame": 1601,
+          "sha256": "471aaa7b6cad0bb5e15eb9b86daaca8c4facff275dfd649473cf162e64ecc053",
+          "straight_rgba_f32le_sha256": "0f2738603b55e2bb285ef13617abd0c1c26cd18ddd433216c8a2c130a4d5cc3c"
+        },
+        {
+          "bytes": 181403,
+          "file": "frame_00001602.exr",
+          "frame": 1602,
+          "sha256": "2c4ea031209e79a0c8fdf9737b0918b86926c6e9ebc108db2fc09e33532cfbd0",
+          "straight_rgba_f32le_sha256": "3ebf9416823f4a072fedf6b5fd4675c6856ea9ff6a46c1f7c95e95df8cb11186"
+        },
+        {
+          "bytes": 180565,
+          "file": "frame_00001603.exr",
+          "frame": 1603,
+          "sha256": "468a77669e6d753d910657f3db99c533d057831c0f8c06528685699b061f8bab",
+          "straight_rgba_f32le_sha256": "559d1d64d2b380dfeef80c0b24694195ce5766c60887d05c22b3fc5054cd21b0"
+        }
+      ],
+      "manifest_sha256": "73a092b7787754ba735c33b9f2ba1eaccf6b810dfa21d6923d26413e4e4115e0",
+      "parent_directory_synced": true,
+      "provenance_sha256": "3ced8016bb8026ff0e28043f85dca9a47c896759a1ddcb3ba9b46ee0f9b22a59"
+    }
+  },
+  "refusal_categories": {
+    "manifest_hash": "separate_verified_polarization_plate_sequence: polarization heldout_0_capture: reviewed registered plate manifest SHA256 mismatch",
+    "nonindependent_angle": "separate_verified_polarization_plate_sequence: polarization requires exact ordered analyzer angles (training 0,45,90,135; separate heldout 22.5,67.5 degrees)",
+    "alias_capture_role": "separate_verified_polarization_plate_sequence: polarization each capture, independent visibility, base and region role requires distinct actual canonical package directory",
+    "inconsistent_copied_training_as_holdout": "separate_verified_polarization_plate_sequence: polarization frame 1601: polarization pixel (10,6) RGB channel 0: independent heldout analyzer 22.5 residual exceeds reviewed gate",
+    "wrong_training_count": "separate_verified_polarization_plate_sequence: polarization requires exactly four calibrated training and two independent heldout analyzer captures",
+    "wrong_heldout_count": "separate_verified_polarization_plate_sequence: polarization requires exactly four calibrated training and two independent heldout analyzer captures",
+    "invalid_throughput": "separate_verified_polarization_plate_sequence: polarization requires bounded finite calibrated dark, positive throughput and distinct saturation for every RGB channel",
+    "invalid_saturation_calibration": "separate_verified_polarization_plate_sequence: polarization requires bounded finite calibrated dark, positive throughput and distinct saturation for every RGB channel",
+    "invalid_virtual_angle": "separate_verified_polarization_plate_sequence: polarization target requires removal strength in [0,1] or analyzer angle in [0,180) degrees",
+    "invalid_removal_strength": "separate_verified_polarization_plate_sequence: polarization target requires removal strength in [0,1] or analyzer angle in [0,180) degrees",
+    "underresolved_precision": "separate_verified_polarization_plate_sequence: polarization frame 1601: polarization pixel (10,6) RGB channel 0: measured polarization model exceeds reviewed FLOAT32 precision gate",
+    "opposing_pair_mismatch": "separate_verified_polarization_plate_sequence: polarization frame 1603: polarization pixel (60,35) RGB channel 0: opposing calibrated analyzer pair intensity disagreement exceeds reviewed gate",
+    "heldout_4_mismatch": "separate_verified_polarization_plate_sequence: polarization frame 1603: polarization pixel (60,35) RGB channel 0: independent heldout analyzer 22.5 residual exceeds reviewed gate",
+    "heldout_5_mismatch": "separate_verified_polarization_plate_sequence: polarization frame 1603: polarization pixel (60,35) RGB channel 0: independent heldout analyzer 67.5 residual exceeds reviewed gate",
+    "recorded_clipped": "separate_verified_polarization_plate_sequence: polarization frame 1603: polarization pixel (60,35) RGB channel 0: analyzer 135: calibrated capture at or unresolved against recorded saturation",
+    "below_calibrated_black": "separate_verified_polarization_plate_sequence: polarization frame 1603: polarization pixel (60,35) RGB channel 0: analyzer 45: calibrated capture below reviewed black or nonfinite",
+    "heldout_visibility_missing": "separate_verified_polarization_plate_sequence: polarization frame 1603: polarization pixel (60,35) analyzer 67.5 lacks independently visible opaque active evidence",
+    "nonbinary_visibility": "separate_verified_polarization_plate_sequence: polarization frame 1603: polarization pixel (0,0): visibility requires exact opaque canonical binary RGB masks",
+    "partial_capture_alpha": "separate_verified_polarization_plate_sequence: polarization frame 1603: polarization pixel (60,35) analyzer 90 lacks independently visible opaque active evidence",
+    "nonphysical_cone": "separate_verified_polarization_plate_sequence: polarization frame 1603: polarization pixel (60,35) RGB channel 0: measured linear Stokes requires finite physical I >= hypot(Q,U)",
+    "unresolved_physical_boundary": "separate_verified_polarization_plate_sequence: polarization frame 1603: polarization pixel (60,35) RGB channel 0: measured physical linear Stokes margin unresolved at calibrated FLOAT32 precision",
+    "partial_active_base": "separate_verified_polarization_plate_sequence: polarization frame 1603: polarization active base pixel (60,35) must be exactly opaque",
+    "wrong_registered_clock": "separate_verified_polarization_plate_sequence: polarization all roles require exact same registered raster, frame identities, rational clock, gamut and white reference",
+    "same_stat_source_pin": "separate_verified_polarization_plate_sequence: polarization training_0_capture: registered plate original bytes differ from reviewed SHA256",
+    "late_post_snapshot_source_race": "separate_verified_polarization_plate_sequence: polarization training_0_capture: registered plate original bytes differ from reviewed SHA256",
+    "existing_destination": "separate_verified_polarization_plate_sequence: verified output sequence destination or staged member already exists",
+    "warm_pinned_source_same_stat_decoy": "export_scene_linear_exr_sequence: pinned original 'asset2' content identity mismatch: expected full SHA-256 52d1fb383e87194c20eceaca42a3aa90b2c7aaa952ad5d0777da39dd8506d5b6, 186014 bytes"
+  },
+  "full_local_proof_sha256": "621779cc9d4091bc3c217a718e94a003b35069e5457b83c7edb376de8703af12",
+  "comparison_sha256": "9a873052c105045dd6c3b9622c26ff0608d88fc886bde61405f817b9eff0c68f"
+}

@@ -4,9 +4,9 @@
 //! shutter taps; no fictional subframe camera/plate reconstruction.
 use super::{
     admit_total_rays, checked_pixels, prepare_plan, render_raw, resolve_pixel, shadow_catcher,
-    texture_plan, validate_plate, AbsorberPlan, CompositeOutput, CompositeStats, CutoutMaterial,
-    CutoutPlan, ExposurePixel, Frame, RigPlan, RigStats, Scene, TextureSet, ThinAbsorber,
-    MAX_TRAVERSAL,
+    texture_plan, validate_plate, AbsorberPlan, CalibratedGrid, CompositeOutput, CompositeStats,
+    CutoutMaterial, CutoutPlan, ExposurePixel, Frame, RigPlan, RigStats, Scene, TextureSet,
+    ThinAbsorber, PhotographicProxies, ProxyPlan, MAX_TRAVERSAL,
 };
 use crate::{
     camera_projection::Camera,
@@ -25,7 +25,7 @@ pub(crate) struct RegisteredShutter {
     pub samples: usize,
 }
 impl RegisteredShutter {
-    fn validate(self) -> Result<(), String> {
+    pub(super) fn validate(self) -> Result<(), String> {
         let d = i64::from(self.denominator);
         if !(1..=4096).contains(&self.denominator)
             || !matches!(self.samples, 1 | 2 | 4 | 8)
@@ -40,10 +40,10 @@ impl RegisteredShutter {
     }
     /// Compute exact rational film clock midpoints before the one f64
     /// conversion required by the existing native authored keyframe rails.
-    fn time(frame: i64, rate: (i64, i64)) -> f64 {
+    pub(super) fn time(frame: i64, rate: (i64, i64)) -> f64 {
         (i128::from(frame) * i128::from(rate.1)) as f64 / rate.0 as f64
     }
-    fn taps(self, frame: i64, rate: (i64, i64)) -> Result<Vec<f64>, String> {
+    pub(super) fn taps(self, frame: i64, rate: (i64, i64)) -> Result<Vec<f64>, String> {
         self.validate()?;
         if self.samples == 1 {
             return Ok(vec![Self::time(frame, rate)]);
@@ -85,9 +85,12 @@ pub(crate) struct RegisteredSequenceRunner<'a> {
     opts: &'a shadow_catcher::Options,
     textures: Option<&'a TextureSet>,
     probe: Option<&'a Prepared>,
+    lens: Option<&'a CalibratedGrid>,
+    proxies: ProxyPlan,
     sampled: Scene,
     rigs: RigPlan,
     actual_rig_work: RigStats,
+    cloth:Option<crate::threed::scene_cloth::ShotCloth>,
     w: usize,
     h: usize,
     samples_per_pixel: u64,
@@ -157,6 +160,9 @@ fn add_tap_stats(total: &mut CompositeStats, tap: CompositeStats) {
             .get_or_insert_with(Default::default)
             .add(sheet);
     }
+    if let Some(proxy) = tap.photographic_proxies {
+        total.photographic_proxies.get_or_insert_with(Default::default).add(proxy);
+    }
     if let Some(mask) = tap.cutout {
         total.cutout.get_or_insert_with(Default::default).add(mask);
     }
@@ -168,6 +174,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
     /// validates actual role domains and normal texels.
     pub(crate) fn preflight_reviewed_inputs(
         scene: &Scene,
+        animation: &Animation,
         opts: &shadow_catcher::Options,
         w: usize,
         h: usize,
@@ -175,8 +182,10 @@ impl<'a> RegisteredSequenceRunner<'a> {
         shutter: RegisteredShutter,
         map_count: Option<usize>,
         probe_directions: u64,
+        require_conservative_rays: bool,
         cutouts: &[CutoutMaterial],
         absorbers: &[ThinAbsorber],
+        proxy_input: Option<&PhotographicProxies>,
     ) -> Result<(), String> {
         shutter.validate()?;
         if !(1..=16).contains(&count)
@@ -187,6 +196,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
         }
         let rigs = RigPlan::new(scene, count * shutter.samples, absorbers)?;
         crate::threed::scene::validate(scene)?;
+        let proxies=ProxyPlan::new(scene,animation,proxy_input,!cutouts.is_empty()||!absorbers.is_empty(),probe_directions!=0,map_count.is_some())?;
         if !rigs.is_empty() {
             super::super::shutter_clone_budget_profile(scene, count * shutter.samples, true)?;
         }
@@ -206,9 +216,9 @@ impl<'a> RegisteredSequenceRunner<'a> {
             )?)?;
         }
         texture_plan(scene, map_count, primary, cutouts, absorbers)?;
-        if probe_directions != 0 {
+        if probe_directions != 0 || require_conservative_rays || proxies.enabled() {
             let rays = CutoutPlan::ray_bound(primary, scene, opts, probe_directions)?;
-            admit_total_rays(rays)?;
+            admit_total_rays(proxies.conservative_ray_bound(rays)?)?;
         }
         Ok(())
     }
@@ -227,8 +237,10 @@ impl<'a> RegisteredSequenceRunner<'a> {
         shutter: RegisteredShutter,
         textures: Option<&'a TextureSet>,
         probe: Option<&'a Prepared>,
+        lens: Option<&'a CalibratedGrid>,
         cutout_bindings: &[CutoutMaterial],
         absorber_bindings: &[ThinAbsorber],
+        proxy_input: Option<&PhotographicProxies>,
     ) -> Result<Self, String> {
         shutter.validate()?;
         if !(1..=16).contains(&count)
@@ -258,6 +270,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
         let rigs = RigPlan::new(scene, count * shutter.samples, absorber_bindings)?;
         crate::threed::scene::validate(scene)?;
         super::super::validate_shutter_animation(scene, animation)?;
+        let proxies=ProxyPlan::new(scene,animation,proxy_input,!cutout_bindings.is_empty()||!absorber_bindings.is_empty(),probe.is_some(),textures.is_some())?;
         let primary = (pixels as u64)
             .checked_mul((opts.pixel_grid * opts.pixel_grid) as u64)
             .and_then(|n| n.checked_mul((count * shutter.samples) as u64))
@@ -324,7 +337,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
             let mut frame_rays = 0u64;
             for &t in &tap_times_seconds {
                 apply_sample(&mut sampled, scene, animation, t, camera_at_center)?;
-                let plan = prepare_plan(&sampled, w, h, opts, textures, probe)?;
+                let plan = prepare_plan(&sampled, w, h, opts, textures, probe, &proxies)?;
                 frame_rays = frame_rays
                     .checked_add(plan.planned)
                     .ok_or("limit_exceeded: registered frame planned rays")?;
@@ -354,9 +367,12 @@ impl<'a> RegisteredSequenceRunner<'a> {
             opts,
             textures,
             probe,
+            lens,
+            proxies,
             sampled,
             rigs,
             actual_rig_work: RigStats::default(),
+            cloth:None,
             w,
             h,
             samples_per_pixel: (opts.pixel_grid * opts.pixel_grid * shutter.samples) as u64,
@@ -419,7 +435,24 @@ impl<'a> RegisteredSequenceRunner<'a> {
             "camera_and_light_geometry_at_same_shutter_tap":true
         }))
     }
+    /// The simulation has already baked/validated every selected native
+    /// stream before any reviewed photo payload checkout. Insert exactly
+    /// one shared source stream at each actual planned shutter tap.
+    pub(crate) fn attach_cloth(&mut self,cloth:crate::threed::scene_cloth::ShotCloth)->Result<(),String>{
+        if !self.rigs.is_empty()||self.cloth.is_some()||self.next!=0
+            ||cloth.taps.len()!=self.frames.iter().map(|f|f.tap_times_seconds.len()).sum::<usize>(){
+            return Err("invalid_native_cloth: incompatible articulations or cloth shutter plan".into());
+        }
+        self.cloth=Some(cloth);Ok(())
+    }
+    pub(crate) fn cloth_stats(&self)->Option<serde_json::Value>{
+        self.cloth.as_ref().map(|c|serde_json::json!({
+            "simulation":c.bake.receipt,"actual_tap_stream_uses":c.next,"tap_plan":c.taps,
+            "shared_source_stream_per_tap":true,"actual_deformed_geometry_before_bvh":true
+        }))
+    }
     fn pose(&mut self, t: f64) -> Result<Option<RigStats>, String> {
+        if let Some(c)=&mut self.cloth{c.apply_next(&mut self.sampled,t)?;}
         if self.rigs.is_empty() {
             return Ok(None);
         }
@@ -461,6 +494,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
                 self.opts,
                 self.textures,
                 self.probe,
+                &self.proxies,
             )?;
             if p.planned != fp.tap_planned_rays[0] {
                 return Err("internal: registered shot sampled ray plan changed".into());
@@ -470,6 +504,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
                 self.opts,
                 &mut plate,
                 p,
+                self.lens,
                 &mut self.work,
                 self.textures,
                 &mut self.texture_work,
@@ -477,6 +512,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
                 &mut self.cutout_work,
                 &self.absorbers,
                 &mut self.absorber_work,
+                &self.proxies,
                 None,
             )?;
             stats.articulated_rigs = posed;
@@ -505,6 +541,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
                     self.opts,
                     self.textures,
                     self.probe,
+                    &self.proxies,
                 )?;
                 if p.planned != expected {
                     return Err("internal: registered shot sampled ray plan changed".into());
@@ -514,6 +551,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
                     self.opts,
                     &mut plate,
                     p,
+                    self.lens,
                     &mut self.work,
                     self.textures,
                     &mut self.texture_work,
@@ -521,6 +559,7 @@ impl<'a> RegisteredSequenceRunner<'a> {
                     &mut self.cutout_work,
                     &self.absorbers,
                     &mut self.absorber_work,
+                    &self.proxies,
                     Some(&mut accum),
                 )?;
                 tap.articulated_rigs = posed;
@@ -552,6 +591,9 @@ impl<'a> RegisteredSequenceRunner<'a> {
             {
                 return Err("internal: registered rig actual pose count differs from exact planned source/tap topology".into());
             }
+        }
+        if self.next+1==self.frames.len() && self.cloth.as_ref().is_some_and(|c|c.next!=c.taps.len()){
+            return Err("internal: actual cloth shutter stream count differed from plan".into());
         }
         self.next += 1;
         Ok(CompositeOutput {

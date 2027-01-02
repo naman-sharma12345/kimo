@@ -25,6 +25,10 @@ struct Request {
     // receipt semantics remain exactly the same as before).
     #[serde(skip_serializing_if = "is_false")]
     split_boundaries: bool,
+    // Present only for the opt-in live managed reel profile; none retains
+    // old request hashing, schemas and exact legacy behavior.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    managed_multicam_overlap_track_ids: Option<BTreeSet<String>>,
 }
 fn is_false(v: &bool) -> bool {
     !*v
@@ -66,12 +70,42 @@ fn request(p: &Project, a: &Value) -> Result<Request, String> {
         Some(v) if v.as_str() == Some("split") => true,
         _ => return Err("boundary_mode must be whole (default) or split".into()),
     };
+    let managed_multicam_overlap_track_ids =
+        if let Some(value) = a.get("managed_multicam_overlap_track_ids") {
+            if !split_boundaries {
+                return Err("live managed multicam extract requires boundary_mode split".into());
+            }
+            let rows = value
+                .as_array()
+                .filter(|v| v.len() <= MAX_TRACKS)
+                .ok_or("managed multicam overlap track IDs must be an explicit bounded array")?;
+            let mut ids = BTreeSet::new();
+            for row in rows {
+                let id = row
+                    .as_str()
+                    .filter(|v| !v.is_empty())
+                    .ok_or("invalid managed multicam overlap track ID")?;
+                if !ids.insert(id.to_owned())
+                    || !p.tracks.iter().any(|t| t.id == id)
+                    || p.editorial.multicams.values().any(|m| m.track_id == id)
+                {
+                    return Err(
+                        "managed multicam overlap review needs unique existing ordinary track IDs"
+                            .into(),
+                    );
+                }
+            }
+            Some(ids)
+        } else {
+            None
+        };
     Ok(Request {
         start_frame,
         end_frame,
         track_ids,
         marker_mode,
         split_boundaries,
+        managed_multicam_overlap_track_ids,
     })
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -122,6 +156,7 @@ struct Changes {
     created_groups: Vec<String>,
     verified_extents: BTreeMap<source_patch::ProofKey, i64>,
     verified_assets: BTreeSet<String>,
+    managed: multicam_extract::ResultParts,
 }
 impl Changes {
     fn push(&mut self, id: &str, movement: Option<Move>, row: Value) -> Result<(), String> {
@@ -143,7 +178,7 @@ impl Changes {
         self.removed.contains(id) || self.moved.contains_key(id)
     }
     fn changed(&self) -> bool {
-        !self.rows.is_empty() || !self.markers.is_empty()
+        !self.rows.is_empty() || !self.markers.is_empty() || !self.managed.rows.is_empty()
     }
     fn report(&self) -> Value {
         json!({"clips":self.rows,"removed_group_ids":self.removed_groups,"moved_group_ids":self.moved_groups,"markers":self.markers,"removed_clips":self.removed.len(),"moved_clips":self.moved.len(),"marker_changes":self.markers.len(),"caption_memberships_removed":self.caption_memberships_removed,"grade_bindings_removed":self.grade_bindings_removed,"group_origins_removed":self.group_origins_removed})
@@ -158,7 +193,7 @@ impl Changes {
         out
     }
 }
-fn picture_or_audio(p: &Project, c: &Clip) -> Result<bool, String> {
+pub(super) fn picture_or_audio(p: &Project, c: &Clip) -> Result<bool, String> {
     let explicit = c.props.get("audio_only");
     if explicit.is_some_and(|v| !v.keys.is_empty() || !v.expr.is_empty()) {
         return Err(format!(
@@ -234,7 +269,7 @@ fn known_source(c: &Clip) -> Result<bool, String> {
     let mut budget = MAX_LAYERS;
     walk(c, 0, &mut budget)
 }
-fn project_last_frame(p: &Project, k: Clock) -> Result<i64, String> {
+pub(super) fn project_last_frame(p: &Project, k: Clock) -> Result<i64, String> {
     let dur = p.duration();
     let raw = dur * k.hz as f64 / k.frame as f64;
     if !raw.is_finite() || raw < 0. || raw >= i64::MAX as f64 {
@@ -389,6 +424,13 @@ fn ordinary(
 ) -> Result<(), String> {
     let linked = ids_value(&p.editorial.av_links);
     for t in p.tracks.iter().filter(|t| r.track_ids.contains(&t.id)) {
+        if r.managed_multicam_overlap_track_ids.is_some()
+            && p.editorial.multicams.values().any(|m| m.track_id == t.id)
+        {
+            // Live owner clips are handled together with their hidden
+            // recipes by the managed branch; never edit them twice.
+            continue;
+        }
         for c in &t.clips {
             crate::guard::check();
             if linked.contains(c.id.as_str()) {
@@ -762,6 +804,9 @@ pub(super) fn audit_clip_ids<'a>(
     Ok(())
 }
 
+pub(super) fn static_permutation_clip(p: &Project, c: &Clip) -> Result<(), String> {
+    partial::static_cut(p, c)
+}
 fn markers(
     p: &Project,
     r: &Request,
@@ -846,6 +891,7 @@ fn build(p: &Project, r: &Request, k: Clock) -> Result<(Project, Changes), Strin
             .iter()
             .any(|c| c.start + c.duration > k.seconds(lo) - 1e-8)
             && p.editorial.multicams.values().any(|m| m.track_id == t.id)
+            && r.managed_multicam_overlap_track_ids.is_none()
         {
             return Err(format!(
                 "selected track '{}' contains managed multicam timing; flatten first",
@@ -860,7 +906,7 @@ fn build(p: &Project, r: &Request, k: Clock) -> Result<(Project, Changes), Strin
     let mut changes = Changes::default();
     groups(p, r, k, lo, hi, &mut candidate, &mut changes)?;
     ordinary(p, r, k, lo, hi, &mut candidate, &mut changes)?;
-    let removed_layers = bindings(p, &mut changes, &mut candidate)?;
+    let mut removed_layers = bindings(p, &mut changes, &mut candidate)?;
     markers(p, r, k, lo, hi, &mut candidate, &mut changes)?;
     for t in &mut candidate.tracks {
         t.clips.retain(|c| !changes.removed.contains(&c.id));
@@ -893,6 +939,18 @@ fn build(p: &Project, r: &Request, k: Clock) -> Result<(Project, Changes), Strin
             return Err("split extract lost an incumbent track slot".into());
         }
     }
+    if let Some(allowed) = &r.managed_multicam_overlap_track_ids {
+        changes.managed = multicam_extract::splice(
+            p,
+            &mut candidate,
+            k,
+            r.start_frame,
+            r.end_frame,
+            &r.track_ids,
+            allowed,
+        )?;
+        removed_layers.extend(changes.managed.removed_clips.iter().cloned());
+    }
     // Recompute and check real project scopes without global tracker cleanup
     // or modifying the original. The enclosing command handles one undo.
     if !removed_layers.is_empty() {
@@ -905,8 +963,21 @@ fn build(p: &Project, r: &Request, k: Clock) -> Result<(Project, Changes), Strin
             .cloned()
             .collect();
     }
+    let reviewed = r
+        .managed_multicam_overlap_track_ids
+        .as_ref()
+        .map(|_| serde_json::to_vec(&candidate))
+        .transpose()
+        .map_err(|e| e.to_string())?;
     crate::sequence::reconcile(p, &mut candidate, "range_extract_plan")?;
     crate::sequence::revisions::check_discarded_bindings(p, &candidate)?;
+    if let Some(expected) = reviewed {
+        if expected != serde_json::to_vec(&candidate).map_err(|e| e.to_string())? {
+            return Err(
+                "managed extract would reconcile an unreviewed change to final layout".into(),
+            );
+        }
+    }
     let removed_set = removed_layers
         .iter()
         .map(String::as_str)
@@ -922,13 +993,27 @@ fn build(p: &Project, r: &Request, k: Clock) -> Result<(Project, Changes), Strin
         ));
     }
     if r.split_boundaries {
-        partial::verify_sources(p, k, &changes)?;
+        if r.managed_multicam_overlap_track_ids.is_none() {
+            partial::verify_sources(p, k, &changes)?;
+        }
         // No implicit changes outside the explicit sync scope.
-        if p.tracks.len() != candidate.tracks.len()
-            || p.tracks.iter().zip(&candidate.tracks).any(|(old, new)| {
+        let existing = candidate
+            .tracks
+            .iter()
+            .filter(|t| !changes.managed.added_tracks.contains(&t.id))
+            .collect::<Vec<_>>();
+        if p.tracks.len() != existing.len()
+            || candidate.tracks.len() != existing.len() + changes.managed.added_tracks.len()
+            || p.tracks.iter().zip(existing).any(|(old, new)| {
                 old.id != new.id
                     || (!r.track_ids.contains(&old.id)
-                        && serde_json::to_vec(old).ok() != serde_json::to_vec(new).ok())
+                        && (serde_json::to_vec(old).ok() != serde_json::to_vec(new).ok()
+                            || (r.managed_multicam_overlap_track_ids.is_some()
+                                && !old
+                                    .clips
+                                    .iter()
+                                    .zip(&new.clips)
+                                    .all(|(a, b)| std::sync::Arc::ptr_eq(a, b)))))
             })
         {
             return Err("split extract would silently change an unselected track".into());
@@ -936,6 +1021,14 @@ fn build(p: &Project, r: &Request, k: Clock) -> Result<(Project, Changes), Strin
         validate(&candidate)?;
     }
     crate::guard::check_project(&candidate, crate::guard::limits())?;
+    if r.managed_multicam_overlap_track_ids.is_some() {
+        changes.managed.verify_originals(
+            p,
+            k,
+            &changes.verified_assets,
+            &changes.verified_extents,
+        )?;
+    }
     Ok((candidate, changes))
 }
 fn tcm(c: &mut std::sync::Arc<Clip>) -> &mut Clip {
@@ -962,10 +1055,22 @@ fn response(
                 .map(|(hi, lo)| k.nearest_sample(hi) - k.nearest_sample(lo))
         );
     }
+    if let Some(allowed) = &r.managed_multicam_overlap_track_ids {
+        out["managed_multicam_overlap_track_ids"] = json!(allowed);
+        if let Some(changes) = changes {
+            out["changes"]["managed_multicam_reels"] = json!(changes.managed.rows);
+            out["changes"]["managed_multicam_final_overlaps"] = json!(changes.managed.overlaps);
+            out["changes"]["managed_multicam_added_track_ids"] =
+                json!(changes.managed.added_tracks);
+        }
+    }
     out
 }
 fn plan(s: &mut Session, a: &Value) -> Result<Value, String> {
     if a.get("sequence_id").is_some() {
+        if a.get("managed_multicam_overlap_track_ids").is_some() {
+            return Err("live managed multicam extract requires root timeline scope".into());
+        }
         return canonical::run(s, a, false);
     }
     if a.get("instance_policy").is_some() {
@@ -981,6 +1086,9 @@ fn plan(s: &mut Session, a: &Value) -> Result<Value, String> {
 }
 fn apply(s: &mut Session, a: &Value) -> Result<Value, String> {
     if a.get("sequence_id").is_some() {
+        if a.get("managed_multicam_overlap_track_ids").is_some() {
+            return Err("live managed multicam extract requires root timeline scope".into());
+        }
         return canonical::run(s, a, true);
     }
     if a.get("instance_policy").is_some() {
@@ -1022,6 +1130,10 @@ pub(super) fn commands() -> Vec<Command> {
             (
                 "boundary_mode",
                 json!({"type":"string","enum":["whole","split"],"description":"whole (default) refuses partial material; split verifies native cut-only sources, retains both exterior windows and requires an integral native sample displacement"}),
+            ),
+            (
+                "managed_multicam_overlap_track_ids",
+                json!({"type":"array","maxItems":64,"uniqueItems":true,"items":{"type":"string"},"description":"opt into preserving live managed multicam in root split extract; exact union of ordinary tracks overlapping surviving affected reels in final layout"}),
             ),
             (
                 "sequence_id",

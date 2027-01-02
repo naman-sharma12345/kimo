@@ -27,9 +27,9 @@ def segments(rows):
     return [dict(angle=i, record_in_frame=a, record_out_frame=b) for i, a, b in rows]
 
 
-def pictures(c, out, label, reference=None, keep=()):
+def pictures(c, out, label, reference=None, keep=(), *, end_frame=END):
     hashes = []
-    for i in range(END):
+    for i in range(end_frame):
         path = out / f"{label}-{i:02d}.exr"
         c("render_float_exr", time=t(i), path=str(path))
         data = image(path).tobytes()

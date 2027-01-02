@@ -26,6 +26,45 @@ pub(super) fn run_density_delivery(a: &Value) -> Result<Value, String> {
     delivery::run_density(a).map_err(|e| format!("verified chromatic density delivery: {e}"))
 }
 
+pub(super) fn run_light_group_delivery(a: &Value) -> Result<Value, String> {
+    delivery::run_light_groups(a)
+        .map_err(|e| format!("verified selected chromatic light-group delivery: {e}"))
+}
+
+pub(super) fn run_depth_partition(a: &Value) -> Result<Value, String> {
+    delivery::run_bands(a).map_err(|e| format!("verified chromatic native depth partition: {e}"))
+}
+
+#[path = "chromatic_contribution_sequence.rs"]
+mod decomposition;
+pub(super) fn run_decomposition(a: &Value) -> Result<Value, String> {
+    decomposition::run(a).map_err(|e| format!("verified chromatic deep contributions: {e}"))
+}
+
+pub(super) fn run_group_decomposition(a: &Value) -> Result<Value, String> {
+    decomposition::run_groups(a).map_err(|e| format!("verified chromatic deep ID partitions: {e}"))
+}
+
+pub(super) fn run_multipart_turnover(a: &Value) -> Result<Value, String> {
+    decomposition::run_multipart(a)
+        .map_err(|e| format!("verified chromatic standard multipart shot: {e}"))
+}
+
+pub(super) fn run_affine_transport(a:&Value)->Result<Value,String>{decomposition::run_affine(a).map_err(|e|format!("verified chromatic affine transport: {e}"))}
+pub(super) fn apply_affine_transport(a:&Value)->Result<Value,String>{decomposition::apply_affine(a).map_err(|e|format!("verified stored affine transport: {e}"))}
+
+pub(super) fn run_shutter_exposure(a:&Value)->Result<Value,String>{decomposition::run_shutter(a).map_err(|e|format!("verified native chromatic deep shutter: {e}"))}
+
+pub(super) fn run_light_space_shadow(a:&Value)->Result<Value,String>{delivery::run_light_space_shadow(a).map_err(|e|format!("reviewed native deep light-space shadow: {e}"))}
+
+pub(super) fn run_asset_patch(a:&Value)->Result<Value,String>{delivery::run_asset_patch(a).map_err(|e|format!("reviewed native deep asset replacement: {e}"))}
+
+pub(super) fn run_diffuse_texture(a:&Value)->Result<Value,String>{delivery::run_diffuse_texture(a).map_err(|e|format!("reviewed native deep diffuse material retexture: {e}"))}
+
+pub(super) fn run_spatial_coverage(a:&Value)->Result<Value,String>{decomposition::run_spatial(a).map_err(|e|format!("reviewed native deep correlated spatial coverage: {e}"))}
+
+pub(super) fn run_volume(a:&Value)->Result<Value,String>{decomposition::run_volume(a).map_err(|e|format!("reviewed native chromatic deep volume: {e}"))}
+
 const MAX_FRAMES: usize = 128;
 const MAX_BYTES: u64 = 4 << 30;
 const MAX_PIXELS: u64 = 64_000_000;
@@ -96,6 +135,9 @@ impl Request {
         }
     }
     fn admit(&self, chromatic: bool) -> Res<()> {
+        self.admit_profile(chromatic, true)
+    }
+    fn admit_profile(&self, chromatic: bool, require_selection: bool) -> Res<()> {
         self.package_spec().validate()?;
         self.domain()
             .validate_route(&self.id_channel, self.id_high_channel.as_deref())?;
@@ -117,7 +159,11 @@ impl Request {
                 .id_high_channel
                 .as_ref()
                 .is_some_and(|h| h <= &self.id_channel)
-            || !(1..=MAX_SELECTION).contains(&self.selection.len())
+            || (if require_selection {
+                !(1..=MAX_SELECTION).contains(&self.selection.len())
+            } else {
+                !self.selection.is_empty()
+            })
             || self.selection.iter().collect::<BTreeSet<_>>().len() != self.selection.len()
             || self.selection.iter().any(|tuple| {
                 !(1..=16).contains(&tuple.len())
@@ -303,6 +349,16 @@ struct Routes {
 }
 impl Routes {
     fn new(reader: &RawReader, req: &Request, chromatic: bool) -> Res<Self> {
+        Self::new_with_extra(reader, req, chromatic, 0)
+    }
+    // An exact opt-in for separately verified complete native RGB AOV
+    // routes; ordinary object/density delivery still accepts no extra words.
+    fn new_with_extra(
+        reader: &RawReader,
+        req: &Request,
+        chromatic: bool,
+        extra: usize,
+    ) -> Res<Self> {
         let ch = &reader.output_channels;
         let ids = req
             .domain()
@@ -326,7 +382,7 @@ impl Routes {
             .chain(back)
             .chain(component_a.into_iter().flatten())
             .collect();
-        if ch.len() != slots.len() + ids.word_count()
+        if ch.len() != slots.len() + ids.word_count() + extra
             || slots
                 .iter()
                 .any(|&i| ids.contains(i) || !matches!(ch[i].kind, 1 | 2))

@@ -72,3 +72,6 @@ An unselected track is unchanged, including an unselected locked track.
 A locked selected track, missing or changed original, stale plan,
 nonintegral sound displacement or occupied generated ID cannot partially
 apply the operation.
+
+For a sequence-wide extract retaining live managed reel recipes, use the
+[explicit live multicam profile](editorial/multicam-extract.md).

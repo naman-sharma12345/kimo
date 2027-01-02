@@ -29,6 +29,24 @@ pub(crate) mod shot_textures;
 pub(crate) mod shot_probe;
 #[path = "verified_exr_sequence/mesh_warp.rs"]
 mod mesh_warp;
+#[path = "verified_exr_sequence/refractive_plate.rs"]
+mod refractive_plate;
+#[path = "verified_exr_sequence/camera_grain.rs"]
+mod camera_grain;
+#[path = "verified_exr_sequence/hdr_reconstruct.rs"]
+mod hdr_reconstruct;
+#[path = "verified_exr_sequence/plate_relight.rs"]
+mod plate_relight;
+#[path = "verified_exr_sequence/polarization.rs"]
+mod polarization;
+#[path = "verified_exr_sequence/aperture_plate.rs"]
+mod aperture_plate;
+#[path = "verified_exr_sequence/lens_response.rs"]
+mod lens_response;
+#[path = "verified_exr_sequence/stereo_depth.rs"]
+mod stereo_depth;
+#[path = "verified_exr_sequence/stereo_view.rs"]
+mod stereo_view;
 
 const MAX_ROWS: usize = 512;
 const MAX_JSON: usize = 1 << 20;
@@ -437,7 +455,7 @@ fn register(
         blend: "normal".into(),
         mask: None,
         time_mode: TimeMode::Normal,
-        reverse_picture: None,
+        reverse_picture: None, native_vfr_timewarp: None,
         corners: None,
         audio,
         motion_blur: 0.,
@@ -556,5 +574,5 @@ pub fn commands() -> Vec<Command> {
     schema:obj(vec![("directory",s("absolute local directory with manifest.json and exact numbered EXRs")),
         ("manifest_sha256",s("reviewed SHA-256 of exact manifest.json bytes")),("track_id",s("existing empty active unlocked destination track")),
         ("record_start_frame",json!({"type":"integer","minimum":0,"maximum":MAX_FRAME-1})),
-        ("dry_run",json!({"type":"boolean","description":"verify and return planned IDs without mutating the project"}))],&["directory","manifest_sha256","track_id","record_start_frame"]),run},crypto_shot::command(),mesh_warp::command()]
+        ("dry_run",json!({"type":"boolean","description":"verify and return planned IDs without mutating the project"}))],&["directory","manifest_sha256","track_id","record_start_frame"]),run},crypto_shot::command(),mesh_warp::command(),mesh_warp::shutter_command(),refractive_plate::command(),camera_grain::command(),hdr_reconstruct::command(),plate_relight::command(),mesh_warp::rolling_command(),polarization::command(),aperture_plate::command(),mesh_warp::retime_command(),lens_response::command(),stereo_depth::command(),stereo_view::command()]
 }

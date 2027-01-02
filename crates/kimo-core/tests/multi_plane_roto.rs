@@ -900,8 +900,13 @@ fn sealed_projective_textured_insert_native_oracle_relocation_and_refusal() {
         .find(|r| r.field.ends_with(".strings.aux_path"))
         .expect("texture exact external dependency missing");
     let relocated = PathBuf::from(loaded.project.resolve(&dep.path));
-    // Windows temp roots can use an 8.3 alias while project resolution uses UNC-style paths.
-    assert_eq!(relocated.canonicalize().unwrap(), new_texture.canonicalize().unwrap());
+    // Windows may resolve a short 8.3 TEMP name to its canonical
+    // verbatim long path. Compare the actual relocated path identity,
+    // not spelling, then verify the bytes and native frames below.
+    assert_eq!(
+        relocated.canonicalize().unwrap(),
+        new_texture.canonicalize().unwrap()
+    );
     assert_eq!(
         PathBuf::from(
             loaded

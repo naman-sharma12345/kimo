@@ -9,8 +9,19 @@ const CH:usize=8;
 fn op(s:&mut Session,n:&str,a:Value)->Value{dispatch(s,n,&a).unwrap_or_else(|e|panic!("{n}: {e}"))}
 struct Temp(PathBuf);
 impl Temp{fn new()->Self{
-    let p=std::env::temp_dir().join(format!("kimo-channel-conform-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-    std::fs::create_dir(&p).unwrap();Self(p)
+    // Concurrent tests can observe the same clock tick. Exclusively claim a
+    // fresh path even if a previous run left a directory under a reused PID.
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    loop {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let p = std::env::temp_dir().join(format!("kimo-channel-conform-{}-{id}", std::process::id()));
+        match std::fs::create_dir(&p) {
+            Ok(()) => return Self(p),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => panic!("could not create fixture directory {}: {e}", p.display()),
+        }
+    }
 }}
 impl Drop for Temp{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
 fn word(i:usize,ch:usize)->i32{((i as i64*13421 + ch as i64*17891 + 2719)%1000003)as i32-500001}
